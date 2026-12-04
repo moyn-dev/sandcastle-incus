@@ -212,6 +212,8 @@ sc-adm kitchen deploy --tenant kitchen --hostname kitchen.example.com \
 sc-adm kitchen deploy ... --simulate-github-token SECRET --kitchen-binary bin/kitchen   # dev / e2e, no GitHub App
 sc-adm kitchen deploy ... --no-publish     # no Machine Tunnel for the hostname
 sc-adm kitchen deploy ... --archive-days 30  # keep a deleted Box's archive 30 days (default 90)
+sc-adm kitchen deploy ... --cleanup report   # Cleanup of idle Boxes: off (default), report or act
+sc-adm kitchen deploy ... --cleanup-idle-days 3 --cleanup-stopped-days 30 --cleanup-closed-days 7 --cleanup-every-hours 24
 sc-adm kitchen status                      # units, /healthz, hostname, credential scope
 sc-adm kitchen destroy --yes               # Machine + credential; Launch Project and Boxes stay
 ```
@@ -223,6 +225,11 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
 - The client secret goes in `--github-client-secret-file` or
   `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`, never on the command line. A
   secret flag wins over the environment variable.
+- Cleanup of idle Boxes is `off` on a fresh deploy. `--cleanup report` notes
+  what it would stop and delete and changes nothing; `--cleanup act` does it. A
+  Kitchen admin (`--admins`) changes the mode on the Kitchen's `/cleanup` page,
+  and that choice wins over the flag from then on. A Box with work that was not
+  pushed is never deleted, and a Box whose activity cannot be read is kept.
 - `--simulate-github-token` prints a `WARNING: simulated GitHub mode ENABLED`
   line, and `kitchen status` shows `GitHub: SIMULATED`. Never use it in
   production.

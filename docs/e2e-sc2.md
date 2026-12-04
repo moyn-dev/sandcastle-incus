@@ -3677,3 +3677,53 @@ as() { local j=$1; shift; curl -sS -b $j -c $j -o /dev/null -w '%{http_code} %{r
 | **20i** the keep time | the deploy's `/etc/kitchen/env` has `KITCHEN_ARCHIVE_DAYS="90"` (or what `--archive-days` gave), and `systemctl list-timers kitchen-scheduler.timer` shows the timer. Expiry itself is proven by the feature tests: the runner cannot move the Kitchen's clock |
 
 Phase 19's 19i is not needed after 20d: the Box is gone.
+
+## Phase 21 — Kitchen: Cleanup of idle Boxes, and Kitchen admins (#266) ⚠️ not yet run
+
+Run after Phase 20 on the same Kitchen, with its queue worker and scheduler
+running. `K`, `ORG`, `P`, `page`, `launch`, `as` are Phase 19's and 20's.
+`ADMIN` is a login named in the deploy's `--admins`. Feature coverage without an
+install: `mise run kitchen:test` (`tests/cleanup.rs`: the rules as a table under
+the framework's clock, report against act, the unpushed-work guard at the
+delete, unreadable activity, admins, the scheduler; `tests/work_check.rs`: the
+work check against real git) and `go test ./internal/incusx ./internal/cli -run
+'KitchenEnvironmentCarriesCleanup|KitchenDeployTakesCleanupsModeAndWaits'`.
+
+**How a Box looks idle without waiting days.** Cleanup's waits are deploy
+settings and may be fractions. The phase deploys again with waits of seconds
+and a schedule far away, and deploys again with the defaults at its end. The
+scheduler starts one run of its own within a minute of the first switch away
+from `off`, because none has run yet; after that only the runner's runs happen. Cleanup stays `off` in the deploy: the
+runner switches it on the page as a Kitchen admin.
+
+```bash
+# The same deploy command as Phase 18, plus:
+#   --cleanup off --cleanup-idle-days 0.00002 --cleanup-closed-days 0.00002 \
+#   --cleanup-stopped-days 1 --cleanup-every-hours 100000
+# idle and closed are 2 seconds, stopped is a day.
+B=e2e-kitchen-kitchen-7
+admin() { curl -sS -c admin.jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=$ADMIN \
+  -d read=$ORG/kitchen -d issues=$ORG/kitchen#7 "$@" "$K/auth/simulate" >/dev/null; }
+cleanup() { curl -sS -b admin.jar "$K/cleanup" | sed 's/&quot;/"/g; s|\\/|/|g'; }
+mode() { as admin.jar -X PUT -d mode=$1 "$K/cleanup/mode"; }
+run() { as admin.jar -X POST "$K/cleanup/runs"; until cleanup | grep -q '"running":false'; do sleep 2; done; }
+admin
+launch 7   # Phase 19's launch: the Box exists and runs. Wait for its job to end.
+```
+
+| Step | PASS criteria |
+|---|---|
+| **21a** the deploy's settings, and a fresh Kitchen is off | `/etc/kitchen/env` on the Kitchen's Machine has `KITCHEN_CLEANUP="off"`, `KITCHEN_CLEANUP_IDLE_DAYS="0.00002"`, `KITCHEN_CLEANUP_STOPPED_DAYS="1"`, `KITCHEN_CLEANUP_CLOSED_DAYS="0.00002"`, `KITCHEN_CLEANUP_EVERY_HOURS="100000"`. `cleanup` has `"component":"Cleanup/Show"`, `"mode":"off"`, `"can_administer":true`, `"runs":[]` |
+| **21b** only a Kitchen admin changes it | with Phase 19's `jar` (not an admin): `page $K/cleanup` has `"can_administer":false`; `as jar -X PUT -d mode=act $K/cleanup/mode` and `as jar -X POST $K/cleanup/runs` print `403`; `cleanup` still has `"mode":"off"` |
+| **21c** report changes nothing | `mode report` prints `303`; `cleanup` has `"mode":"report"` and `"mode_set_by":"<ADMIN>"`. `sleep 3; run`. `cleanup` has a newest run with `"mode":"report"`, `"state":"checked"`, a note `"machine":"<B>","what":"would stop"`, and under `"boxes"` the row of `$B` with `"action":"stop","is_due":true`. `sc ls --json $P` still shows `$B` `running`, and `page $K/` shows no new job for it |
+| **21d** work that was not pushed is kept | `sc connect -q $P/$B -- 'git init -q ~/e2e-work && git -C ~/e2e-work -c user.name=e2e -c user.email=e2e@example.dev commit -q --allow-empty -m unpushed'`. `mode act; run`. The newest run has `"what":"stopped"` for `$B` with a `why` ending `it holds work that was not pushed, so it is kept`; `sc ls --json $P` shows `$B` `stopped`. Sign in again with the issue closed (`admin -d closed=$ORG/kitchen#7`), `sleep 3; run`: the run's summary is `1 Box: nothing to do.` (more Boxes: no note for `$B`), `sc ls` still lists `$B`, and its row has `"action":"keep","why":"it holds work that was not pushed"` |
+| **21e** a clean Box is stopped, then deleted once its issue is known closed | `launch 7` (wait for the job), then `sc connect -q $P/$B -- 'rm -rf ~/e2e-work'`. `admin; sleep 3; run`: `"what":"stopped"` with a `why` ending `its work is pushed`. `sleep 3; run` as the admin who sees the issue open: nothing for `$B`, its row has `"action":"delete"` and `"is_due":false` (the wait is a day). `admin -d closed=$ORG/kitchen#7; run`: `"what":"delete started"` with `its issue closed` in the `why`. Poll the job page it names until `"state":"done"`: six phases. `sc ls --json $P` no longer lists `$B`, and `page $K/` lists its archive |
+| **21f** the delete asks the Box again | `launch 7`, wait, `admin; sleep 3; run` (stopped, work pushed). Then outside the Kitchen: `sc start $P/$B`, the `git init … commit` of 21d, `sc stop $P/$B`. `admin -d closed=$ORG/kitchen#7; sleep 3; run`: `"what":"delete started"`. Its job ends `"state":"failed"` with `The Box holds work that was not pushed, so Cleanup did not delete it. It stays.`; `sc ls --json $P` lists `$B` `stopped`; `page $K/` lists no new archive for it |
+| **21g** a Box that cannot be read is kept | `launch 7`, wait, then make its T3 port answer something that is not T3: `sc connect -q $P/$B -- 'systemctl --user stop t3 2>/dev/null; nohup python3 -m http.server 3773 >/dev/null 2>&1 &'`. `admin; sleep 3; run`: no note for `$B`, `sc ls` shows it `running`, and its row has `"action":"keep"` with a `why` starting `its activity could not be read` |
+| **21h** the scheduler runs it | deploy again with `--cleanup-every-hours 0.01` and the rest as above, `mode report`, and wait up to three minutes: `cleanup` shows a run with `"by":null`. `systemctl list-timers kitchen-scheduler.timer` on the Kitchen's Machine shows the timer |
+| **21i** back to normal | `mode off`; deploy again without the `--cleanup*` flags: `/etc/kitchen/env` has the defaults (`off`, `3`, `30`, `7`, `24`) and `cleanup` still has `"mode":"off"`, set by `$ADMIN`. `sc delete $P/$B --yes` |
+
+Not covered by the runner: activity read from a real T3 (a simulated launch
+stops before T3 starts, so the runner's Boxes are measured by launch, pairing
+and transcripts, the `T3: down` path) and a real closed issue asked with a real
+token. Both are covered by the feature tests with fakes only.

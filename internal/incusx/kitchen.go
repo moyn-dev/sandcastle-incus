@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/lxc/incus/v6/shared/api"
@@ -31,6 +32,14 @@ const (
 	KitchenDefaultBoxImage        = "kitchen-box-latest"
 	// KitchenDefaultArchiveDays is how long the Kitchen keeps a deleted Box's archive.
 	KitchenDefaultArchiveDays = 90
+
+	// Cleanup's mode and waits on a fresh deploy. Cleanup is off until the
+	// operator or a Kitchen admin says otherwise.
+	KitchenDefaultCleanup            = "off"
+	KitchenDefaultCleanupIdleDays    = 3.0
+	KitchenDefaultCleanupStoppedDays = 30.0
+	KitchenDefaultCleanupClosedDays  = 7.0
+	KitchenDefaultCleanupEveryHours  = 24.0
 
 	// KitchenPort is where the web server listens inside its Machine. It
 	// binds loopback only: the Machine Tunnel's connector runs beside it.
@@ -80,7 +89,19 @@ type KitchenSettings struct {
 	BoxImage            string
 	// ArchiveDays is how many days the Kitchen keeps a deleted Box's archive; 0 means the default.
 	ArchiveDays int
+	// Cleanup is the mode Cleanup starts in: "off", "report" or "act"; ""
+	// means off. The mode a Kitchen admin sets in the page wins over it.
+	Cleanup string
+	// Cleanup's waits, in days and hours; fractions are allowed and 0 means
+	// the default.
+	CleanupIdleDays    float64
+	CleanupStoppedDays float64
+	CleanupClosedDays  float64
+	CleanupEveryHours  float64
 }
+
+// KitchenCleanupModes are the values `--cleanup` takes.
+var KitchenCleanupModes = []string{"off", "report", "act"}
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
 type KitchenBinaries struct {
@@ -265,6 +286,14 @@ func kitchenArchiveDays(days int) int {
 	return days
 }
 
+// kitchenWait renders one of Cleanup's waits for the environment file.
+func kitchenWait(value, fallback float64) string {
+	if value <= 0 {
+		value = fallback
+	}
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
 // kitchenEnv renders the Kitchen's environment file. APP_KEY is not in it: it
 // lives in KitchenAppKeyPath, which a deploy never rewrites.
 func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
@@ -298,6 +327,11 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_SIMULATE_GITHUB_TOKEN", strings.TrimSpace(settings.SimulateGitHubToken)},
 		{"KITCHEN_BOX_IMAGE", orDefaultStr(strings.TrimSpace(settings.BoxImage), KitchenDefaultBoxImage)},
 		{"KITCHEN_ARCHIVE_DAYS", fmt.Sprint(kitchenArchiveDays(settings.ArchiveDays))},
+		{"KITCHEN_CLEANUP", orDefaultStr(strings.ToLower(strings.TrimSpace(settings.Cleanup)), KitchenDefaultCleanup)},
+		{"KITCHEN_CLEANUP_IDLE_DAYS", kitchenWait(settings.CleanupIdleDays, KitchenDefaultCleanupIdleDays)},
+		{"KITCHEN_CLEANUP_STOPPED_DAYS", kitchenWait(settings.CleanupStoppedDays, KitchenDefaultCleanupStoppedDays)},
+		{"KITCHEN_CLEANUP_CLOSED_DAYS", kitchenWait(settings.CleanupClosedDays, KitchenDefaultCleanupClosedDays)},
+		{"KITCHEN_CLEANUP_EVERY_HOURS", kitchenWait(settings.CleanupEveryHours, KitchenDefaultCleanupEveryHours)},
 	}
 	var b strings.Builder
 	for _, line := range lines {
