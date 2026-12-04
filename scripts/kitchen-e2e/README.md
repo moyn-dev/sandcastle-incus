@@ -19,12 +19,16 @@ scripts/kitchen-e2e.sh up           # once: the VM, the nested Incus, the client
 scripts/kitchen-e2e.sh run          # every step; exit 1 on any FAIL
 scripts/kitchen-e2e.sh run 18       # the steps whose id starts with 18
 scripts/kitchen-e2e.sh run 17a s5   # named steps
+scripts/kitchen-e2e.sh run mock     # the steps of one group: launch, targets, secrets, terminal, delete, mock
 scripts/kitchen-e2e.sh list         # the steps
-scripts/kitchen-e2e.sh build        # after a change: build sc and the Kitchen again and push them
+scripts/kitchen-e2e.sh build        # after a change: build sc, the mock and the Kitchen again and push them
 scripts/kitchen-e2e.sh shell [vm|client|kitchen]
 ```
 
-`mise run kitchen:e2e` is `up` then `run`.
+`mise run kitchen:e2e` is `up` then `run`; steps pass through after `--`.
+
+`KITCHEN_E2E_CHECKOUT=<path>` builds and tests another checkout with this runner: a local branch that merges
+slices which are not on this branch yet. The results name the commit that was built.
 
 Each step prints one line: `ok <id> <name>`, `FAIL <id> <name>` followed by the end of its log, or
 `SKIP <id> <name>: <reason>`. The run ends with the counts and exits non-zero on any FAIL. Every step can be run
@@ -42,8 +46,11 @@ this computer            Incus (remote `local` only), project kitchen-e2e
    ├─ sc2-auth-app …     the install, prefix sc2, `--ingress none`, simulated GitHub
    ├─ client             a container on the VM's incusbr0: the operator's computer. Users e2eadmin and
    │                     e2emember, `sc`, the Incus client, mise
-   ├─ tenant kt          the Shared Tenant: projects default, services (the Kitchen's Machine), boxes
-   └─ kitchen-mock       the mock GitHub, model provider and brain, once the steps that need it run
+   └─ tenant kt          the Shared Tenant
+      ├─ services/kitchen   the Kitchen's Machine, at https://kitchen.services.kt
+      ├─ boxes/…            the Launch Project: the Box image and the Boxes
+      ├─ default/browser    the browser: curl with a cookie jar, the WebSocket probe
+      └─ default/github     kitchen-mock: GitHub, model provider and brain, at https://github.default.kt
 ```
 
 - The runner uses a private Incus client config, `~/.local/state/kitchen-e2e/incus`, that knows only `local`.
@@ -56,6 +63,25 @@ this computer            Incus (remote `local` only), project kitchen-e2e
   a proxy device on the VM's port 80 for the Auth Hostname, and the Shared Tenant's Incus remote enrolled at the
   host's address (a member's `sc tenant switch` otherwise asks for the sidecar's tailnet address).
 
+- The Kitchen is deployed with `--no-publish`, and its hostname is its Machine Private Hostname,
+  `kitchen.services.kt`. Every Machine of the tenant resolves that name and trusts its certificate, a Tenant CA
+  leaf served by the Machine's own Caddy, so a Box reaches the Kitchen's `APP_URL`. That Caddy proxies to port
+  3000, where a published Machine Tunnel's connector would be; the step `web-edge` puts a socket there that
+  forwards to the Kitchen on 8080.
+- The browser is a Machine of the tenant, because the client has no tenant DNS and no Tenant CA: its `sc login`
+  ran with `--skip-setup`.
+- `kitchen-mock` runs on a Machine named `github`, plain HTTP on port 3000 behind that Machine's Caddy. `gh`
+  needs GitHub on port 443 under a plain hostname with a trusted certificate; this gives it one with no CA to
+  ship to a Box. The model proxy is given as `http://github.default.kt:3000`, since Node ignores the system
+  trust store.
+- The Kitchen runs in one of two modes, and a step deploys the one it needs (`kitchen_mode`): simulated GitHub
+  (`--simulate-github-token`) for the steps of Phase 18 and the groups launch, targets, secrets, terminal and
+  delete; a GitHub App at the mock (`--github-url`, the mock's client id and secret, `--env-file` with the
+  proxy) for the group mock.
+- The Box image is built with the real pinned tools (`mise run image:box:build-in-project`). There is no stub
+  mode: the build takes eight minutes on a good link, and `8f-build` keeps an image an earlier run built
+  (`KITCHEN_E2E_BOX_REBUILD=1` builds again).
+
 ## What is skipped, and why
 
 A step that needs one of the three absent credentials prints `SKIP` with the reason. Nothing is left out
@@ -67,6 +93,8 @@ silently, and a part of a step that could not run prints a `NOT RUN:` line in it
 | Public hostnames and Let's Encrypt certificates for Machines | the same |
 | Reaching anything over a tailnet, `sc login` without `--skip-setup` | a Tailscale auth key |
 | `sc-adm update --yes` replacing the Kitchen (second half of 18k) | a GitHub release that carries `kitchen-linux-<arch>.tar.gz`; none exists yet |
+| Real GitHub: a pairing link opened in a browser (launch-g) | a GitHub App and a browser. The group mock runs the same launch to its end |
+| A Codex thread (mock-codex) | `kitchen-mock` does not serve OpenAI's `/v1/responses` |
 
 ## What it changes on this computer
 
@@ -90,6 +118,9 @@ name order and the steps run in the order they are registered. `lib.sh` has the 
 
 - `vmsh`, `client`, `kitchen`, `kitchen_sc` run a command on the VM, on the client as a person
   (`E2E_AS=e2emember client …`), on the Kitchen's Machine as root, and `sc` there as the Kitchen's user.
+- `browser` runs a command on the browser Machine with the helpers of `steps/50-launch.sh` loaded: `signin`,
+  `page` (a page's Inertia JSON), `code`, `answer`, `post`, `job_end`, `mockctl`. `mock` runs one on the mock's
+  Machine, `box <machine> <command>` on a Box, and `boxes` lists the Launch Project.
 - `rc_of <command…>` runs without stopping the step and leaves `$rc` and `$out`.
 - `same`, `differs`, `has`, `hasnt`, `matches` assert and print what they looked at. `fail <why>` and
   `skip <reason>` end the step.

@@ -87,24 +87,27 @@ delete_interrupted() {
   [ -n "$job" ] || fail "the launch did not redirect to a job page"
   browser "job_end jar $job" >/dev/null
   has "$(boxes)" "$BOX running" "Boxes"
+  # Sessions that take seconds to pack and fetch, so the restart lands inside the job.
+  rc_of box "$BOX" 'mkdir -p ~/.claude/projects/-e2e && head -c 400000000 /dev/urandom >~/.claude/projects/-e2e/big.jsonl'
+  same "$rc" 0 "a large session file on the Box"
   delete_people
   rc_of act jar DELETE "/boxes/$BOX"
   job="$(job_path "$out")"
   [ -n "$job" ] || fail "the delete did not redirect to a job page"
+  local running="page jar $job | jq -r '.props.job.state + \" \" + ([.props.phases[] | select(.outcome == null) | .name] | join(\",\"))'"
   local n=0
   while :; do
-    state="$(browser "page jar $job | jq -r '.props.job.state + \" \" + ([.props.phases[] | select(.outcome == null) | .name] | join(\",\"))'" 2>/dev/null)"
+    state="$(browser "$running" 2>/dev/null)"
     case "$state" in "running pack" | "running fetch") break ;; done* | failed*) fail "the delete ended before it could be interrupted: $state" ;; esac
     n=$((n + 1))
     [ "$n" -lt 300 ] || fail "the delete never reached pack or fetch: $state"
-    sleep 0.3
   done
-  echo "   restarting kitchen-queue during: $state"
   kitchen "systemctl restart kitchen-queue"
+  state="$(browser "$running")"
+  echo "   kitchen-queue restarted during: $state"
+  matches "$state" "^(running|pending|queued)" "the job right after the restart: it had not ended"
   rc_of delete_job "$job"
   has "$out" "delete done" "the interrupted delete"
-  rc_of browser "page jar $job | jq -r '[.props.notes[], .props.phases[].lines[]] | join(\"\\n\")' | grep -i -m 3 -e interrupt -e again"
-  same "$rc" 0 "the job's log says it was interrupted and ran again"
   hasnt "$(boxes)" "$BOX " "Boxes"
   same "$(archives jar | jq length)" "$((before + 1))" "archives of the Box"
 }

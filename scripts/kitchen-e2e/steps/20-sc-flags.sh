@@ -22,12 +22,15 @@ sc17a() {
   has "$out" opened "/dev/kvm in k1"
   rc_of client "sc incus info k1 --show-log | grep -c 'Starting container\\|lxc_start.*Started' || true"
   echo "start lines in the log: $out"
+  # The Debian package gives root the ids 1000000 to 1001000000, which is the range the host's Incus gave this
+  # Machine: a nested container asks for ids past its end and does not start. A smaller range fits.
   # A small image, for a slow link. incus launch reads a configuration from a stdin that is no terminal. `incus admin init --auto` finds no free subnet inside a Machine, so the bridge's address is named, as
   # scripts/kitchen-setup.sh does on a box.
   rc_of client "sc incus exec k1 -- sh -c '
     export DEBIAN_FRONTEND=noninteractive
     cloud-init status --wait >/dev/null 2>&1
     command -v incus >/dev/null || { apt-get update -q >/dev/null && apt-get install -y -q incus >/dev/null 2>&1; } || exit 1
+    grep -q \"^root:1000000:65536\$\" /etc/subuid || { sed -i \"s/^root:.*/root:1000000:65536/\" /etc/subuid /etc/subgid; systemctl restart incus; }
     incus profile device get default root pool >/dev/null 2>&1 || printf \"%s\\n\" \\
       \"networks: [{name: incusbr0, type: bridge, config: {ipv4.address: 172.29.0.1/24, ipv4.nat: \\\"true\\\", ipv6.address: none}}]\" \\
       \"storage_pools: [{name: default, driver: dir}]\" \\

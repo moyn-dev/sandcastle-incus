@@ -78,7 +78,7 @@ launch_refusals() {
   signin_kitchen >/dev/null
   rc_of browser "post jar /$GITHUB_ORG/kitchen/issues/99"
   matches "$out" "^30[23] $K/$GITHUB_ORG/kitchen/issues/99\$" "the launch of an issue that does not exist"
-  rc_of browser "page jar /$GITHUB_ORG/kitchen/issues/99 | jq -r '.props.refusal // .props.target.refusal // empty'"
+  rc_of browser "page jar /$GITHUB_ORG/kitchen/issues/99 | jq -r '.props.refusal // empty'"
   differs "$out" "" "the refusal on the page"
   rc_of browser "post jar /$GITHUB_ORG/kitchen/issues/8"
   same "$out" "303 $K/$GITHUB_ORG/kitchen/pull/8" "the launch of a number that is a pull request"
@@ -116,13 +116,16 @@ launch_box_files() {
 
 launch_again() {
   signin_kitchen >/dev/null
-  rc_of browser "post jar /$GITHUB_ORG/kitchen/issues/7; post jar /$GITHUB_ORG/kitchen/issues/7"
+  # A launch moves the person's GitHub token to the Box and signs the browser out of GitHub, so the second
+  # launch needs a sign-in of its own.
+  rc_of browser "post jar /$GITHUB_ORG/kitchen/issues/7; signin jar e2e-kitchen -d read=$GITHUB_ORG/kitchen -d issues=$GITHUB_ORG/kitchen#7 >/dev/null; post jar /$GITHUB_ORG/kitchen/issues/7"
   local first second
   first="$(job_path "$(sed -n 1p <<<"$out")")"
   second="$(job_path "$(sed -n 2p <<<"$out")")"
   [ -n "$first" ] || fail "the relaunch did not redirect to a job page"
   same "$second" "$first" "a second launch while the first is unfinished answers with its job"
   differs "$first" "$(cat "$E2E_STATE/job-issue")" "the relaunch is a new job"
+  signin_kitchen >/dev/null
   rc_of browser "job_end jar $first | jq -r '.props.phases[0].outcome'"
   same "$out" already "phase 1 of the relaunch"
   rc_of boxes

@@ -4,9 +4,9 @@
 
 targets_pages() {
   same "$(signin_kitchen)" 302 "the simulated sign-in"
-  rc_of browser "page jar /$GITHUB_ORG/kitchen/pull/8 | jq -c '{component, label: .props.target.label, branch: .props.target.branch}'"
+  rc_of browser "page jar /$GITHUB_ORG/kitchen/pull/8 | jq -c '{component, label: .props.target.label, branch: .props.branch}'"
   same "$out" "{\"component\":\"Launch/Show\",\"label\":\"$GITHUB_ORG/kitchen PR #8\",\"branch\":\"simulated/8\"}" "the pull request's page"
-  rc_of browser "code jar /$GITHUB_ORG/kitchen/pull/9; page jar /$GITHUB_ORG/kitchen/pull/9 | jq -r '.props.refusal // .props.target.refusal'"
+  rc_of browser "code jar /$GITHUB_ORG/kitchen/pull/9; page jar /$GITHUB_ORG/kitchen/pull/9 | jq -r .props.refusal"
   same "$(sed -n 1p <<<"$out")" 422 "a pull request from a fork"
   has "$out" fork "the refusal"
   rc_of browser "post jar /$GITHUB_ORG/kitchen/pull/9"
@@ -20,9 +20,9 @@ targets_redirects() {
   local org="$GITHUB_ORG"
   rc_of browser "answer jar /$org/kitchen/issues/8; answer jar /$org/kitchen/7; code jar /$org/kitchen/pull/99"
   same "$out" "302 $K/$org/kitchen/pull/8"$'\n'"308 $K/$org/kitchen/issues/7"$'\n'"404" "an issue link to a pull request, a bare number, a pull request that is none"
-  rc_of browser "answer jar '/go?url=https%3A%2F%2Fgithub.com%2F$org%2Fkitchen%2Fpull%2F8%2Ffiles'; answer jar '/go?url=$org%2Fkitchen%237'; answer jar '/go?url=%5Bx%5D(https%3A%2F%2Fgithub.com%2F$org%2Fkitchen)'; code jar '/go?url=hello'"
+  rc_of browser "answer jar '/go?url=https%3A%2F%2Fgithub.com%2F$org%2Fkitchen%2Fpull%2F8%2Ffiles'; answer jar '/go?url=$org%2Fkitchen%237'; answer jar '/go?url=%5Bx%5D(https%3A%2F%2Fgithub.com%2F$org%2Fkitchen)'; code jar '/go?url=hello%20world'"
   same "$out" "303 $K/$org/kitchen/pull/8"$'\n'"303 $K/$org/kitchen/issues/7"$'\n'"303 $K/$org/kitchen"$'\n'"400" "pasted links"
-  rc_of browser "page jar '/go?url=hello' | jq -c '{component, error: (.props.error != null)}'"
+  rc_of browser "page jar '/go?url=hello%20world' | jq -c '{component, error: (.props.error != null)}'"
   same "$out" '{"component":"Go/Show","error":true}' "the page of a link that is none"
   rc_of browser "code jar /not-the-org/kitchen; code jar /not-the-org/kitchen/pull/8; code jar /not-the-org/kitchen/7; code jar '/go?url=not-the-org%2Fkitchen'"
   same "$out" $'404\n404\n404\n404' "another organization"
@@ -67,8 +67,8 @@ secrets_page() {
   same "$(as admin admin)" 302 "the simulated sign-in of an admin"
   as reader read >/dev/null
   as stranger "" >/dev/null
-  rc_of browser "page jar-admin $secrets_path | jq -c '{component, secrets: [.props.secrets[] | {name, required, value}]}'"
-  same "$out" '{"component":"RepositorySecrets/Index","secrets":[{"name":"API_KEY","required":true,"value":null},{"name":"MIRROR_TOKEN","required":false,"value":null}]}' "the secrets page"
+  rc_of browser "page jar-admin $secrets_path | jq -c '{component, file: .props.file.state, asked: [.props.asked[] | {name, required, value}]}'"
+  same "$out" '{"component":"RepositorySecrets/Index","file":"read","asked":[{"name":"API_KEY","required":true,"value":null},{"name":"MIRROR_TOKEN","required":false,"value":null}]}' "the secrets page"
   rc_of browser "code jar-reader $secrets_path; code jar-stranger $secrets_path; code jar-admin /not-the-org/kitchen/secrets; post jar-reader $secrets_path -d name=API_KEY -d value=x"
   same "$out" $'403\n404\n404\n403 ' "who may see and set secrets"
 }
@@ -96,7 +96,7 @@ secrets_set() {
   as admin admin >/dev/null
   rc_of browser "post jar-admin $secrets_path -d name=API_KEY --data-urlencode value=$value"
   matches "$out" "^30[23] $K$secrets_path\$" "setting a value"
-  rc_of browser "page jar-admin $secrets_path | tee secrets.json | jq -r '.props.secrets[] | select(.name == \"API_KEY\") | .value.set_by // .set_by'; grep -c $value secrets.json || true"
+  rc_of browser "page jar-admin $secrets_path | tee secrets.json | jq -r '.props.asked[] | select(.name == \"API_KEY\") | .value.set_by'; grep -c $value secrets.json || true"
   same "$out" $'e2e-admin\n0' "who set it, and the value on the page"
   as reader read >/dev/null
   rc_of browser "post jar-reader /$GITHUB_ORG/kitchen/issues/7"
@@ -120,7 +120,7 @@ secrets_reserved() {
   while IFS='|' read -r asks words; do
     asks="$(printf '%b' "$asks")"
     as admin admin "$asks" >/dev/null
-    rc_of browser "page jar-admin $secrets_path | jq -r '.props.state, (.props | tostring)'"
+    rc_of browser "page jar-admin $secrets_path | jq -r '.props.file.state, .props.file.reason'"
     same "$(sed -n 1p <<<"$out")" invalid "the page's state"
     has "$out" "$words" "the page"
     rc_of browser "post jar-admin /$GITHUB_ORG/kitchen/issues/7"
@@ -141,7 +141,7 @@ secrets_remove() {
   as admin admin >/dev/null
   rc_of browser "post jar-admin $secrets_path/API_KEY -d _method=DELETE"
   matches "$out" "^30[23] $K$secrets_path\$" "removing a value"
-  rc_of browser "page jar-admin $secrets_path | jq -c '.props.secrets[] | select(.name == \"API_KEY\") | .value'"
+  rc_of browser "page jar-admin $secrets_path | jq -c '.props.asked[] | select(.name == \"API_KEY\") | .value'"
   same "$out" null "API_KEY after the removal"
   rc_of client "sc delete boxes:e2e-reader-kitchen-7 --yes"
   same "$rc" 0 "sc delete e2e-reader-kitchen-7"
