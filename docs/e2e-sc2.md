@@ -3606,3 +3606,44 @@ Known limit, to check in 18e: `sc` on the Kitchen's Machine reaches the host's
 Incus API at `https://<tenant gateway>:<host port>` from the tenant bridge. If
 the host's firewall does not admit that, pass `--incus-address` with an address
 that the Machine can reach, and record it here.
+
+---
+
+## The Kitchen's runner: `scripts/kitchen-e2e.sh`
+
+The Kitchen's phases (17 and later) are scripted. The runner needs no Tailscale key, no Cloudflare token and no
+GitHub credential: it builds one VM on this computer's own Incus, installs Sandcastle in it with simulated
+GitHub and `--ingress none`, and runs the steps there. `scripts/kitchen-e2e/README.md` says where things run,
+what stands in for the tailnet and the public edge, and what `up` changes on the computer.
+
+```bash
+scripts/kitchen-e2e.sh up          # once: the VM, the nested Incus, the client, the toolchains, the builds
+scripts/kitchen-e2e.sh run         # every step; exit 1 on any FAIL
+scripts/kitchen-e2e.sh run 18 mock # the steps whose id starts with 18 or mock
+scripts/kitchen-e2e.sh list        # the steps
+scripts/kitchen-e2e.sh down        # remove the VM and its Incus project
+```
+
+`mise run kitchen:e2e` is `up` then `run`. Each step prints `ok <id> <name>`, `FAIL <id> <name>` with the end
+of its log, or `SKIP <id> <name>: <reason>`. The logs of a run are in `logs/kitchen-e2e/<UTC time>/`, with
+`results.md`, the table below.
+
+A step's id names the phase it runs:
+
+| Steps | Phase |
+|---|---|
+| `s1` to `s5` | the install the others stand on: `sc-adm install`, two logins, a Shared Tenant, a Machine |
+| `17a` to `17f` | Phase 17, what the Kitchen needs from `sc` |
+| `18a` to `18q` | Phase 18, `sc-adm kitchen deploy` |
+| `8f-*` | Phase 8f, the Box image, built with the real pinned tools |
+| `web-edge`, `launch-*` | launch a Box for an issue, simulated GitHub |
+| `pages-*` | the Box list, jobs and launch log |
+| `targets-*`, `secrets-*`, `terminal-*`, `sessions-*` | pull request and repository targets, repository secrets, the terminal, live sessions |
+| `delete-*` | stop and delete a Box and keep its archive |
+| `cleanup-*` | Cleanup of idle Boxes |
+| `mock-*` | the same launch to its end against `kitchen-mock`: GitHub's web flow, `git push`, token renewal, pull request and repository Boxes, the brain summary |
+| `ct-*` | `sc connect <target>` |
+| `app-*` | the Kitchen's own GitHub App |
+
+What the runner cannot run is a `SKIP` with the missing credential: a Machine Tunnel and Public DNS Zone
+hostnames (a Cloudflare token), anything over a tailnet (a Tailscale key), a real GitHub App in a browser.
