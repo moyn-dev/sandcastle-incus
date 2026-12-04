@@ -1,0 +1,82 @@
+# CONTEXT — Kitchen
+
+Glossary for the **Kitchen**: the Sandcastle feature that gives a person a ready
+place to work on one GitHub repository, issue or pull request. Domain terms only,
+no implementation detail. See the parent `../CONTEXT.md` for Sandcastle-wide
+vocabulary (Machine, Project, Shared Tenant, Base image, Machine Tunnel).
+
+The Kitchen replaces the separate `moyn-dev/kitchen-setup` tool and service.
+
+## Kitchen
+
+An optional part of a Sandcastle install, deployed by the operator. It is a web
+service where a person signs in with GitHub, launches a Box for a Launch Target,
+and reaches it. An install without a Kitchen behaves exactly as before.
+
+_Avoid_: kitchen-setup (the predecessor's name), "the service".
+
+## Box
+
+A Machine launched by the Kitchen for one Launch Target, in a Launch Project. It
+holds a checkout of the repository on the right branch, the repository's tools,
+the agent tools, and the launcher's GitHub access. A Box belongs to the person
+who launched it, the **launcher**; everyone who can read the repository on GitHub
+can see and reach it.
+
+A Machine created with `sc create` is not a Box, even inside a Launch Project.
+
+_Avoid_: machine (when the launched, prepared thing is meant), workspace.
+
+## Launch Target
+
+What a Box is for: a repository, an issue of it, or a pull request of it. The
+target decides the Box's name and its branch: the default branch for a
+repository, the issue's branch for an issue, the head branch for a pull request.
+A pull request from a fork is not a valid target.
+
+## Launch
+
+The act of making a Box for a Launch Target: create the Machine, hand it the
+launcher's GitHub access and the repository's granted secrets, check out the
+branch, run the repository's setup, and start the agent tools. Launching a
+target whose Box already exists brings that Box up to date instead of making a
+second one.
+
+## Launch Project
+
+A Project of a Shared Tenant that the operator has designated for Boxes, mapped
+to one GitHub organization. Boxes are never created in a person's own default
+Project. An install starts with one Launch Project.
+
+## Repository secret
+
+A named value a repository's Boxes need, such as an API key. The repository
+declares the names it asks for; a person with admin rights on the repository
+enters the values in the Kitchen, which keeps them and hands them to that
+repository's Boxes at Launch. A required secret with no value stops the Launch.
+
+## Kitchen admin
+
+A person the operator names when deploying the Kitchen. Kitchen admins change
+settings that apply to every Box, such as whether idle Boxes are cleaned up.
+Rights over one repository's secrets come from GitHub and need no Kitchen admin.
+
+## Cleanup
+
+The Kitchen's care for Boxes nobody uses: a Box idle for long enough is stopped,
+and a stopped Box whose work is all pushed is archived and deleted after a
+further wait, sooner when its issue or pull request is closed. A Box with
+unpushed work is never deleted.
+
+## Archive
+
+What is kept of a deleted Box: the agent sessions that ran on it, for a limited
+time. Readable by everyone who can read the repository.
+
+## Launcher access
+
+Who may launch and who may see a Box is decided by GitHub, not by Sandcastle's
+allowlist: a person must be an active member of the Launch Project's GitHub
+organization, and must be able to read the repository. A launcher does not need
+to be a Sandcastle user. One who is, and is a member of the Shared Tenant, also
+reaches the Box with their own SSH key.
