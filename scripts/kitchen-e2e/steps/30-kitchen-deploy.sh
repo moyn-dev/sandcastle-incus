@@ -13,6 +13,26 @@ deploy() { # <admins> [extra flags…]
   shift
   vmsh "sc-adm kitchen deploy $(deploy_flags) --admins $admins --simulate-github-token $KITCHEN_SIM_TOKEN $* </dev/null"
 }
+# kitchen_mode simulated|mock: deploy the Kitchen for the steps that follow, when it is in the other mode.
+kitchen_mode() {
+  local now=mock
+  kitchen "grep -q '^KITCHEN_SIMULATE_GITHUB_TOKEN=' /etc/kitchen/env" && now=simulated
+  [ "$now" != "$1" ] || return 0
+  if [ "$1" = simulated ]; then
+    deploy "$OPERATOR" --no-publish >/dev/null
+  else
+    vmsh "umask 077; printf '%s' kitchenmock-secret >/root/kitchen-e2e-client-secret
+      printf '%s\n' 'KITCHEN_PROXY_URL=http://$MOCK_HOST:3000' 'KITCHEN_PROXY_API_KEY=e2e-proxy-key' >/root/kitchen-e2e.env"
+    vmsh "sc-adm kitchen deploy $(deploy_flags) --admins alice --no-publish --github-client-id Iv1.kitchenmock --github-client-secret-file /root/kitchen-e2e-client-secret --github-url https://$MOCK_HOST --env-file /root/kitchen-e2e.env </dev/null" >/dev/null
+  fi
+  local n=0
+  until [ "$(healthz "$KITCHEN_HOST")" = 200 ]; do
+    n=$((n + 1))
+    [ "$n" -lt 30 ] || fail "the Kitchen did not come back after the deploy"
+    sleep 1
+  done
+}
+
 web_started() { kitchen "systemctl show -p ActiveEnterTimestamp --value kitchen-web"; }
 key_sums() { kitchen "sha256sum /etc/kitchen/app.key /var/lib/kitchen/.config/sandcastle/incus/client.crt | cut -d' ' -f1 | tr '\n' ' '"; }
 fingerprint_of() { sed -n 's/^Credential: certificate \([0-9a-f]\{12\}\).*/\1/p' <<<"$1" | head -1; }

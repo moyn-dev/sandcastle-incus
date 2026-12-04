@@ -9,7 +9,7 @@ box_task() { # <task> [arguments…]
   shift
   client "cd $CLIENT_SRC && export MISE_DISABLE_TOOLS=node,npm,starship MISE_YES=1 SANDCASTLE_PROJECT=boxes && mise trust -q && mise run $task -- $*"
 }
-box_builds() { client "SANDCASTLE_PROJECT=boxes sc incus image alias list --format csv --columns a | grep -E '^kitchen-box-[0-9]{8}-[0-9]{6}\$' | sort"; }
+box_builds() { client "SANDCASTLE_PROJECT=boxes sc incus image alias list --format csv --columns a | { grep -E '^kitchen-box-[0-9]{8}-[0-9]{6}\$' || true; } | sort"; }
 
 box_build() {
   vmsh "incus project show $KT_BOXES >/dev/null 2>&1" || fail "the Launch Project $KT_BOXES does not exist; run the step 18a first"

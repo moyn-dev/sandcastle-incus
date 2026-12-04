@@ -27,6 +27,9 @@ KT_BOXES="$PREFIX-$TENANT-boxes"
 # The Kitchen's Machine Private Hostname: with --no-publish it is the one name the tenant's Machines resolve and
 # trust (the Machine's own Caddy serves it with a Tenant CA leaf), so a Box reaches APP_URL.
 KITCHEN_HOST=kitchen.services.$TENANT
+K="https://$KITCHEN_HOST"
+# kitchen-mock's Machine Private Hostname: every Machine and Box of the tenant resolves and trusts it.
+MOCK_HOST=github.default.$TENANT
 GITHUB_ORG=acme
 SRC=/root/src/sandcastle-incus
 CLIENT_SRC=/srv/sandcastle-incus
@@ -80,6 +83,23 @@ kitchen() {
 kitchen_sc() {
   kitchen "cd /var/lib/kitchen && sudo -u kitchen -H sc $1"
 }
+
+# The browser: a Machine in the tenant's default project. It resolves the tenant's names and trusts the Tenant
+# CA, as a person's computer on the tenant's network does. web.sh there has the helpers of steps/web.sh.
+browser() {
+  printf '+ browser$ %s\n' "$1" >&9
+  incus exec "local:$E2E_VM" --project "$E2E_PROJECT" -- incus exec --project "$KT_INFRA-default" browser -- bash -c "set -o pipefail; . /root/e2e/web.sh; $1"
+}
+# The mock GitHub, model provider and brain: kitchen-mock on the Machine `github` of the default project.
+mock() {
+  printf '+ mock$ %s\n' "$1" >&9
+  incus exec "local:$E2E_VM" --project "$E2E_PROJECT" -- incus exec --project "$KT_INFRA-default" github -- bash -c "set -o pipefail; $1"
+}
+# A Box, by its Machine name, as the operator on the client.
+box() { # <machine> <command>
+  client "sc connect -q boxes:$1 -- $(printf '%q' "$2")"
+}
+boxes() { client "SANDCASTLE_PROJECT=boxes sc ls --json | jq -r '.machines[]? | \"\(.name) \(.state)\"'"; }
 
 # warm_image <incus project> <alias on images:>: put the image into the project as the admin, from another project
 # of the nested Incus when one holds it. A create with a member's restricted certificate downloads the image

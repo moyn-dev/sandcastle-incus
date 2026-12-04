@@ -182,13 +182,16 @@ push_src() {
     chown -R $OPERATOR: $CLIENT_SRC'"
 }
 
-# kitchen-mock is on a checkout that has the mocks slice. It answers as GitHub, as the model provider and as the
-# brain (internal/e2e/kitchenmock/README.md), and is not part of the release.
+# kitchen-mock and the terminal probe are on a checkout that has their slices, and are not part of the release.
+# kitchen-mock answers as GitHub, as the model provider and as the brain (internal/e2e/kitchenmock/README.md).
 build_mock() {
-  [ -d "$checkout/cmd/kitchen-mock" ] || { log "this checkout has no cmd/kitchen-mock; the steps that need it will say so"; return 0; }
-  log "build kitchen-mock and push it to the VM"
-  (cd "$checkout" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$root/bin/linux-amd64/kitchen-mock" ./cmd/kitchen-mock)
-  incus file push -q --mode 0755 "$root/bin/linux-amd64/kitchen-mock" "local:$E2E_VM/usr/local/bin/kitchen-mock" --project "$E2E_PROJECT"
+  local tool
+  for tool in cmd/kitchen-mock internal/e2e/kitchenterminal; do
+    [ -d "$checkout/$tool" ] || { log "this checkout has no $tool; the steps that need it will say so"; continue; }
+    log "build ${tool##*/} and push it to the VM"
+    (cd "$checkout" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$root/bin/linux-amd64/${tool##*/}" "./$tool")
+    incus file push -q --mode 0755 "$root/bin/linux-amd64/${tool##*/}" "local:$E2E_VM/usr/local/bin/${tool##*/}" --project "$E2E_PROJECT"
+  done
 }
 
 build_sc() {
