@@ -8133,3 +8133,16 @@ The runner takes a checkout to a verdict with no Tailscale key, no Cloudflare to
   Machine is the image's udev rule, `incus admin init --auto` finds no subnet, and the Debian package's id range
   for root does not fit inside a Machine), 17f (`sc delete` takes one machine), 18f and 18o (`sc` has no
   `--project` flag; `sc-adm kitchen destroy` asks only on a terminal).
+
+## 2026-12-05 — a stop of the queue worker signals the worker alone (#256, #265, found by the e2e)
+
+`systemctl restart kitchen-queue` during a delete ended the job `failed` in its phase `pack`. systemd's default
+sends the stop signal to every process of the unit, so the `sc connect` the job was running died while the
+worker waited for the job to finish. The Box stayed and no archive was lost, but the delete did not finish, and
+`sc-adm kitchen deploy` and `sc-adm update` restart that unit.
+
+- **`KillMode=mixed` on `kitchen-queue.service`.** The stop signal goes to the worker, which finishes its job;
+  what the job started is killed only when the stop timeout (30 seconds) runs out. A job that needs longer is
+  then cut, and the second try the jobs already have picks it up.
+- The web server's unit keeps the default: a restart must end the terminals' `sc connect` with it.
+- Alternative: make `sc` ignore the signal. Rejected: the unit is where a stop's reach is said.

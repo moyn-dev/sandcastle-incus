@@ -362,8 +362,12 @@ func kitchenWebUnit() string {
 	return kitchenServiceUnit("Sandcastle Kitchen (web server)", KitchenBinaryPath)
 }
 
+// A stop signals the worker alone. It finishes its job within the stop
+// timeout, and the `sc` a job runs lives until then. With systemd's default
+// the `sc` died with the signal and a delete or launch in progress failed.
 func kitchenQueueUnit() string {
-	return kitchenServiceUnit("Sandcastle Kitchen (queue worker)", KitchenBinaryPath+" queue:work")
+	unit := kitchenServiceUnit("Sandcastle Kitchen (queue worker)", KitchenBinaryPath+" queue:work")
+	return strings.Replace(unit, "TimeoutStopSec=30\n", "TimeoutStopSec=30\nKillMode=mixed\n", 1)
 }
 
 // The framework's scheduler is `schedule:run` once a minute; a timer stands in

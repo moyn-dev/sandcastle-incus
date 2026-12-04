@@ -12,15 +12,15 @@ pages_people() {
 
 pages_toast() {
   pages_people
-  rc_of browser "post jar-e2e-kitchen /$GITHUB_ORG/kitchen/issues/7"
+  # One command: the relaunch of a Box that exists ends within seconds, and the launch signs the browser out.
+  local again="signin jar-e2e-kitchen e2e-kitchen -d read=$GITHUB_ORG/kitchen -d issues=$GITHUB_ORG/kitchen#7 >/dev/null"
+  rc_of browser "post jar-e2e-kitchen /$GITHUB_ORG/kitchen/issues/7; $again; page jar-e2e-kitchen /boxes | jq -c '.props.job_toast | {id, state}'; curl -sS -b jar-e2e-kitchen -H 'Accept: application/json' $K/jobs/\$(page jar-e2e-kitchen /jobs | jq '[.props.running[]?.id, .props.past[]?.id] | max')/state | jq -r .state"
   local job
-  job="$(job_path "$out")"
+  job="$(job_path "$(sed -n 1p <<<"$out")")"
   [ -n "$job" ] || fail "the launch did not redirect to a job page"
   echo "$job" >"$E2E_STATE/job-pages"
-  pages_people
-  rc_of browser "page jar-e2e-kitchen /boxes | jq -c '.props.job_toast | {id, state}'; curl -sS -b jar-e2e-kitchen -H 'Accept: application/json' $K$job/state | jq -r .state"
-  matches "$(sed -n 1p <<<"$out")" "^\{\"id\":${job##*/},\"state\":\"(queued|running)\"\}$" "the toast while the job runs"
-  matches "$(sed -n 2p <<<"$out")" "^(queued|running)$" "the job's state as JSON"
+  matches "$(sed -n 2p <<<"$out")" "^\{\"id\":${job##*/},\"state\":\"(queued|running|failed)\"\}$" "the toast of the job just started"
+  matches "$(sed -n 3p <<<"$out")" "^(queued|running|failed)$" "the job's state as JSON"
   rc_of browser "n=0; until s=\$(curl -sS -b jar-e2e-kitchen -H 'Accept: application/json' $K$job/state | jq -r .state); [ \"\$s\" = done ] || [ \"\$s\" = failed ]; do n=\$((n+1)); [ \$n -lt 100 ] || break; sleep 3; done; echo \$s
     page jar-e2e-kitchen /boxes | jq -c '.props.job_toast.state'; page jar-e2e-kitchen /boxes | jq -c '.props.job_toast'"
   same "$(sed -n 1p <<<"$out")" failed "the job's end, with simulated GitHub"

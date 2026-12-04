@@ -632,6 +632,9 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 			}
 		}
 	}
+	if !strings.Contains(kitchenQueueUnit(), "\nKillMode=mixed\n") || strings.Contains(kitchenWebUnit(), "KillMode") {
+		t.Errorf("a stop must signal the queue worker alone, and the web server with what it started:\n%s", kitchenQueueUnit())
+	}
 	if !strings.Contains(kitchenQueueUnit(), "ExecStart=/usr/local/bin/kitchen queue:work\n") ||
 		!strings.Contains(kitchenSchedulerUnit(), "ExecStart=/usr/local/bin/kitchen schedule:run\n") {
 		t.Error("the queue worker and the scheduler run the framework's commands")
