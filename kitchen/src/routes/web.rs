@@ -1,7 +1,10 @@
 use laravel::http::middleware::{PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
-use crate::http::handlers::{github_sign_in, home, jobs, launch, sign_out, simulated_sign_in};
+use crate::http::handlers::{
+    archive_downloads, archive_sessions, archives, box_stops, boxes, github_sign_in, home, jobs, launch, sign_out,
+    simulated_sign_in,
+};
 
 pub fn routes(route: &mut Router) {
     route.get("/", home::show);
@@ -11,6 +14,13 @@ pub fn routes(route: &mut Router) {
     route.post("/sign-out", sign_out::store);
 
     route.get("/jobs/{job}", jobs::show);
+
+    route.delete("/boxes/{machine}", boxes::destroy);
+    route.post("/boxes/{machine}/stop", box_stops::store);
+    route.get("/archives/{archive}", archives::show);
+    route.get("/archives/{archive}/download", archive_downloads::show);
+    route.get("/archives/{archive}/sessions/{session}", archive_sessions::show);
+
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);
 

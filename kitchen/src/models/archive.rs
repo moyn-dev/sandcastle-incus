@@ -1,0 +1,55 @@
+use laravel::model::model;
+use laravel::time::Timestamp;
+
+use crate::actions::github::Repository;
+use crate::actions::launch::LaunchTarget;
+
+/// What is kept of a deleted Box: its agent sessions as a `.tar.zst` in the Kitchen's storage,
+/// with a copy of the Box's record, which goes with the Box.
+///
+/// A row is written only for an archive that was verified. Until its Box is deleted,
+/// `deleted_at` is `None` and the archive is not shown: a delete that failed after archiving
+/// leaves it for the next delete of the same Box.
+#[model]
+pub struct Archive {
+    pub id: u64,
+    /// The file's name under `archives/` in the Kitchen's storage.
+    pub file: String,
+    pub machine: String,
+    /// The Box's launcher.
+    pub user_id: u64,
+    pub owner: String,
+    pub repo: String,
+    pub kind: String,
+    pub number: Option<u64>,
+    pub branch: String,
+    pub title: Option<String>,
+    pub launched_at: Timestamp,
+    /// The size of the compressed file.
+    pub bytes: u64,
+    /// The tar the Box wrote, as the Box named it and the Kitchen checked it.
+    pub tar_sha256: String,
+    pub tar_bytes: u64,
+    pub deleted_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl Archive {
+    /// Where the file is in the Kitchen's storage.
+    pub fn path(&self) -> String {
+        Self::path_of(&self.file)
+    }
+
+    pub fn path_of(file: &str) -> String {
+        format!("archives/{file}")
+    }
+
+    pub fn repository(&self) -> laravel::Result<Repository> {
+        Ok(format!("{}/{}", self.owner, self.repo).parse()?)
+    }
+
+    pub fn target(&self) -> laravel::Result<LaunchTarget> {
+        Ok(LaunchTarget::from_words(self.repository()?, &self.kind, self.number)?)
+    }
+}

@@ -1,4 +1,9 @@
+pub mod archive_downloads;
+pub mod archive_sessions;
+pub mod archives;
 pub mod box_github_token;
+pub mod box_stops;
+pub mod boxes;
 pub mod github_sign_in;
 pub mod healthz;
 pub mod home;

@@ -29,6 +29,9 @@ pub struct BoxRecord {
     pub last_launch: Option<LaunchResult>,
     /// When a pairing link was last given out.
     pub paired_at: Option<Timestamp>,
+    /// What the last stop through the Kitchen found on the Box.
+    pub work: Option<Work>,
+    pub work_checked_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -40,12 +43,27 @@ pub enum LaunchResult {
     Failed,
 }
 
+/// Whether every clone on a Box has its commits pushed and its trees clean. Anything git could
+/// not answer counts as not pushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Work {
+    Clean,
+    NotPushed,
+}
+
 impl BoxRecord {
     /// What the Box is for. A record only ever holds a target that was valid when it was written.
     pub fn target(&self) -> laravel::Result<LaunchTarget> {
         let repository: Repository = format!("{}/{}", self.owner, self.repo).parse()?;
 
         Ok(LaunchTarget::from_words(repository, &self.kind, self.number)?)
+    }
+
+    /// The work note, if it was taken since the last launch: a launch may have brought new work.
+    pub fn work_since_launch(&self) -> Option<Work> {
+        self.work
+            .filter(|_| self.work_checked_at.is_some_and(|at| at >= self.launched_at))
     }
 
     pub fn name(&self) -> laravel::Result<BoxName> {

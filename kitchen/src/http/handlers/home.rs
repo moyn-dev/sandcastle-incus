@@ -1,22 +1,25 @@
 use laravel::auth::Auth;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::sc::{self, Machine, MachineState};
+use crate::actions::{archives, github};
 use crate::config::github::GitHub;
+use crate::http::handlers::archives::summary;
 use crate::http::handlers::launch::{job_summary, target_props};
 use crate::models::{BoxRecord, Job, User};
 
 /// The home page, and where a guest is sent to sign in. A signed-in person sees their Boxes.
 #[laravel::auth::page(login)]
-pub async fn show(auth: Auth<User>, github: Section<GitHub>) -> laravel::Result<Page> {
-    let (boxes, sandcastle_error) = match auth.user().await? {
+pub async fn show(auth: Auth<User>, session: Session, github: Section<GitHub>) -> laravel::Result<Page> {
+    let (boxes, sandcastle_error, deleted) = match auth.user().await? {
         Some(user) => {
             let (boxes, error) = boxes_of(&user).await?;
-            (Some(boxes), error)
+            (Some(boxes), error, Some(deleted_boxes(&session, &user).await?))
         }
-        None => (None, None),
+        None => (None, None, None),
     };
 
     Ok(inertia::render(
@@ -27,6 +30,7 @@ pub async fn show(auth: Auth<User>, github: Section<GitHub>) -> laravel::Result<
             simulated => github.simulate_token.is_some(),
             boxes => boxes,
             sandcastle_error => sandcastle_error,
+            deleted => deleted,
         },
     ))
 }
@@ -68,6 +72,7 @@ async fn boxes_of(user: &User) -> laravel::Result<(Vec<Value>, Option<String>)> 
             "state": state(machines.as_deref(), &record.machine),
             "launched_at": record.launched_at.to_string(),
             "last_launch": record.last_launch,
+            "work": record.work_since_launch(),
             "job": job.map(job_summary),
         }));
     }
@@ -84,4 +89,16 @@ fn state(machines: Option<&[Machine]>, name: &str) -> &'static str {
         Some(_) => "stopped",
         None => "absent",
     }
+}
+
+/// The deleted Boxes whose archives the person may read. Without a token the home page does not
+/// send them through GitHub; another page that needs it does.
+async fn deleted_boxes(session: &Session, user: &User) -> laravel::Result<Vec<Value>> {
+    let token = github::token(session, user).ok();
+    let mut shown = Vec::new();
+    for archive in archives::readable_by(user, token.as_ref()).await? {
+        shown.push(summary(&archive).await?);
+    }
+
+    Ok(shown)
 }
