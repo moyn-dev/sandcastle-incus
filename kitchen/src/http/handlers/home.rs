@@ -72,7 +72,7 @@ async fn boxes_of(user: &User) -> laravel::Result<(Vec<Value>, Option<String>)> 
             "state": state(machines.as_deref(), &record.machine),
             "launched_at": record.launched_at.to_string(),
             "last_launch": record.last_launch,
-            "work": record.work,
+            "work": record.work_since_launch(),
             "job": job.map(job_summary),
         }));
     }
@@ -91,33 +91,13 @@ fn state(machines: Option<&[Machine]>, name: &str) -> &'static str {
     }
 }
 
-/// The deleted Boxes whose archives the person may read: their own, and, while the Kitchen holds
-/// their GitHub token, those of repositories they can read. Without a token the home page does
-/// not send them through GitHub; another page that needs it does.
+/// The deleted Boxes whose archives the person may read. Without a token the home page does not
+/// send them through GitHub; another page that needs it does.
 async fn deleted_boxes(session: &Session, user: &User) -> laravel::Result<Vec<Value>> {
     let token = github::token(session, user).ok();
-    let mut readable: Vec<(String, bool)> = Vec::new();
     let mut shown = Vec::new();
-    for archive in archives::deleted().await? {
-        let visible = if archive.user_id == user.id {
-            true
-        } else if let Some(token) = &token {
-            let repository = archive.repository()?;
-            let key = repository.to_string().to_lowercase();
-            match readable.iter().find(|(name, _)| *name == key) {
-                Some((_, can)) => *can,
-                None => {
-                    let can = github::can_read(token, &repository).await?;
-                    readable.push((key, can));
-                    can
-                }
-            }
-        } else {
-            false
-        };
-        if visible {
-            shown.push(summary(&archive).await?);
-        }
+    for archive in archives::readable_by(user, token.as_ref()).await? {
+        shown.push(summary(&archive).await?);
     }
 
     Ok(shown)

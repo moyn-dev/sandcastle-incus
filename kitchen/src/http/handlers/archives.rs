@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use crate::actions::archives;
 use crate::actions::boxes;
 use crate::actions::transcript;
-use crate::config::archives::Archives;
 use crate::http::handlers::launch::target_props;
 use crate::models::{Archive, User};
 
@@ -56,7 +55,7 @@ pub async fn readable(session: &Session, user: &User, id: u64) -> laravel::Resul
 /// An archive as the pages show it.
 pub async fn summary(archive: &Archive) -> laravel::Result<Value> {
     let launcher = User::find(archive.user_id).await?.map(|user| user.login);
-    let keep_days = laravel::config().section::<Archives>().keep_days;
+    let keep_days = archives::keep_days();
 
     Ok(json!({
         "id": archive.id,

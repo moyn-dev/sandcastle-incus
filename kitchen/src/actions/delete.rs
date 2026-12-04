@@ -41,16 +41,18 @@ fi
 set --
 for p in .claude/projects .codex/sessions; do [ -e "$p" ] && set -- "$@" "$p"; done
 rm -f "$out"
-tar -c -f "$out" "$@" -C "$t" .t3
+# A transcript appended to while tar reads it makes tar exit 1; the archive is still whole.
+tar -c -f "$out" "$@" -C "$t" .t3 || [ $? -eq 1 ]
 printf '%s %s\n' "$(sha256sum < "$out" | cut -d ' ' -f 1)" "$(wc -c < "$out")"
 "#;
 
 /// How often the tar is fetched before the delete gives up on it.
 const FETCH_TRIES: u32 = 3;
 
-/// zstd's level. JSON lines compress well at any level; a higher one costs minutes of the queue
-/// worker on a large archive.
-const LEVEL: i32 = 9;
+/// zstd's level. JSON lines compress well at any level. The process's output is not held back
+/// while the Kitchen compresses, so the level must keep up with the connection, or the backlog
+/// grows in the worker's memory.
+const LEVEL: i32 = 3;
 
 /// How often the job asks a Box that was just started whether it answers.
 const ANSWER_TRIES: u32 = 30;
@@ -170,7 +172,7 @@ async fn delete(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
         None => {
             log.say("not on Sandcastle").await?;
             log.outcome(PhaseOutcome::Already);
-            return finish(&name, log).await;
+            return finish(job, &name, log).await;
         }
         Some(machine) if machine.state == MachineState::Running => {
             log.say("running").await?;
@@ -225,7 +227,7 @@ async fn delete(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
         .await?;
 
     log.begin(5, "keep").await?;
-    let file = format!("{name}-{}.tar.zst", job.created_at.strftime("%Y%m%d-%H%M%S"));
+    let file = archive_file(job);
     let kept = Archive::path_of(&file);
     storage::delete(&kept).await?;
     storage::move_to(&partial, &kept).await?;
@@ -253,11 +255,11 @@ async fn delete(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
         return stop("Sandcastle did not delete the Box. Its archive is kept; deleting again finishes the delete.");
     }
 
-    finish(&name, log).await
+    finish(job, &name, log).await
 }
 
 /// The Machine is gone: its newest archive is shown from now on, and the Box's record goes.
-async fn finish(name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
+async fn finish(job: &Job, name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
     let pending = Archive::query()
         .filter(Archive::machine.eq(name.as_str()) & Archive::deleted_at.is_null())
         .order_by(Archive::id.desc())
@@ -272,10 +274,17 @@ async fn finish(name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
             log.say(format!("deleted; its sessions are in archives/{}", archive.file))
                 .await?;
         }
-        None => {
-            log.say("deleted before its sessions were archived; they went with its Machine")
-                .await?;
-        }
+        None => match Archive::first_where(Archive::file.eq(archive_file(job))).await? {
+            // An earlier attempt of this job finished the archive and was stopped after that.
+            Some(archive) => {
+                log.say(format!("deleted; its sessions are in archives/{}", archive.file))
+                    .await?;
+            }
+            None => {
+                log.say("deleted before its sessions were archived; they went with its Machine")
+                    .await?;
+            }
+        },
     }
     BoxRecord::query()
         .filter(BoxRecord::machine.eq(name.as_str()))
@@ -283,6 +292,12 @@ async fn finish(name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
         .await?;
 
     Ok(())
+}
+
+/// The archive's name. Every attempt of one job gives the same, so a second attempt replaces
+/// what the first stored.
+fn archive_file(job: &Job) -> String {
+    format!("{}-{}.tar.zst", job.machine, job.created_at.strftime("%Y%m%d-%H%M%S"))
 }
 
 /// Where the archive is kept while it is fetched and verified. One delete runs per Box, so the

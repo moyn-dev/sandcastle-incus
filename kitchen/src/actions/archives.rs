@@ -11,9 +11,12 @@ use laravel::stream::StreamExt;
 use laravel::time::Timestamp;
 use tokio::runtime::Handle;
 
+use laravel::auth::social::Token;
+
+use crate::actions::github;
 use crate::actions::transcript::{self, Entry, Session};
 use crate::config::archives::Archives;
-use crate::models::{Archive, BoxRecord};
+use crate::models::{Archive, BoxRecord, User};
 
 /// Where Claude Code's transcripts are in an archive.
 const PROJECTS: &str = ".claude/projects/";
@@ -28,6 +31,37 @@ pub async fn deleted() -> laravel::Result<Vec<Archive>> {
         .order_by(Archive::deleted_at.desc())
         .get()
         .await
+}
+
+/// The deleted Boxes' archives a person may read: their own, and with a token, those of the
+/// repositories GitHub says they can read, asked once a repository. A GitHub that fails to answer
+/// hides the others' archives and fails nothing, so the home page stays up.
+pub async fn readable_by(user: &User, token: Option<&Token>) -> laravel::Result<Vec<Archive>> {
+    let mut answers: Vec<(String, bool)> = Vec::new();
+    let mut readable = Vec::new();
+    for archive in deleted().await? {
+        let visible = if archive.user_id == user.id {
+            true
+        } else if let Some(token) = token {
+            let repository = archive.repository()?;
+            let key = repository.to_string().to_lowercase();
+            match answers.iter().find(|(name, _)| *name == key) {
+                Some((_, can)) => *can,
+                None => {
+                    let can = github::can_read(token, &repository).await.unwrap_or(false);
+                    answers.push((key, can));
+                    can
+                }
+            }
+        } else {
+            false
+        };
+        if visible {
+            readable.push(archive);
+        }
+    }
+
+    Ok(readable)
 }
 
 /// A deleted Box's archive by its id. One whose Box is not deleted yet is not found.
@@ -120,8 +154,7 @@ pub async fn transcript(archive: &Archive, session: &Session) -> laravel::Result
 /// Removes the archives whose keep time is over, file and record. An archive whose Box was never
 /// deleted counts from when it was made.
 pub async fn expire() -> laravel::Result<u64> {
-    let days = laravel::config().section::<Archives>().keep_days;
-    let before = Timestamp::from(laravel::now()) - i64::try_from(days.saturating_mul(24)).unwrap_or(i64::MAX).hours();
+    let before = Timestamp::from(laravel::now()) - (keep_days() * 24).hours();
     let expired = Archive::query()
         .filter(Archive::deleted_at.lt(before) | (Archive::deleted_at.is_null() & Archive::created_at.lt(before)))
         .get()
@@ -134,7 +167,31 @@ pub async fn expire() -> laravel::Result<u64> {
         removed += 1;
     }
 
+    // A file without a record: a delete was stopped between storing the file and recording it.
+    let recorded: Vec<String> = Archive::query().pluck(Archive::file).await?;
+    let mut files = storage::all_files("archives")?;
+    while let Some(path) = files.next().await {
+        let path = path?;
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let modified = storage::last_modified(&path)
+            .await?
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(i64::MAX, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
+        if recorded.iter().any(|file| file == name) || modified >= before.as_second() {
+            continue;
+        }
+        storage::delete(&path).await?;
+        removed += 1;
+    }
+
     Ok(removed)
+}
+
+/// `KITCHEN_ARCHIVE_DAYS`, kept between a day and a hundred years: 0 would expire an archive in
+/// the middle of its delete.
+pub fn keep_days() -> i64 {
+    let days = laravel::config().section::<Archives>().keep_days;
+    i64::try_from(days).unwrap_or(i64::MAX).clamp(1, 36_500)
 }
 
 /// Runs `read` on the decompressed tar at `path` in the Kitchen's storage, off the async threads.

@@ -60,6 +60,12 @@ impl BoxRecord {
         Ok(LaunchTarget::from_words(repository, &self.kind, self.number)?)
     }
 
+    /// The work note, if it was taken since the last launch: a launch may have brought new work.
+    pub fn work_since_launch(&self) -> Option<Work> {
+        self.work
+            .filter(|_| self.work_checked_at.is_some_and(|at| at >= self.launched_at))
+    }
+
     pub fn name(&self) -> laravel::Result<BoxName> {
         Ok(self.machine.parse()?)
     }

@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 use app::actions::archives;
 use app::jobs::DeleteBox;
 use app::models::{Archive, BoxRecord, Job, JobKind, JobLine, JobState, User, Work};
+use laravel::auth::social::Token;
+use laravel::http::client;
 use laravel::model::create;
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::storage::{self, FakeDisk};
@@ -683,6 +685,129 @@ async fn stopping_notes_whether_the_work_is_all_pushed(app: Application) -> lara
     assert!(stored_log().await?.ends_with("stopped already\n"));
     assert_eq!(ran(&processes, "sc stop"), 0);
     assert_eq!(ran(&processes, "bash -s"), 0);
+
+    Ok(())
+}
+
+async fn deleted_archive(user: &User, repo: &str, file: &str) -> laravel::Result<Archive> {
+    create!(Archive {
+        file: file,
+        machine: format!("{}-{repo}-1", user.login),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: repo,
+        kind: "issues",
+        number: 1_u64,
+        branch: "issues/1",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        deleted_at: laravel::now(),
+    })
+    .await
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_github_that_does_not_answer_hides_other_peoples_archives_and_fails_nothing(
+    _app: Application,
+) -> laravel::Result<()> {
+    let _http = client::fake().with("*", 502);
+    let alice = User::factory().create().await?;
+    let bob = User::factory().create().await?;
+    deleted_archive(&alice, "mine", "a.tar.zst").await?;
+    deleted_archive(&bob, "theirs", "b.tar.zst").await?;
+    let token = Token {
+        access: "ghu_alice".to_owned(),
+        refresh: None,
+        expires_at: None,
+        scopes: Vec::new(),
+    };
+
+    let shown: Vec<String> = archives::readable_by(&alice, Some(&token))
+        .await?
+        .into_iter()
+        .map(|archive| archive.file)
+        .collect();
+
+    assert_eq!(shown, ["a.tar.zst"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_file_without_a_record_is_removed_after_the_keep_time(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    disk.put(
+        "archives/bob-kitchen-7-20261204-100000.tar.zst",
+        "stored, never recorded",
+    )
+    .await?;
+    disk.put("archives/partial/bob-kitchen-7.tar.zst", "cut off").await?;
+
+    assert_eq!(archives::expire().await?, 0);
+    app.travel((91 * 24).hours());
+    assert_eq!(archives::expire().await?, 2);
+    assert_eq!(files(&disk).await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_retry_after_the_delete_finished_its_archive_says_where_the_sessions_are(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _ = people(&app).await?;
+    let job = interrupted_job().await?;
+    let bob = User::first_where(User::login.eq("bob")).await?.expect("bob");
+    // The first attempt deleted the Machine and showed the archive, and died before the record went.
+    let file = format!("{BOX}-{}.tar.zst", job.created_at.strftime("%Y%m%d-%H%M%S"));
+    deleted_archive(&bob, "kitchen", &file).await?;
+    let project = Project::default();
+    let _processes = sc(&project, OnBox::honest(), &[]);
+
+    app.job(DeleteBox { job: job.clone() })
+        .attempt(2)
+        .await
+        .assert_succeeded();
+
+    let log = stored_log().await?;
+    assert!(log.contains(&format!("its sessions are in archives/{file}")), "{log}");
+    assert!(!log.contains("went with its Machine"), "{log}");
+    app.assert_database_count("boxes", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_work_note_from_before_the_last_launch_is_not_shown(app: Application) -> laravel::Result<()> {
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    app.post(format!("/boxes/{BOX}/stop")).with_cookies_from(&bob).await;
+    app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.work", "clean")
+        .etc();
+
+    app.travel(1.minutes());
+    let mut record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    laravel::model::update!(record {
+        launched_at: laravel::now()
+    })
+    .await?;
+
+    app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.work", Value::Null)
+        .etc();
 
     Ok(())
 }
