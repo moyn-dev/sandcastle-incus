@@ -1,0 +1,146 @@
+@import 'tailwindcss';
+
+@source '../js';
+
+@source not '../../src';
+@source not '../../storage';
+@source not '../../target';
+
+/* The palette and base elements follow the Auth App's stylesheet (internal/authapp/style.go),
+   so the Kitchen reads as part of the same product. */
+:root {
+    --kitchen-bg: #f7f7f8;
+    --kitchen-fg: #1a1a1a;
+    --kitchen-muted: #6b7280;
+    --kitchen-border: #d9dbe0;
+    --kitchen-card: #ffffff;
+    --kitchen-accent: #2563eb;
+    --kitchen-accent-fg: #ffffff;
+    --kitchen-code: #eef0f3;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --kitchen-bg: #16181d;
+        --kitchen-fg: #e6e7ea;
+        --kitchen-muted: #9aa0aa;
+        --kitchen-border: #2c2f36;
+        --kitchen-card: #1d2027;
+        --kitchen-accent: #3b82f6;
+        --kitchen-accent-fg: #ffffff;
+        --kitchen-code: #23262d;
+    }
+}
+
+@theme inline {
+    --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    --color-bg: var(--kitchen-bg);
+    --color-fg: var(--kitchen-fg);
+    --color-muted: var(--kitchen-muted);
+    --color-border: var(--kitchen-border);
+    --color-card: var(--kitchen-card);
+    --color-accent: var(--kitchen-accent);
+    --color-accent-fg: var(--kitchen-accent-fg);
+    --color-code: var(--kitchen-code);
+}
+
+@layer base {
+    body {
+        background: var(--kitchen-bg);
+        color: var(--kitchen-fg);
+        font-size: 15px;
+        line-height: 1.55;
+    }
+
+    h1 {
+        font-size: 1.4rem;
+        font-weight: 700;
+        margin: 0 0 1rem;
+    }
+
+    h2 {
+        font-size: 1.1rem;
+        font-weight: 700;
+        margin: 1.5rem 0 0.6rem;
+    }
+
+    p {
+        margin: 0.7rem 0;
+    }
+
+    a {
+        color: var(--kitchen-accent);
+        text-decoration: underline;
+    }
+
+    code {
+        background: var(--kitchen-code);
+        padding: 0.1em 0.35em;
+        border-radius: 5px;
+        font-size: 0.9em;
+    }
+
+    label {
+        display: block;
+        margin: 0.3rem 0;
+        font-weight: 500;
+    }
+
+    input,
+    select,
+    textarea {
+        display: block;
+        width: 100%;
+        margin-top: 0.3rem;
+        padding: 0.5rem 0.6rem;
+        color: var(--kitchen-fg);
+        background: var(--kitchen-bg);
+        border: 1px solid var(--kitchen-border);
+        border-radius: 8px;
+    }
+
+    input:focus,
+    select:focus,
+    textarea:focus {
+        outline: 2px solid var(--kitchen-accent);
+        outline-offset: 1px;
+    }
+
+    button {
+        font-weight: 600;
+        cursor: pointer;
+        padding: 0.55rem 1.1rem;
+        border: 1px solid var(--kitchen-border);
+        border-radius: 8px;
+        background: var(--kitchen-card);
+        color: var(--kitchen-fg);
+    }
+
+    button.primary {
+        background: var(--kitchen-accent);
+        color: var(--kitchen-accent-fg);
+        border-color: transparent;
+    }
+
+    button:hover {
+        filter: brightness(1.05);
+    }
+
+    table {
+        border-collapse: collapse;
+        width: 100%;
+        margin: 1rem 0;
+    }
+
+    th,
+    td {
+        text-align: left;
+        padding: 0.5rem 0.6rem;
+        border-bottom: 1px solid var(--kitchen-border);
+    }
+
+    th {
+        color: var(--kitchen-muted);
+        font-weight: 600;
+    }
+}

@@ -9,7 +9,7 @@ SC_ALIAS := $(BIN_DIR)/sc
 SANDCASTLE_ADMIN_BIN := $(BIN_DIR)/sandcastle-admin
 SC_ADM_ALIAS := $(BIN_DIR)/sc-adm
 
-.PHONY: build install test e2e-safe clean skill-sync
+.PHONY: build install test e2e-safe clean skill-sync kitchen-build kitchen-test
 
 # The Sandcastle agent skill is tracked at docs/agents/skills/sandcastle and
 # embedded into the binary from internal/agentskill/sandcastle (go:embed
@@ -50,6 +50,13 @@ e2e-safe:
 	scripts/e2e.sh gated
 	scripts/e2e.sh pdz
 
+# The Kitchen is a separate Rust service in kitchen/ (see kitchen/AGENTS.md).
+# `build` and `test` above stay Go-only; these need cargo and Node.
+kitchen-build:
+	scripts/kitchen-build.sh
+
+kitchen-test:
+	cd kitchen && cargo test --locked
 
 clean:
 	rm -rf $(BIN_DIR)
