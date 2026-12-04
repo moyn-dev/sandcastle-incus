@@ -3606,3 +3606,39 @@ Known limit, to check in 18e: `sc` on the Kitchen's Machine reaches the host's
 Incus API at `https://<tenant gateway>:<host port>` from the tenant bridge. If
 the host's firewall does not admit that, pass `--incus-address` with an address
 that the Machine can reach, and record it here.
+
+## Phase 19 — Kitchen: launch a Box for an issue (#258) ⚠️ not yet run
+
+Run after the Kitchen is deployed (the Kitchen deploy phase) on a
+`--simulate-github-token` install, with `KITCHEN_SIMULATE_GITHUB_TOKEN` set on
+the Kitchen, the image `kitchen-box-latest` in the Launch Project and the
+Kitchen's queue worker running. `K` is the Kitchen's URL, `ORG` its
+`KITCHEN_GITHUB_ORG`, `P` the Launch Project's Sandcastle Path
+(`KITCHEN_LAUNCH_PROJECT`). The client must be on the Tenant's network.
+Feature coverage without an install: `mise run kitchen:test` (`tests/launch.rs`,
+`tests/box_github_token.rs`), and `scripts/kitchen-smoke.sh bin/kitchen`, which
+launches through a stand-in `sc`.
+
+Simulated GitHub is not GitHub: the Box gets a simulated token, so `box.sh`
+stops in phase 4 at the step `github`. Steps 19a to 19f therefore prove the
+Kitchen's side up to a Box that has its files and secrets. Steps 19g and 19h
+need a Kitchen with a real GitHub App; skip them and say so when there is none.
+
+```bash
+curl -sS -c jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-kitchen \
+  -d read="$ORG/kitchen" -d issues="$ORG/kitchen#7" -d pulls="$ORG/kitchen#8" "$K/auth/simulate"
+page() { curl -sS -b jar "$1" | sed 's/&quot;/"/g; s|\\/|/|g'; }
+launch() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST -H 'Sec-Fetch-Site: same-origin' "$K/$ORG/kitchen/issues/$1"; }
+```
+
+| Step | PASS criteria |
+|---|---|
+| **19a** launch page | `page $K/$ORG/kitchen/issues/7` has `"component":"Launch/Show"` and `"label":"<ORG>/kitchen#7"`. `curl -sS -o /dev/null -w '%{http_code}' -b jar $K/$ORG/other/issues/1` and the same for `$K/not-the-org/kitchen/issues/7` print `404` |
+| **19b** refusals create nothing | `launch 99` redirects back to `/…/issues/99` and `launch 8` back to `/…/issues/8`; `page` of each shows a `"refusal"` (does not exist; is a pull request). `sc ls --json $P` lists no `e2e-kitchen-kitchen-99` and no `e2e-kitchen-kitchen-8` |
+| **19c** launch | `launch 7` prints `303 $K/jobs/<id>` (or `302`). `sc ls --json $P` soon lists `e2e-kitchen-kitchen-7` with `"state": "running"` |
+| **19d** the job by phase | Poll `page $K/jobs/<id>` until `"state"` is `done` or `failed`. With simulated GitHub it ends `"state":"failed"`, phases 1 `machine`, 2 `files` and 3 `secrets` have `"outcome":"done"`, phase 4 `box` has `"outcome":"failed"`, and `"failure"` names phase 4. The page holds no `simulated:` (the token) and no `Pairing URL` |
+| **19e** the Box got its files and secrets | `sc connect -q $P/e2e-kitchen-kitchen-7 -- 'ls ~/.kitchen-setup/box/box.sh && bash ~/.kitchen-setup/box/github-token.sh renew && echo renewed'` prints the path and `renewed`: the Box renewed its token at `$K/api/github-token`. `curl -sS -o /dev/null -w '%{http_code}' -d refresh_token=nope $K/api/github-token` prints `403` |
+| **19f** relaunch reuses the Box, one job at a time | `launch 7` twice in a row: the second answers with the first one's job page while it is unfinished. After it ends, `sc ls --json $P` still lists one `e2e-kitchen-kitchen-7`, and the new job's phase 1 has `"outcome":"already"`. `page $K/` lists the Box once with its state and its last job |
+| **19g** real GitHub: pairing link | On a Kitchen with a real GitHub App, sign in in a browser, open `$K/$ORG/<repo>/issues/<n>` for a real issue and launch. The job ends `done` with five phases. The launcher sees the pairing link, the thread link and the app link for 15 minutes; a second member with read access sees the phases and no link; the log holds no `token=`. The pairing link opens T3 on the Box |
+| **19h** real GitHub: connect | `sc connect $P/<login>-<repo>-<n>` lands in the Box; `gh auth status` succeeds and `git -C ~/<repo> status` shows the branch `issues/<n>` |
+| **19i** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes` |

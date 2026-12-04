@@ -2,6 +2,7 @@
 //! the framework's HTTP client, or, in simulated-GitHub mode, answers from the simulated person
 //! the token carries.
 
+mod refresh;
 mod simulated;
 mod token;
 
@@ -12,6 +13,7 @@ use laravel::auth::social::{self, Token};
 use laravel::http::client::{self, PendingRequest, Response};
 use serde::{Deserialize, Serialize};
 
+pub use self::refresh::{RefreshRefused, Renewed, refresh, refresh_url};
 pub use self::simulated::SimulatedPerson;
 pub use self::token::{GitHubTokenNeeded, forget_token, remember_token, token};
 use crate::config::github::GitHub;
@@ -200,17 +202,78 @@ pub async fn is_admin(token: &Token, repository: &Repository) -> laravel::Result
     Ok(repository_access(token, repository).await? == RepositoryAccess::Admin)
 }
 
-/// Whether the repository has an issue or pull request with this number that the person may
-/// read.
-pub async fn issue_exists(token: &Token, repository: &Repository, number: u64) -> laravel::Result<bool> {
+/// An issue as GitHub's issues API knows it, which lists pull requests too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub title: String,
+    pub is_pull_request: bool,
+}
+
+/// The repository's issue or pull request with this number, when it exists and the person may
+/// read it.
+pub async fn issue(token: &Token, repository: &Repository, number: u64) -> laravel::Result<Option<Issue>> {
     let api = match Source::of(token)? {
-        Source::Simulated(person) => return Ok(person.has_issue(repository, number)),
+        Source::Simulated(person) => return Ok(person.issue(repository, number)),
         Source::Live(api) => api,
     };
 
+    #[derive(Deserialize)]
+    struct Answer {
+        title: String,
+        pull_request: Option<serde_json::Value>,
+    }
+
     let response = get(&api, token, &format!("/repos/{repository}/issues/{number}")).await?;
+    if hidden(&response)? {
+        return Ok(None);
+    }
+    let answer: Answer = response.json()?;
+
+    Ok(Some(Issue {
+        title: answer.title,
+        is_pull_request: answer.pull_request.is_some(),
+    }))
+}
+
+pub async fn issue_exists(token: &Token, repository: &Repository, number: u64) -> laravel::Result<bool> {
+    Ok(issue(token, repository, number).await?.is_some())
+}
+
+pub async fn branch_exists(token: &Token, repository: &Repository, branch: &str) -> laravel::Result<bool> {
+    let api = match Source::of(token)? {
+        Source::Simulated(_) => return Ok(false),
+        Source::Live(api) => api,
+    };
+
+    let response = get(&api, token, &format!("/repos/{repository}/git/ref/heads/{branch}")).await?;
 
     Ok(!hidden(&response)?)
+}
+
+/// A file at the repository's root on a branch, or on the default branch. `None` when the
+/// repository has no such file there.
+pub async fn file(
+    token: &Token,
+    repository: &Repository,
+    name: &str,
+    branch: Option<&str>,
+) -> laravel::Result<Option<String>> {
+    let api = match Source::of(token)? {
+        Source::Simulated(_) => return Ok(None),
+        Source::Live(api) => api,
+    };
+
+    let mut request =
+        get(&api, token, &format!("/repos/{repository}/contents/{name}")).accept("application/vnd.github.raw");
+    if let Some(branch) = branch {
+        request = request.query([("ref", branch)]);
+    }
+    let response = request.await?;
+    if hidden(&response)? {
+        return Ok(None);
+    }
+
+    Ok(Some(response.text().into_owned()))
 }
 
 /// GitHub's API address.

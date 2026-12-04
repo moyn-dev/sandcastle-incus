@@ -34,6 +34,9 @@ pub fn configure() -> ApplicationBuilder {
             }
         })
         .with_middleware(|middleware, _| {
+            // The deployed Kitchen listens on loopback behind the tunnel connector, which says
+            // in `X-Forwarded-*` who called and that the call was HTTPS.
+            middleware.trust_proxies(["127.0.0.0/8", "::1/128"]);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });

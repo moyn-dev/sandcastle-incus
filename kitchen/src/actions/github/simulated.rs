@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::auth::social::Token;
+use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Person, Repository, RepositoryAccess};
+use super::refresh::SIMULATED_REFRESH_TOKEN;
+use super::{Issue, Person, Repository, RepositoryAccess};
 
 const ACCESS_PREFIX: &str = "simulated:";
 
@@ -19,6 +21,9 @@ pub struct SimulatedPerson {
     pub repositories: BTreeMap<Repository, RepositoryAccess>,
     #[serde(default)]
     pub issues: BTreeSet<(Repository, u64)>,
+    /// Numbers that are pull requests. GitHub's issues API lists them as issues too.
+    #[serde(default)]
+    pub pulls: BTreeSet<(Repository, u64)>,
 }
 
 impl SimulatedPerson {
@@ -44,8 +49,9 @@ impl SimulatedPerson {
     pub fn token(&self) -> laravel::Result<Token> {
         Ok(Token {
             access: format!("{ACCESS_PREFIX}{}", serde_json::to_string(self)?),
-            refresh: None,
-            expires_at: None,
+            // So a simulated Box renews its token through the Kitchen as a real one does.
+            refresh: Some(SIMULATED_REFRESH_TOKEN.to_owned()),
+            expires_at: Some(Timestamp::from(laravel::now()) + 8.hours()),
             scopes: Vec::new(),
         })
     }
@@ -63,7 +69,22 @@ impl SimulatedPerson {
             .unwrap_or(RepositoryAccess::None)
     }
 
-    pub(super) fn has_issue(&self, repository: &Repository, number: u64) -> bool {
-        self.access(repository) >= RepositoryAccess::Read && self.issues.contains(&(repository.clone(), number))
+    pub(super) fn issue(&self, repository: &Repository, number: u64) -> Option<Issue> {
+        if self.access(repository) < RepositoryAccess::Read {
+            return None;
+        }
+        let key = (repository.clone(), number);
+        let is_pull_request = self.pulls.contains(&key);
+        if !is_pull_request && !self.issues.contains(&key) {
+            return None;
+        }
+
+        Some(Issue {
+            title: format!(
+                "Simulated {} {number}",
+                if is_pull_request { "pull request" } else { "issue" }
+            ),
+            is_pull_request,
+        })
     }
 }
