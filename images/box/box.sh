@@ -434,6 +434,74 @@ else
 fi
 echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
 
+# Sandcastle's Caddy on the Box ends HTTPS for each of the Box's names and hands every request to port 3000, the
+# name kept in its Host header. The router there sends <port>.<name> to that port and any other name to T3, so a
+# Box in a Launch Project with a Project Domain serves T3 at https://<box>.<domain>.
+router_port=3000
+step "router: T3 and ports 8000 to 8999 behind the Box's HTTPS names, on port $router_port"
+if ! caddy=$(command -v caddy); then
+  echo "!! no caddy on this box: its HTTPS names do not reach T3"
+  skipped
+else
+  wrote=''
+  put "$home/router.caddyfile" <<CADDY
+# Written by box/box.sh.
+{
+	admin off
+	persist_config off
+	auto_https off
+}
+
+http://:$router_port {
+	bind 127.0.0.1
+	handle /.kitchen-router {
+		respond 204
+	}
+	@published header_regexp published Host ^(8[0-9]{3})\.
+	handle @published {
+		reverse_proxy 127.0.0.1:{re.published.1}
+	}
+	@unpublished header_regexp Host ^[0-9]+\.
+	handle @unpublished {
+		respond "Not a published port. A Box publishes ports 8000 to 8999, at https://<port>.<the Box's name>" 404
+	}
+	handle {
+		reverse_proxy 127.0.0.1:$port
+	}
+}
+CADDY
+  router=kitchen-router.service
+  put "$HOME/.config/systemd/user/$router" <<UNIT
+# Written by box/box.sh.
+[Unit]
+Description=The Box's router: T3 and ports 8000 to 8999 behind its HTTPS names
+
+[Service]
+ExecStart=$caddy run --adapter caddyfile --config $home/router.caddyfile
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload
+  systemctl --user -q is-enabled "$router" 2>/dev/null || { systemctl --user -q enable "$router"; wrote=1; }
+  # Only the router answers 204 here, so a dev server that took port 3000 does not pass for it.
+  answers() { [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$router_port/.kitchen-router")" = 204 ]; }
+  if [ -z "$wrote" ] && answers; then
+    already
+  else
+    systemctl --user restart "$router" || true
+    for _ in $(seq 10); do answers && break; sleep 1; done
+    if ! answers; then
+      systemctl --user --no-pager status "$router" || true
+      echo "!! the router does not answer on port $router_port: T3 is not reachable at the Box's HTTPS names"
+      outcome=failed
+    fi
+  fi
+  [ "$outcome" = failed ] || echo "Router: T3 at the Box's HTTPS names"
+fi
+
 step "project: $work"
 cd "$work"
 # `t3 serve` does not register the project; `thread list` fails until it is.

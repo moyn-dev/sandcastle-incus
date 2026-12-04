@@ -33,6 +33,8 @@ interface Links {
     thread_url: string | null;
     app_link: string;
     minutes_left: number;
+    /** The Box's own HTTPS hostname; null when the Launch Project has no Project Domain. */
+    hostname: string | null;
 }
 
 interface Props {
@@ -103,6 +105,11 @@ export default function Show({ job, target, phases, notes, links }: Props) {
                     </ol>
                     <p>
                         Or <a href={links.app_link}>add the Box to the T3 desktop app</a>.
+                    </p>
+                    <p className="text-muted">
+                        {links.hostname
+                            ? `The links are on the Box's hostname, ${links.hostname}, which only the tenant's network reaches.`
+                            : "The links are on the Box's private address, which only the tenant's network reaches."}
                     </p>
                 </section>
             )}

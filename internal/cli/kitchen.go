@@ -64,6 +64,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		admins, simulateGitHubToken, boxImage                         string
 		kitchenBinaryPath, scBinaryPath, incusAddress, authHostnameIn string
 		noPublish                                                     bool
+		launchDomain                                                  string
 	)
 	command := &cobra.Command{
 		Use:   "deploy",
@@ -113,6 +114,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 				}
 			}
 			tenantName = strings.ToLower(strings.TrimSpace(tenantName))
+			if launchDomain, err = kitchenLaunchDomain(launchDomain); err != nil {
+				return err
+			}
 			if simulate {
 				fmt.Fprintf(config.stderr, "WARNING: simulated GitHub mode ENABLED for the Kitchen at %s. POST /auth/simulate accepts a shared token and signs the caller in without GitHub. DO NOT run this in production.\n", strings.TrimSpace(hostname))
 			}
@@ -123,6 +127,10 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			authHostname := kitchenAuthHostname(config, authHostnameIn)
 			if authHostname == "" {
 				return fmt.Errorf("the install's Auth Hostname is not known here; pass --auth-hostname")
+			}
+			domainClient, err := kitchenLaunchDomainClient(config, tenantName, launchDomain)
+			if err != nil {
+				return err
 			}
 			manager := kitchenManagerFor(config)
 			result, err := manager.DeployKitchen(ctx, incusx.KitchenDeployRequest{
@@ -155,7 +163,10 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			if err != nil {
 				return fmt.Errorf("the Kitchen is deployed and answers /healthz, but is not published: %w", err)
 			}
-			return writeOutput(config.stdout, opts.output, formatKitchenDeploy(result, published, noPublish), result)
+			if err := claimKitchenLaunchDomain(ctx, domainClient, &result, launchDomain); err != nil {
+				return fmt.Errorf("the Kitchen is deployed and answers /healthz, but its Launch Project did not claim %s: %w", launchDomain, err)
+			}
+			return writeOutput(config.stdout, opts.output, formatKitchenDeploy(result, published, noPublish)+formatKitchenLaunchDomain(launchDomain), result)
 		},
 	}
 	flags := command.Flags()
@@ -177,6 +188,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&incusAddress, "incus-address", "", "where sc on the Kitchen's Machine reaches the host's Incus API (default: https://<tenant gateway>:<host port>)")
 	flags.StringVar(&authHostnameIn, "auth-hostname", "", "the install's Auth Hostname (default: the one this CLI is logged in to)")
 	flags.BoolVar(&noPublish, "no-publish", false, "leave the Kitchen unpublished: no Machine Tunnel for its hostname")
+	flags.StringVar(&launchDomain, "launch-domain", "", "Project Domain the Launch Project claims, so each Box gets the public hostname <box>.<domain> (needs a Public DNS Zone covering it and `sc login`)")
 	return command
 }
 

@@ -33,7 +33,8 @@ machine in `sc ls --json` carries `state` (`running`/`stopped`) and
 `privateIP` by name, in both shapes: `machines[]` from the project listing
 (`sc ls --json`, `sc ls --json 'proj:*'`), where `privateIP` is `""` without
 an address, and `listings[].entries[]` from a path listing (`sc ls --json .`),
-where it is absent and `fields` holds the columns. Read the names, not
+where it is absent and `fields` holds the columns. Both shapes carry
+`publicHostnames` for a machine with public names. Read the names, not
 `fields[2]`/`fields[3]`. Read the
 result rather than assuming: an install's project prefix, DNS suffix, and remote
 name are all operator-chosen and differ per deployment.
