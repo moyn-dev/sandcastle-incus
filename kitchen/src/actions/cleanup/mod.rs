@@ -16,7 +16,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::{crypt, db};
 
-pub use self::decide::{Action, Facts, Outlook, Rules, Used, decide, when};
+pub use self::decide::{Action, Facts, Outlook, Rules, Target, Used, decide, when};
 pub use self::run::run;
 use crate::config::cleanup::Cleanup;
 use crate::jobs::RunCleanup;
@@ -28,6 +28,10 @@ const MODE_SETTING: &str = "cleanup";
 /// the queued run's own limit (`jobs::RunCleanup`).
 const LOST_AFTER_MINUTES: i64 = 90;
 
+/// The longest wait the Kitchen takes, in days: a hundred years. A longer one would not fit a
+/// date, and the operator who wants "never" turns Cleanup off.
+pub const LONGEST_WAIT_DAYS: f64 = 36_500.0;
+
 impl Rules {
     /// The waits the deploy set. A value that is not a number above zero is an error, and a run
     /// that does not know its rules does nothing.
@@ -35,10 +39,11 @@ impl Rules {
         let config = laravel::config();
         let cleanup = config.section::<Cleanup>();
         let seconds = |name: &str, value: &str, unit: f64| -> laravel::Result<i64> {
+            let longest = LONGEST_WAIT_DAYS * 86_400.0 / unit;
             match value.trim().parse::<f64>() {
-                Ok(number) if number > 0.0 && number.is_finite() => Ok((number * unit).ceil() as i64),
+                Ok(number) if number > 0.0 && number <= longest => Ok((number * unit).ceil() as i64),
                 _ => Err(laravel::Error::msg(format!(
-                    "{name} must be a number above 0, got {value:?}"
+                    "{name} must be a number above 0 and at most {longest}, got {value:?}"
                 ))),
             }
         };
@@ -58,13 +63,12 @@ pub async fn mode_setting() -> laravel::Result<Option<Setting>> {
 }
 
 /// Cleanup's mode: what a Kitchen admin set in the page, else what the deploy set. A word that is
-/// none of the three modes is `off`.
+/// none of the three modes is `off`, wherever it stands.
 pub async fn mode() -> laravel::Result<CleanupMode> {
-    let set = mode_setting()
-        .await?
-        .and_then(|setting| CleanupMode::parse(&setting.value));
-
-    Ok(set.unwrap_or_else(deployed_mode))
+    Ok(match mode_setting().await? {
+        Some(setting) => CleanupMode::parse(&setting.value).unwrap_or(CleanupMode::Off),
+        None => deployed_mode(),
+    })
 }
 
 fn deployed_mode() -> CleanupMode {
@@ -82,22 +86,26 @@ fn word(mode: CleanupMode) -> &'static str {
 /// Sets the mode for good: it wins over the deploy's value from now on. Whether `by` may is the
 /// caller's question.
 pub async fn set_mode(by: &User, mode: CleanupMode) -> laravel::Result<()> {
-    match mode_setting().await? {
-        Some(mut setting) => {
-            update!(setting {
+    let saved = Setting::update_or_create(
+        Setting::name.eq(MODE_SETTING),
+        create!(Setting {
+            value: word(mode),
+            user_id: by.id,
+            ..
+        }),
+    )
+    .await;
+    match saved {
+        Ok(_) => {}
+        // Two Kitchen admins set the first mode at once: the row is there now.
+        Err(error) if db::is_unique_violation(&error) => {
+            update!(Setting::query().filter(Setting::name.eq(MODE_SETTING)) {
                 value: word(mode),
                 user_id: by.id,
             })
             .await?;
         }
-        None => {
-            create!(Setting {
-                name: MODE_SETTING,
-                value: word(mode),
-                user_id: by.id,
-            })
-            .await?;
-        }
+        Err(error) => return Err(error),
     }
     tracing::info!(mode = word(mode), by = %by.login, "cleanup mode set");
 
@@ -165,7 +173,11 @@ pub async fn running() -> laravel::Result<Option<CleanupRun>> {
 /// one ended `every` ago or longer. The time is in the database, so a restart neither skips nor
 /// doubles a run.
 pub async fn due() -> laravel::Result<bool> {
-    if mode().await? == CleanupMode::Off || running().await?.is_some() {
+    if mode().await? == CleanupMode::Off {
+        return Ok(false);
+    }
+    give_up_lost().await?;
+    if running().await?.is_some() {
         return Ok(false);
     }
     let Some(last) = CleanupRun::query().order_by(CleanupRun::id.desc()).first().await? else {

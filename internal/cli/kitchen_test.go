@@ -383,6 +383,8 @@ func TestKitchenDeployTakesCleanupsModeAndWaits(t *testing.T) {
 		{"--cleanup-stopped-days", "-1"},
 		{"--cleanup-closed-days", "NaN"},
 		{"--cleanup-every-hours", "+Inf"},
+		{"--cleanup-stopped-days", "3000000"},
+		{"--cleanup-every-hours", "876001"},
 	} {
 		_, err := executeAdminForTestWithConfig(t, config, append(base, refused...)...)
 		if err == nil || !strings.Contains(err.Error(), refused[0]+" must be") {

@@ -40,6 +40,9 @@ const (
 	KitchenDefaultCleanupStoppedDays = 30.0
 	KitchenDefaultCleanupClosedDays  = 7.0
 	KitchenDefaultCleanupEveryHours  = 24.0
+	// KitchenLongestCleanupDays is the longest wait the Kitchen takes: a
+	// hundred years. An operator who wants "never" leaves Cleanup off.
+	KitchenLongestCleanupDays = 36500.0
 
 	// KitchenPort is where the web server listens inside its Machine. It
 	// binds loopback only: the Machine Tunnel's connector runs beside it.

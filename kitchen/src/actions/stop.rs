@@ -11,26 +11,40 @@ use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::jobs::StopBox;
 use crate::models::{BoxRecord, Job, JobKind, PhaseOutcome, User, Work};
 
-/// Every clone up to three directories deep in the home, outside hidden directories and
-/// `node_modules`, and each of its worktrees: commits on a branch or under a detached `HEAD` that
-/// no remote has, a stash, or changes in a tree. Anything git cannot answer counts as not pushed.
-/// Run with `bash -s`.
+/// Every clone in the home, outside hidden directories and `node_modules`, and each of its
+/// worktrees: a change or a file git does not track in a tree, a commit on a branch or under a
+/// detached `HEAD` that no remote has, a stash, or a remote that is a path on this Box all count
+/// as not pushed. So does anything git or `find` cannot answer. Run with `bash -s`: the script is
+/// on stdin, so every command in it reads from `/dev/null`.
 pub const WORK: &str = r#"dirty=
-while IFS= read -r found; do
-  d=${found%/.git}
-  ahead=$(git -C "$d" log --branches --not --remotes -1 --format=%h 2>&1) && [ -z "$ahead" ] || dirty=1
-  stashed=$(git -C "$d" stash list 2>&1) && [ -z "$stashed" ] || dirty=1
-  trees=$(git -C "$d" worktree list --porcelain 2>&1) || dirty=1
+[ -d "$HOME" ] || dirty=1
+found=$(find "$HOME" -mindepth 1 \( -name .git -print -prune \) -o \( \( -name '.?*' -o -name node_modules \) -prune \) 2>/dev/null </dev/null) || dirty=1
+while IFS= read -r found_git; do
+  [ -n "$found_git" ] || continue
+  d=${found_git%/.git}
+  # A remote on this Box goes with the Box, so what was pushed there is not pushed.
+  urls=$(git -C "$d" config --get-regexp '^remote\..*\.url$' 2>/dev/null </dev/null)
+  while read -r _ url; do
+    [ -n "$url" ] || continue
+    case $url in
+      file://*) dirty=1 ;;
+      *://*) ;;
+      /*|.*|~*) dirty=1 ;;
+      *:*) ;;
+      *) dirty=1 ;;
+    esac
+  done <<<"$urls"
+  ahead=$(git -C "$d" log --branches --not --remotes -1 --format=%h 2>&1 </dev/null) && [ -z "$ahead" ] || dirty=1
+  stashed=$(git -C "$d" stash list 2>&1 </dev/null) && [ -z "$stashed" ] || dirty=1
+  trees=$(git -C "$d" worktree list --porcelain 2>&1 </dev/null) || dirty=1
   while read -r key tree; do
     [ "$key" = worktree ] || continue
-    changed=$(git -C "$tree" status --porcelain 2>&1) && [ -z "$changed" ] || dirty=1
+    changed=$(git -C "$tree" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1 </dev/null) && [ -z "$changed" ] || dirty=1
     # A tree without a commit has no HEAD to ask about; its files show as changes above.
-    git -C "$tree" rev-parse -q --verify HEAD >/dev/null 2>&1 || continue
-    loose=$(git -C "$tree" log HEAD --not --remotes -1 --format=%h 2>&1) && [ -z "$loose" ] || dirty=1
-  done <<EOF
-$trees
-EOF
-done < <(find "$HOME" -mindepth 1 -maxdepth 4 \( -name .git -print -prune \) -o \( \( -name '.?*' -o -name node_modules \) -prune \) 2>/dev/null)
+    git -C "$tree" rev-parse -q --verify HEAD >/dev/null 2>&1 </dev/null || continue
+    loose=$(git -C "$tree" log HEAD --not --remotes -1 --format=%h 2>&1 </dev/null) && [ -z "$loose" ] || dirty=1
+  done <<<"$trees"
+done <<<"$found"
 if [ -n "$dirty" ]; then echo "Work: not pushed"; else echo "Work: clean"; fi
 "#;
 

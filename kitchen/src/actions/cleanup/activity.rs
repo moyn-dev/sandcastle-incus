@@ -110,7 +110,9 @@ pub fn parse(output: &str) -> Seen {
     unknown("the Box did not say whether T3 runs")
 }
 
-/// Whether an agent works in a thread now, and the latest stamp of any thread.
+/// Whether an agent works in a thread now, and the latest stamp of any thread. `None` when the
+/// answer is not T3's, or when it lists threads and not one of their times can be read: then
+/// nothing is known of when they were used.
 fn threads(answer: &str) -> Option<(bool, Option<Timestamp>)> {
     let shell: Value = serde_json::from_str(answer).ok()?;
     let threads = shell.get("threads")?.as_array()?;
@@ -129,6 +131,10 @@ fn threads(answer: &str) -> Option<(bool, Option<Timestamp>)> {
                 .and_then(|at| at.parse::<Timestamp>().ok());
             last = last.max(at);
         }
+    }
+
+    if !threads.is_empty() && !working && last.is_none() {
+        return None;
     }
 
     Some((working, last))

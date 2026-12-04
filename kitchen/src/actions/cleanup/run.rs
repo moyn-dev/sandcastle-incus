@@ -29,20 +29,20 @@ pub async fn run(run_id: u64, token: Option<Token>) -> laravel::Result<()> {
         Ok((state, summary)) => super::end(run.id, state, summary).await,
         Err(error) => {
             tracing::error!(run = run.id, %error, "cleanup run failed");
-            super::fail(run.id, format!("The run failed: {error}")).await
+            super::fail(run.id, "The run failed. The Kitchen's log says why.").await
         }
     }
 }
 
 async fn sweep(run: &CleanupRun, token: Option<Token>) -> laravel::Result<(RunState, String)> {
     let rules = Rules::from_config()?;
-    let machines = match sc::machines().await {
-        Ok(machines) => machines,
+    match sc::machines().await {
+        Ok(_) => {}
         Err(error) if error.is::<ScFailed>() => {
             return Ok((RunState::Skipped, "Sandcastle did not list the Boxes.".to_owned()));
         }
         Err(error) => return Err(error),
-    };
+    }
     let token = match github::service_token().await {
         Ok(Some(own)) => Some(own),
         _ => token,
@@ -50,7 +50,30 @@ async fn sweep(run: &CleanupRun, token: Option<Token>) -> laravel::Result<(RunSt
 
     let mut seen = 0;
     let mut did: Vec<NoteKind> = Vec::new();
-    for record in BoxRecord::query().order_by(BoxRecord::machine.asc()).get().await? {
+    let ids: Vec<u64> = BoxRecord::query()
+        .order_by(BoxRecord::machine.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
+    for id in ids {
+        // A run may take an hour, and `sc connect` starts a stopped Machine. So the record and
+        // the Machine's state are read when the Box's turn comes, never from the run's start:
+        // only a Box that runs now is asked anything.
+        let Some(record) = BoxRecord::find(id).await? else {
+            continue;
+        };
+        let machines = match sc::machines().await {
+            Ok(machines) => machines,
+            Err(error) if error.is::<ScFailed>() => {
+                return Ok((
+                    RunState::Checked,
+                    summary(seen, &did) + " Sandcastle stopped listing the Boxes during the run.",
+                ));
+            }
+            Err(error) => return Err(error),
+        };
         let Some(machine) = machines.iter().find(|machine| machine.name == record.machine) else {
             continue;
         };

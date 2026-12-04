@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"math"
 	"os"
 	"runtime"
 	"slices"
@@ -125,16 +124,17 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 				return fmt.Errorf("--cleanup must be off, report or act, got %q", cleanup)
 			}
 			for _, wait := range []struct {
-				flag  string
-				value float64
+				flag    string
+				value   float64
+				longest float64
 			}{
-				{"--cleanup-idle-days", cleanupIdleDays},
-				{"--cleanup-stopped-days", cleanupStoppedDays},
-				{"--cleanup-closed-days", cleanupClosedDays},
-				{"--cleanup-every-hours", cleanupEveryHours},
+				{"--cleanup-idle-days", cleanupIdleDays, incusx.KitchenLongestCleanupDays},
+				{"--cleanup-stopped-days", cleanupStoppedDays, incusx.KitchenLongestCleanupDays},
+				{"--cleanup-closed-days", cleanupClosedDays, incusx.KitchenLongestCleanupDays},
+				{"--cleanup-every-hours", cleanupEveryHours, incusx.KitchenLongestCleanupDays * 24},
 			} {
-				if !(wait.value > 0) || math.IsInf(wait.value, 0) {
-					return fmt.Errorf("%s must be a number above 0, got %v", wait.flag, wait.value)
+				if !(wait.value > 0 && wait.value <= wait.longest) {
+					return fmt.Errorf("%s must be a number above 0 and at most %v, got %v", wait.flag, wait.longest, wait.value)
 				}
 			}
 			tenantName = strings.ToLower(strings.TrimSpace(tenantName))

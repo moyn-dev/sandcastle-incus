@@ -29,9 +29,18 @@ pub struct Facts {
     /// What the last stop through the Kitchen found, and when. `None` when nobody looked, or
     /// when the Box was launched or seen running after the look.
     pub work: Option<(Work, Timestamp)>,
-    /// `None`: the Box has no issue or pull request, or its state could not be learned.
-    pub target: Option<TargetState>,
+    pub target: Target,
     pub is_pull_request: bool,
+}
+
+/// What is known of the Box's issue or pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// The Box is for a repository: there is nothing to close.
+    Nothing,
+    /// It has one and its state could not be learned.
+    Unknown,
+    Known(TargetState),
 }
 
 /// When a running Box was last used.
@@ -103,7 +112,10 @@ pub fn decide(facts: &Facts, rules: &Rules) -> Outlook {
         None => keep("nobody looked for work that was not pushed when it stopped"),
         Some((Work::NotPushed, _)) => keep("it holds work that was not pushed"),
         Some((Work::Clean, stopped_at)) => {
-            let closed = facts.target.filter(|state| state.is_closed());
+            let closed = match facts.target {
+                Target::Known(state) if state.is_closed() => Some(state),
+                _ => None,
+            };
             let mut why = format!("stopped since {}, its work pushed", when(stopped_at));
             if let Some(state) = closed {
                 why.push_str(&format!(
@@ -116,7 +128,12 @@ pub fn decide(facts: &Facts, rules: &Rules) -> Outlook {
                     },
                 ));
             }
-            let wait = if closed.is_some() { rules.closed } else { rules.stopped };
+            let wait = match facts.target {
+                Target::Known(state) if state.is_closed() => rules.closed,
+                Target::Known(_) | Target::Nothing => rules.stopped,
+                // Not knowing never shortens the wait, whichever of the two is longer.
+                Target::Unknown => rules.stopped.max(rules.closed),
+            };
 
             Outlook::Delete {
                 due: stopped_at + wait.seconds(),
@@ -152,7 +169,11 @@ impl Facts {
             running,
             used,
             work,
-            target: watch.and_then(|watch| watch.target_state),
+            target: match (record.number, watch.and_then(|watch| watch.target_state)) {
+                (None, _) => Target::Nothing,
+                (Some(_), Some(state)) => Target::Known(state),
+                (Some(_), None) => Target::Unknown,
+            },
             is_pull_request: record.kind == "pull",
         }
     }

@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::actions::cleanup::{self, Action, Facts, Outlook, Rules, Used, decide};
+use app::actions::cleanup::{self, Action, Facts, Outlook, Rules, Target, Used, decide};
 use app::models::{
     Archive, BoxRecord, BoxWatch, CleanupMode, CleanupNote, CleanupRun, Job, JobKind, JobState, NoteKind, RunState,
-    TargetState, User, Work,
+    Setting, TargetState, User, Work,
 };
 use laravel::model::{create, update};
 use laravel::process::{self, Invocation, ProcessFake};
@@ -125,6 +125,10 @@ struct FakeBox {
     work: &'static str,
     /// What it prints when asked for its activity. `None`: it does not answer.
     activity: Option<String>,
+    /// Whether it can pack its sessions for an archive.
+    packs: bool,
+    /// Another Box that is stopped, outside the Kitchen, while this one is asked for its activity.
+    stops_meanwhile: Option<&'static str>,
 }
 
 /// The Launch Project as a fake `sc` shows and changes it.
@@ -139,10 +143,16 @@ impl Project {
     }
 
     fn add(&self, name: &str, state: &'static str, work: &'static str, activity: Option<String>) {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(name.to_owned(), FakeBox { state, work, activity });
+        self.0.lock().unwrap().insert(
+            name.to_owned(),
+            FakeBox {
+                state,
+                work,
+                activity,
+                packs: true,
+                stops_meanwhile: None,
+            },
+        );
     }
 
     fn change(&self, name: &str, change: impl FnOnce(&mut FakeBox)) {
@@ -208,8 +218,15 @@ fn sc(project: &Project) -> ProcessFake {
                 return process::result().exit_code(1);
             };
             if script.contains("kitchen-archive.tar") {
-                process::result().output(format!("Creating archive\n{packed}"))
+                if machine.packs {
+                    process::result().output(format!("Creating archive\n{packed}"))
+                } else {
+                    process::result().exit_code(1)
+                }
             } else if script.contains("orchestration") {
+                if let Some(other) = machine.stops_meanwhile {
+                    asked.change(other, |machine| machine.state = "stopped");
+                }
                 match machine.activity {
                     Some(said) => process::result().output(said),
                     None => process::result().exit_code(255),
@@ -292,10 +309,10 @@ async fn the_rules_decide_each_box_from_its_facts_as_time_passes(app: Applicatio
         running: true,
         used,
         work: None,
-        target: None,
+        target: Target::Unknown,
         is_pull_request: false,
     };
-    let stopped = |work: Option<Work>, target: Option<TargetState>, is_pull_request: bool| Facts {
+    let stopped = |work: Option<Work>, target: Target, is_pull_request: bool| Facts {
         running: false,
         used: Used::NotRead,
         work: work.map(|work| (work, start)),
@@ -304,6 +321,7 @@ async fn the_rules_decide_each_box_from_its_facts_as_time_passes(app: Applicatio
     };
     let unknown = || Used::Unknown("the Box did not answer".to_owned());
     use Action::{Delete, Stop};
+    use Target::{Known, Nothing, Unknown};
     use TargetState::{Closed, Merged, Open};
     use Work::{Clean, NotPushed};
 
@@ -330,32 +348,37 @@ async fn the_rules_decide_each_box_from_its_facts_as_time_passes(app: Applicatio
         ),
         (
             "stopped, nobody looked at its work",
-            stopped(None, None, false),
+            stopped(None, Known(Closed), false),
             vec![(0, None), (30, None), (400, None)],
         ),
         (
             "stopped, work not pushed",
-            stopped(Some(NotPushed), Some(Closed), false),
+            stopped(Some(NotPushed), Known(Closed), false),
             vec![(0, None), (7, None), (30, None), (4000, None)],
         ),
         (
             "stopped, clean, issue open",
-            stopped(Some(Clean), Some(Open), false),
+            stopped(Some(Clean), Known(Open), false),
             vec![(0, None), (7, None), (29, None), (30, Some(Delete))],
         ),
         (
             "stopped, clean, issue state not known",
-            stopped(Some(Clean), None, false),
+            stopped(Some(Clean), Unknown, false),
+            vec![(7, None), (29, None), (30, Some(Delete))],
+        ),
+        (
+            "stopped, clean, for a repository",
+            stopped(Some(Clean), Nothing, false),
             vec![(7, None), (29, None), (30, Some(Delete))],
         ),
         (
             "stopped, clean, issue closed",
-            stopped(Some(Clean), Some(Closed), false),
+            stopped(Some(Clean), Known(Closed), false),
             vec![(0, None), (6, None), (7, Some(Delete))],
         ),
         (
             "stopped, clean, pull request merged",
-            stopped(Some(Clean), Some(Merged), true),
+            stopped(Some(Clean), Known(Merged), true),
             vec![(6, None), (7, Some(Delete))],
         ),
     ];
@@ -372,7 +395,22 @@ async fn the_rules_decide_each_box_from_its_facts_as_time_passes(app: Applicatio
         }
     }
 
-    let merged = decide(&stopped(Some(Clean), Some(Merged), true), &rules());
+    // An operator may make the wait for a closed issue the longer one. Not knowing the state
+    // then takes that one: it never shortens a wait.
+    let closed_waits_longer = Rules {
+        stopped: 30 * 86_400,
+        closed: 60 * 86_400,
+        ..rules()
+    };
+    for (target, days) in [(Unknown, 60), (Known(Closed), 60), (Known(Open), 30), (Nothing, 30)] {
+        let outlook = decide(&stopped(Some(Clean), target, false), &closed_waits_longer);
+        app.travel_to(start + ((days - 1) * DAY).hours());
+        assert_eq!(outlook.due(Timestamp::from(laravel::now())), None, "{target:?}");
+        app.travel_to(start + (days * DAY).hours());
+        assert_eq!(outlook.due(Timestamp::from(laravel::now())), Some(Delete), "{target:?}");
+    }
+
+    let merged = decide(&stopped(Some(Clean), Known(Merged), true), &rules());
     assert!(
         merged.why().ends_with("its work pushed, its pull request merged"),
         "{merged:?}"
@@ -629,6 +667,13 @@ async fn a_box_whose_activity_cannot_be_read_is_kept(app: Application) -> larave
         ),
         (
             Some("Sessions: \nT3: threads\n{\"projects\": []}\n".to_owned()),
+            "its activity could not be read: T3 answered something the Kitchen cannot read",
+        ),
+        (
+            Some(
+                "Sessions: \nT3: threads\n{\"threads\": [{\"status\": \"idle\", \"createdAt\": 1796119200000}]}\n"
+                    .to_owned(),
+            ),
             "its activity could not be read: T3 answered something the Kitchen cannot read",
         ),
         (
@@ -991,14 +1036,221 @@ async fn one_run_at_a_time(app: Application) -> laravel::Result<()> {
     app.post("/cleanup/runs").with_cookies_from(&alice).await;
     app.assert_database_count("cleanup_runs", 1).await;
 
-    // A run whose worker died is given up, and the next one starts.
+    // A run whose worker died is given up by the scheduler itself, and the next one starts
+    // when its time has come.
     app.travel(91.minutes());
-    run_now(&app).await?;
+    cleanup::start_when_due().await?;
+    assert_eq!(last_run().await?.state, RunState::Failed);
+    app.travel(24.hours());
+    cleanup::start_when_due().await?;
     let runs = CleanupRun::query().order_by(CleanupRun::id.asc()).get().await?;
     assert_eq!(
-        runs.iter().map(|run| run.state).collect::<Vec<_>>(),
-        vec![RunState::Failed, RunState::Checked]
+        runs.iter().map(|run| (run.state, run.user_id)).collect::<Vec<_>>(),
+        vec![(RunState::Failed, None), (RunState::Checked, None)]
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = acting_app)]
+async fn a_delete_cleanup_queued_obeys_a_mode_that_was_turned_down_since(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 31 * DAY).await?;
+    let bob = User::find(record.user_id).await?.expect("bob");
+    let project = Project::with("stopped", "Work: clean\n", None);
+    let processes = sc(&project);
+
+    for mode in ["off", "report"] {
+        let alice = alice(&app).await;
+        app.put("/cleanup/mode")
+            .form([("mode", mode)])
+            .with_cookies_from(&alice)
+            .await;
+
+        // The delete a run queued while Cleanup was on reaches the worker only now.
+        app::actions::delete::start_for_cleanup(&bob, &record).await?;
+
+        let job = Job::query()
+            .order_by(Job::id.desc())
+            .first()
+            .await?
+            .expect("a delete job");
+        assert_eq!(
+            job.failure.as_deref(),
+            Some("Cleanup was turned off or set to only report, so it did not delete the Box. It stays."),
+            "{mode}"
+        );
+    }
+    processes.assert_nothing_ran();
+    assert_eq!(project.state(BOX), Some("stopped"));
+
+    Ok(())
+}
+
+#[laravel::test(app = acting_app)]
+async fn cleanups_delete_keeps_a_box_that_was_relaunched_or_used_since_its_stop(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 31 * DAY).await?;
+    let bob = User::find(record.user_id).await?.expect("bob");
+    // Someone started the Box outside the Kitchen yesterday, ran an agent, pushed and stopped it.
+    let yesterday = ago(DAY).as_second();
+    let project = Project::with(
+        "stopped",
+        "Work: clean\n",
+        Some(format!("Sessions: {yesterday}\nT3: down\n")),
+    );
+    let processes = sc(&project);
+
+    let run = run_now(&app).await?;
+
+    assert_eq!(run.summary.as_deref(), Some("1 Box: 1 delete started."));
+    assert_eq!(ran(&processes, "sc delete"), 0);
+    assert_eq!(project.state(BOX), Some("stopped"));
+    let job = Job::query().first().await?.expect("a delete job");
+    assert_eq!(
+        job.failure.as_deref(),
+        Some("Someone used the Box after it was stopped, so Cleanup did not delete it. It stays.")
+    );
+    // Its wait starts again from the note the delete just took.
+    let kept = BoxRecord::find(record.id).await?.expect("the Box stays");
+    assert_eq!(kept.work_since_launch(), Some(Work::Clean));
+    assert_eq!(
+        kept.work_checked_at.map(|at| at.as_second()),
+        Some(Timestamp::from(laravel::now()).as_second())
+    );
+    app.travel((29 * DAY).hours());
+    assert_eq!(run_now(&app).await?.summary.as_deref(), Some("1 Box: nothing to do."));
+
+    // A delete that waited in the queue while the launcher launched the Box again.
+    update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
+        launched_at: laravel::now(),
+    })
+    .await?;
+    drop(processes);
+    let processes = sc(&project);
+    app::actions::delete::start_for_cleanup(&bob, &record).await?;
+    let job = Job::query()
+        .order_by(Job::id.desc())
+        .first()
+        .await?
+        .expect("a delete job");
+    assert_eq!(
+        job.failure.as_deref(),
+        Some("The Box was launched or stopped again since Cleanup decided, so Cleanup did not delete it. It stays.")
+    );
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+#[laravel::test(app = acting_app)]
+async fn a_box_cleanup_started_for_a_delete_that_failed_is_stopped_again(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 31 * DAY).await?;
+    let project = Project::with("stopped", "Work: clean\n", None);
+    project.change(BOX, |machine| machine.packs = false);
+    let processes = sc(&project);
+
+    run_now(&app).await?;
+
+    assert_eq!(ran(&processes, "sc start"), 1);
+    assert_eq!(ran(&processes, "sc delete"), 0);
+    assert_eq!(project.state(BOX), Some("stopped"));
+    let job = Job::query().first().await?.expect("a delete job");
+    assert_eq!(
+        job.failure.as_deref(),
+        Some("The Box could not pack its sessions. It stays, with them.")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = reporting_app)]
+async fn a_box_that_stopped_during_the_run_is_not_asked_and_so_not_started(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    bobs_box(&app, 4 * DAY).await?;
+    let bob = User::first_where(User::login.eq("bob")).await?.expect("bob");
+    create!(BoxRecord {
+        machine: "bob-kitchen-8",
+        user_id: bob.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 8_u64,
+        branch: "issues/8",
+        title: "Another",
+        launched_at: ago(4 * DAY),
+    })
+    .await?;
+    let project = Project::with("running", "Work: clean\n", t3_down());
+    project.add("bob-kitchen-8", "running", "Work: clean\n", t3_down());
+    // While the run reads the first Box, the second is stopped outside the Kitchen.
+    project.change(BOX, |machine| machine.stops_meanwhile = Some("bob-kitchen-8"));
+    let processes = sc(&project);
+
+    let run = run_now(&app).await?;
+
+    assert_eq!(run.summary.as_deref(), Some("2 Boxes: 1 would stop."));
+    assert_eq!(ran(&processes, &format!("{PROJECT}/bob-kitchen-8")), 0);
+    assert_eq!(project.state("bob-kitchen-8"), Some("stopped"));
+
+    Ok(())
+}
+
+fn never_app() -> Application {
+    app_with(&[("KITCHEN_CLEANUP", "act"), ("KITCHEN_CLEANUP_STOPPED_DAYS", "3000000")])
+}
+
+#[laravel::test(app = never_app)]
+async fn a_wait_the_kitchen_cannot_keep_stops_cleanup_and_says_so(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let record = bobs_box(&app, 400 * DAY).await?;
+    stopped_with(&record, Work::Clean, 399 * DAY).await?;
+    let project = Project::with("stopped", "Work: clean\n", None);
+    let processes = sc(&project);
+
+    let run = run_now(&app).await?;
+
+    assert_eq!(run.state, RunState::Failed);
+    assert_eq!(ran(&processes, "sc start"), 0);
+    assert_eq!(ran(&processes, "sc delete"), 0);
+    let alice = alice(&app).await;
+    app.get("/cleanup")
+        .with_cookies_from(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(
+            "rules.error",
+            "KITCHEN_CLEANUP_STOPPED_DAYS must be a number above 0 and at most 36500, got \"3000000\"",
+        )
+        .has_count("boxes", 0)
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = acting_app)]
+async fn a_stored_mode_that_is_no_mode_is_off(app: Application) -> laravel::Result<()> {
+    bobs_box(&app, 400 * DAY).await?;
+    let processes = process::fake().prevent_stray_processes();
+    create!(Setting {
+        name: "cleanup",
+        value: "everything",
+    })
+    .await?;
+
+    assert_eq!(cleanup::mode().await?, CleanupMode::Off);
+    cleanup::start_when_due().await?;
+    processes.assert_nothing_ran();
 
     Ok(())
 }
