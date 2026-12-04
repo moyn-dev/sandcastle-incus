@@ -123,8 +123,7 @@ func (l *dualListener) loop() {
 			if errors.As(err, &ne) && ne.Timeout() {
 				continue
 			}
-			l.err = err
-			l.once.Do(func() { close(l.done) })
+			l.stop(err)
 			return
 		}
 		go l.sniff(c)
@@ -161,9 +160,16 @@ func (l *dualListener) Accept() (net.Conn, error) {
 }
 
 func (l *dualListener) Close() error {
-	err := l.Listener.Close()
-	l.once.Do(func() { close(l.done) })
-	return err
+	l.stop(net.ErrClosed)
+	return l.Listener.Close()
+}
+
+// stop ends Accept with the first error: closing, or the inner listener failing.
+func (l *dualListener) stop(err error) {
+	l.once.Do(func() {
+		l.err = err
+		close(l.done)
+	})
 }
 
 type peekedConn struct {

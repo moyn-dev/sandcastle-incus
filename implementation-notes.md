@@ -8065,3 +8065,25 @@ migrations. The review decided what to fix. These are the choices made while fix
   Incus certificate is the boundary for the Incus API. Follow-up: #278 (per-project SSH keys).
 - **Not run.** Still no live deploy. Phase 18 of `docs/e2e-sc2.md` has the new steps 18m to 18q and is marked
   not yet run.
+
+## 2026-12-04: kitchen-mock, the Kitchen e2e's GitHub, model and brain
+
+- **One stdlib-only program, `cmd/kitchen-mock` over `internal/e2e/kitchenmock`.** It builds static for a VM and
+  stays out of the release, which builds `./cmd/sandcastle` only. Alternative: a mode of the fat binary.
+  Rejected: test fakes do not belong in what operators install.
+- **TLS and plain HTTP share one port, chosen by the connection's first byte.** `gh` speaks only HTTPS to a host
+  that is not github.com, so Boxes need TLS and a CA. The Kitchen, the model and the brain can stay on `http://`
+  and need no CA; Claude Code is Node and ignores the system store.
+- **The mock must listen on 443 under a plain hostname.** `gh` matches a clone's remote to `GH_HOST` by hostname
+  without port; on another port `gh pr view` in a clone fails. The tests therefore re-run themselves in
+  `unshare -rn` to bind 443 and skip the `gh` tests where that is not allowed.
+- **GraphQL is parsed and projected, not canned.** `gh` 2.106 sends named fragments, and its strict decoder
+  rejects fields it did not ask for. Unknown fields are null.
+- **A refresh ends the old access and refresh tokens at once,** as `images/box/github-token.sh` expects of GitHub.
+- **Box override, documented, not made:** `bin/gh` exports `GH_ENTERPRISE_TOKEN` (gh ignores `GH_TOKEN` for a
+  non-github.com host; observed) and `box.sh` adds `$GH_HOST` to the credential helper hosts. The lines are in
+  `internal/e2e/kitchenmock/README.md`. The Box and Kitchen owners make them.
+- **Not served:** OpenAI `/v1/responses` for Codex. The brief named the Anthropic endpoint, and Codex is not on
+  this laptop to prove a shape against.
+- **`docs/e2e-sc2.md` is left to the e2e owner,** who writes the phase that starts the mock. The mock's contract
+  is its README.
