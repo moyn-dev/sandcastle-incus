@@ -65,6 +65,7 @@ async fn boxes_of(user: &User) -> laravel::Result<(Vec<Value>, Option<String>)> 
             "machine": record.machine,
             "target": target_props(&record.target()?),
             "title": record.title,
+            "target_state": record.target_state,
             "state": state(machines.as_deref(), &record.machine),
             "launched_at": record.launched_at.to_string(),
             "last_launch": record.last_launch,

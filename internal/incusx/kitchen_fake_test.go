@@ -44,6 +44,10 @@ type fakeKitchenMachine struct {
 	writes   []string
 	scripts  []string
 	keys     int
+	// setupLinks counts the GitHub App setup links the Kitchen printed.
+	// hasGitHubApp makes it print none, as a Kitchen that has its App does.
+	setupLinks   int
+	hasGitHubApp bool
 	// failOnce names a script that exits non-zero the next time it runs.
 	failOnce string
 	// failDelete makes the next DeleteInstance fail.
@@ -160,6 +164,12 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 		}
 	case strings.Contains(script, "migrate --force"):
 		ran = "migrate"
+	case strings.Contains(script, kitchenSetupLinkCommand):
+		ran = "setup-link"
+		if !m.hasGitHubApp {
+			m.setupLinks++
+			out = fmt.Sprintf("https://kitchen.example.com/setup/github-app?token=link-%d\n", m.setupLinks)
+		}
 	case strings.Contains(script, "/healthz"):
 		ran = "healthz"
 		out = `{"status":"ok","version":"dev"}` + "\n"
