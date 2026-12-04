@@ -15,17 +15,28 @@ deploy() { # <admins> [extra flags…]
   shift
   vmsh "sc-adm kitchen deploy $(deploy_flags) --admins $admins --simulate-github-token $KITCHEN_SIM_TOKEN $* </dev/null"
 }
-# kitchen_mode simulated|mock: deploy the Kitchen for the steps that follow, when it is in the other mode.
+# kitchen_mode simulated|mock: deploy the Kitchen for the steps that follow, when it is in another mode. The third
+# mode, a Kitchen that set up its own GitHub App, is what steps/70-github-app.sh leaves behind.
 kitchen_mode() {
-  local now=mock
-  kitchen "grep -q '^KITCHEN_SIMULATE_GITHUB_TOKEN=' /etc/kitchen/env" && now=simulated
+  local now=app
+  if kitchen "grep -q '^KITCHEN_SIMULATE_GITHUB_TOKEN=\"..*\"' /etc/kitchen/env"; then
+    now=simulated
+  elif kitchen "grep -q '^GITHUB_CLIENT_ID=\"..*\"' /etc/kitchen/env"; then
+    now=mock
+  fi
   [ "$now" != "$1" ] || return 0
   if [ "$1" = simulated ]; then
     deploy "$OPERATOR" --no-publish >/dev/null
   else
     vmsh "umask 077; printf '%s' kitchenmock-secret >/root/kitchen-e2e-client-secret
       printf '%s\n' 'KITCHEN_PROXY_URL=http://$MOCK_HOST:3000' 'KITCHEN_PROXY_API_KEY=e2e-proxy-key' >/root/kitchen-e2e.env"
-    vmsh "sc-adm kitchen deploy $(deploy_flags) --admins alice --no-publish --github-client-id Iv1.kitchenmock --github-client-secret-file /root/kitchen-e2e-client-secret --github-url https://$MOCK_HOST --env-file /root/kitchen-e2e.env </dev/null" >/dev/null
+    # The brain and the summary model are the mock too, where the checkout has the brain slice.
+    local brain=""
+    if vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --brain-url" 9>/dev/null; then
+      vmsh "umask 077; printf '%s' e2e-brain-token >/root/kitchen-e2e-brain-token; printf '%s' e2e-model-key >/root/kitchen-e2e-model-key"
+      brain="--brain-url http://$MOCK_HOST:3000 --brain-token-file /root/kitchen-e2e-brain-token --summary-model-url http://$MOCK_HOST:3000 --summary-model-key-file /root/kitchen-e2e-model-key --brain-page-url 'http://$MOCK_HOST:3000/_mock/pages?slug='"
+    fi
+    vmsh "sc-adm kitchen deploy $(deploy_flags) --admins alice --no-publish --github-client-id Iv1.kitchenmock --github-client-secret-file /root/kitchen-e2e-client-secret --github-url https://$MOCK_HOST --env-file /root/kitchen-e2e.env $brain </dev/null" >/dev/null
   fi
   local n=0
   until [ "$(healthz "$KITCHEN_HOST")" = 200 ]; do

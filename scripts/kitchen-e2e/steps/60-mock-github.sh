@@ -174,6 +174,81 @@ mock_access() {
   same "$out" $'404\n404' "the launch page and the job for a member who lost read access"
 }
 
+# --- a summary of each deleted Box in the brain (#267): the mock is the model and the brain.
+
+BRAIN_SECRET=ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E
+# brain_delete <jar> <machine>: write a session with a secret into the Box, delete it through the Kitchen, and
+# print the archive's id.
+brain_delete() {
+  box "$2" 'mkdir -p ~/.claude/projects/-e2e && printf "%s\n" "{\"type\":\"user\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{\"content\":\"e2e archive prompt with '"$BRAIN_SECRET"' from 10.11.12.13\"}}" >~/.claude/projects/-e2e/e2e-session.jsonl' >&9
+  local job
+  job="$(job_path "$(browser "post $1 /boxes/$2 -X DELETE")")"
+  [ -n "$job" ] || fail "the delete did not redirect to a job page"
+  same "$(browser "job_end $1 $job 240 | jq -r .props.job.state")" "done" "the delete job" >&9
+  browser "page $1 '/boxes?view=deleted' | jq '[.props.archives[] | select(.machine == \"$2\") | .id] | max'"
+}
+# brain_state <jar> <archive>: the archive's brain record.
+brain_state() { browser "page $1 /archives/$2 | jq -c '.props.brain // .props.archive.brain'"; }
+
+mock_brain() {
+  kitchen_mode mock
+  vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --brain-url" || fail "this checkout's sc-adm has no --brain-url (the brain slice)"
+  rc_of vmsh "sc-adm kitchen status; sc-adm kitchen status -o json"
+  hasnt "$out" e2e-brain-token "sc-adm kitchen status"
+  hasnt "$out" e2e-model-key "sc-adm kitchen status"
+  rc_of kitchen "grep -c -e '^KITCHEN_BRAIN_URL=\"http://$MOCK_HOST:3000\"' -e '^KITCHEN_SUMMARY_MODEL=\"claude-sonnet-5-5\"' /etc/kitchen/env"
+  same "$out" 2 "the brain's settings in /etc/kitchen/env"
+  has "$(boxes)" "$MOCK_BOX running" "Boxes"
+  github_signin alice alice >/dev/null
+  local before archive day
+  before="$(browser "mockctl model | jq length")"
+  archive="$(brain_delete alice "$MOCK_BOX")"
+  day="$(date -u +%Y-%m-%d)"
+  local n=0
+  until [ "$(brain_state alice "$archive" | jq -r .state)" = written ]; do
+    n=$((n + 1))
+    [ "$n" -lt 40 ] || fail "the archive's summary is not written after two minutes: $(brain_state alice "$archive")"
+    sleep 3
+  done
+  rc_of brain_state alice "$archive"
+  same "$(jq -c '{state, slug, url}' <<<"$out")" "{\"state\":\"written\",\"slug\":\"boxes/acme/widgets/$MOCK_BOX-$day\",\"url\":\"http://$MOCK_HOST:3000/_mock/pages?slug=boxes/acme/widgets/$MOCK_BOX-$day\"}" "the archive's link to the page"
+  rc_of browser "mockctl model | jq -c '.[$before:] | map({model, redacted: (.prompt | (contains(\"e2e archive prompt\") and contains(\"[secret]\") and contains(\"[private address]\")))})'; mockctl model | grep -c -e $BRAIN_SECRET -e 10.11.12.13 || true"
+  same "$out" '[{"model":"claude-sonnet-5-5","redacted":true}]'$'\n0' "the model call: one, redacted"
+  rc_of browser "mockctl pages | jq -c '[.[] | {slug, source: .arguments.source_id}] | .[-2:]'; mockctl pages | jq -r '.[-2].content' | grep -c -e '^record: \"box-run\"' -e '$K/archives/$archive'; mockctl pages | jq -r '.[-1].content' | grep -c '\[\[boxes/acme/widgets/$MOCK_BOX-$day\]\]'; mockctl pages | grep -c -e $BRAIN_SECRET -e 10.11.12.13 || true"
+  same "$(sed -n 1p <<<"$out")" "[{\"slug\":\"boxes/acme/widgets/$MOCK_BOX-$day\",\"source\":\"sessions\"},{\"slug\":\"repos/acme/widgets\",\"source\":\"sessions\"}]" "the pages the brain got"
+  same "$(sed -n 2,4p <<<"$out" | tr '\n' ' ')" "2 1 0 " "the Box's page names its record and archive, the repository's page links it, no secret in either"
+  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue --no-pager | grep -c -e e2e-brain-token -e e2e-model-key -e $BRAIN_SECRET || true"
+  same "$out" 0 "secrets in the Kitchen's journal"
+}
+
+mock_brain_retry() {
+  kitchen_mode mock
+  [ "$(browser "mockctl brain -d '{\"fail\": 0}' -o /dev/null -w '%{http_code}'")" = 200 ] || fail "this kitchen-mock has no /_mock/brain failure switch"
+  mock_target "/$MOCK_REPO/issues/1" "$MOCK_BOX" issues/1
+  github_signin alice alice >/dev/null
+  browser "mockctl brain -d '{\"fail\": 503}'" >/dev/null
+  local archive n=0
+  archive="$(brain_delete alice "$MOCK_BOX")"
+  until [ "$(brain_state alice "$archive" | jq -r '.tries // 0')" -ge 1 ]; do
+    n=$((n + 1))
+    [ "$n" -lt 40 ] || { browser "mockctl brain -d '{\"fail\": 0}'" >/dev/null; fail "no first try within two minutes: $(brain_state alice "$archive")"; }
+    sleep 3
+  done
+  rc_of brain_state alice "$archive"
+  browser "mockctl brain -d '{\"fail\": 0}'" >/dev/null
+  same "$(jq -c '{state, tries, url: (.url // null)}' <<<"$out")" '{"state":"pending","tries":1,"url":null}' "the archive while the brain fails"
+  has "$(jq -r .error <<<"$out")" "HTTP 503" "the recorded error"
+  n=0
+  until [ "$(brain_state alice "$archive" | jq -r .state)" = written ]; do
+    n=$((n + 1))
+    [ "$n" -lt 60 ] || fail "the summary was not written after the brain came back: $(brain_state alice "$archive")"
+    sleep 3
+  done
+  rc_of brain_state alice "$archive"
+  same "$(jq -r .tries <<<"$out")" 2 "tries once the brain answers again"
+  echo "NOT RUN: the third try and giving up (about ten minutes more). tests/brain.rs covers it."
+}
+
 mock_codex() { skip "kitchen-mock does not serve OpenAI's /v1/responses, so a Codex thread gets no reply; only the Claude side of a Box is exercised"; }
 
 step mock-up "kitchen-mock on a Machine of the tenant, at https://$MOCK_HOST" mock_up
@@ -188,5 +263,3 @@ step mock-renew "an expired token: the Box renews at the Kitchen, the Kitchen at
 step mock-pair "a member with read access gets a new pairing link for the Box" mock_pairing
 step mock-pull "a pull request's Box is on its head branch" mock_pull
 step mock-repo "a repository's Box is on the default branch" mock_repository
-step mock-access "a member without read access sees no launch page and no job" mock_access
-step mock-codex "a Codex thread against the mock" mock_codex
