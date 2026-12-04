@@ -1,7 +1,6 @@
 use app::actions::github::{self, IssueState};
 use app::models::{BoxRecord, Job, JobKind, JobState, User};
 use laravel::auth::social::Token;
-use laravel::db;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::process::{self, ProcessFake};
