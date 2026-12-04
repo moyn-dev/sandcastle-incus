@@ -1,3 +1,7 @@
+mod delete_box;
 mod launch_box;
+mod stop_box;
 
+pub use delete_box::DeleteBox;
 pub use launch_box::LaunchBox;
+pub use stop_box::StopBox;

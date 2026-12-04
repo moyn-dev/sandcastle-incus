@@ -29,6 +29,9 @@ pub struct BoxRecord {
     pub last_launch: Option<LaunchResult>,
     /// When a pairing link was last given out.
     pub paired_at: Option<Timestamp>,
+    /// What the last stop through the Kitchen found on the Box.
+    pub work: Option<Work>,
+    pub work_checked_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -38,6 +41,15 @@ pub struct BoxRecord {
 pub enum LaunchResult {
     Done,
     Failed,
+}
+
+/// Whether every clone on a Box has its commits pushed and its trees clean. Anything git could
+/// not answer counts as not pushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Work {
+    Clean,
+    NotPushed,
 }
 
 impl BoxRecord {

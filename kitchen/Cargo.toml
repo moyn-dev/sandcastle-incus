@@ -24,9 +24,10 @@ sha2 = "0.11"
 subtle = "2.6"
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "io-util", "macros"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "sync"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1"
+zstd = "0.13"
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]

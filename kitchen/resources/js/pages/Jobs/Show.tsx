@@ -7,7 +7,7 @@ import type { JobState, Target } from '@/types/boxes';
 
 interface Job {
     id: number;
-    kind: 'launch' | 'delete';
+    kind: 'launch' | 'delete' | 'stop';
     state: JobState;
     machine: string;
     login: string;
@@ -44,6 +44,8 @@ interface Props {
     links: Links | null;
 }
 
+const JOB_TITLES: Record<Job['kind'], string> = { launch: 'Launch', delete: 'Delete', stop: 'Stop' };
+
 const OUTCOME_COLORS: Record<NonNullable<Phase['outcome']>, string> = {
     done: 'text-ok',
     already: 'text-muted',
@@ -66,7 +68,7 @@ export default function Show({ job, target, phases, notes, links }: Props) {
     return (
         <AppLayout>
             <h1>
-                {job.kind === 'launch' ? 'Launch' : 'Delete'} of {job.machine}
+                {JOB_TITLES[job.kind]} of {job.machine}
             </h1>
             <p>
                 <JobStateTag state={job.state} /> &middot; <Link href={target.path}>{target.label}</Link> &middot; by{' '}
