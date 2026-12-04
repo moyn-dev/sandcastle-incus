@@ -131,6 +131,20 @@ func (m *Mock) control(w http.ResponseWriter, r *http.Request, path string) {
 		}
 		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]int{"expired": n})
+	case post && (path == "/brain" || path == "/model"):
+		status, _ := body["fail"].(float64)
+		if status != 0 && (status < 400 || status > 599) {
+			apiError(w, http.StatusBadRequest, "fail is an HTTP status from 400 to 599, or 0 to answer as usual")
+			return
+		}
+		m.mu.Lock()
+		if path == "/brain" {
+			m.brainFail = int(status)
+		} else {
+			m.modelFail = int(status)
+		}
+		m.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]int{"fail": int(status)})
 	case post && path == "/lifetime":
 		m.mu.Lock()
 		if s, ok := body["access_seconds"].(float64); ok && s > 0 {

@@ -158,9 +158,10 @@ Control requests are not in the request log. Bodies are JSON.
 | `GET /_mock/pages` | Pages written with `put_page` |
 | `GET /_mock/model` | Model calls |
 | `GET /_mock/apps` | Apps made through the manifest flow, with their installations and secrets |
-| `GET`, `POST /_mock/webhooks` | Deliveries sent; send one: `{"event": "issues"\|"pull_request", "action": "opened", "repository": "acme/widgets", "number": 1, "app": "<slug>", "badly_signed": false}`. The answer is the delivery with the receiver's status |
+| `GET`, `POST /_mock/webhooks` | Deliveries sent; send one: `{"event": "issues"\|"pull_request", "action": "opened", "repository": "acme/widgets", "number": 1, "app": "<slug>", "badly_signed": false}`. The answer is the delivery with the receiver's status. `"event": "installation"` (actions `created`, `deleted`, `suspend`, `unsuspend`) and `"installation_repositories"` (`added`, `removed`) take `"repositories": ["acme/widgets"]` and no number; their payload has `installation` with `id`, `account.login`, `repository_selection`, `permissions` and `suspended_at`, and `repositories`, or `repositories_added` and `repositories_removed`. An issue's and a pull request's payload carry `updated_at`, the time of the delivery |
 | `GET`, `POST /_mock/tokens` | Every token issued; issue a pair for `{"login": "alice"}` without the web flow |
 | `POST /_mock/tokens/expire` | Expire access tokens now: `{"token": "..."}`, `{"login": "alice"}`, or `{}` for all. Refresh tokens stay valid |
+| `POST /_mock/brain`, `POST /_mock/model` | `{"fail": 500}`: every `/mcp` request, or every `/v1/messages` request, answers that status until `{"fail": 0}` or a reset |
 | `POST /_mock/lifetime` | `{"access_seconds": 660}` makes new access tokens short, so a Box renews within minutes |
 | `POST /_mock/default-user` | `{"login": "bob"}`: whom `authorize` signs in without `login=` |
 | `POST /_mock/membership` | `{"login": "alice", "member": false}` |

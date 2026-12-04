@@ -555,6 +555,79 @@ func TestBrainRecordsPutPage(t *testing.T) {
 	}
 }
 
+func TestWebhooksTellOfInstallationsAndWhenAnIssueChanged(t *testing.T) {
+	_, srv := newMock(t)
+	got := make(chan map[string]any, 4)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		payload["event"] = r.Header.Get("X-GitHub-Event")
+		got <- payload
+	}))
+	defer hook.Close()
+	mf, _ := json.Marshal(map[string]any{"name": "Hooks", "redirect_url": "https://kitchen.test/", "hook_attributes": map[string]string{"url": hook.URL}})
+	resp, _ := noRedirect.PostForm(srv.URL+"/organizations/acme/settings/apps/new", url.Values{"manifest": {string(mf)}})
+	resp.Body.Close()
+
+	send := func(req map[string]any) map[string]any {
+		t.Helper()
+		if status, body := call(t, "POST", srv.URL+"/_mock/webhooks", "", req); status != 200 {
+			t.Fatalf("%v: %d %s", req, status, body)
+		}
+		return <-got
+	}
+	created := send(map[string]any{"event": "installation", "action": "created", "repositories": []string{"acme/widgets"}})
+	installation, _ := created["installation"].(map[string]any)
+	account, _ := installation["account"].(map[string]any)
+	repositories, _ := created["repositories"].([]any)
+	if created["event"] != "installation" || account["login"] != "acme" || installation["repository_selection"] != "selected" ||
+		installation["suspended_at"] != nil || len(repositories) != 1 || repositories[0].(map[string]any)["full_name"] != "acme/widgets" {
+		t.Errorf("installation created: %v", created)
+	}
+	if suspended := send(map[string]any{"event": "installation", "action": "suspend"}); suspended["installation"].(map[string]any)["suspended_at"] == nil {
+		t.Errorf("installation suspend names no time: %v", suspended)
+	}
+	removed := send(map[string]any{"event": "installation_repositories", "action": "removed", "repositories": []string{"acme/widgets"}})
+	if gone, _ := removed["repositories_removed"].([]any); len(gone) != 1 || len(removed["repositories_added"].([]any)) != 0 {
+		t.Errorf("installation_repositories removed: %v", removed)
+	}
+	opened := send(map[string]any{"event": "issues", "action": "opened", "repository": "acme/widgets", "number": 1})
+	if at, _ := opened["issue"].(map[string]any)["updated_at"].(string); at == "" {
+		t.Errorf("an issue event names no updated_at: %v", opened["issue"])
+	}
+}
+
+func TestBrainAndModelFailOnDemand(t *testing.T) {
+	_, srv := newMock(t)
+	status := func(path, body string) int {
+		resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
+	message := `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`
+	for _, c := range []struct{ control, path, body string }{{"/_mock/brain", "/mcp", initialize}, {"/_mock/model", "/v1/messages", message}} {
+		if got := status(c.control, `{"fail": 503}`); got != 200 {
+			t.Fatalf("%s: HTTP %d", c.control, got)
+		}
+		if got := status(c.path, c.body); got != 503 {
+			t.Errorf("%s told to fail: HTTP %d, want 503", c.path, got)
+		}
+		if got := status(c.control, `{"fail": 0}`); got != 200 {
+			t.Fatalf("%s: HTTP %d", c.control, got)
+		}
+		if got := status(c.path, c.body); got != 200 {
+			t.Errorf("%s after the failure was turned off: HTTP %d", c.path, got)
+		}
+		if got := status(c.control, `{"fail": 200}`); got != 400 {
+			t.Errorf("%s with a status that is no failure: HTTP %d, want 400", c.control, got)
+		}
+	}
+}
+
 func TestOnePortServesTLSAndPlainHTTP(t *testing.T) {
 	m, _ := newMock(t)
 	cert, ca, err := Certificates(t.TempDir(), []string{"localhost", "127.0.0.1"})

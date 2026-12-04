@@ -13,8 +13,12 @@ func (m *Mock) mcp(w http.ResponseWriter, r *http.Request, info *requestInfo) {
 		return
 	}
 	m.mu.Lock()
-	token := m.seed.Brain.Token
+	token, fail := m.seed.Brain.Token, m.brainFail
 	m.mu.Unlock()
+	if fail != 0 {
+		writeJSON(w, fail, map[string]string{"error": "the mock brain was told to fail"})
+		return
+	}
 	if token != "" && tokenOf(r) != token {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="brain"`)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_token"})

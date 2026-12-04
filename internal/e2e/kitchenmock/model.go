@@ -14,8 +14,12 @@ func (m *Mock) messages(w http.ResponseWriter, r *http.Request, info *requestInf
 		return
 	}
 	m.mu.Lock()
-	key, reply := m.seed.Model.APIKey, m.seed.Model.Reply
+	key, reply, fail := m.seed.Model.APIKey, m.seed.Model.Reply, m.modelFail
 	m.mu.Unlock()
+	if fail != 0 {
+		writeJSON(w, fail, map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": "the mock model was told to fail"}})
+		return
+	}
 	if reply == "" {
 		reply = DefaultSeed().Model.Reply
 	}
