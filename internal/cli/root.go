@@ -472,6 +472,7 @@ func NewRootCommand(config commandConfig) *cobra.Command {
 	root.AddCommand(newImageCommand(config, opts))
 	root.AddCommand(newConnectCommand(config, opts))
 	root.AddCommand(newConnectV2Command(config, opts))
+	root.AddCommand(newKitchenCommand(config))
 	root.AddCommand(newFixCommand(config, opts))
 	root.AddCommand(newPayloadSyncCommand(config, opts))
 	root.AddCommand(newMachineLifecycleCommand(config, opts, "start", machine.ActionStart, false))

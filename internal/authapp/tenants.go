@@ -33,6 +33,31 @@ type TenantAccessSummary struct {
 
 type TenantAccessListResult struct {
 	Tenants []TenantAccessSummary `json:"tenants"`
+	// Kitchen is the install's Kitchen, absent on an install without a
+	// published one. It is reported to every signed-in user, member of its
+	// Shared Tenant or not, so `sc connect <target>` can say why a non-member
+	// cannot connect and point them at the web.
+	Kitchen *KitchenAddress `json:"kitchen,omitempty"`
+}
+
+// KitchenAddress tells `sc` where the install's Kitchen is.
+type KitchenAddress struct {
+	URL string `json:"url"`
+	// Member reports whether the caller holds Tenant Access to the Shared
+	// Tenant the Kitchen launches Boxes into, so `sc` can connect to them.
+	Member bool `json:"member"`
+}
+
+// kitchenAddress picks the install's Kitchen from every tenant of the
+// install. An install starts with one Kitchen; with several, the first tenant
+// in name order wins, so the answer is stable.
+func kitchenAddress(summaries []tenant.Summary, normalizedUser string) *KitchenAddress {
+	for _, summary := range summaries {
+		if hostname := strings.TrimSpace(summary.KitchenHostname); hostname != "" {
+			return &KitchenAddress{URL: "https://" + hostname, Member: summary.Accessible(normalizedUser)}
+		}
+	}
+	return nil
 }
 
 func (h handler) tenantsAPI(w http.ResponseWriter, r *http.Request) {
@@ -45,14 +70,14 @@ func (h handler) tenantsAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	summaries, err := h.accessibleTenantSummaries(r, user)
+	summaries, err := h.installTenantSummaries(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	result := TenantAccessListResult{}
 	normalized := NormalizeGitHubUsername(user.UserKey)
-	for _, summary := range summaries {
+	result := TenantAccessListResult{Kitchen: kitchenAddress(summaries, normalized)}
+	for _, summary := range accessibleOnly(summaries, normalized) {
 		result.Tenants = append(result.Tenants, h.tenantAccessSummary(r, summary, normalized))
 	}
 	writeJSON(w, http.StatusOK, result)
