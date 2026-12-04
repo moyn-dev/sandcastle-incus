@@ -1,0 +1,4 @@
+# expect: refused: [secrets] PROXY_API_KEY is the Kitchen's own; a repository may not ask for it
+[secrets.PROXY_API_KEY]
+description = "d"
+required = false

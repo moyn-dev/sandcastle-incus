@@ -1,0 +1,3 @@
+# expect: refused: [features] nesting must be "required" or "optional", got 'yes'
+[features]
+nesting = "yes"

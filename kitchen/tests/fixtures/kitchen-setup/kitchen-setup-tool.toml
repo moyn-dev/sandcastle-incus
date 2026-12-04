@@ -1,0 +1,9 @@
+# kitchen-setup tests/tool.sh: features, setup and one optional secret.
+[features]
+nesting = "required"
+kvm = "optional"
+[setup]
+apt = ["incus"]
+[secrets.CLOUDFLARE_TOKEN]
+description = "DNS:Edit on the test zone"
+required = false
