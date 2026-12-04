@@ -1,4 +1,5 @@
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::middleware::TrimStrings;
 use laravel::{Application, inertia, model};
 
 use crate::actions::github::GitHubTokenNeeded;
@@ -40,9 +41,13 @@ pub fn configure() -> ApplicationBuilder {
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
+            // A repository secret's value is kept as it was typed.
+            middleware.replace(TrimStrings::except(["value"]));
         })
         .with_errors(|errors, _| {
             errors.render(|_: &GitHubTokenNeeded, request, _| github_sign_in::reauthorize(request));
+            // A repository secret's value never goes back to the browser, not even as old input.
+            errors.dont_flash(["value"]);
         })
 }
 

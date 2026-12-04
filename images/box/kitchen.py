@@ -36,6 +36,10 @@ except ImportError:
 NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]*$")
 FEATURES = ("nesting", "kvm")
+# What a Launch hands every box itself; a repo may not ask for these. The Kitchen refuses them too
+# (kitchen/src/actions/launch/kitchen_setup.rs).
+RESERVED = ("PROXY_API_KEY", "GH_TOKEN", "GH_TOKEN_EXPIRES_AT", "OP_SERVICE_ACCOUNT_TOKEN")
+RESERVED_PREFIX = "GH_REFRESH_"
 
 
 def die(message: str) -> None:
@@ -60,28 +64,37 @@ def only(table: dict, keys: tuple, where: str) -> None:
 
 
 
+def table(k: dict, key: str, where: str) -> dict:
+    value = k.get(key, {})
+    if not isinstance(value, dict):
+        die(f"{where} must be a table")
+    return value
+
+
 def kitchen(path: str) -> dict:
     """kitchen-setup.toml, checked: every key known, every value of its kind."""
     k = load(path, "kitchen-setup.toml")
     if "env" in k:
         die("[env] is gone: the box keeps the secrets in ~/.kitchen-setup/env, outside the clone; read them from there")
     only(k, ("features", "setup", "secrets"), "kitchen-setup.toml")
-    features = k.get("features", {})
+    features = table(k, "features", "[features]")
     only(features, FEATURES, "[features]")
     for name, need in features.items():
         if need not in ("required", "optional"):
             die(f"[features] {name} must be \"required\" or \"optional\", got {need!r}")
-    setup = k.get("setup", {})
+    setup = table(k, "setup", "[setup]")
     if "run" in setup:
         die("[setup] run is gone: the box runs the repo's mise task setup after mise install, so name the script there")
     only(setup, ("apt",), "[setup]")
     apt = setup.get("apt", [])
-    if not isinstance(apt, list) or not all(isinstance(p, str) and PACKAGE.match(p) for p in apt):
+    if not isinstance(apt, list) or not all(isinstance(p, str) and PACKAGE.fullmatch(p) for p in apt):
         die(f"[setup] apt must be a list of Debian package names, got {apt!r}")
-    secrets = k.get("secrets", {})
+    secrets = table(k, "secrets", "[secrets]")
     for name, hint in secrets.items():
-        if not NAME.match(name):
+        if not NAME.fullmatch(name):
             die(f"[secrets] {name} is not a variable name: upper case letters, digits and _")
+        if name in RESERVED or name.startswith(RESERVED_PREFIX):
+            die(f"[secrets] {name} is the Kitchen's own; a repository may not ask for it")
         if not isinstance(hint, dict):
             die(f"[secrets.{name}] must be a table with description and required")
         only(hint, ("description", "required"), f"[secrets.{name}]")

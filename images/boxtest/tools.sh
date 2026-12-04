@@ -56,6 +56,8 @@ printf '[network]\n' > "$kt/bad.toml"
 check "an unknown table is refused" "kitchen-setup.toml has network" kp features "$kt/bad.toml"
 printf '[secrets.lower]\ndescription = "x"\nrequired = true\n' > "$kt/bad.toml"
 check "a secret that is no variable name is refused" "[secrets] lower is not a variable name" kp secrets "$kt/bad.toml"
+printf '[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n' > "$kt/bad.toml"
+check "a secret the Kitchen hands every box itself is refused" "[secrets] GH_TOKEN is the Kitchen's own" kp secrets "$kt/bad.toml"
 
 exact "the box makes nothing group-writable, for msb: box.sh and its shells set umask 022" "2" grep -c "^umask 022" images/box/box.sh
 check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh

@@ -1,0 +1,4 @@
+# expect: refused: [secrets] GH_REFRESH_URL is the Kitchen's own; a repository may not ask for it
+[secrets.GH_REFRESH_URL]
+description = "d"
+required = false

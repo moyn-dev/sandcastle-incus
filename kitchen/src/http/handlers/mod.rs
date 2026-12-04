@@ -4,5 +4,6 @@ pub mod healthz;
 pub mod home;
 pub mod jobs;
 pub mod launch;
+pub mod repository_secrets;
 pub mod sign_out;
 pub mod simulated_sign_in;
