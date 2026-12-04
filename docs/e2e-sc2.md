@@ -3667,3 +3667,43 @@ launch_at() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_ur
 | **20f** pull request launch | `launch_at /$ORG/kitchen/pull/8` prints `303 $K/jobs/<id>`. `sc ls --json $P` soon lists `e2e-kitchen-kitchen-pr8`. With simulated GitHub the job fails in phase 4 at `github`, as in 19d. With kitchen-mock the job ends `done`, and `sc connect -q $P/<login>-<repo>-pr<n> -- 'git -C ~/<repo> rev-parse --abbrev-ref HEAD'` prints the pull request's head branch |
 | **20g** repository launch | `launch_at /$ORG/kitchen` prints `303 $K/jobs/<id>`; `sc ls --json $P` soon lists `e2e-kitchen-kitchen`. With kitchen-mock the job ends `done`, the clone is on the default branch, and `t3 thread list` on the Box lists no thread |
 | **20h** cleanup | `sc delete $P/e2e-kitchen-kitchen-pr8 --yes` and `sc delete $P/e2e-kitchen-kitchen --yes` |
+
+## Phase 21 — Kitchen: its own GitHub App (#277) ⚠️ not yet run
+
+Needs kitchen-mock (`cmd/kitchen-mock`, `internal/e2e/kitchenmock/README.md`)
+in place of GitHub: nothing in this phase may reach the real GitHub, and no
+step needs a browser. The Kitchen is deployed **without** `--github-client-id`
+and **without** `--simulate-github-token`, with `GITHUB_URL` pointing at the
+mock (deploy has no flag for it; the runner adds the line to
+`/etc/kitchen/env` and restarts the units) and the mock's CA trusted on the
+Kitchen's Machine. `K` is the Kitchen's address, `M` the mock's, `ORG` the
+mock's organization, `KM` the Kitchen's Machine.
+
+The same steps run without an install against a built binary:
+`scripts/kitchen-github-app-check.sh bin/kitchen <kitchen-mock binary>`.
+Feature coverage: `mise run kitchen:test` (`tests/github_app/`), and
+`go test ./internal/incusx ./internal/cli -run Kitchen`.
+
+```bash
+code() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
+to() { curl -sS -o /dev/null -w '%{redirect_url}' "$@"; }
+page() { curl -sS "$@" | sed 's/&quot;/"/g; s/&amp;/\&/g; s|\\/|/|g'; }
+```
+
+| Step | PASS criteria |
+|---|---|
+| **21a** deploy prints the link | `sc-adm kitchen deploy … -o json` (no client, no simulate token) has `githubAppSetupUrl` = `$K/setup/github-app?token=…`; the text output says `GitHub App: not set up yet`. Call it `LINK`. A second deploy prints a different link, and `code "$FIRST_LINK"` is then `403` |
+| **21b** a stranger cannot set up | `code $K/setup/github-app`, `code "$K/setup/github-app?token=guess"` and `code "$K/setup/github-app/callback?code=x&state=y"` each print `403`. `to $K/auth/github/redirect` prints `$K/` (no App yet), and `curl -sS $M/_mock/apps` is `[]` |
+| **21c** the link opens once | `to -c jar "$LINK"` prints `$K/setup/github-app` (no token in the address). `code "$LINK"` then prints `403` |
+| **21d** manifest to GitHub and back | `page -b jar -c jar $K/setup/github-app` has `"step":"offer"`, an `"action"` starting `$M/organizations/$ORG/settings/apps/new?state=` and a `"manifest"`. POST the manifest to the action (`curl --data-urlencode manifest@manifest.json "$ACTION"`): the redirect is `$K/setup/github-app/callback?code=…&state=…`. `code` of that address without the jar prints `403`; with `-b jar -c jar` it redirects to `$K/setup/github-app`, whose page now has `"step":"created"` |
+| **21e** what GitHub and the Kitchen hold | `curl -sS $M/_mock/apps` lists one App whose `webhook_url` is `$K/api/github/webhook`. On `KM`, `grep -ac` of the App's `client_secret`, `webhook_secret` and `BEGIN RSA PRIVATE KEY` in `/var/lib/kitchen/data/kitchen.sqlite*` and in `journalctl -u kitchen-web` each print `0`. `sc-adm kitchen deploy …` again prints **no** link and `Nothing changed.`; `code $K/setup/github-app` prints `403` |
+| **21f** sign-in with the stored App | `curl -sS -L -b jar2 -c jar2 -o /dev/null -w '%{url_effective}' $K/auth/github/redirect` ends at `$K/`, and `page -b jar2 $K/` names the mock's seed person. `$M/_mock/requests` shows `POST /login/oauth/access_token` with the stored App's `client_id` and a `code_verifier` |
+| **21g** status page | `page -b jar2 $K/admin/github-app` (the seed person is in `--admins`) has `"sign_in":"stored"`, one installation on `$ORG`, `"missing":[]`, and none of the App's secrets. Without a jar the address redirects to sign-in; with a signed-in non-admin it is `403` |
+| **21h** webhooks | `curl -sS -H 'content-type: application/json' -d '{"event":"issues","action":"closed","repository":"'$ORG'/widgets","number":1}' $M/_mock/webhooks` reports the Kitchen's status `200`; the same with `"badly_signed":true` reports `401`. With a Box for that issue (Phase 19 on this Kitchen), `page -b jar2 $K/` shows the Box with `"target_state":"closed"` after the first delivery and unchanged after the second |
+| **21i** the App's own token | On `KM`, `kitchen github-app:target-state $ORG/widgets 1` (run as the service user with the unit's environment, as deploy runs `migrate`) prints `closed <title>` after `POST $M/_mock/issue` closed it. `$M/_mock/requests` shows `POST /app/installations/<id>/access_tokens` by `app:<id>` answered `201`, with `repositories: ["widgets"]` and read-only `permissions`, and the issue read by `installation:<id>`, not by a person |
+| **21j** an upgrade keeps a client | On a second Kitchen (or after `sc-adm kitchen destroy`), deploy with `--simulate-github-token`, then deploy again with no sign-in flag: `Nothing changed.`, no link, `sc-adm kitchen status` still shows `GitHub: SIMULATED`. Deploy with `--own-github-app`: the status no longer says SIMULATED and a setup link is printed |
+
+Not covered here, and why: the real GitHub's manifest page and its "Create
+GitHub App" confirmation (the mock creates at once), an App name that is
+taken, and the `installation` webhooks (the mock sends none). Those need one
+manual run against a real organization.

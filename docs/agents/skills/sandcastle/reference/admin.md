@@ -207,8 +207,8 @@ of a Shared Tenant, and creates Boxes in a Launch Project of the same tenant.
 
 ```bash
 sc-adm kitchen deploy --tenant kitchen --hostname kitchen.example.com \
-  --launch-project boxes --github-org acme --admins alice,bob \
-  --github-client-id Iv1.abc --github-client-secret-file ~/.kitchen-secret
+  --launch-project boxes --github-org acme --admins alice,bob          # prints the GitHub App setup link
+sc-adm kitchen deploy ... --github-client-id Iv1.abc --github-client-secret-file ~/.kitchen-secret   # override: an App registered by hand
 sc-adm kitchen deploy ... --simulate-github-token SECRET --kitchen-binary bin/kitchen   # dev / e2e, no GitHub App
 sc-adm kitchen deploy ... --no-publish     # no Machine Tunnel for the hostname
 sc-adm kitchen status                      # units, /healthz, hostname, credential scope
@@ -219,6 +219,22 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   `Nothing changed.` Re-run it to repair, to finish an interrupted run, or to
   change a setting. Every run migrates; units restart only when something they
   loaded changed (`Changed:` then lists `restart of the units`).
+- The Kitchen sets up its own GitHub App. A deploy without
+  `--github-client-id` ends with `GitHub App: not set up yet` and a one-time
+  link `https://<hostname>/setup/github-app?token=…` (JSON:
+  `githubAppSetupUrl`). A person opens it in a browser, confirms on GitHub,
+  installs the App on the organization and signs in. The link works once, for
+  a day, and only until the Kitchen has its App; every deploy prints a new one
+  and ends the one before. Hand the link to the operator; do not open it
+  yourself and do not paste it anywhere else. A Kitchen admin sees the App's
+  status at `/admin/github-app`.
+- `--github-client-id` with a client secret is an override for an App
+  registered by hand. Give both or neither. Deploy does not prompt for them.
+- A deploy of an existing Kitchen that names no client and no simulate token
+  keeps what the Kitchen was deployed with, so an upgrade never ends sign-in.
+  `--own-github-app` drops the client and the simulate token; the Kitchen
+  then sets up its own App and deploy prints the setup link. It is refused
+  together with a client or a simulate token.
 - The client secret goes in `--github-client-secret-file` or
   `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`, never on the command line. A
   secret flag wins over the environment variable.
