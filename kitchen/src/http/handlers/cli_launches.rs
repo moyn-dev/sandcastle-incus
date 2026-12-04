@@ -1,0 +1,87 @@
+use laravel::auth::Authenticated;
+use laravel::config::Section;
+use laravel::prelude::*;
+use serde_json::json;
+
+use crate::actions::cli::{self, CliLaunch};
+use crate::actions::launch::{self, BoxName, LaunchTarget, Refusal};
+use crate::actions::sc;
+use crate::config::github::GitHub;
+use crate::models::User;
+
+#[laravel::input]
+pub struct CliLaunchInput {
+    target: Option<String>,
+}
+
+/// `sc connect <target>`: the person's Box for what they typed, ready, or launching.
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    github: Section<GitHub>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let token = cli::presented(&request).await?.or_abort(401)?;
+    let typed = request
+        .parse::<CliLaunchInput>()
+        .ok()
+        .and_then(|input| input.target)
+        .unwrap_or_default();
+
+    let org = github.org.as_deref().unwrap_or_default();
+    let target = match launch::pasted(&typed, &laravel::config().social.github_url, org) {
+        Ok(target) if target.repository.owner().eq_ignore_ascii_case(org) => target,
+        Ok(target) => {
+            let message = format!(
+                "{} is not in {org}, the organization this Kitchen launches for.",
+                target.repository
+            );
+            return Ok(error(StatusCode::NOT_FOUND, &message));
+        }
+        Err(not_a_target) => return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, &not_a_target.to_string())),
+    };
+
+    Ok(match cli::launch(&user, &token, target).await? {
+        CliLaunch::Ready { name, target } => {
+            let answer = answer("ready", None, &name, &target)?;
+            (StatusCode::OK, Json(answer)).into_response()
+        }
+        CliLaunch::Launching { job, name, target } => {
+            let answer = answer("launching", Some(job), &name, &target)?;
+            (StatusCode::ACCEPTED, Json(answer)).into_response()
+        }
+        CliLaunch::BeingDeleted { name } => error(
+            StatusCode::CONFLICT,
+            &format!("Box {name} is being deleted. Try again when it is gone."),
+        ),
+        CliLaunch::NeedsGitHub => (
+            StatusCode::PRECONDITION_REQUIRED,
+            Json(json!({ "error": "github_token_needed" })),
+        )
+            .into_response(),
+        CliLaunch::Refused(Refusal::NotFound) => error(
+            StatusCode::NOT_FOUND,
+            "There is no such repository, or you cannot read it.",
+        ),
+        CliLaunch::Refused(refusal) => error(StatusCode::UNPROCESSABLE_ENTITY, &refusal.to_string()),
+    })
+}
+
+fn answer(state: &str, job: Option<u64>, name: &BoxName, target: &LaunchTarget) -> laravel::Result<serde_json::Value> {
+    let app_url = laravel::config().app.url.trim_end_matches('/').to_owned();
+    let mut answer = json!({
+        "state": state,
+        "machine": name.as_str(),
+        "path": sc::path(name)?,
+        "url": format!("{app_url}{}", target.path()),
+    });
+    if let Some(job) = job {
+        answer["job"] = job.into();
+        answer["kind"] = "launch".into();
+    }
+
+    Ok(answer)
+}
+
+fn error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}

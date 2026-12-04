@@ -1,6 +1,7 @@
 use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
+use crate::http::handlers::cli_approval;
 use crate::http::handlers::{
     archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_stops, boxes,
     fallback, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, launch, pull_launch, repository_launch,
@@ -14,6 +15,11 @@ pub fn routes(route: &mut Router) {
     route.get("/auth/github/redirect", github_sign_in::redirect);
     route.get("/auth/github/callback", github_sign_in::callback);
     route.post("/sign-out", sign_out::store);
+
+    route.get("/cli", cli_approval::show);
+    route
+        .post("/cli", cli_approval::store)
+        .middleware(Throttle::per_minute(10).bucket("cli-approvals"));
 
     route.get("/jobs/{job}", jobs::show);
 

@@ -562,16 +562,23 @@ func (c DeviceClient) GetCloudIdentity(ctx context.Context, tenant string, name 
 }
 
 func (c DeviceClient) ListTenants(ctx context.Context) ([]TenantAccessSummary, error) {
+	payload, err := c.TenantAccess(ctx)
+	return payload.Tenants, err
+}
+
+// TenantAccess is GET /api/tenants in full: the caller's tenants and, on an
+// install with a published Kitchen, where it is.
+func (c DeviceClient) TenantAccess(ctx context.Context) (TenantAccessListResult, error) {
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url("/api/tenants"), nil)
 	if err != nil {
-		return nil, err
+		return TenantAccessListResult{}, err
 	}
 	if strings.TrimSpace(c.AuthToken) != "" {
 		httpRequest.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.AuthToken))
 	}
 	response, err := c.client().Do(httpRequest)
 	if err != nil {
-		return nil, err
+		return TenantAccessListResult{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -580,13 +587,13 @@ func (c DeviceClient) ListTenants(ctx context.Context) ([]TenantAccessSummary, e
 		if msg == "" {
 			msg = response.Status
 		}
-		return nil, fmt.Errorf("auth app tenant list: %s", msg)
+		return TenantAccessListResult{}, fmt.Errorf("auth app tenant list: %s", msg)
 	}
 	var payload TenantAccessListResult
 	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-		return nil, err
+		return TenantAccessListResult{}, err
 	}
-	return payload.Tenants, nil
+	return payload, nil
 }
 
 // ResourceListRequest is the query for GET /api/resources — the cache-backed

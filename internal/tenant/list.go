@@ -44,6 +44,11 @@ type Summary struct {
 	Tailscale     meta.Tailscale            `json:"tailscale,omitempty"`
 	PublicRoutes  []meta.PublicRoute        `json:"publicRoutes,omitempty"`
 	StorageShares []meta.TenantStorageShare `json:"storageShares,omitempty"`
+
+	// KitchenHostname is where the tenant's Kitchen is published, read from
+	// meta.KeyV2Kitchen on the infra project. Empty without a published
+	// Kitchen, and for a restricted certificate, which cannot see the record.
+	KitchenHostname string `json:"kitchenHostname,omitempty"`
 }
 
 func List(ctx context.Context, store IncusTenantStore) ([]Summary, error) {
@@ -91,6 +96,7 @@ func v2Summaries(projects []IncusProject, installPrefix string) []Summary {
 	userByInfra := map[string]string{}
 	defaultProjectByInfra := map[string]string{}
 	membersByInfra := map[string][]string{}
+	kitchenByInfra := map[string]string{}
 	for _, incusProject := range projects {
 		if meta.IsManaged(incusProject.Config) && incusProject.Config[meta.KeyKind] == meta.KindInfra {
 			cidrByInfra[incusProject.Name] = strings.TrimSpace(incusProject.Config[meta.KeyV2CIDR])
@@ -98,6 +104,7 @@ func v2Summaries(projects []IncusProject, installPrefix string) []Summary {
 			userByInfra[incusProject.Name] = strings.TrimSpace(incusProject.Config[meta.KeyV2User])
 			defaultProjectByInfra[incusProject.Name] = strings.TrimSpace(incusProject.Config[meta.KeyV2DefaultProject])
 			membersByInfra[incusProject.Name] = meta.ParseMembers(incusProject.Config[meta.KeyV2Members])
+			kitchenByInfra[incusProject.Name] = meta.KitchenHostname(incusProject.Config[meta.KeyV2Kitchen])
 		}
 	}
 	byInfra := map[string]*Summary{}
@@ -149,6 +156,7 @@ func v2Summaries(projects []IncusProject, installPrefix string) []Summary {
 				DNSAddress:     dnsAddressFromCIDR(cidrByInfra[infraName]),
 				Status:         "managed",
 			}
+			summary.KitchenHostname = kitchenByInfra[infraName]
 			byInfra[infraName] = summary
 			order = append(order, infraName)
 		}
