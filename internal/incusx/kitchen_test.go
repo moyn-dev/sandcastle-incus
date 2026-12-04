@@ -706,3 +706,81 @@ func TestInstallKitchenTunnelRecordsTheHostname(t *testing.T) {
 		t.Fatalf("the hostname must be recorded and no longer pending: %v", got)
 	}
 }
+
+// Issue #277: a deploy without a client id asks the Kitchen for its one-time
+// GitHub App setup link, and only then.
+func TestDeployKitchenAsksForTheSetupLinkOnlyWithoutAGitHubClient(t *testing.T) {
+	deploy := func(t *testing.T, host *fakeKitchenHost, change func(*KitchenSettings)) (KitchenDeployResult, error) {
+		t.Helper()
+		req := kitchenTestRequest("s3cret")
+		change(&req.Settings)
+		host.machine.scripts = nil
+		return TenantCreator{Server: host}.DeployKitchen(context.Background(), req)
+	}
+	noClient := func(settings *KitchenSettings) { settings.GitHubClientID, settings.GitHubClientSecret = "", "" }
+
+	t.Run("a client id given by hand needs no link", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		result, err := deploy(t, host, func(*KitchenSettings) {})
+		if err != nil || result.GitHubAppSetupURL != "" || slices.Contains(host.machine.scripts, "setup-link") {
+			t.Fatalf("err %v, link %q, ran %v", err, result.GitHubAppSetupURL, host.machine.scripts)
+		}
+	})
+
+	t.Run("simulated GitHub needs no link", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		result, err := deploy(t, host, func(settings *KitchenSettings) {
+			noClient(settings)
+			settings.SimulateGitHubToken = "sim"
+		})
+		if err != nil || result.GitHubAppSetupURL != "" || slices.Contains(host.machine.scripts, "setup-link") {
+			t.Fatalf("err %v, link %q, ran %v", err, result.GitHubAppSetupURL, host.machine.scripts)
+		}
+	})
+
+	t.Run("no client: the Kitchen's link, after /healthz, and a new one on every run", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		first, err := deploy(t, host, noClient)
+		if err != nil || first.GitHubAppSetupURL != "https://kitchen.example.com/setup/github-app?token=link-1" {
+			t.Fatalf("err %v, link %q", err, first.GitHubAppSetupURL)
+		}
+		if health, link := slices.Index(host.machine.scripts, "healthz"), slices.Index(host.machine.scripts, "setup-link"); health < 0 || link < health {
+			t.Fatalf("the link is asked for once the Kitchen answers, ran %v", host.machine.scripts)
+		}
+		second, err := deploy(t, host, noClient)
+		if err != nil || second.GitHubAppSetupURL != "https://kitchen.example.com/setup/github-app?token=link-2" || len(second.Changed) != 0 {
+			t.Fatalf("err %v, link %q, changed %v", err, second.GitHubAppSetupURL, second.Changed)
+		}
+	})
+
+	t.Run("a Kitchen that has its App prints none", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		host.machine.hasGitHubApp = true
+		result, err := deploy(t, host, noClient)
+		if err != nil || result.GitHubAppSetupURL != "" {
+			t.Fatalf("err %v, link %q", err, result.GitHubAppSetupURL)
+		}
+	})
+
+	t.Run("a Kitchen that cannot say fails the deploy", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		host.machine.failOnce = "setup-link"
+		if _, err := deploy(t, host, noClient); err == nil || !strings.Contains(err.Error(), kitchenSetupLinkCommand) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestKitchenSetupLinkPassesOnOnlyThisKitchensLink(t *testing.T) {
+	for printed, want := range map[string]string{
+		"https://kitchen.example.com/setup/github-app?token=abc\n":           "https://kitchen.example.com/setup/github-app?token=abc",
+		"note\n  https://kitchen.example.com/setup/github-app?token=abc  \n": "https://kitchen.example.com/setup/github-app?token=abc",
+		"https://evil.example.com/setup/github-app?token=abc\n":              "",
+		"https://kitchen.example.com/setup/github-app?token=\n":              "",
+		"": "",
+	} {
+		if got := kitchenSetupLink(printed, "kitchen.example.com"); got != want {
+			t.Errorf("kitchenSetupLink(%q) = %q, want %q", printed, got, want)
+		}
+	}
+}

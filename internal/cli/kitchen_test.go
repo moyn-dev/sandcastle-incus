@@ -39,6 +39,9 @@ func (f *fakeKitchenManager) DeployKitchen(_ context.Context, req incusx.Kitchen
 	if len(f.deploys) == 1 {
 		result.Changed = []string{"/usr/local/bin/kitchen"}
 	}
+	if req.Settings.GitHubClientID == "" && req.Settings.SimulateGitHubToken == "" {
+		result.GitHubAppSetupURL = "https://" + req.Hostname + "/setup/github-app?token=one-time"
+	}
 	return result, nil
 }
 
@@ -171,17 +174,67 @@ func TestKitchenDeployNoPublishLeavesTheHostnameAlone(t *testing.T) {
 	}
 }
 
-func TestKitchenDeployRequiresGitHubCredentialsWithoutTheSimulateToken(t *testing.T) {
+// Issue #277: the Kitchen sets up its own GitHub App, so a deploy needs no
+// client id. It asks nothing about one and prints the Kitchen's setup link.
+func TestKitchenDeployWithoutAClientIDPrintsTheSetupLink(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, _ := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}
-	_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager, stdin: strings.NewReader("")},
+	out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager, stdin: strings.NewReader("")},
 		kitchenDeployArgs(kitchen, sc, "--no-publish")...)
-	if err == nil || !strings.Contains(err.Error(), "github-client-id is required") {
-		t.Fatalf("err = %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(manager.deploys) != 0 {
-		t.Fatal("nothing may be deployed before the inputs are complete")
+	if got := manager.deploys[0].Settings; got.GitHubClientID != "" || got.GitHubClientSecret != "" {
+		t.Fatalf("no client was given: %+v", got)
+	}
+	if strings.Contains(out, "client id:") || strings.Contains(out, "client secret:") {
+		t.Fatalf("the deploy must not ask for a client id:\n%s", out)
+	}
+	if !strings.Contains(out, "https://kitchen.example.com/setup/github-app?token=one-time") {
+		t.Fatalf("output lacks the setup link:\n%s", out)
+	}
+}
+
+func TestKitchenDeployWithAClientIDPrintsNoSetupLink(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[0].Settings; got.GitHubClientID != "Iv1.abc" || got.GitHubClientSecret != "top-s3cret" {
+		t.Fatalf("the override did not reach the deploy: %+v", got)
+	}
+	if strings.Contains(out, "/setup/github-app") {
+		t.Fatalf("an App registered by hand needs no setup link:\n%s", out)
+	}
+}
+
+func TestKitchenDeployRefusesHalfAGitHubClient(t *testing.T) {
+	kitchen, sc, secret := kitchenTestFiles(t)
+	for name, test := range map[string]struct {
+		env  string
+		args []string
+	}{
+		"client id without a secret":         {"", []string{"--github-client-id", "Iv1.abc"}},
+		"secret file without a client id":    {"", []string{"--github-client-secret-file", secret}},
+		"secret from the environment, alone": {"from-env-s3cret", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(kitchenGitHubClientSecretEnv, test.env)
+			manager := &fakeKitchenManager{}
+			_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager, stdin: strings.NewReader("")},
+				kitchenDeployArgs(kitchen, sc, append(test.args, "--no-publish")...)...)
+			if err == nil || !strings.Contains(err.Error(), "go together") {
+				t.Fatalf("err = %v", err)
+			}
+			if len(manager.deploys) != 0 {
+				t.Fatal("nothing may be deployed before the inputs are complete")
+			}
+		})
 	}
 }
 

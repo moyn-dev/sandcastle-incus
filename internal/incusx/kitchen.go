@@ -126,6 +126,10 @@ type KitchenDeployResult struct {
 	TunnelHostnames        []string `json:"tunnelHostnames,omitempty"`
 	TunnelPendingHostnames []string `json:"tunnelPendingHostnames,omitempty"`
 	Health                 string   `json:"health"`
+	// GitHubAppSetupURL is the one-time link that sets up the Kitchen's own
+	// GitHub App. It is empty when the Kitchen needs none: a client id was
+	// given, GitHub is simulated, or the Kitchen already has its App.
+	GitHubAppSetupURL string `json:"githubAppSetupUrl,omitempty"`
 }
 
 // kitchenPlan is everything a deploy derives before it touches the Machine.
@@ -415,12 +419,34 @@ func kitchenAppKeyScript(hostname string) string {
 // `kitchen migrate --force` applies only what is missing, so every deploy
 // runs it.
 func kitchenMigrateScript() string {
+	return kitchenCommandScript("migrate --force")
+}
+
+func kitchenCommandScript(command string) string {
 	return "systemctl daemon-reload && systemd-run --quiet --wait --collect --pipe" +
 		" -p User=" + KitchenUser + " -p Group=" + KitchenUser +
 		" -p WorkingDirectory=" + KitchenWorkDir +
 		" -p EnvironmentFile=" + KitchenEnvPath +
 		" -p EnvironmentFile=" + KitchenAppKeyPath +
-		" " + KitchenBinaryPath + " migrate --force"
+		" " + KitchenBinaryPath + " " + command
+}
+
+// kitchenSetupLinkCommand makes the Kitchen print a one-time link that sets
+// up its own GitHub App, and nothing when it already has one. The Kitchen
+// keeps only a hash of the link's token, so the link exists nowhere but in
+// this command's output.
+const kitchenSetupLinkCommand = "github-app:setup-link"
+
+// kitchenSetupLink reads the link out of what the command printed. Only a
+// link to this Kitchen's own setup page is passed on to the operator.
+func kitchenSetupLink(output, hostname string) string {
+	prefix := "https://" + hostname + "/setup/github-app?token="
+	for _, line := range strings.Split(output, "\n") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, prefix) && len(line) > len(prefix) {
+			return line
+		}
+	}
+	return ""
 }
 
 // kitchenRestartScript restarts the units and clears the pending mark, which
@@ -781,6 +807,14 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	if instance, _, err = psrv.GetInstance(plan.Machine); err == nil {
 		result.TunnelHostnames = meta.MachineTunnelHostnamesFromConfig(instance.Config)
 		result.TunnelPendingHostnames = meta.ParsePublicHostnames(instance.Config[meta.KeyV2MachineTunnelPendingHostnames])
+	}
+	if strings.TrimSpace(req.Settings.GitHubClientID) == "" && strings.TrimSpace(req.Settings.SimulateGitHubToken) == "" {
+		c.log("ask the Kitchen for its GitHub App setup link")
+		printed, err := execSidecarCapture(psrv, plan.Machine, kitchenCommandScript(kitchenSetupLinkCommand))
+		if err != nil {
+			return result, fmt.Errorf("kitchen %s: %w", kitchenSetupLinkCommand, err)
+		}
+		result.GitHubAppSetupURL = kitchenSetupLink(printed, plan.Hostname)
 	}
 	return result, nil
 }
