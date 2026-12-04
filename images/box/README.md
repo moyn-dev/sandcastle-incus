@@ -113,6 +113,25 @@ least once. It changes nothing else on the Box.
 | `box.sh serve <port> <clone>` | T3 in the shells' environment. The user unit `kitchen-t3.service` runs it at every boot |
 | `github-token.sh get` / `renew` | Print the token, renewing it when it expires within 10 minutes / renew now |
 
+## The Box's HTTPS names
+
+Sandcastle's Caddy on the Box ends HTTPS for each of the Box's names and hands every request to port 3000, with
+the name in its `Host` header. The step `router` puts a second Caddy there, as the login user: the user unit
+`kitchen-router.service` runs the Box's `caddy` with `~/.kitchen-setup/router.caddyfile`, on `127.0.0.1:3000`.
+
+| Name the browser asks for | Where the router sends it |
+|---|---|
+| `<port>.<name>`, port 8000 to 8999 | `127.0.0.1:<port>` on the Box |
+| `<n>.<name>`, any other number | `404`, "Not a published port" |
+| `/.kitchen-router`, any name | `204`, the router's own probe |
+| any other name | T3, `127.0.0.1:<t3-port>` |
+
+So a Box in a Launch Project with a Project Domain serves T3 at `https://<box>.<domain>`, with the Launch
+Project's certificate. A port is served at `https://<port>.<box>.<domain>` once the Box carries the wildcard
+name `*.<box>.<domain>` (`sc hostname add`), which has a certificate of its own. The Kitchen does not claim that
+name: it needs an `sc login`, and the Kitchen has none. A name whose first label is all digits is read as a port, so such an explicit hostname never reaches T3. The names reach only the tenant's network, as every Machine Public Hostname. On a Box, port 3000 belongs to the router. When the step ends `done` or `already` it prints `Router: T3 at the Box's HTTPS names`; the Kitchen puts the links on the HTTPS name only after that line. A Box without
+`caddy` skips the step with a warning, and T3 is reached only at its private address.
+
 ## Output
 
 The main form and `box.sh tools` write stderr into stdout, so an error stands under the step that made it. The
@@ -127,9 +146,11 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `Pairing URL: <url>` | From T3, after `== 5. pairing`: the browser's pairing link. Its origin is the address T3 listens on; put the Box's HTTPS origin in front of its path and fragment |
 | `App link: t3code://...` | From T3, after `== 5. pairing`: the link that adds the Box to the T3 desktop app |
 | `!! t3 pair failed (exit <n>)` | On a line of its own: the pairing failed |
+| `Router: T3 at the Box's HTTPS names` | The step `router` left a router that answers |
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
-`dhcp`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `t3`, `project`,
+`dhcp`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `t3`, `router`,
+`project`,
 `thread`. `box.sh tools` prints the first five. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
@@ -159,9 +180,9 @@ new one, even in the last 10 minutes the old token is still valid. kitchen-setup
 ## Files on the Box
 
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-refresh`,
-`agent.env` (the proxy's variables for Claude Code; empty without a proxy), `shell.sh` (sourced from the top of
+`agent.env` (the proxy's variables for Claude Code; empty without a proxy), `router.caddyfile`, `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started) and `github-token.lock`. Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
-`~/.codex/config.toml` with a proxy, the global git config, the user unit
-`~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
+`~/.codex/config.toml` with a proxy, the global git config, the user units
+`~/.config/systemd/user/kitchen-t3.service` and `kitchen-router.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf`.

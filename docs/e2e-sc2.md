@@ -3799,3 +3799,33 @@ post() { curl -sS -b "jar-$1" -c "jar-$1" -o /dev/null -w '%{http_code} %{redire
 | **21f** a new pairing link | Needs a Box whose launch reached `box.sh secrets` (19d leaves one). `post e2e-reader /boxes/e2e-kitchen-kitchen-7/pairing` prints `303 $K/boxes/e2e-kitchen-kitchen-7/pairing`; that page, for `e2e-reader`, has `"links":{"pairing_url":"http://<private IP>:3773/pair#token=…"` with `"minutes_left":15`. For `e2e-kitchen` the same page has `"links":null`. With simulated GitHub `box.sh pair` may give no link; then the answer is a `302` back with a `status` that says the Box gave no pairing link, and the page has `"links":null` |
 | **21g** a stopped Box | `sc stop $P/e2e-kitchen-kitchen-7`, then `post e2e-reader /boxes/e2e-kitchen-kitchen-7/pairing`: the next page's `status` says it is not running, and `as e2e-reader $K/boxes?view=others` shows `"state":"stopped"` and no `"herdr_link"` |
 | **21h** herdr handler | `curl -sS -D - -o /dev/null $K/herdr-add` shows `200` and `content-disposition: attachment; filename="herdr-add"`. On a Kitchen deployed without `--herdr-links` it is `404` and every row has `"herdr_link":null` |
+
+## Phase 21 — Kitchen: a Box has its own HTTPS hostname (#260) ⚠️ not yet run
+
+A Kitchen deployed with `--launch-domain` claims a Project Domain for its
+Launch Project, so every Box carries the Machine Public Hostname
+`<box>.<launch domain>`, served with the Launch Project's certificate. The Box's
+router (`images/box/README.md`, "The Box's HTTPS names") sends that name to T3
+and `<port>.<box>.<launch domain>` to ports 8000 to 8999. Feature coverage
+without an install: `go test ./internal/cli -run 'KitchenDeploy.*LaunchDomain|PublicHostnames'`,
+`mise run kitchen:test` (`tests/box_hostnames.rs`) and `images/boxtest/tools.sh`
+(the step `router`).
+
+21a runs on every Kitchen. 21b needs a Public DNS Zone and an operator login. 21c to 21g need the `pdz` credentials of Phase 12
+(`SANDCASTLE_E2E_CLOUDFLARE_TOKEN`, `SANDCASTLE_E2E_PUBLIC_DNS_ZONE`, an install
+deployed with the staging `--acme-directory`) and are scripted:
+`SANDCASTLE_E2E=1 KITCHEN_E2E_LAUNCH_DOMAIN=<domain> scripts/e2e-kitchen-hostnames.sh`.
+Without the credentials the script prints `SKIP:` and exits 0, never a failure.
+21f and 21g also need a Box whose Launch ended done (kitchen-mock, not simulated
+GitHub): pass `KITCHEN_E2E_T3=1`, else the script skips them. Staging
+certificates are not browser-trusted; the checks read the issuer, not trust.
+
+| Step | What the runner does | PASS criteria |
+|---|---|---|
+| **21a** no Project Domain | Phase 19 on a Kitchen deployed without `--launch-domain`, Launch Project without a domain | The launch is not refused. With kitchen-mock the job ends `done`, `page $K/jobs/<id>` has `"links":{…"hostname":null…}` and a `pairing_url` on `http://<private IP>:3773`, and the phase 5 lines hold `The Box has no public hostname: the Launch Project has no Project Domain.` A Box with a hostname whose router does not answer gets the same private links and the line `The Box has the hostname …, but its router does not answer` |
+| **21b** deploy claims the domain | `sc-adm kitchen deploy … --launch-domain kb-$RUN.$ZONE` as a logged-in member | exits 0, `Changed:` names `project domain kb-$RUN.$ZONE`, and the output ends with the line `Box hostnames: https://<box>.kb-$RUN.$ZONE, …`. `sc ls -l` at the tenant shows the Launch Project with that domain. The same deploy again prints `Nothing changed.` before that line. Without `sc login` the deploy with `--launch-domain` exits non-zero naming `sc login` and creates nothing |
+| **21c** the Box's name | launch issue 7 (Phase 19), then the script | `sc ls --json $P/e2e-kitchen-kitchen-7` has `publicHostnames` holding `e2e-kitchen-kitchen-7.kb-$RUN.$ZONE` |
+| **21d** DNS | the script | the name resolves at a public resolver to the Box's `privateIP` |
+| **21e** certificate | the script | the Box's Caddy serves a staging certificate with `DNS:*.kb-$RUN.$ZONE` for the name |
+| **21f** T3 | the script, `KITCHEN_E2E_T3=1`; then the runner reads the job page | The script: `https://<box>.kb-$RUN.$ZONE/` answers `200` from T3. The runner, not the script: the launcher's `page $K/jobs/<id>` has `links.pairing_url` starting `https://<box>.kb-$RUN.$ZONE/pair#` and `links.hostname` the name, and phase 4 holds `Router: T3 at the Box's HTTPS names` |
+| **21g** a port | the script, `KITCHEN_E2E_T3=1` | after `sc hostname add $P:<box> '*.<box>.kb-$RUN.$ZONE'` and its certificate is `installed`, `https://8766.<box>.kb-$RUN.$ZONE/` answers `200` from a server on the Box's port 8766, and `https://22.<box>.kb-$RUN.$ZONE/` answers `404` from the router. The script removes the name again |

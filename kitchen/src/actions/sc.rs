@@ -22,6 +22,8 @@ pub struct Machine {
     pub state: MachineState,
     /// Absent while the Machine has no address.
     pub private_ip: Option<String>,
+    /// Its Machine Public Hostnames, none when the Launch Project has no Project Domain.
+    pub public_hostnames: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,8 @@ pub async fn machines() -> laravel::Result<Vec<Machine>> {
         state: Option<String>,
         #[serde(rename = "privateIP")]
         private_ip: Option<String>,
+        #[serde(rename = "publicHostnames", default)]
+        public_hostnames: Vec<String>,
     }
 
     let project = project()?;
@@ -85,6 +89,7 @@ pub async fn machines() -> laravel::Result<Vec<Machine>> {
                 MachineState::Stopped
             },
             private_ip: entry.private_ip.filter(|ip| !ip.is_empty()),
+            public_hostnames: entry.public_hostnames,
         })
         .collect())
 }

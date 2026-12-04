@@ -96,6 +96,7 @@ pub async fn show(
                 "thread_url": links.thread_url,
                 "app_link": links.app_link,
                 "minutes_left": links.minutes_left(),
+                "hostname": links.hostname,
             })),
         },
     ))

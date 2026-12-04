@@ -75,9 +75,13 @@ pub async fn store(
     // Neither the output nor an error of the command leaves this function: both may hold the
     // link's token.
     let links = match sc::pair(&name)?.run().await {
-        Ok(result) if result.successful() => {
-            PairingLinks::find(None, result.output().lines(), boxes::t3_origin(&listed).as_deref())
-        }
+        // `box.sh pair` does not say whether the Box's router answers, so the link is on the
+        // private address, which always does.
+        Ok(result) if result.successful() => PairingLinks::find(
+            None,
+            result.output().lines(),
+            boxes::t3_origin(&listed, false).as_deref(),
+        ),
         _ => None,
     };
     let Some(links) = links else {
