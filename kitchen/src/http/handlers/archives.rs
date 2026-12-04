@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::actions::archives;
 use crate::actions::boxes;
+use crate::actions::brain;
 use crate::actions::transcript;
 use crate::http::handlers::launch::target_props;
 use crate::models::{Archive, User};
@@ -34,6 +35,9 @@ pub async fn show(
         props! {
             archive => summary(&archive).await?,
             sessions => sessions,
+            if let Some(brain) = brain::shown(&archive).await? {
+                brain,
+            }
         },
     ))
 }

@@ -717,3 +717,36 @@ func TestInstallKitchenTunnelRecordsTheHostname(t *testing.T) {
 		t.Fatalf("the hostname must be recorded and no longer pending: %v", got)
 	}
 }
+
+func TestKitchenEnvironmentCarriesTheBrainSummaries(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := kitchenEnv(plan, KitchenSettings{})
+	for _, want := range []string{`KITCHEN_BRAIN_URL=""`, `KITCHEN_BRAIN_TOKEN=""`, `KITCHEN_SUMMARY_MODEL_URL=""`, `KITCHEN_SUMMARY_MODEL_KEY=""`, `KITCHEN_SUMMARY_MODEL="claude-sonnet-5-5"`} {
+		if !strings.Contains(off, want+"\n") {
+			t.Errorf("without brain settings the environment file lacks %s:\n%s", want, off)
+		}
+	}
+	on := kitchenEnv(plan, KitchenSettings{
+		BrainURL:        "http://mock.test",
+		BrainToken:      "brain-s3cret",
+		BrainPageURL:    "https://brain.example.com/p/",
+		SummaryModelURL: "http://mock.test",
+		SummaryModelKey: "model-s3cret",
+		SummaryModel:    "test-model",
+	})
+	for _, want := range []string{
+		`KITCHEN_BRAIN_URL="http://mock.test"`,
+		`KITCHEN_BRAIN_TOKEN="brain-s3cret"`,
+		`KITCHEN_BRAIN_PAGE_URL="https://brain.example.com/p/"`,
+		`KITCHEN_SUMMARY_MODEL_URL="http://mock.test"`,
+		`KITCHEN_SUMMARY_MODEL_KEY="model-s3cret"`,
+		`KITCHEN_SUMMARY_MODEL="test-model"`,
+	} {
+		if !strings.Contains(on, want+"\n") {
+			t.Errorf("the environment file lacks %s:\n%s", want, on)
+		}
+	}
+}
