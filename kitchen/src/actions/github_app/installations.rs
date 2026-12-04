@@ -1,0 +1,372 @@
+//! Where the App is installed, and the App's own tokens. An installation token is for reads
+//! that have no person behind them, such as an issue's state during cleanup. Everything done
+//! for a person uses that person's token, which is why this token has a type of its own and no
+//! function that takes a person's token accepts it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use laravel::http::client::{self, PendingRequest};
+use laravel::model::{create, update};
+use laravel::time::{Timestamp, ToSpan};
+use laravel::{cache, crypt};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::jwt;
+use crate::actions::github::{self, Repository};
+use crate::models::{GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection, TargetState};
+
+/// What a token for a read without a person may do.
+const READ_ONLY: &[(&str, &str)] = &[
+    ("contents", "read"),
+    ("issues", "read"),
+    ("metadata", "read"),
+    ("pull_requests", "read"),
+];
+
+/// A cached token is dropped this long before GitHub ends it.
+const MARGIN_MINUTES: i64 = 5;
+
+/// The most pages of 100 repositories read for one installation.
+const REPOSITORY_PAGES: u32 = 20;
+
+/// The App's own short-lived, read-only token for one repository.
+#[derive(Clone)]
+pub struct InstallationToken(String);
+
+impl InstallationToken {
+    pub fn secret(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for InstallationToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InstallationToken([redacted])")
+    }
+}
+
+/// Why the Kitchen has no token of its own for a repository.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AppUnavailable {
+    #[error("This Kitchen has no GitHub App of its own.")]
+    NoApp,
+    #[error("The Kitchen's GitHub App is not installed on {0}.")]
+    NotInstalled(Repository),
+}
+
+fn api(app: &GitHubApp, path: &str) -> laravel::Result<PendingRequest> {
+    Ok(client::get(format!("{}{path}", github::api_url()))
+        .token(jwt::app_jwt(app)?)
+        .accept("application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .user_agent(&laravel::config().app.name))
+}
+
+#[derive(Deserialize)]
+struct Installation {
+    id: u64,
+    account: Account,
+    #[serde(default)]
+    repository_selection: Option<String>,
+    #[serde(default)]
+    permissions: BTreeMap<String, String>,
+    #[serde(default)]
+    suspended_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    login: String,
+}
+
+/// Records one installation as GitHub describes it. `repositories` is `None` to keep what is
+/// recorded.
+pub(super) async fn record(
+    installation_id: u64,
+    account: &str,
+    selection: RepositorySelection,
+    permissions: BTreeMap<String, String>,
+    suspended: bool,
+    repositories: Option<Vec<String>>,
+) -> laravel::Result<GitHubInstallation> {
+    let existing = GitHubInstallation::first_where(GitHubInstallation::installation_id.eq(installation_id)).await?;
+    let repositories = if selection == RepositorySelection::All {
+        None
+    } else {
+        repositories
+            .map(RepositoryNames)
+            .or_else(|| existing.as_ref().and_then(|existing| existing.repositories.clone()))
+    };
+    let permissions = Permissions(permissions);
+
+    match existing {
+        Some(mut installation) => {
+            update!(installation {
+                account: account,
+                repository_selection: selection,
+                repositories: repositories,
+                permissions: permissions,
+                suspended: suspended,
+            })
+            .await?;
+            Ok(installation)
+        }
+        None => {
+            create!(GitHubInstallation {
+                installation_id: installation_id,
+                account: account,
+                repository_selection: selection,
+                repositories: repositories,
+                permissions: permissions,
+                suspended: suspended,
+            })
+            .await
+        }
+    }
+}
+
+pub(super) async fn forget(installation_id: u64) -> laravel::Result<()> {
+    GitHubInstallation::query()
+        .filter(GitHubInstallation::installation_id.eq(installation_id))
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+/// Asks GitHub where the App is installed and makes the records match: webhooks keep them
+/// current, and this repairs what a missed webhook left wrong.
+pub async fn sync(app: &GitHubApp) -> laravel::Result<Vec<GitHubInstallation>> {
+    let response = api(app, "/app/installations")?.query([("per_page", "100")]).await?;
+    if !response.successful() {
+        return Err(laravel::Error::msg(format!(
+            "GitHub answered HTTP {} for the App's installations",
+            response.status().as_u16()
+        )));
+    }
+    let installations: Vec<Installation> = response.json()?;
+
+    let mut records = Vec::new();
+    for installation in installations {
+        let suspended = installation.suspended_at.is_some();
+        let selection = RepositorySelection::from_github(installation.repository_selection.as_deref());
+        let repositories = if selection == RepositorySelection::Selected && !suspended {
+            Some(selected_repositories(app, installation.id).await?)
+        } else {
+            None
+        };
+        records.push(
+            record(
+                installation.id,
+                &installation.account.login,
+                selection,
+                installation.permissions,
+                suspended,
+                repositories,
+            )
+            .await?,
+        );
+    }
+
+    let kept: Vec<u64> = records.iter().map(|record| record.installation_id).collect();
+    GitHubInstallation::query()
+        .filter(GitHubInstallation::installation_id.is_not_in(kept))
+        .delete()
+        .await?;
+
+    Ok(records)
+}
+
+async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel::Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Page {
+        repositories: Vec<Listed>,
+    }
+    #[derive(Deserialize)]
+    struct Listed {
+        full_name: String,
+    }
+
+    let Some(token) = mint(app, installation_id, None).await? else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    for page in 1..=REPOSITORY_PAGES {
+        let response = client::get(format!("{}/installation/repositories", github::api_url()))
+            .token(token.token.secret())
+            .accept("application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .user_agent(&laravel::config().app.name)
+            .query([("per_page", "100".to_owned()), ("page", page.to_string())])
+            .await?;
+        if !response.successful() {
+            return Err(laravel::Error::msg(format!(
+                "GitHub answered HTTP {} for an installation's repositories",
+                response.status().as_u16()
+            )));
+        }
+        let listed: Page = response.json()?;
+        let full = listed.repositories.len() == 100;
+        names.extend(listed.repositories.into_iter().map(|repository| repository.full_name));
+        if !full {
+            break;
+        }
+    }
+
+    Ok(names)
+}
+
+struct Minted {
+    token: InstallationToken,
+    expires_at: Timestamp,
+}
+
+/// Asks GitHub for a read-only token of the installation, for one repository or for all of the
+/// installation's. `None` when GitHub knows no such installation, or the installation cannot
+/// reach the repository.
+async fn mint(
+    app: &GitHubApp,
+    installation_id: u64,
+    repository: Option<&Repository>,
+) -> laravel::Result<Option<Minted>> {
+    #[derive(Deserialize)]
+    struct Answer {
+        token: String,
+        expires_at: Timestamp,
+    }
+
+    let mut body = json!({ "permissions": READ_ONLY.iter().copied().collect::<BTreeMap<_, _>>() });
+    if let Some(repository) = repository {
+        body["repositories"] = json!([repository.name()]);
+    }
+    let response = client::post(format!(
+        "{}/app/installations/{installation_id}/access_tokens",
+        github::api_url()
+    ))
+    .token(jwt::app_jwt(app)?)
+    .accept("application/vnd.github+json")
+    .header("x-github-api-version", "2022-11-28")
+    .user_agent(&laravel::config().app.name)
+    .json(body)
+    .await?;
+    match response.status().as_u16() {
+        200..=299 => {}
+        404 | 422 => return Ok(None),
+        status => {
+            return Err(laravel::Error::msg(format!(
+                "GitHub answered HTTP {status} for an installation token"
+            )));
+        }
+    }
+    let answer: Answer = response.json()?;
+
+    Ok(Some(Minted {
+        token: InstallationToken(answer.token),
+        expires_at: answer.expires_at,
+    }))
+}
+
+/// The App's own read-only token for the repository. It is kept, encrypted, until shortly
+/// before GitHub ends it.
+pub async fn installation_token(repository: &Repository) -> laravel::Result<Result<InstallationToken, AppUnavailable>> {
+    let Some(app) = super::stored().await? else {
+        return Ok(Err(AppUnavailable::NoApp));
+    };
+    let key = format!(
+        "github-app:{}:token:{}",
+        app.app_id,
+        repository.to_string().to_ascii_lowercase()
+    );
+    if let Some(encrypted) = cache::get::<String>(&key).await?
+        && let Ok(token) = crypt::decrypt_string(&encrypted)
+    {
+        return Ok(Ok(InstallationToken(token)));
+    }
+
+    let not_installed = || Ok(Err(AppUnavailable::NotInstalled(repository.clone())));
+    let covering = |installations: Vec<GitHubInstallation>| {
+        installations
+            .into_iter()
+            .find(|installation| installation.covers(repository.owner(), repository.name()))
+    };
+    // A record may be missing or stale when a webhook was lost, so GitHub is asked once.
+    let installation = match covering(GitHubInstallation::all().await?) {
+        Some(installation) => installation,
+        None => match covering(sync(&app).await?) {
+            Some(installation) => installation,
+            None => return not_installed(),
+        },
+    };
+    let Some(minted) = mint(&app, installation.installation_id, Some(repository)).await? else {
+        return not_installed();
+    };
+
+    let seconds = minted.expires_at.as_second() - Timestamp::from(laravel::now()).as_second() - MARGIN_MINUTES * 60;
+    if seconds > 0 {
+        cache::put(&key, crypt::encrypt_string(minted.token.secret())?, seconds.seconds()).await?;
+    }
+
+    Ok(Ok(minted.token))
+}
+
+/// An issue or pull request as GitHub knows it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetStatus {
+    pub title: String,
+    pub state: TargetState,
+}
+
+/// The state of a repository's issue or pull request, read with the App's own token. `None`
+/// when the repository has no such number.
+pub async fn target_status(
+    repository: &Repository,
+    number: u64,
+) -> laravel::Result<Result<Option<TargetStatus>, AppUnavailable>> {
+    #[derive(Deserialize)]
+    struct Answer {
+        title: String,
+        state: String,
+        pull_request: Option<Pull>,
+    }
+    #[derive(Deserialize)]
+    struct Pull {
+        merged_at: Option<String>,
+    }
+
+    let token = match installation_token(repository).await? {
+        Ok(token) => token,
+        Err(unavailable) => return Ok(Err(unavailable)),
+    };
+    let response = client::get(format!("{}/repos/{repository}/issues/{number}", github::api_url()))
+        .token(token.secret())
+        .accept("application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .user_agent(&laravel::config().app.name)
+        .await?;
+    match response.status().as_u16() {
+        200..=299 => {}
+        404 | 410 => return Ok(Ok(None)),
+        status => {
+            return Err(laravel::Error::msg(format!(
+                "GitHub answered HTTP {status} for an issue"
+            )));
+        }
+    }
+    let answer: Answer = response.json()?;
+    let merged = answer.pull_request.is_some_and(|pull| pull.merged_at.is_some());
+
+    Ok(Ok(Some(TargetStatus {
+        title: answer.title,
+        state: target_state(&answer.state, merged),
+    })))
+}
+
+pub(super) fn target_state(state: &str, merged: bool) -> TargetState {
+    match state {
+        "open" => TargetState::Open,
+        _ if merged => TargetState::Merged,
+        _ => TargetState::Closed,
+    }
+}

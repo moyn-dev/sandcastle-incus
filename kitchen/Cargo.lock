@@ -1644,8 +1644,10 @@ dependencies = [
 name = "kitchen"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "laravel-rust",
  "mimalloc",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

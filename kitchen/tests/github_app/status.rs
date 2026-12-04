@@ -1,0 +1,175 @@
+use app::models::{BoxRecord, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection};
+use laravel::http::client;
+use laravel::model::create;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+
+use crate::support::*;
+
+fn github(installations: Value) -> client::HttpFake {
+    client::fake()
+        .with("api.github.com/app/installations?*", installations)
+        .with(
+            "api.github.com/app/installations/77/access_tokens",
+            client::response()
+                .status(201)
+                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+        )
+        .with(
+            "api.github.com/installation/repositories*",
+            json!({ "total_count": 1, "repositories": [{ "full_name": "moyn-dev/kitchen" }] }),
+        )
+        .prevent_stray_requests()
+}
+
+async fn box_in(user_id: u64, machine: &str, repo: &str) -> laravel::Result<BoxRecord> {
+    create!(BoxRecord {
+        machine: machine,
+        user_id: user_id,
+        owner: "moyn-dev",
+        repo: repo,
+        kind: "repo",
+        branch: "main",
+        launched_at: laravel::now(),
+    })
+    .await
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn an_admin_sees_the_app_where_it_is_installed_and_what_is_missing(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([{
+        "id": 77,
+        "account": { "login": "moyn-dev" },
+        "repository_selection": "selected",
+        "permissions": { "contents": "write", "issues": "read", "metadata": "read", "pull_requests": "write" },
+        "suspended_at": null,
+    }]));
+    stored_app().await?;
+    let alice = person("alice").await?;
+    box_in(alice.id, "alice-kitchen", "kitchen").await?;
+    box_in(alice.id, "alice-other", "other").await?;
+
+    let page = app.get("/admin/github-app").acting_as(&alice).await;
+
+    page.assert_ok()
+        .assert_dont_see(CLIENT_SECRET)
+        .assert_dont_see(WEBHOOK_SECRET)
+        .assert_dont_see("PRIVATE KEY");
+    page.assert_inertia()
+        .component("GitHubApp/Show")
+        .equals("sign_in", "stored")
+        .equals("app.name", "Kitchen moyn-dev")
+        .equals("app.client_id", "Iv23-stored")
+        .equals(
+            "app.install_url",
+            "https://github.com/apps/kitchen-moyn-dev/installations/new",
+        )
+        .has_count("installations", 1)
+        .equals("installations.0.account", "moyn-dev")
+        .equals("installations.0.repositories", json!(["moyn-dev/kitchen"]))
+        .equals("github_error", Value::Null)
+        .equals(
+            "missing",
+            json!([
+                "The installation on moyn-dev has not granted the permission issues: write.",
+                "The installation on moyn-dev has not granted the permission members: read.",
+                "The App is not installed on moyn-dev/other, which has a Box.",
+            ]),
+        );
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn an_app_installed_nowhere_is_named_as_missing(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([]));
+    stored_app().await?;
+    let alice = person("alice").await?;
+    create!(GitHubInstallation {
+        installation_id: 55_u64,
+        account: "moyn-dev",
+        repository_selection: RepositorySelection::All,
+        permissions: (Permissions::default()),
+        suspended: false,
+    })
+    .await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("installations", 0)
+        .equals("missing", json!(["The App is not installed on moyn-dev."]));
+    // GitHub no longer lists the installation, so its record is gone.
+    app.assert_database_count("github_installations", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn when_github_does_not_answer_the_page_shows_what_the_webhooks_last_said(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = client::fake()
+        .with("api.github.com/app/installations?*", 502)
+        .prevent_stray_requests();
+    stored_app().await?;
+    let alice = person("alice").await?;
+    create!(GitHubInstallation {
+        installation_id: 77_u64,
+        account: "moyn-dev",
+        repository_selection: RepositorySelection::Selected,
+        repositories: Some(RepositoryNames(vec!["moyn-dev/kitchen".to_owned()])),
+        permissions: (Permissions(serde_json::from_value(granted()).unwrap())),
+        suspended: false,
+    })
+    .await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("installations.0.account", "moyn-dev")
+        .equals(
+            "github_error",
+            "GitHub did not answer, so this is what its webhooks last said.",
+        )
+        .equals("missing", json!([]));
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn the_status_is_for_kitchen_admins(app: Application) -> laravel::Result<()> {
+    let http = github(json!([]));
+    stored_app().await?;
+    let bob = person("bob").await?;
+
+    app.get("/admin/github-app").acting_as(&bob).await.assert_forbidden();
+    app.get("/admin/github-app").await.assert_redirect_to("/");
+
+    http.assert_nothing_sent();
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_kitchen_without_an_app_says_what_is_missing(app: Application) -> laravel::Result<()> {
+    let alice = person("alice").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sign_in", "missing")
+        .equals("app", Value::Null)
+        .equals(
+            "missing",
+            json!(["The Kitchen has no GitHub App, so nobody can sign in."]),
+        );
+
+    Ok(())
+}

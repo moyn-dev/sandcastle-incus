@@ -1,0 +1,237 @@
+use app::models::{BoxRecord, GitHubInstallation, TargetState, User};
+use laravel::model::create;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use ring::hmac;
+use serde_json::Value;
+
+use crate::support::*;
+
+fn signature(secret: &str, body: &str) -> String {
+    let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes()), body.as_bytes());
+    let hex: String = tag.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+
+    format!("sha256={hex}")
+}
+
+async fn deliver(app: &Application, event: &str, payload: &Value) -> TestResponse {
+    let body = payload.to_string();
+
+    app.post("/api/github/webhook")
+        .header("content-type", "application/json")
+        .header("x-github-event", event)
+        .header("x-hub-signature-256", signature(WEBHOOK_SECRET, &body))
+        .body(body)
+        .await
+}
+
+async fn box_for(user: &User, machine: &str, kind: &str, number: u64) -> laravel::Result<BoxRecord> {
+    create!(BoxRecord {
+        machine: machine,
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: kind,
+        number: Some(number),
+        branch: format!("{kind}/{number}"),
+        title: Some("The old title".to_owned()),
+        launched_at: laravel::now(),
+    })
+    .await
+}
+
+fn issue_event(action: &str, number: u64, state: &str) -> Value {
+    json!({
+        "action": action,
+        "issue": { "number": number, "title": "The new title", "state": state },
+        "repository": { "full_name": "Moyn-Dev/Kitchen" },
+    })
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_closed_issue_updates_its_box(app: Application) -> laravel::Result<()> {
+    stored_app().await?;
+    let alice = person("alice").await?;
+    let record = box_for(&alice, "alice-kitchen-7", "issues", 7).await?;
+    let other = box_for(&alice, "alice-kitchen-8", "issues", 8).await?;
+
+    deliver(&app, "issues", &issue_event("closed", 7, "closed"))
+        .await
+        .assert_ok();
+
+    let record = record.fresh().await?.unwrap();
+    assert_eq!(record.title.as_deref(), Some("The new title"));
+    assert_eq!(record.target_state, Some(TargetState::Closed));
+    let other = other.fresh().await?.unwrap();
+    assert_eq!(other.title.as_deref(), Some("The old title"));
+    assert_eq!(other.target_state, None);
+
+    deliver(&app, "issues", &issue_event("reopened", 7, "open"))
+        .await
+        .assert_ok();
+    assert_eq!(record.fresh().await?.unwrap().target_state, Some(TargetState::Open));
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_badly_signed_webhook_is_refused_and_changes_nothing(app: Application) -> laravel::Result<()> {
+    stored_app().await?;
+    let alice = person("alice").await?;
+    let record = box_for(&alice, "alice-kitchen-7", "issues", 7).await?;
+    let body = issue_event("closed", 7, "closed").to_string();
+
+    for signature in [
+        Some(signature("not-the-secret", &body)),
+        Some(signature(WEBHOOK_SECRET, "another body")),
+        Some("sha256=".to_owned()),
+        Some("sha1=abc".to_owned()),
+        None,
+    ] {
+        let mut request = app
+            .post("/api/github/webhook")
+            .header("content-type", "application/json")
+            .header("x-github-event", "issues");
+        if let Some(signature) = &signature {
+            request = request.header("x-hub-signature-256", signature);
+        }
+        request.body(body.clone()).await.assert_unauthorized();
+    }
+
+    let record = record.fresh().await?.unwrap();
+    assert_eq!(record.title.as_deref(), Some("The old title"));
+    assert_eq!(record.target_state, None);
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_kitchen_without_an_app_takes_no_webhook(app: Application) {
+    let body = issue_event("closed", 7, "closed").to_string();
+
+    app.post("/api/github/webhook")
+        .header("content-type", "application/json")
+        .header("x-github-event", "issues")
+        .header("x-hub-signature-256", signature("", &body))
+        .body(body)
+        .await
+        .assert_not_found();
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_merged_pull_request_updates_its_box_and_not_the_issue_of_the_same_number(
+    app: Application,
+) -> laravel::Result<()> {
+    stored_app().await?;
+    let alice = person("alice").await?;
+    let pull = box_for(&alice, "alice-kitchen-pr-9", "pull", 9).await?;
+    let issue = box_for(&alice, "alice-kitchen-9", "issues", 9).await?;
+
+    deliver(
+        &app,
+        "pull_request",
+        &json!({
+            "action": "closed",
+            "number": 9,
+            "pull_request": { "number": 9, "title": "Merged work", "state": "closed", "merged": true },
+            "repository": { "full_name": "moyn-dev/kitchen" },
+        }),
+    )
+    .await
+    .assert_ok();
+
+    let pull = pull.fresh().await?.unwrap();
+    assert_eq!(pull.title.as_deref(), Some("Merged work"));
+    assert_eq!(pull.target_state, Some(TargetState::Merged));
+    assert_eq!(issue.fresh().await?.unwrap().target_state, None);
+
+    Ok(())
+}
+
+fn installation_event(action: &str, selection: &str, extra: Value) -> Value {
+    let mut event = json!({
+        "action": action,
+        "installation": {
+            "id": 77,
+            "account": { "login": "moyn-dev" },
+            "repository_selection": selection,
+            "permissions": granted(),
+            "suspended_at": null,
+        },
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        event[key] = value.clone();
+    }
+
+    event
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn installation_events_record_where_the_app_is_installed(app: Application) -> laravel::Result<()> {
+    stored_app().await?;
+    let installed = || GitHubInstallation::first_where(GitHubInstallation::installation_id.eq(77_u64));
+
+    let created = installation_event(
+        "created",
+        "selected",
+        json!({ "repositories": [{ "full_name": "moyn-dev/kitchen" }] }),
+    );
+    deliver(&app, "installation", &created).await.assert_ok();
+    // GitHub delivers an event again after a timeout.
+    deliver(&app, "installation", &created).await.assert_ok();
+    app.assert_database_count("github_installations", 1).await;
+    let installation = installed().await?.expect("the installation is recorded");
+    assert_eq!(installation.account, "moyn-dev");
+    assert!(installation.covers("moyn-dev", "kitchen"));
+    assert!(!installation.covers("moyn-dev", "other"));
+
+    deliver(
+        &app,
+        "installation_repositories",
+        &installation_event(
+            "added",
+            "selected",
+            json!({
+                "repositories_added": [{ "full_name": "moyn-dev/other" }],
+                "repositories_removed": [{ "full_name": "moyn-dev/kitchen" }],
+            }),
+        ),
+    )
+    .await
+    .assert_ok();
+    let installation = installed().await?.unwrap();
+    assert!(installation.covers("moyn-dev", "other"));
+    assert!(!installation.covers("moyn-dev", "kitchen"));
+
+    let mut suspended = installation_event("suspend", "selected", json!({}));
+    suspended["installation"]["suspended_at"] = json!("2026-12-04T10:00:00Z");
+    deliver(&app, "installation", &suspended).await.assert_ok();
+    assert!(!installed().await?.unwrap().covers("moyn-dev", "other"));
+
+    deliver(
+        &app,
+        "installation",
+        &installation_event("deleted", "selected", json!({})),
+    )
+    .await
+    .assert_ok();
+    app.assert_database_count("github_installations", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn an_event_the_kitchen_has_no_use_for_is_accepted_and_a_broken_payload_is_not(
+    app: Application,
+) -> laravel::Result<()> {
+    stored_app().await?;
+
+    deliver(&app, "ping", &json!({ "zen": "Keep it logically awesome." }))
+        .await
+        .assert_status(202);
+    deliver(&app, "issues", &json!({ "action": "closed" }))
+        .await
+        .assert_status(400);
+
+    Ok(())
+}

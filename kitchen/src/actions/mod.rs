@@ -1,5 +1,6 @@
 pub mod boxes;
 pub mod github;
+pub mod github_app;
 pub mod job_log;
 pub mod jobs;
 pub mod launch;

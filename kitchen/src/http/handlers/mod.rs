@@ -1,6 +1,9 @@
 pub mod box_github_token;
 pub mod fallback;
+pub mod github_app;
+pub mod github_app_setup;
 pub mod github_sign_in;
+pub mod github_webhook;
 pub mod go;
 pub mod healthz;
 pub mod home;

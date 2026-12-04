@@ -5,22 +5,44 @@ use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
 use crate::actions::github::{self, Person};
+use crate::actions::github_app::{self, SignInClient};
 use crate::actions::sign_in::{SignIn, sign_in};
 use crate::config::github::GitHub;
 use crate::http::handlers::home;
 use crate::models::User;
 
 /// Sends the person to GitHub to authorize the Kitchen's GitHub App. A GitHub App asks for no
-/// scopes: its permissions are set on the App.
-pub async fn redirect() -> laravel::Result<Redirect> {
-    social::redirect(Provider::GITHUB)
+/// scopes: its permissions are set on the App. A client ID and secret given at deploy go through
+/// the framework's social login; the Kitchen's stored App goes through the same steps here.
+pub async fn redirect(session: Session) -> laravel::Result<Response> {
+    Ok(match github_app::sign_in_client().await? {
+        SignInClient::Configured => social::redirect(Provider::GITHUB)?.into_response(),
+        SignInClient::Stored(app) => inertia::location(github_app::redirect_url(&session, &app))?.into_response(),
+        SignInClient::Missing => Redirect::to("/")
+            .with(
+                "status",
+                "This Kitchen has no GitHub App yet. Its operator sets one up with the link that `sc-adm kitchen deploy` prints.",
+            )
+            .into_response(),
+    })
 }
 
-/// GitHub sends the person back here. The framework checks the state against this session's
-/// pending sign-in, once.
-pub async fn callback(auth: Auth<User>, session: Session) -> laravel::Result<Response> {
-    let profile = match social::user(Provider::GITHUB).await {
-        Ok(profile) => profile,
+/// GitHub sends the person back here. The state is checked against this session's pending
+/// sign-in, once.
+pub async fn callback(
+    auth: Auth<User>,
+    session: Session,
+    Query(answer): Query<github_app::Callback>,
+) -> laravel::Result<Response> {
+    let signed_in = match github_app::sign_in_client().await? {
+        SignInClient::Stored(app) => github_app::user(&session, &app, answer).await,
+        SignInClient::Configured | SignInClient::Missing => match social::user(Provider::GITHUB).await {
+            Ok(profile) => Ok((Person::from_social(&profile)?, profile.token)),
+            Err(error) => Err(error),
+        },
+    };
+    let (person, token) = match signed_in {
+        Ok(signed_in) => signed_in,
         Err(social::Error::Denied) => {
             return Ok(redirect!(home::show)
                 .with("status", "You cancelled the sign-in at GitHub.")
@@ -29,7 +51,7 @@ pub async fn callback(auth: Auth<User>, session: Session) -> laravel::Result<Res
         Err(error) => return Err(error.into()),
     };
 
-    finish(auth, session, &Person::from_social(&profile)?, profile.token).await
+    finish(auth, session, &person, token).await
 }
 
 /// Signs the person in, or shows why they may not. The GitHub and the simulated sign-in end
