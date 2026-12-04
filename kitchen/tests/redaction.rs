@@ -124,6 +124,16 @@ const CASES: &[(&str, &str, &str)] = &[
         "[private address] answered",
     ),
     (
+        "private addresses with zero-padded octets",
+        "192.168.001.010 and 10.0.0.01, not 8.8.008.8",
+        "[private address] and [private address], not 8.8.008.8",
+    ),
+    (
+        "bearer token after a word character",
+        "my_bearer abcdefghijklmnop0123 and Bearer:none",
+        "my_bearer [secret] and Bearer:none",
+    ),
+    (
         "public addresses and versions stay",
         "8.8.8.8 and v10.2.3 and 1.10.0.5",
         "8.8.8.8 and v10.2.3 and 1.10.0.5",

@@ -27,6 +27,9 @@ const ADDRESS: &str = "${b}[private address]";
 /// so `"tokens": 12345678`, `Token::new` and `token: [..]` stay; a numeric secret is not caught.
 const VALUE: &str = r#"[^\s"'\\&,;}<>()\[\]0-9:][^\s"'\\&,;}<>()\[\]]{7,}"#;
 
+/// `OCTET` in a pattern: 0 to 255, also zero-padded.
+const OCTET: &str = r"(?:25[0-5]|2[0-4]\d|[01]?\d?\d)";
+
 /// In order: a rule that keeps a name runs before the bare token rules, so a reader sees
 /// `GH_TOKEN=[secret]` rather than only `[secret]`.
 const RULES: &[Rule] = &[
@@ -77,7 +80,7 @@ const RULES: &[Rule] = &[
         replacement: "${flag}[secret]",
     },
     // `Authorization: Bearer ..`, `Basic ..` and `token ..`, a cookie header, and a bearer token
-    // anywhere.
+    // anywhere, also after a word character (`my_bearer ..`).
     Rule {
         pattern: r#"(?i)(?P<head>authorization\\?["']?\s*[:=]\s*\\?["']?(?:bearer|basic|token)\s+)[^\s"'\\]+"#,
         replacement: "${head}[secret]",
@@ -87,8 +90,8 @@ const RULES: &[Rule] = &[
         replacement: "${head}[secret]",
     },
     Rule {
-        pattern: r"(?i){B}(?P<kind>bearer)(?P<sp>\s+)[A-Za-z0-9._~+/=-]{16,}",
-        replacement: "${b}${kind}${sp}[secret]",
+        pattern: r"(?i)(?P<kind>bearer)(?P<sp>\s+)[A-Za-z0-9._~+/=-]{16,}",
+        replacement: "${kind}${sp}[secret]",
     },
     // Prefixes rare enough to need no word boundary, so a token glued to a word is still one:
     // GitHub's personal, OAuth, user-to-server, server-to-server and refresh tokens, Anthropic's
@@ -119,9 +122,10 @@ const RULES: &[Rule] = &[
         replacement: SECRET,
     },
     // Private IPv4: 10/8, 172.16/12, 192.168/16, the shared range 100.64/10 that Tailscale uses,
-    // and link-local 169.254/16. Also in a host name such as `ip-10-0-0-5`.
+    // and link-local 169.254/16, with octets zero-padded or not (`192.168.001.010`). Also in a
+    // host name such as `ip-10-0-0-5`.
     Rule {
-        pattern: r"{B}(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|169\.254(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})\b",
+        pattern: r"{B}(?:10(?:\.OCTET){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.OCTET){2}|192\.168(?:\.OCTET){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.OCTET){2}|169\.254(?:\.OCTET){2})\b",
         replacement: ADDRESS,
     },
     Rule {
@@ -145,7 +149,11 @@ static COMPILED: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     RULES
         .iter()
         .map(|rule| {
-            let pattern = rule.pattern.replace("{B}", BOUNDARY).replace("VALUE", VALUE);
+            let pattern = rule
+                .pattern
+                .replace("{B}", BOUNDARY)
+                .replace("VALUE", VALUE)
+                .replace("OCTET", OCTET);
             (
                 Regex::new(&pattern).expect("a redaction rule compiles"),
                 rule.replacement,
