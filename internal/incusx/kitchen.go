@@ -31,6 +31,8 @@ const (
 	KitchenDefaultBoxImage        = "kitchen-box-latest"
 	// KitchenDefaultArchiveDays is how long the Kitchen keeps a deleted Box's archive.
 	KitchenDefaultArchiveDays = 90
+	// KitchenDefaultSummaryModel writes a deleted Box's page in the brain.
+	KitchenDefaultSummaryModel = "claude-sonnet-5-5"
 
 	// KitchenPort is where the web server listens inside its Machine. It
 	// binds loopback only: the Machine Tunnel's connector runs beside it.
@@ -80,6 +82,16 @@ type KitchenSettings struct {
 	BoxImage            string
 	// ArchiveDays is how many days the Kitchen keeps a deleted Box's archive; 0 means the default.
 	ArchiveDays int
+	// Brain summaries: a deleted Box's sessions are summarized by the model and
+	// written to the brain. Off unless BrainURL, BrainToken, SummaryModelURL and
+	// SummaryModelKey are all set. BrainToken and SummaryModelKey are secrets.
+	BrainURL        string
+	BrainToken      string
+	BrainPageURL    string
+	SummaryModelURL string
+	SummaryModelKey string
+	// SummaryModel is the model's name; "" means KitchenDefaultSummaryModel.
+	SummaryModel string
 }
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
@@ -298,6 +310,12 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_SIMULATE_GITHUB_TOKEN", strings.TrimSpace(settings.SimulateGitHubToken)},
 		{"KITCHEN_BOX_IMAGE", orDefaultStr(strings.TrimSpace(settings.BoxImage), KitchenDefaultBoxImage)},
 		{"KITCHEN_ARCHIVE_DAYS", fmt.Sprint(kitchenArchiveDays(settings.ArchiveDays))},
+		{"KITCHEN_BRAIN_URL", strings.TrimSpace(settings.BrainURL)},
+		{"KITCHEN_BRAIN_TOKEN", strings.TrimSpace(settings.BrainToken)},
+		{"KITCHEN_BRAIN_PAGE_URL", strings.TrimSpace(settings.BrainPageURL)},
+		{"KITCHEN_SUMMARY_MODEL_URL", strings.TrimSpace(settings.SummaryModelURL)},
+		{"KITCHEN_SUMMARY_MODEL_KEY", strings.TrimSpace(settings.SummaryModelKey)},
+		{"KITCHEN_SUMMARY_MODEL", orDefaultStr(strings.TrimSpace(settings.SummaryModel), KitchenDefaultSummaryModel)},
 	}
 	var b strings.Builder
 	for _, line := range lines {

@@ -372,3 +372,59 @@ func TestKitchenDeployTakesTheArchiveKeepTime(t *testing.T) {
 		t.Fatalf("a refused keep time deployed: %d deploys", len(manager.deploys))
 	}
 }
+
+func TestKitchenDeployTakesTheBrainSummariesAndKeepsTheirSecretsOutOfTheOutput(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	t.Setenv(kitchenBrainTokenEnv, "")
+	t.Setenv(kitchenSummaryModelKeyEnv, "model-s3cret-from-env")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	tokenFile := filepath.Join(t.TempDir(), "brain-token")
+	if err := os.WriteFile(tokenFile, []byte("brain-s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	args := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret,
+		"--brain-url", "http://mock.test", "--brain-token-file", tokenFile, "--brain-page-url", "https://brain.example.com/p/",
+		"--summary-model-url", "http://mock.test", "--summary-model", "test-model")
+
+	out, err := executeAdminForTestWithConfig(t, config, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := manager.deploys[0].Settings
+	if got.BrainURL != "http://mock.test" || got.BrainToken != "brain-s3cret" || got.BrainPageURL != "https://brain.example.com/p/" ||
+		got.SummaryModelURL != "http://mock.test" || got.SummaryModelKey != "model-s3cret-from-env" || got.SummaryModel != "test-model" {
+		t.Fatalf("settings = %+v", got)
+	}
+	for _, leaked := range []string{"brain-s3cret", "model-s3cret-from-env"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("deploy output shows a secret %q:\n%s", leaked, out)
+		}
+	}
+}
+
+func TestKitchenDeployWithoutBrainSettingsLeavesSummariesOff(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	t.Setenv(kitchenBrainTokenEnv, "")
+	t.Setenv(kitchenSummaryModelKeyEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[0].Settings; got.BrainURL != "" || got.BrainToken != "" || got.SummaryModelURL != "" || got.SummaryModelKey != "" {
+		t.Fatalf("settings = %+v, want brain summaries off", got)
+	}
+
+	_, err := executeAdminForTestWithConfig(t, config, append(base, "--brain-url", "http://mock.test", "--brain-token", "t")...)
+	if err == nil || !strings.Contains(err.Error(), "missing --summary-model-url, the summary model key") {
+		t.Fatalf("err = %v, want half the brain settings refused", err)
+	}
+	if len(manager.deploys) != 1 {
+		t.Fatalf("a refused deploy reached the manager: %d deploys", len(manager.deploys))
+	}
+}
