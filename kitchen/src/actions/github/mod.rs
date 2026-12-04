@@ -4,6 +4,7 @@
 
 mod refresh;
 mod simulated;
+mod target_state;
 mod targets;
 mod token;
 
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::refresh::{RefreshRefused, Renewed, refresh, refresh_url};
 pub use self::simulated::SimulatedPerson;
+pub use self::target_state::{service_token, target_state};
 pub use self::targets::{PullRequest, default_branch, pull_request};
 pub use self::token::{GitHubTokenNeeded, forget_token, remember_token, token};
 use crate::config::github::GitHub;

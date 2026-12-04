@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::refresh::SIMULATED_REFRESH_TOKEN;
 use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess};
+use crate::models::TargetState;
 
 const ACCESS_PREFIX: &str = "simulated:";
 
@@ -130,5 +131,18 @@ impl SimulatedPerson {
 
     pub(super) fn default_branch(&self, repository: &Repository) -> Option<String> {
         (self.access(repository) >= RepositoryAccess::Read).then(|| "main".to_owned())
+    }
+
+    pub(super) fn state(&self, repository: &Repository, number: u64) -> Option<TargetState> {
+        self.issue(repository, number)?;
+        let key = (repository.clone(), number);
+
+        Some(if self.merged.contains(&key) {
+            TargetState::Merged
+        } else if self.closed.contains(&key) {
+            TargetState::Closed
+        } else {
+            TargetState::Open
+        })
     }
 }

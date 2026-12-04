@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/lxc/incus/v6/shared/api"
@@ -33,6 +34,17 @@ const (
 	KitchenDefaultArchiveDays = 90
 	// KitchenDefaultSummaryModel writes a deleted Box's page in the brain.
 	KitchenDefaultSummaryModel = "claude-sonnet-5-5"
+
+	// Cleanup's mode and waits on a fresh deploy. Cleanup is off until the
+	// operator or a Kitchen admin says otherwise.
+	KitchenDefaultCleanup            = "off"
+	KitchenDefaultCleanupIdleDays    = 3.0
+	KitchenDefaultCleanupStoppedDays = 30.0
+	KitchenDefaultCleanupClosedDays  = 7.0
+	KitchenDefaultCleanupEveryHours  = 24.0
+	// KitchenLongestCleanupDays is the longest wait the Kitchen takes: a
+	// hundred years. An operator who wants "never" leaves Cleanup off.
+	KitchenLongestCleanupDays = 36500.0
 
 	// KitchenPort is where the web server listens inside its Machine. It
 	// binds loopback only: the Machine Tunnel's connector runs beside it.
@@ -97,6 +109,15 @@ type KitchenSettings struct {
 	SummaryModelKey string
 	// SummaryModel is the model's name; "" means KitchenDefaultSummaryModel.
 	SummaryModel string
+	// Cleanup is the mode Cleanup starts in: "off", "report" or "act"; ""
+	// means off. The mode a Kitchen admin sets in the page wins over it.
+	Cleanup string
+	// Cleanup's waits, in days and hours; fractions are allowed and 0 means
+	// the default.
+	CleanupIdleDays    float64
+	CleanupStoppedDays float64
+	CleanupClosedDays  float64
+	CleanupEveryHours  float64
 }
 
 // namesSignIn reports whether the operator said how people sign in.
@@ -104,6 +125,9 @@ func (s KitchenSettings) namesSignIn() bool {
 	return s.OwnGitHubApp || strings.TrimSpace(s.GitHubClientID) != "" ||
 		strings.TrimSpace(s.GitHubClientSecret) != "" || strings.TrimSpace(s.SimulateGitHubToken) != ""
 }
+
+// KitchenCleanupModes are the values `--cleanup` takes.
+var KitchenCleanupModes = []string{"off", "report", "act"}
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
 type KitchenBinaries struct {
@@ -329,6 +353,14 @@ func keepKitchenSignIn(server applianceExecServer, instance string, settings Kit
 	return settings, nil
 }
 
+// kitchenWait renders one of Cleanup's waits for the environment file.
+func kitchenWait(value, fallback float64) string {
+	if value <= 0 {
+		value = fallback
+	}
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
 // kitchenEnv renders the Kitchen's environment file. APP_KEY is not in it: it
 // lives in KitchenAppKeyPath, which a deploy never rewrites.
 func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
@@ -369,6 +401,11 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_SUMMARY_MODEL_URL", strings.TrimSpace(settings.SummaryModelURL)},
 		{"KITCHEN_SUMMARY_MODEL_KEY", strings.TrimSpace(settings.SummaryModelKey)},
 		{"KITCHEN_SUMMARY_MODEL", orDefaultStr(strings.TrimSpace(settings.SummaryModel), KitchenDefaultSummaryModel)},
+		{"KITCHEN_CLEANUP", orDefaultStr(strings.ToLower(strings.TrimSpace(settings.Cleanup)), KitchenDefaultCleanup)},
+		{"KITCHEN_CLEANUP_IDLE_DAYS", kitchenWait(settings.CleanupIdleDays, KitchenDefaultCleanupIdleDays)},
+		{"KITCHEN_CLEANUP_STOPPED_DAYS", kitchenWait(settings.CleanupStoppedDays, KitchenDefaultCleanupStoppedDays)},
+		{"KITCHEN_CLEANUP_CLOSED_DAYS", kitchenWait(settings.CleanupClosedDays, KitchenDefaultCleanupClosedDays)},
+		{"KITCHEN_CLEANUP_EVERY_HOURS", kitchenWait(settings.CleanupEveryHours, KitchenDefaultCleanupEveryHours)},
 	}
 	var b strings.Builder
 	for _, line := range lines {

@@ -1,5 +1,6 @@
 pub mod archives;
 pub mod brain;
+pub mod cleanup;
 mod cors;
 mod database;
 pub mod github;

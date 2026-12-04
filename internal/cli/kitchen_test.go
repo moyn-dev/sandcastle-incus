@@ -403,6 +403,52 @@ func TestKitchenDestroyNeedsConfirmation(t *testing.T) {
 	}
 }
 
+func TestKitchenDeployTakesCleanupsModeAndWaits(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
+		t.Fatal(err)
+	}
+	fresh := manager.deploys[0].Settings
+	if fresh.Cleanup != "off" || fresh.CleanupIdleDays != 3 || fresh.CleanupStoppedDays != 30 ||
+		fresh.CleanupClosedDays != 7 || fresh.CleanupEveryHours != 24 {
+		t.Fatalf("a deploy that says nothing of Cleanup got %+v, want off and 3, 30, 7 days, 24 hours", fresh)
+	}
+
+	if _, err := executeAdminForTestWithConfig(t, config, append(base,
+		"--cleanup", "Report", "--cleanup-idle-days", "0.00002", "--cleanup-stopped-days", "1.5",
+		"--cleanup-closed-days", "1", "--cleanup-every-hours", "0.5")...); err != nil {
+		t.Fatal(err)
+	}
+	set := manager.deploys[1].Settings
+	if set.Cleanup != "report" || set.CleanupIdleDays != 0.00002 || set.CleanupStoppedDays != 1.5 ||
+		set.CleanupClosedDays != 1 || set.CleanupEveryHours != 0.5 {
+		t.Fatalf("Settings = %+v, want what the flags gave", set)
+	}
+
+	for _, refused := range [][]string{
+		{"--cleanup", "on"},
+		{"--cleanup-idle-days", "0"},
+		{"--cleanup-stopped-days", "-1"},
+		{"--cleanup-closed-days", "NaN"},
+		{"--cleanup-every-hours", "+Inf"},
+		{"--cleanup-stopped-days", "3000000"},
+		{"--cleanup-every-hours", "876001"},
+	} {
+		_, err := executeAdminForTestWithConfig(t, config, append(base, refused...)...)
+		if err == nil || !strings.Contains(err.Error(), refused[0]+" must be") {
+			t.Fatalf("%v: err = %v, want it refused", refused, err)
+		}
+	}
+	if len(manager.deploys) != 2 {
+		t.Fatalf("a refused Cleanup setting deployed: %d deploys", len(manager.deploys))
+	}
+}
+
 func TestKitchenDeployTakesTheArchiveKeepTime(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)

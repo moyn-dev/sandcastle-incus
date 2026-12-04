@@ -216,6 +216,8 @@ sc-adm kitchen deploy ... --herdr-links    # an "Add to herdr" link on each runn
 sc-adm kitchen deploy ... --launch-domain boxes.example.com   # Boxes get https://<box>.boxes.example.com (needs a Public DNS Zone + sc login)
 sc-adm kitchen deploy ... --brain-url URL --brain-token-file F \
   --summary-model-url URL --summary-model-key-file F   # summarize each deleted Box into the brain (all four or none)
+sc-adm kitchen deploy ... --cleanup report   # Cleanup of idle Boxes: off (default), report or act
+sc-adm kitchen deploy ... --cleanup-idle-days 3 --cleanup-stopped-days 30 --cleanup-closed-days 7 --cleanup-every-hours 24
 sc-adm kitchen status                      # units, /healthz, hostname, credential scope
 sc-adm kitchen destroy --yes               # Machine + credential; Launch Project and Boxes stay
 ```
@@ -247,6 +249,11 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   `SANDCASTLE_KITCHEN_BRAIN_TOKEN` and the model's key in
   `--summary-model-key-file` or `SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY`. A
   deploy without the brain flags turns summaries off.
+- Cleanup of idle Boxes is `off` on a fresh deploy. `--cleanup report` notes
+  what it would stop and delete and changes nothing; `--cleanup act` does it. A
+  Kitchen admin (`--admins`) changes the mode on the Kitchen's `/cleanup` page,
+  and that choice wins over the flag from then on. A Box with work that was not
+  pushed is never deleted, and a Box whose activity cannot be read is kept.
 - `--simulate-github-token` prints a `WARNING: simulated GitHub mode ENABLED`
   line, and `kitchen status` shows `GitHub: SIMULATED`. Never use it in
   production.

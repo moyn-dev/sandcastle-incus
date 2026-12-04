@@ -4,8 +4,9 @@ use laravel::prelude::*;
 use crate::http::handlers::cli_approval;
 use crate::http::handlers::{
     archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_stops, boxes,
-    fallback, github_app, github_app_setup, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, launch,
-    pull_launch, repository_launch, repository_secrets, sign_out, simulated_sign_in,
+    cleanup, cleanup_mode, cleanup_runs, fallback, github_app, github_app_setup, github_sign_in, go, herdr_add, home,
+    job_list, job_states, jobs, launch, pull_launch, repository_launch, repository_secrets, sign_out,
+    simulated_sign_in,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -60,6 +61,10 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(30));
     route.get("/setup/github-app/callback", github_app_setup::callback);
     route.get("/admin/github-app", github_app::show);
+
+    route.get("/cleanup", cleanup::show);
+    route.put("/cleanup/mode", cleanup_mode::update);
+    route.post("/cleanup/runs", cleanup_runs::store);
 
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);

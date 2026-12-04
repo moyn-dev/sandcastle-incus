@@ -5,6 +5,7 @@ use laravel::schedule::{self, Schedule};
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
     schedule.call(expire_archives).hourly();
+    schedule.call(cleanup_when_due).every_minute();
 }
 
 async fn expire_archives() -> laravel::Result<()> {
@@ -14,4 +15,8 @@ async fn expire_archives() -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+async fn cleanup_when_due() -> laravel::Result<()> {
+    crate::actions::cleanup::start_when_due().await
 }

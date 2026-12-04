@@ -16,12 +16,14 @@ use laravel::stream::{StreamExt, TryStreamExt, stream};
 use sha2::{Digest, Sha256};
 
 use crate::actions::archives;
+use crate::actions::cleanup::{self, activity};
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::launch::BoxName;
 use crate::actions::sc::{self, MachineState, ScFailed};
-use crate::jobs::DeleteBox;
-use crate::models::{Archive, BoxRecord, Job, JobKind, JobState, PhaseOutcome, User};
+use crate::actions::stop;
+use crate::jobs::{DeleteBox, DeleteIdleBox};
+use crate::models::{Archive, BoxRecord, CleanupMode, Job, JobKind, JobState, PhaseOutcome, User, Work};
 
 /// Where the Box writes its tar, in its login user's home.
 const BOX_TAR: &str = "~/.kitchen-archive.tar";
@@ -60,6 +62,18 @@ const ANSWER_TRIES: u32 = 30;
 /// One attempt's time, under the queued job's own limit (`jobs::DeleteBox`).
 pub const DEADLINE: Duration = Duration::from_secs(27 * 60);
 
+/// Who asked for the delete. The launcher's is theirs to decide. Cleanup's is conditional, and
+/// every condition is asked again when the job runs, because the job may have waited in the queue:
+/// Cleanup is still on, the Box is stopped and its record still says its work was pushed, nobody
+/// used it since that stop, and its work is all pushed when the Box is asked right before its
+/// Machine goes. The note on the record may be older than the Box's last run, so it is not what
+/// the delete relies on. A Box this delete started and did not delete is stopped again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedBy {
+    Launcher,
+    Cleanup,
+}
+
 pub enum Started {
     Deleting(Job),
     /// The Box has an unfinished job; nothing was started.
@@ -69,12 +83,25 @@ pub enum Started {
 /// Starts deleting a Box: claims it and queues the work. Whether `user` may is the caller's
 /// question.
 pub async fn start(user: &User, record: &BoxRecord) -> laravel::Result<Started> {
+    start_as(AskedBy::Launcher, user, record).await
+}
+
+/// Starts Cleanup's delete of a Box, recorded as its launcher's job.
+pub async fn start_for_cleanup(launcher: &User, record: &BoxRecord) -> laravel::Result<Started> {
+    start_as(AskedBy::Cleanup, launcher, record).await
+}
+
+async fn start_as(asked_by: AskedBy, user: &User, record: &BoxRecord) -> laravel::Result<Started> {
     let name = record.name()?;
     let job = match jobs::start(JobKind::Delete, &name, &record.owner, &record.repo, user).await? {
         Start::Started(job) => job,
         Start::Busy(job) => return Ok(Started::Busy(job)),
     };
-    if let Err(error) = (DeleteBox { job: job.clone() }).dispatch().await {
+    let queued = match asked_by {
+        AskedBy::Launcher => (DeleteBox { job: job.clone() }).dispatch().await,
+        AskedBy::Cleanup => (DeleteIdleBox { job: job.clone() }).dispatch().await,
+    };
+    if let Err(error) = queued {
         jobs::end(&job, End::failed(None, "The Kitchen could not queue the delete.")).await?;
         return Err(error);
     }
@@ -101,7 +128,7 @@ fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
 
 /// Runs one attempt of a delete and records how it ended. Returns an error only for a failure
 /// worth a second attempt.
-pub async fn run(job: Job) -> laravel::Result<()> {
+pub async fn run(job: Job, asked_by: AskedBy) -> laravel::Result<()> {
     let Some(job) = Job::find(job.id).await? else {
         return Ok(());
     };
@@ -116,7 +143,9 @@ pub async fn run(job: Job) -> laravel::Result<()> {
             .await?;
     }
 
-    let deleted = match tokio::time::timeout(DEADLINE, delete(&job, &mut log)).await {
+    let mut started = false;
+    let attempt = tokio::time::timeout(DEADLINE, delete(&job, asked_by, &mut log, &mut started)).await;
+    let deleted = match attempt {
         Ok(deleted) => deleted,
         Err(_) => {
             log.say("!! the delete ran out of time and was stopped").await?;
@@ -126,6 +155,9 @@ pub async fn run(job: Job) -> laravel::Result<()> {
             ))
         }
     };
+    if deleted.is_err() && started && asked_by == AskedBy::Cleanup {
+        stop_again(&job, &mut log).await?;
+    }
     let partial = partial_path(&job.machine);
     match deleted {
         Ok(()) => {
@@ -148,7 +180,27 @@ pub async fn run(job: Job) -> laravel::Result<()> {
     }
 }
 
-async fn delete(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
+/// Cleanup found the Box stopped and leaves it stopped.
+async fn stop_again(job: &Job, log: &mut JobLog) -> laravel::Result<()> {
+    let name: BoxName = job.machine.parse()?;
+    log.say("Cleanup started this Box for the delete; stopping it again")
+        .await?;
+    let stopped = sc::stop(&name)?.run().await;
+    if !matches!(&stopped, Ok(result) if result.successful()) {
+        log.say("!! it could not be stopped again and keeps running").await?;
+    }
+
+    Ok(())
+}
+
+/// Why Cleanup may not delete now, if Cleanup was turned down since it queued the delete.
+async fn turned_down() -> laravel::Result<Option<&'static str>> {
+    Ok((cleanup::mode().await? != CleanupMode::Act)
+        .then_some("Cleanup was turned off or set to only report, so it did not delete the Box. It stays."))
+}
+
+/// `started` is set once this attempt has started the Box's Machine.
+async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bool) -> Result<(), Failure> {
     let name: BoxName = job.machine.parse()?;
 
     log.begin(1, "machine").await?;
@@ -157,6 +209,18 @@ async fn delete(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
         log.outcome(PhaseOutcome::Already);
         return Ok(());
     };
+    if asked_by == AskedBy::Cleanup {
+        if let Some(why) = turned_down().await? {
+            return stop(why);
+        }
+        if record.work_since_launch() != Some(Work::Clean) {
+            log.say("its record does not say any more that its work was pushed when it stopped")
+                .await?;
+            return stop(
+                "The Box was launched or stopped again since Cleanup decided, so Cleanup did not delete it. It stays.",
+            );
+        }
+    }
     let machines = match sc::machines().await {
         Ok(machines) => machines,
         Err(error) => {
@@ -174,6 +238,11 @@ async fn delete(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
             log.outcome(PhaseOutcome::Already);
             return finish(job, &name, log).await;
         }
+        Some(machine) if machine.state == MachineState::Running && asked_by == AskedBy::Cleanup => {
+            log.say("running: someone started it, or an earlier attempt of this delete did")
+                .await?;
+            return stop("Cleanup deletes only a stopped Box, and this one runs. It stays.");
+        }
         Some(machine) if machine.state == MachineState::Running => {
             log.say("running").await?;
             log.outcome(PhaseOutcome::Already);
@@ -181,12 +250,19 @@ async fn delete(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
         Some(_) => {
             log.say("stopped; starting it, because its sessions are read from a running Box")
                 .await?;
+            *started = true;
             if run_logged(sc::start(&name)?, log).await? != Some(0) {
                 return stop("The Box could not be started, so its sessions could not be archived. It stays.");
             }
         }
     }
     answers(&name).await?;
+    if asked_by == AskedBy::Cleanup && used_since_stop(&record, &name).await? {
+        log.say("someone used the Box after it was stopped; its wait starts again")
+            .await?;
+        stop::check_work(&name).await?;
+        return stop("Someone used the Box after it was stopped, so Cleanup did not delete it. It stays.");
+    }
 
     log.begin(2, "pack").await?;
     let packed = pack(&name, log).await?;
@@ -251,11 +327,36 @@ async fn delete(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
     }
 
     log.begin(6, "delete").await?;
+    if asked_by == AskedBy::Cleanup && stop::check_work(&name).await? != Work::Clean {
+        log.say("Work: not pushed, or the Box did not say. Cleanup never deletes such a Box.")
+            .await?;
+        return stop("The Box holds work that was not pushed, so Cleanup did not delete it. It stays.");
+    }
+    if asked_by == AskedBy::Cleanup
+        && let Some(why) = turned_down().await?
+    {
+        return stop(why);
+    }
     if run_logged(sc::delete(&name)?, log).await? != Some(0) {
         return stop("Sandcastle did not delete the Box. Its archive is kept; deleting again finishes the delete.");
     }
 
     finish(job, &name, log).await
+}
+
+/// Whether the Box says that an agent works on it, or that someone used it after the stop whose
+/// note let this delete start. Such a Box was started and stopped outside the Kitchen meanwhile.
+/// A Box that cannot say is not held back here: the work check before the delete still decides.
+async fn used_since_stop(record: &BoxRecord, name: &BoxName) -> laravel::Result<bool> {
+    let Some(stopped_at) = record.work_checked_at else {
+        return Ok(true);
+    };
+
+    Ok(match activity::read(name).await? {
+        activity::Seen::Working => true,
+        activity::Seen::Last(Some(at), _) => at > stopped_at,
+        activity::Seen::Last(None, _) | activity::Seen::Unknown(_) => false,
+    })
 }
 
 /// The Machine is gone: its newest archive is shown from now on, and the Box's record goes.

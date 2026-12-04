@@ -78,6 +78,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		brainURL, brainToken, brainTokenFile, brainPageURL            string
 		summaryModelURL, summaryModelKey, summaryModelKeyFile         string
 		summaryModel                                                  string
+		cleanup                                                       string
+		cleanupIdleDays, cleanupStoppedDays                           float64
+		cleanupClosedDays, cleanupEveryHours                          float64
 	)
 	command := &cobra.Command{
 		Use:   "deploy",
@@ -136,6 +139,24 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			if err != nil {
 				return err
 			}
+			cleanup = strings.ToLower(strings.TrimSpace(cleanup))
+			if !slices.Contains(incusx.KitchenCleanupModes, cleanup) {
+				return fmt.Errorf("--cleanup must be off, report or act, got %q", cleanup)
+			}
+			for _, wait := range []struct {
+				flag    string
+				value   float64
+				longest float64
+			}{
+				{"--cleanup-idle-days", cleanupIdleDays, incusx.KitchenLongestCleanupDays},
+				{"--cleanup-stopped-days", cleanupStoppedDays, incusx.KitchenLongestCleanupDays},
+				{"--cleanup-closed-days", cleanupClosedDays, incusx.KitchenLongestCleanupDays},
+				{"--cleanup-every-hours", cleanupEveryHours, incusx.KitchenLongestCleanupDays * 24},
+			} {
+				if !(wait.value > 0 && wait.value <= wait.longest) {
+					return fmt.Errorf("%s must be a number above 0 and at most %v, got %v", wait.flag, wait.longest, wait.value)
+				}
+			}
 			tenantName = strings.ToLower(strings.TrimSpace(tenantName))
 			if launchDomain, err = kitchenLaunchDomain(launchDomain); err != nil {
 				return err
@@ -182,6 +203,11 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					SummaryModelURL:     brain.SummaryModelURL,
 					SummaryModelKey:     brain.SummaryModelKey,
 					SummaryModel:        summaryModel,
+					Cleanup:             cleanup,
+					CleanupIdleDays:     cleanupIdleDays,
+					CleanupStoppedDays:  cleanupStoppedDays,
+					CleanupClosedDays:   cleanupClosedDays,
+					CleanupEveryHours:   cleanupEveryHours,
 				},
 				Binaries: kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
 			})
@@ -225,6 +251,11 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&summaryModelKey, "summary-model-key", "", "the summary model's API key (prefer --summary-model-key-file or "+kitchenSummaryModelKeyEnv+")")
 	flags.StringVar(&summaryModelKeyFile, "summary-model-key-file", "", "read the summary model's API key from this file")
 	flags.StringVar(&summaryModel, "summary-model", incusx.KitchenDefaultSummaryModel, "the model that writes the summaries")
+	flags.StringVar(&cleanup, "cleanup", incusx.KitchenDefaultCleanup, "the mode Cleanup of idle Boxes starts in: off, report (decide and note, change nothing) or act (stop and delete); the mode a Kitchen admin sets in the Kitchen wins over it")
+	flags.Float64Var(&cleanupIdleDays, "cleanup-idle-days", incusx.KitchenDefaultCleanupIdleDays, "days a running Box may go unused before Cleanup stops it; a fraction is allowed")
+	flags.Float64Var(&cleanupStoppedDays, "cleanup-stopped-days", incusx.KitchenDefaultCleanupStoppedDays, "days a stopped Box with all work pushed stays before Cleanup archives and deletes it")
+	flags.Float64Var(&cleanupClosedDays, "cleanup-closed-days", incusx.KitchenDefaultCleanupClosedDays, "the same wait when the Box's issue or pull request is closed or merged")
+	flags.Float64Var(&cleanupEveryHours, "cleanup-every-hours", incusx.KitchenDefaultCleanupEveryHours, "hours between two scheduled runs of Cleanup")
 	flags.StringVar(&kitchenBinaryPath, "kitchen-binary", "", "local Kitchen binary to install (default: the release asset of this version, verified against checksums.txt)")
 	flags.StringVar(&scBinaryPath, "sc-binary", "", "local sandcastle binary to install as sc (default: this binary when it runs on Linux with the Machine's architecture, else the release asset)")
 	flags.StringVar(&incusAddress, "incus-address", "", "where sc on the Kitchen's Machine reaches the host's Incus API (default: https://<tenant gateway>:<host port>)")

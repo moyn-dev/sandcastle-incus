@@ -593,6 +593,39 @@ func TestKitchenEnvironmentCarriesHerdrLinks(t *testing.T) {
 	}
 }
 
+func TestKitchenEnvironmentCarriesCleanup(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := kitchenEnv(plan, KitchenSettings{})
+	for _, want := range []string{
+		`KITCHEN_CLEANUP="off"`,
+		`KITCHEN_CLEANUP_IDLE_DAYS="3"`,
+		`KITCHEN_CLEANUP_STOPPED_DAYS="30"`,
+		`KITCHEN_CLEANUP_CLOSED_DAYS="7"`,
+		`KITCHEN_CLEANUP_EVERY_HOURS="24"`,
+	} {
+		if !strings.Contains(fresh, want+"\n") {
+			t.Errorf("a deploy that says nothing of Cleanup lacks %s:\n%s", want, fresh)
+		}
+	}
+	set := kitchenEnv(plan, KitchenSettings{
+		Cleanup: " Report ", CleanupIdleDays: 0.00002, CleanupStoppedDays: 1.5, CleanupClosedDays: 1, CleanupEveryHours: 0.5,
+	})
+	for _, want := range []string{
+		`KITCHEN_CLEANUP="report"`,
+		`KITCHEN_CLEANUP_IDLE_DAYS="0.00002"`,
+		`KITCHEN_CLEANUP_STOPPED_DAYS="1.5"`,
+		`KITCHEN_CLEANUP_CLOSED_DAYS="1"`,
+		`KITCHEN_CLEANUP_EVERY_HOURS="0.5"`,
+	} {
+		if !strings.Contains(set, want+"\n") {
+			t.Errorf("the environment file lacks %s:\n%s", want, set)
+		}
+	}
+}
+
 func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
 	if err != nil {
