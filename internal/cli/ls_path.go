@@ -34,6 +34,10 @@ type pathEntry struct {
 	Kind string `json:"kind"`
 	// Fields carries the long-format columns for the entry, in column order.
 	Fields []string `json:"fields,omitempty"`
+	// State and PrivateIP name a machine's STATE and IP columns, so a
+	// script need not count positions in Fields.
+	State     string `json:"state,omitempty"`
+	PrivateIP string `json:"privateIP,omitempty"`
 }
 
 // pathListing is one directory's listing.
@@ -278,7 +282,7 @@ func machineEntriesOf(machines []meta.Machine) []pathEntry {
 		if m.Running {
 			state = "running"
 		}
-		entries = append(entries, pathEntry{Name: m.Name, Kind: "machine", Fields: []string{m.Name, m.Type, state, m.PrivateIP, formatListCreatedAt(m.CreatedAt), displayValue(m.RenderedVersion)}})
+		entries = append(entries, pathEntry{Name: m.Name, Kind: "machine", Fields: []string{m.Name, m.Type, state, m.PrivateIP, formatListCreatedAt(m.CreatedAt), displayValue(m.RenderedVersion)}, State: state, PrivateIP: m.PrivateIP})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return entries

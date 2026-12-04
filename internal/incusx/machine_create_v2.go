@@ -69,6 +69,36 @@ type CreateMachineV2Request struct {
 	// ScratchSize is the scratch volume quota; "" means
 	// tenant.DefaultScratchSize.
 	ScratchSize string
+	// HostAccess is what a container gets from its host beyond the profile.
+	// It rides the create call, so the machine boots once with it.
+	HostAccess MachineHostAccess
+}
+
+// MachineHostAccess is the opt-in host access of a container machine, for
+// running containers and VMs inside it. The device names match what
+// kitchen-setup added after creation, so a Box made either way looks alike.
+type MachineHostAccess struct {
+	Nesting bool `json:"nesting,omitempty"`
+	KVM bool `json:"kvm,omitempty"`
+	// The vsock devices are required=false: a host without one still starts
+	// the machine.
+	Vsock bool `json:"vsock,omitempty"`
+}
+
+func (a MachineHostAccess) Any() bool { return a.Nesting || a.KVM || a.Vsock }
+
+func (a MachineHostAccess) apply(config api.ConfigMap, devices api.DevicesMap) {
+	if a.Nesting {
+		config["security.nesting"] = "true"
+	}
+	if a.KVM {
+		devices["kvm"] = map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm", "mode": "0666"}
+	}
+	if a.Vsock {
+		for _, name := range []string{"vsock", "vhost-vsock", "vhost-net"} {
+			devices[name] = map[string]string{"type": "unix-char", "source": "/dev/" + name, "path": "/dev/" + name, "required": "false"}
+		}
+	}
 }
 
 // v2MachineProfiles returns the profile list a machine is created with:
@@ -118,6 +148,7 @@ type CreateMachineV2Result struct {
 	// /scratch; both are empty for a --no-scratch machine.
 	ScratchVolume string `json:"scratchVolume,omitempty"`
 	ScratchSize   string `json:"scratchSize,omitempty"`
+	MachineHostAccess
 }
 
 // v2InstanceConfigWithPublicHostnames returns config with the
@@ -247,6 +278,13 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 		}
 		instanceDevices[tenant.ScratchDeviceName] = scratch.Device()
 		result.ScratchVolume, result.ScratchSize = scratch.VolumeName(), scratch.Size
+	}
+	if request.HostAccess.Any() {
+		if instanceDevices == nil {
+			instanceDevices = api.DevicesMap{}
+		}
+		request.HostAccess.apply(instanceConfig, instanceDevices)
+		result.MachineHostAccess = request.HostAccess
 	}
 	c.log("launching " + result.Type + " " + request.Name + " from " + request.Image + " into " + request.IncusProject)
 	op, err := project.CreateInstance(api.InstancesPost{

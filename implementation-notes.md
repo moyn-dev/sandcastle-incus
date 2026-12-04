@@ -7783,3 +7783,31 @@ The Kitchen (PRD #252) starts as `kitchen/`, a `laravel-rust` application. Decis
   in it; tests use `storage/app/testing*.sqlite`, never the development database.
 - **Not done here.** No e2e phase: nothing deploys the Kitchen yet. `docs/e2e-sc2.md` gains its Kitchen phase
   with the deploy slice.
+## 2026-12-04 — what the Kitchen needs from `sc` (#254)
+
+- **Host access flags.** `sc create --nesting --kvm --vsock`. The names follow the existing short boolean flags
+  (`--vm`, `--bare`, `--home-share`) and say what each adds. `--kvm` and `--vsock` are separate because
+  kitchen-setup adds `/dev/kvm` to every Box but the vsock trio only when a repository asks for VMs. `--vsock`
+  also adds `vhost-net`, which is not a vsock device, because the three are only ever wanted together (VMs inside
+  the machine). Device names and settings copy kitchen-setup's (`kvm` with mode 0666; `vsock`, `vhost-vsock`,
+  `vhost-net` with `required=false`), so a Box made by either path looks the same to the other.
+- **At creation, not after.** The config and devices ride the `CreateInstance` call (`incusx.MachineHostAccess`),
+  so the machine boots once with them. kitchen-setup stopped and restarted the machine, and had to wait out
+  cloud-init first, because a device added to a running machine with nesting registers its watch twice.
+- **Only `sc create`.** `sc connect` and `sc mkdir` create machines too, but carry only subsets of the create
+  flags (`--vm`, `--home-share`, `--image`). The Kitchen creates Boxes with `sc create`, so the flags stop there.
+  Adding them to the auto-create paths is a one-line pass-through each if wanted later.
+- **Refused with `--vm`.** `security.nesting` and `unix-char` devices are container settings. The CLI refuses the
+  combination before any Incus call, so a dry run reports it too.
+- **Nesting failure is a create failure.** kitchen-setup could treat nesting as optional and go on without it. A
+  create that asks for nesting and cannot get it now fails and rolls back its new scratch volume. The Kitchen can
+  retry without `--nesting` when a repository marks nesting optional.
+- **List field names.** `sc ls --json` machine entries gain `state` and `privateIP`. `privateIP` matches the
+  name the create and connect JSON already use for the same address. Both are `omitempty`, like the rest of
+  `pathEntry`: a machine without an address has no `privateIP`. Every listing path (resource cache, tenant-wide
+  batch, live Incus) builds entries in `machineEntriesOf`, so one change covers them.
+- **`sc connect -q`.** Since #250 the stdout of `sc incus exec` is complete and `Connecting to …` is on stderr.
+  What still reached stdout were the dial's own progress lines: `Machine … created.`, `Machine … started.` and
+  `Waiting for cloud-init to finish on …`. kitchen-setup worked around them with `tail -1`. Moving them to stderr
+  by default would change existing output, so `--quiet`/`-q` moves them on request. They go to stderr rather than
+  away, so a caller still sees in its log that the machine was started.

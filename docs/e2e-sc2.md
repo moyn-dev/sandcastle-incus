@@ -3498,3 +3498,23 @@ Sandcastle remote into `~/.config/incus` with the Sandcastle keypair as
 | **16c** idempotent | `sc update --check` shows `native incus mirror … N remote(s) current`; a second `sc login` leaves `~/.config/incus/config.yml` unmodified (same mtime) |
 | **16d** removal | after the remote is dropped from `~/.config/sandcastle/incus` (`INCUS_CONF=~/.config/sandcastle/incus incus remote remove <remote>`), `sc update --yes` removes it and its `clientcerts`/`servercerts` files from `~/.config/incus` |
 | **16e** opt-out | with `SANDCASTLE_INCUS_NATIVE_MIRROR=0` (or `incus_native_mirror: false` in `~/.config/sandcastle/config.yml`) no sync runs and `sc update --check` shows no mirror row; mirrors made earlier stay |
+
+---
+
+## Phase 17 — What the Kitchen needs from `sc` (#254) ⚠️ not yet run
+
+The Kitchen drives Sandcastle only through `sc`. This phase checks the three
+things it relies on: host access set by the create call, named state and
+address in `sc ls --json`, and a clean stdout from `sc connect -q … -- <cmd>`.
+Run on the enrolled client of a `--simulate-github-token` install, in project
+`default`, on an Incus host with `/dev/kvm`. Unit coverage:
+`go test ./internal/incusx -run HostAccess` and
+`go test ./internal/cli -run 'HostAccess|ListJSONNames|ConnectQuiet|KitchenFlags'`.
+
+| Step | PASS criteria |
+|---|---|
+| **17a** host access at creation | `sc create k1 --nesting --kvm --vsock` prints a `Host access: security.nesting, /dev/kvm, …` line and the machine reaches `running` with no stop and start (`sc incus info k1` shows one start in its log). `sc incus config get k1 security.nesting` prints `true`. `sc incus config device show k1` has `kvm` (`unix-char`, `source: /dev/kvm`, `mode: "0666"`) and `vsock`, `vhost-vsock`, `vhost-net` (`unix-char`, `required: "false"`). Inside, `ls -l /dev/kvm` shows `crw-rw-rw-`, and `sudo apt-get install -y incus && sudo incus admin init --auto && sudo incus launch images:debian/13 inner` starts a nested container |
+| **17b** opt-in and refusals | `sc create k2` (no flags) has no `security.nesting` and none of the four devices, and its output has no `Host access:` line. `sc create k3 --vm --kvm` fails naming `--vm` before anything is created (`sc ls --json` has no `k3`, no `k3-scratch` volume). `sc create k4 --kvm --dry-run --json` prints `"kvm": true` and creates nothing |
+| **17c** named list fields | `sc ls --json` lists `k1` with `"state": "running"` and `"privateIP"` equal to `fields[3]`, and `fields` still has six entries in the order `MACHINE TYPE STATE IP CREATED RENDERED`. After `sc stop k2`, its entry has `"state": "stopped"` and no `privateIP` |
+| **17d** clean stdout | with `k2` stopped, `sc c -q --yes k2 -- 'printf "%s\n" "$HOME"' 2>/dev/null` prints exactly one line, the home directory, while stderr has `Machine … started.` Without `-q` (stop `k2` again) the same command prints the `started.` line on stdout before the home, as before. `sc incus exec k1 -- head -c 50000000 /dev/zero \| wc -c` prints `50000000` (the #250 fix) |
+| **17e** cleanup | `sc delete k1 k2 --yes` removes both machines and their scratch volumes |

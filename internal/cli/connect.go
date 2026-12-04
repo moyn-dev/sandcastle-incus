@@ -59,6 +59,7 @@ func newConnectCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var useVM bool
 	var homeShare bool
 	var assumeYes bool
+	var quiet bool
 	command := &cobra.Command{
 		Use:               "connect [[remote:]project:]machine [-- command...]",
 		Aliases:           []string{"c"},
@@ -103,6 +104,7 @@ func newConnectCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 					VM:            useVM,
 					HomeShare:     homeShare,
 					ConfirmCreate: confirmCreateMissingMachine(config, assumeYes),
+					Quiet:         quiet,
 				})
 			})
 		},
@@ -110,6 +112,7 @@ func newConnectCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.Flags().BoolVar(&useVM, "vm", false, "when the machine has to be created first, launch a virtual machine instead of a container")
 	command.Flags().BoolVar(&homeShare, "home-share", false, "when the machine has to be created first, mount the project's shared /home (homeshare profile)")
 	command.Flags().BoolVar(&assumeYes, "yes", false, "create the machine without asking, when it does not exist yet")
+	command.Flags().BoolVarP(&quiet, "quiet", "q", false, "write sc's own progress lines (machine created or started, waiting for cloud-init) to stderr, so stdout carries only the remote command's output")
 	return command
 }
 

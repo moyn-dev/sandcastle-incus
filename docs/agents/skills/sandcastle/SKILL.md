@@ -28,7 +28,9 @@ list`) prints the Sandcastle Path of what it lists first (the project, the
 tenant, `/`, the remote), then names only; `-l` gives the table. Parse
 `--json`, not the text.
 
-`sc info --json` and `sc ls --json` give the same facts parseably. Read the
+`sc info --json` and `sc ls --json` give the same facts parseably. In `sc ls
+--json` a machine entry carries `state` and `privateIP` by name beside the
+positional `fields`; read those, not `fields[2]`/`fields[3]`. Read the
 result rather than assuming: an install's project prefix, DNS suffix, and remote
 name are all operator-chosen and differ per deployment.
 
@@ -124,10 +126,12 @@ sc create dev               # create a container in the active project
 sc create dev --vm          # …a VM instead
 sc create web --image mybase --home-share
 sc create build --scratch-size 300GiB      # every machine gets its own /scratch (/tmp, /var/tmp, caches; not backed up); --no-scratch opts out
+sc create box --nesting --kvm --vsock       # container that runs containers/VMs inside: security.nesting, /dev/kvm, optional vsock devices; set at creation, no restart
 sc create zp:web --hostname web12.tc42.uk   # …with an explicit public hostname (repeatable; --fqdn alias)
 sc hostname add zp:web api.tc42.uk          # claim another public name later; list / remove likewise
 sc c dev                    # interactive shell as the login user
 sc c dev -- uptime          # run one command, non-interactive
+sc c -q dev -- uptime       # …with sc's own "created/started/waiting" lines on stderr: stdout is only the command's
 sc c backend:api -- uptime  # …in another project
 sc start dev / sc stop dev / sc restart dev      # aliases: up / down / reboot
 sc delete dev --yes                              # alias: del / rm
