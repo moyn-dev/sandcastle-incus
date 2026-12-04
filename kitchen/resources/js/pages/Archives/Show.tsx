@@ -1,7 +1,9 @@
 import { Link } from '@inertiajs/react';
 
+import BrainPageNote from '@/components/BrainPageNote';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary } from '@/types/boxes';
+import type { BrainPage } from '@/types/brain';
 
 interface SessionRow {
     id: string;
@@ -16,9 +18,11 @@ interface SessionRow {
 interface Props {
     archive: ArchiveSummary;
     sessions: SessionRow[];
+    /** Absent while the brain is not configured, or when the archive has no page there. */
+    brain?: BrainPage;
 }
 
-export default function Show({ archive, sessions }: Props) {
+export default function Show({ archive, sessions, brain }: Props) {
     return (
         <AppLayout>
             <h1>{archive.machine}</h1>
@@ -32,6 +36,7 @@ export default function Show({ archive, sessions }: Props) {
                     Download {archive.file}
                 </a>
             </p>
+            {brain && <BrainPageNote brain={brain} />}
 
             <h2>Claude Code sessions</h2>
             {sessions.length === 0 ? (

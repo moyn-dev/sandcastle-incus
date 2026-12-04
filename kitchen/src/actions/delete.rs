@@ -273,6 +273,7 @@ async fn finish(job: &Job, name: &BoxName, log: &mut JobLog) -> Result<(), Failu
             .await?;
             log.say(format!("deleted; its sessions are in archives/{}", archive.file))
                 .await?;
+            crate::actions::brain::queue(&archive).await;
         }
         None => match Archive::first_where(Archive::file.eq(archive_file(job))).await? {
             // An earlier attempt of this job finished the archive and was stopped after that.

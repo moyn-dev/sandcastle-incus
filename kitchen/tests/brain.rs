@@ -1,0 +1,535 @@
+use std::sync::{Arc, Mutex};
+
+use app::jobs::SummarizeArchive;
+use app::models::{Archive, BoxRecord, Job, JobState, Summary, SummaryState, User};
+use laravel::http::client::{self, Request};
+use laravel::model::create;
+use laravel::process::{self, Invocation, ProcessFake};
+use laravel::queue;
+use laravel::storage;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const SIMULATE_TOKEN: &str = "e2e-shared-secret";
+const PROJECT: &str = "/sc/acme/boxes";
+const BOX: &str = "bob-kitchen-7";
+const SESSION: &str = "0b9c-session";
+const BRAIN_TOKEN: &str = "brain-token-not-a-known-shape";
+const MODEL_KEY: &str = "model-key-not-a-known-shape";
+const PROXY_KEY: &str = "proxy-key-the-box-was-given";
+const GITHUB_TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+const SUMMARY: &str = "## Result\n\nThe agent fixed the archive.";
+
+fn app_with(brain: bool) -> Application {
+    let mut builder = app::testing::configure().with_envs([
+        ("APP_URL", "https://kitchen.example.dev"),
+        ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+        ("KITCHEN_SC_BIN", "sc"),
+        ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+        ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+        ("KITCHEN_PROXY_API_KEY", PROXY_KEY),
+    ]);
+    if brain {
+        builder = builder.with_envs([
+            ("KITCHEN_BRAIN_URL", "http://brain.test"),
+            ("KITCHEN_BRAIN_TOKEN", BRAIN_TOKEN),
+            ("KITCHEN_BRAIN_PAGE_URL", "https://brain.test/pages/"),
+            ("KITCHEN_SUMMARY_MODEL_URL", "http://model.test/"),
+            ("KITCHEN_SUMMARY_MODEL_KEY", MODEL_KEY),
+            ("KITCHEN_SUMMARY_MODEL", "test-model"),
+        ]);
+    }
+    builder.create()
+}
+
+fn brain_app() -> Application {
+    app_with(true)
+}
+
+fn plain_app() -> Application {
+    app_with(false)
+}
+
+/// Only the model's key is missing: the brain is not configured.
+fn half_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://kitchen.example.dev"),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+            ("KITCHEN_BRAIN_URL", "http://brain.test"),
+            ("KITCHEN_BRAIN_TOKEN", BRAIN_TOKEN),
+            ("KITCHEN_SUMMARY_MODEL_URL", "http://model.test"),
+            ("KITCHEN_SUMMARY_MODEL_KEY", ""),
+        ])
+        .create()
+}
+
+async fn sign_in(app: &Application, login: &str) -> TestResponse {
+    app.post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", login),
+            ("read", "moyn-dev/kitchen"),
+        ])
+        .await
+}
+
+/// Bob launched a Box for moyn-dev/kitchen#7 and signs in.
+async fn bob(app: &Application) -> laravel::Result<TestResponse> {
+    let bob = sign_in(app, "bob").await;
+    let launcher = User::first_where(User::login.eq("bob")).await?.expect("bob signed in");
+    create!(BoxRecord {
+        machine: BOX,
+        user_id: launcher.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        title: "Delete a Box",
+        launched_at: laravel::now(),
+    })
+    .await?;
+
+    Ok(bob)
+}
+
+/// A Box's sessions, which show a GitHub token, a private address and the proxy's key.
+fn box_tar() -> Vec<u8> {
+    let prompt = json!({"type": "user", "timestamp": "2026-12-04T10:00:00Z", "message": {"content":
+        format!("Fix the archive. My token is {GITHUB_TOKEN}, the Box is at 10.20.30.40")}});
+    let call = json!({"type": "assistant", "timestamp": "2026-12-04T10:00:05Z", "message": {"content": [
+        {"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": format!("curl -H 'x-api-key: {PROXY_KEY}' http://proxy")}}
+    ]}});
+    let reply = json!({"type": "assistant", "timestamp": "2026-12-04T10:00:09Z", "message": {"content": [
+        {"type": "text", "text": "The archive is fixed."}
+    ]}});
+    let transcript = format!("{prompt}\n{call}\n{reply}\n");
+
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(transcript.len() as u64);
+    header.set_mode(0o644);
+    header.set_mtime(1_800_000_000);
+    header.set_cksum();
+    tar.append_data(
+        &mut header,
+        format!(".claude/projects/-home-bob-kitchen/{SESSION}.jsonl"),
+        transcript.as_bytes(),
+    )
+    .unwrap();
+    tar.into_inner().unwrap()
+}
+
+fn sha256(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A fake `sc` for a stopped Box that archives honestly and is deleted.
+fn sc() -> ProcessFake {
+    let tar = box_tar();
+    let packed = format!("{} {}\n", sha256(&tar), tar.len());
+    let machines = Arc::new(Mutex::new(vec!["stopped"]));
+    let (listed, started, deleted) = (machines.clone(), machines.clone(), machines.clone());
+
+    process::fake()
+        .with("sc ls --json *", move |_: &Invocation| {
+            let entries: Vec<Value> = listed
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|state| json!({ "name": BOX, "kind": "machine", "state": state, "privateIP": "10.0.0.5" }))
+                .collect();
+            process::result().output(
+                json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": entries }] }).to_string(),
+            )
+        })
+        .with("sc start *", move |_: &Invocation| {
+            started.lock().unwrap().iter_mut().for_each(|state| *state = "running");
+            process::result()
+        })
+        .with("sc delete *", move |_: &Invocation| {
+            deleted.lock().unwrap().clear();
+            process::result().output("Deleted.\n")
+        })
+        .with(format!("sc connect -q {PROJECT}/{BOX} -- true").as_str(), "")
+        .with("sc connect -q *bash -s*", move |_: &Invocation| {
+            process::result().output(format!("Creating archive\n{packed}"))
+        })
+        .with("sc connect -q *cat ~/.kitchen-archive.tar*", move |_: &Invocation| {
+            process::result().output(tar.clone())
+        })
+        .with("sc connect -q *rm -f ~/.kitchen-archive.tar*", "")
+        .prevent_stray_processes()
+}
+
+/// The brain as MCP over HTTP, answering `put_page` with `put`.
+fn brain(request: &Request, put: Value) -> client::FakeResponse {
+    let message = request.data();
+    match message["method"].as_str() {
+        Some("initialize") => client::response()
+            .header("mcp-session-id", "session-1")
+            .json(json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}})),
+        Some("tools/call") => client::response().json(json!({"jsonrpc": "2.0", "id": 2, "result": put})),
+        _ => client::response().status(202),
+    }
+}
+
+fn written() -> Value {
+    json!({"content": [{"type": "text", "text": "ok"}]})
+}
+
+fn model() -> client::FakeResponse {
+    client::response().json(json!({
+        "content": [{"type": "text", "text": SUMMARY}],
+        "stop_reason": "end_turn",
+    }))
+}
+
+fn sent_text(request: &Request) -> String {
+    format!("{} {}", request.url(), String::from_utf8_lossy(request.body()))
+}
+
+fn puts(http: &client::HttpFake) -> Vec<Value> {
+    http.sent()
+        .iter()
+        .filter(|request| request.data()["method"] == "tools/call")
+        .map(|request| request.data()["params"]["arguments"].clone())
+        .collect()
+}
+
+async fn delete_box(app: &Application) -> laravel::Result<Archive> {
+    let bob = bob(app).await?;
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+    let job = Job::query().first().await?.expect("a delete job");
+    assert_eq!(
+        job.state,
+        JobState::Done,
+        "the delete itself ends whatever the brain does"
+    );
+
+    Ok(Archive::query().first().await?.expect("an archive"))
+}
+
+async fn archive_page(app: &Application, archive: &Archive) -> TestResponse {
+    let bob = sign_in(app, "bob").await;
+    app.get(format!("/archives/{}", archive.id))
+        .with_cookies_from(&bob)
+        .await
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_deleted_box_gets_a_page_in_the_brain_and_its_archive_links_to_it(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc();
+    let http = client::fake()
+        .with("http://model.test/v1/messages", model())
+        .with("http://brain.test/mcp", |request: &Request| brain(request, written()))
+        .prevent_stray_requests();
+
+    let archive = delete_box(&app).await?;
+
+    let summary = Summary::query().first().await?.expect("a summary");
+    let slug = format!(
+        "boxes/moyn-dev/kitchen/{BOX}-{}",
+        summary.deleted_at.strftime("%Y-%m-%d")
+    );
+    assert_eq!(
+        (summary.state, summary.slug.as_deref(), summary.error.as_deref()),
+        (SummaryState::Written, Some(slug.as_str()), None)
+    );
+
+    http.assert_sent(|request| {
+        request.url() == "http://model.test/v1/messages"
+            && request.has_header("x-api-key", MODEL_KEY)
+            && request.has_header("anthropic-version", "2023-06-01")
+            && request.data()["model"] == "test-model"
+            && request.data()["max_tokens"] == 4000
+            && request.data()["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|prompt| prompt.contains("Fix the archive") && prompt.contains("- Bash: curl"))
+    });
+    http.assert_sent(|request| {
+        request.data()["method"] == "tools/call" && request.has_header("mcp-session-id", "session-1")
+    });
+    let pages = puts(&http);
+    assert_eq!(pages.len(), 2, "the Box's page, then the repository's: {pages:?}");
+    assert_eq!(pages[0]["slug"], slug.as_str());
+    assert_eq!(
+        (pages[0]["source_id"].as_str(), pages[0]["force"].as_bool()),
+        (Some("sessions"), Some(true))
+    );
+    let content = pages[0]["content"].as_str().unwrap_or_default();
+    assert!(content.contains(SUMMARY), "{content}");
+    assert!(
+        content.contains("record: \"box-run\"") && content.contains("issue: 7"),
+        "{content}"
+    );
+    assert!(
+        content.contains(&format!("https://kitchen.example.dev/archives/{}", archive.id)),
+        "{content}"
+    );
+    assert_eq!(pages[1]["slug"], "repos/moyn-dev/kitchen");
+    assert!(
+        pages[1]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&format!("[[{slug}]]"))
+    );
+
+    for request in http.sent() {
+        let text = sent_text(&request);
+        for secret in [GITHUB_TOKEN, PROXY_KEY, "10.20.30.40"] {
+            assert!(!text.contains(secret), "{secret} left the Kitchen: {text}");
+        }
+    }
+
+    archive_page(&app, &archive)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("brain.state", "written")
+        .equals("brain.slug", slug.as_str())
+        .equals("brain.url", format!("https://brain.test/pages/{slug}").as_str())
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = plain_app)]
+async fn without_the_brain_no_job_is_queued_and_no_page_shows_it(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc();
+    let http = client::fake().prevent_stray_requests();
+    let jobs = queue::fake().only::<SummarizeArchive>();
+
+    let archive = delete_box(&app).await?;
+
+    jobs.assert_not_pushed::<SummarizeArchive>();
+    http.assert_sent_count(0);
+    app.assert_database_count("summaries", 0).await;
+    archive_page(&app, &archive)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .missing("brain")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = half_app)]
+async fn a_brain_without_a_model_key_is_off(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc();
+    let jobs = queue::fake().only::<SummarizeArchive>();
+
+    let archive = delete_box(&app).await?;
+
+    jobs.assert_not_pushed::<SummarizeArchive>();
+    archive_page(&app, &archive)
+        .await
+        .assert_inertia()
+        .missing("brain")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_failed_attempt_is_tried_again_then_given_up_and_the_archive_says_so(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc();
+    let jobs = queue::fake().only::<SummarizeArchive>();
+    let echo = |request: &Request| {
+        client::response().status(500).body(format!(
+            "bad request from {}",
+            request
+                .header("authorization")
+                .unwrap_or_default()
+                .trim_start_matches("Bearer ")
+        ))
+    };
+    let http = client::fake()
+        .with("http://model.test/v1/messages", model())
+        .with("http://brain.test/mcp", echo)
+        .prevent_stray_requests();
+
+    let archive = delete_box(&app).await?;
+    jobs.assert_pushed_times::<SummarizeArchive>(1);
+    let summary = Summary::query().first().await?.expect("a summary");
+
+    app.job(SummarizeArchive {
+        summary: summary.clone(),
+    })
+    .attempt(1)
+    .await
+    .assert_failed();
+    let tried = Summary::find(summary.id).await?.expect("the summary");
+    let error = tried.error.clone().unwrap_or_default();
+    assert_eq!((tried.state, tried.tries), (SummaryState::Pending, 1));
+    assert!(error.contains("the brain answered HTTP 500"), "{error}");
+    assert!(
+        !error.contains(BRAIN_TOKEN),
+        "the failure shows the brain's token: {error}"
+    );
+    archive_page(&app, &archive)
+        .await
+        .assert_inertia()
+        .equals("brain.state", "pending")
+        .equals("brain.tries", 1)
+        .equals("brain.url", Value::Null)
+        .etc();
+
+    // The queue gives up after the last try and calls the job's `failed` hook.
+    drop(jobs);
+    SummarizeArchive { summary: tried }.dispatch().await.ok();
+    let given_up = Summary::find(summary.id).await?.expect("the summary");
+    assert_eq!(given_up.state, SummaryState::Failed);
+    archive_page(&app, &archive)
+        .await
+        .assert_inertia()
+        .equals("brain.state", "failed")
+        .equals("brain.slug", Value::Null)
+        .equals("brain.url", Value::Null)
+        .satisfies("brain.error", |error: String| {
+            error.contains("HTTP 500") && !error.contains(BRAIN_TOKEN)
+        })
+        .etc();
+    http.assert_sent(|request| request.has_header("authorization", &format!("Bearer {BRAIN_TOKEN}")));
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_model_answer_cut_at_its_limit_writes_no_page(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc();
+    let jobs = queue::fake().only::<SummarizeArchive>();
+    let http = client::fake()
+        .with(
+            "http://model.test/v1/messages",
+            client::response()
+                .json(json!({"content": [{"type": "text", "text": "## Res"}], "stop_reason": "max_tokens"})),
+        )
+        .with("http://brain.test/mcp", |request: &Request| brain(request, written()))
+        .prevent_stray_requests();
+
+    delete_box(&app).await?;
+    let summary = Summary::query().first().await?.expect("a summary");
+    drop(jobs);
+
+    app.job(SummarizeArchive {
+        summary: summary.clone(),
+    })
+    .attempt(1)
+    .await
+    .assert_failed();
+
+    assert!(puts(&http).is_empty());
+    let tried = Summary::find(summary.id).await?.expect("the summary");
+    assert_eq!(tried.error.as_deref(), Some("the model's answer was cut at max_tokens"));
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_brain_that_refuses_the_page_is_a_failed_attempt(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc();
+    let jobs = queue::fake().only::<SummarizeArchive>();
+    let _http = client::fake()
+        .with("http://model.test/v1/messages", model())
+        .with("http://brain.test/mcp", |request: &Request| {
+            brain(
+                request,
+                json!({"isError": true, "content": [{"type": "text", "text": "slug is read-only"}]}),
+            )
+        })
+        .prevent_stray_requests();
+
+    delete_box(&app).await?;
+    let summary = Summary::query().first().await?.expect("a summary");
+    drop(jobs);
+
+    app.job(SummarizeArchive {
+        summary: summary.clone(),
+    })
+    .attempt(2)
+    .await
+    .assert_failed();
+
+    let tried = Summary::find(summary.id).await?.expect("the summary");
+    assert_eq!(
+        (tried.state, tried.tries, tried.error.as_deref()),
+        (
+            SummaryState::Pending,
+            2,
+            Some("the brain refused put_page: slug is read-only")
+        )
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_box_without_a_session_gets_a_page_without_asking_the_model(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let user = User::first_where(User::login.eq("bob")).await?.expect("bob");
+    let disk = storage::fake("local")?;
+    let mut empty = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(2);
+    header.set_mode(0o644);
+    header.set_cksum();
+    empty.append_data(&mut header, ".codex/sessions/rollout.jsonl", &b"{}"[..])?;
+    disk.put("archives/empty.tar.zst", zstd::encode_all(&empty.into_inner()?[..], 3)?)
+        .await?;
+    let archive = create!(Archive {
+        file: "empty.tar.zst",
+        machine: BOX,
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "repo",
+        branch: "main",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        deleted_at: laravel::now(),
+    })
+    .await?;
+    let http = client::fake()
+        .with("http://brain.test/mcp", |request: &Request| brain(request, written()))
+        .prevent_stray_requests();
+
+    app::actions::brain::queue(&archive).await;
+    app::actions::brain::queue(&archive).await;
+
+    app.assert_database_count("summaries", 1).await;
+    assert!(http.sent().iter().all(|request| !request.url().contains("model.test")));
+    let pages = puts(&http);
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert!(
+        pages[0]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("No Claude Code session on this box.")
+    );
+    app.get(format!("/archives/{}", archive.id))
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("brain.state", "written")
+        .etc();
+
+    Ok(())
+}

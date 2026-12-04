@@ -1,5 +1,6 @@
 pub mod archives;
 pub mod boxes;
+pub mod brain;
 pub mod delete;
 pub mod github;
 pub mod job_log;
