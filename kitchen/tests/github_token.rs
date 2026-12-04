@@ -81,7 +81,9 @@ async fn after_an_hour_the_token_is_fetched_again_through_github(app: Applicatio
     app.travel(61.minutes());
 
     let stale = app.get("/probe/token").with_cookies_from(&signed_in).await;
-    stale.assert_redirect_to("/auth/github/redirect").assert_session_missing("github_token");
+    stale
+        .assert_redirect_to("/auth/github/redirect")
+        .assert_session_missing("github_token");
 
     let renewed = through_github(&app, Some(&stale)).await;
     let back = renewed.header("location").expect("a redirect back").to_owned();

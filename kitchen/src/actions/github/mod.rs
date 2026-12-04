@@ -258,7 +258,8 @@ fn get(api: &str, token: &Token, path: &str) -> PendingRequest {
 /// it. A `403` that is a rate limit is an error, not an answer. A `401` means the token no longer
 /// works, so the person must sign in again.
 fn hidden(response: &Response) -> laravel::Result<bool> {
-    let rate_limited = response.header("x-ratelimit-remaining") == Some("0") || response.header("retry-after").is_some();
+    let rate_limited =
+        response.header("x-ratelimit-remaining") == Some("0") || response.header("retry-after").is_some();
     match response.status().as_u16() {
         200..=299 => Ok(false),
         403 if rate_limited => Err(laravel::Error::msg("GitHub's rate limit is exhausted")),

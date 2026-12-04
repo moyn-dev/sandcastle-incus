@@ -187,7 +187,11 @@ async fn a_member_who_left_the_organization_is_signed_out(app: Application) {
         .await;
     refused.assert_forbidden();
 
-    app.get("/").with_cookies_from(&refused).await.assert_inertia().equals("user", Value::Null);
+    app.get("/")
+        .with_cookies_from(&refused)
+        .await
+        .assert_inertia()
+        .equals("user", Value::Null);
 }
 
 #[laravel::test(app = github_app)]
