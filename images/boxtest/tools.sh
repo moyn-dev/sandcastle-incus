@@ -291,7 +291,7 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$lb/stub/$1"; chmod +x "$lb/
   stub gh 'case "$1 $2" in
   "api user") case "$*" in *noreply*) echo "7+tester@users.noreply.github.com" ;; *) echo "Test Er" ;; esac ;;
   "repo clone") git clone -q "$HOME/origin.git" "$4" ;;
-  *) echo "gh $* with $GH_TOKEN" >> "$HOME/calls" ;;
+  *) echo "gh $* with $GH_TOKEN, for another host ${GH_ENTERPRISE_TOKEN:-none}" >> "$HOME/calls" ;;
 esac'
   stub t3 'echo "t3 $*" >> "$HOME/calls"
 case "$1 $2" in
@@ -343,6 +343,12 @@ check "a second Launch keeps the thread it started" "thread #12 exists" echo "$a
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
+enterprise=$(printf 'PROXY_API_KEY=pk\nGH_TOKEN=gho_ENT\nGH_HOST=github.example.test\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
+  on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 https://proxy.test 3773 2>&1; echo "rc=$?")
+exact "a Launch for a GitHub Enterprise host exits 0" "rc=0" tail -1 <<<"$enterprise"
+check "git asks box/bin/gh for that host's token too" "!'$lb/.kitchen-setup/box/bin/gh' auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.example.test.helper
+on_lb bash "$lb/.kitchen-setup/box/bin/gh" auth status
+check "gh gets the token under the name it reads for another host" "gh auth status with gho_ENT, for another host gho_ENT" cat "$lb/calls"
 none=$(launch -)
 check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
 check "a Launch without a model proxy takes the proxy out of Codex" "no" sh -c "test -e $lb/.codex/config.toml || echo no"

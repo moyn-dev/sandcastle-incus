@@ -8081,3 +8081,17 @@ The first live run of the Kitchen's e2e (`scripts/kitchen-e2e.sh`) needed three 
   deploy writes itself is refused, so a file cannot silently override `KITCHEN_ADMINS` or `APP_URL`. The file
   takes part in the sha256 comparison like every other line, so a second deploy with the same file changes
   nothing.
+
+## 2026-12-04 — a Box for a GitHub that is not github.com: `GH_HOST` (#255, #258, found by the e2e)
+
+The e2e runs a Box against a mock GitHub, and a GitHub Enterprise Server needs the same.
+
+- **`GH_HOST` is one more line of `box.sh secrets`.** It lands in `~/.kitchen-setup/env`, which every shell
+  exports, so `gh repo clone owner/repo` and `gh api` go to that host. The github step adds the host to git's
+  credential helpers.
+- **`bin/gh` exports `GH_ENTERPRISE_TOKEN` beside `GH_TOKEN`, always.** `gh` reads `GH_TOKEN` for github.com only.
+  Unconditional because git runs `bin/gh auth git-credential` from programs that do not have `GH_HOST`.
+- **No certificate travels to the Box.** The Box must trust the host through its system store. The alternative,
+  sending a CA on stdin and installing it, was dropped: the e2e's mock runs on a Machine of the tenant, behind
+  that Machine's own Caddy and Tenant CA leaf, which every Machine of the tenant trusts already.
+- The no-reply address of a commit is `…@users.noreply.<host>`, as GitHub Enterprise forms it.
