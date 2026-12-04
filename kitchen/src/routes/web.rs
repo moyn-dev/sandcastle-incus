@@ -1,6 +1,7 @@
 use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
+use crate::http::handlers::box_sessions;
 use crate::http::handlers::{github_sign_in, home, jobs, launch, sign_out, simulated_sign_in};
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -18,6 +19,9 @@ pub fn routes(route: &mut Router) {
     route
         .get("/boxes/{machine}/terminal/socket", terminal_socket::show)
         .middleware(Timeout::none());
+
+    route.get("/boxes/{machine}/sessions", box_sessions::index);
+    route.get("/boxes/{machine}/sessions/{session}", box_sessions::show);
 
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);

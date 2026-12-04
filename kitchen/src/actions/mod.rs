@@ -4,6 +4,8 @@ pub mod job_log;
 pub mod jobs;
 pub mod launch;
 pub mod pairing;
+pub mod redact;
 pub mod sc;
+pub mod sessions;
 pub mod sign_in;
 pub mod transcript;
