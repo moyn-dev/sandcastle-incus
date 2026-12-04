@@ -11,20 +11,26 @@ use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::jobs::StopBox;
 use crate::models::{BoxRecord, Job, JobKind, PhaseOutcome, User, Work};
 
-/// Every clone under `~/*/` and each of its worktrees: commits on a branch that no remote has, or
-/// changes in a tree. Anything git cannot answer counts as not pushed. Run with `bash -s`.
-const WORK: &str = r#"dirty=
-for d in "$HOME"/*/; do
-  [ -e "$d.git" ] || continue
+/// Every clone up to three directories deep in the home, outside hidden directories and
+/// `node_modules`, and each of its worktrees: commits on a branch or under a detached `HEAD` that
+/// no remote has, a stash, or changes in a tree. Anything git cannot answer counts as not pushed.
+/// Run with `bash -s`.
+pub const WORK: &str = r#"dirty=
+while IFS= read -r found; do
+  d=${found%/.git}
   ahead=$(git -C "$d" log --branches --not --remotes -1 --format=%h 2>&1) && [ -z "$ahead" ] || dirty=1
+  stashed=$(git -C "$d" stash list 2>&1) && [ -z "$stashed" ] || dirty=1
   trees=$(git -C "$d" worktree list --porcelain 2>&1) || dirty=1
   while read -r key tree; do
     [ "$key" = worktree ] || continue
     changed=$(git -C "$tree" status --porcelain 2>&1) && [ -z "$changed" ] || dirty=1
+    # A tree without a commit has no HEAD to ask about; its files show as changes above.
+    git -C "$tree" rev-parse -q --verify HEAD >/dev/null 2>&1 || continue
+    loose=$(git -C "$tree" log HEAD --not --remotes -1 --format=%h 2>&1) && [ -z "$loose" ] || dirty=1
   done <<EOF
 $trees
 EOF
-done
+done < <(find "$HOME" -mindepth 1 -maxdepth 4 \( -name .git -print -prune \) -o \( \( -name '.?*' -o -name node_modules \) -prune \) 2>/dev/null)
 if [ -n "$dirty" ]; then echo "Work: not pushed"; else echo "Work: clean"; fi
 "#;
 
@@ -49,6 +55,23 @@ pub async fn stop(name: &BoxName) -> laravel::Result<Stopped> {
         Some(_) => {}
     }
 
+    let work = check_work(name).await?;
+
+    let stopped = sc::stop(name)?.run().await?;
+    if !stopped.successful() {
+        return Err(ScFailed {
+            what: format!("Sandcastle did not stop {name}"),
+            output: format!("{}{}", stopped.output(), stopped.error_output()),
+        }
+        .into());
+    }
+
+    Ok(Stopped::Now(work))
+}
+
+/// Asks the running Box whether its work is all pushed and notes the answer on its record. A Box
+/// that does not answer counts as not pushed.
+pub async fn check_work(name: &BoxName) -> laravel::Result<Work> {
     let work = match sc::connect(name, "bash -s")?
         .input(WORK)
         .timeout(2.minutes())
@@ -66,16 +89,7 @@ pub async fn stop(name: &BoxName) -> laravel::Result<Stopped> {
     })
     .await?;
 
-    let stopped = sc::stop(name)?.run().await?;
-    if !stopped.successful() {
-        return Err(ScFailed {
-            what: format!("Sandcastle did not stop {name}"),
-            output: format!("{}{}", stopped.output(), stopped.error_output()),
-        }
-        .into());
-    }
-
-    Ok(Stopped::Now(work))
+    Ok(work)
 }
 
 /// Starts stopping a Box as a job of its own, so it does not run beside a launch or a delete.
