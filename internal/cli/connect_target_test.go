@@ -98,14 +98,19 @@ type fakeKitchen struct {
 	revoked   []string
 	jobPolls  int
 	failJob   bool
+	boxPath   string
+	throttle  int // poll answers 429 this many times first
 	minted    int
 	pending   map[string]string // secret -> renewal token ("" for a new one)
 	approved  map[string]bool
 	jobAfters []string
+	// revokeOnSignIn revokes this token when a sign-in starts with it, so the
+	// Kitchen treats the sign-in as a new one.
+	revokeOnSignIn string
 }
 
 func newFakeKitchen(t *testing.T) *fakeKitchen {
-	k := &fakeKitchen{approve: true, tokens: map[string]bool{}, grants: map[string]bool{}, boxes: map[string]bool{}, pending: map[string]string{}, approved: map[string]bool{}}
+	k := &fakeKitchen{boxPath: "/sc2/moyn-dev/boxes/alice-kitchen-12", approve: true, tokens: map[string]bool{}, grants: map[string]bool{}, boxes: map[string]bool{}, pending: map[string]string{}, approved: map[string]bool{}}
 	k.server = httptest.NewServer(http.HandlerFunc(k.serve))
 	t.Cleanup(k.server.Close)
 	return k
@@ -129,14 +134,22 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/cli/sign-ins":
 		renew := ""
+		if bearer != "" && bearer == k.revokeOnSignIn {
+			delete(k.tokens, bearer)
+		}
 		if k.tokens[bearer] {
 			renew = bearer
 		}
 		k.signIns = append(k.signIns, renew)
 		secret := fmt.Sprintf("secret-%d", len(k.signIns))
 		k.pending[secret] = renew
-		answer(201, map[string]any{"user_code": "ABCD-EFGH", "secret": secret, "url": k.server.URL + "/cli/ABCD-EFGH", "interval": 1, "expires_in": 600})
+		answer(201, map[string]any{"user_code": "ABCD-EFGH", "secret": secret, "url": k.server.URL + "/cli", "interval": 0, "expires_in": 600})
 	case r.Method == http.MethodPost && r.URL.Path == "/api/cli/sign-ins/poll":
+		if k.throttle > 0 {
+			k.throttle--
+			answer(429, map[string]string{"message": "Too Many Attempts."})
+			return
+		}
 		renew, ok := k.pending[body["secret"]]
 		if !ok {
 			answer(404, map[string]string{"error": "unknown"})
@@ -175,7 +188,7 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		k.launches = append(k.launches, body["target"])
-		box := map[string]any{"machine": "alice-kitchen-12", "path": "/sc2/moyn-dev/boxes/alice-kitchen-12", "url": k.server.URL + "/moyn-dev/kitchen/issues/12"}
+		box := map[string]any{"machine": "alice-kitchen-12", "path": k.boxPath, "url": k.server.URL + "/moyn-dev/kitchen/issues/12"}
 		if k.boxes[body["target"]] {
 			box["state"] = "ready"
 			answer(200, box)
@@ -206,9 +219,20 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 		case k.failJob:
 			job["state"], job["failure"] = "failed", "the checkout failed"
 			job["lines"] = []map[string]any{}
+			// The Kitchen sends at most 500 lines a poll, so a job that has
+			// ended can still have lines sc has not seen.
+			switch r.URL.Query().Get("after") {
+			case "3":
+				job["lines"] = []map[string]any{{"id": 9, "phase": 2, "text": "error: checkout"}}
+			case "9":
+				job["lines"] = []map[string]any{{"id": 10, "phase": 2, "text": "fatal: no such branch"}}
+			}
 		default:
 			job["state"] = "done"
-			job["lines"] = []map[string]any{{"id": 4, "phase": 2, "text": "on branch issues/12"}}
+			job["lines"] = []map[string]any{}
+			if r.URL.Query().Get("after") == "3" {
+				job["lines"] = []map[string]any{{"id": 4, "phase": 2, "text": "on branch issues/12"}}
+			}
 		}
 		answer(200, job)
 	default:
@@ -254,7 +278,7 @@ func TestConnectTargetSignsInOnceLaunchesAndConnectsThenConnectsAtOnce(t *testin
 	if len(run.connected) != 1 || run.connected[0] != "/sc2/moyn-dev/boxes/alice-kitchen-12" {
 		t.Fatalf("connected to %v", run.connected)
 	}
-	if len(run.opened) != 1 || run.opened[0] != kitchen.server.URL+"/cli/ABCD-EFGH" {
+	if len(run.opened) != 1 || run.opened[0] != kitchen.server.URL+"/cli" {
 		t.Fatalf("browser opened %v", run.opened)
 	}
 	out := run.stderr.String()
@@ -263,7 +287,7 @@ func TestConnectTargetSignsInOnceLaunchesAndConnectsThenConnectsAtOnce(t *testin
 			t.Fatalf("progress lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Join(kitchen.jobAfters, ",") != "0,3" {
+	if strings.Join(kitchen.jobAfters, ",") != "0,3,4" {
 		t.Fatalf("job polls asked after %v; a poll must not repeat lines it has shown", kitchen.jobAfters)
 	}
 	if kitchen.launches[0] != target {
@@ -341,6 +365,9 @@ func TestConnectTargetReportsAFailedLaunchWithItsLog(t *testing.T) {
 	err := run.connect("moyn-dev/kitchen#12")
 	if err == nil || !strings.Contains(err.Error(), "the checkout failed") || !strings.Contains(err.Error(), kitchen.server.URL+"/jobs/7") {
 		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(run.stderr.String(), "fatal: no such branch") {
+		t.Fatalf("the last lines of a failed launch were not shown:\n%s", run.stderr)
 	}
 	if len(run.connected) != 0 {
 		t.Fatalf("connected after a failed launch: %v", run.connected)
@@ -431,5 +458,43 @@ func TestKitchenSignOutRevokesAndForgetsTheToken(t *testing.T) {
 	out, err = executeForTestWithConfig(t, commandConfig{adminConfig: run.config.adminConfig}, "kitchen", "sign-out")
 	if err != nil || !strings.Contains(out, "Not signed in") {
 		t.Fatalf("second sign-out: %q %v", out, err)
+	}
+}
+
+func TestConnectTargetRefusesAPathThatIsNoSandcastlePath(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.boxPath = "sc2/moyn-dev/boxes/alice-kitchen-12"
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+	err := run.connect("moyn-dev/kitchen#12")
+	if err == nil || !strings.Contains(err.Error(), "KITCHEN_LAUNCH_PROJECT must start with /") || len(run.connected) != 0 {
+		t.Fatalf("err = %v connected = %v", err, run.connected)
+	}
+}
+
+func TestConnectTargetUsesTheTokenARenewalMintsWhenTheOldOneWasRevoked(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+	if err := run.connect("moyn-dev/kitchen#12"); err != nil {
+		t.Fatal(err)
+	}
+	// The grant is spent, and the token is revoked between the 428 and the renewal.
+	kitchen.revokeOnSignIn = "kct_1"
+	if err := run.connect("moyn-dev/kitchen#13"); err != nil {
+		t.Fatalf("second target: %v\n%s", err, run.stderr)
+	}
+	if kitchen.minted != 2 || len(kitchen.signIns) != 2 {
+		t.Fatalf("a third sign-in or a lost token: minted=%d signIns=%v", kitchen.minted, kitchen.signIns)
+	}
+	if got := readKitchenToken(kitchenTokenPath(run.config), kitchen.server.URL); got != "kct_2" {
+		t.Fatalf("stored token = %q", got)
+	}
+}
+
+func TestConnectTargetWaitsOutAThrottledPoll(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.throttle = 2
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+	if err := run.connect("moyn-dev/kitchen#12"); err != nil {
+		t.Fatalf("a 429 on the poll ended the sign-in: %v", err)
 	}
 }

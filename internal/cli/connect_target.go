@@ -98,6 +98,11 @@ func connectTarget(ctx context.Context, config commandConfig, target string, con
 	if err != nil {
 		return err
 	}
+	// The Box is reached by its Sandcastle Path; anything else would be read
+	// as a Launch Target again and ask the Kitchen forever.
+	if !strings.HasPrefix(box.Path, "/") {
+		return fmt.Errorf("the Kitchen named %q as Box %s's Sandcastle Path, which is no absolute path; its KITCHEN_LAUNCH_PROJECT must start with /", box.Path, box.Machine)
+	}
 	return connect(box.Path)
 }
 
@@ -274,7 +279,8 @@ func (c kitchenClient) launch(ctx context.Context, target string) (kitchenBox, e
 			continue
 		case status == http.StatusPreconditionRequired:
 			fmt.Fprintln(c.stderr, "The Kitchen needs your GitHub access once more to launch a new Box.")
-			if _, err := c.signIn(ctx, token); err != nil {
+			// A renewal of a token revoked meanwhile mints a new one.
+			if token, err = c.signIn(ctx, token); err != nil {
 				return kitchenBox{}, err
 			}
 			continue
@@ -310,13 +316,14 @@ func (c kitchenClient) signIn(ctx context.Context, renew string) (string, error)
 	if _, err := c.do(ctx, http.MethodPost, "/api/cli/sign-ins", renew, map[string]string{"name": "sc on " + hostname}, &start); err != nil {
 		return "", err
 	}
-	fmt.Fprintf(c.stderr, "Sign in to the Kitchen: open %s\nand approve if it shows the code %s.\n", start.URL, start.UserCode)
+	fmt.Fprintf(c.stderr, "Sign in to the Kitchen: open %s\nand enter the code %s.\n", start.URL, start.UserCode)
 	if c.openBrowser != nil {
 		c.openBrowser(start.URL)
 	}
+	interval := max(kitchenPollInterval, time.Duration(start.Interval)*time.Second)
 	deadline := time.Now().Add(time.Duration(max(start.ExpiresIn, 60)) * time.Second)
 	for time.Now().Before(deadline) {
-		if err := sleepContext(ctx, kitchenPollInterval); err != nil {
+		if err := sleepContext(ctx, interval); err != nil {
 			return "", err
 		}
 		var answer struct {
@@ -325,6 +332,10 @@ func (c kitchenClient) signIn(ctx context.Context, renew string) (string, error)
 			Token string `json:"token"`
 		}
 		status, err := c.do(ctx, http.MethodPost, "/api/cli/sign-ins/poll", "", map[string]string{"secret": start.Secret}, &answer)
+		if status == http.StatusTooManyRequests {
+			interval *= 2
+			continue
+		}
 		if status == http.StatusGone || status == http.StatusNotFound {
 			return "", errors.New("the Kitchen sign-in expired before it was approved; run the command again")
 		}
@@ -387,6 +398,9 @@ func (c kitchenClient) follow(ctx context.Context, token string, box kitchenBox)
 			}
 			fmt.Fprintln(c.stderr, line.Text)
 			after = line.ID
+		}
+		if len(job.Lines) > 0 && (job.State == "done" || job.State == "failed") {
+			continue
 		}
 		switch job.State {
 		case "done":
