@@ -349,11 +349,19 @@ check "the pairing prints T3's links" "$(printf 'Pairing URL: http://box.test:37
 check "the pairing is labelled for the Kitchen" 't3 pair --ttl 15m --label Kitchen launch' cat "$lb/calls"
 paired=$(on_lb env T3_PAIR_FAILS=1 bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 check "a failed pairing says so on a line of its own and exits with T3's code" "$(printf '!! t3 pair failed (exit 7)\nrc=7')" echo "$paired"
+# The contract in images/box/README.md names the same commands the build and the test run.
+send=$(grep -o "'mkdir -p ~/.kitchen-setup && rm -f[^']*'" scripts/box-image.sh)
+check "the README sends the files as the image build does" "sc connect <machine> -- $send" cat images/box/README.md
+order=${steps#-- }
+check "the README lists the steps of the main form in order" "${order// -- /\`, \`}" tr '\n' ' ' < images/box/README.md
 tools=$(rm "$lb/.kitchen-setup/env"; on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
 check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex node t3 msb" echo "$tools"
 rm "$lb/stub/msb"
 tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "a Box without a pinned tool fails the check" "$(printf 'box.sh: missing on this box: msb\nrc=1')" echo "$tools"
+rm "$lb/.kitchen-setup/env" 2>/dev/null
+paired=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
+check "the pairing needs the secrets of a Launch before it" "rc=1" echo "$paired"
 
 exit $bad
