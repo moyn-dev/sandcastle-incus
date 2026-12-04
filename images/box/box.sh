@@ -1,0 +1,452 @@
+#!/usr/bin/env bash
+# Runs on the box, as the login user. `kitchen-setup launch` calls it; a person can rerun it by hand.
+#   box.sh <owner>/<repo> <issues|pull> <n> <proxy-url> <t3-port>
+#                                                         set the box up for issue or pull request <n>; every step
+#                                                         skips what is already there
+#   box.sh <owner>/<repo> repo - <proxy-url> <t3-port>   the same for the repo itself: its default branch, no thread
+#   box.sh branch <issues|pull> <n>                       in a clone: switch to the branch for <n>, see branch()
+#   box.sh setup                                          in a clone: run the repo's mise task setup, if it has one
+#   box.sh tools                                          only the packages and what box/mise.toml pins, then a
+#                                                         check: what `kitchen-setup image` saves. Reads no secrets
+#   box.sh kitchen                                        what ~/.kitchen-setup/kitchen-setup.toml asks for, see
+#                                                         kitchen()
+#   box.sh pair                                           print a T3 pairing link
+#   box.sh secrets                                        stdin: the KEY=value lines `kitchen-setup launch` sends:
+#                                                         the tool's own and the ones the repo asks for.
+#                                                         They go to ~/.kitchen-setup/env and, with a refresh
+#                                                         token, to ~/.kitchen-setup/github-refresh
+# gh and git get the box's GitHub token through box/bin/gh, which github-token.sh keeps renewed.
+set -euo pipefail
+# Ubuntu's 002 leaves what the box makes group-writable, and msb refuses a store under a group-writable directory.
+# T3, its agents and the repo's setup task start from here and keep this.
+umask 022
+
+home=$HOME/.kitchen-setup
+export PATH=$home/box/bin:$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH
+# A step is a line "-- <name>: <what>", its output, and a closing line "   <outcome> <n>s". The outcome is done,
+# or what the step says of itself: `already` when what it sets up was there and is the same afterwards, `skipped`
+# when the repo does not ask for it, `failed` when it failed and the box goes on. A step that stops the script
+# has no closing line. "!! " starts a warning. The steps print in one stream, see one_stream.
+# The service's log page reads these lines (render_log in service/server.py): a name is lower case, without spaces.
+end() { [ -z "${step_at:-}" ] || printf '   %s %ss\n' "$outcome" $((SECONDS - step_at)); step_at=''; }
+step() { end; step_at=$SECONDS outcome='done'; printf -- '-- %s\n' "$*"; }
+already() { outcome=already; }
+skipped() { outcome=skipped; }
+# An error then stands under the step that made it, not wherever the other stream had got to.
+one_stream() { exec 2>&1; }
+# put <file>   stdin becomes the file, unless it holds those bytes already. Sets wrote when it wrote.
+put() {
+  local new
+  new=$(mktemp)
+  cat > "$new"
+  if ! cmp -s "$new" "$1"; then
+    # The copy can hold a key: it goes, also when the file cannot be written.
+    cat "$new" > "$1" || { rm -f "$new"; return 1; }
+    wrote=1
+  fi
+  rm -f "$new"
+}
+# copy <from> <to>   the same for a file. Sets wrote when it wrote.
+copy() { cmp -s "$1" "$2" || { cp "$1" "$2"; wrote=1; }; }
+# mise_tools   installs what the mise config of this directory asks for. Sets installed when a tool was missing,
+# or when mise could not say. With none missing, mise install still runs, quietly: it repairs a lost shim.
+mise_tools() {
+  local missing
+  installed=''
+  if missing=$(mise ls --current --missing --no-header 2>/dev/null) && [ -z "$missing" ]; then
+    mise install --quiet
+  else
+    mise install
+    installed=1
+  fi
+}
+
+# apt_install <packages>   one word each. Asks dpkg for every package, so one added to a list reaches a box made
+# from an older image. Sets installed when it installed.
+apt_install() {
+  installed=''
+  # shellcheck disable=SC2086 # the list is meant to split
+  if ! dpkg-query -W -f '${db:Status-Status}\n' $1 2>/dev/null | grep -c '^installed$' | grep -qx "$(wc -w <<<"$1")"; then
+    sudo env DEBIAN_FRONTEND=noninteractive sh -c "apt-get update -q && apt-get install -y -q $1"
+    installed=1
+  fi
+}
+
+# The image's packages: the slow ones, from the distribution. python3 runs box/kitchen.py.
+packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less'
+# What a box must answer to, image or not.
+commands='git curl jq make python3 mise gh claude codex node t3 msb'
+
+tools() {
+  step "packages: $packages"
+  apt_install "$packages"
+  [ -n "$installed" ] || already
+
+  # systemd sets /dev/kvm to 0660 and the group kvm at boot, whatever mode Incus gave the device. msb needs it.
+  step "kvm: $USER in the group kvm, for msb's microVMs on /dev/kvm"
+  if ! getent group kvm >/dev/null; then
+    skipped
+  elif getent group kvm | grep -qE "[:,]$USER(,|$)"; then
+    already
+  else
+    sudo usermod -aG kvm "$USER"
+  fi
+
+  # DHCP on the box network knows a box by a DUID made from /etc/machine-id, and a box made from the image settles
+  # its machine-id during its first boot. The restart a launch makes for /dev/kvm then asked as another client and
+  # got another address, which Sandcastle's DNS follows minutes late: until then T3's link answered 502. By its
+  # MAC, a box keeps the address of its first boot. netplan names the network file for eth0 as below.
+  step "dhcp: eth0 asks DHCP by its MAC, so a restart keeps the box's address"
+  local dhcp=/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf want=$'[DHCPv4]\nClientIdentifier=mac'
+  if [ "$(cat "$dhcp" 2>/dev/null)" = "$want" ]; then
+    already
+  else
+    sudo mkdir -p "${dhcp%/*}"
+    printf '%s\n' "$want" | sudo tee "$dhcp" >/dev/null
+  fi
+
+  step "tools: what box/mise.toml pins, by mise"
+  wrote=''
+  command -v mise >/dev/null || { curl -fsSL https://mise.run | sh; wrote=1; }
+  # Made group-writable by images built before the umask above; msb keeps its stores under ~/.local/share.
+  local d
+  for d in "$HOME/.local" "$HOME/.local/share"; do
+    [ -z "$(find "$d" -maxdepth 0 -perm /022 2>/dev/null)" ] || { chmod go-w "$d"; wrote=1; }
+  done
+  mkdir -p "$HOME/.config/mise"
+  copy "$home/box/mise.toml" "$HOME/.config/mise/config.toml"
+  # mise writes the other platforms into the lock as it installs; putting the pinned one back is no change.
+  cp "$home/box/mise.lock" "$HOME/.config/mise/mise.lock"
+  # The lock of an npm tool's own dependencies, T3's, lies beside the lock, where the lock names it.
+  rm -rf "$HOME/.config/mise/.mise" && cp -R "$home/box/.mise" "$HOME/.config/mise/.mise"
+  # Left by older images: T3's own pins, and an msb outside mise that would come first on PATH.
+  [ ! -e "$HOME/.config/mise/conf.d/t3.toml" ] || { rm "$HOME/.config/mise/conf.d/t3.toml"; wrote=1; }
+  [ ! -L "$HOME/.local/bin/msb" ] || { rm "$HOME/.local/bin/msb"; wrote=1; }
+  cd "$HOME"
+  mise_tools
+  cd - >/dev/null
+  [ -n "$wrote$installed" ] || already
+
+  step "check: $commands"
+  local c missing=''
+  for c in $commands; do command -v "$c" >/dev/null || missing+=" $c"; done
+  [ -z "$missing" ] || { echo "kitchen-setup: missing on this box:$missing" >&2; exit 1; }
+  (cd "$HOME" && mise ls --current --no-header)
+}
+
+if [ "${1:-}" = tools ]; then
+  one_stream
+  tools
+  end
+  exit 0
+fi
+
+if [ "${1:-}" = secrets ]; then
+  umask 077
+  secrets=$(cat)
+  # github-token.sh takes this lock: a renewal that is under way finishes before the new secrets replace its result.
+  exec 9> "$home/github-token.lock"
+  flock 9
+  # env first: cut short after it, the box keeps the record of the launch before, whose tokens still work.
+  grep -v '^GH_REFRESH_\|^GH_TOKEN_EXPIRES_AT=' <<<"$secrets" > "$home/env.new"
+  mv "$home/env.new" "$home/env"
+  if grep -q '^GH_REFRESH_TOKEN=' <<<"$secrets"; then
+    grep '^GH_TOKEN=\|^GH_REFRESH_\|^GH_TOKEN_EXPIRES_AT=' <<<"$secrets" > "$home/github-refresh.new"
+    mv "$home/github-refresh.new" "$home/github-refresh"
+  else
+    # A launch without a refresh token leaves the box none: an older one would renew over the token just handed over.
+    rm -f "$home/github-refresh"
+  fi
+  exit 0
+fi
+
+# T3 in the shells' environment, in the clone. The unit the step t3 writes runs this, at the launch and at every
+# boot; its output goes to ~/.kitchen-setup/t3.log.
+if [ "${1:-}" = serve ]; then
+  [[ ${2:-} =~ ^[0-9]+$ ]] && [ -d "${3:-}" ] || { echo "usage: box.sh serve <port> <clone>" >&2; exit 1; }
+  # shellcheck disable=SC1091 # written by the step shells
+  . "$home/shell.sh"
+  cd "$3"
+  # Without GH_TOKEN: T3 takes a GH_TOKEN in its environment over `gh auth token`, and that copy dies at the
+  # first renewal. Without it T3 asks gh, box/bin/gh, which hands over the token of the moment.
+  exec env -u GH_TOKEN t3 serve --host 0.0.0.0 --port "$2" "$3"
+fi
+
+set -a
+# shellcheck disable=SC1091 # written by `kitchen-setup launch`
+. "$home/env"
+set +a
+
+if [ "${1:-}" = pair ]; then
+  # T3's own words can hold a link, so the service keeps none of them in a launch's log: this line it keeps.
+  # On a line of its own, whatever T3 left unfinished.
+  t3 pair --ttl 15m --label "kitchen-setup launch" || { rc=$?; printf '\n!! t3 pair failed (exit %s)\n' "$rc"; exit "$rc"; }
+  exit 0
+fi
+
+# An issue's branch is issues/<n>: the local one, else the one on origin, else a new one from the default branch.
+# A pull request's is its head branch. git switch and gh pr checkout stop rather than lose changes in the clone.
+# A repo's is the default branch, which the clone starts on; a rerun leaves the branch a person switched to.
+branch() {
+  local kind=$1 n=$2 fork
+  if [ "$kind" = repo ]; then
+    :
+  elif [ "$kind" = pull ]; then
+    # gh pr checkout fetches a fork's branch too, but the box's token cannot push to a fork.
+    fork=$(gh pr view "$n" --json isCrossRepository --jq .isCrossRepository)
+    [ "$fork" = false ] || { echo "kitchen-setup: pull request #$n is from a fork; the box cannot push to it" >&2; exit 1; }
+    gh pr checkout "$n"
+  else
+    git fetch -q origin
+    if git rev-parse -q --verify "refs/heads/issues/$n" >/dev/null ||
+      git rev-parse -q --verify "refs/remotes/origin/issues/$n" >/dev/null; then
+      git switch -q "issues/$n"
+    else
+      git switch -q -c "issues/$n" --no-track origin/HEAD
+    fi
+  fi
+  echo "on branch $(git rev-parse --abbrev-ref HEAD)"
+}
+
+# What the repo's kitchen-setup.toml asks for, as the launch read it: the features are checked, then its packages.
+# The repo's own setup is its mise task setup, see setup(). The note names the secrets the box was handed and the
+# ones it was not, by name. Sets kitchen_note for the thread.
+kitchen() {
+  local vars nesting kvm packages secrets name secrets_set='' secrets_unset='' have=()
+  kitchen_note='' installed=''
+  if [ ! -f "$home/kitchen-setup.toml" ]; then
+    echo "the repo has no kitchen-setup.toml"
+    skipped
+    return 0
+  fi
+  vars=$(python3 "$home/box/kitchen.py" box "$home/kitchen-setup.toml")
+  eval "$vars"
+  [ -z "$nesting" ] || have+=("security.nesting ($nesting)")
+  # Incus refuses VMs without /dev/vsock; the launch adds it only where the host has it.
+  if [ -n "$kvm" ]; then
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -e /dev/vsock ]; then
+      have+=("/dev/kvm and vsock (VMs)")
+    elif [ "$kvm" = required ]; then
+      echo "kitchen-setup: kitchen-setup.toml requires kvm, and this box lacks a /dev/kvm it can use or /dev/vsock" >&2
+      exit 1
+    else
+      echo "!! this box lacks a /dev/kvm it can use or /dev/vsock, so no VMs; kitchen-setup.toml marks kvm optional"
+    fi
+  fi
+  local features=''
+  [ ${#have[@]} -eq 0 ] || { features=$(printf '%s, ' "${have[@]}"); features=${features%, }; echo "features: $features"; }
+  for name in $secrets; do
+    if grep -q "^$name=" "$home/env" 2>/dev/null; then secrets_set+="${secrets_set:+ }$name"; else secrets_unset+="${secrets_unset:+ }$name"; fi
+  done
+  [ -z "$secrets_set" ] || echo "secrets: $secrets_set"
+  [ -z "$secrets_unset" ] || echo "not set: $secrets_unset"
+  if [ -n "$packages" ]; then
+    echo "apt: $packages"
+    apt_install "$packages"
+  fi
+  [ -n "$installed" ] || already
+  kitchen_note="This box was set up from the repo's kitchen-setup.toml."
+  [ -z "$features" ] || kitchen_note+=" It has $features."
+  [ -z "$secrets_set" ] || kitchen_note+=" Its secrets, in ~/.kitchen-setup/env: $secrets_set."
+  [ -z "$secrets_unset" ] || kitchen_note+=" Not set: $secrets_unset."
+  [ -z "$packages" ] || kitchen_note+=" Its packages are installed: $packages."
+}
+
+if [ "${1:-}" = kitchen ]; then
+  outcome='done'
+  kitchen
+  echo "${kitchen_note:-no note for the thread}"
+  exit 0
+fi
+
+if [ "${1:-}" = branch ]; then
+  [[ ${2:-}/${3:-} =~ ^(issues|pull)/[0-9]+$ ]] || { echo "usage: box.sh branch <issues|pull> <n>" >&2; exit 1; }
+  branch "$2" "$3"
+  exit 0
+fi
+
+# A repo that needs more than its tools says so with a mise task named setup: more clones, packages, a database.
+# It runs with the secrets the box was handed. A failure is printed and the box goes on: with T3 up, the box can
+# be repaired from inside.
+setup() {
+  setup_note=''
+  mise tasks info setup >/dev/null 2>&1 || { echo "the repo has no mise task setup"; skipped; return 0; }
+  if mise run setup </dev/null; then
+    setup_note="Its mise task setup ran."
+  else
+    echo "!! the repo's mise task setup failed. The box goes on; run 'mise run setup' in $PWD to see why."
+    outcome=failed
+    setup_note="Its mise task setup failed; run 'mise run setup' in $PWD to see why."
+  fi
+}
+
+if [ "${1:-}" = setup ]; then
+  outcome='done'
+  setup
+  exit 0
+fi
+
+slug=$1 kind=$2 n=$3 proxy=$4 port=$5
+work=$HOME/${slug#*/}
+if [ "$kind" = repo ]; then
+  title='' prompt=''
+elif [ "$kind" = pull ]; then
+  title="PR #$n" prompt="please read pull request $n"
+else
+  title="#$n" prompt="please read issue $n"
+fi
+
+one_stream
+tools
+
+step "github: gh and git with the box's token, commits in that login's name"
+before=$(git config --global --list 2>/dev/null || true)
+# What `gh auth setup-git` writes, but through box/bin/gh: git then gets a renewed token in programs that
+# started with an older one.
+for host in github.com gist.github.com; do
+  git config --global --replace-all "credential.https://$host.helper" ''
+  git config --global --add "credential.https://$host.helper" "!'$home/box/bin/gh' auth git-credential"
+done
+git config --global user.name >/dev/null || git config --global user.name "$(gh api user --jq '.name // .login')"
+git config --global user.email >/dev/null ||
+  git config --global user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
+# A new issues/<n> has no upstream until its first push; this gives it origin's branch of the same name.
+git config --global push.autoSetupRemote true
+[ "$before" != "$(git config --global --list)" ] || already
+
+step "repo: $slug in $work, its branch and its mise tools"
+# The branch and its commit, also of a clone without a commit. A fetch alone is no change to the clone.
+at() { echo "$(git symbolic-ref -q --short HEAD || true) $(git rev-parse -q --verify HEAD || true)"; }
+before=''
+if [ -d "$work/.git" ]; then before=$(cd "$work" && at); else gh repo clone "$slug" "$work"; fi
+cd "$work"
+# Before branch(): git's credential helper is gh through mise's shim, which stops in a directory it does not trust.
+mise trust -q
+branch "$kind" "$n"
+mise_tools
+[ "$before" != "$(at)" ] || [ -n "$installed" ] || already
+cd - >/dev/null
+
+step "kitchen-setup.toml: what the repo asks of the box"
+kitchen
+step "setup: the repo's mise task"
+# Not in a subshell: setup() sets setup_note for the thread.
+cd "$work"
+setup
+cd - >/dev/null
+[ -z "$setup_note" ] || kitchen_note+="${kitchen_note:+ }$setup_note"
+
+step "proxy: $proxy for Claude Code and Codex"
+wrote=''
+put "$home/agent.env" <<ENV
+ANTHROPIC_BASE_URL=$proxy
+ANTHROPIC_AUTH_TOKEN=$PROXY_API_KEY
+ENV
+mkdir -p "$HOME/.codex"
+put "$HOME/.codex/config.toml" <<TOML
+model_provider = "proxy"
+
+[model_providers.proxy]
+name = "model proxy"
+base_url = "$proxy/v1"
+wire_api = "responses"
+requires_openai_auth = false
+env_key = "PROXY_API_KEY"
+TOML
+curl -fsS -o /dev/null -m 10 "$proxy" ||
+  echo "!! this box cannot reach $proxy. Agents will fail until it can: launch on an install whose network reaches it (obelix, miraculix)."
+[ -n "$wrote" ] || already
+
+step "shells: T3's tools and keys in sc connect and ssh"
+wrote=''
+put "$home/shell.sh" <<'SH'
+# Sourced from the top of ~/.bashrc. Written by box/box.sh.
+umask 022
+export PATH=$HOME/.kitchen-setup/box/bin:$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH
+set -a
+. "$HOME/.kitchen-setup/env"
+. "$HOME/.kitchen-setup/agent.env"
+set +a
+SH
+# shellcheck disable=SC2016 # the line goes into ~/.bashrc as written
+line='. "$HOME/.kitchen-setup/shell.sh"'
+touch "$HOME/.bashrc"
+if ! grep -qxF "$line" "$HOME/.bashrc"; then
+  { printf '%s\n' "$line"; cat "$HOME/.bashrc"; } > "$home/bashrc.new"
+  mv "$home/bashrc.new" "$HOME/.bashrc"
+  wrote=1
+fi
+[ -n "$wrote" ] || already
+
+# A user unit, so T3 comes back when the box starts again, stopped by the cleanup or by hand. Linger starts the
+# user's systemd at boot, without a login. A T3 that answers is left running, also one an older box.sh started
+# without the unit: the unit then takes over at the next boot.
+step "t3: serving on port $port, and again at every boot"
+wrote=''
+unit=kitchen-setup-t3.service
+mkdir -p "$HOME/.config/systemd/user"
+put "$HOME/.config/systemd/user/$unit" <<UNIT
+# Written by box/box.sh.
+[Unit]
+Description=T3 for ${title:-$slug} in $work
+
+[Service]
+ExecStart=/bin/bash $home/box/box.sh serve $port $work
+StandardOutput=truncate:$home/t3.log
+StandardError=inherit
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIT
+if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]; then
+  sudo loginctl enable-linger "$USER"
+  wrote=1
+fi
+# sc connect opens no session of its own on every box: the user's systemd is found by its runtime directory.
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+for _ in $(seq 10); do [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && break; sleep 1; done
+systemctl --user daemon-reload
+systemctl --user -q is-enabled "$unit" 2>/dev/null || { systemctl --user -q enable "$unit"; wrote=1; }
+if curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
+  [ -n "$wrote" ] || already
+else
+  # Restarted, not started: a T3 that runs and does not answer is repaired too.
+  systemctl --user restart "$unit"
+  for _ in $(seq 30); do curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port" && break; sleep 1; done
+  curl -fsS -o /dev/null -m 2 "http://127.0.0.1:$port" ||
+    { systemctl --user --no-pager status "$unit" || true; tail -20 "$home/t3.log"; exit 1; }
+fi
+echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
+
+step "project: $work"
+cd "$work"
+# `t3 serve` does not register the project; `thread list` fails until it is.
+if t3 thread list >/dev/null 2>&1; then already; else t3 project add .; fi
+if [ "$kind" = repo ]; then
+  end
+  exit 0
+fi
+
+step "thread: $title, for an agent to read the ${prompt#please read }"
+# A rerun keeps the thread it started. T3 names each thread's page in "link"; the launch page needs its path.
+# Prints nothing without a thread $title, and "-" for a thread whose link has no path to read.
+thread_path() {
+  t3 thread list --json | node -e '
+    const threads = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const thread = threads.find((t) => t.title === process.argv[1]);
+    if (!thread) process.exit(0);
+    try { console.log(new URL(thread.link).pathname); } catch { console.log("-"); }' "$title"
+}
+if [ -n "$(thread_path)" ]; then
+  echo "thread $title exists"
+  already
+else
+  # The project T3 adds here has no default model; these are the launch's defaults.
+  t3 thread start . "$prompt${kitchen_note:+
+
+$kitchen_note}" --title "$title" --provider claudeAgent --model claude-opus-5-5
+fi
+echo "Thread path: $(thread_path)"
+end
