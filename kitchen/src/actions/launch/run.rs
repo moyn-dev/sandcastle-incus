@@ -193,16 +193,28 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     )
     .await?;
 
-    let origin = sc::machines()
+    let machine = sc::machines()
         .await
         .ok()
-        .and_then(|machines| machines.into_iter().find(|machine| machine.name == name.as_str()))
-        .and_then(|machine| boxes::t3_origin(&machine));
+        .and_then(|machines| machines.into_iter().find(|machine| machine.name == name.as_str()));
+    let hostname = machine.as_ref().and_then(boxes::public_hostname).map(str::to_owned);
+    if let Some(machine) = &machine {
+        log.say(match &hostname {
+            Some(hostname) => format!("The Box's T3 is at https://{hostname}."),
+            None => format!(
+                "The Box has no public hostname: the Launch Project has no Project Domain. Its links work only on \
+                 the tenant's network, at {}.",
+                machine.private_ip.as_deref().unwrap_or("its private address")
+            ),
+        })
+        .await?;
+    }
     let links = PairingLinks::find(
         thread_path.as_deref(),
         log.withheld().iter().map(String::as_str),
-        origin.as_deref(),
-    );
+        machine.as_ref().and_then(boxes::t3_origin).as_deref(),
+    )
+    .map(|links| PairingLinks { hostname, ..links });
     match (exit, links) {
         (Some(0), Some(links)) => {
             pairing::keep(job.id, &links).await?;

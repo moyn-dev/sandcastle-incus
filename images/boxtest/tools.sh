@@ -285,9 +285,14 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$lb/stub/$1"; chmod +x "$lb/
   stub dpkg-query 'for _ in $(seq $(($# - 3))); do echo installed; done'
   stub getent 'echo "kvm:x:992:"'
   stub loginctl 'echo no'
-  stub systemctl 'echo "systemctl $*" >> "$HOME/calls"; [ "$2" != -q ] || [ "$3" != is-enabled ]'
+  stub systemctl 'echo "systemctl $*" >> "$HOME/calls"
+case "$2 $3" in
+  "-q enable") echo "$4" >> "$HOME/enabled" ;;
+  "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
+esac'
   stub curl 'echo "curl $*" >> "$HOME/calls"'
   for c in claude codex msb jq make; do stub "$c" 'exit 0'; done
+  stub caddy 'echo "caddy $*" >> "$HOME/calls"'
   stub gh 'case "$1 $2" in
   "api user") case "$*" in *noreply*) echo "7+tester@users.noreply.github.com" ;; *) echo "Test Er" ;; esac ;;
   "repo clone") git clone -q "$HOME/origin.git" "$4" ;;
@@ -324,8 +329,8 @@ launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/
 }
 first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
-check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- project -- thread" echo "$steps"
-check "every step has a closing line" "14 14" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
+check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- router -- project -- thread" echo "$steps"
+check "every step has a closing line" "15 15" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
 check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
 check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
@@ -336,6 +341,11 @@ check "the proxy goes to Claude Code" "ANTHROPIC_BASE_URL=https://proxy.test" ca
 check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.codex/config.toml"
 check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.kitchen-setup/box/box.sh serve 3773 $lb/foo" cat "$lb/.config/systemd/user/kitchen-t3.service"
 check "the unit is enabled and starts at boot" "systemctl --user -q enable kitchen-t3.service" cat "$lb/calls"
+check "the router runs as a user unit with the platform's caddy" "ExecStart=$lb/stub/caddy run --adapter caddyfile --config $lb/.kitchen-setup/router.caddyfile" cat "$lb/.config/systemd/user/kitchen-router.service"
+check "the router is enabled and started" "$(printf 'systemctl --user -q enable kitchen-router.service\nsystemctl --user restart kitchen-router.service')" cat "$lb/calls"
+check "the router listens where Sandcastle's Caddy sends a Box's HTTPS names" "$(printf 'http://:3000 {\n\tbind 127.0.0.1')" cat "$lb/.kitchen-setup/router.caddyfile"
+check "the router sends every other name to T3" "reverse_proxy 127.0.0.1:3773" cat "$lb/.kitchen-setup/router.caddyfile"
+check "the router sends <port>.<name> to that port, 8000 to 8999 only" "$(printf '@published header_regexp published Host ^(8[0-9]{3})\\.\n\thandle @published {\n\t\treverse_proxy 127.0.0.1:{re.published.1}')" cat "$lb/.kitchen-setup/router.caddyfile"
 # shellcheck disable=SC2016 # the line as ~/.bashrc holds it
 check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
 again=$(launch https://proxy.test)
@@ -343,6 +353,8 @@ check "a second Launch keeps the thread it started" "thread #12 exists" echo "$a
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
+check "a second Launch leaves a router that answers alone" "$(printf -- "%s\n   already" "-- router: T3 and ports 8000 to 8999 behind the Box's HTTPS names, on port 3000")" echo "$again"
+exact "a second Launch does not restart the router" "1" grep -c "restart kitchen-router.service" "$lb/calls"
 none=$(launch -)
 check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
 check "a Launch without a model proxy takes the proxy out of Codex" "no" sh -c "test -e $lb/.codex/config.toml || echo no"
