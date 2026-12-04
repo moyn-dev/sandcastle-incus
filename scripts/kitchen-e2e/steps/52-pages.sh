@@ -47,7 +47,7 @@ pages_pairing() {
   rc_of browser "post jar-e2e-reader /boxes/$BOX/pairing"
   matches "$out" "^30[23] $K/" "asking for a new pairing link"
   if [ "$out" = "303 $K/boxes/$BOX/pairing" ]; then
-    rc_of browser "page jar-e2e-reader /boxes/$BOX/pairing | jq -c '.props.links | {url: (.pairing_url | test(\"^http://[0-9.]+:3773/pair#token=\")), minutes_left}'; page jar-e2e-kitchen /boxes/$BOX/pairing | jq -c .props.links"
+    rc_of browser "page jar-e2e-reader /boxes/$BOX/pairing | jq -c '.props.links | {url: (.pairing_url | test(\"^(http://[0-9.]+:3773|https://[a-z0-9.-]+)/pair#token=\")), minutes_left}'; page jar-e2e-kitchen /boxes/$BOX/pairing | jq -c .props.links"
     same "$out" '{"url":true,"minutes_left":15}'$'\nnull' "the link for who asked, and for another person"
   else
     echo "NOT RUN: a new pairing link. With simulated GitHub the Box gave none; the step mock-pairing asks a Box whose launch ended done."

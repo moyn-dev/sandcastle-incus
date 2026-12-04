@@ -179,10 +179,16 @@ set -a
 . "$home/env"
 set +a
 
+# Only the router answers 204 here, so a dev server that took port 3000 does not pass for it.
+router_port=3000
+router_answers() { [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$router_port/.kitchen-router")" = 204 ]; }
+
 if [ "${1:-}" = pair ]; then
   # T3's own words can hold a link, so the Kitchen keeps none of them in a launch's log: this line it keeps.
   # On a line of its own, whatever T3 left unfinished.
   t3 pair --ttl 15m --label "Kitchen launch" || { rc=$?; printf '\n!! t3 pair failed (exit %s)\n' "$rc"; exit "$rc"; }
+  # A pairing asked for after the Launch has no router step before it, so it says itself whether the router answers.
+  ! router_answers || echo "Router: T3 at the Box's HTTPS names"
   exit 0
 fi
 
@@ -438,7 +444,6 @@ echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
 # Sandcastle's Caddy on the Box ends HTTPS for each of the Box's names and hands every request to port 3000, the
 # name kept in its Host header. The router there sends <port>.<name> to that port and any other name to T3, so a
 # Box in a Launch Project with a Project Domain serves T3 at https://<box>.<domain>.
-router_port=3000
 step "router: T3 and ports 8000 to 8999 behind the Box's HTTPS names, on port $router_port"
 if ! caddy=$(command -v caddy); then
   echo "!! no caddy on this box: its HTTPS names do not reach T3"
@@ -487,14 +492,12 @@ WantedBy=default.target
 UNIT
   systemctl --user daemon-reload
   systemctl --user -q is-enabled "$router" 2>/dev/null || { systemctl --user -q enable "$router"; wrote=1; }
-  # Only the router answers 204 here, so a dev server that took port 3000 does not pass for it.
-  answers() { [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$router_port/.kitchen-router")" = 204 ]; }
-  if [ -z "$wrote" ] && answers; then
+  if [ -z "$wrote" ] && router_answers; then
     already
   else
     systemctl --user restart "$router" || true
-    for _ in $(seq 10); do answers && break; sleep 1; done
-    if ! answers; then
+    for _ in $(seq 10); do router_answers && break; sleep 1; done
+    if ! router_answers; then
       systemctl --user --no-pager status "$router" || true
       echo "!! the router does not answer on port $router_port: T3 is not reachable at the Box's HTTPS names"
       outcome=failed

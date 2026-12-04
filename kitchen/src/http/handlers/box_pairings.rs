@@ -75,13 +75,16 @@ pub async fn store(
     // Neither the output nor an error of the command leaves this function: both may hold the
     // link's token.
     let links = match sc::pair(&name)?.run().await {
-        // `box.sh pair` does not say whether the Box's router answers, so the link is on the
-        // private address, which always does.
-        Ok(result) if result.successful() => PairingLinks::find(
-            None,
-            result.output().lines(),
-            boxes::t3_origin(&listed, false).as_deref(),
-        ),
+        // `box.sh pair` prints the router's line when the Box's router answers. A Box whose
+        // files are older prints none and keeps the private address, which always answers.
+        Ok(result) if result.successful() => {
+            let router_ready = result.output().lines().any(|line| line == boxes::ROUTER_READY);
+            PairingLinks::find(
+                None,
+                result.output().lines(),
+                boxes::t3_origin(&listed, router_ready).as_deref(),
+            )
+        }
         _ => None,
     };
     let Some(links) = links else {

@@ -98,7 +98,7 @@ mock_pairing() {
   github_signin bob bob >/dev/null
   rc_of browser "post bob /boxes/$MOCK_BOX/pairing"
   same "$out" "303 $K/boxes/$MOCK_BOX/pairing" "asking for a new pairing link"
-  rc_of browser "page bob /boxes/$MOCK_BOX/pairing | jq -c '.props.links | {url: (.pairing_url | test(\"^http://[0-9.]+:3773/pair#token=\")), minutes_left}'"
+  rc_of browser "page bob /boxes/$MOCK_BOX/pairing | jq -c '.props.links | {url: (.pairing_url | test(\"^(http://[0-9.]+:3773|https://[a-z0-9.-]+)/pair#token=\")), minutes_left}'"
   same "$out" '{"url":true,"minutes_left":15}' "the link for who asked"
 }
 

@@ -387,6 +387,10 @@ exact "a Launch for the repo starts no thread" "0" grep -c '^-- thread' <<<"$rep
 check "a Launch for the repo ends after the project" "rc=0" echo "$repo"
 check "the pairing prints T3's links" "$(printf 'Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x')" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
 check "the pairing is labelled for the Kitchen" 't3 pair --ttl 15m --label Kitchen launch' cat "$lb/calls"
+check "a pairing asked for later says that the router answers" "Router: T3 at the Box's HTTPS names" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
+touch "$lb/router-down"
+exact "a pairing does not announce a router that does not answer" "0" grep -c "^Router: " <<<"$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair)"
+rm "$lb/router-down"
 paired=$(on_lb env T3_PAIR_FAILS=1 bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 check "a failed pairing says so on a line of its own and exits with T3's code" "$(printf '!! t3 pair failed (exit 7)\nrc=7')" echo "$paired"
 # The contract in images/box/README.md names the same commands the build and the test run.
