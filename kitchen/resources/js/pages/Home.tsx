@@ -1,5 +1,6 @@
 import { Link, usePage } from '@inertiajs/react';
 
+import GoForm from '@/components/GoForm';
 import JobStateTag from '@/components/JobStateTag';
 import AppLayout from '@/layouts/AppLayout';
 import type { JobSummary, Target } from '@/types/boxes';
@@ -41,8 +42,8 @@ function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; o
             {error && <p role="alert">{error}</p>}
             {boxes.length === 0 ? (
                 <p className="text-muted">
-                    You have no Box yet. Open <code>/{org ?? '<org>'}/&lt;repo&gt;/issues/&lt;n&gt;</code> here to
-                    launch one for an issue.
+                    You have no Box yet. Paste a GitHub URL above, or open{' '}
+                    <code>/{org ?? '<org>'}/&lt;repo&gt;/issues/&lt;n&gt;</code> here.
                 </p>
             ) : (
                 <table>
@@ -95,6 +96,14 @@ export default function Home({ version, org, simulated, boxes, sandcastle_error 
                     <p>
                         Signed in as <strong>{user.login}</strong>.
                     </p>
+                    <section>
+                        <h2>Launch a Box</h2>
+                        <p className="text-muted">
+                            Paste the GitHub URL of a repository, an issue or a pull request, or a reference such as{' '}
+                            <code>owner/repo#12</code>.
+                        </p>
+                        <GoForm />
+                    </section>
                     <Boxes boxes={boxes ?? []} error={sandcastle_error ?? null} org={org} />
                 </>
             ) : simulated ? (

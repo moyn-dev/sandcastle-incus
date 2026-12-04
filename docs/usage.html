@@ -204,7 +204,7 @@
 
   <div class="step">
     <h3>Launch a Box from the Kitchen</h3>
-    <p>A signed-in member opens <code>&lt;APP_URL&gt;/&lt;org&gt;/&lt;repo&gt;/issues/&lt;n&gt;</code>, the path of the issue on GitHub, and presses <strong>Launch</strong>. The owner must be the Kitchen's organization and the person must be able to read the repository, else the page is a 404. An issue that does not exist, or a number that is a pull request, is refused with a message, and no Machine is created. Pull requests and whole repositories cannot be launched yet.</p>
+    <p>A signed-in member opens <code>&lt;APP_URL&gt;/&lt;org&gt;/&lt;repo&gt;/issues/&lt;n&gt;</code>, the path of the issue on GitHub, and presses <strong>Launch</strong>. The owner must be the Kitchen's organization and the person must be able to read the repository, else the page is a 404. An issue that does not exist is refused with a message, and no Machine is created. A number that is a pull request leads to the pull request's launch page. Pull requests and whole repositories have launch pages of their own; see the next section.</p>
     <p>The Box is the Machine <code>&lt;login&gt;-&lt;repo&gt;-&lt;n&gt;</code> in the Launch Project. A name that is not one DNS label of at most 63 characters starting with a letter is refused before anything is created, and so is a name another Box already has. A Launch runs as a queued job, so the Kitchen needs its queue worker (<code>kitchen queue:work</code>). The job creates the Machine with <code>sc create</code> unless it exists, sends the Box's files (built into the Kitchen binary from <code>images/box</code>), hands over the launcher's GitHub token, runs <code>box.sh</code> and asks T3 for a pairing link, as <code>images/box/README.md</code> describes. Launching again repairs a Box; one Box has at most one unfinished job.</p>
     <p>The job page, <code>/jobs/&lt;id&gt;</code>, shows the five phases (machine, files, secrets, box, pairing) with their output and refreshes itself. Anyone who can read the repository may see it. The pairing link, the thread link and the <code>t3code://</code> app link are shown to the launcher only, for the 15 minutes T3 accepts the link, and are never written to the log. The links point at the Box's private address, port 3773, so the browser must be on the Tenant's network. The home page lists the signed-in person's Boxes with their state from <code>sc ls --json</code>.</p>
     <p>The launch takes the launcher's GitHub token out of their session and gives it to the Box, because GitHub accepts a refresh token once. The launcher's next page that needs GitHub fetches a new token through GitHub without a prompt. The Box renews its token at <code>POST &lt;APP_URL&gt;/api/github-token</code> with the form field <code>refresh_token</code>; the answer is the three lines <code>images/box/github-token.sh</code> reads, or a 403 when GitHub refuses. So <code>APP_URL</code> must be an address a Box can reach.</p>
@@ -219,6 +219,28 @@
       </tbody>
     </table>
     <p>A simulated sign-in takes one more field for launches: <code>pulls</code> lists <code>owner/name#number</code> that are pull requests. A Box launched with simulated GitHub gets the simulated token, which GitHub does not accept, so that Launch ends as failed in phase 4 at the step <code>github</code>.</p>
+  </div>
+
+  <div class="step">
+    <h3>Launch a Box for a pull request or a repository</h3>
+    <p>Every Launch Target has a launch page at its path on GitHub. The owner must be the Kitchen's organization and the person must be able to read the repository, else every one of these paths is a 404.</p>
+    <table>
+      <thead><tr><th>Path</th><th>Box</th><th>Branch</th></tr></thead>
+      <tbody>
+        <tr><td><code>/&lt;org&gt;/&lt;repo&gt;/issues/&lt;n&gt;</code></td><td><code>&lt;login&gt;-&lt;repo&gt;-&lt;n&gt;</code></td><td><code>issues/&lt;n&gt;</code>, made from the default branch when it does not exist. T3 gets the thread <code>#&lt;n&gt;</code>.</td></tr>
+        <tr><td><code>/&lt;org&gt;/&lt;repo&gt;/pull/&lt;n&gt;</code></td><td><code>&lt;login&gt;-&lt;repo&gt;-pr&lt;n&gt;</code></td><td>The pull request's head branch, through <code>gh pr checkout</code>. T3 gets the thread <code>PR #&lt;n&gt;</code>.</td></tr>
+        <tr><td><code>/&lt;org&gt;/&lt;repo&gt;</code></td><td><code>&lt;login&gt;-&lt;repo&gt;</code></td><td>The default branch. T3 gets no thread.</td></tr>
+      </tbody>
+    </table>
+    <p>A pull request whose head branch is in another repository, a fork, is refused with a message before any Machine is created: the Box's token cannot push there. A pull request that does not exist is a 404 with a message. An issue number that is a pull request leads to the pull request's page, and <code>/&lt;org&gt;/&lt;repo&gt;/&lt;n&gt;</code> leads to <code>/&lt;org&gt;/&lt;repo&gt;/issues/&lt;n&gt;</code>. The launch page names the branch, and the Box's record keeps it with the GitHub title.</p>
+    <p>The home page has a box for a pasted link. It sends <code>GET /go?url=…</code>, which leads to the launch page of what the text names:</p>
+    <ul>
+      <li>A URL on the Kitchen's GitHub (<code>GITHUB_URL</code>, default <code>https://github.com</code>), with or without <code>https://</code>: <code>https://github.com/&lt;org&gt;/&lt;repo&gt;</code>, <code>…/issues/&lt;n&gt;</code> or <code>…/pull/&lt;n&gt;</code>. What follows the target, such as <code>/files</code>, <code>?…</code> or <code>#…</code>, is dropped.</li>
+      <li>A reference as GitHub writes one: <code>&lt;org&gt;/&lt;repo&gt;#&lt;n&gt;</code>, <code>&lt;org&gt;/&lt;repo&gt;</code>, or <code>&lt;repo&gt;#&lt;n&gt;</code> and <code>&lt;repo&gt;</code> in the Kitchen's organization. <code>#&lt;n&gt;</code> goes to the issue's page, which leads on to a pull request.</li>
+      <li>A Markdown link to either, <code>[text](url)</code>, as GitHub copies a reference.</li>
+    </ul>
+    <p>Anything else gets a page that says what the box takes, with status 400. A URL on another host, github.com included when the Kitchen uses GitHub Enterprise, is refused by name. A target in another organization is a 404.</p>
+    <p>A simulated sign-in takes <code>forks</code> beside <code>pulls</code>: <code>owner/name#number</code> of pull requests from a fork. A simulated pull request's head branch is <code>simulated/&lt;n&gt;</code>, and a simulated repository's default branch is <code>main</code>.</p>
   </div>
 
   <div class="step">

@@ -1,7 +1,9 @@
 use laravel::http::middleware::{PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
-use crate::http::handlers::{github_sign_in, home, jobs, launch, sign_out, simulated_sign_in};
+use crate::http::handlers::{
+    fallback, github_sign_in, go, home, jobs, launch, pull_launch, repository_launch, sign_out, simulated_sign_in,
+};
 
 pub fn routes(route: &mut Router) {
     route.get("/", home::show);
@@ -14,8 +16,14 @@ pub fn routes(route: &mut Router) {
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);
 
+    route.get("/go", go::show);
+    route.get("/{owner}/{repo}/pull/{number}", pull_launch::show);
+    route.post("/{owner}/{repo}/pull/{number}", pull_launch::store);
+    route.get("/{owner}/{repo}", repository_launch::show);
+    route.post("/{owner}/{repo}", repository_launch::store);
+
     route
-        .fallback(async || laravel::abort(404))
+        .fallback(fallback::show)
         .without_middleware::<PreventRequestForgery>();
 }
 

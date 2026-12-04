@@ -342,29 +342,6 @@ async fn an_issue_that_does_not_exist_creates_no_machine(app: Application) {
 }
 
 #[laravel::test(app = simulated_app)]
-async fn a_number_that_is_a_pull_request_is_refused_for_now(app: Application) {
-    let processes = process::fake().prevent_stray_processes();
-    let signed_in = sign_in_as_bob(&app).await;
-
-    app.get("/moyn-dev/kitchen/issues/8")
-        .with_cookies_from(&signed_in)
-        .await
-        .assert_status(422)
-        .assert_inertia()
-        .satisfies("refusal", |refusal: String| {
-            refusal.starts_with("#8 is a pull request.")
-        })
-        .etc();
-    app.post("/moyn-dev/kitchen/issues/8")
-        .with_cookies_from(&signed_in)
-        .await
-        .assert_redirect_to("/moyn-dev/kitchen/issues/8");
-
-    processes.assert_nothing_ran();
-    app.assert_database_count("box_jobs", 0).await;
-}
-
-#[laravel::test(app = simulated_app)]
 async fn a_box_name_that_does_not_fit_is_refused_before_anything_is_created(app: Application) {
     let processes = process::fake().prevent_stray_processes();
     let repo = "a-repository-name-that-is-much-too-long-for-one-dns-label-of-a-box";

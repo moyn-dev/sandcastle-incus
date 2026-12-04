@@ -27,10 +27,14 @@ pub enum Refusal {
     NotFound,
     #[error("{0} does not exist on GitHub.")]
     Missing(LaunchTarget),
-    #[error("#{0} is a pull request. The Kitchen launches a Box for an issue; pull requests follow.")]
-    IsPullRequest(u64),
-    #[error("The Kitchen launches a Box for an issue. A Box for a {0} follows.")]
-    NotYet(&'static str),
+    /// The issue number is a pull request's. GitHub numbers both together; the pull request's
+    /// own page launches its Box.
+    #[error("This number is a pull request: {0}.")]
+    IsPullRequest(LaunchTarget),
+    #[error(
+        "{0} is from a fork. A Box can push only to a branch of the repository itself, so the Kitchen launches no Box for it."
+    )]
+    Fork(LaunchTarget),
     #[error("{0}. Launch from a repository with a shorter name.")]
     Name(#[from] InvalidBoxName),
     #[error(
@@ -40,7 +44,8 @@ pub enum Refusal {
 }
 
 /// Everything that must hold before a Machine is created: the repository is the Launch
-/// Project's organization's, the person can read it, the issue exists, and the Box's name fits.
+/// Project's organization's, the person can read it, the issue or pull request exists, a pull
+/// request's head branch is in the repository itself, and the Box's name fits.
 pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel::Result<Result<Checked, Refusal>> {
     let config = laravel::config();
     let org = config.section::<GitHub>().org.as_deref().unwrap_or_default();
@@ -51,16 +56,37 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
         return Ok(Err(Refusal::NotFound));
     }
 
-    let number = match target.kind {
-        TargetKind::Issue(number) => number,
-        TargetKind::Repository | TargetKind::PullRequest(_) => return Ok(Err(Refusal::NotYet(target.noun()))),
+    let repository = &target.repository;
+    let (title, branch) = match target.kind {
+        TargetKind::Repository => {
+            let Some(branch) = github::default_branch(token, repository).await? else {
+                return Ok(Err(Refusal::NotFound));
+            };
+            (None, branch)
+        }
+        TargetKind::Issue(number) => {
+            let Some(issue) = github::issue(token, repository, number).await? else {
+                return Ok(Err(Refusal::Missing(target)));
+            };
+            if issue.is_pull_request {
+                let pull = LaunchTarget {
+                    repository: repository.clone(),
+                    kind: TargetKind::PullRequest(number),
+                };
+                return Ok(Err(Refusal::IsPullRequest(pull)));
+            }
+            (Some(issue.title), format!("issues/{number}"))
+        }
+        TargetKind::PullRequest(number) => {
+            let Some(pull) = github::pull_request(token, repository, number).await? else {
+                return Ok(Err(Refusal::Missing(target)));
+            };
+            if pull.from_fork {
+                return Ok(Err(Refusal::Fork(target)));
+            }
+            (Some(pull.title), pull.head_branch)
+        }
     };
-    let Some(issue) = github::issue(token, &target.repository, number).await? else {
-        return Ok(Err(Refusal::Missing(target)));
-    };
-    if issue.is_pull_request {
-        return Ok(Err(Refusal::IsPullRequest(number)));
-    }
     let name = match BoxName::of(&user.login, &target) {
         Ok(name) => name,
         Err(error) => return Ok(Err(error.into())),
@@ -78,8 +104,8 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
 
     Ok(Ok(Checked {
         target,
-        title: Some(issue.title),
-        branch: format!("issues/{number}"),
+        title,
+        branch,
         name,
     }))
 }

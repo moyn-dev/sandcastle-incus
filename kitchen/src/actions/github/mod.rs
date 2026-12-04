@@ -4,6 +4,7 @@
 
 mod refresh;
 mod simulated;
+mod targets;
 mod token;
 
 use std::fmt;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::refresh::{RefreshRefused, Renewed, refresh, refresh_url};
 pub use self::simulated::SimulatedPerson;
+pub use self::targets::{PullRequest, default_branch, pull_request};
 pub use self::token::{GitHubTokenNeeded, forget_token, remember_token, token};
 use crate::config::github::GitHub;
 

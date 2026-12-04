@@ -34,6 +34,7 @@ clean=(env -i PATH=/nonexistent APP_ENV=production APP_DEBUG=false APP_URL="$bas
 bash_bin="$(command -v bash)" tar_bin="$(command -v tar)" cat_bin="$(command -v cat)"
 cat >sc <<STAND_IN
 #!$bash_bin
+echo "\$*" >>"$dir/sc-commands"
 case "\$1" in
   ls)
     if [ -e "$dir/sc-created" ]; then
@@ -140,5 +141,30 @@ grep -q "^GH_TOKEN='simulated:" sc-secrets || launch_failed "the Box was not han
 renewed="$(curl -fsS -d refresh_token=simulated_refresh_token "$base/api/github-token")"
 case "$renewed" in access_token=simulated_*) ;; *) fail "POST /api/github-token did not renew a simulated Box's token: $renewed" ;; esac
 echo "launched the Box smoke-user-kitchen-7 through the queue worker, $(wc -l <sc-box-files) Box files sent"
+
+# Pull requests and pasted references: the redirects, the fork refusal, and a launch on the head branch.
+curl -fsS -c jar -o /dev/null -d token=smoke-simulate-token -d login=smoke-user -d read=smoke-org/kitchen \
+  -d issues='smoke-org/kitchen#7' -d pulls='smoke-org/kitchen#8' -d forks='smoke-org/kitchen#9' "$base/auth/simulate"
+answer() { curl -sS -b jar -o /dev/null -w '%{http_code} %{redirect_url}' "$@"; }
+[ "$(answer "$base/go?url=https%3A%2F%2Fgithub.com%2Fsmoke-org%2Fkitchen%2Fpull%2F8%2Ffiles")" = "303 $base/smoke-org/kitchen/pull/8" ] ||
+  fail "a pasted pull request URL did not lead to its launch page"
+[ "$(answer "$base/go?url=kitchen%237")" = "303 $base/smoke-org/kitchen/issues/7" ] || fail "kitchen#7 did not lead to the issue"
+[ "$(answer "$base/go?url=not+a+target")" = "400 " ] || fail "a pasted text that names nothing is not a 400"
+[ "$(answer "$base/smoke-org/kitchen/issues/8")" = "302 $base/smoke-org/kitchen/pull/8" ] ||
+  fail "an issue number that is a pull request did not lead to the pull request"
+[ "$(answer "$base/smoke-org/kitchen/7")" = "308 $base/smoke-org/kitchen/issues/7" ] || fail "/<org>/<repo>/<n> did not lead to the issue"
+[ "$(answer "$base/other-org/kitchen")" = "404 " ] || fail "another organization's repository is not a 404"
+[ "$(answer "$base/smoke-org/kitchen/pull/9")" = "422 " ] || fail "a pull request from a fork is not refused"
+job="$(curl -sS -b jar -c jar -o /dev/null -w '%{redirect_url}' -X POST -H 'Sec-Fetch-Site: same-origin' "$base/smoke-org/kitchen/pull/8")"
+case "$job" in "$base"/jobs/*) ;; *) launch_failed "the pull request's launch did not answer with its job page but with '$job'" ;; esac
+for _ in $(seq 1 100); do
+  curl -fsS -b jar "$job" | sed 's/&quot;/"/g; s|\\/|/|g' >job.html
+  grep -q '"state":"\(done\|failed\)"' job.html && break
+  sleep 0.2
+done
+grep -q '"state":"done"' job.html || launch_failed "the pull request's launch job did not end as done"
+grep -q '^create /smoke/acme/boxes/smoke-user-kitchen-pr8 ' sc-commands || launch_failed "the pull request's Box was not created"
+grep -q 'box.sh smoke-org/kitchen pull 8 - 3773' sc-commands || launch_failed "the Box was not set up for the pull request"
+echo "launched the Box smoke-user-kitchen-pr8 for a pull request"
 
 echo "smoke: ok ($(find . -type f | wc -l) files in the run directory)"

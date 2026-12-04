@@ -3634,7 +3634,7 @@ launch() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_url}\
 | Step | PASS criteria |
 |---|---|
 | **19a** launch page | `page $K/$ORG/kitchen/issues/7` has `"component":"Launch/Show"` and `"label":"<ORG>/kitchen#7"`. `curl -sS -o /dev/null -w '%{http_code}' -b jar $K/$ORG/other/issues/1` and the same for `$K/not-the-org/kitchen/issues/7` print `404` |
-| **19b** refusals create nothing | `launch 99` redirects back to `/…/issues/99` and `launch 8` back to `/…/issues/8`; `page` of each shows a `"refusal"` (does not exist; is a pull request). `sc ls --json $P` lists no `e2e-kitchen-kitchen-99` and no `e2e-kitchen-kitchen-8` |
+| **19b** refusals create nothing | `launch 99` redirects back to `/…/issues/99`, and `page` of it shows a `"refusal"` (does not exist). `launch 8` answers `303` to `/…/pull/8`: the number is a pull request (Phase 20). `sc ls --json $P` lists no `e2e-kitchen-kitchen-99` and no `e2e-kitchen-kitchen-8` |
 | **19c** launch | `launch 7` prints `303 $K/jobs/<id>` (or `302`). `sc ls --json $P` soon lists `e2e-kitchen-kitchen-7` with `"state": "running"` |
 | **19d** the job by phase | Poll `page $K/jobs/<id>` until `"state"` is `done` or `failed`. With simulated GitHub it ends `"state":"failed"`, phases 1 `machine`, 2 `files` and 3 `secrets` have `"outcome":"done"`, phase 4 `box` has `"outcome":"failed"`, and `"failure"` names phase 4. The page holds no `simulated:` (the token) and no `Pairing URL` |
 | **19e** the Box got its files and secrets | `sc connect -q $P/e2e-kitchen-kitchen-7 -- 'ls ~/.kitchen-setup/box/box.sh && bash ~/.kitchen-setup/box/github-token.sh renew && echo renewed'` prints the path and `renewed`: the Box renewed its token at `$K/api/github-token`. `curl -sS -o /dev/null -w '%{http_code}' -d refresh_token=nope $K/api/github-token` prints `403` |
@@ -3642,3 +3642,28 @@ launch() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_url}\
 | **19g** real GitHub: pairing link | On a Kitchen with a real GitHub App, sign in in a browser, open `$K/$ORG/<repo>/issues/<n>` for a real issue and launch. The job ends `done` with five phases. The launcher sees the pairing link, the thread link and the app link for 15 minutes; a second member with read access sees the phases and no link; the log holds no `token=`. The pairing link opens T3 on the Box |
 | **19h** real GitHub: connect | `sc connect $P/<login>-<repo>-<n>` lands in the Box; `gh auth status` succeeds and `git -C ~/<repo> status` shows the branch `issues/<n>` |
 | **19i** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes` |
+
+## Phase 20 — Kitchen: pull request and repository targets, pasted links (#259) ⚠️ not yet run
+
+Run after Phase 19, on the same Kitchen, with the same `K`, `ORG`, `P` and
+helpers. Feature coverage without an install: `mise run kitchen:test`
+(`tests/launch_targets.rs`), and `scripts/kitchen-smoke.sh bin/kitchen`, which
+launches a pull request's Box through a stand-in `sc`.
+
+```bash
+curl -sS -c jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-kitchen -d read="$ORG/kitchen" \
+  -d issues="$ORG/kitchen#7" -d pulls="$ORG/kitchen#8" -d forks="$ORG/kitchen#9" "$K/auth/simulate"
+answer() { curl -sS -b jar -o /dev/null -w '%{http_code} %{redirect_url}\n' "$@"; }
+launch_at() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST -H 'Sec-Fetch-Site: same-origin' "$K$1"; }
+```
+
+| Step | PASS criteria |
+|---|---|
+| **20a** pull request page | `page $K/$ORG/kitchen/pull/8` has `"component":"Launch/Show"`, `"label":"<ORG>/kitchen PR #8"` and `"branch":"simulated/8"` (with kitchen-mock, the seed's head branch) |
+| **20b** fork refused | `answer $K/$ORG/kitchen/pull/9` prints `422`; `page` of it has a `"refusal"` that says it is from a fork. `launch_at /$ORG/kitchen/pull/9` redirects back to it. `sc ls --json $P` lists no `e2e-kitchen-kitchen-pr9` |
+| **20c** redirects | `answer $K/$ORG/kitchen/issues/8` prints `302 $K/$ORG/kitchen/pull/8`. `answer $K/$ORG/kitchen/7` prints `308 $K/$ORG/kitchen/issues/7`. `answer $K/$ORG/kitchen/pull/99` prints `404` |
+| **20d** pasted links | `answer "$K/go?url=https%3A%2F%2Fgithub.com%2F$ORG%2Fkitchen%2Fpull%2F8%2Ffiles"` prints `303 $K/$ORG/kitchen/pull/8` (use the Kitchen's `GITHUB_URL` host in place of github.com). `answer "$K/go?url=$ORG%2Fkitchen%237"` prints `303 $K/$ORG/kitchen/issues/7`. `answer "$K/go?url=%5Bx%5D(https%3A%2F%2Fgithub.com%2F$ORG%2Fkitchen)"` prints `303 $K/$ORG/kitchen`. `answer "$K/go?url=hello"` prints `400`, and `page` of it has `"component":"Go/Show"` and an `"error"` |
+| **20e** organization rule | `answer $K/not-the-org/kitchen`, `…/not-the-org/kitchen/pull/8`, `…/not-the-org/kitchen/7` and `"$K/go?url=not-the-org%2Fkitchen"` each print `404` |
+| **20f** pull request launch | `launch_at /$ORG/kitchen/pull/8` prints `303 $K/jobs/<id>`. `sc ls --json $P` soon lists `e2e-kitchen-kitchen-pr8`. With simulated GitHub the job fails in phase 4 at `github`, as in 19d. With kitchen-mock the job ends `done`, and `sc connect -q $P/<login>-<repo>-pr<n> -- 'git -C ~/<repo> rev-parse --abbrev-ref HEAD'` prints the pull request's head branch |
+| **20g** repository launch | `launch_at /$ORG/kitchen` prints `303 $K/jobs/<id>`; `sc ls --json $P` soon lists `e2e-kitchen-kitchen`. With kitchen-mock the job ends `done`, the clone is on the default branch, and `t3 thread list` on the Box lists no thread |
+| **20h** cleanup | `sc delete $P/e2e-kitchen-kitchen-pr8 --yes` and `sc delete $P/e2e-kitchen-kitchen --yes` |
