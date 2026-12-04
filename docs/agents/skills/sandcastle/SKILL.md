@@ -28,9 +28,13 @@ list`) prints the Sandcastle Path of what it lists first (the project, the
 tenant, `/`, the remote), then names only; `-l` gives the table. Parse
 `--json`, not the text.
 
-`sc info --json` and `sc ls --json` give the same facts parseably. In `sc ls
---json` a machine entry carries `state` and `privateIP` by name beside the
-positional `fields`; read those, not `fields[2]`/`fields[3]`. Read the
+`sc info --json` and `sc ls --json` give the same facts parseably. Every
+machine in `sc ls --json` carries `state` (`running`/`stopped`) and
+`privateIP` by name, in both shapes: `machines[]` from the project listing
+(`sc ls --json`, `sc ls --json 'proj:*'`), where `privateIP` is `""` without
+an address, and `listings[].entries[]` from a path listing (`sc ls --json .`),
+where it is absent and `fields` holds the columns. Read the names, not
+`fields[2]`/`fields[3]`. Read the
 result rather than assuming: an install's project prefix, DNS suffix, and remote
 name are all operator-chosen and differ per deployment.
 
@@ -127,6 +131,7 @@ sc create dev --vm          # …a VM instead
 sc create web --image mybase --home-share
 sc create build --scratch-size 300GiB      # every machine gets its own /scratch (/tmp, /var/tmp, caches; not backed up); --no-scratch opts out
 sc create box --nesting --kvm --vsock       # container that runs containers/VMs inside: security.nesting, /dev/kvm, optional vsock devices; set at creation, no restart
+                                            # --kvm needs /dev/kvm on the host; without it the create fails and removes what it made
 sc create zp:web --hostname web12.tc42.uk   # …with an explicit public hostname (repeatable; --fqdn alias)
 sc hostname add zp:web api.tc42.uk          # claim another public name later; list / remove likewise
 sc c dev                    # interactive shell as the login user

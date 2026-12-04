@@ -4,6 +4,8 @@ import (
 	"maps"
 	"testing"
 
+	"github.com/lxc/incus/v6/shared/api"
+
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
@@ -19,8 +21,8 @@ func TestCreateMachineCarriesHostAccessInTheCreateCall(t *testing.T) {
 		t.Fatalf("created %d instances, want 1", len(resource.createdInstances))
 	}
 	post := resource.createdInstances[0]
-	if !post.Start {
-		t.Fatal("the machine was not started by its create call")
+	if len(resource.updatedInstances) != 0 || resource.instances["web"].StatusCode != api.Running {
+		t.Fatalf("want the machine started once with its create-time config: updates=%v status=%v", resource.updatedInstances, resource.instances["web"].StatusCode)
 	}
 	if post.Config["security.nesting"] != "true" {
 		t.Fatalf("security.nesting = %q, want true", post.Config["security.nesting"])

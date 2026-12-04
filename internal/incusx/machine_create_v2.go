@@ -257,7 +257,7 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 		}
 		instanceConfig[meta.KeyV2CertNotAfter] = ""
 	}
-	rollbackNewScratch := func(err error) error { return err }
+	var newScratch *tenant.MachineScratch
 	if !request.NoScratch {
 		scratch, err := v2MachineScratch(project, request)
 		if err != nil {
@@ -269,9 +269,7 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 			return CreateMachineV2Result{}, err
 		}
 		if created {
-			rollbackNewScratch = func(err error) error {
-				return rollbackMachineScratchVolume(project, request.Name, scratch, err)
-			}
+			newScratch = &scratch
 		}
 		if instanceDevices == nil {
 			instanceDevices = api.DevicesMap{}
@@ -287,10 +285,18 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 		result.MachineHostAccess = request.HostAccess
 	}
 	c.log("launching " + result.Type + " " + request.Name + " from " + request.Image + " into " + request.IncusProject)
+	rollbackNewScratch := func(err error) error {
+		if newScratch == nil {
+			return err
+		}
+		return rollbackMachineScratchVolume(project, request.Name, *newScratch, err)
+	}
+	// Create and start are two calls, as in `incus launch`: a create that
+	// succeeded is what proves the instance is this call's own, so a failed
+	// first start may delete it and nothing else.
 	op, err := project.CreateInstance(api.InstancesPost{
 		Name:   request.Name,
 		Type:   instanceType,
-		Start:  true,
 		Source: imageInstanceSource(request.Image),
 		InstancePut: api.InstancePut{
 			Profiles: v2MachineProfiles(request.HomeShare),
@@ -301,11 +307,45 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 	if err != nil {
 		return CreateMachineV2Result{}, rollbackNewScratch(fmt.Errorf("create machine %s: %w", request.Name, err))
 	}
-	if err := op.Wait(); err != nil && !isAlreadyRunning(err) {
+	if err := op.Wait(); err != nil {
 		return CreateMachineV2Result{}, rollbackNewScratch(fmt.Errorf("wait for machine %s: %w", request.Name, err))
+	}
+	if err := startNewMachine(project, request.Name); err != nil {
+		return CreateMachineV2Result{}, removeUnstartedMachine(project, request.Name, newScratch, err)
 	}
 	result.PrivateIP, result.PrivateCIDR = waitForV2InstanceIPv4(ctx, project, request.Name, v2MachineIPTimeout(request.VM), nil)
 	return result, nil
+}
+
+func startNewMachine(project TenantResourceServer, name string) error {
+	op, err := project.UpdateInstanceState(name, api.InstanceStatePut{Action: "start", Timeout: -1}, "")
+	if err == nil {
+		err = op.Wait()
+	}
+	if err != nil && !isAlreadyRunning(err) {
+		return fmt.Errorf("start machine %s: %w", name, err)
+	}
+	return nil
+}
+
+// removeUnstartedMachine deletes a machine whose first start failed right
+// after this create call made it, and the scratch volume the call made for
+// it, so a retry does not meet "machine already exists". A required device
+// the host lacks (--kvm without /dev/kvm) fails exactly this way.
+func removeUnstartedMachine(project TenantResourceServer, name string, newScratch *tenant.MachineScratch, cause error) error {
+	op, err := project.DeleteInstance(name)
+	if err == nil {
+		err = op.Wait()
+	}
+	if err := ignoreNotFound(err); err != nil {
+		return fmt.Errorf("%w\nThe stopped machine %s could not be removed (%v); delete it with sc rm before you retry.", cause, name, err)
+	}
+	if newScratch != nil {
+		if err := deleteMachineScratchVolume(project, newScratch.Pool, newScratch.VolumeName()); err != nil {
+			return fmt.Errorf("%w\nThe machine %s was removed, its scratch volume %s was not (%v).", cause, name, newScratch.VolumeName(), err)
+		}
+	}
+	return fmt.Errorf("%w\nThe machine %s did not start and was removed again; nothing was left behind.", cause, name)
 }
 
 // EnsureMachineV2Result reports what EnsureMachineV2 had to do to make the

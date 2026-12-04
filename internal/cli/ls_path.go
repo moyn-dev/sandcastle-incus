@@ -275,13 +275,17 @@ func machineEntries(ctx context.Context, config commandConfig, key string, remot
 	return machineEntriesOf(result.Machines), nil
 }
 
+func machineState(m meta.Machine) string {
+	if m.Running {
+		return "running"
+	}
+	return "stopped"
+}
+
 func machineEntriesOf(machines []meta.Machine) []pathEntry {
 	entries := []pathEntry{}
 	for _, m := range machines {
-		state := "stopped"
-		if m.Running {
-			state = "running"
-		}
+		state := machineState(m)
 		entries = append(entries, pathEntry{Name: m.Name, Kind: "machine", Fields: []string{m.Name, m.Type, state, m.PrivateIP, formatListCreatedAt(m.CreatedAt), displayValue(m.RenderedVersion)}, State: state, PrivateIP: m.PrivateIP})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
