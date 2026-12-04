@@ -4042,3 +4042,11 @@ Not covered by the runner: activity read from a real T3 (a simulated launch
 stops before T3 starts, so the runner's Boxes are measured by launch, pairing
 and transcripts, the `T3: down` path) and a real closed issue asked with a real
 token. Both are covered by the feature tests with fakes only.
+
+## Kitchen: what the slices share after the third integration (#263 with #265, #267, #262, #266 with #277) ⚠️ not yet run
+
+Continues Phases 20 to 24 and Cleanup's phase on the same Kitchen. **PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **W3a** an archived session is redacted | write a session as in 20a whose prompt holds `ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E` and `10.11.12.13`, delete the Box (20d). `page $K/archives/<a>/sessions/e2e-session` has `[secret]` and `[private address]` and neither value. The download of 20f still holds both: `zstd -dc a.tar.zst \| grep -c ghp_e2e` is not `0` |

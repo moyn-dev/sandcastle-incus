@@ -14,7 +14,8 @@ use tokio::runtime::Handle;
 use laravel::auth::social::Token;
 
 use crate::actions::github;
-use crate::actions::transcript::{self, Entry, Session};
+use crate::actions::redact;
+use crate::actions::transcript::{Entry, Session};
 use crate::config::archives::Archives;
 use crate::models::{Archive, BoxRecord, User};
 
@@ -128,7 +129,8 @@ pub async fn sessions(archive: &Archive) -> laravel::Result<Vec<Session>> {
     .await
 }
 
-/// The end of one transcript in an archive, at most `TRANSCRIPT_LIMIT` bytes, as entries.
+/// The end of one transcript in an archive, at most `TRANSCRIPT_LIMIT` bytes, as entries,
+/// redacted like a running Box's sessions.
 pub async fn transcript(archive: &Archive, session: &Session) -> laravel::Result<Vec<Entry>> {
     let wanted = format!("{PROJECTS}{}", session.path);
     let bytes = read_tar(&archive.path(), move |tar| {
@@ -148,7 +150,7 @@ pub async fn transcript(archive: &Archive, session: &Session) -> laravel::Result
     })
     .await?;
 
-    Ok(transcript::read(&bytes))
+    Ok(redact::read(&bytes))
 }
 
 /// Removes the archives whose keep time is over, file and record. An archive whose Box was never

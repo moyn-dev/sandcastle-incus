@@ -61,6 +61,10 @@ async fn people(app: &Application) -> laravel::Result<(TestResponse, TestRespons
     Ok((bob, carol, dave))
 }
 
+/// What the subagent's session in `box_tar` holds and no page may show.
+const LEAKED_TOKEN: &str = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
+const LEAKED_ADDRESS: &str = "10.20.30.40";
+
 /// A tar of agent sessions as a Box packs it.
 fn box_tar() -> Vec<u8> {
     let prompt =
@@ -72,6 +76,9 @@ fn box_tar() -> Vec<u8> {
         {"type": "tool_result", "tool_use_id": "call-1", "content": "test result: ok"}
     ]}});
     let transcript = format!("{prompt}\n{call}\n{result}\n");
+    let subagent = json!({"type": "user", "timestamp": "2026-12-04T10:01:00Z", "message": {
+        "content": format!("Deploy with {LEAKED_TOKEN} to {LEAKED_ADDRESS}")
+    }});
 
     let mut tar = tar::Builder::new(Vec::new());
     for (path, data, mtime) in [
@@ -82,7 +89,7 @@ fn box_tar() -> Vec<u8> {
         ),
         (
             format!(".claude/projects/-home-bob-kitchen/{SESSION}/subagents/agent-1.jsonl"),
-            prompt.to_string().as_bytes(),
+            subagent.to_string().as_bytes(),
             1_800_000_100,
         ),
         (
@@ -587,6 +594,36 @@ async fn readers_read_and_download_the_archive_and_others_find_none(app: Applica
         .with_cookies_from(&carol)
         .await
         .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_archived_session_is_shown_without_its_tokens_and_private_addresses(
+    app: Application,
+) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+    let archive = Archive::query().first().await?.expect("an archive");
+
+    let page = app
+        .get(format!("/archives/{}/sessions/agent-1", archive.id))
+        .with_cookies_from(&bob)
+        .await;
+    page.assert_ok()
+        .assert_dont_see(LEAKED_TOKEN)
+        .assert_dont_see(LEAKED_ADDRESS)
+        .assert_inertia()
+        .component("Archives/Session")
+        .equals("entries.0.text", "Deploy with [secret] to [private address]")
+        .etc();
+
+    // The download is the Box's own files, unchanged.
+    let tar = String::from_utf8_lossy(&stored_tar(&disk, &archive).await?).into_owned();
+    assert!(tar.contains(LEAKED_TOKEN) && tar.contains(LEAKED_ADDRESS));
 
     Ok(())
 }
