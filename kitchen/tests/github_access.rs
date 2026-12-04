@@ -77,10 +77,16 @@ async fn a_token_github_no_longer_accepts_needs_a_new_sign_in(_app: Application)
 }
 
 #[laravel::test]
-async fn a_github_outage_is_an_error_not_a_refusal(_app: Application) {
-    let _http = client::fake().with("api.github.com/repos/moyn-dev/kitchen", 502);
+async fn a_github_outage_or_rate_limit_is_an_error_not_a_refusal(_app: Application) {
+    for answer in [
+        client::response().status(502),
+        client::response().status(403).header("x-ratelimit-remaining", "0"),
+        client::response().status(403).header("retry-after", "60"),
+    ] {
+        let _http = client::fake().with("api.github.com/repos/moyn-dev/kitchen", answer);
 
-    assert!(github::can_read(&token(), &kitchen()).await.is_err());
+        assert!(github::can_read(&token(), &kitchen()).await.is_err());
+    }
 }
 
 #[laravel::test]

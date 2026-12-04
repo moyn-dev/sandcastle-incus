@@ -38,6 +38,8 @@ pub async fn finish(auth: Auth<User>, session: Session, person: &Person, token: 
     let user = match sign_in(person, &token).await? {
         SignIn::SignedIn(user) => user,
         SignIn::Refused(refusal) => {
+            // A refusal on a silent re-authorization means the person left the organization.
+            auth.logout().await?;
             let org = laravel::config().section::<GitHub>().org.clone();
             let page = inertia::render(
                 "SignInRefused",

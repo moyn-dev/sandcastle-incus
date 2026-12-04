@@ -57,6 +57,9 @@ pub fn token(session: &Session, user: &User) -> Result<Token, GitHubTokenNeeded>
         Some(held) if held.github_id == user.github_id && Timestamp::from(laravel::now()) < held.until => {
             Ok(held.token)
         }
-        _ => Err(GitHubTokenNeeded),
+        _ => {
+            forget_token(session);
+            Err(GitHubTokenNeeded)
+        }
     }
 }

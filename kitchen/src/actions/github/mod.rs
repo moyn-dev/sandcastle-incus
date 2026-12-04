@@ -145,7 +145,11 @@ pub async fn membership(token: &Token, org: &str) -> laravel::Result<Membership>
     }
 
     let response = get(&api, token, &format!("/user/memberships/orgs/{org}")).await?;
-    if !response.successful() {
+    // A token GitHub just issued and already rejects would send the person round in a loop.
+    if response.status() == 401 {
+        return Err(laravel::Error::msg("GitHub rejected the token it just issued"));
+    }
+    if hidden(&response)? {
         return Ok(Membership::Inactive {
             answer: format!("HTTP {}", response.status().as_u16()),
         });
@@ -251,10 +255,13 @@ fn get(api: &str, token: &Token, path: &str) -> PendingRequest {
 }
 
 /// GitHub answers `404` for what a person may not see, and `403` when the GitHub App may not see
-/// it. A `401` means the token no longer works, so the person must sign in again.
+/// it. A `403` that is a rate limit is an error, not an answer. A `401` means the token no longer
+/// works, so the person must sign in again.
 fn hidden(response: &Response) -> laravel::Result<bool> {
+    let rate_limited = response.header("x-ratelimit-remaining") == Some("0") || response.header("retry-after").is_some();
     match response.status().as_u16() {
         200..=299 => Ok(false),
+        403 if rate_limited => Err(laravel::Error::msg("GitHub's rate limit is exhausted")),
         403 | 404 | 410 => Ok(true),
         401 => Err(GitHubTokenNeeded.into()),
         status => Err(laravel::Error::msg(format!("GitHub answered HTTP {status}"))),

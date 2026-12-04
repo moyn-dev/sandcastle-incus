@@ -152,6 +152,45 @@ async fn a_pending_invitation_is_not_membership(app: Application) {
 }
 
 #[laravel::test(app = github_app)]
+async fn a_github_outage_is_an_error_not_a_refusal(app: Application) {
+    for answer in [
+        client::response().status(502),
+        client::response().status(403).header("x-ratelimit-remaining", "0"),
+    ] {
+        let _http = github(answer);
+
+        let start = app.get("/auth/github/redirect").await;
+        let response = app
+            .get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+            .with_cookies_from(&start)
+            .await;
+        response.assert_status(500).assert_guest();
+    }
+}
+
+#[laravel::test(app = github_app)]
+async fn a_member_who_left_the_organization_is_signed_out(app: Application) {
+    let signed_in = {
+        let _http = github(active());
+        let start = app.get("/auth/github/redirect").await;
+        app.get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+            .with_cookies_from(&start)
+            .await
+    };
+    signed_in.assert_authenticated();
+
+    let _http = github(404);
+    let start = app.get("/auth/github/redirect").with_cookies_from(&signed_in).await;
+    let refused = app
+        .get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+        .with_cookies_from(&start)
+        .await;
+    refused.assert_forbidden();
+
+    app.get("/").with_cookies_from(&refused).await.assert_inertia().equals("user", Value::Null);
+}
+
+#[laravel::test(app = github_app)]
 async fn a_forged_state_is_refused(app: Application) {
     let http = github(active());
 

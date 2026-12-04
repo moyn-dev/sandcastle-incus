@@ -81,7 +81,7 @@ async fn after_an_hour_the_token_is_fetched_again_through_github(app: Applicatio
     app.travel(61.minutes());
 
     let stale = app.get("/probe/token").with_cookies_from(&signed_in).await;
-    stale.assert_redirect_to("/auth/github/redirect");
+    stale.assert_redirect_to("/auth/github/redirect").assert_session_missing("github_token");
 
     let renewed = through_github(&app, Some(&stale)).await;
     let back = renewed.header("location").expect("a redirect back").to_owned();
@@ -119,6 +119,22 @@ async fn a_signed_in_person_without_a_token_is_sent_through_github(app: Applicat
         .header("accept", "application/json")
         .await
         .assert_status(401);
+
+    Ok(())
+}
+
+#[laravel::test(app = github_app)]
+async fn another_persons_token_is_not_handed_out(app: Application) -> laravel::Result<()> {
+    let _http = github(28800);
+    let alice = through_github(&app, None).await;
+    let bob = User::factory().create().await?;
+
+    app.get("/probe/token")
+        .with_cookies_from(&alice)
+        .acting_as(&bob)
+        .await
+        .assert_redirect_to("/auth/github/redirect")
+        .assert_session_missing("github_token");
 
     Ok(())
 }
