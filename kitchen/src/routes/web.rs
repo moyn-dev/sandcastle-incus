@@ -66,10 +66,10 @@ pub fn routes(route: &mut Router) {
     route.put("/cleanup/mode", cleanup_mode::update);
     route.post("/cleanup/runs", cleanup_runs::store);
 
+    route.get("/go", go::show);
+
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);
-
-    route.get("/go", go::show);
 
     route.get("/{owner}/{repo}/pull/{number}", pull_launch::show);
     route.post("/{owner}/{repo}/pull/{number}", pull_launch::store);
