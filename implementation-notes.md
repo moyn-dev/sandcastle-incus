@@ -8065,3 +8065,19 @@ migrations. The review decided what to fix. These are the choices made while fix
   Incus certificate is the boundary for the Incus API. Follow-up: #278 (per-project SSH keys).
 - **Not run.** Still no live deploy. Phase 18 of `docs/e2e-sc2.md` has the new steps 18m to 18q and is marked
   not yet run.
+
+## 2026-12-04 — `sc-adm kitchen deploy`: the names the Kitchen reads, a GitHub address, and an env file (#256, found by the e2e)
+
+The first live run of the Kitchen's e2e (`scripts/kitchen-e2e.sh`) needed three things from the deploy.
+
+- **`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, not `KITCHEN_GITHUB_CLIENT_ID` and `…_SECRET`.** The Kitchen's
+  sign-in is the framework's, which reads the unprefixed names. With the old names a deployed Kitchen answered
+  404 on `/auth/github/redirect`. No deployed Kitchen exists, so nothing is migrated.
+- **`--github-url`.** Written as `GITHUB_URL` only when given: an empty value is not github.com to the framework.
+  A GitHub Enterprise Server needs it, and so does the e2e's mock GitHub.
+- **`--env-file`.** `KEY=value` lines appended to `/etc/kitchen/env`. The Kitchen reads settings the deploy has no
+  flag for (`KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`), and later slices add more. Alternative: one flag per
+  setting. Rejected for now: each new setting would need a deploy change before it can be used. A name the
+  deploy writes itself is refused, so a file cannot silently override `KITCHEN_ADMINS` or `APP_URL`. The file
+  takes part in the sha256 comparison like every other line, so a second deploy with the same file changes
+  nothing.

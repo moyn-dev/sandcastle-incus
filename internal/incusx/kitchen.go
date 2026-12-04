@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -70,12 +71,48 @@ const (
 // KitchenSettings is what the operator tells the Kitchen at deploy. It lands
 // in the Kitchen's environment file.
 type KitchenSettings struct {
-	GitHubOrg           string
-	GitHubClientID      string
-	GitHubClientSecret  string
+	GitHubOrg          string
+	GitHubClientID     string
+	GitHubClientSecret string
+	// GitHubURL is GitHub's web address for a GitHub Enterprise Server; empty
+	// means github.com.
+	GitHubURL           string
 	Admins              []string
 	SimulateGitHubToken string
 	BoxImage            string
+	// Extra are settings the Kitchen reads and the deploy has no flag for,
+	// such as the model proxy. They are written after the deploy's own.
+	Extra []KitchenEnvLine
+}
+
+// KitchenEnvLine is one assignment of the Kitchen's environment file.
+type KitchenEnvLine struct{ Key, Value string }
+
+var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+
+// ValidateKitchenExtraEnv refuses a name the environment file cannot hold and
+// a name the deploy writes itself: the deploy's value would silently lose to
+// the later line.
+func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
+	own := map[string]bool{"APP_KEY": true, "GITHUB_URL": true}
+	for _, line := range strings.Split(kitchenEnv(kitchenPlan{}, KitchenSettings{}), "\n") {
+		if key, _, ok := strings.Cut(line, "="); ok {
+			own[key] = true
+		}
+	}
+	seen := map[string]bool{}
+	for _, line := range extra {
+		switch {
+		case !kitchenEnvKey.MatchString(line.Key):
+			return fmt.Errorf("%q is not a setting name: capital letters, digits and _", line.Key)
+		case own[line.Key]:
+			return fmt.Errorf("%s is written by the deploy itself; use its flag", line.Key)
+		case seen[line.Key]:
+			return fmt.Errorf("%s is set twice", line.Key)
+		}
+		seen[line.Key] = true
+	}
+	return nil
 }
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
@@ -281,11 +318,19 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_SC_BIN", KitchenSCPath},
 		{"KITCHEN_LAUNCH_PROJECT", plan.LaunchPath},
 		{"KITCHEN_GITHUB_ORG", strings.TrimSpace(settings.GitHubOrg)},
-		{"KITCHEN_GITHUB_CLIENT_ID", strings.TrimSpace(settings.GitHubClientID)},
-		{"KITCHEN_GITHUB_CLIENT_SECRET", strings.TrimSpace(settings.GitHubClientSecret)},
+		// The framework's names: its GitHub sign-in reads these, not KITCHEN_ ones.
+		{"GITHUB_CLIENT_ID", strings.TrimSpace(settings.GitHubClientID)},
+		{"GITHUB_CLIENT_SECRET", strings.TrimSpace(settings.GitHubClientSecret)},
 		{"KITCHEN_ADMINS", strings.Join(admins, ",")},
 		{"KITCHEN_SIMULATE_GITHUB_TOKEN", strings.TrimSpace(settings.SimulateGitHubToken)},
 		{"KITCHEN_BOX_IMAGE", orDefaultStr(strings.TrimSpace(settings.BoxImage), KitchenDefaultBoxImage)},
+	}
+	// Left out when empty: an empty GITHUB_URL is not github.com to the framework.
+	if githubURL := strings.TrimSpace(settings.GitHubURL); githubURL != "" {
+		lines = append(lines, struct{ key, value string }{"GITHUB_URL", githubURL})
+	}
+	for _, extra := range settings.Extra {
+		lines = append(lines, struct{ key, value string }{extra.Key, extra.Value})
 	}
 	var b strings.Builder
 	for _, line := range lines {

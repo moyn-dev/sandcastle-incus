@@ -581,8 +581,13 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 		GitHubClientSecret:  `se"cr\et` + "\nINJECTED=1",
 		Admins:              []string{"alice", " bob "},
 		SimulateGitHubToken: "sim",
+		GitHubURL:           "https://github.example.com",
+		Extra:               []KitchenEnvLine{{"KITCHEN_PROXY_URL", "http://proxy.example.com"}},
 	})
 	for _, want := range []string{
+		`GITHUB_CLIENT_ID="Iv1.abc"`,
+		`GITHUB_URL="https://github.example.com"`,
+		`KITCHEN_PROXY_URL="http://proxy.example.com"`,
 		`APP_ENV="production"`,
 		`APP_URL="https://kitchen.example.com"`,
 		`SERVER_PORT="8080"`,
@@ -592,11 +597,27 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 		`KITCHEN_ADMINS="alice,bob"`,
 		`KITCHEN_SIMULATE_GITHUB_TOKEN="sim"`,
 		`KITCHEN_BOX_IMAGE="kitchen-box-latest"`,
-		`KITCHEN_GITHUB_CLIENT_SECRET="se\"cr\\etINJECTED=1"`,
+		`GITHUB_CLIENT_SECRET="se\"cr\\etINJECTED=1"`,
 	} {
-		if !strings.Contains(env, want+"\n") {
+		if !strings.Contains(env, "\n"+want+"\n") {
 			t.Errorf("environment file lacks %s:\n%s", want, env)
 		}
+	}
+	if strings.Contains(kitchenEnv(plan, KitchenSettings{}), "GITHUB_URL") {
+		t.Error("without a GitHub address the file must not name GITHUB_URL: empty is not github.com")
+	}
+	for name, extra := range map[string][]KitchenEnvLine{
+		"a name the deploy writes": {{"KITCHEN_ADMINS", "mallory"}},
+		"the app key":              {{"APP_KEY", "x"}},
+		"a lower-case name":        {{"proxy", "x"}},
+		"a name twice":             {{"A", "1"}, {"A", "2"}},
+	} {
+		if ValidateKitchenExtraEnv(extra) == nil {
+			t.Errorf("%s was accepted as an extra setting", name)
+		}
+	}
+	if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{"KITCHEN_PROXY_URL", "http://p"}, {"KITCHEN_PROXY_API_KEY", "k"}}); err != nil {
+		t.Errorf("settings the deploy has no flag for were refused: %v", err)
 	}
 	if strings.Contains(env, "APP_KEY") {
 		t.Error("APP_KEY must not be in the file a deploy rewrites")

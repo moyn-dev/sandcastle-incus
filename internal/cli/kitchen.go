@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"runtime"
 	"slices"
@@ -63,6 +64,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		githubClientID, githubClientSecret, githubClientSecretFile    string
 		admins, simulateGitHubToken, boxImage                         string
 		kitchenBinaryPath, scBinaryPath, incusAddress, authHostnameIn string
+		githubURL, envFile                                            string
 		noPublish                                                     bool
 	)
 	command := &cobra.Command{
@@ -89,6 +91,15 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			secret, err := kitchenClientSecret(githubClientSecret, githubClientSecretFile)
 			if err != nil {
 				return err
+			}
+			extra, err := kitchenExtraEnv(envFile)
+			if err != nil {
+				return err
+			}
+			if githubURL = strings.TrimSpace(githubURL); githubURL != "" {
+				if address, err := url.Parse(githubURL); err != nil || (address.Scheme != "https" && address.Scheme != "http") || address.Host == "" {
+					return fmt.Errorf("--github-url %q is not an http or https URL", githubURL)
+				}
 			}
 			in := bufio.NewReader(config.stdin)
 			hostname = promptIfBlank(config.stdout, in, hostname, "Kitchen hostname (e.g. kitchen.example.com)")
@@ -142,6 +153,8 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					Admins:              splitCommaList(admins),
 					SimulateGitHubToken: simulateGitHubToken,
 					BoxImage:            boxImage,
+					GitHubURL:           githubURL,
+					Extra:               extra,
 				},
 				Binaries: kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
 			})
@@ -176,8 +189,38 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&scBinaryPath, "sc-binary", "", "local sandcastle binary to install as sc (default: this binary when it runs on Linux with the Machine's architecture, else the release asset)")
 	flags.StringVar(&incusAddress, "incus-address", "", "where sc on the Kitchen's Machine reaches the host's Incus API (default: https://<tenant gateway>:<host port>)")
 	flags.StringVar(&authHostnameIn, "auth-hostname", "", "the install's Auth Hostname (default: the one this CLI is logged in to)")
+	flags.StringVar(&githubURL, "github-url", "", "GitHub's web address when it is not github.com: a GitHub Enterprise Server (written as GITHUB_URL)")
+	flags.StringVar(&envFile, "env-file", "", "file of KEY=value lines for Kitchen settings this command has no flag for, such as KITCHEN_PROXY_URL; added to the environment file")
 	flags.BoolVar(&noPublish, "no-publish", false, "leave the Kitchen unpublished: no Machine Tunnel for its hostname")
 	return command
+}
+
+// kitchenExtraEnv reads --env-file: KEY=value lines for settings the deploy
+// has no flag for. A value is taken as written, to the end of the line.
+func kitchenExtraEnv(path string) ([]incusx.KitchenEnvLine, error) {
+	if path = strings.TrimSpace(path); path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read the env file: %w", err)
+	}
+	var extra []incusx.KitchenEnvLine
+	for number, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return nil, fmt.Errorf("%s line %d is not KEY=value", path, number+1)
+		}
+		extra = append(extra, incusx.KitchenEnvLine{Key: strings.TrimSpace(key), Value: strings.TrimSpace(value)})
+	}
+	if err := incusx.ValidateKitchenExtraEnv(extra); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return extra, nil
 }
 
 // kitchenClientSecret resolves the secret from the file, the flag or the

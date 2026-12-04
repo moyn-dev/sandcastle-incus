@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -346,5 +347,47 @@ func TestKitchenDestroyNeedsConfirmation(t *testing.T) {
 	}
 	if len(manager.destroyed) != 1 || manager.destroyed[0] != "sc2/acme" || !strings.Contains(out, "Kitchen sc2-acme-services/kitchen destroyed") || !strings.Contains(out, "Boxes were left in place") {
 		t.Fatalf("destroyed = %v, out = %q", manager.destroyed, out)
+	}
+}
+
+func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	envFile := filepath.Join(t.TempDir(), "kitchen.env")
+	if err := os.WriteFile(envFile, []byte("# the model proxy\nKITCHEN_PROXY_URL=http://proxy.example.com\n\nKITCHEN_PROXY_API_KEY = k=1 \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := &fakeKitchenManager{}
+	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish",
+			"--github-url", "https://github.example.com", "--env-file", envFile)...); err != nil {
+		t.Fatal(err)
+	}
+	got := manager.deploys[0].Settings
+	if got.GitHubURL != "https://github.example.com" {
+		t.Fatalf("GitHub address = %q", got.GitHubURL)
+	}
+	want := []incusx.KitchenEnvLine{{Key: "KITCHEN_PROXY_URL", Value: "http://proxy.example.com"}, {Key: "KITCHEN_PROXY_API_KEY", Value: "k=1"}}
+	if !slices.Equal(got.Extra, want) {
+		t.Fatalf("extra settings = %+v", got.Extra)
+	}
+
+	for name, content := range map[string]string{
+		"a setting the deploy writes": "KITCHEN_ADMINS=mallory\n",
+		"a line without =":            "KITCHEN_PROXY_URL\n",
+	} {
+		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refused := &fakeKitchenManager{}
+		if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
+			kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--env-file", envFile)...); err == nil || len(refused.deploys) != 0 {
+			t.Errorf("%s: err = %v, deploys = %d", name, err, len(refused.deploys))
+		}
+	}
+	refused := &fakeKitchenManager{}
+	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
+		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--github-url", "github.example.com")...); err == nil || len(refused.deploys) != 0 {
+		t.Errorf("a GitHub address without a scheme: err = %v, deploys = %d", err, len(refused.deploys))
 	}
 }

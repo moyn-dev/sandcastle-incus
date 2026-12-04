@@ -222,6 +222,9 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
 - The client secret goes in `--github-client-secret-file` or
   `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`, never on the command line. A
   secret flag wins over the environment variable.
+- `--github-url <url>` points the Kitchen at a GitHub Enterprise Server.
+  `--env-file <file>` adds `KEY=value` settings the command has no flag for
+  (the model proxy: `KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`).
 - `--simulate-github-token` prints a `WARNING: simulated GitHub mode ENABLED`
   line, and `kitchen status` shows `GitHub: SIMULATED`. Never use it in
   production.
