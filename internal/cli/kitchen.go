@@ -128,6 +128,10 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			if authHostname == "" {
 				return fmt.Errorf("the install's Auth Hostname is not known here; pass --auth-hostname")
 			}
+			domainClient, err := kitchenLaunchDomainClient(config, tenantName, launchDomain)
+			if err != nil {
+				return err
+			}
 			manager := kitchenManagerFor(config)
 			result, err := manager.DeployKitchen(ctx, incusx.KitchenDeployRequest{
 				InstallPrefix:   config.adminConfig.IncusProjectPrefix,
@@ -159,7 +163,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			if err != nil {
 				return fmt.Errorf("the Kitchen is deployed and answers /healthz, but is not published: %w", err)
 			}
-			if err := claimKitchenLaunchDomain(ctx, config, &result, launchDomain); err != nil {
+			if err := claimKitchenLaunchDomain(ctx, domainClient, &result, launchDomain); err != nil {
 				return fmt.Errorf("the Kitchen is deployed and answers /healthz, but its Launch Project did not claim %s: %w", launchDomain, err)
 			}
 			return writeOutput(config.stdout, opts.output, formatKitchenDeploy(result, published, noPublish)+formatKitchenLaunchDomain(launchDomain), result)

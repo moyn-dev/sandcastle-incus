@@ -21,8 +21,8 @@ pub struct PairingLinks {
     /// The `t3code://` link that adds the Box to the T3 desktop app.
     pub app_link: String,
     pub until: Timestamp,
-    /// The Box's own HTTPS hostname, which the links are on. Without one they are on its private
-    /// address.
+    /// The Box's own HTTPS hostname, which the links are on. Without one, or when the Box's router
+    /// does not answer, they are on its private address.
     #[serde(default)]
     pub hostname: Option<String>,
 }

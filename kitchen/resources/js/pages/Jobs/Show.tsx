@@ -106,11 +106,11 @@ export default function Show({ job, target, phases, notes, links }: Props) {
                     <p>
                         Or <a href={links.app_link}>add the Box to the T3 desktop app</a>.
                     </p>
-                    {!links.hostname && (
-                        <p className="text-muted">
-                            This Box has no public hostname, so these links work only on the tenant&rsquo;s network.
-                        </p>
-                    )}
+                    <p className="text-muted">
+                        {links.hostname
+                            ? `The links are on the Box's hostname, ${links.hostname}, which only the tenant's network reaches.`
+                            : "The links are on the Box's private address, which only the tenant's network reaches."}
+                    </p>
                 </section>
             )}
             {job.kind === 'launch' && job.state === 'done' && !links && (

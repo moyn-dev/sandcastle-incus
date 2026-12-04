@@ -134,3 +134,16 @@ func kitchenDeployOutput(t *testing.T, config commandConfig, args ...string) (st
 	out, _, err := executeAdminForTestWithConfigAndStderr(t, config, args...)
 	return out, err
 }
+
+func TestKitchenDeployWithALaunchDomainNeedsALoginBeforeDeploying(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	_, err := kitchenDeployOutput(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish", "--launch-domain", "boxes.example.com")...)
+	if err == nil || !strings.Contains(err.Error(), "sc login") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(manager.deploys) != 0 {
+		t.Fatal("a deploy that cannot claim its domain must stop before anything is deployed")
+	}
+}

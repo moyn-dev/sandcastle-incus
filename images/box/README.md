@@ -123,12 +123,13 @@ the name in its `Host` header. The step `router` puts a second Caddy there, as t
 |---|---|
 | `<port>.<name>`, port 8000 to 8999 | `127.0.0.1:<port>` on the Box |
 | `<n>.<name>`, any other number | `404`, "Not a published port" |
+| `/.kitchen-router`, any name | `204`, the router's own probe |
 | any other name | T3, `127.0.0.1:<t3-port>` |
 
 So a Box in a Launch Project with a Project Domain serves T3 at `https://<box>.<domain>`, with the Launch
 Project's certificate. A port is served at `https://<port>.<box>.<domain>` once the Box carries the wildcard
 name `*.<box>.<domain>` (`sc hostname add`), which has a certificate of its own. The Kitchen does not claim that
-name: it needs an `sc login`, and the Kitchen has none. On a Box, port 3000 belongs to the router. A Box without
+name: it needs an `sc login`, and the Kitchen has none. A name whose first label is all digits is read as a port, so such an explicit hostname never reaches T3. The names reach only the tenant's network, as every Machine Public Hostname. On a Box, port 3000 belongs to the router. When the step ends `done` or `already` it prints `Router: T3 at the Box's HTTPS names`; the Kitchen puts the links on the HTTPS name only after that line. A Box without
 `caddy` skips the step with a warning, and T3 is reached only at its private address.
 
 ## Output
@@ -145,6 +146,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `Pairing URL: <url>` | From T3, after `== 5. pairing`: the browser's pairing link. Its origin is the address T3 listens on; put the Box's HTTPS origin in front of its path and fragment |
 | `App link: t3code://...` | From T3, after `== 5. pairing`: the link that adds the Box to the T3 desktop app |
 | `!! t3 pair failed (exit <n>)` | On a line of its own: the pairing failed |
+| `Router: T3 at the Box's HTTPS names` | The step `router` left a router that answers |
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
 `dhcp`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `t3`, `router`,

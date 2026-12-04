@@ -454,6 +454,9 @@ else
 
 http://:$router_port {
 	bind 127.0.0.1
+	handle /.kitchen-router {
+		respond 204
+	}
 	@published header_regexp published Host ^(8[0-9]{3})\.
 	handle @published {
 		reverse_proxy 127.0.0.1:{re.published.1}
@@ -483,7 +486,8 @@ WantedBy=default.target
 UNIT
   systemctl --user daemon-reload
   systemctl --user -q is-enabled "$router" 2>/dev/null || { systemctl --user -q enable "$router"; wrote=1; }
-  answers() { curl -fs -o /dev/null -m 3 -H "Host: t3" "http://127.0.0.1:$router_port"; }
+  # Only the router answers 204 here, so a dev server that took port 3000 does not pass for it.
+  answers() { [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$router_port/.kitchen-router")" = 204 ]; }
   if [ -z "$wrote" ] && answers; then
     already
   else
@@ -495,6 +499,7 @@ UNIT
       outcome=failed
     fi
   fi
+  [ "$outcome" = failed ] || echo "Router: T3 at the Box's HTTPS names"
 fi
 
 step "project: $work"

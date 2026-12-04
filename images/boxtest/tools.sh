@@ -290,7 +290,7 @@ case "$2 $3" in
   "-q enable") echo "$4" >> "$HOME/enabled" ;;
   "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
 esac'
-  stub curl 'echo "curl $*" >> "$HOME/calls"'
+  stub curl 'echo "curl $*" >> "$HOME/calls"; case "$*" in *.kitchen-router*) [ -e "$HOME/router-down" ] || printf 204 ;; esac'
   for c in claude codex msb jq make; do stub "$c" 'exit 0'; done
   stub caddy 'echo "caddy $*" >> "$HOME/calls"'
   stub gh 'case "$1 $2" in
@@ -353,8 +353,19 @@ check "a second Launch keeps the thread it started" "thread #12 exists" echo "$a
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
-check "a second Launch leaves a router that answers alone" "$(printf -- "%s\n   already" "-- router: T3 and ports 8000 to 8999 behind the Box's HTTPS names, on port 3000")" echo "$again"
+check "a second Launch leaves a router that answers alone" "$(printf -- "%s\n%s\n   already" "-- router: T3 and ports 8000 to 8999 behind the Box's HTTPS names, on port 3000" "Router: T3 at the Box's HTTPS names")" echo "$again"
 exact "a second Launch does not restart the router" "1" grep -c "restart kitchen-router.service" "$lb/calls"
+check "a Launch whose router answers says so for the Kitchen" "Router: T3 at the Box's HTTPS names" echo "$again"
+touch "$lb/router-down"
+down=$(launch https://proxy.test)
+rm "$lb/router-down"
+check "a router that does not answer fails its step and the Launch goes on" "$(printf -- "%s\n   failed" "!! the router does not answer on port 3000: T3 is not reachable at the Box's HTTPS names")" echo "$down"
+exact "a router that does not answer is not announced" "0" grep -c "^Router: " <<<"$down"
+check "a Launch with a failed router still ends well" "rc=0" echo "$down"
+mv "$lb/stub/caddy" "$lb/caddy.off"
+nocaddy=$(launch https://proxy.test)
+mv "$lb/caddy.off" "$lb/stub/caddy"
+check "a Box without caddy skips the router with a warning" "$(printf -- "%s\n   skipped" "!! no caddy on this box: its HTTPS names do not reach T3")" echo "$nocaddy"
 none=$(launch -)
 check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
 check "a Launch without a model proxy takes the proxy out of Codex" "no" sh -c "test -e $lb/.codex/config.toml || echo no"

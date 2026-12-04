@@ -67,14 +67,14 @@ wait_for() { # wait_for <seconds> <what> <command…>
 box_json() { sc ls "$PROJECT:$BOX" --json | jq -c --arg m "$BOX" '.machines[] | select(.name==$m)'; }
 # served_cert <name> <ip>: the certificate the Box's Caddy serves for <name>, as text.
 served_cert() { openssl s_client -connect "$2:443" -servername "$1" </dev/null 2>/dev/null | openssl x509 -noout -issuer -ext subjectAltName 2>/dev/null; }
-https_code() { curl -sk -o /dev/null -w '%{http_code}' -m 10 --resolve "$1:443:$IP" "https://$1/"; }
+https_code() { curl -sk -o /dev/null -w '%{http_code}' -m 10 --resolve "$1:443:$IP" "https://$1/" || true; }
 
 echo "Phase 21: the Box $PROJECT:$BOX at https://$HOST (Let's Encrypt staging)"
 
 step "21c the Box carries its hostname"
 record="$(box_json)"
 [[ -n "$record" ]] || fail "sc ls lists no $BOX in $PROJECT"
-IP="$(jq -r '.privateIP' <<<"$record")"
+IP="$(jq -r '.privateIP // empty' <<<"$record")"
 [[ -n "$IP" ]] || fail "$BOX has no private address"
 jq -e --arg h "$HOST" '.publicHostnames | index($h)' <<<"$record" >/dev/null || fail "$BOX does not carry $HOST: $record"
 pass "$BOX carries $HOST, private address $IP"
@@ -105,8 +105,9 @@ cleanup() {
   sc connect -q "$PROJECT:$BOX" -- 'pkill -f "http.server 8766" || true' >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-sc connect -q "$PROJECT:$BOX" -- 'cd /tmp && nohup python3 -m http.server 8766 --bind 127.0.0.1 >/dev/null 2>&1 &' >/dev/null
-sc hostname add "$PROJECT:$BOX" "$WILDCARD" >/dev/null
+sc connect -q "$PROJECT:$BOX" -- 'cd /tmp && nohup python3 -m http.server 8766 --bind 127.0.0.1 >/dev/null 2>&1 &' >/dev/null ||
+  fail "could not start a server on port 8766 of $BOX"
+sc hostname add "$PROJECT:$BOX" "$WILDCARD" >/dev/null || fail "sc hostname add $PROJECT:$BOX $WILDCARD was refused"
 wildcard_installed() { [[ "$(box_json | jq -r --arg h "$WILDCARD" '.certStates[$h] // ""')" == installed ]]; }
 wait_for "$CERT_TIMEOUT" "the certificate for $WILDCARD to be installed" wildcard_installed
 wait_for "$DNS_TIMEOUT" "an A record 8766.$HOST -> $IP" bash -c "[[ \"\$(dig +short A '8766.$HOST' '@$RESOLVER')\" == '$IP' ]]"
