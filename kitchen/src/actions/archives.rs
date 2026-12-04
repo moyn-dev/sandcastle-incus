@@ -13,6 +13,7 @@ use tokio::runtime::Handle;
 
 use laravel::auth::social::Token;
 
+use crate::actions::boxes;
 use crate::actions::github;
 use crate::actions::redact;
 use crate::actions::transcript::{Entry, Session};
@@ -34,30 +35,30 @@ pub async fn deleted() -> laravel::Result<Vec<Archive>> {
         .await
 }
 
-/// The deleted Boxes' archives a person may read: their own, and with a token, those of the
-/// repositories GitHub says they can read, asked once a repository. A GitHub that fails to answer
-/// hides the others' archives and fails nothing, so the home page stays up.
+/// The deleted Boxes' archives a person may read, by the rule of [`boxes::decide`]: their own,
+/// and with a token, those of the repositories GitHub says they can read, asked once a
+/// repository. A GitHub that fails to answer hides the others' archives and fails nothing, so the
+/// home page stays up.
 pub async fn readable_by(user: &User, token: Option<&Token>) -> laravel::Result<Vec<Archive>> {
     let mut answers: Vec<(String, bool)> = Vec::new();
     let mut readable = Vec::new();
     for archive in deleted().await? {
-        let visible = if archive.user_id == user.id {
-            true
-        } else if let Some(token) = token {
-            let repository = archive.repository()?;
+        let repository = archive.repository()?;
+        let access = boxes::decide(user, archive.user_id, async {
+            let Some(token) = token else {
+                return Ok(false);
+            };
             let key = repository.to_string().to_lowercase();
-            match answers.iter().find(|(name, _)| *name == key) {
-                Some((_, can)) => *can,
-                None => {
-                    let can = github::can_read(token, &repository).await.unwrap_or(false);
-                    answers.push((key, can));
-                    can
-                }
+            if let Some((_, can)) = answers.iter().find(|(name, _)| *name == key) {
+                return Ok(*can);
             }
-        } else {
-            false
-        };
-        if visible {
+            let can = github::can_read(token, &repository).await.unwrap_or(false);
+            answers.push((key, can));
+
+            Ok(can)
+        })
+        .await?;
+        if access.can_see() {
             readable.push(archive);
         }
     }
