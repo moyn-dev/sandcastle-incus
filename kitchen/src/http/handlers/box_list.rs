@@ -1,0 +1,145 @@
+use laravel::auth::Authenticated;
+use laravel::config::Section;
+use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
+use serde_json::{Value, json};
+
+use crate::actions::github;
+use crate::actions::sc;
+use crate::actions::visibility::Viewer;
+use crate::config::herdr::Herdr;
+use crate::http::handlers::home;
+use crate::http::handlers::launch::{job_summary, target_props};
+use crate::models::{BoxRecord, Job, User};
+
+#[laravel::query]
+pub struct BoxListQuery {
+    view: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Mine,
+    Others,
+    Deleted,
+}
+
+impl View {
+    fn of(word: Option<&str>) -> Self {
+        match word {
+            Some("others") => Self::Others,
+            Some("deleted") => Self::Deleted,
+            _ => Self::Mine,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Mine => "mine",
+            Self::Others => "others",
+            Self::Deleted => "deleted",
+        }
+    }
+}
+
+/// The Box list: the person's Boxes, other people's Boxes in repositories the person can read,
+/// or deleted Boxes. Every view asks GitHub, so the person's token is needed first.
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Query(query): Query<BoxListQuery>,
+    herdr: Section<Herdr>,
+) -> laravel::Result<Page> {
+    let view = View::of(query.view.as_deref());
+    let mut viewer = Viewer::new(&session, &user);
+    viewer.token()?;
+
+    let (boxes, sandcastle_error) = match view {
+        View::Mine | View::Others => listed(&mut viewer, view, herdr.links).await?,
+        // The delete (#265) fills this view with the deleted Boxes whose archives the person
+        // may read.
+        View::Deleted => (Vec::new(), None),
+    };
+
+    Ok(inertia::render(
+        "Boxes/Index",
+        props! {
+            view => view.word(),
+            boxes => boxes,
+            sandcastle_error => sandcastle_error,
+            herdr => herdr.links,
+        },
+    ))
+}
+
+/// The Boxes of a view that the person sees, newest launch first, with what Sandcastle says of
+/// each Machine, the newest job, and where the issue or pull request stands on GitHub.
+async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Result<(Vec<Value>, Option<String>)> {
+    let records = BoxRecord::query()
+        .filter(if view == View::Mine {
+            BoxRecord::user_id.eq(viewer.user.id)
+        } else {
+            BoxRecord::user_id.ne(viewer.user.id)
+        })
+        .order_by(BoxRecord::launched_at.desc())
+        .get()
+        .await?;
+    let mut seen = Vec::new();
+    for record in records {
+        if viewer.sees(record.user_id, &record.target()?.repository).await? {
+            seen.push(record);
+        }
+    }
+    if seen.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+
+    let (machines, error) = match sc::machines().await {
+        Ok(machines) => (Some(machines), None),
+        Err(_) => (
+            None,
+            Some("Sandcastle did not answer, so the states of the Boxes are unknown.".to_owned()),
+        ),
+    };
+    let names: Vec<&str> = seen.iter().map(|record| record.machine.as_str()).collect();
+    let jobs = Job::query()
+        .filter(Job::machine.is_in(names))
+        .order_by(Job::id.desc())
+        .get()
+        .await?;
+    let launcher_ids: Vec<u64> = seen.iter().map(|record| record.user_id).collect();
+    let launchers = User::query().filter(User::id.is_in(launcher_ids)).get().await?;
+    let project = sc::project()?;
+
+    let mut boxes = Vec::new();
+    for record in &seen {
+        let target = record.target()?;
+        // Where the issue stands is a detail of the row: GitHub failing to say must not fail
+        // the list.
+        let issue = match target.number() {
+            Some(number) => github::issue(viewer.token()?, &target.repository, number)
+                .await
+                .unwrap_or(None),
+            None => None,
+        };
+        let state = home::state(machines.as_deref(), &record.machine);
+        boxes.push(json!({
+            "machine": record.machine,
+            "path": format!("{project}/{}", record.machine),
+            "target": target_props(&target),
+            "title": issue.as_ref().map(|issue| issue.title.clone()).or_else(|| record.title.clone()),
+            "issue_state": issue.map(|issue| issue.state),
+            "launcher": launchers.iter().find(|user| user.id == record.user_id).map(|user| user.login.clone()),
+            "mine": record.user_id == viewer.user.id,
+            "state": state,
+            "launched_at": record.launched_at.to_string(),
+            "last_launch": record.last_launch,
+            "paired_at": record.paired_at.map(|at| at.to_string()),
+            "job": jobs.iter().find(|job| job.machine == record.machine).map(job_summary),
+            "herdr_link": (herdr && state == "running")
+                .then(|| format!("herdr-add://sc/{}/{}", project.trim_start_matches('/'), record.machine)),
+        }));
+    }
+
+    Ok((boxes, error))
+}

@@ -209,6 +209,17 @@ pub async fn is_admin(token: &Token, repository: &Repository) -> laravel::Result
 pub struct Issue {
     pub title: String,
     pub is_pull_request: bool,
+    pub state: IssueState,
+}
+
+/// Where an issue or a pull request stands on GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IssueState {
+    Open,
+    Closed,
+    /// A pull request that was merged. GitHub's issues API calls it closed.
+    Merged,
 }
 
 /// The repository's issue or pull request with this number, when it exists and the person may
@@ -222,7 +233,12 @@ pub async fn issue(token: &Token, repository: &Repository, number: u64) -> larav
     #[derive(Deserialize)]
     struct Answer {
         title: String,
-        pull_request: Option<serde_json::Value>,
+        state: Option<String>,
+        pull_request: Option<PullRequestPart>,
+    }
+    #[derive(Deserialize)]
+    struct PullRequestPart {
+        merged_at: Option<String>,
     }
 
     let response = get(&api, token, &format!("/repos/{repository}/issues/{number}")).await?;
@@ -230,10 +246,20 @@ pub async fn issue(token: &Token, repository: &Repository, number: u64) -> larav
         return Ok(None);
     }
     let answer: Answer = response.json()?;
+    let merged = answer
+        .pull_request
+        .as_ref()
+        .is_some_and(|pull| pull.merged_at.is_some());
+    let state = match answer.state.as_deref() {
+        Some("closed") if merged => IssueState::Merged,
+        Some("closed") => IssueState::Closed,
+        _ => IssueState::Open,
+    };
 
     Ok(Some(Issue {
         title: answer.title,
         is_pull_request: answer.pull_request.is_some(),
+        state,
     }))
 }
 

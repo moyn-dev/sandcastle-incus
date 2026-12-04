@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::refresh::SIMULATED_REFRESH_TOKEN;
-use super::{Issue, Person, PullRequest, Repository, RepositoryAccess};
+use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess};
 
 const ACCESS_PREFIX: &str = "simulated:";
 
@@ -27,6 +27,12 @@ pub struct SimulatedPerson {
     /// Pull requests whose head branch is in another repository.
     #[serde(default)]
     pub forks: BTreeSet<(Repository, u64)>,
+    /// Issues and pull requests that are closed. Every other one is open.
+    #[serde(default)]
+    pub closed: BTreeSet<(Repository, u64)>,
+    /// Pull requests that were merged.
+    #[serde(default)]
+    pub merged: BTreeSet<(Repository, u64)>,
 }
 
 impl SimulatedPerson {
@@ -88,6 +94,13 @@ impl SimulatedPerson {
                 if is_pull_request { "pull request" } else { "issue" }
             ),
             is_pull_request,
+            state: if is_pull_request && self.merged.contains(&key) {
+                IssueState::Merged
+            } else if self.closed.contains(&key) {
+                IssueState::Closed
+            } else {
+                IssueState::Open
+            },
         })
     }
 

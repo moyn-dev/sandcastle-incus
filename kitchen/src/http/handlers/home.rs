@@ -75,7 +75,7 @@ async fn boxes_of(user: &User) -> laravel::Result<(Vec<Value>, Option<String>)> 
     Ok((boxes, error))
 }
 
-fn state(machines: Option<&[Machine]>, name: &str) -> &'static str {
+pub fn state(machines: Option<&[Machine]>, name: &str) -> &'static str {
     let Some(machines) = machines else {
         return "unknown";
     };

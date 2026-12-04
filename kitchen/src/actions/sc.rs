@@ -124,6 +124,12 @@ pub fn connect(name: &BoxName, command: &str) -> laravel::Result<Process> {
     ]))
 }
 
+/// `box.sh pair` on the Box: prints a new T3 pairing link, valid 15 minutes, and changes nothing
+/// else. Its output holds the link's token.
+pub fn pair(name: &BoxName) -> laravel::Result<Process> {
+    Ok(connect(name, "bash ~/.kitchen-setup/box/box.sh pair 2>&1")?.timeout(2.minutes()))
+}
+
 /// The Box's Sandcastle Path, which is how every `sc` command names it.
 pub fn path(name: &BoxName) -> laravel::Result<String> {
     Ok(format!("{}/{name}", project()?))

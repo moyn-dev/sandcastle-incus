@@ -1,8 +1,9 @@
-use laravel::http::middleware::{PreventRequestForgery, Throttle};
+use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    fallback, github_sign_in, go, home, jobs, launch, pull_launch, repository_launch, sign_out, simulated_sign_in,
+    box_list, box_logs, box_pairings, fallback, github_sign_in, go, herdr_add, home, job_list, job_states, jobs,
+    launch, pull_launch, repository_launch, sign_out, simulated_sign_in,
 };
 
 pub fn routes(route: &mut Router) {
@@ -13,6 +14,18 @@ pub fn routes(route: &mut Router) {
     route.post("/sign-out", sign_out::store);
 
     route.get("/jobs/{job}", jobs::show);
+
+    route.get("/boxes", box_list::index);
+    route.get("/boxes/{machine}/log", box_logs::show);
+    route.get("/boxes/{machine}/pairing", box_pairings::show);
+    route
+        .post("/boxes/{machine}/pairing", box_pairings::store)
+        .middleware(Timeout::after(3.minutes()))
+        .middleware(Throttle::per_minute(10));
+    route.get("/jobs", job_list::index);
+    route.get("/jobs/{job}/state", job_states::show);
+    route.get("/herdr-add", herdr_add::show);
+
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);
 
