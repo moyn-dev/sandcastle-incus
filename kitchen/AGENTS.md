@@ -174,7 +174,7 @@ Checked against the bundled docs. Re-check them after an upgrade.
 - **What a person sees.** The pairing links carry `hostname` (`PairingLinks::hostname`, `links.hostname` on `Jobs/Show`). A launch logs `The Box's T3 is at https://<hostname>, on the tenant's network.`, `The Box has the hostname …, but its router does not answer, …` or `The Box has no public hostname: …`. The launch goes on either way.
 - **On the Box.** Sandcastle's Caddy sends every name to port 3000. The step `router` of `box.sh` runs a second Caddy there that sends `<port>.<name>` (8000 to 8999) to that port and anything else to T3. Port 3000 on a Box is the router's. Its probe is `GET /.kitchen-router`, `204`, which only the router answers, so a dev server on port 3000 does not pass for it.
 - **Ports need the wildcard name**, `*.<box>.<domain>`, which has its own certificate and needs `sc hostname add`. The Kitchen does not add it.
-- **Tests**: `tests/box_hostnames.rs` (with and without a hostname), `images/boxtest/tools.sh` (the step `router`). e2e Phase 21 and `scripts/e2e-kitchen-hostnames.sh`.
+- **Tests**: `tests/box_hostnames.rs` (with and without a hostname), `images/boxtest/tools.sh` (the step `router`). e2e Phase 27 and `scripts/e2e-kitchen-hostnames.sh`.
 
 ### Reading a Box's sessions
 

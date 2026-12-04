@@ -3535,6 +3535,35 @@ Sandcastle remote into `~/.config/incus` with the Sandcastle keypair as
 
 ---
 
+## The Kitchen: Phases 8f and 17 to 32
+
+The Kitchen (PRD #252) is proven by these phases. `scripts/kitchen-e2e.sh run` runs them in a
+throwaway VM, in this order; `scripts/kitchen-e2e.sh list` prints the step ids. A step that needs
+a credential the runner does not have prints `SKIP` with the reason.
+
+| Phase | What | Issue | Runner step ids | Needs credentials |
+|---|---|---|---|---|
+| setup | the VM, the install, two people, a Shared Tenant | #252 | `s1` to `s5` | no |
+| 17 | what the Kitchen needs from `sc` | #254 | `17a` to `17f` | no |
+| 18 | `sc-adm kitchen deploy` | #256 | `18a` to `18q` | no, except `18h` and parts of `18n` and `18q` (a Cloudflare token and a Public DNS Zone) and the second half of `18k` (a GitHub release with the Kitchen's asset) |
+| 8f | the Box image | #255 | `8f-build`, `8f-try`, `8f-promote` | no |
+| 19 | launch a Box for an issue | #258 | `web-edge`, `launch-a` to `launch-g`; against the mock GitHub `mock-up`, `mock-deploy`, `mock-signin`, `mock-launch`, `mock-box`, `mock-push`, `mock-renew`, `mock-access`, `mock-codex` | no, except `launch-g` (19g, 19h: a real GitHub App and a browser) |
+| 20 | the Box list, jobs and launch log | #261 | `pages-a`, `pages-b`, `pages-f`, `pages-h`, `mock-pair` | no |
+| 21 | pull request and repository targets, pasted links | #259 | `targets-a`, `targets-c`, `targets-f`, `mock-pull`, `mock-repo` | no |
+| 22 | repository secrets | #264 | `secrets-1`, `secrets-3`, `secrets-4`, `secrets-6`, `secrets-7` | no |
+| 23 | a terminal in the browser | #262 | `terminal-a` to `terminal-g` | no |
+| 24 | read a Box's agent sessions live | #263 | `sessions-a`, `sessions-b`, `sessions-e`, `sessions-f` | no |
+| 25 | delete a Box and keep its archive | #265 | `delete-b`, `delete-c`, `delete-d`, `delete-e`, `delete-h`, `delete-i` | no |
+| 26 | Cleanup of idle Boxes, and Kitchen admins | #266 | `cleanup-a`, `cleanup-c` to `cleanup-i`, `cleanup-f2` | no |
+| 27 | a Box has its own HTTPS hostname | #260 | `mock-nohost` (27a), `mock-hosts` (27b to 27g, skipped); `scripts/e2e-kitchen-hostnames.sh` | 27a no; 27b to 27g yes: `SANDCASTLE_E2E=1`, `SANDCASTLE_E2E_CLOUDFLARE_TOKEN`, `SANDCASTLE_E2E_PUBLIC_DNS_ZONE` |
+| 28 | `sc connect <target>` from a terminal | #268 | `ct-a`, `ct-c`, `ct-e`, `ct-i`, `ct-h` | no |
+| 29 | a summary of each deleted Box in the brain | #267 | `mock-brain`, `mock-brain2` | no (the mock is the model and the brain) |
+| 30 | the Kitchen's own GitHub App | #277 | `app-a`, `app-c`, `app-e`, `app-f`, `app-h`, `app-j` | no (the mock creates the App) |
+| 31 | the Box list carries the terminal, stop, delete and archives | #261 with #262, #265 | none of its own; `delete-e` reads the Deleted view | no |
+| 32 | what the slices share after integration | #252 | none; the Kitchen's feature tests | no |
+
+---
+
 ## Phase 17 — What the Kitchen needs from `sc` (#254) ⚠️ not yet run
 
 The Kitchen drives Sandcastle only through `sc`. This phase checks the three
@@ -3634,7 +3663,7 @@ launch() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_url}\
 | Step | PASS criteria |
 |---|---|
 | **19a** launch page | `page $K/$ORG/kitchen/issues/7` has `"component":"Launch/Show"` and `"label":"<ORG>/kitchen#7"`. `curl -sS -o /dev/null -w '%{http_code}' -b jar $K/$ORG/other/issues/1` and the same for `$K/not-the-org/kitchen/issues/7` print `404` |
-| **19b** refusals create nothing | `launch 99` redirects back to `/…/issues/99`, and `page` of it shows a `"refusal"` (does not exist). `launch 8` answers `303` to `/…/pull/8`: the number is a pull request (Phase 20). `sc ls --json $P` lists no `e2e-kitchen-kitchen-99` and no `e2e-kitchen-kitchen-8` |
+| **19b** refusals create nothing | `launch 99` redirects back to `/…/issues/99`, and `page` of it shows a `"refusal"` (does not exist). `launch 8` answers `303` to `/…/pull/8`: the number is a pull request (Phase 21). `sc ls --json $P` lists no `e2e-kitchen-kitchen-99` and no `e2e-kitchen-kitchen-8` |
 | **19c** launch | `launch 7` prints `303 $K/jobs/<id>` (or `302`). `sc ls --json $P` soon lists `e2e-kitchen-kitchen-7` with `"state": "running"` |
 | **19d** the job by phase | Poll `page $K/jobs/<id>` until `"state"` is `done` or `failed`. With simulated GitHub it ends `"state":"failed"`, phases 1 `machine`, 2 `files` and 3 `secrets` have `"outcome":"done"`, phase 4 `box` has `"outcome":"failed"`, and `"failure"` names phase 4. The page holds no `simulated:` (the token) and no `Pairing URL` |
 | **19e** the Box got its files and secrets | `sc connect -q $P/e2e-kitchen-kitchen-7 -- 'ls ~/.kitchen-setup/box/box.sh && bash ~/.kitchen-setup/box/github-token.sh renew && echo renewed'` prints the path and `renewed`: the Box renewed its token at `$K/api/github-token`. `curl -sS -o /dev/null -w '%{http_code}' -d refresh_token=nope $K/api/github-token` prints `403` |
@@ -3643,7 +3672,35 @@ launch() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_url}\
 | **19h** real GitHub: connect | `sc connect $P/<login>-<repo>-<n>` lands in the Box; `gh auth status` succeeds and `git -C ~/<repo> status` shows the branch `issues/<n>` |
 | **19i** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes` |
 
-## Phase 20 — Kitchen: pull request and repository targets, pasted links (#259) ⚠️ not yet run
+## Phase 20 — Kitchen: the Box list, jobs and launch log (#261) ⚠️ not yet run
+
+Run after Phase 19 on the same Kitchen, with the same `K`, `ORG` and `P`, and
+with `--herdr-links` given to `sc-adm kitchen deploy`. Three simulated people:
+`e2e-kitchen` launches, `e2e-reader` can read the repository, `e2e-outsider`
+cannot. Feature coverage without an install: `mise run kitchen:test`
+(`tests/box_list.rs`). No step needs a browser: the pages are read as the
+Inertia page object in the HTML, and the toast's state is JSON.
+
+```bash
+signin() { curl -sS -c "jar-$1" -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login="$1" -d read="$2" \
+  -d issues="$ORG/kitchen#7,$ORG/kitchen#9" -d closed="$ORG/kitchen#9" "$K/auth/simulate" >/dev/null; }
+as() { local who=$1; shift; curl -sS -b "jar-$who" -c "jar-$who" "$@" | sed 's/&quot;/"/g; s|\\/|/|g'; }
+signin e2e-kitchen "$ORG/kitchen"; signin e2e-reader "$ORG/kitchen"; signin e2e-outsider "$ORG/elsewhere"
+post() { curl -sS -b "jar-$1" -c "jar-$1" -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST -H 'Sec-Fetch-Site: same-origin' "$K$2"; }
+```
+
+| Step | PASS criteria |
+|---|---|
+| **20a** launch and toast | `post e2e-kitchen /$ORG/kitchen/issues/7` prints a redirect to `$K/jobs/<id>`; sign `e2e-kitchen` in again (the launch moved the token to the Box). While the job runs, `as e2e-kitchen $K/boxes` has `"job_toast":{"id":<id>,…,"state":"running"` (or `queued`). `as e2e-kitchen -H 'Accept: application/json' $K/jobs/<id>/state` prints JSON with that state. Poll it every 3 s: it ends `done` or `failed` (with simulated GitHub, `failed` in phase 4, as in 19d). The first page after the end has `"job_toast"` with the final state, or none when the poll saw the end; the page after that has `"job_toast":null` |
+| **20b** my Boxes | `as e2e-kitchen $K/boxes` has `"component":"Boxes/Index"`, `"view":"mine"` and one row with `"machine":"e2e-kitchen-kitchen-7"`, `"issue_state":"open"`, `"state":"running"`, `"path":"$P/e2e-kitchen-kitchen-7"` and a `"herdr_link":"herdr-add://sc/<P without its leading slash>/e2e-kitchen-kitchen-7"` |
+| **20c** others' Boxes | `as e2e-reader "$K/boxes?view=others"` lists `e2e-kitchen-kitchen-7` with `"launcher":"e2e-kitchen"`. `as e2e-outsider "$K/boxes?view=others"` lists no row and does not contain `e2e-kitchen-kitchen-7` |
+| **20d** jobs | `as e2e-reader $K/jobs` has `"component":"Jobs/Index"` and the launch's id under `"past"` (or `"running"`). `as e2e-outsider $K/jobs` does not contain `e2e-kitchen-kitchen-7` |
+| **20e** launch log | `as e2e-reader -o /dev/null -w '%{http_code} %{redirect_url}' $K/boxes/e2e-kitchen-kitchen-7/log` prints `302 $K/jobs/<id>` of the newest launch. The same for `e2e-outsider` prints `404`, and so does `$K/jobs/<id>/state` |
+| **20f** a new pairing link | Needs a Box whose launch reached `box.sh secrets` (19d leaves one). `post e2e-reader /boxes/e2e-kitchen-kitchen-7/pairing` prints `303 $K/boxes/e2e-kitchen-kitchen-7/pairing`; that page, for `e2e-reader`, has `"links":{"pairing_url":"http://<private IP>:3773/pair#token=…"` with `"minutes_left":15`. For `e2e-kitchen` the same page has `"links":null`. With simulated GitHub `box.sh pair` may give no link; then the answer is a `302` back with a `status` that says the Box gave no pairing link, and the page has `"links":null` |
+| **20g** a stopped Box | `sc stop $P/e2e-kitchen-kitchen-7`, then `post e2e-reader /boxes/e2e-kitchen-kitchen-7/pairing`: the next page's `status` says it is not running, and `as e2e-reader $K/boxes?view=others` shows `"state":"stopped"` and no `"herdr_link"` |
+| **20h** herdr handler | `curl -sS -D - -o /dev/null $K/herdr-add` shows `200` and `content-disposition: attachment; filename="herdr-add"`. On a Kitchen deployed without `--herdr-links` it is `404` and every row has `"herdr_link":null` |
+
+## Phase 21 — Kitchen: pull request and repository targets, pasted links (#259) ⚠️ not yet run
 
 Run after Phase 19, on the same Kitchen, with the same `K`, `ORG`, `P` and
 helpers. Feature coverage without an install: `mise run kitchen:test`
@@ -3659,16 +3716,16 @@ launch_at() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_ur
 
 | Step | PASS criteria |
 |---|---|
-| **20a** pull request page | `page $K/$ORG/kitchen/pull/8` has `"component":"Launch/Show"`, `"label":"<ORG>/kitchen PR #8"` and `"branch":"simulated/8"` (with kitchen-mock, the seed's head branch) |
-| **20b** fork refused | `answer $K/$ORG/kitchen/pull/9` prints `422`; `page` of it has a `"refusal"` that says it is from a fork. `launch_at /$ORG/kitchen/pull/9` redirects back to it. `sc ls --json $P` lists no `e2e-kitchen-kitchen-pr9` |
-| **20c** redirects | `answer $K/$ORG/kitchen/issues/8` prints `302 $K/$ORG/kitchen/pull/8`. `answer $K/$ORG/kitchen/7` prints `308 $K/$ORG/kitchen/issues/7`. `answer $K/$ORG/kitchen/pull/99` prints `404` |
-| **20d** pasted links | `answer "$K/go?url=https%3A%2F%2Fgithub.com%2F$ORG%2Fkitchen%2Fpull%2F8%2Ffiles"` prints `303 $K/$ORG/kitchen/pull/8` (use the Kitchen's `GITHUB_URL` host in place of github.com). `answer "$K/go?url=$ORG%2Fkitchen%237"` prints `303 $K/$ORG/kitchen/issues/7`. `answer "$K/go?url=%5Bx%5D(https%3A%2F%2Fgithub.com%2F$ORG%2Fkitchen)"` prints `303 $K/$ORG/kitchen`. `answer "$K/go?url=hello"` prints `400`, and `page` of it has `"component":"Go/Show"` and an `"error"` |
-| **20e** organization rule | `answer $K/not-the-org/kitchen`, `…/not-the-org/kitchen/pull/8`, `…/not-the-org/kitchen/7` and `"$K/go?url=not-the-org%2Fkitchen"` each print `404` |
-| **20f** pull request launch | `launch_at /$ORG/kitchen/pull/8` prints `303 $K/jobs/<id>`. `sc ls --json $P` soon lists `e2e-kitchen-kitchen-pr8`. With simulated GitHub the job fails in phase 4 at `github`, as in 19d. With kitchen-mock the job ends `done`, and `sc connect -q $P/<login>-<repo>-pr<n> -- 'git -C ~/<repo> rev-parse --abbrev-ref HEAD'` prints the pull request's head branch |
-| **20g** repository launch | `launch_at /$ORG/kitchen` prints `303 $K/jobs/<id>`; `sc ls --json $P` soon lists `e2e-kitchen-kitchen`. With kitchen-mock the job ends `done`, the clone is on the default branch, and `t3 thread list` on the Box lists no thread |
-| **20h** cleanup | `sc delete $P/e2e-kitchen-kitchen-pr8 --yes` and `sc delete $P/e2e-kitchen-kitchen --yes` |
+| **21a** pull request page | `page $K/$ORG/kitchen/pull/8` has `"component":"Launch/Show"`, `"label":"<ORG>/kitchen PR #8"` and `"branch":"simulated/8"` (with kitchen-mock, the seed's head branch) |
+| **21b** fork refused | `answer $K/$ORG/kitchen/pull/9` prints `422`; `page` of it has a `"refusal"` that says it is from a fork. `launch_at /$ORG/kitchen/pull/9` redirects back to it. `sc ls --json $P` lists no `e2e-kitchen-kitchen-pr9` |
+| **21c** redirects | `answer $K/$ORG/kitchen/issues/8` prints `302 $K/$ORG/kitchen/pull/8`. `answer $K/$ORG/kitchen/7` prints `308 $K/$ORG/kitchen/issues/7`. `answer $K/$ORG/kitchen/pull/99` prints `404` |
+| **21d** pasted links | `answer "$K/go?url=https%3A%2F%2Fgithub.com%2F$ORG%2Fkitchen%2Fpull%2F8%2Ffiles"` prints `303 $K/$ORG/kitchen/pull/8` (use the Kitchen's `GITHUB_URL` host in place of github.com). `answer "$K/go?url=$ORG%2Fkitchen%237"` prints `303 $K/$ORG/kitchen/issues/7`. `answer "$K/go?url=%5Bx%5D(https%3A%2F%2Fgithub.com%2F$ORG%2Fkitchen)"` prints `303 $K/$ORG/kitchen`. `answer "$K/go?url=hello"` prints `400`, and `page` of it has `"component":"Go/Show"` and an `"error"` |
+| **21e** organization rule | `answer $K/not-the-org/kitchen`, `…/not-the-org/kitchen/pull/8`, `…/not-the-org/kitchen/7` and `"$K/go?url=not-the-org%2Fkitchen"` each print `404` |
+| **21f** pull request launch | `launch_at /$ORG/kitchen/pull/8` prints `303 $K/jobs/<id>`. `sc ls --json $P` soon lists `e2e-kitchen-kitchen-pr8`. With simulated GitHub the job fails in phase 4 at `github`, as in 19d. With kitchen-mock the job ends `done`, and `sc connect -q $P/<login>-<repo>-pr<n> -- 'git -C ~/<repo> rev-parse --abbrev-ref HEAD'` prints the pull request's head branch |
+| **21g** repository launch | `launch_at /$ORG/kitchen` prints `303 $K/jobs/<id>`; `sc ls --json $P` soon lists `e2e-kitchen-kitchen`. With kitchen-mock the job ends `done`, the clone is on the default branch, and `t3 thread list` on the Box lists no thread |
+| **21h** cleanup | `sc delete $P/e2e-kitchen-kitchen-pr8 --yes` and `sc delete $P/e2e-kitchen-kitchen --yes` |
 
-## Kitchen: repository secrets (#264) ⚠️ not yet run
+## Phase 22 — Kitchen: repository secrets (#264) ⚠️ not yet run
 
 Run after Phase 19, on the same simulated-GitHub Kitchen, with the same `K`,
 `ORG` and `P`. Simulated GitHub gives every repository a person can read the
@@ -3691,14 +3748,14 @@ as admin admin; as reader read; as stranger ""
 
 | Step | PASS criteria |
 |---|---|
-| **S1** the page | `page admin $K/$ORG/kitchen/secrets` has `"component":"RepositorySecrets/Index"`, `"name":"API_KEY"` with `"required":true` and `"value":null`, and `"name":"MIRROR_TOKEN"` with `"required":false` |
-| **S2** admins only | `code reader $K/$ORG/kitchen/secrets` prints `403`; `code stranger $K/$ORG/kitchen/secrets` and `code admin $K/not-the-org/kitchen/secrets` print `404`; `post reader $K/$ORG/kitchen/secrets -d name=API_KEY -d value=x` prints `403` |
-| **S3** a required secret without a value stops before Sandcastle | `post reader $K/$ORG/kitchen/issues/7` redirects to `$K/jobs/<id>`. That job ends `"state":"failed"` with a `"failure"` that names `API_KEY` and `$K/$ORG/kitchen/secrets`. `sc ls --json $P` lists no `e2e-reader-kitchen-7` |
-| **S4** set a value | `post admin $K/$ORG/kitchen/secrets -d name=API_KEY --data-urlencode value="$V"` prints `302 $K/$ORG/kitchen/secrets` (or `303`). `page admin $K/$ORG/kitchen/secrets` shows `"set_by":"e2e-admin"` for `API_KEY` and does not contain `$V` |
-| **S5** the value reaches the Box and no log | `as reader read`, then `post reader $K/$ORG/kitchen/issues/7`. The job's phase 3 `secrets` has `"outcome":"done"`; its log has `secret API_KEY: set` and `secret MIRROR_TOKEN: optional, and it has no value, so the Box goes without it`; `page reader $K/jobs/<id>` does not contain `$V`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^API_KEY=" ~/.kitchen-setup/env; grep -c "^MIRROR_TOKEN=" ~/.kitchen-setup/env'` prints `1` then `0`. (Under simulated GitHub the job then fails in phase 4 at `github`, as in Phase 19.) |
-| **S6** reserved names | `as admin admin $'[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n'`: `page admin $K/$ORG/kitchen/secrets` has `"state":"invalid"` and `GH_TOKEN is the Kitchen's own`; `post admin $K/$ORG/kitchen/issues/7` makes a job that fails with the same words, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. The same for `$'[setup]\nrun = "x"\n'`, whose failure says `[setup] run is gone` |
-| **S7** remove | `as admin admin`, then `post admin $K/$ORG/kitchen/secrets/API_KEY -d _method=DELETE` redirects to the page, which shows `"value":null` for `API_KEY` |
-| **S8** cleanup | `sc delete $P/e2e-reader-kitchen-7 --yes`; `rm -f jar-admin jar-reader jar-stranger` |
+| **22a** the page | `page admin $K/$ORG/kitchen/secrets` has `"component":"RepositorySecrets/Index"`, `"name":"API_KEY"` with `"required":true` and `"value":null`, and `"name":"MIRROR_TOKEN"` with `"required":false` |
+| **22b** admins only | `code reader $K/$ORG/kitchen/secrets` prints `403`; `code stranger $K/$ORG/kitchen/secrets` and `code admin $K/not-the-org/kitchen/secrets` print `404`; `post reader $K/$ORG/kitchen/secrets -d name=API_KEY -d value=x` prints `403` |
+| **22c** a required secret without a value stops before Sandcastle | `post reader $K/$ORG/kitchen/issues/7` redirects to `$K/jobs/<id>`. That job ends `"state":"failed"` with a `"failure"` that names `API_KEY` and `$K/$ORG/kitchen/secrets`. `sc ls --json $P` lists no `e2e-reader-kitchen-7` |
+| **22d** set a value | `post admin $K/$ORG/kitchen/secrets -d name=API_KEY --data-urlencode value="$V"` prints `302 $K/$ORG/kitchen/secrets` (or `303`). `page admin $K/$ORG/kitchen/secrets` shows `"set_by":"e2e-admin"` for `API_KEY` and does not contain `$V` |
+| **22e** the value reaches the Box and no log | `as reader read`, then `post reader $K/$ORG/kitchen/issues/7`. The job's phase 3 `secrets` has `"outcome":"done"`; its log has `secret API_KEY: set` and `secret MIRROR_TOKEN: optional, and it has no value, so the Box goes without it`; `page reader $K/jobs/<id>` does not contain `$V`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^API_KEY=" ~/.kitchen-setup/env; grep -c "^MIRROR_TOKEN=" ~/.kitchen-setup/env'` prints `1` then `0`. (Under simulated GitHub the job then fails in phase 4 at `github`, as in Phase 19.) |
+| **22f** reserved names | `as admin admin $'[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n'`: `page admin $K/$ORG/kitchen/secrets` has `"state":"invalid"` and `GH_TOKEN is the Kitchen's own`; `post admin $K/$ORG/kitchen/issues/7` makes a job that fails with the same words, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. The same for `$'[setup]\nrun = "x"\n'`, whose failure says `[setup] run is gone` |
+| **22g** remove | `as admin admin`, then `post admin $K/$ORG/kitchen/secrets/API_KEY -d _method=DELETE` redirects to the page, which shows `"value":null` for `API_KEY` |
+| **22h** cleanup | `sc delete $P/e2e-reader-kitchen-7 --yes`; `rm -f jar-admin jar-reader jar-stranger` |
 
 ## Phase 23 — Kitchen: a terminal in the browser (#262) ⚠️ not yet run
 
@@ -3736,109 +3793,6 @@ socket() { curl -sS -o /dev/null -w '%{http_code}\n' --http1.1 "${upgrade[@]}" "
 | **23e** the browser leaves | Start `probe -cookies jar -run 'sleep 300' -expect never -timeout 5s`; it exits 1 after 5 seconds, which drops the connection. Within 5 more seconds `sc connect -q $P/$BOX -- 'pgrep -u "$USER" -x sleep'` prints nothing, and on the Kitchen's Machine `pgrep -u kitchen -f "sc connect $P/$BOX"` prints nothing. `journalctl -u kitchen-web` has `terminal <BOX>: opened by e2e-kitchen` and `terminal <BOX>: closed for e2e-kitchen after 5s` (or 6s), and no line of what the shell printed |
 | **23f** a restart ends terminals cleanly | With `probe -cookies jar -run 'sleep 300' -expect never -timeout 60s` running, `systemctl restart kitchen-web` on the Kitchen's Machine returns within 10 seconds. The probe exits 1 and its message has `close 1001 (going away): The Kitchen is restarting`. No `sc connect $P/$BOX` of the user `kitchen` is left. After the restart, 23b passes again with the same cookie jar |
 | **23g** a quiet socket stays open | `probe -cookies jar -run 'sleep 70; echo still-here' -expect still-here -timeout 100s` exits 0: the socket was quiet for 70 seconds, past the Kitchen's 30-second request timeout, and still carried the shell's output |
-
-## Phase 20 — Kitchen: delete a Box and keep its archive (#265) ⚠️ not yet run
-
-Run after Phase 19 (19a to 19f) on the same Kitchen, before 19i, with the
-Kitchen's queue worker and scheduler running. The Box `B=e2e-kitchen-kitchen-7`
-exists. `K`, `ORG`, `P`, `jar`, `page` are Phase 19's. Two more people sign in:
-`reader` can read `$ORG/kitchen`, `stranger` cannot. Feature coverage without an
-install: `mise run kitchen:test` (`tests/delete.rs`: only the launcher deletes,
-a tar that does not match leaves the Box, an interruption at each step
-converges, readers read and download, expiry removes file and record, the stop
-notes clean and not pushed) and `go test ./internal/incusx ./internal/cli -run
-'KitchenEnvironmentCarriesTheArchiveKeepTime|KitchenDeployTakesTheArchiveKeepTime'`.
-
-```bash
-B=e2e-kitchen-kitchen-7
-for who in reader stranger; do
-  extra=$([ $who = reader ] && echo "-d read=$ORG/kitchen")
-  curl -sS -c $who.jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-$who $extra "$K/auth/simulate" >/dev/null
-done
-as() { local j=$1; shift; curl -sS -b $j -c $j -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Sec-Fetch-Site: same-origin' "$@"; }
-```
-
-| Step | PASS criteria |
-|---|---|
-| **20a** a session on the Box | `sc connect -q $P/$B -- 'mkdir -p ~/.claude/projects/-e2e && printf "%s\n" "{\"type\":\"user\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{\"content\":\"e2e archive prompt\"}}" > ~/.claude/projects/-e2e/e2e-session.jsonl'` exits 0 |
-| **20b** stop notes the work | `as jar -X POST $K/boxes/$B/stop` prints `303 $K/jobs/<id>` (or `302`). Poll `page $K/jobs/<id>` until `"state":"done"`; its one phase `stop` ends in `Work: clean. Stopped.` or `Work: not pushed, or the Box did not say. Stopped.`. `sc ls --json $P` shows `$B` with `"state": "stopped"`. `page $K/` shows the Box's row with `"work":"clean"` or `"work":"not_pushed"` |
-| **20c** only the launcher deletes | `as reader.jar -X DELETE $K/boxes/$B` prints `403`, `as stranger.jar -X DELETE $K/boxes/$B` and `as stranger.jar -X POST $K/boxes/$B/stop` print `404`. `sc ls --json $P` still lists `$B` |
-| **20d** delete | `as jar -X DELETE $K/boxes/$B` prints `303 $K/jobs/<id>`. Poll the job page until it ends: `"kind":"delete"`, `"state":"done"`, six phases `machine` (it started the stopped Box), `pack`, `fetch`, `verify`, `keep`, `delete`, all `done` or `already`. `sc ls --json $P` no longer lists `$B` |
-| **20e** the archive is listed and read | `page $K/` has `"deleted":[{"id":<a>,…,"machine":"e2e-kitchen-kitchen-7"`. `page $K/archives/<a>` has `"component":"Archives/Show"` and a session `"id":"e2e-session"`. `page $K/archives/<a>/sessions/e2e-session` has `"component":"Archives/Session"` and `e2e archive prompt` |
-| **20f** download | `curl -sS -b jar -D h -o a.tar.zst $K/archives/<a>/download`: `h` has `content-type: application/zstd` and `content-disposition: attachment; filename="e2e-kitchen-kitchen-7-<UTC time>.tar.zst"`; `zstd -t a.tar.zst` passes and `tar --zstd -tf a.tar.zst` lists `.claude/projects/-e2e/e2e-session.jsonl` and `.t3/` |
-| **20g** readers and others | with `reader.jar`, 20e and 20f answer the same. With `stranger.jar`, `page $K/` has `"deleted":[]` and `/archives/<a>`, `/archives/<a>/download` and `/archives/<a>/sessions/e2e-session` answer `404` |
-| **20h** an interrupted delete finishes | launch a second Box (`launch 7` again recreates `$B` for issue 7, as in 19c), then `as jar -X DELETE $K/boxes/$B`, and while its job page shows phase `pack` or `fetch` running, `incus exec --project <services> kitchen -- systemctl restart kitchen-queue`. The job ends `done` (its log says it was interrupted and ran again), `sc ls --json $P` lists no `$B`, and `page $K/` lists a second archive for the Box. If the job had already ended before the restart, say so and repeat |
-| **20i** the keep time | the deploy's `/etc/kitchen/env` has `KITCHEN_ARCHIVE_DAYS="90"` (or what `--archive-days` gave), and `systemctl list-timers kitchen-scheduler.timer` shows the timer. Expiry itself is proven by the feature tests: the runner cannot move the Kitchen's clock |
-
-Phase 19's 19i is not needed after 20d: the Box is gone.
-
-## Phase 21 — Kitchen: the Box list, jobs and launch log (#261) ⚠️ not yet run
-
-Run after Phase 19 on the same Kitchen, with the same `K`, `ORG` and `P`, and
-with `--herdr-links` given to `sc-adm kitchen deploy`. Three simulated people:
-`e2e-kitchen` launches, `e2e-reader` can read the repository, `e2e-outsider`
-cannot. Feature coverage without an install: `mise run kitchen:test`
-(`tests/box_list.rs`). No step needs a browser: the pages are read as the
-Inertia page object in the HTML, and the toast's state is JSON.
-
-```bash
-signin() { curl -sS -c "jar-$1" -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login="$1" -d read="$2" \
-  -d issues="$ORG/kitchen#7,$ORG/kitchen#9" -d closed="$ORG/kitchen#9" "$K/auth/simulate" >/dev/null; }
-as() { local who=$1; shift; curl -sS -b "jar-$who" -c "jar-$who" "$@" | sed 's/&quot;/"/g; s|\\/|/|g'; }
-signin e2e-kitchen "$ORG/kitchen"; signin e2e-reader "$ORG/kitchen"; signin e2e-outsider "$ORG/elsewhere"
-post() { curl -sS -b "jar-$1" -c "jar-$1" -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST -H 'Sec-Fetch-Site: same-origin' "$K$2"; }
-```
-
-| Step | PASS criteria |
-|---|---|
-| **21a** launch and toast | `post e2e-kitchen /$ORG/kitchen/issues/7` prints a redirect to `$K/jobs/<id>`; sign `e2e-kitchen` in again (the launch moved the token to the Box). While the job runs, `as e2e-kitchen $K/boxes` has `"job_toast":{"id":<id>,…,"state":"running"` (or `queued`). `as e2e-kitchen -H 'Accept: application/json' $K/jobs/<id>/state` prints JSON with that state. Poll it every 3 s: it ends `done` or `failed` (with simulated GitHub, `failed` in phase 4, as in 19d). The first page after the end has `"job_toast"` with the final state, or none when the poll saw the end; the page after that has `"job_toast":null` |
-| **21b** my Boxes | `as e2e-kitchen $K/boxes` has `"component":"Boxes/Index"`, `"view":"mine"` and one row with `"machine":"e2e-kitchen-kitchen-7"`, `"issue_state":"open"`, `"state":"running"`, `"path":"$P/e2e-kitchen-kitchen-7"` and a `"herdr_link":"herdr-add://sc/<P without its leading slash>/e2e-kitchen-kitchen-7"` |
-| **21c** others' Boxes | `as e2e-reader "$K/boxes?view=others"` lists `e2e-kitchen-kitchen-7` with `"launcher":"e2e-kitchen"`. `as e2e-outsider "$K/boxes?view=others"` lists no row and does not contain `e2e-kitchen-kitchen-7` |
-| **21d** jobs | `as e2e-reader $K/jobs` has `"component":"Jobs/Index"` and the launch's id under `"past"` (or `"running"`). `as e2e-outsider $K/jobs` does not contain `e2e-kitchen-kitchen-7` |
-| **21e** launch log | `as e2e-reader -o /dev/null -w '%{http_code} %{redirect_url}' $K/boxes/e2e-kitchen-kitchen-7/log` prints `302 $K/jobs/<id>` of the newest launch. The same for `e2e-outsider` prints `404`, and so does `$K/jobs/<id>/state` |
-| **21f** a new pairing link | Needs a Box whose launch reached `box.sh secrets` (19d leaves one). `post e2e-reader /boxes/e2e-kitchen-kitchen-7/pairing` prints `303 $K/boxes/e2e-kitchen-kitchen-7/pairing`; that page, for `e2e-reader`, has `"links":{"pairing_url":"http://<private IP>:3773/pair#token=…"` with `"minutes_left":15`. For `e2e-kitchen` the same page has `"links":null`. With simulated GitHub `box.sh pair` may give no link; then the answer is a `302` back with a `status` that says the Box gave no pairing link, and the page has `"links":null` |
-| **21g** a stopped Box | `sc stop $P/e2e-kitchen-kitchen-7`, then `post e2e-reader /boxes/e2e-kitchen-kitchen-7/pairing`: the next page's `status` says it is not running, and `as e2e-reader $K/boxes?view=others` shows `"state":"stopped"` and no `"herdr_link"` |
-| **21h** herdr handler | `curl -sS -D - -o /dev/null $K/herdr-add` shows `200` and `content-disposition: attachment; filename="herdr-add"`. On a Kitchen deployed without `--herdr-links` it is `404` and every row has `"herdr_link":null` |
-
-## Phase 21 — Kitchen: a Box has its own HTTPS hostname (#260) ⚠️ not yet run
-
-A Kitchen deployed with `--launch-domain` claims a Project Domain for its
-Launch Project, so every Box carries the Machine Public Hostname
-`<box>.<launch domain>`, served with the Launch Project's certificate. The Box's
-router (`images/box/README.md`, "The Box's HTTPS names") sends that name to T3
-and `<port>.<box>.<launch domain>` to ports 8000 to 8999. Feature coverage
-without an install: `go test ./internal/cli -run 'KitchenDeploy.*LaunchDomain|PublicHostnames'`,
-`mise run kitchen:test` (`tests/box_hostnames.rs`) and `images/boxtest/tools.sh`
-(the step `router`).
-
-21a runs on every Kitchen. 21b needs a Public DNS Zone and an operator login. 21c to 21g need the `pdz` credentials of Phase 12
-(`SANDCASTLE_E2E_CLOUDFLARE_TOKEN`, `SANDCASTLE_E2E_PUBLIC_DNS_ZONE`, an install
-deployed with the staging `--acme-directory`) and are scripted:
-`SANDCASTLE_E2E=1 KITCHEN_E2E_LAUNCH_DOMAIN=<domain> scripts/e2e-kitchen-hostnames.sh`.
-Without the credentials the script prints `SKIP:` and exits 0, never a failure.
-21f and 21g also need a Box whose Launch ended done (kitchen-mock, not simulated
-GitHub): pass `KITCHEN_E2E_T3=1`, else the script skips them. Staging
-certificates are not browser-trusted; the checks read the issuer, not trust.
-
-| Step | What the runner does | PASS criteria |
-|---|---|---|
-| **21a** no Project Domain | Phase 19 on a Kitchen deployed without `--launch-domain`, Launch Project without a domain | The launch is not refused. With kitchen-mock the job ends `done`, `page $K/jobs/<id>` has `"links":{…"hostname":null…}` and a `pairing_url` on `http://<private IP>:3773`, and the phase 5 lines hold `The Box has no public hostname: the Launch Project has no Project Domain.` A Box with a hostname whose router does not answer gets the same private links and the line `The Box has the hostname …, but its router does not answer` |
-| **21b** deploy claims the domain | `sc-adm kitchen deploy … --launch-domain kb-$RUN.$ZONE` as a logged-in member | exits 0, `Changed:` names `project domain kb-$RUN.$ZONE`, and the output ends with the line `Box hostnames: https://<box>.kb-$RUN.$ZONE, …`. `sc ls -l` at the tenant shows the Launch Project with that domain. The same deploy again prints `Nothing changed.` before that line. Without `sc login` the deploy with `--launch-domain` exits non-zero naming `sc login` and creates nothing |
-| **21c** the Box's name | launch issue 7 (Phase 19), then the script | `sc ls --json $P/e2e-kitchen-kitchen-7` has `publicHostnames` holding `e2e-kitchen-kitchen-7.kb-$RUN.$ZONE` |
-| **21d** DNS | the script | the name resolves at a public resolver to the Box's `privateIP` |
-| **21e** certificate | the script | the Box's Caddy serves a staging certificate with `DNS:*.kb-$RUN.$ZONE` for the name |
-| **21f** T3 | the script, `KITCHEN_E2E_T3=1`; then the runner reads the job page | The script: `https://<box>.kb-$RUN.$ZONE/` answers `200` from T3. The runner, not the script: the launcher's `page $K/jobs/<id>` has `links.pairing_url` starting `https://<box>.kb-$RUN.$ZONE/pair#` and `links.hostname` the name, and phase 4 holds `Router: T3 at the Box's HTTPS names` |
-| **21g** a port | the script, `KITCHEN_E2E_T3=1` | after `sc hostname add $P:<box> '*.<box>.kb-$RUN.$ZONE'` and its certificate is `installed`, `https://8766.<box>.kb-$RUN.$ZONE/` answers `200` from a server on the Box's port 8766, and `https://22.<box>.kb-$RUN.$ZONE/` answers `404` from the router. The script removes the name again |
-
-## Kitchen: the Box list carries the terminal, stop, delete and archives (#261 with #262 and #265) ⚠️ not yet run
-
-Run after Phase 20 (delete) on the same Kitchen. Feature coverage without an
-install: `mise run kitchen:test` (`tests/delete.rs`).
-
-| Step | Command | PASS |
-|---|---|---|
-| **a** the Deleted view | `page "$K/boxes?view=deleted"` as the launcher and as the reader | `"component":"Boxes/Index"`, `"view":"deleted"`, and `"archives":[{"id":<a>,…,"machine":"e2e-kitchen-kitchen-7"`, the archive of 20e. As the stranger: `"archives":[]` |
-| **b** the work note | after a stop through the Kitchen, `page $K/boxes` as the launcher | the row has `"work":"clean"` or `"work":"not_pushed"`, as the home page has |
 
 ## Phase 24 — Kitchen: read a Box's agent sessions live (#263) ⚠️ not yet run
 
@@ -3886,116 +3840,45 @@ head -c 100 reply.jsonl > reply-start; tail -c +101 reply.jsonl > reply-rest   #
 | **24f** a stopped Box is not started by a reader | `sc stop $P/$BOX`, then `page $K/boxes/$BOX/sessions/$S` has `"state":"stopped"` and `"chunk":null`, and `poll 0` has `"state":"stopped"` and `"chunk":null`. Ten seconds later `sc ls --json $P` still shows the Box stopped. `sc start $P/$BOX` and 24b passes again (shared with 23d when both run) |
 | **24g** cleanup | `sc connect -q $P/$BOX -- "rm -rf $D"` |
 
-## Phase 21 — Kitchen: `sc connect <target>` from a terminal (#268) ⚠️ not yet run
+## Phase 25 — Kitchen: delete a Box and keep its archive (#265) ⚠️ not yet run
 
-Run after Phase 19, on the same Kitchen, with the same `K`, `ORG`, `P`.
-`R` is the Sandcastle remote `sc` uses (`sc remote list`). The runner needs no
-browser: `sc` prints the approval link and its code on stderr, and the
-simulated sign-in approves it by the code. Feature coverage without an
-install: `go test ./internal/cli -run 'ConnectTarget|LaunchTarget|KitchenSignOut|ConnectWithAMachine'`,
-`go test ./internal/authapp -run TenantsAPI`, and `mise run kitchen:test`
-(`tests/cli.rs`).
-
-With simulated GitHub the Box gets a simulated token and its launch fails in
-phase 4, as in 19d; steps 21c to 21f then check the failure message instead
-of a shell on the Box. With kitchen-mock the launch ends `done`.
+Run after Phase 19 (19a to 19f) on the same Kitchen, before 19i, with the
+Kitchen's queue worker and scheduler running. The Box `B=e2e-kitchen-kitchen-7`
+exists. `K`, `ORG`, `P`, `jar`, `page` are Phase 19's. Two more people sign in:
+`reader` can read `$ORG/kitchen`, `stranger` cannot. Feature coverage without an
+install: `mise run kitchen:test` (`tests/delete.rs`: only the launcher deletes,
+a tar that does not match leaves the Box, an interruption at each step
+converges, readers read and download, expiry removes file and record, the stop
+notes clean and not pushed) and `go test ./internal/incusx ./internal/cli -run
+'KitchenEnvironmentCarriesTheArchiveKeepTime|KitchenDeployTakesTheArchiveKeepTime'`.
 
 ```bash
-approve() {  # $1: the file sc writes its stderr to; approves the code it shows
-  until code=$(grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}' "$1" | tail -1); [ -n "$code" ]; do sleep 1; done
-  curl -sS -o /dev/null -w '%{http_code}\n' -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-kitchen \
-    -d read="$ORG/kitchen" -d issues="$ORG/kitchen#7" -d cli_code="$code" "$K/auth/simulate"
-}
-token_file=~/.config/sandcastle/$R/kitchen-token.json
+B=e2e-kitchen-kitchen-7
+for who in reader stranger; do
+  extra=$([ $who = reader ] && echo "-d read=$ORG/kitchen")
+  curl -sS -c $who.jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-$who $extra "$K/auth/simulate" >/dev/null
+done
+as() { local j=$1; shift; curl -sS -b $j -c $j -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Sec-Fetch-Site: same-origin' "$@"; }
 ```
 
 | Step | PASS criteria |
 |---|---|
-| **21a** the Auth App names the Kitchen | `curl -sS -H "Authorization: Bearer <auth_token from ~/.config/sandcastle/config.yml>" https://<auth hostname>/api/tenants` has `"kitchen":{"url":"$K","member":true}`. On an install without a Kitchen (before Phase 18) the answer has no `"kitchen"`, and `sc c $ORG/kitchen#7` exits 1 with `this install has no Kitchen` |
-| **21b** machine names unchanged | `sc c -q <a machine of the tenant> -- echo ok` prints `ok`, as before Phase 18. `sc c web/x` and `sc c 7` are Launch Targets; `sc c web` is not |
-| **21c** first run signs in | `sc c -q $ORG/kitchen#7 -- 'git -C ~/kitchen rev-parse --abbrev-ref HEAD' 2>err &`, then `approve err` prints `302` or `303`. `err` soon holds `Signed in to the Kitchen as e2e-kitchen.` and `Launching Box e2e-kitchen-kitchen-7.`, then the phases as `== N. name` lines. `stat -c %a $token_file` prints `600` |
-| **21d** launch and connect | With kitchen-mock: the job ends `done` and the command prints `issues/7`. With simulated GitHub: it exits 1 with `the launch of Box e2e-kitchen-kitchen-7 failed` and `$K/jobs/<id>` |
-| **21e** a second run connects at once | With kitchen-mock: the same command again prints `issues/7`, and its stderr has no `Sign in` and no `Launching` |
-| **21f** a new Box asks for GitHub access again | `sc c -q $ORG/kitchen -- true 2>err2 &` prints `needs your GitHub access once more` and a new code; `approve err2`. The launch starts with the same token: `$token_file` is unchanged |
-| **21g** a non-member is told why | As a Sandcastle user without Tenant Access to the Kitchen's Shared Tenant: `sc c $ORG/kitchen#7` exits 1, its message names Tenant Access and `$K/go?url=`, and it prints no approval link |
-| **21h** sign-out revokes | `old=$(jq -r .token $token_file); sc kitchen sign-out` prints `Signed out of the Kitchen at $K`; the file is gone; `curl -sS -o /dev/null -w '%{http_code}' -H "Accept: application/json" -H "Authorization: Bearer $old" -X POST -d '{"target":"x/y"}' $K/api/cli/launches` prints `401` |
-| **21i** a bare number in a clone | In a clone whose `origin` is `<GITHUB_URL>/$ORG/kitchen`, `sc c -q 7 -- true` asks the Kitchen for `$ORG/kitchen#7` (with kitchen-mock: connects at once after 21e) |
-| **21j** typed code, not a link | `curl -sS -X POST -H 'Accept: application/json' -d '{"name":"x"}' -H 'Content-Type: application/json' $K/api/cli/sign-ins` answers `"url":"$K/cli"` with no code in it. Signed in in a browser, `$K/cli` asks for the code; a wrong one is answered with the form again |
-| **21k** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes`, `sc delete $P/e2e-kitchen-kitchen --yes` |
+| **25a** a session on the Box | `sc connect -q $P/$B -- 'mkdir -p ~/.claude/projects/-e2e && printf "%s\n" "{\"type\":\"user\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{\"content\":\"e2e archive prompt\"}}" > ~/.claude/projects/-e2e/e2e-session.jsonl'` exits 0 |
+| **25b** stop notes the work | `as jar -X POST $K/boxes/$B/stop` prints `303 $K/jobs/<id>` (or `302`). Poll `page $K/jobs/<id>` until `"state":"done"`; its one phase `stop` ends in `Work: clean. Stopped.` or `Work: not pushed, or the Box did not say. Stopped.`. `sc ls --json $P` shows `$B` with `"state": "stopped"`. `page $K/` shows the Box's row with `"work":"clean"` or `"work":"not_pushed"` |
+| **25c** only the launcher deletes | `as reader.jar -X DELETE $K/boxes/$B` prints `403`, `as stranger.jar -X DELETE $K/boxes/$B` and `as stranger.jar -X POST $K/boxes/$B/stop` print `404`. `sc ls --json $P` still lists `$B` |
+| **25d** delete | `as jar -X DELETE $K/boxes/$B` prints `303 $K/jobs/<id>`. Poll the job page until it ends: `"kind":"delete"`, `"state":"done"`, six phases `machine` (it started the stopped Box), `pack`, `fetch`, `verify`, `keep`, `delete`, all `done` or `already`. `sc ls --json $P` no longer lists `$B` |
+| **25e** the archive is listed and read | `page $K/` has `"deleted":[{"id":<a>,…,"machine":"e2e-kitchen-kitchen-7"`. `page $K/archives/<a>` has `"component":"Archives/Show"` and a session `"id":"e2e-session"`. `page $K/archives/<a>/sessions/e2e-session` has `"component":"Archives/Session"` and `e2e archive prompt` |
+| **25f** download | `curl -sS -b jar -D h -o a.tar.zst $K/archives/<a>/download`: `h` has `content-type: application/zstd` and `content-disposition: attachment; filename="e2e-kitchen-kitchen-7-<UTC time>.tar.zst"`; `zstd -t a.tar.zst` passes and `tar --zstd -tf a.tar.zst` lists `.claude/projects/-e2e/e2e-session.jsonl` and `.t3/` |
+| **25g** readers and others | with `reader.jar`, 25e and 25f answer the same. With `stranger.jar`, `page $K/` has `"deleted":[]` and `/archives/<a>`, `/archives/<a>/download` and `/archives/<a>/sessions/e2e-session` answer `404` |
+| **25h** an interrupted delete finishes | launch a second Box (`launch 7` again recreates `$B` for issue 7, as in 19c), then `as jar -X DELETE $K/boxes/$B`, and while its job page shows phase `pack` or `fetch` running, `incus exec --project <services> kitchen -- systemctl restart kitchen-queue`. The job ends `done` (its log says it was interrupted and ran again), `sc ls --json $P` lists no `$B`, and `page $K/` lists a second archive for the Box. If the job had already ended before the restart, say so and repeat |
+| **25i** the keep time | the deploy's `/etc/kitchen/env` has `KITCHEN_ARCHIVE_DAYS="90"` (or what `--archive-days` gave), and `systemctl list-timers kitchen-scheduler.timer` shows the timer. Expiry itself is proven by the feature tests: the runner cannot move the Kitchen's clock |
 
-## Phase 21 — Kitchen: its own GitHub App (#277) ⚠️ not yet run
+Phase 19's 19i is not needed after 25d: the Box is gone.
 
-Needs kitchen-mock (`cmd/kitchen-mock`, `internal/e2e/kitchenmock/README.md`)
-in place of GitHub: nothing in this phase may reach the real GitHub, and no
-step needs a browser. The Kitchen is deployed **without** `--github-client-id`
-and **without** `--simulate-github-token`, with `GITHUB_URL` pointing at the
-mock (deploy has no flag for it; the runner adds the line to
-`/etc/kitchen/env` and restarts the units) and the mock's CA trusted on the
-Kitchen's Machine. `K` is the Kitchen's address, `M` the mock's, `ORG` the
-mock's organization, `KM` the Kitchen's Machine.
+## Phase 26 — Kitchen: Cleanup of idle Boxes, and Kitchen admins (#266) ⚠️ not yet run
 
-The same steps run without an install against a built binary:
-`scripts/kitchen-github-app-check.sh bin/kitchen <kitchen-mock binary>`.
-Feature coverage: `mise run kitchen:test` (`tests/github_app/`), and
-`go test ./internal/incusx ./internal/cli -run Kitchen`.
-
-```bash
-code() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
-to() { curl -sS -o /dev/null -w '%{redirect_url}' "$@"; }
-page() { curl -sS "$@" | sed 's/&quot;/"/g; s/&amp;/\&/g; s|\\/|/|g'; }
-```
-
-| Step | PASS criteria |
-|---|---|
-| **21a** deploy prints the link | `sc-adm kitchen deploy … -o json` (no client, no simulate token) has `githubAppSetupUrl` = `$K/setup/github-app?token=…`; the text output says `GitHub App: not set up yet`. Call it `LINK`. A second deploy prints a different link, and `code "$FIRST_LINK"` is then `403` |
-| **21b** a stranger cannot set up | `code $K/setup/github-app`, `code "$K/setup/github-app?token=guess"` and `code "$K/setup/github-app/callback?code=x&state=y"` each print `403`. `to $K/auth/github/redirect` prints `$K/` (no App yet), and `curl -sS $M/_mock/apps` is `[]` |
-| **21c** the link opens once | `to -c jar "$LINK"` prints `$K/setup/github-app` (no token in the address). `code "$LINK"` then prints `403` |
-| **21d** manifest to GitHub and back | `page -b jar -c jar $K/setup/github-app` has `"step":"offer"`, an `"action"` starting `$M/organizations/$ORG/settings/apps/new?state=` and a `"manifest"`. POST the manifest to the action (`curl --data-urlencode manifest@manifest.json "$ACTION"`): the redirect is `$K/setup/github-app/callback?code=…&state=…`. `code` of that address without the jar prints `403`; with `-b jar -c jar` it redirects to `$K/setup/github-app`, whose page now has `"step":"created"` |
-| **21e** what GitHub and the Kitchen hold | `curl -sS $M/_mock/apps` lists one App whose `webhook_url` is `$K/api/github/webhook`. On `KM`, `grep -ac` of the App's `client_secret`, `webhook_secret` and `BEGIN RSA PRIVATE KEY` in `/var/lib/kitchen/data/kitchen.sqlite*` and in `journalctl -u kitchen-web` each print `0`. `sc-adm kitchen deploy …` again prints **no** link and `Nothing changed.`; `code $K/setup/github-app` prints `403` |
-| **21f** sign-in with the stored App | `curl -sS -L -b jar2 -c jar2 -o /dev/null -w '%{url_effective}' $K/auth/github/redirect` ends at `$K/`, and `page -b jar2 $K/` names the mock's seed person. `$M/_mock/requests` shows `POST /login/oauth/access_token` with the stored App's `client_id` and a `code_verifier` |
-| **21g** status page | `page -b jar2 $K/admin/github-app` (the seed person is in `--admins`) has `"sign_in":"stored"`, one installation on `$ORG`, `"missing":[]`, and none of the App's secrets. Without a jar the address redirects to sign-in; with a signed-in non-admin it is `403` |
-| **21h** webhooks | `curl -sS -H 'content-type: application/json' -d '{"event":"issues","action":"closed","repository":"'$ORG'/widgets","number":1}' $M/_mock/webhooks` reports the Kitchen's status `200`; the same with `"badly_signed":true` reports `401`. With a Box for that issue (Phase 19 on this Kitchen), `page -b jar2 $K/` shows the Box with `"target_state":"closed"` after the first delivery and unchanged after the second |
-| **21i** the App's own token | On `KM`, `kitchen github-app:target-state $ORG/widgets 1` (run as the service user with the unit's environment, as deploy runs `migrate`) prints `closed <title>` after `POST $M/_mock/issue` closed it. `$M/_mock/requests` shows `POST /app/installations/<id>/access_tokens` by `app:<id>` answered `201`, with `repositories: ["widgets"]` and read-only `permissions`, and the issue read by `installation:<id>`, not by a person |
-| **21j** an upgrade keeps a client | On a second Kitchen (or after `sc-adm kitchen destroy`), deploy with `--simulate-github-token`, then deploy again with no sign-in flag: `Nothing changed.`, no link, `sc-adm kitchen status` still shows `GitHub: SIMULATED`. Deploy with `--own-github-app`: the status no longer says SIMULATED and a setup link is printed |
-
-Not covered here, and why: the real GitHub's manifest page and its "Create
-GitHub App" confirmation (the mock creates at once), an App name that is
-taken, and the `installation` webhooks (the mock sends none). Those need one
-manual run against a real organization.
-
-## Phase 21 — Kitchen: a summary of each deleted Box in the brain (#267) ⚠️ not yet run
-
-Runs with Phase 20 against `kitchen-mock` (`internal/e2e/kitchenmock`, branch
-`kitchen/mocks`) standing in for the model and the brain. `M` is the mock's
-plain-HTTP URL as the Kitchen's Machine reaches it. The mock's seed sets
-`"brain": {"token": "e2e-brain-token"}` and `"model": {"reply": "## Result\n\nThe agent did the e2e work.", "api_key": "e2e-model-key"}`.
-Never point these flags at a real brain or model provider. Feature coverage
-without an install: `mise run kitchen:test` (`tests/brain.rs`: the page and the
-repository's page are written and linked, token shapes, private addresses and
-the Kitchen's own secrets never leave the Kitchen, a failed attempt is
-recorded and tried again, the last one gives up and the archive says so, a cut
-model answer and a refused page are failures, a Box without a session needs no
-model, and without the settings no job is queued and no page shows a trace) and
-`go test ./internal/incusx ./internal/cli -run 'KitchenEnvironmentCarriesTheBrainSummaries|KitchenDeployTakesTheBrainSummaries|KitchenDeployWithoutBrainSettings'`.
-
-```bash
-printf e2e-brain-token > brain-token; printf e2e-model-key > model-key
-sc-adm kitchen deploy <Phase 18's flags> --brain-url "$M" --brain-token-file brain-token \
-  --summary-model-url "$M" --summary-model-key-file model-key --brain-page-url "$M/_mock/pages?slug="
-```
-
-| Step | PASS criteria |
-|---|---|
-| **21a** off without settings | Before the deploy above, on Phase 20's Kitchen without brain flags: 20d leaves `curl -sS $M/_mock/pages` and `curl -sS $M/_mock/model` empty, and `page $K/archives/<a>` has no `"brain"` key. The deploy's `/etc/kitchen/env` has `KITCHEN_BRAIN_URL=""` |
-| **21b** status keeps the secrets | after the deploy above, `sc-adm kitchen status` and `sc-adm kitchen status -o json` contain neither `e2e-brain-token` nor `e2e-model-key`. `/etc/kitchen/env` has `KITCHEN_BRAIN_URL="$M"` and `KITCHEN_SUMMARY_MODEL="claude-sonnet-5-5"`; `journalctl -u kitchen-web -u kitchen-queue` contains neither secret |
-| **21c** a deleted Box gets a page | launch a Box for issue 7 again (19c), write a session into it as in 20a with a prompt that holds `ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E` and `10.11.12.13`, and delete it (20d). Within a minute `curl -sS $M/_mock/model` lists one call with model `claude-sonnet-5-5` whose last user message holds `e2e archive prompt`, and `[secret]` and `[private address]` in place of the token and the address. `curl -sS $M/_mock/pages` lists `boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>` with `source_id` `sessions`, its content holds `## Result`, `record: "box-run"` and a link to `$K/archives/<a>`, and then `repos/<org>/kitchen`, whose table links `[[boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>]]`. Neither the model call nor a page holds the token or the address |
-| **21d** the archive links to the page | `page $K/archives/<a>` has `"brain":{"state":"written",…,"slug":"boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>"` and `"url":"$M/_mock/pages?slug=boxes/…"` |
-| **21e** a failure is retried and given up (slow, about 12 minutes) | redeploy with a brain token file that holds `wrong-token`, launch and delete the Box again. `page $K/archives/<new a>` soon shows `"brain":{"state":"pending"`, `"tries":1` and an `"error"` with `HTTP 401`, and no `"url"`. About a minute later `"tries":2`, about ten minutes after that `"state":"failed"` with `"tries":3`. `curl -sS "$M/_mock/requests?kind=brain"` shows three `initialize` calls answered `401`, and the error, the page and the journal never contain `wrong-token`. Redeploy with the right token afterwards |
-
-## Phase 21 — Kitchen: Cleanup of idle Boxes, and Kitchen admins (#266) ⚠️ not yet run
-
-Run after Phase 20 on the same Kitchen, with its queue worker and scheduler
-running. `K`, `ORG`, `P`, `page`, `launch`, `as` are Phase 19's and 20's.
+Run after Phase 25 on the same Kitchen, with its queue worker and scheduler
+running. `K`, `ORG`, `P`, `page`, `launch`, `as` are Phase 19's and 25's.
 `ADMIN` is a login named in the deploy's `--admins`. Feature coverage without an
 install: `mise run kitchen:test` (`tests/cleanup.rs`: the rules as a table under
 the framework's clock, report against act, the unpushed-work guard at the
@@ -4027,32 +3910,178 @@ launch 7   # Phase 19's launch: the Box exists and runs. Wait for its job to end
 
 | Step | PASS criteria |
 |---|---|
-| **21a** the deploy's settings, and a fresh Kitchen is off | `/etc/kitchen/env` on the Kitchen's Machine has `KITCHEN_CLEANUP="off"`, `KITCHEN_CLEANUP_IDLE_DAYS="0.00002"`, `KITCHEN_CLEANUP_STOPPED_DAYS="1"`, `KITCHEN_CLEANUP_CLOSED_DAYS="0.00002"`, `KITCHEN_CLEANUP_EVERY_HOURS="100000"`. `cleanup` has `"component":"Cleanup/Show"`, `"mode":"off"`, `"can_administer":true`, `"runs":[]` |
-| **21b** only a Kitchen admin changes it | with Phase 19's `jar` (not an admin): `page $K/cleanup` has `"can_administer":false`; `as jar -X PUT -d mode=act $K/cleanup/mode` and `as jar -X POST $K/cleanup/runs` print `403`; `cleanup` still has `"mode":"off"` |
-| **21c** report changes nothing | `mode report` prints `303`; `cleanup` has `"mode":"report"` and `"mode_set_by":"<ADMIN>"`. `sleep 3; run`. `cleanup` has a newest run with `"mode":"report"`, `"state":"checked"`, a note `"machine":"<B>","what":"would stop"`, and under `"boxes"` the row of `$B` with `"action":"stop","is_due":true`. `sc ls --json $P` still shows `$B` `running`, and `page $K/` shows no new job for it |
-| **21d** work that was not pushed is kept | `sc connect -q $P/$B -- 'git init -q ~/e2e-work && git -C ~/e2e-work -c user.name=e2e -c user.email=e2e@example.dev commit -q --allow-empty -m unpushed'`. `mode act; run`. The newest run has `"what":"stopped"` for `$B` with a `why` ending `it holds work that was not pushed, so it is kept`; `sc ls --json $P` shows `$B` `stopped`. Sign in again with the issue closed (`admin -d closed=$ORG/kitchen#7`), `sleep 3; run`: the run's summary is `1 Box: nothing to do.` (more Boxes: no note for `$B`), `sc ls` still lists `$B`, and its row has `"action":"keep","why":"it holds work that was not pushed"` |
-| **21e** a clean Box is stopped, then deleted once its issue is known closed | `launch 7` (wait for the job), then `sc connect -q $P/$B -- 'rm -rf ~/e2e-work'`. `admin; sleep 3; run`: `"what":"stopped"` with a `why` ending `its work is pushed`. `sleep 3; run` as the admin who sees the issue open: nothing for `$B`, its row has `"action":"delete"` and `"is_due":false` (the wait is a day). `admin -d closed=$ORG/kitchen#7; run`: `"what":"delete started"` with `its issue closed` in the `why`. Poll the job page it names until `"state":"done"`: six phases. `sc ls --json $P` no longer lists `$B`, and `page $K/` lists its archive |
-| **21f** the delete asks the Box again | `launch 7`, wait, `admin; sleep 3; run` (stopped, work pushed). Then outside the Kitchen: `sc start $P/$B`, the `git init … commit` of 21d, `sc stop $P/$B`. `admin -d closed=$ORG/kitchen#7; sleep 3; run`: `"what":"delete started"`. Its job ends `"state":"failed"` with `The Box holds work that was not pushed, so Cleanup did not delete it. It stays.`; `sc ls --json $P` lists `$B` `stopped`; `page $K/` lists no new archive for it |
-| **21f2** a queued delete obeys the mode, and a used Box waits again | `launch 7`, wait, `admin; sleep 3; run` (stopped, work pushed). Outside the Kitchen: `sc start $P/$B`, `sc connect -q $P/$B -- 'mkdir -p ~/.claude/projects/-e2e && echo "{}" > ~/.claude/projects/-e2e/later.jsonl'`, `sc stop $P/$B`. `admin -d closed=$ORG/kitchen#7; sleep 3; run`: `"what":"delete started"`; its job ends `"state":"failed"` with `Someone used the Box after it was stopped, so Cleanup did not delete it. It stays.`; `sc ls --json $P` lists `$B` `stopped` |
-| **21g** a Box that cannot be read is kept | `launch 7`, wait, then make its T3 port answer something that is not T3: `sc connect -q $P/$B -- 'systemctl --user stop t3 2>/dev/null; nohup python3 -m http.server 3773 >/dev/null 2>&1 &'`. `admin; sleep 3; run`: no note for `$B`, `sc ls` shows it `running`, and its row has `"action":"keep"` with a `why` starting `its activity could not be read` |
-| **21h** the scheduler runs it | deploy again with `--cleanup-every-hours 0.01` and the rest as above, `mode report`, and wait up to three minutes: `cleanup` shows a run with `"by":null`. `systemctl list-timers kitchen-scheduler.timer` on the Kitchen's Machine shows the timer |
-| **21i** back to normal | `mode off`; deploy again without the `--cleanup*` flags: `/etc/kitchen/env` has the defaults (`off`, `3`, `30`, `7`, `24`) and `cleanup` still has `"mode":"off"`, set by `$ADMIN`. `sc delete $P/$B --yes` |
+| **26a** the deploy's settings, and a fresh Kitchen is off | `/etc/kitchen/env` on the Kitchen's Machine has `KITCHEN_CLEANUP="off"`, `KITCHEN_CLEANUP_IDLE_DAYS="0.00002"`, `KITCHEN_CLEANUP_STOPPED_DAYS="1"`, `KITCHEN_CLEANUP_CLOSED_DAYS="0.00002"`, `KITCHEN_CLEANUP_EVERY_HOURS="100000"`. `cleanup` has `"component":"Cleanup/Show"`, `"mode":"off"`, `"can_administer":true`, `"runs":[]` |
+| **26b** only a Kitchen admin changes it | with Phase 19's `jar` (not an admin): `page $K/cleanup` has `"can_administer":false`; `as jar -X PUT -d mode=act $K/cleanup/mode` and `as jar -X POST $K/cleanup/runs` print `403`; `cleanup` still has `"mode":"off"` |
+| **26c** report changes nothing | `mode report` prints `303`; `cleanup` has `"mode":"report"` and `"mode_set_by":"<ADMIN>"`. `sleep 3; run`. `cleanup` has a newest run with `"mode":"report"`, `"state":"checked"`, a note `"machine":"<B>","what":"would stop"`, and under `"boxes"` the row of `$B` with `"action":"stop","is_due":true`. `sc ls --json $P` still shows `$B` `running`, and `page $K/` shows no new job for it |
+| **26d** work that was not pushed is kept | `sc connect -q $P/$B -- 'git init -q ~/e2e-work && git -C ~/e2e-work -c user.name=e2e -c user.email=e2e@example.dev commit -q --allow-empty -m unpushed'`. `mode act; run`. The newest run has `"what":"stopped"` for `$B` with a `why` ending `it holds work that was not pushed, so it is kept`; `sc ls --json $P` shows `$B` `stopped`. Sign in again with the issue closed (`admin -d closed=$ORG/kitchen#7`), `sleep 3; run`: the run's summary is `1 Box: nothing to do.` (more Boxes: no note for `$B`), `sc ls` still lists `$B`, and its row has `"action":"keep","why":"it holds work that was not pushed"` |
+| **26e** a clean Box is stopped, then deleted once its issue is known closed | `launch 7` (wait for the job), then `sc connect -q $P/$B -- 'rm -rf ~/e2e-work'`. `admin; sleep 3; run`: `"what":"stopped"` with a `why` ending `its work is pushed`. `sleep 3; run` as the admin who sees the issue open: nothing for `$B`, its row has `"action":"delete"` and `"is_due":false` (the wait is a day). `admin -d closed=$ORG/kitchen#7; run`: `"what":"delete started"` with `its issue closed` in the `why`. Poll the job page it names until `"state":"done"`: six phases. `sc ls --json $P` no longer lists `$B`, and `page $K/` lists its archive |
+| **26f** the delete asks the Box again | `launch 7`, wait, `admin; sleep 3; run` (stopped, work pushed). Then outside the Kitchen: `sc start $P/$B`, the `git init … commit` of 26d, `sc stop $P/$B`. `admin -d closed=$ORG/kitchen#7; sleep 3; run`: `"what":"delete started"`. Its job ends `"state":"failed"` with `The Box holds work that was not pushed, so Cleanup did not delete it. It stays.`; `sc ls --json $P` lists `$B` `stopped`; `page $K/` lists no new archive for it |
+| **26f2** a queued delete obeys the mode, and a used Box waits again | `launch 7`, wait, `admin; sleep 3; run` (stopped, work pushed). Outside the Kitchen: `sc start $P/$B`, `sc connect -q $P/$B -- 'mkdir -p ~/.claude/projects/-e2e && echo "{}" > ~/.claude/projects/-e2e/later.jsonl'`, `sc stop $P/$B`. `admin -d closed=$ORG/kitchen#7; sleep 3; run`: `"what":"delete started"`; its job ends `"state":"failed"` with `Someone used the Box after it was stopped, so Cleanup did not delete it. It stays.`; `sc ls --json $P` lists `$B` `stopped` |
+| **26g** a Box that cannot be read is kept | `launch 7`, wait, then make its T3 port answer something that is not T3: `sc connect -q $P/$B -- 'systemctl --user stop t3 2>/dev/null; nohup python3 -m http.server 3773 >/dev/null 2>&1 &'`. `admin; sleep 3; run`: no note for `$B`, `sc ls` shows it `running`, and its row has `"action":"keep"` with a `why` starting `its activity could not be read` |
+| **26h** the scheduler runs it | deploy again with `--cleanup-every-hours 0.01` and the rest as above, `mode report`, and wait up to three minutes: `cleanup` shows a run with `"by":null`. `systemctl list-timers kitchen-scheduler.timer` on the Kitchen's Machine shows the timer |
+| **26i** back to normal | `mode off`; deploy again without the `--cleanup*` flags: `/etc/kitchen/env` has the defaults (`off`, `3`, `30`, `7`, `24`) and `cleanup` still has `"mode":"off"`, set by `$ADMIN`. `sc delete $P/$B --yes` |
 
 Not covered by the runner: activity read from a real T3 (a simulated launch
 stops before T3 starts, so the runner's Boxes are measured by launch, pairing
 and transcripts, the `T3: down` path) and a real closed issue asked with a real
 token. Both are covered by the feature tests with fakes only.
 
-## Kitchen: what the slices share after the third integration (#263 with #265, #267, #262, #266 with #277) ⚠️ not yet run
+## Phase 27 — Kitchen: a Box has its own HTTPS hostname (#260) ⚠️ not yet run
 
-Continues Phases 20 to 24 and Cleanup's phase on the same Kitchen. **PASS:** every row.
+A Kitchen deployed with `--launch-domain` claims a Project Domain for its
+Launch Project, so every Box carries the Machine Public Hostname
+`<box>.<launch domain>`, served with the Launch Project's certificate. The Box's
+router (`images/box/README.md`, "The Box's HTTPS names") sends that name to T3
+and `<port>.<box>.<launch domain>` to ports 8000 to 8999. Feature coverage
+without an install: `go test ./internal/cli -run 'KitchenDeploy.*LaunchDomain|PublicHostnames'`,
+`mise run kitchen:test` (`tests/box_hostnames.rs`) and `images/boxtest/tools.sh`
+(the step `router`).
+
+27a runs on every Kitchen. 27b needs a Public DNS Zone and an operator login. 27c to 27g need the `pdz` credentials of Phase 12
+(`SANDCASTLE_E2E_CLOUDFLARE_TOKEN`, `SANDCASTLE_E2E_PUBLIC_DNS_ZONE`, an install
+deployed with the staging `--acme-directory`) and are scripted:
+`SANDCASTLE_E2E=1 KITCHEN_E2E_LAUNCH_DOMAIN=<domain> scripts/e2e-kitchen-hostnames.sh`.
+Without the credentials the script prints `SKIP:` and exits 0, never a failure.
+27f and 27g also need a Box whose Launch ended done (kitchen-mock, not simulated
+GitHub): pass `KITCHEN_E2E_T3=1`, else the script skips them. Staging
+certificates are not browser-trusted; the checks read the issuer, not trust.
+
+| Step | What the runner does | PASS criteria |
+|---|---|---|
+| **27a** no Project Domain | Phase 19 on a Kitchen deployed without `--launch-domain`, Launch Project without a domain | The launch is not refused. With kitchen-mock the job ends `done`, `page $K/jobs/<id>` has `"links":{…"hostname":null…}` and a `pairing_url` on `http://<private IP>:3773`, and the phase 5 lines hold `The Box has no public hostname: the Launch Project has no Project Domain.` A Box with a hostname whose router does not answer gets the same private links and the line `The Box has the hostname …, but its router does not answer` |
+| **27b** deploy claims the domain | `sc-adm kitchen deploy … --launch-domain kb-$RUN.$ZONE` as a logged-in member | exits 0, `Changed:` names `project domain kb-$RUN.$ZONE`, and the output ends with the line `Box hostnames: https://<box>.kb-$RUN.$ZONE, …`. `sc ls -l` at the tenant shows the Launch Project with that domain. The same deploy again prints `Nothing changed.` before that line. Without `sc login` the deploy with `--launch-domain` exits non-zero naming `sc login` and creates nothing |
+| **27c** the Box's name | launch issue 7 (Phase 19), then the script | `sc ls --json $P/e2e-kitchen-kitchen-7` has `publicHostnames` holding `e2e-kitchen-kitchen-7.kb-$RUN.$ZONE` |
+| **27d** DNS | the script | the name resolves at a public resolver to the Box's `privateIP` |
+| **27e** certificate | the script | the Box's Caddy serves a staging certificate with `DNS:*.kb-$RUN.$ZONE` for the name |
+| **27f** T3 | the script, `KITCHEN_E2E_T3=1`; then the runner reads the job page | The script: `https://<box>.kb-$RUN.$ZONE/` answers `200` from T3. The runner, not the script: the launcher's `page $K/jobs/<id>` has `links.pairing_url` starting `https://<box>.kb-$RUN.$ZONE/pair#` and `links.hostname` the name, and phase 4 holds `Router: T3 at the Box's HTTPS names` |
+| **27g** a port | the script, `KITCHEN_E2E_T3=1` | after `sc hostname add $P:<box> '*.<box>.kb-$RUN.$ZONE'` and its certificate is `installed`, `https://8766.<box>.kb-$RUN.$ZONE/` answers `200` from a server on the Box's port 8766, and `https://22.<box>.kb-$RUN.$ZONE/` answers `404` from the router. The script removes the name again |
+
+## Phase 28 — Kitchen: `sc connect <target>` from a terminal (#268) ⚠️ not yet run
+
+Run after Phase 19, on the same Kitchen, with the same `K`, `ORG`, `P`.
+`R` is the Sandcastle remote `sc` uses (`sc remote list`). The runner needs no
+browser: `sc` prints the approval link and its code on stderr, and the
+simulated sign-in approves it by the code. Feature coverage without an
+install: `go test ./internal/cli -run 'ConnectTarget|LaunchTarget|KitchenSignOut|ConnectWithAMachine'`,
+`go test ./internal/authapp -run TenantsAPI`, and `mise run kitchen:test`
+(`tests/cli.rs`).
+
+With simulated GitHub the Box gets a simulated token and its launch fails in
+phase 4, as in 19d; steps 28c to 28f then check the failure message instead
+of a shell on the Box. With kitchen-mock the launch ends `done`.
+
+```bash
+approve() {  # $1: the file sc writes its stderr to; approves the code it shows
+  until code=$(grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}' "$1" | tail -1); [ -n "$code" ]; do sleep 1; done
+  curl -sS -o /dev/null -w '%{http_code}\n' -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-kitchen \
+    -d read="$ORG/kitchen" -d issues="$ORG/kitchen#7" -d cli_code="$code" "$K/auth/simulate"
+}
+token_file=~/.config/sandcastle/$R/kitchen-token.json
+```
+
+| Step | PASS criteria |
+|---|---|
+| **28a** the Auth App names the Kitchen | `curl -sS -H "Authorization: Bearer <auth_token from ~/.config/sandcastle/config.yml>" https://<auth hostname>/api/tenants` has `"kitchen":{"url":"$K","member":true}`. On an install without a Kitchen (before Phase 18) the answer has no `"kitchen"`, and `sc c $ORG/kitchen#7` exits 1 with `this install has no Kitchen` |
+| **28b** machine names unchanged | `sc c -q <a machine of the tenant> -- echo ok` prints `ok`, as before Phase 18. `sc c web/x` and `sc c 7` are Launch Targets; `sc c web` is not |
+| **28c** first run signs in | `sc c -q $ORG/kitchen#7 -- 'git -C ~/kitchen rev-parse --abbrev-ref HEAD' 2>err &`, then `approve err` prints `302` or `303`. `err` soon holds `Signed in to the Kitchen as e2e-kitchen.` and `Launching Box e2e-kitchen-kitchen-7.`, then the phases as `== N. name` lines. `stat -c %a $token_file` prints `600` |
+| **28d** launch and connect | With kitchen-mock: the job ends `done` and the command prints `issues/7`. With simulated GitHub: it exits 1 with `the launch of Box e2e-kitchen-kitchen-7 failed` and `$K/jobs/<id>` |
+| **28e** a second run connects at once | With kitchen-mock: the same command again prints `issues/7`, and its stderr has no `Sign in` and no `Launching` |
+| **28f** a new Box asks for GitHub access again | `sc c -q $ORG/kitchen -- true 2>err2 &` prints `needs your GitHub access once more` and a new code; `approve err2`. The launch starts with the same token: `$token_file` is unchanged |
+| **28g** a non-member is told why | As a Sandcastle user without Tenant Access to the Kitchen's Shared Tenant: `sc c $ORG/kitchen#7` exits 1, its message names Tenant Access and `$K/go?url=`, and it prints no approval link |
+| **28h** sign-out revokes | `old=$(jq -r .token $token_file); sc kitchen sign-out` prints `Signed out of the Kitchen at $K`; the file is gone; `curl -sS -o /dev/null -w '%{http_code}' -H "Accept: application/json" -H "Authorization: Bearer $old" -X POST -d '{"target":"x/y"}' $K/api/cli/launches` prints `401` |
+| **28i** a bare number in a clone | In a clone whose `origin` is `<GITHUB_URL>/$ORG/kitchen`, `sc c -q 7 -- true` asks the Kitchen for `$ORG/kitchen#7` (with kitchen-mock: connects at once after 28e) |
+| **28j** typed code, not a link | `curl -sS -X POST -H 'Accept: application/json' -d '{"name":"x"}' -H 'Content-Type: application/json' $K/api/cli/sign-ins` answers `"url":"$K/cli"` with no code in it. Signed in in a browser, `$K/cli` asks for the code; a wrong one is answered with the form again |
+| **28k** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes`, `sc delete $P/e2e-kitchen-kitchen --yes` |
+
+## Phase 29 — Kitchen: a summary of each deleted Box in the brain (#267) ⚠️ not yet run
+
+Runs with Phase 25 against `kitchen-mock` (`internal/e2e/kitchenmock`, branch
+`kitchen/mocks`) standing in for the model and the brain. `M` is the mock's
+plain-HTTP URL as the Kitchen's Machine reaches it. The mock's seed sets
+`"brain": {"token": "e2e-brain-token"}` and `"model": {"reply": "## Result\n\nThe agent did the e2e work.", "api_key": "e2e-model-key"}`.
+Never point these flags at a real brain or model provider. Feature coverage
+without an install: `mise run kitchen:test` (`tests/brain.rs`: the page and the
+repository's page are written and linked, token shapes, private addresses and
+the Kitchen's own secrets never leave the Kitchen, a failed attempt is
+recorded and tried again, the last one gives up and the archive says so, a cut
+model answer and a refused page are failures, a Box without a session needs no
+model, and without the settings no job is queued and no page shows a trace) and
+`go test ./internal/incusx ./internal/cli -run 'KitchenEnvironmentCarriesTheBrainSummaries|KitchenDeployTakesTheBrainSummaries|KitchenDeployWithoutBrainSettings'`.
+
+```bash
+printf e2e-brain-token > brain-token; printf e2e-model-key > model-key
+sc-adm kitchen deploy <Phase 18's flags> --brain-url "$M" --brain-token-file brain-token \
+  --summary-model-url "$M" --summary-model-key-file model-key --brain-page-url "$M/_mock/pages?slug="
+```
+
+| Step | PASS criteria |
+|---|---|
+| **29a** off without settings | Before the deploy above, on Phase 25's Kitchen without brain flags: 25d leaves `curl -sS $M/_mock/pages` and `curl -sS $M/_mock/model` empty, and `page $K/archives/<a>` has no `"brain"` key. The deploy's `/etc/kitchen/env` has `KITCHEN_BRAIN_URL=""` |
+| **29b** status keeps the secrets | after the deploy above, `sc-adm kitchen status` and `sc-adm kitchen status -o json` contain neither `e2e-brain-token` nor `e2e-model-key`. `/etc/kitchen/env` has `KITCHEN_BRAIN_URL="$M"` and `KITCHEN_SUMMARY_MODEL="claude-sonnet-5-5"`; `journalctl -u kitchen-web -u kitchen-queue` contains neither secret |
+| **29c** a deleted Box gets a page | launch a Box for issue 7 again (19c), write a session into it as in 25a with a prompt that holds `ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E` and `10.11.12.13`, and delete it (25d). Within a minute `curl -sS $M/_mock/model` lists one call with model `claude-sonnet-5-5` whose last user message holds `e2e archive prompt`, and `[secret]` and `[private address]` in place of the token and the address. `curl -sS $M/_mock/pages` lists `boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>` with `source_id` `sessions`, its content holds `## Result`, `record: "box-run"` and a link to `$K/archives/<a>`, and then `repos/<org>/kitchen`, whose table links `[[boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>]]`. Neither the model call nor a page holds the token or the address |
+| **29d** the archive links to the page | `page $K/archives/<a>` has `"brain":{"state":"written",…,"slug":"boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>"` and `"url":"$M/_mock/pages?slug=boxes/…"` |
+| **29e** a failure is retried and given up (slow, about 12 minutes) | redeploy with a brain token file that holds `wrong-token`, launch and delete the Box again. `page $K/archives/<new a>` soon shows `"brain":{"state":"pending"`, `"tries":1` and an `"error"` with `HTTP 401`, and no `"url"`. About a minute later `"tries":2`, about ten minutes after that `"state":"failed"` with `"tries":3`. `curl -sS "$M/_mock/requests?kind=brain"` shows three `initialize` calls answered `401`, and the error, the page and the journal never contain `wrong-token`. Redeploy with the right token afterwards |
+
+## Phase 30 — Kitchen: its own GitHub App (#277) ⚠️ not yet run
+
+Needs kitchen-mock (`cmd/kitchen-mock`, `internal/e2e/kitchenmock/README.md`)
+in place of GitHub: nothing in this phase may reach the real GitHub, and no
+step needs a browser. The Kitchen is deployed **without** `--github-client-id`
+and **without** `--simulate-github-token`, with `GITHUB_URL` pointing at the
+mock (deploy has no flag for it; the runner adds the line to
+`/etc/kitchen/env` and restarts the units) and the mock's CA trusted on the
+Kitchen's Machine. `K` is the Kitchen's address, `M` the mock's, `ORG` the
+mock's organization, `KM` the Kitchen's Machine.
+
+The same steps run without an install against a built binary:
+`scripts/kitchen-github-app-check.sh bin/kitchen <kitchen-mock binary>`.
+Feature coverage: `mise run kitchen:test` (`tests/github_app/`), and
+`go test ./internal/incusx ./internal/cli -run Kitchen`.
+
+```bash
+code() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
+to() { curl -sS -o /dev/null -w '%{redirect_url}' "$@"; }
+page() { curl -sS "$@" | sed 's/&quot;/"/g; s/&amp;/\&/g; s|\\/|/|g'; }
+```
+
+| Step | PASS criteria |
+|---|---|
+| **30a** deploy prints the link | `sc-adm kitchen deploy … -o json` (no client, no simulate token) has `githubAppSetupUrl` = `$K/setup/github-app?token=…`; the text output says `GitHub App: not set up yet`. Call it `LINK`. A second deploy prints a different link, and `code "$FIRST_LINK"` is then `403` |
+| **30b** a stranger cannot set up | `code $K/setup/github-app`, `code "$K/setup/github-app?token=guess"` and `code "$K/setup/github-app/callback?code=x&state=y"` each print `403`. `to $K/auth/github/redirect` prints `$K/` (no App yet), and `curl -sS $M/_mock/apps` is `[]` |
+| **30c** the link opens once | `to -c jar "$LINK"` prints `$K/setup/github-app` (no token in the address). `code "$LINK"` then prints `403` |
+| **30d** manifest to GitHub and back | `page -b jar -c jar $K/setup/github-app` has `"step":"offer"`, an `"action"` starting `$M/organizations/$ORG/settings/apps/new?state=` and a `"manifest"`. POST the manifest to the action (`curl --data-urlencode manifest@manifest.json "$ACTION"`): the redirect is `$K/setup/github-app/callback?code=…&state=…`. `code` of that address without the jar prints `403`; with `-b jar -c jar` it redirects to `$K/setup/github-app`, whose page now has `"step":"created"` |
+| **30e** what GitHub and the Kitchen hold | `curl -sS $M/_mock/apps` lists one App whose `webhook_url` is `$K/api/github/webhook`. On `KM`, `grep -ac` of the App's `client_secret`, `webhook_secret` and `BEGIN RSA PRIVATE KEY` in `/var/lib/kitchen/data/kitchen.sqlite*` and in `journalctl -u kitchen-web` each print `0`. `sc-adm kitchen deploy …` again prints **no** link and `Nothing changed.`; `code $K/setup/github-app` prints `403` |
+| **30f** sign-in with the stored App | `curl -sS -L -b jar2 -c jar2 -o /dev/null -w '%{url_effective}' $K/auth/github/redirect` ends at `$K/`, and `page -b jar2 $K/` names the mock's seed person. `$M/_mock/requests` shows `POST /login/oauth/access_token` with the stored App's `client_id` and a `code_verifier` |
+| **30g** status page | `page -b jar2 $K/admin/github-app` (the seed person is in `--admins`) has `"sign_in":"stored"`, one installation on `$ORG`, `"missing":[]`, and none of the App's secrets. Without a jar the address redirects to sign-in; with a signed-in non-admin it is `403` |
+| **30h** webhooks | `curl -sS -H 'content-type: application/json' -d '{"event":"issues","action":"closed","repository":"'$ORG'/widgets","number":1}' $M/_mock/webhooks` reports the Kitchen's status `200`; the same with `"badly_signed":true` reports `401`. With a Box for that issue (Phase 19 on this Kitchen), `page -b jar2 $K/` shows the Box with `"target_state":"closed"` after the first delivery and unchanged after the second |
+| **30i** the App's own token | On `KM`, `kitchen github-app:target-state $ORG/widgets 1` (run as the service user with the unit's environment, as deploy runs `migrate`) prints `closed <title>` after `POST $M/_mock/issue` closed it. `$M/_mock/requests` shows `POST /app/installations/<id>/access_tokens` by `app:<id>` answered `201`, with `repositories: ["widgets"]` and read-only `permissions`, and the issue read by `installation:<id>`, not by a person |
+| **30j** an upgrade keeps a client | On a second Kitchen (or after `sc-adm kitchen destroy`), deploy with `--simulate-github-token`, then deploy again with no sign-in flag: `Nothing changed.`, no link, `sc-adm kitchen status` still shows `GitHub: SIMULATED`. Deploy with `--own-github-app`: the status no longer says SIMULATED and a setup link is printed |
+
+Not covered here, and why: the real GitHub's manifest page and its "Create
+GitHub App" confirmation (the mock creates at once), an App name that is
+taken, and the `installation` webhooks (the mock sends none). Those need one
+manual run against a real organization.
+
+## Phase 31 — Kitchen: the Box list carries the terminal, stop, delete and archives (#261 with #262 and #265) ⚠️ not yet run
+
+Run after Phase 25 (delete) on the same Kitchen. Feature coverage without an
+install: `mise run kitchen:test` (`tests/delete.rs`).
+
+| Step | Command | PASS |
+|---|---|---|
+| **31a** the Deleted view | `page "$K/boxes?view=deleted"` as the launcher and as the reader | `"component":"Boxes/Index"`, `"view":"deleted"`, and `"archives":[{"id":<a>,…,"machine":"e2e-kitchen-kitchen-7"`, the archive of 25e. As the stranger: `"archives":[]` |
+| **31b** the work note | after a stop through the Kitchen, `page $K/boxes` as the launcher | the row has `"work":"clean"` or `"work":"not_pushed"`, as the home page has |
+
+## Phase 32 — Kitchen: what the slices share after the third integration (#263 with #265, #267, #262, #266 with #277) ⚠️ not yet run
+
+Continues Phases 20 to 30 on the same Kitchen. **PASS:** every row.
 
 | Step | Do, and what must be observed |
 |---|---|
-| **W3a** an archived session is redacted | write a session as in 20a whose prompt holds `ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E` and `10.11.12.13`, delete the Box (20d). `page $K/archives/<a>/sessions/e2e-session` has `[secret]` and `[private address]` and neither value. The download of 20f still holds both: `zstd -dc a.tar.zst \| grep -c ghp_e2e` is not `0` |
-| **W3b** the launcher keeps their Box without read access | sign in as the launcher with `read=` naming another repository only (`curl -c jar … /auth/simulate -d login=$LAUNCHER -d read=$ORG/other`). `page $K/boxes/$B/terminal` has `"component":"Boxes/Terminal"` and `page $K/boxes/$B/sessions` has `"component":"Boxes/Sessions"`. A second person signed in the same way gets `404` on both |
-| **W3c** a scheduled Cleanup run learns a closed issue | on a Kitchen with its own GitHub App installed on `$ORG` (the App's phase) and Cleanup in `act` with `--cleanup-every-hours 0.01`: stop a clean Box as in 21e, close its issue on the mock GitHub, and wait for a run with `"by":null`. With `--cleanup-closed-days` over, that run has `"what":"delete started"` for `$B` with a `why` naming the closed issue. On a Kitchen without an App the same scheduled run leaves the Box (Cleanup's 21e) |
-| **W4a** a GitHub that fails hides other people's rows | against the mock GitHub, signed in as `bob`, with a Box of `alice` in a repository `bob` reads: make the mock answer `502` for `/repos/…`. `page $K/boxes?view=others` and `page $K/jobs` are `200`, hold no row of `alice`, and have `"github_error":"GitHub did not answer, so what other people launched in some repositories is not shown."`. `page $K/boxes` still lists `bob`'s own Boxes with `"github_error":null` |
-| **W4b** my Boxes need no GitHub token | with simulated GitHub, launch a Box (the launch takes the token out of the session), then `page $K/boxes` is `200` with the Box and is no redirect. `page $K/boxes?view=deleted` is `200` while every archive is the person's own |
-| **W4c** a later pairing link is on the Box's hostname | on a Box whose hostname answers (the hostname phase), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`. With `systemctl --user stop kitchen-router` on the Box the next link is `http://<private IP>:3773/pair#token=…` |
-| **W4d** Cleanup's delete keeps a Box it cannot read | stop a clean Box as in Cleanup's phase and let its wait pass. Before the run that deletes it, make its T3 port answer something that is not T3 at boot (`sc connect -q $P/$B -- 'systemctl --user disable --now t3 2>/dev/null; printf "[Unit]\n[Service]\nExecStart=python3 -m http.server 3773\n[Install]\nWantedBy=default.target\n" > ~/.config/systemd/user/not-t3.service; systemctl --user enable not-t3'`, then `sc stop`). The run has `"what":"delete started"`; the delete job ends `failed` with `The Box's activity could not be read, so Cleanup did not delete it`, its log has `its activity could not be read:`, `sc ls` shows `$B` `stopped`, and no archive was made |
+| **32a** an archived session is redacted | write a session as in 25a whose prompt holds `ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E` and `10.11.12.13`, delete the Box (25d). `page $K/archives/<a>/sessions/e2e-session` has `[secret]` and `[private address]` and neither value. The download of 25f still holds both: `zstd -dc a.tar.zst \| grep -c ghp_e2e` is not `0` |
+| **32b** the launcher keeps their Box without read access | sign in as the launcher with `read=` naming another repository only (`curl -c jar … /auth/simulate -d login=$LAUNCHER -d read=$ORG/other`). `page $K/boxes/$B/terminal` has `"component":"Boxes/Terminal"` and `page $K/boxes/$B/sessions` has `"component":"Boxes/Sessions"`. A second person signed in the same way gets `404` on both |
+| **32c** a scheduled Cleanup run learns a closed issue | on a Kitchen with its own GitHub App installed on `$ORG` (Phase 30) and Cleanup in `act` with `--cleanup-every-hours 0.01`: stop a clean Box as in 26e, close its issue on the mock GitHub, and wait for a run with `"by":null`. With `--cleanup-closed-days` over, that run has `"what":"delete started"` for `$B` with a `why` naming the closed issue. On a Kitchen without an App the same scheduled run leaves the Box (Cleanup's 26e) |
+| **32d** a GitHub that fails hides other people's rows | against the mock GitHub, signed in as `bob`, with a Box of `alice` in a repository `bob` reads: make the mock answer `502` for `/repos/…`. `page $K/boxes?view=others` and `page $K/jobs` are `200`, hold no row of `alice`, and have `"github_error":"GitHub did not answer, so what other people launched in some repositories is not shown."`. `page $K/boxes` still lists `bob`'s own Boxes with `"github_error":null` |
+| **32e** my Boxes need no GitHub token | with simulated GitHub, launch a Box (the launch takes the token out of the session), then `page $K/boxes` is `200` with the Box and is no redirect. `page $K/boxes?view=deleted` is `200` while every archive is the person's own |
+| **32f** a later pairing link is on the Box's hostname | on a Box whose hostname answers (Phase 27), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`. With `systemctl --user stop kitchen-router` on the Box the next link is `http://<private IP>:3773/pair#token=…` |
+| **32g** Cleanup's delete keeps a Box it cannot read | stop a clean Box as in Phase 26 and let its wait pass. Before the run that deletes it, make its T3 port answer something that is not T3 at boot (`sc connect -q $P/$B -- 'systemctl --user disable --now t3 2>/dev/null; printf "[Unit]\n[Service]\nExecStart=python3 -m http.server 3773\n[Install]\nWantedBy=default.target\n" > ~/.config/systemd/user/not-t3.service; systemctl --user enable not-t3'`, then `sc stop`). The run has `"what":"delete started"`; the delete job ends `failed` with `The Box's activity could not be read, so Cleanup did not delete it`, its log has `its activity could not be read:`, `sc ls` shows `$B` `stopped`, and no archive was made |

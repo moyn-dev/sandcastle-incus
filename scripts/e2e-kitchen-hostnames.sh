@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# e2e Phase 21: a Box's own HTTPS hostname (#260), against Let's Encrypt staging. The protocol is docs/e2e-sc2.md,
-# Phase 21. Run it after a Kitchen deployed with --launch-domain launched the Box $KITCHEN_E2E_BOX.
+# e2e Phase 27: a Box's own HTTPS hostname (#260), against Let's Encrypt staging. The protocol is docs/e2e-sc2.md,
+# Phase 27. Run it after a Kitchen deployed with --launch-domain launched the Box $KITCHEN_E2E_BOX.
 #
-#   21c  the Box carries its Machine Public Hostname <box>.<launch domain> in `sc ls --json`
-#   21d  public DNS answers the Box's private address for it
-#   21e  the Box's Caddy serves the Launch Project's staging certificate for it
-#   21f  T3 answers at https://<box>.<launch domain> (KITCHEN_E2E_T3=1: the Launch got past phase 4)
-#   21g  a port from 8000 to 8999 answers at https://<port>.<box>.<launch domain> once the Box has its wildcard
+#   27c  the Box carries its Machine Public Hostname <box>.<launch domain> in `sc ls --json`
+#   27d  public DNS answers the Box's private address for it
+#   27e  the Box's Caddy serves the Launch Project's staging certificate for it
+#   27f  T3 answers at https://<box>.<launch domain> (KITCHEN_E2E_T3=1: the Launch got past phase 4)
+#   27g  a port from 8000 to 8999 answers at https://<port>.<box>.<launch domain> once the Box has its wildcard
 #        name; another port is refused by the router (KITCHEN_E2E_T3=1)
 #
 # SKIPPED (exit 0, "SKIP:") without SANDCASTLE_E2E_CLOUDFLARE_TOKEN and SANDCASTLE_E2E_PUBLIC_DNS_ZONE, the gate of
@@ -22,11 +22,11 @@
 set -euo pipefail
 
 if [[ -z "${SANDCASTLE_E2E_CLOUDFLARE_TOKEN:-}" || -z "${SANDCASTLE_E2E_PUBLIC_DNS_ZONE:-}" ]]; then
-  echo "SKIP: e2e Phase 21 (a Box's HTTPS hostname) needs SANDCASTLE_E2E_CLOUDFLARE_TOKEN and SANDCASTLE_E2E_PUBLIC_DNS_ZONE"
+  echo "SKIP: e2e Phase 27 (a Box's HTTPS hostname) needs SANDCASTLE_E2E_CLOUDFLARE_TOKEN and SANDCASTLE_E2E_PUBLIC_DNS_ZONE"
   exit 0
 fi
 if [[ "${SANDCASTLE_E2E:-}" != "1" ]]; then
-  echo "SKIP: e2e Phase 21 (a Box's HTTPS hostname): zone and token present; set SANDCASTLE_E2E=1 to run it"
+  echo "SKIP: e2e Phase 27 (a Box's HTTPS hostname): zone and token present; set SANDCASTLE_E2E=1 to run it"
   exit 0
 fi
 [[ -n "${KITCHEN_E2E_LAUNCH_DOMAIN:-}" ]] || { echo "error: set KITCHEN_E2E_LAUNCH_DOMAIN to the --launch-domain of the Kitchen" >&2; exit 2; }
@@ -69,9 +69,9 @@ box_json() { sc ls "$PROJECT:$BOX" --json | jq -c --arg m "$BOX" '.machines[] | 
 served_cert() { openssl s_client -connect "$2:443" -servername "$1" </dev/null 2>/dev/null | openssl x509 -noout -issuer -ext subjectAltName 2>/dev/null; }
 https_code() { curl -sk -o /dev/null -w '%{http_code}' -m 10 --resolve "$1:443:$IP" "https://$1/" || true; }
 
-echo "Phase 21: the Box $PROJECT:$BOX at https://$HOST (Let's Encrypt staging)"
+echo "Phase 27: the Box $PROJECT:$BOX at https://$HOST (Let's Encrypt staging)"
 
-step "21c the Box carries its hostname"
+step "27c the Box carries its hostname"
 record="$(box_json)"
 [[ -n "$record" ]] || fail "sc ls lists no $BOX in $PROJECT"
 IP="$(jq -r '.privateIP // empty' <<<"$record")"
@@ -79,27 +79,27 @@ IP="$(jq -r '.privateIP // empty' <<<"$record")"
 jq -e --arg h "$HOST" '.publicHostnames | index($h)' <<<"$record" >/dev/null || fail "$BOX does not carry $HOST: $record"
 pass "$BOX carries $HOST, private address $IP"
 
-step "21d public DNS"
+step "27d public DNS"
 wait_for "$DNS_TIMEOUT" "an A record $HOST -> $IP at $RESOLVER" bash -c "[[ \"\$(dig +short A '$HOST' '@$RESOLVER')\" == '$IP' ]]"
 pass "$HOST resolves to $IP"
 
-step "21e the Launch Project's certificate"
+step "27e the Launch Project's certificate"
 project_cert() { served_cert "$HOST" "$IP" | grep -q "DNS:\*\.$DOMAIN"; }
 wait_for "$CERT_TIMEOUT" "the certificate for *.$DOMAIN on $HOST" project_cert
 served_cert "$HOST" "$IP" | grep -q STAGING || fail "the certificate for $HOST is not from Let's Encrypt staging"
 pass "$HOST is served with the staging certificate for *.$DOMAIN"
 
 if [[ "${KITCHEN_E2E_T3:-}" != "1" ]]; then
-  echo "SKIP: 21f and 21g need a Box whose Launch ended done (KITCHEN_E2E_T3=1); with simulated GitHub it stops in phase 4"
+  echo "SKIP: 27f and 27g need a Box whose Launch ended done (KITCHEN_E2E_T3=1); with simulated GitHub it stops in phase 4"
   exit 0
 fi
 
-step "21f T3 at the Box's hostname"
+step "27f T3 at the Box's hostname"
 code="$(https_code "$HOST")"
 [[ "$code" == 200 ]] || fail "https://$HOST answered $code, not T3's 200"
 pass "T3 answers at https://$HOST"
 
-step "21g a port under the Box's wildcard name"
+step "27g a port under the Box's wildcard name"
 cleanup() {
   sc hostname remove "$PROJECT:$BOX" "$WILDCARD" >/dev/null 2>&1 || true
   sc connect -q "$PROJECT:$BOX" -- 'pkill -f "http.server 8766" || true' >/dev/null 2>&1 || true
