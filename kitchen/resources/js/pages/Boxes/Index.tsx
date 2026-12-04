@@ -3,6 +3,7 @@ import { Form, Link } from '@inertiajs/react';
 import BoxButtons from '@/components/BoxButtons';
 import DeletedArchives from '@/components/DeletedArchives';
 import JobStateTag from '@/components/JobStateTag';
+import SessionsLink from '@/components/SessionsLink';
 import TerminalLink from '@/components/TerminalLink';
 import When from '@/components/When';
 import AppLayout from '@/layouts/AppLayout';
@@ -76,6 +77,7 @@ function BoxActions({ box }: { box: ListedBox }) {
             {box.state === 'running' && (
                 <div className="-ml-2">
                     <TerminalLink machine={box.machine} />
+                    <SessionsLink machine={box.machine} />
                 </div>
             )}
             {box.herdr_link && <a href={box.herdr_link}>Add to herdr</a>}

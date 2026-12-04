@@ -2,8 +2,8 @@ use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_stops, boxes, fallback,
-    github_sign_in, go, herdr_add, home, job_list, job_states, jobs, launch, pull_launch, repository_launch,
+    archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_stops, boxes,
+    fallback, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, launch, pull_launch, repository_launch,
     repository_secrets, sign_out, simulated_sign_in,
 };
 use crate::http::handlers::{terminal, terminal_socket};
@@ -39,6 +39,14 @@ pub fn routes(route: &mut Router) {
     route.get("/jobs", job_list::index);
     route.get("/jobs/{job}/state", job_states::show);
     route.get("/herdr-add", herdr_add::show);
+
+    // GitHub, `sc ls` and `sc connect` each have their own limit, which together exceed 30 seconds.
+    route
+        .get("/boxes/{machine}/sessions", box_sessions::index)
+        .middleware(Timeout::after(75.seconds()));
+    route
+        .get("/boxes/{machine}/sessions/{session}", box_sessions::show)
+        .middleware(Timeout::after(75.seconds()));
 
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);

@@ -4,6 +4,7 @@ import BoxButtons from '@/components/BoxButtons';
 import DeletedArchives from '@/components/DeletedArchives';
 import GoForm from '@/components/GoForm';
 import JobStateTag from '@/components/JobStateTag';
+import SessionsLink from '@/components/SessionsLink';
 import TerminalLink from '@/components/TerminalLink';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary, JobSummary, Target, Work } from '@/types/boxes';
@@ -76,6 +77,7 @@ function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; o
                                 <td>
                                     {STATE_WORDS[box.state]}
                                     {box.state === 'running' && <TerminalLink machine={box.machine} />}
+                                    {box.state === 'running' && <SessionsLink machine={box.machine} />}
                                 </td>
                                 <td>
                                     {box.job ? (

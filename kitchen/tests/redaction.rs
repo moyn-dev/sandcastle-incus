@@ -1,0 +1,342 @@
+//! What a transcript must never show a browser: one case for each shape `redact` knows, and the
+//! text around it that must survive.
+
+use app::actions::redact::{self, redact};
+use app::actions::sessions::follow;
+use app::actions::transcript::EntryKind;
+
+/// `(what, input, expected)`. Each secret in an input must be gone from the output.
+const CASES: &[(&str, &str, &str)] = &[
+    (
+        "GitHub personal token",
+        "push with ghp_0123456789abcdefghijABCDEFGHIJ0123 now",
+        "push with [secret] now",
+    ),
+    (
+        "GitHub user-to-server token",
+        "GH_TOKEN is ghu_ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210",
+        "GH_TOKEN is [secret]",
+    ),
+    (
+        "GitHub refresh token",
+        "ghr_1111111111222222222233333333334444444444 renewed",
+        "[secret] renewed",
+    ),
+    (
+        "GitHub fine-grained token",
+        "github_pat_11AAAAAAA0abcdefghij_klmnopqrstuvwxyz0123456789",
+        "[secret]",
+    ),
+    (
+        "Anthropic key",
+        "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz012345-AAAA",
+        "key [secret]",
+    ),
+    (
+        "OpenAI project key",
+        "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789",
+        "[secret]",
+    ),
+    ("Google key", "AIzaSyA-abcdefghijklmnopqrstuvwxyz012345", "[secret]"),
+    (
+        "bearer header",
+        "curl -H 'Authorization: Bearer abc.def-ghi_jkl~mno+pqr/stu=' https://x",
+        "curl -H 'Authorization: Bearer [secret]' https://x",
+    ),
+    (
+        "basic header",
+        "Authorization: Basic dXNlcjpwYXNzd29yZDEyMzQ1Ng==",
+        "Authorization: Basic [secret]",
+    ),
+    (
+        "Kitchen pairing link in the browser",
+        "Pairing URL: http://0.0.0.0:3773/pair#token=pA1r-iNg_t0ken",
+        "Pairing URL: http://0.0.0.0:3773/pair#token=[secret]",
+    ),
+    (
+        "Kitchen pairing link for the app",
+        "App link: t3code://pair?token=pA1r-iNg_t0ken&host=x",
+        "App link: t3code://pair?token=[secret]&host=x",
+    ),
+    (
+        "Kitchen refresh value in the Box's file",
+        "GH_REFRESH_TOKEN=simulated_refresh_token",
+        "GH_REFRESH_TOKEN=[secret]",
+    ),
+    (
+        "Kitchen refresh value in its answer",
+        "access_token=abcdef123456\nrefresh_token=zyxwvu987654\nexpires_at=1700000000",
+        "access_token=[secret]\nrefresh_token=[secret]\nexpires_at=1700000000",
+    ),
+    (
+        "secret in JSON",
+        r#"{"client_secret": "s3cr3t-value", "max_tokens": 4096}"#,
+        r#"{"client_secret": "[secret]", "max_tokens": 4096}"#,
+    ),
+    (
+        "Kitchen encrypted value",
+        "payload eyJpdiI6IkFBQUFBQUFBQUFBQUFBQUEiLCJ2YWx1ZSI6IkJCQkIifQ== done",
+        "payload [secret] done",
+    ),
+    (
+        "Laravel key",
+        "APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "APP_KEY=[secret]",
+    ),
+    (
+        "private key block",
+        "before\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----\nafter",
+        "before\n[private key]\nafter",
+    ),
+    (
+        "private key block cut off",
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA",
+        "[private key]",
+    ),
+    (
+        "private address 10/8",
+        "ssh dev@10.20.30.40 -p 22",
+        "ssh dev@[private address] -p 22",
+    ),
+    (
+        "private address 172.16/12",
+        "gateway 172.31.255.1, not 172.32.0.1",
+        "gateway [private address], not 172.32.0.1",
+    ),
+    (
+        "private address 192.168/16",
+        "http://192.168.1.7:3773/",
+        "http://[private address]:3773/",
+    ),
+    (
+        "Tailscale address",
+        "tailnet 100.101.102.103 and public 100.200.1.1",
+        "tailnet [private address] and public 100.200.1.1",
+    ),
+    (
+        "link-local address",
+        "169.254.169.254 metadata",
+        "[private address] metadata",
+    ),
+    (
+        "Tailscale IPv6 address",
+        "fd7a:115c:a1e0::1234 answered",
+        "[private address] answered",
+    ),
+    (
+        "public addresses and versions stay",
+        "8.8.8.8 and v10.2.3 and 1.10.0.5",
+        "8.8.8.8 and v10.2.3 and 1.10.0.5",
+    ),
+    (
+        "token after an escaped newline in a raw line",
+        r"output\nsk-proj-abcdefghijklmnopqrstuvwxyz0123456789 and\t10.1.2.3",
+        r"output\n[secret] and\t[private address]",
+    ),
+    (
+        "Tailscale auth key",
+        "TS_AUTHKEY=tskey-auth-kAbCdEf1CNTRL-0123456789abcdefghij",
+        "TS_AUTHKEY=[secret]",
+    ),
+    (
+        "token flag with a space",
+        "sc-adm install --cloudflare-token Abcdefghij0123456789abcdefghij0123456789",
+        "sc-adm install --cloudflare-token [secret]",
+    ),
+    (
+        "password in a URL",
+        "DATABASE_URL=postgres://app:S3cretPassw0rd@db.internal/app",
+        "DATABASE_URL=postgres://app:[secret]@db.internal/app",
+    ),
+    (
+        "curl user and password",
+        "curl -u admin:hunter2hunter2 https://x",
+        "curl -u admin:[secret] https://x",
+    ),
+    ("API key header", "X-Api-Key: abcdef0123456789", "X-Api-Key: [secret]"),
+    (
+        "token authorization header",
+        "Authorization: token opaque0123456789",
+        "Authorization: token [secret]",
+    ),
+    (
+        "cookie header",
+        "Cookie: laravel_session=abc123; XSRF-TOKEN=def",
+        "Cookie: [secret]",
+    ),
+    (
+        "GitLab and npm tokens",
+        "glpat-0123456789abcdefghij npm_0123456789abcdefghijklmnopqrstuv",
+        "[secret] [secret]",
+    ),
+    (
+        "quoted password with spaces",
+        r#"PASSWORD='p@ss word 1234' and "password": "correct horse battery staple""#,
+        r#"PASSWORD='[secret]' and "password": "[secret]""#,
+    ),
+    (
+        "Anthropic key glued to a word",
+        "KEY_sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+        "KEY_[secret]",
+    ),
+    (
+        "percent-encoded pairing link",
+        "next=%2Fpair%23token%3DpA1r-iNg_t0ken",
+        "next=%2Fpair%23token%3D[secret]",
+    ),
+    (
+        "private address in a host name and a tailnet name",
+        "ip-10-0-0-5.ec2.internal and box.tail1234.ts.net",
+        "[private address].ec2.internal and [private address]",
+    ),
+    (
+        "code stays",
+        "Token::new(value); token: string; password: String, a basic src/components/Foo.tsx change",
+        "Token::new(value); token: string; password: String, a basic src/components/Foo.tsx change",
+    ),
+    (
+        "prose stays",
+        "The token budget was 4096 tokens; a password reset is needed.",
+        "The token budget was 4096 tokens; a password reset is needed.",
+    ),
+];
+
+#[test]
+fn every_shape_is_redacted_and_the_text_around_it_stays() {
+    for (what, input, expected) in CASES {
+        assert_eq!(redact(input), *expected, "{what}");
+    }
+}
+
+#[test]
+fn a_token_the_transcript_clips_is_still_redacted() {
+    // The parser clips a tool result at 4000 characters. A token cut there has lost its shape,
+    // so the line is redacted before it is parsed.
+    let token = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
+    let text = format!("{}{token}", "x".repeat(3990));
+    let line = serde_json::json!({
+        "type": "user",
+        "timestamp": "2026-12-04T10:00:00Z",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": text }] },
+    })
+    .to_string();
+
+    let entries = redact::entries(&line);
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].text.contains("ghp_0123"), "{}", entries[0].text);
+}
+
+#[test]
+fn a_token_escaped_in_json_is_redacted_once_decoded() {
+    let line = r#"{"type":"assistant","timestamp":"2026-12-04T10:00:00Z","message":{"content":"set GH_TOKEN=\"abcdefghij0123\" and ghp_0123456789abcdefghijABCDEFGHIJ0123"}}"#;
+
+    let entries = redact::entries(line);
+    assert_eq!(entries[0].kind, EntryKind::Reply);
+    assert_eq!(entries[0].text, r#"set GH_TOKEN="[secret]" and [secret]"#);
+}
+
+#[test]
+fn a_token_split_across_two_reads_is_shown_only_whole_and_redacted() {
+    let token = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz012345";
+    let line = format!(
+        "{}\n",
+        serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-12-04T10:00:00Z",
+            "message": { "content": format!("the key is {token}") },
+        })
+    );
+    let cut = line.find("abcdefghij").unwrap();
+
+    let first = follow(&line.as_bytes()[..cut], 0, true, false);
+    assert!(first.entries.is_empty());
+    assert_eq!(first.to, 0, "an unfinished record waits");
+
+    let second = follow(line.as_bytes(), first.to, true, false);
+    assert_eq!(second.entries.len(), 1);
+    assert_eq!(second.entries[0].text, "the key is [secret]");
+    assert_eq!(second.to, line.len() as u64);
+}
+
+#[test]
+fn a_read_that_starts_inside_a_record_shows_nothing_of_it() {
+    let half = r#"y","message":{"content":"ghp_0123456789abcdefghijABCDEFGHIJ0123"}}"#;
+    let whole = r#"{"type":"user","timestamp":"t","message":{"content":"hello"}}"#;
+    let bytes = format!("{half}\n{whole}\n");
+
+    let followed = follow(bytes.as_bytes(), 100, false, false);
+    assert_eq!(followed.entries.len(), 1);
+    assert_eq!(followed.entries[0].text, "hello");
+    assert_eq!(followed.to, 100 + bytes.len() as u64);
+}
+
+#[test]
+fn a_record_longer_than_a_read_is_passed_over() {
+    let long = format!("{{\"type\":\"user\",\"message\":{{\"content\":\"{}", "a".repeat(100));
+
+    let first = follow(long.as_bytes(), 0, true, true);
+    assert!(first.entries.is_empty());
+    assert_eq!(first.passed_over, 1);
+    assert_eq!(first.to, long.len() as u64, "the next read goes on past it");
+
+    let rest = "aaaa\"}}\n{\"type\":\"user\",\"message\":{\"content\":\"next\"}}\n";
+    let second = follow(rest.as_bytes(), first.to, false, false);
+    assert_eq!(second.entries.len(), 1);
+    assert_eq!(second.entries[0].text, "next");
+}
+
+#[test]
+fn a_tool_input_shown_as_json_is_redacted() {
+    let line = serde_json::json!({
+        "type": "assistant",
+        "timestamp": "2026-12-04T10:00:00Z",
+        "message": { "content": [{ "type": "tool_use", "id": "t1", "name": "TodoWrite", "input": {
+            "todos": [{ "content": "rotate\nsk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 on\t100.64.0.7" }],
+        } }] },
+    })
+    .to_string();
+
+    let entries = redact::entries(&line);
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].text.contains("sk-ant"), "{}", entries[0].text);
+    assert!(!entries[0].text.contains("100.64"), "{}", entries[0].text);
+}
+
+#[test]
+fn a_token_at_the_clip_after_a_newline_is_still_redacted() {
+    let text = format!("{}\nsk-proj-abcdefghijklmnopqrstuvwxyz0123456789", "x".repeat(3988));
+    let line = serde_json::json!({
+        "type": "user",
+        "timestamp": "2026-12-04T10:00:00Z",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": text }] },
+    })
+    .to_string();
+
+    let entries = redact::entries(&line);
+    assert!(!entries[0].text.contains("sk-pro"), "{}", entries[0].text);
+}
+
+#[test]
+fn a_record_is_not_lost_to_redaction() {
+    let lines = [
+        r#"{"type":"assistant","timestamp":"t","message":{"content":"grep '-----BEGIN RSA PRIVATE KEY-----' -r ."}}"#,
+        r#"{"type":"assistant","timestamp":"t","token":12345678,"message":{"content":"still here"}}"#,
+    ];
+    for line in lines {
+        assert_eq!(redact::entries(line).len(), 1, "{line}");
+    }
+}
+
+#[test]
+fn a_record_after_a_passed_over_one_gets_its_own_read() {
+    // The tail of a record passed over, its end, then the start of a record shorter than a read.
+    let bytes = format!(
+        "{}\n{{\"type\":\"user\",\"message\":{{\"content\":\"{}",
+        "a".repeat(50),
+        "b".repeat(100)
+    );
+
+    let followed = follow(bytes.as_bytes(), 1000, false, true);
+    assert_eq!(followed.passed_over, 0);
+    assert_eq!(followed.to, 1051, "the next read starts at the next record");
+}
