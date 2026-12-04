@@ -24,26 +24,37 @@ const KEPT = 3000;
 
 interface Followed {
     entries: TranscriptEntry[];
-    /** Where the next read goes on from. */
-    offset: number;
+    /** Where the next read goes on from; `null` until a read has come, so the first one reads the end. */
+    offset: number | null;
     /** Where the shown transcript starts in the file. */
     start: number;
     passedOver: number;
     dropped: number;
+    /** The file got shorter than what was read, so the page started over. */
+    shrank: boolean;
 }
 
 function followed(chunk: Chunk | null): Followed {
     return {
         entries: chunk?.entries ?? [],
-        offset: chunk?.to ?? 0,
+        offset: chunk?.to ?? null,
         start: chunk?.from ?? 0,
         passedOver: chunk?.passed_over ?? 0,
         dropped: 0,
+        shrank: false,
     };
 }
 
-/** Adds a read to what is shown, if it goes on from where the last one ended. */
+/** Adds a read to what is shown when it goes on from where the last one ended. The Kitchen moves
+ * an offset past the end of the file back to the end, so a read from before the offset means the
+ * file got shorter: the page starts over from that read. */
 function append(shown: Followed, chunk: Chunk): Followed {
+    if (shown.offset === null) {
+        return followed(chunk);
+    }
+    if (chunk.from < shown.offset) {
+        return { ...followed(chunk), shrank: true };
+    }
     if (chunk.from !== shown.offset) {
         return shown;
     }
@@ -56,6 +67,7 @@ function append(shown: Followed, chunk: Chunk): Followed {
         start: shown.start,
         passedOver: shown.passedOver + chunk.passed_over,
         dropped: shown.dropped + dropped,
+        shrank: shown.shrank,
     };
 }
 
@@ -85,7 +97,8 @@ export default function Session({ machine, target, state, session, chunk, error 
         }
     }, [shown.entries.length]);
 
-    const live = state === 'running';
+    // Sandcastle may not have answered this once; the next poll asks again.
+    const live = state === 'running' || state === 'unknown';
     useEffect(() => {
         if (!live) {
             return;
@@ -96,7 +109,7 @@ export default function Session({ machine, target, state, session, chunk, error 
             timer = window.setTimeout(() => {
                 router.reload({
                     only: ['state', 'chunk', 'error'],
-                    data: { from: offset.current },
+                    data: offset.current === null ? {} : { from: offset.current },
                     preserveUrl: true,
                     onFinish: () => {
                         if (!left) {
@@ -124,6 +137,9 @@ export default function Session({ machine, target, state, session, chunk, error 
             </p>
             {state !== 'running' && <p role="alert">{WHY_NOT_RUNNING[state]}</p>}
             {error && <p role="alert">{error} The page keeps trying.</p>}
+            {shown.shrank && (
+                <p className="text-muted">The session&rsquo;s file got shorter. The page follows it from there.</p>
+            )}
             {(shown.start > 0 || shown.dropped > 0) && (
                 <p className="text-muted">
                     The start of this session is not shown.{' '}

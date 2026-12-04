@@ -20,6 +20,9 @@ use crate::actions::transcript::{self, Entry, Session};
 pub const SESSIONS: usize = 200;
 /// The most bytes of a transcript one read takes. A record longer than this is passed over.
 pub const READ_BYTES: u64 = 512 * 1024;
+/// The most characters of one entry a page shows. The parser clips tool calls and results; a
+/// prompt, reply or thinking is clipped here, after redaction.
+pub const ENTRY_CHARS: usize = 20_000;
 /// The most bytes of a listing the Kitchen reads.
 const LISTING_BYTES: usize = 256 * 1024;
 
@@ -229,9 +232,15 @@ pub fn follow(bytes: &[u8], from: u64, at_line_start: bool, full: bool) -> Follo
     followed.entries = String::from_utf8_lossy(&rest[..end])
         .lines()
         .flat_map(redact::entries)
+        .map(|entry| Entry {
+            text: clip(entry.text),
+            ..entry
+        })
         .collect();
     followed.to = from + (start + end) as u64;
-    if end == 0 && full && !rest.is_empty() {
+    // Only a record that had the whole read to itself is too long. One that starts after the end
+    // of another gets its own read next.
+    if end == 0 && start == 0 && full && !rest.is_empty() {
         followed.passed_over = 1;
         followed.to = from + bytes.len() as u64;
     }
@@ -239,12 +248,19 @@ pub fn follow(bytes: &[u8], from: u64, at_line_start: bool, full: bool) -> Follo
     followed
 }
 
+fn clip(text: String) -> String {
+    match text.char_indices().nth(ENTRY_CHARS) {
+        Some((at, _)) => format!("{}\n... {} more characters", &text[..at], text[at..].chars().count()),
+        None => text,
+    }
+}
+
 /// Runs `command` on the Box and keeps at most `limit` bytes of what it prints; a Box that
 /// prints more is cut off. Its exit code is `None` when it was cut off or killed.
 async fn on_box(name: &BoxName, command: &str, limit: usize) -> Result<(Option<i32>, Vec<u8>), BoxSilent> {
     let silent = |_| BoxSilent("The Kitchen could not run `sc`.".to_owned());
     let process = sc::connect(name, command).map_err(|error| BoxSilent(error.to_string()))?;
-    let mut running = process.timeout(30.seconds()).quietly().start().map_err(silent)?;
+    let mut running = process.timeout(20.seconds()).quietly().start().map_err(silent)?;
 
     let mut output = Vec::new();
     {

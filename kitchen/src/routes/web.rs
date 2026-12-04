@@ -20,8 +20,13 @@ pub fn routes(route: &mut Router) {
         .get("/boxes/{machine}/terminal/socket", terminal_socket::show)
         .middleware(Timeout::none());
 
-    route.get("/boxes/{machine}/sessions", box_sessions::index);
-    route.get("/boxes/{machine}/sessions/{session}", box_sessions::show);
+    // GitHub, `sc ls` and `sc connect` each have their own limit, which together exceed 30 seconds.
+    route
+        .get("/boxes/{machine}/sessions", box_sessions::index)
+        .middleware(Timeout::after(75.seconds()));
+    route
+        .get("/boxes/{machine}/sessions/{session}", box_sessions::show)
+        .middleware(Timeout::after(75.seconds()));
 
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);

@@ -38,5 +38,5 @@ export type BoxState = 'running' | 'stopped' | 'absent' | 'unknown';
 export const WHY_NOT_RUNNING: Record<Exclude<BoxState, 'running'>, string> = {
     stopped: 'The Box is stopped. Its sessions are read from a running Box.',
     absent: 'The Box is not on Sandcastle.',
-    unknown: 'Sandcastle did not answer, so the Kitchen cannot tell whether the Box runs. Reload to try again.',
+    unknown: 'Sandcastle did not answer, so the Kitchen cannot tell whether the Box runs.',
 };

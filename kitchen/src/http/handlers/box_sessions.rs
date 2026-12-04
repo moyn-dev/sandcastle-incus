@@ -110,10 +110,21 @@ async fn readable(session: &Session, user: &User, machine: &str) -> laravel::Res
         .await?
         .or_abort(404)?;
     let token = github::token(session, user)?;
+    // GitHub's answer holds for a minute in the person's own session: a page polls every three
+    // seconds, and a call each time would spend a reader's hourly GitHub limit in a few tabs.
+    let key = format!("box_view.{}.{}", user.id, record.id);
+    let now = laravel::time::Timestamp::from(laravel::now()).as_second();
+    if session.get::<i64>(&key).is_some_and(|until| now < until) {
+        return Ok(record);
+    }
     user.authorize(BoxPolicy::view, (&record, &token)).await?;
+    session.put(&key, now + VIEW_SECONDS);
 
     Ok(record)
 }
+
+/// How long a reader's access to a Box, as GitHub answered it, is taken as given.
+const VIEW_SECONDS: i64 = 60;
 
 async fn state(record: &BoxRecord) -> &'static str {
     match sc::machines().await {

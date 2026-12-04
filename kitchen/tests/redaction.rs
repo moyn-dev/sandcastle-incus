@@ -129,6 +129,72 @@ const CASES: &[(&str, &str, &str)] = &[
         "8.8.8.8 and v10.2.3 and 1.10.0.5",
     ),
     (
+        "token after an escaped newline in a raw line",
+        r"output\nsk-proj-abcdefghijklmnopqrstuvwxyz0123456789 and\t10.1.2.3",
+        r"output\n[secret] and\t[private address]",
+    ),
+    (
+        "Tailscale auth key",
+        "TS_AUTHKEY=tskey-auth-kAbCdEf1CNTRL-0123456789abcdefghij",
+        "TS_AUTHKEY=[secret]",
+    ),
+    (
+        "token flag with a space",
+        "sc-adm install --cloudflare-token Abcdefghij0123456789abcdefghij0123456789",
+        "sc-adm install --cloudflare-token [secret]",
+    ),
+    (
+        "password in a URL",
+        "DATABASE_URL=postgres://app:S3cretPassw0rd@db.internal/app",
+        "DATABASE_URL=postgres://app:[secret]@db.internal/app",
+    ),
+    (
+        "curl user and password",
+        "curl -u admin:hunter2hunter2 https://x",
+        "curl -u admin:[secret] https://x",
+    ),
+    ("API key header", "X-Api-Key: abcdef0123456789", "X-Api-Key: [secret]"),
+    (
+        "token authorization header",
+        "Authorization: token opaque0123456789",
+        "Authorization: token [secret]",
+    ),
+    (
+        "cookie header",
+        "Cookie: laravel_session=abc123; XSRF-TOKEN=def",
+        "Cookie: [secret]",
+    ),
+    (
+        "GitLab and npm tokens",
+        "glpat-0123456789abcdefghij npm_0123456789abcdefghijklmnopqrstuv",
+        "[secret] [secret]",
+    ),
+    (
+        "quoted password with spaces",
+        r#"PASSWORD='p@ss word 1234' and "password": "correct horse battery staple""#,
+        r#"PASSWORD='[secret]' and "password": "[secret]""#,
+    ),
+    (
+        "Anthropic key glued to a word",
+        "KEY_sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+        "KEY_[secret]",
+    ),
+    (
+        "percent-encoded pairing link",
+        "next=%2Fpair%23token%3DpA1r-iNg_t0ken",
+        "next=%2Fpair%23token%3D[secret]",
+    ),
+    (
+        "private address in a host name and a tailnet name",
+        "ip-10-0-0-5.ec2.internal and box.tail1234.ts.net",
+        "[private address].ec2.internal and [private address]",
+    ),
+    (
+        "code stays",
+        "Token::new(value); token: string; password: String, a basic src/components/Foo.tsx change",
+        "Token::new(value); token: string; password: String, a basic src/components/Foo.tsx change",
+    ),
+    (
         "prose stays",
         "The token budget was 4096 tokens; a password reset is needed.",
         "The token budget was 4096 tokens; a password reset is needed.",
@@ -217,4 +283,60 @@ fn a_record_longer_than_a_read_is_passed_over() {
     let second = follow(rest.as_bytes(), first.to, false, false);
     assert_eq!(second.entries.len(), 1);
     assert_eq!(second.entries[0].text, "next");
+}
+
+#[test]
+fn a_tool_input_shown_as_json_is_redacted() {
+    let line = serde_json::json!({
+        "type": "assistant",
+        "timestamp": "2026-12-04T10:00:00Z",
+        "message": { "content": [{ "type": "tool_use", "id": "t1", "name": "TodoWrite", "input": {
+            "todos": [{ "content": "rotate\nsk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 on\t100.64.0.7" }],
+        } }] },
+    })
+    .to_string();
+
+    let entries = redact::entries(&line);
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].text.contains("sk-ant"), "{}", entries[0].text);
+    assert!(!entries[0].text.contains("100.64"), "{}", entries[0].text);
+}
+
+#[test]
+fn a_token_at_the_clip_after_a_newline_is_still_redacted() {
+    let text = format!("{}\nsk-proj-abcdefghijklmnopqrstuvwxyz0123456789", "x".repeat(3988));
+    let line = serde_json::json!({
+        "type": "user",
+        "timestamp": "2026-12-04T10:00:00Z",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": text }] },
+    })
+    .to_string();
+
+    let entries = redact::entries(&line);
+    assert!(!entries[0].text.contains("sk-pro"), "{}", entries[0].text);
+}
+
+#[test]
+fn a_record_is_not_lost_to_redaction() {
+    let lines = [
+        r#"{"type":"assistant","timestamp":"t","message":{"content":"grep '-----BEGIN RSA PRIVATE KEY-----' -r ."}}"#,
+        r#"{"type":"assistant","timestamp":"t","token":12345678,"message":{"content":"still here"}}"#,
+    ];
+    for line in lines {
+        assert_eq!(redact::entries(line).len(), 1, "{line}");
+    }
+}
+
+#[test]
+fn a_record_after_a_passed_over_one_gets_its_own_read() {
+    // The tail of a record passed over, its end, then the start of a record shorter than a read.
+    let bytes = format!(
+        "{}\n{{\"type\":\"user\",\"message\":{{\"content\":\"{}",
+        "a".repeat(50),
+        "b".repeat(100)
+    );
+
+    let followed = follow(bytes.as_bytes(), 1000, false, true);
+    assert_eq!(followed.passed_over, 0);
+    assert_eq!(followed.to, 1051, "the next read starts at the next record");
 }
