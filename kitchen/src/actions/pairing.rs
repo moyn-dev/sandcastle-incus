@@ -1,0 +1,132 @@
+//! The ways into a Box's T3 that `box.sh pair` prints. A pairing link holds a token, so the links
+//! are kept only in the cache, encrypted, for as long as T3 accepts them, and are shown only to
+//! the launcher.
+
+use laravel::time::{Timestamp, ToSpan};
+use laravel::{cache, crypt};
+use serde::{Deserialize, Serialize};
+
+/// T3 accepts a pairing link for 15 minutes (`images/box/README.md`, "`box.sh pair`").
+const VALID_MINUTES: i64 = 15;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingLinks {
+    /// The browser's pairing link, on the Box's own origin.
+    pub pairing_url: String,
+    /// The T3 page of the thread for the issue or pull request.
+    pub thread_url: Option<String>,
+    /// The `t3code://` link that adds the Box to the T3 desktop app.
+    pub app_link: String,
+    pub until: Timestamp,
+}
+
+impl PairingLinks {
+    /// Reads the links out of what the Box printed. `before` is the output up to the pairing,
+    /// which may name the thread; `pairing` is what followed `== 5. pairing`. T3 prints its URLs
+    /// with the address it listens on, so `origin`, where a browser reaches the Box's T3, replaces
+    /// that.
+    pub fn find<'a>(
+        thread_path: Option<&str>,
+        pairing: impl IntoIterator<Item = &'a str>,
+        origin: Option<&str>,
+    ) -> Option<Self> {
+        let mut pairing_url = None;
+        let mut app_link = None;
+        for line in pairing {
+            if let Some(url) = first_word(line, "Pairing URL: ").filter(|url| is_http(url)) {
+                pairing_url.get_or_insert(url);
+            }
+            if let Some(link) = first_word(line, "App link: ").filter(|link| link.starts_with("t3code://")) {
+                app_link.get_or_insert(link);
+            }
+        }
+        let pairing_url = match origin {
+            Some(origin) => over(origin, pairing_url?),
+            None => pairing_url?.to_owned(),
+        };
+        let thread_url = thread_path
+            .filter(|path| path.starts_with("/threads/"))
+            .map(|path| over(&pairing_url, path));
+
+        Some(Self {
+            pairing_url,
+            thread_url,
+            app_link: app_link?.to_owned(),
+            until: Timestamp::from(laravel::now()) + VALID_MINUTES.minutes(),
+        })
+    }
+
+    pub fn minutes_left(&self) -> i64 {
+        let seconds = self.until.as_second() - Timestamp::from(laravel::now()).as_second();
+
+        (seconds + 59) / 60
+    }
+}
+
+/// The path of the thread's T3 page that the Box printed, if it printed one.
+pub fn thread_path(line: &str) -> Option<&str> {
+    first_word(line, "Thread path: ")
+}
+
+/// Keeps a job's links until the pairing link ends.
+pub async fn keep(job_id: u64, links: &PairingLinks) -> laravel::Result<()> {
+    cache::put(&key(job_id), crypt::encrypt(links)?, VALID_MINUTES.minutes()).await
+}
+
+pub async fn kept(job_id: u64) -> laravel::Result<Option<PairingLinks>> {
+    let Some(encrypted) = cache::get::<String>(&key(job_id)).await? else {
+        return Ok(None);
+    };
+    let links: Option<PairingLinks> = crypt::decrypt(&encrypted).ok();
+
+    Ok(links.filter(|links| links.minutes_left() > 0))
+}
+
+fn key(job_id: u64) -> String {
+    format!("pairing-links:{job_id}")
+}
+
+fn first_word<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    line.strip_prefix(prefix)?.split_whitespace().next()
+}
+
+fn is_http(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+/// `url`'s path, query and fragment on the origin of `origin`. `url` may be a path alone.
+fn over(origin: &str, url: &str) -> String {
+    let scheme_end = origin.find("://").map_or(0, |at| at + 3);
+    let origin_end = origin[scheme_end..]
+        .find(['/', '?', '#'])
+        .map_or(origin.len(), |at| scheme_end + at);
+    let rest = match url.find("://") {
+        Some(at) => url[at + 3..]
+            .find(['/', '?', '#'])
+            .map_or("", |from| &url[at + 3 + from..]),
+        None => url,
+    };
+
+    format!("{}{rest}", &origin[..origin_end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::over;
+
+    #[test]
+    fn a_link_moves_to_another_origin_and_keeps_its_token() {
+        assert_eq!(
+            over("http://10.1.2.3:3773", "http://0.0.0.0:3773/pair#token=abc"),
+            "http://10.1.2.3:3773/pair#token=abc"
+        );
+        assert_eq!(
+            over("https://box.example.dev/pair#token=abc", "/threads/42"),
+            "https://box.example.dev/threads/42"
+        );
+        assert_eq!(
+            over("http://10.1.2.3:3773", "http://0.0.0.0:3773"),
+            "http://10.1.2.3:3773"
+        );
+    }
+}

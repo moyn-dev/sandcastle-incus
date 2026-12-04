@@ -1,0 +1,857 @@
+use std::sync::{Arc, Mutex};
+
+use app::actions::github::SimulatedPerson;
+use app::actions::launch::{BoxName, LaunchTarget};
+use app::jobs::LaunchBox;
+use app::models::{BoxRecord, Job, JobKind, JobLine, JobPhase, JobState, LaunchResult, PhaseOutcome, User};
+use laravel::auth::social::Token;
+use laravel::http::client;
+use laravel::model::create;
+use laravel::process::{self, Invocation, ProcessFake};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel::{crypt, queue};
+use serde_json::{Value, json};
+
+const SIMULATE_TOKEN: &str = "e2e-shared-secret";
+const PROJECT: &str = "/sc/acme/boxes";
+const BOX: &str = "bob-kitchen-7";
+const PAIRING_TOKEN: &str = "ghu_PairingToken1234567890";
+
+fn kitchen() -> laravel::foundation::ApplicationBuilder {
+    app::testing::configure().with_envs([
+        ("APP_URL", "https://kitchen.example.dev"),
+        ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+        ("KITCHEN_SC_BIN", "sc"),
+        ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+    ])
+}
+
+fn simulated_app() -> Application {
+    kitchen()
+        .with_env("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN)
+        .create()
+}
+
+fn live_app() -> Application {
+    kitchen()
+        .with_envs([
+            ("GITHUB_CLIENT_ID", "Iv23-kitchen"),
+            ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
+            ("KITCHEN_PROXY_URL", "https://proxy.example.dev"),
+            ("KITCHEN_PROXY_API_KEY", "proxy-key-12345678"),
+        ])
+        .create()
+}
+
+async fn sign_in_as_bob(app: &Application) -> TestResponse {
+    app.post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "bob"),
+            ("read", "moyn-dev/kitchen"),
+            ("issues", "moyn-dev/kitchen#7"),
+            ("pulls", "moyn-dev/kitchen#8"),
+        ])
+        .await
+}
+
+/// The Machines `sc ls` lists, shared with the fake `sc create`.
+type Machines = Arc<Mutex<Vec<&'static str>>>;
+
+fn listing(machines: &Machines) -> String {
+    let entries: Vec<Value> = machines
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|name| json!({ "name": name, "kind": "machine", "state": "running", "privateIP": "10.0.0.5" }))
+        .collect();
+
+    json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": entries }] }).to_string()
+}
+
+/// What a Box prints over one connection when a Launch goes well.
+fn box_output() -> String {
+    format!(
+        "-- packages: apt\n   already 0s\n== 4. box\n-- repo: clone moyn-dev/kitchen\n   done 3s\n\
+         Thread path: /threads/abc\n== 5. pairing\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\n\
+         App link: t3code://pair?token={PAIRING_TOKEN}\n"
+    )
+}
+
+/// A fake `sc` for the Launch Project: `create` adds the Machine, and the Box answers `on_box`
+/// to the connection that sets it up.
+fn sc(machines: &Machines, on_box: impl Into<process::FakeHandler>) -> ProcessFake {
+    let listed = machines.clone();
+    let created = machines.clone();
+
+    process::fake()
+        .with("sc ls --json *", move |_: &Invocation| {
+            process::result().output(listing(&listed))
+        })
+        .with("sc create *", move |_: &Invocation| {
+            created.lock().unwrap().push(BOX);
+            process::result().output("Machine created.\n")
+        })
+        .with(format!("sc connect -q {PROJECT}/{BOX} -- true").as_str(), "")
+        .with("sc connect -q * tar -x -C *", "")
+        .with("sc connect -q *box.sh secrets*", on_box)
+        .prevent_stray_processes()
+}
+
+/// The commands that ran and hold `part`, in order.
+fn ran(processes: &ProcessFake, part: &str) -> Vec<String> {
+    processes
+        .ran()
+        .iter()
+        .map(|process| process.command().to_owned())
+        .filter(|command| command.contains(part))
+        .collect()
+}
+
+async fn stored_log() -> laravel::Result<String> {
+    let lines = JobLine::query().order_by(JobLine::id.asc()).get().await?;
+
+    Ok(lines.into_iter().map(|line| line.text + "\n").collect())
+}
+
+async fn phase(number: u32) -> laravel::Result<JobPhase> {
+    Ok(JobPhase::query()
+        .filter(JobPhase::number.eq(number))
+        .order_by(JobPhase::id.desc())
+        .first()
+        .await?
+        .unwrap_or_else(|| panic!("phase {number} was not logged")))
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.get("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Launch/Show")
+        .equals("target.label", "moyn-dev/kitchen#7")
+        .equals("branch", "issues/7")
+        .equals("refusal", Value::Null)
+        .equals("box", Value::Null)
+        .etc();
+    processes.assert_nothing_ran();
+
+    let launched = app
+        .post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+    let job = Job::query().first().await?.expect("a job");
+    launched.assert_redirect_to(format!("/jobs/{}", job.id));
+
+    assert_eq!(
+        processes
+            .ran()
+            .iter()
+            .take(3)
+            .map(Invocation::command)
+            .collect::<Vec<_>>(),
+        [
+            format!("sc ls --json {PROJECT}"),
+            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --kvm"),
+            format!("sc connect -q {PROJECT}/{BOX} -- true"),
+        ]
+    );
+    processes
+        .assert_ran_where(|process| {
+            let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+            process.command().contains("box.sh moyn-dev/kitchen issues 7 - 3773")
+                && stdin.contains("GH_TOKEN='simulated:")
+                && stdin.contains("GH_REFRESH_URL=https://kitchen.example.dev/api/github-token\n")
+                && stdin.contains("GH_REFRESH_TOKEN=")
+                && stdin.contains("GH_TOKEN_EXPIRES_AT=")
+                && !stdin.contains("PROXY_API_KEY")
+        })
+        .assert_ran_where(|process| {
+            process.command().contains("tar -x -C") && process.input().is_some_and(|tar| tar.len() > 10_000)
+        });
+
+    assert_eq!(job.state, JobState::Done);
+    assert_eq!(job.exit, Some(0));
+    assert_eq!(phase(1).await?.outcome, Some(PhaseOutcome::Done));
+    assert_eq!(phase(4).await?.outcome, Some(PhaseOutcome::Done));
+    assert_eq!(phase(5).await?.outcome, Some(PhaseOutcome::Done));
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box is recorded");
+    assert_eq!(record.last_launch, Some(LaunchResult::Done));
+    assert_eq!(record.title.as_deref(), Some("Simulated issue 7"));
+    assert!(record.paired_at.is_some());
+
+    let log = stored_log().await?;
+    assert!(log.contains("-- repo: clone moyn-dev/kitchen"), "{log}");
+    assert!(!log.contains(PAIRING_TOKEN) && !log.contains("simulated:"), "{log}");
+
+    app.get(format!("/jobs/{}", job.id))
+        .with_cookies_from(&launched)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Jobs/Show")
+        .equals("job.state", "done")
+        .equals("job.login", "bob")
+        .equals(
+            "links.pairing_url",
+            format!("http://10.0.0.5:3773/pair#token={PAIRING_TOKEN}"),
+        )
+        .equals("links.thread_url", "http://10.0.0.5:3773/threads/abc")
+        .equals("links.app_link", format!("t3code://pair?token={PAIRING_TOKEN}"))
+        .equals("links.minutes_left", 15)
+        .has_count("phases", 5)
+        .etc();
+
+    app.get("/")
+        .with_cookies_from(&launched)
+        .await
+        .assert_inertia()
+        .component("Home")
+        .has_count("boxes", 1)
+        .equals("boxes.0.machine", BOX)
+        .equals("boxes.0.state", "running")
+        .equals("boxes.0.job.state", "done")
+        .equals("boxes.0.target.path", "/moyn-dev/kitchen/issues/7")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_pairing_link_is_for_the_launcher_and_only_while_it_is_valid(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let _processes = sc(&machines, box_output());
+    let bob = sign_in_as_bob(&app).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+    let job = Job::query().first().await?.expect("a job");
+
+    let carol = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "carol"),
+            ("read", "moyn-dev/kitchen"),
+        ])
+        .await;
+    app.get(format!("/jobs/{}", job.id))
+        .with_cookies_from(&carol)
+        .await
+        .assert_ok()
+        .assert_dont_see(PAIRING_TOKEN)
+        .assert_inertia()
+        .equals("job.state", "done")
+        .equals("links", Value::Null)
+        .etc();
+
+    let dave = app
+        .post("/auth/simulate")
+        .form([("token", SIMULATE_TOKEN), ("login", "dave")])
+        .await;
+    app.get(format!("/jobs/{}", job.id))
+        .with_cookies_from(&dave)
+        .await
+        .assert_not_found();
+
+    app.travel(16.minutes());
+    let bob = sign_in_as_bob(&app).await;
+    app.get(format!("/jobs/{}", job.id))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_dont_see(PAIRING_TOKEN)
+        .assert_inertia()
+        .equals("links", Value::Null)
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_launch_hands_its_github_token_to_the_box_and_keeps_none(app: Application) {
+    let machines = Machines::default();
+    let _processes = sc(&machines, box_output());
+    let signed_in = sign_in_as_bob(&app).await;
+
+    let launched = app
+        .post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+    launched.assert_session_missing("github_token");
+    app.assert_database_count("jobs", 0).await;
+    app.assert_database_count("failed_jobs", 0).await;
+
+    app.get("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&launched)
+        .await
+        .assert_redirect_to("/")
+        .assert_session_has("status", "Sign in again to continue.");
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_repository_the_person_cannot_read_is_not_found(app: Application) {
+    let processes = process::fake().prevent_stray_processes();
+    let signed_in = sign_in_as_bob(&app).await;
+
+    for path in ["/moyn-dev/secret/issues/1", "/other-org/kitchen/issues/7"] {
+        app.get(path).with_cookies_from(&signed_in).await.assert_not_found();
+        app.post(path).with_cookies_from(&signed_in).await.assert_not_found();
+    }
+
+    processes.assert_nothing_ran();
+    app.assert_database_count("boxes", 0).await;
+    app.assert_database_count("box_jobs", 0).await;
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_guest_is_sent_to_sign_in(app: Application) {
+    app.get("/moyn-dev/kitchen/issues/7").await.assert_redirect_to("/");
+    app.post("/moyn-dev/kitchen/issues/7").await.assert_redirect_to("/");
+    app.get("/jobs/1").await.assert_redirect_to("/");
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_issue_that_does_not_exist_creates_no_machine(app: Application) {
+    let processes = process::fake().prevent_stray_processes();
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.get("/moyn-dev/kitchen/issues/99")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_not_found()
+        .assert_inertia()
+        .component("Launch/Show")
+        .equals("refusal", "moyn-dev/kitchen#99 does not exist on GitHub.")
+        .etc();
+    app.post("/moyn-dev/kitchen/issues/99")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/moyn-dev/kitchen/issues/99")
+        .assert_session_has("status", "moyn-dev/kitchen#99 does not exist on GitHub.");
+
+    processes.assert_nothing_ran();
+    app.assert_database_count("boxes", 0).await;
+    app.assert_database_count("box_jobs", 0).await;
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_number_that_is_a_pull_request_is_refused_for_now(app: Application) {
+    let processes = process::fake().prevent_stray_processes();
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.get("/moyn-dev/kitchen/issues/8")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_status(422)
+        .assert_inertia()
+        .satisfies("refusal", |refusal: String| {
+            refusal.starts_with("#8 is a pull request.")
+        })
+        .etc();
+    app.post("/moyn-dev/kitchen/issues/8")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/moyn-dev/kitchen/issues/8");
+
+    processes.assert_nothing_ran();
+    app.assert_database_count("box_jobs", 0).await;
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_name_that_does_not_fit_is_refused_before_anything_is_created(app: Application) {
+    let processes = process::fake().prevent_stray_processes();
+    let repo = "a-repository-name-that-is-much-too-long-for-one-dns-label-of-a-box";
+    let signed_in = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "bob"),
+            ("read", &format!("moyn-dev/{repo}")),
+            ("issues", &format!("moyn-dev/{repo}#7")),
+        ])
+        .await;
+
+    app.post(format!("/moyn-dev/{repo}/issues/7"))
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to(format!("/moyn-dev/{repo}/issues/7"))
+        .assert_session_where("status", |status: String| status.contains("holds at most 63"));
+
+    processes.assert_nothing_ran();
+    app.assert_database_count("boxes", 0).await;
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_second_launch_of_the_same_issue_reuses_the_box(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+
+    for _ in 0..2 {
+        let signed_in = sign_in_as_bob(&app).await;
+        app.post("/moyn-dev/kitchen/issues/7")
+            .with_cookies_from(&signed_in)
+            .await
+            .assert_redirect();
+    }
+
+    assert_eq!(ran(&processes, "sc create ").len(), 1);
+    assert_eq!(ran(&processes, "box.sh secrets").len(), 2);
+    app.assert_database_count("boxes", 1).await;
+    app.assert_database_count("box_jobs", 2).await;
+    let second = Job::query().order_by(Job::id.desc()).first().await?.expect("a job");
+    assert_eq!(second.state, JobState::Done);
+    let machine = JobPhase::query()
+        .filter(JobPhase::job_id.eq(second.id) & JobPhase::number.eq(1_u32))
+        .first()
+        .await?
+        .expect("the machine phase");
+    assert_eq!(machine.outcome, Some(PhaseOutcome::Already));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn two_launches_of_one_box_cannot_run_at_once(app: Application) -> laravel::Result<()> {
+    let processes = process::fake().prevent_stray_processes();
+    let queue = queue::fake();
+
+    let first = sign_in_as_bob(&app).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&first)
+        .await
+        .assert_redirect();
+    let job = Job::query().first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Queued);
+
+    let second = sign_in_as_bob(&app).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&second)
+        .await
+        .assert_redirect_to(format!("/jobs/{}", job.id))
+        .assert_session_has("status", "bob-kitchen-7 has an unfinished launch already. This is it.")
+        // Its token was not handed to a Box, so it stays.
+        .assert_session_where("github_token", |held: String| !held.is_empty());
+
+    queue.assert_pushed_times::<LaunchBox>(1);
+    app.assert_database_count("box_jobs", 1).await;
+    processes.assert_nothing_ran();
+
+    app.get("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&second)
+        .await
+        .assert_inertia()
+        .equals("box.machine", BOX)
+        .equals("box.job.state", "queued")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_database_refuses_a_second_unfinished_job_for_a_box(_app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let unfinished = |state: JobState| {
+        create!(Job {
+            kind: JobKind::Delete,
+            machine: BOX,
+            user_id: user.id,
+            owner: "moyn-dev",
+            repo: "kitchen",
+            state: state,
+        })
+    };
+
+    unfinished(JobState::Running).await?;
+    let error = unfinished(JobState::Queued)
+        .await
+        .expect_err("one unfinished job per Box");
+    assert!(laravel::db::is_unique_violation(&error), "{error}");
+    unfinished(JobState::Failed).await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_phase_that_fails_shows_as_failed_and_no_secret_reaches_the_log(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    // A tool on the Box echoes its environment, token included, and then fails.
+    let _processes = sc(&machines, |process: &Invocation| {
+        let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        process::result()
+            .output(format!(
+                "== 4. box\n-- github: gh and git\n{stdin}gh: Bad credentials (HTTP 401)\n"
+            ))
+            .exit_code(1)
+    });
+    let signed_in = sign_in_as_bob(&app).await;
+    let simulated: String = SimulatedPerson {
+        login: "bob".to_owned(),
+        member: true,
+        ..SimulatedPerson::default()
+    }
+    .token()?
+    .access;
+    let token_start = &simulated[..simulated.find("bob").unwrap()];
+
+    let launched = app
+        .post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+
+    let job = Job::query().first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(job.exit, Some(1));
+    assert_eq!(
+        job.failure.as_deref(),
+        Some("The launch failed in phase 4. box (exit 1). Launching again repairs the Box.")
+    );
+    assert_eq!(phase(3).await?.outcome, Some(PhaseOutcome::Done));
+    assert_eq!(phase(4).await?.outcome, Some(PhaseOutcome::Failed));
+
+    let log = stored_log().await?;
+    assert!(log.contains("gh: Bad credentials (HTTP 401)"), "{log}");
+    assert!(log.contains("GH_TOKEN='[redacted]'"), "{log}");
+    assert!(
+        !log.contains(token_start) && !log.contains("simulated_refresh_token"),
+        "{log}"
+    );
+
+    app.get(format!("/jobs/{}", job.id))
+        .with_cookies_from(&launched)
+        .await
+        .assert_ok()
+        .assert_dont_see(token_start)
+        .assert_inertia()
+        .equals("job.state", "failed")
+        .equals("links", Value::Null)
+        .equals("phases.3.outcome", "failed")
+        .etc();
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    assert_eq!(record.last_launch, Some(LaunchResult::Failed));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_pairing_that_fails_leaves_none_of_its_output_in_the_log(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let _processes = sc(
+        &machines,
+        process::result()
+            .output(format!(
+                "== 4. box\n== 5. pairing\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\n\
+                 token {PAIRING_TOKEN}\n!! t3 pair failed (exit 3)\n"
+            ))
+            .error_output(format!("sc: {PAIRING_TOKEN}\n"))
+            .exit_code(3),
+    );
+    let signed_in = sign_in_as_bob(&app).await;
+
+    let launched = app
+        .post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+
+    let job = Job::query().first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(phase(5).await?.outcome, Some(PhaseOutcome::Failed));
+    let log = stored_log().await?;
+    assert!(log.contains("!! t3 pair failed (exit 3)"), "{log}");
+    assert!(!log.contains("ghu_") && !log.contains("Pairing URL"), "{log}");
+    app.get(format!("/jobs/{}", job.id))
+        .with_cookies_from(&launched)
+        .await
+        .assert_dont_see(PAIRING_TOKEN);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launch_that_exits_0_without_links_is_failed(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let _processes = sc(&machines, "== 4. box\n== 5. pairing\nT3 printed something else\n");
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+
+    let job = Job::query().first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(job.failure.as_deref(), Some("The Box gave no pairing link."));
+    assert!(!stored_log().await?.contains("T3 printed something else"));
+
+    Ok(())
+}
+
+/// A Box's record and its launch job, as `POST` on the launch page leaves them.
+async fn recorded_launch(state: JobState) -> laravel::Result<Job> {
+    let user = User::factory().create().await?;
+    let target = LaunchTarget::issue("moyn-dev/kitchen".parse()?, 7);
+    let name = BoxName::of("bob", &target)?;
+    create!(BoxRecord {
+        machine: name.as_str(),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+    })
+    .await?;
+
+    create!(Job {
+        kind: JobKind::Launch,
+        machine: name.as_str(),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: state,
+    })
+    .await
+}
+
+fn github_token() -> laravel::Result<String> {
+    crypt::encrypt(Token {
+        access: "ghu_LauncherToken1234567890".to_owned(),
+        refresh: Some("ghr_LauncherRefresh1234567890".to_owned()),
+        expires_at: Some(laravel::time::Timestamp::from_second(4_000_000_000)?),
+        scopes: Vec::new(),
+    })
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launch_that_was_interrupted_converges_when_it_runs_again(app: Application) -> laravel::Result<()> {
+    // The first attempt created the Machine and was killed with its worker.
+    let machines = Machines::new(Mutex::new(vec![BOX]));
+    let processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Running).await?;
+    let token = crypt::encrypt(
+        SimulatedPerson {
+            login: "bob".to_owned(),
+            member: true,
+            ..SimulatedPerson::default()
+        }
+        .token()?,
+    )?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: token.clone(),
+    })
+    .attempt(2)
+    .await
+    .assert_succeeded();
+
+    assert_eq!(ran(&processes, "sc create "), Vec::<String>::new());
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Done);
+    assert!(
+        stored_log()
+            .await?
+            .contains("The Kitchen was interrupted during this launch.")
+    );
+    app.assert_database_count("boxes", 1).await;
+
+    // A third delivery of a job that has ended does nothing.
+    app.job(LaunchBox { job, token }).attempt(3).await.assert_succeeded();
+    assert_eq!(ran(&processes, "box.sh secrets").len(), 1);
+
+    Ok(())
+}
+
+fn github_with(kitchen_setup: impl Into<client::FakeHandler>) -> client::HttpFake {
+    client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
+            kitchen_setup,
+        )
+        .prevent_stray_requests()
+}
+
+#[laravel::test(app = live_app)]
+async fn what_the_repository_requires_decides_how_the_machine_is_created(app: Application) -> laravel::Result<()> {
+    let http = github_with(client::response().body(
+        "[features]\nnesting = \"required\"\nkvm = \"optional\"\n[secrets.API_KEY]\ndescription = \"x\"\nrequired = false\n",
+    ));
+    let machines = Machines::default();
+    let created = machines.clone();
+    // This host has no /dev/kvm: a create that asks for it fails and leaves nothing behind.
+    let processes = process::fake()
+        .with(
+            "sc create * --kvm *",
+            process::result()
+                .error_output("The required device path doesn't exist\n")
+                .exit_code(1),
+        )
+        .with("sc create *", move |_: &Invocation| {
+            created.lock().unwrap().push(BOX);
+            process::result()
+        })
+        .with("sc ls --json *", {
+            let listed = machines.clone();
+            move |_: &Invocation| process::result().output(listing(&listed))
+        })
+        .with("sc connect -q *box.sh secrets*", box_output())
+        .with("sc connect *", "")
+        .prevent_stray_processes();
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(
+        ran(&processes, "sc create "),
+        [
+            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --nesting --kvm --vsock"),
+            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --nesting --vsock"),
+        ]
+    );
+    processes.assert_ran_where(|process| {
+        let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        process
+            .command()
+            .contains("box.sh moyn-dev/kitchen issues 7 https://proxy.example.dev 3773")
+            && stdin.contains("GH_TOKEN=ghu_LauncherToken1234567890\n")
+            && stdin.contains("PROXY_API_KEY=proxy-key-12345678\n")
+            && stdin.contains("GH_REFRESH_TOKEN=ghr_LauncherRefresh1234567890\n")
+            && stdin.contains("GH_TOKEN_EXPIRES_AT=4000000000\n")
+    });
+    http.assert_sent(|request| {
+        request.url().ends_with("/contents/kitchen-setup.toml")
+            && request.has_header("authorization", "Bearer ghu_LauncherToken1234567890")
+    });
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    let log = stored_log().await?;
+    assert!(log.contains("The required device path doesn't exist"), "{log}");
+    assert!(log.contains("kitchen-setup.toml: from the default branch"), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_required_feature_the_host_lacks_stops_the_launch(app: Application) -> laravel::Result<()> {
+    let _http = github_with(client::response().body("[features]\nkvm = \"required\"\n"));
+    let processes = process::fake()
+        .with("sc ls --json *", r#"{"listings":[{"entries":[]}]}"#)
+        .with("sc create *", process::result().exit_code(1))
+        .prevent_stray_processes();
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(ran(&processes, "sc create ").len(), 1);
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(phase(1).await?.outcome, Some(PhaseOutcome::Failed));
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_kitchen_setup_toml_the_kitchen_cannot_read_stops_before_the_machine(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = github_with(client::response().body("[features]\nkvm = \"sometimes\"\n"));
+    let processes = process::fake().prevent_stray_processes();
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    processes.assert_nothing_ran();
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Failed);
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn the_queue_gives_up_on_a_launch_and_frees_the_box(_app: Application) -> laravel::Result<()> {
+    let job = recorded_launch(JobState::Running).await?;
+
+    app::actions::launch::conclude(
+        &job,
+        app::actions::jobs::End::failed(None, "The Kitchen stopped during the launch."),
+    )
+    .await?;
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Failed);
+    assert!(app::actions::jobs::unfinished(BOX).await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_box_files_travel_in_the_binary(_app: Application) -> laravel::Result<()> {
+    let archive = app::actions::launch::box_files_archive(Some("[features]\n"))?;
+    let mut entries = Vec::new();
+    for entry in tar::Archive::new(archive.as_slice()).entries()? {
+        let entry = entry?;
+        entries.push((entry.path()?.to_string_lossy().into_owned(), entry.header().mode()?));
+    }
+
+    for expected in [
+        ("box/box.sh", 0o755),
+        ("box/github-token.sh", 0o755),
+        ("box/bin/gh", 0o755),
+        ("box/kitchen.py", 0o755),
+        ("box/mise.toml", 0o644),
+        ("kitchen-setup.toml", 0o644),
+    ] {
+        assert!(
+            entries.contains(&(expected.0.to_owned(), expected.1)),
+            "{expected:?} in {entries:?}"
+        );
+    }
+    let without = app::actions::launch::box_files_archive(None)?;
+    assert!(
+        tar::Archive::new(without.as_slice())
+            .entries()?
+            .all(|entry| entry.unwrap().path().unwrap().starts_with("box"))
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_box_is_named_after_its_launcher_and_target() {
+    let issue = LaunchTarget::issue("moyn-dev/Kitchen.Setup".parse().unwrap(), 12);
+    assert_eq!(BoxName::of("Bob", &issue).unwrap().as_str(), "bob-kitchen-setup-12");
+    let pull = LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "pull", Some(3)).unwrap();
+    assert_eq!(BoxName::of("bob", &pull).unwrap().as_str(), "bob-kitchen-pr3");
+    assert_eq!(pull.path(), "/moyn-dev/kitchen/pull/3");
+    let repository = LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "repo", None).unwrap();
+    assert_eq!(BoxName::of("bob", &repository).unwrap().as_str(), "bob-kitchen");
+
+    assert!(
+        BoxName::of("0day", &issue).is_err(),
+        "a Machine name starts with a letter"
+    );
+    assert!(LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "issues", None).is_err());
+    assert!(LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "wiki", Some(1)).is_err());
+}

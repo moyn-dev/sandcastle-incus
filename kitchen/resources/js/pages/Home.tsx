@@ -1,15 +1,89 @@
-import { usePage } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 
+import JobStateTag from '@/components/JobStateTag';
 import AppLayout from '@/layouts/AppLayout';
+import type { JobSummary, Target } from '@/types/boxes';
 import type { SharedProps } from '@/types/shared';
+
+interface BoxRow {
+    machine: string;
+    target: Target;
+    title: string | null;
+    /** What Sandcastle says: `running`, `stopped`, `absent` when it lists no such Machine, or `unknown`. */
+    state: 'running' | 'stopped' | 'absent' | 'unknown';
+    launched_at: string;
+    last_launch: 'done' | 'failed' | null;
+    /** The newest job of the Box. */
+    job: JobSummary | null;
+}
 
 interface Props {
     version: string;
     org: string | null;
     simulated: boolean;
+    /** The signed-in person's Boxes; absent for a guest. */
+    boxes?: BoxRow[];
+    /** Set when Sandcastle did not answer, so the states are unknown. */
+    sandcastle_error?: string | null;
 }
 
-export default function Home({ version, org, simulated }: Props) {
+const STATE_WORDS: Record<BoxRow['state'], string> = {
+    running: 'running',
+    stopped: 'stopped',
+    absent: 'not on Sandcastle',
+    unknown: 'unknown',
+};
+
+function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; org: string | null }) {
+    return (
+        <section>
+            <h2>Your Boxes</h2>
+            {error && <p role="alert">{error}</p>}
+            {boxes.length === 0 ? (
+                <p className="text-muted">
+                    You have no Box yet. Open <code>/{org ?? '<org>'}/&lt;repo&gt;/issues/&lt;n&gt;</code> here to
+                    launch one for an issue.
+                </p>
+            ) : (
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Box</th>
+                            <th>For</th>
+                            <th>State</th>
+                            <th>Last launch</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {boxes.map((box) => (
+                            <tr key={box.machine}>
+                                <td>
+                                    <code>{box.machine}</code>
+                                </td>
+                                <td>
+                                    <Link href={box.target.path}>{box.target.label}</Link>
+                                    {box.title && <div className="text-sm text-muted">{box.title}</div>}
+                                </td>
+                                <td>{STATE_WORDS[box.state]}</td>
+                                <td>
+                                    {box.job ? (
+                                        <Link href={`/jobs/${box.job.id}`}>
+                                            {box.job.kind} <JobStateTag state={box.job.state} />
+                                        </Link>
+                                    ) : (
+                                        (box.last_launch ?? 'none')
+                                    )}
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            )}
+        </section>
+    );
+}
+
+export default function Home({ version, org, simulated, boxes, sandcastle_error }: Props) {
     const { user } = usePage<SharedProps>().props;
 
     return (
@@ -17,9 +91,12 @@ export default function Home({ version, org, simulated }: Props) {
             <h1>Kitchen</h1>
             <p>The Kitchen launches a Box for a GitHub repository, issue or pull request, and gives you a way in.</p>
             {user ? (
-                <p>
-                    Signed in as <strong>{user.login}</strong>.
-                </p>
+                <>
+                    <p>
+                        Signed in as <strong>{user.login}</strong>.
+                    </p>
+                    <Boxes boxes={boxes ?? []} error={sandcastle_error ?? null} org={org} />
+                </>
             ) : simulated ? (
                 <p>
                     This Kitchen simulates GitHub. Sign in by posting the simulate token and a login to{' '}
