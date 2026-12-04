@@ -5,7 +5,7 @@ use subtle::ConstantTimeEq;
 
 use crate::actions::github::{Repository, RepositoryAccess, SimulatedPerson};
 use crate::config::github::GitHub;
-use crate::http::handlers::github_sign_in;
+use crate::http::handlers::{cli_approval, github_sign_in};
 use crate::models::User;
 
 /// Who to sign in as, and what simulated GitHub says about them. Lists are comma-separated:
@@ -21,6 +21,8 @@ pub struct SimulatedSignIn {
     issues: Option<String>,
     pulls: Option<String>,
     forks: Option<String>,
+    /// A CLI sign-in to approve as this person once they are signed in.
+    cli_code: Option<String>,
 }
 
 /// Signs a caller in as a named GitHub login without GitHub, given the shared simulate token.
@@ -42,7 +44,13 @@ pub async fn store(
     let person = simulated_person(&input).map_err(|message| laravel::abort_with(422, message))?;
     let token = person.token()?;
 
-    github_sign_in::finish(auth, session, &person.person(), token).await
+    let signed_in = github_sign_in::finish(auth, session.clone(), &person.person(), token).await?;
+    match &input.cli_code {
+        Some(code) if signed_in.status().is_redirection() => {
+            cli_approval::approve_as(&session, person.id(), code).await
+        }
+        _ => Ok(signed_in),
+    }
 }
 
 fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> {

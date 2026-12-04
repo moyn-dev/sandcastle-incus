@@ -1,0 +1,376 @@
+//! `sc`'s way into the Kitchen. A CLI sign-in is approved by its person in the browser and yields
+//! a CLI token. The approval also takes the person's GitHub token out of their session and keeps
+//! it as the token's grant, for one launch: GitHub accepts a refresh token once, so each new Box
+//! needs a grant of its own.
+//!
+//! A grant is kept encrypted in the `database` cache store for at most an hour and never past
+//! GitHub's own expiry, keyed by the hash of the sign-in's secret and then of the CLI token, so a
+//! key is never reused by another sign-in or token.
+
+use laravel::auth::social::Token;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::time::{Timestamp, ToSpan};
+use laravel::{cache, crypt, db, str};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::actions::github::{self, GitHubTokenNeeded};
+use crate::actions::launch::{self, BoxName, Checked, LaunchTarget, Refusal, Started, TargetKind};
+use crate::actions::{jobs, sc};
+use crate::models::{BoxRecord, CliSignIn, CliToken, LaunchResult, SignInState, User};
+
+const STORE: &str = "database";
+
+/// How long a person has to approve a sign-in.
+const SIGN_IN_MINUTES: i64 = 10;
+
+/// How long the CLI has, after the approval, to collect its token. It polls every two seconds.
+const COLLECT_MINUTES: i64 = 2;
+
+/// Letters nobody reads as another letter or a digit.
+const CODE_LETTERS: &str = "BCDFGHJKLMNPQRSTVWXZ";
+
+pub struct Begun {
+    pub sign_in: CliSignIn,
+    /// The CLI polls with it. Only its hash is stored.
+    pub secret: String,
+}
+
+/// Starts a CLI sign-in. With `renewing`, the approval renews that token instead of minting one.
+pub async fn begin(name: &str, renewing: Option<&CliToken>) -> laravel::Result<Begun> {
+    let now = Timestamp::from(laravel::now());
+    CliSignIn::query()
+        .filter(CliSignIn::expires_at.lt(now))
+        .delete()
+        .await?;
+
+    let secret = str::random(48);
+    let mut tries = 0;
+    loop {
+        let created = create!(CliSignIn {
+            user_code: user_code(),
+            secret_hash: hash(&secret),
+            name: name,
+            cli_token_id: renewing.map(|token| token.id),
+            expires_at: now + SIGN_IN_MINUTES.minutes(),
+        })
+        .await;
+        match created {
+            Ok(sign_in) => return Ok(Begun { sign_in, secret }),
+            Err(error) if db::is_unique_violation(&error) && tries < 3 => tries += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// The sign-in a person reached by its code, in any case.
+pub async fn by_code(code: &str) -> laravel::Result<Option<CliSignIn>> {
+    CliSignIn::first_where(CliSignIn::user_code.eq(code.trim().to_ascii_uppercase())).await
+}
+
+pub enum Approval {
+    Approved,
+    Expired,
+    /// A renewal of a token that is not this person's.
+    Foreign,
+}
+
+/// Approves a sign-in as `user` and hands it their GitHub token, which leaves the session. A
+/// sign-in that is approved already stays as it is.
+pub async fn approve(session: &Session, user: &User, sign_in: &CliSignIn) -> laravel::Result<Approval> {
+    match sign_in.state() {
+        SignInState::Expired => return Ok(Approval::Expired),
+        SignInState::Approved(_) => return Ok(Approval::Approved),
+        SignInState::Pending => {}
+    }
+    if let Some(renewed) = sign_in.cli_token_id {
+        let renewed = CliToken::find(renewed).await?;
+        if renewed.is_none_or(|token| token.user_id != user.id) {
+            return Ok(Approval::Foreign);
+        }
+    }
+    let github = github::token(session, user)?;
+
+    let now = Timestamp::from(laravel::now());
+    let claimed = update!(CliSignIn::query().filter(CliSignIn::id.eq(sign_in.id) & CliSignIn::approved_at.is_null()) {
+        user_id: user.id,
+        approved_at: now,
+        expires_at: now + COLLECT_MINUTES.minutes(),
+    })
+    .await?;
+    if claimed == 0 {
+        return Ok(Approval::Approved);
+    }
+    keep(&sign_in_key(sign_in), &Grant::new(github)).await?;
+    github::forget_token(session);
+
+    Ok(Approval::Approved)
+}
+
+pub enum Poll {
+    Unknown,
+    Pending,
+    Expired,
+    /// `token` is the plaintext of a newly minted token; a renewal has none.
+    Approved {
+        login: String,
+        token: Option<String>,
+    },
+}
+
+/// What the CLI learns when it polls with its secret. An approved sign-in is collected once: its
+/// row is deleted and its grant moves to the token.
+pub async fn poll(secret: &str) -> laravel::Result<Poll> {
+    let Some(sign_in) = CliSignIn::first_where(CliSignIn::secret_hash.eq(hash(secret))).await? else {
+        return Ok(Poll::Unknown);
+    };
+    let user_id = match sign_in.state() {
+        SignInState::Pending => return Ok(Poll::Pending),
+        SignInState::Expired => {
+            forget(&sign_in_key(&sign_in)).await?;
+            return Ok(Poll::Expired);
+        }
+        SignInState::Approved(user_id) => user_id,
+    };
+
+    // The delete is the claim: of two polls at once, one collects the token.
+    let deleted = CliSignIn::query().filter(CliSignIn::id.eq(sign_in.id)).delete().await?;
+    if deleted == 0 {
+        return Ok(Poll::Unknown);
+    }
+    let Some(user) = User::find(user_id).await? else {
+        return Ok(Poll::Unknown);
+    };
+
+    let (token, plaintext) = match sign_in.cli_token_id {
+        Some(renewed) => match CliToken::find(renewed).await? {
+            Some(token) => (token, None),
+            None => return Ok(Poll::Unknown),
+        },
+        None => {
+            let plaintext = str::random(48);
+            let token = create!(CliToken {
+                user_id: user.id,
+                name: &sign_in.name,
+                token_hash: hash(&plaintext),
+                created_at: laravel::now(),
+            })
+            .await?;
+            (token, Some(plaintext))
+        }
+    };
+    if let Some(grant) = kept(&sign_in_key(&sign_in)).await? {
+        keep(&token_key(&token), &grant).await?;
+        forget(&sign_in_key(&sign_in)).await?;
+    }
+
+    Ok(Poll::Approved {
+        login: user.login,
+        token: plaintext,
+    })
+}
+
+/// The CLI token in the request's `Authorization: Bearer` header, if it is one.
+pub async fn presented(request: &Request) -> laravel::Result<Option<CliToken>> {
+    let Some(bearer) = request.bearer_token() else {
+        return Ok(None);
+    };
+
+    CliToken::first_where(CliToken::token_hash.eq(hash(bearer))).await
+}
+
+/// Ends a token, its grant and a renewal of it that is under way.
+pub async fn revoke(token: &CliToken) -> laravel::Result<()> {
+    forget(&token_key(token)).await?;
+    CliToken::query().filter(CliToken::id.eq(token.id)).delete().await?;
+
+    Ok(())
+}
+
+/// What a launch from the CLI came to.
+pub enum CliLaunch {
+    /// The person's Box for the target is there; nothing was asked of GitHub.
+    Ready {
+        name: BoxName,
+        target: LaunchTarget,
+    },
+    Launching {
+        job: u64,
+        name: BoxName,
+        target: LaunchTarget,
+    },
+    /// The token has no grant, or GitHub no longer accepts it: the person signs in again.
+    NeedsGitHub,
+    Refused(Refusal),
+}
+
+/// Launches a Box for `target` with the token's grant, unless the person's Box for it is ready
+/// or under way already.
+pub async fn launch(user: &User, token: &CliToken, target: LaunchTarget) -> laravel::Result<CliLaunch> {
+    if let Some(launched) = launched(user, &target).await? {
+        return Ok(launched);
+    }
+    let Some(grant) = kept(&token_key(token)).await? else {
+        return Ok(CliLaunch::NeedsGitHub);
+    };
+
+    let checked = match check(&grant.token, user, target).await {
+        Ok(Ok(checked)) => checked,
+        Ok(Err(refusal)) => return Ok(CliLaunch::Refused(refusal)),
+        Err(error) if error.is::<GitHubTokenNeeded>() => {
+            forget(&token_key(token)).await?;
+            return Ok(CliLaunch::NeedsGitHub);
+        }
+        Err(error) => return Err(error),
+    };
+
+    let job = match launch::start(user, &grant.token, &checked).await? {
+        Started::Launched(job) => {
+            // The Box owns the grant now.
+            forget(&token_key(token)).await?;
+            job
+        }
+        Started::Busy(job) => job,
+    };
+
+    Ok(CliLaunch::Launching {
+        job: job.id,
+        name: checked.name,
+        target: checked.target,
+    })
+}
+
+/// `#n` may be an issue or a pull request: the CLI cannot tell, so the pull request is checked
+/// as the issue's page would lead to it.
+async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel::Result<Result<Checked, Refusal>> {
+    match launch::check(token, user, target).await? {
+        Err(Refusal::IsPullRequest(pull)) => launch::check(token, user, pull).await,
+        checked => Ok(checked),
+    }
+}
+
+/// The person's own Box for the target, when it has an unfinished job or its last launch went
+/// well and its Machine is there.
+async fn launched(user: &User, target: &LaunchTarget) -> laravel::Result<Option<CliLaunch>> {
+    let mut candidates = vec![target.clone()];
+    if let TargetKind::Issue(number) = target.kind {
+        candidates.push(LaunchTarget {
+            repository: target.repository.clone(),
+            kind: TargetKind::PullRequest(number),
+        });
+    }
+
+    let mut done = Vec::new();
+    for candidate in candidates {
+        let Ok(name) = BoxName::of(&user.login, &candidate) else {
+            continue;
+        };
+        let record =
+            BoxRecord::first_where(BoxRecord::machine.eq(name.as_str()) & BoxRecord::user_id.eq(user.id)).await?;
+        let Some(record) = record else {
+            continue;
+        };
+        let target = record.target()?;
+        if !target.to_string().eq_ignore_ascii_case(&candidate.to_string()) {
+            continue;
+        }
+        if let Some(job) = jobs::unfinished(name.as_str()).await? {
+            return Ok(Some(CliLaunch::Launching {
+                job: job.id,
+                name,
+                target,
+            }));
+        }
+        if record.last_launch == Some(LaunchResult::Done) {
+            done.push((name, target));
+        }
+    }
+    if done.is_empty() {
+        return Ok(None);
+    }
+
+    let machines = sc::machines().await?;
+    let ready = done
+        .into_iter()
+        .find(|(name, _)| machines.iter().any(|machine| machine.name == name.as_str()));
+
+    Ok(ready.map(|(name, target)| CliLaunch::Ready { name, target }))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Grant {
+    token: Token,
+    until: Timestamp,
+}
+
+impl Grant {
+    fn new(token: Token) -> Self {
+        let mut until = Timestamp::from(laravel::now()) + 1.hour();
+        if let Some(expires_at) = token.expires_at {
+            until = until.min(expires_at - 1.minute());
+        }
+
+        Self { token, until }
+    }
+}
+
+/// Keeps a grant until its own end, so moving it keeps the time it has left.
+async fn keep(key: &str, grant: &Grant) -> laravel::Result<()> {
+    let seconds = grant.until.as_second() - Timestamp::from(laravel::now()).as_second();
+    if seconds <= 0 {
+        return forget(key).await;
+    }
+
+    cache::store(STORE)?
+        .put(key, crypt::encrypt(grant)?, seconds.seconds())
+        .await
+}
+
+async fn kept(key: &str) -> laravel::Result<Option<Grant>> {
+    let Some(encrypted) = cache::store(STORE)?.get::<String>(key).await? else {
+        return Ok(None);
+    };
+    let grant: Option<Grant> = crypt::decrypt(&encrypted).ok();
+
+    Ok(grant.filter(|grant| Timestamp::from(laravel::now()) < grant.until))
+}
+
+async fn forget(key: &str) -> laravel::Result<()> {
+    cache::store(STORE)?.forget(key).await?;
+
+    Ok(())
+}
+
+fn sign_in_key(sign_in: &CliSignIn) -> String {
+    format!("cli-grant:sign-in:{}", sign_in.secret_hash)
+}
+
+fn token_key(token: &CliToken) -> String {
+    format!("cli-grant:token:{}", token.token_hash)
+}
+
+fn hash(secret: &str) -> String {
+    Sha256::digest(secret)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Eight letters as `BCDF-GHJK`. `str::random` draws letters and digits evenly, so the upper case
+/// of the letters it draws is even over `CODE_LETTERS`.
+fn user_code() -> String {
+    let mut letters = String::new();
+    while letters.len() < 8 {
+        let missing = 8 - letters.len();
+        letters.extend(
+            str::random(32)
+                .chars()
+                .map(|c| c.to_ascii_uppercase())
+                .filter(|c| CODE_LETTERS.contains(*c))
+                .take(missing),
+        );
+    }
+
+    format!("{}-{}", &letters[..4], &letters[4..])
+}

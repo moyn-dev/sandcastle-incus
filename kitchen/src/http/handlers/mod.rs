@@ -1,4 +1,10 @@
 pub mod box_github_token;
+pub mod cli_approval;
+pub mod cli_jobs;
+pub mod cli_launches;
+pub mod cli_sign_in_polls;
+pub mod cli_sign_ins;
+pub mod cli_tokens;
 pub mod fallback;
 pub mod github_sign_in;
 pub mod go;

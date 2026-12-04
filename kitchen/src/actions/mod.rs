@@ -1,4 +1,5 @@
 pub mod boxes;
+pub mod cli;
 pub mod github;
 pub mod job_log;
 pub mod jobs;
