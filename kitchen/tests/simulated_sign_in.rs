@@ -159,9 +159,10 @@ async fn a_stale_simulated_token_sends_the_person_to_sign_in_again(app: Applicat
 
 #[laravel::test]
 async fn without_the_setting_the_simulate_route_does_not_exist(app: Application) {
+    // The path is then the launch page of a repository `auth/simulate`, which sends a guest to sign in.
     app.post("/auth/simulate")
         .form([("token", ""), ("login", "bob")])
         .await
-        .assert_not_found()
+        .assert_redirect_to("/")
         .assert_guest();
 }

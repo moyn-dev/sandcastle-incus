@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::refresh::SIMULATED_REFRESH_TOKEN;
-use super::{Issue, Person, Repository, RepositoryAccess};
+use super::{Issue, Person, PullRequest, Repository, RepositoryAccess};
 
 const ACCESS_PREFIX: &str = "simulated:";
 
@@ -24,6 +24,9 @@ pub struct SimulatedPerson {
     /// Numbers that are pull requests. GitHub's issues API lists them as issues too.
     #[serde(default)]
     pub pulls: BTreeSet<(Repository, u64)>,
+    /// Pull requests whose head branch is in another repository.
+    #[serde(default)]
+    pub forks: BTreeSet<(Repository, u64)>,
 }
 
 impl SimulatedPerson {
@@ -86,5 +89,22 @@ impl SimulatedPerson {
             ),
             is_pull_request,
         })
+    }
+
+    pub(super) fn pull_request(&self, repository: &Repository, number: u64) -> Option<PullRequest> {
+        let key = (repository.clone(), number);
+        if self.access(repository) < RepositoryAccess::Read || !self.pulls.contains(&key) {
+            return None;
+        }
+
+        Some(PullRequest {
+            title: format!("Simulated pull request {number}"),
+            head_branch: format!("simulated/{number}"),
+            from_fork: self.forks.contains(&key),
+        })
+    }
+
+    pub(super) fn default_branch(&self, repository: &Repository) -> Option<String> {
+        (self.access(repository) >= RepositoryAccess::Read).then(|| "main".to_owned())
     }
 }

@@ -15,10 +15,23 @@ pub async fn show(
     session: Session,
     Params((owner, repo, number)): Params<(String, String, u64)>,
 ) -> laravel::Result<Response> {
-    let target = issue(&owner, &repo, number)?;
-    let token = github::token(&session, &user)?;
+    page(&user, &session, numbered(&owner, &repo, "issues", number)?).await
+}
 
-    let page = match launch::check(&token, &user, target.clone()).await? {
+/// Launches a Box for the issue, or brings the person's Box for it up to date.
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Params((owner, repo, number)): Params<(String, String, u64)>,
+) -> laravel::Result<Response> {
+    launch(&user, &session, numbered(&owner, &repo, "issues", number)?).await
+}
+
+/// A Launch Target's launch page: what a Box for it would be, and the button.
+pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> laravel::Result<Response> {
+    let token = github::token(session, user)?;
+
+    let page = match launch::check(&token, user, target.clone()).await? {
         Ok(checked) => {
             let job = jobs::unfinished(checked.name.as_str()).await?;
             let exists = crate::models::BoxRecord::query()
@@ -41,6 +54,7 @@ pub async fn show(
             .into_response()
         }
         Err(Refusal::NotFound) => return Err(laravel::abort(404)),
+        Err(Refusal::IsPullRequest(pull)) => return Ok(Redirect::to(pull.path()).into_response()),
         Err(refusal) => {
             let status = if matches!(refusal, Refusal::Missing(_)) {
                 404
@@ -65,18 +79,15 @@ pub async fn show(
     Ok(page)
 }
 
-/// Launches a Box for the issue, or brings the person's Box for it up to date.
-pub async fn store(
-    Authenticated(user): Authenticated<User>,
-    session: Session,
-    Params((owner, repo, number)): Params<(String, String, u64)>,
-) -> laravel::Result<Response> {
-    let target = issue(&owner, &repo, number)?;
-    let token = github::token(&session, &user)?;
+/// Launches a Box for a Launch Target, or brings the person's Box for it up to date.
+pub async fn launch(user: &User, session: &Session, target: LaunchTarget) -> laravel::Result<Response> {
+    let token = github::token(session, user)?;
 
-    let checked: Checked = match launch::check(&token, &user, target.clone()).await? {
+    let checked: Checked = match launch::check(&token, user, target.clone()).await? {
         Ok(checked) => checked,
         Err(Refusal::NotFound) => return Err(laravel::abort(404)),
+        // The person saw the issue's page, not the pull request's head branch: they see it first.
+        Err(Refusal::IsPullRequest(pull)) => return Ok(Redirect::to(pull.path()).status(303).into_response()),
         Err(refusal) => {
             return Ok(Redirect::to(target.path())
                 .with("status", refusal.to_string())
@@ -84,11 +95,11 @@ pub async fn store(
         }
     };
 
-    match launch::start(&user, &token, &checked).await? {
+    match launch::start(user, &token, &checked).await? {
         Started::Launched(job) => {
             // The token is the Box's now. A refresh token works once, so a grant shared with the
             // session, or with a second Box, would break at the first renewal.
-            github::forget_token(&session);
+            github::forget_token(session);
 
             Ok(redirect!(job_pages::show, job.id).into_response())
         }
@@ -105,13 +116,13 @@ pub async fn store(
     }
 }
 
-fn issue(owner: &str, repo: &str, number: u64) -> laravel::Result<LaunchTarget> {
-    let repository: Repository = format!("{owner}/{repo}").parse().map_err(|_| laravel::abort(404))?;
-    if number == 0 {
-        return Err(laravel::abort(404));
-    }
+/// The target a path names, `issues` or `pull` and a number. A path that names none is a 404.
+pub fn numbered(owner: &str, repo: &str, kind: &str, number: u64) -> laravel::Result<LaunchTarget> {
+    LaunchTarget::from_words(repository(owner, repo)?, kind, Some(number)).map_err(|_| laravel::abort(404))
+}
 
-    Ok(LaunchTarget::issue(repository, number))
+pub fn repository(owner: &str, repo: &str) -> laravel::Result<Repository> {
+    format!("{owner}/{repo}").parse().map_err(|_| laravel::abort(404))
 }
 
 pub fn target_props(target: &LaunchTarget) -> Value {

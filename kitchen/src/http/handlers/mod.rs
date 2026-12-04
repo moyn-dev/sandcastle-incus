@@ -1,8 +1,12 @@
 pub mod box_github_token;
+pub mod fallback;
 pub mod github_sign_in;
+pub mod go;
 pub mod healthz;
 pub mod home;
 pub mod jobs;
 pub mod launch;
+pub mod pull_launch;
+pub mod repository_launch;
 pub mod sign_out;
 pub mod simulated_sign_in;
