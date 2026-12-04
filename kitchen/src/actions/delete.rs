@@ -280,6 +280,7 @@ async fn finish(job: &Job, name: &BoxName, log: &mut JobLog) -> Result<(), Failu
             Some(archive) => {
                 log.say(format!("deleted; its sessions are in archives/{}", archive.file))
                     .await?;
+                crate::actions::brain::queue(&archive).await;
             }
             None => {
                 log.say("deleted before its sessions were archived; they went with its Machine")

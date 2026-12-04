@@ -9,12 +9,13 @@ mod model;
 mod page;
 mod redact;
 
+use laravel::db;
 use laravel::model::{create, update};
 use serde_json::{Value, json};
 
 pub use self::redact::redact;
 use crate::actions::archives;
-use crate::actions::transcript::EntryKind;
+use crate::actions::transcript::{Entry, EntryKind};
 use crate::config::brain::Brain;
 use crate::config::launch::Launch;
 use crate::jobs::SummarizeArchive;
@@ -67,7 +68,7 @@ impl Settings {
     }
 
     /// `text` without the Kitchen's own secrets and without token shapes.
-    fn scrub(&self, text: &str) -> String {
+    pub(super) fn scrub(&self, text: &str) -> String {
         let mut text = text.to_owned();
         for secret in self.secrets() {
             text = text.replace(&secret, "[secret]");
@@ -127,23 +128,27 @@ async fn queue_once(archive: &Archive) -> laravel::Result<()> {
     let login = User::find(archive.user_id)
         .await?
         .map_or_else(|| "unknown".to_owned(), |user| user.login);
-    let summary = create!(Summary {
-        archive_id: archive.id,
-        machine: &archive.machine,
-        owner: &archive.owner,
-        repo: &archive.repo,
-        kind: &archive.kind,
-        number: archive.number,
-        login: login,
-        title: archive.title.clone(),
-        deleted_at: deleted_at,
-        state: SummaryState::Pending,
-        tries: 0_u32,
-    })
-    .await?;
-    SummarizeArchive { summary }.dispatch().await?;
+    // The row and its job commit together: a row without a job would stay pending for good.
+    db::transaction(async |_tx| {
+        let summary = create!(Summary {
+            archive_id: archive.id,
+            machine: &archive.machine,
+            owner: &archive.owner,
+            repo: &archive.repo,
+            kind: &archive.kind,
+            number: archive.number,
+            login: login,
+            title: archive.title.clone(),
+            deleted_at: deleted_at,
+            state: SummaryState::Pending,
+            tries: 0_u32,
+        })
+        .await?;
+        SummarizeArchive { summary }.dispatch().await?;
 
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 /// One attempt at a pending page. An error is recorded on the `Summary` without secrets and
@@ -156,8 +161,15 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
         return Ok(());
     }
     let Some(settings) = settings() else {
+        update!(summary {
+            state: SummaryState::Failed,
+            error: Some("the brain was turned off before the page was written".to_owned()),
+        })
+        .await?;
         return Ok(());
     };
+    // Counted before the work, so an attempt the queue stops at its timeout still counts.
+    update!(summary { tries: number }).await?;
 
     match write(&settings, &summary).await {
         Ok(slug) => {
@@ -178,8 +190,7 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
         Err(error) => {
             let error = page::one_line(&settings.scrub(&error.to_string()), page::ERROR_CHARS);
             update!(summary {
-                error: Some(error.clone()),
-                tries: number,
+                error: Some(error.clone())
             })
             .await?;
             Err(laravel::Error::msg(error))
@@ -193,8 +204,13 @@ pub async fn give_up(summary: &Summary) -> laravel::Result<()> {
         return Ok(());
     };
     if summary.state == SummaryState::Pending {
+        let error = summary
+            .error
+            .clone()
+            .unwrap_or_else(|| "the last attempt ran out of time".to_owned());
         update!(summary {
-            state: SummaryState::Failed
+            state: SummaryState::Failed,
+            error: Some(error),
         })
         .await?;
         tracing::warn!(summary = summary.id, "brain page given up");
@@ -209,26 +225,34 @@ async fn write(settings: &Settings, summary: &Summary) -> laravel::Result<String
     let archive = Archive::find(summary.archive_id)
         .await?
         .ok_or_else(|| laravel::Error::msg("the archive is gone"))?;
-    let mut sessions = Vec::new();
+    let mut worked = Vec::new();
     for session in archives::sessions(&archive).await? {
-        let entries = archives::transcript(&archive, &session).await?;
-        sessions.push((session, entries));
-    }
-    let worked = sessions.iter().any(|(_, entries)| {
-        entries
+        // Scrubbed before the digest clips anything, so a cut cannot leave half a secret.
+        let entries: Vec<Entry> = archives::transcript(&archive, &session)
+            .await?
+            .into_iter()
+            .map(|entry| Entry {
+                text: settings.scrub(&entry.text),
+                name: settings.scrub(&entry.name),
+                ..entry
+            })
+            .collect();
+        if entries
             .iter()
             .any(|entry| matches!(entry.kind, EntryKind::Prompt | EntryKind::Reply))
-    });
+        {
+            worked.push((session, entries));
+        }
+    }
 
-    let body = if worked {
-        let digest = page::digest(sessions, page::DIGEST_LIMIT);
-        let prompt = page::prompt(summary, &settings.scrub(&digest))?;
-        model::ask(settings, &prompt).await?
-    } else {
+    let body = if worked.is_empty() {
         page::NO_SESSION.to_owned()
+    } else {
+        let prompt = page::prompt(summary, &page::digest(worked, page::DIGEST_LIMIT))?;
+        settings.scrub(&model::ask(settings, &prompt).await?)
     };
     let (slug, content) = page::page(summary, &archive, &body)?;
-    mcp::put_page(settings, &slug, &settings.scrub(&content)).await?;
+    mcp::put_page(settings, &slug, &content).await?;
 
     Ok(slug)
 }
@@ -244,5 +268,5 @@ async fn write_rollup(settings: &Settings, summary: &Summary) -> laravel::Result
         .get()
         .await?;
     let (slug, content) = page::rollup(&summary.owner, &summary.repo, &runs)?;
-    mcp::put_page(settings, &slug, &settings.scrub(&content)).await
+    mcp::put_page(settings, &slug, &content).await
 }

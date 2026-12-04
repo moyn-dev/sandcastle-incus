@@ -25,7 +25,7 @@ pub async fn put_page(settings: &Settings, slug: &str, content: &str) -> laravel
     .await?;
     match started {
         Some(answer) if answer.get("error").is_none() => {}
-        Some(answer) => return Err(failed("initialize", &answer["error"])),
+        Some(answer) => return Err(failed(settings, "initialize", &answer["error"])),
         None => return Err(laravel::Error::msg("the brain did not answer initialize")),
     }
     let session = session.as_deref();
@@ -56,7 +56,7 @@ pub async fn put_page(settings: &Settings, slug: &str, content: &str) -> laravel
         return Err(laravel::Error::msg("the brain did not answer put_page"));
     };
     if let Some(error) = done.get("error") {
-        return Err(failed("put_page", error));
+        return Err(failed(settings, "put_page", error));
     }
     if done["result"]["isError"] == true {
         let said: String = done["result"]["content"]
@@ -67,18 +67,24 @@ pub async fn put_page(settings: &Settings, slug: &str, content: &str) -> laravel
             .collect();
         return Err(laravel::Error::msg(format!(
             "the brain refused put_page: {}",
-            one_line(if said.is_empty() { "failed" } else { &said }, ERROR_CHARS)
+            one_line(
+                &settings.scrub(if said.is_empty() { "failed" } else { &said }),
+                ERROR_CHARS
+            )
         )));
     }
 
     Ok(())
 }
 
-fn failed(method: &str, error: &Value) -> laravel::Error {
+fn failed(settings: &Settings, method: &str, error: &Value) -> laravel::Error {
     let said = error["message"]
         .as_str()
         .map_or_else(|| error.to_string(), str::to_owned);
-    laravel::Error::msg(format!("the brain refused {method}: {}", one_line(&said, ERROR_CHARS)))
+    laravel::Error::msg(format!(
+        "the brain refused {method}: {}",
+        one_line(&settings.scrub(&said), ERROR_CHARS)
+    ))
 }
 
 /// One JSON-RPC message: the answer with the message's id, if it has one, and the session the
@@ -104,7 +110,7 @@ async fn post(
         return Err(laravel::Error::msg(format!(
             "the brain answered HTTP {}: {}",
             response.status().as_u16(),
-            one_line(&response.text(), ERROR_CHARS)
+            one_line(&settings.scrub(&response.text()), ERROR_CHARS)
         )));
     }
     let named = response

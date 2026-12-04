@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
+use app::jobs::DeleteBox;
 use app::jobs::SummarizeArchive;
-use app::models::{Archive, BoxRecord, Job, JobState, Summary, SummaryState, User};
+use app::models::{Archive, BoxRecord, Job, JobKind, JobState, Summary, SummaryState, User};
 use laravel::http::client::{self, Request};
 use laravel::model::create;
 use laravel::process::{self, Invocation, ProcessFake};
@@ -16,7 +17,7 @@ const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
 const BOX: &str = "bob-kitchen-7";
 const SESSION: &str = "0b9c-session";
-const BRAIN_TOKEN: &str = "brain-token-not-a-known-shape";
+const BRAIN_TOKEN: &str = "brain-token-not-a-known-shape-and-long-enough-to-be-cut-12345";
 const MODEL_KEY: &str = "model-key-not-a-known-shape";
 const PROXY_KEY: &str = "proxy-key-the-box-was-given";
 const GITHUB_TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -104,7 +105,8 @@ fn box_tar() -> Vec<u8> {
     let prompt = json!({"type": "user", "timestamp": "2026-12-04T10:00:00Z", "message": {"content":
         format!("Fix the archive. My token is {GITHUB_TOKEN}, the Box is at 10.20.30.40")}});
     let call = json!({"type": "assistant", "timestamp": "2026-12-04T10:00:05Z", "message": {"content": [
-        {"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": format!("curl -H 'x-api-key: {PROXY_KEY}' http://proxy")}}
+        {"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": format!("curl -H 'x-api-key: {PROXY_KEY}' http://proxy")}},
+        {"type": "tool_use", "id": "call-2", "name": "Bash", "input": {"command": format!("echo {} {GITHUB_TOKEN}", "x".repeat(180))}}
     ]}});
     let reply = json!({"type": "assistant", "timestamp": "2026-12-04T10:00:09Z", "message": {"content": [
         {"type": "text", "text": "The archive is fixed."}
@@ -186,7 +188,7 @@ fn written() -> Value {
 
 fn model() -> client::FakeResponse {
     client::response().json(json!({
-        "content": [{"type": "text", "text": SUMMARY}],
+        "content": [{"type": "text", "text": format!("{SUMMARY}\n\nThe Box used the key {PROXY_KEY}.")}],
         "stop_reason": "end_turn",
     }))
 }
@@ -255,7 +257,19 @@ async fn a_deleted_box_gets_a_page_in_the_brain_and_its_archive_links_to_it(app:
                 .is_some_and(|prompt| prompt.contains("Fix the archive") && prompt.contains("- Bash: curl"))
     });
     http.assert_sent(|request| {
-        request.data()["method"] == "tools/call" && request.has_header("mcp-session-id", "session-1")
+        request.data()["method"] == "tools/call"
+            && request.has_header("mcp-session-id", "session-1")
+            && request.has_header("authorization", &format!("Bearer {BRAIN_TOKEN}"))
+            && request.has_header("accept", "application/json, text/event-stream")
+            && request.has_header("mcp-protocol-version", "2025-06-18")
+            && request.data()["params"]["arguments"]["content_origin"] == "inferred"
+    });
+    http.assert_sent(|request| {
+        request.data()["method"] == "notifications/initialized" && request.has_header("mcp-session-id", "session-1")
+    });
+    http.assert_sent(|request| {
+        request.url() == "http://model.test/v1/messages"
+            && request.has_header("authorization", &format!("Bearer {MODEL_KEY}"))
     });
     let pages = puts(&http);
     assert_eq!(pages.len(), 2, "the Box's page, then the repository's: {pages:?}");
@@ -284,7 +298,7 @@ async fn a_deleted_box_gets_a_page_in_the_brain_and_its_archive_links_to_it(app:
 
     for request in http.sent() {
         let text = sent_text(&request);
-        for secret in [GITHUB_TOKEN, PROXY_KEY, "10.20.30.40"] {
+        for secret in [&GITHUB_TOKEN[..14], PROXY_KEY, "10.20.30.40"] {
             assert!(!text.contains(secret), "{secret} left the Kitchen: {text}");
         }
     }
@@ -350,7 +364,8 @@ async fn a_failed_attempt_is_tried_again_then_given_up_and_the_archive_says_so(
     let jobs = queue::fake().only::<SummarizeArchive>();
     let echo = |request: &Request| {
         client::response().status(500).body(format!(
-            "bad request from {}",
+            "bad request {} from {}",
+            "x".repeat(240),
             request
                 .header("authorization")
                 .unwrap_or_default()
@@ -377,7 +392,7 @@ async fn a_failed_attempt_is_tried_again_then_given_up_and_the_archive_says_so(
     assert_eq!((tried.state, tried.tries), (SummaryState::Pending, 1));
     assert!(error.contains("the brain answered HTTP 500"), "{error}");
     assert!(
-        !error.contains(BRAIN_TOKEN),
+        !error.contains(&BRAIN_TOKEN[..10]),
         "the failure shows the brain's token: {error}"
     );
     archive_page(&app, &archive)
@@ -400,7 +415,7 @@ async fn a_failed_attempt_is_tried_again_then_given_up_and_the_archive_says_so(
         .equals("brain.slug", Value::Null)
         .equals("brain.url", Value::Null)
         .satisfies("brain.error", |error: String| {
-            error.contains("HTTP 500") && !error.contains(BRAIN_TOKEN)
+            error.contains("HTTP 500") && !error.contains(&BRAIN_TOKEN[..10])
         })
         .etc();
     http.assert_sent(|request| request.has_header("authorization", &format!("Bearer {BRAIN_TOKEN}")));
@@ -530,6 +545,116 @@ async fn a_box_without_a_session_gets_a_page_without_asking_the_model(app: Appli
         .assert_inertia()
         .equals("brain.state", "written")
         .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_brain_that_answers_with_events_takes_the_page(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc();
+    let events = |request: &Request| {
+        let id = request.data()["id"].clone();
+        if id.is_null() {
+            return client::response().status(202);
+        }
+        let result = if request.data()["method"] == "initialize" {
+            json!({"protocolVersion": "2025-06-18"})
+        } else {
+            written()
+        };
+        client::response()
+            .header("content-type", "text/event-stream")
+            .header("mcp-session-id", "session-sse")
+            .body(format!(
+                "event: message\ndata: {}\n\n",
+                json!({"jsonrpc": "2.0", "id": id, "result": result})
+            ))
+    };
+    let _http = client::fake()
+        .with("http://model.test/v1/messages", model())
+        .with("http://brain.test/mcp", events)
+        .prevent_stray_requests();
+
+    delete_box(&app).await?;
+
+    let summary = Summary::query().first().await?.expect("a summary");
+    assert_eq!(summary.state, SummaryState::Written, "{:?}", summary.error);
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_delete_retried_after_its_archive_was_shown_still_queues_the_page(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let jobs = queue::fake().only::<SummarizeArchive>();
+    let _ = bob(&app).await?;
+    let launcher = User::first_where(User::login.eq("bob")).await?.expect("bob");
+    let job = create!(Job {
+        kind: JobKind::Delete,
+        machine: BOX,
+        user_id: launcher.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Running,
+    })
+    .await?;
+    // The first attempt deleted the Machine and showed the archive, and died before queueing.
+    create!(Archive {
+        file: format!("{BOX}-{}.tar.zst", job.created_at.strftime("%Y%m%d-%H%M%S")),
+        machine: BOX,
+        user_id: launcher.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        deleted_at: laravel::now(),
+    })
+    .await?;
+    let empty = json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": [] }] }).to_string();
+    let _processes = process::fake()
+        .with("sc ls --json *", empty.as_str())
+        .prevent_stray_processes();
+
+    app.job(DeleteBox { job }).attempt(2).await.assert_succeeded();
+
+    jobs.assert_pushed_times::<SummarizeArchive>(1);
+    app.assert_database_count("summaries", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = plain_app)]
+async fn a_page_pending_when_the_brain_is_turned_off_is_given_up(app: Application) -> laravel::Result<()> {
+    let summary = create!(Summary {
+        archive_id: 1_u64,
+        machine: BOX,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        login: "bob",
+        deleted_at: laravel::now(),
+        state: SummaryState::Pending,
+        tries: 1_u32,
+    })
+    .await?;
+
+    app.job(SummarizeArchive {
+        summary: summary.clone(),
+    })
+    .attempt(2)
+    .await
+    .assert_succeeded();
+
+    let after = Summary::find(summary.id).await?.expect("the summary");
+    assert_eq!(after.state, SummaryState::Failed);
+    assert!(after.error.is_some_and(|error| error.contains("turned off")));
 
     Ok(())
 }
