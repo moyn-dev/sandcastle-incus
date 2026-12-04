@@ -75,11 +75,9 @@ pub async fn show(
         found => found?,
     };
 
-    // A poll goes straight to the Box: a Box that stopped answers no read, and the page says so.
-    let state = match follow.from {
-        Some(_) => "running",
-        None => state(&record).await,
-    };
+    // Every read, a poll too, asks Sandcastle first: `sc connect` starts a stopped Machine, and a
+    // reader must not start a Box that was stopped.
+    let state = state(&record).await;
     let (chunk, error) = if state == "running" {
         match sessions::read(&record.name()?, &id, follow.from).await {
             Ok(followed) => (Some(followed), None),

@@ -95,7 +95,7 @@ export default function Session({ machine, target, state, session, chunk, error 
         const next = () => {
             timer = window.setTimeout(() => {
                 router.reload({
-                    only: ['chunk', 'error'],
+                    only: ['state', 'chunk', 'error'],
                     data: { from: offset.current },
                     preserveUrl: true,
                     onFinish: () => {

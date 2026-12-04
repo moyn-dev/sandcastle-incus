@@ -213,7 +213,7 @@ async fn a_guest_is_sent_to_sign_in(app: Application) {
 }
 
 #[laravel::test(app = kitchen)]
-async fn a_stopped_box_says_why_and_is_not_read(app: Application) {
+async fn a_stopped_box_says_why_and_is_not_read_nor_started_by_a_poll(app: Application) {
     let bob = sign_in(&app, "bob", "moyn-dev/kitchen").await;
     bobs_box().await;
     list_box_as("stopped");
@@ -224,6 +224,13 @@ async fn a_stopped_box_says_why_and_is_not_read(app: Application) {
         .assert_ok()
         .assert_inertia()
         .component("Boxes/Session")
+        .equals("state", "stopped")
+        .equals("chunk", Value::Null);
+    app.get(session_path(Some(0)))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_inertia()
         .equals("state", "stopped")
         .equals("chunk", Value::Null);
     app.get(format!("/boxes/{BOX}/sessions"))
@@ -285,6 +292,15 @@ async fn the_transcript_grows_with_each_read_and_never_shows_a_token(app: Applic
         .assert_inertia()
         .equals("chunk.to", at)
         .has_count("chunk.entries", 0);
+
+    // The browser's poll is a partial reload: it gets the read and nothing else.
+    page.assert_inertia()
+        .reload_only(&["state", "chunk", "error"])
+        .await
+        .has("chunk")
+        .equals("state", "running")
+        .missing("target")
+        .missing("session");
 }
 
 #[laravel::test(app = kitchen)]

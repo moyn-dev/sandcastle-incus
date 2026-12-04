@@ -3679,3 +3679,49 @@ socket() { curl -sS -o /dev/null -w '%{http_code}\n' --http1.1 "${upgrade[@]}" "
 | **23e** the browser leaves | Start `probe -cookies jar -run 'sleep 300' -expect never -timeout 5s`; it exits 1 after 5 seconds, which drops the connection. Within 5 more seconds `sc connect -q $P/$BOX -- 'pgrep -u "$USER" -x sleep'` prints nothing, and on the Kitchen's Machine `pgrep -u kitchen -f "sc connect $P/$BOX"` prints nothing. `journalctl -u kitchen-web` has `terminal <BOX>: opened by e2e-kitchen` and `terminal <BOX>: closed for e2e-kitchen after 5s` (or 6s), and no line of what the shell printed |
 | **23f** a restart ends terminals cleanly | With `probe -cookies jar -run 'sleep 300' -expect never -timeout 60s` running, `systemctl restart kitchen-web` on the Kitchen's Machine returns within 10 seconds. The probe exits 1 and its message has `close 1001 (going away): The Kitchen is restarting`. No `sc connect $P/$BOX` of the user `kitchen` is left. After the restart, 23b passes again with the same cookie jar |
 | **23g** a quiet socket stays open | `probe -cookies jar -run 'sleep 70; echo still-here' -expect still-here -timeout 100s` exits 0: the socket was quiet for 70 seconds, past the Kitchen's 30-second request timeout, and still carried the shell's output |
+
+## Phase 24 — Kitchen: read a Box's agent sessions live (#263) ⚠️ not yet run
+
+Run after Phase 19 has launched `e2e-kitchen-kitchen-7` (steps 19a to 19c) and
+before its cleanup. Simulated GitHub is enough: the Box runs although its launch
+job ends failed in phase 4, and the sessions pages need only a running Box that
+the Kitchen can `sc connect` to. `K`, `ORG` and `P` are as in Phase 19, `BOX` is
+`e2e-kitchen-kitchen-7`. No step needs a browser. Feature coverage without an
+install: `mise run kitchen:test` (`tests/sessions.rs` against a stand-in `sc`
+that runs the Kitchen's commands in a real home directory, and
+`tests/redaction.rs`, one case for each shape).
+
+The runner plants a Claude Code transcript on the Box itself. `plant` appends
+the bytes of a local file to the session's file on the Box, base64-encoded in
+the command line, so it needs no stdin through `sc connect`. A browser's poll is
+an Inertia partial reload; `poll` sends the same headers, with the page's asset
+version.
+
+```bash
+curl -sS -c jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-kitchen \
+  -d read="$ORG/kitchen" "$K/auth/simulate"
+curl -sS -c other -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-other \
+  -d read="$ORG/elsewhere" "$K/auth/simulate"
+S=5f0c1d2e-e2e0-4000-8000-000000000024
+D='~/.claude/projects/-home-e2e-kitchen'
+plant() { sc connect -q "$P/$BOX" -- "mkdir -p $D/$(dirname "$2") && echo $(base64 -w0 "$1") | base64 -d >> $D/$2"; }
+page() { curl -sS -b jar "$1" | sed 's/&quot;/"/g; s|\\/|/|g'; }
+code() { curl -sS -o /dev/null -w '%{http_code}\n' "$@"; }
+V=$(page "$K/boxes/$BOX/sessions" | grep -o '"version":"[^"]*"' | cut -d'"' -f4)
+poll() { curl -sS -b jar -H 'X-Inertia: true' -H "X-Inertia-Version: $V" \
+  -H 'X-Inertia-Partial-Component: Boxes/Session' -H 'X-Inertia-Partial-Data: state,chunk,error' \
+  "$K/boxes/$BOX/sessions/$S?from=$1"; }
+printf '%s\n' '{"type":"user","timestamp":"2026-12-04T10:00:00Z","message":{"content":"fix issue 7"}}' > first.jsonl
+printf '%s\n' '{"type":"assistant","timestamp":"2026-12-04T10:00:05Z","message":{"content":"pushing with ghp_e2e0123456789abcdefghijABCDEFGHIJ from 10.1.2.3"}}' > reply.jsonl
+head -c 100 reply.jsonl > reply-start; tail -c +101 reply.jsonl > reply-rest   # cut inside the token
+```
+
+| Step | PASS criteria |
+|---|---|
+| **24a** the list | `plant first.jsonl $S.jsonl` and `plant first.jsonl $S/subagents/agent-e2e.jsonl`. `page $K/boxes/$BOX/sessions` has `"component":"Boxes/Sessions"`, `"state":"running"`, `"id":"<S>"` before `"id":"agent-e2e"`, and `"subagent":true` for the latter. `code -b other $K/boxes/$BOX/sessions` prints `404`; `code $K/boxes/$BOX/sessions` (no cookie) prints `302`. `page $K/` lists the Box with `"state":"running"`, the row that carries the Sessions link |
+| **24b** the transcript | `page $K/boxes/$BOX/sessions/$S` has `"component":"Boxes/Session"`, `"from":0`, `"to":<N>` where N is `wc -c < first.jsonl`, and `"text":"fix issue 7"` with `"kind":"prompt"` |
+| **24c** half a record shows nothing | `plant reply-start $S.jsonl`, then `poll <N>` answers `200` JSON with `"to":<N>` and `"entries":[]`, and holds no `ghp_` |
+| **24d** the rest shows, redacted | `plant reply-rest $S.jsonl`, then `poll <N>` has `"to":<N + wc -c < reply.jsonl>` and `"text":"pushing with [secret] from [private address]"`. The answer holds no `ghp_e2e` and no `10.1.2.3`. `poll` from the new `to` has `"entries":[]` |
+| **24e** refusals reach no Box | `code -b other $K/boxes/$BOX/sessions/$S` and `code -b other "$K/boxes/$BOX/sessions/$S?from=0"` print `404`; `code -b jar $K/boxes/$BOX/sessions/no-such-session` prints `404`; `code -b jar "$K/boxes/$BOX/sessions/a*"` prints `404` |
+| **24f** a stopped Box is not started by a reader | `sc stop $P/$BOX`, then `page $K/boxes/$BOX/sessions/$S` has `"state":"stopped"` and `"chunk":null`, and `poll 0` has `"state":"stopped"` and `"chunk":null`. Ten seconds later `sc ls --json $P` still shows the Box stopped. `sc start $P/$BOX` and 24b passes again (shared with 23d when both run) |
+| **24g** cleanup | `sc connect -q $P/$BOX -- "rm -rf $D"` |
