@@ -1,9 +1,15 @@
 pub mod box_github_token;
+pub mod box_list;
+pub mod box_logs;
+pub mod box_pairings;
 pub mod fallback;
 pub mod github_sign_in;
 pub mod go;
 pub mod healthz;
+pub mod herdr_add;
 pub mod home;
+pub mod job_list;
+pub mod job_states;
 pub mod jobs;
 pub mod launch;
 pub mod pull_launch;

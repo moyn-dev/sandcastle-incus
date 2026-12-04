@@ -74,22 +74,39 @@ pub fn thread_path(line: &str) -> Option<&str> {
 
 /// Keeps a job's links until the pairing link ends.
 pub async fn keep(job_id: u64, links: &PairingLinks) -> laravel::Result<()> {
-    cache::store(STORE)?
-        .put(&key(job_id), crypt::encrypt(links)?, VALID_MINUTES.minutes())
-        .await
+    keep_under(&format!("pairing-links:{job_id}"), links).await
 }
 
 pub async fn kept(job_id: u64) -> laravel::Result<Option<PairingLinks>> {
-    let Some(encrypted) = cache::store(STORE)?.get::<String>(&key(job_id)).await? else {
+    kept_under(&format!("pairing-links:{job_id}")).await
+}
+
+/// Keeps the links a person asked a running Box for, for them alone, until the pairing link ends.
+pub async fn keep_asked(machine: &str, user_id: u64, links: &PairingLinks) -> laravel::Result<()> {
+    keep_under(&asked_key(machine, user_id), links).await
+}
+
+pub async fn kept_asked(machine: &str, user_id: u64) -> laravel::Result<Option<PairingLinks>> {
+    kept_under(&asked_key(machine, user_id)).await
+}
+
+fn asked_key(machine: &str, user_id: u64) -> String {
+    format!("pairing-links:box:{machine}:{user_id}")
+}
+
+async fn keep_under(key: &str, links: &PairingLinks) -> laravel::Result<()> {
+    cache::store(STORE)?
+        .put(key, crypt::encrypt(links)?, VALID_MINUTES.minutes())
+        .await
+}
+
+async fn kept_under(key: &str) -> laravel::Result<Option<PairingLinks>> {
+    let Some(encrypted) = cache::store(STORE)?.get::<String>(key).await? else {
         return Ok(None);
     };
     let links: Option<PairingLinks> = crypt::decrypt(&encrypted).ok();
 
     Ok(links.filter(|links| links.minutes_left() > 0))
-}
-
-fn key(job_id: u64) -> String {
-    format!("pairing-links:{job_id}")
 }
 
 fn first_word<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {

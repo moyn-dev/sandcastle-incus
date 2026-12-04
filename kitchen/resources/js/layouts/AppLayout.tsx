@@ -1,17 +1,30 @@
 import { Link, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
+import JobToast from '@/components/JobToast';
 import type { SharedProps } from '@/types/shared';
 
 export default function AppLayout({ children }: { children: ReactNode }) {
-    const { status, user } = usePage<SharedProps>().props;
+    const { status, user, job_toast } = usePage<SharedProps>().props;
 
     return (
         <div className="mx-auto max-w-3xl px-4 py-10">
             <header className="mb-4 flex items-center justify-between gap-4 px-1">
-                <Link href="/" className="text-lg font-bold text-fg no-underline">
-                    Kitchen
-                </Link>
+                <nav className="flex items-center gap-4">
+                    <Link href="/" className="text-lg font-bold text-fg no-underline">
+                        Kitchen
+                    </Link>
+                    {user && (
+                        <>
+                            <Link href="/boxes" className="text-sm">
+                                Boxes
+                            </Link>
+                            <Link href="/jobs" className="text-sm">
+                                Jobs
+                            </Link>
+                        </>
+                    )}
+                </nav>
                 {user ? (
                     <span className="flex items-center gap-3 text-sm">
                         {user.avatar_url && <img src={user.avatar_url} alt="" className="h-6 w-6 rounded-full" />}
@@ -30,6 +43,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                 </p>
             )}
             <main className="rounded-xl border border-border bg-card px-8 py-7">{children}</main>
+            {job_toast && <JobToast initial={job_toast} />}
         </div>
     );
 }

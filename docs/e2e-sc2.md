@@ -3667,3 +3667,32 @@ launch_at() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_ur
 | **20f** pull request launch | `launch_at /$ORG/kitchen/pull/8` prints `303 $K/jobs/<id>`. `sc ls --json $P` soon lists `e2e-kitchen-kitchen-pr8`. With simulated GitHub the job fails in phase 4 at `github`, as in 19d. With kitchen-mock the job ends `done`, and `sc connect -q $P/<login>-<repo>-pr<n> -- 'git -C ~/<repo> rev-parse --abbrev-ref HEAD'` prints the pull request's head branch |
 | **20g** repository launch | `launch_at /$ORG/kitchen` prints `303 $K/jobs/<id>`; `sc ls --json $P` soon lists `e2e-kitchen-kitchen`. With kitchen-mock the job ends `done`, the clone is on the default branch, and `t3 thread list` on the Box lists no thread |
 | **20h** cleanup | `sc delete $P/e2e-kitchen-kitchen-pr8 --yes` and `sc delete $P/e2e-kitchen-kitchen --yes` |
+
+## Phase 21 — Kitchen: the Box list, jobs and launch log (#261) ⚠️ not yet run
+
+Run after Phase 19 on the same Kitchen, with the same `K`, `ORG` and `P`, and
+with `--herdr-links` given to `sc-adm kitchen deploy`. Three simulated people:
+`e2e-kitchen` launches, `e2e-reader` can read the repository, `e2e-outsider`
+cannot. Feature coverage without an install: `mise run kitchen:test`
+(`tests/box_list.rs`). No step needs a browser: the pages are read as the
+Inertia page object in the HTML, and the toast's state is JSON.
+
+```bash
+signin() { curl -sS -c "jar-$1" -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login="$1" -d read="$2" \
+  -d issues="$ORG/kitchen#7,$ORG/kitchen#9" -d closed="$ORG/kitchen#9" "$K/auth/simulate" >/dev/null; }
+as() { local who=$1; shift; curl -sS -b "jar-$who" -c "jar-$who" "$@" | sed 's/&quot;/"/g; s|\\/|/|g'; }
+signin e2e-kitchen "$ORG/kitchen"; signin e2e-reader "$ORG/kitchen"; signin e2e-outsider "$ORG/elsewhere"
+post() { curl -sS -b "jar-$1" -c "jar-$1" -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST -H 'Sec-Fetch-Site: same-origin' "$K$2"; }
+```
+
+| Step | PASS criteria |
+|---|---|
+| **21a** launch and toast | `post e2e-kitchen /$ORG/kitchen/issues/7` prints a redirect to `$K/jobs/<id>`; sign `e2e-kitchen` in again (the launch moved the token to the Box). While the job runs, `as e2e-kitchen $K/boxes` has `"job_toast":{"id":<id>,…,"state":"running"` (or `queued`). `as e2e-kitchen -H 'Accept: application/json' $K/jobs/<id>/state` prints JSON with that state. Poll it every 3 s: it ends `done` or `failed` (with simulated GitHub, `failed` in phase 4, as in 19d). The first page after the end has `"job_toast"` with the final state, or none when the poll saw the end; the page after that has `"job_toast":null` |
+| **21b** my Boxes | `as e2e-kitchen $K/boxes` has `"component":"Boxes/Index"`, `"view":"mine"` and one row with `"machine":"e2e-kitchen-kitchen-7"`, `"issue_state":"open"`, `"state":"running"`, `"path":"$P/e2e-kitchen-kitchen-7"` and a `"herdr_link":"herdr-add://sc/<P without its leading slash>/e2e-kitchen-kitchen-7"` |
+| **21c** others' Boxes | `as e2e-reader "$K/boxes?view=others"` lists `e2e-kitchen-kitchen-7` with `"launcher":"e2e-kitchen"`. `as e2e-outsider "$K/boxes?view=others"` lists no row and does not contain `e2e-kitchen-kitchen-7` |
+| **21d** jobs | `as e2e-reader $K/jobs` has `"component":"Jobs/Index"` and the launch's id under `"past"` (or `"running"`). `as e2e-outsider $K/jobs` does not contain `e2e-kitchen-kitchen-7` |
+| **21e** launch log | `as e2e-reader -o /dev/null -w '%{http_code} %{redirect_url}' $K/boxes/e2e-kitchen-kitchen-7/log` prints `302 $K/jobs/<id>` of the newest launch. The same for `e2e-outsider` prints `404`, and so does `$K/jobs/<id>/state` |
+| **21f** a new pairing link | Needs a Box whose launch reached `box.sh secrets` (19d leaves one). `post e2e-reader /boxes/e2e-kitchen-kitchen-7/pairing` prints `303 $K/boxes/e2e-kitchen-kitchen-7/pairing`; that page, for `e2e-reader`, has `"links":{"pairing_url":"http://<private IP>:3773/pair#token=…"` with `"minutes_left":15`. For `e2e-kitchen` the same page has `"links":null`. With simulated GitHub `box.sh pair` may give no link; then the answer is a `302` back with a `status` that says the Box gave no pairing link, and the page has `"links":null` |
+| **21g** a stopped Box | `sc stop $P/e2e-kitchen-kitchen-7`, then `post e2e-reader /boxes/e2e-kitchen-kitchen-7/pairing`: the next page's `status` says it is not running, and `as e2e-reader $K/boxes?view=others` shows `"state":"stopped"` and no `"herdr_link"` |
+| **21h** herdr handler | `curl -sS -D - -o /dev/null $K/herdr-add` shows `200` and `content-disposition: attachment; filename="herdr-add"`. On a Kitchen deployed without `--herdr-links` it is `404` and every row has `"herdr_link":null` |
+
