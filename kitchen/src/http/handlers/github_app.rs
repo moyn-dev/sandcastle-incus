@@ -4,13 +4,19 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+use crate::actions::github::Repository;
 use crate::actions::github_app::{self, EVENTS, PERMISSIONS};
+use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
 use crate::models::{BoxRecord, GitHubApp, GitHubInstallation, KitchenPolicy, User};
 
 /// The GitHub App's status, for Kitchen admins: the App, where it is installed, and what is
 /// missing. No secret of the App is among the props.
-pub async fn show(Authenticated(user): Authenticated<User>, github: Section<GitHub>) -> laravel::Result<Page> {
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    github: Section<GitHub>,
+) -> laravel::Result<Page> {
     user.authorize(KitchenPolicy::administer, ()).await?;
 
     let app = github_app::stored().await?;
@@ -38,7 +44,10 @@ pub async fn show(Authenticated(user): Authenticated<User>, github: Section<GitH
         None => (Vec::new(), None),
     };
     let missing = match &app {
-        Some(app) => missing(app, &installations, github.org.as_deref()).await?,
+        Some(app) => {
+            let mut viewer = Viewer::new(&session, &user);
+            missing(app, &installations, github.org.as_deref(), &mut viewer).await?
+        }
         None if sign_in == "missing" => vec!["The Kitchen has no GitHub App, so nobody can sign in.".to_owned()],
         None => Vec::new(),
     };
@@ -94,11 +103,14 @@ fn installation_props(installation: &GitHubInstallation, org: Option<&str>) -> V
     })
 }
 
-/// What an admin has to do before the App serves every Box, one sentence each.
+/// What an admin has to do before the App serves every Box, one sentence each. A Kitchen admin
+/// is no reader of every repository: one without the App is named only to an admin who has a
+/// Box there or whom GitHub lets read it, as a Box is on every list.
 async fn missing(
     app: &GitHubApp,
     installations: &[GitHubInstallation],
     org: Option<&str>,
+    viewer: &mut Viewer<'_>,
 ) -> laravel::Result<Vec<String>> {
     let mut missing = Vec::new();
 
@@ -130,20 +142,47 @@ async fn missing(
         }
     }
 
-    let mut repositories: Vec<(String, String)> = BoxRecord::all()
-        .await?
-        .into_iter()
-        .map(|record| (record.owner, record.repo))
-        .collect();
-    repositories.sort();
-    repositories.dedup();
-    for (owner, repo) in repositories {
-        if !installations
+    let mut uncovered: Vec<(String, String, bool)> = Vec::new();
+    for record in BoxRecord::all().await? {
+        if installations
             .iter()
-            .any(|installation| installation.covers(&owner, &repo))
+            .any(|installation| installation.covers(&record.owner, &record.repo))
         {
-            missing.push(format!("The App is not installed on {owner}/{repo}, which has a Box."));
+            continue;
         }
+        let own = record.user_id == viewer.user.id;
+        match uncovered
+            .iter_mut()
+            .find(|(owner, repo, _)| *owner == record.owner && *repo == record.repo)
+        {
+            Some((_, _, has_own)) => *has_own |= own,
+            None => uncovered.push((record.owner, record.repo, own)),
+        }
+    }
+    uncovered.sort();
+    let (mut unreadable, mut unasked) = (0, 0);
+    for (owner, repo, own) in uncovered {
+        let readable = match format!("{owner}/{repo}").parse::<Repository>() {
+            _ if own => Ok(true),
+            Ok(repository) => viewer.can_read(&repository).await,
+            Err(_) => Ok(false),
+        };
+        match readable {
+            Ok(true) => missing.push(format!("The App is not installed on {owner}/{repo}, which has a Box.")),
+            Ok(false) => unreadable += 1,
+            Err(_) => unasked += 1,
+        }
+    }
+    if unreadable > 0 {
+        missing.push(format!(
+            "The App is not installed on {unreadable} more of the repositories that have a Box. You cannot read them on GitHub, so they are not named."
+        ));
+    }
+    if unasked > 0 {
+        missing.push(
+            "GitHub could not be asked what you can read, so some repositories that have a Box and lack the App are not named."
+                .to_owned(),
+        );
     }
 
     Ok(missing)

@@ -227,3 +227,81 @@ async fn an_installation_without_a_token_keeps_its_list_and_a_person_is_not_aske
 
     Ok(())
 }
+
+/// A Kitchen with a page that puts a GitHub token into the admin's session, as a sign-in does.
+fn kitchen_with_a_token_page() -> Application {
+    async fn hold(user: laravel::auth::Authenticated<app::models::User>, session: Session) -> laravel::Result<String> {
+        let token = laravel::auth::social::Token {
+            access: "ghu_alice".to_owned(),
+            refresh: None,
+            expires_at: None,
+            scopes: Vec::new(),
+        };
+        app::actions::github::remember_token(&session, &user, token)?;
+
+        Ok("held".to_owned())
+    }
+
+    app::testing::configure()
+        .with_envs([("KITCHEN_GITHUB_ORG", ORG), ("KITCHEN_ADMINS", "alice")])
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/probe/hold", hold);
+            });
+        })
+        .create()
+}
+
+#[laravel::test(app = kitchen_with_a_token_page)]
+async fn an_admin_is_not_told_the_names_of_repositories_they_cannot_read(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([{
+        "id": 77,
+        "account": { "login": "moyn-dev" },
+        "repository_selection": "selected",
+        "permissions": granted(),
+        "suspended_at": null,
+    }]))
+    .with(
+        "api.github.com/repos/moyn-dev/open",
+        json!({ "permissions": { "pull": true } }),
+    )
+    .with("api.github.com/repos/moyn-dev/hidden", 404)
+    .with("api.github.com/repos/moyn-dev/down", 502);
+    stored_app().await?;
+    let alice = person("alice").await?;
+    let bob = person("bob").await?;
+    box_in(bob.id, "bob-open", "open").await?;
+    box_in(bob.id, "bob-hidden", "hidden").await?;
+
+    let without_token = app.get("/admin/github-app").acting_as(&alice).await;
+    without_token
+        .assert_dont_see("moyn-dev/open")
+        .assert_dont_see("moyn-dev/hidden");
+    without_token.assert_inertia().equals(
+        "missing",
+        json!([
+            "GitHub could not be asked what you can read, so some repositories that have a Box and lack the App are not named."
+        ]),
+    );
+
+    box_in(bob.id, "bob-down", "down").await?;
+    let held = app.get("/probe/hold").acting_as(&alice).await;
+    let with_token = app
+        .get("/admin/github-app")
+        .acting_as(&alice)
+        .with_cookies_from(&held)
+        .await;
+    with_token
+        .assert_dont_see("moyn-dev/hidden")
+        .assert_dont_see("moyn-dev/down");
+    with_token.assert_inertia().equals(
+        "missing",
+        json!([
+            "The App is not installed on moyn-dev/open, which has a Box.",
+            "The App is not installed on 1 more of the repositories that have a Box. You cannot read them on GitHub, so they are not named.",
+            "GitHub could not be asked what you can read, so some repositories that have a Box and lack the App are not named.",
+        ]),
+    );
+
+    Ok(())
+}
