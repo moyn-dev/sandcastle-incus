@@ -3553,3 +3553,47 @@ Run on the enrolled client of a `--simulate-github-token` install, in project
 | **17d** clean stdout | with `k2` stopped, `sc c -q --yes k2 -- 'printf "%s\n" "$HOME"' 2>/dev/null` prints exactly one line, the home directory, while stderr has `Machine … started.` Without `-q` (stop `k2` again) the same command prints the `started.` line on stdout before the home, as before. `sc incus exec k1 -- head -c 50000000 /dev/zero \| wc -c` prints `50000000` (the #250 fix) |
 | **17e** missing `/dev/kvm` | Needs a second Incus host without `/dev/kvm`, or one where `/dev/kvm` is absent (a nested host without KVM passthrough); skip and say so when there is none. There, `sc create k5 --kvm` fails with Incus's `The required device path doesn't exist` and a last line `The machine k5 did not start and was removed, with the scratch volume k5-scratch this create made.` `sc ls --json` has no `k5`, and `sc incus storage volume list <pool>` has no `k5-scratch`. `sc create k5` then succeeds, without `machine already exists`. A failed first start without the flags is not cleaned up: that create still starts the machine in its one create call, as before #254 |
 | **17f** cleanup | `sc delete k1 k2 k5 --yes` removes the machines and their scratch volumes |
+
+## Phase 18 — The Kitchen: `sc-adm kitchen deploy` (#256, `kitchen/docs/adr/0001-rust-on-laravel-rust-driving-sc.md`) ⚠️ not yet run
+
+`sc-adm kitchen deploy` puts the Kitchen on a Machine in a services project of a
+Shared Tenant, gives it a certificate restricted to the Launch Project, and
+publishes it through a Machine Tunnel. This phase uses the simulated GitHub
+token and a locally built Kitchen binary, so it needs no GitHub App. Unit
+coverage: `go test ./internal/incusx -run 'Kitchen|ScopedCertificate'`,
+`go test ./internal/cli -run 'Kitchen|UpdateTargets'` and
+`go test ./internal/update -run Kitchen`.
+
+Setup. Phase 13 has run, so a Shared Tenant exists (below: `kt`, prefix `sc2`),
+and the operator is one of its members and has run `sc login`. Build the
+Kitchen for the host's architecture with `mise run kitchen:build`; the binary
+is `bin/kitchen`.
+On a Mac, also pass `--sc-binary bin/linux-<arch>/sandcastle`.
+
+```bash
+sc-adm kitchen deploy --tenant kt --hostname kitchen.$ZONE \
+  --launch-project boxes --github-org acme --admins $GITHUB_LOGIN \
+  --simulate-github-token "$KITCHEN_SIM_TOKEN" \
+  --kitchen-binary bin/kitchen --no-publish
+```
+
+| Step | PASS criteria |
+|---|---|
+| **18a** deploy, unpublished | the command above exits 0 and prints `Kitchen: machine kitchen in project services of tenant kt (Incus project sc2-kt-services)`, `Launch Project: …/kt/boxes (Incus project sc2-kt-boxes)`, `Credential: certificate <12 hex>, restricted to sc2-kt-boxes`, `Health: ok`-style body of `/healthz`, `Not published. …` and a `Changed:` line. `incus project list` shows `sc2-kt-services` and `sc2-kt-boxes`. Neither the token nor a client secret appears in the output |
+| **18b** `/healthz` | `incus exec --project sc2-kt-services kitchen -- curl -s -o /dev/null -w '%{http_code}' -H "Host: kitchen.$ZONE" http://127.0.0.1:8080/healthz` prints `200`; the same request without the `Host` header prints `400` (production trusted hosts). If the image has no `curl`, `sc-adm kitchen status` reports `Health:` with the body instead |
+| **18c** units | `incus exec --project sc2-kt-services kitchen -- systemctl is-active kitchen-web kitchen-queue kitchen-scheduler.timer` prints `active` three times; `/etc/kitchen/env` and `/etc/kitchen/app.key` are mode `0600` `root:root`; `journalctl -u kitchen-web` shows no secret |
+| **18d** deploy twice | the same command a second time exits 0 and ends with `Nothing changed.`; `sha256sum /etc/kitchen/app.key /etc/kitchen/env` in the Machine and the certificate fingerprint on the `Credential:` line are the same as after 18a; `systemctl show -p ActiveEnterTimestamp kitchen-web` is unchanged (no restart) |
+| **18e** credential scope, allowed | `incus exec --project sc2-kt-services kitchen -- sudo -u kitchen -H sc list` exits 0 and lists the Launch Project (empty at first); `sudo -u kitchen -H sc create probe` creates a Machine in `sc2-kt-boxes`; `sudo -u kitchen -H sc connect probe -- true` exits 0 (the Kitchen's SSH key is on the Machine); `sudo -u kitchen -H sc delete probe --yes` removes it |
+| **18f** credential scope, refused | `sudo -u kitchen -H sc list --project services` and `sudo -u kitchen -H sc create x --project services` both fail with a not-found or forbidden error and create nothing; `incus config trust list --format json` on the host shows the entry `kitchen-sc2-kt` with `restricted: true` and `projects: ["sc2-kt-boxes"]` only; `sc-adm kitchen status` prints `Credential: restricted to sc2-kt-boxes` |
+| **18g** a setting changes | the deploy with `--admins $GITHUB_LOGIN,other` exits 0, `Changed:` names `/etc/kitchen/env` and the restart only, the app key and the certificate are the same, `/healthz` answers |
+| **18h** publish | with a Public DNS Zone covering `kitchen.$ZONE` and the operator logged in, the deploy without `--no-publish` prints `Published: https://kitchen.$ZONE (Machine Tunnel)`; `curl -s https://kitchen.$ZONE/healthz` answers from outside; `sc tunnel list` shows the hostname on `services:kitchen` port `8080`; a further deploy prints `Nothing changed.` and provisions no second tunnel |
+| **18i** publish without a login | on an operator box with no `sc login`, the deploy without `--no-publish` deploys, then exits non-zero with `the Kitchen is deployed and answers /healthz, but is not published: …` and names `--no-publish` |
+| **18j** status | `sc-adm kitchen status` prints the Machine, `running`, the version, the hostname, the Launch Project, the three units, `Health:`, `Machine Tunnel:` and `Credential:` |
+| **18k** update | `sc-adm update --check` lists a `kitchen` row; with a release that carries `kitchen-linux-<arch>.tar.gz`, `sc-adm update --yes` replaces `/usr/local/bin/kitchen` and `/usr/local/bin/sandcastle`, runs `kitchen migrate --force`, restarts `kitchen-web` and `kitchen-queue` (new `ActiveEnterTimestamp` on both), and `/healthz` answers. With a release that has no Kitchen asset the run prints `FAIL kitchen …`, exits non-zero, updates the other components and leaves the Kitchen serving its old binary |
+| **18l** an install without a Kitchen | on an install where no Kitchen is deployed, `sc-adm update --check` and `sc-adm update --yes` print what they printed before this phase existed: no `kitchen` row, no download of the Kitchen asset |
+| **18m** destroy | with the tunnel published, `sc-adm kitchen destroy --yes` refuses and names `sc tunnel unpublish services:kitchen`; after the unpublish it deletes the Machine, removes `kitchen-sc2-kt` from the trust store and the Kitchen's key from the tenant's SSH keys, and leaves `sc2-kt-boxes` and its Machines in place. A deploy afterwards works again (new app key, new certificate) |
+
+Known limit, to check in 18e: `sc` on the Kitchen's Machine reaches the host's
+Incus API at `https://<tenant gateway>:<host port>` from the tenant bridge. If
+the host's firewall does not admit that, pass `--incus-address` with an address
+that the Machine can reach, and record it here.
