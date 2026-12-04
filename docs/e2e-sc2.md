@@ -3702,4 +3702,5 @@ token_file=~/.config/sandcastle/$R/kitchen-token.json
 | **21g** a non-member is told why | As a Sandcastle user without Tenant Access to the Kitchen's Shared Tenant: `sc c $ORG/kitchen#7` exits 1, its message names Tenant Access and `$K/go?url=`, and it prints no approval link |
 | **21h** sign-out revokes | `old=$(jq -r .token $token_file); sc kitchen sign-out` prints `Signed out of the Kitchen at $K`; the file is gone; `curl -sS -o /dev/null -w '%{http_code}' -H "Accept: application/json" -H "Authorization: Bearer $old" -X POST -d '{"target":"x/y"}' $K/api/cli/launches` prints `401` |
 | **21i** a bare number in a clone | In a clone whose `origin` is `<GITHUB_URL>/$ORG/kitchen`, `sc c -q 7 -- true` asks the Kitchen for `$ORG/kitchen#7` (with kitchen-mock: connects at once after 21e) |
-| **21j** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes`, `sc delete $P/e2e-kitchen-kitchen --yes` |
+| **21j** typed code, not a link | `curl -sS -X POST -H 'Accept: application/json' -d '{"name":"x"}' -H 'Content-Type: application/json' $K/api/cli/sign-ins` answers `"url":"$K/cli"` with no code in it. Signed in in a browser, `$K/cli` asks for the code; a wrong one is answered with the form again |
+| **21k** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes`, `sc delete $P/e2e-kitchen-kitchen --yes` |
