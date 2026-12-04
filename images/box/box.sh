@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Runs on the box, as the login user. `kitchen-setup launch` calls it; a person can rerun it by hand.
+# Runs on the Box, as the login user. The Kitchen's Launch calls it (README.md); a person can rerun it by hand.
 #   box.sh <owner>/<repo> <issues|pull> <n> <proxy-url> <t3-port>
+#                                                         <proxy-url> - is no model proxy
 #                                                         set the box up for issue or pull request <n>; every step
 #                                                         skips what is already there
 #   box.sh <owner>/<repo> repo - <proxy-url> <t3-port>   the same for the repo itself: its default branch, no thread
 #   box.sh branch <issues|pull> <n>                       in a clone: switch to the branch for <n>, see branch()
 #   box.sh setup                                          in a clone: run the repo's mise task setup, if it has one
 #   box.sh tools                                          only the packages and what box/mise.toml pins, then a
-#                                                         check: what `kitchen-setup image` saves. Reads no secrets
+#                                                         check: what `mise run image:box:build-in-project`
+#                                                         saves. Reads no secrets
 #   box.sh kitchen                                        what ~/.kitchen-setup/kitchen-setup.toml asks for, see
 #                                                         kitchen()
 #   box.sh pair                                           print a T3 pairing link
-#   box.sh secrets                                        stdin: the KEY=value lines `kitchen-setup launch` sends:
+#   box.sh secrets                                        stdin: the KEY=value lines a Launch sends:
 #                                                         the tool's own and the ones the repo asks for.
 #                                                         They go to ~/.kitchen-setup/env and, with a refresh
 #                                                         token, to ~/.kitchen-setup/github-refresh
@@ -27,7 +29,7 @@ export PATH=$home/box/bin:$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH
 # or what the step says of itself: `already` when what it sets up was there and is the same afterwards, `skipped`
 # when the repo does not ask for it, `failed` when it failed and the box goes on. A step that stops the script
 # has no closing line. "!! " starts a warning. The steps print in one stream, see one_stream.
-# The service's log page reads these lines (render_log in service/server.py): a name is lower case, without spaces.
+# The Kitchen reads these lines (README.md, "Output"): a name is lower case, without spaces.
 end() { [ -z "${step_at:-}" ] || printf '   %s %ss\n' "$outcome" $((SECONDS - step_at)); step_at=''; }
 step() { end; step_at=$SECONDS outcome='done'; printf -- '-- %s\n' "$*"; }
 already() { outcome=already; }
@@ -130,7 +132,7 @@ tools() {
   step "check: $commands"
   local c missing=''
   for c in $commands; do command -v "$c" >/dev/null || missing+=" $c"; done
-  [ -z "$missing" ] || { echo "kitchen-setup: missing on this box:$missing" >&2; exit 1; }
+  [ -z "$missing" ] || { echo "box.sh: missing on this box:$missing" >&2; exit 1; }
   (cd "$HOME" && mise ls --current --no-header)
 }
 
@@ -173,14 +175,14 @@ if [ "${1:-}" = serve ]; then
 fi
 
 set -a
-# shellcheck disable=SC1091 # written by `kitchen-setup launch`
+# shellcheck disable=SC1091 # written by box.sh secrets
 . "$home/env"
 set +a
 
 if [ "${1:-}" = pair ]; then
-  # T3's own words can hold a link, so the service keeps none of them in a launch's log: this line it keeps.
+  # T3's own words can hold a link, so the Kitchen keeps none of them in a launch's log: this line it keeps.
   # On a line of its own, whatever T3 left unfinished.
-  t3 pair --ttl 15m --label "kitchen-setup launch" || { rc=$?; printf '\n!! t3 pair failed (exit %s)\n' "$rc"; exit "$rc"; }
+  t3 pair --ttl 15m --label "Kitchen launch" || { rc=$?; printf '\n!! t3 pair failed (exit %s)\n' "$rc"; exit "$rc"; }
   exit 0
 fi
 
@@ -194,7 +196,7 @@ branch() {
   elif [ "$kind" = pull ]; then
     # gh pr checkout fetches a fork's branch too, but the box's token cannot push to a fork.
     fork=$(gh pr view "$n" --json isCrossRepository --jq .isCrossRepository)
-    [ "$fork" = false ] || { echo "kitchen-setup: pull request #$n is from a fork; the box cannot push to it" >&2; exit 1; }
+    [ "$fork" = false ] || { echo "box.sh: pull request #$n is from a fork; the box cannot push to it" >&2; exit 1; }
     gh pr checkout "$n"
   else
     git fetch -q origin
@@ -227,7 +229,7 @@ kitchen() {
     if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -e /dev/vsock ]; then
       have+=("/dev/kvm and vsock (VMs)")
     elif [ "$kvm" = required ]; then
-      echo "kitchen-setup: kitchen-setup.toml requires kvm, and this box lacks a /dev/kvm it can use or /dev/vsock" >&2
+      echo "box.sh: kitchen-setup.toml requires kvm, and this box lacks a /dev/kvm it can use or /dev/vsock" >&2
       exit 1
     else
       echo "!! this box lacks a /dev/kvm it can use or /dev/vsock, so no VMs; kitchen-setup.toml marks kvm optional"
@@ -336,14 +338,22 @@ setup
 cd - >/dev/null
 [ -z "$setup_note" ] || kitchen_note+="${kitchen_note:+ }$setup_note"
 
-step "proxy: $proxy for Claude Code and Codex"
-wrote=''
-put "$home/agent.env" <<ENV
+# A proxy-url of - is an install without a model proxy: the agents sign in on their own, and agent.env stays empty.
+proxy_step() {
+  wrote=''
+  if [ "$proxy" = - ]; then
+    step "proxy: none, Claude Code and Codex sign in on their own"
+    put "$home/agent.env" </dev/null
+    [ -n "$wrote" ] || skipped
+    return 0
+  fi
+  step "proxy: $proxy for Claude Code and Codex"
+  put "$home/agent.env" <<ENV
 ANTHROPIC_BASE_URL=$proxy
 ANTHROPIC_AUTH_TOKEN=$PROXY_API_KEY
 ENV
-mkdir -p "$HOME/.codex"
-put "$HOME/.codex/config.toml" <<TOML
+  mkdir -p "$HOME/.codex"
+  put "$HOME/.codex/config.toml" <<TOML
 model_provider = "proxy"
 
 [model_providers.proxy]
@@ -353,9 +363,11 @@ wire_api = "responses"
 requires_openai_auth = false
 env_key = "PROXY_API_KEY"
 TOML
-curl -fsS -o /dev/null -m 10 "$proxy" ||
-  echo "!! this box cannot reach $proxy. Agents will fail until it can: launch on an install whose network reaches it (obelix, miraculix)."
-[ -n "$wrote" ] || already
+  curl -fsS -o /dev/null -m 10 "$proxy" ||
+    echo "!! this box cannot reach $proxy. Agents will fail until it can: launch on an install whose network reaches it."
+  [ -n "$wrote" ] || already
+}
+proxy_step
 
 step "shells: T3's tools and keys in sc connect and ssh"
 wrote=''
@@ -383,7 +395,7 @@ fi
 # without the unit: the unit then takes over at the next boot.
 step "t3: serving on port $port, and again at every boot"
 wrote=''
-unit=kitchen-setup-t3.service
+unit=kitchen-t3.service
 mkdir -p "$HOME/.config/systemd/user"
 put "$HOME/.config/systemd/user/$unit" <<UNIT
 # Written by box/box.sh.

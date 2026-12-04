@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A repo's kitchen-setup.toml. `kitchen-setup launch` runs it on the launching computer, box/box.sh on the box; it
-writes no file of its own.
+"""A repo's kitchen-setup.toml. box.sh runs it on the Box, and a launcher may run it to read a repo's file before a
+Launch; it writes no file of its own.
 
   kitchen.py plan <kitchen-setup.toml>                     the plan's lines: features, setup
   kitchen.py secrets <kitchen-setup.toml>                  a line NAME<TAB>required|optional<TAB>description per secret
@@ -20,8 +20,8 @@ kitchen-setup.toml, in the repo; it names what the repo needs, never a value or 
   description = "reusable, pre-authorized"
   required = true
 
-A secret names no value and no store. The launch reads a granted one from the vault and sends it to the box, which
-keeps it in ~/.kitchen-setup/env, outside the clone; see docs/secrets.md.
+A secret names no value and no store. The Kitchen keeps the values a repo admin entered and sends them to the Box at
+a Launch, which keeps them in ~/.kitchen-setup/env, outside the clone.
 """
 import os
 import re

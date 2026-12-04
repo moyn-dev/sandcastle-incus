@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs on the box. The box's GitHub token, renewed when it is about to expire (docs/service.md, "Renewing the token").
+# Runs on the box. The box's GitHub token, renewed when it is about to expire (README.md, "The GitHub token").
 #   github-token.sh get     print the token; renew it first when it expires within 10 minutes. box/bin/gh calls this
 #   github-token.sh renew   renew it now
 #
 # Reads ~/.kitchen-setup/env (GH_TOKEN) and ~/.kitchen-setup/github-refresh (GH_TOKEN, GH_REFRESH_TOKEN,
-# GH_REFRESH_URL, GH_TOKEN_EXPIRES_AT), both written by `kitchen-setup launch`. A box launched without a refresh
+# GH_REFRESH_URL, GH_TOKEN_EXPIRES_AT), both written by `box.sh secrets` at a Launch. A box launched without a refresh
 # token has no github-refresh: `get` prints the token as handed over, `renew` is an error.
 #
 # github-refresh is the record: a renewal replaces it in one rename, then copies its token into env for new
@@ -16,12 +16,12 @@ set -euo pipefail
 
 home=$HOME/.kitchen-setup
 margin=600
-die() { echo "kitchen-setup: $*" >&2; exit 1; }
+die() { echo "github-token.sh: $*" >&2; exit 1; }
 
 load() {
   GH_TOKEN='' GH_REFRESH_TOKEN='' GH_REFRESH_URL='' GH_TOKEN_EXPIRES_AT=''
-  [ -f "$home/env" ] || die "$home/env is missing. \`kitchen-setup launch\` writes it"
-  # shellcheck disable=SC1091 # written by `kitchen-setup launch`
+  [ -f "$home/env" ] || die "$home/env is missing. A Launch writes it"
+  # shellcheck disable=SC1091 # written by box.sh secrets
   . "$home/env"
   [ -n "$GH_TOKEN" ] || die "$home/env holds no GH_TOKEN"
   env_token=$GH_TOKEN
@@ -45,7 +45,7 @@ sync_env() {
 renewable() { [ -n "$GH_REFRESH_TOKEN" ]; }
 due() { [ "$(date +%s)" -ge $((GH_TOKEN_EXPIRES_AT - margin)) ]; }
 
-# The service answers three lines: access_token=, refresh_token=, expires_at=.
+# The Kitchen answers three lines: access_token=, refresh_token=, expires_at=.
 renew() {
   local answer key value token='' refresh='' expires=''
   answer=$(printf '%s' "$GH_REFRESH_TOKEN" |
@@ -69,7 +69,7 @@ renew() {
 
 # One at a time: GitHub accepts a refresh token once. `box.sh secrets` takes the same lock.
 locked() {
-  [ -d "$home" ] || die "$home is missing. \`kitchen-setup launch\` writes it"
+  [ -d "$home" ] || die "$home is missing. A Launch writes it"
   exec 9> "$home/github-token.lock"
   flock 9
   load

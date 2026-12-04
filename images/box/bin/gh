@@ -15,7 +15,7 @@ if [ -z "$real" ]; then
   mise=$(command -v mise || echo "$HOME/.local/bin/mise")
   real=$(cd "$HOME" && "$mise" which gh 2>/dev/null) || real=''
 fi
-[ -n "$real" ] || { echo "kitchen-setup: no gh on PATH besides $self, and mise has none" >&2; exit 1; }
+[ -n "$real" ] || { echo "box/bin/gh: no gh on PATH besides $self, and mise has none" >&2; exit 1; }
 
 GH_TOKEN=$(bash "$(dirname "$self")/../github-token.sh" get)
 export GH_TOKEN
