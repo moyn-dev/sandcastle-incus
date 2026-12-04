@@ -702,6 +702,26 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	}
 }
 
+// Every setting a deploy flag writes is refused in --env-file: the later line
+// would silently win over the flag.
+func TestKitchenExtraEnvRefusesEverySettingADeployFlagWrites(t *testing.T) {
+	for _, name := range []string{
+		"KITCHEN_ARCHIVE_DAYS", "KITCHEN_HERDR_LINKS",
+		"KITCHEN_BRAIN_URL", "KITCHEN_BRAIN_TOKEN", "KITCHEN_BRAIN_PAGE_URL",
+		"KITCHEN_SUMMARY_MODEL_URL", "KITCHEN_SUMMARY_MODEL_KEY", "KITCHEN_SUMMARY_MODEL",
+		"KITCHEN_CLEANUP", "KITCHEN_CLEANUP_IDLE_DAYS", "KITCHEN_CLEANUP_STOPPED_DAYS",
+		"KITCHEN_CLEANUP_CLOSED_DAYS", "KITCHEN_CLEANUP_EVERY_HOURS",
+		"GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "GITHUB_URL",
+		"KITCHEN_GITHUB_CLIENT_ID", "KITCHEN_GITHUB_CLIENT_SECRET", "KITCHEN_SIMULATE_GITHUB_TOKEN",
+		"KITCHEN_GITHUB_ORG", "KITCHEN_BOX_IMAGE", "KITCHEN_LAUNCH_PROJECT",
+	} {
+		err := ValidateKitchenExtraEnv([]KitchenEnvLine{{name, "x"}})
+		if err == nil || !strings.Contains(err.Error(), name+" is written by the deploy itself") {
+			t.Errorf("%s in --env-file: err = %v, want it refused as the deploy's own", name, err)
+		}
+	}
+}
+
 func TestKitchenConfigOfSC(t *testing.T) {
 	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
 	if err != nil {

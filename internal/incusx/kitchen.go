@@ -136,7 +136,11 @@ var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 // a name the deploy writes itself: the deploy's value would silently lose to
 // the later line.
 func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
-	own := map[string]bool{"APP_KEY": true, "GITHUB_URL": true}
+	// The two KITCHEN_ names are what keepKitchenSignIn reads first on an upgrade.
+	own := map[string]bool{
+		"APP_KEY": true, "GITHUB_URL": true,
+		"KITCHEN_GITHUB_CLIENT_ID": true, "KITCHEN_GITHUB_CLIENT_SECRET": true,
+	}
 	for _, line := range strings.Split(kitchenEnv(kitchenPlan{}, KitchenSettings{}), "\n") {
 		if key, _, ok := strings.Cut(line, "="); ok {
 			own[key] = true
