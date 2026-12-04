@@ -85,20 +85,20 @@ mock_launch() {
   same "$out" '{"phases":5,"links":null}' "the job for a second member with read access"
 }
 
-# docs/e2e-sc2.md "a Box has its own HTTPS hostname", 21a: a Launch Project without a Project Domain.
+# docs/e2e-sc2.md "a Box has its own HTTPS hostname", 27a: a Launch Project without a Project Domain.
 mock_no_hostname() {
   rc_of browser "jq -c '.props.links | {hostname, private: (.pairing_url | test(\"^http://[0-9.]+:3773/\"))}' job-mock.json; jq -r '.props.phases[4].lines[]' job-mock.json | grep -c 'The Box has no public hostname: the Launch Project has no Project Domain.'"
   same "$out" '{"hostname":null,"private":true}'$'\n1' "the links and the launch log without a Project Domain"
 }
 
-mock_hostnames() { skip "needs a Cloudflare token and a Public DNS Zone (scripts/e2e-kitchen-hostnames.sh, steps 21b to 21g): a Project Domain, its DNS records and its certificate"; }
+mock_hostnames() { skip "needs a Cloudflare token and a Public DNS Zone (scripts/e2e-kitchen-hostnames.sh, steps 27b to 27g): a Project Domain, its DNS records and its certificate"; }
 
 mock_pairing() {
   kitchen_mode mock
   github_signin bob bob >/dev/null
   rc_of browser "post bob /boxes/$MOCK_BOX/pairing"
   same "$out" "303 $K/boxes/$MOCK_BOX/pairing" "asking for a new pairing link"
-  rc_of browser "page bob /boxes/$MOCK_BOX/pairing | jq -c '.props.links | {url: (.pairing_url | test(\"^http://[0-9.]+:3773/pair#token=\")), minutes_left}'"
+  rc_of browser "page bob /boxes/$MOCK_BOX/pairing | jq -c '.props.links | {url: (.pairing_url | test(\"^(http://[0-9.]+:3773|https://[a-z0-9.-]+)/pair#token=\")), minutes_left}'"
   same "$out" '{"url":true,"minutes_left":15}' "the link for who asked"
 }
 

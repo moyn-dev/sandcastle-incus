@@ -96,7 +96,7 @@ ct_sign_out() {
   has "$out" "Signed out of the Kitchen at $K" "sc kitchen sign-out"
   rc_of client "ls $ct_token 2>/dev/null | wc -l; curl -sS -o /dev/null -w '%{http_code}' -H 'Accept: application/json' -H 'Content-Type: application/json' -H 'Authorization: Bearer $old' -X POST -d '{\"target\":\"x/y\"}' $K/api/cli/launches"
   same "$out" $'0\n401' "the token file, and the old token at the Kitchen"
-  echo "NOT RUN: a Sandcastle user without Tenant Access is told why (21g). The client has two users and both are members; go test ./internal/cli -run ConnectTarget covers it."
+  echo "NOT RUN: a Sandcastle user without Tenant Access is told why (28g). The client has two users and both are members; go test ./internal/cli -run ConnectTarget covers it."
 }
 
 step ct-a "the Auth App names the Kitchen; a Machine's name still connects to the Machine" ct_auth_app
