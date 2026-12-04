@@ -10,7 +10,10 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(4096))
         .middleware(Throttle::per_minute(30));
 
-    route.post("/github/webhook", github_webhook::store);
+    // GitHub sends no payload above 25 MB.
+    route
+        .post("/github/webhook", github_webhook::store)
+        .middleware(LimitBody::bytes(25 * 1024 * 1024));
 
     route.fallback(async || laravel::abort(404));
 }

@@ -60,6 +60,8 @@ pub async fn show(
         if app.is_some() || !github_app::redeem_setup_link(&token).await? {
             return Err(refused());
         }
+        // A session someone else planted in this browser must not come away with the pass.
+        session.regenerate()?;
         session.put(SESSION_KEY, Pass::Open);
         return Ok(Redirect::to("/setup/github-app").into_response());
     }
@@ -87,7 +89,11 @@ pub async fn show(
         return Err(refused());
     }
 
-    let state = laravel::str::random(40);
+    // A second tab or a reload keeps the state, so the form of the first still finishes.
+    let state = match pass {
+        Some(Pass::Awaiting { state }) => state,
+        _ => laravel::str::random(40),
+    };
     session.put(SESSION_KEY, Pass::Awaiting { state: state.clone() });
 
     Ok(inertia::render(

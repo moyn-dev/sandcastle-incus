@@ -235,3 +235,103 @@ async fn an_event_the_kitchen_has_no_use_for_is_accepted_and_a_broken_payload_is
 
     Ok(())
 }
+
+#[laravel::test(app = fresh_kitchen)]
+async fn the_launcher_sees_on_their_boxes_that_the_issue_was_closed(app: Application) -> laravel::Result<()> {
+    let _sc = laravel::process::fake().with("*", "[]");
+    stored_app().await?;
+    let alice = person("alice").await?;
+    box_for(&alice, "alice-kitchen-7", "issues", 7).await?;
+
+    deliver(&app, "issues", &issue_event("closed", 7, "closed"))
+        .await
+        .assert_ok();
+
+    app.get("/")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("boxes.0.title", "The new title")
+        .equals("boxes.0.target_state", "closed");
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_delivery_older_than_the_one_taken_changes_nothing(app: Application) -> laravel::Result<()> {
+    stored_app().await?;
+    let alice = person("alice").await?;
+    let record = box_for(&alice, "alice-kitchen-7", "issues", 7).await?;
+    let at = |event: Value, updated_at: &str| {
+        let mut event = event;
+        event["issue"]["updated_at"] = json!(updated_at);
+        event
+    };
+    let closed = at(issue_event("closed", 7, "closed"), "2026-12-04T10:00:00Z");
+    let reopened = at(issue_event("reopened", 7, "open"), "2026-12-04T11:00:00Z");
+
+    deliver(&app, "issues", &closed).await.assert_ok();
+    deliver(&app, "issues", &reopened).await.assert_ok();
+    // GitHub sends the first delivery again, or it arrives late.
+    deliver(&app, "issues", &closed)
+        .await
+        .assert_ok()
+        .assert_see("0 Boxes updated");
+
+    assert_eq!(record.fresh().await?.unwrap().target_state, Some(TargetState::Open));
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn an_installation_that_goes_from_all_repositories_to_selected_ones_is_read_from_github(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake()
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{
+                "id": 77,
+                "account": { "login": "moyn-dev" },
+                "repository_selection": "selected",
+                "permissions": granted(),
+                "suspended_at": null,
+            }]),
+        )
+        .with(
+            "api.github.com/app/installations/77/access_tokens",
+            laravel::http::client::response()
+                .status(201)
+                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+        )
+        .with(
+            "api.github.com/installation/repositories*",
+            json!({ "total_count": 1, "repositories": [{ "full_name": "moyn-dev/kitchen" }] }),
+        )
+        .prevent_stray_requests();
+    stored_app().await?;
+    deliver(&app, "installation", &installation_event("created", "all", json!({})))
+        .await
+        .assert_ok();
+
+    deliver(
+        &app,
+        "installation_repositories",
+        &installation_event(
+            "removed",
+            "selected",
+            json!({ "repositories_removed": [{ "full_name": "moyn-dev/other" }] }),
+        ),
+    )
+    .await
+    .assert_ok();
+
+    let installation = GitHubInstallation::first_where(GitHubInstallation::installation_id.eq(77_u64))
+        .await?
+        .unwrap();
+    assert!(installation.covers("moyn-dev", "kitchen"));
+    assert!(!installation.covers("moyn-dev", "other"));
+
+    Ok(())
+}

@@ -5,11 +5,12 @@
 use std::collections::BTreeMap;
 
 use laravel::model::update;
+use laravel::time::Timestamp;
 use ring::hmac;
 use serde::Deserialize;
 
 use super::installations::{self, target_state};
-use crate::models::{BoxRecord, GitHubInstallation, RepositorySelection, TargetState};
+use crate::models::{BoxRecord, GitHubInstallation, RepositoryNames, RepositorySelection, TargetState};
 
 /// Whether GitHub signed `body` with the App's webhook secret. `signature` is the
 /// `X-Hub-Signature-256` header, `sha256=<hex>`.
@@ -57,6 +58,7 @@ struct Issue {
     number: u64,
     title: String,
     state: String,
+    updated_at: Option<Timestamp>,
     /// Present when the issue is a pull request, which has events of its own.
     pull_request: Option<serde_json::Value>,
 }
@@ -72,6 +74,7 @@ struct PullRequest {
     number: u64,
     title: String,
     state: String,
+    updated_at: Option<Timestamp>,
     #[serde(default)]
     merged: bool,
     merged_at: Option<String>,
@@ -124,6 +127,7 @@ pub async fn handle(event: &str, body: &[u8]) -> laravel::Result<Result<Handled,
                     number: pull.number,
                     title: pull.title,
                     state: pull.state,
+                    updated_at: pull.updated_at,
                     pull_request: None,
                 };
                 let boxes = update_boxes("pull", &event.repository.full_name, &issue, state).await?;
@@ -154,9 +158,16 @@ async fn update_boxes(kind: &str, full_name: &str, issue: &Issue, state: TargetS
         if !format!("{}/{}", record.owner, record.repo).eq_ignore_ascii_case(full_name) {
             continue;
         }
+        // GitHub does not deliver in order, and a delivery can be sent again much later.
+        if let (Some(seen), Some(sent)) = (record.target_updated_at, issue.updated_at)
+            && sent < seen
+        {
+            continue;
+        }
         update!(record {
             title: Some(issue.title.clone()),
             target_state: Some(state),
+            target_updated_at: issue.updated_at.or(record.target_updated_at),
         })
         .await?;
         updated += 1;
@@ -176,12 +187,18 @@ async fn installation(event: InstallationEvent) -> laravel::Result<()> {
         Some(listed) => Some(names(listed)),
         None if event.repositories_added.is_empty() && event.repositories_removed.is_empty() => None,
         None => {
-            let removed = names(event.repositories_removed);
-            let mut kept: Vec<String> = GitHubInstallation::first_where(GitHubInstallation::installation_id.eq(id))
+            let recorded = GitHubInstallation::first_where(GitHubInstallation::installation_id.eq(id))
                 .await?
-                .and_then(|installation| installation.repositories)
-                .map(|names| names.0)
-                .unwrap_or_default();
+                .and_then(|installation| installation.repositories);
+            // The event names what changed. Without a recorded list there is nothing to change,
+            // as when an installation goes from all repositories to selected ones.
+            let Some(RepositoryNames(mut kept)) = recorded else {
+                if let Some(app) = super::stored().await? {
+                    installations::sync(&app).await?;
+                }
+                return Ok(());
+            };
+            let removed = names(event.repositories_removed);
             kept.retain(|name| !removed.iter().any(|gone| gone.eq_ignore_ascii_case(name)));
             for added in names(event.repositories_added) {
                 if !kept.iter().any(|name| name.eq_ignore_ascii_case(&added)) {

@@ -27,3 +27,29 @@ pub async fn setup_link(console: &mut Console, github: Section<GitHub>) -> larav
 
     Ok(())
 }
+
+/// Print the state of an issue or pull request, read with the GitHub App's own token.
+#[command("github-app:target-state")]
+pub async fn target_state(
+    /// The repository, as owner/name.
+    repository: String,
+    /// The number of the issue or pull request.
+    number: u64,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let repository = repository.parse()?;
+    match github_app::target_status(&repository, number).await? {
+        Ok(Some(status)) => {
+            let state = serde_json::to_value(status.state)?;
+            console.line(format!("{} {}", state.as_str().unwrap_or_default(), status.title));
+        }
+        Ok(None) => {
+            return Err(laravel::Error::msg(format!(
+                "{repository} has no issue or pull request {number}."
+            )));
+        }
+        Err(unavailable) => return Err(laravel::Error::msg(unavailable.to_string())),
+    }
+
+    Ok(())
+}

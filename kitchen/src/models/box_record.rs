@@ -32,6 +32,9 @@ pub struct BoxRecord {
     /// Whether the issue or pull request is open, as GitHub's last webhook said. `None` for a
     /// repository's Box, and until a webhook arrives.
     pub target_state: Option<TargetState>,
+    /// When GitHub last changed the issue or pull request, as of the newest webhook taken. A
+    /// delivery that is older changes nothing.
+    pub target_updated_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

@@ -173,3 +173,57 @@ async fn a_kitchen_without_an_app_says_what_is_missing(app: Application) -> lara
 
     Ok(())
 }
+
+#[laravel::test(app = fresh_kitchen)]
+async fn an_installation_without_a_token_keeps_its_list_and_a_person_is_not_asked_for_members(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = client::fake()
+        .with(
+            "api.github.com/app/installations?*",
+            json!([
+                {
+                    "id": 77,
+                    "account": { "login": "moyn-dev" },
+                    "repository_selection": "selected",
+                    "permissions": { "contents": "write", "metadata": "read", "members": "read", "pull_requests": "write" },
+                    "suspended_at": null,
+                },
+                {
+                    "id": 78,
+                    "account": { "login": "alice" },
+                    "repository_selection": "all",
+                    "permissions": { "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write" },
+                    "suspended_at": null,
+                },
+            ]),
+        )
+        // GitHub gives no token with a permission the installation has not granted.
+        .with("api.github.com/app/installations/77/access_tokens", 422)
+        .prevent_stray_requests();
+    stored_app().await?;
+    let alice = person("alice").await?;
+    box_in(alice.id, "alice-kitchen", "kitchen").await?;
+    create!(GitHubInstallation {
+        installation_id: 77_u64,
+        account: "moyn-dev",
+        repository_selection: RepositorySelection::Selected,
+        repositories: Some(RepositoryNames(vec!["moyn-dev/kitchen".to_owned()])),
+        permissions: (Permissions(Default::default())),
+        suspended: false,
+    })
+    .await?;
+
+    let page = app.get("/admin/github-app").acting_as(&alice).await;
+
+    page.assert_ok()
+        .assert_inertia()
+        .equals("installations.0.repositories", json!(["moyn-dev/kitchen"]))
+        .equals("installations.1.missing_permissions", json!([]))
+        .equals(
+            "missing",
+            json!(["The installation on moyn-dev has not granted the permission issues: write."]),
+        );
+
+    Ok(())
+}

@@ -153,7 +153,7 @@ pub async fn sync(app: &GitHubApp) -> laravel::Result<Vec<GitHubInstallation>> {
         let suspended = installation.suspended_at.is_some();
         let selection = RepositorySelection::from_github(installation.repository_selection.as_deref());
         let repositories = if selection == RepositorySelection::Selected && !suspended {
-            Some(selected_repositories(app, installation.id).await?)
+            selected_repositories(app, installation.id).await?
         } else {
             None
         };
@@ -179,7 +179,10 @@ pub async fn sync(app: &GitHubApp) -> laravel::Result<Vec<GitHubInstallation>> {
     Ok(records)
 }
 
-async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel::Result<Vec<String>> {
+/// The repositories of an installation on selected ones. `None` when GitHub gives no token to
+/// list them with, as for an installation that has not granted a permission: the recorded list
+/// then stays.
+async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel::Result<Option<Vec<String>>> {
     #[derive(Deserialize)]
     struct Page {
         repositories: Vec<Listed>,
@@ -190,7 +193,7 @@ async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel
     }
 
     let Some(token) = mint(app, installation_id, None).await? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let mut names = Vec::new();
     for page in 1..=REPOSITORY_PAGES {
@@ -215,7 +218,7 @@ async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel
         }
     }
 
-    Ok(names)
+    Ok(Some(names))
 }
 
 struct Minted {
@@ -274,33 +277,39 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
     let Some(app) = super::stored().await? else {
         return Ok(Err(AppUnavailable::NoApp));
     };
-    let key = format!(
-        "github-app:{}:token:{}",
-        app.app_id,
-        repository.to_string().to_ascii_lowercase()
-    );
-    if let Some(encrypted) = cache::get::<String>(&key).await?
-        && let Ok(token) = crypt::decrypt_string(&encrypted)
-    {
-        return Ok(Ok(InstallationToken(token)));
-    }
-
-    let not_installed = || Ok(Err(AppUnavailable::NotInstalled(repository.clone())));
     let covering = |installations: Vec<GitHubInstallation>| {
         installations
             .into_iter()
             .find(|installation| installation.covers(repository.owner(), repository.name()))
     };
-    // A record may be missing or stale when a webhook was lost, so GitHub is asked once.
-    let installation = match covering(GitHubInstallation::all().await?) {
-        Some(installation) => installation,
-        None => match covering(sync(&app).await?) {
-            Some(installation) => installation,
-            None => return not_installed(),
-        },
-    };
-    let Some(minted) = mint(&app, installation.installation_id, Some(repository)).await? else {
-        return not_installed();
+    // The records decide before the cache does, so a token is not handed out for an installation
+    // that was suspended or removed. A record may be missing or stale when a webhook was lost,
+    // so GitHub is asked once.
+    let mut synced = false;
+    let mut installation = covering(GitHubInstallation::all().await?);
+    let (key, minted) = loop {
+        let Some(found) = installation.take() else {
+            if synced {
+                return Ok(Err(AppUnavailable::NotInstalled(repository.clone())));
+            }
+            synced = true;
+            installation = covering(sync(&app).await?);
+            continue;
+        };
+        let key = format!(
+            "github-app:{}:{}:token:{}",
+            app.app_id,
+            found.installation_id,
+            repository.to_string().to_ascii_lowercase()
+        );
+        if let Some(encrypted) = cache::get::<String>(&key).await?
+            && let Ok(token) = crypt::decrypt_string(&encrypted)
+        {
+            return Ok(Ok(InstallationToken(token)));
+        }
+        if let Some(minted) = mint(&app, found.installation_id, Some(repository)).await? {
+            break (key, minted);
+        }
     };
 
     let seconds = minted.expires_at.as_second() - Timestamp::from(laravel::now()).as_second() - MARGIN_MINUTES * 60;

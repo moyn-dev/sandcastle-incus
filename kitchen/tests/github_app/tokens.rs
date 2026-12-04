@@ -1,9 +1,10 @@
 use app::actions::github::Repository;
 use app::actions::github_app::{self, AppUnavailable, TargetStatus};
-use app::models::TargetState;
+use app::models::{GitHubInstallation, Permissions, RepositorySelection, TargetState};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use laravel::http::client;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaKeyPair, UnparsedPublicKey};
 use serde_json::Value;
@@ -256,6 +257,105 @@ async fn what_a_person_does_uses_their_own_token_and_never_the_apps(app: Applica
             .iter()
             .any(|request| request.url().ends_with("/repos/moyn-dev/kitchen/issues/5"))
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn the_command_prints_what_the_apps_token_reads(app: Application) -> laravel::Result<()> {
+    let _http = github();
+
+    app.command("github-app:target-state moyn-dev/kitchen 5")
+        .await
+        .assert_failed()
+        .assert_output_missing("closed");
+
+    stored_app().await?;
+    app.command("github-app:target-state moyn-dev/kitchen 5")
+        .await
+        .assert_successful()
+        .assert_output_contains("closed Make it shine");
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_kept_token_is_not_handed_out_once_the_installation_is_suspended(_app: Application) -> laravel::Result<()> {
+    let http = github();
+    stored_app().await?;
+    github_app::target_status(&repository(), 5).await?.unwrap();
+
+    let mut installation = GitHubInstallation::first_where(GitHubInstallation::installation_id.eq(77_u64))
+        .await?
+        .unwrap();
+    update!(installation { suspended: true }).await?;
+    drop(http);
+    let http = client::fake()
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{
+                "id": 77,
+                "account": { "login": "moyn-dev" },
+                "repository_selection": "all",
+                "permissions": granted(),
+                "suspended_at": "2026-12-04T10:00:00Z",
+            }]),
+        )
+        .prevent_stray_requests();
+
+    assert_eq!(
+        github_app::target_status(&repository(), 5).await?,
+        Err(AppUnavailable::NotInstalled(repository()))
+    );
+    assert!(!http.sent().iter().any(|request| request.url().contains("/repos/")));
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_record_github_no_longer_agrees_with_is_repaired_before_the_answer_is_no(
+    _app: Application,
+) -> laravel::Result<()> {
+    let http = client::fake()
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{
+                "id": 78,
+                "account": { "login": "moyn-dev" },
+                "repository_selection": "all",
+                "permissions": granted(),
+                "suspended_at": null,
+            }]),
+        )
+        .with("api.github.com/app/installations/77/access_tokens", 404)
+        .with(
+            "api.github.com/app/installations/78/access_tokens",
+            client::response()
+                .status(201)
+                .json(json!({ "token": "ghs_the_new_installation", "expires_at": "2099-01-01T00:00:00Z" })),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/issues/5",
+            json!({ "number": 5, "title": "Make it shine", "state": "open" }),
+        )
+        .prevent_stray_requests();
+    stored_app().await?;
+    create!(GitHubInstallation {
+        installation_id: 77_u64,
+        account: "moyn-dev",
+        repository_selection: RepositorySelection::All,
+        permissions: (Permissions(serde_json::from_value(granted()).unwrap())),
+        suspended: false,
+    })
+    .await?;
+
+    let status = github_app::target_status(&repository(), 5).await?.unwrap().unwrap();
+
+    assert_eq!(status.state, TargetState::Open);
+    http.assert_sent(|request| {
+        request.url().ends_with("/repos/moyn-dev/kitchen/issues/5")
+            && request.has_header("authorization", "Bearer ghs_the_new_installation")
+    });
 
     Ok(())
 }

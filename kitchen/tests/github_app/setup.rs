@@ -381,3 +381,47 @@ async fn simulated_github_needs_no_app(app: Application) {
         .assert_redirect_to("/")
         .assert_authenticated();
 }
+
+#[laravel::test(app = fresh_kitchen)]
+async fn opening_the_setup_page_again_keeps_the_first_form_working(app: Application) {
+    let _http = github();
+    let opened = app.get(&setup_link(&app).await).await;
+    let first = app.get("/setup/github-app").with_cookies_from(&opened).await;
+    let state = setup_state(&first);
+
+    let again = app.get("/setup/github-app").with_cookies_from(&first).await;
+    assert_eq!(setup_state(&again), state);
+
+    app.get(format!("/setup/github-app/callback?code=the-code&state={state}"))
+        .with_cookies_from(&again)
+        .await
+        .assert_redirect_to("/setup/github-app");
+    app.assert_database_count("github_apps", 1).await;
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn the_pass_goes_to_a_new_session_not_to_the_one_the_browser_came_with(app: Application) {
+    let planted = app.get("/").await;
+    let link = setup_link(&app).await;
+
+    app.get(&link)
+        .with_cookies_from(&planted)
+        .await
+        .assert_redirect_to("/setup/github-app");
+
+    app.get("/setup/github-app")
+        .with_cookies_from(&planted)
+        .await
+        .assert_forbidden();
+}
+
+#[laravel::test(app = simulated_kitchen)]
+async fn simulated_github_does_not_point_people_at_a_setup_link(app: Application) {
+    app.get("/auth/github/redirect")
+        .await
+        .assert_redirect_to("/")
+        .assert_session_has(
+            "status",
+            "This Kitchen runs with simulated GitHub and has no GitHub App to sign in with.",
+        );
+}

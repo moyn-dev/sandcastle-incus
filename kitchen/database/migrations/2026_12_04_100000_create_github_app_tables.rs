@@ -36,6 +36,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .alter("boxes", |table| {
             table.string("target_state").nullable();
+            table.timestamp("target_updated_at").nullable();
         })
         .await
 }

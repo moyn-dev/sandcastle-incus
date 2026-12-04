@@ -1,5 +1,6 @@
 use laravel::auth::Auth;
 use laravel::auth::social::{self, Provider, Token};
+use laravel::config::Section;
 use laravel::http::Method;
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
@@ -14,14 +15,18 @@ use crate::models::User;
 /// Sends the person to GitHub to authorize the Kitchen's GitHub App. A GitHub App asks for no
 /// scopes: its permissions are set on the App. A client ID and secret given at deploy go through
 /// the framework's social login; the Kitchen's stored App goes through the same steps here.
-pub async fn redirect(session: Session) -> laravel::Result<Response> {
+pub async fn redirect(session: Session, github: Section<GitHub>) -> laravel::Result<Response> {
     Ok(match github_app::sign_in_client().await? {
         SignInClient::Configured => social::redirect(Provider::GITHUB)?.into_response(),
         SignInClient::Stored(app) => inertia::location(github_app::redirect_url(&session, &app))?.into_response(),
         SignInClient::Missing => Redirect::to("/")
             .with(
                 "status",
-                "This Kitchen has no GitHub App yet. Its operator sets one up with the link that `sc-adm kitchen deploy` prints.",
+                if github.simulate_token.as_deref().is_some_and(|token| !token.is_empty()) {
+                    "This Kitchen runs with simulated GitHub and has no GitHub App to sign in with."
+                } else {
+                    "This Kitchen has no GitHub App yet. Its operator sets one up with the link that `sc-adm kitchen deploy` prints."
+                },
             )
             .into_response(),
     })

@@ -50,7 +50,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, github: Section<GitH
             sign_in => sign_in,
             org => github.org.clone(),
             app => app.as_ref().map(|app| app_props(app, &web)),
-            installations => installations.iter().map(installation_props).collect::<Vec<_>>(),
+            installations => installations.iter().map(|installation| installation_props(installation, github.org.as_deref())).collect::<Vec<_>>(),
             missing => missing,
             github_error => github_error,
             webhook_url => github_app::webhook_url(),
@@ -71,13 +71,26 @@ fn app_props(app: &GitHubApp, web: &str) -> Value {
     })
 }
 
-fn installation_props(installation: &GitHubInstallation) -> Value {
+/// The permissions an installation has not granted. Reading members is an organization's
+/// permission, and the Kitchen reads only the members of its own organization.
+fn not_granted(installation: &GitHubInstallation, org: Option<&str>) -> Vec<String> {
+    let on_org = org.is_some_and(|org| installation.account.eq_ignore_ascii_case(org));
+    let needed: Vec<(&str, &str)> = PERMISSIONS
+        .iter()
+        .copied()
+        .filter(|(name, _)| on_org || *name != "members")
+        .collect();
+
+    installation.permissions.missing(&needed)
+}
+
+fn installation_props(installation: &GitHubInstallation, org: Option<&str>) -> Value {
     json!({
         "account": installation.account,
         "repository_selection": installation.repository_selection,
         "repositories": installation.repositories.as_ref().map(|names| &names.0),
         "suspended": installation.suspended,
-        "missing_permissions": installation.permissions.missing(PERMISSIONS),
+        "missing_permissions": not_granted(installation, org),
     })
 }
 
@@ -109,7 +122,7 @@ async fn missing(
         if installation.suspended {
             missing.push(format!("The installation on {} is suspended.", installation.account));
         }
-        for permission in installation.permissions.missing(PERMISSIONS) {
+        for permission in not_granted(installation, org) {
             missing.push(format!(
                 "The installation on {} has not granted the permission {permission}.",
                 installation.account
