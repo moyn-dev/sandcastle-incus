@@ -115,7 +115,8 @@ func TestKitchenDeployPublishesOnceAndKeepsTheSecretOutOfTheOutput(t *testing.T)
 		t.Fatalf("request = %+v", req)
 	}
 	if req.Settings.GitHubClientSecret != "top-s3cret" || req.Settings.GitHubOrg != "acme-org" ||
-		strings.Join(req.Settings.Admins, ",") != "alice,bob" || req.Settings.BoxImage != "kitchen-box-latest" {
+		strings.Join(req.Settings.Admins, ",") != "alice,bob" || req.Settings.BoxImage != "kitchen-box-latest" ||
+		req.Settings.ArchiveDays != 90 {
 		t.Fatalf("settings = %+v", req.Settings)
 	}
 	if got := manager.binaries[0]; string(got.Kitchen) != "kitchen-binary" || string(got.SC) != "sc-binary" || got.Version != "" {
@@ -346,5 +347,28 @@ func TestKitchenDestroyNeedsConfirmation(t *testing.T) {
 	}
 	if len(manager.destroyed) != 1 || manager.destroyed[0] != "sc2/acme" || !strings.Contains(out, "Kitchen sc2-acme-services/kitchen destroyed") || !strings.Contains(out, "Boxes were left in place") {
 		t.Fatalf("destroyed = %v, out = %q", manager.destroyed, out)
+	}
+}
+
+func TestKitchenDeployTakesTheArchiveKeepTime(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	if _, err := executeAdminForTestWithConfig(t, config, append(base, "--archive-days", "30")...); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[0].Settings.ArchiveDays; got != 30 {
+		t.Fatalf("ArchiveDays = %d, want 30", got)
+	}
+
+	_, err := executeAdminForTestWithConfig(t, config, append(base, "--archive-days", "0")...)
+	if err == nil || !strings.Contains(err.Error(), "--archive-days must be at least 1") {
+		t.Fatalf("err = %v, want the keep time refused", err)
+	}
+	if len(manager.deploys) != 1 {
+		t.Fatalf("a refused keep time deployed: %d deploys", len(manager.deploys))
 	}
 }
