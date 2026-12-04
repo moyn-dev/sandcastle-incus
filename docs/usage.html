@@ -182,6 +182,27 @@
   </div>
 
   <div class="step">
+    <h3>Kitchen sign-in settings</h3>
+    <p>A person signs in to the Kitchen with GitHub, through the install's GitHub App (its user-to-server web flow: client ID and secret, no private key). Only an active member of the Launch Project's GitHub organization gets in; anyone else sees a page saying why. The App needs the <strong>Members: read</strong> organization permission so the Kitchen can ask GitHub about membership, and its callback URL is <code>&lt;APP_URL&gt;/auth/github/callback</code>. The Kitchen keeps no GitHub token at rest: the person's token lives encrypted in their session for at most an hour, and an older one is fetched again through GitHub without a prompt.</p>
+    <table>
+      <thead><tr><th>Variable</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>GITHUB_CLIENT_ID</code>, <code>GITHUB_CLIENT_SECRET</code></td><td>The GitHub App's client ID and secret. Without both, <code>/auth/github/redirect</code> answers 404.</td></tr>
+        <tr><td><code>KITCHEN_GITHUB_ORG</code></td><td>The Launch Project's GitHub organization. Without it nobody may sign in.</td></tr>
+        <tr><td><code>KITCHEN_ADMINS</code></td><td>Comma-separated GitHub logins of the Kitchen admins.</td></tr>
+        <tr><td><code>GITHUB_URL</code></td><td>GitHub's web address, default <code>https://github.com</code>. Set it for a GitHub Enterprise Server.</td></tr>
+        <tr><td><code>KITCHEN_GITHUB_API_URL</code></td><td>GitHub's API address. Default <code>https://api.github.com</code>, or <code>&lt;GITHUB_URL&gt;/api/v3</code> when <code>GITHUB_URL</code> is set.</td></tr>
+        <tr><td><code>KITCHEN_SIMULATE_GITHUB_TOKEN</code></td><td>Simulated GitHub, for tests and the e2e only, as the Auth App's <code>--simulate-github-token</code>. With it set, <code>POST /auth/simulate</code> signs a caller in without GitHub and every GitHub question is answered from the simulated person. Without it the route does not exist.</td></tr>
+      </tbody>
+    </table>
+    <p>A simulated sign-in posts the shared token and a login. <code>member=false</code> makes the person a non-member; <code>read</code> and <code>admin</code> list the <code>owner/name</code> repositories they may read or administer; <code>issues</code> lists <code>owner/name#number</code>. Keep the cookie jar for the next requests:</p>
+    <pre><code><span class="cmd">curl -c jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=alice \
+  -d read=moyn-dev/kitchen -d admin=moyn-dev/kitchen -d issues='moyn-dev/kitchen#7' \
+  https://kitchen.example.com/auth/simulate</span>
+<span class="cmd">curl -b jar https://kitchen.example.com/</span>   <span class="comment"># the page names alice</span></code></pre>
+  </div>
+
+  <div class="step">
     <h3>Install the user CLI</h3>
     <p><strong>From a release (Linux and macOS).</strong> The install script picks the right <code>sandcastle-&lt;os&gt;-&lt;arch&gt;.tar.gz</code> for your machine, verifies its SHA-256 against the release's <code>checksums.txt</code>, and installs the binary as <code>sandcastle</code> in <code>~/.local/bin</code> with an <code>sc</code> symlink beside it:</p>
     <pre><code><span class="cmd">curl -fsSL https://raw.githubusercontent.com/moyn-dev/sandcastle-incus/main/install.sh | bash</span>

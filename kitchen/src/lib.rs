@@ -1,3 +1,4 @@
+pub mod actions;
 mod app;
 pub mod assets;
 pub mod build;

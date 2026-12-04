@@ -1,0 +1,270 @@
+//! What GitHub says about a person, asked with that person's own token. Every call goes through
+//! the framework's HTTP client, or, in simulated-GitHub mode, answers from the simulated person
+//! the token carries.
+
+mod simulated;
+mod token;
+
+use std::fmt;
+use std::str::FromStr;
+
+use laravel::auth::social::{self, Token};
+use laravel::http::client::{self, PendingRequest, Response};
+use serde::{Deserialize, Serialize};
+
+pub use self::simulated::SimulatedPerson;
+pub use self::token::{GitHubTokenNeeded, forget_token, remember_token, token};
+use crate::config::github::GitHub;
+
+/// A person as GitHub knows them.
+#[derive(Debug, Clone)]
+pub struct Person {
+    pub id: u64,
+    pub login: String,
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+impl Person {
+    pub fn from_social(profile: &social::User) -> laravel::Result<Self> {
+        let id = profile
+            .id
+            .parse()
+            .map_err(|_| laravel::Error::msg(format!("GitHub sent the user ID {:?}", profile.id)))?;
+        let login = profile
+            .nickname
+            .clone()
+            .ok_or_else(|| laravel::Error::msg("GitHub's profile has no login"))?;
+
+        Ok(Self {
+            id,
+            login,
+            name: profile.name.clone(),
+            avatar_url: profile.avatar.clone(),
+        })
+    }
+}
+
+/// A repository's full name, `owner/name`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Repository {
+    owner: String,
+    name: String,
+}
+
+impl Repository {
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0:?} is not a repository name of the form owner/name")]
+pub struct InvalidRepository(String);
+
+impl FromStr for Repository {
+    type Err = InvalidRepository;
+
+    fn from_str(full_name: &str) -> Result<Self, Self::Err> {
+        let valid = |part: &str| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        match full_name.split_once('/') {
+            Some((owner, name)) if valid(owner) && valid(name) => Ok(Self {
+                owner: owner.to_owned(),
+                name: name.to_owned(),
+            }),
+            _ => Err(InvalidRepository(full_name.to_owned())),
+        }
+    }
+}
+
+impl TryFrom<String> for Repository {
+    type Error = InvalidRepository;
+
+    fn try_from(full_name: String) -> Result<Self, Self::Error> {
+        full_name.parse()
+    }
+}
+
+impl From<Repository> for String {
+    fn from(repository: Repository) -> Self {
+        repository.to_string()
+    }
+}
+
+impl fmt::Display for Repository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
+/// What a person may do with a repository, from least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepositoryAccess {
+    None,
+    Read,
+    Admin,
+}
+
+/// Whether a person is an active member of an organization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Membership {
+    Active,
+    /// Not an active member. `answer` says what GitHub answered, for the refusal page.
+    Inactive {
+        answer: String,
+    },
+}
+
+pub async fn membership(token: &Token, org: &str) -> laravel::Result<Membership> {
+    let api = match Source::of(token)? {
+        Source::Simulated(person) if person.member => return Ok(Membership::Active),
+        Source::Simulated(_) => {
+            return Ok(Membership::Inactive {
+                answer: "simulated: not a member".to_owned(),
+            });
+        }
+        Source::Live(api) => api,
+    };
+
+    #[derive(Deserialize)]
+    struct OrgMembership {
+        state: String,
+    }
+
+    let response = get(&api, token, &format!("/user/memberships/orgs/{org}")).await?;
+    // A token GitHub just issued and already rejects would send the person round in a loop.
+    if response.status() == 401 {
+        return Err(laravel::Error::msg("GitHub rejected the token it just issued"));
+    }
+    if hidden(&response)? {
+        return Ok(Membership::Inactive {
+            answer: format!("HTTP {}", response.status().as_u16()),
+        });
+    }
+    let membership: OrgMembership = response.json()?;
+    if membership.state == "active" {
+        return Ok(Membership::Active);
+    }
+
+    Ok(Membership::Inactive {
+        answer: format!("membership {}", membership.state),
+    })
+}
+
+pub async fn repository_access(token: &Token, repository: &Repository) -> laravel::Result<RepositoryAccess> {
+    let api = match Source::of(token)? {
+        Source::Simulated(person) => return Ok(person.access(repository)),
+        Source::Live(api) => api,
+    };
+
+    #[derive(Deserialize)]
+    struct Permissions {
+        #[serde(default)]
+        admin: bool,
+    }
+    #[derive(Deserialize)]
+    struct Repo {
+        permissions: Option<Permissions>,
+    }
+
+    let response = get(&api, token, &format!("/repos/{repository}")).await?;
+    if hidden(&response)? {
+        return Ok(RepositoryAccess::None);
+    }
+    let repo: Repo = response.json()?;
+    if repo.permissions.is_some_and(|permissions| permissions.admin) {
+        return Ok(RepositoryAccess::Admin);
+    }
+
+    Ok(RepositoryAccess::Read)
+}
+
+pub async fn can_read(token: &Token, repository: &Repository) -> laravel::Result<bool> {
+    Ok(repository_access(token, repository).await? >= RepositoryAccess::Read)
+}
+
+pub async fn is_admin(token: &Token, repository: &Repository) -> laravel::Result<bool> {
+    Ok(repository_access(token, repository).await? == RepositoryAccess::Admin)
+}
+
+/// Whether the repository has an issue or pull request with this number that the person may
+/// read.
+pub async fn issue_exists(token: &Token, repository: &Repository, number: u64) -> laravel::Result<bool> {
+    let api = match Source::of(token)? {
+        Source::Simulated(person) => return Ok(person.has_issue(repository, number)),
+        Source::Live(api) => api,
+    };
+
+    let response = get(&api, token, &format!("/repos/{repository}/issues/{number}")).await?;
+
+    Ok(!hidden(&response)?)
+}
+
+/// GitHub's API address.
+pub fn api_url() -> String {
+    let config = laravel::config();
+    if let Some(url) = &config.section::<GitHub>().api_url {
+        return url.trim_end_matches('/').to_owned();
+    }
+
+    let web = config.social.github_url.trim_end_matches('/');
+    if web == "https://github.com" {
+        return "https://api.github.com".to_owned();
+    }
+
+    format!("{web}/api/v3")
+}
+
+/// Where the answers come from: GitHub's API, or the simulated person in the token.
+enum Source {
+    Live(String),
+    Simulated(SimulatedPerson),
+}
+
+impl Source {
+    fn of(token: &Token) -> laravel::Result<Self> {
+        if laravel::config().section::<GitHub>().simulate_token.is_none() {
+            return Ok(Self::Live(api_url()));
+        }
+
+        SimulatedPerson::from_token(token)
+            .map(Self::Simulated)
+            .ok_or_else(|| laravel::Error::msg("simulated GitHub was asked with a token it did not issue"))
+    }
+}
+
+fn get(api: &str, token: &Token, path: &str) -> PendingRequest {
+    client::get(format!("{api}{path}"))
+        .token(&token.access)
+        .accept("application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .user_agent(&laravel::config().app.name)
+}
+
+/// GitHub answers `404` for what a person may not see, and `403` when the GitHub App may not see
+/// it. A `403` that is a rate limit is an error, not an answer. A `401` means the token no longer
+/// works, so the person must sign in again.
+fn hidden(response: &Response) -> laravel::Result<bool> {
+    let rate_limited =
+        response.header("x-ratelimit-remaining") == Some("0") || response.header("retry-after").is_some();
+    match response.status().as_u16() {
+        200..=299 => Ok(false),
+        403 if rate_limited => Err(laravel::Error::msg("GitHub's rate limit is exhausted")),
+        403 | 404 | 410 => Ok(true),
+        401 => Err(GitHubTokenNeeded.into()),
+        status => Err(laravel::Error::msg(format!("GitHub answered HTTP {status}"))),
+    }
+}
