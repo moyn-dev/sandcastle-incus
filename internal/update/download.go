@@ -46,11 +46,29 @@ func ParseChecksums(data []byte) map[string]string {
 	return sums
 }
 
+// kitchenBinaryName is the single file inside a Kitchen release tarball.
+const kitchenBinaryName = "kitchen"
+
+// KitchenAssetName returns the Kitchen's release tarball name. The Kitchen is
+// built for Linux only (the release workflow's `kitchen` job).
+func KitchenAssetName(goarch string) string {
+	return fmt.Sprintf("kitchen-linux-%s.tar.gz", goarch)
+}
+
 // FetchBinary downloads the platform tarball for the release, verifies its
 // SHA-256 against the release's checksums.txt, and returns the extracted
 // sandcastle binary.
 func (c *Checker) FetchBinary(ctx context.Context, rel Release, goos, goarch string) ([]byte, error) {
-	asset := AssetName(goos, goarch)
+	return c.fetchAsset(ctx, rel, AssetName(goos, goarch), binaryName)
+}
+
+// FetchKitchenBinary is FetchBinary for the Kitchen: the same checksums.txt
+// lists its tarballs.
+func (c *Checker) FetchKitchenBinary(ctx context.Context, rel Release, goarch string) ([]byte, error) {
+	return c.fetchAsset(ctx, rel, KitchenAssetName(goarch), kitchenBinaryName)
+}
+
+func (c *Checker) fetchAsset(ctx context.Context, rel Release, asset, member string) ([]byte, error) {
 	assetURL, ok := rel.AssetURL(asset)
 	if !ok {
 		return nil, fmt.Errorf("release %s has no asset %s", rel.TagName, asset)
@@ -77,7 +95,7 @@ func (c *Checker) FetchBinary(ctx context.Context, rel Release, goos, goarch str
 	if hex.EncodeToString(got[:]) != want {
 		return nil, fmt.Errorf("checksum mismatch for %s: got %x, want %s", asset, got, want)
 	}
-	return extractBinary(archive)
+	return extractBinary(archive, member)
 }
 
 // downloadTimeout bounds one asset download. The API client's 30 s is far too
@@ -145,7 +163,7 @@ func (c *Checker) retryDelay() time.Duration {
 	return downloadRetryDelay
 }
 
-func extractBinary(archive []byte) ([]byte, error) {
+func extractBinary(archive []byte, member string) ([]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		return nil, fmt.Errorf("open tarball: %w", err)
@@ -155,12 +173,12 @@ func extractBinary(archive []byte) ([]byte, error) {
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
-			return nil, fmt.Errorf("tarball has no %s binary", binaryName)
+			return nil, fmt.Errorf("tarball has no %s binary", member)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("read tarball: %w", err)
 		}
-		if hdr.Typeflag == tar.TypeReg && strings.TrimPrefix(hdr.Name, "./") == binaryName {
+		if hdr.Typeflag == tar.TypeReg && strings.TrimPrefix(hdr.Name, "./") == member {
 			return io.ReadAll(io.LimitReader(tr, maxBinarySize))
 		}
 	}

@@ -7929,3 +7929,139 @@ The Kitchen (PRD #252) starts as `kitchen/`, a `laravel-rust` application. Decis
 - **Membership is checked at every sign-in, including the silent one.** A person removed from the organization keeps their session until their token is needed; then the re-authorization is refused, and the refusal signs them out. Checking membership on every request would cost a GitHub call per page.
 - **Kitchen admins by login, as the issue says.** A GitHub ID list would survive renames, but operators know logins. A renamed admin's old login must be removed from `KITCHEN_ADMINS`.
 - **Not proven here.** A sign-in against real GitHub: this machine has no GitHub App for the Kitchen. The OAuth exchange is proven with the HTTP fake, and the built binary is proven in simulate mode by `scripts/kitchen-smoke.sh`.
+
+## 2026-12-04 — `sc-adm kitchen deploy` (#256): where the Kitchen runs, its credential, and what is left open
+
+The issue names the inputs and the end state. These choices were not in it.
+
+- **A Machine in a services project, not an appliance in the infra project.** The Kitchen's Machine is `kitchen`
+  in the project `services` of the Shared Tenant (`<prefix>-<tenant>-services`), made with `CreateProjectV2` and
+  the normal machine profile. Alternative: an appliance instance beside the sidecar, like the Auth App. Rejected
+  because a Machine gets Machine Tunnels, tenant DNS, `sc connect` and the members' SSH keys with no new code.
+  The services project must differ from the Launch Project, so the Kitchen cannot delete itself.
+- **Published through a Machine Tunnel, by the operator's own login.** The deploy calls the Auth App's
+  `POST /api/machine-tunnels` with the operator's CLI Auth Token and installs the connector over the admin Incus
+  connection. That is what `sc tunnel publish` does; the deploy reuses its unit and start script
+  (`incusx.MachineTunnelUnit`). It needs a Public DNS Zone covering the hostname and Tenant Access for the
+  operator. With no login the deploy still finishes and then fails with "deployed … but is not published".
+  `--no-publish` skips it. A hostname already recorded on the Machine is not provisioned again.
+- **The certificate is restricted to exactly the Launch Project.** `TrustManager.EnsureScopedCertificate` sets
+  the project list to the named set and never unions, so a re-deploy with another Launch Project narrows it.
+  The trust entry is named `kitchen-<prefix>-<tenant>`. It does not start with `sandcastle-`, so the user grant
+  code never widens it. The key pair is made in `sc-adm`'s memory (`localtls.GenerateMemCert`) and pushed once,
+  because the stock image may have no `openssl`. Alternative: a Certificate Add Token redeemed on the Machine;
+  that needs an `incus` client there.
+- **The SSH key is tenant-wide. This is a gap against ADR-0001 decision 5.** The decision asks for an SSH key
+  scoped to the Launch Projects. Sandcastle has one authorized-key set per tenant, rendered into every
+  project's profile. The Kitchen's public key is part of that set (since the fix round below it comes from the
+  Kitchen record, not from `v2.sshkey`), so it is accepted by every Machine of the Shared Tenant, the Kitchen's
+  own included. A per-project key needs the
+  profile renderer, the key updater, the grant code and the login key sync to learn project scope. The Incus
+  certificate is the boundary that holds: the Kitchen cannot list, create or exec outside the Launch Project.
+- **`sc` on the Machine talks to the host's Incus API at the tenant gateway.** The remote's address is
+  `https://<tenant gateway>:<host Incus port>` with the host certificate pinned in `servercerts/`. That is the
+  address Incus Reach forwards to. `--incus-address` overrides it. Not proven on a live install.
+- **`APP_KEY` has its own file.** `/etc/kitchen/app.key` is made once on the Machine with
+  `kitchen key:generate --show` and never rewritten. `/etc/kitchen/env` is rendered whole each run and replaced
+  only when its sha256 differs, so a second deploy changes nothing and restarts nothing. Both are `0600`
+  and owned by root; systemd reads them with `EnvironmentFile=` before it drops to the service user.
+- **Three units.** `kitchen-web` (`kitchen serve`), `kitchen-queue` (`kitchen queue:work`), and
+  `kitchen-scheduler.timer` running `kitchen schedule:run` each minute, which is the framework's deployment
+  form. Working directory `/var/lib/kitchen/app`, database `/var/lib/kitchen/data/kitchen.sqlite`. The Kitchen
+  listens on `127.0.0.1:8080`; only the tunnel connector reaches it.
+- **Secrets.** The client secret comes from `--github-client-secret-file` or
+  `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`; `--github-client-secret` exists for parity with the Auth App
+  deploy. No secret is printed. Values reach the Machine as file content over the Incus API, never as a command
+  argument.
+- **Binaries.** `--kitchen-binary` is a local file. Without it the deploy fetches `kitchen-linux-<arch>.tar.gz`
+  of the running version and verifies it against `checksums.txt` (`update.FetchKitchenBinary`). A dev build has
+  no release, so it must pass `--kitchen-binary`. `sc` is this executable when it is Linux of the Machine's
+  architecture, else `--sc-binary` or the release asset.
+- **Existing tenant members get the new projects, best effort.** A new project is outside the members'
+  certificates. The deploy re-runs the tenant grant for each member and prints a note with the repair command
+  if one fails.
+- **`sc-adm update` knows the kind `kitchen`.** It is a row of the fleet table, built from the tenant's Kitchen
+  record (see the fix round below), listed last and updated with the install's global components. A release with no Kitchen asset fails that one row and leaves the Kitchen on its old binary; the
+  other components still update. An install without a Kitchen sees no change.
+- **`destroy` is the removal.** It removes the certificate, the Machine with its database, and the Kitchen
+  record with the SSH key. It keeps the Launch Project, the Boxes and the services project. It refuses while a
+  tunnel is published.
+- **Not done: the Auth App does not advertise the Kitchen's address.** It was to be added only if small. It
+  needs a settings table, an endpoint and a client call, so it is left to the `sc connect <target>` slice. The
+  hostname is in the tenant's Kitchen record (`user.sandcastle.v2.kitchen` on the infra project, field
+  `hostname`) for that slice to read.
+- **Contract with the Kitchen's code.** The deploy writes these names and the Kitchen must read them:
+  `KITCHEN_SC_BIN` (`/usr/local/bin/sc`), `KITCHEN_LAUNCH_PROJECT`, `KITCHEN_GITHUB_ORG`,
+  `KITCHEN_GITHUB_CLIENT_ID`, `KITCHEN_GITHUB_CLIENT_SECRET`, `KITCHEN_ADMINS` (comma-separated logins),
+  `KITCHEN_SIMULATE_GITHUB_TOKEN`, `KITCHEN_BOX_IMAGE` (default `kitchen-box-latest`), plus the framework's
+  `APP_ENV=production`, `APP_URL`, `APP_KEY`, `SERVER_HOST`, `SERVER_PORT`, `DATABASE_URL`. The service user is
+  `kitchen`, home `/var/lib/kitchen`, with `~/.config/sandcastle` set up and no `incus` client installed.
+- **Not run.** No live deploy: the run was not allowed to change an install. `docs/e2e-sc2.md` Phase 18 is
+  written and marked not yet run.
+
+## 2026-12-04 — `sc-adm kitchen` fix round (#256, pull request #275): the Kitchen record, and two accepted limits
+
+An independent review of #275 found that a Tenant Member could make any Machine look like a Kitchen, that
+`destroy` could not finish on a tenant without its own SSH key, and that an interrupted deploy skipped the
+migrations. The review decided what to fix. These are the choices made while fixing.
+
+- **A Kitchen is what the tenant's record names.** `user.sandcastle.v2.kitchen` on the tenant's infra project
+  holds a JSON `KitchenRecord`: project, machine, hostname, Launch Project and path, certificate fingerprint,
+  SSH public key, and whether GitHub is simulated. Incus refuses every project edit from a restricted
+  certificate (`driver_tls.go`, "Don't allow project modifications"; read in the pinned Incus module, not run
+  against a live host), so a member cannot write it. The Machine no longer carries `user.sandcastle.kind=kitchen`
+  or the hostname and Launch Project stamps. `sc-adm update`, `kitchen status` and `kitchen destroy` resolve the
+  Kitchen from the record (`kitchenRefs`, `kitchenComponents`). Alternative: keep the stamp and add a signature.
+  Rejected: more moving parts than one admin-only key. One JSON value, not several keys, so the record is
+  written in one project update.
+- **The record is written before the Machine is made.** A deploy that fails later finds its own Machine again.
+  A Machine of that name without a record is refused as foreign. This path (record first, then
+  `CreateMachineV2`) is not covered by a unit test: the test fake has no machine creation. The tests start from
+  "record written, Machine exists".
+- **The trusted certificate is the recorded one.** Deploy keeps the pair on the Machine only when its
+  fingerprint equals the record's. Otherwise it removes the recorded trust entry, makes a new pair, records the
+  new fingerprint and then pushes the pair. `status` reads the trust entry by the recorded fingerprint and
+  `destroy` removes it by fingerprint and by the entry name `kitchen-<prefix>-<tenant>`. No command trusts,
+  rescopes or removes a certificate because a Machine holds its PEM.
+- **The Kitchen's SSH key is not a login key of the tenant.** It lives in the record, and
+  `tenantV2AuthorizedKeys` adds it after the tenant's own keys and the members' keys. So `remove-ssh-key`'s
+  "last key" rule never sees it, `set-ssh-key` cannot drop it, and destroying the Kitchen leaves a tenant with
+  only members' keys as it was. Only the key material read from the Machine is kept, with a fixed comment, and
+  only an `ssh-ed25519` key is accepted, because the value is rendered into every project profile.
+- **Destroy runs in an order that a rerun finishes.** Trust entry, then the Machine (through
+  `MachineLifecycleV2`, which also removes the scratch volume), then the record. The profiles are rendered
+  without the Kitchen's key before the record is removed, so a failed render leaves the record for the next
+  run. Destroy needs no running Machine any more.
+- **One Kitchen per tenant.** A deploy whose `--project` or `--machine` differs from the record is refused and
+  names the existing Kitchen and `sc-adm kitchen destroy --tenant <tenant>`. A new `--hostname` is refused
+  while the Machine still records a Machine Tunnel for the old one, and names
+  `sc tunnel unpublish <project>:<machine> --hostname <old>`. Whether the old tunnel is published is read from
+  the Machine's tunnel stamps, which a member can clear; that only lets a member orphan a tunnel they could
+  also unpublish.
+- **Every deploy migrates; a restart survives an interruption.** `daemon-reload` and `kitchen migrate --force`
+  run on every deploy. Running the migrations again does not fix a Kitchen that still runs an old environment,
+  so deploy also leaves `/etc/kitchen/restart-pending` on the Machine before it changes a file the units have
+  loaded and removes it after the restart. Alternative: compare unit start time with file times. Rejected: the
+  mark is one file and one line of shell, and a test can drive it. `Changed:` now names the restart.
+- **The grant fallback skips Kitchen certificates. The general prefix bug is filed, not fixed.**
+  `memberDeviceCertificates` matches `<prefix>-<member>-`, and `sc2-alice-team-boxes` starts with `sc2-alice-`.
+  Entries named `kitchen-…` are now skipped. The same test also confuses two people (`bob` holding
+  `sc2-alice-team-default` is taken for a device of `alice` when she has no named entry). A correct fix decides
+  project ownership from project metadata and widens `TrustServer`; that is not small, so it is issue #279.
+- **Secrets and inputs.** `--github-client-secret` and `--github-client-secret-file` win over
+  `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`. The simulate token prints a warning in the Auth App's wording and
+  shows in `kitchen status`. `--auth-hostname` must be a DNS name and `--incus-address` an https URL, because
+  both are written into YAML on the Machine.
+- **`sc-adm kitchen status` and `destroy` without `--prefix` look at every install on the remote.** They list
+  Kitchens from the records and no longer go through the fleet table's install detection. Status shows all of
+  them; destroy asks for `--tenant` or `--prefix` when there is more than one.
+- **Accepted, not fixed: every member of the Shared Tenant can reach the Kitchen as root.** Members are granted
+  every project of the tenant and their SSH keys are on every Machine. They can read `/etc/kitchen/env` (GitHub
+  App client secret, simulate token), `app.key` and the database (so every repository secret), the Kitchen's
+  Incus key and the tunnel token. kitchen-setup is the same: its service machine sits in the tenant and holds a
+  1Password token that reads every secret. Treat membership of the Shared Tenant as access to everything the
+  Kitchen holds. Stated in `docs/usage.html` and the admin quickstart. Follow-up: #278.
+- **Accepted, not fixed: the Kitchen's SSH key is tenant-wide.** Sandcastle keeps one key set per tenant. The
+  Incus certificate is the boundary for the Incus API. Follow-up: #278 (per-project SSH keys).
+- **Not run.** Still no live deploy. Phase 18 of `docs/e2e-sc2.md` has the new steps 18m to 18q and is marked
+  not yet run.

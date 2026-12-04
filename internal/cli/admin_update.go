@@ -24,7 +24,8 @@ var componentUnits = map[string][]string{
 }
 
 // newAdminUpdateCommand is the operator-facing `sc-adm update` (#124 §4):
-// by default it updates the global components (auth-app, broker) from the
+// by default it updates the global components (auth-app, broker, and the
+// Kitchen when one is deployed) from the
 // wanted GitHub release; --check shows the fleet table from the stamps;
 // --tenants/--all-tenants force-roll tenant sidecars (operator override).
 func newAdminUpdateCommand(config commandConfig) *cobra.Command {
@@ -105,6 +106,23 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 				return b, nil
 			}
 
+			kitchens := map[string][]byte{}
+			fetchKitchenFor := func(arch string) ([]byte, error) {
+				if arch == "" {
+					return nil, fmt.Errorf("instance architecture unknown — cannot pick a release asset")
+				}
+				if b, ok := kitchens[arch]; ok {
+					return b, nil
+				}
+				fmt.Fprintf(config.stdout, "Downloading %s...\n", update.KitchenAssetName(arch))
+				b, err := checker.FetchKitchenBinary(ctx, release, arch)
+				if err != nil {
+					return nil, err
+				}
+				kitchens[arch] = b
+				return b, nil
+			}
+
 			// Per-component apply; keep going on failure and report a summary —
 			// the command is idempotent, so a re-run repairs a partial update.
 			failed := 0
@@ -117,6 +135,13 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 					if t.Kind == meta.KindSidecar {
 						_, err = creator.UpdateTenantSidecar(prefix, t.Tenant, binary, release.TagName)
 						return err
+					}
+					if t.Kind == meta.KindKitchen {
+						kitchen, err := fetchKitchenFor(t.Architecture)
+						if err != nil {
+							return err
+						}
+						return creator.UpdateKitchen(t.Project, t.Instance, incusx.KitchenBinaries{Kitchen: kitchen, SC: binary, Version: release.TagName})
 					}
 					return creator.UpdateApplianceBinary(t.Project, t.Instance, binary, release.TagName, componentUnits[t.Kind]...)
 				}()
@@ -259,12 +284,18 @@ func filterInstallComponents(components []incusx.ComponentVersion, prefix, infra
 			if c.Tenant != "" && c.Project == prefix+"-"+c.Tenant {
 				scoped = append(scoped, c)
 			}
+		case meta.KindKitchen:
+			// The Kitchen is a Machine in an app project of its tenant.
+			if c.Tenant != "" && strings.HasPrefix(c.Project, prefix+"-"+c.Tenant+"-") {
+				scoped = append(scoped, c)
+			}
 		}
 	}
 	return scoped
 }
 
-// selectUpdateTargets picks what a run touches: all global components, plus
+// selectUpdateTargets picks what a run touches: all global components and the
+// Kitchen, plus
 // the requested sidecars (--tenants names must exist; --all-tenants takes
 // every sidecar in the install).
 func selectUpdateTargets(scoped []incusx.ComponentVersion, tenants []string, allTenants bool) ([]incusx.ComponentVersion, error) {
@@ -278,7 +309,7 @@ func selectUpdateTargets(scoped []incusx.ComponentVersion, tenants []string, all
 	found := map[string]bool{}
 	for _, c := range scoped {
 		switch c.Kind {
-		case meta.KindAuthApp, meta.KindBroker:
+		case meta.KindAuthApp, meta.KindBroker, meta.KindKitchen:
 			targets = append(targets, c)
 		case meta.KindSidecar:
 			if allTenants || wanted[c.Tenant] {
