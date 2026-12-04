@@ -60,10 +60,42 @@ jobs:
       - name: Gated e2e compile and skip checks
         run: scripts/e2e.sh gated
 
+  # Decides whether the Kitchen job runs: on a pull request only when it
+  # touches the Kitchen or what builds it, always on a push to main. A skipped
+  # job reports success, so it can never hold a required check pending.
+  kitchen-changes:
+    name: Kitchen changed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.files.outputs.changed }}
+    steps:
+      - name: List the changed files
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PR" ]; then
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --jq '.[].filename')"
+          if grep -qE '^(kitchen/|images/box/|scripts/kitchen-|\.github/workflows/|Makefile$)' <<<"$files"; then
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+          fi
+
   # The Kitchen is a separate Rust service (kitchen/). This job is independent
   # of the Go job above and changes nothing in it.
   kitchen:
     name: Kitchen tests and build
+    needs: kitchen-changes
+    if: needs.kitchen-changes.outputs.changed == 'true'
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
@@ -77,11 +109,10 @@ jobs:
         with:
           # scripts/kitchen-build.sh derives the version from `git describe`.
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Set up Rust (kitchen/rust-toolchain.toml)
+        run: scripts/kitchen-toolchain.sh
 
       - name: Set up Node
         uses: actions/setup-node@v4
