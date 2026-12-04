@@ -6,3 +6,4 @@ pub mod launch;
 pub mod pairing;
 pub mod sc;
 pub mod sign_in;
+pub mod transcript;
