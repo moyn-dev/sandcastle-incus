@@ -11,6 +11,16 @@ use crate::models::{RepositorySecret, User};
 /// The longest value the page takes. A secret is a key or a token, not a file.
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 
+/// The job log hides a secret line by line and leaves lines shorter than this alone, so that
+/// short words in a tool's output stay readable (`JobLog::redact`). A value must be one it hides.
+pub const MIN_LINE_CHARS: usize = 8;
+
+pub fn redactable(value: &str) -> bool {
+    let mut lines = value.lines().map(str::trim).filter(|line| !line.is_empty()).peekable();
+
+    lines.peek().is_some() && lines.all(|line| line.len() >= MIN_LINE_CHARS)
+}
+
 /// GitHub compares owners and names without case, so the Kitchen keys a secret the same way.
 fn key(repository: &Repository) -> (String, String) {
     (

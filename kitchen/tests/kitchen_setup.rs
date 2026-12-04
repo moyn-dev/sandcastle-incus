@@ -32,7 +32,12 @@ enum Expect {
 }
 
 fn expectation(text: &str) -> Expect {
-    match text.lines().next().and_then(|line| line.strip_prefix("# expect: ")) {
+    match text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("# expect: "))
+    {
         Some(rest) if rest.starts_with("refused") => Expect::Refused(
             rest.trim_start_matches("refused")
                 .trim_start_matches(':')

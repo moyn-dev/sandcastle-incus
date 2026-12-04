@@ -274,7 +274,7 @@ async fn kitchen_setup(
         Err(error) => {
             log.say(error.to_string()).await?;
             stop(format!(
-                "{repository}'s kitchen-setup.toml on {on} is refused: {}. Nothing was created.",
+                "{repository}'s kitchen-setup.toml on {on} is refused: {}. Nothing was created or changed.",
                 error.reason()
             ))
         }
@@ -309,7 +309,7 @@ async fn repository_secrets(
         return Ok(());
     }
     stop(format!(
-        "{repository} needs the secret{} {}, which has no value. An admin of the repository sets it at {}. Nothing was created.",
+        "{repository} needs the secret{} {}, which has no value. An admin of the repository sets it at {}. Nothing was created or changed.",
         if missing.len() == 1 { "" } else { "s" },
         missing.join(", "),
         repository_secrets::page_url(repository),

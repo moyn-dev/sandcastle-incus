@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::actions::github::{self, Repository, RepositoryAccess};
 use crate::actions::launch::SecretName;
-use crate::actions::repository_secrets::{self, Asked, MAX_VALUE_BYTES};
+use crate::actions::repository_secrets::{self, Asked, MAX_VALUE_BYTES, MIN_LINE_CHARS};
 use crate::config::github::GitHub;
 use crate::models::{RepositorySecret, User};
 
@@ -85,7 +85,7 @@ pub async fn index(
 #[laravel::input]
 #[validate(authenticated)]
 pub struct SecretValue {
-    #[validate(required, max_length(64))]
+    #[validate(required)]
     name: String,
     #[validate(required)]
     value: String,
@@ -105,6 +105,11 @@ pub async fn store(
     };
     if form.value.len() > MAX_VALUE_BYTES {
         invalid!(value => format!("A value may be at most {} KiB.", MAX_VALUE_BYTES / 1024));
+    }
+    if !repository_secrets::redactable(&form.value) {
+        invalid!(value => format!(
+            "A value needs at least {MIN_LINE_CHARS} characters on each line, so a Launch's log can hide it."
+        ));
     }
 
     repository_secrets::set(&repository, &name, &form.value, &user).await?;

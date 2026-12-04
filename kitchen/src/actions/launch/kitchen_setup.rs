@@ -114,6 +114,10 @@ const FEATURES: &[&str] = &["nesting", "kvm"];
 
 impl KitchenSetup {
     pub fn parse(text: &str) -> Result<Self, InvalidKitchenSetup> {
+        // Python's tomllib refuses a byte order mark, and the Box reads the file with it.
+        if text.starts_with('\u{feff}') {
+            return refuse("not TOML: the file starts with a byte order mark");
+        }
         let file: Table =
             toml::from_str(text).map_err(|error| InvalidKitchenSetup(format!("not TOML: {}", error.message())))?;
         if file.contains_key("env") {
@@ -204,7 +208,7 @@ fn secrets(table: Option<&Value>) -> Result<Vec<SecretAsk>, InvalidKitchenSetup>
         let Some(description) = ask
             .get("description")
             .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
+            .filter(|text| !text.trim_matches(is_python_space).is_empty())
         else {
             return refuse(format!("[secrets.{name}] needs description = \"…\""));
         };
@@ -272,9 +276,22 @@ fn is_package(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
 }
 
+/// Whitespace as Python's `str.strip` sees it, which counts U+001C to U+001F too.
+fn is_python_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// What Python's `str.isprintable` refuses, close enough for a description: control and format
+/// characters, and every space but the plain one.
+fn is_unprintable(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 /// A description fit for one line of a page or a log, as `kitchen.py secrets` prints it.
 fn one_line(text: &str) -> String {
-    let printable: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let printable: String = text.chars().map(|c| if is_unprintable(c) { ' ' } else { c }).collect();
 
     printable.split_whitespace().collect::<Vec<_>>().join(" ")
 }

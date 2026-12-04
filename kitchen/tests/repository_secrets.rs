@@ -302,7 +302,7 @@ async fn a_required_secret_without_a_value_stops_the_launch_before_sandcastle(ap
         job.failure.as_deref(),
         Some(
             "moyn-dev/kitchen needs the secret API_KEY, which has no value. An admin of the repository sets it at \
-             https://kitchen.example.dev/moyn-dev/kitchen/secrets. Nothing was created."
+             https://kitchen.example.dev/moyn-dev/kitchen/secrets. Nothing was created or changed."
         )
     );
     assert!(
@@ -509,6 +509,35 @@ async fn a_kitchen_setup_toml_with_keys_that_are_gone_is_refused_with_the_hint(
         BoxRecord::query().delete().await?;
     }
     processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_value_is_kept_as_typed_and_must_be_one_the_log_can_hide(app: Application) -> laravel::Result<()> {
+    let long_name = "A_VERY_LONG_NAME_THAT_IS_LONGER_THAN_SIXTY_FOUR_CHARACTERS_FOR_SURE_1234";
+    let alice = sign_in(&app, "alice", "admin", ASKS).await;
+
+    // The job log leaves lines under 8 characters alone, so such a value could show there.
+    for short in ["hunter2", "a-long-first-line\nshort\n"] {
+        set(&app, &alice, "API_KEY", short)
+            .await
+            .assert_invalid(&["value"])
+            .assert_session_missing_input("value");
+    }
+    app.assert_database_count("repository_secrets", 0).await;
+
+    let typed = "  padded-value-1234\nsecond-line-5678\n";
+    set(&app, &alice, "API_KEY", typed).await.assert_redirect_to(PAGE);
+    set(&app, &alice, long_name, VALUE).await.assert_redirect_to(PAGE);
+    let api_key = RepositorySecret::query()
+        .filter(RepositorySecret::name.eq("API_KEY"))
+        .first()
+        .await?
+        .expect("API_KEY is set");
+    assert_eq!(api_key.value.as_str(), typed);
+    app.assert_database_has("repository_secrets", json!({ "name": long_name }))
+        .await;
 
     Ok(())
 }
