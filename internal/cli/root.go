@@ -130,6 +130,11 @@ type commandConfig struct {
 	// resolve agent skill directories (tests point it at a temp home so the
 	// real ~/.claude and ~/.codex stay untouched). nil = the real environment.
 	skillEnv func() agentskill.Env
+	// kitchen overrides the Incus side of `sc-adm kitchen` (nil = the
+	// tenantCreator); kitchenTunnels overrides the Auth App client that
+	// provisions the Kitchen's Machine Tunnel. Both are injected in tests.
+	kitchen        kitchenManager
+	kitchenTunnels kitchenTunnelClient
 }
 
 type tenantShareReconciler interface {
