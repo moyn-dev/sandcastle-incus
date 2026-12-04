@@ -49,6 +49,10 @@ pub async fn store(
             let answer = answer("launching", Some(job), &name, &target)?;
             (StatusCode::ACCEPTED, Json(answer)).into_response()
         }
+        CliLaunch::BeingDeleted { name } => error(
+            StatusCode::CONFLICT,
+            &format!("Box {name} is being deleted. Try again when it is gone."),
+        ),
         CliLaunch::NeedsGitHub => (
             StatusCode::PRECONDITION_REQUIRED,
             Json(json!({ "error": "github_token_needed" })),
@@ -72,6 +76,7 @@ fn answer(state: &str, job: Option<u64>, name: &BoxName, target: &LaunchTarget) 
     });
     if let Some(job) = job {
         answer["job"] = job.into();
+        answer["kind"] = "launch".into();
     }
 
     Ok(answer)

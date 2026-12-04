@@ -1,11 +1,14 @@
 use std::sync::{Arc, Mutex};
 
-use app::models::JobState;
+use app::models::{BoxRecord, Job, JobKind, JobState, User};
+use laravel::cache;
 use laravel::http::client;
+use laravel::model::create;
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const KITCHEN: &str = "https://kitchen.example.dev";
@@ -185,6 +188,7 @@ async fn sc_signs_in_launches_follows_the_job_and_reconnects_without_github(app:
     let launched = launch(&app, &token, "kitchen#7").await;
     launched.assert_status(202).assert_json(json!({
         "state": "launching",
+        "kind": "launch",
         "machine": "bob-kitchen-7",
         "path": format!("{PROJECT}/bob-kitchen-7"),
         "url": format!("{KITCHEN}/moyn-dev/kitchen/issues/7"),
@@ -247,6 +251,156 @@ async fn sc_signs_in_launches_follows_the_job_and_reconnects_without_github(app:
         .assert_status(428)
         .assert_exact_json(json!({ "error": "github_token_needed" }));
     assert_eq!(creates(&processes), 1);
+
+    Ok(())
+}
+
+/// Whether the grant an approved, uncollected sign-in holds is still in the cache. No GitHub
+/// token may stay at rest once nothing can collect it.
+async fn sign_in_grant_kept(secret: &str) -> laravel::Result<bool> {
+    let hash: String = Sha256::digest(secret)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+
+    cache::store("database")?
+        .has(&format!("cli-grant:sign-in:{hash}"))
+        .await
+}
+
+async fn bob() -> laravel::Result<User> {
+    Ok(User::first_where(User::login.eq("bob")).await?.expect("bob signed in"))
+}
+
+async fn deleting(user: &User, machine: &str, repo: &str) -> laravel::Result<()> {
+    create!(Job {
+        kind: JobKind::Delete,
+        machine: machine,
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: repo,
+        state: JobState::Running,
+    })
+    .await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn one_grant_launches_one_box_when_two_launches_race(app: Application) {
+    let (processes, _) = sc();
+    let token = cli_token(&app, "bob").await;
+
+    let (issue, repository) = tokio::join!(launch(&app, &token, "kitchen#7"), launch(&app, &token, "kitchen"));
+
+    let mut statuses = [issue.status().as_u16(), repository.status().as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [202, 428]);
+    assert_eq!(creates(&processes), 1);
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_refused_target_leaves_the_grant(app: Application) {
+    let (processes, _) = sc();
+    let token = cli_token(&app, "bob").await;
+
+    launch(&app, &token, "kitchen#99").await.assert_status(422);
+    launch(&app, &token, "kitchen#7").await.assert_status(202);
+    assert_eq!(creates(&processes), 1);
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_being_deleted_is_not_answered_as_launching(app: Application) -> laravel::Result<()> {
+    let (processes, _) = sc();
+    let token = cli_token(&app, "bob").await;
+    let bob = bob().await?;
+    deleting(&bob, "bob-kitchen-7", "kitchen").await?;
+    create!(BoxRecord {
+        machine: "bob-kitchen",
+        user_id: bob.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "repo",
+        branch: "main",
+        launched_at: laravel::now(),
+    })
+    .await?;
+    deleting(&bob, "bob-kitchen", "kitchen").await?;
+
+    for (target, machine) in [("kitchen#7", "bob-kitchen-7"), ("kitchen", "bob-kitchen")] {
+        launch(&app, &token, target)
+            .await
+            .assert_status(409)
+            .assert_exact_json(json!({
+                "error": format!("Box {machine} is being deleted. Try again when it is gone."),
+            }));
+    }
+    assert_eq!(creates(&processes), 0);
+
+    launch(&app, &token, "kitchen#8")
+        .await
+        .assert_status(202)
+        .assert_json(json!({ "state": "launching", "kind": "launch", "machine": "bob-kitchen-pr8" }));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_token_unused_for_30_days_is_refused_and_deleted(app: Application) {
+    let token = cli_token(&app, "bob").await;
+    let use_token = || {
+        app.get("/api/cli/jobs/0")
+            .token(&token)
+            .header("accept", "application/json")
+    };
+
+    app.travel(20.days());
+    use_token().await.assert_not_found();
+    app.travel(20.days());
+    use_token().await.assert_not_found();
+    app.assert_database_count("cli_tokens", 1).await;
+
+    app.travel(31.days());
+    use_token().await.assert_unauthorized();
+    app.assert_database_count("cli_tokens", 0).await;
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_expired_sign_in_leaves_no_grant_behind(app: Application) -> laravel::Result<()> {
+    let browser = sign_in(&app, "bob").await;
+    let started = begin(&app, None).await;
+    let secret = started["secret"].as_str().unwrap();
+    approve(&app, &browser, started["user_code"].as_str().unwrap())
+        .await
+        .assert_ok();
+    assert!(sign_in_grant_kept(secret).await?, "the approval keeps a grant");
+
+    app.travel(3.minutes());
+    begin(&app, None).await;
+
+    assert!(!sign_in_grant_kept(secret).await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn revoking_a_token_drops_the_grant_of_its_uncollected_renewal(app: Application) -> laravel::Result<()> {
+    let token = cli_token(&app, "bob").await;
+    let browser = sign_in(&app, "bob").await;
+    let renewal = begin(&app, Some(&token)).await;
+    let secret = renewal["secret"].as_str().unwrap();
+    approve(&app, &browser, renewal["user_code"].as_str().unwrap())
+        .await
+        .assert_ok();
+    assert!(sign_in_grant_kept(secret).await?, "the approval keeps a grant");
+
+    app.delete("/api/cli/token")
+        .token(&token)
+        .header("accept", "application/json")
+        .await
+        .assert_no_content();
+
+    assert!(!sign_in_grant_kept(secret).await?);
 
     Ok(())
 }
