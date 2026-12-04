@@ -203,6 +203,25 @@
   </div>
 
   <div class="step">
+    <h3>Launch a Box from the Kitchen</h3>
+    <p>A signed-in member opens <code>&lt;APP_URL&gt;/&lt;org&gt;/&lt;repo&gt;/issues/&lt;n&gt;</code>, the path of the issue on GitHub, and presses <strong>Launch</strong>. The owner must be the Kitchen's organization and the person must be able to read the repository, else the page is a 404. An issue that does not exist, or a number that is a pull request, is refused with a message, and no Machine is created. Pull requests and whole repositories cannot be launched yet.</p>
+    <p>The Box is the Machine <code>&lt;login&gt;-&lt;repo&gt;-&lt;n&gt;</code> in the Launch Project. A name that is not one DNS label of at most 63 characters starting with a letter is refused before anything is created. A Launch runs as a queued job, so the Kitchen needs its queue worker (<code>kitchen queue:work</code>). The job creates the Machine with <code>sc create</code> unless it exists, sends the Box's files (built into the Kitchen binary from <code>images/box</code>), hands over the launcher's GitHub token, runs <code>box.sh</code> and asks T3 for a pairing link, as <code>images/box/README.md</code> describes. Launching again repairs a Box; one Box has at most one unfinished job.</p>
+    <p>The job page, <code>/jobs/&lt;id&gt;</code>, shows the five phases (machine, files, secrets, box, pairing) with their output and refreshes itself. Anyone who can read the repository may see it. The pairing link, the thread link and the <code>t3code://</code> app link are shown to the launcher only, for the 15 minutes T3 accepts the link, and are never written to the log. The links point at the Box's private address, port 3773, so the browser must be on the Tenant's network. The home page lists the signed-in person's Boxes with their state from <code>sc ls --json</code>.</p>
+    <p>The launch takes the launcher's GitHub token out of their session and gives it to the Box, because GitHub accepts a refresh token once. The launcher's next page that needs GitHub fetches a new token through GitHub without a prompt. The Box renews its token at <code>POST &lt;APP_URL&gt;/api/github-token</code> with the form field <code>refresh_token</code>; the answer is the three lines <code>images/box/github-token.sh</code> reads, or a 403 when GitHub refuses. So <code>APP_URL</code> must be an address a Box can reach.</p>
+    <p>The repository's <code>kitchen-setup.toml</code> is read from the branch <code>issues/&lt;n&gt;</code>, or from the default branch when that branch does not exist yet. Its <code>[features]</code> decide the host access the Machine is created with: <code>nesting</code> and <code>kvm</code> as <code>required</code> or <code>optional</code>. Every Box asks for <code>/dev/kvm</code>; unless the repository requires it, a host without it gets the Box without. An existing Machine is not changed.</p>
+    <table>
+      <thead><tr><th>Variable</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>KITCHEN_LAUNCH_PROJECT</code></td><td>The Launch Project as a Sandcastle Path, for example <code>/sc2/acme/boxes</code>. Without it no Box can be launched or listed.</td></tr>
+        <tr><td><code>KITCHEN_SC_BIN</code></td><td>The <code>sc</code> binary the Kitchen runs. Default <code>/usr/local/bin/sc</code>. It runs as the Kitchen's user with that user's enrollment, and gets only <code>PATH</code>, <code>HOME</code>, <code>USER</code>, <code>LOGNAME</code>, <code>LANG</code>, <code>TMPDIR</code> and <code>SANDCASTLE_*</code> from the Kitchen's environment.</td></tr>
+        <tr><td><code>KITCHEN_BOX_IMAGE</code></td><td>The image a new Box starts from. Default <code>kitchen-box-latest</code>.</td></tr>
+        <tr><td><code>KITCHEN_PROXY_URL</code>, <code>KITCHEN_PROXY_API_KEY</code></td><td>The model proxy a Box's agents use, and its key. Without the URL a Box is set up with no proxy.</td></tr>
+      </tbody>
+    </table>
+    <p>A simulated sign-in takes one more field for launches: <code>pulls</code> lists <code>owner/name#number</code> that are pull requests. A Box launched with simulated GitHub gets the simulated token, which GitHub does not accept, so that Launch ends as failed in phase 4 at the step <code>github</code>.</p>
+  </div>
+
+  <div class="step">
     <h3>Install the user CLI</h3>
     <p><strong>From a release (Linux and macOS).</strong> The install script picks the right <code>sandcastle-&lt;os&gt;-&lt;arch&gt;.tar.gz</code> for your machine, verifies its SHA-256 against the release's <code>checksums.txt</code>, and installs the binary as <code>sandcastle</code> in <code>~/.local/bin</code> with an <code>sc</code> symlink beside it:</p>
     <pre><code><span class="cmd">curl -fsSL https://raw.githubusercontent.com/moyn-dev/sandcastle-incus/main/install.sh | bash</span>

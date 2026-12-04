@@ -1,6 +1,7 @@
 //! The ways into a Box's T3 that `box.sh pair` prints. A pairing link holds a token, so the links
 //! are kept only in the cache, encrypted, for as long as T3 accepts them, and are shown only to
-//! the launcher.
+//! the launcher. The queue worker keeps them and the server shows them, so they go to the
+//! `database` cache store whatever `CACHE_STORE` says: a memory store is one process's own.
 
 use laravel::time::{Timestamp, ToSpan};
 use laravel::{cache, crypt};
@@ -8,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 /// T3 accepts a pairing link for 15 minutes (`images/box/README.md`, "`box.sh pair`").
 const VALID_MINUTES: i64 = 15;
+
+const STORE: &str = "database";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingLinks {
@@ -70,11 +73,13 @@ pub fn thread_path(line: &str) -> Option<&str> {
 
 /// Keeps a job's links until the pairing link ends.
 pub async fn keep(job_id: u64, links: &PairingLinks) -> laravel::Result<()> {
-    cache::put(&key(job_id), crypt::encrypt(links)?, VALID_MINUTES.minutes()).await
+    cache::store(STORE)?
+        .put(&key(job_id), crypt::encrypt(links)?, VALID_MINUTES.minutes())
+        .await
 }
 
 pub async fn kept(job_id: u64) -> laravel::Result<Option<PairingLinks>> {
-    let Some(encrypted) = cache::get::<String>(&key(job_id)).await? else {
+    let Some(encrypted) = cache::store(STORE)?.get::<String>(&key(job_id)).await? else {
         return Ok(None);
     };
     let links: Option<PairingLinks> = crypt::decrypt(&encrypted).ok();
