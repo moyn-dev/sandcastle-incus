@@ -13,7 +13,7 @@ archives() { browser "page $1 / | jq -c '[.props.deleted[]? | select(.machine ==
 delete_stop() {
   delete_people
   has "$(boxes)" "$BOX running" "Boxes"
-  rc_of box "$BOX" 'mkdir -p ~/.claude/projects/-e2e && printf "%s\n" "{\"type\":\"user\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{\"content\":\"e2e archive prompt\"}}" > ~/.claude/projects/-e2e/e2e-session.jsonl'
+  rc_of box "$BOX" 'mkdir -p ~/.claude/projects/-e2e && printf "%s\n" "{\"type\":\"user\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{\"content\":\"e2e archive prompt with ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E from 10.11.12.13\"}}" > ~/.claude/projects/-e2e/e2e-session.jsonl'
   same "$rc" 0 "a session file on the Box"
   rc_of act jar POST "/boxes/$BOX/stop"
   local job
@@ -65,8 +65,8 @@ delete_archive() {
   for who in jar reader.jar; do
     rc_of browser "page $who /archives/$id | jq -c '{component, session: ([.. | objects | select(.id? == \"e2e-session\")] | length > 0)}'"
     same "$out" '{"component":"Archives/Show","session":true}' "the archive's page for $who"
-    rc_of browser "page $who /archives/$id/sessions/e2e-session | jq -r '.component, (tostring | contains(\"e2e archive prompt\"))'"
-    same "$out" $'Archives/Session\ntrue' "the session's page for $who"
+    rc_of browser "page $who /archives/$id/sessions/e2e-session | jq -r '.component, (tostring | contains(\"e2e archive prompt\")), (tostring | contains(\"[secret]\") and contains(\"[private address]\")), (tostring | contains(\"ghp_e2e\") or contains(\"10.11.12.13\"))'"
+    same "$out" $'Archives/Session\ntrue\ntrue\nfalse' "the session's page for $who: the prompt, redacted"
     rc_of browser "command -v zstd >/dev/null || { export DEBIAN_FRONTEND=noninteractive; apt-get install -y -q zstd >/dev/null; }
       curl -sS -b $who -D headers -o a.tar.zst $K/archives/$id/download && grep -i -e '^content-type' -e '^content-disposition' headers | tr -d '\r' && zstd -t -q a.tar.zst && tar --zstd -tf a.tar.zst | grep -e '\.claude/projects/-e2e/e2e-session.jsonl' -e '\.t3/\$'"
     same "$rc" 0 "the download for $who"
@@ -74,6 +74,8 @@ delete_archive() {
     matches "$out" "content-disposition: attachment; filename=\"$BOX-[0-9TZ:-]+\.tar\.zst\"" "the download's headers"
     has "$out" ".claude/projects/-e2e/e2e-session.jsonl" "the archive's files"
     has "$out" ".t3/" "the archive's files"
+    rc_of browser "zstd -dc a.tar.zst | grep -ac ghp_e2e || true"
+    differs "$out" 0 "the token in the download, which is the Box's own files"
   done
   same "$(archives stranger.jar)" "[]" "archives a stranger sees"
   rc_of browser "for who in jar reader.jar stranger.jar; do page \$who '/boxes?view=deleted' | jq -c '{component, view: .props.view, archives: [.props.archives[] | select(.machine == \"$BOX\") | .id]}'; done"

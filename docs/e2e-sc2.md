@@ -4085,3 +4085,44 @@ Continues Phases 20 to 30 on the same Kitchen. **PASS:** every row.
 | **32e** my Boxes need no GitHub token | with simulated GitHub, launch a Box (the launch takes the token out of the session), then `page $K/boxes` is `200` with the Box and is no redirect. `page $K/boxes?view=deleted` is `200` while every archive is the person's own |
 | **32f** a later pairing link is on the Box's hostname | on a Box whose hostname answers (Phase 27), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`. With `systemctl --user stop kitchen-router` on the Box the next link is `http://<private IP>:3773/pair#token=…` |
 | **32g** Cleanup's delete keeps a Box it cannot read | stop a clean Box as in Phase 26 and let its wait pass. Before the run that deletes it, make its T3 port answer something that is not T3 at boot (`sc connect -q $P/$B -- 'systemctl --user disable --now t3 2>/dev/null; printf "[Unit]\n[Service]\nExecStart=python3 -m http.server 3773\n[Install]\nWantedBy=default.target\n" > ~/.config/systemd/user/not-t3.service; systemctl --user enable not-t3'`, then `sc stop`). The run has `"what":"delete started"`; the delete job ends `failed` with `The Box's activity could not be read, so Cleanup did not delete it`, its log has `its activity could not be read:`, `sc ls` shows `$B` `stopped`, and no archive was made |
+
+---
+
+## The Kitchen's runner: `scripts/kitchen-e2e.sh`
+
+The Kitchen's phases (17 and later) are scripted. The runner needs no Tailscale key, no Cloudflare token and no
+GitHub credential: it builds one VM on this computer's own Incus, installs Sandcastle in it with simulated
+GitHub and `--ingress none`, and runs the steps there. `scripts/kitchen-e2e/README.md` says where things run,
+what stands in for the tailnet and the public edge, and what `up` changes on the computer.
+
+```bash
+scripts/kitchen-e2e.sh up          # once: the VM, the nested Incus, the client, the toolchains, the builds
+scripts/kitchen-e2e.sh run         # every step; exit 1 on any FAIL
+scripts/kitchen-e2e.sh run 18 mock # the steps whose id starts with 18 or mock
+scripts/kitchen-e2e.sh list        # the steps
+scripts/kitchen-e2e.sh down        # remove the VM and its Incus project
+```
+
+`mise run kitchen:e2e` is `up` then `run`. Each step prints `ok <id> <name>`, `FAIL <id> <name>` with the end
+of its log, or `SKIP <id> <name>: <reason>`. The logs of a run are in `logs/kitchen-e2e/<UTC time>/`, with
+`results.md`, the table below.
+
+A step's id names the phase it runs:
+
+| Steps | Phase |
+|---|---|
+| `s1` to `s5` | the install the others stand on: `sc-adm install`, two logins, a Shared Tenant, a Machine |
+| `17a` to `17f` | Phase 17, what the Kitchen needs from `sc` |
+| `18a` to `18q` | Phase 18, `sc-adm kitchen deploy` |
+| `8f-*` | Phase 8f, the Box image, built with the real pinned tools |
+| `web-edge`, `launch-*` | launch a Box for an issue, simulated GitHub |
+| `pages-*` | the Box list, jobs and launch log |
+| `targets-*`, `secrets-*`, `terminal-*`, `sessions-*` | pull request and repository targets, repository secrets, the terminal, live sessions |
+| `delete-*` | stop and delete a Box and keep its archive |
+| `cleanup-*` | Cleanup of idle Boxes |
+| `mock-*` | the same launch to its end against `kitchen-mock`: GitHub's web flow, `git push`, token renewal, pull request and repository Boxes, the brain summary |
+| `ct-*` | `sc connect <target>` |
+| `app-*` | the Kitchen's own GitHub App |
+
+What the runner cannot run is a `SKIP` with the missing credential: a Machine Tunnel and Public DNS Zone
+hostnames (a Cloudflare token), anything over a tailnet (a Tailscale key), a real GitHub App in a browser.

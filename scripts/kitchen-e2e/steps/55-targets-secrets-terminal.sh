@@ -103,7 +103,7 @@ secrets_set() {
   local job
   job="$(job_path "$out")"
   [ -n "$job" ] || fail "the launch did not redirect to a job page"
-  rc_of browser "job_end jar-reader $job >job-secrets.json; jq -r '.props.phases[] | select(.name == \"secrets\") | .outcome, .lines[]' job-secrets.json; echo; grep -c $value job-secrets.json || true"
+  rc_of browser "job_end jar-reader $job >job-secrets.json; jq -r '(.props.phases[] | select(.name == \"secrets\") | .outcome), .props.notes[], .props.phases[].lines[]' job-secrets.json; echo; grep -c $value job-secrets.json || true"
   same "$(sed -n 1p <<<"$out")" "done" "phase 3"
   has "$out" "secret API_KEY: set" "the job's log"
   has "$out" "secret MIRROR_TOKEN: optional, and it has no value, so the Box goes without it" "the job's log"
@@ -166,6 +166,9 @@ terminal_page() {
   same "$out" "{\"component\":\"Boxes/Terminal\",\"state\":\"running\",\"socket\":\"/boxes/$BOX/terminal/socket\"}" "the terminal page"
   rc_of browser "code other /boxes/$BOX/terminal; answer none /boxes/$BOX/terminal"
   same "$out" "404"$'\n'"302 $K/" "a person who cannot read the repository, and nobody"
+  # The launcher always reaches their own Box, also without read access to the repository.
+  rc_of browser "signin own.jar e2e-kitchen -d read=$GITHUB_ORG/other >/dev/null; page own.jar /boxes/$BOX/terminal | jq -r .component; page own.jar /boxes/$BOX/sessions | jq -r .component; code other /boxes/$BOX/sessions"
+  same "$out" $'Boxes/Terminal\nBoxes/Sessions\n404' "the launcher without read access, and another person without it"
 }
 
 terminal_shell() {
