@@ -15,6 +15,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                 {user ? (
                     <span className="flex items-center gap-3 text-sm">
                         {user.avatar_url && <img src={user.avatar_url} alt="" className="h-6 w-6 rounded-full" />}
+                        <Link href="/cleanup">Cleanup</Link>
                         <span>{user.login}</span>
                         <Link href="/sign-out" method="post" as="button" className="px-3 py-1 text-sm">
                             Sign out

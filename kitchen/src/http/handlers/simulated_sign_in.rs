@@ -9,7 +9,8 @@ use crate::http::handlers::github_sign_in;
 use crate::models::User;
 
 /// Who to sign in as, and what simulated GitHub says about them. Lists are comma-separated:
-/// `read` and `admin` hold `owner/name`, `issues` and `pulls` hold `owner/name#number`.
+/// `read` and `admin` hold `owner/name`; `issues`, `pulls`, `closed` and `merged` hold
+/// `owner/name#number`.
 #[laravel::input]
 pub struct SimulatedSignIn {
     token: String,
@@ -19,6 +20,8 @@ pub struct SimulatedSignIn {
     admin: Option<String>,
     issues: Option<String>,
     pulls: Option<String>,
+    closed: Option<String>,
+    merged: Option<String>,
 }
 
 /// Signs a caller in as a named GitHub login without GitHub, given the shared simulate token.
@@ -64,7 +67,12 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
             *held = (*held).max(access);
         }
     }
-    for (list, numbers) in [(&input.issues, &mut person.issues), (&input.pulls, &mut person.pulls)] {
+    for (list, numbers) in [
+        (&input.issues, &mut person.issues),
+        (&input.pulls, &mut person.pulls),
+        (&input.closed, &mut person.closed),
+        (&input.merged, &mut person.merged),
+    ] {
         for item in items(list) {
             let parsed = item
                 .split_once('#')

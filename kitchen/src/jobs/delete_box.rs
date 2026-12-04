@@ -1,6 +1,6 @@
 use laravel::queue::{Queueable, job};
 
-use crate::actions::delete;
+use crate::actions::delete::{self, AskedBy};
 use crate::actions::jobs::{self, End};
 use crate::models::Job;
 
@@ -16,7 +16,7 @@ pub struct DeleteBox {
 #[job(tries = 2, timeout = 30.minutes())]
 impl DeleteBox {
     async fn handle(self) -> laravel::Result<()> {
-        delete::run(self.job).await
+        delete::run(self.job, AskedBy::Launcher).await
     }
 
     async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {

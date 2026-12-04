@@ -11,20 +11,40 @@ use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::jobs::StopBox;
 use crate::models::{BoxRecord, Job, JobKind, PhaseOutcome, User, Work};
 
-/// Every clone under `~/*/` and each of its worktrees: commits on a branch that no remote has, or
-/// changes in a tree. Anything git cannot answer counts as not pushed. Run with `bash -s`.
-const WORK: &str = r#"dirty=
-for d in "$HOME"/*/; do
-  [ -e "$d.git" ] || continue
-  ahead=$(git -C "$d" log --branches --not --remotes -1 --format=%h 2>&1) && [ -z "$ahead" ] || dirty=1
-  trees=$(git -C "$d" worktree list --porcelain 2>&1) || dirty=1
+/// Every clone in the home, outside hidden directories and `node_modules`, and each of its
+/// worktrees: a change or a file git does not track in a tree, a commit on a branch or under a
+/// detached `HEAD` that no remote has, a stash, or a remote that is a path on this Box all count
+/// as not pushed. So does anything git or `find` cannot answer. Run with `bash -s`: the script is
+/// on stdin, so every command in it reads from `/dev/null`.
+pub const WORK: &str = r#"dirty=
+[ -d "$HOME" ] || dirty=1
+found=$(find "$HOME" -mindepth 1 \( -name .git -print -prune \) -o \( \( -name '.?*' -o -name node_modules \) -prune \) 2>/dev/null </dev/null) || dirty=1
+while IFS= read -r found_git; do
+  [ -n "$found_git" ] || continue
+  d=${found_git%/.git}
+  # A remote on this Box goes with the Box, so what was pushed there is not pushed.
+  urls=$(git -C "$d" config --get-regexp '^remote\..*\.url$' 2>/dev/null </dev/null)
+  while read -r _ url; do
+    [ -n "$url" ] || continue
+    case $url in
+      file://*) dirty=1 ;;
+      *://*) ;;
+      /*|.*|~*) dirty=1 ;;
+      *:*) ;;
+      *) dirty=1 ;;
+    esac
+  done <<<"$urls"
+  ahead=$(git -C "$d" log --branches --not --remotes -1 --format=%h 2>&1 </dev/null) && [ -z "$ahead" ] || dirty=1
+  stashed=$(git -C "$d" stash list 2>&1 </dev/null) && [ -z "$stashed" ] || dirty=1
+  trees=$(git -C "$d" worktree list --porcelain 2>&1 </dev/null) || dirty=1
   while read -r key tree; do
     [ "$key" = worktree ] || continue
-    changed=$(git -C "$tree" status --porcelain 2>&1) && [ -z "$changed" ] || dirty=1
-  done <<EOF
-$trees
-EOF
-done
+    changed=$(git -C "$tree" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1 </dev/null) && [ -z "$changed" ] || dirty=1
+    # A tree without a commit has no HEAD to ask about; its files show as changes above.
+    git -C "$tree" rev-parse -q --verify HEAD >/dev/null 2>&1 </dev/null || continue
+    loose=$(git -C "$tree" log HEAD --not --remotes -1 --format=%h 2>&1 </dev/null) && [ -z "$loose" ] || dirty=1
+  done <<<"$trees"
+done <<<"$found"
 if [ -n "$dirty" ]; then echo "Work: not pushed"; else echo "Work: clean"; fi
 "#;
 
@@ -49,6 +69,23 @@ pub async fn stop(name: &BoxName) -> laravel::Result<Stopped> {
         Some(_) => {}
     }
 
+    let work = check_work(name).await?;
+
+    let stopped = sc::stop(name)?.run().await?;
+    if !stopped.successful() {
+        return Err(ScFailed {
+            what: format!("Sandcastle did not stop {name}"),
+            output: format!("{}{}", stopped.output(), stopped.error_output()),
+        }
+        .into());
+    }
+
+    Ok(Stopped::Now(work))
+}
+
+/// Asks the running Box whether its work is all pushed and notes the answer on its record. A Box
+/// that does not answer counts as not pushed.
+pub async fn check_work(name: &BoxName) -> laravel::Result<Work> {
     let work = match sc::connect(name, "bash -s")?
         .input(WORK)
         .timeout(2.minutes())
@@ -66,16 +103,7 @@ pub async fn stop(name: &BoxName) -> laravel::Result<Stopped> {
     })
     .await?;
 
-    let stopped = sc::stop(name)?.run().await?;
-    if !stopped.successful() {
-        return Err(ScFailed {
-            what: format!("Sandcastle did not stop {name}"),
-            output: format!("{}{}", stopped.output(), stopped.error_output()),
-        }
-        .into());
-    }
-
-    Ok(Stopped::Now(work))
+    Ok(work)
 }
 
 /// Starts stopping a Box as a job of its own, so it does not run beside a launch or a delete.

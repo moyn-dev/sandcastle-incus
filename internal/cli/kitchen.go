@@ -65,6 +65,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		kitchenBinaryPath, scBinaryPath, incusAddress, authHostnameIn string
 		noPublish                                                     bool
 		archiveDays                                                   int
+		cleanup                                                       string
+		cleanupIdleDays, cleanupStoppedDays                           float64
+		cleanupClosedDays, cleanupEveryHours                          float64
 	)
 	command := &cobra.Command{
 		Use:   "deploy",
@@ -116,6 +119,24 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			if archiveDays < 1 {
 				return fmt.Errorf("--archive-days must be at least 1, got %d", archiveDays)
 			}
+			cleanup = strings.ToLower(strings.TrimSpace(cleanup))
+			if !slices.Contains(incusx.KitchenCleanupModes, cleanup) {
+				return fmt.Errorf("--cleanup must be off, report or act, got %q", cleanup)
+			}
+			for _, wait := range []struct {
+				flag    string
+				value   float64
+				longest float64
+			}{
+				{"--cleanup-idle-days", cleanupIdleDays, incusx.KitchenLongestCleanupDays},
+				{"--cleanup-stopped-days", cleanupStoppedDays, incusx.KitchenLongestCleanupDays},
+				{"--cleanup-closed-days", cleanupClosedDays, incusx.KitchenLongestCleanupDays},
+				{"--cleanup-every-hours", cleanupEveryHours, incusx.KitchenLongestCleanupDays * 24},
+			} {
+				if !(wait.value > 0 && wait.value <= wait.longest) {
+					return fmt.Errorf("%s must be a number above 0 and at most %v, got %v", wait.flag, wait.longest, wait.value)
+				}
+			}
 			tenantName = strings.ToLower(strings.TrimSpace(tenantName))
 			if simulate {
 				fmt.Fprintf(config.stderr, "WARNING: simulated GitHub mode ENABLED for the Kitchen at %s. POST /auth/simulate accepts a shared token and signs the caller in without GitHub. DO NOT run this in production.\n", strings.TrimSpace(hostname))
@@ -147,6 +168,11 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					SimulateGitHubToken: simulateGitHubToken,
 					BoxImage:            boxImage,
 					ArchiveDays:         archiveDays,
+					Cleanup:             cleanup,
+					CleanupIdleDays:     cleanupIdleDays,
+					CleanupStoppedDays:  cleanupStoppedDays,
+					CleanupClosedDays:   cleanupClosedDays,
+					CleanupEveryHours:   cleanupEveryHours,
 				},
 				Binaries: kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
 			})
@@ -178,6 +204,11 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&simulateGitHubToken, "simulate-github-token", "", "DEV ONLY: the Kitchen fabricates GitHub sign-ins gated by this shared secret (github-client-id/secret become optional)")
 	flags.StringVar(&boxImage, "box-image", incusx.KitchenDefaultBoxImage, "image alias a Box is launched from")
 	flags.IntVar(&archiveDays, "archive-days", incusx.KitchenDefaultArchiveDays, "days the Kitchen keeps the archive of a deleted Box's agent sessions")
+	flags.StringVar(&cleanup, "cleanup", incusx.KitchenDefaultCleanup, "the mode Cleanup of idle Boxes starts in: off, report (decide and note, change nothing) or act (stop and delete); the mode a Kitchen admin sets in the Kitchen wins over it")
+	flags.Float64Var(&cleanupIdleDays, "cleanup-idle-days", incusx.KitchenDefaultCleanupIdleDays, "days a running Box may go unused before Cleanup stops it; a fraction is allowed")
+	flags.Float64Var(&cleanupStoppedDays, "cleanup-stopped-days", incusx.KitchenDefaultCleanupStoppedDays, "days a stopped Box with all work pushed stays before Cleanup archives and deletes it")
+	flags.Float64Var(&cleanupClosedDays, "cleanup-closed-days", incusx.KitchenDefaultCleanupClosedDays, "the same wait when the Box's issue or pull request is closed or merged")
+	flags.Float64Var(&cleanupEveryHours, "cleanup-every-hours", incusx.KitchenDefaultCleanupEveryHours, "hours between two scheduled runs of Cleanup")
 	flags.StringVar(&kitchenBinaryPath, "kitchen-binary", "", "local Kitchen binary to install (default: the release asset of this version, verified against checksums.txt)")
 	flags.StringVar(&scBinaryPath, "sc-binary", "", "local sandcastle binary to install as sc (default: this binary when it runs on Linux with the Machine's architecture, else the release asset)")
 	flags.StringVar(&incusAddress, "incus-address", "", "where sc on the Kitchen's Machine reaches the host's Incus API (default: https://<tenant gateway>:<host port>)")
