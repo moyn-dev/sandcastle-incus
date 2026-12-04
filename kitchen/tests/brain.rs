@@ -21,6 +21,8 @@ const BRAIN_TOKEN: &str = "brain-token-not-a-known-shape-and-long-enough-to-be-c
 const MODEL_KEY: &str = "model-key-not-a-known-shape";
 const PROXY_KEY: &str = "proxy-key-the-box-was-given";
 const GITHUB_TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+/// A private name that only the shared table of shapes knows (`actions::redact`).
+const TAILNET_NAME: &str = "bobs-box.tail1a2b3.ts.net";
 const SUMMARY: &str = "## Result\n\nThe agent fixed the archive.";
 
 fn app_with(brain: bool) -> Application {
@@ -103,7 +105,7 @@ async fn bob(app: &Application) -> laravel::Result<TestResponse> {
 /// A Box's sessions, which show a GitHub token, a private address and the proxy's key.
 fn box_tar() -> Vec<u8> {
     let prompt = json!({"type": "user", "timestamp": "2026-12-04T10:00:00Z", "message": {"content":
-        format!("Fix the archive. My token is {GITHUB_TOKEN}, the Box is at 10.20.30.40")}});
+        format!("Fix the archive. My token is {GITHUB_TOKEN}, the Box is at 10.20.30.40 or {TAILNET_NAME}")}});
     let call = json!({"type": "assistant", "timestamp": "2026-12-04T10:00:05Z", "message": {"content": [
         {"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": format!("curl -H 'x-api-key: {PROXY_KEY}' http://proxy")}},
         {"type": "tool_use", "id": "call-2", "name": "Bash", "input": {"command": format!("echo {} {GITHUB_TOKEN}", "x".repeat(180))}}
@@ -298,7 +300,7 @@ async fn a_deleted_box_gets_a_page_in_the_brain_and_its_archive_links_to_it(app:
 
     for request in http.sent() {
         let text = sent_text(&request);
-        for secret in [&GITHUB_TOKEN[..14], PROXY_KEY, "10.20.30.40"] {
+        for secret in [&GITHUB_TOKEN[..14], PROXY_KEY, "10.20.30.40", TAILNET_NAME] {
             assert!(!text.contains(secret), "{secret} left the Kitchen: {text}");
         }
     }
