@@ -214,6 +214,8 @@ sc-adm kitchen deploy ... --no-publish     # no Machine Tunnel for the hostname
 sc-adm kitchen deploy ... --archive-days 30  # keep a deleted Box's archive 30 days (default 90)
 sc-adm kitchen deploy ... --herdr-links    # an "Add to herdr" link on each running Box
 sc-adm kitchen deploy ... --launch-domain boxes.example.com   # Boxes get https://<box>.boxes.example.com (needs a Public DNS Zone + sc login)
+sc-adm kitchen deploy ... --brain-url URL --brain-token-file F \
+  --summary-model-url URL --summary-model-key-file F   # summarize each deleted Box into the brain (all four or none)
 sc-adm kitchen status                      # units, /healthz, hostname, credential scope
 sc-adm kitchen destroy --yes               # Machine + credential; Launch Project and Boxes stay
 ```
@@ -241,6 +243,10 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
 - The client secret goes in `--github-client-secret-file` or
   `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`, never on the command line. A
   secret flag wins over the environment variable.
+- Brain summaries take the brain's token in `--brain-token-file` or
+  `SANDCASTLE_KITCHEN_BRAIN_TOKEN` and the model's key in
+  `--summary-model-key-file` or `SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY`. A
+  deploy without the brain flags turns summaries off.
 - `--simulate-github-token` prints a `WARNING: simulated GitHub mode ENABLED`
   line, and `kitchen status` shows `GitHub: SIMULATED`. Never use it in
   production.

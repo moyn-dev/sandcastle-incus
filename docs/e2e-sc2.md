@@ -3962,3 +3962,32 @@ Not covered here, and why: the real GitHub's manifest page and its "Create
 GitHub App" confirmation (the mock creates at once), an App name that is
 taken, and the `installation` webhooks (the mock sends none). Those need one
 manual run against a real organization.
+
+## Phase 21 — Kitchen: a summary of each deleted Box in the brain (#267) ⚠️ not yet run
+
+Runs with Phase 20 against `kitchen-mock` (`internal/e2e/kitchenmock`, branch
+`kitchen/mocks`) standing in for the model and the brain. `M` is the mock's
+plain-HTTP URL as the Kitchen's Machine reaches it. The mock's seed sets
+`"brain": {"token": "e2e-brain-token"}` and `"model": {"reply": "## Result\n\nThe agent did the e2e work.", "api_key": "e2e-model-key"}`.
+Never point these flags at a real brain or model provider. Feature coverage
+without an install: `mise run kitchen:test` (`tests/brain.rs`: the page and the
+repository's page are written and linked, token shapes, private addresses and
+the Kitchen's own secrets never leave the Kitchen, a failed attempt is
+recorded and tried again, the last one gives up and the archive says so, a cut
+model answer and a refused page are failures, a Box without a session needs no
+model, and without the settings no job is queued and no page shows a trace) and
+`go test ./internal/incusx ./internal/cli -run 'KitchenEnvironmentCarriesTheBrainSummaries|KitchenDeployTakesTheBrainSummaries|KitchenDeployWithoutBrainSettings'`.
+
+```bash
+printf e2e-brain-token > brain-token; printf e2e-model-key > model-key
+sc-adm kitchen deploy <Phase 18's flags> --brain-url "$M" --brain-token-file brain-token \
+  --summary-model-url "$M" --summary-model-key-file model-key --brain-page-url "$M/_mock/pages?slug="
+```
+
+| Step | PASS criteria |
+|---|---|
+| **21a** off without settings | Before the deploy above, on Phase 20's Kitchen without brain flags: 20d leaves `curl -sS $M/_mock/pages` and `curl -sS $M/_mock/model` empty, and `page $K/archives/<a>` has no `"brain"` key. The deploy's `/etc/kitchen/env` has `KITCHEN_BRAIN_URL=""` |
+| **21b** status keeps the secrets | after the deploy above, `sc-adm kitchen status` and `sc-adm kitchen status -o json` contain neither `e2e-brain-token` nor `e2e-model-key`. `/etc/kitchen/env` has `KITCHEN_BRAIN_URL="$M"` and `KITCHEN_SUMMARY_MODEL="claude-sonnet-5-5"`; `journalctl -u kitchen-web -u kitchen-queue` contains neither secret |
+| **21c** a deleted Box gets a page | launch a Box for issue 7 again (19c), write a session into it as in 20a with a prompt that holds `ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E` and `10.11.12.13`, and delete it (20d). Within a minute `curl -sS $M/_mock/model` lists one call with model `claude-sonnet-5-5` whose last user message holds `e2e archive prompt`, and `[secret]` and `[private address]` in place of the token and the address. `curl -sS $M/_mock/pages` lists `boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>` with `source_id` `sessions`, its content holds `## Result`, `record: "box-run"` and a link to `$K/archives/<a>`, and then `repos/<org>/kitchen`, whose table links `[[boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>]]`. Neither the model call nor a page holds the token or the address |
+| **21d** the archive links to the page | `page $K/archives/<a>` has `"brain":{"state":"written",…,"slug":"boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>"` and `"url":"$M/_mock/pages?slug=boxes/…"` |
+| **21e** a failure is retried and given up (slow, about 12 minutes) | redeploy with a brain token file that holds `wrong-token`, launch and delete the Box again. `page $K/archives/<new a>` soon shows `"brain":{"state":"pending"`, `"tries":1` and an `"error"` with `HTTP 401`, and no `"url"`. About a minute later `"tries":2`, about ten minutes after that `"state":"failed"` with `"tries":3`. `curl -sS "$M/_mock/requests?kind=brain"` shows three `initialize` calls answered `401`, and the error, the page and the journal never contain `wrong-token`. Redeploy with the right token afterwards |

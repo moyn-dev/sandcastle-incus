@@ -23,6 +23,13 @@ import (
 // putting it on a command line.
 const kitchenGitHubClientSecretEnv = "SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET"
 
+// kitchenBrainTokenEnv and kitchenSummaryModelKeyEnv carry the brain's token and
+// the summary model's key without putting them on a command line.
+const (
+	kitchenBrainTokenEnv      = "SANDCASTLE_KITCHEN_BRAIN_TOKEN"
+	kitchenSummaryModelKeyEnv = "SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY"
+)
+
 // kitchenManager is the Incus side of the Kitchen's commands
 // (incusx.TenantCreator in production; a fake in tests).
 type kitchenManager interface {
@@ -68,6 +75,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		herdrLinks                                                    bool
 		launchDomain                                                  string
 		ownGitHubApp                                                  bool
+		brainURL, brainToken, brainTokenFile, brainPageURL            string
+		summaryModelURL, summaryModelKey, summaryModelKeyFile         string
+		summaryModel                                                  string
 	)
 	command := &cobra.Command{
 		Use:   "deploy",
@@ -122,6 +132,10 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			if archiveDays < 1 {
 				return fmt.Errorf("--archive-days must be at least 1, got %d", archiveDays)
 			}
+			brain, err := kitchenBrainSettings(brainURL, brainToken, brainTokenFile, summaryModelURL, summaryModelKey, summaryModelKeyFile)
+			if err != nil {
+				return err
+			}
 			tenantName = strings.ToLower(strings.TrimSpace(tenantName))
 			if launchDomain, err = kitchenLaunchDomain(launchDomain); err != nil {
 				return err
@@ -162,6 +176,12 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					ArchiveDays:         archiveDays,
 					HerdrLinks:          herdrLinks,
 					OwnGitHubApp:        ownGitHubApp,
+					BrainURL:            brain.BrainURL,
+					BrainToken:          brain.BrainToken,
+					BrainPageURL:        brainPageURL,
+					SummaryModelURL:     brain.SummaryModelURL,
+					SummaryModelKey:     brain.SummaryModelKey,
+					SummaryModel:        summaryModel,
 				},
 				Binaries: kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
 			})
@@ -197,6 +217,14 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&simulateGitHubToken, "simulate-github-token", "", "DEV ONLY: the Kitchen fabricates GitHub sign-ins gated by this shared secret, and needs no GitHub App")
 	flags.StringVar(&boxImage, "box-image", incusx.KitchenDefaultBoxImage, "image alias a Box is launched from")
 	flags.IntVar(&archiveDays, "archive-days", incusx.KitchenDefaultArchiveDays, "days the Kitchen keeps the archive of a deleted Box's agent sessions")
+	flags.StringVar(&brainURL, "brain-url", "", "base URL of the brain that gets a summary of each deleted Box's sessions (MCP at <url>/mcp); summaries are off unless the brain and the summary model are both given")
+	flags.StringVar(&brainToken, "brain-token", "", "the brain's bearer token (prefer --brain-token-file or "+kitchenBrainTokenEnv+")")
+	flags.StringVar(&brainTokenFile, "brain-token-file", "", "read the brain's token from this file")
+	flags.StringVar(&brainPageURL, "brain-page-url", "", "where a person reads a brain page: the page's slug is appended to make the archive's link (default: the archive shows the slug)")
+	flags.StringVar(&summaryModelURL, "summary-model-url", "", "base URL of the model provider that writes the summaries (Anthropic Messages API at <url>/v1/messages)")
+	flags.StringVar(&summaryModelKey, "summary-model-key", "", "the summary model's API key (prefer --summary-model-key-file or "+kitchenSummaryModelKeyEnv+")")
+	flags.StringVar(&summaryModelKeyFile, "summary-model-key-file", "", "read the summary model's API key from this file")
+	flags.StringVar(&summaryModel, "summary-model", incusx.KitchenDefaultSummaryModel, "the model that writes the summaries")
 	flags.StringVar(&kitchenBinaryPath, "kitchen-binary", "", "local Kitchen binary to install (default: the release asset of this version, verified against checksums.txt)")
 	flags.StringVar(&scBinaryPath, "sc-binary", "", "local sandcastle binary to install as sc (default: this binary when it runs on Linux with the Machine's architecture, else the release asset)")
 	flags.StringVar(&incusAddress, "incus-address", "", "where sc on the Kitchen's Machine reaches the host's Incus API (default: https://<tenant gateway>:<host port>)")
@@ -228,6 +256,66 @@ func kitchenClientSecret(flagValue, file string) (string, error) {
 		return value, nil
 	}
 	return strings.TrimSpace(os.Getenv(kitchenGitHubClientSecretEnv)), nil
+}
+
+// kitchenSecret resolves an optional secret as kitchenClientSecret does: the
+// file, the flag, then the environment variable env.
+func kitchenSecret(flagName, flagValue, file, env string) (string, error) {
+	if file = strings.TrimSpace(file); file != "" {
+		if strings.TrimSpace(flagValue) != "" {
+			return "", fmt.Errorf("use either --%s or --%s-file, not both", flagName, flagName)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return "", fmt.Errorf("read --%s-file: %w", flagName, err)
+		}
+		if value := strings.TrimSpace(string(data)); value != "" {
+			return value, nil
+		}
+		return "", fmt.Errorf("--%s-file %s is empty", flagName, file)
+	}
+	if value := strings.TrimSpace(flagValue); value != "" {
+		return value, nil
+	}
+	return strings.TrimSpace(os.Getenv(env)), nil
+}
+
+// kitchenBrainSettings resolves the brain summaries' settings. Summaries need
+// all four of the brain's URL and token and the model's URL and key; a deploy
+// that names some of them and not the others is refused rather than left off
+// in silence.
+func kitchenBrainSettings(brainURL, brainToken, brainTokenFile, modelURL, modelKey, modelKeyFile string) (incusx.KitchenSettings, error) {
+	token, err := kitchenSecret("brain-token", brainToken, brainTokenFile, kitchenBrainTokenEnv)
+	if err != nil {
+		return incusx.KitchenSettings{}, err
+	}
+	key, err := kitchenSecret("summary-model-key", modelKey, modelKeyFile, kitchenSummaryModelKeyEnv)
+	if err != nil {
+		return incusx.KitchenSettings{}, err
+	}
+	settings := incusx.KitchenSettings{
+		BrainURL:        strings.TrimSpace(brainURL),
+		BrainToken:      token,
+		SummaryModelURL: strings.TrimSpace(modelURL),
+		SummaryModelKey: key,
+	}
+	var given, missing []string
+	for _, setting := range []struct{ name, value string }{
+		{"--brain-url", settings.BrainURL},
+		{"the brain token", settings.BrainToken},
+		{"--summary-model-url", settings.SummaryModelURL},
+		{"the summary model key", settings.SummaryModelKey},
+	} {
+		if setting.value == "" {
+			missing = append(missing, setting.name)
+		} else {
+			given = append(given, setting.name)
+		}
+	}
+	if len(given) > 0 && len(missing) > 0 {
+		return incusx.KitchenSettings{}, fmt.Errorf("brain summaries need --brain-url, a brain token, --summary-model-url and a summary model key; missing %s", strings.Join(missing, ", "))
+	}
+	return settings, nil
 }
 
 // kitchenAuthHostname is the Auth Hostname a deploy records. It never guesses
