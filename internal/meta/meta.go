@@ -148,11 +148,12 @@ const (
 	// treated as outdated. NOT the topology schema version — that is KeyVersion.
 	KeyBinaryVersion = Prefix + "binary-version"
 
-	// KeyKitchenHostname and KeyKitchenLaunchProject are stamped on the
-	// Kitchen's Machine by `sc-adm kitchen deploy`: the Kitchen's public
-	// hostname and the Sandcastle Path of its Launch Project.
-	KeyKitchenHostname      = Prefix + "kitchen.hostname"
-	KeyKitchenLaunchProject = Prefix + "kitchen.launch-project"
+	// KeyV2Kitchen holds the record of a tenant's Kitchen, as JSON, on the
+	// kind=infra project: the project and Machine it runs on, its hostname,
+	// its Launch Project, the fingerprint of its Incus certificate and its SSH
+	// public key. `sc-adm kitchen deploy` writes it. A restricted certificate
+	// cannot edit a project, so no Tenant Member can.
+	KeyV2Kitchen = Prefix + "v2.kitchen"
 
 	KeyAppPort   = Prefix + "app_port"
 	KeyLinuxUser = Prefix + "linux_user"
@@ -166,7 +167,7 @@ const (
 	KindV2Project = "project"  // v2 per-project Incus project (app machines)
 	KindAuthApp   = "auth-app" // Auth App appliance instance
 	KindBroker    = "broker"   // Sandcastle Broker appliance instance/project
-	KindKitchen   = "kitchen"  // the Kitchen's Machine (sc-adm kitchen deploy)
+	KindKitchen   = "kitchen"  // fleet-table kind of the Kitchen; never an instance stamp
 
 	Version = 1
 

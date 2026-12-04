@@ -216,9 +216,25 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
 ```
 
 - Deploy is idempotent. A second run with the same inputs ends with
-  `Nothing changed.` Re-run it to repair or to change a setting.
+  `Nothing changed.` Re-run it to repair, to finish an interrupted run, or to
+  change a setting. Every run migrates; units restart only when something they
+  loaded changed (`Changed:` then lists `restart of the units`).
 - The client secret goes in `--github-client-secret-file` or
-  `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`, never on the command line.
+  `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`, never on the command line. A
+  secret flag wins over the environment variable.
+- `--simulate-github-token` prints a `WARNING: simulated GitHub mode ENABLED`
+  line, and `kitchen status` shows `GitHub: SIMULATED`. Never use it in
+  production.
+- A tenant has one Kitchen, named by a record on the tenant's infra project
+  (`user.sandcastle.v2.kitchen`) that only an admin can write. `status`,
+  `destroy` and `sc-adm update` resolve the Kitchen from it; a Machine stamped
+  `user.sandcastle.kind=kitchen` by hand is not a Kitchen. A deploy with
+  another `--project` or `--machine` is refused: destroy first. A new
+  `--hostname` is refused while the old one is published: run the
+  `sc tunnel unpublish <project>:<machine> --hostname <old>` it prints.
+- Every member of the Shared Tenant can reach the Kitchen's Machine as root
+  and read all its secrets. Treat Tenant Access to that tenant as access to
+  everything the Kitchen holds (issue #278).
 - Publishing uses a Machine Tunnel to port 8080. It needs a Public DNS Zone
   that covers the hostname and `sc login` as a person with Tenant Access to
   the Shared Tenant. Without a login the deploy still succeeds up to
@@ -226,7 +242,9 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
 - The Kitchen's certificate (`kitchen-<prefix>-<tenant>` in the trust store) is
   restricted to the Launch Project's Incus project. `sc` on the Kitchen's
   Machine, as the user `kitchen`, works in the Launch Project and is refused
-  in every other project.
+  in every other project. The Kitchen's SSH key is tenant-wide: every new
+  Machine of the Shared Tenant authorizes it. It is kept in the Kitchen
+  record, not among the tenant's own keys.
 - On the Machine: `/usr/local/bin/kitchen`, `/usr/local/bin/sc`,
   `/etc/kitchen/env`, `/etc/kitchen/app.key` (generated once, never
   rewritten), units `kitchen-web`, `kitchen-queue`, `kitchen-scheduler.timer`.
@@ -235,8 +253,10 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   or it gets a `400`.
 - `sc-adm update` updates the Kitchen with the other components: both
   binaries, `kitchen migrate --force`, restart of the web and queue units.
-- `destroy` refuses while the Machine publishes a tunnel: run
-  `sc tunnel unpublish <project>:<machine>` first.
+- `destroy` refuses while the Machine publishes a tunnel and prints the
+  command: `sc tunnel unpublish <project>:<machine> --hostname <fqdn>`. It
+  needs no running Machine, leaves the tenant's own SSH keys alone, and a
+  destroy that stopped midway is finished by running it again.
 
 ## Services and appliances
 

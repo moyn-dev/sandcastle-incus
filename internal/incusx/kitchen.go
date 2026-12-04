@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -57,6 +59,12 @@ const (
 	kitchenIncusDir       = kitchenSandcastleDir + "/incus"
 	kitchenClientCertPath = kitchenIncusDir + "/client.crt"
 	kitchenClientKeyPath  = kitchenIncusDir + "/client.key"
+
+	// kitchenRestartPendingPath exists on the Machine from the moment a deploy
+	// changes something the running units have loaded until they have been
+	// restarted. A deploy that is interrupted in between leaves it, and the
+	// next deploy restarts although it finds every file already in place.
+	kitchenRestartPendingPath = "/etc/kitchen/restart-pending"
 )
 
 // KitchenSettings is what the operator tells the Kitchen at deploy. It lands
@@ -141,6 +149,9 @@ type kitchenPlan struct {
 	// Machine because the gateway address carries no public certificate.
 	ServerCertificate string
 	CertificateName   string
+	// Existing is the tenant's Kitchen record as this deploy found it; nil
+	// when the tenant has no Kitchen yet.
+	Existing *KitchenRecord
 }
 
 func planKitchen(server TenantCreateServer, req KitchenDeployRequest) (kitchenPlan, error) {
@@ -174,6 +185,10 @@ func planKitchen(server TenantCreateServer, req KitchenDeployRequest) (kitchenPl
 	if authHost == "" {
 		return kitchenPlan{}, fmt.Errorf("the install's Auth Hostname is required: `sc` on the Kitchen's Machine names the Launch Project by it")
 	}
+	// The hostname is written into the YAML config of `sc` on the Machine.
+	if !isValidDNSName(authHost) {
+		return kitchenPlan{}, fmt.Errorf("the install's Auth Hostname %q is not a DNS name", req.AuthHostname)
+	}
 	plan.AuthURL = "https://" + authHost
 	_, infra, _, err := tenantV2Infra(server, plan.Prefix, plan.Tenant)
 	if err != nil {
@@ -181,6 +196,9 @@ func planKitchen(server TenantCreateServer, req KitchenDeployRequest) (kitchenPl
 	}
 	if prefix := strings.TrimSpace(infra.Config[keyV2Prefix]); prefix != "" {
 		plan.Prefix = prefix
+	}
+	if plan.Existing, err = kitchenRecordFromConfig(infra.Config); err != nil {
+		return kitchenPlan{}, fmt.Errorf("Shared Tenant %q: %w", plan.Tenant, err)
 	}
 	if plan.ServicesIncusProject, err = naming.V2ProjectName(plan.Prefix, plan.Tenant, plan.ServicesProject); err != nil {
 		return kitchenPlan{}, err
@@ -200,6 +218,9 @@ func planKitchen(server TenantCreateServer, req KitchenDeployRequest) (kitchenPl
 			return kitchenPlan{}, fmt.Errorf("tenant %q has no private network to reach Incus over (pass the Incus address): %w", plan.Tenant, err)
 		}
 		plan.IncusAddress = "https://" + net.JoinHostPort(gateway, hostIncusPort(server))
+	} else if address, err := url.Parse(plan.IncusAddress); err != nil || address.Scheme != "https" || address.Host == "" ||
+		strings.ContainsAny(plan.IncusAddress, " \t\r\n\"'#") {
+		return kitchenPlan{}, fmt.Errorf("the Incus address %q is not an https URL", req.IncusAddress)
 	}
 	if reader, ok := server.(serverConfigReader); ok {
 		if info, _, err := reader.GetServer(); err == nil && info != nil {
@@ -382,6 +403,7 @@ func kitchenAppKeyScript(hostname string) string {
 		"umask 077",
 		"key=$(cd " + KitchenWorkDir + " && runuser -u " + KitchenUser + " -- env -i PATH=/usr/bin:/bin APP_ENV=production APP_URL=https://" + hostname + " " + KitchenBinaryPath + " key:generate --show)",
 		`[ -n "$key" ] || { echo "kitchen key:generate printed no key" >&2; exit 1; }`,
+		"touch " + kitchenRestartPendingPath,
 		`printf 'APP_KEY="%s"\n' "$key" > ` + KitchenAppKeyPath + ".new",
 		"mv -f " + KitchenAppKeyPath + ".new " + KitchenAppKeyPath,
 		"echo generated",
@@ -390,13 +412,21 @@ func kitchenAppKeyScript(hostname string) string {
 
 // kitchenMigrateScript runs the migrations as a transient unit, so they read
 // the same environment files, the same way, as the web server will.
+// `kitchen migrate --force` applies only what is missing, so every deploy
+// runs it.
 func kitchenMigrateScript() string {
-	return "systemd-run --quiet --wait --collect --pipe" +
+	return "systemctl daemon-reload && systemd-run --quiet --wait --collect --pipe" +
 		" -p User=" + KitchenUser + " -p Group=" + KitchenUser +
 		" -p WorkingDirectory=" + KitchenWorkDir +
 		" -p EnvironmentFile=" + KitchenEnvPath +
 		" -p EnvironmentFile=" + KitchenAppKeyPath +
 		" " + KitchenBinaryPath + " migrate --force"
+}
+
+// kitchenRestartScript restarts the units and clears the pending mark, which
+// stays when a unit does not come up.
+func kitchenRestartScript() string {
+	return applianceStartScript(nil, KitchenWebUnit, KitchenQueueUnit, KitchenSchedulerTimerUnit) + "\nrm -f " + kitchenRestartPendingPath
 }
 
 // kitchenEnsureRunningScript starts what is not running and restarts nothing.
@@ -453,20 +483,26 @@ func kitchenFiles(plan kitchenPlan, settings KitchenSettings, binaries KitchenBi
 }
 
 // syncKitchenFiles writes the files whose content on the Machine differs and
-// returns their paths. One exec reads every checksum.
+// returns their paths. One exec reads every checksum and whether an earlier
+// deploy left a restart pending. Before it changes the first file the units
+// have loaded, it marks the restart pending on the Machine.
 func syncKitchenFiles(server applianceFileServer, instance string, files []kitchenFile) (changed []string, restart bool, err error) {
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
 		paths = append(paths, "'"+f.path+"'")
 	}
-	out, err := execSidecarCapture(server, instance, "sha256sum "+strings.Join(paths, " ")+" 2>/dev/null || true")
+	out, err := execSidecarCapture(server, instance, "sha256sum "+strings.Join(paths, " ")+" 2>/dev/null; [ ! -e "+kitchenRestartPendingPath+" ] || echo restart-pending")
 	if err != nil {
 		return nil, false, fmt.Errorf("read the Kitchen's files: %w", err)
 	}
 	have := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
-		if fields := strings.Fields(line); len(fields) == 2 {
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 2:
 			have[strings.TrimPrefix(fields[1], "*")] = fields[0]
+		case len(fields) == 1 && fields[0] == "restart-pending":
+			restart = true
 		}
 	}
 	for _, f := range files {
@@ -474,11 +510,16 @@ func syncKitchenFiles(server applianceFileServer, instance string, files []kitch
 		if have[f.path] == hex.EncodeToString(sum[:]) {
 			continue
 		}
+		if f.restart && !restart {
+			if err := execSidecar(server, instance, "touch "+kitchenRestartPendingPath); err != nil {
+				return nil, false, fmt.Errorf("mark the Kitchen's restart pending: %w", err)
+			}
+			restart = true
+		}
 		if err := writeApplianceFile(server, instance, f.applianceFile); err != nil {
 			return nil, false, fmt.Errorf("write %s: %w", f.path, err)
 		}
 		changed = append(changed, f.path)
-		restart = restart || f.restart
 	}
 	return changed, restart, nil
 }
@@ -525,10 +566,46 @@ func (c TenantCreator) kitchenTrust() TrustManager {
 	return TrustManager{Remote: c.Remote, ConfigPath: c.ConfigPath}
 }
 
+func kitchenUnpublishCommand(project, machine, hostname string) string {
+	return "sc tunnel unpublish " + project + ":" + machine + " --hostname " + hostname
+}
+
+// refuseSecondKitchen keeps a tenant at one Kitchen and one published
+// hostname. A deploy that names another project or Machine than the recorded
+// one would leave two Kitchens; a deploy that renames a published Kitchen
+// would leave the old Machine Tunnel behind.
+func refuseSecondKitchen(psrv TenantResourceServer, plan kitchenPlan) error {
+	inst, _, err := psrv.GetInstance(plan.Machine)
+	exists := err == nil
+	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return fmt.Errorf("get machine %s: %w", plan.Machine, err)
+	}
+	existing := plan.Existing
+	if existing == nil {
+		if exists {
+			return fmt.Errorf("machine %s in project %s exists and is not the Kitchen of tenant %s; pick another --machine", plan.Machine, plan.ServicesProject, plan.Tenant)
+		}
+		return nil
+	}
+	if existing.Project != plan.ServicesProject || existing.Machine != plan.Machine {
+		return fmt.Errorf("tenant %s already has a Kitchen, machine %s in project %s, and a tenant has one Kitchen: run `sc-adm kitchen destroy --tenant %s` first, or deploy with --project %s --machine %s",
+			plan.Tenant, existing.Machine, existing.Project, plan.Tenant, existing.Project, existing.Machine)
+	}
+	if existing.Hostname == "" || existing.Hostname == plan.Hostname || !exists {
+		return nil
+	}
+	if slices.Contains(meta.MachineTunnelHostnamesFromConfig(inst.Config), existing.Hostname) {
+		return fmt.Errorf("the Kitchen of tenant %s is published as %s: run `%s` first, then deploy with --hostname %s",
+			plan.Tenant, existing.Hostname, kitchenUnpublishCommand(existing.Project, existing.Machine, existing.Hostname), plan.Hostname)
+	}
+	return nil
+}
+
 // DeployKitchen brings a Kitchen up, or converges an existing one: the Launch
-// Project and the services project, the Machine, both binaries, the
-// environment and the units, and the Kitchen's own credential. Every step
-// checks before it writes, so a second run changes nothing.
+// Project and the services project, the tenant's Kitchen record, the Machine,
+// both binaries, the environment and the units, and the Kitchen's own
+// credential. Every step checks before it writes, so a second run changes
+// nothing, and a run after an interrupted one finishes it.
 func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployRequest) (KitchenDeployResult, error) {
 	server, err := c.resolveV2Server()
 	if err != nil {
@@ -552,6 +629,10 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		Hostname:           plan.Hostname,
 	}
 	changed := func(what string) { result.Changed = append(result.Changed, what) }
+	psrv := server.UseProject(plan.ServicesIncusProject)
+	if err := refuseSecondKitchen(psrv, plan); err != nil {
+		return result, err
+	}
 
 	for _, project := range []struct{ short, incus string }{
 		{plan.LaunchProject, plan.LaunchIncusProject},
@@ -570,6 +651,25 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		changed("project " + project.short)
 	}
 
+	var record KitchenRecord
+	if plan.Existing != nil {
+		record = *plan.Existing
+	}
+	record.Project, record.Machine = plan.ServicesProject, plan.Machine
+	record.Hostname, record.LaunchProject, record.LaunchPath = plan.Hostname, plan.LaunchProject, plan.LaunchPath
+	record.SimulateGitHub = strings.TrimSpace(req.Settings.SimulateGitHubToken) != ""
+	save := func(render bool) error {
+		return c.storeKitchenRecord(server, plan.Prefix, plan.Tenant, &record, render)
+	}
+	// The record is written before the Machine is made, so a deploy that
+	// fails later finds its own Machine again on the next run.
+	if plan.Existing == nil || *plan.Existing != record {
+		if err := save(false); err != nil {
+			return result, err
+		}
+		changed("Kitchen record")
+	}
+
 	ensured, err := c.EnsureMachineV2(ctx, CreateMachineV2Request{
 		IncusProject: plan.ServicesIncusProject,
 		Name:         plan.Machine,
@@ -578,23 +678,14 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	if err != nil {
 		return result, err
 	}
-	psrv := server.UseProject(plan.ServicesIncusProject)
 	if ensured.Created {
 		changed("machine " + plan.Machine)
-		// The kind is stamped at once, so a deploy that fails later is
-		// still recognised as this Kitchen by the next run.
-		if _, err := setKitchenInstanceConfig(psrv, plan.Machine, map[string]string{meta.KeyKind: meta.KindKitchen, meta.KeyTenant: plan.Tenant}); err != nil {
-			return result, err
-		}
 	} else if ensured.Started {
 		changed("machine " + plan.Machine + " started")
 	}
 	instance, _, err := psrv.GetInstance(plan.Machine)
 	if err != nil {
 		return result, fmt.Errorf("get machine %s: %w", plan.Machine, err)
-	}
-	if instance.Config[meta.KeyKind] != meta.KindKitchen {
-		return result, fmt.Errorf("machine %s in project %s exists and is not a Kitchen; pick another machine name", plan.Machine, plan.ServicesProject)
 	}
 	result.Architecture = downloadArch(instance.Architecture)
 	if result.Architecture == "" {
@@ -620,16 +711,14 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	}
 	result.Changed = append(result.Changed, written...)
 
-	certificate, minted, err := ensureKitchenCertificate(psrv, plan.Machine)
+	certificate, minted, err := c.ensureKitchenCertificate(ctx, psrv, plan, &record, save)
 	if err != nil {
 		return result, err
 	}
 	if minted {
 		changed("certificate")
 	}
-	if result.Fingerprint, err = certificatePEMFingerprint(certificate); err != nil {
-		return result, err
-	}
+	result.Fingerprint = record.Fingerprint
 	if err := execSidecar(psrv, plan.Machine, kitchenOwnershipScript()); err != nil {
 		return result, fmt.Errorf("set the Kitchen's file ownership: %w", err)
 	}
@@ -644,12 +733,12 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		changed("trust " + plan.CertificateName)
 	}
 
-	added, err := c.ensureKitchenSSHKey(ctx, server, psrv, plan)
+	added, err := c.ensureKitchenSSHKey(psrv, plan, &record, save)
 	if err != nil {
 		return result, err
 	}
 	if added {
-		changed("tenant ssh key")
+		changed("Kitchen ssh key")
 	}
 
 	generated, err := execSidecarCapture(psrv, plan.Machine, kitchenAppKeyScript(plan.Hostname))
@@ -661,34 +750,28 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		restart = true
 	}
 
+	c.log("migrate the Kitchen's database")
+	if err := execSidecar(psrv, plan.Machine, kitchenMigrateScript()); err != nil {
+		return result, fmt.Errorf("kitchen migrate --force: %w", err)
+	}
 	if restart {
-		c.log("migrate the Kitchen's database")
-		if err := execSidecar(psrv, plan.Machine, kitchenMigrateScript()); err != nil {
-			return result, fmt.Errorf("kitchen migrate --force: %w", err)
-		}
-		c.log("start " + KitchenWebUnit + ", " + KitchenQueueUnit + " and " + KitchenSchedulerTimerUnit)
-		if err := execSidecar(psrv, plan.Machine, applianceStartScript(nil, KitchenWebUnit, KitchenQueueUnit, KitchenSchedulerTimerUnit)); err != nil {
+		c.log("restart " + KitchenWebUnit + ", " + KitchenQueueUnit + " and " + KitchenSchedulerTimerUnit)
+		if err := execSidecar(psrv, plan.Machine, kitchenRestartScript()); err != nil {
 			return result, fmt.Errorf("start the Kitchen's units: %w", err)
 		}
+		changed(KitchenChangedRestart)
 	} else if err := execSidecar(psrv, plan.Machine, kitchenEnsureRunningScript()); err != nil {
 		return result, fmt.Errorf("the Kitchen's units are not running: %w", err)
 	}
 
-	stamps := map[string]string{
-		meta.KeyKind:                 meta.KindKitchen,
-		meta.KeyTenant:               plan.Tenant,
-		meta.KeyKitchenHostname:      plan.Hostname,
-		meta.KeyKitchenLaunchProject: plan.LaunchPath,
-	}
 	if version := strings.TrimSpace(binaries.Version); version != "" {
-		stamps[meta.KeyBinaryVersion] = version
-	}
-	stamped, err := setKitchenInstanceConfig(psrv, plan.Machine, stamps)
-	if err != nil {
-		return result, err
-	}
-	if stamped {
-		changed("machine metadata")
+		stamped, err := setKitchenInstanceConfig(psrv, plan.Machine, map[string]string{meta.KeyBinaryVersion: version})
+		if err != nil {
+			return result, err
+		}
+		if stamped {
+			changed("version " + version)
+		}
 	}
 
 	c.log("wait for /healthz as " + plan.Hostname)
@@ -702,6 +785,10 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	return result, nil
 }
 
+// KitchenChangedRestart is the entry of KitchenDeployResult.Changed that says
+// the units were restarted.
+const KitchenChangedRestart = "restart of the units"
+
 func kitchenHealth(server applianceExecServer, instance, hostname string, attempts int) (string, error) {
 	out, err := execSidecarCapture(server, instance, kitchenHealthScript(hostname, attempts))
 	if err != nil {
@@ -710,51 +797,67 @@ func kitchenHealth(server applianceExecServer, instance, hostname string, attemp
 	return strings.TrimSpace(out), nil
 }
 
-// ensureKitchenCertificate returns the Kitchen's Incus client certificate,
-// minting the pair when the Machine has none. A pair is never replaced: the
-// trust store names it by fingerprint.
-func ensureKitchenCertificate(server applianceFileServer, instance string) (certificatePEM string, minted bool, err error) {
-	existing, err := execSidecarCapture(server, instance, "cat "+kitchenClientCertPath+" 2>/dev/null || true")
+// ensureKitchenCertificate returns the Kitchen's Incus client certificate. The
+// pair on the Machine is kept only when it is the recorded one. Anything else
+// there is replaced by a new pair, whose fingerprint is recorded before the
+// pair reaches the Machine, and the recorded certificate loses its trust
+// entry. So the certificate that gets trusted is always one this command
+// made, whatever a Machine holds.
+func (c TenantCreator) ensureKitchenCertificate(ctx context.Context, psrv applianceFileServer, plan kitchenPlan, record *KitchenRecord, save func(render bool) error) (certificatePEM string, minted bool, err error) {
+	onMachine, err := execSidecarCapture(psrv, plan.Machine, "cat "+kitchenClientCertPath+" 2>/dev/null || true")
 	if err != nil {
 		return "", false, fmt.Errorf("read the Kitchen's certificate: %w", err)
 	}
-	if strings.Contains(existing, "BEGIN CERTIFICATE") {
-		return existing, false, nil
+	if record.Fingerprint != "" && strings.Contains(onMachine, "BEGIN CERTIFICATE") {
+		if fingerprint, err := certificatePEMFingerprint(onMachine); err == nil && strings.EqualFold(fingerprint, record.Fingerprint) {
+			return onMachine, false, nil
+		}
+	}
+	if record.Fingerprint != "" {
+		c.log("the Kitchen's machine does not hold the recorded certificate; replace it")
+		if _, err := c.kitchenTrust().RemoveKitchenCertificate(ctx, record.Fingerprint, ""); err != nil {
+			return "", false, err
+		}
 	}
 	certificate, key, err := localtls.GenerateMemCert(true, false)
 	if err != nil {
 		return "", false, fmt.Errorf("generate the Kitchen's certificate: %w", err)
 	}
+	if record.Fingerprint, err = certificatePEMFingerprint(string(certificate)); err != nil {
+		return "", false, err
+	}
+	if err := save(false); err != nil {
+		return "", false, err
+	}
 	for _, f := range []applianceFile{
 		{kitchenClientKeyPath, key, 0o600},
 		{kitchenClientCertPath, certificate, 0o644},
 	} {
-		if err := writeApplianceFile(server, instance, f); err != nil {
+		if err := writeApplianceFile(psrv, plan.Machine, f); err != nil {
 			return "", false, fmt.Errorf("write %s: %w", f.path, err)
 		}
 	}
 	return string(certificate), true, nil
 }
 
-// ensureKitchenSSHKey authorizes the service user's key on the tenant's new
-// Machines, which is how the Kitchen connects to a Box.
-func (c TenantCreator) ensureKitchenSSHKey(ctx context.Context, server TenantCreateServer, psrv applianceExecServer, plan kitchenPlan) (bool, error) {
-	public, err := execSidecarCapture(psrv, plan.Machine, "cat "+kitchenSSHKeyPath+".pub")
+// ensureKitchenSSHKey records the service user's key in the Kitchen record,
+// from where every Machine of the tenant authorizes it. That is how the
+// Kitchen connects to a Box. The key never joins the tenant's own login keys.
+func (c TenantCreator) ensureKitchenSSHKey(psrv applianceExecServer, plan kitchenPlan, record *KitchenRecord, save func(render bool) error) (bool, error) {
+	reported, err := execSidecarCapture(psrv, plan.Machine, "cat "+kitchenSSHKeyPath+".pub")
 	if err != nil {
 		return false, fmt.Errorf("read the Kitchen's SSH key: %w", err)
 	}
-	public = strings.TrimSpace(public)
-	_, infra, _, err := tenantV2Infra(server, plan.Prefix, plan.Tenant)
+	public, err := kitchenSSHPublicKey(reported, plan.Machine)
 	if err != nil {
 		return false, err
 	}
-	for _, key := range meta.ParseSSHKeys(infra.Config[keyV2SSHKey]) {
-		if sshKeyMaterial(key) == sshKeyMaterial(public) {
-			return false, nil
-		}
+	if record.SSHKey == public {
+		return false, nil
 	}
-	c.log("authorize the Kitchen's SSH key on tenant " + plan.Tenant)
-	if _, err := c.AddTenantSSHKeyV2(ctx, plan.Prefix, plan.Tenant, public); err != nil {
+	record.SSHKey = public
+	c.log("authorize the Kitchen's SSH key on the machines of tenant " + plan.Tenant)
+	if err := save(true); err != nil {
 		return false, fmt.Errorf("authorize the Kitchen's SSH key: %w", err)
 	}
 	return true, nil
@@ -796,13 +899,16 @@ func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenB
 
 // KitchenStatus is what `sc-adm kitchen status` reports about one Kitchen.
 type KitchenStatus struct {
-	Tenant          string            `json:"tenant"`
-	IncusProject    string            `json:"incusProject"`
-	Machine         string            `json:"machine"`
-	State           string            `json:"state"`
-	Hostname        string            `json:"hostname"`
-	LaunchPath      string            `json:"launchPath"`
-	BinaryVersion   string            `json:"binaryVersion"`
+	Tenant        string `json:"tenant"`
+	IncusProject  string `json:"incusProject"`
+	Machine       string `json:"machine"`
+	State         string `json:"state"`
+	Hostname      string `json:"hostname"`
+	LaunchPath    string `json:"launchPath"`
+	BinaryVersion string `json:"binaryVersion"`
+	// SimulateGitHub is true when the Kitchen was deployed with a simulate
+	// token: it then signs people in without GitHub.
+	SimulateGitHub  bool              `json:"simulateGitHub"`
 	Units           map[string]string `json:"units,omitempty"`
 	Health          string            `json:"health,omitempty"`
 	HealthError     string            `json:"healthError,omitempty"`
@@ -812,33 +918,65 @@ type KitchenStatus struct {
 	CredentialProjects []string `json:"credentialProjects"`
 }
 
-// KitchenStatus reads a Kitchen without changing it.
-func (c TenantCreator) KitchenStatus(ctx context.Context, project, instance string) (KitchenStatus, error) {
+// kitchenOfTenant resolves a tenant's Kitchen from its record.
+func kitchenOfTenant(server TenantCreateServer, installPrefix, tenantName string) (prefix, incusProject string, record KitchenRecord, err error) {
+	_, infra, _, err := tenantV2Infra(server, installPrefix, tenantName)
+	if err != nil {
+		return "", "", KitchenRecord{}, err
+	}
+	prefix = firstNonEmpty(infra.Config[keyV2Prefix], normalizeInstallPrefix(installPrefix))
+	found, err := kitchenRecordFromConfig(infra.Config)
+	if err != nil {
+		return "", "", KitchenRecord{}, fmt.Errorf("tenant %q: %w", tenantName, err)
+	}
+	if found == nil {
+		return "", "", KitchenRecord{}, fmt.Errorf("tenant %s has no Kitchen", tenantName)
+	}
+	if incusProject, err = naming.V2ProjectName(prefix, tenantName, found.Project); err != nil {
+		return "", "", KitchenRecord{}, err
+	}
+	return prefix, incusProject, *found, nil
+}
+
+// KitchenStatus reads a tenant's Kitchen without changing it.
+func (c TenantCreator) KitchenStatus(ctx context.Context, installPrefix, tenantName string) (KitchenStatus, error) {
 	server, err := c.resolveV2Server()
 	if err != nil {
 		return KitchenStatus{}, err
 	}
-	psrv := server.UseProject(project)
-	inst, _, err := psrv.GetInstance(instance)
+	_, project, record, err := kitchenOfTenant(server, installPrefix, tenantName)
 	if err != nil {
-		return KitchenStatus{}, fmt.Errorf("kitchen %s/%s: %w", project, instance, err)
+		return KitchenStatus{}, err
 	}
 	status := KitchenStatus{
-		Tenant:             inst.Config[meta.KeyTenant],
+		Tenant:             tenantName,
 		IncusProject:       project,
-		Machine:            instance,
-		State:              inst.Status,
-		Hostname:           inst.Config[meta.KeyKitchenHostname],
-		LaunchPath:         inst.Config[meta.KeyKitchenLaunchProject],
-		BinaryVersion:      inst.Config[meta.KeyBinaryVersion],
-		TunnelHostnames:    meta.MachineTunnelHostnamesFromConfig(inst.Config),
+		Machine:            record.Machine,
+		State:              "missing",
+		Hostname:           record.Hostname,
+		LaunchPath:         record.LaunchPath,
+		SimulateGitHub:     record.SimulateGitHub,
 		CredentialProjects: []string{},
 	}
+	if status.CredentialProjects, err = c.kitchenTrust().certificateProjects(record.Fingerprint); err != nil {
+		return status, err
+	}
+	psrv := server.UseProject(project)
+	inst, _, err := psrv.GetInstance(record.Machine)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return status, nil
+	}
+	if err != nil {
+		return status, fmt.Errorf("kitchen %s/%s: %w", project, record.Machine, err)
+	}
+	status.State = inst.Status
+	status.BinaryVersion = inst.Config[meta.KeyBinaryVersion]
+	status.TunnelHostnames = meta.MachineTunnelHostnamesFromConfig(inst.Config)
 	if inst.StatusCode != api.Running {
 		return status, nil
 	}
 	units := []string{KitchenWebUnit, KitchenQueueUnit, KitchenSchedulerTimerUnit}
-	out, err := execSidecarCapture(psrv, instance, "systemctl is-active "+strings.Join(units, " ")+" 2>/dev/null || true")
+	out, err := execSidecarCapture(psrv, record.Machine, "systemctl is-active "+strings.Join(units, " ")+" 2>/dev/null || true")
 	if err != nil {
 		return status, fmt.Errorf("read the Kitchen's units: %w", err)
 	}
@@ -850,80 +988,62 @@ func (c TenantCreator) KitchenStatus(ctx context.Context, project, instance stri
 			status.Units[unit] = states[i]
 		}
 	}
-	if status.Health, err = kitchenHealth(psrv, instance, status.Hostname, 3); err != nil {
+	if status.Health, err = kitchenHealth(psrv, record.Machine, status.Hostname, 3); err != nil {
 		status.HealthError = err.Error()
 	}
-	certificate, err := execSidecarCapture(psrv, instance, "cat "+kitchenClientCertPath+" 2>/dev/null || true")
-	if err != nil || !strings.Contains(certificate, "BEGIN CERTIFICATE") {
-		return status, nil
-	}
-	projects, err := c.kitchenTrust().certificateProjects(certificate)
-	if err != nil {
-		return status, err
-	}
-	status.CredentialProjects = projects
 	return status, nil
 }
 
-// DestroyKitchen removes a Kitchen's Machine and its credential: the trust
-// entry and the tenant's copy of its SSH key. The Launch Project and its Boxes
-// stay. A Machine that still publishes a Machine Tunnel is refused, because
-// only the Auth App can release the hostname.
-func (c TenantCreator) DestroyKitchen(ctx context.Context, installPrefix, project, instance string) error {
+// DestroyKitchen removes a tenant's Kitchen: the trust entry of its
+// certificate, its Machine, and last its record, with which its SSH key
+// leaves the tenant's Machines. The Launch Project and its Boxes stay. A
+// Machine that still publishes a Machine Tunnel is refused, because only the
+// Auth App can release the hostname.
+//
+// Everything is found from the record and the record goes last, so a destroy
+// that stops midway is finished by running it again. It needs no running
+// Machine and reads nothing from it.
+func (c TenantCreator) DestroyKitchen(ctx context.Context, installPrefix, tenantName string) error {
 	server, err := c.resolveV2Server()
 	if err != nil {
 		return err
 	}
-	psrv := server.UseProject(project)
-	inst, _, err := psrv.GetInstance(instance)
+	prefix, project, record, err := kitchenOfTenant(server, installPrefix, tenantName)
 	if err != nil {
-		return fmt.Errorf("kitchen %s/%s: %w", project, instance, err)
+		return err
 	}
-	if inst.Config[meta.KeyKind] != meta.KindKitchen {
-		return fmt.Errorf("%s/%s is not a Kitchen", project, instance)
+	psrv := server.UseProject(project)
+	inst, _, err := psrv.GetInstance(record.Machine)
+	gone := api.StatusErrorCheck(err, http.StatusNotFound)
+	if err != nil && !gone {
+		return fmt.Errorf("kitchen %s/%s: %w", project, record.Machine, err)
 	}
-	if names := meta.MachineTunnelHostnamesFromConfig(inst.Config); len(names) > 0 {
-		return fmt.Errorf("the Kitchen still publishes %s; run `sc tunnel unpublish` for it first", strings.Join(names, ", "))
+	if !gone {
+		if names := meta.MachineTunnelHostnamesFromConfig(inst.Config); len(names) > 0 {
+			commands := make([]string, 0, len(names))
+			for _, name := range names {
+				commands = append(commands, "`"+kitchenUnpublishCommand(record.Project, record.Machine, name)+"`")
+			}
+			return fmt.Errorf("the Kitchen still publishes %s; run %s first", strings.Join(names, ", "), strings.Join(commands, " and "))
+		}
 	}
-	if inst.StatusCode != api.Running {
-		return fmt.Errorf("the Kitchen's machine is %s; start it so its certificate and SSH key can be read and removed", strings.ToLower(inst.Status))
+	c.log("remove the Kitchen's certificate from the trust store")
+	if _, err := c.kitchenTrust().RemoveKitchenCertificate(ctx, record.Fingerprint, KitchenCertificateName(prefix, tenantName)); err != nil {
+		return err
 	}
-	certificate, _ := execSidecarCapture(psrv, instance, "cat "+kitchenClientCertPath+" 2>/dev/null || true")
-	if strings.Contains(certificate, "BEGIN CERTIFICATE") {
-		c.log("remove the Kitchen's certificate from the trust store")
-		if _, err := c.kitchenTrust().RemoveCertificateByPEM(ctx, certificate); err != nil {
+	if !gone {
+		c.log("delete machine " + record.Machine)
+		if err := c.MachineLifecycleV2(ctx, project, record.Machine, "delete"); err != nil {
 			return err
 		}
 	}
-	public, _ := execSidecarCapture(psrv, instance, "cat "+kitchenSSHKeyPath+".pub 2>/dev/null || true")
-	if tenantName := inst.Config[meta.KeyTenant]; strings.TrimSpace(public) != "" && tenantName != "" {
-		c.log("remove the Kitchen's SSH key from tenant " + tenantName)
-		if _, err := c.RemoveTenantSSHKeyV2(ctx, installPrefix, tenantName, strings.TrimSpace(public)); err != nil {
-			return fmt.Errorf("remove the Kitchen's SSH key: %w", err)
-		}
-	}
-	stop, err := psrv.UpdateInstanceState(instance, api.InstanceStatePut{Action: "stop", Timeout: 30, Force: true}, "")
-	if err != nil {
-		return fmt.Errorf("stop %s: %w", instance, err)
-	}
-	if err := stop.Wait(); err != nil {
-		return fmt.Errorf("wait for %s to stop: %w", instance, err)
-	}
-	c.log("delete machine " + instance)
-	op, err := psrv.DeleteInstance(instance)
-	if err != nil {
-		return fmt.Errorf("delete %s: %w", instance, err)
-	}
-	return op.Wait()
+	c.log("remove the Kitchen's SSH key and record from tenant " + tenantName)
+	return c.storeKitchenRecord(server, prefix, tenantName, nil, true)
 }
 
-// certificateProjects returns the projects of the trust entry of
-// certificatePEM, or nil when it is not trusted.
-func (m TrustManager) certificateProjects(certificatePEM string) ([]string, error) {
-	fingerprint, err := certificatePEMFingerprint(certificatePEM)
-	if err != nil {
-		return nil, err
-	}
+// certificateProjects returns the projects of the trust entry with this
+// fingerprint, or none when it is not trusted.
+func (m TrustManager) certificateProjects(fingerprint string) ([]string, error) {
 	server, err := m.server()
 	if err != nil {
 		return nil, err
@@ -933,7 +1053,7 @@ func (m TrustManager) certificateProjects(certificatePEM string) ([]string, erro
 		return nil, fmt.Errorf("list Incus certificates: %w", err)
 	}
 	for _, cert := range certificates {
-		if strings.EqualFold(cert.Fingerprint, fingerprint) {
+		if fingerprint != "" && strings.EqualFold(cert.Fingerprint, fingerprint) {
 			projects := append([]string{}, cert.Projects...)
 			sort.Strings(projects)
 			return projects, nil

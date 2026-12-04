@@ -332,30 +332,40 @@ func (m TrustManager) EnsureScopedCertificate(ctx context.Context, certificatePE
 	return true, nil
 }
 
-// RemoveCertificateByPEM removes the trust entry of certificatePEM. A
-// certificate that is not trusted is already removed.
-func (m TrustManager) RemoveCertificateByPEM(ctx context.Context, certificatePEM string) (bool, error) {
-	fingerprint, err := certificatePEMFingerprint(certificatePEM)
-	if err != nil {
-		return false, err
-	}
+// kitchenCertificatePrefix starts the name of every Kitchen trust entry.
+// A person's entries start with usertrust.CertificateNamePrefix.
+const kitchenCertificatePrefix = "kitchen-"
+
+func isKitchenCertificate(cert api.Certificate) bool {
+	return strings.HasPrefix(cert.Name, kitchenCertificatePrefix)
+}
+
+// RemoveKitchenCertificate removes a Kitchen's trust entries: the one with
+// the recorded fingerprint, and any entry carrying the Kitchen's name. Both
+// come from the tenant's Kitchen record, never from the Machine. Entries that
+// are already gone are not an error.
+func (m TrustManager) RemoveKitchenCertificate(ctx context.Context, fingerprint, name string) (int, error) {
 	server, err := m.server()
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	certificates, err := server.GetCertificates()
 	if err != nil {
-		return false, fmt.Errorf("list Incus certificates: %w", err)
+		return 0, fmt.Errorf("list Incus certificates: %w", err)
 	}
+	removed := 0
 	for _, cert := range certificates {
-		if strings.EqualFold(cert.Fingerprint, fingerprint) {
-			if err := server.DeleteCertificate(cert.Fingerprint); err != nil {
-				return false, fmt.Errorf("remove certificate %s: %w", cert.Fingerprint[:12], err)
-			}
-			return true, nil
+		byFingerprint := fingerprint != "" && strings.EqualFold(cert.Fingerprint, fingerprint)
+		byName := name != "" && cert.Name == name && isKitchenCertificate(cert)
+		if !byFingerprint && !byName {
+			continue
 		}
+		if err := server.DeleteCertificate(cert.Fingerprint); err != nil {
+			return removed, fmt.Errorf("remove certificate %s: %w", cert.Fingerprint[:min(12, len(cert.Fingerprint))], err)
+		}
+		removed++
 	}
-	return false, nil
+	return removed, nil
 }
 
 // certificatePEMFingerprint returns the SHA-256 fingerprint (hex) of the
@@ -546,6 +556,12 @@ func memberDeviceCertificates(server TrustServer, plan usertrust.UserPlan, membe
 		}
 		if cert.Name == plan.CertificateName {
 			named = append(named, cert)
+			continue
+		}
+		// A Kitchen's certificate is never a person's device. Its Launch
+		// Project in a Shared Tenant `alice-team` reads `<prefix>-alice-team-…`,
+		// which this prefix test alone would take for a project of `alice`.
+		if isKitchenCertificate(cert) {
 			continue
 		}
 		for _, project := range cert.Projects {

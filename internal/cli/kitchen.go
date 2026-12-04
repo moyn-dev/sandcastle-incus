@@ -14,7 +14,6 @@ import (
 
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
-	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/naming"
 	"github.com/moyn-dev/sandcastle-incus/internal/update"
 	"github.com/moyn-dev/sandcastle-incus/internal/usertrust"
@@ -29,9 +28,9 @@ const kitchenGitHubClientSecretEnv = "SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET"
 type kitchenManager interface {
 	DeployKitchen(context.Context, incusx.KitchenDeployRequest) (incusx.KitchenDeployResult, error)
 	InstallKitchenTunnel(ctx context.Context, project, instance, hostname, runToken string) error
-	KitchenStatus(ctx context.Context, project, instance string) (incusx.KitchenStatus, error)
-	DestroyKitchen(ctx context.Context, installPrefix, project, instance string) error
-	ListBinaryVersions() ([]incusx.ComponentVersion, error)
+	KitchenStatus(ctx context.Context, installPrefix, tenant string) (incusx.KitchenStatus, error)
+	DestroyKitchen(ctx context.Context, installPrefix, tenant string) error
+	ListKitchens() ([]incusx.KitchenRef, error)
 }
 
 // kitchenTunnelClient provisions the Kitchen's Machine Tunnel at the Auth App.
@@ -76,8 +75,13 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			"--no-publish is given, the Kitchen's hostname is published through a Machine Tunnel: that needs " +
 			"a Public DNS Zone covering the hostname and `sc login` as a person with Tenant Access to the " +
 			"Shared Tenant.\n\n" +
-			"Running the command again converges and changes nothing. The GitHub App's client secret is read " +
-			"from --github-client-secret-file or " + kitchenGitHubClientSecretEnv + ", so it stays out of the shell history.",
+			"Running the command again converges and changes nothing, and finishes a run that was interrupted. " +
+			"A tenant has one Kitchen: a deploy that names another --project or --machine than the existing " +
+			"Kitchen is refused, and so is a new --hostname while the old one is still published. The GitHub " +
+			"App's client secret is read from --github-client-secret-file or " + kitchenGitHubClientSecretEnv +
+			", so it stays out of the shell history; --github-client-secret wins over the environment variable.\n\n" +
+			"Every Tenant Member of the Shared Tenant can reach the Kitchen's Machine as root, and with it " +
+			"everything the Kitchen holds. See the Kitchen section of docs/usage.html.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -109,6 +113,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 				}
 			}
 			tenantName = strings.ToLower(strings.TrimSpace(tenantName))
+			if simulate {
+				fmt.Fprintf(config.stderr, "WARNING: simulated GitHub mode ENABLED for the Kitchen at %s. POST /auth/simulate accepts a shared token and signs the caller in without GitHub. DO NOT run this in production.\n", strings.TrimSpace(hostname))
+			}
 			config, err := detectAdminPrefix(ctx, config, tenantName)
 			if err != nil {
 				return err
@@ -173,8 +180,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	return command
 }
 
-// kitchenClientSecret resolves the secret from the file, the environment or
-// the flag, in that order. Empty means "not given": the caller prompts.
+// kitchenClientSecret resolves the secret from the file, the flag or the
+// environment, in that order: what the operator typed for this run wins over
+// what the shell carries. Empty means "not given": the caller prompts.
 func kitchenClientSecret(flagValue, file string) (string, error) {
 	if file = strings.TrimSpace(file); file != "" {
 		if strings.TrimSpace(flagValue) != "" {
@@ -189,10 +197,10 @@ func kitchenClientSecret(flagValue, file string) (string, error) {
 		}
 		return "", fmt.Errorf("client secret file %s is empty", file)
 	}
-	if value := strings.TrimSpace(os.Getenv(kitchenGitHubClientSecretEnv)); value != "" {
+	if value := strings.TrimSpace(flagValue); value != "" {
 		return value, nil
 	}
-	return strings.TrimSpace(flagValue), nil
+	return strings.TrimSpace(os.Getenv(kitchenGitHubClientSecretEnv)), nil
 }
 
 // kitchenAuthHostname is the Auth Hostname a deploy records. It never guesses
@@ -365,21 +373,24 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, published, noPublish
 	return strings.Join(lines, "\n")
 }
 
-// findKitchens lists the Kitchens of this install, optionally of one tenant.
-func findKitchens(config commandConfig, manager kitchenManager, prefixFlag, tenantName string) ([]incusx.ComponentVersion, error) {
-	components, err := manager.ListBinaryVersions()
+// findKitchens lists the Kitchens on this Incus remote, from the tenants'
+// Kitchen records, narrowed to one install or one tenant when asked.
+func findKitchens(config commandConfig, manager kitchenManager, prefixFlag, tenantName string) ([]incusx.KitchenRef, error) {
+	all, err := manager.ListKitchens()
 	if err != nil {
 		return nil, err
 	}
-	prefix, err := resolveUpdatePrefix(prefixFlag, config, components)
-	if err != nil {
-		return nil, err
+	prefix := ""
+	if flag := strings.TrimSpace(prefixFlag); flag != "" {
+		prefix = naming.NormalizeV2Prefix(flag)
+	} else if envPrefixExplicit() {
+		prefix = naming.NormalizeV2Prefix(config.adminConfig.IncusProjectPrefix)
 	}
 	tenantName = strings.ToLower(strings.TrimSpace(tenantName))
-	var kitchens []incusx.ComponentVersion
-	for _, c := range filterInstallComponents(components, prefix, config.adminConfig.InfrastructureProject) {
-		if c.Kind == meta.KindKitchen && (tenantName == "" || c.Tenant == tenantName) {
-			kitchens = append(kitchens, c)
+	var kitchens []incusx.KitchenRef
+	for _, kitchen := range all {
+		if (prefix == "" || kitchen.Prefix == prefix) && (tenantName == "" || kitchen.Tenant == tenantName) {
+			kitchens = append(kitchens, kitchen)
 		}
 	}
 	return kitchens, nil
@@ -403,7 +414,7 @@ func newAdminKitchenStatusCommand(config commandConfig, opts *rootOptions) *cobr
 			statuses := make([]incusx.KitchenStatus, 0, len(kitchens))
 			var text []string
 			for _, k := range kitchens {
-				status, err := manager.KitchenStatus(cmd.Context(), k.Project, k.Instance)
+				status, err := manager.KitchenStatus(cmd.Context(), k.Prefix, k.Tenant)
 				if err != nil {
 					return err
 				}
@@ -423,6 +434,9 @@ func formatKitchenStatus(status incusx.KitchenStatus) string {
 		fmt.Sprintf("Kitchen: %s/%s (tenant %s), %s, version %s", status.IncusProject, status.Machine, status.Tenant, strings.ToLower(status.State), orUnknown(status.BinaryVersion)),
 		"Hostname: " + orUnknown(status.Hostname),
 		"Launch Project: " + orUnknown(status.LaunchPath),
+	}
+	if status.SimulateGitHub {
+		lines = append(lines, "GitHub: SIMULATED. Sign-in needs only the simulate token. DO NOT run this in production.")
 	}
 	units := make([]string, 0, len(status.Units))
 	for unit, state := range status.Units {
@@ -457,9 +471,11 @@ func newAdminKitchenDestroyCommand(config commandConfig) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "destroy",
 		Short: "Remove the Kitchen's Machine and its credential; the Launch Project and its Boxes stay",
-		Long: "Removes the Kitchen's certificate from the trust store, removes its SSH key from the Shared Tenant, " +
-			"and deletes its Machine with the Kitchen's database. The Launch Project, its Boxes and the services " +
-			"project stay. A Kitchen that still publishes a Machine Tunnel is refused: run `sc tunnel unpublish` first.",
+		Long: "Removes the Kitchen's certificate from the trust store, deletes its Machine with the Kitchen's " +
+			"database, and removes the tenant's Kitchen record, with which its SSH key leaves the tenant's " +
+			"Machines. The Launch Project, its Boxes and the services project stay. A Kitchen that still " +
+			"publishes a Machine Tunnel is refused, and the refusal names the `sc tunnel unpublish` command " +
+			"to run first. A destroy that stopped midway is finished by running it again.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			manager := kitchenManagerFor(config)
@@ -472,11 +488,16 @@ func newAdminKitchenDestroyCommand(config commandConfig) *cobra.Command {
 				return fmt.Errorf("no Kitchen is deployed on this install")
 			case 1:
 			default:
-				return fmt.Errorf("this install has %d Kitchens; pass --tenant to choose one", len(kitchens))
+				names := make([]string, 0, len(kitchens))
+				for _, k := range kitchens {
+					names = append(names, k.IncusProject+"/"+k.Record.Machine)
+				}
+				return fmt.Errorf("this Incus remote has %d Kitchens (%s); pass --tenant, and --prefix when installs share the remote, to choose one", len(kitchens), strings.Join(names, ", "))
 			}
 			kitchen := kitchens[0]
+			name := kitchen.IncusProject + "/" + kitchen.Record.Machine
 			if !yes {
-				ok, err := confirmMissingYes(config, fmt.Sprintf("Delete the Kitchen %s/%s with its database?", kitchen.Project, kitchen.Instance), "refusing to destroy the Kitchen without --yes")
+				ok, err := confirmMissingYes(config, fmt.Sprintf("Delete the Kitchen %s with its database?", name), "refusing to destroy the Kitchen without --yes")
 				if err != nil {
 					return err
 				}
@@ -484,14 +505,10 @@ func newAdminKitchenDestroyCommand(config commandConfig) *cobra.Command {
 					return fmt.Errorf("destroy canceled")
 				}
 			}
-			scoped, err := detectAdminPrefix(cmd.Context(), config, kitchen.Tenant)
-			if err != nil {
+			if err := manager.DestroyKitchen(cmd.Context(), kitchen.Prefix, kitchen.Tenant); err != nil {
 				return err
 			}
-			if err := manager.DestroyKitchen(cmd.Context(), scoped.adminConfig.IncusProjectPrefix, kitchen.Project, kitchen.Instance); err != nil {
-				return err
-			}
-			fmt.Fprintf(config.stdout, "Kitchen %s/%s destroyed. Its Launch Project and Boxes were left in place.\n", kitchen.Project, kitchen.Instance)
+			fmt.Fprintf(config.stdout, "Kitchen %s destroyed. Its Launch Project and Boxes were left in place.\n", name)
 			return nil
 		},
 	}

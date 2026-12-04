@@ -227,6 +227,10 @@ func (s sdkTenantCreateServer) GetInstancesFullAllProjects(instanceType api.Inst
 	return s.inner.GetInstancesFullAllProjects(instanceType)
 }
 
+func (s sdkTenantCreateServer) GetProjects() ([]api.Project, error) {
+	return s.inner.GetProjects()
+}
+
 func (s sdkTenantCreateServer) GetProjectNames() ([]string, error) {
 	return s.inner.GetProjectNames()
 }

@@ -13,12 +13,13 @@ import (
 )
 
 type fakeKitchenManager struct {
-	deploys    []incusx.KitchenDeployRequest
-	binaries   []incusx.KitchenBinaries
-	published  []string
-	tunnels    []string
-	destroyed  []string
-	components []incusx.ComponentVersion
+	deploys   []incusx.KitchenDeployRequest
+	binaries  []incusx.KitchenBinaries
+	published []string
+	tunnels   []string
+	destroyed []string
+	kitchens  []incusx.KitchenRef
+	simulated bool
 }
 
 func (f *fakeKitchenManager) DeployKitchen(_ context.Context, req incusx.KitchenDeployRequest) (incusx.KitchenDeployResult, error) {
@@ -47,23 +48,24 @@ func (f *fakeKitchenManager) InstallKitchenTunnel(_ context.Context, project, in
 	return nil
 }
 
-func (f *fakeKitchenManager) KitchenStatus(_ context.Context, project, instance string) (incusx.KitchenStatus, error) {
+func (f *fakeKitchenManager) KitchenStatus(_ context.Context, prefix, tenant string) (incusx.KitchenStatus, error) {
 	return incusx.KitchenStatus{
-		Tenant: "acme", IncusProject: project, Machine: instance, State: "Running",
+		Tenant: tenant, IncusProject: prefix + "-" + tenant + "-services", Machine: "kitchen", State: "Running",
 		Hostname: "kitchen.example.com", LaunchPath: "/sc2/acme/boxes", BinaryVersion: "v0.30.0",
+		SimulateGitHub:     f.simulated,
 		Units:              map[string]string{incusx.KitchenWebUnit: "active", incusx.KitchenQueueUnit: "active"},
 		Health:             `{"status":"ok"}`,
 		CredentialProjects: []string{"sc2-acme-boxes"},
 	}, nil
 }
 
-func (f *fakeKitchenManager) DestroyKitchen(_ context.Context, prefix, project, instance string) error {
-	f.destroyed = append(f.destroyed, project+"/"+instance)
+func (f *fakeKitchenManager) DestroyKitchen(_ context.Context, prefix, tenant string) error {
+	f.destroyed = append(f.destroyed, prefix+"/"+tenant)
 	return nil
 }
 
-func (f *fakeKitchenManager) ListBinaryVersions() ([]incusx.ComponentVersion, error) {
-	return f.components, nil
+func (f *fakeKitchenManager) ListKitchens() ([]incusx.KitchenRef, error) {
+	return f.kitchens, nil
 }
 
 type fakeKitchenTunnelClient struct {
@@ -153,7 +155,7 @@ func TestKitchenDeployPublishesOnceAndKeepsTheSecretOutOfTheOutput(t *testing.T)
 func TestKitchenDeployNoPublishLeavesTheHostnameAlone(t *testing.T) {
 	kitchen, sc, _ := kitchenTestFiles(t)
 	manager, tunnels := &fakeKitchenManager{}, &fakeKitchenTunnelClient{}
-	out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager, kitchenTunnels: tunnels},
+	out, _, err := executeAdminForTestWithConfigAndStderr(t, commandConfig{kitchen: manager, kitchenTunnels: tunnels},
 		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish")...)
 	if err != nil {
 		t.Fatal(err)
@@ -183,16 +185,64 @@ func TestKitchenDeployRequiresGitHubCredentialsWithoutTheSimulateToken(t *testin
 	}
 }
 
-func TestKitchenDeployTakesTheSecretFromTheEnvironment(t *testing.T) {
-	t.Setenv(kitchenGitHubClientSecretEnv, "from-env")
+func TestKitchenDeployTakesTheSecretFromTheEnvironmentAndDoesNotPrintIt(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "from-env-s3cret")
 	kitchen, sc, _ := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}
-	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
-		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--no-publish")...); err != nil {
+	out, stderr, err := executeAdminForTestWithConfigAndStderr(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--no-publish")...)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := manager.deploys[0].Settings.GitHubClientSecret; got != "from-env" {
+	if got := manager.deploys[0].Settings.GitHubClientSecret; got != "from-env-s3cret" {
 		t.Fatalf("secret = %q", got)
+	}
+	if strings.Contains(out+stderr, "from-env-s3cret") {
+		t.Fatalf("the client secret is in the output:\n%s\n%s", out, stderr)
+	}
+}
+
+func TestKitchenDeployPrefersTheSecretFlagOverTheEnvironment(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "from-env")
+	kitchen, sc, secretFile := kitchenTestFiles(t)
+	for flag, want := range map[string][]string{
+		"from-flag":  {"--github-client-secret", "from-flag"},
+		"top-s3cret": {"--github-client-secret-file", secretFile},
+	} {
+		manager := &fakeKitchenManager{}
+		args := append(kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--no-publish"), want...)
+		if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager}, args...); err != nil {
+			t.Fatal(err)
+		}
+		if got := manager.deploys[0].Settings.GitHubClientSecret; got != flag {
+			t.Fatalf("with %v the secret is %q, want %q: what the operator typed wins over the environment", want, got, flag)
+		}
+	}
+}
+
+func TestKitchenDeployWarnsLoudlyAboutSimulatedGitHub(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secretFile := kitchenTestFiles(t)
+	const warning = "WARNING: simulated GitHub mode ENABLED for the Kitchen at kitchen.example.com."
+	_, stderr, err := executeAdminForTestWithConfigAndStderr(t, commandConfig{kitchen: &fakeKitchenManager{}},
+		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim-t0ken", "--no-publish")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, warning) || !strings.Contains(stderr, "DO NOT run this in production") {
+		t.Fatalf("stderr lacks the warning:\n%s", stderr)
+	}
+	if strings.Contains(stderr, "sim-t0ken") {
+		t.Fatalf("the simulate token is in the warning:\n%s", stderr)
+	}
+
+	_, stderr, err = executeAdminForTestWithConfigAndStderr(t, commandConfig{kitchen: &fakeKitchenManager{}},
+		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secretFile, "--no-publish")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stderr, "simulated") {
+		t.Fatalf("a deploy with a real GitHub App must not warn:\n%s", stderr)
 	}
 }
 
@@ -201,7 +251,7 @@ func TestKitchenDeployWithoutALoginSaysHowToPublish(t *testing.T) {
 	manager := &fakeKitchenManager{}
 	admin := testAdminConfig()
 	admin.AuthToken = ""
-	_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager, adminConfig: admin},
+	_, _, err := executeAdminForTestWithConfigAndStderr(t, commandConfig{kitchen: manager, adminConfig: admin},
 		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim")...)
 	if err == nil || !strings.Contains(err.Error(), "is deployed") || !strings.Contains(err.Error(), "--no-publish") {
 		t.Fatalf("err = %v", err)
@@ -245,8 +295,16 @@ func TestUpdateTargetsIncludeThisInstallsKitchen(t *testing.T) {
 	}
 }
 
+func kitchenRefs() []incusx.KitchenRef {
+	record := incusx.KitchenRecord{Project: "services", Machine: "kitchen"}
+	return []incusx.KitchenRef{
+		{Prefix: "sc2", Tenant: "acme", IncusProject: "sc2-acme-services", Record: record},
+		{Prefix: "tc2", Tenant: "acme", IncusProject: "tc2-acme-services", Record: record}, // neighbour install
+	}
+}
+
 func TestKitchenStatusShowsThisInstallsKitchen(t *testing.T) {
-	manager := &fakeKitchenManager{components: kitchenFleet()}
+	manager := &fakeKitchenManager{kitchens: kitchenRefs()}
 	out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager}, "kitchen", "status", "--prefix", "sc2")
 	if err != nil {
 		t.Fatal(err)
@@ -256,27 +314,37 @@ func TestKitchenStatusShowsThisInstallsKitchen(t *testing.T) {
 			t.Fatalf("status lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "tc2-acme-services") {
-		t.Fatalf("a neighbour install's Kitchen leaked:\n%s", out)
+	if strings.Contains(out, "tc2-acme-services") || strings.Contains(out, "SIMULATED") {
+		t.Fatalf("a neighbour install's Kitchen leaked, or a real GitHub App is shown as simulated:\n%s", out)
 	}
 
-	out, err = executeAdminForTestWithConfig(t, commandConfig{kitchen: &fakeKitchenManager{components: fleet()}}, "kitchen", "status", "--prefix", "sc2")
+	manager.simulated = true
+	out, err = executeAdminForTestWithConfig(t, commandConfig{kitchen: manager}, "kitchen", "status", "--prefix", "sc2")
+	if err != nil || !strings.Contains(out, "GitHub: SIMULATED") || !strings.Contains(out, "DO NOT run this in production") {
+		t.Fatalf("status must show simulate mode: out = %q, err = %v", out, err)
+	}
+
+	out, err = executeAdminForTestWithConfig(t, commandConfig{kitchen: &fakeKitchenManager{}}, "kitchen", "status", "--prefix", "sc2")
 	if err != nil || !strings.Contains(out, "No Kitchen is deployed") {
 		t.Fatalf("out = %q, err = %v", out, err)
 	}
 }
 
 func TestKitchenDestroyNeedsConfirmation(t *testing.T) {
-	manager := &fakeKitchenManager{components: kitchenFleet()}
+	manager := &fakeKitchenManager{kitchens: kitchenRefs()}
 	config := commandConfig{kitchen: manager, stdin: strings.NewReader("")}
 	if _, err := executeAdminForTestWithConfig(t, config, "kitchen", "destroy", "--prefix", "sc2"); err == nil || len(manager.destroyed) != 0 {
 		t.Fatalf("destroy without --yes must be refused: err = %v, destroyed = %v", err, manager.destroyed)
+	}
+	_, err := executeAdminForTestWithConfig(t, config, "kitchen", "destroy", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "sc2-acme-services/kitchen, tc2-acme-services/kitchen") || len(manager.destroyed) != 0 {
+		t.Fatalf("with two Kitchens on the remote the command must ask which: err = %v, destroyed = %v", err, manager.destroyed)
 	}
 	out, err := executeAdminForTestWithConfig(t, config, "kitchen", "destroy", "--prefix", "sc2", "--yes")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(manager.destroyed) != 1 || manager.destroyed[0] != "sc2-acme-services/kitchen" || !strings.Contains(out, "Boxes were left in place") {
+	if len(manager.destroyed) != 1 || manager.destroyed[0] != "sc2/acme" || !strings.Contains(out, "Kitchen sc2-acme-services/kitchen destroyed") || !strings.Contains(out, "Boxes were left in place") {
 		t.Fatalf("destroyed = %v, out = %q", manager.destroyed, out)
 	}
 }
