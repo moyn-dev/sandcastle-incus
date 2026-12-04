@@ -3667,3 +3667,40 @@ launch_at() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_ur
 | **20f** pull request launch | `launch_at /$ORG/kitchen/pull/8` prints `303 $K/jobs/<id>`. `sc ls --json $P` soon lists `e2e-kitchen-kitchen-pr8`. With simulated GitHub the job fails in phase 4 at `github`, as in 19d. With kitchen-mock the job ends `done`, and `sc connect -q $P/<login>-<repo>-pr<n> -- 'git -C ~/<repo> rev-parse --abbrev-ref HEAD'` prints the pull request's head branch |
 | **20g** repository launch | `launch_at /$ORG/kitchen` prints `303 $K/jobs/<id>`; `sc ls --json $P` soon lists `e2e-kitchen-kitchen`. With kitchen-mock the job ends `done`, the clone is on the default branch, and `t3 thread list` on the Box lists no thread |
 | **20h** cleanup | `sc delete $P/e2e-kitchen-kitchen-pr8 --yes` and `sc delete $P/e2e-kitchen-kitchen --yes` |
+
+## Phase 21 — Kitchen: `sc connect <target>` from a terminal (#268) ⚠️ not yet run
+
+Run after Phase 19, on the same Kitchen, with the same `K`, `ORG`, `P`.
+`R` is the Sandcastle remote `sc` uses (`sc remote list`). The runner needs no
+browser: `sc` prints the approval link and its code on stderr, and the
+simulated sign-in approves it by the code. Feature coverage without an
+install: `go test ./internal/cli -run 'ConnectTarget|LaunchTarget|KitchenSignOut|ConnectWithAMachine'`,
+`go test ./internal/authapp -run TenantsAPI`, and `mise run kitchen:test`
+(`tests/cli.rs`).
+
+With simulated GitHub the Box gets a simulated token and its launch fails in
+phase 4, as in 19d; steps 21c to 21f then check the failure message instead
+of a shell on the Box. With kitchen-mock the launch ends `done`.
+
+```bash
+approve() {  # $1: the file sc writes its stderr to; approves the code it shows
+  until code=$(grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}' "$1" | tail -1); [ -n "$code" ]; do sleep 1; done
+  curl -sS -o /dev/null -w '%{http_code}\n' -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-kitchen \
+    -d read="$ORG/kitchen" -d issues="$ORG/kitchen#7" -d cli_code="$code" "$K/auth/simulate"
+}
+token_file=~/.config/sandcastle/$R/kitchen-token.json
+```
+
+| Step | PASS criteria |
+|---|---|
+| **21a** the Auth App names the Kitchen | `curl -sS -H "Authorization: Bearer <auth_token from ~/.config/sandcastle/config.yml>" https://<auth hostname>/api/tenants` has `"kitchen":{"url":"$K","member":true}`. On an install without a Kitchen (before Phase 18) the answer has no `"kitchen"`, and `sc c $ORG/kitchen#7` exits 1 with `this install has no Kitchen` |
+| **21b** machine names unchanged | `sc c -q <a machine of the tenant> -- echo ok` prints `ok`, as before Phase 18. `sc c web/x` and `sc c 7` are Launch Targets; `sc c web` is not |
+| **21c** first run signs in | `sc c -q $ORG/kitchen#7 -- 'git -C ~/kitchen rev-parse --abbrev-ref HEAD' 2>err &`, then `approve err` prints `302` or `303`. `err` soon holds `Signed in to the Kitchen as e2e-kitchen.` and `Launching Box e2e-kitchen-kitchen-7.`, then the phases as `== N. name` lines. `stat -c %a $token_file` prints `600` |
+| **21d** launch and connect | With kitchen-mock: the job ends `done` and the command prints `issues/7`. With simulated GitHub: it exits 1 with `the launch of Box e2e-kitchen-kitchen-7 failed` and `$K/jobs/<id>` |
+| **21e** a second run connects at once | With kitchen-mock: the same command again prints `issues/7`, and its stderr has no `Sign in` and no `Launching` |
+| **21f** a new Box asks for GitHub access again | `sc c -q $ORG/kitchen -- true 2>err2 &` prints `needs your GitHub access once more` and a new code; `approve err2`. The launch starts with the same token: `$token_file` is unchanged |
+| **21g** a non-member is told why | As a Sandcastle user without Tenant Access to the Kitchen's Shared Tenant: `sc c $ORG/kitchen#7` exits 1, its message names Tenant Access and `$K/go?url=`, and it prints no approval link |
+| **21h** sign-out revokes | `old=$(jq -r .token $token_file); sc kitchen sign-out` prints `Signed out of the Kitchen at $K`; the file is gone; `curl -sS -o /dev/null -w '%{http_code}' -H "Accept: application/json" -H "Authorization: Bearer $old" -X POST -d '{"target":"x/y"}' $K/api/cli/launches` prints `401` |
+| **21i** a bare number in a clone | In a clone whose `origin` is `<GITHUB_URL>/$ORG/kitchen`, `sc c -q 7 -- true` asks the Kitchen for `$ORG/kitchen#7` (with kitchen-mock: connects at once after 21e) |
+| **21j** typed code, not a link | `curl -sS -X POST -H 'Accept: application/json' -d '{"name":"x"}' -H 'Content-Type: application/json' $K/api/cli/sign-ins` answers `"url":"$K/cli"` with no code in it. Signed in in a browser, `$K/cli` asks for the code; a wrong one is answered with the form again |
+| **21k** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes`, `sc delete $P/e2e-kitchen-kitchen --yes` |

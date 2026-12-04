@@ -244,6 +244,22 @@
   </div>
 
   <div class="step">
+    <h3>Launch and connect from a terminal (<code>sc connect &lt;target&gt;</code>) <span class="badge badge-user">user</span></h3>
+    <p><code>sc connect</code> (and <code>sc c</code>) takes a Launch Target in place of a machine. It asks the install's Kitchen for your Box, launches it when it does not exist, shows the launch phase by phase on stderr, and connects to it. A second run for the same target connects at once.</p>
+    <pre><code><span class="cmd">sc c https://github.com/acme/web/issues/12</span>
+<span class="cmd">sc c acme/web#12</span>        <span class="comment"># an issue, or a pull request</span>
+<span class="cmd">sc c acme/web</span>           <span class="comment"># the repository, on its default branch</span>
+<span class="cmd">cd ~/src/web &amp;&amp; sc c 12</span>  <span class="comment"># #12 of the clone's origin</span>
+<span class="cmd">sc c acme/web#12 -- git status</span></code></pre>
+    <p><strong>Which arguments are Launch Targets.</strong> An argument is a Launch Target only when it cannot be a machine reference: it is a URL, it holds a <code>/</code> or a <code>#</code>, or it is a number. A machine name starts with a letter and holds neither, so <code>sc connect &lt;machine&gt;</code> behaves exactly as before, on an install with a Kitchen or without one. A Sandcastle Path (starting with <code>/</code>, <code>./</code>, <code>../</code> or <code>~</code>) stays a path. A bare number needs a clone: sc reads <code>owner/repo</code> from the remote <code>origin</code> (any of git's URL forms) and sends <code>owner/repo#&lt;n&gt;</code>. Everything else is sent as typed, and the Kitchen parses it as it parses a pasted link.</p>
+    <p><strong>Where the Kitchen is.</strong> sc asks the Auth App, which reports the install's published Kitchen in <code>GET /api/tenants</code> (field <code>kitchen</code>: its URL and whether you are a member of the Shared Tenant it launches into). An install without a Kitchen reports nothing, and a Launch Target then gets a message that says so.</p>
+    <p><strong>Signing in.</strong> The first run prints the Kitchen's <code>/cli</code> page and a code, and opens the browser. Enter the code there and approve, and sc gets a Kitchen token of its own. The code is never part of the link, so a link someone else sends you cannot sign their sc in as you. A token unused for 30 days stops working. It keeps it in <code>~/.config/sandcastle/&lt;remote&gt;/kitchen-token.json</code> (mode 0600), with the Kitchen's address, so it never goes to another Kitchen. <code>sc kitchen sign-out</code> revokes it at the Kitchen and deletes the file.</p>
+    <p><strong>A new Box needs your GitHub access once more.</strong> Each Box holds its own GitHub grant, and GitHub accepts a refresh token only once. So when a launch needs a grant and the Kitchen holds none for your token, sc opens the same approval again; GitHub does not ask when the App is already authorized. The approval gives the Kitchen one grant for at most an hour, and the next launch hands it to the Box. Connecting to a Box that exists needs no grant. A Box that is being deleted is refused with a message; run the command again when the delete has ended.</p>
+    <p><strong>Not a member of the Shared Tenant.</strong> sc connects with your own Sandcastle access, so it needs Tenant Access to the Shared Tenant that holds the Launch Project. Without it, sc says so before signing in or launching, and gives the Kitchen's web address for the target, where the Box works in the browser.</p>
+    <p><strong>Headless.</strong> With the Kitchen's simulated GitHub, <code>POST /auth/simulate</code> with the field <code>cli_code=&lt;code&gt;</code> approves the CLI sign-in that shows that code, without a browser. sc prints the link and the code on stderr either way; where no browser opens, nothing else changes.</p>
+  </div>
+
+  <div class="step">
     <h3>Install the user CLI</h3>
     <p><strong>From a release (Linux and macOS).</strong> The install script picks the right <code>sandcastle-&lt;os&gt;-&lt;arch&gt;.tar.gz</code> for your machine, verifies its SHA-256 against the release's <code>checksums.txt</code>, and installs the binary as <code>sandcastle</code> in <code>~/.local/bin</code> with an <code>sc</code> symlink beside it:</p>
     <pre><code><span class="cmd">curl -fsSL https://raw.githubusercontent.com/moyn-dev/sandcastle-incus/main/install.sh | bash</span>

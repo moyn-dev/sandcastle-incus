@@ -995,6 +995,7 @@ type authTestTenant struct {
 	Suffix   string
 	Projects []string // extra app-project short names beyond "default"
 	Members  []string // Tenant Members of a Shared Tenant (meta.KeyV2Members)
+	Kitchen  string   // the meta.KeyV2Kitchen record, as JSON
 }
 
 // v2TenantProjectsForAuthTest builds the v2 Incus projects backing one or more
@@ -1023,6 +1024,9 @@ func v2TenantProjectsForAuthTest(tenants ...authTestTenant) []tenant.IncusProjec
 		}
 		if len(tt.Members) > 0 {
 			infraConfig[meta.KeyV2Members] = meta.FormatMembers(tt.Members)
+		}
+		if tt.Kitchen != "" {
+			infraConfig[meta.KeyV2Kitchen] = tt.Kitchen
 		}
 		projects = append(projects, tenant.IncusProject{Name: infraName, Config: infraConfig})
 		for _, short := range append([]string{naming.DefaultProjectName}, tt.Projects...) {
