@@ -273,8 +273,12 @@ async fn bob() -> laravel::Result<User> {
 }
 
 async fn deleting(user: &User, machine: &str, repo: &str) -> laravel::Result<()> {
+    busy(JobKind::Delete, user, machine, repo).await
+}
+
+async fn busy(kind: JobKind, user: &User, machine: &str, repo: &str) -> laravel::Result<()> {
     create!(Job {
-        kind: JobKind::Delete,
+        kind: kind,
         machine: machine,
         user_id: user.id,
         owner: "moyn-dev",
@@ -341,6 +345,23 @@ async fn a_box_being_deleted_is_not_answered_as_launching(app: Application) -> l
         .await
         .assert_status(202)
         .assert_json(json!({ "state": "launching", "kind": "launch", "machine": "bob-kitchen-pr8" }));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_being_stopped_is_not_answered_as_launching(app: Application) -> laravel::Result<()> {
+    let (processes, _) = sc();
+    let token = cli_token(&app, "bob").await;
+    busy(JobKind::Stop, &bob().await?, "bob-kitchen-7", "kitchen").await?;
+
+    launch(&app, &token, "kitchen#7")
+        .await
+        .assert_status(409)
+        .assert_exact_json(json!({
+            "error": "Box bob-kitchen-7 is being stopped. Try again when it has stopped.",
+        }));
+    assert_eq!(creates(&processes), 0);
 
     Ok(())
 }

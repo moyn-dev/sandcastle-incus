@@ -53,6 +53,10 @@ pub async fn store(
             StatusCode::CONFLICT,
             &format!("Box {name} is being deleted. Try again when it is gone."),
         ),
+        CliLaunch::BeingStopped { name } => error(
+            StatusCode::CONFLICT,
+            &format!("Box {name} is being stopped. Try again when it has stopped."),
+        ),
         CliLaunch::NeedsGitHub => (
             StatusCode::PRECONDITION_REQUIRED,
             Json(json!({ "error": "github_token_needed" })),

@@ -249,6 +249,10 @@ pub enum CliLaunch {
     BeingDeleted {
         name: BoxName,
     },
+    /// The Box has an unfinished stop job.
+    BeingStopped {
+        name: BoxName,
+    },
     /// The token has no grant, or GitHub no longer accepts it: the person signs in again.
     NeedsGitHub,
     Refused(Refusal),
@@ -302,6 +306,7 @@ fn under_way(job: &Job, name: BoxName, target: LaunchTarget) -> CliLaunch {
             target,
         },
         JobKind::Delete => CliLaunch::BeingDeleted { name },
+        JobKind::Stop => CliLaunch::BeingStopped { name },
     }
 }
 
