@@ -211,6 +211,7 @@ sc-adm kitchen deploy --tenant kitchen --hostname kitchen.example.com \
   --github-client-id Iv1.abc --github-client-secret-file ~/.kitchen-secret
 sc-adm kitchen deploy ... --simulate-github-token SECRET --kitchen-binary bin/kitchen   # dev / e2e, no GitHub App
 sc-adm kitchen deploy ... --no-publish     # no Machine Tunnel for the hostname
+sc-adm kitchen deploy ... --launch-domain boxes.example.com   # Boxes get https://<box>.boxes.example.com (needs a Public DNS Zone + sc login)
 sc-adm kitchen status                      # units, /healthz, hostname, credential scope
 sc-adm kitchen destroy --yes               # Machine + credential; Launch Project and Boxes stay
 ```

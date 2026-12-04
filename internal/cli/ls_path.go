@@ -38,6 +38,9 @@ type pathEntry struct {
 	// script need not count positions in Fields.
 	State     string `json:"state,omitempty"`
 	PrivateIP string `json:"privateIP,omitempty"`
+	// PublicHostnames is a machine's set of Machine Public Hostnames, as
+	// the project listing's field of the same name has it.
+	PublicHostnames []string `json:"publicHostnames,omitempty"`
 }
 
 // pathListing is one directory's listing.
@@ -286,7 +289,7 @@ func machineEntriesOf(machines []meta.Machine) []pathEntry {
 	entries := []pathEntry{}
 	for _, m := range machines {
 		state := machineState(m)
-		entries = append(entries, pathEntry{Name: m.Name, Kind: "machine", Fields: []string{m.Name, m.Type, state, m.PrivateIP, formatListCreatedAt(m.CreatedAt), displayValue(m.RenderedVersion)}, State: state, PrivateIP: m.PrivateIP})
+		entries = append(entries, pathEntry{Name: m.Name, Kind: "machine", Fields: []string{m.Name, m.Type, state, m.PrivateIP, formatListCreatedAt(m.CreatedAt), displayValue(m.RenderedVersion)}, State: state, PrivateIP: m.PrivateIP, PublicHostnames: m.PublicNames()})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return entries
