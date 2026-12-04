@@ -8287,3 +8287,25 @@ Decisions made while merging, none of them in a slice's issue.
 - **One redaction table.** `brain::redact` calls `actions::redact::redact`. The brain's former two patterns are a subset of that table and used the same replacement words, so no brain test changed. `Settings::scrub` still removes the Kitchen's own three secrets by value first.
 - **One rule for who sees a Box** (the coordinator's decision): the launcher always sees and reaches their own Box; anyone else needs live read access; a GitHub error is never an allow. `actions::boxes::decide` holds it, and `BoxPolicy::view`, `boxes::access` and `visibility::Viewer` call it. Alternative: add the launcher rule to `BoxPolicy::view` alone, which would leave three copies to drift again. The terminal and the sessions still read the GitHub token from the session before they ask, so a launcher without a token makes the silent trip through GitHub; the sessions' 60 seconds of remembered access are unchanged.
 - **A Cleanup run asks the Kitchen's own GitHub App first.** `github::service_token()` is gone: an installation token is per repository, so a function without a repository could not return one. The run's target lookup calls `github_app::target_status`, and falls back to the starting admin's token, then to not known. Alternative: keep `service_token(repository)` returning the App's token as a `Token`; `InstallationToken` is deliberately not a person's `Token`, and `target_status` already reads the state with it.
+
+## 2026-12-04: kitchen-mock, the Kitchen e2e's GitHub, model and brain
+
+- **One stdlib-only program, `cmd/kitchen-mock` over `internal/e2e/kitchenmock`.** It builds static for a VM and
+  stays out of the release, which builds `./cmd/sandcastle` only. Alternative: a mode of the fat binary.
+  Rejected: test fakes do not belong in what operators install.
+- **TLS and plain HTTP share one port, chosen by the connection's first byte.** `gh` speaks only HTTPS to a host
+  that is not github.com, so Boxes need TLS and a CA. The Kitchen, the model and the brain can stay on `http://`
+  and need no CA; Claude Code is Node and ignores the system store.
+- **The mock must listen on 443 under a plain hostname.** `gh` matches a clone's remote to `GH_HOST` by hostname
+  without port; on another port `gh pr view` in a clone fails. The tests therefore re-run themselves in
+  `unshare -rn` to bind 443 and skip the `gh` tests where that is not allowed.
+- **GraphQL is parsed and projected, not canned.** `gh` 2.106 sends named fragments, and its strict decoder
+  rejects fields it did not ask for. Unknown fields are null.
+- **A refresh ends the old access and refresh tokens at once,** as `images/box/github-token.sh` expects of GitHub.
+- **Box override, documented, not made:** `bin/gh` exports `GH_ENTERPRISE_TOKEN` (gh ignores `GH_TOKEN` for a
+  non-github.com host; observed) and `box.sh` adds `$GH_HOST` to the credential helper hosts. The lines are in
+  `internal/e2e/kitchenmock/README.md`. The Box and Kitchen owners make them.
+- **Not served:** OpenAI `/v1/responses` for Codex. The brief named the Anthropic endpoint, and Codex is not on
+  this laptop to prove a shape against.
+- **`docs/e2e-sc2.md` is left to the e2e owner,** who writes the phase that starts the mock. The mock's contract
+  is its README.

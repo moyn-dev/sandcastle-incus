@@ -1,0 +1,312 @@
+package kitchenmock
+
+import (
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// api answers GitHub's REST API. path has no /api/v3 prefix.
+func (m *Mock) api(w http.ResponseWriter, r *http.Request, info *requestInfo, path string) {
+	seg := strings.Split(strings.Trim(path, "/"), "/")
+	is := func(method string, pattern ...string) bool {
+		if r.Method != method && !(method == http.MethodGet && r.Method == http.MethodHead) {
+			return false
+		}
+		if len(seg) != len(pattern) {
+			return false
+		}
+		for i, p := range pattern {
+			if p != "*" && p != seg[i] {
+				return false
+			}
+		}
+		return true
+	}
+
+	// The GitHub App's own endpoints authenticate with a JWT or nothing.
+	switch {
+	case is(http.MethodPost, "app-manifests", "*", "conversions"):
+		m.manifestConversion(w, r, info, seg[1])
+		return
+	case len(seg) >= 1 && seg[0] == "app":
+		m.appAPI(w, r, info, seg[1:])
+		return
+	}
+
+	p, err := m.principalOf(r)
+	info.who = p.name()
+	if err != nil {
+		apiError(w, http.StatusUnauthorized, "Bad credentials")
+		return
+	}
+	requireUser := func() bool {
+		if p == nil || p.user == nil {
+			apiError(w, http.StatusUnauthorized, "Requires authentication")
+			return false
+		}
+		return true
+	}
+	base := baseURL(r)
+
+	switch {
+	case is(http.MethodGet, ""):
+		writeJSON(w, http.StatusOK, map[string]string{"current_user_url": base + "/api/v3/user"})
+	case is(http.MethodGet, "meta"):
+		writeJSON(w, http.StatusOK, map[string]any{"verifiable_password_authentication": false, "installed_version": "3.15.0"})
+	case is(http.MethodGet, "user"):
+		if requireUser() {
+			m.mu.Lock()
+			body := userJSON(p.user, base, true)
+			m.mu.Unlock()
+			writeJSON(w, http.StatusOK, body)
+		}
+	case is(http.MethodGet, "user", "emails"):
+		if requireUser() {
+			writeJSON(w, http.StatusOK, []map[string]any{{"email": p.user.Email, "primary": true, "verified": true, "visibility": "private"}})
+		}
+	case is(http.MethodGet, "users", "*"):
+		m.mu.Lock()
+		u := m.users[strings.ToLower(seg[1])]
+		m.mu.Unlock()
+		if u == nil {
+			apiError(w, http.StatusNotFound, "Not Found")
+			return
+		}
+		writeJSON(w, http.StatusOK, userJSON(u, base, false))
+	case is(http.MethodGet, "user", "memberships", "orgs", "*"):
+		if !requireUser() {
+			return
+		}
+		m.mu.Lock()
+		member := strings.EqualFold(seg[3], m.seed.Organization) && m.users[strings.ToLower(p.user.Login)].Member
+		org := m.seed.Organization
+		m.mu.Unlock()
+		if !member {
+			apiError(w, http.StatusNotFound, "Not Found")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"state": "active", "role": "member", "url": base + "/api/v3/orgs/" + org + "/memberships/" + p.user.Login,
+			"organization": map[string]any{"login": org, "id": 1, "type": "Organization"},
+			"user":         map[string]any{"login": p.user.Login, "id": p.user.ID},
+		})
+	case is(http.MethodGet, "orgs", "*", "members", "*"):
+		m.mu.Lock()
+		u := m.users[strings.ToLower(seg[3])]
+		member := u != nil && u.Member && strings.EqualFold(seg[1], m.seed.Organization)
+		m.mu.Unlock()
+		if member {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	case is(http.MethodGet, "installation", "repositories"):
+		m.installationRepositories(w, r, p, base)
+	case len(seg) >= 3 && seg[0] == "repos":
+		m.repoAPI(w, r, info, p, base, seg[1], seg[2], seg[3:], is)
+	default:
+		info.detail = "not served"
+		apiError(w, http.StatusNotFound, "Not Found")
+	}
+}
+
+func (m *Mock) repoAPI(w http.ResponseWriter, r *http.Request, info *requestInfo, p *principal, base, owner, name string, rest []string, is func(string, ...string) bool) {
+	m.mu.Lock()
+	repo := m.repos[strings.ToLower(owner+"/"+name)]
+	var perm Permission
+	if repo != nil {
+		perm = m.permission(p, repo)
+	}
+	m.mu.Unlock()
+	if repo == nil || perm < PermRead {
+		apiError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	rel := func(pattern ...string) bool { return is(r.Method, append([]string{"repos", "*", "*"}, pattern...)...) }
+	sub := strings.Join(rest, "/")
+	switch {
+	case r.Method == http.MethodGet && len(rest) == 0:
+		writeJSON(w, http.StatusOK, m.repoJSON(repo, perm, base))
+	case r.Method == http.MethodGet && rel("issues", "*"):
+		m.issueAPI(w, repo, base, rest[1], false)
+	case r.Method == http.MethodGet && rel("pulls", "*"):
+		m.issueAPI(w, repo, base, rest[1], true)
+	case r.Method == http.MethodPatch && rel("issues", "*"):
+		if perm < PermWrite {
+			apiError(w, http.StatusForbidden, "Must have push access to update this issue.")
+			return
+		}
+		form := readForm(r)
+		n, _ := strconv.Atoi(rest[1])
+		m.mu.Lock()
+		issue := repo.Issues[n]
+		if issue != nil && (form["state"] == "open" || form["state"] == "closed") {
+			issue.State = form["state"]
+		}
+		m.mu.Unlock()
+		m.issueAPI(w, repo, base, rest[1], false)
+	case r.Method == http.MethodGet && len(rest) >= 1 && rest[0] == "contents":
+		m.contents(w, r, repo, base, strings.TrimPrefix(sub, "contents"))
+	case r.Method == http.MethodGet && rel("branches", "*"):
+		sha := m.branchSHA(repo, rest[1])
+		if sha == "" {
+			apiError(w, http.StatusNotFound, "Branch not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"name": rest[1], "commit": map[string]any{"sha": sha}, "protected": false})
+	case r.Method == http.MethodGet && len(rest) >= 3 && rest[0] == "git" && rest[1] == "ref":
+		branch := strings.TrimPrefix(strings.Join(rest[2:], "/"), "heads/")
+		sha := m.branchSHA(repo, branch)
+		if sha == "" {
+			apiError(w, http.StatusNotFound, "Not Found")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"sha": sha, "type": "commit"}})
+	default:
+		info.detail = "not served"
+		apiError(w, http.StatusNotFound, "Not Found")
+	}
+}
+
+func (m *Mock) contents(w http.ResponseWriter, r *http.Request, repo *Repo, base, path string) {
+	path = strings.Trim(path, "/")
+	ref := r.URL.Query().Get("ref")
+	data, sha, ok := m.fileAt(repo, ref, path)
+	if !ok {
+		apiError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	if strings.Contains(r.Header.Get("Accept"), "raw") {
+		w.Header().Set("Content-Type", "application/vnd.github.raw; charset=utf-8")
+		_, _ = w.Write(data)
+		return
+	}
+	name := path[strings.LastIndex(path, "/")+1:]
+	writeJSON(w, http.StatusOK, map[string]any{
+		"type": "file", "encoding": "base64", "size": len(data), "name": name, "path": path, "sha": sha,
+		"content":      base64.StdEncoding.EncodeToString(data),
+		"url":          fmt.Sprintf("%s/api/v3/repos/%s/contents/%s", base, repo.FullName(), path),
+		"html_url":     fmt.Sprintf("%s/%s/blob/%s/%s", base, repo.FullName(), ref, path),
+		"download_url": nil,
+	})
+}
+
+func (m *Mock) issueAPI(w http.ResponseWriter, repo *Repo, base, number string, pull bool) {
+	n, _ := strconv.Atoi(number)
+	m.mu.Lock()
+	issue := repo.Issues[n]
+	var copied Issue
+	if issue != nil {
+		copied = *issue
+	}
+	m.mu.Unlock()
+	if issue == nil || (pull && copied.Pull == nil) {
+		apiError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	if pull {
+		writeJSON(w, http.StatusOK, m.pullJSON(repo, &copied, base))
+		return
+	}
+	writeJSON(w, http.StatusOK, m.issueJSON(repo, &copied, base))
+}
+
+func (m *Mock) installationRepositories(w http.ResponseWriter, r *http.Request, p *principal, base string) {
+	if p == nil || p.installation == nil {
+		apiError(w, http.StatusForbidden, "This endpoint requires an installation token.")
+		return
+	}
+	m.mu.Lock()
+	var repos []any
+	for _, repo := range m.sortedRepos() {
+		if perm := m.permission(p, repo); perm >= PermRead {
+			repos = append(repos, m.repoJSON(repo, perm, base))
+		}
+	}
+	m.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"total_count": len(repos), "repositories": repos})
+}
+
+func userJSON(u *User, base string, private bool) map[string]any {
+	out := map[string]any{
+		"login": u.Login, "id": u.ID, "node_id": fmt.Sprintf("U_%d", u.ID), "type": "User", "site_admin": false,
+		"name": u.Name, "avatar_url": base + "/avatars/" + u.Login, "html_url": base + "/" + u.Login,
+		"url": base + "/api/v3/users/" + u.Login,
+	}
+	if private {
+		out["email"] = u.Email
+	}
+	return out
+}
+
+func (m *Mock) repoJSON(repo *Repo, perm Permission, base string) map[string]any {
+	visibility := "public"
+	if repo.Private {
+		visibility = "private"
+	}
+	return map[string]any{
+		"id": repo.ID, "node_id": fmt.Sprintf("R_%d", repo.ID), "name": repo.Name, "full_name": repo.FullName(),
+		"owner":   map[string]any{"login": repo.Owner, "id": 1, "type": "Organization"},
+		"private": repo.Private, "visibility": visibility, "fork": false, "archived": false, "disabled": false,
+		"default_branch": repo.DefaultBranch,
+		"html_url":       base + "/" + repo.FullName(),
+		"clone_url":      base + "/" + repo.FullName() + ".git",
+		"url":            base + "/api/v3/repos/" + repo.FullName(),
+		"permissions": map[string]bool{
+			"admin": perm >= PermAdmin, "maintain": perm >= PermAdmin, "push": perm >= PermWrite,
+			"triage": perm >= PermWrite, "pull": perm >= PermRead,
+		},
+	}
+}
+
+func (m *Mock) issueJSON(repo *Repo, issue *Issue, base string) map[string]any {
+	out := map[string]any{
+		"id": issue.ID, "node_id": fmt.Sprintf("I_%d", issue.ID), "number": issue.Number,
+		"title": issue.Title, "body": issue.Body, "state": issue.State, "locked": false,
+		"user":     map[string]any{"login": issue.Author},
+		"labels":   []any{},
+		"html_url": fmt.Sprintf("%s/%s/issues/%d", base, repo.FullName(), issue.Number),
+		"url":      fmt.Sprintf("%s/api/v3/repos/%s/issues/%d", base, repo.FullName(), issue.Number),
+	}
+	if issue.State == "closed" {
+		out["state_reason"] = "completed"
+	}
+	if issue.Pull != nil {
+		out["html_url"] = fmt.Sprintf("%s/%s/pull/%d", base, repo.FullName(), issue.Number)
+		out["pull_request"] = map[string]any{
+			"url":      fmt.Sprintf("%s/api/v3/repos/%s/pulls/%d", base, repo.FullName(), issue.Number),
+			"html_url": fmt.Sprintf("%s/%s/pull/%d", base, repo.FullName(), issue.Number),
+		}
+	}
+	return out
+}
+
+func (m *Mock) pullJSON(repo *Repo, issue *Issue, base string) map[string]any {
+	out := m.issueJSON(repo, issue, base)
+	headRepo := repo.FullName()
+	if issue.Pull.HeadRepository != "" {
+		headRepo = issue.Pull.HeadRepository
+	}
+	baseRef := issue.Pull.Base
+	if baseRef == "" {
+		baseRef = repo.DefaultBranch
+	}
+	side := func(ref, full string) map[string]any {
+		owner, name, _ := strings.Cut(full, "/")
+		return map[string]any{
+			"ref": ref, "label": owner + ":" + ref, "sha": m.branchSHA(repo, ref),
+			"repo": map[string]any{"full_name": full, "name": name, "owner": map[string]any{"login": owner}, "clone_url": base + "/" + full + ".git"},
+		}
+	}
+	out["head"] = side(issue.Pull.Head, headRepo)
+	out["base"] = side(baseRef, repo.FullName())
+	out["merged"] = false
+	out["draft"] = false
+	delete(out, "pull_request")
+	return out
+}
