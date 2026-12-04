@@ -1,4 +1,5 @@
 pub mod box_github_token;
+pub mod box_sessions;
 pub mod github_sign_in;
 pub mod healthz;
 pub mod home;

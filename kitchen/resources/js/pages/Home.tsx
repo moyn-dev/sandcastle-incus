@@ -65,6 +65,15 @@ function TerminalLink({ machine }: { machine: string }) {
     );
 }
 
+/** The Claude Code sessions of a running Box. */
+function SessionsLink({ machine }: { machine: string }) {
+    return (
+        <Link href={`/boxes/${machine}/sessions`} className="ml-2 text-sm">
+            Sessions
+        </Link>
+    );
+}
+
 function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; org: string | null }) {
     return (
         <section>
@@ -98,6 +107,7 @@ function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; o
                                 <td>
                                     {STATE_WORDS[box.state]}
                                     {box.state === 'running' && <TerminalLink machine={box.machine} />}
+                                    {box.state === 'running' && <SessionsLink machine={box.machine} />}
                                 </td>
                                 <td>
                                     {box.job ? (
