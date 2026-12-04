@@ -19,6 +19,7 @@ interface Props {
     archives: ArchiveSummary[];
     /** Set when Sandcastle did not answer, so the states are unknown. */
     sandcastle_error: string | null;
+    github_error: string | null;
     /** Whether herdr links are on. */
     herdr: boolean;
 }
@@ -140,7 +141,7 @@ function BoxTable({ boxes }: { boxes: ListedBox[] }) {
     );
 }
 
-export default function Index({ view, boxes, archives, sandcastle_error, herdr }: Props) {
+export default function Index({ view, boxes, archives, sandcastle_error, github_error, herdr }: Props) {
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
 
     return (
@@ -159,6 +160,7 @@ export default function Index({ view, boxes, archives, sandcastle_error, herdr }
                 ))}
             </nav>
             {sandcastle_error && <p role="alert">{sandcastle_error}</p>}
+            {github_error && <p role="alert">{github_error}</p>}
             {view === 'deleted' ? (
                 <DeletedArchives archives={archives} />
             ) : boxes.length === 0 ? (

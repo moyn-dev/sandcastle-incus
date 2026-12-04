@@ -594,3 +594,80 @@ async fn the_toast_stops_following_a_job_its_worker_lost(app: Application) -> la
 
     Ok(())
 }
+
+/// A Kitchen with a real GitHub client, and a GitHub that signs alice in and then fails every
+/// question about a repository.
+fn live_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://kitchen.example.dev"),
+            ("GITHUB_CLIENT_ID", "Iv23-kitchen"),
+            ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+        ])
+        .create()
+}
+
+async fn alice_through_github(app: &Application) -> TestResponse {
+    let start = app.get("/auth/github/redirect").await;
+    let location = start.header("location").expect("a redirect to GitHub").to_owned();
+    let state = location
+        .split(['?', '&'])
+        .find_map(|pair| pair.strip_prefix("state="))
+        .expect("a state");
+
+    app.get(format!("/auth/github/callback?code=c&state={state}"))
+        .with_cookies_from(&start)
+        .await
+}
+
+#[laravel::test(app = live_app)]
+async fn a_github_that_fails_hides_other_peoples_rows_says_so_and_never_allows(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = sc_listing(&["alice-kitchen-7"]);
+    let _http = client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with(
+            "api.github.com/user/memberships/orgs/moyn-dev",
+            json!({ "state": "active" }),
+        )
+        .with("api.github.com/user/emails", 404)
+        .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
+        .with("api.github.com/repos/*", 502)
+        .prevent_stray_requests();
+    let alice = alice_through_github(&app).await;
+    let bob = User::factory().create().await?;
+    let mine = launched("alice", "kitchen", 7).await?;
+    launched(&bob.login, "kitchen", 9).await?;
+    const SAID: &str = "GitHub did not answer, so what other people launched in some repositories is not shown.";
+
+    let others = app.get("/boxes?view=others").with_cookies_from(&alice).await;
+    assert!(machines_of(&others).is_empty());
+    others
+        .assert_inertia()
+        .component("Boxes/Index")
+        .equals("github_error", SAID)
+        .etc();
+
+    app.get("/jobs")
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .component("Jobs/Index")
+        .has_count("past", 1)
+        .equals("past.0.id", mine.id)
+        .equals("github_error", SAID)
+        .etc();
+
+    let own = app.get("/boxes").with_cookies_from(&alice).await;
+    assert_eq!(machines_of(&own), ["alice-kitchen-7"]);
+    own.assert_inertia().equals("github_error", Value::Null).etc();
+
+    Ok(())
+}

@@ -75,6 +75,7 @@ pub async fn index(
             boxes => boxes,
             archives => deleted,
             sandcastle_error => sandcastle_error,
+            github_error => viewer.github_error(),
             herdr => herdr.links,
         },
     ))
@@ -94,7 +95,7 @@ async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Re
         .await?;
     let mut seen = Vec::new();
     for record in records {
-        if viewer.sees(record.user_id, &record.target()?.repository).await? {
+        if viewer.lists(record.user_id, &record.target()?.repository).await? {
             seen.push(record);
         }
     }

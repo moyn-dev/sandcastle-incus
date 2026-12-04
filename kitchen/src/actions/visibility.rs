@@ -17,6 +17,7 @@ pub struct Viewer<'a> {
     pub user: &'a User,
     token: Option<Token>,
     readable: HashMap<String, bool>,
+    unanswered: Vec<String>,
 }
 
 impl<'a> Viewer<'a> {
@@ -26,7 +27,32 @@ impl<'a> Viewer<'a> {
             user,
             token: None,
             readable: HashMap::new(),
+            unanswered: Vec::new(),
         }
+    }
+
+    /// [`Self::sees`] for a row of a list. A GitHub that fails to answer hides the row, and
+    /// [`Self::github_error`] says so, where `sees` would fail the whole page. The repository is
+    /// not asked about again in this request. A missing token is still [`GitHubTokenNeeded`], and
+    /// an error is never an allow.
+    pub async fn lists(&mut self, launcher: u64, repository: &Repository) -> laravel::Result<bool> {
+        let key = repository.to_string().to_ascii_lowercase();
+        if launcher != self.user.id && self.unanswered.contains(&key) {
+            return Ok(false);
+        }
+        match self.sees(launcher, repository).await {
+            Err(error) if !error.is::<GitHubTokenNeeded>() => {
+                self.unanswered.push(key);
+                Ok(false)
+            }
+            answer => answer,
+        }
+    }
+
+    /// The line a list shows when [`Self::lists`] hid rows because GitHub failed to answer.
+    pub fn github_error(&self) -> Option<&'static str> {
+        (!self.unanswered.is_empty())
+            .then_some("GitHub did not answer, so what other people launched in some repositories is not shown.")
     }
 
     /// Whether the person sees what `launcher` launched or started in `repository`.

@@ -9,6 +9,7 @@ import type { ListedJob } from '@/types/lists';
 interface Props {
     running: ListedJob[];
     past: ListedJob[];
+    github_error: string | null;
 }
 
 const KIND_WORDS: Record<string, string> = { launch: 'Launch', delete: 'Delete', stop: 'Stop' };
@@ -62,8 +63,8 @@ function JobTable({ jobs }: { jobs: ListedJob[] }) {
     );
 }
 
-export default function Index({ running, past }: Props) {
-    const { start, stop } = usePoll(10000, { only: ['running', 'past'] }, { autoStart: false });
+export default function Index({ running, past, github_error }: Props) {
+    const { start, stop } = usePoll(10000, { only: ['running', 'past', 'github_error'] }, { autoStart: false });
     const anyRunning = running.length > 0;
 
     useEffect(() => {
@@ -77,6 +78,7 @@ export default function Index({ running, past }: Props) {
     return (
         <AppLayout>
             <h1>Jobs</h1>
+            {github_error && <p role="alert">{github_error}</p>}
             <h2>Running</h2>
             {anyRunning ? <JobTable jobs={running} /> : <p className="text-muted">Nothing is running.</p>}
             <h2>Past</h2>

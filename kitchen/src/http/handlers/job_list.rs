@@ -17,7 +17,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
     let jobs = Job::query().order_by(Job::id.desc()).limit(NEWEST).get().await?;
     let mut seen = Vec::new();
     for job in jobs {
-        if viewer.sees(job.user_id, &job.repository()?).await? {
+        if viewer.lists(job.user_id, &job.repository()?).await? {
             seen.push(job);
         }
     }
@@ -44,6 +44,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -
         props! {
             running => running.into_iter().map(row).collect::<Vec<_>>(),
             past => past.into_iter().map(row).collect::<Vec<_>>(),
+            github_error => viewer.github_error(),
         },
     ))
 }
