@@ -4,10 +4,12 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+use crate::actions::archives;
 use crate::actions::github;
 use crate::actions::sc;
 use crate::actions::visibility::Viewer;
 use crate::config::herdr::Herdr;
+use crate::http::handlers::archives::summary;
 use crate::http::handlers::home;
 use crate::http::handlers::launch::{job_summary, target_props};
 use crate::models::{BoxRecord, Job, User};
@@ -56,16 +58,22 @@ pub async fn index(
 
     let (boxes, sandcastle_error) = match view {
         View::Mine | View::Others => listed(&mut viewer, view, herdr.links).await?,
-        // The delete (#265) fills this view with the deleted Boxes whose archives the person
-        // may read.
         View::Deleted => (Vec::new(), None),
     };
+
+    let mut deleted = Vec::new();
+    if view == View::Deleted {
+        for archive in archives::readable_by(&user, Some(viewer.token()?)).await? {
+            deleted.push(summary(&archive).await?);
+        }
+    }
 
     Ok(inertia::render(
         "Boxes/Index",
         props! {
             view => view.word(),
             boxes => boxes,
+            archives => deleted,
             sandcastle_error => sandcastle_error,
             herdr => herdr.links,
         },
@@ -135,6 +143,7 @@ async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Re
             "launched_at": record.launched_at.to_string(),
             "last_launch": record.last_launch,
             "paired_at": record.paired_at.map(|at| at.to_string()),
+            "work": record.work_since_launch(),
             "job": jobs.iter().find(|job| job.machine == record.machine).map(job_summary),
             "herdr_link": (herdr && state == "running")
                 .then(|| format!("herdr-add://sc/{}/{}", project.trim_start_matches('/'), record.machine)),

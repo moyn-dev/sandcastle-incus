@@ -1,4 +1,4 @@
-import type { JobState, JobSummary, Target } from '@/types/boxes';
+import type { JobState, JobSummary, Target, Work } from '@/types/boxes';
 
 /** Where an issue or a pull request stands on GitHub. */
 export type IssueState = 'open' | 'closed' | 'merged';
@@ -22,6 +22,8 @@ export interface ListedBox {
     paired_at: string | null;
     /** The newest job of the Box. */
     job: JobSummary | null;
+    /** What the last stop through the Kitchen found. */
+    work: Work | null;
     /** Set when herdr links are on and the Box runs. */
     herdr_link: string | null;
 }

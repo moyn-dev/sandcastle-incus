@@ -1,8 +1,12 @@
 import { Form, Link } from '@inertiajs/react';
 
+import BoxButtons from '@/components/BoxButtons';
+import DeletedArchives from '@/components/DeletedArchives';
 import JobStateTag from '@/components/JobStateTag';
+import TerminalLink from '@/components/TerminalLink';
 import When from '@/components/When';
 import AppLayout from '@/layouts/AppLayout';
+import type { ArchiveSummary } from '@/types/boxes';
 import type { IssueState, ListedBox } from '@/types/lists';
 
 type View = 'mine' | 'others' | 'deleted';
@@ -10,6 +14,8 @@ type View = 'mine' | 'others' | 'deleted';
 interface Props {
     view: View;
     boxes: ListedBox[];
+    /** The Deleted view: the deleted Boxes whose archives the person may read. */
+    archives: ArchiveSummary[];
     /** Set when Sandcastle did not answer, so the states are unknown. */
     sandcastle_error: string | null;
     /** Whether herdr links are on. */
@@ -52,8 +58,8 @@ function State({ box }: { box: ListedBox }) {
 }
 
 /**
- * The ways into a running Box and what may be done with it. The terminal (#262), the sessions (#263), the Box's
- * hostname (#260) and the delete (#265) add their links here.
+ * The ways into a running Box and what may be done with it. The sessions (#263) and the Box's hostname (#260) add
+ * their links here.
  */
 function BoxActions({ box }: { box: ListedBox }) {
     return (
@@ -67,8 +73,14 @@ function BoxActions({ box }: { box: ListedBox }) {
                     )}
                 </Form>
             )}
+            {box.state === 'running' && (
+                <div className="-ml-2">
+                    <TerminalLink machine={box.machine} />
+                </div>
+            )}
             {box.herdr_link && <a href={box.herdr_link}>Add to herdr</a>}
             <code className="text-xs">sc connect {box.path}</code>
+            {box.mine && <BoxButtons box={box} />}
         </div>
     );
 }
@@ -126,7 +138,7 @@ function BoxTable({ boxes }: { boxes: ListedBox[] }) {
     );
 }
 
-export default function Index({ view, boxes, sandcastle_error, herdr }: Props) {
+export default function Index({ view, boxes, archives, sandcastle_error, herdr }: Props) {
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
 
     return (
@@ -145,7 +157,13 @@ export default function Index({ view, boxes, sandcastle_error, herdr }: Props) {
                 ))}
             </nav>
             {sandcastle_error && <p role="alert">{sandcastle_error}</p>}
-            {boxes.length === 0 ? <p className="text-muted">{current.empty}</p> : <BoxTable boxes={boxes} />}
+            {view === 'deleted' ? (
+                <DeletedArchives archives={archives} />
+            ) : boxes.length === 0 ? (
+                <p className="text-muted">{current.empty}</p>
+            ) : (
+                <BoxTable boxes={boxes} />
+            )}
             {herdr && view !== 'deleted' && (
                 <p className="text-sm text-muted">
                     &ldquo;Add to herdr&rdquo; needs the <a href="/herdr-add">herdr-add</a> handler on your computer:

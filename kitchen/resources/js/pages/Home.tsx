@@ -1,7 +1,10 @@
-import { Link, router, usePage } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 
+import BoxButtons from '@/components/BoxButtons';
+import DeletedArchives from '@/components/DeletedArchives';
 import GoForm from '@/components/GoForm';
 import JobStateTag from '@/components/JobStateTag';
+import TerminalLink from '@/components/TerminalLink';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary, JobSummary, Target, Work } from '@/types/boxes';
 import type { SharedProps } from '@/types/shared';
@@ -38,37 +41,6 @@ const STATE_WORDS: Record<BoxRow['state'], string> = {
     absent: 'not on Sandcastle',
     unknown: 'unknown',
 };
-
-/** Opens the Box's terminal in a window named for the Box. A second click goes back to that
- * window without reloading it, which would start a new shell. */
-function TerminalLink({ machine }: { machine: string }) {
-    const name = `${machine}-terminal`;
-
-    return (
-        <a
-            href={`/boxes/${machine}/terminal`}
-            target={name}
-            className="ml-2 text-sm"
-            onClick={(event) => {
-                try {
-                    const opened = window.open('', name);
-                    if (!opened) {
-                        return;
-                    }
-                    if (opened.location.href === 'about:blank') {
-                        opened.location.href = event.currentTarget.href;
-                    }
-                    opened.focus();
-                    event.preventDefault();
-                } catch {
-                    // A window the page may not touch: the link itself opens the terminal.
-                }
-            }}
-        >
-            Terminal
-        </a>
-    );
-}
 
 function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; org: string | null }) {
     return (
@@ -115,106 +87,12 @@ function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; o
                                     )}
                                 </td>
                                 <td>
-                                    <BoxActions box={box} />
+                                    <BoxButtons box={box} />
                                 </td>
                             </tr>
                         ))}
                     </tbody>
                 </table>
-            )}
-        </section>
-    );
-}
-
-const WORK_WORDS: Record<Work, string> = {
-    clean: 'work all pushed',
-    not_pushed: 'work not pushed',
-};
-
-function BoxActions({ box }: { box: BoxRow }) {
-    const busy = box.job !== null && (box.job.state === 'queued' || box.job.state === 'running');
-
-    return (
-        <div className="flex flex-wrap items-center gap-2">
-            {box.state === 'running' && (
-                <button type="button" disabled={busy} onClick={() => router.post(`/boxes/${box.machine}/stop`)}>
-                    Stop
-                </button>
-            )}
-            <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                    if (
-                        window.confirm(
-                            `Delete ${box.machine}? Its agent sessions are archived first. Commits that are not pushed are lost.`,
-                        )
-                    ) {
-                        router.delete(`/boxes/${box.machine}`);
-                    }
-                }}
-            >
-                Delete
-            </button>
-            {box.work && <span className="text-sm text-muted">{WORK_WORDS[box.work]}</span>}
-        </div>
-    );
-}
-
-function size(bytes: number): string {
-    if (bytes < 1024 * 1024) {
-        return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-    }
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function Deleted({ archives }: { archives: ArchiveSummary[] }) {
-    return (
-        <section>
-            <h2>Deleted Boxes</h2>
-            {archives.length === 0 ? (
-                <p className="text-muted">No deleted Box has an archive you can read.</p>
-            ) : (
-                <>
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Box</th>
-                                <th>For</th>
-                                <th>Launcher</th>
-                                <th>Deleted</th>
-                                <th>Archive</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {archives.map((archive) => (
-                                <tr key={archive.id}>
-                                    <td>
-                                        <code>{archive.machine}</code>
-                                    </td>
-                                    <td>
-                                        <a href={archive.target.github_url}>{archive.target.label}</a>
-                                        {archive.title && <div className="text-sm text-muted">{archive.title}</div>}
-                                    </td>
-                                    <td>{archive.login}</td>
-                                    <td>{archive.deleted_at}</td>
-                                    <td>
-                                        <Link href={`/archives/${archive.id}`}>Sessions</Link> &middot;{' '}
-                                        <a href={`/archives/${archive.id}/download`} download>
-                                            Download
-                                        </a>{' '}
-                                        <span className="text-sm text-muted">{size(archive.bytes)}</span>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                    <p className="text-sm text-muted">
-                        The agent sessions of a Box, archived when it was deleted: Claude Code&rsquo;s{' '}
-                        <code>~/.claude/projects</code>, Codex&rsquo;s <code>~/.codex/sessions</code> and T3&rsquo;s
-                        database, as a <code>.tar.zst</code>. Kept for {archives[0].keep_days} days.
-                    </p>
-                </>
             )}
         </section>
     );
@@ -241,7 +119,7 @@ export default function Home({ version, org, simulated, boxes, sandcastle_error,
                         <GoForm />
                     </section>
                     <Boxes boxes={boxes ?? []} error={sandcastle_error ?? null} org={org} />
-                    <Deleted archives={deleted ?? []} />
+                    <DeletedArchives archives={deleted ?? []} />
                 </>
             ) : simulated ? (
                 <p>

@@ -507,6 +507,17 @@ async fn readers_read_and_download_the_archive_and_others_find_none(app: Applica
             .equals("deleted.0.target.label", "moyn-dev/kitchen#7")
             .etc();
 
+        app.get("/boxes?view=deleted")
+            .with_cookies_from(reader)
+            .await
+            .assert_inertia()
+            .component("Boxes/Index")
+            .has_count("archives", 1)
+            .equals("archives.0.id", archive.id)
+            .equals("archives.0.machine", BOX)
+            .equals("archives.0.login", "bob")
+            .etc();
+
         app.get(format!("/archives/{}", archive.id))
             .with_cookies_from(reader)
             .await
@@ -557,6 +568,12 @@ async fn readers_read_and_download_the_archive_and_others_find_none(app: Applica
         .await
         .assert_inertia()
         .has_count("deleted", 0)
+        .etc();
+    app.get("/boxes?view=deleted")
+        .with_cookies_from(&dave)
+        .await
+        .assert_inertia()
+        .has_count("archives", 0)
         .etc();
     for path in [
         format!("/archives/{}", archive.id),
@@ -787,6 +804,12 @@ async fn a_work_note_from_before_the_last_launch_is_not_shown(app: Application) 
     let (bob, _, _) = people(&app).await?;
     app.post(format!("/boxes/{BOX}/stop")).with_cookies_from(&bob).await;
     app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.work", "clean")
+        .etc();
+    app.get("/boxes")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()

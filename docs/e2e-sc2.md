@@ -3829,3 +3829,13 @@ certificates are not browser-trusted; the checks read the issuer, not trust.
 | **21e** certificate | the script | the Box's Caddy serves a staging certificate with `DNS:*.kb-$RUN.$ZONE` for the name |
 | **21f** T3 | the script, `KITCHEN_E2E_T3=1`; then the runner reads the job page | The script: `https://<box>.kb-$RUN.$ZONE/` answers `200` from T3. The runner, not the script: the launcher's `page $K/jobs/<id>` has `links.pairing_url` starting `https://<box>.kb-$RUN.$ZONE/pair#` and `links.hostname` the name, and phase 4 holds `Router: T3 at the Box's HTTPS names` |
 | **21g** a port | the script, `KITCHEN_E2E_T3=1` | after `sc hostname add $P:<box> '*.<box>.kb-$RUN.$ZONE'` and its certificate is `installed`, `https://8766.<box>.kb-$RUN.$ZONE/` answers `200` from a server on the Box's port 8766, and `https://22.<box>.kb-$RUN.$ZONE/` answers `404` from the router. The script removes the name again |
+
+## Kitchen: the Box list carries the terminal, stop, delete and archives (#261 with #262 and #265) ⚠️ not yet run
+
+Run after Phase 20 (delete) on the same Kitchen. Feature coverage without an
+install: `mise run kitchen:test` (`tests/delete.rs`).
+
+| Step | Command | PASS |
+|---|---|---|
+| **a** the Deleted view | `page "$K/boxes?view=deleted"` as the launcher and as the reader | `"component":"Boxes/Index"`, `"view":"deleted"`, and `"archives":[{"id":<a>,…,"machine":"e2e-kitchen-kitchen-7"`, the archive of 20e. As the stranger: `"archives":[]` |
+| **b** the work note | after a stop through the Kitchen, `page $K/boxes` as the launcher | the row has `"work":"clean"` or `"work":"not_pushed"`, as the home page has |
