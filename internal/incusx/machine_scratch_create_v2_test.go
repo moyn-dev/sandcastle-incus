@@ -182,3 +182,121 @@ func TestCreateMachineRejectsAnInvalidScratchSize(t *testing.T) {
 		t.Fatal("an invalid size still created resources")
 	}
 }
+
+func kvmRequest() CreateMachineV2Request {
+	request := scratchRequest()
+	request.HostAccess = MachineHostAccess{KVM: true}
+	return request
+}
+
+func TestCreateMachineWithoutHostAccessStartsInTheCreateCall(t *testing.T) {
+	resource, creator, ctx := scratchCreateFixture(t)
+	resource.volumes["web-scratch"] = markedScratchVolume(tenant.DefaultScratchSize)
+	resource.createWaitErr = errors.New("Failed to run: forkstart")
+	_, err := creator.CreateMachineV2(ctx, scratchRequest())
+	if err == nil || !strings.Contains(err.Error(), "forkstart") || strings.Contains(err.Error(), "removed") {
+		t.Fatalf("want only the start error, got %v", err)
+	}
+	if len(resource.createdInstances) != 1 || !resource.createdInstances[0].Start || len(resource.startedInstances) != 0 {
+		t.Fatalf("want one create call with Start: true and no separate start: creates=%v starts=%v", resource.createdInstances, resource.startedInstances)
+	}
+	if resource.instances["web"] == nil || len(resource.deletedInstances) != 0 || len(resource.deletedVolumes) != 0 {
+		t.Fatalf("a failed start without host access deleted something: instances=%v volumes=%v", resource.deletedInstances, resource.deletedVolumes)
+	}
+}
+
+func TestCreateMachineWithHostAccessStartsAfterTheCreate(t *testing.T) {
+	resource, creator, ctx := scratchCreateFixture(t)
+	if _, err := creator.CreateMachineV2(ctx, kvmRequest()); err != nil {
+		t.Fatalf("CreateMachineV2: %v", err)
+	}
+	if resource.createdInstances[0].Start || !slices.Equal(resource.startedInstances, []string{"web"}) {
+		t.Fatalf("want a create without Start, then one start: start=%v starts=%v", resource.createdInstances[0].Start, resource.startedInstances)
+	}
+}
+
+func TestCreateMachineRemovesAMachineWhoseFirstStartFails(t *testing.T) {
+	resource, creator, ctx := scratchCreateFixture(t)
+	resource.startInstanceErr = errors.New("The required device path doesn't exist and the major and minor settings are not specified")
+	_, err := creator.CreateMachineV2(ctx, kvmRequest())
+	if err == nil || !strings.Contains(err.Error(), "required device path") || !strings.Contains(err.Error(), "removed, with the scratch volume web-scratch this create made") {
+		t.Fatalf("want the start error and the removal named, got %v", err)
+	}
+	if resource.instances["web"] != nil || !slices.Equal(resource.deletedInstances, []string{"web"}) {
+		t.Fatalf("the machine that failed to start is still there: deleted=%v", resource.deletedInstances)
+	}
+	if resource.volumes["web-scratch"] != nil {
+		t.Fatal("the scratch volume this create made was left behind")
+	}
+	resource.startInstanceErr = nil
+	if _, err := creator.CreateMachineV2(ctx, scratchRequest()); err != nil {
+		t.Fatalf("a retry without --kvm: %v", err)
+	}
+}
+
+func TestCreateMachineFailedFirstStartWithoutScratchLeavesNothing(t *testing.T) {
+	resource, creator, ctx := scratchCreateFixture(t)
+	resource.startInstanceErr = errors.New("start failed")
+	request := kvmRequest()
+	request.NoScratch = true
+	_, err := creator.CreateMachineV2(ctx, request)
+	if err == nil || !strings.Contains(err.Error(), "nothing was left behind") {
+		t.Fatalf("want a note that nothing is left, got %v", err)
+	}
+	if resource.instances["web"] != nil {
+		t.Fatal("the machine that failed to start is still there")
+	}
+}
+
+func TestCreateMachineFailedFirstStartKeepsAScratchVolumeItDidNotMake(t *testing.T) {
+	resource, creator, ctx := scratchCreateFixture(t)
+	resource.volumes["web-scratch"] = markedScratchVolume(tenant.DefaultScratchSize)
+	resource.startInstanceErr = errors.New("start failed")
+	_, err := creator.CreateMachineV2(ctx, kvmRequest())
+	if err == nil || !strings.Contains(err.Error(), "web-scratch was not made by this create and was kept") || strings.Contains(err.Error(), "nothing was left behind") {
+		t.Fatalf("want the kept volume named, got %v", err)
+	}
+	if resource.instances["web"] != nil {
+		t.Fatal("the machine that failed to start is still there")
+	}
+	if resource.volumes["web-scratch"] == nil {
+		t.Fatal("a volume this create did not make was deleted")
+	}
+}
+
+func TestCreateMachineNeverDeletesAnInstanceItDidNotCreate(t *testing.T) {
+	for name, arrange := range map[string]func(*fakeScratchResource){
+		"existing machine": func(r *fakeScratchResource) {
+			r.instances["web"] = &api.Instance{Name: "web", StatusCode: api.Stopped}
+			r.startInstanceErr = errors.New("start failed")
+		},
+		"create refused": func(r *fakeScratchResource) {
+			r.createInstanceErr = errors.New(`Instance "web" already exists`)
+			r.startInstanceErr = errors.New("start failed")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resource, creator, ctx := scratchCreateFixture(t)
+			arrange(resource)
+			if _, err := creator.CreateMachineV2(ctx, kvmRequest()); err == nil {
+				t.Fatal("want an error")
+			}
+			if len(resource.deletedInstances) != 0 {
+				t.Fatalf("deleted %v, an instance this call did not create", resource.deletedInstances)
+			}
+		})
+	}
+}
+
+func TestCreateMachineSaysWhatAFailedRemovalLeft(t *testing.T) {
+	resource, creator, ctx := scratchCreateFixture(t)
+	resource.startInstanceErr = errors.New("start failed")
+	resource.deleteInstanceErr = errors.New("Instance is running")
+	_, err := creator.CreateMachineV2(ctx, kvmRequest())
+	if err == nil || !strings.Contains(err.Error(), "could not be removed") || strings.Contains(err.Error(), "stopped") || strings.Contains(err.Error(), "left behind") {
+		t.Fatalf("want the leftover named without claiming its state, got %v", err)
+	}
+	if resource.volumes["web-scratch"] == nil {
+		t.Fatal("the scratch volume of a machine that still exists was deleted")
+	}
+}

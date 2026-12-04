@@ -275,7 +275,7 @@ func TestMachineJSONCarriesBothPaths(t *testing.T) {
 	seedADRClient(t)
 	result := listPayload{Remote: "moyn-dev-miraculix", Machines: []meta.Machine{{Name: "smoke", Project: "default"}}}
 	result.Tenant.Tenant = "moyn-dev"
-	stampMachinePaths("", &result)
+	stampListedMachines("", &result)
 	data, err := json.Marshal(result.Machines[0])
 	if err != nil {
 		t.Fatal(err)

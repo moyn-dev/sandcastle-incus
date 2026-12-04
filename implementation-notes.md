@@ -7783,3 +7783,66 @@ The Kitchen (PRD #252) starts as `kitchen/`, a `laravel-rust` application. Decis
   in it; tests use `storage/app/testing*.sqlite`, never the development database.
 - **Not done here.** No e2e phase: nothing deploys the Kitchen yet. `docs/e2e-sc2.md` gains its Kitchen phase
   with the deploy slice.
+## 2026-12-04 — what the Kitchen needs from `sc` (#254)
+
+- **Host access flags.** `sc create --nesting --kvm --vsock`. The names follow the existing short boolean flags
+  (`--vm`, `--bare`, `--home-share`) and say what each adds. `--kvm` and `--vsock` are separate because
+  kitchen-setup adds `/dev/kvm` to every Box but the vsock trio only when a repository asks for VMs. `--vsock`
+  also adds `vhost-net`, which is not a vsock device, because the three are only ever wanted together (VMs inside
+  the machine). Device names and settings copy kitchen-setup's (`kvm` with mode 0666; `vsock`, `vhost-vsock`,
+  `vhost-net` with `required=false`), so a Box made by either path looks the same to the other.
+- **At creation, not after.** The config and devices ride the `CreateInstance` call (`incusx.MachineHostAccess`),
+  so the machine boots once with them. kitchen-setup stopped and restarted the machine, and had to wait out
+  cloud-init first, because a device added to a running machine with nesting registers its watch twice.
+- **Only `sc create`.** `sc connect` and `sc mkdir` create machines too, but carry only subsets of the create
+  flags (`--vm`, `--home-share`, `--image`). The Kitchen creates Boxes with `sc create`, so the flags stop there.
+  Adding them to the auto-create paths is a one-line pass-through each if wanted later.
+- **Refused with `--vm`.** `security.nesting` and `unix-char` devices are container settings. The CLI refuses the
+  combination before any Incus call, so a dry run reports it too.
+- **Nesting failure is a create failure.** kitchen-setup could treat nesting as optional and go on without it. A
+  create that asks for nesting and cannot get it now fails and leaves nothing behind. The Kitchen can retry
+  without `--nesting` when a repository marks nesting optional.
+- **List field names.** `sc ls --json` prints two shapes. A path listing (`sc ls --json .`, or above a project)
+  prints `pathEntry` values built in `machineEntriesOf`; they gain `state` and `privateIP`, both `omitempty`
+  like the rest of `pathEntry`, so a machine without an address has no `privateIP`. The project listing
+  (`sc ls --json` inside a project, the colon grammar, the cross-install sweep) prints `meta.Machine`, which
+  already had `privateIP` (always present, `""` without an address) and `running` (only when true). It gains
+  `state`, stamped next to `path` in `stampListedMachines`, which every colon-grammar path (resource cache, live
+  Incus, each install of a sweep) passes through. `state` is a CLI field like `path`: the Auth App resource
+  cache does not send it. `privateIP` matches the name the create and connect JSON already use. A custom
+  `MarshalJSON` on `meta.Machine` would have covered every emitter by construction, but it would also change
+  the Auth App's `/api/resources` payload and every other command that prints a machine, which this change
+  does not ask for.
+- **`sc connect -q`.** Since #250 the stdout of `sc incus exec` is complete and `Connecting to …` is on stderr.
+  What still reached stdout were the dial's own progress lines: `Machine … created.`, `Machine … started.` and
+  `Waiting for cloud-init to finish on …`. kitchen-setup worked around them with `tail -1`. Moving them to stderr
+  by default would change existing output, so `--quiet`/`-q` moves them on request. They go to stderr rather than
+  away, so a caller still sees in its log that the machine was started.
+- **A failed first start leaves nothing behind.** `CreateMachineV2` used to send `CreateInstance` with
+  `Start: true`. Incus (v6.23 `cmd/incusd/instances_post.go`) runs that as one operation: create the instance,
+  then `instanceCreateFinish` starts it. When the start fails, the operation fails but the instance stays,
+  stopped. A required device the host lacks is one such failure (`--kvm` without `/dev/kvm`:
+  `internal/server/device/unix_common.go` refuses it at start, not at create). The scratch rollback did nothing,
+  because it only runs once the instance is gone, so the machine and its scratch volume stayed and a retry
+  reported `machine already exists`. This was true of every failed first start, not only with the new flags.
+  Now create and start are two calls, as `incus launch` does it. A create whose operation succeeded is the
+  proof that this call made the instance; only then may a failed start delete it, followed by the scratch volume
+  the call made (a reused one is kept). The error keeps Incus's message and adds a line saying nothing was left
+  behind, or what was. Alternatives: keep `Start: true` and delete whenever the instance exists after a failed
+  operation. That cannot tell this call's instance from one a concurrent `sc create` of the same name made
+  between the existence check and the create, and the rule is never to delete an instance this call did not
+  make. A nonce in the instance config would tell them apart, but adds a key to every machine. The split costs
+  one more API round trip and changes nothing a user sees on success. `kvm` stays required, as kitchen-setup
+  has it: a Box that asked for KVM and silently lacks it is worse than a clear failure.
+- **The split and the cleanup apply only to creates with host access.** The first version of the fix above split
+  every create and cleaned up every failed first start. A second review found that this changes `sc create`
+  without the new flags, which the issue rules out ("without the new flags every command behaves as before")
+  and `CLAUDE.md` forbids (features are additive). Two things changed. A failed first start deleted a machine the
+  user could previously inspect. A client that died between the two calls left a stopped machine, where the
+  single call let the server finish the start on its own. Now the split runs only when `--nesting`, `--kvm` or
+  `--vsock` is given (`MachineHostAccess.Any()`); a plain create is the single `Start: true` call it was on
+  `kitchen/design`, with the same request and the same error handling. The flags are new, so their creates have no earlier behaviour to keep, and
+  `--kvm` is the case that needs the cleanup. The removal message was also made true in two edge cases. A start
+  can report failure while the instance runs; Incus then refuses the delete, so the message names the machine
+  for `sc rm` and no longer calls it stopped. A scratch volume made by a concurrent create, not this one, is kept,
+  so the message names it as kept instead of saying nothing was left behind.

@@ -260,6 +260,9 @@ type Machine struct {
 	CreatedBy       string   `json:"createdBy,omitempty"`
 	CreatedAt       string   `json:"createdAt,omitempty"`
 	Running         bool     `json:"running,omitempty"`
+	// State is Running as a word, "running" or "stopped", filled in by the
+	// CLI's listings so a script reads the same field as in path mode.
+	State string `json:"state,omitempty"`
 	// RenderedVersion is the release whose profile document cloud-init ran at
 	// creation (KeyV2RenderedVersion); CreatedVersion the CLI release that
 	// created the machine (KeyV2CreatedVersion). Empty for machines created

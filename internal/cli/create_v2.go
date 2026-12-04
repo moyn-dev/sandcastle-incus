@@ -389,6 +389,9 @@ type launchV2Options struct {
 	// how `sc connect` keeps a mistyped name from provisioning a container:
 	// commands that leave it nil (`sc fix`) create silently as before.
 	ConfirmCreate func(project string, machine string) error
+	// Quiet sends the dial's progress lines (created, started, waiting for
+	// cloud-init) to stderr, so stdout carries only the remote command's.
+	Quiet bool
 }
 
 type createV2Options struct {
@@ -408,6 +411,7 @@ type createV2Options struct {
 	// (default on, tenant.DefaultScratchSize).
 	NoScratch   bool
 	ScratchSize string
+	HostAccess  incusx.MachineHostAccess
 }
 
 func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOptions, summary tenant.Summary, reference string, options createV2Options) error {
@@ -421,6 +425,9 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 	}
 	if options.NoScratch && strings.TrimSpace(options.ScratchSize) != "" {
 		return fmt.Errorf("--scratch-size and --no-scratch cannot be combined")
+	}
+	if options.VM && options.HostAccess.Any() {
+		return fmt.Errorf("--nesting, --kvm and --vsock are for containers and cannot be combined with --vm")
 	}
 	image := strings.TrimSpace(options.Image)
 	if image != "" {
@@ -481,6 +488,7 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 		ProjectDomain:   strings.TrimPrefix(derived, machine+"."),
 		NoScratch:       options.NoScratch,
 		ScratchSize:     scratchSize,
+		HostAccess:      options.HostAccess,
 	}
 	outcomes := map[string]machineCertificateOutcome{}
 	if derived != "" {
@@ -502,6 +510,7 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 		if len(publicHostnames) > 0 {
 			payload.PublicHostname = publicHostnames[0]
 		}
+		payload.MachineHostAccess = options.HostAccess
 		if !options.NoScratch {
 			payload.ScratchVolume = tenant.MachineScratch{Machine: machine}.VolumeName()
 			payload.ScratchSize = scratchSize
@@ -695,11 +704,15 @@ func dialV2Machine(ctx context.Context, config commandConfig, summary tenant.Sum
 	if err != nil {
 		return dialedV2Machine{}, err
 	}
+	progress := config
+	if launch.Quiet {
+		progress.stdout = config.stderr
+	}
 	switch {
 	case ensured.Created:
-		fmt.Fprintf(config.stdout, "Machine %s created.\n", currentMachinePath(config, project, machineName))
+		fmt.Fprintf(progress.stdout, "Machine %s created.\n", currentMachinePath(config, project, machineName))
 	case ensured.Started:
-		fmt.Fprintf(config.stdout, "Machine %s started.\n", currentMachinePath(config, project, machineName))
+		fmt.Fprintf(progress.stdout, "Machine %s started.\n", currentMachinePath(config, project, machineName))
 	}
 	// A bare machine has no sshd and no user, so everything below this point —
 	// the cloud-init wait, the port probe, the host-key pinning — could only
@@ -737,7 +750,7 @@ func dialV2Machine(ctx context.Context, config commandConfig, summary tenant.Sum
 	// cloud-init deletes and regenerates every SSH host key on a machine's first
 	// boot, and sshd is already listening before it does. Both waits share one
 	// deadline, so waiting for the keys to settle costs no extra worst case.
-	waitForCloudInitV2(ctx, config, summary.V2IncusProjectName(project), machineName, sshDeadline)
+	waitForCloudInitV2(ctx, progress, summary.V2IncusProjectName(project), machineName, sshDeadline)
 	for !probeSSHPort(ensured.PrivateIP, 3*time.Second) {
 		if !time.Now().Before(sshDeadline) {
 			if has, err := config.tenantCreator.MachineHasCloudInitV2(ctx, summary.V2IncusProjectName(project), machineName); err == nil && !has {
@@ -880,6 +893,9 @@ func formatCreateMachineV2(remote string, summary tenant.Summary, project string
 	if result.ScratchVolume != "" {
 		fmt.Fprintf(&builder, "Scratch: /scratch on volume %s (%s) holds /tmp, /var/tmp and the XDG cache; it is never snapshotted or backed up.\n", result.ScratchVolume, result.ScratchSize)
 	}
+	if access := formatHostAccess(result.MachineHostAccess); access != "" {
+		fmt.Fprintf(&builder, "Host access: %s.\n", access)
+	}
 	// Canonical Machine Private Hostname; the default project also answers at
 	// the short alias (ADR-0018). Public names come on top, never instead.
 	publicHostnames := result.PublicHostnames
@@ -992,4 +1008,18 @@ func createCertificateDecisions(names []string, outcomes map[string]machineCerti
 		}
 	}
 	return decisions
+}
+
+func formatHostAccess(access incusx.MachineHostAccess) string {
+	var parts []string
+	if access.Nesting {
+		parts = append(parts, "security.nesting")
+	}
+	if access.KVM {
+		parts = append(parts, "/dev/kvm")
+	}
+	if access.Vsock {
+		parts = append(parts, "/dev/vsock, /dev/vhost-vsock and /dev/vhost-net where the host has them")
+	}
+	return strings.Join(parts, ", ")
 }
