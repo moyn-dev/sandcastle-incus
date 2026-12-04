@@ -265,6 +265,9 @@ type WebhookRequest struct {
 	Number      int    `json:"number"`
 	Sender      string `json:"sender,omitempty"`
 	BadlySigned bool   `json:"badly_signed,omitempty"`
+	// Repositories are the full names an installation event is about: the installation's on
+	// `installation`, the added ones on `installation_repositories` (removed with the action `removed`).
+	Repositories []string `json:"repositories,omitempty"`
 }
 
 func (m *Mock) sendWebhook(req WebhookRequest, base string) (Delivery, error) {
@@ -282,21 +285,41 @@ func (m *Mock) sendWebhook(req WebhookRequest, base string) (Delivery, error) {
 			inst = i
 		}
 	}
+	updated := m.now().UTC().Format(time.RFC3339)
+	about := req.Event == "installation" || req.Event == "installation_repositories"
 	var payload map[string]any
-	if repo != nil {
-		issue := repo.Issues[req.Number]
-		if issue != nil {
-			copied := *issue
-			payload = map[string]any{"action": req.Action, "repository": m.repoJSON(repo, PermRead, base)}
-			switch req.Event {
-			case "pull_request":
-				if copied.Pull != nil {
-					payload["pull_request"] = m.pullJSON(repo, &copied, base)
-					payload["number"] = copied.Number
-				}
-			default:
-				payload["issue"] = m.issueJSON(repo, &copied, base)
+	switch {
+	case about:
+		named := []any{}
+		for _, name := range req.Repositories {
+			named = append(named, map[string]any{"full_name": name, "name": name[strings.LastIndex(name, "/")+1:]})
+		}
+		payload = map[string]any{"action": req.Action}
+		if req.Event == "installation" {
+			payload["repositories"] = named
+		} else {
+			added, removed := named, []any{}
+			if req.Action == "removed" {
+				added, removed = removed, added
 			}
+			payload["repositories_added"], payload["repositories_removed"] = added, removed
+			payload["repository_selection"] = "selected"
+		}
+	case repo != nil && repo.Issues[req.Number] != nil:
+		copied := *repo.Issues[req.Number]
+		payload = map[string]any{"action": req.Action, "repository": m.repoJSON(repo, PermRead, base)}
+		switch req.Event {
+		case "pull_request":
+			if copied.Pull != nil {
+				pull := m.pullJSON(repo, &copied, base)
+				pull["updated_at"] = updated
+				payload["pull_request"] = pull
+				payload["number"] = copied.Number
+			}
+		default:
+			issue := m.issueJSON(repo, &copied, base)
+			issue["updated_at"] = updated
+			payload["issue"] = issue
 		}
 	}
 	sender := req.Sender
@@ -310,6 +333,8 @@ func (m *Mock) sendWebhook(req WebhookRequest, base string) (Delivery, error) {
 		return Delivery{}, fmt.Errorf("no App %q", req.App)
 	case app.WebhookURL == "":
 		return Delivery{}, fmt.Errorf("the App %s has no webhook URL", app.Slug)
+	case about && inst == nil:
+		return Delivery{}, fmt.Errorf("the App %s has no installation", app.Slug)
 	case payload == nil:
 		return Delivery{}, fmt.Errorf("no issue or pull request %s#%d", req.Repository, req.Number)
 	case req.Event == "pull_request" && payload["pull_request"] == nil:
@@ -317,7 +342,19 @@ func (m *Mock) sendWebhook(req WebhookRequest, base string) (Delivery, error) {
 	}
 	payload["sender"] = map[string]any{"login": sender}
 	payload["organization"] = map[string]any{"login": app.Owner}
-	if inst != nil {
+	switch {
+	case about:
+		selection := "all"
+		if len(req.Repositories) > 0 {
+			selection = "selected"
+		}
+		var suspended any
+		if req.Action == "suspend" {
+			suspended = updated
+		}
+		payload["installation"] = map[string]any{"id": inst.ID, "account": map[string]any{"login": inst.Account},
+			"repository_selection": selection, "permissions": app.Permissions, "suspended_at": suspended}
+	case inst != nil:
 		payload["installation"] = map[string]any{"id": inst.ID, "node_id": fmt.Sprintf("MDIz_%d", inst.ID)}
 	}
 	body, _ := json.Marshal(payload)

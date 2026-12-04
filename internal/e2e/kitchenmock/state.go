@@ -206,20 +206,22 @@ type Mock struct {
 	repo  string // directory of bare repositories
 	caPEM []byte
 
-	mu              sync.Mutex
-	seed            Seed
-	nextID          int64
-	defaultUser     string
-	users           map[string]*User
-	repos           map[string]*Repo
-	tokens          map[string]*Token
-	codes           map[string]*authCode
-	apps            map[int64]*App
-	installations   map[int64]*Installation
-	manifestCodes   map[string]*manifestCode
-	mcpSessions     map[string]bool
-	accessLifetime  time.Duration
-	refreshLifetime time.Duration
+	mu            sync.Mutex
+	seed          Seed
+	nextID        int64
+	defaultUser   string
+	users         map[string]*User
+	repos         map[string]*Repo
+	tokens        map[string]*Token
+	codes         map[string]*authCode
+	apps          map[int64]*App
+	installations map[int64]*Installation
+	manifestCodes map[string]*manifestCode
+	mcpSessions   map[string]bool
+	// brainFail and modelFail are the HTTP status every brain or model request gets; 0 answers as usual.
+	brainFail, modelFail int
+	accessLifetime       time.Duration
+	refreshLifetime      time.Duration
 
 	requests   []RequestRecord
 	pushes     []Push
@@ -275,6 +277,7 @@ func (m *Mock) Reset(seed Seed) error {
 	m.installations = map[int64]*Installation{}
 	m.manifestCodes = map[string]*manifestCode{}
 	m.mcpSessions = map[string]bool{}
+	m.brainFail, m.modelFail = 0, 0
 	m.requests, m.pushes, m.pages, m.deliveries, m.modelCalls = nil, nil, nil, nil, nil
 	m.accessLifetime = 8 * time.Hour
 	m.refreshLifetime = 184 * 24 * time.Hour
