@@ -43,6 +43,8 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_errors(|errors, _| {
             errors.render(|_: &GitHubTokenNeeded, request, _| github_sign_in::reauthorize(request));
+            // A repository secret's value never goes back to the browser, not even as old input.
+            errors.dont_flash(["value"]);
         })
 }
 

@@ -196,7 +196,9 @@ fn secrets(table: Option<&Value>) -> Result<Vec<SecretAsk>, InvalidKitchenSetup>
     for (name, ask) in table_of(table, "[secrets]")? {
         let name = SecretName::parse(name)?;
         let Some(ask) = ask.as_table() else {
-            return refuse(format!("[secrets.{name}] must be a table with description and required"));
+            return refuse(format!(
+                "[secrets.{name}] must be a table with description and required"
+            ));
         };
         only(ask, &["description", "required"], &format!("[secrets.{name}]"))?;
         let Some(description) = ask
@@ -264,7 +266,9 @@ fn shown(value: &Value) -> String {
 /// `[a-z0-9][a-z0-9.+-]*`, as `kitchen.py` checks a package name.
 fn is_package(name: &str) -> bool {
     let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
 }
 

@@ -114,14 +114,22 @@ fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
                         )
                     })
                     .collect();
-                assert_eq!(sorted_lines(&secrets), sorted_lines(&ours.join("\n")), "{shown}: secrets");
+                assert_eq!(
+                    sorted_lines(&secrets),
+                    sorted_lines(&ours.join("\n")),
+                    "{shown}: secrets"
+                );
 
                 let (_, features, _) = kitchen_py("features", &file);
                 let ours: Vec<String> = [("nesting", setup.features.nesting), ("kvm", setup.features.kvm)]
                     .into_iter()
                     .filter_map(|(name, need)| need.map(|need| format!("{name} {}", need.as_str())))
                     .collect();
-                assert_eq!(sorted_lines(&features), sorted_lines(&ours.join("\n")), "{shown}: features");
+                assert_eq!(
+                    sorted_lines(&features),
+                    sorted_lines(&ours.join("\n")),
+                    "{shown}: features"
+                );
 
                 let (_, assignments, _) = kitchen_py("box", &file);
                 let packages = assignments

@@ -259,7 +259,7 @@ pub async fn file(
     branch: Option<&str>,
 ) -> laravel::Result<Option<String>> {
     let api = match Source::of(token)? {
-        Source::Simulated(_) => return Ok(None),
+        Source::Simulated(person) => return Ok(person.file(repository, name)),
         Source::Live(api) => api,
     };
 
