@@ -78,6 +78,7 @@ renewal under way finishes first. Exit 0.
 | `GH_TOKEN` | Required. The launcher's GitHub user token. The Box clones, pushes and runs `gh` with it |
 | `PROXY_API_KEY` | Required when `<proxy-url>` is not `-`. The key for the model proxy |
 | `GH_REFRESH_TOKEN`, `GH_REFRESH_URL`, `GH_TOKEN_EXPIRES_AT` | Optional, all three or none. With them the Box renews `GH_TOKEN` itself (below). `GH_TOKEN_EXPIRES_AT` is seconds since 1970. Without them the Box keeps `GH_TOKEN` as sent, and a refresh token of an earlier Launch is removed |
+| `GH_HOST` | Optional. The hostname of a GitHub Enterprise Server, without scheme or port, when the Kitchen's `GITHUB_URL` is not github.com. `gh` and `git` on the Box then use that host over HTTPS on port 443, with the same token. The Box must trust the host's certificate through its system store |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
 `env` gets every line except `GH_REFRESH_*` and `GH_TOKEN_EXPIRES_AT`. Every shell on the Box exports `env`.

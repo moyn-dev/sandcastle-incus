@@ -305,13 +305,14 @@ step "github: gh and git with the box's token, commits in that login's name"
 before=$(git config --global --list 2>/dev/null || true)
 # What `gh auth setup-git` writes, but through box/bin/gh: git then gets a renewed token in programs that
 # started with an older one.
-for host in github.com gist.github.com; do
+# GH_HOST, from the secrets of the Launch, is a GitHub Enterprise Server: gh then clones from it.
+for host in github.com gist.github.com ${GH_HOST:+"$GH_HOST"}; do
   git config --global --replace-all "credential.https://$host.helper" ''
   git config --global --add "credential.https://$host.helper" "!'$home/box/bin/gh' auth git-credential"
 done
 git config --global user.name >/dev/null || git config --global user.name "$(gh api user --jq '.name // .login')"
 git config --global user.email >/dev/null ||
-  git config --global user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
+  git config --global user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.'"${GH_HOST:-github.com}"'"')"
 # A new issues/<n> has no upstream until its first push; this gives it origin's branch of the same name.
 git config --global push.autoSetupRemote true
 [ "$before" != "$(git config --global --list)" ] || already

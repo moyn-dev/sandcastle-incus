@@ -8309,3 +8309,71 @@ Decisions made while merging, none of them in a slice's issue.
   this laptop to prove a shape against.
 - **`docs/e2e-sc2.md` is left to the e2e owner,** who writes the phase that starts the mock. The mock's contract
   is its README.
+
+## 2026-12-04 — `sc-adm kitchen deploy`: the names the Kitchen reads, a GitHub address, and an env file (#256, found by the e2e)
+
+The first live run of the Kitchen's e2e (`scripts/kitchen-e2e.sh`) needed three things from the deploy.
+
+- **`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, not `KITCHEN_GITHUB_CLIENT_ID` and `…_SECRET`.** The Kitchen's
+  sign-in is the framework's, which reads the unprefixed names. With the old names a deployed Kitchen answered
+  404 on `/auth/github/redirect`. No deployed Kitchen exists, so nothing is migrated.
+- **`--github-url`.** Written as `GITHUB_URL` only when given: an empty value is not github.com to the framework.
+  A GitHub Enterprise Server needs it, and so does the e2e's mock GitHub.
+- **`--env-file`.** `KEY=value` lines appended to `/etc/kitchen/env`. The Kitchen reads settings the deploy has no
+  flag for (`KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`), and later slices add more. Alternative: one flag per
+  setting. Rejected for now: each new setting would need a deploy change before it can be used. A name the
+  deploy writes itself is refused, so a file cannot silently override `KITCHEN_ADMINS` or `APP_URL`. The file
+  takes part in the sha256 comparison like every other line, so a second deploy with the same file changes
+  nothing.
+
+## 2026-12-04 — a Box for a GitHub that is not github.com: `GH_HOST` (#255, #258, found by the e2e)
+
+The e2e runs a Box against a mock GitHub, and a GitHub Enterprise Server needs the same.
+
+- **`GH_HOST` is one more line of `box.sh secrets`.** It lands in `~/.kitchen-setup/env`, which every shell
+  exports, so `gh repo clone owner/repo` and `gh api` go to that host. The github step adds the host to git's
+  credential helpers.
+- **`bin/gh` exports `GH_ENTERPRISE_TOKEN` beside `GH_TOKEN`, always.** `gh` reads `GH_TOKEN` for github.com only.
+  Unconditional because git runs `bin/gh auth git-credential` from programs that do not have `GH_HOST`.
+- **No certificate travels to the Box.** The Box must trust the host through its system store. The alternative,
+  sending a CA on stdin and installing it, was dropped: the e2e's mock runs on a Machine of the tenant, behind
+  that Machine's own Caddy and Tenant CA leaf, which every Machine of the tenant trusts already.
+- The no-reply address of a commit is `…@users.noreply.<host>`, as GitHub Enterprise forms it.
+
+## 2026-12-04 — the Kitchen's end-to-end runner (`scripts/kitchen-e2e.sh`, #252)
+
+The runner takes a checkout to a verdict with no Tailscale key, no Cloudflare token and no GitHub credential.
+`scripts/kitchen-e2e/README.md` says how to use it. These are the choices it made.
+
+- **One VM on the computer's own Incus, Sandcastle on a nested Incus inside.** The runner uses a private Incus
+  client config that knows only `local` and refuses to run when its default is anything else, because the
+  user's own config may default to a real install. The client is a container in the VM: `sc login` on the
+  computer itself would change its resolver and trust store.
+- **Bash, one function per step.** A step prints `ok`, `FAIL` with the end of its log, or `SKIP` with the reason,
+  and removes what an earlier run of it left. Alternative: Go tests in `internal/e2e`. Rejected: every check is
+  a command on one of five computers and a comparison of its output, which a shell says in one line, and the
+  log of a step then reads as the commands a person would type.
+- **The Kitchen's hostname is its Machine Private Hostname.** With `--no-publish` it is the one name every Box
+  resolves and trusts, and the Kitchen's `APP_URL` must be reachable from a Box. The Machine's Caddy proxies
+  that name to port 3000, so the runner puts a socket there that forwards to the Kitchen's 8080. A published
+  Machine Tunnel's connector does that on a real install. Alternative: publish through a tunnel. Not possible
+  without a Cloudflare token.
+- **The browser is a Machine of the tenant.** The client has no tenant DNS and no Tenant CA, because its
+  `sc login` ran with `--skip-setup`. A Machine has both.
+- **`kitchen-mock` runs behind the Caddy of a Machine named `github`.** `gh` speaks only HTTPS on port 443 to a
+  host that is not github.com. The Machine's Caddy serves `https://github.default.<tenant>` with a Tenant CA
+  leaf, so no certificate is shipped to a Box and the Box image is the one a real install uses.
+- **No tailnet stand-ins beyond two.** A proxy device on the VM's port 80 for the Auth Hostname, and the Shared
+  Tenant's Incus remote enrolled at the host's address, because `sc tenant switch` asks for the sidecar's
+  tailnet address. Both are in `steps/10-install.sh`.
+- **The Box image is built with the real pinned tools; there is no stub mode.** The brief allowed one for a slow
+  link. The build took eight minutes, and a stub mode would be a second, untested path. `8f-build` keeps an
+  image built from the same `images/box`.
+- **`KITCHEN_E2E_CHECKOUT`.** The runner can build another checkout than its own. The slices of the Kitchen were
+  on sibling branches while the runner was written, so it ran against a local branch that merged them.
+- **What a run cannot prove is printed.** A step that needs an absent credential is a `SKIP` with the
+  credential's name. A part of a passing step that could not run is a `NOT RUN:` line in its log.
+- **Three steps of `docs/e2e-sc2.md` were wrong and are corrected:** 17a (the mode of `/dev/kvm` inside a
+  Machine is the image's udev rule, `incus admin init --auto` finds no subnet, and the Debian package's id range
+  for root does not fit inside a Machine), 17f (`sc delete` takes one machine), 18f and 18o (`sc` has no
+  `--project` flag; `sc-adm kitchen destroy` asks only on a terminal).

@@ -245,6 +245,9 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
 - The client secret goes in `--github-client-secret-file` or
   `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`, never on the command line. A
   secret flag wins over the environment variable.
+- `--github-url <url>` points the Kitchen at a GitHub Enterprise Server.
+  `--env-file <file>` adds `KEY=value` settings the command has no flag for
+  (the model proxy: `KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`).
 - Brain summaries take the brain's token in `--brain-token-file` or
   `SANDCASTLE_KITCHEN_BRAIN_TOKEN` and the model's key in
   `--summary-model-key-file` or `SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY`. A
