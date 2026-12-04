@@ -2,6 +2,7 @@ use laravel::http::client;
 use laravel::time::Timestamp;
 use serde::Deserialize;
 
+use crate::actions::github_app;
 use crate::config::github::GitHub;
 
 /// A user token GitHub issued for a refresh token.
@@ -56,13 +57,14 @@ pub async fn refresh(refresh_token: &str) -> laravel::Result<Result<Renewed, Ref
         error: Option<String>,
     }
 
-    let social = &config.social;
-    let Some(app) = social.client("github") else {
-        return Err(laravel::Error::msg("the GitHub App's client ID and secret are not set"));
+    let Some(app) = github_app::oauth_client().await? else {
+        return Err(laravel::Error::msg(
+            "the Kitchen has no GitHub App, and no client ID and secret were given at deploy",
+        ));
     };
     let response = client::post(format!(
         "{}/login/oauth/access_token",
-        social.github_url.trim_end_matches('/')
+        config.social.github_url.trim_end_matches('/')
     ))
     .form([
         ("client_id", app.client_id.as_str()),

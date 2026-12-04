@@ -35,6 +35,12 @@ pub struct BoxRecord {
     /// What the last stop through the Kitchen found on the Box.
     pub work: Option<Work>,
     pub work_checked_at: Option<Timestamp>,
+    /// Whether the issue or pull request is open, as GitHub's last webhook said. `None` for a
+    /// repository's Box, and until a webhook arrives.
+    pub target_state: Option<TargetState>,
+    /// When GitHub last changed the issue or pull request, as of the newest webhook taken. A
+    /// delivery that is older changes nothing.
+    pub target_updated_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -53,6 +59,15 @@ pub enum LaunchResult {
 pub enum Work {
     Clean,
     NotPushed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetState {
+    Open,
+    Closed,
+    /// A pull request that was merged.
+    Merged,
 }
 
 impl BoxRecord {

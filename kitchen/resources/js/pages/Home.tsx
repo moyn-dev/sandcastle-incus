@@ -14,6 +14,8 @@ interface BoxRow {
     machine: string;
     target: Target;
     title: string | null;
+    /** Whether the issue or pull request is open, as GitHub's last webhook said. */
+    target_state: 'open' | 'closed' | 'merged' | null;
     /** What Sandcastle says: `running`, `stopped`, `absent` when it lists no such Machine, or `unknown`. */
     state: 'running' | 'stopped' | 'absent' | 'unknown';
     launched_at: string;
@@ -73,6 +75,9 @@ function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; o
                                 <td>
                                     <Link href={box.target.path}>{box.target.label}</Link>
                                     {box.title && <div className="text-sm text-muted">{box.title}</div>}
+                                    {box.target_state && box.target_state !== 'open' && (
+                                        <div className="text-sm text-muted">{box.target_state} on GitHub</div>
+                                    )}
                                 </td>
                                 <td>
                                     {STATE_WORDS[box.state]}

@@ -1,3 +1,5 @@
+mod github_app;
+
 use laravel::schedule::{self, Schedule};
 
 #[schedule::tasks]

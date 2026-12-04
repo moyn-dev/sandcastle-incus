@@ -26,13 +26,23 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
 5. **The Kitchen's credential is minted at deploy.** `sc-adm` gives the
    appliance a restricted Incus certificate and an SSH key scoped to the Launch
    Projects. General service accounts stay out of scope.
-6. **GitHub decides access.** A person signs in through a GitHub App the
-   operator registers per install. Organization membership and repository read
-   access decide who may launch and who may see a Box. Sandcastle's allowlist
-   is not consulted.
+6. **GitHub decides access.** A person signs in through the install's own
+   GitHub App, which the Kitchen sets up itself (decision 8). Organization
+   membership and repository read access decide who may launch and who may see
+   a Box. Sandcastle's allowlist is not consulted.
 7. **Boxes use standard Machine features.** A Launch Project claims a Project
    Domain, so a Box gets its Machine Public Hostname and Machine Certificate.
    There is no separate proxy machine.
+8. **The Kitchen owns its GitHub App.** Added 2026-12-04 (#277); it changes
+   decision 6, which had the operator register the App. The Kitchen creates
+   the App through GitHub's App manifest flow, started from a one-time setup
+   link that the deploy prints. It keeps the App's ID, client ID, client
+   secret, webhook secret and private key in its own database, encrypted with
+   the framework's encryption. It holds the private key so that it can mint
+   short-lived installation tokens for reads that have no person behind them.
+   Everything done for a person still uses that person's token. A client ID
+   and secret given at deploy stay as an override for an App registered by
+   hand.
 
 ## Considered options
 

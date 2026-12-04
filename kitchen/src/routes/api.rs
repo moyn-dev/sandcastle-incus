@@ -3,7 +3,7 @@ use laravel::http::middleware::{LimitBody, Throttle};
 use laravel::prelude::*;
 
 use crate::http::guards::CliTokens;
-use crate::http::handlers::box_github_token;
+use crate::http::handlers::{box_github_token, github_webhook};
 use crate::http::handlers::{cli_jobs, cli_launches, cli_sign_in_polls, cli_sign_ins, cli_tokens};
 
 /// Routes a Box calls: no browser, no session, no CSRF token.
@@ -28,6 +28,11 @@ pub fn routes(route: &mut Router) {
             .middleware(LimitBody::bytes(4096));
         route.get("/cli/jobs/{job}", cli_jobs::show);
     });
+
+    // GitHub sends no payload above 25 MB.
+    route
+        .post("/github/webhook", github_webhook::store)
+        .middleware(LimitBody::bytes(25 * 1024 * 1024));
 
     route.fallback(async || laravel::abort(404));
 }

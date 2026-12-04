@@ -1704,11 +1704,13 @@ name = "kitchen"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "laravel-rust",
  "mimalloc",
  "pty-process",
  "regex",
+ "ring",
  "rustix",
  "serde",
  "serde_json",
