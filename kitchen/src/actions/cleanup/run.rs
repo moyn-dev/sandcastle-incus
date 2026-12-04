@@ -9,7 +9,7 @@ use super::{Action, Facts, Outlook, Rules, decide};
 use crate::actions::delete::{self, Started};
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::sc::{self, MachineState, ScFailed};
-use crate::actions::{github, stop};
+use crate::actions::{github, github_app, stop};
 use crate::models::{
     Activity, BoxRecord, BoxWatch, CleanupMode, CleanupNote, CleanupRun, Job, JobKind, JobState, NoteKind, RunState,
     TargetState, User, Work,
@@ -43,11 +43,6 @@ async fn sweep(run: &CleanupRun, token: Option<Token>) -> laravel::Result<(RunSt
         }
         Err(error) => return Err(error),
     }
-    let token = match github::service_token().await {
-        Ok(Some(own)) => Some(own),
-        _ => token,
-    };
-
     let mut seen = 0;
     let mut did: Vec<NoteKind> = Vec::new();
     let ids: Vec<u64> = BoxRecord::query()
@@ -210,14 +205,19 @@ async fn observe(record: &BoxRecord, running: bool, token: Option<&Token>) -> la
     }
 }
 
-/// The state of the Box's issue or pull request, asked now. `None` whenever it cannot be learned:
-/// no token, a token that may not see it, or a GitHub that does not answer. Then the Box waits
+/// The state of the Box's issue or pull request, asked now: with the Kitchen's own GitHub App,
+/// which a run nobody started has too, else with the token of the Kitchen admin who started the
+/// run. `None` whenever it cannot be learned: no App, an App that is not installed on the
+/// repository, a token that may not see it, or a GitHub that does not answer. Then the Box waits
 /// the longer time.
 async fn target_state(record: &BoxRecord, token: Option<&Token>) -> Option<TargetState> {
-    let (number, token) = record.number.zip(token)?;
+    let number = record.number?;
     let repository = record.target().ok()?.repository;
+    if let Ok(Ok(Some(status))) = github_app::target_status(&repository, number).await {
+        return Some(status.state);
+    }
 
-    github::target_state(token, &repository, number).await.ok().flatten()
+    github::target_state(token?, &repository, number).await.ok().flatten()
 }
 
 /// Stops an idle Box as a stop job of its launcher's, so the job's page shows it and nothing

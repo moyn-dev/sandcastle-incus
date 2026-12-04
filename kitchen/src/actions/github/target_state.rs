@@ -1,17 +1,11 @@
-//! The state of an issue or pull request, and the token a job without a person asks with.
+//! The state of an issue or pull request, asked with a person's token. A job without a person
+//! asks with the Kitchen's own GitHub App: `actions::github_app::target_status`.
 
 use laravel::auth::social::Token;
 use serde::Deserialize;
 
 use super::{Repository, Source, get, hidden};
 use crate::models::TargetState;
-
-/// The Kitchen's own GitHub token, for work no person started, such as a scheduled run of
-/// Cleanup. There is none yet: the GitHub App's installation token (#277) is returned here.
-/// Without it a scheduled run cannot ask GitHub, and what it cannot learn it takes as not known.
-pub async fn service_token() -> laravel::Result<Option<Token>> {
-    Ok(None)
-}
 
 /// Whether the issue or pull request is open, closed or merged. `None` when the token may not
 /// see it, which says nothing about its state.

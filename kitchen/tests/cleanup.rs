@@ -6,6 +6,7 @@ use app::models::{
     Archive, BoxRecord, BoxWatch, CleanupMode, CleanupNote, CleanupRun, Job, JobKind, JobState, NoteKind, RunState,
     Setting, TargetState, User, Work,
 };
+use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::storage;
@@ -14,6 +15,11 @@ use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+/// The Kitchen's own GitHub App as the App's tests store it.
+#[allow(dead_code, unused_imports)]
+#[path = "github_app/support.rs"]
+mod github_app;
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
@@ -838,6 +844,84 @@ async fn a_closed_issue_shortens_the_wait_only_when_the_run_can_learn_it(app: Ap
     let note = CleanupNote::query().first().await?.expect("a note");
     assert!(note.why.contains("its work pushed, its issue closed"), "{}", note.why);
     assert_eq!(project.state(BOX), None);
+
+    Ok(())
+}
+
+/// GitHub as the Kitchen's own App sees it: installed on the organization, with issue 7 as given.
+fn github_for_the_app(issue: impl Into<client::FakeHandler>) -> client::HttpFake {
+    client::fake()
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{
+                "id": 77,
+                "account": { "login": "moyn-dev" },
+                "repository_selection": "all",
+                "permissions": github_app::granted(),
+                "suspended_at": null,
+            }]),
+        )
+        .with(
+            "api.github.com/app/installations/77/access_tokens",
+            client::response()
+                .status(201)
+                .json(json!({ "token": "ghs_the_apps_own", "expires_at": "2099-01-01T00:00:00Z" })),
+        )
+        .with("api.github.com/repos/moyn-dev/kitchen/issues/7", issue)
+        .prevent_stray_requests()
+}
+
+async fn watched_state() -> laravel::Result<Option<TargetState>> {
+    Ok(BoxWatch::first_where(BoxWatch::machine.eq(BOX))
+        .await?
+        .expect("a watch")
+        .target_state)
+}
+
+#[laravel::test(app = acting_app)]
+async fn a_scheduled_run_learns_a_closed_issue_from_the_kitchens_own_github_app(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 8 * DAY).await?;
+    let project = Project::with("stopped", "Work: clean\n", None);
+    let processes = sc(&project);
+
+    // No App: the scheduler cannot ask, and the Box waits the longer time.
+    cleanup::start_when_due().await?;
+    assert_eq!(last_run().await?.summary.as_deref(), Some("1 Box: nothing to do."));
+    assert_eq!(watched_state().await?, None);
+
+    // An App, and a GitHub that fails: still not known, still kept.
+    github_app::stored_app().await?;
+    {
+        let _github = github_for_the_app(500);
+        app.travel(DAY.hours());
+        cleanup::start_when_due().await?;
+    }
+    assert_eq!(last_run().await?.summary.as_deref(), Some("1 Box: nothing to do."));
+    assert_eq!(watched_state().await?, None);
+    assert_eq!(ran(&processes, "sc delete"), 0);
+
+    // The App reads the issue as closed: the shorter wait is over.
+    let github = github_for_the_app(json!({ "number": 7, "title": "Delete a Box", "state": "closed" }));
+    app.travel(DAY.hours());
+    cleanup::start_when_due().await?;
+
+    let run = last_run().await?;
+    assert_eq!(
+        (run.user_id, run.summary.as_deref()),
+        (None, Some("1 Box: 1 delete started."))
+    );
+    let note = CleanupNote::query().first().await?.expect("a note");
+    assert!(note.why.contains("its work pushed, its issue closed"), "{}", note.why);
+    assert_eq!(project.state(BOX), None);
+    github.assert_sent(|request| {
+        request.url().ends_with("/repos/moyn-dev/kitchen/issues/7")
+            && request.has_header("authorization", "Bearer ghs_the_apps_own")
+    });
 
     Ok(())
 }
