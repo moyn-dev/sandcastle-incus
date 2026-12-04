@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# The Kitchen's Box image: built from images/box in a Sandcastle project, saved with `sc image save`, and promoted
+# to the alias Launches start from. images/box/README.md says how a Launch uses it.
+#
+#   scripts/box-image.sh build   [--project P] [--from IMAGE] [--keep] [--dry-run]
+#   scripts/box-image.sh promote [<image>] [--project P] [--dry-run]
+#   scripts/box-image.sh update  [--dry-run]
+#
+# build     creates a machine from IMAGE (images:ubuntu/26.04/cloud), sends it images/box, runs `box.sh tools` there:
+#           the packages and what images/box/mise.toml pins, then a check that every tool answers. It saves the
+#           machine as kitchen-box-<UTC time>, then deletes the machine. Launches go on using kitchen-box-latest.
+# promote   points kitchen-box-latest at <image>, a kitchen-box-<UTC time> in the project; without one, at the
+#           newest. An older one is a rollback.
+# update    moves every exact pin in images/box/mise.toml to its latest release, and images/box/mise.lock with it.
+#           A pin of a major version, node = "24", stays, and its lock takes the newest of it. Nothing is installed
+#           or committed.
+#
+# The project is --project, else SANDCASTLE_BOX_PROJECT, else the one `sc` is on. Build and promote in the
+# Launch Project: an image belongs to one project, and `sc create --image` looks for it there.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+SC=${SC:-sc}
+latest=kitchen-box-latest
+build_name='^kitchen-box-[0-9]{8}-[0-9]{6}$'
+die() { echo "box-image: $*" >&2; exit 1; }
+# A phase is a line "== <n>. <name>", its output, and a closing line "== <n>. <name>: <outcome>, <n>s", as a
+# Launch prints its phases. box.sh marks its own steps under "-- ".
+end() { [ -z "${step_at:-}" ] || printf '== %s: %s, %ss\n' "$phase" "$outcome" $((SECONDS - step_at)); step_at=''; }
+step() { end; phase=$* step_at=$SECONDS outcome='done'; printf '\n== %s\n' "$phase"; }
+usage="usage: scripts/box-image.sh build [--project P] [--from IMAGE] [--keep] [--dry-run]
+       scripts/box-image.sh promote [<image>] [--project P] [--dry-run]
+       scripts/box-image.sh update [--dry-run]"
+
+command=${1:-}
+[ $# -eq 0 ] || shift
+project=${SANDCASTLE_BOX_PROJECT:-} from=images:ubuntu/26.04/cloud image='' keep='' dry=''
+while [ $# -gt 0 ]; do
+  case $command/$1 in
+    build/--project | promote/--project) [ $# -ge 2 ] || die "$1 needs a value"; project=$2; shift ;;
+    build/--from) [ $# -ge 2 ] || die "$1 needs a value"; from=$2; shift ;;
+    build/--keep) keep=1 ;;
+    */--dry-run) dry=1 ;;
+    promote/-*) die "unknown argument '$1'" ;;
+    promote/*) [ -z "$image" ] || die "$usage"; image=$1 ;;
+    *) die "$usage" ;;
+  esac
+  shift
+done
+
+if [ "$command" = update ]; then
+  cd images/box
+  pinned=$(sed -nE 's/^"?([^" =]+)"? = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1 \2/p' mise.toml)
+  indent='               '
+  cat <<PLAN
+plan
+  1. update    in images/box/mise.toml and images/box/mise.lock, to mise latest:
+$indent${pinned//$'\n'/$'\n'$indent}
+               and the lock of every other pin, within it
+PLAN
+  [ -z "$dry" ] || exit 0
+  command -v mise >/dev/null || die "needs mise"
+  step "1. update"
+  moves=()
+  while read -r tool version; do
+    newest=$(mise latest "$tool") || die "mise knows no latest $tool"
+    if [ "$newest" = "$version" ]; then
+      echo "$tool $version"
+    else
+      echo "$tool $version -> $newest"
+      moves+=("$tool@$newest")
+    fi
+  done <<<"$pinned"
+  # Without a tool, mise lock would lock every tool: only the moves are named here.
+  [ ${#moves[@]} -eq 0 ] || mise lock --platform linux-x64,macos-arm64 "${moves[@]}"
+  mise lock --bump --platform linux-x64,macos-arm64
+  [ ${#moves[@]} -gt 0 ] || outcome=already
+  end
+  git diff --stat -- .
+  echo "Commit the diff, then: mise run image:box:build-in-project"
+  exit 0
+fi
+
+case $command in build | promote) ;; *) die "$usage" ;; esac
+if [ -z "$project" ]; then
+  project=$("$SC" project list 2>/dev/null | awk '/^\*/ { print $2; exit }') || true
+  [ -n "$project" ] || die "no project: pass --project <name>, set SANDCASTLE_BOX_PROJECT, or select one with sc project switch"
+fi
+export SANDCASTLE_PROJECT=$project
+
+# aliases   prints the project's image aliases, "<name>,<fingerprint>" a line. `sc image list` names an image once,
+# so an image that is both a build and kitchen-box-latest would show as one of them only.
+aliases() { "$SC" incus image alias list --format csv --columns af; }
+builds() { aliases | cut -d, -f1 | { grep -E "$build_name" || true; } | sort; }
+fingerprint() { aliases | { grep "^$1," || true; } | cut -d, -f2; }
+
+if [ "$command" = build ]; then
+  image=kitchen-box-$(date -u +%Y%m%d-%H%M%S)
+  machine=$image-build
+  cat <<PLAN
+plan for the Box image $image in the project $project
+  1. machine   $machine, created from $from. It must not exist
+  2. files     images/box goes to ~/.kitchen-setup/box on the machine
+  3. tools     box.sh tools: the packages and what images/box/mise.toml pins, then a check. No secrets, no repo
+  4. image     sc image save $machine $image
+  5. remove    sc delete $machine${keep:+, skipped: --keep}
+Launches go on using $latest until: mise run image:box:promote -- $image
+PLAN
+  [ -z "$dry" ] || exit 0
+  [ -z "$(git status --porcelain -- images/box)" ] || echo "!! images/box has changes that are not committed; the image holds them"
+
+  step "1. machine"
+  ! "$SC" incus info "$machine" >/dev/null 2>&1 || die "$machine exists. Delete it: sc delete $machine --yes"
+  "$SC" create "$machine" --image "$from"
+  trap '[ $? -eq 0 ] || echo "box-image: the build machine $machine stays, to look into. Delete it: sc delete $machine --yes" >&2' EXIT
+  deadline=$((SECONDS + 300))
+  until "$SC" incus exec "$machine" -- true </dev/null >/dev/null 2>&1; do
+    [ "$SECONDS" -lt "$deadline" ] || die "$machine did not answer within 5 minutes"
+    sleep 3
+  done
+  # Status 2 is done with recoverable errors. A machine saved before cloud-init has finished keeps it unfinished.
+  rc=0
+  "$SC" incus exec "$machine" -- cloud-init status --wait </dev/null >/dev/null || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 2 ] || die "cloud-init did not finish on $machine (status $rc)"
+
+  step "2. files"
+  # The same command a Launch sends the files with (images/box/README.md).
+  tar --no-xattrs -C images -c box |
+    "$SC" connect "$machine" -- 'mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup'
+
+  step "3. tools"
+  "$SC" connect "$machine" -- 'bash ~/.kitchen-setup/box/box.sh tools' </dev/null
+
+  step "4. image"
+  "$SC" image save "$machine" "$image"
+
+  step "5. remove"
+  if [ -n "$keep" ]; then
+    echo "kept: --keep"
+    outcome=skipped
+  else
+    "$SC" delete "$machine" --yes
+  fi
+  end
+  cat <<DONE
+
+The Box image $image is saved in $project. Try it, then make it what Launches start from:
+  SANDCASTLE_PROJECT=$project sc create try-box --image $image
+  mise run image:box:promote -- $image
+DONE
+  exit 0
+fi
+
+cat <<PLAN
+plan for $latest in the project $project
+  1. promote   $latest names ${image:-the newest kitchen-box-<UTC time>}, in one change of the alias
+PLAN
+[ -z "$dry" ] || exit 0
+if [ -z "$image" ]; then
+  image=$(builds | tail -1)
+  [ -n "$image" ] || die "$project holds no kitchen-box-<UTC time>. mise run image:box:build-in-project saves one"
+fi
+[[ $image =~ $build_name ]] || die "$image is not a build: kitchen-box-<UTC time>. Builds in $project: $(builds | xargs)"
+target=$(fingerprint "$image")
+[ -n "$target" ] || die "$project holds no image $image. Builds in $project: $(builds | xargs)"
+
+step "1. promote"
+before=$(fingerprint "$latest")
+if [ "$before" = "$target" ]; then
+  echo "$latest names $image already"
+  outcome=already
+elif [ -z "$before" ]; then
+  "$SC" incus image alias create "$latest" "$target"
+  echo "$latest names $image, before nothing"
+else
+  # One PUT moves the alias: a Launch at any moment finds the old image or the new one, never none.
+  # incus query adds no project of its own, so the path names the Incus project: <infra project>-<project>.
+  infra=$("$SC" project list --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["infraProject"])')
+  "$SC" incus query -X PUT "/1.0/images/aliases/$latest?project=$infra-$project" \
+    --data "{\"description\": \"The Box image Launches start from\", \"target\": \"$target\"}" >/dev/null
+  was=$(aliases | grep -E "^kitchen-box-[0-9]{8}-[0-9]{6},$before$" | cut -d, -f1 | tail -1) || true
+  echo "$latest names $image, before ${was:-$before}"
+fi
+end
