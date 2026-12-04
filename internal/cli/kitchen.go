@@ -65,6 +65,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		kitchenBinaryPath, scBinaryPath, incusAddress, authHostnameIn string
 		noPublish                                                     bool
 		archiveDays                                                   int
+		herdrLinks                                                    bool
 	)
 	command := &cobra.Command{
 		Use:   "deploy",
@@ -147,6 +148,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					SimulateGitHubToken: simulateGitHubToken,
 					BoxImage:            boxImage,
 					ArchiveDays:         archiveDays,
+					HerdrLinks:          herdrLinks,
 				},
 				Binaries: kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
 			})
@@ -183,6 +185,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&incusAddress, "incus-address", "", "where sc on the Kitchen's Machine reaches the host's Incus API (default: https://<tenant gateway>:<host port>)")
 	flags.StringVar(&authHostnameIn, "auth-hostname", "", "the install's Auth Hostname (default: the one this CLI is logged in to)")
 	flags.BoolVar(&noPublish, "no-publish", false, "leave the Kitchen unpublished: no Machine Tunnel for its hostname")
+	flags.BoolVar(&herdrLinks, "herdr-links", false, "show a link on each running Box that adds it to herdr, and serve the herdr-add handler")
 	return command
 }
 

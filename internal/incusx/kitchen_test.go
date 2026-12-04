@@ -580,6 +580,19 @@ func TestKitchenEnvironmentCarriesTheArchiveKeepTime(t *testing.T) {
 	}
 }
 
+func TestKitchenEnvironmentCarriesHerdrLinks(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{}); !strings.Contains(env, "KITCHEN_HERDR_LINKS=\"false\"\n") {
+		t.Errorf("herdr links are not off by default:\n%s", env)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{HerdrLinks: true}); !strings.Contains(env, "KITCHEN_HERDR_LINKS=\"true\"\n") {
+		t.Errorf("herdr links are not on:\n%s", env)
+	}
+}
+
 func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
 	if err != nil {

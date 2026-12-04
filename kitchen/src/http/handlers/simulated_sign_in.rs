@@ -9,10 +9,11 @@ use crate::http::handlers::github_sign_in;
 use crate::models::User;
 
 /// Who to sign in as, and what simulated GitHub says about them. Lists are comma-separated:
-/// `read` and `admin` hold `owner/name`, `issues`, `pulls` and `forks` hold `owner/name#number`.
-/// A fork is a pull request whose head branch is in another repository.
+/// `read` and `admin` hold `owner/name`, `issues`, `pulls`, `forks`, `closed` and `merged` hold
+/// `owner/name#number`. A fork is a pull request whose head branch is in another repository.
 /// `kitchen_setup` is the text of the `kitchen-setup.toml` every repository the person can read
 /// has.
+/// `closed` and `merged` say where an issue or pull request stands; the rest are open.
 #[laravel::input]
 pub struct SimulatedSignIn {
     token: String,
@@ -24,6 +25,8 @@ pub struct SimulatedSignIn {
     pulls: Option<String>,
     forks: Option<String>,
     kitchen_setup: Option<String>,
+    closed: Option<String>,
+    merged: Option<String>,
 }
 
 /// Signs a caller in as a named GitHub login without GitHub, given the shared simulate token.
@@ -74,6 +77,8 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
         (&input.issues, &mut person.issues),
         (&input.pulls, &mut person.pulls),
         (&input.forks, &mut person.forks),
+        (&input.closed, &mut person.closed),
+        (&input.merged, &mut person.merged),
     ] {
         for item in items(list) {
             let parsed = item

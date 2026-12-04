@@ -372,3 +372,21 @@ func TestKitchenDeployTakesTheArchiveKeepTime(t *testing.T) {
 		t.Fatalf("a refused keep time deployed: %d deploys", len(manager.deploys))
 	}
 }
+
+func TestKitchenDeployTurnsOnHerdrLinks(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeAdminForTestWithConfig(t, config, append(base, "--herdr-links")...); err != nil {
+		t.Fatal(err)
+	}
+	if manager.deploys[0].Settings.HerdrLinks || !manager.deploys[1].Settings.HerdrLinks {
+		t.Fatalf("HerdrLinks = %v then %v, want false then true", manager.deploys[0].Settings.HerdrLinks, manager.deploys[1].Settings.HerdrLinks)
+	}
+}

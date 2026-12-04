@@ -155,3 +155,13 @@ Checked against the bundled docs. Re-check them after an upgrade.
 - **Stop** is `actions::stop::stop(&name)`, a plain function: it notes `Work::Clean` or `Work::NotPushed` on the record and runs `sc stop`. Read the note with `BoxRecord::work_since_launch()`: a note from before the last launch is no note. It takes no job, so a caller claims the Box first. The button goes through `stop::start`, a `JobKind::Stop` job (`jobs::StopBox`).
 - **Who sees what**: `actions::boxes::access` returns `Launcher`, `Reader` or `None`; the launcher is known without GitHub.
 - **Tests**: `tests/delete.rs`. Its fake `sc` keeps the Launch Project's Machines with their states, and `failing` patterns fail to start, as when the worker dies in that command.
+
+### The Box list, jobs and the toast
+
+- **Who sees what** is `actions::visibility::Viewer`: the launcher or starter always, anyone else when GitHub lets them read the repository, asked live and once per repository per request. `viewer.find_box(machine)` answers a Box's record or a `404`. Use it for every page about a Box, a job or a log.
+- **Routes.** `/boxes` (`?view=mine|others|deleted`), `/boxes/{machine}/log` (to the newest launch's job page), `GET` and `POST /boxes/{machine}/pairing`, `/jobs`, `/jobs/{job}/state` (JSON for the toast), `/herdr-add`. All have the fixed first segment `boxes` or `jobs`.
+- **The toast** is the shared prop `job_toast` (lazy, `actions::job_toast`) and `components/JobToast.tsx` in `AppLayout`. It polls `/jobs/{id}/state`, not a partial reload, so no page handler runs again.
+- **A Box's links and buttons** go in `BoxActions` in `resources/js/pages/Boxes/Index.tsx`. The Deleted view is filled in `box_list.rs` where its comment says.
+- **Asked pairing links** are `pairing::keep_asked` and `kept_asked`, per Box and person. `sc::pair` runs `box.sh pair`; never log or return its output.
+- **herdr** is `config::herdr::Herdr` (`KITCHEN_HERDR_LINKS`). The handler script is `resources/herdr/herdr-add`, kitchen-setup's, embedded.
+- **Tests** are `tests/box_list.rs`. Simulated sign-in takes `closed` and `merged` for an issue's state.

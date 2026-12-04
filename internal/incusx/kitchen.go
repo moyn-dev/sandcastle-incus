@@ -80,6 +80,8 @@ type KitchenSettings struct {
 	BoxImage            string
 	// ArchiveDays is how many days the Kitchen keeps a deleted Box's archive; 0 means the default.
 	ArchiveDays int
+	// HerdrLinks shows a herdr-add:// link on each running Box.
+	HerdrLinks bool
 }
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
@@ -298,6 +300,7 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_SIMULATE_GITHUB_TOKEN", strings.TrimSpace(settings.SimulateGitHubToken)},
 		{"KITCHEN_BOX_IMAGE", orDefaultStr(strings.TrimSpace(settings.BoxImage), KitchenDefaultBoxImage)},
 		{"KITCHEN_ARCHIVE_DAYS", fmt.Sprint(kitchenArchiveDays(settings.ArchiveDays))},
+		{"KITCHEN_HERDR_LINKS", fmt.Sprint(settings.HerdrLinks)},
 	}
 	var b strings.Builder
 	for _, line := range lines {

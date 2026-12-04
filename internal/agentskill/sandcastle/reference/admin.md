@@ -212,6 +212,7 @@ sc-adm kitchen deploy --tenant kitchen --hostname kitchen.example.com \
 sc-adm kitchen deploy ... --simulate-github-token SECRET --kitchen-binary bin/kitchen   # dev / e2e, no GitHub App
 sc-adm kitchen deploy ... --no-publish     # no Machine Tunnel for the hostname
 sc-adm kitchen deploy ... --archive-days 30  # keep a deleted Box's archive 30 days (default 90)
+sc-adm kitchen deploy ... --herdr-links    # an "Add to herdr" link on each running Box
 sc-adm kitchen status                      # units, /healthz, hostname, credential scope
 sc-adm kitchen destroy --yes               # Machine + credential; Launch Project and Boxes stay
 ```

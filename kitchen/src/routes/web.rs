@@ -2,8 +2,9 @@ use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    archive_downloads, archive_sessions, archives, box_stops, boxes, fallback, github_sign_in, go, home, jobs, launch,
-    pull_launch, repository_launch, repository_secrets, sign_out, simulated_sign_in,
+    archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_stops, boxes, fallback,
+    github_sign_in, go, herdr_add, home, job_list, job_states, jobs, launch, pull_launch, repository_launch,
+    repository_secrets, sign_out, simulated_sign_in,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -27,6 +28,17 @@ pub fn routes(route: &mut Router) {
     route.get("/archives/{archive}", archives::show);
     route.get("/archives/{archive}/download", archive_downloads::show);
     route.get("/archives/{archive}/sessions/{session}", archive_sessions::show);
+
+    route.get("/boxes", box_list::index);
+    route.get("/boxes/{machine}/log", box_logs::show);
+    route.get("/boxes/{machine}/pairing", box_pairings::show);
+    route
+        .post("/boxes/{machine}/pairing", box_pairings::store)
+        .middleware(Timeout::after(3.minutes()))
+        .middleware(Throttle::per_minute(10));
+    route.get("/jobs", job_list::index);
+    route.get("/jobs/{job}/state", job_states::show);
+    route.get("/herdr-add", herdr_add::show);
 
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);
