@@ -22,7 +22,7 @@ sc17a() {
   has "$out" opened "/dev/kvm in k1"
   rc_of client "sc incus info k1 --show-log | grep -c 'Starting container\\|lxc_start.*Started' || true"
   echo "start lines in the log: $out"
-  # `incus admin init --auto` finds no free subnet inside a Machine, so the bridge's address is named, as
+  # A small image, fetched twice at most, for a slow link. `incus admin init --auto` finds no free subnet inside a Machine, so the bridge's address is named, as
   # scripts/kitchen-setup.sh does on a box.
   rc_of client "sc incus exec k1 -- sh -c '
     export DEBIAN_FRONTEND=noninteractive
@@ -33,7 +33,7 @@ sc17a() {
       \"storage_pools: [{name: default, driver: dir}]\" \\
       \"profiles: [{name: default, devices: {root: {path: /, pool: default, type: disk}, eth0: {name: eth0, network: incusbr0, type: nic}}}]\" |
       incus admin init --preseed || exit 1
-    incus info inner >/dev/null 2>&1 || incus launch images:debian/13 inner || exit 1
+    incus info inner >/dev/null 2>&1 || incus launch -q images:alpine/edge inner || incus launch -q images:alpine/edge inner || exit 1
     sleep 3
     incus list -f csv -c ns'"
   same "$rc" 0 "a nested container in k1"

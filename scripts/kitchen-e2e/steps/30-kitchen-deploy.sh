@@ -89,11 +89,12 @@ k18e() {
 }
 
 k18f() {
-  rc_of kitchen_sc "list --project services"
-  [ "$rc" -ne 0 ] || fail "sc list --project services succeeded as kitchen"
-  matches "$out" "[Nn]ot [Ff]ound|[Ff]orbidden|not authorized|permission" "the refusal"
-  rc_of kitchen_sc "create x --project services"
-  [ "$rc" -ne 0 ] || fail "sc create x --project services succeeded as kitchen"
+  rc_of kitchen_sc "ls 'services:*'"
+  [ "$rc" -ne 0 ] || fail "sc ls 'services:*' succeeded as kitchen"
+  has "$out" "project services not found in tenant $TENANT" "the refusal"
+  rc_of kitchen_sc "create services:intruder"
+  [ "$rc" -ne 0 ] || fail "sc create services:intruder succeeded as kitchen"
+  has "$out" 'project "services" not found' "the refusal"
   rc_of vmsh "incus list --project $KT_SERVICES -f csv -c n"
   same "$out" kitchen "Machines in the services project"
   rc_of vmsh "incus config trust list --format json | jq -c '.[] | select(.name==\"kitchen-$KT_INFRA\") | {restricted, projects}'"
@@ -179,8 +180,12 @@ k18o() {
   hasnt "$out" "default/fake" "the fleet table"
   rc_of vmsh "sc-adm kitchen status"
   same "$(grep -c '^Kitchen' <<<"$out")" 1 "Kitchens in status"
-  rc_of vmsh "echo no | sc-adm kitchen destroy"
-  has "$out" "$KT_SERVICES/kitchen" "what destroy would remove"
+  # The question is asked on a terminal only.
+  rc_of vmsh "(sleep 2; echo no) | script -qec 'sc-adm kitchen destroy' /dev/null"
+  has "$out" "Delete the Kitchen $KT_SERVICES/kitchen with its database?" "what destroy would remove"
+  has "$out" "delete canceled" "the answer no"
+  rc_of vmsh "sc-adm kitchen destroy </dev/null"
+  has "$out" "refusing to destroy the Kitchen without --yes" "destroy without a terminal"
   local record
   record="$(vmsh "incus project get $KT_INFRA user.sandcastle.v2.kitchen")"
   rc_of client "sc incus project set $KT_INFRA user.sandcastle.v2.kitchen '{}'"

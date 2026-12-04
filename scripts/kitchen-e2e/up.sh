@@ -170,7 +170,8 @@ push_src() {
     mkdir -p $SRC && cd $SRC
     find . -mindepth 1 -maxdepth 1 ! -name kitchen ! -name bin ! -name .git -exec rm -rf {} +
     [ ! -d kitchen ] || find kitchen -mindepth 1 -maxdepth 1 ! -name target ! -name node_modules -exec rm -rf {} +
-    tar -x -f -
+    # -m: extraction time as mtime, or cargo takes a changed build.rs with an older date for built
+    tar -x -m -f -
     git init -q 2>/dev/null; git add -A >/dev/null; git -c user.name=e2e -c user.email=e2e@example.invalid commit -q --allow-empty -m e2e >/dev/null
   "
   (cd "$checkout" && git ls-files -co --exclude-standard -z | tar --null -T - --ignore-failed-read -c -f - 2>/dev/null) |
