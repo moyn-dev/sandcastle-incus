@@ -190,7 +190,7 @@
         <tr><td><code>GITHUB_CLIENT_ID</code>, <code>GITHUB_CLIENT_SECRET</code></td><td>The GitHub App's client ID and secret. Without both, <code>/auth/github/redirect</code> answers 404.</td></tr>
         <tr><td><code>KITCHEN_GITHUB_ORG</code></td><td>The Launch Project's GitHub organization. Without it nobody may sign in.</td></tr>
         <tr><td><code>KITCHEN_ADMINS</code></td><td>Comma-separated GitHub logins of the Kitchen admins.</td></tr>
-        <tr><td><code>GITHUB_URL</code></td><td>GitHub's web address, default <code>https://github.com</code>. Set it for a GitHub Enterprise Server.</td></tr>
+        <tr><td><code>GITHUB_URL</code></td><td>GitHub's web address, default <code>https://github.com</code>. Set it for a GitHub Enterprise Server. A Box is then told the host as <code>GH_HOST</code>, without scheme or port, and <code>gh</code> and <code>git</code> on it use that host over HTTPS; the Box must trust the host's certificate.</td></tr>
         <tr><td><code>KITCHEN_GITHUB_API_URL</code></td><td>GitHub's API address. Default <code>https://api.github.com</code>, or <code>&lt;GITHUB_URL&gt;/api/v3</code> when <code>GITHUB_URL</code> is set.</td></tr>
         <tr><td><code>KITCHEN_SIMULATE_GITHUB_TOKEN</code></td><td>Simulated GitHub, for tests and the e2e only, as the Auth App's <code>--simulate-github-token</code>. With it set, <code>POST /auth/simulate</code> signs a caller in without GitHub and every GitHub question is answered from the simulated person. Without it the route does not exist.</td></tr>
       </tbody>

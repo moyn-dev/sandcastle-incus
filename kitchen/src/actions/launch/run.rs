@@ -145,6 +145,9 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         secrets.tell("GH_REFRESH_URL", github::refresh_url());
         secrets.tell("GH_TOKEN_EXPIRES_AT", expires_at.as_second().to_string());
     }
+    if let Some(host) = github::enterprise_host() {
+        secrets.tell("GH_HOST", host);
+    }
     // Repository secrets join here: one `secrets.set(name, value)` each.
     log.redact(secrets.values());
 
