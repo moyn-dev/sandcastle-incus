@@ -6,3 +6,5 @@ pub mod jobs;
 pub mod launch;
 pub mod sign_out;
 pub mod simulated_sign_in;
+pub mod terminal;
+pub mod terminal_socket;
