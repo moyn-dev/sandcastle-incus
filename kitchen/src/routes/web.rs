@@ -1,12 +1,25 @@
-use laravel::http::middleware::PreventRequestForgery;
+use laravel::http::middleware::{PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
-use crate::http::handlers::home;
+use crate::http::handlers::{github_sign_in, home, sign_out, simulated_sign_in};
 
 pub fn routes(route: &mut Router) {
     route.get("/", home::show);
 
+    route.get("/auth/github/redirect", github_sign_in::redirect);
+    route.get("/auth/github/callback", github_sign_in::callback);
+    route.post("/sign-out", sign_out::store);
+
     route
         .fallback(async || laravel::abort(404))
         .without_middleware::<PreventRequestForgery>();
+}
+
+/// Registered only in simulated-GitHub mode. A test or e2e script posts here with the shared
+/// token and no CSRF token.
+pub fn simulated_github(route: &mut Router) {
+    route
+        .post("/auth/simulate", simulated_sign_in::store)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(Throttle::per_minute(30));
 }

@@ -1,6 +1,9 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
+use crate::actions::github::GitHubTokenNeeded;
+use crate::config::github::GitHub;
+use crate::http::handlers::github_sign_in;
 use crate::http::middleware::HandleInertiaRequests;
 use crate::models::User;
 use crate::routes;
@@ -19,17 +22,24 @@ pub fn configure() -> ApplicationBuilder {
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })
-        .with_routing(|routing, _| {
+        .with_routing(|routing, config| {
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)
                 .routes(routes::probes::routes)
                 .health("/up");
+
+            if config.section::<GitHub>().simulate_token.is_some() {
+                routing.web(routes::web::simulated_github);
+            }
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
+        })
+        .with_errors(|errors, _| {
+            errors.render(|_: &GitHubTokenNeeded, request, _| github_sign_in::reauthorize(request));
         })
 }
 

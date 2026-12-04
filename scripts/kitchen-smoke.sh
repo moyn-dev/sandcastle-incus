@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Proves a built Kitchen binary runs alone: it starts the binary in an empty directory with an
-# empty PATH, then fetches /healthz, the home page and every asset the page links.
+# empty PATH, then fetches /healthz, the home page and every asset the page links, and signs in
+# through simulated GitHub.
 #
 #   scripts/kitchen-smoke.sh <kitchen binary> [expected commit]
 set -euo pipefail
@@ -22,7 +23,8 @@ cd "$dir"
 
 # An empty environment and a PATH with nothing on it: the binary can reach no Node and no tool.
 # In production the Kitchen answers only the host in APP_URL, so the probe's host must be it.
-clean=(env -i PATH=/nonexistent APP_ENV=production APP_DEBUG=false APP_URL="$base" SERVER_PORT="$port")
+clean=(env -i PATH=/nonexistent APP_ENV=production APP_DEBUG=false APP_URL="$base" SERVER_PORT="$port"
+  KITCHEN_GITHUB_ORG=smoke-org KITCHEN_SIMULATE_GITHUB_TOKEN=smoke-simulate-token)
 
 # Only the server, the queue worker and the scheduler write the page assets into their directory.
 "${clean[@]}" "$bin" --help >/dev/null
@@ -62,5 +64,16 @@ for asset in $assets; do
   curl -fsS -o /dev/null "$base$asset"
   echo "200 $asset"
 done
+
+status="$(curl -sS -o refused.html -w '%{http_code}' -d token=smoke-simulate-token -d login=outsider -d member=false "$base/auth/simulate")"
+[ "$status" = 403 ] || fail "a simulated non-member got HTTP $status, not 403"
+grep -q 'SignInRefused' refused.html || fail "a simulated non-member did not get the refusal page"
+status="$(curl -sS -o /dev/null -w '%{http_code}' -d token=wrong -d login=smoke "$base/auth/simulate")"
+[ "$status" = 403 ] || fail "a wrong simulate token got HTTP $status, not 403"
+
+curl -fsS -c jar -o /dev/null -d token=smoke-simulate-token -d login=Smoke-User "$base/auth/simulate"
+curl -fsS -b jar "$base/" >signed-in.html
+grep -q '&quot;login&quot;:&quot;smoke-user&quot;\|"login":"smoke-user"' signed-in.html || fail "the home page does not name the signed-in login"
+echo "signed in as smoke-user through simulated GitHub"
 
 echo "smoke: ok ($(find . -type f | wc -l) files in the run directory)"

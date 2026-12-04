@@ -4,10 +4,12 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("users", |table| {
             table.id();
-            table.string("name");
-            table.string("email").unique();
-            table.timestamp("email_verified_at").nullable();
-            table.string("password");
+            table.big_integer("github_id").unique();
+            table.string("login");
+            table.string("name").nullable();
+            table.string("avatar_url").nullable();
+            // The session guard needs both columns. A Kitchen user never has a password.
+            table.string("password").nullable();
             table.remember_token();
             table.timestamps();
         })

@@ -1,0 +1,93 @@
+use laravel::auth::Auth;
+use laravel::config::Section;
+use laravel::prelude::*;
+use subtle::ConstantTimeEq;
+
+use crate::actions::github::{Repository, RepositoryAccess, SimulatedPerson};
+use crate::config::github::GitHub;
+use crate::http::handlers::github_sign_in;
+use crate::models::User;
+
+/// Who to sign in as, and what simulated GitHub says about them. Lists are comma-separated:
+/// `read` and `admin` hold `owner/name`, `issues` holds `owner/name#number`.
+#[laravel::input]
+pub struct SimulatedSignIn {
+    token: String,
+    login: String,
+    member: Option<bool>,
+    read: Option<String>,
+    admin: Option<String>,
+    issues: Option<String>,
+}
+
+/// Signs a caller in as a named GitHub login without GitHub, given the shared simulate token.
+/// The route exists only when `KITCHEN_SIMULATE_GITHUB_TOKEN` is set.
+pub async fn store(
+    auth: Auth<User>,
+    session: Session,
+    github: Section<GitHub>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let input: SimulatedSignIn = request.parse()?;
+    let Some(expected) = &github.simulate_token else {
+        return Err(laravel::abort(404));
+    };
+    if !bool::from(input.token.as_bytes().ct_eq(expected.as_bytes())) {
+        return Err(laravel::abort_with(403, "The simulate token is wrong."));
+    }
+
+    let person = simulated_person(&input).map_err(|message| laravel::abort_with(422, message))?;
+    let token = person.token()?;
+
+    github_sign_in::finish(auth, session, &person.person(), token).await
+}
+
+fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> {
+    let login = input.login.trim().to_ascii_lowercase();
+    if !valid_login(&login) {
+        return Err(format!("{:?} is not a GitHub login.", input.login));
+    }
+
+    let mut person = SimulatedPerson {
+        login,
+        member: input.member.unwrap_or(true),
+        ..SimulatedPerson::default()
+    };
+    for (list, access) in [
+        (&input.read, RepositoryAccess::Read),
+        (&input.admin, RepositoryAccess::Admin),
+    ] {
+        for name in items(list) {
+            let repository: Repository = name.parse().map_err(|error| format!("{error}"))?;
+            let held = person.repositories.entry(repository).or_insert(access);
+            *held = (*held).max(access);
+        }
+    }
+    for issue in items(&input.issues) {
+        let parsed = issue
+            .split_once('#')
+            .and_then(|(name, number)| Some((name.parse::<Repository>().ok()?, number.parse::<u64>().ok()?)));
+        let Some(issue) = parsed else {
+            return Err(format!("{issue:?} is not an issue of the form owner/name#number."));
+        };
+        person.issues.insert(issue);
+    }
+
+    Ok(person)
+}
+
+fn items(list: &Option<String>) -> impl Iterator<Item = &str> {
+    list.iter()
+        .flat_map(|list| list.split(','))
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+}
+
+/// GitHub's rule: up to 39 letters, digits and single hyphens, not at either end.
+fn valid_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && !login.contains("--")
+        && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
