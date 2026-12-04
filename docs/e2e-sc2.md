@@ -3642,3 +3642,35 @@ launch() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_url}\
 | **19g** real GitHub: pairing link | On a Kitchen with a real GitHub App, sign in in a browser, open `$K/$ORG/<repo>/issues/<n>` for a real issue and launch. The job ends `done` with five phases. The launcher sees the pairing link, the thread link and the app link for 15 minutes; a second member with read access sees the phases and no link; the log holds no `token=`. The pairing link opens T3 on the Box |
 | **19h** real GitHub: connect | `sc connect $P/<login>-<repo>-<n>` lands in the Box; `gh auth status` succeeds and `git -C ~/<repo> status` shows the branch `issues/<n>` |
 | **19i** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes` |
+
+## Kitchen: repository secrets (#264) ⚠️ not yet run
+
+Run after Phase 19, on the same simulated-GitHub Kitchen, with the same `K`,
+`ORG` and `P`. Simulated GitHub gives every repository a person can read the
+`kitchen-setup.toml` passed as `kitchen_setup` at sign-in. Feature coverage
+without an install: `mise run kitchen:test` (`tests/repository_secrets.rs`, and
+`tests/kitchen_setup.rs`, which runs the Kitchen's reader and
+`images/box/kitchen.py` over the same files).
+
+```bash
+ASKS=$'[secrets.API_KEY]\ndescription = "the key of the test API"\nrequired = true\n[secrets.MIRROR_TOKEN]\ndescription = "a token for the mirror"\nrequired = false\n'
+V=sk-e2e-$(openssl rand -hex 12)
+as() { curl -sS -c "jar-$1" -o /dev/null -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login="e2e-$1" \
+  ${2:+-d "$2=$ORG/kitchen"} -d issues="$ORG/kitchen#7" --data-urlencode kitchen_setup="${3:-$ASKS}" "$K/auth/simulate"; }
+page() { curl -sS -b "jar-$1" "$2" | sed 's/&quot;/"/g; s|\\/|/|g'; }
+code() { curl -sS -b "jar-$1" -o /dev/null -w '%{http_code}\n' "$2"; }
+post() { curl -sS -b "jar-$1" -c "jar-$1" -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST \
+  -H 'Sec-Fetch-Site: same-origin' "$2" "${@:3}"; }
+as admin admin; as reader read; as stranger ""
+```
+
+| Step | PASS criteria |
+|---|---|
+| **S1** the page | `page admin $K/$ORG/kitchen/secrets` has `"component":"RepositorySecrets/Index"`, `"name":"API_KEY"` with `"required":true` and `"value":null`, and `"name":"MIRROR_TOKEN"` with `"required":false` |
+| **S2** admins only | `code reader $K/$ORG/kitchen/secrets` prints `403`; `code stranger $K/$ORG/kitchen/secrets` and `code admin $K/not-the-org/kitchen/secrets` print `404`; `post reader $K/$ORG/kitchen/secrets -d name=API_KEY -d value=x` prints `403` |
+| **S3** a required secret without a value stops before Sandcastle | `post reader $K/$ORG/kitchen/issues/7` redirects to `$K/jobs/<id>`. That job ends `"state":"failed"` with a `"failure"` that names `API_KEY` and `$K/$ORG/kitchen/secrets`. `sc ls --json $P` lists no `e2e-reader-kitchen-7` |
+| **S4** set a value | `post admin $K/$ORG/kitchen/secrets -d name=API_KEY --data-urlencode value="$V"` prints `302 $K/$ORG/kitchen/secrets` (or `303`). `page admin $K/$ORG/kitchen/secrets` shows `"set_by":"e2e-admin"` for `API_KEY` and does not contain `$V` |
+| **S5** the value reaches the Box and no log | `as reader read`, then `post reader $K/$ORG/kitchen/issues/7`. The job's phase 3 `secrets` has `"outcome":"done"`; its log has `secret API_KEY: set` and `secret MIRROR_TOKEN: optional, and it has no value, so the Box goes without it`; `page reader $K/jobs/<id>` does not contain `$V`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^API_KEY=" ~/.kitchen-setup/env; grep -c "^MIRROR_TOKEN=" ~/.kitchen-setup/env'` prints `1` then `0`. (Under simulated GitHub the job then fails in phase 4 at `github`, as in Phase 19.) |
+| **S6** reserved names | `as admin admin $'[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n'`: `page admin $K/$ORG/kitchen/secrets` has `"state":"invalid"` and `GH_TOKEN is the Kitchen's own`; `post admin $K/$ORG/kitchen/issues/7` makes a job that fails with the same words, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. The same for `$'[setup]\nrun = "x"\n'`, whose failure says `[setup] run is gone` |
+| **S7** remove | `as admin admin`, then `post admin $K/$ORG/kitchen/secrets/API_KEY -d _method=DELETE` redirects to the page, which shows `"value":null` for `API_KEY` |
+| **S8** cleanup | `sc delete $P/e2e-reader-kitchen-7 --yes`; `rm -f jar-admin jar-reader jar-stranger` |
