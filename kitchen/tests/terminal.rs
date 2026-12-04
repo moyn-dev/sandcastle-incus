@@ -303,6 +303,36 @@ async fn the_terminal_page_is_not_for_a_guest_or_for_someone_who_cannot_read_the
 }
 
 #[laravel::test(app = kitchen)]
+async fn the_launcher_reaches_the_terminal_of_their_box_without_read_access_and_nobody_else_does(
+    app: Application,
+) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob", "moyn-dev/other").await;
+    bobs_box().await?;
+    let dave = sign_in(&app, "dave", "moyn-dev/other").await;
+    let kitchen = serve(&app).await;
+
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Boxes/Terminal")
+        .equals("machine", BOX)
+        .etc();
+    let mut socket = kitchen.open(&cookies_of(&bob)).await;
+    until(&mut socket, &mut String::new(), "pid ").await;
+
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&dave)
+        .await
+        .assert_not_found();
+    let refused = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &cookies_of(&dave)).await);
+    assert_eq!(refused, (404, "No such Box.\n".to_owned()));
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
 async fn a_socket_that_is_refused_starts_no_shell(app: Application) -> laravel::Result<()> {
     let bob = cookies_of(&sign_in_as_bob(&app).await);
     bobs_box().await?;

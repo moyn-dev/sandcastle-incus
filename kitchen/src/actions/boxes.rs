@@ -50,17 +50,28 @@ impl Access {
     }
 }
 
-/// The launcher is known without GitHub. Anyone else is asked about live, with their token, so a
-/// missing token is `GitHubTokenNeeded`.
-pub async fn access(session: &Session, user: &User, launcher: u64, repository: &Repository) -> laravel::Result<Access> {
+/// The one answer to "may this person see this Box", for every page, list and socket. The
+/// launcher always sees and reaches their own Box, also when they cannot read its repository any
+/// more. Anyone else needs read access now: `can_read` is GitHub's live answer and is awaited
+/// only for them. Its error is returned as an error, never taken as an allow.
+pub async fn decide(
+    user: &User,
+    launcher: u64,
+    can_read: impl Future<Output = laravel::Result<bool>>,
+) -> laravel::Result<Access> {
     if user.id == launcher {
         return Ok(Access::Launcher);
     }
-    let token = github::token(session, user)?;
 
-    Ok(if github::can_read(&token, repository).await? {
-        Access::Reader
-    } else {
-        Access::None
+    Ok(if can_read.await? { Access::Reader } else { Access::None })
+}
+
+/// [`decide`] with the token from the person's session, which only someone who is not the
+/// launcher needs: for them a missing token is `GitHubTokenNeeded`.
+pub async fn access(session: &Session, user: &User, launcher: u64, repository: &Repository) -> laravel::Result<Access> {
+    decide(user, launcher, async {
+        let token = github::token(session, user)?;
+        github::can_read(&token, repository).await
     })
+    .await
 }

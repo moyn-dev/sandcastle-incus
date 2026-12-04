@@ -179,6 +179,34 @@ async fn a_box_without_sessions_lists_none(app: Application) {
 }
 
 #[laravel::test(app = kitchen)]
+async fn the_launcher_reads_the_sessions_of_their_box_without_read_access_and_nobody_else_does(app: Application) {
+    let bob = sign_in(&app, "bob", "moyn-dev/other").await;
+    bobs_box().await;
+    append(&format!("-home-dev-kitchen/{SESSION}.jsonl"), &said("user", "mine"));
+    let dave = sign_in(&app, "dave", "moyn-dev/other").await;
+
+    app.get(format!("/boxes/{BOX}/sessions"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Boxes/Sessions")
+        .equals("machine", BOX)
+        .etc();
+    app.get(session_path(None))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Boxes/Session")
+        .etc();
+
+    for path in [format!("/boxes/{BOX}/sessions"), session_path(None)] {
+        app.get(&path).with_cookies_from(&dave).await.assert_status(404);
+    }
+}
+
+#[laravel::test(app = kitchen)]
 async fn a_person_who_cannot_read_the_repository_gets_a_404_and_no_box_is_asked(app: Application) {
     sign_in(&app, "bob", "moyn-dev/kitchen").await;
     bobs_box().await;

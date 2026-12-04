@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::actions::boxes;
 use crate::actions::github::{self, Repository};
 use crate::actions::launch::{BoxName, LaunchTarget};
 use crate::models::User;
@@ -91,20 +92,23 @@ impl BoxRecord {
     }
 }
 
-/// Who may do what with a Box. GitHub decides, asked now with the person's own token: get it
-/// with `actions::github::token(&session, &user)`.
+/// Who may do what with a Box, as a policy. The rule itself is `actions::boxes::decide`, which
+/// the lists and the delete use too. Get the token with `actions::github::token(&session, &user)`.
 pub struct BoxPolicy;
 
 #[policy]
 impl BoxPolicy {
-    /// Seeing a Box and reaching it, its terminal included, needs read access to its
-    /// repository. A Box of a repository the person cannot read looks like no Box.
+    /// Seeing a Box and reaching it, its terminal and sessions included: its launcher always,
+    /// anyone else with read access to its repository, asked now. A Box the person may not see
+    /// looks like no Box.
     pub async fn view(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<Access> {
-        let _ = user;
-        if github::can_read(token, &record.repository()?).await? {
-            Ok(Access::allow())
+        let repository = record.repository()?;
+        let access = boxes::decide(user, record.user_id, github::can_read(token, &repository)).await?;
+
+        Ok(if access.can_see() {
+            Access::allow()
         } else {
-            Ok(Access::deny_as_not_found())
-        }
+            Access::deny_as_not_found()
+        })
     }
 }

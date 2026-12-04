@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use laravel::auth::social::Token;
 use laravel::prelude::*;
 
+use crate::actions::boxes;
 use crate::actions::github::{self, GitHubTokenNeeded, Repository};
 use crate::models::{BoxRecord, User};
 
@@ -30,10 +31,11 @@ impl<'a> Viewer<'a> {
 
     /// Whether the person sees what `launcher` launched or started in `repository`.
     pub async fn sees(&mut self, launcher: u64, repository: &Repository) -> laravel::Result<bool> {
-        if launcher == self.user.id {
-            return Ok(true);
-        }
-        self.can_read(repository).await
+        let user = self.user;
+
+        Ok(boxes::decide(user, launcher, self.can_read(repository))
+            .await?
+            .can_see())
     }
 
     /// The record of a Box the person sees. A Box they do not see is no Box: a `404`.
