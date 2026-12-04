@@ -179,6 +179,11 @@
 <span class="cmd">mise run kitchen:build</span>    <span class="comment"># bin/kitchen</span>
 <span class="cmd">mise run kitchen:dev</span>      <span class="comment"># server, queue worker and Vite with reload</span>
 <span class="cmd">scripts/kitchen-smoke.sh bin/kitchen</span>   <span class="comment"># the binary runs without Node or a source tree</span></code></pre>
+    <p><code>mise run kitchen:e2e</code> takes this checkout to a verdict end to end, with no Tailscale key, no Cloudflare token and no GitHub credential. It is <code>scripts/kitchen-e2e.sh up</code>, then <code>run</code>: a VM named <code>kitchen-e2e</code> in a project of that name on this computer's own Incus, Sandcastle installed in it with simulated GitHub and <code>--ingress none</code>, a Shared Tenant, the Box image, <code>sc-adm kitchen deploy</code>, and the Kitchen's flows against simulated GitHub and against <code>kitchen-mock</code>, a mock GitHub, model provider and brain. Each step prints <code>ok</code>, <code>FAIL</code> with the end of its log, or <code>SKIP</code> with the reason; the run exits non-zero on a FAIL. <code>scripts/kitchen-e2e.sh down</code> removes the VM and the project. <code>scripts/kitchen-e2e/README.md</code> lists the steps' layout, what is skipped and why, and what <code>up</code> changes on the computer.</p>
+    <pre><code><span class="cmd">mise run kitchen:e2e</span>                 <span class="comment"># up, then every step</span>
+<span class="cmd">mise run kitchen:e2e -- 18 launch</span>    <span class="comment"># the steps whose id starts with 18 or launch</span>
+<span class="cmd">scripts/kitchen-e2e.sh list</span>          <span class="comment"># the steps</span>
+<span class="cmd">scripts/kitchen-e2e.sh down</span>          <span class="comment"># remove the VM and its project</span></code></pre>
   </div>
 
   <div class="step">
