@@ -35,6 +35,37 @@ const STATE_WORDS: Record<BoxRow['state'], string> = {
     unknown: 'unknown',
 };
 
+/** Opens the Box's terminal in a window named for the Box. A second click goes back to that
+ * window without reloading it, which would start a new shell. */
+function TerminalLink({ machine }: { machine: string }) {
+    const name = `${machine}-terminal`;
+
+    return (
+        <a
+            href={`/boxes/${machine}/terminal`}
+            target={name}
+            className="ml-2 text-sm"
+            onClick={(event) => {
+                try {
+                    const opened = window.open('', name);
+                    if (!opened) {
+                        return;
+                    }
+                    if (opened.location.href === 'about:blank') {
+                        opened.location.href = event.currentTarget.href;
+                    }
+                    opened.focus();
+                    event.preventDefault();
+                } catch {
+                    // A window the page may not touch: the link itself opens the terminal.
+                }
+            }}
+        >
+            Terminal
+        </a>
+    );
+}
+
 function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; org: string | null }) {
     return (
         <section>
@@ -65,7 +96,10 @@ function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; o
                                     <Link href={box.target.path}>{box.target.label}</Link>
                                     {box.title && <div className="text-sm text-muted">{box.title}</div>}
                                 </td>
-                                <td>{STATE_WORDS[box.state]}</td>
+                                <td>
+                                    {STATE_WORDS[box.state]}
+                                    {box.state === 'running' && <TerminalLink machine={box.machine} />}
+                                </td>
                                 <td>
                                     {box.job ? (
                                         <Link href={`/jobs/${box.job.id}`}>

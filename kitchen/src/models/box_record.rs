@@ -1,10 +1,13 @@
+use laravel::auth::social::Token;
+use laravel::auth::{Access, policy};
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::actions::github::Repository;
+use crate::actions::github::{self, Repository};
 use crate::actions::launch::{BoxName, LaunchTarget};
+use crate::models::User;
 
 /// The Kitchen's record of a Box: the Machine it launched for one Launch Target. The type is not
 /// called `Box` because that name would hide Rust's own `Box` wherever it is imported.
@@ -43,12 +46,32 @@ pub enum LaunchResult {
 impl BoxRecord {
     /// What the Box is for. A record only ever holds a target that was valid when it was written.
     pub fn target(&self) -> laravel::Result<LaunchTarget> {
-        let repository: Repository = format!("{}/{}", self.owner, self.repo).parse()?;
-
-        Ok(LaunchTarget::from_words(repository, &self.kind, self.number)?)
+        Ok(LaunchTarget::from_words(self.repository()?, &self.kind, self.number)?)
     }
 
     pub fn name(&self) -> laravel::Result<BoxName> {
         Ok(self.machine.parse()?)
+    }
+
+    pub fn repository(&self) -> laravel::Result<Repository> {
+        Ok(format!("{}/{}", self.owner, self.repo).parse()?)
+    }
+}
+
+/// Who may do what with a Box. GitHub decides, asked now with the person's own token: get it
+/// with `actions::github::token(&session, &user)`.
+pub struct BoxPolicy;
+
+#[policy]
+impl BoxPolicy {
+    /// Seeing a Box and reaching it, its terminal included, needs read access to its
+    /// repository. A Box of a repository the person cannot read looks like no Box.
+    pub async fn view(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<Access> {
+        let _ = user;
+        if github::can_read(token, &record.repository()?).await? {
+            Ok(Access::allow())
+        } else {
+            Ok(Access::deny_as_not_found())
+        }
     }
 }

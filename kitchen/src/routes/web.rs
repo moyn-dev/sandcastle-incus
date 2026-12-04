@@ -1,10 +1,11 @@
-use laravel::http::middleware::{PreventRequestForgery, Throttle};
+use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
     fallback, github_sign_in, go, home, jobs, launch, pull_launch, repository_launch, repository_secrets, sign_out,
     simulated_sign_in,
 };
+use crate::http::handlers::{terminal, terminal_socket};
 
 pub fn routes(route: &mut Router) {
     route.get("/", home::show);
@@ -14,6 +15,13 @@ pub fn routes(route: &mut Router) {
     route.post("/sign-out", sign_out::store);
 
     route.get("/jobs/{job}", jobs::show);
+
+    route.get("/boxes/{machine}/terminal", terminal::show);
+    // A terminal stays open for hours: the request timeout is not for it.
+    route
+        .get("/boxes/{machine}/terminal/socket", terminal_socket::show)
+        .middleware(Timeout::none());
+
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);
 

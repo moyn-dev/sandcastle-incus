@@ -11,3 +11,5 @@ pub mod repository_launch;
 pub mod repository_secrets;
 pub mod sign_out;
 pub mod simulated_sign_in;
+pub mod terminal;
+pub mod terminal_socket;

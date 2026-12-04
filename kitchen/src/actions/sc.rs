@@ -156,10 +156,32 @@ where
     let mut command = vec![config.section::<Launch>().sc_bin.clone()];
     command.extend(arguments.into_iter().map(Into::into));
 
-    let kept = env::vars().filter(|(name, _)| {
+    Process::new(command).without_inheriting_env().envs(kept_environment())
+}
+
+fn kept_environment() -> impl Iterator<Item = (String, String)> {
+    env::vars().filter(|(name, _)| {
         matches!(name.as_str(), "PATH" | "HOME" | "USER" | "LOGNAME" | "LANG" | "TMPDIR")
             || name.starts_with("SANDCASTLE_")
-    });
+    })
+}
 
-    Process::new(command).without_inheriting_env().envs(kept)
+/// `sc connect <box>` as a command line for a terminal: the Box's login shell. The framework's
+/// process API has no pty, so the web terminal runs this one itself, with the environment every
+/// other `sc` call gets.
+pub struct Shell {
+    pub program: String,
+    pub arguments: Vec<String>,
+    pub environment: Vec<(String, String)>,
+}
+
+pub fn shell(name: &BoxName) -> laravel::Result<Shell> {
+    let mut environment: Vec<(String, String)> = kept_environment().collect();
+    environment.push(("TERM".to_owned(), "xterm-256color".to_owned()));
+
+    Ok(Shell {
+        program: laravel::config().section::<Launch>().sc_bin.clone(),
+        arguments: vec!["connect".to_owned(), path(name)?],
+        environment,
+    })
 }

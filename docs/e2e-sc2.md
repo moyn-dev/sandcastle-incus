@@ -3699,3 +3699,40 @@ as admin admin; as reader read; as stranger ""
 | **S6** reserved names | `as admin admin $'[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n'`: `page admin $K/$ORG/kitchen/secrets` has `"state":"invalid"` and `GH_TOKEN is the Kitchen's own`; `post admin $K/$ORG/kitchen/issues/7` makes a job that fails with the same words, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. The same for `$'[setup]\nrun = "x"\n'`, whose failure says `[setup] run is gone` |
 | **S7** remove | `as admin admin`, then `post admin $K/$ORG/kitchen/secrets/API_KEY -d _method=DELETE` redirects to the page, which shows `"value":null` for `API_KEY` |
 | **S8** cleanup | `sc delete $P/e2e-reader-kitchen-7 --yes`; `rm -f jar-admin jar-reader jar-stranger` |
+
+## Phase 23 — Kitchen: a terminal in the browser (#262) ⚠️ not yet run
+
+Run after Phase 19 has launched `e2e-kitchen-kitchen-7` (steps 19a to 19c) and
+before its cleanup. Simulated GitHub is enough: the Box runs although its launch
+job ends failed in phase 4, and the terminal needs only a running Box that the
+Kitchen can `sc connect` to. `K`, `ORG` and `P` are as in Phase 19, `BOX` is
+`e2e-kitchen-kitchen-7`. No step needs a browser. Feature coverage without an
+install: `mise run kitchen:test` (`tests/terminal.rs`, a real WebSocket against
+a stand-in `sc`), and `scripts/kitchen-smoke.sh bin/kitchen`, which opens the
+socket of the built binary with curl.
+
+The launch moved the GitHub token to the Box, so sign in again first. The probe
+is `go run ./internal/e2e/kitchenterminal`; it sends the session cookies of the
+jar and `Origin: $K`, then a text frame `{"cols":100,"rows":40}`, then binary
+frames with the line to run, and reads binary frames until the output is there.
+Pass `-insecure` when the Kitchen's certificate is from Let's Encrypt staging.
+
+```bash
+curl -sS -c jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-kitchen \
+  -d read="$ORG/kitchen" "$K/auth/simulate"
+curl -sS -c other -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-other \
+  -d read="$ORG/elsewhere" "$K/auth/simulate"
+probe() { go run ./internal/e2e/kitchenterminal -url "$K" -box "$BOX" "$@"; }
+upgrade=(-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
+socket() { curl -sS -o /dev/null -w '%{http_code}\n' --http1.1 "${upgrade[@]}" "$@" "$K/boxes/$BOX/terminal/socket"; }
+```
+
+| Step | PASS criteria |
+|---|---|
+| **23a** the page | `curl -sS -b jar $K/boxes/$BOX/terminal` has `"component":"Boxes/Terminal"`, `"state":"running"` and `"socket":"/boxes/<BOX>/terminal/socket"` (after `sed 's/&quot;/"/g; s|\\/|/|g'`). `curl -sS -o /dev/null -w '%{http_code}' -b other $K/boxes/$BOX/terminal` prints `404`, and the same without a cookie jar prints `302` (to `/`, the sign-in page) |
+| **23b** a shell, with resize | `probe -cookies jar` exits 0 and prints `resized to 40 rows, 100 columns; "echo kitchen-$((6*7))" printed "kitchen-42"` and `closed with 1000 "exit 0"`. `probe -cookies jar -run hostname -expect "$BOX"` exits 0: the shell is on the Box |
+| **23c** refusals start nothing | `socket -b jar -H 'Origin: https://elsewhere.example'` prints `403`; `socket -b jar` (no `Origin`) prints `403`; `socket -H "Origin: $K"` (no cookie) prints `403`; `socket -b other -H "Origin: $K"` prints `404`. During these, `journalctl -u kitchen-web` on the Kitchen's Machine gains no `terminal <BOX>: opened` line |
+| **23d** a stopped Box | `sc stop $P/$BOX`, then `socket -b jar -H "Origin: $K"` prints `409` and the page of 23a has `"state":"stopped"`. `sc start $P/$BOX` and 23b passes again |
+| **23e** the browser leaves | Start `probe -cookies jar -run 'sleep 300' -expect never -timeout 5s`; it exits 1 after 5 seconds, which drops the connection. Within 5 more seconds `sc connect -q $P/$BOX -- 'pgrep -u "$USER" -x sleep'` prints nothing, and on the Kitchen's Machine `pgrep -u kitchen -f "sc connect $P/$BOX"` prints nothing. `journalctl -u kitchen-web` has `terminal <BOX>: opened by e2e-kitchen` and `terminal <BOX>: closed for e2e-kitchen after 5s` (or 6s), and no line of what the shell printed |
+| **23f** a restart ends terminals cleanly | With `probe -cookies jar -run 'sleep 300' -expect never -timeout 60s` running, `systemctl restart kitchen-web` on the Kitchen's Machine returns within 10 seconds. The probe exits 1 and its message has `close 1001 (going away): The Kitchen is restarting`. No `sc connect $P/$BOX` of the user `kitchen` is left. After the restart, 23b passes again with the same cookie jar |
+| **23g** a quiet socket stays open | `probe -cookies jar -run 'sleep 70; echo still-here' -expect still-here -timeout 100s` exits 0: the socket was quiet for 70 seconds, past the Kitchen's 30-second request timeout, and still carried the shell's output |

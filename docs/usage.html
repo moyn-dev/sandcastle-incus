@@ -221,6 +221,32 @@
     <p>A simulated sign-in takes one more field for launches: <code>pulls</code> lists <code>owner/name#number</code> that are pull requests. A Box launched with simulated GitHub gets the simulated token, which GitHub does not accept, so that Launch ends as failed in phase 4 at the step <code>github</code>.</p>
   </div>
 
+  <div class="step" id="kitchen-terminal">
+    <h3>A terminal to a Box in the browser</h3>
+    <p>A running Box has a <strong>Terminal</strong> link in its row on the Kitchen's home page. It opens <code>&lt;APP_URL&gt;/boxes/&lt;machine&gt;/terminal</code> in a window named for the Box: the shell that <code>sc connect</code> gives, with no setup on the person's computer. A second click goes back to the open window and its shell. Anyone who can read the Box's repository may open it, asked of GitHub at that moment; anyone else gets a 404. A Box that is stopped, or not on Sandcastle, gets a page that says so.</p>
+    <p>The Kitchen runs <code>sc connect &lt;Launch Project&gt;/&lt;machine&gt;</code> on a pty as its own user and relays it over a WebSocket at <code>/boxes/&lt;machine&gt;/terminal/socket</code>. The socket is accepted only from the Kitchen's own pages (the <code>Origin</code> header must be <code>APP_URL</code>), only for a signed-in person who can read the repository, and only for a running Box. A refusal is a plain HTTP answer and starts nothing. The Kitchen's log names each terminal opened and closed, with the login, and never what was typed or shown.</p>
+    <p>Closing the tab hangs the shell up. A shell that exits closes the socket, and the page shows its exit status; a reload opens a new shell. A deploy or restart of the Kitchen ends every open terminal with a notice. The emulator is <a href="https://github.com/coder/ghostty-web">ghostty-web</a>, built into the Kitchen's page assets, so the browser fetches nothing from another site.</p>
+    <table>
+      <thead><tr><th>On the socket</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>binary frame</td><td>Terminal data, in either direction.</td></tr>
+        <tr><td>text frame <code>{"cols": 100, "rows": 40}</code></td><td>Resizes the pty. Each side is 1 to 1000. Any other text is ignored.</td></tr>
+        <tr><td>ping</td><td>Sent by the Kitchen after 30 quiet seconds, so a proxy keeps the socket open.</td></tr>
+        <tr><td>close <code>1000</code></td><td>The shell ended. The reason is <code>exit N</code> or <code>signal N</code>.</td></tr>
+        <tr><td>close <code>1001</code></td><td>The Kitchen is stopping.</td></tr>
+        <tr><td>close <code>1002</code></td><td>A malformed frame, or a message over 1 MiB.</td></tr>
+        <tr><td>close <code>1011</code></td><td>The shell did not start.</td></tr>
+      </tbody>
+    </table>
+    <p>Refusals before the upgrade: <code>403</code> not signed in, <code>403</code> another origin, <code>401</code> the session holds no GitHub token (open the terminal page, which renews it), <code>404</code> no such Box or no read access, <code>400</code> not a WebSocket, <code>502</code> Sandcastle did not answer, <code>409</code> the Box is not running.</p>
+    <p>A script can drive the terminal without a browser. Sign in, then run the probe, which resizes the pty, runs one line in the Box and checks that the socket closes with <code>1000</code> after <code>exit</code>:</p>
+    <pre><code><span class="cmd">curl -c jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=alice -d read=moyn-dev/kitchen \
+  https://kitchen.example.com/auth/simulate</span>
+<span class="cmd">go run ./internal/e2e/kitchenterminal -url https://kitchen.example.com -box alice-kitchen-7 -cookies jar</span>
+<span class="comment"># resized to 40 rows, 100 columns; "echo kitchen-$((6*7))" printed "kitchen-42"</span>
+<span class="comment"># closed with 1000 "exit 0"</span></code></pre>
+  </div>
+
   <div class="step">
     <h3>Launch a Box for a pull request or a repository</h3>
     <p>Every Launch Target has a launch page at its path on GitHub. The owner must be the Kitchen's organization and the person must be able to read the repository, else every one of these paths is a 404.</p>
