@@ -23,3 +23,9 @@ env.e2e
 
 # Local Claude Code settings
 .claude/
+
+# The Kitchen (Rust service in kitchen/); kitchen/.gitignore covers the rest
+/kitchen/target/
+/kitchen/node_modules/
+/kitchen/public/build/
+/kitchen/dist/

@@ -172,6 +172,16 @@
   </div>
 
   <div class="step">
+    <h3>Build and test the Kitchen</h3>
+    <p>The Kitchen is a separate Rust service in <code>kitchen/</code>. It needs cargo (Rust 1.99 or later) and Node, and is not part of <code>mise run build</code> or <code>go test ./...</code>. <code>kitchen:build</code> builds the page assets and writes <code>bin/kitchen</code>, one binary with the assets built in.</p>
+    <pre><code><span class="cmd">mise run kitchen:test</span>     <span class="comment"># cargo test in kitchen/</span>
+<span class="cmd">mise run kitchen:check</span>    <span class="comment"># rustfmt, clippy, frontend types and lint</span>
+<span class="cmd">mise run kitchen:build</span>    <span class="comment"># bin/kitchen</span>
+<span class="cmd">mise run kitchen:dev</span>      <span class="comment"># server, queue worker and Vite with reload</span>
+<span class="cmd">scripts/kitchen-smoke.sh bin/kitchen</span>   <span class="comment"># the binary runs without Node or a source tree</span></code></pre>
+  </div>
+
+  <div class="step">
     <h3>Install the user CLI</h3>
     <p><strong>From a release (Linux and macOS).</strong> The install script picks the right <code>sandcastle-&lt;os&gt;-&lt;arch&gt;.tar.gz</code> for your machine, verifies its SHA-256 against the release's <code>checksums.txt</code>, and installs the binary as <code>sandcastle</code> in <code>~/.local/bin</code> with an <code>sc</code> symlink beside it:</p>
     <pre><code><span class="cmd">curl -fsSL https://raw.githubusercontent.com/moyn-dev/sandcastle-incus/main/install.sh | bash</span>

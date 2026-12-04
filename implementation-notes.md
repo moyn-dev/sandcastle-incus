@@ -7686,3 +7686,69 @@ daemon saw vsock) or adding the user to `kvm` (needs a new login, and the user d
 - **Alternatives.** Stripping a `.bak` suffix from `os.Executable()`: it relies on the name and would break if the
   backup naming changes. Resolving the path once before `Apply` in the caller: equivalent, but `Apply` already
   knows the resolved target, so returning it keeps the knowledge in one place.
+
+## 2026-12-04 — The Kitchen skeleton (#253): layout, release shape and framework facts
+
+The Kitchen (PRD #252) starts as `kitchen/`, a `laravel-rust` application. Decisions the issue left open:
+
+- **Made from the starter without the installer.** The `laravel` CLI is not installed, so `kitchen/` is a copy of
+  `laravel/rust` at `1f0686d` (starter for 0.2.0) with the installer's choices applied by hand: SQLite instead of
+  PostgreSQL, no Redis, no SQS. Removed from the starter: the welcome page with its WebGPU shader, the example
+  event, listener, middleware, `inspire` command, API version route, broadcast channels, the Sentry config example,
+  SSR scripts, the Laravel favicon and the remote fonts. Kept: `AGENTS.md`, `CLAUDE.md`, `.agents/skills/`, the
+  `User` model with its migrations and session guard (the sign-in slice reshapes them), MiniJinja (the Inertia
+  root view `resources/views/app.html` is a MiniJinja template, so the starter needs it).
+- **Version pin.** `laravel-rust = "=0.2.0"`, the newest release on crates.io on 2026-12-04. `Cargo.lock` is
+  committed and builds use `--locked`.
+- **Binary and crate name.** The crate and binary are `kitchen`; the library stays `app`, as the framework's
+  conventions and skills expect.
+- **One file ships.** The framework serves page assets from `public/` and reads the root view from
+  `resources/views/`, both on disk beside the binary; it has no switch to embed them. Its `laravel::embed!` exists
+  for packages only (views under a namespace, assets under `/vendor/<ns>/`) and would need a custom root view and
+  hand-made Vite tags. Chosen: the `embed-assets` cargo feature makes `build.rs` compile `public/` and
+  `resources/views/` into the binary, and `main` writes them into the base path on start (`src/assets.rs`),
+  unchanged files skipped, changed files replaced by rename. Every framework convention (`vite()`, `public/`,
+  views) stays as documented, and the appliance gets one file. Alternatives: a tarball of binary, `public/` and
+  `resources/views/` (three things to place and keep in step); the package embed route (more divergence from the
+  framework). Costs: the directory the Kitchen starts in must be writable (it already is: SQLite and logs live in
+  `storage/`), and old hashed asset files stay in `public/build/` after an update. They are small and harmless;
+  pruning them is unsafe while the web server and the queue worker start from the same directory.
+- **Version and commit.** `KITCHEN_VERSION` and `KITCHEN_COMMIT` are compile-time environment variables read with
+  `option_env!` (`src/build.rs`); cargo rebuilds when they change. `scripts/kitchen-build.sh` sets them from
+  `git describe --tags --always --dirty` (leading `v` dropped, so a tag build equals the Go CLI's version) and
+  `git rev-parse HEAD`. A plain `cargo build` or `cargo test` reports `dev` and `unknown` rather than a stale
+  value from a build script. Alternative: a `build.rs` that calls git, rejected because it goes stale unless it
+  tracks git's internal files, which differ in a worktree.
+- **`/healthz`** answers JSON `{"status":"ok","version":..,"commit":..}`. It is registered outside the `web`
+  group (`src/routes/probes.rs`) so a probe starts no session row. The framework's own `/up` stays. The Auth
+  App's `/healthz` answers plain `ok`; the Kitchen's differs because the issue asks for the commit.
+- **Release.** A `kitchen` job in `release.yml` builds on native runners (`ubuntu-24.04`, `ubuntu-24.04-arm`) for
+  `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. musl gives a static binary that does not depend
+  on the appliance image's glibc, like the Go binaries. The dependency tree has no OpenSSL (rustls with ring);
+  the C parts (SQLite, ring, mimalloc) build with `musl-tools`. GoReleaser cannot build Rust in the open-source
+  edition, so it only attaches `kitchen/dist/kitchen-linux-<arch>.tar.gz` through `release.extra_files` and
+  `checksum.extra_files`; the cask is built from GoReleaser's own archives and is unchanged. Each archive holds
+  the single file `kitchen`. The asset names follow `sandcastle-<os>-<arch>.tar.gz` so the deploy slice can
+  fetch and verify them the way `internal/update` does.
+- **Stylesheet.** Tailwind stays (the starter's skills assume it). `resources/css/app.css` carries the Auth App's
+  palette, card, form, button and table rules from `internal/authapp/style.go` as base styles and theme colours
+  (`bg-card`, `text-muted`, `border-border`, `text-accent`), with system fonts. `layouts/AppLayout.tsx` is the
+  base layout: header, flash `status`, one card.
+- **Wiring.** `scripts/kitchen-build.sh` is the one build definition, used by `mise run kitchen:build`,
+  `make kitchen-build`, CI and the release. `scripts/kitchen-smoke.sh` runs a built binary in an empty directory
+  with an empty environment and fetches `/healthz`, the page and its assets; CI and the release run it. Go's
+  `make build`, `make test` and the `safe-e2e` CI job are untouched. Rust is not added to `mise.toml` `[tools]`,
+  so a Go-only contributor's `mise install` does not change.
+- **Framework facts later slices need** (0.2.0, from the bundled docs; also in `kitchen/AGENTS.md`):
+  fakes are `process::fake()`, `queue::fake()`, `client::fake()`, and the handle must stay bound; config sections
+  are structs deriving `laravel::config::Section` with `#[env(..)]` fields and need no registration; migrations
+  are Rust files in `database/migrations/` compiled in by `laravel::db::migrations!`, forward-only, and the
+  server does not migrate on start (`kitchen migrate --force`); a request times out after 30 seconds
+  (`Timeout::after`/`Timeout::none` per route), a process after 60 seconds, a job attempt after 60 seconds with
+  one try; default middleware is listed in `kitchen/AGENTS.md`; with `APP_ENV=production` only the host in
+  `APP_URL` (and its subdomains) is answered, any other `Host` gets `400`, `/healthz` included, and only `/up`
+  is exempt, so a probe from inside the appliance must send the Kitchen's host; the server starts without
+  `APP_KEY` and answers the probes, but every page is a `500` (`kitchen key:generate --show` prints a key); `.env` is read from the working directory and `APP_BASE_PATH` cannot be set
+  in it; tests use `storage/app/testing*.sqlite`, never the development database.
+- **Not done here.** No e2e phase: nothing deploys the Kitchen yet. `docs/e2e-sc2.md` gains its Kitchen phase
+  with the deploy slice.

@@ -60,3 +60,61 @@ jobs:
       - name: Gated e2e compile and skip checks
         run: scripts/e2e.sh gated
 
+  # The Kitchen is a separate Rust service (kitchen/). This job is independent
+  # of the Go job above and changes nothing in it.
+  kitchen:
+    name: Kitchen tests and build
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      # kitchen/.cargo/config.toml puts the build dir in the cargo home; keep
+      # it in the workspace so rust-cache saves it.
+      CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          # scripts/kitchen-build.sh derives the version from `git describe`.
+          fetch-depth: 0
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: kitchen/package-lock.json
+
+      - name: Cache cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kitchen
+          cache-on-failure: true
+
+      - name: Formatting
+        working-directory: kitchen
+        run: cargo fmt --check
+
+      - name: Lint
+        working-directory: kitchen
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: make kitchen-test
+
+      - name: Release build with the page assets built in
+        run: scripts/kitchen-build.sh
+
+      - name: Frontend types and lint
+        working-directory: kitchen
+        run: |
+          npm run types:check
+          npm run check
+
+      - name: The binary runs alone, without Node or a source tree
+        run: scripts/kitchen-smoke.sh bin/kitchen "$(git rev-parse HEAD)"
