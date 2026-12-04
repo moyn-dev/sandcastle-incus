@@ -79,7 +79,7 @@ type CreateMachineV2Request struct {
 // kitchen-setup added after creation, so a Box made either way looks alike.
 type MachineHostAccess struct {
 	Nesting bool `json:"nesting,omitempty"`
-	KVM bool `json:"kvm,omitempty"`
+	KVM     bool `json:"kvm,omitempty"`
 	// The vsock devices are required=false: a host without one still starts
 	// the machine.
 	Vsock bool `json:"vsock,omitempty"`
