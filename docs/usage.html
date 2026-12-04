@@ -1181,6 +1181,29 @@ sc create tod0s:web --hostname web12.tc42.uk --fqdn shop.tc42.uk</code></pre>
   </div>
 
   <div class="step">
+    <h3>The Kitchen's Box image</h3>
+    <p>A Box, the Machine the Kitchen launches for a GitHub repository, issue or pull request, starts from the image <code>kitchen-box-latest</code> in the Launch Project. Its recipe is <code>images/box</code>: the apt packages, and Claude Code, Codex, <code>gh</code>, msb, Node and T3, pinned in <code>images/box/mise.toml</code> and locked in <code>images/box/mise.lock</code>. The image holds no secret and no repository. <code>images/box/README.md</code> says how a Launch runs the Box's scripts.</p>
+    <p>Build it the way the dev image is built in a project: a throwaway machine from <code>images:ubuntu/26.04/cloud</code> runs <code>box.sh tools</code>, which installs everything and checks that every tool answers, and <code>sc image save</code> publishes it as <code>kitchen-box-&lt;UTC time&gt;</code>. Building does not change what Launches use. Promote a build when it is tried:</p>
+    <pre><code><span class="cmd">mise run image:box:build-in-project</span> -- <span class="flag">--project</span> boxes
+<span class="env">SANDCASTLE_PROJECT</span>=boxes <span class="cmd">sc create</span> try-box <span class="flag">--image</span> kitchen-box-20261204-101500
+<span class="cmd">mise run image:box:promote</span> -- kitchen-box-20261204-101500 <span class="flag">--project</span> boxes</code></pre>
+    <p>Promote moves the alias <code>kitchen-box-latest</code> with one change of the Incus alias, so a Launch at that moment finds the old image or the new one, never none. Without a name it takes the newest build; an older build is a rollback. To move the tools to their latest releases, update the pins, commit the diff, then build:</p>
+    <pre><code><span class="cmd">mise run image:box:update</span>
+git commit -am "chore(kitchen): the Box's tools to their latest releases"
+<span class="cmd">mise run image:box:build-in-project</span> -- <span class="flag">--project</span> boxes</code></pre>
+    <table>
+      <thead><tr><th>Flag</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>--project P</code></td><td>The project to build or promote in (build and promote): the Launch Project. Default <code>$SANDCASTLE_BOX_PROJECT</code>, else the current <code>sc</code> project. It must exist</td></tr>
+        <tr><td><code>--from IMG</code></td><td>The image the build machine starts from (build; default <code>images:ubuntu/26.04/cloud</code>)</td></tr>
+        <tr><td><code>--keep</code></td><td>Leave the build machine <code>kitchen-box-&lt;UTC time&gt;-build</code> instead of deleting it (build)</td></tr>
+        <tr><td><code>--dry-run</code></td><td>Print the plan and change nothing (all three)</td></tr>
+      </tbody>
+    </table>
+    <p>Each prints its plan, then its phases as <code>== &lt;n&gt;. &lt;name&gt;</code> with a closing line <code>== &lt;n&gt;. &lt;name&gt;: done|already|skipped, &lt;n&gt;s</code>. A failed build leaves its machine to look into and names the <code>sc delete</code> that removes it. <code>mise run test:box</code> lints the scripts with shellcheck and runs their tests, which <code>go test ./...</code> also runs.</p>
+  </div>
+
+  <div class="step">
     <h3>All image mise tasks</h3>
     <table>
       <thead><tr><th>Task</th><th>Description</th></tr></thead>
@@ -1195,6 +1218,10 @@ sc create tod0s:web --hostname web12.tc42.uk --fqdn shop.tc42.uk</code></pre>
         <tr><td>mise run image:dev:build</td><td>Build dev image locally only</td></tr>
         <tr><td>mise run image:dev:upload</td><td>Upload a previously built dev image</td></tr>
         <tr><td>mise run image:dev:build-in-project</td><td>Build the dev image in a machine in a Sandcastle project (native host arch, no docker, no GHCR) and publish it there with <code>sc image save</code></td></tr>
+        <tr><td>mise run image:box:build-in-project</td><td>Build the Kitchen's Box image from <code>images/box</code> in a machine in a Sandcastle project and save it there as <code>kitchen-box-&lt;UTC time&gt;</code> with <code>sc image save</code></td></tr>
+        <tr><td>mise run image:box:promote</td><td>Point <code>kitchen-box-latest</code>, the image Launches start from, at a Box image build: the one given after <code>--</code>, else the newest</td></tr>
+        <tr><td>mise run image:box:update</td><td>Move the Box's tool pins in <code>images/box/mise.toml</code> to their latest releases, and the lock with them</td></tr>
+        <tr><td>mise run test:box</td><td>Lint the Box's scripts with shellcheck and run their tests</td></tr>
         <tr><td>mise run image:base:build-remote</td><td>Build base image in the <code>sc-build</code> Image Builder appliance and publish to GHCR (needs <code>SANDCASTLE_GHCR_TOKEN</code>)</td></tr>
         <tr><td>mise run image:ai:build-remote</td><td>Build AI image in the Image Builder appliance with latest tool versions and publish to GHCR</td></tr>
         <tr><td>mise run image:dev:build-remote</td><td>Build dev image in the Image Builder appliance with latest Codex/Claude Code versions and publish to GHCR</td></tr>

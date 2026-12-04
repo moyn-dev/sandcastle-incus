@@ -24,8 +24,8 @@ in the Launch Project. `mise run image:box:update` moves the pins. The tasks are
   built. It holds no secret and no repository. A Box made from it installs nothing at Launch, unless the pins
   moved since the build. Then `box.sh` installs what is missing.
 - The tools are in the login user's home on the machine the image was built on. A Box therefore must have the
-  same login user, which machines of one project have. A project with a shared home (the `homeshare` profile)
-  would hide the image's home; the Launch Project must not use one.
+  same login user, which machines of one project have. Do not create a Box with `sc create --home-share`: the
+  project's shared home would hide the image's.
 
 ## A Launch, in order
 
