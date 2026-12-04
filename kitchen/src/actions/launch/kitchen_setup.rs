@@ -59,6 +59,8 @@ const RESERVED: &[&str] = &[
     "GH_TOKEN",
     "GH_TOKEN_EXPIRES_AT",
     "OP_SERVICE_ACCOUNT_TOKEN",
+    "GH_HOST",
+    "GH_ENTERPRISE_TOKEN",
 ];
 const RESERVED_PREFIX: &str = "GH_REFRESH_";
 

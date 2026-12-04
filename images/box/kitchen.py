@@ -38,7 +38,8 @@ PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]*$")
 FEATURES = ("nesting", "kvm")
 # What a Launch hands every box itself; a repo may not ask for these. The Kitchen refuses them too
 # (kitchen/src/actions/launch/kitchen_setup.rs).
-RESERVED = ("PROXY_API_KEY", "GH_TOKEN", "GH_TOKEN_EXPIRES_AT", "OP_SERVICE_ACCOUNT_TOKEN")
+RESERVED = ("PROXY_API_KEY", "GH_TOKEN", "GH_TOKEN_EXPIRES_AT", "OP_SERVICE_ACCOUNT_TOKEN", "GH_HOST",
+            "GH_ENTERPRISE_TOKEN")
 RESERVED_PREFIX = "GH_REFRESH_"
 
 
