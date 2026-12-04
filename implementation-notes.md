@@ -8377,3 +8377,12 @@ The runner takes a checkout to a verdict with no Tailscale key, no Cloudflare to
   Machine is the image's udev rule, `incus admin init --auto` finds no subnet, and the Debian package's id range
   for root does not fit inside a Machine), 17f (`sc delete` takes one machine), 18f and 18o (`sc` has no
   `--project` flag; `sc-adm kitchen destroy` asks only on a terminal).
+
+## 2026-12-05: Fourth integration of the Kitchen slices (mocks, the e2e runner, three fixes)
+
+- **A list hides what GitHub fails to answer for; a single Box still fails.** `/boxes?view=others` and `/jobs` used `Viewer::sees` per row, so one failing answer was a `500` for the page. `Viewer::lists` hides the row, remembers the repository for the rest of the request, and the page says so in one line (`github_error`). `sees` is unchanged for a Box's own pages, where "hidden" would be a wrong `404`. An error is never an allow. A missing token is still `GitHubTokenNeeded`: it is no failure of GitHub and the browser can fix it.
+- **Mine needs no token; Deleted needs one only for other people's archives.** A launch takes the token out of the session, so `/boxes` right after a launch went through GitHub for rows that ask GitHub nothing. Deleted without a token renders when every archive is the person's own. With archives of other people it still asks for the token. Alternative: render the person's own archives and leave the others out. Rejected: the others would vanish silently in the common case, a session whose token a launch took.
+- **A row's issue state has two sources, in order.** GitHub's live answer with the person's token, else `record.target_state` from the App's webhooks, else absent. The two enums spell their values the same.
+- **`box.sh pair` says whether the router answers.** It prints `Router: T3 at the Box's HTTPS names` after T3's links when `/.kitchen-router` answers `204` on the Box. Alternative: the Kitchen probes `https://<hostname>/.kitchen-router`. Rejected: the Kitchen would need the Box's name to resolve and its certificate to be trusted from the Kitchen's Machine, and a Box already has the probe. A Box whose files are older prints no line and keeps the private address.
+- **`archives::readable_by` asks `boxes::decide`.** It keeps hiding on a GitHub error, which it does inside the `can_read` it hands to `decide`.
+- **`--env-file` also refuses `KITCHEN_GITHUB_CLIENT_ID` and `KITCHEN_GITHUB_CLIENT_SECRET`.** The deploy no longer writes them, but an upgrade reads them first, so such a line would replace the client on the next deploy.

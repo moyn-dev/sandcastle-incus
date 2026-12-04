@@ -147,7 +147,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `Pairing URL: <url>` | From T3, after `== 5. pairing`: the browser's pairing link. Its origin is the address T3 listens on; put the Box's HTTPS origin in front of its path and fragment |
 | `App link: t3code://...` | From T3, after `== 5. pairing`: the link that adds the Box to the T3 desktop app |
 | `!! t3 pair failed (exit <n>)` | On a line of its own: the pairing failed |
-| `Router: T3 at the Box's HTTPS names` | The step `router` left a router that answers |
+| `Router: T3 at the Box's HTTPS names` | The step `router` left a router that answers. `box.sh pair` prints it too when the router answers then |
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
 `dhcp`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `t3`, `router`,
