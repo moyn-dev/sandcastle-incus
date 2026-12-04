@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::refresh::SIMULATED_REFRESH_TOKEN;
 use super::{Issue, Person, Repository, RepositoryAccess};
+use crate::models::TargetState;
 
 const ACCESS_PREFIX: &str = "simulated:";
 
@@ -24,6 +25,12 @@ pub struct SimulatedPerson {
     /// Numbers that are pull requests. GitHub's issues API lists them as issues too.
     #[serde(default)]
     pub pulls: BTreeSet<(Repository, u64)>,
+    /// Issues and pull requests that are closed, and pull requests that are merged. Every other
+    /// one is open.
+    #[serde(default)]
+    pub closed: BTreeSet<(Repository, u64)>,
+    #[serde(default)]
+    pub merged: BTreeSet<(Repository, u64)>,
 }
 
 impl SimulatedPerson {
@@ -85,6 +92,19 @@ impl SimulatedPerson {
                 if is_pull_request { "pull request" } else { "issue" }
             ),
             is_pull_request,
+        })
+    }
+
+    pub(super) fn state(&self, repository: &Repository, number: u64) -> Option<TargetState> {
+        self.issue(repository, number)?;
+        let key = (repository.clone(), number);
+
+        Some(if self.merged.contains(&key) {
+            TargetState::Merged
+        } else if self.closed.contains(&key) {
+            TargetState::Closed
+        } else {
+            TargetState::Open
         })
     }
 }
