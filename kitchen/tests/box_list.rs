@@ -1,5 +1,5 @@
 use app::actions::github::{self, IssueState};
-use app::models::{BoxRecord, Job, JobKind, JobState, User};
+use app::models::{Archive, BoxRecord, Job, JobKind, JobState, TargetState, User};
 use laravel::auth::social::Token;
 use laravel::http::client;
 use laravel::model::{create, update};
@@ -645,6 +645,13 @@ async fn a_github_that_fails_hides_other_peoples_rows_says_so_and_never_allows(
     let bob = User::factory().create().await?;
     let mine = launched("alice", "kitchen", 7).await?;
     launched(&bob.login, "kitchen", 9).await?;
+    let mut record = BoxRecord::first_where(BoxRecord::machine.eq("alice-kitchen-7"))
+        .await?
+        .expect("a Box");
+    update!(record {
+        target_state: TargetState::Closed
+    })
+    .await?;
     const SAID: &str = "GitHub did not answer, so what other people launched in some repositories is not shown.";
 
     let others = app.get("/boxes?view=others").with_cookies_from(&alice).await;
@@ -667,7 +674,70 @@ async fn a_github_that_fails_hides_other_peoples_rows_says_so_and_never_allows(
 
     let own = app.get("/boxes").with_cookies_from(&alice).await;
     assert_eq!(machines_of(&own), ["alice-kitchen-7"]);
-    own.assert_inertia().equals("github_error", Value::Null).etc();
+    own.assert_inertia()
+        .equals("github_error", Value::Null)
+        .equals("boxes.0.issue_state", "closed")
+        .equals("boxes.0.title", "Recorded title 7")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_persons_own_boxes_and_deleted_boxes_need_no_github_token(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing(&["bob-kitchen-7"]);
+    let (bob, _, _) = everyones_boxes(&app).await?;
+    let mut record = BoxRecord::first_where(BoxRecord::machine.eq("bob-kitchen-7"))
+        .await?
+        .expect("a Box");
+    update!(record {
+        target_state: TargetState::Merged
+    })
+    .await?;
+    let archive = |user: &User, file: &'static str| {
+        create!(Archive {
+            file: file,
+            machine: format!("{}-kitchen-1", user.login),
+            user_id: user.id,
+            owner: "moyn-dev",
+            repo: "kitchen",
+            kind: "issues",
+            number: 1_u64,
+            branch: "issues/1",
+            launched_at: laravel::now(),
+            bytes: 1_u64,
+            tar_sha256: "0".repeat(64),
+            tar_bytes: 1_u64,
+            deleted_at: laravel::now(),
+        })
+    };
+    archive(&user("bob").await?, "bob.tar.zst").await?;
+    // A token is kept for an hour; a launch takes it sooner.
+    app.travel(61.minutes());
+
+    let mine = app.get("/boxes").with_cookies_from(&bob).await;
+    assert_eq!(machines_of(&mine), ["bob-kitchen-7"]);
+    mine.assert_inertia()
+        .equals("boxes.0.issue_state", "merged")
+        .equals("boxes.0.title", "Recorded title 7")
+        .etc();
+    app.get("/boxes?view=deleted")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .component("Boxes/Index")
+        .has_count("archives", 1)
+        .etc();
+
+    app.get("/boxes?view=others")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect_to("/");
+    archive(&user("carol").await?, "carol.tar.zst").await?;
+    app.get("/boxes?view=deleted")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect_to("/");
 
     Ok(())
 }

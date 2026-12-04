@@ -65,6 +65,15 @@ pub async fn readable_by(user: &User, token: Option<&Token>) -> laravel::Result<
     Ok(readable)
 }
 
+/// Whether any deleted Box's archive is someone else's, which is when a list of them needs
+/// GitHub.
+pub async fn any_of_others(user: &User) -> laravel::Result<bool> {
+    Archive::query()
+        .filter(Archive::deleted_at.is_not_null() & Archive::user_id.ne(user.id))
+        .exists()
+        .await
+}
+
 /// A deleted Box's archive by its id. One whose Box is not deleted yet is not found.
 pub async fn find(id: u64) -> laravel::Result<Option<Archive>> {
     Archive::first_where(Archive::id.eq(id) & Archive::deleted_at.is_not_null()).await

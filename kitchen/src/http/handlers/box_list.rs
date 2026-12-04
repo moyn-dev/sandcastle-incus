@@ -45,7 +45,8 @@ impl View {
 }
 
 /// The Box list: the person's Boxes, other people's Boxes in repositories the person can read,
-/// or deleted Boxes. Every view asks GitHub, so the person's token is needed first.
+/// or deleted Boxes. A person's own rows need no GitHub, so their token is asked for only when
+/// a row of someone else is in the view.
 pub async fn index(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -54,7 +55,6 @@ pub async fn index(
 ) -> laravel::Result<Page> {
     let view = View::of(query.view.as_deref());
     let mut viewer = Viewer::new(&session, &user);
-    viewer.token()?;
 
     let (boxes, sandcastle_error) = match view {
         View::Mine | View::Others => listed(&mut viewer, view, herdr.links).await?,
@@ -63,7 +63,12 @@ pub async fn index(
 
     let mut deleted = Vec::new();
     if view == View::Deleted {
-        for archive in archives::readable_by(&user, Some(viewer.token()?)).await? {
+        let token = match viewer.token() {
+            Ok(token) => Some(token),
+            Err(needed) if archives::any_of_others(&user).await? => return Err(needed.into()),
+            Err(_) => None,
+        };
+        for archive in archives::readable_by(&user, token).await? {
             deleted.push(summary(&archive).await?);
         }
     }
@@ -82,7 +87,8 @@ pub async fn index(
 }
 
 /// The Boxes of a view that the person sees, newest launch first, with what Sandcastle says of
-/// each Machine, the newest job, and where the issue or pull request stands on GitHub.
+/// each Machine, the newest job, and where the issue or pull request stands on GitHub: asked
+/// live when the person's token is at hand, else as the App's webhooks last said.
 async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Result<(Vec<Value>, Option<String>)> {
     let records = BoxRecord::query()
         .filter(if view == View::Mine {
@@ -125,11 +131,9 @@ async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Re
         let target = record.target()?;
         // Where the issue stands is a detail of the row: GitHub failing to say must not fail
         // the list.
-        let issue = match target.number() {
-            Some(number) => github::issue(viewer.token()?, &target.repository, number)
-                .await
-                .unwrap_or(None),
-            None => None,
+        let issue = match (target.number(), viewer.token()) {
+            (Some(number), Ok(token)) => github::issue(token, &target.repository, number).await.unwrap_or(None),
+            _ => None,
         };
         let state = home::state(machines.as_deref(), &record.machine);
         boxes.push(json!({
@@ -137,7 +141,10 @@ async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Re
             "path": format!("{project}/{}", record.machine),
             "target": target_props(&target),
             "title": issue.as_ref().map(|issue| issue.title.clone()).or_else(|| record.title.clone()),
-            "issue_state": issue.map(|issue| issue.state),
+            "issue_state": match &issue {
+                Some(issue) => json!(issue.state),
+                None => json!(record.target_state),
+            },
             "launcher": launchers.iter().find(|user| user.id == record.user_id).map(|user| user.login.clone()),
             "mine": record.user_id == viewer.user.id,
             "state": state,
