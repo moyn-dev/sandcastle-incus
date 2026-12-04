@@ -558,7 +558,7 @@ async fn a_stopped_box_with_its_work_pushed_is_archived_and_deleted_after_the_wa
     app.freeze_time();
     let record = bobs_box(&app, 40 * DAY).await?;
     stopped_with(&record, Work::Clean, 29 * DAY).await?;
-    let project = Project::with("stopped", "Work: clean\n", None);
+    let project = Project::with("stopped", "Work: clean\n", t3_down());
     let processes = sc(&project);
 
     let run = run_now(&app).await?;
@@ -591,7 +591,7 @@ async fn cleanups_delete_asks_the_box_again_and_keeps_one_with_new_work(app: App
     stopped_with(&record, Work::Clean, 31 * DAY).await?;
     // Someone started the Box outside the Kitchen, worked on it and stopped it again: the note
     // on its record still says clean.
-    let project = Project::with("stopped", "Work: not pushed\n", None);
+    let project = Project::with("stopped", "Work: not pushed\n", t3_down());
     let processes = sc(&project);
 
     let run = run_now(&app).await?;
@@ -792,7 +792,7 @@ async fn a_closed_issue_shortens_the_wait_only_when_the_run_can_learn_it(app: Ap
     app.freeze_time();
     let record = bobs_box(&app, 40 * DAY).await?;
     stopped_with(&record, Work::Clean, 8 * DAY).await?;
-    let project = Project::with("stopped", "Work: clean\n", None);
+    let project = Project::with("stopped", "Work: clean\n", t3_down());
     let processes = sc(&project);
 
     // The scheduler has no person's token, so it cannot ask GitHub.
@@ -886,7 +886,7 @@ async fn a_scheduled_run_learns_a_closed_issue_from_the_kitchens_own_github_app(
     app.freeze_time();
     let record = bobs_box(&app, 40 * DAY).await?;
     stopped_with(&record, Work::Clean, 8 * DAY).await?;
-    let project = Project::with("stopped", "Work: clean\n", None);
+    let project = Project::with("stopped", "Work: clean\n", t3_down());
     let processes = sc(&project);
 
     // No App: the scheduler cannot ask, and the Box waits the longer time.
@@ -1234,12 +1234,66 @@ async fn cleanups_delete_keeps_a_box_that_was_relaunched_or_used_since_its_stop(
 }
 
 #[laravel::test(app = acting_app)]
+async fn cleanups_delete_keeps_a_box_whose_activity_it_asked_for_and_could_not_read(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 31 * DAY).await?;
+
+    for (said, why) in [
+        (None, "the Box did not answer"),
+        (
+            Some("Sessions: \nT3: refused\n".to_owned()),
+            "T3 refused the token it issued",
+        ),
+    ] {
+        let project = Project::with("stopped", "Work: clean\n", said);
+        let processes = sc(&project);
+
+        let run = run_now(&app).await?;
+
+        assert_eq!(run.summary.as_deref(), Some("1 Box: 1 delete started."), "{why}");
+        assert_eq!(ran(&processes, "sc delete"), 0, "{why}");
+        assert_eq!(ran(&processes, "kitchen-archive.tar"), 0, "{why}");
+        assert_eq!(project.state(BOX), Some("stopped"), "{why}");
+        let job = Job::query()
+            .order_by(Job::id.desc())
+            .first()
+            .await?
+            .expect("a delete job");
+        assert_eq!(
+            job.failure.as_deref(),
+            Some(
+                "The Box's activity could not be read, so Cleanup did not delete it. It stays; the next run asks again."
+            ),
+            "{why}"
+        );
+        let alice = alice(&app).await;
+        app.get(format!("/jobs/{}", job.id))
+            .with_cookies_from(&alice)
+            .await
+            .assert_see(&format!("its activity could not be read: {why}"));
+        app.assert_database_count("archives", 0).await;
+    }
+    let kept = BoxRecord::find(record.id).await?.expect("the Box stays");
+    assert_eq!(
+        kept.work_checked_at.map(|at| at.as_second()),
+        Some(ago(31 * DAY).as_second()),
+        "the wait is not started again, so the next run asks again"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = acting_app)]
 async fn a_box_cleanup_started_for_a_delete_that_failed_is_stopped_again(app: Application) -> laravel::Result<()> {
     let _disk = storage::fake("local")?;
     app.freeze_time();
     let record = bobs_box(&app, 40 * DAY).await?;
     stopped_with(&record, Work::Clean, 31 * DAY).await?;
-    let project = Project::with("stopped", "Work: clean\n", None);
+    let project = Project::with("stopped", "Work: clean\n", t3_down());
     project.change(BOX, |machine| machine.packs = false);
     let processes = sc(&project);
 

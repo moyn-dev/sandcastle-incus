@@ -257,11 +257,23 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
         }
     }
     answers(&name).await?;
-    if asked_by == AskedBy::Cleanup && used_since_stop(&record, &name).await? {
-        log.say("someone used the Box after it was stopped; its wait starts again")
-            .await?;
-        stop::check_work(&name).await?;
-        return stop("Someone used the Box after it was stopped, so Cleanup did not delete it. It stays.");
+    if asked_by == AskedBy::Cleanup {
+        match used_since_stop(&record, &name).await? {
+            SinceStop::Unused => {}
+            SinceStop::Used => {
+                log.say("someone used the Box after it was stopped; its wait starts again")
+                    .await?;
+                stop::check_work(&name).await?;
+                return stop("Someone used the Box after it was stopped, so Cleanup did not delete it. It stays.");
+            }
+            // The wait is left as it is, so the next run asks the Box again.
+            SinceStop::Unreadable(why) => {
+                log.say(format!("its activity could not be read: {why}")).await?;
+                return stop(
+                    "The Box's activity could not be read, so Cleanup did not delete it. It stays; the next run asks again.",
+                );
+            }
+        }
     }
 
     log.begin(2, "pack").await?;
@@ -344,18 +356,29 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
     finish(job, &name, log).await
 }
 
-/// Whether the Box says that an agent works on it, or that someone used it after the stop whose
-/// note let this delete start. Such a Box was started and stopped outside the Kitchen meanwhile.
-/// A Box that cannot say is not held back here: the work check before the delete still decides.
-async fn used_since_stop(record: &BoxRecord, name: &BoxName) -> laravel::Result<bool> {
+/// What a Box that Cleanup is about to delete says of its use since the stop whose note let the
+/// delete start.
+enum SinceStop {
+    /// The Box answered, and nothing happened on it since.
+    Unused,
+    /// An agent works on it, or someone used it: it was started and stopped outside the Kitchen
+    /// meanwhile.
+    Used,
+    /// The Box was asked and its answer could not be read, with why. Such a Box is kept: a
+    /// reading that failed is never taken as "unused".
+    Unreadable(String),
+}
+
+async fn used_since_stop(record: &BoxRecord, name: &BoxName) -> laravel::Result<SinceStop> {
     let Some(stopped_at) = record.work_checked_at else {
-        return Ok(true);
+        return Ok(SinceStop::Used);
     };
 
     Ok(match activity::read(name).await? {
-        activity::Seen::Working => true,
-        activity::Seen::Last(Some(at), _) => at > stopped_at,
-        activity::Seen::Last(None, _) | activity::Seen::Unknown(_) => false,
+        activity::Seen::Working => SinceStop::Used,
+        activity::Seen::Last(Some(at), _) if at > stopped_at => SinceStop::Used,
+        activity::Seen::Last(..) => SinceStop::Unused,
+        activity::Seen::Unknown(why) => SinceStop::Unreadable(why),
     })
 }
 
