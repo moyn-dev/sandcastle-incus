@@ -1,4 +1,15 @@
 use laravel::schedule::{self, Schedule};
 
 #[schedule::tasks]
-fn schedule(_schedule: &mut Schedule) {}
+fn schedule(schedule: &mut Schedule) {
+    schedule.call(expire_archives).hourly();
+}
+
+async fn expire_archives() -> laravel::Result<()> {
+    let removed = crate::actions::archives::expire().await?;
+    if removed > 0 {
+        tracing::info!(removed, "archives removed after their keep time");
+    }
+
+    Ok(())
+}

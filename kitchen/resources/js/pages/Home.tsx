@@ -1,9 +1,9 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 
 import GoForm from '@/components/GoForm';
 import JobStateTag from '@/components/JobStateTag';
 import AppLayout from '@/layouts/AppLayout';
-import type { JobSummary, Target } from '@/types/boxes';
+import type { ArchiveSummary, JobSummary, Target, Work } from '@/types/boxes';
 import type { SharedProps } from '@/types/shared';
 
 interface BoxRow {
@@ -16,6 +16,8 @@ interface BoxRow {
     last_launch: 'done' | 'failed' | null;
     /** The newest job of the Box. */
     job: JobSummary | null;
+    /** What the last stop through the Kitchen found. */
+    work: Work | null;
 }
 
 interface Props {
@@ -26,6 +28,8 @@ interface Props {
     boxes?: BoxRow[];
     /** Set when Sandcastle did not answer, so the states are unknown. */
     sandcastle_error?: string | null;
+    /** The deleted Boxes whose archives the person may read; absent for a guest. */
+    deleted?: ArchiveSummary[];
 }
 
 const STATE_WORDS: Record<BoxRow['state'], string> = {
@@ -84,6 +88,7 @@ function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; o
                             <th>For</th>
                             <th>State</th>
                             <th>Last launch</th>
+                            <th />
                         </tr>
                     </thead>
                     <tbody>
@@ -109,6 +114,9 @@ function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; o
                                         (box.last_launch ?? 'none')
                                     )}
                                 </td>
+                                <td>
+                                    <BoxActions box={box} />
+                                </td>
                             </tr>
                         ))}
                     </tbody>
@@ -118,7 +126,101 @@ function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; o
     );
 }
 
-export default function Home({ version, org, simulated, boxes, sandcastle_error }: Props) {
+const WORK_WORDS: Record<Work, string> = {
+    clean: 'work all pushed',
+    not_pushed: 'work not pushed',
+};
+
+function BoxActions({ box }: { box: BoxRow }) {
+    const busy = box.job !== null && (box.job.state === 'queued' || box.job.state === 'running');
+
+    return (
+        <div className="flex flex-wrap items-center gap-2">
+            {box.state === 'running' && (
+                <button type="button" disabled={busy} onClick={() => router.post(`/boxes/${box.machine}/stop`)}>
+                    Stop
+                </button>
+            )}
+            <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                    if (
+                        window.confirm(
+                            `Delete ${box.machine}? Its agent sessions are archived first. Commits that are not pushed are lost.`,
+                        )
+                    ) {
+                        router.delete(`/boxes/${box.machine}`);
+                    }
+                }}
+            >
+                Delete
+            </button>
+            {box.work && <span className="text-sm text-muted">{WORK_WORDS[box.work]}</span>}
+        </div>
+    );
+}
+
+function size(bytes: number): string {
+    if (bytes < 1024 * 1024) {
+        return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    }
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function Deleted({ archives }: { archives: ArchiveSummary[] }) {
+    return (
+        <section>
+            <h2>Deleted Boxes</h2>
+            {archives.length === 0 ? (
+                <p className="text-muted">No deleted Box has an archive you can read.</p>
+            ) : (
+                <>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Box</th>
+                                <th>For</th>
+                                <th>Launcher</th>
+                                <th>Deleted</th>
+                                <th>Archive</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {archives.map((archive) => (
+                                <tr key={archive.id}>
+                                    <td>
+                                        <code>{archive.machine}</code>
+                                    </td>
+                                    <td>
+                                        <a href={archive.target.github_url}>{archive.target.label}</a>
+                                        {archive.title && <div className="text-sm text-muted">{archive.title}</div>}
+                                    </td>
+                                    <td>{archive.login}</td>
+                                    <td>{archive.deleted_at}</td>
+                                    <td>
+                                        <Link href={`/archives/${archive.id}`}>Sessions</Link> &middot;{' '}
+                                        <a href={`/archives/${archive.id}/download`} download>
+                                            Download
+                                        </a>{' '}
+                                        <span className="text-sm text-muted">{size(archive.bytes)}</span>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                    <p className="text-sm text-muted">
+                        The agent sessions of a Box, archived when it was deleted: Claude Code&rsquo;s{' '}
+                        <code>~/.claude/projects</code>, Codex&rsquo;s <code>~/.codex/sessions</code> and T3&rsquo;s
+                        database, as a <code>.tar.zst</code>. Kept for {archives[0].keep_days} days.
+                    </p>
+                </>
+            )}
+        </section>
+    );
+}
+
+export default function Home({ version, org, simulated, boxes, sandcastle_error, deleted }: Props) {
     const { user } = usePage<SharedProps>().props;
 
     return (
@@ -139,6 +241,7 @@ export default function Home({ version, org, simulated, boxes, sandcastle_error 
                         <GoForm />
                     </section>
                     <Boxes boxes={boxes ?? []} error={sandcastle_error ?? null} org={org} />
+                    <Deleted archives={deleted ?? []} />
                 </>
             ) : simulated ? (
                 <p>

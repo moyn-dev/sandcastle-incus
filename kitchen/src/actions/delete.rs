@@ -1,0 +1,508 @@
+//! Deleting a Box. Its agent sessions are archived to the Kitchen and the archive verified
+//! first; only then is its Machine deleted. No verified archive, no delete.
+//!
+//! Every step converges, so a second run after an interruption anywhere ends where one
+//! uninterrupted run would: the Box packs its sessions again, and a verified archive whose Box
+//! still exists is replaced by the newer one.
+
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use laravel::prelude::*;
+use laravel::process::{OutputKind, Process, ProcessTimedOut};
+use laravel::storage::{self, Bytes};
+use laravel::stream::{StreamExt, TryStreamExt, stream};
+use sha2::{Digest, Sha256};
+
+use crate::actions::archives;
+use crate::actions::job_log::{JobLog, Stream};
+use crate::actions::jobs::{self, End, Start};
+use crate::actions::launch::BoxName;
+use crate::actions::sc::{self, MachineState, ScFailed};
+use crate::jobs::DeleteBox;
+use crate::models::{Archive, BoxRecord, Job, JobKind, JobState, PhaseOutcome, User};
+
+/// Where the Box writes its tar, in its login user's home.
+const BOX_TAR: &str = "~/.kitchen-archive.tar";
+
+/// Packs the sessions into `BOX_TAR` and prints its sha256 and size. T3's database may be in use,
+/// so it is copied with SQLite's backup, never as files. Run with `bash -s`.
+const PACK: &str = r#"set -euo pipefail
+out="$HOME/.kitchen-archive.tar"
+cd "$HOME"
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+mkdir -p "$t/.t3/userdata"
+db=.t3/userdata/statev2.sqlite
+if [ -f "$db" ]; then
+  python3 -I -c 'import sqlite3, sys; s = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True); d = sqlite3.connect(sys.argv[2]); s.backup(d); d.close()' "$PWD/$db" "$t/$db"
+fi
+set --
+for p in .claude/projects .codex/sessions; do [ -e "$p" ] && set -- "$@" "$p"; done
+rm -f "$out"
+# A transcript appended to while tar reads it makes tar exit 1; the archive is still whole.
+tar -c -f "$out" "$@" -C "$t" .t3 || [ $? -eq 1 ]
+printf '%s %s\n' "$(sha256sum < "$out" | cut -d ' ' -f 1)" "$(wc -c < "$out")"
+"#;
+
+/// How often the tar is fetched before the delete gives up on it.
+const FETCH_TRIES: u32 = 3;
+
+/// zstd's level. JSON lines compress well at any level. The process's output is not held back
+/// while the Kitchen compresses, so the level must keep up with the connection, or the backlog
+/// grows in the worker's memory.
+const LEVEL: i32 = 3;
+
+/// How often the job asks a Box that was just started whether it answers.
+const ANSWER_TRIES: u32 = 30;
+
+/// One attempt's time, under the queued job's own limit (`jobs::DeleteBox`).
+pub const DEADLINE: Duration = Duration::from_secs(27 * 60);
+
+pub enum Started {
+    Deleting(Job),
+    /// The Box has an unfinished job; nothing was started.
+    Busy(Job),
+}
+
+/// Starts deleting a Box: claims it and queues the work. Whether `user` may is the caller's
+/// question.
+pub async fn start(user: &User, record: &BoxRecord) -> laravel::Result<Started> {
+    let name = record.name()?;
+    let job = match jobs::start(JobKind::Delete, &name, &record.owner, &record.repo, user).await? {
+        Start::Started(job) => job,
+        Start::Busy(job) => return Ok(Started::Busy(job)),
+    };
+    if let Err(error) = (DeleteBox { job: job.clone() }).dispatch().await {
+        jobs::end(&job, End::failed(None, "The Kitchen could not queue the delete.")).await?;
+        return Err(error);
+    }
+
+    Ok(Started::Deleting(job))
+}
+
+enum Failure {
+    /// The delete cannot go on, for a reason the launcher can read. The Box stays.
+    Stopped(String),
+    /// Something unexpected. The queue runs the job again.
+    Error(laravel::Error),
+}
+
+impl<E: Into<laravel::Error>> From<E> for Failure {
+    fn from(error: E) -> Self {
+        Self::Error(error.into())
+    }
+}
+
+fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
+    Err(Failure::Stopped(failure.into()))
+}
+
+/// Runs one attempt of a delete and records how it ended. Returns an error only for a failure
+/// worth a second attempt.
+pub async fn run(job: Job) -> laravel::Result<()> {
+    let Some(job) = Job::find(job.id).await? else {
+        return Ok(());
+    };
+    if !job.state.is_unfinished() {
+        return Ok(());
+    }
+    jobs::begin(&job).await?;
+
+    let mut log = JobLog::open(&job);
+    if job.state == JobState::Running {
+        log.say("The Kitchen was interrupted during this delete. It runs again from the start; the Box stays until its archive is kept.")
+            .await?;
+    }
+
+    let deleted = match tokio::time::timeout(DEADLINE, delete(&job, &mut log)).await {
+        Ok(deleted) => deleted,
+        Err(_) => {
+            log.say("!! the delete ran out of time and was stopped").await?;
+            stop(format!(
+                "The delete took longer than {} minutes and was stopped. The Box stays; deleting again starts over.",
+                DEADLINE.as_secs() / 60
+            ))
+        }
+    };
+    let partial = partial_path(&job.machine);
+    match deleted {
+        Ok(()) => {
+            log.end(PhaseOutcome::Done).await?;
+            jobs::end(&job, End::done()).await?;
+            Ok(())
+        }
+        Err(Failure::Stopped(failure)) => {
+            storage::delete(&partial).await?;
+            log.end(PhaseOutcome::Failed).await?;
+            jobs::end(&job, End::failed(None, failure)).await?;
+            Ok(())
+        }
+        Err(Failure::Error(error)) => {
+            storage::delete(&partial).await?;
+            log.say(format!("error: {error}")).await?;
+            log.end(PhaseOutcome::Failed).await?;
+            Err(error)
+        }
+    }
+}
+
+async fn delete(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
+    let name: BoxName = job.machine.parse()?;
+
+    log.begin(1, "machine").await?;
+    let Some(record) = BoxRecord::first_where(BoxRecord::machine.eq(name.as_str())).await? else {
+        log.say("the Box's record is gone: it was deleted").await?;
+        log.outcome(PhaseOutcome::Already);
+        return Ok(());
+    };
+    let machines = match sc::machines().await {
+        Ok(machines) => machines,
+        Err(error) => {
+            let Some(failed) = error.downcast_ref::<ScFailed>() else {
+                return Err(error.into());
+            };
+            log.say(&failed.what).await?;
+            log.say(&failed.output).await?;
+            return stop("Sandcastle did not list the Launch Project's Machines. Nothing was deleted.");
+        }
+    };
+    match machines.iter().find(|machine| machine.name == name.as_str()) {
+        None => {
+            log.say("not on Sandcastle").await?;
+            log.outcome(PhaseOutcome::Already);
+            return finish(job, &name, log).await;
+        }
+        Some(machine) if machine.state == MachineState::Running => {
+            log.say("running").await?;
+            log.outcome(PhaseOutcome::Already);
+        }
+        Some(_) => {
+            log.say("stopped; starting it, because its sessions are read from a running Box")
+                .await?;
+            if run_logged(sc::start(&name)?, log).await? != Some(0) {
+                return stop("The Box could not be started, so its sessions could not be archived. It stays.");
+            }
+        }
+    }
+    answers(&name).await?;
+
+    log.begin(2, "pack").await?;
+    let packed = pack(&name, log).await?;
+    log.say(format!("{} bytes, sha256 {}", packed.bytes, packed.sha256))
+        .await?;
+
+    log.begin(3, "fetch").await?;
+    let partial = partial_path(name.as_str());
+    let mut fetched = false;
+    for attempt in 1..=FETCH_TRIES {
+        match fetch(&name, &partial, log).await? {
+            Some(got) if got == packed => {
+                fetched = true;
+                break;
+            }
+            Some(got) => {
+                log.say(format!(
+                    "!! try {attempt}: the tar fetched is not the one on the Box: {} bytes, sha256 {}",
+                    got.bytes, got.sha256
+                ))
+                .await?;
+            }
+            None => log.say(format!("!! try {attempt}: the fetch did not finish")).await?,
+        }
+    }
+    if !fetched {
+        return stop(
+            "The archive fetched from the Box never matched the one the Box packed. The Box stays, with its sessions.",
+        );
+    }
+
+    log.begin(4, "verify").await?;
+    if verify(&partial).await? != packed {
+        return stop("The compressed archive does not decompress to the Box's tar. The Box stays, with its sessions.");
+    }
+    let bytes = storage::size(&partial).await?;
+    log.say(format!("{bytes} bytes compressed; decompresses to the Box's tar"))
+        .await?;
+
+    log.begin(5, "keep").await?;
+    let file = archive_file(job);
+    let kept = Archive::path_of(&file);
+    storage::delete(&kept).await?;
+    storage::move_to(&partial, &kept).await?;
+    let archive = archives::record(&record, &file, bytes, &packed.sha256, packed.bytes).await?;
+    for older in Archive::query()
+        .filter(Archive::machine.eq(name.as_str()) & Archive::deleted_at.is_null() & Archive::id.ne(archive.id))
+        .get()
+        .await?
+    {
+        storage::delete(&older.path()).await?;
+        older.delete().await?;
+    }
+    log.say(format!("archives/{file}")).await?;
+    let removed = sc::connect(&name, &format!("rm -f {BOX_TAR}"))?
+        .timeout(2.minutes())
+        .run()
+        .await;
+    if !matches!(&removed, Ok(result) if result.successful()) {
+        log.say(format!("!! {BOX_TAR} stays on the Box; it goes with it"))
+            .await?;
+    }
+
+    log.begin(6, "delete").await?;
+    if run_logged(sc::delete(&name)?, log).await? != Some(0) {
+        return stop("Sandcastle did not delete the Box. Its archive is kept; deleting again finishes the delete.");
+    }
+
+    finish(job, &name, log).await
+}
+
+/// The Machine is gone: its newest archive is shown from now on, and the Box's record goes.
+async fn finish(job: &Job, name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
+    let pending = Archive::query()
+        .filter(Archive::machine.eq(name.as_str()) & Archive::deleted_at.is_null())
+        .order_by(Archive::id.desc())
+        .first()
+        .await?;
+    match pending {
+        Some(mut archive) => {
+            laravel::model::update!(archive {
+                deleted_at: laravel::now()
+            })
+            .await?;
+            log.say(format!("deleted; its sessions are in archives/{}", archive.file))
+                .await?;
+        }
+        None => match Archive::first_where(Archive::file.eq(archive_file(job))).await? {
+            // An earlier attempt of this job finished the archive and was stopped after that.
+            Some(archive) => {
+                log.say(format!("deleted; its sessions are in archives/{}", archive.file))
+                    .await?;
+            }
+            None => {
+                log.say("deleted before its sessions were archived; they went with its Machine")
+                    .await?;
+            }
+        },
+    }
+    BoxRecord::query()
+        .filter(BoxRecord::machine.eq(name.as_str()))
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+/// The archive's name. Every attempt of one job gives the same, so a second attempt replaces
+/// what the first stored.
+fn archive_file(job: &Job) -> String {
+    format!("{}-{}.tar.zst", job.machine, job.created_at.strftime("%Y%m%d-%H%M%S"))
+}
+
+/// Where the archive is kept while it is fetched and verified. One delete runs per Box, so the
+/// name is the Box's.
+fn partial_path(name: &str) -> String {
+    format!("archives/partial/{name}.tar.zst")
+}
+
+/// What the Box said of its tar, or what arrived of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Tar {
+    sha256: String,
+    bytes: u64,
+}
+
+impl Tar {
+    fn parse(line: &str) -> Option<Self> {
+        let (sha256, bytes) = line.trim().split_once(' ')?;
+        let valid = sha256.len() == 64 && sha256.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+
+        Some(Self {
+            sha256: valid.then(|| sha256.to_owned())?,
+            bytes: bytes.trim().parse().ok()?,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Counted {
+    hasher: Sha256,
+    bytes: u64,
+}
+
+impl Counted {
+    fn add(&mut self, data: &[u8]) {
+        self.hasher.update(data);
+        self.bytes += data.len() as u64;
+    }
+
+    fn tar(self) -> Tar {
+        Tar {
+            sha256: self
+                .hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            bytes: self.bytes,
+        }
+    }
+}
+
+impl Write for Counted {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.add(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn answers(name: &BoxName) -> Result<(), Failure> {
+    for attempt in 1..=ANSWER_TRIES {
+        let answered = sc::connect(name, "true")?.timeout(2.minutes()).run().await;
+        if matches!(&answered, Ok(result) if result.successful()) {
+            return Ok(());
+        }
+        if attempt < ANSWER_TRIES {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    stop("The Box does not answer `sc connect`, so its sessions could not be archived. It stays.")
+}
+
+/// Phase 2: the Box packs its sessions and names the tar's sha256 and size.
+async fn pack(name: &BoxName, log: &mut JobLog) -> Result<Tar, Failure> {
+    let packed = sc::connect(name, "bash -s")?
+        .input(PACK)
+        .timeout(10.minutes())
+        .run()
+        .await;
+    let result = match packed {
+        Ok(result) => result,
+        Err(error) if error.is::<ProcessTimedOut>() => {
+            return stop("The Box did not pack its sessions in time. It stays, with them.");
+        }
+        Err(error) => return Err(error.into()),
+    };
+    for line in result.error_output().lines() {
+        log.say(line).await?;
+    }
+    if !result.successful() {
+        return stop("The Box could not pack its sessions. It stays, with them.");
+    }
+    let output = result.output();
+    match output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .and_then(Tar::parse)
+    {
+        Some(tar) => Ok(tar),
+        None => stop("The Box did not name its archive's sha256 and size. It stays, with its sessions."),
+    }
+}
+
+/// Phase 3: `sc connect -q <box> -- cat` streams the tar; it is hashed as it arrives and stored
+/// compressed. What arrived, or `None` when `sc` did not finish.
+async fn fetch(name: &BoxName, path: &str, log: &mut JobLog) -> Result<Option<Tar>, Failure> {
+    let mut running = match sc::connect(name, &format!("cat {BOX_TAR}"))?
+        .timeout(15.minutes())
+        .quietly()
+        .start()
+    {
+        Ok(running) => running,
+        Err(error) => {
+            log.say(format!("could not run sc: {error}")).await?;
+            return stop("The Kitchen could not run `sc`. An operator must check KITCHEN_SC_BIN.");
+        }
+    };
+
+    let arrived = Arc::new(Mutex::new(Counted::default()));
+    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let mut chunks = running.chunks();
+    let (counted, errors) = (arrived.clone(), stderr.clone());
+    let compressed = stream! {
+        let mut encoder = match zstd::stream::write::Encoder::new(Vec::new(), LEVEL) {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                yield Err(error);
+                return;
+            }
+        };
+        while let Some(output) = chunks.next().await {
+            if output.kind() == OutputKind::Stderr {
+                errors.lock().unwrap().extend_from_slice(output.bytes());
+                continue;
+            }
+            counted.lock().unwrap().add(output.bytes());
+            if let Err(error) = encoder.write_all(output.bytes()) {
+                yield Err(error);
+                return;
+            }
+            let ready = std::mem::take(encoder.get_mut());
+            if !ready.is_empty() {
+                yield Ok(Bytes::from(ready));
+            }
+        }
+        match encoder.finish() {
+            Ok(rest) => yield Ok(Bytes::from(rest)),
+            Err(error) => yield Err(error),
+        }
+    };
+    storage::write_stream(path, compressed).await?;
+
+    let exit = match running.wait().await {
+        Ok(result) => result.exit_code(),
+        Err(error) if error.is::<ProcessTimedOut>() => None,
+        Err(error) => return Err(error.into()),
+    };
+    let errors = String::from_utf8_lossy(&stderr.lock().unwrap()).into_owned();
+    for line in errors.lines() {
+        log.say(line).await?;
+    }
+    if exit != Some(0) {
+        return Ok(None);
+    }
+    let arrived = std::mem::take(&mut *arrived.lock().unwrap());
+
+    Ok(Some(arrived.tar()))
+}
+
+/// Phase 4: the stored file decompressed, as it would be read back.
+async fn verify(path: &str) -> laravel::Result<Tar> {
+    let mut file = storage::read_stream(path).await?.stream;
+    let mut decoder = zstd::stream::write::Decoder::new(Counted::default())?;
+    while let Some(chunk) = file.try_next().await? {
+        if decoder.write_all(&chunk).is_err() {
+            return Ok(Tar {
+                sha256: String::new(),
+                bytes: 0,
+            });
+        }
+    }
+    decoder.flush()?;
+
+    Ok(decoder.into_inner().tar())
+}
+
+/// Runs a short `sc` command and writes what it printed to the log. `None` when it was stopped.
+async fn run_logged(process: Process, log: &mut JobLog) -> Result<Option<i32>, Failure> {
+    let result = match process.run().await {
+        Ok(result) => result,
+        Err(error) if error.is::<ProcessTimedOut>() => {
+            log.say("!! the command did not finish in time and was stopped").await?;
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    log.output(Stream::Stdout, &result.output()).await?;
+    log.output(Stream::Stderr, &result.error_output()).await?;
+    log.flush().await?;
+
+    Ok(result.exit_code())
+}

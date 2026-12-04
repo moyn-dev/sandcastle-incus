@@ -3736,3 +3736,38 @@ socket() { curl -sS -o /dev/null -w '%{http_code}\n' --http1.1 "${upgrade[@]}" "
 | **23e** the browser leaves | Start `probe -cookies jar -run 'sleep 300' -expect never -timeout 5s`; it exits 1 after 5 seconds, which drops the connection. Within 5 more seconds `sc connect -q $P/$BOX -- 'pgrep -u "$USER" -x sleep'` prints nothing, and on the Kitchen's Machine `pgrep -u kitchen -f "sc connect $P/$BOX"` prints nothing. `journalctl -u kitchen-web` has `terminal <BOX>: opened by e2e-kitchen` and `terminal <BOX>: closed for e2e-kitchen after 5s` (or 6s), and no line of what the shell printed |
 | **23f** a restart ends terminals cleanly | With `probe -cookies jar -run 'sleep 300' -expect never -timeout 60s` running, `systemctl restart kitchen-web` on the Kitchen's Machine returns within 10 seconds. The probe exits 1 and its message has `close 1001 (going away): The Kitchen is restarting`. No `sc connect $P/$BOX` of the user `kitchen` is left. After the restart, 23b passes again with the same cookie jar |
 | **23g** a quiet socket stays open | `probe -cookies jar -run 'sleep 70; echo still-here' -expect still-here -timeout 100s` exits 0: the socket was quiet for 70 seconds, past the Kitchen's 30-second request timeout, and still carried the shell's output |
+
+## Phase 20 — Kitchen: delete a Box and keep its archive (#265) ⚠️ not yet run
+
+Run after Phase 19 (19a to 19f) on the same Kitchen, before 19i, with the
+Kitchen's queue worker and scheduler running. The Box `B=e2e-kitchen-kitchen-7`
+exists. `K`, `ORG`, `P`, `jar`, `page` are Phase 19's. Two more people sign in:
+`reader` can read `$ORG/kitchen`, `stranger` cannot. Feature coverage without an
+install: `mise run kitchen:test` (`tests/delete.rs`: only the launcher deletes,
+a tar that does not match leaves the Box, an interruption at each step
+converges, readers read and download, expiry removes file and record, the stop
+notes clean and not pushed) and `go test ./internal/incusx ./internal/cli -run
+'KitchenEnvironmentCarriesTheArchiveKeepTime|KitchenDeployTakesTheArchiveKeepTime'`.
+
+```bash
+B=e2e-kitchen-kitchen-7
+for who in reader stranger; do
+  extra=$([ $who = reader ] && echo "-d read=$ORG/kitchen")
+  curl -sS -c $who.jar -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-$who $extra "$K/auth/simulate" >/dev/null
+done
+as() { local j=$1; shift; curl -sS -b $j -c $j -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Sec-Fetch-Site: same-origin' "$@"; }
+```
+
+| Step | PASS criteria |
+|---|---|
+| **20a** a session on the Box | `sc connect -q $P/$B -- 'mkdir -p ~/.claude/projects/-e2e && printf "%s\n" "{\"type\":\"user\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{\"content\":\"e2e archive prompt\"}}" > ~/.claude/projects/-e2e/e2e-session.jsonl'` exits 0 |
+| **20b** stop notes the work | `as jar -X POST $K/boxes/$B/stop` prints `303 $K/jobs/<id>` (or `302`). Poll `page $K/jobs/<id>` until `"state":"done"`; its one phase `stop` ends in `Work: clean. Stopped.` or `Work: not pushed, or the Box did not say. Stopped.`. `sc ls --json $P` shows `$B` with `"state": "stopped"`. `page $K/` shows the Box's row with `"work":"clean"` or `"work":"not_pushed"` |
+| **20c** only the launcher deletes | `as reader.jar -X DELETE $K/boxes/$B` prints `403`, `as stranger.jar -X DELETE $K/boxes/$B` and `as stranger.jar -X POST $K/boxes/$B/stop` print `404`. `sc ls --json $P` still lists `$B` |
+| **20d** delete | `as jar -X DELETE $K/boxes/$B` prints `303 $K/jobs/<id>`. Poll the job page until it ends: `"kind":"delete"`, `"state":"done"`, six phases `machine` (it started the stopped Box), `pack`, `fetch`, `verify`, `keep`, `delete`, all `done` or `already`. `sc ls --json $P` no longer lists `$B` |
+| **20e** the archive is listed and read | `page $K/` has `"deleted":[{"id":<a>,…,"machine":"e2e-kitchen-kitchen-7"`. `page $K/archives/<a>` has `"component":"Archives/Show"` and a session `"id":"e2e-session"`. `page $K/archives/<a>/sessions/e2e-session` has `"component":"Archives/Session"` and `e2e archive prompt` |
+| **20f** download | `curl -sS -b jar -D h -o a.tar.zst $K/archives/<a>/download`: `h` has `content-type: application/zstd` and `content-disposition: attachment; filename="e2e-kitchen-kitchen-7-<UTC time>.tar.zst"`; `zstd -t a.tar.zst` passes and `tar --zstd -tf a.tar.zst` lists `.claude/projects/-e2e/e2e-session.jsonl` and `.t3/` |
+| **20g** readers and others | with `reader.jar`, 20e and 20f answer the same. With `stranger.jar`, `page $K/` has `"deleted":[]` and `/archives/<a>`, `/archives/<a>/download` and `/archives/<a>/sessions/e2e-session` answer `404` |
+| **20h** an interrupted delete finishes | launch a second Box (`launch 7` again recreates `$B` for issue 7, as in 19c), then `as jar -X DELETE $K/boxes/$B`, and while its job page shows phase `pack` or `fetch` running, `incus exec --project <services> kitchen -- systemctl restart kitchen-queue`. The job ends `done` (its log says it was interrupted and ran again), `sc ls --json $P` lists no `$B`, and `page $K/` lists a second archive for the Box. If the job had already ended before the restart, say so and repeat |
+| **20i** the keep time | the deploy's `/etc/kitchen/env` has `KITCHEN_ARCHIVE_DAYS="90"` (or what `--archive-days` gave), and `systemctl list-timers kitchen-scheduler.timer` shows the timer. Expiry itself is proven by the feature tests: the runner cannot move the Kitchen's clock |
+
+Phase 19's 19i is not needed after 20d: the Box is gone.

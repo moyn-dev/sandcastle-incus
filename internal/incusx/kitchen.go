@@ -29,6 +29,8 @@ const (
 	KitchenDefaultLaunchProject   = "boxes"
 	KitchenDefaultMachineImage    = "images:debian/13/cloud"
 	KitchenDefaultBoxImage        = "kitchen-box-latest"
+	// KitchenDefaultArchiveDays is how long the Kitchen keeps a deleted Box's archive.
+	KitchenDefaultArchiveDays = 90
 
 	// KitchenPort is where the web server listens inside its Machine. It
 	// binds loopback only: the Machine Tunnel's connector runs beside it.
@@ -76,6 +78,8 @@ type KitchenSettings struct {
 	Admins              []string
 	SimulateGitHubToken string
 	BoxImage            string
+	// ArchiveDays is how many days the Kitchen keeps a deleted Box's archive; 0 means the default.
+	ArchiveDays int
 }
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
@@ -254,6 +258,13 @@ func kitchenEnvValue(value string) string {
 	return `"` + value + `"`
 }
 
+func kitchenArchiveDays(days int) int {
+	if days <= 0 {
+		return KitchenDefaultArchiveDays
+	}
+	return days
+}
+
 // kitchenEnv renders the Kitchen's environment file. APP_KEY is not in it: it
 // lives in KitchenAppKeyPath, which a deploy never rewrites.
 func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
@@ -286,6 +297,7 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_ADMINS", strings.Join(admins, ",")},
 		{"KITCHEN_SIMULATE_GITHUB_TOKEN", strings.TrimSpace(settings.SimulateGitHubToken)},
 		{"KITCHEN_BOX_IMAGE", orDefaultStr(strings.TrimSpace(settings.BoxImage), KitchenDefaultBoxImage)},
+		{"KITCHEN_ARCHIVE_DAYS", fmt.Sprint(kitchenArchiveDays(settings.ArchiveDays))},
 	}
 	var b strings.Builder
 	for _, line := range lines {

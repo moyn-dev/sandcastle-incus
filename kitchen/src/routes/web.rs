@@ -2,8 +2,8 @@ use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    fallback, github_sign_in, go, home, jobs, launch, pull_launch, repository_launch, repository_secrets, sign_out,
-    simulated_sign_in,
+    archive_downloads, archive_sessions, archives, box_stops, boxes, fallback, github_sign_in, go, home, jobs, launch,
+    pull_launch, repository_launch, repository_secrets, sign_out, simulated_sign_in,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -21,6 +21,12 @@ pub fn routes(route: &mut Router) {
     route
         .get("/boxes/{machine}/terminal/socket", terminal_socket::show)
         .middleware(Timeout::none());
+
+    route.delete("/boxes/{machine}", boxes::destroy);
+    route.post("/boxes/{machine}/stop", box_stops::store);
+    route.get("/archives/{archive}", archives::show);
+    route.get("/archives/{archive}/download", archive_downloads::show);
+    route.get("/archives/{archive}/sessions/{session}", archive_sessions::show);
 
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);

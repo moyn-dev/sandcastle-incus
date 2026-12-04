@@ -111,6 +111,16 @@ pub fn start(name: &BoxName) -> laravel::Result<Process> {
     Ok(sc(["start".to_owned(), path(name)?]).timeout(5.minutes()))
 }
 
+/// `sc stop`: stops a running Machine; it keeps its disk.
+pub fn stop(name: &BoxName) -> laravel::Result<Process> {
+    Ok(sc(["stop".to_owned(), path(name)?]).timeout(5.minutes()))
+}
+
+/// `sc delete --yes`: deletes the Machine and everything on it.
+pub fn delete(name: &BoxName) -> laravel::Result<Process> {
+    Ok(sc(["delete".to_owned(), path(name)?, "--yes".to_owned()]).timeout(5.minutes()))
+}
+
 /// `sc connect -q <box> -- <command>`: one shell command on the Box as its login user. The
 /// command reaches the Box's shell as written; give stdin with `.input(..)`. With `-q` the
 /// command's stdout is the Box's alone, and `sc`'s own lines are on stderr.

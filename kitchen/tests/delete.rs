@@ -1,0 +1,813 @@
+use std::io;
+use std::sync::{Arc, Mutex};
+
+use app::actions::archives;
+use app::jobs::DeleteBox;
+use app::models::{Archive, BoxRecord, Job, JobKind, JobLine, JobState, User, Work};
+use laravel::auth::social::Token;
+use laravel::http::client;
+use laravel::model::create;
+use laravel::process::{self, Invocation, ProcessFake};
+use laravel::storage::{self, FakeDisk};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const SIMULATE_TOKEN: &str = "e2e-shared-secret";
+const PROJECT: &str = "/sc/acme/boxes";
+const BOX: &str = "bob-kitchen-7";
+const SESSION: &str = "0b9c-session";
+
+fn simulated_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://kitchen.example.dev"),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+        ])
+        .create()
+}
+
+async fn sign_in(app: &Application, login: &str, read: Option<&str>) -> TestResponse {
+    let mut form = vec![("token", SIMULATE_TOKEN), ("login", login)];
+    if let Some(read) = read {
+        form.push(("read", read));
+    }
+    app.post("/auth/simulate").form(form).await
+}
+
+/// Bob launched a Box for moyn-dev/kitchen#7. Carol can read the repository; Dave cannot.
+async fn people(app: &Application) -> laravel::Result<(TestResponse, TestResponse, TestResponse)> {
+    let bob = sign_in(app, "bob", Some("moyn-dev/kitchen")).await;
+    let carol = sign_in(app, "carol", Some("moyn-dev/kitchen")).await;
+    let dave = sign_in(app, "dave", None).await;
+    let launcher = User::first_where(User::login.eq("bob")).await?.expect("bob signed in");
+    create!(BoxRecord {
+        machine: BOX,
+        user_id: launcher.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        title: "Delete a Box",
+        launched_at: laravel::now(),
+    })
+    .await?;
+
+    Ok((bob, carol, dave))
+}
+
+/// A tar of agent sessions as a Box packs it.
+fn box_tar() -> Vec<u8> {
+    let prompt =
+        json!({"type": "user", "timestamp": "2026-12-04T10:00:00Z", "message": {"content": "Fix the archive"}});
+    let call = json!({"type": "assistant", "timestamp": "2026-12-04T10:00:05Z", "message": {"content": [
+        {"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": "cargo test"}}
+    ]}});
+    let result = json!({"type": "user", "timestamp": "2026-12-04T10:00:09Z", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "call-1", "content": "test result: ok"}
+    ]}});
+    let transcript = format!("{prompt}\n{call}\n{result}\n");
+
+    let mut tar = tar::Builder::new(Vec::new());
+    for (path, data, mtime) in [
+        (
+            format!(".claude/projects/-home-bob-kitchen/{SESSION}.jsonl"),
+            transcript.as_bytes(),
+            1_800_000_000,
+        ),
+        (
+            format!(".claude/projects/-home-bob-kitchen/{SESSION}/subagents/agent-1.jsonl"),
+            prompt.to_string().as_bytes(),
+            1_800_000_100,
+        ),
+        (
+            ".codex/sessions/2026/12/04/rollout.jsonl".to_owned(),
+            b"{}\n".as_slice(),
+            1_800_000_000,
+        ),
+        (
+            ".t3/userdata/statev2.sqlite".to_owned(),
+            b"SQLite format 3\0".as_slice(),
+            1_800_000_000,
+        ),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(mtime);
+        header.set_cksum();
+        tar.append_data(&mut header, path, data).unwrap();
+    }
+    tar.into_inner().unwrap()
+}
+
+fn sha256(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The Launch Project as `sc` shows it: each Machine with its state.
+#[derive(Clone, Default)]
+struct Project(Arc<Mutex<Vec<(String, &'static str)>>>);
+
+impl Project {
+    fn with(state: &'static str) -> Self {
+        Self(Arc::new(Mutex::new(vec![(BOX.to_owned(), state)])))
+    }
+
+    fn listing(&self) -> String {
+        let entries: Vec<Value> = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(name, state)| json!({ "name": name, "kind": "machine", "state": state, "privateIP": "10.0.0.5" }))
+            .collect();
+        json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": entries }] }).to_string()
+    }
+
+    fn set(&self, state: &'static str) {
+        for machine in self.0.lock().unwrap().iter_mut() {
+            machine.1 = state;
+        }
+    }
+
+    fn state(&self) -> Option<&'static str> {
+        self.0.lock().unwrap().first().map(|machine| machine.1)
+    }
+}
+
+/// What the fake Box does: what it says it packed, what `cat` sends, what its git says.
+struct OnBox {
+    packed: String,
+    sent: Vec<u8>,
+    work: &'static str,
+}
+
+impl OnBox {
+    fn honest() -> Self {
+        let tar = box_tar();
+        Self {
+            packed: format!("{} {}\n", sha256(&tar), tar.len()),
+            sent: tar,
+            work: "Work: clean\n",
+        }
+    }
+}
+
+/// A fake `sc` for the Launch Project, with `failing` commands failing to start, as when the
+/// worker is killed in them.
+fn sc(project: &Project, on_box: OnBox, failing: &[&str]) -> ProcessFake {
+    let mut fake = process::fake();
+    for pattern in failing {
+        fake = fake.with(pattern, process::result().failed_to_start(io::ErrorKind::Other));
+    }
+    let (listed, started, stopped, deleted) = (project.clone(), project.clone(), project.clone(), project.clone());
+    let OnBox { packed, sent, work } = on_box;
+
+    fake.with("sc ls --json *", move |_: &Invocation| {
+        process::result().output(listed.listing())
+    })
+    .with("sc start *", move |_: &Invocation| {
+        started.set("running");
+        process::result()
+    })
+    .with("sc stop *", move |_: &Invocation| {
+        stopped.set("stopped");
+        process::result()
+    })
+    .with("sc delete *", move |_: &Invocation| {
+        deleted.0.lock().unwrap().clear();
+        process::result().output("Deleted.\n")
+    })
+    .with(format!("sc connect -q {PROJECT}/{BOX} -- true").as_str(), "")
+    .with("sc connect -q *bash -s*", move |invocation: &Invocation| {
+        let script = String::from_utf8_lossy(invocation.input().unwrap_or_default()).into_owned();
+        if script.contains("kitchen-archive.tar") {
+            process::result().output(format!("Creating archive\n{packed}"))
+        } else {
+            process::result().output(work)
+        }
+    })
+    .with("sc connect -q *cat ~/.kitchen-archive.tar*", move |_: &Invocation| {
+        process::result()
+            .output(sent.clone())
+            .error_output("Connecting to bob-kitchen-7\n")
+    })
+    .with("sc connect -q *rm -f ~/.kitchen-archive.tar*", "")
+    .prevent_stray_processes()
+}
+
+fn ran(processes: &ProcessFake, part: &str) -> usize {
+    processes
+        .ran()
+        .iter()
+        .filter(|process| process.command().contains(part))
+        .count()
+}
+
+async fn stored_log() -> laravel::Result<String> {
+    let lines = JobLine::query().order_by(JobLine::id.asc()).get().await?;
+
+    Ok(lines.into_iter().map(|line| line.text + "\n").collect())
+}
+
+async fn stored_tar(disk: &FakeDisk, archive: &Archive) -> laravel::Result<Vec<u8>> {
+    let compressed = disk.get_with_limit(&archive.path(), 64 << 20).await?;
+
+    Ok(zstd::decode_all(&compressed[..])?)
+}
+
+async fn files(disk: &FakeDisk) -> laravel::Result<Vec<String>> {
+    use laravel::stream::TryStreamExt;
+
+    let mut found: Vec<String> = disk.all_files("archives").try_collect().await?;
+    found.sort();
+
+    Ok(found)
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_launcher_deletes_a_box_after_its_sessions_are_archived(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("stopped");
+    let processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+
+    let deleted = app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    let job = Job::query().first().await?.expect("a delete job");
+    deleted.assert_redirect_to(format!("/jobs/{}", job.id));
+    assert_eq!(
+        (job.kind, job.state),
+        (JobKind::Delete, JobState::Done),
+        "{}",
+        stored_log().await?
+    );
+    let order: Vec<String> = processes.ran().iter().map(|p| p.command().to_owned()).collect();
+    let position = |part: &str| {
+        order
+            .iter()
+            .position(|command| command.contains(part))
+            .unwrap_or_else(|| panic!("{part} did not run: {order:?}"))
+    };
+    assert!(position("sc start") < position("bash -s"));
+    assert!(position("bash -s") < position("cat ~/.kitchen-archive.tar"));
+    assert!(position("cat ~/.kitchen-archive.tar") < position("sc delete"));
+    processes.assert_ran(format!("sc delete {PROJECT}/{BOX} --yes").as_str());
+    assert_eq!(project.state(), None);
+
+    app.assert_database_count("boxes", 0).await;
+    let archive = Archive::query().first().await?.expect("an archive");
+    assert!(archive.deleted_at.is_some());
+    assert_eq!(
+        (archive.machine.as_str(), archive.title.as_deref()),
+        (BOX, Some("Delete a Box"))
+    );
+    assert!(archive.file.starts_with(&format!("{BOX}-")) && archive.file.ends_with(".tar.zst"));
+    assert_eq!(stored_tar(&disk, &archive).await?, box_tar());
+    assert_eq!(files(&disk).await?, [archive.path()]);
+
+    app.get(format!("/jobs/{}", job.id))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("job.kind", "delete")
+        .equals("job.state", "done")
+        .has_count("phases", 6)
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn only_the_launcher_deletes_or_stops_a_box(app: Application) -> laravel::Result<()> {
+    let project = Project::with("running");
+    let processes = sc(&project, OnBox::honest(), &[]);
+    let (_, carol, dave) = people(&app).await?;
+
+    app.delete(format!("/boxes/{BOX}"))
+        .with_cookies_from(&carol)
+        .await
+        .assert_forbidden();
+    app.post(format!("/boxes/{BOX}/stop"))
+        .with_cookies_from(&carol)
+        .await
+        .assert_forbidden();
+    app.delete(format!("/boxes/{BOX}"))
+        .with_cookies_from(&dave)
+        .await
+        .assert_not_found();
+    app.post(format!("/boxes/{BOX}/stop"))
+        .with_cookies_from(&dave)
+        .await
+        .assert_not_found();
+    app.delete("/boxes/nobody-kitchen-1")
+        .with_cookies_from(&carol)
+        .await
+        .assert_not_found();
+    app.delete(format!("/boxes/{BOX}")).await.assert_redirect_to("/");
+
+    processes.assert_nothing_ran();
+    app.assert_database_count("box_jobs", 0).await;
+    app.assert_database_count("boxes", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_archive_that_does_not_match_what_the_box_packed_leaves_the_box(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let mut on_box = OnBox::honest();
+    on_box.sent.truncate(on_box.sent.len() - 512);
+    let processes = sc(&project, on_box, &[]);
+    let (bob, _, _) = people(&app).await?;
+
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    let job = Job::query().first().await?.expect("a delete job");
+    assert_eq!(job.state, JobState::Failed);
+    assert!(
+        job.failure.as_deref().unwrap_or_default().contains("The Box stays"),
+        "{job:?}"
+    );
+    assert_eq!(ran(&processes, "cat ~/.kitchen-archive.tar"), 3);
+    assert_eq!(ran(&processes, "sc delete"), 0);
+    assert_eq!(project.state(), Some("running"));
+    app.assert_database_count("boxes", 1).await;
+    app.assert_database_count("archives", 0).await;
+    assert_eq!(files(&disk).await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_that_cannot_pack_or_names_no_archive_is_not_deleted(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let (bob, _, _) = people(&app).await?;
+
+    for packed in ["", "not a checksum 12\n"] {
+        let project = Project::with("running");
+        let on_box = OnBox {
+            packed: packed.to_owned(),
+            ..OnBox::honest()
+        };
+        let processes = sc(&project, on_box, &[]);
+
+        app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+        let job = Job::query()
+            .order_by(Job::id.desc())
+            .first()
+            .await?
+            .expect("a delete job");
+        assert_eq!(job.state, JobState::Failed);
+        assert_eq!(ran(&processes, "cat ~/.kitchen-archive.tar"), 0);
+        assert_eq!(ran(&processes, "sc delete"), 0);
+        app.assert_database_count("boxes", 1).await;
+    }
+
+    Ok(())
+}
+
+/// The job as the queue holds it, after `POST` claimed the Box and the worker began it.
+async fn interrupted_job() -> laravel::Result<Job> {
+    let launcher = User::first_where(User::login.eq("bob")).await?.expect("bob");
+    let job = create!(Job {
+        kind: JobKind::Delete,
+        machine: BOX,
+        user_id: launcher.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Running,
+    })
+    .await?;
+
+    Ok(Job {
+        state: JobState::Queued,
+        ..job
+    })
+}
+
+async fn assert_deleted_once(disk: &FakeDisk, project: &Project) -> laravel::Result<()> {
+    assert_eq!(project.state(), None);
+    assert_eq!(BoxRecord::query().count().await?, 0);
+    let archives = Archive::query().get().await?;
+    assert_eq!(archives.len(), 1, "{archives:?}");
+    assert!(archives[0].deleted_at.is_some());
+    assert_eq!(stored_tar(disk, &archives[0]).await?, box_tar());
+    assert_eq!(files(disk).await?, [archives[0].path()]);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_delete_interrupted_in_any_step_converges_when_it_runs_again(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    for (step, failing) in [
+        ("start", "sc start *"),
+        ("pack", "sc connect -q *bash -s*"),
+        ("delete", "sc delete *"),
+    ] {
+        let project = Project::with("stopped");
+        let _ = people(&app).await?;
+        let job = interrupted_job().await?;
+
+        let first = sc(&project, OnBox::honest(), &[failing]);
+        app.job(DeleteBox { job: job.clone() }).await.assert_failed();
+        drop(first);
+        assert_eq!(
+            BoxRecord::query().count().await?,
+            1,
+            "{step}: the Box went before its delete finished"
+        );
+
+        // What a worker killed while fetching leaves behind.
+        disk.put("archives/partial/bob-kitchen-7.tar.zst", "cut off").await?;
+        let processes = sc(&project, OnBox::honest(), &[]);
+        app.job(DeleteBox { job: job.clone() })
+            .attempt(2)
+            .await
+            .assert_succeeded();
+
+        let ended = Job::find_or_fail(job.id).await?;
+        assert_eq!(ended.state, JobState::Done, "{step}: {}", stored_log().await?);
+        assert_deleted_once(&disk, &project).await?;
+        assert!(ran(&processes, "sc delete") <= 1, "{step}");
+
+        Job::query().delete().await?;
+        Archive::query().delete().await?;
+        User::query().delete().await?;
+        disk.delete_directory("archives").await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_delete_whose_machine_went_after_archiving_finishes_with_that_archive(
+    app: Application,
+) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let (_, _, _) = people(&app).await?;
+    let job = interrupted_job().await?;
+
+    // An earlier run kept the archive, Sandcastle deleted the Machine, and the worker died.
+    let project = Project::with("running");
+    {
+        let _first = sc(&project, OnBox::honest(), &["sc delete *"]);
+        app.job(DeleteBox { job: job.clone() }).await;
+    }
+    project.0.lock().unwrap().clear();
+    disk.put(
+        "archives/partial/bob-kitchen-7.tar.zst",
+        "left by a fetch that was cut off",
+    )
+    .await?;
+
+    let processes = sc(&project, OnBox::honest(), &[]);
+    app.job(DeleteBox { job: job.clone() })
+        .attempt(2)
+        .await
+        .assert_succeeded();
+
+    assert_eq!(ran(&processes, "sc connect"), 0);
+    let archive = Archive::query().first().await?.expect("the archive");
+    assert!(archive.deleted_at.is_some());
+    assert_eq!(stored_tar(&disk, &archive).await?, box_tar());
+    app.assert_database_count("boxes", 0).await;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn readers_read_and_download_the_archive_and_others_find_none(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, carol, dave) = people(&app).await?;
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+    let archive = Archive::query().first().await?.expect("an archive");
+
+    for reader in [&bob, &carol] {
+        app.get("/")
+            .with_cookies_from(reader)
+            .await
+            .assert_inertia()
+            .has_count("deleted", 1)
+            .equals("deleted.0.machine", BOX)
+            .equals("deleted.0.login", "bob")
+            .equals("deleted.0.target.label", "moyn-dev/kitchen#7")
+            .etc();
+
+        app.get(format!("/archives/{}", archive.id))
+            .with_cookies_from(reader)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component("Archives/Show")
+            .equals("archive.file", archive.file.as_str())
+            .has_count("sessions", 2)
+            .equals("sessions.0.id", SESSION)
+            .equals("sessions.0.subagent", false)
+            .equals("sessions.1.id", "agent-1")
+            .equals("sessions.1.subagent", true)
+            .etc();
+    }
+
+    let page = app
+        .get(format!("/archives/{}/sessions/{SESSION}", archive.id))
+        .with_cookies_from(&carol)
+        .await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Archives/Session")
+        .equals("clipped", false)
+        .has_count("entries", 3)
+        .equals("entries.0.kind", "prompt")
+        .equals("entries.0.text", "Fix the archive")
+        .equals("entries.1.kind", "tool")
+        .equals("entries.1.name", "Bash")
+        .equals("entries.1.text", "cargo test")
+        .equals("entries.2.kind", "result")
+        .equals("entries.2.text", "test result: ok")
+        .etc();
+
+    let download = app
+        .get(format!("/archives/{}/download", archive.id))
+        .with_cookies_from(&carol)
+        .await;
+    download
+        .assert_ok()
+        .assert_header("content-type", "application/zstd")
+        .assert_header_contains("content-disposition", "attachment")
+        .assert_header_contains("content-disposition", archive.file.as_str())
+        .assert_header("content-length", archive.bytes.to_string().as_str());
+    assert_eq!(stored_tar(&disk, &archive).await?, box_tar());
+
+    app.get("/")
+        .with_cookies_from(&dave)
+        .await
+        .assert_inertia()
+        .has_count("deleted", 0)
+        .etc();
+    for path in [
+        format!("/archives/{}", archive.id),
+        format!("/archives/{}/download", archive.id),
+        format!("/archives/{}/sessions/{SESSION}", archive.id),
+    ] {
+        app.get(&path).with_cookies_from(&dave).await.assert_not_found();
+        app.get(&path).await.assert_redirect_to("/");
+    }
+    app.get(format!("/archives/{}/sessions/no-such-session", archive.id))
+        .with_cookies_from(&carol)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_archive_is_removed_with_its_record_after_its_keep_time(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+    let archive = Archive::query().first().await?.expect("an archive");
+
+    app.travel((89 * 24).hours());
+    assert_eq!(archives::expire().await?, 0);
+    disk.assert_exists(&archive.path()).await;
+
+    app.travel((2 * 24).hours());
+    assert_eq!(archives::expire().await?, 1);
+    disk.assert_missing(&archive.path()).await;
+    app.assert_database_count("archives", 0).await;
+    let bob = sign_in(&app, "bob", Some("moyn-dev/kitchen")).await;
+    app.get(format!("/archives/{}", archive.id))
+        .with_cookies_from(&bob)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+fn week_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://kitchen.example.dev"),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+            ("KITCHEN_ARCHIVE_DAYS", "7"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = week_app)]
+async fn the_keep_time_is_the_operators(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+    let archive = Archive::query().first().await?.expect("an archive");
+
+    app.travel((8 * 24).hours());
+    assert_eq!(archives::expire().await?, 1);
+    disk.assert_missing(&archive.path()).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn stopping_notes_whether_the_work_is_all_pushed(app: Application) -> laravel::Result<()> {
+    let (bob, _, _) = people(&app).await?;
+
+    for (said, work, line) in [
+        ("Work: clean\n", Work::Clean, "Work: clean. Stopped."),
+        (
+            "Work: not pushed\n",
+            Work::NotPushed,
+            "Work: not pushed, or the Box did not say. Stopped.",
+        ),
+        (
+            "",
+            Work::NotPushed,
+            "Work: not pushed, or the Box did not say. Stopped.",
+        ),
+    ] {
+        let project = Project::with("running");
+        let processes = sc(
+            &project,
+            OnBox {
+                work: said,
+                ..OnBox::honest()
+            },
+            &[],
+        );
+
+        let stopped = app.post(format!("/boxes/{BOX}/stop")).with_cookies_from(&bob).await;
+
+        let job = Job::query()
+            .order_by(Job::id.desc())
+            .first()
+            .await?
+            .expect("a stop job");
+        stopped.assert_redirect_to(format!("/jobs/{}", job.id));
+        assert_eq!((job.kind, job.state), (JobKind::Stop, JobState::Done));
+        processes.assert_ran(format!("sc stop {PROJECT}/{BOX}").as_str());
+        assert_eq!(project.state(), Some("stopped"));
+        let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+            .await?
+            .expect("the Box stays");
+        assert_eq!(record.work, Some(work));
+        assert!(record.work_checked_at.is_some());
+        assert!(
+            stored_log().await?.ends_with(&format!("{line}\n")),
+            "{}",
+            stored_log().await?
+        );
+    }
+
+    let project = Project::with("stopped");
+    let processes = sc(&project, OnBox::honest(), &[]);
+    app.post(format!("/boxes/{BOX}/stop")).with_cookies_from(&bob).await;
+    assert!(stored_log().await?.ends_with("stopped already\n"));
+    assert_eq!(ran(&processes, "sc stop"), 0);
+    assert_eq!(ran(&processes, "bash -s"), 0);
+
+    Ok(())
+}
+
+async fn deleted_archive(user: &User, repo: &str, file: &str) -> laravel::Result<Archive> {
+    create!(Archive {
+        file: file,
+        machine: format!("{}-{repo}-1", user.login),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: repo,
+        kind: "issues",
+        number: 1_u64,
+        branch: "issues/1",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        deleted_at: laravel::now(),
+    })
+    .await
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_github_that_does_not_answer_hides_other_peoples_archives_and_fails_nothing(
+    _app: Application,
+) -> laravel::Result<()> {
+    let _http = client::fake().with("*", 502);
+    let alice = User::factory().create().await?;
+    let bob = User::factory().create().await?;
+    deleted_archive(&alice, "mine", "a.tar.zst").await?;
+    deleted_archive(&bob, "theirs", "b.tar.zst").await?;
+    let token = Token {
+        access: "ghu_alice".to_owned(),
+        refresh: None,
+        expires_at: None,
+        scopes: Vec::new(),
+    };
+
+    let shown: Vec<String> = archives::readable_by(&alice, Some(&token))
+        .await?
+        .into_iter()
+        .map(|archive| archive.file)
+        .collect();
+
+    assert_eq!(shown, ["a.tar.zst"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_file_without_a_record_is_removed_after_the_keep_time(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    disk.put(
+        "archives/bob-kitchen-7-20261204-100000.tar.zst",
+        "stored, never recorded",
+    )
+    .await?;
+    disk.put("archives/partial/bob-kitchen-7.tar.zst", "cut off").await?;
+
+    assert_eq!(archives::expire().await?, 0);
+    app.travel((91 * 24).hours());
+    assert_eq!(archives::expire().await?, 2);
+    assert_eq!(files(&disk).await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_retry_after_the_delete_finished_its_archive_says_where_the_sessions_are(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _ = people(&app).await?;
+    let job = interrupted_job().await?;
+    let bob = User::first_where(User::login.eq("bob")).await?.expect("bob");
+    // The first attempt deleted the Machine and showed the archive, and died before the record went.
+    let file = format!("{BOX}-{}.tar.zst", job.created_at.strftime("%Y%m%d-%H%M%S"));
+    deleted_archive(&bob, "kitchen", &file).await?;
+    let project = Project::default();
+    let _processes = sc(&project, OnBox::honest(), &[]);
+
+    app.job(DeleteBox { job: job.clone() })
+        .attempt(2)
+        .await
+        .assert_succeeded();
+
+    let log = stored_log().await?;
+    assert!(log.contains(&format!("its sessions are in archives/{file}")), "{log}");
+    assert!(!log.contains("went with its Machine"), "{log}");
+    app.assert_database_count("boxes", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_work_note_from_before_the_last_launch_is_not_shown(app: Application) -> laravel::Result<()> {
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    app.post(format!("/boxes/{BOX}/stop")).with_cookies_from(&bob).await;
+    app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.work", "clean")
+        .etc();
+
+    app.travel(1.minutes());
+    let mut record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    laravel::model::update!(record {
+        launched_at: laravel::now()
+    })
+    .await?;
+
+    app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.work", Value::Null)
+        .etc();
+
+    Ok(())
+}

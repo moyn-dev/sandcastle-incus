@@ -1,3 +1,4 @@
+pub mod archives;
 mod cors;
 mod database;
 pub mod github;

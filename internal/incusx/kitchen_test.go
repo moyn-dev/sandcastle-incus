@@ -570,6 +570,16 @@ func TestPlanKitchen(t *testing.T) {
 	}
 }
 
+func TestKitchenEnvironmentCarriesTheArchiveKeepTime(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{ArchiveDays: 14}); !strings.Contains(env, "KITCHEN_ARCHIVE_DAYS=\"14\"\n") {
+		t.Errorf("the archive keep time is not in the environment file:\n%s", env)
+	}
+}
+
 func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
 	if err != nil {
@@ -592,6 +602,7 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 		`KITCHEN_ADMINS="alice,bob"`,
 		`KITCHEN_SIMULATE_GITHUB_TOKEN="sim"`,
 		`KITCHEN_BOX_IMAGE="kitchen-box-latest"`,
+		`KITCHEN_ARCHIVE_DAYS="90"`,
 		`KITCHEN_GITHUB_CLIENT_SECRET="se\"cr\\etINJECTED=1"`,
 	} {
 		if !strings.Contains(env, want+"\n") {

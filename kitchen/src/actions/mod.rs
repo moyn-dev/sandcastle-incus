@@ -1,4 +1,6 @@
+pub mod archives;
 pub mod boxes;
+pub mod delete;
 pub mod github;
 pub mod job_log;
 pub mod jobs;
@@ -7,3 +9,5 @@ pub mod pairing;
 pub mod repository_secrets;
 pub mod sc;
 pub mod sign_in;
+pub mod stop;
+pub mod transcript;
