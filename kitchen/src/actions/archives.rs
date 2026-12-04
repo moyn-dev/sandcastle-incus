@@ -142,6 +142,16 @@ pub async fn sessions(archive: &Archive) -> laravel::Result<Vec<Session>> {
 /// The end of one transcript in an archive, at most `TRANSCRIPT_LIMIT` bytes, as entries,
 /// redacted like a running Box's sessions.
 pub async fn transcript(archive: &Archive, session: &Session) -> laravel::Result<Vec<Entry>> {
+    transcript_through(archive, session, str::to_owned).await
+}
+
+/// [`transcript`] whose every raw line goes through `scrub` first: before the line is parsed, so
+/// before the parser clips a long text and cuts a value in half.
+pub async fn transcript_through(
+    archive: &Archive,
+    session: &Session,
+    scrub: impl Fn(&str) -> String,
+) -> laravel::Result<Vec<Entry>> {
     let wanted = format!("{PROJECTS}{}", session.path);
     let bytes = read_tar(&archive.path(), move |tar| {
         for entry in tar.entries()? {
@@ -160,7 +170,10 @@ pub async fn transcript(archive: &Archive, session: &Session) -> laravel::Result
     })
     .await?;
 
-    Ok(redact::read(&bytes))
+    Ok(String::from_utf8_lossy(&bytes)
+        .lines()
+        .flat_map(|line| redact::entries(&scrub(line)))
+        .collect())
 }
 
 /// Removes the archives whose keep time is over, file and record. An archive whose Box was never

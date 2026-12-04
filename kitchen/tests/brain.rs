@@ -23,6 +23,7 @@ const PROXY_KEY: &str = "proxy-key-the-box-was-given";
 const GITHUB_TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 /// A private name that only the shared table of shapes knows (`actions::redact`).
 const TAILNET_NAME: &str = "bobs-box.tail1a2b3.ts.net";
+const REPOSITORY_SECRET: &str = "repo-value-0f-N0-kn0wn-shape-at-all";
 const SUMMARY: &str = "## Result\n\nThe agent fixed the archive.";
 
 fn app_with(brain: bool) -> Application {
@@ -136,7 +137,10 @@ fn sha256(data: &[u8]) -> String {
 
 /// A fake `sc` for a stopped Box that archives honestly and is deleted.
 fn sc() -> ProcessFake {
-    let tar = box_tar();
+    sc_with(box_tar())
+}
+
+fn sc_with(tar: Vec<u8>) -> ProcessFake {
     let packed = format!("{} {}\n", sha256(&tar), tar.len());
     let machines = Arc::new(Mutex::new(vec!["stopped"]));
     let (listed, started, deleted) = (machines.clone(), machines.clone(), machines.clone());
@@ -657,6 +661,113 @@ async fn a_page_pending_when_the_brain_is_turned_off_is_given_up(app: Applicatio
     let after = Summary::find(summary.id).await?.expect("the summary");
     assert_eq!(after.state, SummaryState::Failed);
     assert!(after.error.is_some_and(|error| error.contains("turned off")));
+
+    Ok(())
+}
+
+/// A Box whose agent echoed `value`, in a short command and at the end of a long one.
+fn tar_that_echoes(value: &str) -> Vec<u8> {
+    let prompt =
+        json!({"type": "user", "timestamp": "2026-12-04T10:00:00Z", "message": {"content": "Charge the card."}});
+    let call = json!({"type": "assistant", "timestamp": "2026-12-04T10:00:05Z", "message": {"content": [
+        {"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": format!("stripe charge {value}")}},
+        {"type": "tool_use", "id": "call-2", "name": "Bash", "input": {"command": format!("echo {} {value}", "x".repeat(2000))}},
+        {"type": "text", "text": format!("I used {value}.")}
+    ]}});
+    let transcript = format!("{prompt}\n{call}\n");
+
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(transcript.len() as u64);
+    header.set_mode(0o644);
+    header.set_mtime(1_800_000_000);
+    header.set_cksum();
+    tar.append_data(
+        &mut header,
+        format!(".claude/projects/-home-bob-kitchen/{SESSION}.jsonl"),
+        transcript.as_bytes(),
+    )
+    .unwrap();
+    tar.into_inner().unwrap()
+}
+
+async fn repository_secret(value: &str) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    app::actions::repository_secrets::set(
+        &"moyn-dev/kitchen".parse()?,
+        &app::actions::launch::SecretName::parse("STRIPE")?,
+        value,
+        &admin,
+    )
+    .await
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_repository_secret_without_a_token_shape_reaches_neither_the_model_nor_the_brain(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_with(tar_that_echoes(REPOSITORY_SECRET));
+    let http = client::fake()
+        .with(
+            "http://model.test/v1/messages",
+            client::response().json(json!({
+                "content": [{"type": "text", "text": format!("{SUMMARY}\n\nThe agent charged with {REPOSITORY_SECRET}.")}],
+                "stop_reason": "end_turn",
+            })),
+        )
+        .with("http://brain.test/mcp", |request: &Request| brain(request, written()))
+        .prevent_stray_requests();
+    repository_secret(REPOSITORY_SECRET).await?;
+
+    delete_box(&app).await?;
+
+    let summary = Summary::query().first().await?.expect("a summary");
+    assert_eq!(summary.state, SummaryState::Written, "{:?}", summary.error);
+    let prompt = http
+        .sent()
+        .iter()
+        .find(|request| request.url() == "http://model.test/v1/messages")
+        .map(sent_text)
+        .expect("the model was asked");
+    assert!(prompt.contains("stripe charge [secret]"), "{prompt}");
+    assert!(puts(&http)[0]["content"].as_str().unwrap_or_default().contains(SUMMARY));
+    for request in http.sent() {
+        let text = sent_text(&request);
+        assert!(
+            !text.contains(&REPOSITORY_SECRET[..12]),
+            "the repository's secret left the Kitchen: {text}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_repository_secret_that_cannot_be_read_sends_nothing(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_with(tar_that_echoes(REPOSITORY_SECRET));
+    let http = client::fake()
+        .with("http://model.test/v1/messages", model())
+        .with("http://brain.test/mcp", |request: &Request| brain(request, written()))
+        .prevent_stray_requests();
+    repository_secret(REPOSITORY_SECRET).await?;
+    laravel::db::query!("UPDATE repository_secrets SET value = 'written with another key'")
+        .update()
+        .await?;
+
+    let archive = delete_box(&app).await?;
+
+    assert!(http.sent().is_empty(), "something was sent: {:?}", puts(&http));
+    let summary = Summary::query().first().await?.expect("a summary");
+    assert_ne!(summary.state, SummaryState::Written);
+    archive_page(&app, &archive)
+        .await
+        .assert_inertia()
+        .satisfies("brain.error", |error: String| {
+            error.contains("the repository's secrets could not be read")
+        })
+        .etc();
 
     Ok(())
 }

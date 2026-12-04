@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 pub use self::redact::redact;
 use crate::actions::archives;
+use crate::actions::repository_secrets;
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::config::brain::Brain;
 use crate::config::launch::Launch;
@@ -30,6 +31,9 @@ pub struct Settings {
     pub model_url: String,
     pub model_key: String,
     pub model: String,
+    /// The values of the repository's secrets, for the attempt at hand: removed by value from
+    /// everything the attempt sends or stores, as the Kitchen's own secrets are.
+    repository_secrets: Vec<String>,
 }
 
 pub fn settings() -> Option<Settings> {
@@ -50,6 +54,7 @@ pub fn settings() -> Option<Settings> {
         model_url: set(&brain.model_url)?,
         model_key: set(&brain.model_key)?,
         model: brain.model.trim().to_owned(),
+        repository_secrets: Vec::new(),
     })
 }
 
@@ -64,10 +69,11 @@ impl Settings {
                 .clone()
                 .filter(|key| !key.is_empty()),
         );
+        secrets.extend(self.repository_secrets.iter().cloned());
         secrets
     }
 
-    /// `text` without the Kitchen's own secrets and without token shapes.
+    /// `text` without the Kitchen's own secrets, the repository's secrets and token shapes.
     pub(super) fn scrub(&self, text: &str) -> String {
         let mut text = text.to_owned();
         for secret in self.secrets() {
@@ -160,7 +166,7 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
     if summary.state != SummaryState::Pending {
         return Ok(());
     }
-    let Some(settings) = settings() else {
+    let Some(mut settings) = settings() else {
         update!(summary {
             state: SummaryState::Failed,
             error: Some("the brain was turned off before the page was written".to_owned()),
@@ -171,7 +177,18 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
     // Counted before the work, so an attempt the queue stops at its timeout still counts.
     update!(summary { tries: number }).await?;
 
-    match write(&settings, &summary).await {
+    // Without the repository's secret values nothing is read or sent: a value that cannot be
+    // read cannot be removed.
+    let written = match repository_secret_values(&summary).await {
+        Ok(values) => {
+            settings.repository_secrets = values;
+            write(&settings, &summary).await
+        }
+        Err(error) => Err(laravel::Error::msg(format!(
+            "the repository's secrets could not be read, so nothing was sent: {error}"
+        ))),
+    };
+    match written {
         Ok(slug) => {
             update!(summary {
                 state: SummaryState::Written,
@@ -196,6 +213,28 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
             Err(laravel::Error::msg(error))
         }
     }
+}
+
+/// Every stored secret value of the summary's repository, as the text may hold it: each line of
+/// a value by itself, as the launch log hides it, and as a JSON string spells it, which is how a
+/// raw transcript line holds it. Longest first, because a value may hold a shorter one.
+async fn repository_secret_values(summary: &Summary) -> laravel::Result<Vec<String>> {
+    let repository = format!("{}/{}", summary.owner, summary.repo).parse()?;
+    let mut values = Vec::new();
+    for secret in repository_secrets::stored(&repository).await? {
+        for line in secret.value.into_inner().lines().map(str::trim) {
+            if line.len() < repository_secrets::MIN_LINE_CHARS {
+                continue;
+            }
+            let spelled = serde_json::to_string(line)?;
+            values.push(spelled[1..spelled.len() - 1].to_owned());
+            values.push(line.to_owned());
+        }
+    }
+    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    values.dedup();
+
+    Ok(values)
 }
 
 /// The last attempt failed: the page is given up, and the archive says so.
@@ -228,7 +267,7 @@ async fn write(settings: &Settings, summary: &Summary) -> laravel::Result<String
     let mut worked = Vec::new();
     for session in archives::sessions(&archive).await? {
         // Scrubbed before the digest clips anything, so a cut cannot leave half a secret.
-        let entries: Vec<Entry> = archives::transcript(&archive, &session)
+        let entries: Vec<Entry> = archives::transcript_through(&archive, &session, |line| settings.scrub(line))
             .await?
             .into_iter()
             .map(|entry| Entry {
