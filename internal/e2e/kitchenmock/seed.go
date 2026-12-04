@@ -1,0 +1,165 @@
+package kitchenmock
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// Seed is what the mock knows at start and after a reset: one organization, its people, and
+// its repositories with branches, files, issues and pull requests.
+type Seed struct {
+	Organization string     `json:"organization"`
+	DefaultUser  string     `json:"default_user,omitempty"`
+	OAuth        SeedOAuth  `json:"oauth"`
+	Users        []SeedUser `json:"users"`
+	Repositories []SeedRepo `json:"repositories"`
+	Model        SeedModel  `json:"model"`
+	Brain        SeedBrain  `json:"brain"`
+}
+
+// SeedOAuth is the GitHub App whose web flow the Kitchen signs in with. An empty client ID
+// accepts any client.
+type SeedOAuth struct {
+	ClientID               string `json:"client_id,omitempty"`
+	ClientSecret           string `json:"client_secret,omitempty"`
+	AccessLifetimeSeconds  int    `json:"access_lifetime_seconds,omitempty"`
+	RefreshLifetimeSeconds int    `json:"refresh_lifetime_seconds,omitempty"`
+}
+
+type SeedUser struct {
+	Login string `json:"login"`
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email,omitempty"`
+	// Member is active membership of the organization.
+	Member bool `json:"member"`
+	// Tokens are fixed tokens that never expire, for a runner that skips the OAuth flow.
+	Tokens []string `json:"tokens,omitempty"`
+}
+
+type SeedRepo struct {
+	FullName      string            `json:"full_name"`
+	Private       *bool             `json:"private,omitempty"`
+	DefaultBranch string            `json:"default_branch,omitempty"`
+	Branches      []SeedBranch      `json:"branches"`
+	Access        map[string]string `json:"access"`
+	Issues        []SeedIssue       `json:"issues,omitempty"`
+}
+
+// SeedBranch is one commit on top of From (the default branch when empty) that writes Files.
+// The first branch is the root commit.
+type SeedBranch struct {
+	Name  string            `json:"name"`
+	From  string            `json:"from,omitempty"`
+	Files map[string]string `json:"files"`
+}
+
+// SeedIssue is an issue, or a pull request when Pull is set. They share one number space.
+type SeedIssue struct {
+	Number int       `json:"number"`
+	Title  string    `json:"title"`
+	Body   string    `json:"body,omitempty"`
+	State  string    `json:"state,omitempty"`
+	Author string    `json:"author,omitempty"`
+	Pull   *SeedPull `json:"pull,omitempty"`
+}
+
+type SeedPull struct {
+	Head string `json:"head"`
+	Base string `json:"base,omitempty"`
+	// HeadRepository names a fork the head branch lives in. Empty is the repository itself.
+	HeadRepository string `json:"head_repository,omitempty"`
+}
+
+type SeedModel struct {
+	Reply  string `json:"reply,omitempty"`
+	APIKey string `json:"api_key,omitempty"`
+}
+
+type SeedBrain struct {
+	Token string `json:"token,omitempty"`
+}
+
+// DefaultSeed is the seed of a mock started without one.
+func DefaultSeed() Seed {
+	return Seed{
+		Organization: "acme",
+		DefaultUser:  "alice",
+		OAuth:        SeedOAuth{ClientID: "Iv1.kitchenmock", ClientSecret: "kitchenmock-secret"},
+		Users: []SeedUser{
+			{Login: "alice", Name: "Alice Example", Email: "alice@example.com", Member: true},
+			{Login: "bob", Name: "Bob Example", Email: "bob@example.com", Member: true},
+			{Login: "mallory", Name: "Mallory Example", Email: "mallory@example.com"},
+		},
+		Repositories: []SeedRepo{{
+			FullName:      "acme/widgets",
+			DefaultBranch: "main",
+			Branches: []SeedBranch{
+				{Name: "main", Files: map[string]string{
+					"README.md":          "# widgets\n",
+					"kitchen-setup.toml": "features = []\napt = []\nsecrets = []\n",
+				}},
+				{Name: "feature/better", Files: map[string]string{"better.txt": "better\n"}},
+			},
+			Access: map[string]string{"alice": "admin", "bob": "read"},
+			Issues: []SeedIssue{
+				{Number: 1, Title: "Make the widgets shine", Body: "They are dull.", Author: "alice"},
+				{Number: 2, Title: "Better widgets", Author: "alice", Pull: &SeedPull{Head: "feature/better"}},
+			},
+		}},
+		Model: SeedModel{Reply: "The mock model read the sessions. The box did its work."},
+	}
+}
+
+// LoadSeed reads a seed file. An empty path is the default seed.
+func LoadSeed(path string) (Seed, error) {
+	if path == "" {
+		return DefaultSeed(), nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Seed{}, err
+	}
+	var seed Seed
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&seed); err != nil {
+		return Seed{}, fmt.Errorf("seed %s: %w", path, err)
+	}
+	return seed, seed.validate()
+}
+
+func (s Seed) validate() error {
+	if s.Organization == "" {
+		return fmt.Errorf("seed: organization is required")
+	}
+	logins := map[string]bool{}
+	for _, user := range s.Users {
+		if user.Login == "" {
+			return fmt.Errorf("seed: a user has no login")
+		}
+		logins[strings.ToLower(user.Login)] = true
+	}
+	if s.DefaultUser != "" && !logins[strings.ToLower(s.DefaultUser)] {
+		return fmt.Errorf("seed: default_user %q is not a user", s.DefaultUser)
+	}
+	for _, repo := range s.Repositories {
+		owner, name, ok := strings.Cut(repo.FullName, "/")
+		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("seed: %q is not owner/name", repo.FullName)
+		}
+		if len(repo.Branches) == 0 {
+			return fmt.Errorf("seed: %s has no branches", repo.FullName)
+		}
+		for login, permission := range repo.Access {
+			if !logins[strings.ToLower(login)] {
+				return fmt.Errorf("seed: %s grants %q, who is not a user", repo.FullName, login)
+			}
+			if _, err := parsePermission(permission); err != nil {
+				return fmt.Errorf("seed: %s: %w", repo.FullName, err)
+			}
+		}
+	}
+	return nil
+}
