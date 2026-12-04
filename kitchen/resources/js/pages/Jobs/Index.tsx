@@ -63,7 +63,7 @@ function JobTable({ jobs }: { jobs: ListedJob[] }) {
 }
 
 export default function Index({ running, past }: Props) {
-    const { start, stop } = usePoll(5000, { only: ['running', 'past'] }, { autoStart: false });
+    const { start, stop } = usePoll(10000, { only: ['running', 'past'] }, { autoStart: false });
     const anyRunning = running.length > 0;
 
     useEffect(() => {

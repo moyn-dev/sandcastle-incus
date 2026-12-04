@@ -7,6 +7,9 @@ import type { ToastJob } from '@/types/lists';
 const POLL_MS = 3000;
 const DONE_HIDES_AFTER_MS = 10000;
 
+/** The job whose toast the person closed, so the next page does not show it again. */
+let closedJob: number | null = null;
+
 function unfinished(state: JobState): boolean {
     return state === 'queued' || state === 'running';
 }
@@ -27,11 +30,11 @@ function said(job: ToastJob): [string, string] {
 /** Follows the person's running job from page to page, and says once how it ended. */
 export default function JobToast({ initial }: { initial: ToastJob }) {
     const [job, setJob] = useState(initial);
-    const [closed, setClosed] = useState(false);
+    const [closed, setClosed] = useState(closedJob === initial.id);
 
     useEffect(() => {
         setJob(initial);
-        setClosed(false);
+        setClosed(closedJob === initial.id);
     }, [initial]);
 
     useEffect(() => {
@@ -65,7 +68,15 @@ export default function JobToast({ initial }: { initial: ToastJob }) {
         >
             <span>{text}</span>
             <Link href={`/jobs/${job.id}`}>{link}</Link>
-            <button type="button" aria-label="Close" className="px-2 py-0" onClick={() => setClosed(true)}>
+            <button
+                type="button"
+                aria-label="Close"
+                className="px-2 py-0"
+                onClick={() => {
+                    closedJob = job.id;
+                    setClosed(true);
+                }}
+            >
                 ×
             </button>
         </div>

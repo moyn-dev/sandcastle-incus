@@ -114,8 +114,12 @@ async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Re
     let mut boxes = Vec::new();
     for record in &seen {
         let target = record.target()?;
+        // Where the issue stands is a detail of the row: GitHub failing to say must not fail
+        // the list.
         let issue = match target.number() {
-            Some(number) => github::issue(viewer.token()?, &target.repository, number).await?,
+            Some(number) => github::issue(viewer.token()?, &target.repository, number)
+                .await
+                .unwrap_or(None),
             None => None,
         };
         let state = home::state(machines.as_deref(), &record.machine);

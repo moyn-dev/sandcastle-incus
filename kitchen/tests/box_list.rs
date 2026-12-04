@@ -1,6 +1,7 @@
 use app::actions::github::{self, IssueState};
 use app::models::{BoxRecord, Job, JobKind, JobState, User};
 use laravel::auth::social::Token;
+use laravel::db;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::process::{self, ProcessFake};
@@ -415,7 +416,17 @@ async fn any_reader_gets_a_new_pairing_link_for_a_running_box_for_them_alone(app
 
 #[laravel::test(app = simulated_app)]
 async fn a_box_that_is_stopped_or_busy_gives_no_pairing_link(app: Application) -> laravel::Result<()> {
-    let processes = pairing_sc(&[]);
+    let stopped = json!({ "listings": [{ "path": PROJECT, "entries": [
+        { "name": "bob-kitchen-7", "kind": "machine", "state": "stopped", "privateIP": "10.0.0.5" }
+    ] }] })
+    .to_string();
+    let processes = process::fake()
+        .with("sc ls --json *", stopped)
+        .with(
+            "sc connect -q *box.sh pair*",
+            "Pairing URL: http://0.0.0.0:3773/pair#token=x\nApp link: t3code://pair\n",
+        )
+        .prevent_stray_processes();
     let (bob, _, _) = everyones_boxes(&app).await?;
 
     app.post("/boxes/bob-kitchen-7/pairing")
@@ -538,6 +549,49 @@ async fn github_says_whether_an_issue_is_open_closed_or_merged(_app: Application
         let issue = github::issue(&token, &repository, number).await?.expect("an issue");
         assert_eq!(issue.state, state, "#{number}");
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launcher_sees_their_own_box_without_read_access_and_nobody_else_does(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = sc_listing(&["bob-secret-1"]);
+    let (bob, carol, _) = everyones_boxes(&app).await?;
+    let launch = launched("bob", "secret", 1).await?;
+
+    let mine = app.get("/boxes").with_cookies_from(&bob).await;
+    assert_eq!(machines_of(&mine), ["bob-secret-1", "bob-kitchen-7"]);
+    app.get("/boxes/bob-secret-1/log")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect_to(format!("/jobs/{}", launch.id));
+
+    let others = app.get("/boxes?view=others").with_cookies_from(&carol).await;
+    assert_eq!(machines_of(&others), ["bob-kitchen-7"]);
+    app.get("/boxes/bob-secret-1/log")
+        .with_cookies_from(&carol)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_toast_stops_following_a_job_its_worker_lost(app: Application) -> laravel::Result<()> {
+    let _processes = process::fake().prevent_stray_processes();
+    let (_, _, _) = everyones_boxes(&app).await?;
+    launched_again("bob-kitchen-7").await?;
+
+    app.travel(76.minutes());
+    let bob = sign_in(&app, "bob").await;
+    app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("job_toast", Value::Null)
+        .etc();
 
     Ok(())
 }
