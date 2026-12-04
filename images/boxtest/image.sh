@@ -12,6 +12,13 @@ check() { # check <name> <expected text> <command...>
   # A substring, not grep -F: grep reads a want of several lines as several wants, any one of which would do.
   if [[ $out == *"$want"* ]]; then echo "ok   $name"; else echo "FAIL $name"; echo "     ${out//$'\n'/$'\n'     }"; bad=1; fi
 }
+# exact <name> <expected> <command...>: the whole output, without spaces, is <expected>. For counts and exit codes.
+exact() {
+  local name=$1 want=$2 out
+  shift 2
+  out=$("$@" 2>&1)
+  if [ "${out//[[:space:]]/}" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name"; echo "     want $want, got $out"; bad=1; fi
+}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
@@ -43,7 +50,7 @@ check "the build leaves kitchen-box-latest as it is" "Launches go on using kitch
 check "an unknown argument is refused" "usage: scripts/box-image.sh build" run $b build --nope
 check "a word that is no command is refused" "usage: scripts/box-image.sh" run $b frobnicate
 : > "$CALLS"
-check "a plan touches nothing" "0" sh -c "PATH=$tmp/bin:\$PATH $b build --dry-run >/dev/null 2>&1; grep -vc 'project list' $CALLS"
+exact "a plan touches nothing" "0" sh -c "PATH=$tmp/bin:\$PATH $b build --dry-run >/dev/null 2>&1; grep -vc 'project list' $CALLS"
 
 : > "$CALLS"
 out=$(run $b build --from images:debian/13/cloud </dev/null)
@@ -51,25 +58,25 @@ check "the build creates its machine in the project, from the image it is given"
 check "the build waits for cloud-init before it sends anything" "cloud-init status --wait" sed -n '/cloud-init/{p;q};/connect/q' "$CALLS"
 check "the machine is sent images/box as box/" "box/box.sh" tar -tf "$tmp/sent.0"
 check "the machine is sent images/box whole" "box/.mise/locks/" tar -tf "$tmp/sent.0"
-check "the machine is not sent the tests" "0" grep -c boxtest <(tar -tf "$tmp/sent.0")
+exact "the machine is not sent the tests" "0" grep -c boxtest <(tar -tf "$tmp/sent.0")
 check "the machine unpacks it into ~/.kitchen-setup" "tar -x -C ~/.kitchen-setup" cat "$CALLS"
 check "the machine runs box.sh tools" "connect kitchen-box-$today-" grep "box.sh tools" "$CALLS"
 check "the build saves the image by the time" "sc image save kitchen-box-$today-" cat "$CALLS"
 check "the build deletes its machine" "sc delete kitchen-box-$today-" grep -- "-build --yes" "$CALLS"
-check "the build changes no alias" "0" grep -c "alias" "$CALLS"
+exact "the build changes no alias" "0" grep -c "alias" "$CALLS"
 check "the build prints each phase and its closing" "== 5. remove: done" echo "$out"
 check "the build says how to promote it" "mise run image:box:promote -- kitchen-box-$today-" echo "$out"
 : > "$CALLS"
 check "--keep keeps the machine" "== 5. remove: skipped" run $b build --keep
-check "--keep deletes nothing" "0" grep -c "sc delete" "$CALLS"
+exact "--keep deletes nothing" "0" grep -c "sc delete" "$CALLS"
 out=$(run env MACHINE_EXISTS=1 $b build)
 check "the build stops when its machine exists" "exists. Delete it: sc delete kitchen-box-$today-" echo "$out"
 : > "$CALLS"
 out=$(run env CLOUD_INIT_RC=1 $b build; echo "rc=$?")
 check "a cloud-init that failed stops the build" "cloud-init did not finish" echo "$out"
 check "a failed build says the machine stays" "the build machine kitchen-box-$today-" echo "$out"
-check "a failed build saves nothing" "0" grep -c "image save" "$CALLS"
-check "a failed build exits 1" "rc=1" echo "$out"
+exact "a failed build saves nothing" "0" grep -c "image save" "$CALLS"
+exact "a failed build exits 1" "rc=1" tail -1 <<<"$out"
 check "a cloud-init with recoverable errors goes on" "== 4. image: done" run env CLOUD_INIT_RC=2 $b build
 
 # Promote: kitchen-box-latest names the newest build, or the one given; a name that is no build is refused.
@@ -80,13 +87,13 @@ out=$(run $b promote)
 check "promote without a name takes the newest build" "kitchen-box-latest names kitchen-box-20261124-090000, before $old" echo "$out"
 check "promote moves the alias in one PUT, in the project's Incus project" \
   'sc incus query -X PUT /1.0/images/aliases/kitchen-box-latest?project=sc-acme-boxes --data {"description": "The Box image Launches start from", "target": "f3"}' cat "$CALLS"
-check "promote never deletes the alias" "0" grep -c "alias delete" "$CALLS"
+exact "promote never deletes the alias" "0" grep -c "alias delete" "$CALLS"
 : > "$CALLS"
 run $b promote kitchen-box-20261109-090000 >/dev/null
 check "promote of an older build is a rollback" '"target": "f1"' cat "$CALLS"
 : > "$CALLS"
 check "promote of the image latest names already changes nothing" "kitchen-box-latest names $old already" run $b promote $old
-check "and calls no alias change" "0" grep -c "query\|alias create" "$CALLS"
+exact "and calls no alias change" "0" grep -c "query\|alias create" "$CALLS"
 : > "$CALLS"
 check "promote names the alias when there is none" "kitchen-box-latest names $old, before nothing" run env SAVED="$old,f2" $b promote
 check "and creates it" "sc incus image alias create kitchen-box-latest f2" cat "$CALLS"
@@ -103,13 +110,13 @@ echo "mise $*" >> "$CALLS"
 SH
 chmod +x "$tmp/bin/mise"
 check "update lists the exact pins" "github:superradcompany/microsandbox" run $b update --dry-run
-check "update leaves node to its major" "0" grep -c "^ *node " <(run $b update --dry-run)
+exact "update leaves node to its major" "0" grep -c "^ *node " <(run $b update --dry-run)
 : > "$CALLS"
 out=$(run $b update)
 check "update says what moves" "claude 2.1.336 -> 9.9.9" echo "$out"
 check "update says what stays" "gh 2.106.0" echo "$out"
 check "update locks the moves for both platforms" "mise lock --platform linux-x64,macos-arm64 claude@9.9.9" cat "$CALLS"
-check "update locks nothing else by name" "1" grep -c "@" "$CALLS"
+exact "update locks nothing else by name" "1" grep -c "@" "$CALLS"
 check "update then bumps the lock within every pin" "mise lock --bump --platform linux-x64,macos-arm64" cat "$CALLS"
 
 exit $bad

@@ -344,7 +344,9 @@ proxy_step() {
   if [ "$proxy" = - ]; then
     step "proxy: none, Claude Code and Codex sign in on their own"
     put "$home/agent.env" </dev/null
-    [ -n "$wrote" ] || skipped
+    # The Codex config a Launch with a proxy wrote would send Codex to that proxy, with a key the Box no longer has.
+    if [ "$(head -1 "$HOME/.codex/config.toml" 2>/dev/null)" = 'model_provider = "proxy"' ]; then rm "$HOME/.codex/config.toml"; fi
+    skipped
     return 0
   fi
   step "proxy: $proxy for Claude Code and Codex"
@@ -443,7 +445,7 @@ fi
 
 step "thread: $title, for an agent to read the ${prompt#please read }"
 # A rerun keeps the thread it started. T3 names each thread's page in "link"; the launch page needs its path.
-# Prints nothing without a thread $title, and "-" for a thread whose link has no path to read.
+# Prints nothing without a thread $title or when T3 cannot list them, and "-" for a link that is not a URL.
 thread_path() {
   t3 thread list --json | node -e '
     const threads = JSON.parse(require("fs").readFileSync(0, "utf8"));

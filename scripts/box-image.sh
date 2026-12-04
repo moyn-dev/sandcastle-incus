@@ -60,6 +60,7 @@ $indent${pinned//$'\n'/$'\n'$indent}
 PLAN
   [ -z "$dry" ] || exit 0
   command -v mise >/dev/null || die "needs mise"
+  [ -n "$pinned" ] || die "images/box/mise.toml pins no tool to an exact version"
   step "1. update"
   moves=()
   while read -r tool version; do
@@ -111,8 +112,8 @@ PLAN
 
   step "1. machine"
   ! "$SC" incus info "$machine" >/dev/null 2>&1 || die "$machine exists. Delete it: sc delete $machine --yes"
-  "$SC" create "$machine" --image "$from"
   trap '[ $? -eq 0 ] || echo "box-image: the build machine $machine stays, to look into. Delete it: sc delete $machine --yes" >&2' EXIT
+  "$SC" create "$machine" --image "$from"
   deadline=$((SECONDS + 300))
   until "$SC" incus exec "$machine" -- true </dev/null >/dev/null 2>&1; do
     [ "$SECONDS" -lt "$deadline" ] || die "$machine did not answer within 5 minutes"

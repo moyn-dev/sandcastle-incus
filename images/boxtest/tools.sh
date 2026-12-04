@@ -17,6 +17,13 @@ check() { # check <name> <expected text> <command...>
   # A substring, not grep -F: grep reads a want of several lines as several wants, any one of which would do.
   if [[ $out == *"$want"* ]]; then echo "ok   $name"; else echo "FAIL $name"; echo "     ${out//$'\n'/$'\n'     }"; bad=1; fi
 }
+# exact <name> <expected> <command...>: the whole output, without spaces, is <expected>. For counts and exit codes.
+exact() {
+  local name=$1 want=$2 out
+  shift 2
+  out=$("$@" 2>&1)
+  if [ "${out//[[:space:]]/}" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name"; echo "     want $want, got $out"; bad=1; fi
+}
 skip() { echo "skip $1: $2"; }
 
 # kitchen-setup.toml, read by images/box/kitchen.py.
@@ -50,7 +57,7 @@ check "an unknown table is refused" "kitchen-setup.toml has network" kp features
 printf '[secrets.lower]\ndescription = "x"\nrequired = true\n' > "$kt/bad.toml"
 check "a secret that is no variable name is refused" "[secrets] lower is not a variable name" kp secrets "$kt/bad.toml"
 
-check "the box makes nothing group-writable, for msb: box.sh and its shells set umask 022" "2" grep -c "^umask 022" images/box/box.sh
+exact "the box makes nothing group-writable, for msb: box.sh and its shells set umask 022" "2" grep -c "^umask 022" images/box/box.sh
 check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh
 check "box.sh serve takes a port and a clone" "usage: box.sh serve <port> <clone>" bash images/box/box.sh serve x /nowhere
 
@@ -107,14 +114,14 @@ check "by hand: renew says there is no refresh token" "this box has no refresh t
 
 secrets PROXY_API_KEY=pk GH_TOKEN=ghu_OLD GH_REFRESH_TOKEN=ghr_OLD GH_REFRESH_URL=https://ks.test/refresh "GH_TOKEN_EXPIRES_AT=$((now + 3600))"
 check "the secrets are for the login user only" "600 600" xargs <<<"$(stat -c %a "$state/env" "$state/github-refresh")"
-check "the refresh token stays out of the env that every shell exports" "0" grep -c GH_REFRESH "$state/env"
+exact "the refresh token stays out of the env that every shell exports" "0" grep -c GH_REFRESH "$state/env"
 check "a token with an hour left is not renewed" "ghu_OLD" token get
 check "a token with an hour left asks the service nothing" "no" sh -c "test -e $box/sent || echo no"
 
 secrets PROXY_API_KEY=pk GH_TOKEN=ghu_OLD GH_REFRESH_TOKEN=ghr_OLD GH_REFRESH_URL=https://ks.test/refresh "GH_TOKEN_EXPIRES_AT=$((now + 60))"
 answer 22 "GitHub did not renew the token (bad_refresh_token)."
 check "a refused renewal stops with the service's reason" "did not renew the GitHub token: GitHub did not renew the token (bad_refresh_token)" token get
-check "a refused renewal gives gh no token" "0" grep -c "gh api" <<<"$(on_box gh api user 2>/dev/null)"
+exact "a refused renewal gives gh no token" "0" grep -c "gh api" <<<"$(on_box gh api user 2>/dev/null)"
 check "a refused renewal leaves the token as it was" "GH_TOKEN=ghu_OLD" cat "$state/env"
 answer 0 "<html>a login page</html>"
 check "an answer that is not a token is refused" "answered something that is not a token" token get
@@ -134,7 +141,7 @@ record=$(grep -v '^GH_TOKEN=' "$state/github-refresh")
 printf 'GH_TOKEN=%q\n%s\n' 'odd&token' "$record" > "$state/github-refresh"
 check "a token with a special character is given whole" "odd&token" token get
 check "a token with a special character is copied whole" "odd&token" on_box bash -c ". $state/env && echo \$GH_TOKEN"
-check "a token with a special character leaves one GH_TOKEN line" "1" grep -c '^GH_TOKEN=' "$state/env"
+exact "a token with a special character leaves one GH_TOKEN line" "1" grep -c '^GH_TOKEN=' "$state/env"
 sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghu_NEW/' "$state/github-refresh"
 check "a renewal keeps the files for the login user only" "600 600" xargs <<<"$(stat -c %a "$state/env" "$state/github-refresh")"
 check "gh in a program with the old token gets the new one" "gh pr list with ghu_NEW" on_box env GH_TOKEN=ghu_OLD gh pr list
@@ -162,8 +169,8 @@ token renew > /dev/null 2>&1 &
 while [ ! -e "$box/asked" ]; do sleep 0.05; done
 secrets PROXY_API_KEY=pk GH_TOKEN=gho_HAND &
 for _ in $(seq 100); do [ "$(wc -l < "$box/locks")" -ge 2 ] && break; sleep 0.05; done
-check "a launch asks for the renewal's lock" "2" wc -l < "$box/locks"
-check "a launch writes nothing while a renewal holds the lock" "0" grep -c gho_HAND "$state/env"
+exact "a launch asks for the renewal's lock" "2" wc -l < "$box/locks"
+exact "a launch writes nothing while a renewal holds the lock" "0" grep -c gho_HAND "$state/env"
 touch "$box/go"
 wait
 check "a launch during a renewal ends with the launch's token" "gho_HAND" token get
@@ -245,7 +252,7 @@ knote=$(kitchen 2>&1)
 check "kitchen writes no env file into the clone" "no" sh -c "test -e $box/one/.env.e2e || echo no"
 check "the note names the secrets the box has" "Its secrets, in ~/.kitchen-setup/env: B_TOKEN." echo "$knote"
 check "the note names the secrets that are not set" "Not set: CLOUDFLARE_TOKEN." echo "$knote"
-check "the note holds no value" "0" grep -c granted-value <<<"$knote"
+exact "the note holds no value" "0" grep -c granted-value <<<"$knote"
 check "the note names the packages" "Its packages are installed: incus." echo "$knote"
 if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -e /dev/vsock ]; then
   check "the note names VMs on a box that can run them" "It has security.nesting (required), /dev/kvm and vsock (VMs)." echo "$knote"
@@ -319,7 +326,8 @@ first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
 check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- project -- thread" echo "$steps"
 check "every step has a closing line" "14 14" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
-check "a Launch ends with the thread's path and exit 0" "$(printf 'Thread path: /threads/th-1\n   done 0s\nrc=0')" echo "$first"
+check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
+exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
 check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
 check "the clone is on the issue's branch" "issues/12" git -C "$lb/foo" rev-parse --abbrev-ref HEAD
 check "commits carry the launcher's GitHub name" "Test Er" git config -f "$lb/.gitconfig" user.name
@@ -334,16 +342,17 @@ again=$(launch https://proxy.test)
 check "a second Launch keeps the thread it started" "thread #12 exists" echo "$again"
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
-check "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
+exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
 none=$(launch -)
-check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   done')" echo "$none"
-check "a Launch without a model proxy leaves agent.env empty" "0" wc -c < "$lb/.kitchen-setup/agent.env"
+check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
+check "a Launch without a model proxy takes the proxy out of Codex" "no" sh -c "test -e $lb/.codex/config.toml || echo no"
+exact "a Launch without a model proxy leaves agent.env empty" "0" wc -c < "$lb/.kitchen-setup/agent.env"
 check "a Launch without a model proxy still ends well" "rc=0" echo "$none"
 none=$(launch -)
-check "a second Launch without a model proxy is skipped" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
+check "a second Launch without a model proxy is skipped too" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
 repo=$(printf 'GH_TOKEN=gho_LAUNCH\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
   on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo repo - - 3773 2>&1; echo "rc=$?")
-check "a Launch for the repo starts no thread" "0" grep -c '^-- thread' <<<"$repo"
+exact "a Launch for the repo starts no thread" "0" grep -c '^-- thread' <<<"$repo"
 check "a Launch for the repo ends after the project" "rc=0" echo "$repo"
 check "the pairing prints T3's links" "$(printf 'Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x')" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
 check "the pairing is labelled for the Kitchen" 't3 pair --ttl 15m --label Kitchen launch' cat "$lb/calls"
@@ -362,6 +371,6 @@ tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "a Box without a pinned tool fails the check" "$(printf 'box.sh: missing on this box: msb\nrc=1')" echo "$tools"
 rm "$lb/.kitchen-setup/env" 2>/dev/null
 paired=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
-check "the pairing needs the secrets of a Launch before it" "rc=1" echo "$paired"
+exact "the pairing needs the secrets of a Launch before it" "rc=1" tail -1 <<<"$paired"
 
 exit $bad

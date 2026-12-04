@@ -17,13 +17,12 @@ person sees. The Kitchen starts empty, so no Box carries the old unit name.
 
 **A proxy-url of `-` turns the model proxy off.** The PRD makes every optional
 integration off when unconfigured, and `box.sh` required a proxy and
-`PROXY_API_KEY` (`set -u`). With `-`, the step `proxy` writes an empty
-`agent.env` and leaves `~/.codex/config.toml` alone. Considered: leaving it to
-the launch slice. Rejected, because the contract for that slice
-(`images/box/README.md`) has to say what to pass, and the Box is where the
-step lives. A Box relaunched after a proxy was removed keeps the old Codex
-config; the Kitchen starts empty, so that case needs an operator who removes a
-proxy from a running install.
+`PROXY_API_KEY` (`set -u`). With `-`, the step `proxy` closes `skipped`, empties
+`agent.env`, and removes a `~/.codex/config.toml` whose first line is the
+`model_provider = "proxy"` a proxied Launch wrote: left in place it sends Codex
+to a proxy with a key the Box no longer has. A Codex config a person wrote
+stays. Considered: leaving the proxy to the launch slice. Rejected, because the
+contract for that slice (`images/box/README.md`) has to say what to pass.
 
 **Building: a script of its own, not a `--template box` in
 `build-image-in-project.sh`.** The dev path runs `provision.sh` as root in a
@@ -67,7 +66,15 @@ CI runs them; `mise run test:box` adds shellcheck 0.11. The tests live outside
 `images/box` because that directory is sent to every Box. The `check` helper
 matches a substring, not `grep -F`: kitchen-setup's grep read a want of several
 lines as several wants, any one of which passed. The repo's own `setup` task
-check needs mise and is skipped without it.
+check needs mise and is skipped without it. Counts and exit codes are compared whole
+(`exact`), since a substring `0` also matches `10`. `boxtest_test.go` reads
+`images/box` and the scripts before running them, so go's test cache sees an
+edit to them.
+
+**Kept from kitchen-setup, said in the contract:** a failed token renewal makes
+`github-token.sh get` fail, so `gh` and git get no token while the Kitchen's
+endpoint is down, also in the last minutes the old token is valid. Changing it
+is the renewal slice's call.
 
 ## 2026-11-27 — non-interactive `sc incus exec` runs natively, not through the incus CLI (#250)
 

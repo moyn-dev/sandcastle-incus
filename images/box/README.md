@@ -20,6 +20,8 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 in the Launch Project. `mise run image:box:update` moves the pins. The tasks are in `docs/usage.html`.
 
 - Build and promote in the Launch Project. An image belongs to one project, and `sc create --image` looks there.
+- The build machine is an ordinary Machine. In a project with a Project Domain it gets a public hostname and a
+  Machine Certificate like any other, so each build orders one certificate.
 - The image holds the apt packages, the login user's mise tools under `~/.local`, and `~/.kitchen-setup/box` as
   built. It holds no secret and no repository. A Box made from it installs nothing at Launch, unless the pins
   moved since the build. Then `box.sh` installs what is missing.
@@ -60,7 +62,9 @@ sc connect <machine> -- "{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 
 ```
 
 The phase headings `== 4. box` and `== 5. pairing` are the caller's, printed by `echo` in that command, so they
-arrive in order with the Box's output. Nothing of T3's can arrive ahead of `== 5. pairing`.
+arrive in order with the Box's output. Phase 4 holds some of T3's output too: what `t3 project add` and
+`t3 thread start` print, and the last 20 lines of `~/.kitchen-setup/t3.log` when T3 does not answer after a
+restart. The pairing link itself only follows `== 5. pairing`.
 
 #### `box.sh secrets`
 
@@ -85,8 +89,8 @@ renewal under way finishes first. Exit 0.
 | `<owner>/<repo>` | The repository. It is cloned to `~/<repo>` with `gh repo clone` |
 | `<kind>` | `issues`, `pull` or `repo`. The caller validates it: any word but `pull` and `repo` is read as `issues` |
 | `<n>` | The issue or pull request number; `-` for `repo` |
-| `<proxy-url>` | The model proxy's base URL, for Claude Code (`ANTHROPIC_BASE_URL`) and Codex (`<proxy-url>/v1`). `-` is an install without a model proxy: the agents sign in on their own |
-| `<t3-port>` | The port T3 serves on, on all addresses. kitchen-setup used 3773 |
+| `<proxy-url>` | The model proxy's base URL, for Claude Code (`ANTHROPIC_BASE_URL`) and Codex (`<proxy-url>/v1`, written to `~/.codex/config.toml`). `-` is an install without a model proxy: the agents sign in on their own, `agent.env` is emptied, and a Codex config an earlier Launch wrote for a proxy is removed |
+| `<t3-port>` | The port T3 serves on, on every IPv4 address (`0.0.0.0`). kitchen-setup used 3773 |
 
 The branch is `issues/<n>` for an issue (the local one, else origin's, else a new one from the default branch), the
 head branch for a pull request, and the default branch for `repo`. A pull request from a fork stops the Launch.
@@ -103,9 +107,9 @@ least once. It changes nothing else on the Box.
 | Command | |
 |---|---|
 | `box.sh tools` | The packages and the pinned tools, then the check. Reads no secrets. The image build runs this |
-| `box.sh kitchen` | What `~/.kitchen-setup/kitchen-setup.toml` asks for, run alone |
-| `box.sh branch <issues\|pull> <n>` | In a clone: switch to the branch for `<n>` |
-| `box.sh setup` | In a clone: the repository's mise task `setup`, if it has one |
+| `box.sh kitchen` | What `~/.kitchen-setup/kitchen-setup.toml` asks for, run alone. Needs `~/.kitchen-setup/env` |
+| `box.sh branch <issues\|pull> <n>` | In a clone: switch to the branch for `<n>`. Needs `~/.kitchen-setup/env` |
+| `box.sh setup` | In a clone: the repository's mise task `setup`, if it has one. Needs `~/.kitchen-setup/env` |
 | `box.sh serve <port> <clone>` | T3 in the shells' environment. The user unit `kitchen-t3.service` runs it at every boot |
 | `github-token.sh get` / `renew` | Print the token, renewing it when it expires within 10 minutes / renew now |
 
@@ -119,7 +123,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `-- <name>: <what>` | A step starts. `<name>` matches `[a-z0-9.-]+` |
 | `   <outcome> <n>s` | Three spaces: the step before ends. `<outcome>` is `done`, `already` (it was there and is unchanged), `skipped` (nothing asked for it) or `failed` (it failed and the Box goes on) |
 | `!! <text>` | A warning. The Launch goes on |
-| `Thread path: <path>` | The path of the thread's T3 page, such as `/threads/<id>`, relative to the T3 origin. `-` when T3's link has no path, empty when T3 lists no such thread. Printed for `issues` and `pull` only |
+| `Thread path: <path>` | The path of the thread's T3 page, such as `/threads/<id>`, relative to the T3 origin. `-` when T3's link is not a URL. Empty when T3 lists no such thread or cannot list its threads; the step then starts a thread. Printed for `issues` and `pull` only |
 | `Pairing URL: <url>` | From T3, after `== 5. pairing`: the browser's pairing link. Its origin is the address T3 listens on; put the Box's HTTPS origin in front of its path and fragment |
 | `App link: t3code://...` | From T3, after `== 5. pairing`: the link that adds the Box to the T3 desktop app |
 | `!! t3 pair failed (exit <n>)` | On a line of its own: the pairing failed |
@@ -137,7 +141,7 @@ log, except the `!! t3 pair failed` line.
 | Form | 0 | Not 0 |
 |---|---|---|
 | `secrets` | written | the files could not be written |
-| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), T3 not answering after its restart, or a missing argument. Any other command that fails, such as `gh repo clone`, ends the script with its own code |
+| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
 | `pair` | links printed | T3's own code, after `!! t3 pair failed (exit <n>)`; 1 without `~/.kitchen-setup/env` |
 | `tools` | every pinned tool answers | 1 with `box.sh: missing on this box: <tools>`, or the failing command's code |
 
@@ -146,13 +150,18 @@ log, except the `!! t3 pair failed` line.
 `git` and `gh` on the Box ask `bin/gh`, which asks `github-token.sh get`. With a refresh token, `get` renews 10
 minutes before `GH_TOKEN_EXPIRES_AT`: it POSTs `refresh_token=<token>` (form-encoded) to `GH_REFRESH_URL`. The
 Kitchen answers 2xx with three lines, `access_token=<token>`, `refresh_token=<token>` and
-`expires_at=<seconds since 1970>`, each token of `[A-Za-z0-9_]`. Any other answer leaves the token as it was and
-prints the answer's body. The renewal rewrites `github-refresh`, then `GH_TOKEN` in `env`.
+`expires_at=<seconds since 1970>`, each token of `[A-Za-z0-9_]`. Any other answer leaves the files as they were;
+a non-2xx answer's body is printed. The renewal rewrites `github-refresh`, then `GH_TOKEN` in `env`.
+
+A renewal that fails makes `get` fail, so `gh` and git get no token until a renewal succeeds or a Launch sends a
+new one, even in the last 10 minutes the old token is still valid. kitchen-setup behaved the same.
 
 ## Files on the Box
 
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-refresh`,
 `agent.env` (the proxy's variables for Claude Code; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
-started) and `github-token.lock`. Outside it: `~/.codex/config.toml` with a proxy, the global git config, the
-user unit `~/.config/systemd/user/kitchen-t3.service`, and `~/.config/mise/` from `box.sh tools`.
+started) and `github-token.lock`. Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
+`~/.codex/config.toml` with a proxy, the global git config, the user unit
+`~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
+`/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf`.
