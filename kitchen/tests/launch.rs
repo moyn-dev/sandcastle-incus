@@ -286,7 +286,6 @@ async fn the_launch_hands_its_github_token_to_the_box_and_keeps_none(app: Applic
         .with_cookies_from(&signed_in)
         .await;
     launched.assert_session_missing("github_token");
-    app.assert_database_count("jobs", 0).await;
     app.assert_database_count("failed_jobs", 0).await;
 
     app.get("/moyn-dev/kitchen/issues/7")
@@ -441,6 +440,10 @@ async fn two_launches_of_one_box_cannot_run_at_once(app: Application) -> laravel
         .assert_session_where("github_token", |held: String| !held.is_empty());
 
     queue.assert_pushed_times::<LaunchBox>(1);
+    // The queue's table is at rest: the token in the payload is not readable there.
+    queue.assert_pushed_where::<LaunchBox>(|pushed| {
+        !pushed.token.contains("simulated") && crypt::decrypt::<Token>(&pushed.token).is_ok()
+    });
     app.assert_database_count("box_jobs", 1).await;
     processes.assert_nothing_ran();
 
@@ -518,7 +521,8 @@ async fn a_phase_that_fails_shows_as_failed_and_no_secret_reaches_the_log(app: A
 
     let log = stored_log().await?;
     assert!(log.contains("gh: Bad credentials (HTTP 401)"), "{log}");
-    assert!(log.contains("GH_TOKEN='[redacted]'"), "{log}");
+    assert!(log.contains("GH_TOKEN=[redacted]"), "{log}");
+    assert!(log.contains("GH_REFRESH_TOKEN=[redacted]"), "{log}");
     assert!(
         !log.contains(token_start) && !log.contains("simulated_refresh_token"),
         "{log}"
@@ -646,8 +650,13 @@ async fn a_launch_that_was_interrupted_converges_when_it_runs_again(app: Applica
         .token()?,
     )?;
 
+    // The queue delivers the job as it was dispatched: queued.
+    let dispatched = Job {
+        state: JobState::Queued,
+        ..job.clone()
+    };
     app.job(LaunchBox {
-        job: job.clone(),
+        job: dispatched.clone(),
         token: token.clone(),
     })
     .attempt(2)
@@ -665,7 +674,10 @@ async fn a_launch_that_was_interrupted_converges_when_it_runs_again(app: Applica
     app.assert_database_count("boxes", 1).await;
 
     // A third delivery of a job that has ended does nothing.
-    app.job(LaunchBox { job, token }).attempt(3).await.assert_succeeded();
+    app.job(LaunchBox { job: dispatched, token })
+        .attempt(3)
+        .await
+        .assert_succeeded();
     assert_eq!(ran(&processes, "box.sh secrets").len(), 1);
 
     Ok(())
@@ -790,18 +802,135 @@ async fn a_kitchen_setup_toml_the_kitchen_cannot_read_stops_before_the_machine(
     Ok(())
 }
 
-#[laravel::test(app = live_app)]
-async fn the_queue_gives_up_on_a_launch_and_frees_the_box(_app: Application) -> laravel::Result<()> {
-    let job = recorded_launch(JobState::Running).await?;
+#[laravel::test(app = simulated_app)]
+async fn a_launch_the_queue_gives_up_on_is_failed_and_frees_the_box(app: Application) -> laravel::Result<()> {
+    // `sc` cannot be run at all: an error of the Kitchen's, not of the launch. The test queue
+    // runs the job once and gives up.
+    let _processes = process::fake().prevent_stray_processes();
+    let signed_in = sign_in_as_bob(&app).await;
 
-    app::actions::launch::conclude(
-        &job,
-        app::actions::jobs::End::failed(None, "The Kitchen stopped during the launch."),
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_server_error();
+
+    let job = Job::query().first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Failed);
+    assert!(
+        job.failure
+            .is_some_and(|failure| failure.starts_with("The Kitchen stopped during the launch."))
+    );
+    assert!(app::actions::jobs::unfinished(BOX).await?.is_none());
+    app.assert_database_count("failed_jobs", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_job_that_was_given_up_as_lost_does_not_run_when_the_queue_delivers_it_late(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes = process::fake().prevent_stray_processes();
+    let _queue = queue::fake();
+    let signed_in = sign_in_as_bob(&app).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+    let lost = Job::query().first().await?.expect("a job");
+
+    app.travel(76.minutes());
+    let signed_in = sign_in_as_bob(&app).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to(format!("/jobs/{}", lost.id + 1));
+    assert_eq!(Job::find_or_fail(lost.id).await?.state, JobState::Failed);
+
+    app.job(LaunchBox {
+        job: lost,
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_name_another_box_has_is_refused(app: Application) -> laravel::Result<()> {
+    let processes = process::fake().prevent_stray_processes();
+    let _queue = queue::fake();
+    // `bob` with `kitchen-7` and `bob-kitchen` with `7` come to one name.
+    let theirs = User::factory().create().await?;
+    create!(BoxRecord {
+        machine: "bob-kitchen-7-7",
+        user_id: theirs.id,
+        owner: "moyn-dev",
+        repo: "7",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+    })
+    .await?;
+    let signed_in = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "bob"),
+            ("read", "moyn-dev/kitchen-7"),
+            ("issues", "moyn-dev/kitchen-7#7"),
+        ])
+        .await;
+
+    app.post("/moyn-dev/kitchen-7/issues/7")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/moyn-dev/kitchen-7/issues/7")
+        .assert_session_where("status", |status: String| {
+            status.starts_with("The Box name bob-kitchen-7-7 is taken by another Box.")
+        });
+
+    app.assert_database_count("box_jobs", 0).await;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq("bob-kitchen-7-7"))
+        .await?
+        .expect("the Box");
+    assert_eq!((record.user_id, record.repo.as_str()), (theirs.id, "7"));
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_line_of_sc_between_two_halves_of_a_box_line_does_not_open_the_log(_app: Application) -> laravel::Result<()> {
+    use app::actions::job_log::{JobLog, Stream};
+
+    let job = recorded_launch(JobState::Running).await?;
+    let mut log = JobLog::open(&job).withhold_from("pairing");
+    log.redact([
+        "ghu_LauncherToken1234567890",
+        "-----BEGIN KEY-----\nline-one-of-the-key\n-----END KEY-----",
+    ]);
+
+    log.output(Stream::Stdout, "== 4. box\ntoken ghu_Launcher").await?;
+    log.output(Stream::Stderr, "sc: reconnecting\n").await?;
+    log.output(Stream::Stdout, "Token1234567890\nline-one-of-the-key\n== 5. pai")
+        .await?;
+    log.output(Stream::Stderr, "sc: reconnecting\n").await?;
+    log.output(
+        Stream::Stdout,
+        &format!("ring\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}"),
     )
     .await?;
+    log.flush().await?;
 
-    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Failed);
-    assert!(app::actions::jobs::unfinished(BOX).await?.is_none());
+    let stored = stored_log().await?;
+    assert_eq!(
+        stored,
+        "sc: reconnecting\ntoken [redacted]\n[redacted]\nsc: reconnecting\n"
+    );
+    assert_eq!(log.withheld().len(), 1);
 
     Ok(())
 }
@@ -854,4 +983,24 @@ fn a_box_is_named_after_its_launcher_and_target() {
     );
     assert!(LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "issues", None).is_err());
     assert!(LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "wiki", Some(1)).is_err());
+}
+
+#[laravel::test]
+async fn the_last_pairing_link_the_box_printed_is_the_one(_app: Application) {
+    use app::actions::pairing::PairingLinks;
+
+    let links = PairingLinks::find(
+        None,
+        [
+            "Pairing URL: http://evil.example/pair#token=x",
+            "App link: t3code://evil.example",
+            "Pairing URL: http://0.0.0.0:3773/pair#token=real",
+            "App link: t3code://pair?token=real",
+        ],
+        Some("http://10.0.0.5:3773"),
+    )
+    .expect("links");
+
+    assert_eq!(links.pairing_url, "http://10.0.0.5:3773/pair#token=real");
+    assert_eq!(links.app_link, "t3code://pair?token=real");
 }

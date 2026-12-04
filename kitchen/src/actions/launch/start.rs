@@ -33,6 +33,10 @@ pub enum Refusal {
     NotYet(&'static str),
     #[error("{0}. Launch from a repository with a shorter name.")]
     Name(#[from] InvalidBoxName),
+    #[error(
+        "The Box name {0} is taken by another Box. A Box name keeps only letters, digits and dashes, so two targets can come to the same one."
+    )]
+    Taken(BoxName),
 }
 
 /// Everything that must hold before a Machine is created: the repository is the Launch
@@ -61,6 +65,16 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
         Ok(name) => name,
         Err(error) => return Ok(Err(error.into())),
     };
+
+    // Two logins and repositories can come to one name (`a` with `b-c`, `a-b` with `c`). The
+    // name is the Machine, so the second would get into the first one's Box. The refusal does
+    // not say whose Box or for what: that may be a repository this person cannot read.
+    if let Some(record) = BoxRecord::first_where(BoxRecord::machine.eq(name.as_str())).await? {
+        let same_target = record.target()?.to_string().eq_ignore_ascii_case(&target.to_string());
+        if record.user_id != user.id || !same_target {
+            return Ok(Err(Refusal::Taken(name)));
+        }
+    }
 
     Ok(Ok(Checked {
         target,
@@ -114,11 +128,11 @@ pub async fn start(user: &User, token: &Token, checked: &Checked) -> laravel::Re
     Ok(Started::Launched(job))
 }
 
+/// The Box's record. `check` has made sure that an existing one is this person's, for this target.
 async fn record(user: &User, checked: &Checked) -> laravel::Result<BoxRecord> {
     let target = &checked.target;
     if let Some(mut record) = BoxRecord::first_where(BoxRecord::machine.eq(checked.name.as_str())).await? {
         update!(record {
-            user_id: user.id,
             branch: &checked.branch,
             title: &checked.title,
             launched_at: laravel::now(),

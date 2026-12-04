@@ -6,13 +6,13 @@ use std::time::Duration;
 use laravel::auth::social::Token;
 use laravel::model::update;
 use laravel::prelude::*;
-use laravel::process::{Process, ProcessTimedOut};
+use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
 use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, box_files_archive};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github;
-use crate::actions::job_log::JobLog;
+use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::sc::{self, MachineState, ScFailed};
@@ -23,6 +23,10 @@ const PAIRING: &str = "pairing";
 
 /// How often the job asks a Box that was just created or started whether it answers.
 const ANSWER_TRIES: u32 = 30;
+
+/// One attempt's time. It is under the queued job's own limit (`jobs::LaunchBox`), so the
+/// attempt ends here, with a line in the log, and not in the queue's timeout.
+const DEADLINE: Duration = Duration::from_secs(27 * 60);
 
 /// A Launch that cannot go on, for a reason the launcher can read. It is the launch that failed,
 /// not the Kitchen, so the queue does not try again.
@@ -53,6 +57,11 @@ fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
 /// Runs one attempt of a Launch and records how it ended. Returns an error only for a failure
 /// worth a second attempt.
 pub async fn run(job: Job, token: Token) -> laravel::Result<()> {
+    // The queue's copy of the job is as old as the dispatch. The row says what happened since:
+    // an attempt that was interrupted, or a job that has ended and is delivered again.
+    let Some(job) = Job::find(job.id).await? else {
+        return Ok(());
+    };
     if !job.state.is_unfinished() {
         return Ok(());
     }
@@ -64,7 +73,18 @@ pub async fn run(job: Job, token: Token) -> laravel::Result<()> {
             .await?;
     }
 
-    match launch(&job, &token, &mut log).await {
+    let launched = match tokio::time::timeout(DEADLINE, launch(&job, &token, &mut log)).await {
+        Ok(launched) => launched,
+        Err(_) => {
+            let phase = log.phase().unwrap_or_else(|| "1. machine".to_owned());
+            log.say("!! the launch ran out of time and was stopped").await?;
+            stop(format!(
+                "The launch took longer than {} minutes and was stopped in phase {phase}. Launching again repairs the Box.",
+                DEADLINE.as_secs() / 60
+            ))
+        }
+    };
+    match launched {
         Ok(()) => {
             log.end(PhaseOutcome::Done).await?;
             conclude(&job, End::done()).await
@@ -122,8 +142,8 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     };
     if let (Some(refresh), Some(expires_at)) = (&token.refresh, token.expires_at) {
         secrets.set("GH_REFRESH_TOKEN", refresh);
-        secrets.set("GH_REFRESH_URL", github::refresh_url());
-        secrets.set("GH_TOKEN_EXPIRES_AT", expires_at.as_second().to_string());
+        secrets.tell("GH_REFRESH_URL", github::refresh_url());
+        secrets.tell("GH_TOKEN_EXPIRES_AT", expires_at.as_second().to_string());
     }
     // Repository secrets join here: one `secrets.set(name, value)` each.
     log.redact(secrets.values());
@@ -348,7 +368,11 @@ async fn stream(process: Process, log: &mut JobLog, mut seen: impl FnMut(&str)) 
     {
         let mut chunks = running.chunks();
         while let Some(output) = chunks.next().await {
-            for line in log.output(&output.text()).await? {
+            let from = match output.kind() {
+                OutputKind::Stdout => Stream::Stdout,
+                OutputKind::Stderr => Stream::Stderr,
+            };
+            for line in log.output(from, &output.text()).await? {
                 seen(&line);
             }
         }

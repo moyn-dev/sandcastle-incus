@@ -5,16 +5,30 @@ use std::fmt::Write as _;
 #[derive(Default)]
 pub struct BoxSecrets {
     lines: Vec<(String, String)>,
+    secret: Vec<String>,
 }
 
 impl BoxSecrets {
+    /// A secret for the Box.
     pub fn set(&mut self, name: &str, value: impl Into<String>) {
+        let value = value.into();
+        let quoted = bash_quote(&value);
+        if quoted != value {
+            self.secret.push(quoted);
+        }
+        self.secret.push(value.clone());
+        self.lines.push((name.to_owned(), value));
+    }
+
+    /// A setting that travels with the secrets and is none itself, so the log may show it.
+    pub fn tell(&mut self, name: &str, value: impl Into<String>) {
         self.lines.push((name.to_owned(), value.into()));
     }
 
-    /// The values, for the job's log to redact should a tool on the Box echo one.
+    /// The secrets, as they are and as they stand on stdin, for the job's log to redact should a
+    /// tool on the Box echo one.
     pub fn values(&self) -> impl Iterator<Item = &str> {
-        self.lines.iter().map(|(_, value)| value.as_str())
+        self.secret.iter().map(String::as_str)
     }
 
     pub fn stdin(&self) -> String {

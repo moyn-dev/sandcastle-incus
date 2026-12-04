@@ -27,7 +27,8 @@ impl PairingLinks {
     /// Reads the links out of what the Box printed. `before` is the output up to the pairing,
     /// which may name the thread; `pairing` is what followed `== 5. pairing`. T3 prints its URLs
     /// with the address it listens on, so `origin`, where a browser reaches the Box's T3, replaces
-    /// that.
+    /// that. `box.sh pair` runs last, so the last link of each kind is its own: a repository's
+    /// setup task that printed a link earlier does not get to choose where the launcher lands.
     pub fn find<'a>(
         thread_path: Option<&str>,
         pairing: impl IntoIterator<Item = &'a str>,
@@ -37,10 +38,10 @@ impl PairingLinks {
         let mut app_link = None;
         for line in pairing {
             if let Some(url) = first_word(line, "Pairing URL: ").filter(|url| is_http(url)) {
-                pairing_url.get_or_insert(url);
+                pairing_url = Some(url);
             }
             if let Some(link) = first_word(line, "App link: ").filter(|link| link.starts_with("t3code://")) {
-                app_link.get_or_insert(link);
+                app_link = Some(link);
             }
         }
         let pairing_url = match origin {

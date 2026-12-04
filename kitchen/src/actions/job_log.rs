@@ -18,7 +18,16 @@ pub struct JobLog {
     /// What processes printed since the withheld phase began. `Some` from then on, for good.
     withheld: Option<Vec<String>>,
     secrets: Vec<String>,
-    partial: String,
+    /// The unfinished last line of each stream. They are apart so that a line of `sc` on stderr
+    /// cannot split a heading or a secret on stdout.
+    partial: [String; 2],
+}
+
+/// Which of a process's streams a chunk came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
 }
 
 struct OpenPhase {
@@ -38,7 +47,7 @@ impl JobLog {
             withheld_phase: None,
             withheld: None,
             secrets: Vec::new(),
-            partial: String::new(),
+            partial: [String::new(), String::new()],
         }
     }
 
@@ -48,10 +57,21 @@ impl JobLog {
         self
     }
 
-    /// Values that must never be stored, should a tool echo one.
+    /// Values that must never be stored, should a tool echo one. The log is stored by line, so
+    /// each line of a value of several lines is one too.
     pub fn redact<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
-        self.secrets
-            .extend(values.into_iter().filter(|value| value.len() >= 8).map(str::to_owned));
+        for value in values {
+            self.secrets.extend(
+                value
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| line.len() >= 8)
+                    .map(str::to_owned),
+            );
+        }
+        // A longer secret may hold a shorter one.
+        self.secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        self.secrets.dedup();
     }
 
     /// Starts a phase, closing the one before.
@@ -107,11 +127,12 @@ impl JobLog {
 
     /// What a process printed, as it arrives. Returns the whole lines that were stored, so the
     /// job can read what the Box says; a withheld line is not among them.
-    pub async fn output(&mut self, chunk: &str) -> laravel::Result<Vec<String>> {
-        self.partial.push_str(chunk);
+    pub async fn output(&mut self, stream: Stream, chunk: &str) -> laravel::Result<Vec<String>> {
+        let at = stream as usize;
+        self.partial[at].push_str(chunk);
         let mut stored = Vec::new();
-        while let Some(end) = self.partial.find('\n') {
-            let line: String = self.partial.drain(..=end).collect();
+        while let Some(end) = self.partial[at].find('\n') {
+            let line: String = self.partial[at].drain(..=end).collect();
             if let Some(line) = self.line(line.trim_end_matches(['\n', '\r'])).await? {
                 stored.push(line);
             }
@@ -122,12 +143,15 @@ impl JobLog {
 
     /// Ends a process's output: a last line without a newline counts too.
     pub async fn flush(&mut self) -> laravel::Result<Vec<String>> {
-        if self.partial.is_empty() {
-            return Ok(Vec::new());
+        let mut stored = Vec::new();
+        for at in 0..self.partial.len() {
+            let line = std::mem::take(&mut self.partial[at]);
+            if !line.is_empty() {
+                stored.extend(self.line(line.trim_end_matches('\r')).await?);
+            }
         }
-        let line = std::mem::take(&mut self.partial);
 
-        Ok(self.line(line.trim_end_matches('\r')).await?.into_iter().collect())
+        Ok(stored)
     }
 
     /// What processes printed since the withheld phase began. It is in memory only.
