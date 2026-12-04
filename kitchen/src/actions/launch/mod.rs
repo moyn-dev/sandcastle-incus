@@ -9,7 +9,7 @@ mod start;
 mod target;
 
 pub use self::box_files::archive as box_files_archive;
-pub use self::kitchen_setup::{Features, HostAccess, InvalidKitchenSetup, KitchenSetup, Need};
+pub use self::kitchen_setup::{Features, HostAccess, InvalidKitchenSetup, KitchenSetup, Need, SecretAsk, SecretName};
 pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};
 pub use self::secrets::BoxSecrets;

@@ -27,6 +27,9 @@ pub struct SimulatedPerson {
     /// Pull requests whose head branch is in another repository.
     #[serde(default)]
     pub forks: BTreeSet<(Repository, u64)>,
+    /// The `kitchen-setup.toml` of every repository the person can read, on every branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kitchen_setup: Option<String>,
 }
 
 impl SimulatedPerson {
@@ -70,6 +73,14 @@ impl SimulatedPerson {
             .get(repository)
             .copied()
             .unwrap_or(RepositoryAccess::None)
+    }
+
+    pub(super) fn file(&self, repository: &Repository, name: &str) -> Option<String> {
+        if name != "kitchen-setup.toml" || self.access(repository) < RepositoryAccess::Read {
+            return None;
+        }
+
+        self.kitchen_setup.clone()
     }
 
     pub(super) fn issue(&self, repository: &Repository, number: u64) -> Option<Issue> {

@@ -11,10 +11,11 @@ use laravel::stream::StreamExt;
 
 use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, box_files_archive};
 use crate::actions::boxes::{self, T3_PORT};
-use crate::actions::github;
+use crate::actions::github::{self, Repository};
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
 use crate::actions::pairing::{self, PairingLinks};
+use crate::actions::repository_secrets;
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome};
@@ -145,11 +146,11 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         secrets.tell("GH_REFRESH_URL", github::refresh_url());
         secrets.tell("GH_TOKEN_EXPIRES_AT", expires_at.as_second().to_string());
     }
-    // Repository secrets join here: one `secrets.set(name, value)` each.
     log.redact(secrets.values());
 
     log.begin(1, "machine").await?;
     let kitchen_setup = kitchen_setup(token, &target, &record.branch, log).await?;
+    repository_secrets(&target.repository, &kitchen_setup.1, &mut secrets, log).await?;
     machine(&name, &kitchen_setup.1, log).await?;
 
     log.begin(2, "files").await?;
@@ -273,10 +274,46 @@ async fn kitchen_setup(
         Err(error) => {
             log.say(error.to_string()).await?;
             stop(format!(
-                "{repository}'s kitchen-setup.toml cannot be read. Nothing was created."
+                "{repository}'s kitchen-setup.toml on {on} is refused: {}. Nothing was created or changed.",
+                error.reason()
             ))
         }
     }
+}
+
+/// The repository's secrets that `kitchen-setup.toml` asks for and that have a value, added to
+/// what the Box gets. A required one without a value stops the Launch here, before the Machine.
+async fn repository_secrets(
+    repository: &Repository,
+    setup: &KitchenSetup,
+    secrets: &mut BoxSecrets,
+    log: &mut JobLog,
+) -> Result<(), Failure> {
+    let found = repository_secrets::for_launch(repository, &setup.secrets).await?;
+    for (name, value) in &found.values {
+        secrets.set(name.as_str(), value);
+        log.say(format!("secret {name}: set")).await?;
+    }
+    log.redact(secrets.values());
+    for ask in &found.missing {
+        let what = if ask.required {
+            "required, and it has no value"
+        } else {
+            "optional, and it has no value, so the Box goes without it"
+        };
+        log.say(format!("secret {}: {what}", ask.name)).await?;
+    }
+
+    let missing: Vec<&str> = found.missing_required().map(|ask| ask.name.as_str()).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    stop(format!(
+        "{repository} needs the secret{} {}, which has no value. An admin of the repository sets it at {}. Nothing was created or changed.",
+        if missing.len() == 1 { "" } else { "s" },
+        missing.join(", "),
+        repository_secrets::page_url(repository),
+    ))
 }
 
 /// Phase 1: the Box's Machine exists, runs and answers.

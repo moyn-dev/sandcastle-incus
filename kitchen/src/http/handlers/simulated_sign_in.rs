@@ -11,6 +11,8 @@ use crate::models::User;
 /// Who to sign in as, and what simulated GitHub says about them. Lists are comma-separated:
 /// `read` and `admin` hold `owner/name`, `issues`, `pulls` and `forks` hold `owner/name#number`.
 /// A fork is a pull request whose head branch is in another repository.
+/// `kitchen_setup` is the text of the `kitchen-setup.toml` every repository the person can read
+/// has.
 #[laravel::input]
 pub struct SimulatedSignIn {
     token: String,
@@ -21,6 +23,7 @@ pub struct SimulatedSignIn {
     issues: Option<String>,
     pulls: Option<String>,
     forks: Option<String>,
+    kitchen_setup: Option<String>,
 }
 
 /// Signs a caller in as a named GitHub login without GitHub, given the shared simulate token.
@@ -54,6 +57,7 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
     let mut person = SimulatedPerson {
         login,
         member: input.member.unwrap_or(true),
+        kitchen_setup: input.kitchen_setup.clone(),
         ..SimulatedPerson::default()
     };
     for (list, access) in [
