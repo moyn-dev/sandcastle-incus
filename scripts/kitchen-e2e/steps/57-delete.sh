@@ -26,6 +26,8 @@ delete_stop() {
   has "$(boxes)" "$BOX stopped" "Boxes"
   rc_of browser "page jar / | jq -r '.props.boxes[] | select(.machine == \"$BOX\" or .name == \"$BOX\") | .work'"
   matches "$out" "^(clean|not_pushed)$" "the Box's work on the home page"
+  rc_of browser "page jar /boxes | jq -r '.props.boxes[] | select(.machine == \"$BOX\") | .work'"
+  matches "$out" "^(clean|not_pushed)$" "the Box's work on the Box list"
 }
 
 delete_launcher_only() {
@@ -74,6 +76,8 @@ delete_archive() {
     has "$out" ".t3/" "the archive's files"
   done
   same "$(archives stranger.jar)" "[]" "archives a stranger sees"
+  rc_of browser "for who in jar reader.jar stranger.jar; do page \$who '/boxes?view=deleted' | jq -c '{component, view: .props.view, archives: [.props.archives[] | select(.machine == \"$BOX\") | .id]}'; done"
+  same "$out" "{\"component\":\"Boxes/Index\",\"view\":\"deleted\",\"archives\":[$id]}"$'\n'"{\"component\":\"Boxes/Index\",\"view\":\"deleted\",\"archives\":[$id]}"$'\n''{"component":"Boxes/Index","view":"deleted","archives":[]}' "the Deleted view of the Box list"
   rc_of browser "code stranger.jar /archives/$id; code stranger.jar /archives/$id/download; code stranger.jar /archives/$id/sessions/e2e-session"
   same "$out" $'404\n404\n404' "the archive for a stranger"
 }

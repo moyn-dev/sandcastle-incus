@@ -85,6 +85,23 @@ mock_launch() {
   same "$out" '{"phases":5,"links":null}' "the job for a second member with read access"
 }
 
+# docs/e2e-sc2.md "a Box has its own HTTPS hostname", 21a: a Launch Project without a Project Domain.
+mock_no_hostname() {
+  rc_of browser "jq -c '.props.links | {hostname, private: (.pairing_url | test(\"^http://[0-9.]+:3773/\"))}' job-mock.json; jq -r '.props.phases[4].lines[]' job-mock.json | grep -c 'The Box has no public hostname: the Launch Project has no Project Domain.'"
+  same "$out" '{"hostname":null,"private":true}'$'\n1' "the links and the launch log without a Project Domain"
+}
+
+mock_hostnames() { skip "needs a Cloudflare token and a Public DNS Zone (scripts/e2e-kitchen-hostnames.sh, steps 21b to 21g): a Project Domain, its DNS records and its certificate"; }
+
+mock_pairing() {
+  kitchen_mode mock
+  github_signin bob bob >/dev/null
+  rc_of browser "post bob /boxes/$MOCK_BOX/pairing"
+  same "$out" "303 $K/boxes/$MOCK_BOX/pairing" "asking for a new pairing link"
+  rc_of browser "page bob /boxes/$MOCK_BOX/pairing | jq -c '.props.links | {url: (.pairing_url | test(\"^http://[0-9.]+:3773/pair#token=\")), minutes_left}'"
+  same "$out" '{"url":true,"minutes_left":15}' "the link for who asked"
+}
+
 mock_box() {
   rc_of box "$MOCK_BOX" 'gh auth status 2>&1 | head -n 4; gh api user --jq .login; git -C ~/widgets rev-parse --abbrev-ref HEAD; git -C ~/widgets remote get-url origin; git -C ~/widgets config user.name; cat ~/widgets/README.md'
   same "$rc" 0 "gh and git on the Box"
@@ -163,9 +180,12 @@ step mock-up "kitchen-mock on a Machine of the tenant, at https://$MOCK_HOST" mo
 step mock-deploy "sc-adm kitchen deploy --github-url, client id, --env-file: the Kitchen against the mock" mock_deploy
 step mock-signin "GitHub's web flow signs a member in and refuses one who is none" mock_signin
 step mock-launch "a launch for an issue runs its five phases; only the launcher sees the links" mock_launch
+step mock-nohost "without a Project Domain the links are private and the log says so" mock_no_hostname
+step mock-hosts "a Box's public hostname, DNS, certificate, T3 and a port behind it" mock_hostnames
 step mock-box "the Box: gh auth status, the clone on issues/1, git's identity" mock_box
 step mock-push "git push from the Box reaches the mock as the launcher" mock_push
 step mock-renew "an expired token: the Box renews at the Kitchen, the Kitchen at the mock" mock_renewal
+step mock-pair "a member with read access gets a new pairing link for the Box" mock_pairing
 step mock-pull "a pull request's Box is on its head branch" mock_pull
 step mock-repo "a repository's Box is on the default branch" mock_repository
 step mock-access "a member without read access sees no launch page and no job" mock_access

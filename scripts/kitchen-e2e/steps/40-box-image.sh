@@ -13,10 +13,12 @@ box_builds() { client "SANDCASTLE_PROJECT=boxes sc incus image alias list --form
 
 box_build() {
   vmsh "incus project show $KT_BOXES >/dev/null 2>&1" || fail "the Launch Project $KT_BOXES does not exist; run the step 18a first"
-  local newest
+  # An image an earlier run built from the same images/box is kept: the build downloads every pinned tool.
+  local newest tree
   newest="$(box_builds | tail -1)"
-  if [ -n "$newest" ] && [ "${KITCHEN_E2E_BOX_REBUILD:-}" != 1 ]; then
-    echo "The Launch Project holds $newest from an earlier run of this step. KITCHEN_E2E_BOX_REBUILD=1 builds again."
+  tree="$(git -C "$checkout" rev-parse HEAD:images/box)"
+  if [ -n "$newest" ] && [ "$(cat "$E2E_STATE/box-image-tree" 2>/dev/null)" = "$tree" ] && [ "${KITCHEN_E2E_BOX_REBUILD:-}" != 1 ]; then
+    echo "The Launch Project holds $newest, built from this images/box ($tree). KITCHEN_E2E_BOX_REBUILD=1 builds again."
     return 0
   fi
   warm_image "$KT_BOXES" ubuntu/26.04/cloud
@@ -31,6 +33,7 @@ box_build() {
   has "$(box_builds)" "$image" "images of the Launch Project"
   rc_of client "SANDCASTLE_PROJECT=boxes sc ls --json | jq -r '.machines[]?.name'"
   hasnt "$out" "$image-build" "machines of the Launch Project after the build"
+  echo "$tree" >"$E2E_STATE/box-image-tree"
 }
 
 box_try() {

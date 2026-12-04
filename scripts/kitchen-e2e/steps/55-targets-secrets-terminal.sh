@@ -149,7 +149,6 @@ secrets_remove() {
 
 # --- the terminal. BOX is the Box of launch-c.
 
-BOX=e2e-kitchen-kitchen-7
 probe() { browser "kitchenterminal -url $K -box $BOX $*"; }
 socket() { browser "curl -sS -o /dev/null -w '%{http_code}\n' --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' $* $K/boxes/$BOX/terminal/socket"; }
 terminal_signin() {

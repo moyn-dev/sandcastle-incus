@@ -7,6 +7,8 @@
 deploy_flags() {
   printf '%s ' --tenant "$TENANT" --hostname "$KITCHEN_HOST" --launch-project boxes --github-org "$GITHUB_ORG" \
     --auth-hostname "$AUTH_HOST" --kitchen-binary "$SRC/bin/kitchen"
+  # A checkout without the pages slice has no such flag.
+  ! vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --herdr-links" 9>/dev/null || printf '%s ' --herdr-links
 }
 deploy() { # <admins> [extra flags…]
   local admins="$1"

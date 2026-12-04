@@ -80,7 +80,7 @@ this computer            Incus (remote `local` only), project kitchen-e2e
   proxy) for the group mock.
 - The Box image is built with the real pinned tools (`mise run image:box:build-in-project`). There is no stub
   mode: the build takes eight minutes on a good link, and `8f-build` keeps an image an earlier run built
-  (`KITCHEN_E2E_BOX_REBUILD=1` builds again).
+  while `images/box` is unchanged (`KITCHEN_E2E_BOX_REBUILD=1` builds again).
 
 ## What is skipped, and why
 

@@ -65,6 +65,9 @@ kitchen_edge() {
 signin_kitchen() { kitchen_mode simulated; browser "signin jar e2e-kitchen -d read=$GITHUB_ORG/kitchen -d issues=$GITHUB_ORG/kitchen#7 -d pulls=$GITHUB_ORG/kitchen#8 -d forks=$GITHUB_ORG/kitchen#9 ${1:-}"; }
 job_path() { sed -n "s|^30[23] $K\\(/jobs/[0-9]*\\)\$|\\1|p" <<<"$1"; }
 
+# The Box of launch-c, which the groups pages, terminal and delete use.
+BOX=e2e-kitchen-kitchen-7
+
 launch_page() {
   [ -n "$(vmsh "incus image alias list --project $KT_BOXES -f csv -c a | grep -x kitchen-box-latest || true")" ] || fail "the Launch Project has no kitchen-box-latest; run the steps 8f first"
   same "$(signin_kitchen)" 302 "the simulated sign-in"
