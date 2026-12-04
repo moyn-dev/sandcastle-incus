@@ -1,4 +1,5 @@
 use laravel::auth::Authenticated;
+use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
@@ -28,6 +29,9 @@ pub async fn show(
         },
         Err(_) => "unknown",
     };
+
+    // The window is the Box's: its name is what a person looks for among their tabs.
+    head::merge(Head::new().title(&record.machine));
 
     Ok(inertia::render(
         "Boxes/Terminal",

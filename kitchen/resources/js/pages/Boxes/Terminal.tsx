@@ -27,6 +27,8 @@ const WHY_NO_SHELL: Record<Exclude<Props['state'], 'running'>, string> = {
 
 const BACKGROUND = '#15181B';
 const FOREGROUND = '#E8E9E4';
+/** The most bytes of typing or pasting in one message. */
+const PIECE = 64 * 1024;
 
 /** What a close of the socket means, by the codes the Kitchen sends. */
 function whyEnded(event: CloseEvent, wasOpen: boolean): string {
@@ -46,10 +48,6 @@ function whyEnded(event: CloseEvent, wasOpen: boolean): string {
 export default function Terminal({ machine, target, state, socket }: Props) {
     const holder = useRef<HTMLDivElement>(null);
     const [connection, setConnection] = useState<Connection>({ is: 'connecting' });
-
-    useEffect(() => {
-        document.title = machine;
-    }, [machine]);
 
     useEffect(() => {
         const element = holder.current;
@@ -102,8 +100,10 @@ export default function Terminal({ machine, target, state, socket }: Props) {
                     }
                 };
                 emulator.onData((typed) => {
-                    if (ws.readyState === WebSocket.OPEN) {
-                        ws.send(encoder.encode(typed));
+                    // A long paste goes in pieces: the Kitchen ends a terminal on a message over 1 MiB.
+                    const bytes = encoder.encode(typed);
+                    for (let at = 0; at < bytes.length && ws.readyState === WebSocket.OPEN; at += PIECE) {
+                        ws.send(bytes.subarray(at, at + PIECE));
                     }
                 });
                 emulator.onResize(sendSize);

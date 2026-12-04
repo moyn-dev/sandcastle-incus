@@ -43,6 +43,8 @@ while true; do
   if [ $rc -ne 0 ]; then [ -e "$here/ignore-hup" ] || exit 0; sleep 0.1; continue; fi
   case "$line" in
     bye) exit 0 ;;
+    # Leaves a program behind that ignores the hang-up and keeps writing to the pty.
+    litter) ( trap '' HUP; echo "litter $BASHPID"; while :; do echo spam; sleep 0.05; done ) & ;;
     "exit "*) exit "${line#exit }" ;;
   esac
   echo "got ${line:0:40}"
@@ -227,6 +229,13 @@ async fn ending(socket: &mut Socket) -> Option<(u16, String)> {
 
 fn pid_of(seen: &str) -> u32 {
     let after = seen.split("pid ").nth(1).expect("the shell prints its pid");
+
+    after.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// The pid of the program the stand-in shell left behind on `litter`.
+fn litter_of(seen: &str) -> u32 {
+    let after = seen.split("litter ").last().expect("the program prints its pid");
 
     after.split_whitespace().next().unwrap().parse().unwrap()
 }
@@ -468,6 +477,60 @@ async fn the_socket_closes_with_the_status_of_a_shell_that_exits(app: Applicatio
     until(&mut socket, &mut seen, "ready").await;
     socket.send(Message::binary(&b"exit 3\n"[..])).await.unwrap();
     assert_eq!(ending(&mut socket).await, Some((1000, "exit 3".to_owned())));
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_program_the_shell_left_behind_does_not_keep_the_terminal_or_outlive_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+
+    // The shell exits while the program still writes: the socket closes all the same.
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+    socket.send(Message::binary(&b"litter\n"[..])).await.unwrap();
+    until(&mut socket, &mut seen, "spam").await;
+    let left_behind = litter_of(&seen);
+    socket.send(Message::binary(&b"bye\n"[..])).await.unwrap();
+    assert_eq!(ending(&mut socket).await, Some((1000, "exit 0".to_owned())));
+    gone_within(left_behind, Duration::from_secs(4)).await;
+
+    // The browser leaves: the shell goes on the hang-up, the program on the kill after it.
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+    socket.send(Message::binary(&b"litter\n"[..])).await.unwrap();
+    until(&mut socket, &mut seen, "spam").await;
+    let left_behind = litter_of(&seen);
+    drop(socket);
+    gone_within(left_behind, Duration::from_secs(4)).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_shell_that_is_stopped_with_the_kitchen_ends_as_a_restart(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+
+    // systemd signals every process of the unit at once, the shell included.
+    let shell = rustix::process::Pid::from_raw(pid_of(&seen).cast_signed()).unwrap();
+    kill_process(shell, Signal::KILL).unwrap();
+    kill_process(getpid(), Signal::TERM).unwrap();
+
+    assert_eq!(
+        ending(&mut socket).await,
+        Some((1001, "The Kitchen is restarting".to_owned()))
+    );
 
     Ok(())
 }

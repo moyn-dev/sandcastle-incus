@@ -38,6 +38,14 @@ const MESSAGE_LIMIT: usize = 1 << 20;
 const FIRST_SIZE: (u16, u16) = (24, 80);
 /// The largest side a resize may ask for.
 const LARGEST_SIDE: u16 = 1000;
+/// How long one frame may take to leave. A browser that vanished without a goodbye stops
+/// taking bytes, and a relay that waited on it would hear of nothing else.
+const SEND_LIMIT: Duration = Duration::from_secs(10);
+/// How long the last output of a shell that exited is still carried.
+const LAST_OUTPUT: Duration = Duration::from_millis(500);
+/// A shell that ends within this long of a stop signal was stopped with the Kitchen: systemd
+/// signals every process of the unit at once.
+const STOP_GRACE: Duration = Duration::from_millis(100);
 
 /// Opens a terminal on a running Box for a signed-in person who can read the Box's repository,
 /// asked from the Kitchen's own pages. Another site's page would carry the cookie too, so the
@@ -157,12 +165,12 @@ fn status_words(status: ExitStatus) -> String {
 }
 
 async fn relay(mut socket: WebSocket, shell: &Shell, machine: &str, login: &str) {
-    let (pty, mut child) = match start(shell) {
+    let (pty, mut child, group) = match start(shell) {
         Ok(started) => started,
         Err(error) => {
             tracing::warn!("terminal {machine}: the shell did not start for {login}: {error}");
             if let Some(close) = Ending::ShellNotStarted.close() {
-                let _ = socket.send(close).await;
+                send(&mut socket, close).await;
             }
             return;
         }
@@ -172,9 +180,9 @@ async fn relay(mut socket: WebSocket, shell: &Shell, machine: &str, login: &str)
 
     let ending = pump(&mut socket, pty, &mut child).await;
     if let Some(close) = ending.close() {
-        let _ = socket.send(close).await;
+        send(&mut socket, close).await;
     }
-    hang_up(&mut child).await;
+    hang_up(&mut child, group).await;
 
     tracing::info!(
         "terminal {machine}: closed for {login} after {}s",
@@ -184,7 +192,7 @@ async fn relay(mut socket: WebSocket, shell: &Shell, machine: &str, login: &str)
 
 /// The shell on a pty of its own. It leads its session with the pty as its controlling
 /// terminal, so a resize reaches it as `SIGWINCH` and a hang-up reaches all it started.
-fn start(shell: &Shell) -> pty_process::Result<(Pty, Child)> {
+fn start(shell: &Shell) -> pty_process::Result<(Pty, Child, Option<Pid>)> {
     let (pty, pts) = pty_process::open()?;
     pty.resize(Size::new(FIRST_SIZE.0, FIRST_SIZE.1))?;
     let child = pty_process::Command::new(&shell.program)
@@ -194,8 +202,15 @@ fn start(shell: &Shell) -> pty_process::Result<(Pty, Child)> {
         // The net under `hang_up`, for a relay that is dropped before it gets there.
         .kill_on_drop(true)
         .spawn(pts)?;
+    // The shell leads its session, so its process group has its ID, also after it is gone.
+    let group = child.id().and_then(|id| Pid::from_raw(id.cast_signed()));
 
-    Ok((pty, child))
+    Ok((pty, child, group))
+}
+
+/// Sends one frame. `false` when the browser is gone or does not take it in time.
+async fn send(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(timeout(SEND_LIMIT, socket.send(message)).await, Ok(Ok(())))
 }
 
 /// Carries bytes both ways until one end goes.
@@ -207,6 +222,8 @@ async fn pump(socket: &mut WebSocket, pty: Pty, child: &mut Child) -> Ending {
     // waited on the write would never read that output.
     let mut input: Vec<u8> = Vec::new();
     let mut ping_at = Instant::now() + PING_AFTER;
+    // A browser answers a ping. One that has not by the next ping is gone without a goodbye.
+    let mut ping_unanswered = false;
     let restarting = stop_signal();
     tokio::pin!(restarting);
 
@@ -214,29 +231,33 @@ async fn pump(socket: &mut WebSocket, pty: Pty, child: &mut Child) -> Ending {
         tokio::select! {
             read = from_pty.read(&mut output) => match read {
                 Ok(read @ 1..) => {
-                    if socket.send(Message::Binary(output[..read].to_vec().into())).await.is_err() {
+                    if !send(socket, Message::Binary(output[..read].to_vec().into())).await {
                         return Ending::BrowserLeft;
                     }
                     ping_at = Instant::now() + PING_AFTER;
                 }
                 // End of file, or EIO: nothing holds the pty's other end any more.
-                _ => return Ending::ShellEnded(status_soon(child).await),
+                _ => return shell_ended(status_soon(child).await, restarting.as_mut()).await,
             },
             status = child.wait() => {
-                // What the shell wrote last. A child of its own may still hold the pty.
-                while let Ok(Ok(read @ 1..)) = timeout(Duration::from_millis(200), from_pty.read(&mut output)).await {
-                    let _ = socket.send(Message::Binary(output[..read].to_vec().into())).await;
+                // What the shell wrote last, for a moment only: a program it left behind may
+                // hold the pty and write for ever.
+                let until = Instant::now() + LAST_OUTPUT;
+                while let Ok(Ok(read @ 1..)) = tokio::time::timeout_at(until, from_pty.read(&mut output)).await {
+                    if !send(socket, Message::Binary(output[..read].to_vec().into())).await {
+                        return Ending::BrowserLeft;
+                    }
                 }
-                return Ending::ShellEnded(status.ok());
+                return shell_ended(status.ok(), restarting.as_mut()).await;
             }
             written = to_pty.write(&input), if !input.is_empty() => match written {
                 Ok(written) => {
                     input.drain(..written);
                 }
-                Err(_) => return Ending::ShellEnded(status_soon(child).await),
+                Err(_) => return shell_ended(status_soon(child).await, restarting.as_mut()).await,
             },
             // Not while a message's worth still waits for the pty: the browser waits its turn.
-            message = socket.recv(), if input.len() < MESSAGE_LIMIT => match message {
+            message = socket.recv(), if input.len() < MESSAGE_LIMIT => match message.inspect(|_| ping_unanswered = false) {
                 Some(Ok(Message::Binary(bytes))) => input.extend_from_slice(&bytes),
                 Some(Ok(Message::Text(text))) => {
                     if let Some(size) = resize(&text) {
@@ -245,16 +266,17 @@ async fn pump(socket: &mut WebSocket, pty: Pty, child: &mut Child) -> Ending {
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Close(_))) => {
-                    let _ = socket.send(Message::Close(None)).await;
+                    send(socket, Message::Close(None)).await;
                     return Ending::BrowserLeft;
                 }
                 Some(Err(_)) => return Ending::BadFrame,
                 None => return Ending::BrowserLeft,
             },
             () = sleep_until(ping_at) => {
-                if socket.send(Message::Ping(Default::default())).await.is_err() {
+                if ping_unanswered || !send(socket, Message::Ping(Default::default())).await {
                     return Ending::BrowserLeft;
                 }
+                ping_unanswered = true;
                 ping_at = Instant::now() + PING_AFTER;
             }
             () = &mut restarting => return Ending::Restarting,
@@ -277,6 +299,14 @@ fn resize(text: &str) -> Option<Size> {
     (sides.contains(&cols) && sides.contains(&rows)).then(|| Size::new(rows, cols))
 }
 
+/// How a terminal ends whose shell ended: as a restart, when the Kitchen was told to stop.
+async fn shell_ended(status: Option<ExitStatus>, restarting: std::pin::Pin<&mut impl Future<Output = ()>>) -> Ending {
+    match timeout(STOP_GRACE, restarting).await {
+        Ok(()) => Ending::Restarting,
+        Err(_) => Ending::ShellEnded(status),
+    }
+}
+
 /// The status of a shell that has let go of its pty, when it exits within a moment.
 async fn status_soon(child: &mut Child) -> Option<ExitStatus> {
     timeout(Duration::from_secs(1), child.wait()).await.ok()?.ok()
@@ -297,13 +327,14 @@ async fn stop_signal() {
 }
 
 /// `SIGHUP` to the shell's process group, as a closed terminal sends, then `SIGKILL` for
-/// whatever stayed. A shell that was already reaped has no ID, and nothing is signalled.
-async fn hang_up(child: &mut Child) {
-    for (signal, grace) in [(Signal::HUP, 2), (Signal::KILL, 10)] {
-        let Some(group) = child.id().and_then(|id| Pid::from_raw(id.cast_signed())) else {
-            return;
-        };
-        let _ = kill_process_group(group, signal);
-        let _ = timeout(Duration::from_secs(grace), child.wait()).await;
-    }
+/// whatever stayed: the shell, or a program it left behind that ignores the hang-up. The group
+/// keeps the shell's ID after the shell is reaped, so both signals go out either way.
+async fn hang_up(child: &mut Child, group: Option<Pid>) {
+    let Some(group) = group else {
+        return;
+    };
+    let _ = kill_process_group(group, Signal::HUP);
+    let _ = timeout(Duration::from_secs(2), child.wait()).await;
+    let _ = kill_process_group(group, Signal::KILL);
+    let _ = timeout(Duration::from_secs(10), child.wait()).await;
 }

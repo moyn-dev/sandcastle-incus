@@ -43,6 +43,8 @@ case "\$1" in
     fi ;;
   create) echo "\$*" >"$dir/sc-created" ;;
   connect)
+    # No command after the Box: the web terminal's shell. It says so and waits for a line.
+    if [ \$# -eq 2 ]; then echo "terminal ready on \$2"; read -r _; exit 0; fi
     case "\${*: -1}" in
       true) ;;
       *'tar -x'*) "$tar_bin" -t >"$dir/sc-box-files" ;;
@@ -140,5 +142,20 @@ grep -q "^GH_TOKEN='simulated:" sc-secrets || launch_failed "the Box was not han
 renewed="$(curl -fsS -d refresh_token=simulated_refresh_token "$base/api/github-token")"
 case "$renewed" in access_token=simulated_*) ;; *) fail "POST /api/github-token did not renew a simulated Box's token: $renewed" ;; esac
 echo "launched the Box smoke-user-kitchen-7 through the queue worker, $(wc -l <sc-box-files) Box files sent"
+
+# The web terminal. The launch moved the GitHub token to the Box, so the person signs in again.
+curl -fsS -c jar -o /dev/null -d token=smoke-simulate-token -d login=smoke-user \
+  -d read=smoke-org/kitchen "$base/auth/simulate"
+terminal="$base/boxes/smoke-user-kitchen-7/terminal"
+curl -fsS -b jar "$terminal" | sed 's/&quot;/"/g; s|\\/|/|g' | grep -q '"component":"Boxes/Terminal"' || fail "the terminal page did not render"
+upgrade=(-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13'
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
+status="$(curl -sS -b jar -o /dev/null -w '%{http_code}' "${upgrade[@]}" -H 'Origin: https://elsewhere.example' "$terminal/socket")"
+[ "$status" = 403 ] || fail "the terminal's socket answered another origin with HTTP $status, not 403"
+# curl does not speak WebSocket here: it prints the frames as they come, and the shell's first
+# line is in the first one. The time limit ends the connection, which hangs the shell up.
+curl -sS -b jar -N --max-time 3 -o terminal.frames "${upgrade[@]}" -H "Origin: $base" "$terminal/socket" 2>/dev/null || true
+grep -aq 'terminal ready on /smoke/acme/boxes/smoke-user-kitchen-7' terminal.frames || fail "the terminal's socket did not carry the shell's output"
+echo "opened a terminal on smoke-user-kitchen-7 over the WebSocket"
 
 echo "smoke: ok ($(find . -type f | wc -l) files in the run directory)"
