@@ -14,6 +14,7 @@ dir="$(mktemp -d)"
 server=""
 cleanup() {
   [ -z "$server" ] || kill "$server" 2>/dev/null || true
+  chmod -R u+w "$dir"
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -23,8 +24,14 @@ cd "$dir"
 # In production the Kitchen answers only the host in APP_URL, so the probe's host must be it.
 clean=(env -i PATH=/nonexistent APP_ENV=production APP_DEBUG=false APP_URL="$base" SERVER_PORT="$port")
 
+# Only the server, the queue worker and the scheduler write the page assets into their directory.
+"${clean[@]}" "$bin" --help >/dev/null
+[ -z "$(ls -A)" ] || { echo "smoke: kitchen --help wrote into its directory: $(ls -A)" >&2; exit 1; }
+chmod a-w "$dir"
 key="$("${clean[@]}" "$bin" key:generate --show)"
+chmod u+w "$dir"
 "${clean[@]}" APP_KEY="$key" "$bin" migrate --force
+[ ! -e public ] || { echo "smoke: kitchen migrate wrote the page assets" >&2; exit 1; }
 "${clean[@]}" APP_KEY="$key" "$bin" >server.log 2>&1 &
 server=$!
 

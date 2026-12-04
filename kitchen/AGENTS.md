@@ -73,12 +73,14 @@ Checked against the bundled docs. Re-check them after an upgrade.
 - **Default middleware.** Global: trusted proxies, `SecurityHeaders`, `TrustHosts`, `HandleCors`, `SpoofMethods`, `TrimStrings`, `ConvertEmptyStringsToNull`. The `web` group adds `EncryptCookies`, `StartSession`, `PreventRequestForgery` and our `HandleInertiaRequests`. Routes for a Box (no browser, no CSRF token) go in `src/routes/api.rs` under `/api`.
 - **Hosts.** With `APP_ENV=production` the Kitchen answers only the host in `APP_URL` and its subdomains. Any other `Host` header gets a `400`, on every route but `/up`. A probe of `/healthz` by IP address must send the Kitchen's host.
 - **`APP_KEY`.** The server starts without it and answers the probes, but every page is a `500`. `kitchen key:generate --show` prints a new key.
+- **Trusted proxies.** None are configured, so behind Caddy or cloudflared the Kitchen sees the proxy's address and `http`: `request.ip()`, `is_secure()` and generated URLs describe the proxy's request. The deploy slice must call `middleware.trust_proxies([..])` in `src/app.rs` `with_middleware` with the proxy's address (`<docs>/middleware.md#trusting-proxies`).
 - **Routes without a group** go in `src/routes/probes.rs`. `/healthz` is there so a probe starts no session. `/up` is the framework's own health route.
 
 ### Build, version and assets
 
 - `KITCHEN_VERSION` and `KITCHEN_COMMIT` are read at compile time (`src/build.rs`). `scripts/kitchen-build.sh` sets them from git. A plain `cargo build` reports `dev` and `unknown`. `/healthz` answers both.
-- The framework reads `public/` and `resources/views/` from disk. A release build (`--features embed-assets`) carries both in the binary and writes them into its working directory on start (`src/assets.rs`), with `storage/app` and `storage/logs`. So a release ships as one file, and the directory it starts in must be writable. `APP_BASE_PATH` moves that directory.
+- The framework reads `public/` and `resources/views/` from disk. A release build (`--features embed-assets`) carries both in the binary (`src/assets.rs`). The server, `queue:work`, `schedule:work` and `schedule:run` write them into the working directory before they start; other commands only create `storage/app` and `storage/logs`, and help, `list` and `key:generate` write nothing. So a release ships as one file, and the directory the server starts in must be writable. `APP_BASE_PATH` moves that directory. A new command that renders views must be added to `assets::needs`.
+- The unpack converges on the embedded set: `storage/embedded-assets` lists what it wrote, and a listed file that is no longer embedded is removed after an upgrade. A file it did not write is never removed. Unpacks hold `storage/embedded-assets.lock`, so the server and the queue worker may start together.
 - A new file under `public/` or `resources/views/` is embedded automatically. A file the binary must read from anywhere else at run time is not: embed it or generate it.
 - `scripts/kitchen-smoke.sh bin/kitchen` proves the built binary runs alone.
 

@@ -7706,13 +7706,28 @@ The Kitchen (PRD #252) starts as `kitchen/`, a `laravel-rust` application. Decis
   `resources/views/`, both on disk beside the binary; it has no switch to embed them. Its `laravel::embed!` exists
   for packages only (views under a namespace, assets under `/vendor/<ns>/`) and would need a custom root view and
   hand-made Vite tags. Chosen: the `embed-assets` cargo feature makes `build.rs` compile `public/` and
-  `resources/views/` into the binary, and `main` writes them into the base path on start (`src/assets.rs`),
+  `resources/views/` into the binary, and `main` writes them into the base path (`src/assets.rs`),
   unchanged files skipped, changed files replaced by rename. Every framework convention (`vite()`, `public/`,
   views) stays as documented, and the appliance gets one file. Alternatives: a tarball of binary, `public/` and
   `resources/views/` (three things to place and keep in step); the package embed route (more divergence from the
-  framework). Costs: the directory the Kitchen starts in must be writable (it already is: SQLite and logs live in
-  `storage/`), and old hashed asset files stay in `public/build/` after an update. They are small and harmless;
-  pruning them is unsafe while the web server and the queue worker start from the same directory.
+  framework). Cost: the directory the server starts in must be writable (it already is: SQLite and logs live in
+  `storage/`).
+- **Which commands unpack.** Only the server, `queue:work`, `schedule:work` and `schedule:run` write the assets,
+  because only they serve pages or may render views. Other commands only create `storage/app` and
+  `storage/logs` (the SQLite file and logs live there; `migrate` needs them); help, `list` and `key:generate`
+  write nothing, so they work in an empty or read-only directory. The command is read from the arguments the way
+  the framework picks it (first non-option, `serve` when none); its global options take no value. Alternative:
+  unpack lazily from a handler, rejected because the framework reads the files itself.
+- **The unpack converges and never deletes a foreign file.** It keeps `storage/embedded-assets`, the list of paths
+  it wrote. On each run it writes the embedded set, removes listed paths that are no longer embedded, and removes
+  its own staged files (`<path>.unpacking`) left by a crash. A file it never listed is never removed, and a
+  listed path outside `public/` and `resources/views/` is ignored. Alternative: own `public/build/` and
+  `resources/views/` outright and delete whatever else is there; rejected because an operator may drop a file
+  there and the list costs one small file. Concurrency: unpacks take an exclusive `File::lock` on
+  `storage/embedded-assets.lock`, so the server and the queue worker starting together serialize. That makes a
+  fixed staged name safe (the earlier `<path>.<pid>.tmp` names leaked on a crash and could not be told apart from
+  a live writer's), and makes removing stale staged files safe. Alternative: age-based removal of pid-named temp
+  files, rejected as a guess about timing.
 - **Version and commit.** `KITCHEN_VERSION` and `KITCHEN_COMMIT` are compile-time environment variables read with
   `option_env!` (`src/build.rs`); cargo rebuilds when they change. `scripts/kitchen-build.sh` sets them from
   `git describe --tags --always --dirty` (leading `v` dropped, so a tag build equals the Go CLI's version) and
@@ -7730,6 +7745,22 @@ The Kitchen (PRD #252) starts as `kitchen/`, a `laravel-rust` application. Decis
   `checksum.extra_files`; the cask is built from GoReleaser's own archives and is unchanged. Each archive holds
   the single file `kitchen`. The asset names follow `sandcastle-<os>-<arch>.tar.gz` so the deploy slice can
   fetch and verify them the way `internal/update` does.
+- **The CLI release never waits on the Kitchen.** `goreleaser` has `needs: kitchen` with `if: ${{ !cancelled() }}`,
+  the matrix has `fail-fast: false`, and the artifact download is `continue-on-error`. A failed Kitchen build
+  leaves its archive out of the release and the checksums (GoReleaser's `extra_files` globs that match nothing
+  are skipped: confirmed in a local snapshot, and the release pipe uses the same `extrafiles.Find`), the CLI and
+  the cask still publish, and the failed job turns the run red. The `kitchen` job has `contents: read` and does
+  not persist the checkout token, since it runs `npm ci` and every crate's build script.
+- **Rust is pinned.** `kitchen/rust-toolchain.toml` pins 1.100.1 (this laptop's `rustc`), and
+  `scripts/kitchen-toolchain.sh` installs it with rustup in CI and the release (rustup reads the file in
+  `kitchen/`). A new stable Rust cannot turn unrelated work red. A laptop without rustup builds with the Rust it
+  has.
+- **CI runs the Kitchen job only when needed.** On a pull request a small `kitchen-changes` job lists the changed
+  files through the API and the `kitchen` job runs only when one is under `kitchen/`, `images/box/`,
+  `scripts/kitchen-*`, `.github/workflows/` or is the `Makefile`. A push to `main` always runs it. The repository
+  has no branch protection today; a job skipped by `if` reports success, so it cannot leave a required check
+  pending later. Alternative: a separate workflow with `paths:`, rejected because a required check from a
+  workflow that never starts stays pending.
 - **Stylesheet.** Tailwind stays (the starter's skills assume it). `resources/css/app.css` carries the Auth App's
   palette, card, form, button and table rules from `internal/authapp/style.go` as base styles and theme colours
   (`bg-card`, `text-muted`, `border-border`, `text-accent`), with system fonts. `layouts/AppLayout.tsx` is the
