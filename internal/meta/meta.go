@@ -148,6 +148,12 @@ const (
 	// treated as outdated. NOT the topology schema version — that is KeyVersion.
 	KeyBinaryVersion = Prefix + "binary-version"
 
+	// KeyKitchenHostname and KeyKitchenLaunchProject are stamped on the
+	// Kitchen's Machine by `sc-adm kitchen deploy`: the Kitchen's public
+	// hostname and the Sandcastle Path of its Launch Project.
+	KeyKitchenHostname      = Prefix + "kitchen.hostname"
+	KeyKitchenLaunchProject = Prefix + "kitchen.launch-project"
+
 	KeyAppPort   = Prefix + "app_port"
 	KeyLinuxUser = Prefix + "linux_user"
 	KeyCreatedBy = Prefix + "created_by"
@@ -160,6 +166,7 @@ const (
 	KindV2Project = "project"  // v2 per-project Incus project (app machines)
 	KindAuthApp   = "auth-app" // Auth App appliance instance
 	KindBroker    = "broker"   // Sandcastle Broker appliance instance/project
+	KindKitchen   = "kitchen"  // the Kitchen's Machine (sc-adm kitchen deploy)
 
 	Version = 1
 

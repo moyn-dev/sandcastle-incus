@@ -25,10 +25,10 @@ const TLSSignUnit = "sandcastle-tls-sign.service"
 // ComponentVersion is one row of the fleet version table (#124 §4): a
 // binary-carrying instance and the version stamped at its last binary push.
 type ComponentVersion struct {
-	Kind          string `json:"kind"` // auth-app | broker | sidecar
+	Kind          string `json:"kind"` // auth-app | broker | sidecar | kitchen
 	Project       string `json:"project"`
 	Instance      string `json:"instance"`
-	Tenant        string `json:"tenant,omitempty"` // sidecars: owning tenant
+	Tenant        string `json:"tenant,omitempty"` // sidecars and the Kitchen: owning tenant
 	BinaryVersion string `json:"binaryVersion"`    // "" = unknown ⇒ outdated
 	Status        string `json:"status"`           // Incus instance status
 	Architecture  string `json:"architecture"`     // download-arch token (amd64/arm64)
@@ -50,10 +50,10 @@ func (c TenantCreator) ListBinaryVersions() ([]ComponentVersion, error) {
 }
 
 // classifyComponents filters an all-projects instance listing down to the
-// binary-carrying components, ordered auth-app, broker, then sidecars by
-// tenant.
+// binary-carrying components, ordered auth-app, broker, sidecars by tenant,
+// then the Kitchen.
 func classifyComponents(instances []api.InstanceFull) []ComponentVersion {
-	rank := map[string]int{meta.KindAuthApp: 0, meta.KindBroker: 1, meta.KindSidecar: 2}
+	rank := map[string]int{meta.KindAuthApp: 0, meta.KindBroker: 1, meta.KindSidecar: 2, meta.KindKitchen: 3}
 	var components []ComponentVersion
 	for _, inst := range instances {
 		kind := inst.Config[meta.KeyKind]
