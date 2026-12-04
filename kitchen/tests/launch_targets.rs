@@ -50,6 +50,11 @@ type Machines = Arc<Mutex<Vec<String>>>;
 
 /// A fake `sc` for the Launch Project in which `create` adds the Machine `name`.
 fn sc(name: &str) -> ProcessFake {
+    sc_printing(name, "Thread path: /threads/abc\n")
+}
+
+/// The same, where the Box prints `thread` before the pairing.
+fn sc_printing(name: &str, thread: &str) -> ProcessFake {
     let machines = Machines::default();
     let listed = machines.clone();
     let created = machines;
@@ -75,7 +80,7 @@ fn sc(name: &str) -> ProcessFake {
         .with("sc connect -q * tar -x -C *", "")
         .with(
             "sc connect -q *box.sh secrets*",
-            "== 4. box\nThread path: /threads/abc\n== 5. pairing\nPairing URL: http://0.0.0.0:3773/pair#token=t\nApp link: t3code://pair?token=t\n",
+            format!("== 4. box\n{thread}== 5. pairing\nPairing URL: http://0.0.0.0:3773/pair#token=t\nApp link: t3code://pair?token=t\n"),
         )
         .prevent_stray_processes()
 }
@@ -129,7 +134,8 @@ async fn a_pull_request_launches_a_box_on_its_head_branch(app: Application) -> l
 
 #[laravel::test(app = simulated_app)]
 async fn a_repository_launches_a_box_on_its_default_branch(app: Application) -> laravel::Result<()> {
-    let processes = sc("bob-kitchen");
+    // A repository's Box gets no thread, so it prints no thread path.
+    let processes = sc_printing("bob-kitchen", "");
     let signed_in = sign_in_as_bob(&app).await;
 
     app.get("/moyn-dev/kitchen")
@@ -148,7 +154,7 @@ async fn a_repository_launches_a_box_on_its_default_branch(app: Application) -> 
 
     let (job, record) = launch(&app, "/moyn-dev/kitchen").await?;
 
-    assert_eq!(job.state, JobState::Done);
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
     assert_eq!(record.machine, "bob-kitchen");
     assert_eq!(record.kind, "repo");
     assert_eq!(record.number, None);
@@ -387,6 +393,17 @@ async fn pasted_urls_references_and_markdown_links_lead_to_their_launch_page(app
             "/moyn-dev/kitchen/pull/8",
         ),
         ("[the issue](moyn-dev/kitchen#7)", "/moyn-dev/kitchen/issues/7"),
+        ("https://github.com/moyn-dev/kitchen/issues/new", "/moyn-dev/kitchen"),
+        ("https://github.com/moyn-dev/kitchen/issues/", "/moyn-dev/kitchen"),
+        (
+            "https://github.com/moyn-dev/kitchen/pull/8.diff",
+            "/moyn-dev/kitchen/pull/8",
+        ),
+        (
+            "https://github.com:443/moyn-dev/kitchen/issues/7",
+            "/moyn-dev/kitchen/issues/7",
+        ),
+        ("https://someone@github.com/moyn-dev/kitchen", "/moyn-dev/kitchen"),
     ];
     for (pasted, path) in accepted {
         app.get(format!("/go?url={}", encode(pasted)))
@@ -412,7 +429,6 @@ async fn anything_else_pasted_is_a_clear_error(app: Application) {
         ("hello world", unrecognized),
         ("https://github.com/moyn-dev", unrecognized),
         ("https://github.com/", unrecognized),
-        ("https://github.com/moyn-dev/kitchen/issues/abc", unrecognized),
         ("https://github.com/moyn-dev/kitchen/pull/0", unrecognized),
         ("moyn-dev/kitchen#x", unrecognized),
         ("moyn-dev/kitchen#0", unrecognized),
@@ -548,6 +564,68 @@ async fn github_names_the_default_branch(_app: Application) -> laravel::Result<(
         github::default_branch(&live_token(), &kitchen_repository()).await?,
         Some("trunk".to_owned())
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_repository_and_a_pull_request_that_come_to_one_box_name_do_not_share_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = sc("bob-kitchen-pr8");
+    launch(&app, "/moyn-dev/kitchen/pull/8").await?;
+
+    let signed_in = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "bob"),
+            ("read", "moyn-dev/kitchen-pr8"),
+        ])
+        .await;
+    app.post("/moyn-dev/kitchen-pr8")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/moyn-dev/kitchen-pr8")
+        .assert_session_where("status", |status: String| status.contains("is taken by another Box"));
+
+    app.assert_database_count("boxes", 1).await;
+    app.assert_database_count("box_jobs", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_renamed_repository_s_own_pull_request_is_no_fork(_app: Application) -> laravel::Result<()> {
+    // GitHub follows the old name to the renamed repository and answers with its new name.
+    let _http = client::fake()
+        .with(
+            "api.github.com/repos/moyn-dev/old-kitchen/pulls/8",
+            json!({
+                "title": "Better",
+                "head": { "ref": "feature/better", "repo": { "full_name": "moyn-dev/kitchen" } },
+                "base": { "ref": "main", "repo": { "full_name": "moyn-dev/kitchen" } },
+            }),
+        )
+        .prevent_stray_requests();
+
+    let pull = github::pull_request(&live_token(), &"moyn-dev/old-kitchen".parse()?, 8).await?;
+
+    assert_eq!(pull.map(|pull| pull.from_fork), Some(false));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_head_branch_with_url_characters_is_asked_for_by_its_whole_name(_app: Application) -> laravel::Result<()> {
+    let http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/*", 200)
+        .prevent_stray_requests();
+
+    assert!(github::branch_exists(&live_token(), &kitchen_repository(), "fix/#12 100%?").await?);
+    http.assert_sent(|request| {
+        request.url() == "https://api.github.com/repos/moyn-dev/kitchen/git/ref/heads/fix/%2312%20100%25%3F"
+    });
 
     Ok(())
 }

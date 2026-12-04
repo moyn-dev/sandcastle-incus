@@ -33,9 +33,14 @@ pub async fn pull_request(token: &Token, repository: &Repository, number: u64) -
         repo: Option<HeadRepository>,
     }
     #[derive(Deserialize)]
+    struct Base {
+        repo: Option<HeadRepository>,
+    }
+    #[derive(Deserialize)]
     struct Answer {
         title: String,
         head: Head,
+        base: Option<Base>,
     }
 
     let response = get(&api, token, &format!("/repos/{repository}/pulls/{number}")).await?;
@@ -43,10 +48,15 @@ pub async fn pull_request(token: &Token, repository: &Repository, number: u64) -
         return Ok(None);
     }
     let answer: Answer = response.json()?;
+    // The base's name, not the one asked for: GitHub follows a renamed repository to its new name.
+    let base = answer
+        .base
+        .and_then(|base| base.repo)
+        .map_or_else(|| repository.to_string(), |base| base.full_name);
     let from_fork = !answer
         .head
         .repo
-        .is_some_and(|head| head.full_name.eq_ignore_ascii_case(&repository.to_string()));
+        .is_some_and(|head| head.full_name.eq_ignore_ascii_case(&base));
 
     Ok(Some(PullRequest {
         title: answer.title,

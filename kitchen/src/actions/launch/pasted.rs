@@ -38,7 +38,7 @@ pub fn pasted(text: &str, github_url: &str, org: &str) -> Result<LaunchTarget, N
         return Err(NotATarget::Unrecognized);
     }
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host.to_ascii_lowercase();
+    let host = authority(host);
     let on_github = host == github_host || host.strip_prefix("www.") == Some(github_host.as_str());
     if on_github {
         return url_path(path);
@@ -60,7 +60,18 @@ fn markdown_link(text: &str) -> Option<&str> {
 fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
 
-    rest.split('/').next().unwrap_or_default().to_ascii_lowercase()
+    authority(rest.split('/').next().unwrap_or_default())
+}
+
+/// The host and a port that is not the default one, in lower case, without a `user@`.
+fn authority(authority: &str) -> String {
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = host
+        .strip_suffix(":443")
+        .or_else(|| host.strip_suffix(":80"))
+        .unwrap_or(host);
+
+    host.to_ascii_lowercase()
 }
 
 /// `owner/repo`, then `issues/12` or `pull/12`, then anything (`/files`, `?tab=..`, `#..`),
@@ -74,9 +85,11 @@ fn url_path(path: &str) -> Result<LaunchTarget, NotATarget> {
     let name = name.strip_suffix(".git").unwrap_or(name);
     let repository = repository(owner, name)?;
 
-    let kind = match (segments.next(), segments.next()) {
-        (Some("issues"), Some(number)) => TargetKind::Issue(number_of(number)?),
-        (Some("pull"), Some(number)) => TargetKind::PullRequest(number_of(number)?),
+    // `issues/new`, `issues/` or `pull/8.diff` lead to what they are in: the repository, or the
+    // pull request. A number that is no issue's, such as 0, is refused.
+    let kind = match (segments.next(), segments.next().map(numeral)) {
+        (Some("issues"), Some(number)) if !number.is_empty() => TargetKind::Issue(number_of(number)?),
+        (Some("pull"), Some(number)) if !number.is_empty() => TargetKind::PullRequest(number_of(number)?),
         _ => TargetKind::Repository,
     };
 
@@ -105,4 +118,11 @@ fn number_of(text: &str) -> Result<u64, NotATarget> {
         Ok(number) if number > 0 && text.chars().all(|c| c.is_ascii_digit()) => Ok(number),
         _ => Err(NotATarget::Unrecognized),
     }
+}
+
+/// The leading digits of a path segment: `8` of `8.diff`.
+fn numeral(segment: &str) -> &str {
+    let end = segment.find(|c: char| !c.is_ascii_digit()).unwrap_or(segment.len());
+
+    &segment[..end]
 }

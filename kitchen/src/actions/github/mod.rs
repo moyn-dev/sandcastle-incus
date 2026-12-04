@@ -247,9 +247,26 @@ pub async fn branch_exists(token: &Token, repository: &Repository, branch: &str)
         Source::Live(api) => api,
     };
 
-    let response = get(&api, token, &format!("/repos/{repository}/git/ref/heads/{branch}")).await?;
+    let response = get(
+        &api,
+        token,
+        &format!("/repos/{repository}/git/ref/heads/{}", path_encoded(branch)),
+    )
+    .await?;
 
     Ok(!hidden(&response)?)
+}
+
+/// A branch name as URL path segments. A pull request's head branch may hold `#`, `%` or `?`,
+/// which would otherwise end or break the path.
+fn path_encoded(branch: &str) -> String {
+    branch
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// A file at the repository's root on a branch, or on the default branch. `None` when the
