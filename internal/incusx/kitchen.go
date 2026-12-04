@@ -76,6 +76,15 @@ type KitchenSettings struct {
 	Admins              []string
 	SimulateGitHubToken string
 	BoxImage            string
+	// OwnGitHubApp drops the client or the simulate token an earlier deploy
+	// wrote, so that the Kitchen sets up its own GitHub App.
+	OwnGitHubApp bool
+}
+
+// namesSignIn reports whether the operator said how people sign in.
+func (s KitchenSettings) namesSignIn() bool {
+	return s.OwnGitHubApp || strings.TrimSpace(s.GitHubClientID) != "" ||
+		strings.TrimSpace(s.GitHubClientSecret) != "" || strings.TrimSpace(s.SimulateGitHubToken) != ""
 }
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
@@ -256,6 +265,43 @@ func kitchenHostOnly(raw string) string {
 func kitchenEnvValue(value string) string {
 	value = strings.NewReplacer("\n", "", "\r", "", `\`, `\\`, `"`, `\"`).Replace(value)
 	return `"` + value + `"`
+}
+
+// kitchenEnvValues reads an environment file as kitchenEnv writes it.
+func kitchenEnvValues(env string) map[string]string {
+	values := map[string]string{}
+	for _, line := range strings.Split(env, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || len(value) < 2 || !strings.HasPrefix(value, `"`) || !strings.HasSuffix(value, `"`) {
+			continue
+		}
+		values[key] = strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(value[1 : len(value)-1])
+	}
+	return values
+}
+
+// keepKitchenSignIn fills in the client and the simulate token the Kitchen's
+// environment file holds. A deploy that names none of them is an upgrade, and
+// an upgrade must not end sign-in. The client is read under both names it has
+// been written with.
+func keepKitchenSignIn(server applianceExecServer, instance string, settings KitchenSettings) (KitchenSettings, error) {
+	env, err := execSidecarCapture(server, instance, "cat "+KitchenEnvPath+" 2>/dev/null || true")
+	if err != nil {
+		return settings, fmt.Errorf("read the Kitchen's environment: %w", err)
+	}
+	values := kitchenEnvValues(env)
+	first := func(keys ...string) string {
+		for _, key := range keys {
+			if values[key] != "" {
+				return values[key]
+			}
+		}
+		return ""
+	}
+	settings.GitHubClientID = first("KITCHEN_GITHUB_CLIENT_ID", "GITHUB_CLIENT_ID")
+	settings.GitHubClientSecret = first("KITCHEN_GITHUB_CLIENT_SECRET", "GITHUB_CLIENT_SECRET")
+	settings.SimulateGitHubToken = first("KITCHEN_SIMULATE_GITHUB_TOKEN")
+	return settings, nil
 }
 
 // kitchenEnv renders the Kitchen's environment file. APP_KEY is not in it: it
@@ -683,7 +729,11 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	}
 	record.Project, record.Machine = plan.ServicesProject, plan.Machine
 	record.Hostname, record.LaunchProject, record.LaunchPath = plan.Hostname, plan.LaunchProject, plan.LaunchPath
-	record.SimulateGitHub = strings.TrimSpace(req.Settings.SimulateGitHubToken) != ""
+	settings := req.Settings
+	keepSignIn := plan.Existing != nil && !settings.namesSignIn()
+	if !keepSignIn {
+		record.SimulateGitHub = strings.TrimSpace(settings.SimulateGitHubToken) != ""
+	}
 	save := func(render bool) error {
 		return c.storeKitchenRecord(server, plan.Prefix, plan.Tenant, &record, render)
 	}
@@ -730,8 +780,13 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		return result, fmt.Errorf("prepare the Kitchen's machine: %w", err)
 	}
 
+	if keepSignIn {
+		if settings, err = keepKitchenSignIn(psrv, plan.Machine, settings); err != nil {
+			return result, err
+		}
+	}
 	c.log("install the Kitchen, sc, the environment and the units")
-	written, restart, err := syncKitchenFiles(psrv, plan.Machine, kitchenFiles(plan, req.Settings, binaries))
+	written, restart, err := syncKitchenFiles(psrv, plan.Machine, kitchenFiles(plan, settings, binaries))
 	if err != nil {
 		return result, err
 	}
@@ -808,7 +863,7 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		result.TunnelHostnames = meta.MachineTunnelHostnamesFromConfig(instance.Config)
 		result.TunnelPendingHostnames = meta.ParsePublicHostnames(instance.Config[meta.KeyV2MachineTunnelPendingHostnames])
 	}
-	if strings.TrimSpace(req.Settings.GitHubClientID) == "" && strings.TrimSpace(req.Settings.SimulateGitHubToken) == "" {
+	if strings.TrimSpace(settings.GitHubClientID) == "" && strings.TrimSpace(settings.SimulateGitHubToken) == "" {
 		c.log("ask the Kitchen for its GitHub App setup link")
 		printed, err := execSidecarCapture(psrv, plan.Machine, kitchenCommandScript(kitchenSetupLinkCommand))
 		if err != nil {

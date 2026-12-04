@@ -401,3 +401,26 @@ func TestKitchenDestroyNeedsConfirmation(t *testing.T) {
 		t.Fatalf("destroyed = %v, out = %q", manager.destroyed, out)
 	}
 }
+
+func TestKitchenDeployOwnGitHubAppGoesAloneToTheDeploy(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--own-github-app", "--no-publish")...); err != nil {
+		t.Fatal(err)
+	}
+	if len(manager.deploys) != 1 || !manager.deploys[0].Settings.OwnGitHubApp {
+		t.Fatalf("deploys = %+v", manager.deploys)
+	}
+	for _, with := range [][]string{
+		{"--github-client-id", "Iv1.abc", "--github-client-secret", "s3cret"},
+		{"--simulate-github-token", "sim"},
+	} {
+		manager := &fakeKitchenManager{}
+		_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+			kitchenDeployArgs(kitchen, sc, append(with, "--own-github-app", "--no-publish")...)...)
+		if err == nil || !strings.Contains(err.Error(), "--own-github-app") || len(manager.deploys) != 0 {
+			t.Fatalf("%v: err = %v, deploys %d", with, err, len(manager.deploys))
+		}
+	}
+}

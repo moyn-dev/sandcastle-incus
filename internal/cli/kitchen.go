@@ -63,7 +63,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		githubClientID, githubClientSecret, githubClientSecretFile    string
 		admins, simulateGitHubToken, boxImage                         string
 		kitchenBinaryPath, scBinaryPath, incusAddress, authHostnameIn string
-		noPublish                                                     bool
+		noPublish, ownGitHubApp                                       bool
 	)
 	command := &cobra.Command{
 		Use:   "deploy",
@@ -81,7 +81,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			"The Kitchen sets up its own GitHub App: without --github-client-id the command prints a one-time " +
 			"setup link, valid for a day, until the Kitchen has its App. Open it in a browser, confirm on GitHub, " +
 			"and install the App on the organization. Every run prints a new link and ends the one before. " +
-			"--github-client-id with a client secret stays as an override for an App registered by hand. The " +
+			"--github-client-id with a client secret stays as an override for an App registered by hand. A run " +
+			"that names neither a client nor --simulate-github-token keeps what the Kitchen was deployed with, so " +
+			"an upgrade never ends sign-in; --own-github-app drops it and the Kitchen sets up its own App. The " +
 			"secret is read from --github-client-secret-file or " + kitchenGitHubClientSecretEnv +
 			", so it stays out of the shell history; --github-client-secret wins over the environment variable.\n\n" +
 			"Every Tenant Member of the Shared Tenant can reach the Kitchen's Machine as root, and with it " +
@@ -104,6 +106,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			}
 			if !simulate && (strings.TrimSpace(githubClientID) == "") != (strings.TrimSpace(secret) == "") {
 				return fmt.Errorf("the GitHub App's client id and client secret go together: give both for an App registered by hand, or neither and the Kitchen sets up its own")
+			}
+			if ownGitHubApp && (simulate || strings.TrimSpace(githubClientID) != "" || strings.TrimSpace(secret) != "") {
+				return fmt.Errorf("--own-github-app drops the client and the simulate token an earlier deploy gave: give it without them")
 			}
 			for _, r := range required {
 				if strings.TrimSpace(r.value) == "" {
@@ -140,6 +145,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					Admins:              splitCommaList(admins),
 					SimulateGitHubToken: simulateGitHubToken,
 					BoxImage:            boxImage,
+					OwnGitHubApp:        ownGitHubApp,
 				},
 				Binaries: kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
 			})
@@ -167,6 +173,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&githubClientID, "github-client-id", "", "client id of a GitHub App registered by hand, with its client secret (default: the Kitchen sets up its own App and this command prints the setup link)")
 	flags.StringVar(&githubClientSecret, "github-client-secret", "", "client secret of the GitHub App registered by hand (prefer --github-client-secret-file or "+kitchenGitHubClientSecretEnv+")")
 	flags.StringVar(&githubClientSecretFile, "github-client-secret-file", "", "read the GitHub App's client secret from this file")
+	flags.BoolVar(&ownGitHubApp, "own-github-app", false, "drop the GitHub client or the simulate token an earlier deploy gave: the Kitchen sets up its own App")
 	flags.StringVar(&admins, "admins", "", "comma-separated GitHub logins of the Kitchen admins; prompted if empty")
 	flags.StringVar(&simulateGitHubToken, "simulate-github-token", "", "DEV ONLY: the Kitchen fabricates GitHub sign-ins gated by this shared secret, and needs no GitHub App")
 	flags.StringVar(&boxImage, "box-image", incusx.KitchenDefaultBoxImage, "image alias a Box is launched from")

@@ -753,6 +753,47 @@ func TestDeployKitchenAsksForTheSetupLinkOnlyWithoutAGitHubClient(t *testing.T) 
 		}
 	})
 
+	t.Run("an upgrade that names no client keeps the one the Kitchen has", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		if _, err := deploy(t, host, func(*KitchenSettings) {}); err != nil {
+			t.Fatal(err)
+		}
+		env := host.machine.files[KitchenEnvPath]
+		result, err := deploy(t, host, noClient)
+		if err != nil || result.GitHubAppSetupURL != "" || len(result.Changed) != 0 || host.machine.files[KitchenEnvPath] != env {
+			t.Fatalf("err %v, link %q, changed %v, env\n%s", err, result.GitHubAppSetupURL, result.Changed, host.machine.files[KitchenEnvPath])
+		}
+	})
+
+	t.Run("an upgrade that names no simulate token keeps simulated GitHub", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		simulated := func(settings *KitchenSettings) {
+			noClient(settings)
+			settings.SimulateGitHubToken = `si"m\u`
+		}
+		if _, err := deploy(t, host, simulated); err != nil {
+			t.Fatal(err)
+		}
+		result, err := deploy(t, host, noClient)
+		if err != nil || result.GitHubAppSetupURL != "" || len(result.Changed) != 0 || !host.record(t).SimulateGitHub {
+			t.Fatalf("err %v, link %q, changed %v", err, result.GitHubAppSetupURL, result.Changed)
+		}
+	})
+
+	t.Run("the Kitchen's own App on request: the client goes and the link comes", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		if _, err := deploy(t, host, func(*KitchenSettings) {}); err != nil {
+			t.Fatal(err)
+		}
+		result, err := deploy(t, host, func(settings *KitchenSettings) {
+			noClient(settings)
+			settings.OwnGitHubApp = true
+		})
+		if err != nil || result.GitHubAppSetupURL == "" || strings.Contains(host.machine.files[KitchenEnvPath], "Iv1.abc") {
+			t.Fatalf("err %v, link %q, env\n%s", err, result.GitHubAppSetupURL, host.machine.files[KitchenEnvPath])
+		}
+	})
+
 	t.Run("a Kitchen that has its App prints none", func(t *testing.T) {
 		host := newFakeKitchenHost()
 		host.machine.hasGitHubApp = true
