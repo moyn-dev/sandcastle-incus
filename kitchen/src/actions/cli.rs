@@ -64,9 +64,18 @@ pub async fn begin(name: &str, renewing: Option<&CliToken>) -> laravel::Result<B
     }
 }
 
-/// The sign-in a person reached by its code, in any case.
+/// The sign-in whose code a person typed, in any case, with or without the dash.
 pub async fn by_code(code: &str) -> laravel::Result<Option<CliSignIn>> {
-    CliSignIn::first_where(CliSignIn::user_code.eq(code.trim().to_ascii_uppercase())).await
+    let letters: String = code
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if letters.len() != 8 {
+        return Ok(None);
+    }
+
+    CliSignIn::first_where(CliSignIn::user_code.eq(format!("{}-{}", &letters[..4], &letters[4..]))).await
 }
 
 pub enum Approval {

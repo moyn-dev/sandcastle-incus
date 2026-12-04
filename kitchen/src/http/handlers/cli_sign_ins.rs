@@ -33,7 +33,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
         Json(json!({
             "user_code": sign_in.user_code,
             "secret": begun.secret,
-            "url": format!("{app_url}/cli/{}", sign_in.user_code),
+            "url": format!("{app_url}/cli"),
             "interval": INTERVAL,
             "expires_in": expires_in,
         })),

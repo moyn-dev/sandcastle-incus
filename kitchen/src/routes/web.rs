@@ -13,8 +13,10 @@ pub fn routes(route: &mut Router) {
     route.get("/auth/github/callback", github_sign_in::callback);
     route.post("/sign-out", sign_out::store);
 
-    route.get("/cli/{code}", cli_approval::show);
-    route.post("/cli/{code}", cli_approval::store);
+    route.get("/cli", cli_approval::show);
+    route
+        .post("/cli", cli_approval::store)
+        .middleware(Throttle::per_minute(10).bucket("cli-approvals"));
 
     route.get("/jobs/{job}", jobs::show);
     route.get("/{owner}/{repo}/issues/{number}", launch::show);

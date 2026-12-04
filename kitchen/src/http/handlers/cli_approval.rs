@@ -1,30 +1,38 @@
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use serde_json::{Value, json};
 
 use crate::actions::cli::{self, Approval};
 use crate::actions::github;
 use crate::models::{CliSignIn, SignInState, User};
 
-/// The page where a person approves a CLI sign-in. A stale GitHub token takes the silent trip
-/// through GitHub first, so the approval has a fresh one to hand on.
-pub async fn show(
-    Authenticated(user): Authenticated<User>,
-    session: Session,
-    Params(code): Params<String>,
-) -> laravel::Result<Response> {
-    github::token(&session, &user)?;
-    let sign_in = cli::by_code(&code).await?.or_abort(404)?;
-
-    Ok(page(&sign_in, sign_in.state()).into_response())
+#[laravel::input]
+pub struct TypedCode {
+    code: Option<String>,
 }
 
-/// Approves the sign-in: the CLI gets a token, and the person's GitHub token goes with it.
+/// The form where a person types the code their terminal shows. A stale GitHub token takes the
+/// silent trip through GitHub first, so the approval has a fresh one to hand on.
+pub async fn show(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Response> {
+    github::token(&session, &user)?;
+
+    Ok(form(None).into_response())
+}
+
+/// Approves the sign-in with the typed code: the CLI gets a token, and the person's GitHub token
+/// goes with it.
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     session: Session,
-    Params(code): Params<String>,
+    request: Request,
 ) -> laravel::Result<Response> {
+    let code = request
+        .parse::<TypedCode>()
+        .ok()
+        .and_then(|input| input.code)
+        .unwrap_or_default();
+
     approve(&session, &user, &code).await
 }
 
@@ -37,7 +45,10 @@ pub async fn approve_as(session: &Session, github_id: u64, code: &str) -> larave
 }
 
 async fn approve(session: &Session, user: &User, code: &str) -> laravel::Result<Response> {
-    let sign_in = cli::by_code(code).await?.or_abort(404)?;
+    let Some(sign_in) = cli::by_code(code).await? else {
+        let error = "No sign-in waits with this code. Type the code your terminal shows, or start again there.";
+        return Ok(form(Some(error)).with_status(404).into_response());
+    };
 
     match cli::approve(session, user, &sign_in).await? {
         Approval::Approved => Ok(page(&sign_in, SignInState::Approved(user.id)).into_response()),
@@ -46,13 +57,24 @@ async fn approve(session: &Session, user: &User, code: &str) -> laravel::Result<
     }
 }
 
+fn form(error: Option<&str>) -> Page {
+    inertia::render(
+        "Cli/Approve",
+        props! {
+            state => "enter_code",
+            sign_in => Value::Null,
+            error => error,
+        },
+    )
+}
+
 fn page(sign_in: &CliSignIn, state: SignInState) -> Page {
     inertia::render(
         "Cli/Approve",
         props! {
-            code => &sign_in.user_code,
-            name => &sign_in.name,
             state => state.word(),
+            sign_in => json!({ "name": sign_in.name, "started_at": sign_in.created_at }),
+            error => Value::Null,
         },
     )
 }

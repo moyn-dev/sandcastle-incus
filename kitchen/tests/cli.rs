@@ -99,7 +99,7 @@ async fn poll(app: &Application, secret: &str) -> TestResponse {
 }
 
 async fn approve(app: &Application, browser: &TestResponse, code: &str) -> TestResponse {
-    app.post(format!("/cli/{code}")).with_cookies_from(browser).await
+    app.post("/cli").with_cookies_from(browser).form([("code", code)]).await
 }
 
 /// A browser signs in as `login`, approves a new CLI sign-in, and the CLI collects its token.
@@ -137,30 +137,30 @@ async fn sc_signs_in_launches_follows_the_job_and_reconnects_without_github(app:
         "{code}"
     );
     assert!(secret.len() >= 43, "{secret}");
-    assert_eq!(started["url"], format!("{KITCHEN}/cli/{code}"));
+    assert_eq!(started["url"], format!("{KITCHEN}/cli"), "the link carries no code");
     assert_eq!(started["interval"], 2);
     assert_eq!(started["expires_in"], 600);
 
-    app.get(format!("/cli/{}", code.to_lowercase()))
+    app.get("/cli")
         .with_cookies_from(&browser)
         .await
         .assert_ok()
         .assert_inertia()
         .component("Cli/Approve")
-        .equals("code", code.as_str())
-        .equals("name", "sc on laptop")
-        .equals("state", "pending");
+        .equals("state", "enter_code")
+        .equals("sign_in", Value::Null);
     poll(&app, &secret)
         .await
         .assert_ok()
         .assert_exact_json(json!({ "state": "pending" }));
 
-    let approved = approve(&app, &browser, &code).await;
+    let approved = approve(&app, &browser, &code.replace('-', "").to_lowercase()).await;
     approved
         .assert_ok()
         .assert_inertia()
         .component("Cli/Approve")
-        .equals("state", "approved");
+        .equals("state", "approved")
+        .equals("sign_in.name", "sc on laptop");
     approve(&app, &approved, &code)
         .await
         .assert_ok()
@@ -398,6 +398,31 @@ async fn a_headless_runner_approves_with_the_simulated_sign_in(app: Application)
 }
 
 #[laravel::test(app = simulated_app)]
+async fn a_wrong_code_shows_the_form_again_and_guessing_is_throttled(app: Application) {
+    let browser = sign_in(&app, "bob").await;
+    let started = begin(&app, None).await;
+
+    for _ in 0..10 {
+        approve(&app, &browser, "BBBB-BBBB")
+            .await
+            .assert_not_found()
+            .assert_inertia()
+            .component("Cli/Approve")
+            .equals("state", "enter_code")
+            .equals("sign_in", Value::Null)
+            .satisfies("error", |error: String| {
+                error.contains("Type the code your terminal shows")
+            });
+    }
+    approve(&app, &browser, started["user_code"].as_str().unwrap())
+        .await
+        .assert_status(429);
+    poll(&app, started["secret"].as_str().unwrap())
+        .await
+        .assert_exact_json(json!({ "state": "pending" }));
+}
+
+#[laravel::test(app = simulated_app)]
 async fn a_target_sc_cannot_launch_is_refused_with_a_reason(app: Application) {
     let processes = process::fake().prevent_stray_processes();
     let token = cli_token(&app, "bob").await;
@@ -427,7 +452,7 @@ async fn a_guest_signs_in_and_comes_back_to_the_approval(app: Application) {
     let started = begin(&app, None).await;
     let code = started["user_code"].as_str().unwrap();
 
-    let guest = app.get(format!("/cli/{code}")).await;
+    let guest = app.get("/cli").await;
     guest.assert_redirect();
 
     let signed_in = app
@@ -435,14 +460,19 @@ async fn a_guest_signs_in_and_comes_back_to_the_approval(app: Application) {
         .with_cookies_from(&guest)
         .form(person("bob"))
         .await;
-    signed_in.assert_redirect_to(format!("{KITCHEN}/cli/{code}"));
+    signed_in.assert_redirect_to(format!("{KITCHEN}/cli"));
 
-    app.get(format!("/cli/{code}"))
+    app.get("/cli")
         .with_cookies_from(&signed_in)
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("state", "pending");
+        .equals("state", "enter_code");
+    approve(&app, &signed_in, code)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("state", "approved");
 }
 
 fn github_app() -> Application {
