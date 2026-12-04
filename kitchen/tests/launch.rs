@@ -124,6 +124,31 @@ async fn phase(number: u32) -> laravel::Result<JobPhase> {
         .unwrap_or_else(|| panic!("phase {number} was not logged")))
 }
 
+fn enterprise_app() -> Application {
+    kitchen()
+        .with_env("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN)
+        .with_env("GITHUB_URL", "https://GHE.example.com:8443/")
+        .create()
+}
+
+#[laravel::test(app = enterprise_app)]
+async fn a_box_is_told_the_host_of_a_github_that_is_not_github_com(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+
+    processes.assert_ran_where(|process| {
+        let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        process.command().contains("box.sh secrets") && stdin.contains("\nGH_HOST=ghe.example.com\n")
+    });
+
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: Application) -> laravel::Result<()> {
     let machines = Machines::default();
@@ -172,6 +197,7 @@ async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: A
                 && stdin.contains("GH_REFRESH_TOKEN=")
                 && stdin.contains("GH_TOKEN_EXPIRES_AT=")
                 && !stdin.contains("PROXY_API_KEY")
+                && !stdin.contains("GH_HOST")
         })
         .assert_ran_where(|process| {
             process.command().contains("tar -x -C") && process.input().is_some_and(|tar| tar.len() > 10_000)

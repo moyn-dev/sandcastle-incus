@@ -295,6 +295,21 @@ pub async fn file(
     Ok(Some(response.text().into_owned()))
 }
 
+/// The host of a GitHub that is not github.com, as `gh` on a Box takes it in `GH_HOST`: without
+/// scheme and port, because `gh` speaks HTTPS on 443 to such a host. `None` for github.com.
+pub fn enterprise_host() -> Option<String> {
+    enterprise_host_of(&laravel::config().social.github_url)
+}
+
+fn enterprise_host_of(github_url: &str) -> Option<String> {
+    let rest = github_url.split_once("://").map_or(github_url, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = host.split(':').next().unwrap_or_default().to_ascii_lowercase();
+
+    (!host.is_empty() && host != "github.com").then_some(host)
+}
+
 /// GitHub's API address.
 pub fn api_url() -> String {
     let config = laravel::config();
