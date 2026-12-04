@@ -196,6 +196,37 @@ make build
 SC=./bin/sandcastle bash scripts/build-image-in-project.sh "$@"
 """
 
+[tasks."image:box:build-in-project"]
+description = "Build the Kitchen's Box image from images/box in a machine in a Sandcastle project and save it there as kitchen-box-<UTC time> with `sc image save`. Launches keep theirs until image:box:promote"
+# Like image:dev:build-in-project, this drives the user CLI. The project is
+# --project, else SANDCASTLE_BOX_PROJECT, else the one `sc` is on; build in
+# the Launch Project. Flags pass through after `--` (--from, --keep, --dry-run).
+run = """
+set -euo pipefail
+make build
+SC=./bin/sandcastle bash scripts/box-image.sh build "$@"
+"""
+
+[tasks."image:box:promote"]
+description = "Point kitchen-box-latest, the image Launches start from, at a Box image build: the one given after --, else the newest"
+run = """
+set -euo pipefail
+make build
+SC=./bin/sandcastle bash scripts/box-image.sh promote "$@"
+"""
+
+[tasks."image:box:update"]
+description = "Move the Box's tool pins in images/box/mise.toml to their latest releases, and images/box/mise.lock with them. Commit the diff, then image:box:build-in-project"
+run = "bash scripts/box-image.sh update"
+
+[tasks."test:box"]
+description = "Lint the Box's scripts and their tests with shellcheck, then run the tests (images/boxtest)"
+run = [
+  "mise x shellcheck@0.11 -- shellcheck -x -s bash images/box/box.sh images/box/github-token.sh images/box/bin/gh scripts/box-image.sh images/boxtest/tools.sh images/boxtest/image.sh",
+  "bash images/boxtest/tools.sh",
+  "bash images/boxtest/image.sh",
+]
+
 [tasks."image:tenant:sync"]
 description = "Sync published Sandcastle image aliases into image-enabled tenant projects"
 env = { SANDCASTLE_REMOTE = "big" }

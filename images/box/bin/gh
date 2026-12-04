@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Runs on the box, first on PATH and as git's credential helper: gh with the token the box holds now.
+# A program that started hours ago still has the token of that hour in $GH_TOKEN; this ignores it.
+# The real gh is the next on PATH that is not mise's shim, else the one mise installed for the box. The shim stops
+# in a directory whose mise.toml is not trusted, and a systemd unit's PATH has no gh at all: git then gets no token.
+set -euo pipefail
+
+self=$(readlink -f "$0")
+shims=$HOME/.local/share/mise/shims
+real=''
+while IFS= read -r candidate; do
+  [ "$candidate" -ef "$self" ] || [ "$(dirname "$candidate")" -ef "$shims" ] || { real=$candidate; break; }
+done < <(type -aP gh)
+if [ -z "$real" ]; then
+  mise=$(command -v mise || echo "$HOME/.local/bin/mise")
+  real=$(cd "$HOME" && "$mise" which gh 2>/dev/null) || real=''
+fi
+[ -n "$real" ] || { echo "box/bin/gh: no gh on PATH besides $self, and mise has none" >&2; exit 1; }
+
+GH_TOKEN=$(bash "$(dirname "$self")/../github-token.sh" get)
+export GH_TOKEN
+exec "$real" "$@"

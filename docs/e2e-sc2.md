@@ -2451,6 +2451,40 @@ session — see `implementation-notes.md`.
 
 ---
 
+## Phase 8f — The Kitchen's Box image (`images/box`, #255) ⚠️ not yet run
+
+Builds the image a Kitchen Box starts from, in a project of the enrolled
+client, and checks that a Machine made from it has every pinned tool. It
+needs only `sc` and a project; no GitHub, Cloudflare or model proxy.
+
+```bash
+mise run image:box:build-in-project -- --project <p>
+SANDCASTLE_PROJECT=<p> sc image list                         # kitchen-box-<UTC time>
+SANDCASTLE_PROJECT=<p> sc create box-try --image kitchen-box-<UTC time>
+SANDCASTLE_PROJECT=<p> sc connect box-try -- 'bash ~/.kitchen-setup/box/box.sh tools'
+mise run image:box:promote -- --project <p>
+mise run image:box:promote -- --project <p>                    # again: already
+```
+
+**PASS:** the build prints `== 1. machine` through `== 5. remove: done`,
+with `-- check: git curl … msb` and its closing `   done <n>s` under
+`== 3. tools`, and deletes `kitchen-box-<UTC time>-build`. On `box-try`,
+`box.sh tools` exits 0, its `check` step names every pinned tool, and the
+steps `packages`, `dhcp` and `tools` close `already`: every tool
+answers from the image, and nothing was installed. The first promote prints
+`kitchen-box-latest names kitchen-box-<UTC time>`; the second prints
+`names … already`. A promote with an older build moves the alias back
+(`sc incus image alias list` shows the older fingerprint) and never leaves
+the project without `kitchen-box-latest`. Clean up with `sc delete box-try
+--yes`.
+
+**Not yet run.** The tasks and the Box scripts are tested against stubs
+(`mise run test:box`, also under `go test ./images/boxtest/`). A live build,
+the alias `PUT` through `sc incus query` with a restricted certificate, and
+the tools answering on a Machine from the image have not run here.
+
+---
+
 ## Phase 10 — Self-update system (#124) ✅
 
 Validates the update surfaces end to end: check → global update → tenant

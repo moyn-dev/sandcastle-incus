@@ -1,0 +1,12 @@
+# What a box gets on top of its image, pinned and locked (mise.lock beside this file): the tools that move fast.
+# The image's own packages are the slow ones, in box.sh. `mise run image:box:update` moves every pin to its latest
+# release.
+[tools]
+claude = "2.1.336"
+codex = "0.174.0"
+gh = "2.106.0"
+# microsandbox, for microVMs. msb finds its libkrunfw beside itself.
+"github:superradcompany/microsandbox" = "0.8.4"
+# T3 and the Node it runs on.
+node = "24"
+"npm:t3" = "0.1.13"

@@ -5,6 +5,77 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-04 — the Kitchen's Box image: what moved, what changed (#255)
+
+**Moved byte for byte, then adapted.** `images/box` is kitchen-setup's `box/`
+(first commit unchanged, so the adaptation is its own diff). Renamed only what
+names the old product to a person: error prefixes (`box.sh:`,
+`github-token.sh:`, `box/bin/gh:`), the T3 pairing label (`Kitchen launch`) and
+the T3 user unit (`kitchen-t3.service`). Kept `~/.kitchen-setup`,
+`kitchen-setup.toml`, the step lines and the DHCP drop-in's file name, which no
+person sees. The Kitchen starts empty, so no Box carries the old unit name.
+
+**A proxy-url of `-` turns the model proxy off.** The PRD makes every optional
+integration off when unconfigured, and `box.sh` required a proxy and
+`PROXY_API_KEY` (`set -u`). With `-`, the step `proxy` closes `skipped`, empties
+`agent.env`, and removes a `~/.codex/config.toml` whose first line is the
+`model_provider = "proxy"` a proxied Launch wrote: left in place it sends Codex
+to a proxy with a key the Box no longer has. A Codex config a person wrote
+stays. Considered: leaving the proxy to the launch slice. Rejected, because the
+contract for that slice (`images/box/README.md`) has to say what to pass.
+
+**Building: a script of its own, not a `--template box` in
+`build-image-in-project.sh`.** The dev path runs `provision.sh` as root in a
+detached unit, takes the Dev Image path (`SANDCASTLE_DEV_IMAGE`, no Caddy) and
+strips the login user before saving. The Box needs the opposite on each: the
+recipe runs as the login user (the mise tools live in its home, which the image
+keeps: a machine shares /home only with `sc create --home-share`), and a Box keeps Machine
+Caddy for its HTTPS hostname. Sharing the script would have meant a branch per
+stage. `scripts/box-image.sh` keeps the dev path's shape (a throwaway machine
+in a project, wait for cloud-init, `sc image save`, delete) and kitchen-setup's
+commands: the files go over `sc connect` stdin with the same command a Launch
+uses, and `box.sh tools` runs over `sc connect`. Considered: a detached unit as
+the dev path uses, against dropped links. Not taken: it needs the login user's
+name and a `User=` unit, and a dropped link costs one rerun of the build; the
+failed build names the machine to delete.
+
+**Promote is one `PUT` of the alias, not delete then create.** Incus has no CLI
+command that moves an alias, but its API does: `PUT /1.0/images/aliases/<name>`
+replaces the target in one write (`imageAliasPut`, vendored incus v6.23). `sc
+incus query` reaches it. `incus query` adds no project of its own (it refuses
+`--project`, and `RawQuery` does not apply `INCUS_PROJECT`), so the path names
+the Incus project: the tenant's `infraProject` from `sc project list --json`,
+`-`, and the project, the rule `Summary.V2IncusProjectName` applies. A project
+without the alias gets `sc incus image alias create`. Not run against a live
+restricted certificate.
+
+**Builds are listed from `sc incus image alias list`, not `sc image list`.**
+`sc image list` names an image by its first alias only, so a build that is also
+`kitchen-box-latest` could show under either name.
+
+**The pins lock linux-x64 and macos-arm64, as kitchen-setup did.** An arm64
+host would need `linux-arm64` added to `image:box:update`; no Sandcastle host
+runs arm64 today.
+
+**Tests: shell under `go test`.** `images/boxtest/tools.sh` carries
+kitchen-setup's checks of `box/` and adds a whole Launch with every program
+the Box would run played by a script, so the README's output lines and exit
+codes are checked against the script. `images/boxtest/image.sh` carries
+setup.sh's image checks, adapted to the tasks. `boxtest_test.go` runs both, so
+CI runs them; `mise run test:box` adds shellcheck 0.11. The tests live outside
+`images/box` because that directory is sent to every Box. The `check` helper
+matches a substring, not `grep -F`: kitchen-setup's grep read a want of several
+lines as several wants, any one of which passed. The repo's own `setup` task
+check needs mise and is skipped without it. Counts and exit codes are compared whole
+(`exact`), since a substring `0` also matches `10`. `boxtest_test.go` reads
+`images/box` and the scripts before running them, so go's test cache sees an
+edit to them.
+
+**Kept from kitchen-setup, said in the contract:** a failed token renewal makes
+`github-token.sh get` fail, so `gh` and git get no token while the Kitchen's
+endpoint is down, also in the last minutes the old token is valid. Changing it
+is the renewal slice's call.
+
 ## 2026-11-27 — non-interactive `sc incus exec` runs natively, not through the incus CLI (#250)
 
 **Cause, reproduced on this box** (incus 7.6 client and server, HTTPS loopback

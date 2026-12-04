@@ -1,0 +1,376 @@
+#!/usr/bin/env bash
+# The Box's scripts in images/box, in a home made for the test, without Sandcastle, GitHub or T3: the token
+# renewal (curl stands in for the Kitchen, gh for gh), the secrets, the repo's setup, the branch, kitchen-setup.toml,
+# and a whole Launch with every program the Box would run played by a script. Brought over from kitchen-setup's
+# tests/tool.sh, where these checks covered box/.
+set -uo pipefail
+cd "$(dirname "$0")/../.." || exit 1
+unset PROXY_API_KEY GH_TOKEN GH_REFRESH_TOKEN GH_REFRESH_URL GH_TOKEN_EXPIRES_AT GIT_CONFIG_GLOBAL
+# A Mac's own stat and wc are not GNU's. Homebrew's coreutils has those, under their own names, here.
+gnubin=/opt/homebrew/opt/coreutils/libexec/gnubin
+[ ! -d "$gnubin" ] || PATH=$gnubin:$PATH
+bad=0
+check() { # check <name> <expected text> <command...>
+  local name=$1 want=$2 out
+  shift 2
+  out=$("$@" 2>&1)
+  # A substring, not grep -F: grep reads a want of several lines as several wants, any one of which would do.
+  if [[ $out == *"$want"* ]]; then echo "ok   $name"; else echo "FAIL $name"; echo "     ${out//$'\n'/$'\n'     }"; bad=1; fi
+}
+# exact <name> <expected> <command...>: the whole output, without spaces, is <expected>. For counts and exit codes.
+exact() {
+  local name=$1 want=$2 out
+  shift 2
+  out=$("$@" 2>&1)
+  if [ "${out//[[:space:]]/}" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name"; echo "     want $want, got $out"; bad=1; fi
+}
+skip() { echo "skip $1: $2"; }
+
+# kitchen-setup.toml, read by images/box/kitchen.py.
+kt=$(mktemp -d)
+trap 'rm -rf "$kt"' EXIT
+cat > "$kt/kitchen-setup.toml" <<'TOML'
+[features]
+nesting = "required"
+kvm = "optional"
+[setup]
+apt = ["incus"]
+[secrets.CLOUDFLARE_TOKEN]
+description = "DNS:Edit on the test zone"
+required = false
+TOML
+# shellcheck disable=SC2329 # check calls it
+kp() { python3 images/box/kitchen.py "$@"; }
+check "the features of kitchen-setup.toml" "nesting required" kp features "$kt/kitchen-setup.toml"
+check "the secrets of kitchen-setup.toml, a line each" "$(printf 'CLOUDFLARE_TOKEN\toptional\tDNS:Edit on the test zone')" kp secrets "$kt/kitchen-setup.toml"
+check "what box.sh reads of kitchen-setup.toml" "packages=incus" kp box "$kt/kitchen-setup.toml"
+check "a missing kitchen-setup.toml is an empty one" "packages=''" kp box "$kt/nope.toml"
+check "this repository's own kitchen-setup.toml is read" "nesting=required" kp box kitchen-setup.toml
+printf '[features]\nnesting = "yes"\n' > "$kt/bad.toml"
+check "a feature need other than required or optional is refused" 'nesting must be "required" or "optional"' kp features "$kt/bad.toml"
+printf '[setup]\nrun = "scripts/setup.sh"\n' > "$kt/bad.toml"
+check "a setup script in the file is refused for the mise task" "[setup] run is gone: the box runs the repo's mise task setup" kp features "$kt/bad.toml"
+printf '[env]\nfile = ".env.e2e"\n' > "$kt/bad.toml"
+check "an env file in the clone is refused for ~/.kitchen-setup/env" "[env] is gone: the box keeps the secrets in ~/.kitchen-setup/env" kp features "$kt/bad.toml"
+printf '[network]\n' > "$kt/bad.toml"
+check "an unknown table is refused" "kitchen-setup.toml has network" kp features "$kt/bad.toml"
+printf '[secrets.lower]\ndescription = "x"\nrequired = true\n' > "$kt/bad.toml"
+check "a secret that is no variable name is refused" "[secrets] lower is not a variable name" kp secrets "$kt/bad.toml"
+
+exact "the box makes nothing group-writable, for msb: box.sh and its shells set umask 022" "2" grep -c "^umask 022" images/box/box.sh
+check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh
+check "box.sh serve takes a port and a clone" "usage: box.sh serve <port> <clone>" bash images/box/box.sh serve x /nowhere
+
+box=$(mktemp -d)
+trap 'rm -rf "$box" "$kt"' EXIT
+mkdir -p "$box/.kitchen-setup" "$box/stub"
+cp -r images/box "$box/.kitchen-setup/box"
+state=$box/.kitchen-setup
+# The service: answers what $box/answer holds and exits as $box/answer.rc says; keeps what it was sent.
+cat > "$box/stub/curl" <<'SH'
+#!/usr/bin/env bash
+{ echo "$*"; cat; echo; } >> "$HOME/sent"
+cat "$HOME/answer"
+exit "$(cat "$HOME/answer.rc")"
+SH
+# gh: says which token it was given.
+cat > "$box/stub/gh" <<'SH'
+#!/bin/sh
+echo "gh $* with $GH_TOKEN"
+SH
+chmod +x "$box/stub/curl" "$box/stub/gh"
+on_box() { env -u GH_TOKEN HOME="$box" PATH="$state/box/bin:$box/stub:$PATH" "$@"; }
+# shellcheck disable=SC2329 # check calls it
+token() { on_box bash "$state/box/github-token.sh" "$@"; }
+secrets() { printf '%s\n' "$@" | on_box bash "$state/box/box.sh" secrets; }
+answer() { printf '%s' "$2" > "$box/answer"; echo "$1" > "$box/answer.rc"; rm -f "$box/sent"; }
+now=$(date +%s)
+renewed=$'access_token=ghu_NEW\nrefresh_token=ghr_NEW\nexpires_at=4000000000\n'
+
+answer 0 "$renewed"
+secrets PROXY_API_KEY=pk GH_TOKEN=gho_HAND
+check "by hand: the box gets no refresh token" "no" sh -c "test -e $state/github-refresh || echo no"
+check "by hand: the token is the one handed over" "gho_HAND" token get
+check "by hand: gh gets the box's token, not the one its caller started with" "gh api user with gho_HAND" on_box env GH_TOKEN=gho_STALE gh api user
+# mise: names the box's gh only from $HOME, where the box's own config is; mise's shim stops in any other directory.
+mkdir -p "$box/.local/bin" "$box/.local/share/mise/shims"
+cat > "$box/.local/bin/mise" <<'SH'
+#!/bin/sh
+[ "$*" = "which gh" ] && [ "$PWD" = "$HOME" ] && echo "$HOME/stub/gh" && exit 0
+echo "mise ERROR Config files in $PWD/mise.toml are not trusted." >&2; exit 1
+SH
+printf '#!/bin/sh\necho "mise ERROR not trusted" >&2; exit 1\n' > "$box/.local/share/mise/shims/gh"
+chmod +x "$box/.local/bin/mise" "$box/.local/share/mise/shims/gh"
+# A systemd unit's PATH: the system's programs, without the gh and mise of a machine that has them.
+mkdir -p "$box/sys"
+for f in /usr/bin/* /bin/*; do case ${f##*/} in gh | mise) ;; *) ln -sf "$f" "$box/sys/" ;; esac; done
+# shellcheck disable=SC2329 # check calls it
+in_unit() { (cd /tmp && env -u GH_TOKEN HOME="$box" PATH="$1" bash "$state/box/bin/gh" api user); }
+check "under systemd's PATH, with no gh on it, gh is the one mise installed" "gh api user with gho_HAND" in_unit "$box/sys"
+check "mise's shim is passed over: it stops in a directory it does not trust" "gh api user with gho_HAND" in_unit "$box/.local/share/mise/shims:$box/sys"
+rm -rf "$box/.local" "$box/sys"
+check "by hand: nothing is renewed" "no" sh -c "test -e $box/sent || echo no"
+check "by hand: renew says there is no refresh token" "this box has no refresh token" token renew
+
+secrets PROXY_API_KEY=pk GH_TOKEN=ghu_OLD GH_REFRESH_TOKEN=ghr_OLD GH_REFRESH_URL=https://ks.test/refresh "GH_TOKEN_EXPIRES_AT=$((now + 3600))"
+check "the secrets are for the login user only" "600 600" xargs <<<"$(stat -c %a "$state/env" "$state/github-refresh")"
+exact "the refresh token stays out of the env that every shell exports" "0" grep -c GH_REFRESH "$state/env"
+check "a token with an hour left is not renewed" "ghu_OLD" token get
+check "a token with an hour left asks the service nothing" "no" sh -c "test -e $box/sent || echo no"
+
+secrets PROXY_API_KEY=pk GH_TOKEN=ghu_OLD GH_REFRESH_TOKEN=ghr_OLD GH_REFRESH_URL=https://ks.test/refresh "GH_TOKEN_EXPIRES_AT=$((now + 60))"
+answer 22 "GitHub did not renew the token (bad_refresh_token)."
+check "a refused renewal stops with the service's reason" "did not renew the GitHub token: GitHub did not renew the token (bad_refresh_token)" token get
+exact "a refused renewal gives gh no token" "0" grep -c "gh api" <<<"$(on_box gh api user 2>/dev/null)"
+check "a refused renewal leaves the token as it was" "GH_TOKEN=ghu_OLD" cat "$state/env"
+answer 0 "<html>a login page</html>"
+check "an answer that is not a token is refused" "answered something that is not a token" token get
+
+answer 0 "$renewed"
+check "a token about to expire is renewed" "ghu_NEW" token get
+check "the service is sent the refresh token, off the command line" "--data-urlencode refresh_token@- https://ks.test/refresh ghr_OLD" xargs < "$box/sent"
+check "a renewal rewrites the token for new shells" "GH_TOKEN=ghu_NEW" cat "$state/env"
+check "a renewal keeps the proxy key" "PROXY_API_KEY=pk" cat "$state/env"
+check "a renewal keeps GitHub's new refresh token and expiry" "GH_REFRESH_TOKEN=ghr_NEW GH_REFRESH_URL=https://ks.test/refresh GH_TOKEN_EXPIRES_AT=4000000000" xargs < "$state/github-refresh"
+# A renewal that died after its one rename: the record is new, env is not.
+sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghu_OLD/' "$state/env"
+check "a renewal cut short still gives the new token" "ghu_NEW" token get
+check "a renewal cut short is finished by the next call" "GH_TOKEN=ghu_NEW" cat "$state/env"
+# The same for a token no renewal would answer: it is written as a shell word, not pasted into a pattern.
+record=$(grep -v '^GH_TOKEN=' "$state/github-refresh")
+printf 'GH_TOKEN=%q\n%s\n' 'odd&token' "$record" > "$state/github-refresh"
+check "a token with a special character is given whole" "odd&token" token get
+check "a token with a special character is copied whole" "odd&token" on_box bash -c ". $state/env && echo \$GH_TOKEN"
+exact "a token with a special character leaves one GH_TOKEN line" "1" grep -c '^GH_TOKEN=' "$state/env"
+sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghu_NEW/' "$state/github-refresh"
+check "a renewal keeps the files for the login user only" "600 600" xargs <<<"$(stat -c %a "$state/env" "$state/github-refresh")"
+check "gh in a program with the old token gets the new one" "gh pr list with ghu_NEW" on_box env GH_TOKEN=ghu_OLD gh pr list
+answer 0 $'access_token=ghu_HAND\nrefresh_token=ghr_HAND\nexpires_at=4000000001\n'
+check "renew renews a token that is not due" "renewed GH_TOKEN" token renew
+check "renew wrote the new token" "GH_TOKEN=ghu_HAND" cat "$state/env"
+
+# A renewal under way when a launch by hand arrives: the launch waits for it, then its token stands.
+# flock here tells the test that it was asked, so the test knows the launch has reached the lock.
+cat > "$box/stub/flock" <<SH
+#!/bin/sh
+echo asked >> "\$HOME/locks"
+exec $(command -v flock) "\$@"
+SH
+chmod +x "$box/stub/flock"
+cat > "$box/stub/curl" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+touch "$HOME/asked"
+while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+cat "$HOME/answer"
+SH
+answer 0 "$renewed"
+token renew > /dev/null 2>&1 &
+while [ ! -e "$box/asked" ]; do sleep 0.05; done
+secrets PROXY_API_KEY=pk GH_TOKEN=gho_HAND &
+for _ in $(seq 100); do [ "$(wc -l < "$box/locks")" -ge 2 ] && break; sleep 0.05; done
+exact "a launch asks for the renewal's lock" "2" wc -l < "$box/locks"
+exact "a launch writes nothing while a renewal holds the lock" "0" grep -c gho_HAND "$state/env"
+touch "$box/go"
+wait
+check "a launch during a renewal ends with the launch's token" "gho_HAND" token get
+check "a launch by hand takes an earlier refresh token off the box" "no" sh -c "test -e $state/github-refresh || echo no"
+
+# The repo's own setup, with real mise: the task runs with what the box was handed, and its failure is no stop.
+secrets PROXY_API_KEY=pk GH_TOKEN=gho_HAND GIT_MOYN_TOKEN=mirror-token
+mkdir -p "$box/with" "$box/failing" "$box/without"
+# shellcheck disable=SC2016 # the task expands it, on the box
+printf '[tasks.setup]\nrun = "echo setup was handed $GIT_MOYN_TOKEN"\n' > "$box/with/mise.toml"
+printf '[tasks.setup]\nrun = "echo no; exit 3"\n' > "$box/failing/mise.toml"
+printf '[tasks.other]\nrun = "true"\n' > "$box/without/mise.toml"
+# shellcheck disable=SC2329 # check calls it
+setup() { (cd "$box/$1" && on_box env MISE_TRUSTED_CONFIG_PATHS="$box" bash "$state/box/box.sh" setup; echo "rc=$?"); }
+check "a repo's secret is in the env every shell on the box reads" "GIT_MOYN_TOKEN=mirror-token" cat "$state/env"
+if command -v mise >/dev/null; then
+  check "a repo's setup task runs with the secrets the box was handed" "setup was handed mirror-token" setup with
+  check "a failing setup is printed" "!! the repo's mise task setup failed" setup failing
+  check "a failing setup does not stop the box" "rc=0" setup failing
+  check "a repo without a setup task is left alone" "the repo has no mise task setup" setup without
+else
+  skip "the repo's setup task" "no mise on PATH"
+fi
+
+# The branch a box works on, with real git: origin is a bare repo in the test's home.
+# gh here stands in for gh pr: $HOME/fork says whether the pull request is from a fork, its head branch is feature.
+mkdir -p "$box/pr"
+cat > "$box/pr/gh" <<'SH'
+#!/bin/sh
+case "$1 $2" in
+  "pr view") cat "$HOME/fork" ;;
+  "pr checkout") git fetch -q origin feature && git switch -q -c feature --track origin/feature ;;
+esac
+SH
+chmod +x "$box/pr/gh"
+git_env=(GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_CONFIG_GLOBAL=/dev/null)
+in_box() { (cd "$1" && shift && env "${git_env[@]}" HOME="$box" PATH="$state/box/bin:$box/pr:$PATH" "$@"); }
+# shellcheck disable=SC2329 # check calls it
+branch() { in_box "$1" bash "$state/box/box.sh" branch "${@:2}"; }
+git init -q --bare -b main "$box/origin.git"
+in_box "$box" git clone -q origin.git seed 2>/dev/null
+in_box "$box/seed" git commit -q --allow-empty -m first
+in_box "$box/seed" git push -q origin main
+in_box "$box/seed" git switch -q -c feature
+in_box "$box/seed" git commit -q --allow-empty -m feature
+in_box "$box/seed" git push -q origin feature
+in_box "$box" git clone -q origin.git one
+main=$(in_box "$box/seed" git rev-parse main)
+
+check "an issue's box gets a new issues/<n>" "on branch issues/12" branch "$box/one" issues 12
+check "a new issues/<n> starts from the default branch" "$main" in_box "$box/one" git rev-parse HEAD
+check "a second launch keeps the box on issues/<n>" "on branch issues/12" branch "$box/one" issues 12
+in_box "$box/one" git commit -q --allow-empty -m work
+in_box "$box/one" git push -q origin issues/12
+work=$(in_box "$box/one" git rev-parse HEAD)
+in_box "$box" git clone -q origin.git two
+check "issues/<n> on origin is checked out, not made again" "on branch issues/12" branch "$box/two" issues 12
+check "issues/<n> from origin has origin's commits" "$work" in_box "$box/two" git rev-parse HEAD
+in_box "$box/one" git switch -q main
+check "a box back on main is switched to issues/<n>" "on branch issues/12" branch "$box/one" issues 12
+echo false > "$box/fork"
+check "a pull request's box is on its head branch" "on branch feature" branch "$box/two" pull 27
+echo true > "$box/fork"
+check "a pull request from a fork is refused" "pull request #27 is from a fork" branch "$box/one" pull 27
+check "a refused pull request leaves the clone's branch alone" "issues/12" in_box "$box/one" git rev-parse --abbrev-ref HEAD
+check "branch takes only issues or pull" "usage: box.sh branch" branch "$box/one" tree 1
+
+# kitchen on a box: dpkg says the packages are there, sudo is never needed.
+cat > "$box/pr/dpkg-query" <<'SH'
+#!/bin/sh
+for _ in $(seq $(($# - 3))); do echo installed; done
+SH
+chmod +x "$box/pr/dpkg-query"
+kitchen() { in_box "$box/one" bash "$state/box/box.sh" kitchen; }
+cp "$kt/kitchen-setup.toml" "$state/kitchen-setup.toml"
+printf '[secrets.B_TOKEN]\ndescription = "granted"\nrequired = true\n' >> "$state/kitchen-setup.toml"
+echo "B_TOKEN=granted-value" >> "$state/env"
+knote=$(kitchen 2>&1)
+check "kitchen writes no env file into the clone" "no" sh -c "test -e $box/one/.env.e2e || echo no"
+check "the note names the secrets the box has" "Its secrets, in ~/.kitchen-setup/env: B_TOKEN." echo "$knote"
+check "the note names the secrets that are not set" "Not set: CLOUDFLARE_TOKEN." echo "$knote"
+exact "the note holds no value" "0" grep -c granted-value <<<"$knote"
+check "the note names the packages" "Its packages are installed: incus." echo "$knote"
+if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -e /dev/vsock ]; then
+  check "the note names VMs on a box that can run them" "It has security.nesting (required), /dev/kvm and vsock (VMs)." echo "$knote"
+else
+  check "an optional kvm on a box that cannot run VMs goes on" "kitchen-setup.toml marks kvm optional" echo "$knote"
+  sed -i 's/^kvm = "optional"/kvm = "required"/' "$state/kitchen-setup.toml"
+  check "a required kvm stops a box that cannot run VMs" "kitchen-setup.toml requires kvm" kitchen
+fi
+rm "$state/kitchen-setup.toml"
+check "a repo without kitchen-setup.toml gets nothing" "the repo has no kitchen-setup.toml" kitchen
+
+
+# A whole Launch as the Kitchen runs it (images/box/README.md): box.sh secrets, the main form, box.sh pair, in a
+# home made for the test. Every program the Box would run that changes the machine or reaches the network is a
+# script here; git and python3 are real, and node, for the thread's path.
+lb=$(mktemp -d)
+trap 'rm -rf "$box" "$kt" "$lb"' EXIT
+if ! command -v node >/dev/null; then
+  skip "a whole Launch" "no node on PATH, which box.sh reads T3's threads with"
+  exit $bad
+fi
+mkdir -p "$lb/.kitchen-setup" "$lb/stub" "$lb/.local/bin" "$lb/run/systemd"
+cp -r images/box "$lb/.kitchen-setup/box"
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$lb/run/systemd/private"
+stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$lb/stub/$1"; chmod +x "$lb/stub/$1"; }
+# Each stub notes its call in calls; sudo changes nothing.
+# shellcheck disable=SC2016 # the stubs expand them when they run
+{
+  stub sudo 'echo "sudo $*" >> "$HOME/calls"; [ "$1" != tee ] || cat > /dev/null'
+  stub dpkg-query 'for _ in $(seq $(($# - 3))); do echo installed; done'
+  stub getent 'echo "kvm:x:992:"'
+  stub loginctl 'echo no'
+  stub systemctl 'echo "systemctl $*" >> "$HOME/calls"; [ "$2" != -q ] || [ "$3" != is-enabled ]'
+  stub curl 'echo "curl $*" >> "$HOME/calls"'
+  for c in claude codex msb jq make; do stub "$c" 'exit 0'; done
+  stub gh 'case "$1 $2" in
+  "api user") case "$*" in *noreply*) echo "7+tester@users.noreply.github.com" ;; *) echo "Test Er" ;; esac ;;
+  "repo clone") git clone -q "$HOME/origin.git" "$4" ;;
+  *) echo "gh $* with $GH_TOKEN" >> "$HOME/calls" ;;
+esac'
+  stub t3 'echo "t3 $*" >> "$HOME/calls"
+case "$1 $2" in
+  "thread list") if [ "${3:-}" = --json ]; then cat "$HOME/threads" 2>/dev/null || echo "[]"; fi ;;
+  "thread start") echo "[{\"title\": \"#12\", \"link\": \"http://box.test:3773/threads/th-1\"}]" > "$HOME/threads" ;;
+  "pair --ttl") [ -z "${T3_PAIR_FAILS:-}" ] || { echo "Pairing code: CODE"; exit 7; }
+    printf "Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x\n" ;;
+esac'
+}
+cat > "$lb/.local/bin/mise" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "ls --current") [ "$3" = --missing ] || echo "gh 2.106.0" ;;
+  "tasks info") exit 1 ;;
+esac
+exit 0
+SH
+chmod +x "$lb/.local/bin/mise"
+git init -q --bare -b main "$lb/origin.git"
+git -C "$lb" -c init.defaultBranch=main clone -q origin.git seed 2>/dev/null
+git -C "$lb/seed" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
+git -C "$lb/seed" push -q origin main
+rm -rf "$lb/seed"
+on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" "$@"; }
+# shellcheck disable=SC2329 # check calls it
+launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/foo#12, as one stream
+  printf 'PROXY_API_KEY=pk\nGH_TOKEN=gho_LAUNCH\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
+    on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 "$1" 3773 2>&1
+  echo "rc=$?"
+}
+first=$(launch https://proxy.test)
+steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
+check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- project -- thread" echo "$steps"
+check "every step has a closing line" "14 14" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
+check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
+exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
+check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
+check "the clone is on the issue's branch" "issues/12" git -C "$lb/foo" rev-parse --abbrev-ref HEAD
+check "commits carry the launcher's GitHub name" "Test Er" git config -f "$lb/.gitconfig" user.name
+check "git asks box/bin/gh for the token" "!'$lb/.kitchen-setup/box/bin/gh' auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
+check "the proxy goes to Claude Code" "ANTHROPIC_BASE_URL=https://proxy.test" cat "$lb/.kitchen-setup/agent.env"
+check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.codex/config.toml"
+check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.kitchen-setup/box/box.sh serve 3773 $lb/foo" cat "$lb/.config/systemd/user/kitchen-t3.service"
+check "the unit is enabled and starts at boot" "systemctl --user -q enable kitchen-t3.service" cat "$lb/calls"
+# shellcheck disable=SC2016 # the line as ~/.bashrc holds it
+check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
+again=$(launch https://proxy.test)
+check "a second Launch keeps the thread it started" "thread #12 exists" echo "$again"
+check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
+check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
+exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
+none=$(launch -)
+check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
+check "a Launch without a model proxy takes the proxy out of Codex" "no" sh -c "test -e $lb/.codex/config.toml || echo no"
+exact "a Launch without a model proxy leaves agent.env empty" "0" wc -c < "$lb/.kitchen-setup/agent.env"
+check "a Launch without a model proxy still ends well" "rc=0" echo "$none"
+none=$(launch -)
+check "a second Launch without a model proxy is skipped too" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
+repo=$(printf 'GH_TOKEN=gho_LAUNCH\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
+  on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo repo - - 3773 2>&1; echo "rc=$?")
+exact "a Launch for the repo starts no thread" "0" grep -c '^-- thread' <<<"$repo"
+check "a Launch for the repo ends after the project" "rc=0" echo "$repo"
+check "the pairing prints T3's links" "$(printf 'Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x')" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
+check "the pairing is labelled for the Kitchen" 't3 pair --ttl 15m --label Kitchen launch' cat "$lb/calls"
+paired=$(on_lb env T3_PAIR_FAILS=1 bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
+check "a failed pairing says so on a line of its own and exits with T3's code" "$(printf '!! t3 pair failed (exit 7)\nrc=7')" echo "$paired"
+# The contract in images/box/README.md names the same commands the build and the test run.
+send=$(grep -o "'mkdir -p ~/.kitchen-setup && rm -f[^']*'" scripts/box-image.sh)
+check "the README sends the files as the image build does" "sc connect <machine> -- $send" cat images/box/README.md
+order=${steps#-- }
+check "the README lists the steps of the main form in order" "${order// -- /\`, \`}" tr '\n' ' ' < images/box/README.md
+tools=$(rm "$lb/.kitchen-setup/env"; on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "box.sh tools needs no secrets" "rc=0" echo "$tools"
+check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex node t3 msb" echo "$tools"
+rm "$lb/stub/msb"
+tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "a Box without a pinned tool fails the check" "$(printf 'box.sh: missing on this box: msb\nrc=1')" echo "$tools"
+rm "$lb/.kitchen-setup/env" 2>/dev/null
+paired=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
+exact "the pairing needs the secrets of a Launch before it" "rc=1" tail -1 <<<"$paired"
+
+exit $bad
