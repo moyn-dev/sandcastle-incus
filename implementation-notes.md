@@ -7834,3 +7834,15 @@ The Kitchen (PRD #252) starts as `kitchen/`, a `laravel-rust` application. Decis
   make. A nonce in the instance config would tell them apart, but adds a key to every machine. The split costs
   one more API round trip and changes nothing a user sees on success. `kvm` stays required, as kitchen-setup
   has it: a Box that asked for KVM and silently lacks it is worse than a clear failure.
+- **The split and the cleanup apply only to creates with host access.** The first version of the fix above split
+  every create and cleaned up every failed first start. A second review found that this changes `sc create`
+  without the new flags, which the issue rules out ("without the new flags every command behaves as before")
+  and `CLAUDE.md` forbids (features are additive). Two things changed. A failed first start deleted a machine the
+  user could previously inspect. A client that died between the two calls left a stopped machine, where the
+  single call let the server finish the start on its own. Now the split runs only when `--nesting`, `--kvm` or
+  `--vsock` is given (`MachineHostAccess.Any()`); a plain create is the single `Start: true` call it was on
+  `kitchen/design`, with the same request and the same error handling. The flags are new, so their creates have no earlier behaviour to keep, and
+  `--kvm` is the case that needs the cleanup. The removal message was also made true in two edge cases. A start
+  can report failure while the instance runs; Incus then refuses the delete, so the message names the machine
+  for `sc rm` and no longer calls it stopped. A scratch volume made by a concurrent create, not this one, is kept,
+  so the message names it as kept instead of saying nothing was left behind.

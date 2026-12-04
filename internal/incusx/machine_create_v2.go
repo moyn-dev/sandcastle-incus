@@ -291,12 +291,15 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 		}
 		return rollbackMachineScratchVolume(project, request.Name, *newScratch, err)
 	}
-	// Create and start are two calls, as in `incus launch`: a create that
-	// succeeded is what proves the instance is this call's own, so a failed
-	// first start may delete it and nothing else.
+	// With host access, create and start are two calls, as in `incus launch`:
+	// a create that succeeded proves the instance is this call's own, so a
+	// failed first start may delete it. Without host access the create starts
+	// the machine itself, as it always has.
+	splitStart := request.HostAccess.Any()
 	op, err := project.CreateInstance(api.InstancesPost{
 		Name:   request.Name,
 		Type:   instanceType,
+		Start:  !splitStart,
 		Source: imageInstanceSource(request.Image),
 		InstancePut: api.InstancePut{
 			Profiles: v2MachineProfiles(request.HomeShare),
@@ -307,11 +310,13 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 	if err != nil {
 		return CreateMachineV2Result{}, rollbackNewScratch(fmt.Errorf("create machine %s: %w", request.Name, err))
 	}
-	if err := op.Wait(); err != nil {
+	if err := op.Wait(); err != nil && !isAlreadyRunning(err) {
 		return CreateMachineV2Result{}, rollbackNewScratch(fmt.Errorf("wait for machine %s: %w", request.Name, err))
 	}
-	if err := startNewMachine(project, request.Name); err != nil {
-		return CreateMachineV2Result{}, removeUnstartedMachine(project, request.Name, newScratch, err)
+	if splitStart {
+		if err := startNewMachine(project, request.Name); err != nil {
+			return CreateMachineV2Result{}, removeUnstartedMachine(project, request.Name, result.ScratchVolume, newScratch, err)
+		}
 	}
 	result.PrivateIP, result.PrivateCIDR = waitForV2InstanceIPv4(ctx, project, request.Name, v2MachineIPTimeout(request.VM), nil)
 	return result, nil
@@ -332,20 +337,27 @@ func startNewMachine(project TenantResourceServer, name string) error {
 // after this create call made it, and the scratch volume the call made for
 // it, so a retry does not meet "machine already exists". A required device
 // the host lacks (--kvm without /dev/kvm) fails exactly this way.
-func removeUnstartedMachine(project TenantResourceServer, name string, newScratch *tenant.MachineScratch, cause error) error {
+// scratchVolume names the attached volume; newScratch is set only when this
+// call made it.
+func removeUnstartedMachine(project TenantResourceServer, name, scratchVolume string, newScratch *tenant.MachineScratch, cause error) error {
 	op, err := project.DeleteInstance(name)
 	if err == nil {
 		err = op.Wait()
 	}
 	if err := ignoreNotFound(err); err != nil {
-		return fmt.Errorf("%w\nThe stopped machine %s could not be removed (%v); delete it with sc rm before you retry.", cause, name, err)
+		return fmt.Errorf("%w\nThe machine %s could not be removed (%v); check it with sc ls and delete it with sc rm before you retry.", cause, name, err)
 	}
-	if newScratch != nil {
+	switch {
+	case newScratch != nil:
 		if err := deleteMachineScratchVolume(project, newScratch.Pool, newScratch.VolumeName()); err != nil {
 			return fmt.Errorf("%w\nThe machine %s was removed, its scratch volume %s was not (%v).", cause, name, newScratch.VolumeName(), err)
 		}
+		return fmt.Errorf("%w\nThe machine %s did not start and was removed, with the scratch volume %s this create made.", cause, name, scratchVolume)
+	case scratchVolume != "":
+		return fmt.Errorf("%w\nThe machine %s did not start and was removed. Its scratch volume %s was not made by this create and was kept.", cause, name, scratchVolume)
+	default:
+		return fmt.Errorf("%w\nThe machine %s did not start and was removed; nothing was left behind.", cause, name)
 	}
-	return fmt.Errorf("%w\nThe machine %s did not start and was removed again; nothing was left behind.", cause, name)
 }
 
 // EnsureMachineV2Result reports what EnsureMachineV2 had to do to make the

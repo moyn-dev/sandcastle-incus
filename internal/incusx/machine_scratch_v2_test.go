@@ -50,6 +50,9 @@ type fakeScratchResource struct {
 	poolVolumeDefaults map[string]string
 
 	createInstanceErr error
+	// createWaitErr fails the create operation after the instance exists, as
+	// Incus does when the start of a create with Start: true fails.
+	createWaitErr     error
 	startInstanceErr  error
 	deleteInstanceErr error
 	getVolumeErr      error
@@ -61,6 +64,7 @@ type fakeScratchResource struct {
 	deletedVolumes   []string
 	deletedInstances []string
 	updatedInstances []string
+	startedInstances []string
 }
 
 func newFakeScratchResource(pool string) *fakeScratchResource {
@@ -107,6 +111,10 @@ func (r *fakeScratchResource) CreateInstance(post api.InstancesPost) (incus.Oper
 		status = api.Running
 	}
 	r.instances[post.Name] = &api.Instance{Name: post.Name, Type: string(post.Type), StatusCode: status, InstancePut: post.InstancePut}
+	if r.createWaitErr != nil {
+		r.instances[post.Name].StatusCode = api.Stopped
+		return failedOperation{fakeOperation{}, r.createWaitErr}, nil
+	}
 	return fakeOperation{}, nil
 }
 
@@ -118,6 +126,7 @@ func (r *fakeScratchResource) UpdateInstance(name string, put api.InstancePut, _
 
 func (r *fakeScratchResource) UpdateInstanceState(name string, put api.InstanceStatePut, _ string) (incus.Operation, error) {
 	if put.Action == "start" {
+		r.startedInstances = append(r.startedInstances, name)
 		if r.startInstanceErr != nil {
 			return nil, r.startInstanceErr
 		}
