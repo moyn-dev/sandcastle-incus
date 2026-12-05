@@ -44,6 +44,19 @@ func isIssueNumber(arg string) bool {
 // launch. Tests shorten it.
 var kitchenPollInterval = 2 * time.Second
 
+// kitchenRetryBackoff is the first wait after a request the Kitchen failed
+// to answer. Each further wait doubles, up to eight times this. Tests shorten it.
+var kitchenRetryBackoff = time.Second
+
+// kitchenPollPatience is how long sc keeps asking about a launch or a sign-in
+// that is under way while the Kitchen fails to answer: long enough for a
+// Kitchen that restarts on an update, or stalls for seconds under load.
+var kitchenPollPatience = 2 * time.Minute
+
+// kitchenLaunchPatience is the same for the launch request, where nothing is
+// under way yet that would be lost by stopping.
+var kitchenLaunchPatience = 30 * time.Second
+
 // gitOriginURL is the remote of the clone sc runs in. Tests replace it.
 var gitOriginURL = func(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "git", "config", "--get", "remote.origin.url").Output()
@@ -241,7 +254,11 @@ func (c kitchenClient) do(ctx context.Context, method, path, token string, body 
 		return 0, fmt.Errorf("reach the Kitchen at %s: %w", c.base, err)
 	}
 	defer response.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		// An answer cut off on the way is no answer.
+		return 0, fmt.Errorf("read the Kitchen's answer from %s: %w", c.base, err)
+	}
 	if response.StatusCode >= 400 {
 		var answer struct {
 			Error   string `json:"error"`
@@ -259,6 +276,36 @@ func (c kitchenClient) do(ctx context.Context, method, path, token string, body 
 	return response.StatusCode, nil
 }
 
+// patiently is do for a request that does no harm when it is sent again. A
+// request the Kitchen failed to answer (no answer at all, or a 5xx) is sent
+// again, after a wait that doubles from kitchenRetryBackoff to eight times
+// that, until the Kitchen answers or has failed for patience, counted from the
+// first failed request to the start of the last one. Any other answer, a 401,
+// 403 or 404 among them, is returned at once.
+func (c kitchenClient) patiently(ctx context.Context, patience time.Duration, method, path, token string, body any, into any) (int, error) {
+	var failing time.Time
+	wait := kitchenRetryBackoff
+	for {
+		asked := time.Now()
+		status, err := c.do(ctx, method, path, token, body, into)
+		if err == nil || ctx.Err() != nil || (status != 0 && status < 500) {
+			return status, err
+		}
+		if failing.IsZero() {
+			failing = asked
+			fmt.Fprintf(c.stderr, "The Kitchen failed a request (%v). Asking again for up to %s.\n", err, patience)
+		}
+		left := patience - time.Since(failing)
+		if left <= 0 {
+			return status, fmt.Errorf("the Kitchen kept failing for %s: %w", patience, err)
+		}
+		if sleepContext(ctx, min(wait, left)) != nil {
+			return status, ctx.Err()
+		}
+		wait = min(wait*2, 8*kitchenRetryBackoff)
+	}
+}
+
 // launch asks the Kitchen for the Box of a target, signing in first when sc
 // holds no token, and again when the Kitchen needs a fresh GitHub grant.
 func (c kitchenClient) launch(ctx context.Context, target string) (kitchenBox, error) {
@@ -271,7 +318,10 @@ func (c kitchenClient) launch(ctx context.Context, target string) (kitchenBox, e
 			}
 		}
 		var box kitchenBox
-		status, err := c.do(ctx, http.MethodPost, "/api/cli/launches", token, map[string]string{"target": target}, &box)
+		// Safe to repeat: the Kitchen answers a second request for a target
+		// with the launch that is under way or the Box that is ready, and a
+		// grant launches one Box.
+		status, err := c.patiently(ctx, kitchenLaunchPatience, http.MethodPost, "/api/cli/launches", token, map[string]string{"target": target}, &box)
 		switch {
 		case status == http.StatusUnauthorized:
 			_ = os.Remove(c.store)
@@ -331,7 +381,11 @@ func (c kitchenClient) signIn(ctx context.Context, renew string) (string, error)
 			Login string `json:"login"`
 			Token string `json:"token"`
 		}
-		status, err := c.do(ctx, http.MethodPost, "/api/cli/sign-ins/poll", "", map[string]string{"secret": start.Secret}, &answer)
+		// Repeating does no harm, and helps while the sign-in is pending. An
+		// approved answer that was lost is not recovered: the Kitchen hands
+		// the token out once, so the next poll is a 404 and the sign-in ends
+		// as expired, as it did before sc repeated anything.
+		status, err := c.patiently(ctx, kitchenPollPatience, http.MethodPost, "/api/cli/sign-ins/poll", "", map[string]string{"secret": start.Secret}, &answer)
 		if status == http.StatusTooManyRequests {
 			interval *= 2
 			continue
@@ -384,7 +438,10 @@ func (c kitchenClient) follow(ctx context.Context, token string, box kitchenBox)
 	for {
 		var job kitchenJob
 		path := fmt.Sprintf("/api/cli/jobs/%d?after=%d", box.Job, after)
-		if _, err := c.do(ctx, http.MethodGet, path, token, nil, &job); err != nil {
+		if status, err := c.patiently(ctx, kitchenPollPatience, http.MethodGet, path, token, nil, &job); err != nil {
+			if ctx.Err() == nil && (status == 0 || status >= 500) {
+				return fmt.Errorf("%w. The launch of Box %s may still be running: run the command again to follow it, or see %s/jobs/%d", err, box.Machine, c.base, box.Job)
+			}
 			return err
 		}
 		names := map[int]string{}

@@ -3,6 +3,9 @@ package incusx
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -957,5 +960,32 @@ func TestKitchenEnvironmentCarriesTheBrainSummaries(t *testing.T) {
 		if !strings.Contains(on, want+"\n") {
 			t.Errorf("the environment file lacks %s:\n%s", want, on)
 		}
+	}
+}
+
+func TestShellRetryingRunsUntilTheCommandSucceedsAndGivesUpAfterItsTries(t *testing.T) {
+	count := filepath.Join(t.TempDir(), "count")
+	// Fails until it has run three times.
+	command := fmt.Sprintf(`{ echo x >>%s; [ "$(wc -l <%s)" -ge 3 ]; }`, count, count)
+	runs := func() int {
+		data, _ := os.ReadFile(count)
+		return strings.Count(string(data), "x")
+	}
+
+	if out, err := exec.Command("sh", "-c", shellRetrying(command, 5, 0)).CombinedOutput(); err != nil {
+		t.Fatalf("a command that works on its third run failed: %v\n%s", err, out)
+	}
+	if runs() != 3 {
+		t.Fatalf("ran %d times, want 3", runs())
+	}
+
+	if err := os.Remove(count); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("sh", "-c", shellRetrying(command, 2, 0)).Run(); err == nil || runs() != 2 {
+		t.Fatalf("two tries of a command that needs three: err = %v after %d runs", err, runs())
+	}
+	if !strings.Contains(kitchenMigrateScript(), "migrate --force") || !strings.Contains(kitchenMigrateScript(), "until ") {
+		t.Fatalf("the migrate script is not retried: %s", kitchenMigrateScript())
 	}
 }

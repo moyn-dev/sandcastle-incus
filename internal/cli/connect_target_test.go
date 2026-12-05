@@ -107,10 +107,27 @@ type fakeKitchen struct {
 	// revokeOnSignIn revokes this token when a sign-in starts with it, so the
 	// Kitchen treats the sign-in as a new one.
 	revokeOnSignIn string
+	// faults are answered first, in order, per route ("launch", "job",
+	// "sign-in-poll"): a status, or 0 to drop the connection without an answer.
+	faults   map[string][]int
+	requests map[string]int
+}
+
+// faultRoute names the routes a test can make fail.
+func faultRoute(r *http.Request) string {
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/api/cli/launches":
+		return "launch"
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/cli/jobs/"):
+		return "job"
+	case r.Method == http.MethodPost && r.URL.Path == "/api/cli/sign-ins/poll":
+		return "sign-in-poll"
+	}
+	return ""
 }
 
 func newFakeKitchen(t *testing.T) *fakeKitchen {
-	k := &fakeKitchen{boxPath: "/sc2/moyn-dev/boxes/alice-kitchen-12", approve: true, tokens: map[string]bool{}, grants: map[string]bool{}, boxes: map[string]bool{}, pending: map[string]string{}, approved: map[string]bool{}}
+	k := &fakeKitchen{boxPath: "/sc2/moyn-dev/boxes/alice-kitchen-12", approve: true, tokens: map[string]bool{}, grants: map[string]bool{}, boxes: map[string]bool{}, pending: map[string]string{}, approved: map[string]bool{}, faults: map[string][]int{}, requests: map[string]int{}}
 	k.server = httptest.NewServer(http.HandlerFunc(k.serve))
 	t.Cleanup(k.server.Close)
 	return k
@@ -127,6 +144,20 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(body)
+	}
+	route := faultRoute(r)
+	k.requests[route]++
+	if pending := k.faults[route]; len(pending) > 0 {
+		k.faults[route] = pending[1:]
+		if pending[0] == 0 {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		// What the framework answers when a handler fails or times out.
+		answer(pending[0], map[string]string{"message": http.StatusText(pending[0])})
+		return
 	}
 	var body map[string]string
 	_ = json.NewDecoder(r.Body).Decode(&body)
@@ -251,9 +282,11 @@ type connectTargetRun struct {
 func newConnectTargetRun(t *testing.T, kitchen *authapp.KitchenAddress) *connectTargetRun {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	previous := kitchenPollInterval
-	kitchenPollInterval = time.Millisecond
-	t.Cleanup(func() { kitchenPollInterval = previous })
+	interval, backoff, poll, launch := kitchenPollInterval, kitchenRetryBackoff, kitchenPollPatience, kitchenLaunchPatience
+	kitchenPollInterval, kitchenRetryBackoff = time.Millisecond, time.Millisecond
+	t.Cleanup(func() {
+		kitchenPollInterval, kitchenRetryBackoff, kitchenPollPatience, kitchenLaunchPatience = interval, backoff, poll, launch
+	})
 	run := &connectTargetRun{tenants: &fakeKitchenTenants{kitchen: kitchen}, stderr: &bytes.Buffer{}}
 	run.config = commandConfig{adminConfig: testAdminConfig(), authTenants: run.tenants, stdout: &bytes.Buffer{}, stderr: run.stderr}
 	run.config.openBrowser = func(url string) { run.opened = append(run.opened, url) }
@@ -496,5 +529,174 @@ func TestConnectTargetWaitsOutAThrottledPoll(t *testing.T) {
 	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
 	if err := run.connect("moyn-dev/kitchen#12"); err != nil {
 		t.Fatalf("a 429 on the poll ended the sign-in: %v", err)
+	}
+}
+
+func TestConnectTargetRidesOutAKitchenThatFailsWhileTheJobIsFollowed(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	// A 500, a dropped connection and the framework's 503 for a request that
+	// ran out of time, before the first poll and again in the middle.
+	kitchen.faults["job"] = []int{500, 0, 503}
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+
+	if err := run.connect("moyn-dev/kitchen#12"); err != nil {
+		t.Fatalf("a Kitchen that failed three polls ended a launch that went well: %v\n%s", err, run.stderr)
+	}
+	if len(run.connected) != 1 {
+		t.Fatalf("connected to %v", run.connected)
+	}
+	out := run.stderr.String()
+	for _, want := range []string{"created alice-kitchen-12", "on branch issues/12", "Box alice-kitchen-12 is ready."} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("progress lacks %q:\n%s", want, out)
+		}
+	}
+	if got := strings.Count(out, "The Kitchen failed a request"); got != 1 {
+		t.Fatalf("one outage is said once, not %d times:\n%s", got, out)
+	}
+	if strings.Join(kitchen.jobAfters, ",") != "0,3,4" {
+		t.Fatalf("job polls asked after %v; a repeated poll must not skip or repeat lines", kitchen.jobAfters)
+	}
+	if len(kitchen.launches) != 1 {
+		t.Fatalf("the launch was asked for %d times", len(kitchen.launches))
+	}
+}
+
+func TestConnectTargetRidesOutAFailureInTheMiddleOfTheLog(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+	if err := run.connect("moyn-dev/kitchen#12"); err != nil {
+		t.Fatal(err)
+	}
+	// A second target on the same fake: its first poll works, the next fail.
+	kitchen.mu.Lock()
+	kitchen.jobPolls, kitchen.jobAfters = 0, nil
+	kitchen.mu.Unlock()
+	polled := 0
+	kitchen.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		kitchen.mu.Lock()
+		if faultRoute(r) == "job" {
+			polled++
+		}
+		fail := faultRoute(r) == "job" && (polled == 2 || polled == 3)
+		kitchen.mu.Unlock()
+		if fail {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		kitchen.serve(w, r)
+	})
+	run.stderr.Reset()
+	if err := run.connect("moyn-dev/kitchen#13"); err != nil {
+		t.Fatalf("two failed polls in the middle ended the launch: %v\n%s", err, run.stderr)
+	}
+	if strings.Join(kitchen.jobAfters, ",") != "0,3,4" {
+		t.Fatalf("job polls asked after %v", kitchen.jobAfters)
+	}
+}
+
+func TestConnectTargetStopsAtOnceWhenTheKitchenRefusesTheJob(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		kitchen := newFakeKitchen(t)
+		kitchen.faults["job"] = []int{status}
+		run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+		err := run.connect("moyn-dev/kitchen#12")
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the Kitchen answered %d", status)) {
+			t.Fatalf("%d: err = %v", status, err)
+		}
+		if kitchen.requests["job"] != 1 || len(run.connected) != 0 {
+			t.Fatalf("%d: asked %d times, connected %v", status, kitchen.requests["job"], run.connected)
+		}
+	}
+
+	// A token revoked while the job is followed is a 401.
+	kitchen := newFakeKitchen(t)
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+	kitchen.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if faultRoute(r) == "job" {
+			kitchen.mu.Lock()
+			kitchen.tokens = map[string]bool{}
+			kitchen.mu.Unlock()
+		}
+		kitchen.serve(w, r)
+	})
+	err := run.connect("moyn-dev/kitchen#12")
+	if err == nil || !strings.Contains(err.Error(), "the Kitchen answered 401") || kitchen.requests["job"] != 1 {
+		t.Fatalf("401: err = %v after %d polls", err, kitchen.requests["job"])
+	}
+}
+
+func TestConnectTargetStopsAtOnceWhenTheJobFailedAfterAnOutage(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.failJob = true
+	kitchen.faults["job"] = []int{500, 0}
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+	err := run.connect("moyn-dev/kitchen#12")
+	if err == nil || !strings.Contains(err.Error(), "the checkout failed") {
+		t.Fatalf("err = %v", err)
+	}
+	// Two failed polls, then one per answer of the fake's failed job.
+	if kitchen.requests["job"] != 2+4 {
+		t.Fatalf("a failed job was asked about %d times", kitchen.requests["job"])
+	}
+}
+
+func TestConnectTargetGivesUpOnAKitchenThatStaysDownAndSaysWhereTheJobIs(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+	kitchenPollPatience = 30 * time.Millisecond
+	faults := make([]int, 10000)
+	for i := range faults {
+		faults[i] = 500
+	}
+	kitchen.faults["job"] = faults
+
+	started := time.Now()
+	err := run.connect("moyn-dev/kitchen#12")
+	if err == nil {
+		t.Fatal("connected although the Kitchen never answered about the job")
+	}
+	for _, want := range []string{"the Kitchen answered 500", "may still be running", kitchen.server.URL + "/jobs/7"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("message lacks %q: %v", want, err)
+		}
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("gave up after %s, not after the patience of %s", elapsed, kitchenPollPatience)
+	}
+	if kitchen.requests["job"] < 3 || len(run.connected) != 0 {
+		t.Fatalf("asked %d times, connected %v", kitchen.requests["job"], run.connected)
+	}
+}
+
+func TestConnectTargetRepeatsALaunchRequestTheKitchenFailedToAnswer(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.faults["launch"] = []int{500, 0}
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+	if err := run.connect("moyn-dev/kitchen#12"); err != nil {
+		t.Fatalf("a launch request the Kitchen failed twice ended the command: %v\n%s", err, run.stderr)
+	}
+	if kitchen.requests["launch"] != 3 || len(kitchen.launches) != 1 || len(kitchen.signIns) != 1 {
+		t.Fatalf("requests=%d launches=%v signIns=%v", kitchen.requests["launch"], kitchen.launches, kitchen.signIns)
+	}
+
+	// A refusal is an answer: it is not asked again.
+	refusing := newFakeKitchen(t)
+	refusing.faults["launch"] = []int{http.StatusUnprocessableEntity}
+	run = newConnectTargetRun(t, &authapp.KitchenAddress{URL: refusing.server.URL, Member: true})
+	if err := run.connect("moyn-dev/kitchen#12"); err == nil || refusing.requests["launch"] != 1 {
+		t.Fatalf("err = %v after %d requests", err, refusing.requests["launch"])
+	}
+}
+
+func TestConnectTargetRidesOutAFailedSignInPoll(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.faults["sign-in-poll"] = []int{500, 0}
+	run := newConnectTargetRun(t, &authapp.KitchenAddress{URL: kitchen.server.URL, Member: true})
+	if err := run.connect("moyn-dev/kitchen#12"); err != nil {
+		t.Fatalf("a failed sign-in poll ended the sign-in: %v\n%s", err, run.stderr)
+	}
+	if kitchen.minted != 1 || len(kitchen.signIns) != 1 {
+		t.Fatalf("minted=%d signIns=%v", kitchen.minted, kitchen.signIns)
 	}
 }

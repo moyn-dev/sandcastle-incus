@@ -1,7 +1,11 @@
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use app::models::{BoxRecord, Job, JobKind, JobState, User};
+use app::models::{BoxRecord, CliToken, Job, JobKind, JobState, User};
 use laravel::cache;
+use laravel::db;
+use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use laravel::db::sqlx::{self, ConnectOptions};
 use laravel::http::client;
 use laravel::model::create;
 use laravel::process::{self, Invocation, ProcessFake};
@@ -707,4 +711,128 @@ async fn a_grant_github_no_longer_accepts_sends_sc_to_sign_in_again(app: Applica
         .filter(|request| request.url().contains("/repos/"))
         .count();
     assert_eq!(asked, 1, "the refused grant is not tried again");
+}
+
+/// An application whose database commits, with a short busy timeout so that a test which waits
+/// for the write lock takes a moment and not seconds.
+fn committing_app() -> Application {
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    let file = std::env::temp_dir().join(format!(
+        "kitchen-test-{}-{}.sqlite",
+        std::process::id(),
+        NUMBER.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    app::testing::committing(&format!("sqlite://{}?mode=rwc&busy_timeout=300", file.display()))
+        .with_envs([
+            ("APP_URL", KITCHEN),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+        ])
+        .create()
+}
+
+/// The test's database file, removed when the test ends, however it ends.
+struct OwnDatabase(String);
+
+impl OwnDatabase {
+    async fn of_this_test() -> laravel::Result<Self> {
+        Ok(Self(
+            db::query!("select file from pragma_database_list where name = 'main'")
+                .scalar::<String>()
+                .await?
+                .expect("the test database is a file"),
+        ))
+    }
+}
+
+impl Drop for OwnDatabase {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0));
+        }
+    }
+}
+
+/// What the queue worker is to the server while it writes: another connection to the same
+/// database, inside a write transaction. The lock is held until the connection is dropped.
+async fn write_lock(database: &OwnDatabase) -> laravel::Result<SqliteConnection> {
+    let mut writer = SqliteConnectOptions::new().filename(&database.0).connect().await?;
+    sqlx::query("begin immediate").execute(&mut writer).await?;
+
+    Ok(writer)
+}
+
+async fn last_used(token: &str) -> laravel::Result<Option<laravel::time::Timestamp>> {
+    let hash: String = Sha256::digest(token).iter().map(|byte| format!("{byte:02x}")).collect();
+    let token = CliToken::first_where(CliToken::token_hash.eq(hash)).await?;
+
+    Ok(token.expect("the token").last_used_at)
+}
+
+#[laravel::test(app = committing_app)]
+async fn following_a_job_needs_no_write_while_another_connection_holds_the_write_lock(
+    app: Application,
+) -> laravel::Result<()> {
+    let database = OwnDatabase::of_this_test().await?;
+    app.command("migrate --force").await.assert_successful();
+    let token = cli_token(&app, "bob").await;
+    busy(JobKind::Launch, &bob().await?, "bob-kitchen-7", "kitchen").await?;
+    let job = Job::first_where(Job::machine.eq("bob-kitchen-7"))
+        .await?
+        .expect("the job");
+    let follow = || {
+        app.get(format!("/api/cli/jobs/{}", job.id))
+            .token(&token)
+            .header("accept", "application/json")
+    };
+    follow().await.assert_ok();
+    let used = last_used(&token).await?.expect("the first request stamps the token");
+
+    app.travel(30.seconds());
+    let writer = write_lock(&database).await?;
+    for _ in 0..3 {
+        follow()
+            .await
+            .assert_ok()
+            .assert_json(json!({ "state": JobState::Running }));
+    }
+    drop(writer);
+    assert_eq!(
+        last_used(&token).await?,
+        Some(used),
+        "a poll within the minute stamps nothing"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = committing_app)]
+async fn a_stamp_that_cannot_be_written_does_not_fail_the_request(app: Application) -> laravel::Result<()> {
+    let database = OwnDatabase::of_this_test().await?;
+    app.command("migrate --force").await.assert_successful();
+    let token = cli_token(&app, "bob").await;
+    let follow = || {
+        app.get("/api/cli/jobs/0")
+            .token(&token)
+            .header("accept", "application/json")
+    };
+    follow().await.assert_not_found();
+    let used = last_used(&token).await?.expect("the first request stamps the token");
+
+    app.travel(2.minutes());
+    let writer = write_lock(&database).await?;
+    follow().await.assert_not_found();
+    drop(writer);
+    assert_eq!(last_used(&token).await?, Some(used), "the stamp was not written");
+
+    follow().await.assert_not_found();
+    assert!(
+        last_used(&token).await? > Some(used),
+        "the next request stamps the token"
+    );
+
+    Ok(())
 }

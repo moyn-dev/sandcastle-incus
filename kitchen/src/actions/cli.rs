@@ -31,6 +31,9 @@ const COLLECT_MINUTES: i64 = 2;
 /// A token nobody used for this long is refused and deleted.
 const UNUSED_DAYS: i64 = 30;
 
+/// How often a token's use is written down, at most.
+const NOTED_EVERY_SECONDS: i64 = 60;
+
 /// Letters nobody reads as another letter or a digit.
 const CODE_LETTERS: &str = "BCDFGHJKLMNPQRSTVWXZ";
 
@@ -216,6 +219,28 @@ pub async fn presented(request: &Request) -> laravel::Result<Option<CliToken>> {
     }
 
     Ok(Some(token))
+}
+
+/// Notes that the token was used, at most once in `NOTED_EVERY_SECONDS`. `sc` follows a job with
+/// a request every second or two, and a write on each of them made every such read wait for
+/// SQLite's one write lock, and fail when the queue worker kept it. The note only feeds the
+/// `UNUSED_DAYS` of `presented`, so one that cannot be written is logged and the request goes on.
+pub async fn used(mut token: CliToken) {
+    let now = Timestamp::from(laravel::now());
+    if token
+        .last_used_at
+        .is_some_and(|noted| now < noted + NOTED_EVERY_SECONDS.seconds())
+    {
+        return;
+    }
+
+    let noted = update!(token {
+        last_used_at: laravel::now(),
+    })
+    .await;
+    if let Err(error) = noted {
+        tracing::warn!(token = token.id, %error, "a CLI token's last use was not noted");
+    }
 }
 
 /// Ends a token, its grant and a renewal of it that is under way, with the renewal's grant.

@@ -587,8 +587,21 @@ func kitchenAppKeyScript(hostname string) string {
 // the same environment files, the same way, as the web server will.
 // `kitchen migrate --force` applies only what is missing, so every deploy
 // runs it.
+//
+// It is tried up to five times, two seconds apart. The Kitchen opens its
+// SQLite database in write-ahead-log mode, and the first process to open a
+// database that is not in that mode yet switches it. SQLite refuses the switch
+// with "database is locked", without waiting, while another process is inside
+// a transaction, and on an update the old web server and queue worker still
+// run. Their transactions take milliseconds, so the next try gets through.
 func kitchenMigrateScript() string {
-	return kitchenCommandScript("migrate --force")
+	return shellRetrying(kitchenCommandScript("migrate --force"), 5, 2)
+}
+
+// shellRetrying is a shell script that runs command until it succeeds, at
+// most tries times, pause seconds apart, and fails with the last failure.
+func shellRetrying(command string, tries, pause int) string {
+	return fmt.Sprintf("n=1; until %s; do [ \"$n\" -lt %d ] || exit 1; n=$((n+1)); sleep %d; done", command, tries, pause)
 }
 
 func kitchenCommandScript(command string) string {
