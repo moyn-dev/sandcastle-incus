@@ -8557,3 +8557,35 @@ a Box stopped answering it for 16 seconds at a time.
   processes and keep running. It does nothing when sshd is stopped. Not observed on a real Box yet.
 - **The image fails its own check.** The step `check` fails when `sshd -T` fails, or when sshd has penalties and
   its effective `PerSourcePenaltyExemptList` is not the list. An sshd without penalties passes.
+
+## 2026-12-05: A Box's sshd drops only the `noauth` penalty, not every penalty for private addresses (#298)
+
+Replaces the choice of mechanism in the entry above. A review of that change found the exempt list wider than the
+defect: it dropped every penalty (`crash`, `authfail`, `invaliduser`, `grace-exceeded`) for all private ranges and
+the whole tailnet, when the Kitchen's connects earn only `noauth`.
+
+- **`PerSourcePenalties noauth:0` in the same drop-in.** The entry above left this out because the manual does
+  not say that a zero turns the penalty off. It was then observed, on OpenSSH 10.6p2 run as a user on
+  127.0.0.1 with three host keys and `LogLevel DEBUG3`. With the default penalties, `ssh-keyscan` got keys three
+  times (18 connections, six per scan with that version's key types) and nothing on the next seven; sshd logged
+  `penalty: connections without attempting authentication` for each and no other class. With `noauth:0`, ten of
+  ten scans got keys over 60 connections, and the log has no penalty line. `sshd -T` shows `noauth:0.000000` and
+  the other penalties at their defaults. sshd_config(5) names `ssh-keyscan` under `noauth`. Loopback is not
+  exempt by default, so the observation is not masked. `grace-exceeded` does not apply: the scan disconnects
+  after the key exchange, long before `LoginGraceTime`.
+- **Alternatives.** The exempt list as it was: too wide, see above. The exempt list narrowed to the tenant's
+  subnet: `box.sh tools` also builds the image, which does not know the tenant, a Launch would have to find the
+  subnet and the tailnet range the Kitchen comes from, and it would still drop every penalty for the addresses
+  an attacker inside the tenant has. `noauth:0` is one fixed line and needs no address.
+- **What it gives up.** A source that only opens and closes connections is no longer slowed, from any address.
+  `MaxStartups` still limits unauthenticated connections, and a Box is reachable from the tenant's network only.
+- **Penalties merge per keyword.** Observed: sshd keeps the first value it reads for each penalty, so an earlier
+  drop-in with `noauth:5` wins and the step `check` fails the image; an earlier `authfail:9` stays beside the
+  step's `noauth:0`. `PerSourcePenalties no` anywhere before counts as satisfied: there is no penalty to drop.
+- **A broken configuration is reported as that.** The step runs `sshd -t` before `sshd -t -o`, so an sshd that
+  already refuses its configuration no longer reads as "refuses the option". Both cases close `skipped`.
+- **Existing Boxes converge.** The file name is the same and the step writes the whole file, so a Launch onto a
+  Box with the exempt list replaces it and reloads sshd. The step is `already` by `sshd -T`, so a Box whose
+  drop-in holds the old line is not `already`.
+- **Not observed yet:** the step on a real Box (Ubuntu 26.04, OpenSSH 10.2), including the format of its
+  `sshd -T` line, which the check matches as `noauth:0` with optional zeros after a point.
