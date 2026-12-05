@@ -1,0 +1,179 @@
+import { Form, Link } from '@inertiajs/react';
+
+import BoxButtons from '@/components/BoxButtons';
+import DeletedArchives from '@/components/DeletedArchives';
+import JobStateTag from '@/components/JobStateTag';
+import SessionsLink from '@/components/SessionsLink';
+import TerminalLink from '@/components/TerminalLink';
+import When from '@/components/When';
+import AppLayout from '@/layouts/AppLayout';
+import type { ArchiveSummary } from '@/types/boxes';
+import type { IssueState, ListedBox } from '@/types/lists';
+
+type View = 'mine' | 'others' | 'deleted';
+
+interface Props {
+    view: View;
+    boxes: ListedBox[];
+    /** The Deleted view: the deleted Boxes whose archives the person may read. */
+    archives: ArchiveSummary[];
+    /** Set when Sandcastle did not answer, so the states are unknown. */
+    sandcastle_error: string | null;
+    github_error: string | null;
+    /** Whether herdr links are on. */
+    herdr: boolean;
+}
+
+const VIEWS: { view: View; label: string; empty: string }[] = [
+    { view: 'mine', label: 'Mine', empty: 'You have no Box yet.' },
+    { view: 'others', label: 'Others', empty: 'Nobody else has a Box in a repository you can read.' },
+    { view: 'deleted', label: 'Deleted', empty: 'No deleted Boxes.' },
+];
+
+const STATE_WORDS: Record<ListedBox['state'], string> = {
+    running: 'running',
+    stopped: 'stopped',
+    absent: 'not on Sandcastle',
+    unknown: 'unknown',
+};
+
+const ISSUE_COLORS: Record<IssueState, string> = {
+    open: 'text-ok',
+    closed: 'text-bad',
+    merged: 'text-accent',
+};
+
+function busy(box: ListedBox): boolean {
+    return box.job !== null && (box.job.state === 'queued' || box.job.state === 'running');
+}
+
+function State({ box }: { box: ListedBox }) {
+    if (box.job && busy(box)) {
+        return (
+            <Link href={`/jobs/${box.job.id}`}>
+                {box.job.kind} <JobStateTag state={box.job.state} />
+            </Link>
+        );
+    }
+
+    return <span>{STATE_WORDS[box.state]}</span>;
+}
+
+/**
+ * The ways into a running Box and what may be done with it. The sessions (#263) and the Box's hostname (#260) add
+ * their links here.
+ */
+function BoxActions({ box }: { box: ListedBox }) {
+    return (
+        <div className="flex flex-col gap-1 text-sm">
+            {box.state === 'running' && !busy(box) && (
+                <Form action={`/boxes/${box.machine}/pairing`} method="post">
+                    {({ processing }) => (
+                        <button type="submit" disabled={processing} className="px-2 py-0.5 text-sm">
+                            {processing ? 'Asking the Box…' : 'New pairing link'}
+                        </button>
+                    )}
+                </Form>
+            )}
+            {box.state === 'running' && (
+                <div className="-ml-2">
+                    <TerminalLink machine={box.machine} />
+                    <SessionsLink machine={box.machine} />
+                </div>
+            )}
+            {box.herdr_link && <a href={box.herdr_link}>Add to herdr</a>}
+            <code className="text-xs">sc connect {box.path}</code>
+            {box.mine && <BoxButtons box={box} />}
+        </div>
+    );
+}
+
+function BoxTable({ boxes }: { boxes: ListedBox[] }) {
+    return (
+        <table>
+            <thead>
+                <tr>
+                    <th>Box</th>
+                    <th>For</th>
+                    <th>State</th>
+                    <th />
+                </tr>
+            </thead>
+            <tbody>
+                {boxes.map((box) => (
+                    <tr key={box.machine}>
+                        <td className="whitespace-nowrap">
+                            <code>{box.machine}</code>
+                            {!box.mine && box.launcher && <div className="text-sm text-muted">by {box.launcher}</div>}
+                        </td>
+                        <td>
+                            <a href={box.target.github_url}>{box.target.label}</a>
+                            {box.issue_state && (
+                                <>
+                                    {' '}
+                                    <span className={`text-sm ${ISSUE_COLORS[box.issue_state]}`}>
+                                        {box.issue_state}
+                                    </span>
+                                </>
+                            )}
+                            {box.title && <div className="text-sm">{box.title}</div>}
+                        </td>
+                        <td>
+                            <State box={box} />
+                            <div className="text-sm text-muted">
+                                launched <When at={box.launched_at} />
+                                {box.last_launch === 'failed' && ', failed'} (
+                                <Link href={`/boxes/${box.machine}/log`}>log</Link>)
+                            </div>
+                            {box.paired_at && (
+                                <div className="text-sm text-muted">
+                                    paired <When at={box.paired_at} />
+                                </div>
+                            )}
+                        </td>
+                        <td>
+                            <BoxActions box={box} />
+                        </td>
+                    </tr>
+                ))}
+            </tbody>
+        </table>
+    );
+}
+
+export default function Index({ view, boxes, archives, sandcastle_error, github_error, herdr }: Props) {
+    const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
+
+    return (
+        <AppLayout>
+            <h1>Boxes</h1>
+            <nav aria-label="Views" className="mb-4 flex gap-4">
+                {VIEWS.map((entry) => (
+                    <Link
+                        key={entry.view}
+                        href={entry.view === 'mine' ? '/boxes' : `/boxes?view=${entry.view}`}
+                        aria-current={entry.view === view ? 'page' : undefined}
+                        className={entry.view === view ? 'font-semibold text-fg no-underline' : undefined}
+                    >
+                        {entry.label}
+                    </Link>
+                ))}
+            </nav>
+            {sandcastle_error && <p role="alert">{sandcastle_error}</p>}
+            {github_error && <p role="alert">{github_error}</p>}
+            {view === 'deleted' ? (
+                <DeletedArchives archives={archives} />
+            ) : boxes.length === 0 ? (
+                <p className="text-muted">{current.empty}</p>
+            ) : (
+                <BoxTable boxes={boxes} />
+            )}
+            {herdr && view !== 'deleted' && (
+                <p className="text-sm text-muted">
+                    &ldquo;Add to herdr&rdquo; needs the <a href="/herdr-add">herdr-add</a> handler on your computer:
+                    download it and run <code>bash herdr-add install</code> once.
+                </p>
+            )}
+        </AppLayout>
+    );
+}

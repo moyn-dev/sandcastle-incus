@@ -231,7 +231,8 @@ k18o() {
 # The accepted limit of #278. It is recorded, not judged.
 k18p() {
   E2E_AS="$MEMBER" rc_of client "sc connect services:kitchen -- 'sudo cat /etc/kitchen/env | grep -c KITCHEN_'"
-  if [ "$rc" -eq 0 ] && [ "${out%%$'\n'*}" -gt 0 ] 2>/dev/null; then
+  # The count is the last line: sc writes where it connects, and why a connect is slow, before it.
+  if [ "$rc" -eq 0 ] && [ "$(last_line "$out")" -gt 0 ] 2>/dev/null; then
     echo "The limit of #278 still holds: a member who is not an operator reads /etc/kitchen/env."
   else
     echo "The limit of #278 no longer holds here: close #278 if this is the intended boundary."

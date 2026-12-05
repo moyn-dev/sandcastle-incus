@@ -68,6 +68,12 @@ and a stopped Box whose work is all pushed is archived and deleted after a
 further wait, sooner when its issue or pull request is closed. A Box with
 unpushed work is never deleted.
 
+## Unpushed work
+
+Anything on a Box that exists nowhere else: a change or an untracked file in a
+clone, a commit no remote has, a stash. The **work check** asks a Box whether it
+has any. A Box that cannot answer counts as having unpushed work.
+
 ## Archive
 
 What is kept of a deleted Box: the agent sessions that ran on it, for a limited
@@ -80,3 +86,16 @@ allowlist: a person must be an active member of the Launch Project's GitHub
 organization, and must be able to read the repository. A launcher does not need
 to be a Sandcastle user. One who is, and is a member of the Shared Tenant, also
 reaches the Box with their own SSH key.
+
+## Box hostname
+
+The HTTPS name a Box answers on, `<box>.<Project Domain>`, which it has when its
+Launch Project has a Project Domain. It reaches only the tenant's network. A Box
+without one is reached at its private address.
+
+## Kitchen's GitHub App
+
+The GitHub App of one Kitchen. People sign in through it, and through it the
+Kitchen learns when an issue or pull request is closed or merged. The Kitchen
+creates it itself the first time an operator opens its setup link; an operator
+may instead give it an App registered by hand.

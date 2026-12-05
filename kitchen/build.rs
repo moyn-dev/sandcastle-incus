@@ -21,8 +21,37 @@ fn main() {
     }
     source.push_str("];\n");
 
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("embedded_assets.rs");
-    fs::write(out, source).unwrap();
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("embedded_assets.rs"), source).unwrap();
+    fs::write(out.join("box_files.rs"), box_files()).unwrap();
+}
+
+/// The Box scripts a Launch sends, from the repository's `images/box/`: one source for the image
+/// build and for the Kitchen. Each entry is the path under `box/`, whether it is executable, and
+/// the bytes.
+fn box_files() -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../images");
+    assert!(
+        root.join("box/box.sh").is_file(),
+        "the Kitchen is built inside the sandcastle-incus repository: images/box/ holds the Box scripts it embeds"
+    );
+    println!("cargo::rerun-if-changed=../images/box");
+
+    let mut files = Vec::new();
+    collect(&root, Path::new("box"), &mut files);
+    files.sort();
+
+    let mut source = String::from("pub static BOX_FILES: &[(&str, bool, &[u8])] = &[\n");
+    for (name, path) in files {
+        let executable = fs::metadata(&path).unwrap().permissions().mode() & 0o111 != 0;
+        let path = path.canonicalize().unwrap();
+        writeln!(source, "    ({name:?}, {executable}, include_bytes!({path:?})),").unwrap();
+    }
+    source.push_str("];\n");
+
+    source
 }
 
 fn embedded_files() -> Vec<(String, PathBuf)> {

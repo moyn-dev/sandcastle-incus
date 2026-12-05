@@ -1,7 +1,14 @@
-use laravel::http::middleware::{PreventRequestForgery, Throttle};
+use laravel::http::middleware::{PreventRequestForgery, Throttle, Timeout};
 use laravel::prelude::*;
 
-use crate::http::handlers::{github_sign_in, home, sign_out, simulated_sign_in};
+use crate::http::handlers::cli_approval;
+use crate::http::handlers::{
+    archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_stops, boxes,
+    cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs, fallback, github_app, github_app_setup, github_sign_in, go,
+    herdr_add, home, job_list, job_states, jobs, launch, pull_launch, repository_launch, repository_secrets, sign_out,
+    simulated_sign_in,
+};
+use crate::http::handlers::{terminal, terminal_socket};
 
 pub fn routes(route: &mut Router) {
     route.get("/", home::show);
@@ -10,8 +17,72 @@ pub fn routes(route: &mut Router) {
     route.get("/auth/github/callback", github_sign_in::callback);
     route.post("/sign-out", sign_out::store);
 
+    route.get("/cli", cli_approval::show);
     route
-        .fallback(async || laravel::abort(404))
+        .post("/cli", cli_approval::store)
+        .middleware(Throttle::per_minute(10).bucket("cli-approvals"));
+
+    route.get("/jobs/{job}", jobs::show);
+
+    route.get("/boxes/{machine}/terminal", terminal::show);
+    // A terminal stays open for hours: the request timeout is not for it.
+    route
+        .get("/boxes/{machine}/terminal/socket", terminal_socket::show)
+        .middleware(Timeout::none());
+
+    route.delete("/boxes/{machine}", boxes::destroy);
+    route.post("/boxes/{machine}/stop", box_stops::store);
+    route.get("/archives/{archive}", archives::show);
+    route.get("/archives/{archive}/download", archive_downloads::show);
+    route.get("/archives/{archive}/sessions/{session}", archive_sessions::show);
+
+    route.get("/boxes", box_list::index);
+    route.get("/boxes/{machine}/log", box_logs::show);
+    route.get("/boxes/{machine}/pairing", box_pairings::show);
+    route
+        .post("/boxes/{machine}/pairing", box_pairings::store)
+        .middleware(Timeout::after(3.minutes()))
+        .middleware(Throttle::per_minute(10));
+    route.get("/jobs", job_list::index);
+    route.get("/jobs/{job}/state", job_states::show);
+    route.get("/herdr-add", herdr_add::show);
+
+    // GitHub, `sc ls` and `sc connect` each have their own limit, which together exceed 30 seconds.
+    route
+        .get("/boxes/{machine}/sessions", box_sessions::index)
+        .middleware(Timeout::after(75.seconds()));
+    route
+        .get("/boxes/{machine}/sessions/{session}", box_sessions::show)
+        .middleware(Timeout::after(75.seconds()));
+
+    // The Kitchen's own GitHub App. Fixed first segments, so `/{owner}/{repo}` does not take them.
+    route
+        .get("/setup/github-app", github_app_setup::show)
+        .middleware(Throttle::per_minute(30));
+    route.get("/setup/github-app/callback", github_app_setup::callback);
+    route.get("/admin/github-app", github_app::show);
+
+    route.get("/cleanup", cleanup::show);
+    route.put("/cleanup/mode", cleanup_mode::update);
+    route.post("/cleanup/runs", cleanup_runs::store);
+    route.post("/cleanup/boxes/{machine}/runs", cleanup_box_runs::store);
+
+    route.get("/go", go::show);
+
+    route.get("/{owner}/{repo}/issues/{number}", launch::show);
+    route.post("/{owner}/{repo}/issues/{number}", launch::store);
+
+    route.get("/{owner}/{repo}/pull/{number}", pull_launch::show);
+    route.post("/{owner}/{repo}/pull/{number}", pull_launch::store);
+    route.get("/{owner}/{repo}", repository_launch::show);
+    route.post("/{owner}/{repo}", repository_launch::store);
+
+    route.get("/{owner}/{repo}/secrets", repository_secrets::index);
+    route.post("/{owner}/{repo}/secrets", repository_secrets::store);
+    route.delete("/{owner}/{repo}/secrets/{name}", repository_secrets::destroy);
+
+    route
+        .fallback(fallback::show)
         .without_middleware::<PreventRequestForgery>();
 }
 

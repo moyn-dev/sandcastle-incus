@@ -13,7 +13,8 @@ export default defineConfig({
         printWidth: 120,
         tabWidth: 4,
         singleQuote: true,
-        ignorePatterns: ['**/*.md', 'resources/views/**'],
+        // Fixtures are read as they are, refused ones included.
+        ignorePatterns: ['**/*.md', 'docs/**', 'resources/views/**', 'tests/fixtures/**'],
     },
     plugins: lazyPlugins(() => [
         laravel({

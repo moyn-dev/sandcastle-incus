@@ -2,7 +2,10 @@
 //! the framework's HTTP client, or, in simulated-GitHub mode, answers from the simulated person
 //! the token carries.
 
+mod refresh;
 mod simulated;
+mod target_state;
+mod targets;
 mod token;
 
 use std::fmt;
@@ -12,7 +15,10 @@ use laravel::auth::social::{self, Token};
 use laravel::http::client::{self, PendingRequest, Response};
 use serde::{Deserialize, Serialize};
 
+pub use self::refresh::{RefreshRefused, Renewed, refresh, refresh_url};
 pub use self::simulated::SimulatedPerson;
+pub use self::target_state::target_state;
+pub use self::targets::{PullRequest, default_branch, pull_request};
 pub use self::token::{GitHubTokenNeeded, forget_token, remember_token, token};
 use crate::config::github::GitHub;
 
@@ -200,17 +206,136 @@ pub async fn is_admin(token: &Token, repository: &Repository) -> laravel::Result
     Ok(repository_access(token, repository).await? == RepositoryAccess::Admin)
 }
 
-/// Whether the repository has an issue or pull request with this number that the person may
-/// read.
-pub async fn issue_exists(token: &Token, repository: &Repository, number: u64) -> laravel::Result<bool> {
+/// An issue as GitHub's issues API knows it, which lists pull requests too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub title: String,
+    pub is_pull_request: bool,
+    pub state: IssueState,
+}
+
+/// Where an issue or a pull request stands on GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IssueState {
+    Open,
+    Closed,
+    /// A pull request that was merged. GitHub's issues API calls it closed.
+    Merged,
+}
+
+/// The repository's issue or pull request with this number, when it exists and the person may
+/// read it.
+pub async fn issue(token: &Token, repository: &Repository, number: u64) -> laravel::Result<Option<Issue>> {
     let api = match Source::of(token)? {
-        Source::Simulated(person) => return Ok(person.has_issue(repository, number)),
+        Source::Simulated(person) => return Ok(person.issue(repository, number)),
         Source::Live(api) => api,
     };
 
+    #[derive(Deserialize)]
+    struct Answer {
+        title: String,
+        state: Option<String>,
+        pull_request: Option<PullRequestPart>,
+    }
+    #[derive(Deserialize)]
+    struct PullRequestPart {
+        merged_at: Option<String>,
+    }
+
     let response = get(&api, token, &format!("/repos/{repository}/issues/{number}")).await?;
+    if hidden(&response)? {
+        return Ok(None);
+    }
+    let answer: Answer = response.json()?;
+    let merged = answer
+        .pull_request
+        .as_ref()
+        .is_some_and(|pull| pull.merged_at.is_some());
+    let state = match answer.state.as_deref() {
+        Some("closed") if merged => IssueState::Merged,
+        Some("closed") => IssueState::Closed,
+        _ => IssueState::Open,
+    };
+
+    Ok(Some(Issue {
+        title: answer.title,
+        is_pull_request: answer.pull_request.is_some(),
+        state,
+    }))
+}
+
+pub async fn issue_exists(token: &Token, repository: &Repository, number: u64) -> laravel::Result<bool> {
+    Ok(issue(token, repository, number).await?.is_some())
+}
+
+pub async fn branch_exists(token: &Token, repository: &Repository, branch: &str) -> laravel::Result<bool> {
+    let api = match Source::of(token)? {
+        Source::Simulated(_) => return Ok(false),
+        Source::Live(api) => api,
+    };
+
+    let response = get(
+        &api,
+        token,
+        &format!("/repos/{repository}/git/ref/heads/{}", path_encoded(branch)),
+    )
+    .await?;
 
     Ok(!hidden(&response)?)
+}
+
+/// A branch name as URL path segments. A pull request's head branch may hold `#`, `%` or `?`,
+/// which would otherwise end or break the path.
+fn path_encoded(branch: &str) -> String {
+    branch
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// A file at the repository's root on a branch, or on the default branch. `None` when the
+/// repository has no such file there.
+pub async fn file(
+    token: &Token,
+    repository: &Repository,
+    name: &str,
+    branch: Option<&str>,
+) -> laravel::Result<Option<String>> {
+    let api = match Source::of(token)? {
+        Source::Simulated(person) => return Ok(person.file(repository, name)),
+        Source::Live(api) => api,
+    };
+
+    let mut request =
+        get(&api, token, &format!("/repos/{repository}/contents/{name}")).accept("application/vnd.github.raw");
+    if let Some(branch) = branch {
+        request = request.query([("ref", branch)]);
+    }
+    let response = request.await?;
+    if hidden(&response)? {
+        return Ok(None);
+    }
+
+    Ok(Some(response.text().into_owned()))
+}
+
+/// The host of a GitHub that is not github.com, as `gh` on a Box takes it in `GH_HOST`: without
+/// scheme and port, because `gh` speaks HTTPS on 443 to such a host. `None` for github.com.
+pub fn enterprise_host() -> Option<String> {
+    enterprise_host_of(&laravel::config().social.github_url)
+}
+
+fn enterprise_host_of(github_url: &str) -> Option<String> {
+    let rest = github_url.split_once("://").map_or(github_url, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = host.split(':').next().unwrap_or_default().to_ascii_lowercase();
+
+    (!host.is_empty() && host != "github.com").then_some(host)
 }
 
 /// GitHub's API address.

@@ -1,0 +1,4 @@
+# expect: refused: [secrets] GH_ENTERPRISE_TOKEN is the Kitchen's own; a repository may not ask for it
+[secrets.GH_ENTERPRISE_TOKEN]
+description = "d"
+required = false

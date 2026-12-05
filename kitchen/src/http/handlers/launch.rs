@@ -1,0 +1,149 @@
+use laravel::auth::Authenticated;
+use laravel::inertia::{self, props};
+use laravel::prelude::*;
+use serde_json::{Value, json};
+
+use crate::actions::github::{self, Repository};
+use crate::actions::jobs;
+use crate::actions::launch::{self, Checked, LaunchTarget, Refusal, Started};
+use crate::http::handlers::jobs as job_pages;
+use crate::models::{Job, User};
+
+/// The launch page of an issue: what a Box for it would be, and the button.
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Params((owner, repo, number)): Params<(String, String, u64)>,
+) -> laravel::Result<Response> {
+    page(&user, &session, numbered(&owner, &repo, "issues", number)?).await
+}
+
+/// Launches a Box for the issue, or brings the person's Box for it up to date.
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Params((owner, repo, number)): Params<(String, String, u64)>,
+) -> laravel::Result<Response> {
+    launch(&user, &session, numbered(&owner, &repo, "issues", number)?).await
+}
+
+/// A Launch Target's launch page: what a Box for it would be, and the button.
+pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> laravel::Result<Response> {
+    let token = github::token(session, user)?;
+
+    let page = match launch::check(&token, user, target.clone()).await? {
+        Ok(checked) => {
+            let job = jobs::unfinished(checked.name.as_str()).await?;
+            let exists = crate::models::BoxRecord::query()
+                .filter(crate::models::BoxRecord::machine.eq(checked.name.as_str()))
+                .exists()
+                .await?;
+            inertia::render(
+                "Launch/Show",
+                props! {
+                    target => target_props(&checked.target),
+                    title => checked.title,
+                    branch => checked.branch,
+                    refusal => None::<String>,
+                    r#box => exists.then(|| json!({
+                        "machine": checked.name.as_str(),
+                        "job": job.as_ref().map(job_summary),
+                    })),
+                },
+            )
+            .into_response()
+        }
+        Err(Refusal::NotFound) => return Err(laravel::abort(404)),
+        Err(Refusal::IsPullRequest(pull)) => return Ok(Redirect::to(pull.path()).into_response()),
+        Err(refusal) => {
+            let status = if matches!(refusal, Refusal::Missing(_)) {
+                404
+            } else {
+                422
+            };
+            inertia::render(
+                "Launch/Show",
+                props! {
+                    target => target_props(&target),
+                    title => None::<String>,
+                    branch => String::new(),
+                    refusal => refusal.to_string(),
+                    r#box => None::<Value>,
+                },
+            )
+            .with_status(status)
+            .into_response()
+        }
+    };
+
+    Ok(page)
+}
+
+/// Launches a Box for a Launch Target, or brings the person's Box for it up to date.
+pub async fn launch(user: &User, session: &Session, target: LaunchTarget) -> laravel::Result<Response> {
+    let token = github::token(session, user)?;
+
+    let checked: Checked = match launch::check(&token, user, target.clone()).await? {
+        Ok(checked) => checked,
+        Err(Refusal::NotFound) => return Err(laravel::abort(404)),
+        // The person saw the issue's page, not the pull request's head branch: they see it first.
+        Err(Refusal::IsPullRequest(pull)) => return Ok(Redirect::to(pull.path()).status(303).into_response()),
+        Err(refusal) => {
+            return Ok(Redirect::to(target.path())
+                .with("status", refusal.to_string())
+                .into_response());
+        }
+    };
+
+    match launch::start(user, &token, &checked).await? {
+        Started::Launched(job) => {
+            // The token is the Box's now. A refresh token works once, so a grant shared with the
+            // session, or with a second Box, would break at the first renewal.
+            github::forget_token(session);
+
+            Ok(redirect!(job_pages::show, job.id).into_response())
+        }
+        Started::Busy(job) => Ok(redirect!(job_pages::show, job.id)
+            .with(
+                "status",
+                format!(
+                    "{} has an unfinished {} already. This is it.",
+                    job.machine,
+                    job_kind(&job)
+                ),
+            )
+            .into_response()),
+    }
+}
+
+/// The target a path names, `issues` or `pull` and a number. A path that names none is a 404.
+pub fn numbered(owner: &str, repo: &str, kind: &str, number: u64) -> laravel::Result<LaunchTarget> {
+    LaunchTarget::from_words(repository(owner, repo)?, kind, Some(number)).map_err(|_| laravel::abort(404))
+}
+
+pub fn repository(owner: &str, repo: &str) -> laravel::Result<Repository> {
+    format!("{owner}/{repo}").parse().map_err(|_| laravel::abort(404))
+}
+
+pub fn target_props(target: &LaunchTarget) -> Value {
+    let web = laravel::config().social.github_url.trim_end_matches('/').to_owned();
+
+    json!({
+        "label": target.to_string(),
+        "noun": target.noun(),
+        "path": target.path(),
+        "github_url": format!("{web}{}", target.path()),
+    })
+}
+
+pub fn job_summary(job: &Job) -> Value {
+    json!({ "id": job.id, "kind": job.kind, "state": job.state })
+}
+
+fn job_kind(job: &Job) -> &'static str {
+    match job.kind {
+        crate::models::JobKind::Launch => "launch",
+        crate::models::JobKind::Delete => "delete",
+        crate::models::JobKind::Stop => "stop",
+    }
+}

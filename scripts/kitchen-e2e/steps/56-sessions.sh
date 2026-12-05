@@ -19,6 +19,13 @@ poll() {
   browser "v=\$(page jar /boxes/$BOX/sessions | jq -r .version); curl -sS -b jar -H 'X-Inertia: true' -H \"X-Inertia-Version: \$v\" -H 'X-Inertia-Partial-Component: Boxes/Session' -H 'X-Inertia-Partial-Data: state,chunk,error' '$K/boxes/$BOX/sessions/$SESSION?from=$1'"
 }
 
+# why_silent <from>: the Kitchen said the Box did not answer a read. Print what its own sc gets for that read:
+# the bytes, the exit codes on the Box, sc's exit code and its stderr.
+why_silent() {
+  local out rc
+  rc_of kitchen_sc "connect -q $BOX -- 'f=$SESSION_DIR/$SESSION.jsonl; stat -c %s \"\$f\"; tail -c +$1 \"\$f\" | head -c 524289 | od -c | tail -n 3; echo \"on the Box: \${PIPESTATUS[*]}\"; tail --version | head -n 1'"
+}
+
 sessions_list() {
   sessions_signin
   box "$BOX" "rm -rf $SESSION_DIR"
@@ -45,6 +52,8 @@ sessions_transcript() {
   hasnt "$out" ghp_e2e "the answer to the poll"
   hasnt "$out" 10.1.2.3 "the answer to the poll"
   rc_of poll "$((first + reply))"
+  # Run 20261204-231858 got "The Box did not answer." here once, and its log could not say why.
+  [ "$(jq -r '.props.error // empty' <<<"$out")" = "" ] || why_silent "$((first + reply))"
   same "$(jq -c .props.chunk.entries <<<"$out")" "[]" "a poll from the end"
 }
 

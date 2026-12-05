@@ -207,10 +207,17 @@ of a Shared Tenant, and creates Boxes in a Launch Project of the same tenant.
 
 ```bash
 sc-adm kitchen deploy --tenant kitchen --hostname kitchen.example.com \
-  --launch-project boxes --github-org acme --admins alice,bob \
-  --github-client-id Iv1.abc --github-client-secret-file ~/.kitchen-secret
+  --launch-project boxes --github-org acme --admins alice,bob          # prints the GitHub App setup link
+sc-adm kitchen deploy ... --github-client-id Iv1.abc --github-client-secret-file ~/.kitchen-secret   # override: an App registered by hand
 sc-adm kitchen deploy ... --simulate-github-token SECRET --kitchen-binary bin/kitchen   # dev / e2e, no GitHub App
 sc-adm kitchen deploy ... --no-publish     # no Machine Tunnel for the hostname
+sc-adm kitchen deploy ... --archive-days 30  # keep a deleted Box's archive 30 days (default 90)
+sc-adm kitchen deploy ... --herdr-links    # an "Add to herdr" link on each running Box
+sc-adm kitchen deploy ... --launch-domain boxes.example.com   # Boxes get https://<box>.boxes.example.com (needs a Public DNS Zone + sc login)
+sc-adm kitchen deploy ... --brain-url URL --brain-token-file F \
+  --summary-model-url URL --summary-model-key-file F   # summarize each deleted Box into the brain (all four or none)
+sc-adm kitchen deploy ... --cleanup report   # Cleanup of idle Boxes: off (default), report or act
+sc-adm kitchen deploy ... --cleanup-idle-days 3 --cleanup-stopped-days 30 --cleanup-closed-days 7 --cleanup-every-hours 24
 sc-adm kitchen status                      # units, /healthz, hostname, credential scope
 sc-adm kitchen destroy --yes               # Machine + credential; Launch Project and Boxes stay
 ```
@@ -219,12 +226,37 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   `Nothing changed.` Re-run it to repair, to finish an interrupted run, or to
   change a setting. Every run migrates; units restart only when something they
   loaded changed (`Changed:` then lists `restart of the units`).
+- The Kitchen sets up its own GitHub App. A deploy without
+  `--github-client-id` ends with `GitHub App: not set up yet` and a one-time
+  link `https://<hostname>/setup/github-app?token=…` (JSON:
+  `githubAppSetupUrl`). A person opens it in a browser, confirms on GitHub,
+  installs the App on the organization and signs in. The link works once, for
+  a day, and only until the Kitchen has its App; every deploy prints a new one
+  and ends the one before. Hand the link to the operator; do not open it
+  yourself and do not paste it anywhere else. A Kitchen admin sees the App's
+  status at `/admin/github-app`.
+- `--github-client-id` with a client secret is an override for an App
+  registered by hand. Give both or neither. Deploy does not prompt for them.
+- A deploy of an existing Kitchen that names no client and no simulate token
+  keeps what the Kitchen was deployed with, so an upgrade never ends sign-in.
+  `--own-github-app` drops the client and the simulate token; the Kitchen
+  then sets up its own App and deploy prints the setup link. It is refused
+  together with a client or a simulate token.
 - The client secret goes in `--github-client-secret-file` or
   `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`, never on the command line. A
   secret flag wins over the environment variable.
 - `--github-url <url>` points the Kitchen at a GitHub Enterprise Server.
   `--env-file <file>` adds `KEY=value` settings the command has no flag for
   (the model proxy: `KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`).
+- Brain summaries take the brain's token in `--brain-token-file` or
+  `SANDCASTLE_KITCHEN_BRAIN_TOKEN` and the model's key in
+  `--summary-model-key-file` or `SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY`. A
+  deploy without the brain flags turns summaries off.
+- Cleanup of idle Boxes is `off` on a fresh deploy. `--cleanup report` notes
+  what it would stop and delete and changes nothing; `--cleanup act` does it. A
+  Kitchen admin (`--admins`) changes the mode on the Kitchen's `/cleanup` page,
+  and that choice wins over the flag from then on. A Box with work that was not
+  pushed is never deleted, and a Box whose activity cannot be read is kept.
 - `--simulate-github-token` prints a `WARNING: simulated GitHub mode ENABLED`
   line, and `kitchen status` shows `GitHub: SIMULATED`. Never use it in
   production.

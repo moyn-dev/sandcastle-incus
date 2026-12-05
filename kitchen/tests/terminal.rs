@@ -1,0 +1,659 @@
+//! The web terminal, through a real listener and a real WebSocket. `sc` is a stand-in script:
+//! it lists the Box for `sc ls` and is a small echoing shell for `sc connect`. Every call it
+//! gets is written to a file, so a test can tell that a refusal started no shell.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use app::models::{BoxRecord, User};
+use futures_util::{SinkExt, StreamExt};
+use laravel::model::create;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use rustix::process::{Signal, getpid, kill_process};
+use tokio::net::TcpStream;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+const SIMULATE_TOKEN: &str = "e2e-shared-secret";
+const KITCHEN_URL: &str = "https://kitchen.example.dev";
+const PROJECT: &str = "/sc/acme/boxes";
+const BOX: &str = "bob-kitchen-7";
+
+const STAND_IN_SC: &str = r#"#!/bin/bash
+here=$(dirname "$0")
+echo "$*" >> "$here/calls"
+if [ "$1" = ls ]; then
+  cat "$here/listing.json"
+  [ -e "$here/vanish" ] && rm -- "$0"
+  exit 0
+fi
+[ "$*" = "connect /sc/acme/boxes/bob-kitchen-7" ] || { echo "wrong arguments: $*"; exit 2; }
+[ -e "$here/ignore-hup" ] && trap '' HUP
+trap 'echo "winch $(stty size)"' WINCH
+echo "leader $(( $(ps -o sid= -p $$) == $$ )) term $TERM size $(stty size) pid $$ key ${APP_KEY:-none}"
+echo ready
+# A short read timeout, so the WINCH trap runs while nothing is typed: bash defers a trap until a read ends.
+while true; do
+  read -r -t 0.2 line; rc=$?
+  [ $rc -gt 128 ] && continue
+  # The pty is gone. A shell that ignores the hang-up stays, as a stuck program would.
+  if [ $rc -ne 0 ]; then [ -e "$here/ignore-hup" ] || exit 0; sleep 0.1; continue; fi
+  case "$line" in
+    bye) exit 0 ;;
+    # Leaves a program behind that ignores the hang-up and keeps writing to the pty.
+    litter) ( trap '' HUP; echo "litter $BASHPID"; while :; do echo spam; sleep 0.05; done ) & ;;
+    "exit "*) exit "${line#exit }" ;;
+  esac
+  echo "got ${line:0:40}"
+done
+"#;
+
+/// Where the stand-in `sc` and its files live. Tests run one at a time, so one place serves.
+fn stand_in() -> PathBuf {
+    std::env::temp_dir().join(format!("kitchen-terminal-{}", std::process::id()))
+}
+
+fn list_box_as(state: &str) {
+    let listing = json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": [
+        { "name": BOX, "kind": "machine", "state": state, "privateIP": "10.0.0.5" },
+    ] }] });
+    std::fs::write(stand_in().join("listing.json"), listing.to_string()).unwrap();
+}
+
+/// The calls the stand-in `sc` got that would have opened a shell.
+fn shells_started() -> usize {
+    std::fs::read_to_string(stand_in().join("calls"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|call| call.starts_with("connect"))
+        .count()
+}
+
+fn kitchen() -> Application {
+    let dir = stand_in();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sc = dir.join("sc");
+    std::fs::write(&sc, STAND_IN_SC).unwrap();
+    std::fs::set_permissions(&sc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    list_box_as("running");
+
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", KITCHEN_URL),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", sc.to_str().unwrap()),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+        ])
+        .create()
+}
+
+async fn sign_in(app: &Application, login: &str, read: &str) -> TestResponse {
+    let signed_in = app
+        .post("/auth/simulate")
+        .form([("token", SIMULATE_TOKEN), ("login", login), ("read", read)])
+        .await;
+    signed_in.assert_redirect();
+
+    signed_in
+}
+
+async fn sign_in_as_bob(app: &Application) -> TestResponse {
+    sign_in(app, "bob", "moyn-dev/kitchen").await
+}
+
+/// Bob's Box for `moyn-dev/kitchen#7`.
+async fn bobs_box() -> laravel::Result<BoxRecord> {
+    let bob = User::first_where(User::login.eq("bob")).await?.expect("bob signed in");
+
+    create!(BoxRecord {
+        machine: BOX,
+        user_id: bob.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+    })
+    .await
+}
+
+/// The `Cookie` header a client sends back after the given response, as a headless client
+/// builds it from the `Set-Cookie` lines.
+fn cookies_of(response: &TestResponse) -> String {
+    response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|cookie| cookie.to_str().ok()?.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The Kitchen on a real port.
+struct Served {
+    port: u16,
+    server: JoinHandle<std::io::Result<()>>,
+}
+
+async fn serve(app: &Application) -> Served {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = tokio::spawn(app.clone().serve(("127.0.0.1", port)));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+        assert!(Instant::now() < deadline, "the Kitchen did not start listening");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    Served { port, server }
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+impl Served {
+    /// Asks for the terminal's socket of `machine` the way a browser on `origin` would.
+    async fn ask(&self, machine: &str, origin: Option<&str>, cookies: &str) -> Result<Socket, Error> {
+        let mut request = format!("ws://127.0.0.1:{}/boxes/{machine}/terminal/socket", self.port)
+            .into_client_request()
+            .unwrap();
+        if let Some(origin) = origin {
+            request.headers_mut().insert("origin", origin.parse().unwrap());
+        }
+        if !cookies.is_empty() {
+            request.headers_mut().insert("cookie", cookies.parse().unwrap());
+        }
+
+        tokio_tungstenite::connect_async(request)
+            .await
+            .map(|(socket, _)| socket)
+    }
+
+    async fn open(&self, cookies: &str) -> Socket {
+        self.ask(BOX, Some(KITCHEN_URL), cookies)
+            .await
+            .expect("the socket opens")
+    }
+}
+
+/// The status and the text of a refusal.
+fn refusal(asked: Result<Socket, Error>) -> (u16, String) {
+    match asked {
+        Err(Error::Http(response)) => (
+            response.status().as_u16(),
+            String::from_utf8_lossy(response.body().as_deref().unwrap_or_default()).into_owned(),
+        ),
+        Ok(_) => panic!("the socket opened"),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// Reads what the shell prints until `needle` shows up.
+async fn until(socket: &mut Socket, seen: &mut String, needle: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !seen.contains(needle) {
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+            Ok(Some(Ok(_))) => {}
+            other => panic!(
+                "waiting for {needle:?}, got {other:?}; the last output: {:?}",
+                &seen[seen.len().saturating_sub(400)..]
+            ),
+        }
+    }
+}
+
+/// How the socket ended, after any output still on the way: the close frame's code and reason.
+async fn ending(socket: &mut Socket) -> Option<(u16, String)> {
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("the socket ends");
+        match next {
+            Some(Ok(Message::Close(frame))) => {
+                return frame.map(|frame| (frame.code.into(), frame.reason.to_string()));
+            }
+            Some(Ok(_)) => {}
+            Some(Err(_)) | None => return None,
+        }
+    }
+}
+
+fn pid_of(seen: &str) -> u32 {
+    let after = seen.split("pid ").nth(1).expect("the shell prints its pid");
+
+    after.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// The pid of the program the stand-in shell left behind on `litter`.
+fn litter_of(seen: &str) -> u32 {
+    let after = seen.split("litter ").last().expect("the program prints its pid");
+
+    after.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+fn alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+async fn gone_within(pid: u32, limit: Duration) {
+    let began = Instant::now();
+    while alive(pid) {
+        assert!(began.elapsed() < limit, "the shell {pid} still runs after {limit:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_reader_of_the_repository_gets_the_terminal_page_of_a_running_box(app: Application) -> laravel::Result<()> {
+    let bob = sign_in_as_bob(&app).await;
+    bobs_box().await?;
+    let carol = sign_in(&app, "carol", "moyn-dev/kitchen").await;
+
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&carol)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Boxes/Terminal")
+        .equals("machine", BOX)
+        .equals("state", "running")
+        .equals("socket", format!("/boxes/{BOX}/terminal/socket"))
+        .equals("target.label", "moyn-dev/kitchen#7");
+
+    list_box_as("stopped");
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Boxes/Terminal")
+        .equals("state", "stopped");
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn the_terminal_page_is_not_for_a_guest_or_for_someone_who_cannot_read_the_repository(
+    app: Application,
+) -> laravel::Result<()> {
+    sign_in_as_bob(&app).await;
+    bobs_box().await?;
+    let dave = sign_in(&app, "dave", "moyn-dev/other").await;
+
+    app.get(format!("/boxes/{BOX}/terminal")).await.assert_redirect_to("/");
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&dave)
+        .await
+        .assert_not_found();
+    app.get("/boxes/no-such-box/terminal")
+        .with_cookies_from(&dave)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn the_launcher_reaches_the_terminal_of_their_box_without_read_access_and_nobody_else_does(
+    app: Application,
+) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob", "moyn-dev/other").await;
+    bobs_box().await?;
+    let dave = sign_in(&app, "dave", "moyn-dev/other").await;
+    let kitchen = serve(&app).await;
+
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Boxes/Terminal")
+        .equals("machine", BOX)
+        .etc();
+    let mut socket = kitchen.open(&cookies_of(&bob)).await;
+    until(&mut socket, &mut String::new(), "pid ").await;
+
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&dave)
+        .await
+        .assert_not_found();
+    let refused = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &cookies_of(&dave)).await);
+    assert_eq!(refused, (404, "No such Box.\n".to_owned()));
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_socket_that_is_refused_starts_no_shell(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let dave = cookies_of(&sign_in(&app, "dave", "moyn-dev/other").await);
+    let kitchen = serve(&app).await;
+
+    let guest = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), "").await);
+    assert_eq!(guest, (403, "Sign in first.\n".to_owned()));
+
+    for origin in [
+        Some("https://evil.example"),
+        Some("https://kitchen.example.dev.evil.example"),
+        None,
+    ] {
+        let foreign = refusal(kitchen.ask(BOX, origin, &bob).await);
+        assert_eq!(
+            foreign,
+            (403, "Only from the Kitchen's own pages.\n".to_owned()),
+            "{origin:?}"
+        );
+    }
+
+    let cannot_read = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &dave).await);
+    assert_eq!(cannot_read, (404, "No such Box.\n".to_owned()));
+    let no_such_box = refusal(kitchen.ask("no-such-box", Some(KITCHEN_URL), &bob).await);
+    assert_eq!(no_such_box, (404, "No such Box.\n".to_owned()));
+
+    list_box_as("stopped");
+    let stopped = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &bob).await);
+    assert_eq!(stopped, (409, "The Box is not running.\n".to_owned()));
+
+    assert_eq!(shells_started(), 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_socket_is_refused_without_a_github_token_or_without_an_upgrade(app: Application) -> laravel::Result<()> {
+    let bob = sign_in_as_bob(&app).await;
+    let record = bobs_box().await?;
+    let user = User::find(record.user_id).await?.expect("bob");
+
+    // Signed in, but the session holds no GitHub token, as after a launch took it.
+    app.get(format!("/boxes/{BOX}/terminal/socket"))
+        .acting_as(&user)
+        .header("origin", KITCHEN_URL)
+        .await
+        .assert_status(401)
+        .assert_see("reload the terminal page");
+
+    app.get(format!("/boxes/{BOX}/terminal/socket"))
+        .with_cookies_from(&bob)
+        .header("origin", KITCHEN_URL)
+        .await
+        .assert_status(400)
+        .assert_see("A WebSocket, version 13.");
+
+    assert_eq!(shells_started(), 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn bytes_go_both_ways_and_a_resize_reaches_the_shell(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+    // The shell leads its session on a pty of 24 by 80, and the Kitchen's key stays behind.
+    assert!(seen.contains("leader 1 term xterm-256color size 24 80"), "{seen}");
+    assert!(seen.contains("key none"), "{seen}");
+
+    for ignored in [
+        r#"{"cols": 0, "rows": 5}"#,
+        r#"{"cols": 1001, "rows": 5}"#,
+        r#"{"cols": true, "rows": 5}"#,
+        "not json",
+    ] {
+        socket.send(Message::text(ignored)).await.unwrap();
+    }
+    socket
+        .send(Message::text(r#"{"cols": 100, "rows": 40}"#))
+        .await
+        .unwrap();
+    until(&mut socket, &mut seen, "winch 40 100").await;
+    assert!(!seen.contains("winch 5"), "{seen}");
+
+    socket.send(Message::binary(&b"hello\n"[..])).await.unwrap();
+    until(&mut socket, &mut seen, "got hello").await;
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_long_paste_reaches_the_shell_while_its_echo_comes_back(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+
+    // Far more than a pty holds in either direction.
+    let mut paste = format!("{}\n", "x".repeat(500)).repeat(400);
+    paste.push_str("the-last-line\n");
+    socket.send(Message::binary(paste.into_bytes())).await.unwrap();
+
+    until(&mut socket, &mut seen, "got the-last-line").await;
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn the_shell_is_hung_up_when_the_browser_leaves(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+
+    let mut closing = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut closing, &mut seen, "ready").await;
+    closing.close(None).await.unwrap();
+    gone_within(pid_of(&seen), Duration::from_secs(2)).await;
+
+    // A tab that is gone without a goodbye: the connection just ends.
+    let mut dropped = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut dropped, &mut seen, "ready").await;
+    drop(dropped);
+    gone_within(pid_of(&seen), Duration::from_secs(2)).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_shell_that_ignores_the_hang_up_is_killed(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    std::fs::write(stand_in().join("ignore-hup"), "").unwrap();
+    let kitchen = serve(&app).await;
+
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+    let pid = pid_of(&seen);
+    socket.close(None).await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(alive(pid), "the shell went before SIGKILL, so it did not ignore SIGHUP");
+    gone_within(pid, Duration::from_secs(3)).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn the_socket_closes_with_the_status_of_a_shell_that_exits(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+    socket.send(Message::binary(&b"bye\n"[..])).await.unwrap();
+    assert_eq!(ending(&mut socket).await, Some((1000, "exit 0".to_owned())));
+
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+    socket.send(Message::binary(&b"exit 3\n"[..])).await.unwrap();
+    assert_eq!(ending(&mut socket).await, Some((1000, "exit 3".to_owned())));
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_program_the_shell_left_behind_does_not_keep_the_terminal_or_outlive_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+
+    // The shell exits while the program still writes: the socket closes all the same.
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+    socket.send(Message::binary(&b"litter\n"[..])).await.unwrap();
+    until(&mut socket, &mut seen, "spam").await;
+    let left_behind = litter_of(&seen);
+    socket.send(Message::binary(&b"bye\n"[..])).await.unwrap();
+    assert_eq!(ending(&mut socket).await, Some((1000, "exit 0".to_owned())));
+    gone_within(left_behind, Duration::from_secs(4)).await;
+
+    // The browser leaves: the shell goes on the hang-up, the program on the kill after it.
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+    socket.send(Message::binary(&b"litter\n"[..])).await.unwrap();
+    until(&mut socket, &mut seen, "spam").await;
+    let left_behind = litter_of(&seen);
+    drop(socket);
+    gone_within(left_behind, Duration::from_secs(4)).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_shell_that_is_stopped_with_the_kitchen_ends_as_a_restart(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+
+    // systemd signals every process of the unit at once, the shell included.
+    let shell = rustix::process::Pid::from_raw(pid_of(&seen).cast_signed()).unwrap();
+    kill_process(shell, Signal::KILL).unwrap();
+    kill_process(getpid(), Signal::TERM).unwrap();
+
+    assert_eq!(
+        ending(&mut socket).await,
+        Some((1001, "The Kitchen is restarting".to_owned()))
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_shell_that_does_not_start_closes_the_socket_with_1011(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    // `sc` lists the Box as running, then is gone when the shell is to start.
+    std::fs::write(stand_in().join("vanish"), "").unwrap();
+    let kitchen = serve(&app).await;
+
+    let mut socket = kitchen.open(&bob).await;
+
+    assert_eq!(
+        ending(&mut socket).await,
+        Some((1011, "The shell did not start".to_owned()))
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_message_over_the_limit_ends_the_socket_and_the_shell(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+
+    let _ = socket.send(Message::binary(vec![b'x'; (1 << 20) + 1])).await;
+
+    assert_eq!(ending(&mut socket).await.map(|(code, _)| code), Some(1002));
+    gone_within(pid_of(&seen), Duration::from_secs(3)).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn open_terminals_end_cleanly_when_the_kitchen_is_told_to_stop(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+
+    // What systemd sends the web unit on a deploy. The server and the terminal both listen for
+    // it, so the signal does not end this test process.
+    kill_process(getpid(), Signal::TERM).unwrap();
+
+    assert_eq!(
+        ending(&mut socket).await,
+        Some((1001, "The Kitchen is restarting".to_owned()))
+    );
+    gone_within(pid_of(&seen), Duration::from_secs(3)).await;
+    let stopped = tokio::time::timeout(Duration::from_secs(10), kitchen.server).await;
+    assert!(
+        matches!(stopped, Ok(Ok(Ok(())))),
+        "the server stops once the terminal is gone: {stopped:?}"
+    );
+
+    Ok(())
+}
+
+/// The framework's 30 second request timeout and the 30 second ping: a quiet socket lives
+/// past both. Run it with `cargo test --test terminal -- --ignored`.
+#[laravel::test(app = kitchen)]
+#[ignore = "takes 35 s"]
+async fn a_quiet_socket_gets_a_ping_and_outlives_the_request_timeout(app: Application) -> laravel::Result<()> {
+    let bob = cookies_of(&sign_in_as_bob(&app).await);
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+    let mut socket = kitchen.open(&bob).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+
+    let began = Instant::now();
+    let pinged = loop {
+        let next = tokio::time::timeout(Duration::from_secs(40), socket.next())
+            .await
+            .expect("a frame within 40 s");
+        match next {
+            Some(Ok(Message::Ping(_))) => break began.elapsed(),
+            Some(Ok(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(pinged >= Duration::from_secs(29), "{pinged:?}");
+
+    socket.send(Message::binary(&b"still here\n"[..])).await.unwrap();
+    until(&mut socket, &mut seen, "got still here").await;
+
+    Ok(())
+}

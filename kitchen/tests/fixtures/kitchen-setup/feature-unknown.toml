@@ -1,0 +1,3 @@
+# expect: refused: [features] has gpu; it knows only nesting, kvm
+[features]
+gpu = "required"

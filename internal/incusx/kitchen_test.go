@@ -570,6 +570,62 @@ func TestPlanKitchen(t *testing.T) {
 	}
 }
 
+func TestKitchenEnvironmentCarriesTheArchiveKeepTime(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{ArchiveDays: 14}); !strings.Contains(env, "KITCHEN_ARCHIVE_DAYS=\"14\"\n") {
+		t.Errorf("the archive keep time is not in the environment file:\n%s", env)
+	}
+}
+
+func TestKitchenEnvironmentCarriesHerdrLinks(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{}); !strings.Contains(env, "KITCHEN_HERDR_LINKS=\"false\"\n") {
+		t.Errorf("herdr links are not off by default:\n%s", env)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{HerdrLinks: true}); !strings.Contains(env, "KITCHEN_HERDR_LINKS=\"true\"\n") {
+		t.Errorf("herdr links are not on:\n%s", env)
+	}
+}
+
+func TestKitchenEnvironmentCarriesCleanup(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := kitchenEnv(plan, KitchenSettings{})
+	for _, want := range []string{
+		`KITCHEN_CLEANUP="off"`,
+		`KITCHEN_CLEANUP_IDLE_DAYS="3"`,
+		`KITCHEN_CLEANUP_STOPPED_DAYS="30"`,
+		`KITCHEN_CLEANUP_CLOSED_DAYS="7"`,
+		`KITCHEN_CLEANUP_EVERY_HOURS="24"`,
+	} {
+		if !strings.Contains(fresh, want+"\n") {
+			t.Errorf("a deploy that says nothing of Cleanup lacks %s:\n%s", want, fresh)
+		}
+	}
+	set := kitchenEnv(plan, KitchenSettings{
+		Cleanup: " Report ", CleanupIdleDays: 0.00002, CleanupStoppedDays: 1.5, CleanupClosedDays: 1, CleanupEveryHours: 0.5,
+	})
+	for _, want := range []string{
+		`KITCHEN_CLEANUP="report"`,
+		`KITCHEN_CLEANUP_IDLE_DAYS="0.00002"`,
+		`KITCHEN_CLEANUP_STOPPED_DAYS="1.5"`,
+		`KITCHEN_CLEANUP_CLOSED_DAYS="1"`,
+		`KITCHEN_CLEANUP_EVERY_HOURS="0.5"`,
+	} {
+		if !strings.Contains(set, want+"\n") {
+			t.Errorf("the environment file lacks %s:\n%s", want, set)
+		}
+	}
+}
+
 func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
 	if err != nil {
@@ -597,6 +653,7 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 		`KITCHEN_ADMINS="alice,bob"`,
 		`KITCHEN_SIMULATE_GITHUB_TOKEN="sim"`,
 		`KITCHEN_BOX_IMAGE="kitchen-box-latest"`,
+		`KITCHEN_ARCHIVE_DAYS="90"`,
 		`GITHUB_CLIENT_SECRET="se\"cr\\etINJECTED=1"`,
 	} {
 		if !strings.Contains(env, "\n"+want+"\n") {
@@ -645,6 +702,26 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	}
 	if !strings.Contains(kitchenHealthScript("kitchen.example.com", 3), `Host: kitchen.example.com`) {
 		t.Error("the health probe must send the Kitchen's host")
+	}
+}
+
+// Every setting a deploy flag writes is refused in --env-file: the later line
+// would silently win over the flag.
+func TestKitchenExtraEnvRefusesEverySettingADeployFlagWrites(t *testing.T) {
+	for _, name := range []string{
+		"KITCHEN_ARCHIVE_DAYS", "KITCHEN_HERDR_LINKS",
+		"KITCHEN_BRAIN_URL", "KITCHEN_BRAIN_TOKEN", "KITCHEN_BRAIN_PAGE_URL",
+		"KITCHEN_SUMMARY_MODEL_URL", "KITCHEN_SUMMARY_MODEL_KEY", "KITCHEN_SUMMARY_MODEL",
+		"KITCHEN_CLEANUP", "KITCHEN_CLEANUP_IDLE_DAYS", "KITCHEN_CLEANUP_STOPPED_DAYS",
+		"KITCHEN_CLEANUP_CLOSED_DAYS", "KITCHEN_CLEANUP_EVERY_HOURS",
+		"GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "GITHUB_URL",
+		"KITCHEN_GITHUB_CLIENT_ID", "KITCHEN_GITHUB_CLIENT_SECRET", "KITCHEN_SIMULATE_GITHUB_TOKEN",
+		"KITCHEN_GITHUB_ORG", "KITCHEN_BOX_IMAGE", "KITCHEN_LAUNCH_PROJECT",
+	} {
+		err := ValidateKitchenExtraEnv([]KitchenEnvLine{{name, "x"}})
+		if err == nil || !strings.Contains(err.Error(), name+" is written by the deploy itself") {
+			t.Errorf("%s in --env-file: err = %v, want it refused as the deploy's own", name, err)
+		}
 	}
 }
 
@@ -728,5 +805,157 @@ func TestInstallKitchenTunnelRecordsTheHostname(t *testing.T) {
 	}
 	if got := machine.instance.Config; got[meta.KeyV2MachineTunnelHostnames] != "kitchen.example.com" || got[meta.KeyV2MachineTunnelPendingHostnames] != "" {
 		t.Fatalf("the hostname must be recorded and no longer pending: %v", got)
+	}
+}
+
+// Issue #277: a deploy without a client id asks the Kitchen for its one-time
+// GitHub App setup link, and only then.
+func TestDeployKitchenAsksForTheSetupLinkOnlyWithoutAGitHubClient(t *testing.T) {
+	deploy := func(t *testing.T, host *fakeKitchenHost, change func(*KitchenSettings)) (KitchenDeployResult, error) {
+		t.Helper()
+		req := kitchenTestRequest("s3cret")
+		change(&req.Settings)
+		host.machine.scripts = nil
+		return TenantCreator{Server: host}.DeployKitchen(context.Background(), req)
+	}
+	noClient := func(settings *KitchenSettings) { settings.GitHubClientID, settings.GitHubClientSecret = "", "" }
+
+	t.Run("a client id given by hand needs no link", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		result, err := deploy(t, host, func(*KitchenSettings) {})
+		if err != nil || result.GitHubAppSetupURL != "" || slices.Contains(host.machine.scripts, "setup-link") {
+			t.Fatalf("err %v, link %q, ran %v", err, result.GitHubAppSetupURL, host.machine.scripts)
+		}
+	})
+
+	t.Run("simulated GitHub needs no link", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		result, err := deploy(t, host, func(settings *KitchenSettings) {
+			noClient(settings)
+			settings.SimulateGitHubToken = "sim"
+		})
+		if err != nil || result.GitHubAppSetupURL != "" || slices.Contains(host.machine.scripts, "setup-link") {
+			t.Fatalf("err %v, link %q, ran %v", err, result.GitHubAppSetupURL, host.machine.scripts)
+		}
+	})
+
+	t.Run("no client: the Kitchen's link, after /healthz, and a new one on every run", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		first, err := deploy(t, host, noClient)
+		if err != nil || first.GitHubAppSetupURL != "https://kitchen.example.com/setup/github-app?token=link-1" {
+			t.Fatalf("err %v, link %q", err, first.GitHubAppSetupURL)
+		}
+		if health, link := slices.Index(host.machine.scripts, "healthz"), slices.Index(host.machine.scripts, "setup-link"); health < 0 || link < health {
+			t.Fatalf("the link is asked for once the Kitchen answers, ran %v", host.machine.scripts)
+		}
+		second, err := deploy(t, host, noClient)
+		if err != nil || second.GitHubAppSetupURL != "https://kitchen.example.com/setup/github-app?token=link-2" || len(second.Changed) != 0 {
+			t.Fatalf("err %v, link %q, changed %v", err, second.GitHubAppSetupURL, second.Changed)
+		}
+	})
+
+	t.Run("an upgrade that names no client keeps the one the Kitchen has", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		if _, err := deploy(t, host, func(*KitchenSettings) {}); err != nil {
+			t.Fatal(err)
+		}
+		env := host.machine.files[KitchenEnvPath]
+		result, err := deploy(t, host, noClient)
+		if err != nil || result.GitHubAppSetupURL != "" || len(result.Changed) != 0 || host.machine.files[KitchenEnvPath] != env {
+			t.Fatalf("err %v, link %q, changed %v, env\n%s", err, result.GitHubAppSetupURL, result.Changed, host.machine.files[KitchenEnvPath])
+		}
+	})
+
+	t.Run("an upgrade that names no simulate token keeps simulated GitHub", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		simulated := func(settings *KitchenSettings) {
+			noClient(settings)
+			settings.SimulateGitHubToken = `si"m\u`
+		}
+		if _, err := deploy(t, host, simulated); err != nil {
+			t.Fatal(err)
+		}
+		result, err := deploy(t, host, noClient)
+		if err != nil || result.GitHubAppSetupURL != "" || len(result.Changed) != 0 || !host.record(t).SimulateGitHub {
+			t.Fatalf("err %v, link %q, changed %v", err, result.GitHubAppSetupURL, result.Changed)
+		}
+	})
+
+	t.Run("the Kitchen's own App on request: the client goes and the link comes", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		if _, err := deploy(t, host, func(*KitchenSettings) {}); err != nil {
+			t.Fatal(err)
+		}
+		result, err := deploy(t, host, func(settings *KitchenSettings) {
+			noClient(settings)
+			settings.OwnGitHubApp = true
+		})
+		if err != nil || result.GitHubAppSetupURL == "" || strings.Contains(host.machine.files[KitchenEnvPath], "Iv1.abc") {
+			t.Fatalf("err %v, link %q, env\n%s", err, result.GitHubAppSetupURL, host.machine.files[KitchenEnvPath])
+		}
+	})
+
+	t.Run("a Kitchen that has its App prints none", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		host.machine.hasGitHubApp = true
+		result, err := deploy(t, host, noClient)
+		if err != nil || result.GitHubAppSetupURL != "" {
+			t.Fatalf("err %v, link %q", err, result.GitHubAppSetupURL)
+		}
+	})
+
+	t.Run("a Kitchen that cannot say fails the deploy", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		host.machine.failOnce = "setup-link"
+		if _, err := deploy(t, host, noClient); err == nil || !strings.Contains(err.Error(), kitchenSetupLinkCommand) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestKitchenSetupLinkPassesOnOnlyThisKitchensLink(t *testing.T) {
+	for printed, want := range map[string]string{
+		"https://kitchen.example.com/setup/github-app?token=abc\n":           "https://kitchen.example.com/setup/github-app?token=abc",
+		"note\n  https://kitchen.example.com/setup/github-app?token=abc  \n": "https://kitchen.example.com/setup/github-app?token=abc",
+		"https://evil.example.com/setup/github-app?token=abc\n":              "",
+		"https://kitchen.example.com/setup/github-app?token=\n":              "",
+		"": "",
+	} {
+		if got := kitchenSetupLink(printed, "kitchen.example.com"); got != want {
+			t.Errorf("kitchenSetupLink(%q) = %q, want %q", printed, got, want)
+		}
+	}
+}
+
+func TestKitchenEnvironmentCarriesTheBrainSummaries(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := kitchenEnv(plan, KitchenSettings{})
+	for _, want := range []string{`KITCHEN_BRAIN_URL=""`, `KITCHEN_BRAIN_TOKEN=""`, `KITCHEN_SUMMARY_MODEL_URL=""`, `KITCHEN_SUMMARY_MODEL_KEY=""`, `KITCHEN_SUMMARY_MODEL="claude-sonnet-5-5"`} {
+		if !strings.Contains(off, want+"\n") {
+			t.Errorf("without brain settings the environment file lacks %s:\n%s", want, off)
+		}
+	}
+	on := kitchenEnv(plan, KitchenSettings{
+		BrainURL:        "http://mock.test",
+		BrainToken:      "brain-s3cret",
+		BrainPageURL:    "https://brain.example.com/p/",
+		SummaryModelURL: "http://mock.test",
+		SummaryModelKey: "model-s3cret",
+		SummaryModel:    "test-model",
+	})
+	for _, want := range []string{
+		`KITCHEN_BRAIN_URL="http://mock.test"`,
+		`KITCHEN_BRAIN_TOKEN="brain-s3cret"`,
+		`KITCHEN_BRAIN_PAGE_URL="https://brain.example.com/p/"`,
+		`KITCHEN_SUMMARY_MODEL_URL="http://mock.test"`,
+		`KITCHEN_SUMMARY_MODEL_KEY="model-s3cret"`,
+		`KITCHEN_SUMMARY_MODEL="test-model"`,
+	} {
+		if !strings.Contains(on, want+"\n") {
+			t.Errorf("the environment file lacks %s:\n%s", want, on)
+		}
 	}
 }

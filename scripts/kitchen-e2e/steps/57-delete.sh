@@ -84,8 +84,9 @@ delete_archive() {
   same "$out" $'404\n404\n404' "the archive for a stranger"
 }
 
-delete_interrupted() {
-  local before job state
+# delete_under_way: a Box for issue 7 again, with sessions that take seconds to pack and fetch, and its delete
+# started and seen in pack or fetch. Leaves the job's path in $job and the archives before it in $before.
+delete_under_way() {
   before="$(archives jar | jq length)"
   signin_kitchen >/dev/null
   rc_of browser "post jar /$GITHUB_ORG/kitchen/issues/7"
@@ -93,29 +94,62 @@ delete_interrupted() {
   [ -n "$job" ] || fail "the launch did not redirect to a job page"
   browser "job_end jar $job" >/dev/null
   has "$(boxes)" "$BOX running" "Boxes"
-  # Sessions that take seconds to pack and fetch, so the restart lands inside the job.
   rc_of box "$BOX" 'mkdir -p ~/.claude/projects/-e2e && head -c 400000000 /dev/urandom >~/.claude/projects/-e2e/big.jsonl'
   same "$rc" 0 "a large session file on the Box"
   delete_people
   rc_of act jar DELETE "/boxes/$BOX"
   job="$(job_path "$out")"
   [ -n "$job" ] || fail "the delete did not redirect to a job page"
-  local running="page jar $job | jq -r '.props.job.state + \" \" + ([.props.phases[] | select(.outcome == null) | .name] | join(\",\"))'"
-  local n=0
+  local n=0 state
   while :; do
-    state="$(browser "$running" 2>/dev/null)"
+    state="$(job_now "$job" 2>/dev/null)"
     case "$state" in "running pack" | "running fetch") break ;; done* | failed*) fail "the delete ended before it could be interrupted: $state" ;; esac
     n=$((n + 1))
     [ "$n" -lt 300 ] || fail "the delete never reached pack or fetch: $state"
   done
-  kitchen "systemctl restart kitchen-queue"
-  state="$(browser "$running")"
-  echo "   kitchen-queue restarted during: $state"
-  matches "$state" "^(running|pending|queued)" "the job right after the restart: it had not ended"
-  rc_of delete_job "$job"
-  has "$out" "delete done" "the interrupted delete"
+  echo "   the delete is under way: $state"
+}
+# job_now <job path>: the job's state and the phases that have not ended, as "running pack,fetch".
+job_now() { browser "page jar $1 | jq -r '.props.job.state + \" \" + ([.props.phases[] | select(.outcome == null) | .name] | join(\",\"))'"; }
+# said_interrupted <job path>: how often the job's log says that it runs again after an interruption.
+said_interrupted() { browser "page jar $1 | jq -r '[.props.notes[]?, .props.phases[].lines[]?] | join(\"\n\")' | grep -c 'The Kitchen was interrupted during this delete' || true"; }
+# delete_ended <job path> <archives before>: the job ended as an uninterrupted delete does, and nothing less.
+# An attempt that was cut leaves its phases on the job's page before those of the attempt that ran again.
+delete_ended() {
+  rc_of delete_job "$1"
+  matches "$out" "^delete done: (.*, )?machine (done|already), pack (done|already), fetch (done|already), verify (done|already), keep (done|already), delete (done|already)$" "the delete job"
   hasnt "$(boxes)" "$BOX " "Boxes"
-  same "$(archives jar | jq length)" "$((before + 1))" "archives of the Box"
+  same "$(archives jar | jq length)" "$(($2 + 1))" "archives of the Box"
+}
+
+# A restart is what `sc-adm kitchen deploy` and `sc-adm update` do. The unit's stop signals the worker alone
+# (KillMode=mixed), which finishes its job within the stop timeout of 30 seconds: so the restart returns when the
+# job has ended, and the job was not interrupted. A delete that needs longer is cut and runs again.
+delete_restarted() {
+  local before job state
+  delete_under_way
+  kitchen "systemctl restart kitchen-queue"
+  state="$(job_now "$job")"
+  echo "   right after the restart of kitchen-queue: $state"
+  case "$state" in
+    done*) same "$(said_interrupted "$job")" 0 "the job's log says it was interrupted" ;;
+    running* | queued*) echo "   the delete did not end within the stop timeout and was cut; it runs again" ;;
+    *) fail "the job right after the restart: $state" ;;
+  esac
+  delete_ended "$job" "$before"
+}
+
+# The worker and the sc it runs are killed, as by a crash or a stop that ran out of time. The queue gives the job
+# to the next worker about a minute later, and that attempt starts over.
+delete_killed() {
+  local before job state
+  delete_under_way
+  kitchen "systemctl kill --signal=KILL kitchen-queue"
+  state="$(job_now "$job")"
+  matches "$state" "^running" "the job right after the kill: it had not ended"
+  has "$(boxes)" "$BOX running" "Boxes right after the kill"
+  delete_ended "$job" "$before"
+  differs "$(said_interrupted "$job")" 0 "the job's log says it was interrupted"
 }
 
 delete_keep_time() {
@@ -127,5 +161,6 @@ step delete-b "stop notes the work and stops the Box" delete_stop
 step delete-c "only the launcher deletes" delete_launcher_only
 step delete-d "delete: six phases, the Box is gone" delete_box
 step delete-e "the archive is listed, read and downloaded by who can read the repository" delete_archive
-step delete-h "a delete interrupted by a queue restart finishes" delete_interrupted
+step delete-h "a restart of the queue worker lets a delete finish" delete_restarted
+step delete-j "a delete whose worker is killed runs again and finishes" delete_killed
 step delete-i "the keep time is deployed and the scheduler runs" delete_keep_time

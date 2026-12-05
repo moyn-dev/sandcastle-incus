@@ -33,7 +33,8 @@ machine in `sc ls --json` carries `state` (`running`/`stopped`) and
 `privateIP` by name, in both shapes: `machines[]` from the project listing
 (`sc ls --json`, `sc ls --json 'proj:*'`), where `privateIP` is `""` without
 an address, and `listings[].entries[]` from a path listing (`sc ls --json .`),
-where it is absent and `fields` holds the columns. Read the names, not
+where it is absent and `fields` holds the columns. Both shapes carry
+`publicHostnames` for a machine with public names. Read the names, not
 `fields[2]`/`fields[3]`. Read the
 result rather than assuming: an install's project prefix, DNS suffix, and remote
 name are all operator-chosen and differ per deployment.
@@ -204,6 +205,17 @@ to ask, so the create is an **error** unless you pass `--yes` — `sc c --yes de
 is the deliberate "create it" form. Confirm the name with `sc ls` first, or
 reach for a lifecycle verb, which refuses an unknown name. `sc fix` still
 creates silently.
+
+**`sc connect <target>` launches a Kitchen Box first.** An argument that is a
+URL, holds a `/` or `#`, or is a bare number is a Launch Target, never a
+machine: `sc c acme/web#12`, `sc c https://github.com/acme/web/issues/12`, or
+`sc c 12` inside a clone. sc asks the install's Kitchen for the Box, launches
+it when it is missing (progress on stderr), then connects. The first run, and
+each launch of a new Box, prints an approval link and code and waits for the
+person to approve in the browser; you cannot approve it yourself, so tell the
+person. A non-member of the Kitchen's Shared Tenant gets a message pointing
+at the web. `sc kitchen sign-out` revokes the Kitchen token. Machine names
+(start with a letter, no `/` or `#`) behave exactly as before.
 
 **Destructive commands need `--yes` without a TTY.** `sc delete`, `sc project
 delete`, `sc route delete` (deprecated), `sc ssh-key purge` prompt interactively; with no

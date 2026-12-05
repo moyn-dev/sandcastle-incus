@@ -1,0 +1,114 @@
+use laravel::auth::social::Token;
+use laravel::auth::{Access, policy};
+use laravel::model::model;
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::actions::boxes;
+use crate::actions::github::{self, Repository};
+use crate::actions::launch::{BoxName, LaunchTarget};
+use crate::models::User;
+
+/// The Kitchen's record of a Box: the Machine it launched for one Launch Target. The type is not
+/// called `Box` because that name would hide Rust's own `Box` wherever it is imported.
+#[model(table = "boxes")]
+pub struct BoxRecord {
+    pub id: u64,
+    /// The Box's name, which is its Machine's name in the Launch Project.
+    pub machine: String,
+    /// The launcher.
+    pub user_id: u64,
+    pub owner: String,
+    pub repo: String,
+    /// `repo`, `issues` or `pull`, the words of `box.sh` and of the Kitchen's URLs.
+    pub kind: String,
+    pub number: Option<u64>,
+    pub branch: String,
+    /// The issue's or pull request's title, as of the last launch.
+    pub title: Option<String>,
+    /// When the last launch was started.
+    pub launched_at: Timestamp,
+    /// How the last finished launch ended. `None` until one has finished.
+    pub last_launch: Option<LaunchResult>,
+    /// When a pairing link was last given out.
+    pub paired_at: Option<Timestamp>,
+    /// What the last stop through the Kitchen found on the Box.
+    pub work: Option<Work>,
+    pub work_checked_at: Option<Timestamp>,
+    /// Whether the issue or pull request is open, as GitHub's last webhook said. `None` for a
+    /// repository's Box, and until a webhook arrives.
+    pub target_state: Option<TargetState>,
+    /// When GitHub last changed the issue or pull request, as of the newest webhook taken. A
+    /// delivery that is older changes nothing.
+    pub target_updated_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchResult {
+    Done,
+    Failed,
+}
+
+/// Whether every clone on a Box has its commits pushed and its trees clean. Anything git could
+/// not answer counts as not pushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Work {
+    Clean,
+    NotPushed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetState {
+    Open,
+    Closed,
+    /// A pull request that was merged.
+    Merged,
+}
+
+impl BoxRecord {
+    /// What the Box is for. A record only ever holds a target that was valid when it was written.
+    pub fn target(&self) -> laravel::Result<LaunchTarget> {
+        Ok(LaunchTarget::from_words(self.repository()?, &self.kind, self.number)?)
+    }
+
+    /// The work note, if it was taken since the last launch: a launch may have brought new work.
+    pub fn work_since_launch(&self) -> Option<Work> {
+        self.work
+            .filter(|_| self.work_checked_at.is_some_and(|at| at >= self.launched_at))
+    }
+
+    pub fn name(&self) -> laravel::Result<BoxName> {
+        Ok(self.machine.parse()?)
+    }
+
+    pub fn repository(&self) -> laravel::Result<Repository> {
+        Ok(format!("{}/{}", self.owner, self.repo).parse()?)
+    }
+}
+
+/// Who may do what with a Box, as a policy. The rule itself is `actions::boxes::decide`, which
+/// the lists and the delete use too. Get the token with `actions::github::token(&session, &user)`.
+pub struct BoxPolicy;
+
+#[policy]
+impl BoxPolicy {
+    /// Seeing a Box and reaching it, its terminal and sessions included: its launcher always,
+    /// anyone else with read access to its repository, asked now. A Box the person may not see
+    /// looks like no Box.
+    pub async fn view(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<Access> {
+        let repository = record.repository()?;
+        let access = boxes::decide(user, record.user_id, github::can_read(token, &repository)).await?;
+
+        Ok(if access.can_see() {
+            Access::allow()
+        } else {
+            Access::deny_as_not_found()
+        })
+    }
+}

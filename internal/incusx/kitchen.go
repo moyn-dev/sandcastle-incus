@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/lxc/incus/v6/shared/api"
@@ -30,6 +31,21 @@ const (
 	KitchenDefaultLaunchProject   = "boxes"
 	KitchenDefaultMachineImage    = "images:debian/13/cloud"
 	KitchenDefaultBoxImage        = "kitchen-box-latest"
+	// KitchenDefaultArchiveDays is how long the Kitchen keeps a deleted Box's archive.
+	KitchenDefaultArchiveDays = 90
+	// KitchenDefaultSummaryModel writes a deleted Box's page in the brain.
+	KitchenDefaultSummaryModel = "claude-sonnet-5-5"
+
+	// Cleanup's mode and waits on a fresh deploy. Cleanup is off until the
+	// operator or a Kitchen admin says otherwise.
+	KitchenDefaultCleanup            = "off"
+	KitchenDefaultCleanupIdleDays    = 3.0
+	KitchenDefaultCleanupStoppedDays = 30.0
+	KitchenDefaultCleanupClosedDays  = 7.0
+	KitchenDefaultCleanupEveryHours  = 24.0
+	// KitchenLongestCleanupDays is the longest wait the Kitchen takes: a
+	// hundred years. An operator who wants "never" leaves Cleanup off.
+	KitchenLongestCleanupDays = 36500.0
 
 	// KitchenPort is where the web server listens inside its Machine. It
 	// binds loopback only: the Machine Tunnel's connector runs beside it.
@@ -80,6 +96,32 @@ type KitchenSettings struct {
 	Admins              []string
 	SimulateGitHubToken string
 	BoxImage            string
+	// ArchiveDays is how many days the Kitchen keeps a deleted Box's archive; 0 means the default.
+	ArchiveDays int
+	// HerdrLinks shows a herdr-add:// link on each running Box.
+	HerdrLinks bool
+	// OwnGitHubApp drops the client or the simulate token an earlier deploy
+	// wrote, so that the Kitchen sets up its own GitHub App.
+	OwnGitHubApp bool
+	// Brain summaries: a deleted Box's sessions are summarized by the model and
+	// written to the brain. Off unless BrainURL, BrainToken, SummaryModelURL and
+	// SummaryModelKey are all set. BrainToken and SummaryModelKey are secrets.
+	BrainURL        string
+	BrainToken      string
+	BrainPageURL    string
+	SummaryModelURL string
+	SummaryModelKey string
+	// SummaryModel is the model's name; "" means KitchenDefaultSummaryModel.
+	SummaryModel string
+	// Cleanup is the mode Cleanup starts in: "off", "report" or "act"; ""
+	// means off. The mode a Kitchen admin sets in the page wins over it.
+	Cleanup string
+	// Cleanup's waits, in days and hours; fractions are allowed and 0 means
+	// the default.
+	CleanupIdleDays    float64
+	CleanupStoppedDays float64
+	CleanupClosedDays  float64
+	CleanupEveryHours  float64
 	// Extra are settings the Kitchen reads and the deploy has no flag for,
 	// such as the model proxy. They are written after the deploy's own.
 	Extra []KitchenEnvLine
@@ -94,7 +136,11 @@ var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 // a name the deploy writes itself: the deploy's value would silently lose to
 // the later line.
 func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
-	own := map[string]bool{"APP_KEY": true, "GITHUB_URL": true}
+	// The two KITCHEN_ names are what keepKitchenSignIn reads first on an upgrade.
+	own := map[string]bool{
+		"APP_KEY": true, "GITHUB_URL": true,
+		"KITCHEN_GITHUB_CLIENT_ID": true, "KITCHEN_GITHUB_CLIENT_SECRET": true,
+	}
 	for _, line := range strings.Split(kitchenEnv(kitchenPlan{}, KitchenSettings{}), "\n") {
 		if key, _, ok := strings.Cut(line, "="); ok {
 			own[key] = true
@@ -114,6 +160,15 @@ func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
 	}
 	return nil
 }
+
+// namesSignIn reports whether the operator said how people sign in.
+func (s KitchenSettings) namesSignIn() bool {
+	return s.OwnGitHubApp || strings.TrimSpace(s.GitHubClientID) != "" ||
+		strings.TrimSpace(s.GitHubClientSecret) != "" || strings.TrimSpace(s.SimulateGitHubToken) != ""
+}
+
+// KitchenCleanupModes are the values `--cleanup` takes.
+var KitchenCleanupModes = []string{"off", "report", "act"}
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
 type KitchenBinaries struct {
@@ -163,6 +218,10 @@ type KitchenDeployResult struct {
 	TunnelHostnames        []string `json:"tunnelHostnames,omitempty"`
 	TunnelPendingHostnames []string `json:"tunnelPendingHostnames,omitempty"`
 	Health                 string   `json:"health"`
+	// GitHubAppSetupURL is the one-time link that sets up the Kitchen's own
+	// GitHub App. It is empty when the Kitchen needs none: a client id was
+	// given, GitHub is simulated, or the Kitchen already has its App.
+	GitHubAppSetupURL string `json:"githubAppSetupUrl,omitempty"`
 }
 
 // kitchenPlan is everything a deploy derives before it touches the Machine.
@@ -291,6 +350,58 @@ func kitchenEnvValue(value string) string {
 	return `"` + value + `"`
 }
 
+func kitchenArchiveDays(days int) int {
+	if days <= 0 {
+		return KitchenDefaultArchiveDays
+	}
+	return days
+}
+
+// kitchenEnvValues reads an environment file as kitchenEnv writes it.
+func kitchenEnvValues(env string) map[string]string {
+	values := map[string]string{}
+	for _, line := range strings.Split(env, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || len(value) < 2 || !strings.HasPrefix(value, `"`) || !strings.HasSuffix(value, `"`) {
+			continue
+		}
+		values[key] = strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(value[1 : len(value)-1])
+	}
+	return values
+}
+
+// keepKitchenSignIn fills in the client and the simulate token the Kitchen's
+// environment file holds. A deploy that names none of them is an upgrade, and
+// an upgrade must not end sign-in. The client is read under both names it has
+// been written with.
+func keepKitchenSignIn(server applianceExecServer, instance string, settings KitchenSettings) (KitchenSettings, error) {
+	env, err := execSidecarCapture(server, instance, "cat "+KitchenEnvPath+" 2>/dev/null || true")
+	if err != nil {
+		return settings, fmt.Errorf("read the Kitchen's environment: %w", err)
+	}
+	values := kitchenEnvValues(env)
+	first := func(keys ...string) string {
+		for _, key := range keys {
+			if values[key] != "" {
+				return values[key]
+			}
+		}
+		return ""
+	}
+	settings.GitHubClientID = first("KITCHEN_GITHUB_CLIENT_ID", "GITHUB_CLIENT_ID")
+	settings.GitHubClientSecret = first("KITCHEN_GITHUB_CLIENT_SECRET", "GITHUB_CLIENT_SECRET")
+	settings.SimulateGitHubToken = first("KITCHEN_SIMULATE_GITHUB_TOKEN")
+	return settings, nil
+}
+
+// kitchenWait renders one of Cleanup's waits for the environment file.
+func kitchenWait(value, fallback float64) string {
+	if value <= 0 {
+		value = fallback
+	}
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
 // kitchenEnv renders the Kitchen's environment file. APP_KEY is not in it: it
 // lives in KitchenAppKeyPath, which a deploy never rewrites.
 func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
@@ -324,6 +435,19 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_ADMINS", strings.Join(admins, ",")},
 		{"KITCHEN_SIMULATE_GITHUB_TOKEN", strings.TrimSpace(settings.SimulateGitHubToken)},
 		{"KITCHEN_BOX_IMAGE", orDefaultStr(strings.TrimSpace(settings.BoxImage), KitchenDefaultBoxImage)},
+		{"KITCHEN_ARCHIVE_DAYS", fmt.Sprint(kitchenArchiveDays(settings.ArchiveDays))},
+		{"KITCHEN_HERDR_LINKS", fmt.Sprint(settings.HerdrLinks)},
+		{"KITCHEN_BRAIN_URL", strings.TrimSpace(settings.BrainURL)},
+		{"KITCHEN_BRAIN_TOKEN", strings.TrimSpace(settings.BrainToken)},
+		{"KITCHEN_BRAIN_PAGE_URL", strings.TrimSpace(settings.BrainPageURL)},
+		{"KITCHEN_SUMMARY_MODEL_URL", strings.TrimSpace(settings.SummaryModelURL)},
+		{"KITCHEN_SUMMARY_MODEL_KEY", strings.TrimSpace(settings.SummaryModelKey)},
+		{"KITCHEN_SUMMARY_MODEL", orDefaultStr(strings.TrimSpace(settings.SummaryModel), KitchenDefaultSummaryModel)},
+		{"KITCHEN_CLEANUP", orDefaultStr(strings.ToLower(strings.TrimSpace(settings.Cleanup)), KitchenDefaultCleanup)},
+		{"KITCHEN_CLEANUP_IDLE_DAYS", kitchenWait(settings.CleanupIdleDays, KitchenDefaultCleanupIdleDays)},
+		{"KITCHEN_CLEANUP_STOPPED_DAYS", kitchenWait(settings.CleanupStoppedDays, KitchenDefaultCleanupStoppedDays)},
+		{"KITCHEN_CLEANUP_CLOSED_DAYS", kitchenWait(settings.CleanupClosedDays, KitchenDefaultCleanupClosedDays)},
+		{"KITCHEN_CLEANUP_EVERY_HOURS", kitchenWait(settings.CleanupEveryHours, KitchenDefaultCleanupEveryHours)},
 	}
 	// Left out when empty: an empty GITHUB_URL is not github.com to the framework.
 	if githubURL := strings.TrimSpace(settings.GitHubURL); githubURL != "" {
@@ -464,12 +588,34 @@ func kitchenAppKeyScript(hostname string) string {
 // `kitchen migrate --force` applies only what is missing, so every deploy
 // runs it.
 func kitchenMigrateScript() string {
+	return kitchenCommandScript("migrate --force")
+}
+
+func kitchenCommandScript(command string) string {
 	return "systemctl daemon-reload && systemd-run --quiet --wait --collect --pipe" +
 		" -p User=" + KitchenUser + " -p Group=" + KitchenUser +
 		" -p WorkingDirectory=" + KitchenWorkDir +
 		" -p EnvironmentFile=" + KitchenEnvPath +
 		" -p EnvironmentFile=" + KitchenAppKeyPath +
-		" " + KitchenBinaryPath + " migrate --force"
+		" " + KitchenBinaryPath + " " + command
+}
+
+// kitchenSetupLinkCommand makes the Kitchen print a one-time link that sets
+// up its own GitHub App, and nothing when it already has one. The Kitchen
+// keeps only a hash of the link's token, so the link exists nowhere but in
+// this command's output.
+const kitchenSetupLinkCommand = "github-app:setup-link"
+
+// kitchenSetupLink reads the link out of what the command printed. Only a
+// link to this Kitchen's own setup page is passed on to the operator.
+func kitchenSetupLink(output, hostname string) string {
+	prefix := "https://" + hostname + "/setup/github-app?token="
+	for _, line := range strings.Split(output, "\n") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, prefix) && len(line) > len(prefix) {
+			return line
+		}
+	}
+	return ""
 }
 
 // kitchenRestartScript restarts the units and clears the pending mark, which
@@ -706,7 +852,11 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	}
 	record.Project, record.Machine = plan.ServicesProject, plan.Machine
 	record.Hostname, record.LaunchProject, record.LaunchPath = plan.Hostname, plan.LaunchProject, plan.LaunchPath
-	record.SimulateGitHub = strings.TrimSpace(req.Settings.SimulateGitHubToken) != ""
+	settings := req.Settings
+	keepSignIn := plan.Existing != nil && !settings.namesSignIn()
+	if !keepSignIn {
+		record.SimulateGitHub = strings.TrimSpace(settings.SimulateGitHubToken) != ""
+	}
 	save := func(render bool) error {
 		return c.storeKitchenRecord(server, plan.Prefix, plan.Tenant, &record, render)
 	}
@@ -753,8 +903,13 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		return result, fmt.Errorf("prepare the Kitchen's machine: %w", err)
 	}
 
+	if keepSignIn {
+		if settings, err = keepKitchenSignIn(psrv, plan.Machine, settings); err != nil {
+			return result, err
+		}
+	}
 	c.log("install the Kitchen, sc, the environment and the units")
-	written, restart, err := syncKitchenFiles(psrv, plan.Machine, kitchenFiles(plan, req.Settings, binaries))
+	written, restart, err := syncKitchenFiles(psrv, plan.Machine, kitchenFiles(plan, settings, binaries))
 	if err != nil {
 		return result, err
 	}
@@ -830,6 +985,14 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	if instance, _, err = psrv.GetInstance(plan.Machine); err == nil {
 		result.TunnelHostnames = meta.MachineTunnelHostnamesFromConfig(instance.Config)
 		result.TunnelPendingHostnames = meta.ParsePublicHostnames(instance.Config[meta.KeyV2MachineTunnelPendingHostnames])
+	}
+	if strings.TrimSpace(settings.GitHubClientID) == "" && strings.TrimSpace(settings.SimulateGitHubToken) == "" {
+		c.log("ask the Kitchen for its GitHub App setup link")
+		printed, err := execSidecarCapture(psrv, plan.Machine, kitchenCommandScript(kitchenSetupLinkCommand))
+		if err != nil {
+			return result, fmt.Errorf("kitchen %s: %w", kitchenSetupLinkCommand, err)
+		}
+		result.GitHubAppSetupURL = kitchenSetupLink(printed, plan.Hostname)
 	}
 	return result, nil
 }

@@ -695,6 +695,19 @@ func ParseMembers(value string) []string {
 	return members
 }
 
+// KitchenHostname reads the hostname a person reaches a tenant's Kitchen at
+// from a KeyV2Kitchen value. It answers "" when there is no Kitchen, when the
+// record is unreadable, and when the Kitchen is not published.
+func KitchenHostname(value string) string {
+	var record struct {
+		Hostname string `json:"hostname"`
+	}
+	if strings.TrimSpace(value) == "" || json.Unmarshal([]byte(value), &record) != nil {
+		return ""
+	}
+	return strings.TrimSpace(record.Hostname)
+}
+
 // FormatMembers renders a member list back into the KeyV2Members value:
 // normalized, de-duplicated, sorted, comma-separated ("" for no members, which
 // callers should treat as "delete the key").

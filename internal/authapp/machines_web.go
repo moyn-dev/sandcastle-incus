@@ -85,19 +85,28 @@ func (h handler) renderMachinesPage(w http.ResponseWriter, page machinesPage) {
 }
 
 // accessibleTenantSummaries returns every tenant the user is granted access to.
-// Shared by the machines web UI and the /api/tenants endpoint.
+// Shared by the machines web UI and the resource API.
 func (h handler) accessibleTenantSummaries(r *http.Request, user User) ([]tenant.Summary, error) {
+	summaries, err := h.installTenantSummaries(r)
+	if err != nil {
+		return nil, err
+	}
+	return accessibleOnly(summaries, NormalizeGitHubUsername(user.UserKey)), nil
+}
+
+// installTenantSummaries returns every tenant of this install, accessible to
+// the caller or not. Callers filter with accessibleOnly before they show one.
+func (h handler) installTenantSummaries(r *http.Request) ([]tenant.Summary, error) {
 	if h.tenants == nil {
 		return nil, fmt.Errorf("tenant store is not configured")
 	}
 	if h.tenantAccess == nil {
 		return nil, fmt.Errorf("tenant access manager is not configured")
 	}
-	summaries, err := tenant.ListForPrefix(r.Context(), h.tenants, h.admin.IncusProjectPrefix)
-	if err != nil {
-		return nil, err
-	}
-	normalized := NormalizeGitHubUsername(user.UserKey)
+	return tenant.ListForPrefix(r.Context(), h.tenants, h.admin.IncusProjectPrefix)
+}
+
+func accessibleOnly(summaries []tenant.Summary, normalized string) []tenant.Summary {
 	accessible := make([]tenant.Summary, 0, len(summaries))
 	for _, summary := range summaries {
 		// A Personal Tenant belongs to the user whose key names it; a Shared
@@ -106,7 +115,7 @@ func (h handler) accessibleTenantSummaries(r *http.Request, user User) ([]tenant
 			accessible = append(accessible, summary)
 		}
 	}
-	return accessible, nil
+	return accessible
 }
 
 // machineSSHUser resolves the SSH login (user@host): the explicit machine Linux
