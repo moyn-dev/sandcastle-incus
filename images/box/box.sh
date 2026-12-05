@@ -225,13 +225,14 @@ router_answers() { [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.
 
 # A unit that was just restarted answers once its program is up, and that takes as long as the disk needs: on a
 # busy host T3's first start took up to 29 s and the router's 8, on a saturated one T3 took more than 30. So the
-# wait is $wait_tries tries a second apart, and it says once that it waits. It ends early when waiting cannot help:
+# wait is $wait_tries tries a second apart, and as many seconds at most, since a probe that hangs takes longer than
+# its second. It says once that it waits. It ends early when waiting cannot help:
 # the unit is no longer active or activating, or systemd has started it again $wait_restarts times since the wait
 # began. Restart=on-failure brings a crashed unit back after RestartSec, so a crash loop never reads as failed.
 wait_tries=180
 wait_restarts=3
 unit_answers() { # unit_answers <unit> <probe...>: 0 when the probe passes
-  local unit=$1 try props state restarts first=''
+  local unit=$1 try props state restarts first='' began=$SECONDS
   shift
   for try in $(seq "$wait_tries"); do
     "$@" && return 0
@@ -248,10 +249,11 @@ unit_answers() { # unit_answers <unit> <probe...>: 0 when the probe passes
       return 1
     fi
     [ "$try" != 15 ] || echo "$unit does not answer yet: waiting up to $((wait_tries / 60)) minutes while it starts"
+    [ $((SECONDS - began)) -lt "$wait_tries" ] || break
     sleep 1
   done
   "$@" && return 0
-  echo "!! $unit runs and did not answer in $wait_tries tries"
+  echo "!! $unit runs and did not answer in $try tries, $((SECONDS - began)) s"
   return 1
 }
 

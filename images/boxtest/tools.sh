@@ -320,6 +320,7 @@ case "$2 $3" in
   "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
   "show kitchen-t3.service") n=$(cat "$HOME/t3-shows" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/t3-shows"
     case $(cat "$HOME/t3-unit" 2>/dev/null) in
+      crashed-once) printf "ActiveState=active\nNRestarts=%s\n" $((n > 0)) ;;
       crashes) printf "ActiveState=activating\nNRestarts=%s\n" $((n + 4)) ;;
       ended) printf "ActiveState=inactive\nNRestarts=0\n" ;;
       *) printf "ActiveState=active\nNRestarts=0\n" ;;
@@ -443,10 +444,12 @@ exact "the slow T3 was restarted once" "1" grep -c "restart kitchen-t3.service" 
 crashing=$(slow 1000 crashes)
 check "a T3 that keeps crashing stops the Launch with the unit's status and the log's tail" "$(printf "!! kitchen-t3.service keeps failing: systemd has started it again 3 times\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1")" echo "$crashing"
 exact "a T3 that keeps crashing is not waited out" "sleeps=3" tail -1 <<<"$crashing"
+exact "a T3 that crashed once and then answers is waited for" "rc=0sleeps=4" tail -2 <<<"$(slow 5 crashed-once)"
 ended=$(slow 1000 ended)
 check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.service is inactive: it ended, and systemd does not start it again\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=0")" echo "$ended"
 silent=$(slow 1000)
-check "a T3 that runs and never answers stops the Launch after three minutes of tries" "$(printf "!! kitchen-t3.service runs and did not answer in 180 tries\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=180")" echo "$silent"
+check "a T3 that runs and never answers stops the Launch after three minutes of tries" "$(printf "!! kitchen-t3.service runs and did not answer in 180 tries, ")" echo "$silent"
+check "and the Launch shows the unit's status and the log's tail" "$(printf " s\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=180")" echo "$silent"
 echo 12 > "$lb/router-late"
 : > "$lb/sleeps"
 late=$(launch https://proxy.test)

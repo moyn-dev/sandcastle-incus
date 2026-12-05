@@ -8677,12 +8677,13 @@ by three since the wait began. Checked on systemd 262 with a transient user unit
 that dies once under load and comes up at its second start still passes.
 
 **The numbers.** 180 tries is a guess from one observation (not up after 30 s), six times the old limit; no
-run on a loaded disk has shown how long T3 needs there. The wait is counted in tries and not in seconds so
-that the tests can run it without sleeping (the stub of `sleep` returns at once; a clock cannot be stubbed
-in bash). The cost: 180 tries are three minutes only when each probe returns at once, and up to nine for T3
-and twelve for the router when each runs into curl's `-m`. Both fit in the 25 minutes of the connection that
-runs phases 3 to 5 (`run.rs`, `.timeout(25.minutes())`), under the attempt's 27 (`DEADLINE`) and the queue's
-30 (`launch_box.rs`), so no limit in the Kitchen changed.
+run on a loaded disk has shown how long T3 needs there. The wait is counted in tries so that the tests can run it without sleeping (the stub of `sleep` returns at
+once; a clock cannot be stubbed in bash), and in seconds as well (`SECONDS`), since a probe that hangs takes
+curl's `-m` and 180 such tries would be nine minutes for T3 and twelve for the router. So each wait is three
+minutes at most, plus one last probe. Both fit in the 25 minutes of the connection that runs phases 3 to 5
+(`run.rs`, `.timeout(25.minutes())`), under the attempt's 27 (`DEADLINE`) and the queue's 30
+(`launch_box.rs`), so no limit in the Kitchen changed. A router that never answers now holds a Launch for
+three minutes where it held it for 10 seconds; a router that is not loaded or crashes ends its step sooner.
 
 **Alternatives.** Raising 30 to 180 alone would wait three minutes on every crash loop. `Type=notify` or a
 readiness probe in the unit would move the wait into systemd, but T3 does not notify, and a Box that an
