@@ -44,6 +44,19 @@ func isIssueNumber(arg string) bool {
 // launch. Tests shorten it.
 var kitchenPollInterval = 2 * time.Second
 
+// kitchenRetryBackoff is the first wait after a request the Kitchen failed
+// to answer. Each further wait doubles, up to eight times this. Tests shorten it.
+var kitchenRetryBackoff = time.Second
+
+// kitchenPollPatience is how long sc keeps asking about a launch or a sign-in
+// that is under way while the Kitchen fails to answer: long enough for a
+// Kitchen that restarts on an update, or stalls for seconds under load.
+var kitchenPollPatience = 2 * time.Minute
+
+// kitchenLaunchPatience is the same for the launch request, where nothing is
+// under way yet that would be lost by stopping.
+var kitchenLaunchPatience = 30 * time.Second
+
 // gitOriginURL is the remote of the clone sc runs in. Tests replace it.
 var gitOriginURL = func(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "git", "config", "--get", "remote.origin.url").Output()
