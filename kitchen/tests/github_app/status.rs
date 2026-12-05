@@ -378,3 +378,114 @@ async fn an_installations_repositories_are_named_only_to_an_admin_who_can_read_t
 
     Ok(())
 }
+
+/// An installation on forty selected repositories, `moyn-dev/r00` to `r39`, and what GitHub says
+/// when asked whether alice can read one of them.
+fn forty_repositories(repository: impl Into<client::FakeHandler>) -> client::HttpFake {
+    let names: Vec<Value> = (0..40)
+        .map(|n| json!({ "full_name": format!("moyn-dev/r{n:02}") }))
+        .collect();
+
+    client::fake()
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{
+                "id": 77,
+                "account": { "login": "moyn-dev" },
+                "repository_selection": "selected",
+                "permissions": granted(),
+                "suspended_at": null,
+            }]),
+        )
+        .with(
+            "api.github.com/app/installations/77/access_tokens",
+            client::response()
+                .status(201)
+                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+        )
+        .with(
+            "api.github.com/installation/repositories*",
+            json!({ "total_count": 40, "repositories": names }),
+        )
+        .with("api.github.com/repos/moyn-dev/*", repository)
+        .prevent_stray_requests()
+}
+
+fn asked_about_a_repository(http: &client::HttpFake) -> usize {
+    http.sent()
+        .iter()
+        .filter(|request| request.url().contains("/repos/"))
+        .count()
+}
+
+#[laravel::test(app = kitchen_with_a_token_page)]
+async fn the_page_asks_github_about_a_bounded_number_of_repositories(app: Application) -> laravel::Result<()> {
+    let http = forty_repositories(json!({ "permissions": { "pull": true } }));
+    stored_app().await?;
+    let alice = person("alice").await?;
+    box_in(alice.id, "alice-r39", "r39").await?;
+    box_in(alice.id, "alice-apart", "apart").await?;
+    let bob = person("bob").await?;
+    for n in 0..30 {
+        box_in(bob.id, &format!("bob-u{n:02}"), &format!("u{n:02}")).await?;
+    }
+    let held = app.get("/probe/hold").acting_as(&alice).await;
+
+    let page = app
+        .get("/admin/github-app")
+        .acting_as(&alice)
+        .with_cookies_from(&held)
+        .await;
+
+    assert_eq!(asked_about_a_repository(&http), 25);
+    let props = page.assert_inertia();
+    let named: Vec<&str> = props
+        .prop("installations.0.repositories")
+        .and_then(Value::as_array)
+        .expect("the names")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        named.contains(&"moyn-dev/r39"),
+        "her own Box's repository is named without asking: {named:?}"
+    );
+    let not_named = props
+        .prop("installations.0.repositories_not_named")
+        .and_then(Value::as_u64)
+        .expect("the count");
+    assert_eq!(named.len() as u64 + not_named, 40);
+    let missing = props.prop("missing").expect("what is missing").to_string();
+    assert!(
+        missing.contains("The App is not installed on moyn-dev/apart, which has a Box."),
+        "{missing}"
+    );
+    assert!(missing.contains("GitHub was not asked about"), "{missing}");
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen_with_a_token_page)]
+async fn the_page_stops_asking_github_after_its_first_error(app: Application) -> laravel::Result<()> {
+    let http = forty_repositories(502);
+    stored_app().await?;
+    let alice = person("alice").await?;
+    box_in(alice.id, "alice-r39", "r39").await?;
+    let bob = person("bob").await?;
+    box_in(bob.id, "bob-u00", "u00").await?;
+    let held = app.get("/probe/hold").acting_as(&alice).await;
+
+    let page = app
+        .get("/admin/github-app")
+        .acting_as(&alice)
+        .with_cookies_from(&held)
+        .await;
+
+    assert_eq!(asked_about_a_repository(&http), 1);
+    page.assert_inertia()
+        .equals("installations.0.repositories", json!(["moyn-dev/r39"]))
+        .equals("installations.0.repositories_not_named", 39)
+        .etc();
+
+    Ok(())
+}
