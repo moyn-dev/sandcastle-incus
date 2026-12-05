@@ -51,6 +51,19 @@ func TestFormatCreateMachineV2Golden(t *testing.T) {
 				"SSH: ssh dev@10.249.7.9   (cloud-init may still be installing sshd)",
 		},
 		{
+			name: "with host access", project: "plain",
+			result: func() incusx.CreateMachineV2Result {
+				r := base()
+				r.MachineHostAccess = incusx.MachineHostAccess{Nesting: true, KVM: true, Vsock: true}
+				return r
+			}(),
+			want: "Machine /obelix/acme/plain/web created (container, image images:debian/13/cloud).\n" +
+				"Storage: shared /workspace, machine-local /home (add --home-share for a shared /home).\n" +
+				"Host access: security.nesting, /dev/kvm, /dev/vsock, /dev/vhost-vsock and /dev/vhost-net where the host has them.\n" +
+				"IP: 10.249.7.9   DNS: web.plain.acme (auto-registers within seconds)\n" +
+				"SSH: ssh dev@10.249.7.9   (cloud-init may still be installing sshd)",
+		},
+		{
 			name: "private with IP", project: "plain", result: base(),
 			want: "Machine /obelix/acme/plain/web created (container, image images:debian/13/cloud).\n" +
 				"Storage: shared /workspace, machine-local /home (add --home-share for a shared /home).\n" +

@@ -1,0 +1,4 @@
+# What this repo asks a launch for. Names only: where a value lies is not the repo's to say.
+[secrets.GIT_MOYN_TOKEN]
+description = "a token that may read git.moyn.dev; any user name goes with it"
+required = true

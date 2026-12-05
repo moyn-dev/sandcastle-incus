@@ -1,0 +1,51 @@
+// Package boxtest runs the shell tests of the Kitchen's Box image (images/box and scripts/box-image.sh) under
+// go test, so CI runs them with the rest. Nothing here is imported by the module.
+package boxtest
+
+import (
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// readInputs reads every file the scripts test. go test caches a result by the files the test opened, and a
+// script run through bash opens nothing in this process, so without this an edited box.sh reuses a stale pass.
+func readInputs(t *testing.T, script string) {
+	t.Helper()
+	paths := []string{script, "../../scripts/box-image.sh", "../../kitchen-setup.toml"}
+	err := filepath.WalkDir("../box", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			paths = append(paths, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if _, err := os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func runScript(t *testing.T, script string) {
+	t.Helper()
+	for _, tool := range []string{"bash", "python3", "git", "tar", "flock"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found on PATH; %s needs it", tool, script)
+		}
+	}
+	readInputs(t, script)
+	out, err := exec.Command("bash", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", script, err, out)
+	}
+	t.Logf("%s\n%s", script, out)
+}
+
+func TestBoxScripts(t *testing.T) { runScript(t, "tools.sh") }
+
+func TestBoxImageTasks(t *testing.T) { runScript(t, "image.sh") }

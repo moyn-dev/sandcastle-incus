@@ -148,6 +148,13 @@ const (
 	// treated as outdated. NOT the topology schema version — that is KeyVersion.
 	KeyBinaryVersion = Prefix + "binary-version"
 
+	// KeyV2Kitchen holds the record of a tenant's Kitchen, as JSON, on the
+	// kind=infra project: the project and Machine it runs on, its hostname,
+	// its Launch Project, the fingerprint of its Incus certificate and its SSH
+	// public key. `sc-adm kitchen deploy` writes it. A restricted certificate
+	// cannot edit a project, so no Tenant Member can.
+	KeyV2Kitchen = Prefix + "v2.kitchen"
+
 	KeyAppPort   = Prefix + "app_port"
 	KeyLinuxUser = Prefix + "linux_user"
 	KeyCreatedBy = Prefix + "created_by"
@@ -160,6 +167,7 @@ const (
 	KindV2Project = "project"  // v2 per-project Incus project (app machines)
 	KindAuthApp   = "auth-app" // Auth App appliance instance
 	KindBroker    = "broker"   // Sandcastle Broker appliance instance/project
+	KindKitchen   = "kitchen"  // fleet-table kind of the Kitchen; never an instance stamp
 
 	Version = 1
 
@@ -260,6 +268,9 @@ type Machine struct {
 	CreatedBy       string   `json:"createdBy,omitempty"`
 	CreatedAt       string   `json:"createdAt,omitempty"`
 	Running         bool     `json:"running,omitempty"`
+	// State is Running as a word, "running" or "stopped", filled in by the
+	// CLI's listings so a script reads the same field as in path mode.
+	State string `json:"state,omitempty"`
 	// RenderedVersion is the release whose profile document cloud-init ran at
 	// creation (KeyV2RenderedVersion); CreatedVersion the CLI release that
 	// created the machine (KeyV2CreatedVersion). Empty for machines created
@@ -682,6 +693,19 @@ func ParseMembers(value string) []string {
 	}
 	sort.Strings(members)
 	return members
+}
+
+// KitchenHostname reads the hostname a person reaches a tenant's Kitchen at
+// from a KeyV2Kitchen value. It answers "" when there is no Kitchen, when the
+// record is unreadable, and when the Kitchen is not published.
+func KitchenHostname(value string) string {
+	var record struct {
+		Hostname string `json:"hostname"`
+	}
+	if strings.TrimSpace(value) == "" || json.Unmarshal([]byte(value), &record) != nil {
+		return ""
+	}
+	return strings.TrimSpace(record.Hostname)
 }
 
 // FormatMembers renders a member list back into the KeyV2Members value:

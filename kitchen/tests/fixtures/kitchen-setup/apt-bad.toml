@@ -1,0 +1,3 @@
+# expect: refused: [setup] apt must be a list of Debian package names
+[setup]
+apt = ["Not A Package"]

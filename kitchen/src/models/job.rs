@@ -1,0 +1,98 @@
+use laravel::model::model;
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::actions::github::Repository;
+
+/// One piece of background work on a Box: a launch, a delete or a stop. Not the queue's job: that is
+/// the envelope a `Job` runs in, and it is gone when the work ends. This record stays.
+///
+/// At most one unfinished job exists per Machine name; a unique index enforces it. Start one
+/// with `actions::jobs::start`.
+#[model(table = "box_jobs")]
+pub struct Job {
+    pub id: u64,
+    pub kind: JobKind,
+    /// The Box's name. A job outlives its Box's record, so it names the Box and its repository
+    /// itself.
+    pub machine: String,
+    /// Who started the job.
+    pub user_id: u64,
+    pub owner: String,
+    pub repo: String,
+    pub state: JobState,
+    /// The exit code of the Box's scripts, when they ran to an end.
+    pub exit: Option<i64>,
+    /// Why the job failed, in a sentence for the page. Never output of a tool.
+    pub failure: Option<String>,
+    pub started_at: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    Launch,
+    Delete,
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    /// Recorded and waiting for the queue worker.
+    Queued,
+    Running,
+    Done,
+    Failed,
+}
+
+impl JobState {
+    pub const UNFINISHED: [Self; 2] = [Self::Queued, Self::Running];
+
+    pub fn is_unfinished(self) -> bool {
+        Self::UNFINISHED.contains(&self)
+    }
+}
+
+impl Job {
+    pub fn repository(&self) -> laravel::Result<Repository> {
+        Ok(format!("{}/{}", self.owner, self.repo).parse()?)
+    }
+}
+
+/// A phase of a job's log: `== 4. box` and how it ended.
+#[model]
+pub struct JobPhase {
+    pub id: u64,
+    pub job_id: u64,
+    pub number: u32,
+    pub name: String,
+    /// `None` while the phase runs, and for good when the job was interrupted in it.
+    pub outcome: Option<PhaseOutcome>,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum PhaseOutcome {
+    Done,
+    /// What the phase sets up was there and is unchanged.
+    Already,
+    /// Nothing was asked of the phase.
+    Skipped,
+    Failed,
+}
+
+/// One line of a job's log. A line outside every phase has no `job_phase_id`.
+#[model]
+pub struct JobLine {
+    pub id: u64,
+    pub job_id: u64,
+    pub job_phase_id: Option<u64>,
+    pub text: String,
+}

@@ -19,6 +19,14 @@ func (fakeOperation) Refresh() error                                            
 func (fakeOperation) Wait() error                                                { return nil }
 func (fakeOperation) WaitContext(context.Context) error                          { return nil }
 
+type failedOperation struct {
+	fakeOperation
+	err error
+}
+
+func (o failedOperation) Wait() error                       { return o.err }
+func (o failedOperation) WaitContext(context.Context) error { return o.err }
+
 type fakeRemoteOperation struct{}
 
 func (fakeRemoteOperation) AddHandler(func(api.Operation)) (*incus.EventTarget, error) {

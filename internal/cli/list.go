@@ -206,7 +206,7 @@ expand it first.`,
 					return err
 				}
 				for i := range payload.Remotes {
-					stampMachinePaths(payload.Remotes[i].Remote, &payload.Remotes[i])
+					stampListedMachines(payload.Remotes[i].Remote, &payload.Remotes[i])
 				}
 				text := formatMultiMachineListShort(payload)
 				if pathOpts.Long {
@@ -239,7 +239,7 @@ expand it first.`,
 				}
 			}
 			listed := listedScopePath(runCfg, result)
-			stampMachinePaths(strings.TrimSpace(runCfg.adminConfig.Remote), &result)
+			stampListedMachines(strings.TrimSpace(runCfg.adminConfig.Remote), &result)
 			text := formatMachineListShort(result)
 			if pathOpts.Long {
 				// The table's own context line is the listed path in the
@@ -264,8 +264,9 @@ expand it first.`,
 	return command
 }
 
-// stampMachinePaths fills every machine's Sandcastle Path in a listing.
-func stampMachinePaths(remote string, result *listPayload) {
+// stampListedMachines fills every machine's Sandcastle Path and State in a
+// listing.
+func stampListedMachines(remote string, result *listPayload) {
 	if remote == "" {
 		remote = strings.TrimSpace(result.Remote)
 	}
@@ -273,6 +274,7 @@ func stampMachinePaths(remote string, result *listPayload) {
 		m := &result.Machines[i]
 		m.Path = machinePath(remote, result.Tenant.Tenant, m.Project, m.Name)
 		m.RemotePath = remoteMachinePath(remote, result.Tenant.Tenant, m.Project, m.Name)
+		m.State = machineState(*m)
 	}
 }
 

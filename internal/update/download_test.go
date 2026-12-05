@@ -117,3 +117,45 @@ func TestFetchBinaryMissingAsset(t *testing.T) {
 		t.Fatal("expected missing-asset error")
 	}
 }
+
+func TestFetchKitchenBinaryVerifiesChecksumAndExtracts(t *testing.T) {
+	binary := []byte("#!fake-kitchen-binary")
+	archive := tarGzWithBinary(t, "kitchen", binary)
+	sum := sha256.Sum256(archive)
+	served := archive
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/dl/kitchen-linux-arm64.tar.gz", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(served)
+	})
+	mux.HandleFunc("/dl/checksums.txt", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%x  kitchen-linux-arm64.tar.gz\n", sum)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	rel := Release{
+		TagName: "v0.30.0",
+		Assets: []Asset{
+			{Name: "kitchen-linux-arm64.tar.gz", BrowserDownloadURL: server.URL + "/dl/kitchen-linux-arm64.tar.gz"},
+			{Name: "checksums.txt", BrowserDownloadURL: server.URL + "/dl/checksums.txt"},
+		},
+	}
+	checker := &Checker{}
+	got, err := checker.FetchKitchenBinary(t.Context(), rel, "arm64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, binary) {
+		t.Fatalf("FetchKitchenBinary = %q, want the kitchen binary", got)
+	}
+
+	if _, err := checker.FetchKitchenBinary(t.Context(), rel, "amd64"); err == nil {
+		t.Fatal("a release without the amd64 Kitchen asset must be an error")
+	}
+
+	served = tarGzWithBinary(t, "kitchen", []byte("tampered"))
+	if _, err := checker.FetchKitchenBinary(t.Context(), rel, "arm64"); err == nil {
+		t.Fatal("an archive that does not match checksums.txt must be refused")
+	}
+}

@@ -25,10 +25,10 @@ const TLSSignUnit = "sandcastle-tls-sign.service"
 // ComponentVersion is one row of the fleet version table (#124 §4): a
 // binary-carrying instance and the version stamped at its last binary push.
 type ComponentVersion struct {
-	Kind          string `json:"kind"` // auth-app | broker | sidecar
+	Kind          string `json:"kind"` // auth-app | broker | sidecar | kitchen
 	Project       string `json:"project"`
 	Instance      string `json:"instance"`
-	Tenant        string `json:"tenant,omitempty"` // sidecars: owning tenant
+	Tenant        string `json:"tenant,omitempty"` // sidecars and the Kitchen: owning tenant
 	BinaryVersion string `json:"binaryVersion"`    // "" = unknown ⇒ outdated
 	Status        string `json:"status"`           // Incus instance status
 	Architecture  string `json:"architecture"`     // download-arch token (amd64/arm64)
@@ -46,12 +46,41 @@ func (c TenantCreator) ListBinaryVersions() ([]ComponentVersion, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list instances across projects: %w", err)
 	}
-	return classifyComponents(instances), nil
+	kitchens, err := kitchenRefs(server)
+	if err != nil {
+		return nil, err
+	}
+	return append(classifyComponents(instances), kitchenComponents(kitchens, instances)...), nil
+}
+
+// kitchenComponents are the fleet rows of the Kitchens, which come last. A
+// Kitchen is the Machine its tenant's record names, whatever a Machine says
+// about itself; a Kitchen whose Machine is gone has no binary to update and
+// no row.
+func kitchenComponents(kitchens []KitchenRef, instances []api.InstanceFull) []ComponentVersion {
+	var components []ComponentVersion
+	for _, kitchen := range kitchens {
+		for _, inst := range instances {
+			if inst.Project != kitchen.IncusProject || inst.Name != kitchen.Record.Machine {
+				continue
+			}
+			components = append(components, ComponentVersion{
+				Kind:          meta.KindKitchen,
+				Project:       inst.Project,
+				Instance:      inst.Name,
+				Tenant:        kitchen.Tenant,
+				BinaryVersion: inst.Config[meta.KeyBinaryVersion],
+				Status:        inst.Status,
+				Architecture:  downloadArch(inst.Architecture),
+			})
+		}
+	}
+	return components
 }
 
 // classifyComponents filters an all-projects instance listing down to the
-// binary-carrying components, ordered auth-app, broker, then sidecars by
-// tenant.
+// binary-carrying appliances, ordered auth-app, broker, then sidecars by
+// tenant. The Kitchen is not found here: see kitchenComponents.
 func classifyComponents(instances []api.InstanceFull) []ComponentVersion {
 	rank := map[string]int{meta.KindAuthApp: 0, meta.KindBroker: 1, meta.KindSidecar: 2}
 	var components []ComponentVersion

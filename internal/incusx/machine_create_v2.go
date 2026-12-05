@@ -69,6 +69,36 @@ type CreateMachineV2Request struct {
 	// ScratchSize is the scratch volume quota; "" means
 	// tenant.DefaultScratchSize.
 	ScratchSize string
+	// HostAccess is what a container gets from its host beyond the profile.
+	// It rides the create call, so the machine boots once with it.
+	HostAccess MachineHostAccess
+}
+
+// MachineHostAccess is the opt-in host access of a container machine, for
+// running containers and VMs inside it. The device names match what
+// kitchen-setup added after creation, so a Box made either way looks alike.
+type MachineHostAccess struct {
+	Nesting bool `json:"nesting,omitempty"`
+	KVM     bool `json:"kvm,omitempty"`
+	// The vsock devices are required=false: a host without one still starts
+	// the machine.
+	Vsock bool `json:"vsock,omitempty"`
+}
+
+func (a MachineHostAccess) Any() bool { return a.Nesting || a.KVM || a.Vsock }
+
+func (a MachineHostAccess) apply(config api.ConfigMap, devices api.DevicesMap) {
+	if a.Nesting {
+		config["security.nesting"] = "true"
+	}
+	if a.KVM {
+		devices["kvm"] = map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm", "mode": "0666"}
+	}
+	if a.Vsock {
+		for _, name := range []string{"vsock", "vhost-vsock", "vhost-net"} {
+			devices[name] = map[string]string{"type": "unix-char", "source": "/dev/" + name, "path": "/dev/" + name, "required": "false"}
+		}
+	}
 }
 
 // v2MachineProfiles returns the profile list a machine is created with:
@@ -118,6 +148,7 @@ type CreateMachineV2Result struct {
 	// /scratch; both are empty for a --no-scratch machine.
 	ScratchVolume string `json:"scratchVolume,omitempty"`
 	ScratchSize   string `json:"scratchSize,omitempty"`
+	MachineHostAccess
 }
 
 // v2InstanceConfigWithPublicHostnames returns config with the
@@ -226,7 +257,7 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 		}
 		instanceConfig[meta.KeyV2CertNotAfter] = ""
 	}
-	rollbackNewScratch := func(err error) error { return err }
+	var newScratch *tenant.MachineScratch
 	if !request.NoScratch {
 		scratch, err := v2MachineScratch(project, request)
 		if err != nil {
@@ -238,9 +269,7 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 			return CreateMachineV2Result{}, err
 		}
 		if created {
-			rollbackNewScratch = func(err error) error {
-				return rollbackMachineScratchVolume(project, request.Name, scratch, err)
-			}
+			newScratch = &scratch
 		}
 		if instanceDevices == nil {
 			instanceDevices = api.DevicesMap{}
@@ -248,11 +277,29 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 		instanceDevices[tenant.ScratchDeviceName] = scratch.Device()
 		result.ScratchVolume, result.ScratchSize = scratch.VolumeName(), scratch.Size
 	}
+	if request.HostAccess.Any() {
+		if instanceDevices == nil {
+			instanceDevices = api.DevicesMap{}
+		}
+		request.HostAccess.apply(instanceConfig, instanceDevices)
+		result.MachineHostAccess = request.HostAccess
+	}
 	c.log("launching " + result.Type + " " + request.Name + " from " + request.Image + " into " + request.IncusProject)
+	rollbackNewScratch := func(err error) error {
+		if newScratch == nil {
+			return err
+		}
+		return rollbackMachineScratchVolume(project, request.Name, *newScratch, err)
+	}
+	// With host access, create and start are two calls, as in `incus launch`:
+	// a create that succeeded proves the instance is this call's own, so a
+	// failed first start may delete it. Without host access the create starts
+	// the machine itself, as it always has.
+	splitStart := request.HostAccess.Any()
 	op, err := project.CreateInstance(api.InstancesPost{
 		Name:   request.Name,
 		Type:   instanceType,
-		Start:  true,
+		Start:  !splitStart,
 		Source: imageInstanceSource(request.Image),
 		InstancePut: api.InstancePut{
 			Profiles: v2MachineProfiles(request.HomeShare),
@@ -266,8 +313,51 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 	if err := op.Wait(); err != nil && !isAlreadyRunning(err) {
 		return CreateMachineV2Result{}, rollbackNewScratch(fmt.Errorf("wait for machine %s: %w", request.Name, err))
 	}
+	if splitStart {
+		if err := startNewMachine(project, request.Name); err != nil {
+			return CreateMachineV2Result{}, removeUnstartedMachine(project, request.Name, result.ScratchVolume, newScratch, err)
+		}
+	}
 	result.PrivateIP, result.PrivateCIDR = waitForV2InstanceIPv4(ctx, project, request.Name, v2MachineIPTimeout(request.VM), nil)
 	return result, nil
+}
+
+func startNewMachine(project TenantResourceServer, name string) error {
+	op, err := project.UpdateInstanceState(name, api.InstanceStatePut{Action: "start", Timeout: -1}, "")
+	if err == nil {
+		err = op.Wait()
+	}
+	if err != nil && !isAlreadyRunning(err) {
+		return fmt.Errorf("start machine %s: %w", name, err)
+	}
+	return nil
+}
+
+// removeUnstartedMachine deletes a machine whose first start failed right
+// after this create call made it, and the scratch volume the call made for
+// it, so a retry does not meet "machine already exists". A required device
+// the host lacks (--kvm without /dev/kvm) fails exactly this way.
+// scratchVolume names the attached volume; newScratch is set only when this
+// call made it.
+func removeUnstartedMachine(project TenantResourceServer, name, scratchVolume string, newScratch *tenant.MachineScratch, cause error) error {
+	op, err := project.DeleteInstance(name)
+	if err == nil {
+		err = op.Wait()
+	}
+	if err := ignoreNotFound(err); err != nil {
+		return fmt.Errorf("%w\nThe machine %s could not be removed (%v); check it with sc ls and delete it with sc rm before you retry.", cause, name, err)
+	}
+	switch {
+	case newScratch != nil:
+		if err := deleteMachineScratchVolume(project, newScratch.Pool, newScratch.VolumeName()); err != nil {
+			return fmt.Errorf("%w\nThe machine %s was removed, its scratch volume %s was not (%v).", cause, name, newScratch.VolumeName(), err)
+		}
+		return fmt.Errorf("%w\nThe machine %s did not start and was removed, with the scratch volume %s this create made.", cause, name, scratchVolume)
+	case scratchVolume != "":
+		return fmt.Errorf("%w\nThe machine %s did not start and was removed. Its scratch volume %s was not made by this create and was kept.", cause, name, scratchVolume)
+	default:
+		return fmt.Errorf("%w\nThe machine %s did not start and was removed; nothing was left behind.", cause, name)
+	}
 }
 
 // EnsureMachineV2Result reports what EnsureMachineV2 had to do to make the

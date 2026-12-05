@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
@@ -19,6 +20,7 @@ func newCreateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var aliases []string
 	var noScratch bool
 	var scratchSize string
+	var hostAccess incusx.MachineHostAccess
 	command := &cobra.Command{
 		Use:               "create [[remote:]project:]machine",
 		Aliases:           []string{"new"},
@@ -48,6 +50,7 @@ func newCreateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 				Aliases:     aliases,
 				NoScratch:   noScratch,
 				ScratchSize: scratchSize,
+				HostAccess:  hostAccess,
 			})
 		},
 	}
@@ -74,6 +77,9 @@ func newCreateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.Flags().Var(&appendStringFlag{target: &hostnames}, "fqdn", "alias of --hostname")
 	command.Flags().BoolVar(&noScratch, "no-scratch", false, "create no per-machine scratch volume; /tmp, /var/tmp and the XDG cache stay on the snapshotted disks")
 	command.Flags().StringVar(&scratchSize, "scratch-size", "", "quota of the machine's /scratch volume, in Incus units (default "+tenant.DefaultScratchSize+")")
+	command.Flags().BoolVar(&hostAccess.Nesting, "nesting", false, "set security.nesting=true, so the container can run containers of its own (container only)")
+	command.Flags().BoolVar(&hostAccess.KVM, "kvm", false, "pass the host's /dev/kvm into the container, mode 0666 (container only)")
+	command.Flags().BoolVar(&hostAccess.Vsock, "vsock", false, "pass the host's /dev/vsock, /dev/vhost-vsock and /dev/vhost-net into the container when the host has them, for VMs inside it (container only)")
 	return command
 }
 

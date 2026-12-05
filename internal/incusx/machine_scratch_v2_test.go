@@ -50,6 +50,11 @@ type fakeScratchResource struct {
 	poolVolumeDefaults map[string]string
 
 	createInstanceErr error
+	// createWaitErr fails the create operation after the instance exists, as
+	// Incus does when the start of a create with Start: true fails.
+	createWaitErr     error
+	startInstanceErr  error
+	deleteInstanceErr error
 	getVolumeErr      error
 	updateVolumeErr   error
 	deleteVolumeErr   error
@@ -57,7 +62,9 @@ type fakeScratchResource struct {
 	createdInstances []api.InstancesPost
 	createdVolumes   []api.StorageVolumesPost
 	deletedVolumes   []string
+	deletedInstances []string
 	updatedInstances []string
+	startedInstances []string
 }
 
 func newFakeScratchResource(pool string) *fakeScratchResource {
@@ -99,7 +106,15 @@ func (r *fakeScratchResource) CreateInstance(post api.InstancesPost) (incus.Oper
 	if r.createInstanceErr != nil {
 		return nil, r.createInstanceErr
 	}
-	r.instances[post.Name] = &api.Instance{Name: post.Name, Type: string(post.Type), StatusCode: api.Running, InstancePut: post.InstancePut}
+	status := api.Stopped
+	if post.Start {
+		status = api.Running
+	}
+	r.instances[post.Name] = &api.Instance{Name: post.Name, Type: string(post.Type), StatusCode: status, InstancePut: post.InstancePut}
+	if r.createWaitErr != nil {
+		r.instances[post.Name].StatusCode = api.Stopped
+		return failedOperation{fakeOperation{}, r.createWaitErr}, nil
+	}
 	return fakeOperation{}, nil
 }
 
@@ -109,11 +124,24 @@ func (r *fakeScratchResource) UpdateInstance(name string, put api.InstancePut, _
 	return fakeOperation{}, nil
 }
 
-func (r *fakeScratchResource) UpdateInstanceState(string, api.InstanceStatePut, string) (incus.Operation, error) {
+func (r *fakeScratchResource) UpdateInstanceState(name string, put api.InstanceStatePut, _ string) (incus.Operation, error) {
+	if put.Action == "start" {
+		r.startedInstances = append(r.startedInstances, name)
+		if r.startInstanceErr != nil {
+			return nil, r.startInstanceErr
+		}
+		if instance := r.instances[name]; instance != nil {
+			instance.StatusCode = api.Running
+		}
+	}
 	return fakeOperation{}, nil
 }
 
 func (r *fakeScratchResource) DeleteInstance(name string) (incus.Operation, error) {
+	if r.deleteInstanceErr != nil {
+		return nil, r.deleteInstanceErr
+	}
+	r.deletedInstances = append(r.deletedInstances, name)
 	delete(r.instances, name)
 	return fakeOperation{}, nil
 }

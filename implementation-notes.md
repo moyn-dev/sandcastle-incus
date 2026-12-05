@@ -5,6 +5,77 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-04 — the Kitchen's Box image: what moved, what changed (#255)
+
+**Moved byte for byte, then adapted.** `images/box` is kitchen-setup's `box/`
+(first commit unchanged, so the adaptation is its own diff). Renamed only what
+names the old product to a person: error prefixes (`box.sh:`,
+`github-token.sh:`, `box/bin/gh:`), the T3 pairing label (`Kitchen launch`) and
+the T3 user unit (`kitchen-t3.service`). Kept `~/.kitchen-setup`,
+`kitchen-setup.toml`, the step lines and the DHCP drop-in's file name, which no
+person sees. The Kitchen starts empty, so no Box carries the old unit name.
+
+**A proxy-url of `-` turns the model proxy off.** The PRD makes every optional
+integration off when unconfigured, and `box.sh` required a proxy and
+`PROXY_API_KEY` (`set -u`). With `-`, the step `proxy` closes `skipped`, empties
+`agent.env`, and removes a `~/.codex/config.toml` whose first line is the
+`model_provider = "proxy"` a proxied Launch wrote: left in place it sends Codex
+to a proxy with a key the Box no longer has. A Codex config a person wrote
+stays. Considered: leaving the proxy to the launch slice. Rejected, because the
+contract for that slice (`images/box/README.md`) has to say what to pass.
+
+**Building: a script of its own, not a `--template box` in
+`build-image-in-project.sh`.** The dev path runs `provision.sh` as root in a
+detached unit, takes the Dev Image path (`SANDCASTLE_DEV_IMAGE`, no Caddy) and
+strips the login user before saving. The Box needs the opposite on each: the
+recipe runs as the login user (the mise tools live in its home, which the image
+keeps: a machine shares /home only with `sc create --home-share`), and a Box keeps Machine
+Caddy for its HTTPS hostname. Sharing the script would have meant a branch per
+stage. `scripts/box-image.sh` keeps the dev path's shape (a throwaway machine
+in a project, wait for cloud-init, `sc image save`, delete) and kitchen-setup's
+commands: the files go over `sc connect` stdin with the same command a Launch
+uses, and `box.sh tools` runs over `sc connect`. Considered: a detached unit as
+the dev path uses, against dropped links. Not taken: it needs the login user's
+name and a `User=` unit, and a dropped link costs one rerun of the build; the
+failed build names the machine to delete.
+
+**Promote is one `PUT` of the alias, not delete then create.** Incus has no CLI
+command that moves an alias, but its API does: `PUT /1.0/images/aliases/<name>`
+replaces the target in one write (`imageAliasPut`, vendored incus v6.23). `sc
+incus query` reaches it. `incus query` adds no project of its own (it refuses
+`--project`, and `RawQuery` does not apply `INCUS_PROJECT`), so the path names
+the Incus project: the tenant's `infraProject` from `sc project list --json`,
+`-`, and the project, the rule `Summary.V2IncusProjectName` applies. A project
+without the alias gets `sc incus image alias create`. Not run against a live
+restricted certificate.
+
+**Builds are listed from `sc incus image alias list`, not `sc image list`.**
+`sc image list` names an image by its first alias only, so a build that is also
+`kitchen-box-latest` could show under either name.
+
+**The pins lock linux-x64 and macos-arm64, as kitchen-setup did.** An arm64
+host would need `linux-arm64` added to `image:box:update`; no Sandcastle host
+runs arm64 today.
+
+**Tests: shell under `go test`.** `images/boxtest/tools.sh` carries
+kitchen-setup's checks of `box/` and adds a whole Launch with every program
+the Box would run played by a script, so the README's output lines and exit
+codes are checked against the script. `images/boxtest/image.sh` carries
+setup.sh's image checks, adapted to the tasks. `boxtest_test.go` runs both, so
+CI runs them; `mise run test:box` adds shellcheck 0.11. The tests live outside
+`images/box` because that directory is sent to every Box. The `check` helper
+matches a substring, not `grep -F`: kitchen-setup's grep read a want of several
+lines as several wants, any one of which passed. The repo's own `setup` task
+check needs mise and is skipped without it. Counts and exit codes are compared whole
+(`exact`), since a substring `0` also matches `10`. `boxtest_test.go` reads
+`images/box` and the scripts before running them, so go's test cache sees an
+edit to them.
+
+**Kept from kitchen-setup, said in the contract:** a failed token renewal makes
+`github-token.sh get` fail, so `gh` and git get no token while the Kitchen's
+endpoint is down, also in the last minutes the old token is valid. Changing it
+is the renewal slice's call.
+
 ## 2026-11-27 — non-interactive `sc incus exec` runs natively, not through the incus CLI (#250)
 
 **Cause, reproduced on this box** (incus 7.6 client and server, HTTPS loopback
@@ -7686,3 +7757,940 @@ daemon saw vsock) or adding the user to `kvm` (needs a new login, and the user d
 - **Alternatives.** Stripping a `.bak` suffix from `os.Executable()`: it relies on the name and would break if the
   backup naming changes. Resolving the path once before `Apply` in the caller: equivalent, but `Apply` already
   knows the resolved target, so returning it keeps the knowledge in one place.
+
+## 2026-12-04 — The Kitchen skeleton (#253): layout, release shape and framework facts
+
+The Kitchen (PRD #252) starts as `kitchen/`, a `laravel-rust` application. Decisions the issue left open:
+
+- **Made from the starter without the installer.** The `laravel` CLI is not installed, so `kitchen/` is a copy of
+  `laravel/rust` at `1f0686d` (starter for 0.2.0) with the installer's choices applied by hand: SQLite instead of
+  PostgreSQL, no Redis, no SQS. Removed from the starter: the welcome page with its WebGPU shader, the example
+  event, listener, middleware, `inspire` command, API version route, broadcast channels, the Sentry config example,
+  SSR scripts, the Laravel favicon and the remote fonts. Kept: `AGENTS.md`, `CLAUDE.md`, `.agents/skills/`, the
+  `User` model with its migrations and session guard (the sign-in slice reshapes them), MiniJinja (the Inertia
+  root view `resources/views/app.html` is a MiniJinja template, so the starter needs it).
+- **Version pin.** `laravel-rust = "=0.2.0"`, the newest release on crates.io on 2026-12-04. `Cargo.lock` is
+  committed and builds use `--locked`.
+- **Binary and crate name.** The crate and binary are `kitchen`; the library stays `app`, as the framework's
+  conventions and skills expect.
+- **One file ships.** The framework serves page assets from `public/` and reads the root view from
+  `resources/views/`, both on disk beside the binary; it has no switch to embed them. Its `laravel::embed!` exists
+  for packages only (views under a namespace, assets under `/vendor/<ns>/`) and would need a custom root view and
+  hand-made Vite tags. Chosen: the `embed-assets` cargo feature makes `build.rs` compile `public/` and
+  `resources/views/` into the binary, and `main` writes them into the base path (`src/assets.rs`),
+  unchanged files skipped, changed files replaced by rename. Every framework convention (`vite()`, `public/`,
+  views) stays as documented, and the appliance gets one file. Alternatives: a tarball of binary, `public/` and
+  `resources/views/` (three things to place and keep in step); the package embed route (more divergence from the
+  framework). Cost: the directory the server starts in must be writable (it already is: SQLite and logs live in
+  `storage/`).
+- **Which commands unpack.** Only the server, `queue:work`, `schedule:work` and `schedule:run` write the assets,
+  because only they serve pages or may render views. Other commands only create `storage/app` and
+  `storage/logs` (the SQLite file and logs live there; `migrate` needs them); help, `list` and `key:generate`
+  write nothing, so they work in an empty or read-only directory. The command is read from the arguments the way
+  the framework picks it (first non-option, `serve` when none); its global options take no value. Alternative:
+  unpack lazily from a handler, rejected because the framework reads the files itself.
+- **The unpack converges and never deletes a foreign file.** It keeps `storage/embedded-assets`, the list of paths
+  it wrote. On each run it writes the embedded set, removes listed paths that are no longer embedded, and removes
+  its own staged files (`<path>.unpacking`) left by a crash. A file it never listed is never removed, and a
+  listed path outside `public/` and `resources/views/` is ignored. Alternative: own `public/build/` and
+  `resources/views/` outright and delete whatever else is there; rejected because an operator may drop a file
+  there and the list costs one small file. Concurrency: unpacks take an exclusive `File::lock` on
+  `storage/embedded-assets.lock`, so the server and the queue worker starting together serialize. That makes a
+  fixed staged name safe (the earlier `<path>.<pid>.tmp` names leaked on a crash and could not be told apart from
+  a live writer's), and makes removing stale staged files safe. Alternative: age-based removal of pid-named temp
+  files, rejected as a guess about timing.
+- **Version and commit.** `KITCHEN_VERSION` and `KITCHEN_COMMIT` are compile-time environment variables read with
+  `option_env!` (`src/build.rs`); cargo rebuilds when they change. `scripts/kitchen-build.sh` sets them from
+  `git describe --tags --always --dirty` (leading `v` dropped, so a tag build equals the Go CLI's version) and
+  `git rev-parse HEAD`. A plain `cargo build` or `cargo test` reports `dev` and `unknown` rather than a stale
+  value from a build script. Alternative: a `build.rs` that calls git, rejected because it goes stale unless it
+  tracks git's internal files, which differ in a worktree.
+- **`/healthz`** answers JSON `{"status":"ok","version":..,"commit":..}`. It is registered outside the `web`
+  group (`src/routes/probes.rs`) so a probe starts no session row. The framework's own `/up` stays. The Auth
+  App's `/healthz` answers plain `ok`; the Kitchen's differs because the issue asks for the commit.
+- **Release.** A `kitchen` job in `release.yml` builds on native runners (`ubuntu-24.04`, `ubuntu-24.04-arm`) for
+  `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. musl gives a static binary that does not depend
+  on the appliance image's glibc, like the Go binaries. The dependency tree has no OpenSSL (rustls with ring);
+  the C parts (SQLite, ring, mimalloc) build with `musl-tools`. GoReleaser cannot build Rust in the open-source
+  edition, so it only attaches `kitchen/dist/kitchen-linux-<arch>.tar.gz` through `release.extra_files` and
+  `checksum.extra_files`; the cask is built from GoReleaser's own archives and is unchanged. Each archive holds
+  the single file `kitchen`. The asset names follow `sandcastle-<os>-<arch>.tar.gz` so the deploy slice can
+  fetch and verify them the way `internal/update` does.
+- **The CLI release never waits on the Kitchen.** `goreleaser` has `needs: kitchen` with `if: ${{ !cancelled() }}`,
+  the matrix has `fail-fast: false`, and the artifact download is `continue-on-error`. A failed Kitchen build
+  leaves its archive out of the release and the checksums (GoReleaser's `extra_files` globs that match nothing
+  are skipped: confirmed in a local snapshot, and the release pipe uses the same `extrafiles.Find`), the CLI and
+  the cask still publish, and the failed job turns the run red. The `kitchen` job has `contents: read` and does
+  not persist the checkout token, since it runs `npm ci` and every crate's build script.
+- **Rust is pinned.** `kitchen/rust-toolchain.toml` pins 1.100.1 (this laptop's `rustc`), and
+  `scripts/kitchen-toolchain.sh` installs it with rustup in CI and the release (rustup reads the file in
+  `kitchen/`). A new stable Rust cannot turn unrelated work red. A laptop without rustup builds with the Rust it
+  has.
+- **CI runs the Kitchen job only when needed.** On a pull request a small `kitchen-changes` job lists the changed
+  files through the API and the `kitchen` job runs only when one is under `kitchen/`, `images/box/`,
+  `scripts/kitchen-*`, `.github/workflows/` or is the `Makefile`. A push to `main` always runs it. The repository
+  has no branch protection today; a job skipped by `if` reports success, so it cannot leave a required check
+  pending later. Alternative: a separate workflow with `paths:`, rejected because a required check from a
+  workflow that never starts stays pending.
+- **Stylesheet.** Tailwind stays (the starter's skills assume it). `resources/css/app.css` carries the Auth App's
+  palette, card, form, button and table rules from `internal/authapp/style.go` as base styles and theme colours
+  (`bg-card`, `text-muted`, `border-border`, `text-accent`), with system fonts. `layouts/AppLayout.tsx` is the
+  base layout: header, flash `status`, one card.
+- **Wiring.** `scripts/kitchen-build.sh` is the one build definition, used by `mise run kitchen:build`,
+  `make kitchen-build`, CI and the release. `scripts/kitchen-smoke.sh` runs a built binary in an empty directory
+  with an empty environment and fetches `/healthz`, the page and its assets; CI and the release run it. Go's
+  `make build`, `make test` and the `safe-e2e` CI job are untouched. Rust is not added to `mise.toml` `[tools]`,
+  so a Go-only contributor's `mise install` does not change.
+- **Framework facts later slices need** (0.2.0, from the bundled docs; also in `kitchen/AGENTS.md`):
+  fakes are `process::fake()`, `queue::fake()`, `client::fake()`, and the handle must stay bound; config sections
+  are structs deriving `laravel::config::Section` with `#[env(..)]` fields and need no registration; migrations
+  are Rust files in `database/migrations/` compiled in by `laravel::db::migrations!`, forward-only, and the
+  server does not migrate on start (`kitchen migrate --force`); a request times out after 30 seconds
+  (`Timeout::after`/`Timeout::none` per route), a process after 60 seconds, a job attempt after 60 seconds with
+  one try; default middleware is listed in `kitchen/AGENTS.md`; with `APP_ENV=production` only the host in
+  `APP_URL` (and its subdomains) is answered, any other `Host` gets `400`, `/healthz` included, and only `/up`
+  is exempt, so a probe from inside the appliance must send the Kitchen's host; the server starts without
+  `APP_KEY` and answers the probes, but every page is a `500` (`kitchen key:generate --show` prints a key); `.env` is read from the working directory and `APP_BASE_PATH` cannot be set
+  in it; tests use `storage/app/testing*.sqlite`, never the development database.
+- **Not done here.** No e2e phase: nothing deploys the Kitchen yet. `docs/e2e-sc2.md` gains its Kitchen phase
+  with the deploy slice.
+## 2026-12-04 — what the Kitchen needs from `sc` (#254)
+
+- **Host access flags.** `sc create --nesting --kvm --vsock`. The names follow the existing short boolean flags
+  (`--vm`, `--bare`, `--home-share`) and say what each adds. `--kvm` and `--vsock` are separate because
+  kitchen-setup adds `/dev/kvm` to every Box but the vsock trio only when a repository asks for VMs. `--vsock`
+  also adds `vhost-net`, which is not a vsock device, because the three are only ever wanted together (VMs inside
+  the machine). Device names and settings copy kitchen-setup's (`kvm` with mode 0666; `vsock`, `vhost-vsock`,
+  `vhost-net` with `required=false`), so a Box made by either path looks the same to the other.
+- **At creation, not after.** The config and devices ride the `CreateInstance` call (`incusx.MachineHostAccess`),
+  so the machine boots once with them. kitchen-setup stopped and restarted the machine, and had to wait out
+  cloud-init first, because a device added to a running machine with nesting registers its watch twice.
+- **Only `sc create`.** `sc connect` and `sc mkdir` create machines too, but carry only subsets of the create
+  flags (`--vm`, `--home-share`, `--image`). The Kitchen creates Boxes with `sc create`, so the flags stop there.
+  Adding them to the auto-create paths is a one-line pass-through each if wanted later.
+- **Refused with `--vm`.** `security.nesting` and `unix-char` devices are container settings. The CLI refuses the
+  combination before any Incus call, so a dry run reports it too.
+- **Nesting failure is a create failure.** kitchen-setup could treat nesting as optional and go on without it. A
+  create that asks for nesting and cannot get it now fails and leaves nothing behind. The Kitchen can retry
+  without `--nesting` when a repository marks nesting optional.
+- **List field names.** `sc ls --json` prints two shapes. A path listing (`sc ls --json .`, or above a project)
+  prints `pathEntry` values built in `machineEntriesOf`; they gain `state` and `privateIP`, both `omitempty`
+  like the rest of `pathEntry`, so a machine without an address has no `privateIP`. The project listing
+  (`sc ls --json` inside a project, the colon grammar, the cross-install sweep) prints `meta.Machine`, which
+  already had `privateIP` (always present, `""` without an address) and `running` (only when true). It gains
+  `state`, stamped next to `path` in `stampListedMachines`, which every colon-grammar path (resource cache, live
+  Incus, each install of a sweep) passes through. `state` is a CLI field like `path`: the Auth App resource
+  cache does not send it. `privateIP` matches the name the create and connect JSON already use. A custom
+  `MarshalJSON` on `meta.Machine` would have covered every emitter by construction, but it would also change
+  the Auth App's `/api/resources` payload and every other command that prints a machine, which this change
+  does not ask for.
+- **`sc connect -q`.** Since #250 the stdout of `sc incus exec` is complete and `Connecting to …` is on stderr.
+  What still reached stdout were the dial's own progress lines: `Machine … created.`, `Machine … started.` and
+  `Waiting for cloud-init to finish on …`. kitchen-setup worked around them with `tail -1`. Moving them to stderr
+  by default would change existing output, so `--quiet`/`-q` moves them on request. They go to stderr rather than
+  away, so a caller still sees in its log that the machine was started.
+- **A failed first start leaves nothing behind.** `CreateMachineV2` used to send `CreateInstance` with
+  `Start: true`. Incus (v6.23 `cmd/incusd/instances_post.go`) runs that as one operation: create the instance,
+  then `instanceCreateFinish` starts it. When the start fails, the operation fails but the instance stays,
+  stopped. A required device the host lacks is one such failure (`--kvm` without `/dev/kvm`:
+  `internal/server/device/unix_common.go` refuses it at start, not at create). The scratch rollback did nothing,
+  because it only runs once the instance is gone, so the machine and its scratch volume stayed and a retry
+  reported `machine already exists`. This was true of every failed first start, not only with the new flags.
+  Now create and start are two calls, as `incus launch` does it. A create whose operation succeeded is the
+  proof that this call made the instance; only then may a failed start delete it, followed by the scratch volume
+  the call made (a reused one is kept). The error keeps Incus's message and adds a line saying nothing was left
+  behind, or what was. Alternatives: keep `Start: true` and delete whenever the instance exists after a failed
+  operation. That cannot tell this call's instance from one a concurrent `sc create` of the same name made
+  between the existence check and the create, and the rule is never to delete an instance this call did not
+  make. A nonce in the instance config would tell them apart, but adds a key to every machine. The split costs
+  one more API round trip and changes nothing a user sees on success. `kvm` stays required, as kitchen-setup
+  has it: a Box that asked for KVM and silently lacks it is worse than a clear failure.
+- **The split and the cleanup apply only to creates with host access.** The first version of the fix above split
+  every create and cleaned up every failed first start. A second review found that this changes `sc create`
+  without the new flags, which the issue rules out ("without the new flags every command behaves as before")
+  and `CLAUDE.md` forbids (features are additive). Two things changed. A failed first start deleted a machine the
+  user could previously inspect. A client that died between the two calls left a stopped machine, where the
+  single call let the server finish the start on its own. Now the split runs only when `--nesting`, `--kvm` or
+  `--vsock` is given (`MachineHostAccess.Any()`); a plain create is the single `Start: true` call it was on
+  `kitchen/design`, with the same request and the same error handling. The flags are new, so their creates have no earlier behaviour to keep, and
+  `--kvm` is the case that needs the cleanup. The removal message was also made true in two edge cases. A start
+  can report failure while the instance runs; Incus then refuses the delete, so the message names the machine
+  for `sc rm` and no longer calls it stopped. A scratch volume made by a concurrent create, not this one, is kept,
+  so the message names it as kept instead of saying nothing was left behind.
+
+## 2026-12-04: Kitchen sign-in with GitHub (#257)
+
+- **The framework's social login, unchanged.** Its built-in `github` driver works with a GitHub App's user-to-server flow: it sends client ID and secret, uses PKCE (GitHub Apps accept it), and GitHub ignores the scopes it asks for. Its `/user/emails` call fails without the App's email permission, and the driver tolerates that. So no custom driver. Alternative: a `Driver` of our own registered under `github`, only worth it if the base URLs had to differ from `GITHUB_URL`.
+- **The token lives encrypted in the session, for at most an hour.** kitchen-setup stores no token and captures the readable repositories into its cookie at sign-in. A Launch needs the launcher's token and refresh token, so the Kitchen keeps the `social::Token` from the callback, encrypted with `APP_KEY` (`laravel::crypt`), in the session, which may itself be a database row. Its life is one hour (kitchen-setup's session age), or GitHub's expiry minus a minute if sooner. Missing or stale, `actions::github::token` fails with `GitHubTokenNeeded`, which sends a browser through GitHub again; an authorized App answers without a prompt. Alternatives: an encrypted column on `users` (a token at rest, against the PRD), or re-authorizing for every launch (a round trip through GitHub per click). The token is not used to build a repository list at sign-in: repository access is asked of GitHub when a page needs it, so there is no cached set to go stale, and no kitchen-setup quirk where a repository drops out of view.
+- **Simulated GitHub carries the person in the token.** `POST /auth/simulate` (only with `KITCHEN_SIMULATE_GITHUB_TOKEN`) builds a `SimulatedPerson` from the form (login, membership, readable and administered repositories, issues) and makes it the token. Every GitHub action checks the mode and answers from the person in the token. Alternatives: a global fixture in configuration or the database (shared state, harder to give two e2e users different access), or pointing the API URL at a fake server (a second process in the e2e). The simulated GitHub ID is the Auth App's (`sha256("sandcastle-simulated-github:" + login)`, first 8 bytes, shifted right once), so a simulated login is one account across Sandcastle. Only `POST` is accepted, so the shared token never lands in an access log's query string; the Auth App accepts `GET` too.
+- **`users` reshaped in place.** The skeleton's first migration is edited, not followed by an alter migration: nothing has been deployed from it. `email`, `email_verified_at` and the password requirement are gone; `github_id` is unique; `password` and `remember_token` stay nullable because the `Authenticatable` derive requires them.
+- **No organization, nobody signs in.** `KITCHEN_GITHUB_ORG` is optional so `kitchen key:generate` and `migrate` run before the Kitchen is configured; a sign-in without it gets the refusal page naming the missing setting.
+- **Membership needs the App's "Members: read" permission.** Without it GitHub answers `403` to `/user/memberships/orgs/<org>`, and everyone is refused with "GitHub answered HTTP 403".
+- **Membership is checked at every sign-in, including the silent one.** A person removed from the organization keeps their session until their token is needed; then the re-authorization is refused, and the refusal signs them out. Checking membership on every request would cost a GitHub call per page.
+- **Kitchen admins by login, as the issue says.** A GitHub ID list would survive renames, but operators know logins. A renamed admin's old login must be removed from `KITCHEN_ADMINS`.
+- **Not proven here.** A sign-in against real GitHub: this machine has no GitHub App for the Kitchen. The OAuth exchange is proven with the HTTP fake, and the built binary is proven in simulate mode by `scripts/kitchen-smoke.sh`.
+
+## 2026-12-04 — `sc-adm kitchen deploy` (#256): where the Kitchen runs, its credential, and what is left open
+
+The issue names the inputs and the end state. These choices were not in it.
+
+- **A Machine in a services project, not an appliance in the infra project.** The Kitchen's Machine is `kitchen`
+  in the project `services` of the Shared Tenant (`<prefix>-<tenant>-services`), made with `CreateProjectV2` and
+  the normal machine profile. Alternative: an appliance instance beside the sidecar, like the Auth App. Rejected
+  because a Machine gets Machine Tunnels, tenant DNS, `sc connect` and the members' SSH keys with no new code.
+  The services project must differ from the Launch Project, so the Kitchen cannot delete itself.
+- **Published through a Machine Tunnel, by the operator's own login.** The deploy calls the Auth App's
+  `POST /api/machine-tunnels` with the operator's CLI Auth Token and installs the connector over the admin Incus
+  connection. That is what `sc tunnel publish` does; the deploy reuses its unit and start script
+  (`incusx.MachineTunnelUnit`). It needs a Public DNS Zone covering the hostname and Tenant Access for the
+  operator. With no login the deploy still finishes and then fails with "deployed … but is not published".
+  `--no-publish` skips it. A hostname already recorded on the Machine is not provisioned again.
+- **The certificate is restricted to exactly the Launch Project.** `TrustManager.EnsureScopedCertificate` sets
+  the project list to the named set and never unions, so a re-deploy with another Launch Project narrows it.
+  The trust entry is named `kitchen-<prefix>-<tenant>`. It does not start with `sandcastle-`, so the user grant
+  code never widens it. The key pair is made in `sc-adm`'s memory (`localtls.GenerateMemCert`) and pushed once,
+  because the stock image may have no `openssl`. Alternative: a Certificate Add Token redeemed on the Machine;
+  that needs an `incus` client there.
+- **The SSH key is tenant-wide. This is a gap against ADR-0001 decision 5.** The decision asks for an SSH key
+  scoped to the Launch Projects. Sandcastle has one authorized-key set per tenant, rendered into every
+  project's profile. The Kitchen's public key is part of that set (since the fix round below it comes from the
+  Kitchen record, not from `v2.sshkey`), so it is accepted by every Machine of the Shared Tenant, the Kitchen's
+  own included. A per-project key needs the
+  profile renderer, the key updater, the grant code and the login key sync to learn project scope. The Incus
+  certificate is the boundary that holds: the Kitchen cannot list, create or exec outside the Launch Project.
+- **`sc` on the Machine talks to the host's Incus API at the tenant gateway.** The remote's address is
+  `https://<tenant gateway>:<host Incus port>` with the host certificate pinned in `servercerts/`. That is the
+  address Incus Reach forwards to. `--incus-address` overrides it. Not proven on a live install.
+- **`APP_KEY` has its own file.** `/etc/kitchen/app.key` is made once on the Machine with
+  `kitchen key:generate --show` and never rewritten. `/etc/kitchen/env` is rendered whole each run and replaced
+  only when its sha256 differs, so a second deploy changes nothing and restarts nothing. Both are `0600`
+  and owned by root; systemd reads them with `EnvironmentFile=` before it drops to the service user.
+- **Three units.** `kitchen-web` (`kitchen serve`), `kitchen-queue` (`kitchen queue:work`), and
+  `kitchen-scheduler.timer` running `kitchen schedule:run` each minute, which is the framework's deployment
+  form. Working directory `/var/lib/kitchen/app`, database `/var/lib/kitchen/data/kitchen.sqlite`. The Kitchen
+  listens on `127.0.0.1:8080`; only the tunnel connector reaches it.
+- **Secrets.** The client secret comes from `--github-client-secret-file` or
+  `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`; `--github-client-secret` exists for parity with the Auth App
+  deploy. No secret is printed. Values reach the Machine as file content over the Incus API, never as a command
+  argument.
+- **Binaries.** `--kitchen-binary` is a local file. Without it the deploy fetches `kitchen-linux-<arch>.tar.gz`
+  of the running version and verifies it against `checksums.txt` (`update.FetchKitchenBinary`). A dev build has
+  no release, so it must pass `--kitchen-binary`. `sc` is this executable when it is Linux of the Machine's
+  architecture, else `--sc-binary` or the release asset.
+- **Existing tenant members get the new projects, best effort.** A new project is outside the members'
+  certificates. The deploy re-runs the tenant grant for each member and prints a note with the repair command
+  if one fails.
+- **`sc-adm update` knows the kind `kitchen`.** It is a row of the fleet table, built from the tenant's Kitchen
+  record (see the fix round below), listed last and updated with the install's global components. A release with no Kitchen asset fails that one row and leaves the Kitchen on its old binary; the
+  other components still update. An install without a Kitchen sees no change.
+- **`destroy` is the removal.** It removes the certificate, the Machine with its database, and the Kitchen
+  record with the SSH key. It keeps the Launch Project, the Boxes and the services project. It refuses while a
+  tunnel is published.
+- **Not done: the Auth App does not advertise the Kitchen's address.** It was to be added only if small. It
+  needs a settings table, an endpoint and a client call, so it is left to the `sc connect <target>` slice. The
+  hostname is in the tenant's Kitchen record (`user.sandcastle.v2.kitchen` on the infra project, field
+  `hostname`) for that slice to read.
+- **Contract with the Kitchen's code.** The deploy writes these names and the Kitchen must read them:
+  `KITCHEN_SC_BIN` (`/usr/local/bin/sc`), `KITCHEN_LAUNCH_PROJECT`, `KITCHEN_GITHUB_ORG`,
+  `KITCHEN_GITHUB_CLIENT_ID`, `KITCHEN_GITHUB_CLIENT_SECRET`, `KITCHEN_ADMINS` (comma-separated logins),
+  `KITCHEN_SIMULATE_GITHUB_TOKEN`, `KITCHEN_BOX_IMAGE` (default `kitchen-box-latest`), plus the framework's
+  `APP_ENV=production`, `APP_URL`, `APP_KEY`, `SERVER_HOST`, `SERVER_PORT`, `DATABASE_URL`. The service user is
+  `kitchen`, home `/var/lib/kitchen`, with `~/.config/sandcastle` set up and no `incus` client installed.
+- **Not run.** No live deploy: the run was not allowed to change an install. `docs/e2e-sc2.md` Phase 18 is
+  written and marked not yet run.
+
+## 2026-12-04 — `sc-adm kitchen` fix round (#256, pull request #275): the Kitchen record, and two accepted limits
+
+An independent review of #275 found that a Tenant Member could make any Machine look like a Kitchen, that
+`destroy` could not finish on a tenant without its own SSH key, and that an interrupted deploy skipped the
+migrations. The review decided what to fix. These are the choices made while fixing.
+
+- **A Kitchen is what the tenant's record names.** `user.sandcastle.v2.kitchen` on the tenant's infra project
+  holds a JSON `KitchenRecord`: project, machine, hostname, Launch Project and path, certificate fingerprint,
+  SSH public key, and whether GitHub is simulated. Incus refuses every project edit from a restricted
+  certificate (`driver_tls.go`, "Don't allow project modifications"; read in the pinned Incus module, not run
+  against a live host), so a member cannot write it. The Machine no longer carries `user.sandcastle.kind=kitchen`
+  or the hostname and Launch Project stamps. `sc-adm update`, `kitchen status` and `kitchen destroy` resolve the
+  Kitchen from the record (`kitchenRefs`, `kitchenComponents`). Alternative: keep the stamp and add a signature.
+  Rejected: more moving parts than one admin-only key. One JSON value, not several keys, so the record is
+  written in one project update.
+- **The record is written before the Machine is made.** A deploy that fails later finds its own Machine again.
+  A Machine of that name without a record is refused as foreign. This path (record first, then
+  `CreateMachineV2`) is not covered by a unit test: the test fake has no machine creation. The tests start from
+  "record written, Machine exists".
+- **The trusted certificate is the recorded one.** Deploy keeps the pair on the Machine only when its
+  fingerprint equals the record's. Otherwise it removes the recorded trust entry, makes a new pair, records the
+  new fingerprint and then pushes the pair. `status` reads the trust entry by the recorded fingerprint and
+  `destroy` removes it by fingerprint and by the entry name `kitchen-<prefix>-<tenant>`. No command trusts,
+  rescopes or removes a certificate because a Machine holds its PEM.
+- **The Kitchen's SSH key is not a login key of the tenant.** It lives in the record, and
+  `tenantV2AuthorizedKeys` adds it after the tenant's own keys and the members' keys. So `remove-ssh-key`'s
+  "last key" rule never sees it, `set-ssh-key` cannot drop it, and destroying the Kitchen leaves a tenant with
+  only members' keys as it was. Only the key material read from the Machine is kept, with a fixed comment, and
+  only an `ssh-ed25519` key is accepted, because the value is rendered into every project profile.
+- **Destroy runs in an order that a rerun finishes.** Trust entry, then the Machine (through
+  `MachineLifecycleV2`, which also removes the scratch volume), then the record. The profiles are rendered
+  without the Kitchen's key before the record is removed, so a failed render leaves the record for the next
+  run. Destroy needs no running Machine any more.
+- **One Kitchen per tenant.** A deploy whose `--project` or `--machine` differs from the record is refused and
+  names the existing Kitchen and `sc-adm kitchen destroy --tenant <tenant>`. A new `--hostname` is refused
+  while the Machine still records a Machine Tunnel for the old one, and names
+  `sc tunnel unpublish <project>:<machine> --hostname <old>`. Whether the old tunnel is published is read from
+  the Machine's tunnel stamps, which a member can clear; that only lets a member orphan a tunnel they could
+  also unpublish.
+- **Every deploy migrates; a restart survives an interruption.** `daemon-reload` and `kitchen migrate --force`
+  run on every deploy. Running the migrations again does not fix a Kitchen that still runs an old environment,
+  so deploy also leaves `/etc/kitchen/restart-pending` on the Machine before it changes a file the units have
+  loaded and removes it after the restart. Alternative: compare unit start time with file times. Rejected: the
+  mark is one file and one line of shell, and a test can drive it. `Changed:` now names the restart.
+- **The grant fallback skips Kitchen certificates. The general prefix bug is filed, not fixed.**
+  `memberDeviceCertificates` matches `<prefix>-<member>-`, and `sc2-alice-team-boxes` starts with `sc2-alice-`.
+  Entries named `kitchen-…` are now skipped. The same test also confuses two people (`bob` holding
+  `sc2-alice-team-default` is taken for a device of `alice` when she has no named entry). A correct fix decides
+  project ownership from project metadata and widens `TrustServer`; that is not small, so it is issue #279.
+- **Secrets and inputs.** `--github-client-secret` and `--github-client-secret-file` win over
+  `SANDCASTLE_KITCHEN_GITHUB_CLIENT_SECRET`. The simulate token prints a warning in the Auth App's wording and
+  shows in `kitchen status`. `--auth-hostname` must be a DNS name and `--incus-address` an https URL, because
+  both are written into YAML on the Machine.
+- **`sc-adm kitchen status` and `destroy` without `--prefix` look at every install on the remote.** They list
+  Kitchens from the records and no longer go through the fleet table's install detection. Status shows all of
+  them; destroy asks for `--tenant` or `--prefix` when there is more than one.
+- **Accepted, not fixed: every member of the Shared Tenant can reach the Kitchen as root.** Members are granted
+  every project of the tenant and their SSH keys are on every Machine. They can read `/etc/kitchen/env` (GitHub
+  App client secret, simulate token), `app.key` and the database (so every repository secret), the Kitchen's
+  Incus key and the tunnel token. kitchen-setup is the same: its service machine sits in the tenant and holds a
+  1Password token that reads every secret. Treat membership of the Shared Tenant as access to everything the
+  Kitchen holds. Stated in `docs/usage.html` and the admin quickstart. Follow-up: #278.
+- **Accepted, not fixed: the Kitchen's SSH key is tenant-wide.** Sandcastle keeps one key set per tenant. The
+  Incus certificate is the boundary for the Incus API. Follow-up: #278 (per-project SSH keys).
+- **Not run.** Still no live deploy. Phase 18 of `docs/e2e-sc2.md` has the new steps 18m to 18q and is marked
+  not yet run.
+## 2026-12-04: Kitchen launches a Box for an issue (#258)
+
+- **The launch takes the GitHub token out of the session and gives it to the Box.** GitHub accepts a refresh token once. If the session and the Box both held the grant, whichever renewed first would break the other; two Boxes of one person would break each other the same way. So one grant has one owner: the Box. The launcher's next page that needs GitHub goes through GitHub again, silently. Alternative: mint a second grant for the Box through a second OAuth round trip per launch, which is a redirect per click. Consequence: the job page lets the starter see their own job without asking GitHub (they have no token right after launching); anyone else needs read access, asked live.
+- **Names.** The model is `BoxRecord` on table `boxes`, because a type named `Box` shadows `std::boxed::Box` in every file that imports it. The job table is `box_jobs`, because the framework's queue owns `jobs`. The refresh endpoint is `POST /api/github-token`: the framework's `api` group is the conventional place for a route with no session and no CSRF token, and the name says what is renewed. The issue called it `/refresh`.
+- **One launch or delete at a time per Box is a partial unique index** on `box_jobs(machine)` where the state is `queued` or `running`. The web process and the worker are separate processes, so a check in code would race. Alternatives: a cache lock (lost on restart, and its TTL must outlive the longest job) or a `locked_by` column on `boxes` (does not exist before the first launch records the Box). A job whose worker died would hold the index forever, so the next start fails unfinished jobs older than 75 minutes (two 30-minute attempts plus the queue's reclaim delay).
+- **A job row links to its Box by Machine name, not by foreign key,** and carries the repository and the starter. A delete (#265) removes the record while its job still runs and its log must stay readable.
+- **The token in the queue payload is `crypt::encrypt` text.** `Encrypted<T>` cannot be a field of a `Queueable`. `FailedJobs::Discard` is set so a failed launch leaves no payload, and no error text, in `failed_jobs`. The Kitchen's own `box_jobs` row is the record of the failure.
+- **No `ensure_successful` on Box commands.** `ProcessFailed` carries the command's output and the worker reports errors to the log file, so a pairing link or an echoed secret would follow. The job reads the exit code itself.
+- **`sc` gets a minimal environment** (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR`, `SANDCASTLE_*`). `APP_KEY` and the GitHub App's secret have no business in a child process.
+- **Secret safety in the log is two rules.** Every value handed to the Box is redacted from every stored line (a failing tool may echo its environment). From the `== 5. pairing` heading on, nothing the command prints is stored, on success or failure, except the one line `!! t3 pair failed (exit N)`, which `box.sh` builds itself. The issue asked to keep "only SAFE lines" on failure; this is the narrowest reading. Before the pairing phase all output is stored, redacted, so a failed step can be diagnosed.
+- **Retries.** `tries = 2`, `timeout = 30.minutes()`. An expected failure (a phase exits non-zero, no pairing link, a bad `kitchen-setup.toml`) ends the job as failed and returns `Ok`, so the queue does not run it again: the person decides to relaunch. An unexpected error or a killed worker is retried once and converges, because every phase is safe to repeat. The second attempt says so in the log.
+- **Host access.** Every Box asks for `/dev/kvm`, as kitchen-setup's boxes had it. `kvm = "optional"` or absent means one retry without it when the create fails; `required` makes that failure final. `nesting` follows the same rule. `sc create` removes what a failed create with host access made, so the retry starts clean. An existing Machine is never changed: `[features]` apply at creation only. `vsock` goes with `kvm`.
+- **`kitchen-setup.toml` is fetched in the job,** with the launcher's token, from the branch `issues/<n>` if it exists and else from the default branch. The Kitchen reads only `[features]`; the Box reads the rest from the copy sent with the Box's files. An unreadable file stops the launch before a Machine is created. Alternative: fetch in the request, which adds two GitHub calls before the redirect.
+- **The Box's files are embedded at build time** by `build.rs` from `../images/box`, and tarred at launch with the `tar` crate (mtime now: GNU tar warns about epoch timestamps). The appliance needs no checkout and no `tar` binary. New dependencies: `tar` and `toml`.
+- **Pairing links live 15 minutes, encrypted, in the `database` cache store by name.** The built-binary smoke showed why the name matters: with the default `CACHE_STORE=memory` the worker's cache is not the server's. Alternative: a column on `box_jobs`, which needs its own expiry sweep.
+- **The links point at the Box's private address,** `http://<private IP>:3773`, with T3's `0.0.0.0` origin replaced. One function, `actions::boxes::t3_origin`, decides; #260 gives a Box a hostname and changes it. Until then the browser must be on the Tenant's network.
+- **Only the issue route exists.** `/<org>/<repo>/pull/<n>` and `/<org>/<repo>` are a 404 until #259; `LaunchTarget` and `BoxName` already know all three kinds, and `Refusal::NotYet` marks the place.
+- **Simulated GitHub** gained `pulls`, a refresh token (`simulated_refresh_token`) and an expiry, so a simulated Box gets the same three renewal settings as a real one and `POST /api/github-token` has something to accept. A simulated repository has no `kitchen-setup.toml` and no branches. A simulated token is not a GitHub token, so a real Box launched in simulate mode stops in phase 4 at `gh api user` (inferred from `box.sh`, not run).
+- **Trusted proxies are loopback only** (coordinator's request during the slice): the deployed Kitchen listens on `127.0.0.1` behind the tunnel connector.
+- **The smoke script launches a Box.** `scripts/kitchen-smoke.sh` now runs `queue:work` beside the server and a stand-in `sc`, and checks the job ends done, the launcher sees the link, the embedded files arrive, and the token is in no log, page or file under `storage/`.
+- **A Box name can be asked for by two targets, and the second is refused.** kitchen-setup's rule turns every other character into a dash, so `a` with repository `b-c` and `a-b` with `c` come to one name, as do one person's `x.y` and `x-y`. The name is the Machine, so the second launcher would get a pairing link into the first one's Box. An independent review found this. `launch::check` now refuses when the name's record belongs to another person or another target, without saying whose, and a record's owner and target never change. Alternative: an injective name (a hash suffix), which breaks kitchen-setup's rule that the issue asks for.
+- **Other review findings, fixed.** Stdout and stderr are buffered apart in the job log, so a line of `sc` on stderr cannot split the `== 5. pairing` heading (which would have stored the pairing link) or a secret. The job reads its row again at the start of an attempt: the queue's copy never showed an interruption or an end. One attempt has 27 minutes in total, under the queued job's 30, because the inner timeouts add up to more. The last pairing link the Box printed counts, not the first, so a repository's setup task cannot choose it. A secret of several lines is redacted by line, and the quoted form on stdin is redacted too. The refresh URL and the expiry are no longer treated as secrets.
+- **Kitchen tests run one at a time.** With this slice's 25 tests in one binary, about one parallel `cargo test` in twenty failed at application boot with "the SQLite database is locked" on `DELETE FROM refreshed_database`, in a different test each time (7 of 80 full runs here; 0 of 60 on the base branch, 0 of 60 sequential). The statement is the framework's claim of a test database. The cause is inferred, not proven: the framework hands a database to the next test before the last one has let go. `RUST_TEST_THREADS=1` in `kitchen/.cargo/config.toml` avoids it. Alternative: leave it and rerun, which makes CI lie one time in twenty.
+- **Open after the review.** Whether `box.sh` on the Box stops when the Kitchen kills its `sc connect` at the deadline is not known. If it goes on, a relaunch runs `box.sh` beside it; its steps are safe to repeat, and the Kitchen does not relaunch by itself after a deadline.
+- **Not proven here.** A launch on a live install with a real Machine, real GitHub and real T3: the brief forbids changing a live install. The e2e phase for it is written and marked not run.
+
+## 2026-12-04: Kitchen pull request and repository targets, pasted links (#259)
+
+- **`/<org>/<repo>/<n>` is answered by the web fallback, not a route.** A route `/{owner}/{repo}/{number}` matches `/build/assets/app-<hash>.js` before the files in `public/` are tried, and a number that does not parse is a 404, so every page asset would be a 404. The fallback runs after `public/`. Considered: a route with a digit constraint (the framework has none beyond the parameter's type), or moving the assets (the framework and Vite fix `/build/assets`). The repository route `/{owner}/{repo}` stays a route: no asset is two levels deep, and a test guards the three-level case.
+- **An issue number that is a pull request redirects to the pull request's page, also after a `POST`.** kitchen-setup launched the pull request at once. The Kitchen shows the pull request's page first, because the person saw the issue's page and its branch `issues/<n>`, not the head branch the Box would get. One more click, no surprise branch.
+- **A pasted URL must be on the configured GitHub host.** On a GitHub Enterprise Kitchen a github.com URL names a different repository with the same name, so it is refused by name rather than followed. `www.` is accepted in front of the host. A URL with `issues` or `pull` followed by something that is not a number (`issues/new`, `issues/`) leads to the repository, as in kitchen-setup; `pull/8.diff` leads to pull request 8; a number that names nothing (`pull/0`) is refused. A `user@` and the default port are ignored when the host is compared.
+- **`/go` answers another organization with a 404 itself.** kitchen-setup redirected and let the target page 404. The issue asks for a 404 on every route, and this saves a trip.
+- **A guest is sent to sign in on every launch page, whatever the organization.** The org check needs no sign-in, but the framework's `Authenticated` extractor runs before the handler. A redirect to sign in tells a guest nothing about which repositories exist.
+- **A fork is a `422` with a refusal on the launch page**, as the other refusals that are not "does not exist". kitchen-setup answered 403. A pull request whose head repository was deleted counts as a fork: there is no branch to push to.
+- **Simulated GitHub gives fixed answers** for what it cannot know: head branch `simulated/<n>`, default branch `main`. The e2e runner uses kitchen-mock for real branches.
+- **The fork check compares the head repository with the base repository GitHub answers**, not with the name in the URL. GitHub follows a renamed repository's old name, so the URL's name would call the repository's own pull request a fork. Comparing repository IDs would be firmer, but kitchen-mock sends no ID.
+- **Declined from review:** a repository whose name ends in `_` or `-` gets a Box name ending in a dash, which is refused with the advice to use a shorter name. The naming rule is kitchen-setup's and belongs to the launch slice; trimming the dash would change names. The `/api/<x>` shadowing is documented, not fixed: the framework has one router for all groups.
+## 2026-12-04: Kitchen repository secrets (#264)
+
+- **The Kitchen has its own `kitchen-setup.toml` reader, held to `images/box/kitchen.py` by a shared fixture set.** The Kitchen must know which secrets to send before a Machine exists, so it cannot ask the Box. Alternatives: run `kitchen.py` from the Kitchen (needs Python on the appliance, which has none), or keep reading only `[features]` and let the Box refuse later (a refusal after the Machine is made, and no way to know which secrets to send). The Rust reader uses `kitchen.py`'s exact refusal words, so `tests/kitchen_setup.rs` can compare the two line by line over 26 fixtures (kitchen-setup's own test cases and demo, plus this repository's file).
+- **`kitchen.py` changed in three small ways to agree.** It refuses the reserved names too, as the Kitchen does. It matches a name and a package with `fullmatch`: `re.match` with `$` took `"A_TOKEN\n"` as a name. It refuses a `features`, `setup` or `secrets` that is no table with a message instead of a traceback. `images/boxtest/tools.sh` gained a check for the reserved names.
+- **One owner, no setting.** kitchen-setup granted secrets to repositories of `SECRETS_OWNER` only, so a repository of the same name under another owner got nothing. The Kitchen serves one organization, `KITCHEN_GITHUB_ORG`: the page and the Launch refuse every other owner already. A second setting would only be a way to disagree with the first.
+- **The store is the Kitchen's database, encrypted with `APP_KEY`.** kitchen-setup used a 1Password vault and a per-repository item. The issue replaces the store. Keying is by lower-cased owner and repository, because GitHub compares names without case and a Launch URL may differ in case from the page's.
+- **Who may change a value is asked of GitHub on every request** (`is_admin` through `repository_access`). A reader gets a `403` that says why; someone who cannot read the repository, or a repository outside the organization, gets a `404` like the launch page, so the page does not reveal which repositories exist. Kitchen admins get no rights here, as `CONTEXT.md` says.
+- **Values for names the default branch does not ask for are allowed.** The issue says the page lists "the names the repository's default branch asks for". kitchen-setup let a pull request ask for a new secret before it was merged, and read the file on the Launch's branch. Keeping that needs a value for a name the default branch does not know yet, so the page has a form for another name and lists values kept for names no longer asked for, so they can be removed. A Launch still sends only the names its own branch's file asks for.
+- **The check runs in phase 1, after the file is read and before `sc ls`.** The launch owner's marker sat before the file was read, so the secrets join where the file's asks are known. A required secret without a value fails the job with the page's URL; nothing is created. An optional one is named in the log and skipped, as kitchen-setup did.
+- **A refused file's failure now carries the reason.** Before, the reason was only in the log, and the failure said "cannot be read". The hints for `[env]` and `[setup] run` must reach the person who launched.
+- **A value never comes back.** Props carry who set it and when. `errors.dont_flash(["value"])` keeps a refused form's value out of the session's old input; the input is `type=password` with `autocomplete=off`. The value is at most 64 KiB. The job log redacts each value, plain and as quoted on stdin; values shorter than 8 characters are not redacted, a rule the log already had so that short words in output stay readable.
+- **Simulated GitHub gained `kitchen_setup`,** one file for every repository the person can read, on every branch. The e2e runner drives the page and the launch with it, headless. One file for all repositories is the least that makes the e2e possible.
+- **Review (fable, independent), fixed.** A value under 8 characters, or with a line under 8, was stored but the job log does not redact such lines, so a setup script that echoed it would show it to every reader of the repository. The page now refuses such a value and says why; the log rule stays, because redacting short strings would blank ordinary words. `TrimStrings` trimmed the value; it is now exempt (`TrimStrings::except(["value"])`), so a value is kept as typed. A name over 64 characters could be asked for but not set; the limit is gone. The Kitchen accepted a file with a byte order mark, a description of only U+001C to U+001F, and kept zero-width and bidirectional characters in a description, where `kitchen.py` refused or cleaned them; each is now a fixture and the readers agree. The stop message no longer says "Nothing was created." on a relaunch whose Machine exists.
+- **Review, declined.** TOML 1.1 syntax (`\e`, `\x41`, a multi-line inline table) parses in the Kitchen and not in the Box's `tomllib`, so such a file gets a Machine and then fails in phase 4 with `kitchen.py`'s message. Rejecting it would mean a TOML 1.0 parser or a hand scan of the text; the cost today is one failed launch with a clear reason. Secrets are keyed by repository name, not GitHub's repository ID, so a deleted repository's values would go to a new one of the same name; kitchen-setup keyed its vault items by name too, and only an admin of the new repository in the same organization could ask for them. Storing the ID is a follow-up. Refusal words differ from Python's `repr` for unusual values (floats, dates, quotes) and in which of two bad entries is named first; both readers still refuse. A row that no longer decrypts after an `APP_KEY` change without `APP_PREVIOUS_KEYS` fails that repository's page and launches; the framework's key rotation covers it. The page takes one line per value (a password input); a multi-line key can be set with a form post, not the browser.
+- **Not proven here.** A live install: the brief forbids changing one. The e2e section "Kitchen: repository secrets (#264)" is written and not run. The browser form itself was type-checked and linted, not clicked.
+## 2026-12-04: Kitchen terminal in the browser (#262)
+
+- **The emulator is ghostty-web 0.4.0, from npm, pinned exactly.** kitchen-setup loaded it from jsDelivr under a hash. Here it is a dependency that Vite bundles. It bundles cleanly because the package carries its WebAssembly inside its JavaScript as a data URL: one more chunk (636 kB, 187 kB gzipped), loaded by a dynamic import on the terminal page only, and nothing is fetched from another site. Alternative: xterm.js, which the issue named as the fallback. Not needed. Checked in headless Chromium: the page renders, typing reaches the shell, a window resize reaches the pty.
+- **The socket's handler is an ordinary framework handler.** The framework accepts any axum extractor as a handler argument, so the handler takes `Auth<User>`, `Session`, `Params` and axum's `WebSocketUpgrade` side by side. The session guard names the person, `BoxPolicy::view` decides, and only then does axum upgrade. Alternative: a raw axum route beside the framework's router, which would have had to rebuild cookie decryption and the session. The exception is therefore small: one module, `terminal_socket.rs`, holds the upgrade, the pty and the signals.
+- **`BoxPolicy::view` takes the GitHub token as an argument.** A policy has no session. The handler gets the token with `github::token(&session, &user)` and passes it. The policy asks GitHub now and denies as a 404, so a Box of a repository the person cannot read looks like no Box. The launcher is asked too: a launcher who lost access to the repository gets no shell. The job page's shortcut for the starter does not apply here.
+- **No GitHub token in the session is a `401` on the socket,** with a text that says to reload the terminal page. A WebSocket handshake cannot be sent through GitHub and back; the page can, and it renews the token before the socket is opened. After a launch the token is on the Box, so a headless client signs in again before it opens a terminal.
+- **Order of the refusals** follows kitchen-setup: sign-in, origin, access, WebSocket, running. `502` for a Sandcastle that does not answer is new; kitchen-setup said "not running" for that too.
+- **`Origin` must equal `APP_URL`,** without a trailing slash, compared without case. A Kitchen whose `APP_URL` has a path would refuse every terminal; the deploy writes a bare origin.
+- **The child's status travels in the close frame:** code `1000`, reason `exit N` or `signal N`. The issue asked for the socket to close "with its status"; kitchen-setup sent a bare `1000`. Alternative: a text frame before the close, which is a second message type for the page to parse. A restart closes with `1001`, a bad or oversized frame with `1002` (as kitchen-setup), a shell that does not start with `1011`.
+- **Shutdown.** axum's graceful shutdown does not track a connection after the upgrade, and laravel-rust 0.2.0 keeps its shutdown future crate-private. Two public pieces give the same result: the relay runs as `task::background`, which the framework's shutdown waits for (up to `SERVER_SHUTDOWN_TIMEOUT`, 20 seconds), and it listens for `SIGTERM` and `SIGINT` itself, as tokio allows several listeners per signal. Measured on the debug binary with a real bash in the terminal: the client got `1001`, the shell was gone, and the server exited in under a second. Alternative: depend on `laravel-rust-core` and call its internal trait, which a 0.x release may move.
+- **Input is buffered and written as a branch of the relay's loop.** The abandoned Rust port in kitchen-setup awaited `write_all` to the pty inside the receive branch. A paste larger than the pty holds then stops the relay: the shell blocks on its echo, which the relay is not reading. Reproduced here with a 200 kB paste before the change; the test for it stays.
+- **The terminal's shell gets the minimal `sc` environment plus `TERM=xterm-256color`.** kitchen-setup passed its whole environment. `APP_KEY` and the GitHub App's secret stay in the Kitchen.
+- **The message limit is 1 MiB** on a frame and on a message, as in kitchen-setup. The pty starts at 24 by 80 until the page sends its size.
+- **No limit on open terminals** per person or per Box, and no idle timeout. kitchen-setup had neither. Each terminal is one `sc connect` process of the Kitchen's user.
+- **The page sets its title with the framework's `head::merge`,** so the window is named for the Box. The Terminal link on the Box's row opens a window named `<machine>-terminal` and goes back to it on a second click, as kitchen-setup did.
+- **A probe for scripts,** `internal/e2e/kitchenterminal`, a small Go command on `gorilla/websocket`, which the module already had. The e2e needs a WebSocket client that can send an `Origin` and a cookie; curl cannot send frames. `scripts/kitchen-smoke.sh` still uses curl alone: it reads the shell's first line out of the raw frames.
+- **Review findings, fixed.** An independent review reproduced two leaks. A program the shell left behind that kept writing to the pty held the terminal open for ever after the shell exited: the last output is now carried for half a second at most. And the hang-up signalled nothing once the shell was reaped, so such a program outlived the terminal as an orphan of the Kitchen's user: the process group's ID is now taken at spawn, and `SIGHUP` then `SIGKILL` go to the group on every ending. A send to a browser that vanished without closing blocked the whole relay until TCP gave up: one frame now has 10 seconds, and a ping unanswered by the next ping ends the terminal. The page sends a paste in pieces of 64 KiB, so a paste over 1 MiB no longer costs the person their shell. A shell that dies within 100 ms of a stop signal counts as a restart (`1001`): systemd signals the whole unit at once.
+- **Review findings, declined.** Access is checked when the socket opens and not again, so signing out or losing repository access does not end an open terminal; kitchen-setup was the same, and tying a socket to its session needs a registry of open terminals. No cap on open terminals (see above). An oversized message still closes with `1002`, not `1009`: axum hides the error's kind. A window of microseconds in `pty-process` where a concurrent fork could inherit the pty is upstream's.
+- **`Timeout::none()` cannot be observed.** The framework's request timeout covers the handler future, which ends at the `101`. The route carries it because the issue asks for it and a later framework release may count the connection. The 35-second test proves the ping and that a quiet socket lives past 30 seconds, not the middleware.
+- **Not proven here.** A terminal to a real Box through a Machine Tunnel: the brief forbids touching a live install. Phase 23 of `docs/e2e-sc2.md` is written and marked not run. Whether a quiet socket survives the tunnel connector is step 23g.
+## 2026-12-05: Kitchen deletes a Box and keeps its archive (#265)
+
+- **The tar travels through `sc connect -q <box> -- cat ~/.kitchen-archive.tar`.** kitchen-setup used `sc incus file pull`, but the Kitchen's machine has no `incus` client and the Kitchen reaches Sandcastle only through `sc`. `sc connect` with a command runs `ssh` without `-t`, so no pty touches the bytes, and `-q` keeps `sc`'s own lines on stderr. The framework's process chunks carry raw bytes (they only hold back an unfinished UTF-8 sequence until the next read). Nothing is trusted on the way: the Box prints the tar's sha256 and size, the Kitchen hashes what arrives, and tries three times. Alternatives: `sc incus exec` (truncated output once, #250, and needs the incus CLI on the Kitchen) and base64 over text (a third more bytes and a decode for no gain).
+- **zstd and tar are Rust crates (`zstd` 0.13, `tar` 0.4), so the appliance installs nothing.** The release builds natively with `musl-tools`, which already compiles C for SQLite; libzstd compiles the same way. `sc-adm kitchen deploy` is unchanged for packages.
+- **Compression happens while the tar arrives; verification reads the stored file back.** The stream is hashed raw and written compressed to `archives/partial/<box>.tar.zst`. Then the stored file is decompressed and its sha256 and size must equal the Box's. Only then is it moved to `archives/<box>-<job time>.tar.zst`. This proves the file the download serves, not a copy in memory. Memory stays bounded by a chunk.
+- **zstd level 3, not kitchen-setup's 19.** The framework reads a process's output into an unbounded channel, so `cat` is never slowed down to the Kitchen's pace. A compressor slower than the connection lets the backlog grow in the worker's memory until it is killed, on every attempt. Level 3 keeps up with an SSH stream; JSON lines compress well at any level. The independent review found this with level 9 (inferred from the framework's source, not measured).
+- **An `Archive` row exists only for a verified file.** `deleted_at` stays unset until `sc delete` succeeds; such an archive is not shown. The file is named by the job's creation time, so a second attempt of the same job lands on the same name. A new delete of a Box that still exists packs again and replaces an older unshown archive, because the sessions may have grown. A delete that finds the Machine gone finishes with the newest unshown archive, or, with none, removes the record and says the sessions went with the Machine (kitchen-setup's behaviour). An unshown archive expires by its creation time.
+- **Stop is a queued job (`JobKind::Stop`) around the plain function `actions::stop::stop`.** As a job it cannot run beside a launch or a delete of the same Box, and a slow `sc stop` cannot hold a request past 30 seconds. Cleanup calls `actions::stop::stop` and `actions::delete::start`; it must claim the Box itself, or call `stop::start`. The work note is two columns on `boxes`: `work` (`clean` or `not_pushed`) and `work_checked_at`.
+- **Who sees an archive.** The launcher without asking GitHub, everyone else after a live read check, as on the job page. The home page lists other people's archives only while the session holds a GitHub token; it does not send every visitor through GitHub. Another page that needs the token does.
+- **Archives live on the framework's default disk** (`storage/app/private/archives` under `/var/lib/kitchen/app`). The deploy keeps that directory, so no disk of our own was configured.
+- **Session pages show Claude Code transcripts only, with their last 8 MB,** as kitchen-setup's archive pages do. kitchen-setup's per-step durations are left out. The transcript parser is `actions::transcript`, free of any file or Box, so the live-sessions slice can reuse it.
+- **Reading an archive runs on a blocking thread.** The `tar` crate reads synchronously; `actions::archives::StorageReader` turns the storage stream into a `Read` with the runtime handle, inside `laravel::task::spawn_blocking`.
+- **Review findings, fixed.** The home page asked GitHub with `?` for others' archives, so a GitHub outage or a revoked token took the page down; a failed answer now hides those archives (`actions::archives::readable_by`). A file stored but never recorded (stopped between `move_to` and the record) is removed by expiry once it is older than the keep time, as is a left-over partial file. A retry after an attempt that finished the archive and died before removing the record now says where the sessions are, by the job's archive name. `KITCHEN_ARCHIVE_DAYS` is clamped to 1..36500 days, since 0 would expire an archive mid-delete. The pack accepts tar's exit 1 (a file changed while read), which an agent appending to its transcript causes. The work note counts only when it was taken after the last launch (`BoxRecord::work_since_launch`), so Cleanup never trusts a note from before new work.
+- **Review findings, declined.** A Box that cannot start or answer cannot be deleted through the Kitchen; kitchen-setup had `ARCHIVE=none` for that. Deleting without an archive contradicts "no verified archive, no delete", so it stays an operator's `sc delete`. Phase 1 trusts one `sc ls` that succeeded; a listing that succeeds and omits a running Machine is not something `sc` does today. The work check misses stashes and detached-HEAD commits, as kitchen-setup's did; carried over unchanged.
+- **Not proven here.** A delete on a live install with a real Box. Phase 25 of `docs/e2e-sc2.md` is written and marked not run.
+
+## 2026-12-04: Kitchen Box list, jobs and launch log (#261)
+
+- **The list is its own page, `/boxes`, not the home page.** The home page keeps its short list of the person's Boxes from the launch slice, and the delete slice (#265) adds its deleted Boxes there. Putting three views on the home page would have rewritten a file two other slices edit at the same time. Alternative: fold the home list into `/boxes` once the stack has landed; one page would be simpler for people.
+- **The launcher sees their own Boxes and jobs without GitHub; everyone else needs live read access.** This is the rule the job page already had. `actions::visibility::Viewer` asks GitHub once per repository per request and takes the token only when a question needs it. The issue says "exactly the Boxes of repositories they can read"; a launcher who lost read access still sees their own Box. Alternative: ask for the launcher too, which makes the job page and the list disagree.
+- **Every list view needs the GitHub token**, because each row shows where its issue stands on GitHub. A launcher just after a launch has none (the token went to the Box), so `/boxes` sends them through GitHub silently first. The jobs list and the toast need it only for other people's jobs.
+- **No counts on the view tabs.** A count of "Others" costs a read-access call per repository on every page. kitchen-setup showed counts.
+- **The Deleted view is empty in this slice.** Deleting is #265; its archives fill the view in `box_list.rs` where the comment says. The view is truthful in the meantime: nothing can be deleted yet.
+- **The toast follows the person's newest unfinished job**, found in the database, not a `?job=` parameter as in kitchen-setup, so it follows the person to any page without each handler passing it on. It shows how the job ended once: the session remembers the followed job and forgets it when a page or the poll has shown the end. It polls `GET /jobs/<id>/state` (JSON) rather than an Inertia partial reload, because a partial reload runs the page's handler again, and the Box list's handler runs `sc ls` and asks GitHub.
+- **The jobs page polls every 5 seconds while a job runs**, and asks GitHub about read access on every poll, as the job page does. AGENTS.md says access comes from GitHub and never from a cache.
+- **A new pairing link is asked for in the request**, not in a queued job: `box.sh pair` takes seconds, the route allows 3 minutes and 10 requests a minute. The links are kept encrypted in the `database` cache for the person who asked, for 15 minutes, and shown on `/boxes/<box>/pairing`. Neither the command's output nor its error leaves the handler. A Box with an unfinished job, or one `sc ls` does not list as running, gives none. kitchen-setup answered the POST with the page itself; a redirect to a GET keeps a reload from asking the Box again.
+- **herdr is one setting, `KITCHEN_HERDR_LINKS` (`--herdr-links`), off by default.** The link is kitchen-setup's `herdr-add://sc/<path>`. The Kitchen serves kitchen-setup's `bin/herdr-add`, unchanged, at `/herdr-add`, embedded in the binary, because a link nobody's computer opens is no use.
+- **GitHub's issue state:** `github::Issue` gained `state` (open, closed, merged; a closed pull request with `merged_at` is merged). A missing `state` counts as open, so the existing fakes keep working. Simulated GitHub gained `closed` and `merged`.
+- **Not built here, with a place left for it:** the terminal (#262), sessions (#263), the Box hostname (#260) and delete (#265) add their links in `BoxActions` in `resources/js/pages/Boxes/Index.tsx`. `actions::visibility::Viewer` and the delete slice's `boxes::access` answer the same question; one should absorb the other when the stack lands.
+- **Review findings, fixed:** the toast stops following an unfinished job older than 75 minutes, the age at which `actions::jobs` takes a job for lost; before, a lost job kept every tab polling for good. A GitHub failure on one row's issue state no longer fails the whole list; the row shows no state. A closed toast stays closed on the next page. The jobs page polls every 10 seconds, not 5, to spend fewer GitHub calls. New tests: a launcher sees their own Box in a repository they cannot read and nobody else does; asked pairing links are stored encrypted; a stopped Box gives no link; the toast drops a lost job.
+- **Review findings, declined or left open:** with two unfinished jobs the toast follows the newer, so the older one's end is not announced (the jobs page shows it). The jobs page still asks GitHub for read access on every poll; a person who keeps it open beside long jobs of many repositories can reach GitHub's hourly limit, after which pages fail closed with an error. A short-lived cache of read access would fix it, but AGENTS.md rules out caching access. The herdr link and the `sc connect` hint use the Launch Project path as the Kitchen's `sc` sees it; a person whose `sc` knows two installs with the same first label must use the full Install Label.
+
+
+## 2026-12-04: a Box has its own HTTPS hostname (#260)
+
+- **The Box's name is its derived Machine Public Hostname, served with the Project Certificate.** The issue speaks of a Machine Certificate per Box. Sandcastle today serves a derived name `<machine>.<Project Domain>` with the project's one certificate and orders nothing per Machine (CONTEXT.md, Project Certificate). So a Box costs no Let's Encrypt order. Considered: claiming an explicit hostname per Box, which needs an Auth App login the Kitchen does not have.
+- **The deploy claims the domain: `sc-adm kitchen deploy --launch-domain`.** It calls the same Auth App endpoint as `sc project set-domain`, through the operator's `sc login`, as the Machine Tunnel of the deploy does. A domain already held changes nothing. Without the flag the Launch Project's domain is left alone, so existing deploys are unchanged. The JSON output of the deploy does not carry the domain: that would add a field to `incusx.KitchenDeployResult`, which other slices edit now.
+- **The Kitchen reads the hostname from `sc ls --json`.** Path-mode entries gained `publicHostnames` beside `state` and `privateIP`. Considered: a `KITCHEN_BOX_DOMAIN` setting written by the deploy. Rejected because it can drift from the project: `sc project set-domain` later, or `unset-domain`, would leave the Kitchen pointing at the wrong name.
+- **A router on the Box, port 3000.** The Machine Caddy proxies every site to `localhost:3000` with `Host` kept (ADR-0031); T3 listens on 3773. Three ways were weighed. T3 on port 3000 serves the name, but then no port can be routed. The Caddy Owned Marker hands the whole Caddyfile to the Box, which then has to repeat the platform's TLS setup and needs root. A second Caddy as the login user on `127.0.0.1:3000` keeps the platform Caddy as it is; that was chosen. It is the Box's own `caddy` (installed by caddy-setup), as the user unit `kitchen-router.service`, `admin off` so it does not take the platform Caddy's admin port. Proven with a real Caddy 2.11.9 behind a front Caddy with the platform's site block: T3 got `Host` as the browser sent it, port 8766 answered, ports 22 and 9000 got the router's 404.
+- **Ports 8000 to 8999, on `127.0.0.1`.** kitchen-setup's range is kept as the lock, so ssh, T3's own port and the router are not published. The router proxies to loopback, not to the Box's private address as kitchen-setup's proxy machine did: on the Box itself a service bound to localhost is reached too.
+- **Ports need the wildcard name, and the Kitchen cannot claim it.** `*.<box>.<domain>` is a per-name certificate (CONTEXT.md, Project Certificate), and claiming it needs an `sc login`. The PRD gives the Kitchen no Auth App API and keeps Auth App changes out of scope. So a port answers once a person runs `sc hostname add <launch project>:<box> '*.<box>.<domain>'`. The second acceptance criterion of #260 is met only that far; the follow-up is a way for a Launch Project's Machines to get their wildcard name without a person.
+- **The derived name is served as soon as the Project Certificate is on the Box.** The zone reconciler pushes it within a pass (30 s). A Launch takes minutes, so the launch does not wait for it.
+- **From the review (fable).** Fixed: the links move to the hostname only when `box.sh` printed `Router: T3 at the Box's HTTPS names`, so a Box without `caddy` or with a router that does not answer keeps working links on its private address. The router's probe is `/.kitchen-router` answering `204`, so a dev server that took port 3000 does not pass for it. Pages and log say the name reaches only the tenant's network. The deploy resolves the Auth App login before it creates anything. The e2e script reports a failed `curl` or `sc hostname add` as `FAIL:` and reads a missing address as missing. Declined: a pending or failed Project Certificate still gets the HTTPS links (the reconciler installs it within a pass, long before a Launch ends, and the Kitchen cannot see the state without another field in `sc ls`). Declined: with a person's own explicit `<box>.<other>` hostname the Kitchen may pick that name over the derived one, since the list is sorted; it is still the Box's own name, served by its router, and telling them apart needs `sc ls` to name the derived hostname.
+
+## 2026-12-04: where the Kitchen's slices meet (integration of #252)
+
+- **The Box list carries the terminal link, Stop, Delete and the archives.** The pages slice left `BoxActions` and the Deleted view for the terminal (#262) and the delete (#265). The link, the buttons and the archive table moved out of `Home.tsx` into `components/` unchanged, and both pages use them. Considered: copying them into `Boxes/Index.tsx`. Rejected: two copies of the confirm text and the window handling drift.
+- **Stop and Delete show on the person's own Boxes only.** The handlers refuse everyone else, so a button there would only lead to a 403.
+- **A pairing link asked for later is on the Box's private address.** `t3_origin` takes whether the Box's router answers, and only a launch's output says so; `box.sh pair` does not. The private address always answers. Open: let `box.sh pair` print the router line, or keep what the launch found on the Box's record.
+- **`GH_HOST` and `GH_ENTERPRISE_TOKEN` are reserved secret names.** The Launch hands a Box `GH_HOST` for a GitHub that is not github.com, and the Box's `gh` wrapper on `kitchen/e2e` exports `GH_ENTERPRISE_TOKEN`. A repository's secret of either name would send `gh` to another host or with another token. Both readers refuse them (`kitchen_setup.rs`, `images/box/kitchen.py`), with a fixture each.
+
+## 2026-12-04: Kitchen reads a Box's agent sessions live (#263)
+
+- **One parser.** `kitchen/src/actions/transcript.rs` is taken unchanged from the delete slice (#265), in its own commit, so both branches carry the same file. The live pages and the Archive read Claude Code transcripts the same way. Only Claude Code sessions are read, as in kitchen-setup; Codex writes another format.
+- **Redaction runs twice.** The parser clips a tool result at 4000 characters and a tool input at 400. A token cut there is too short for its rule. So the raw JSONL line is redacted before it is parsed, and every field again after, for a value written with JSON escapes. The replacements hold no quote or backslash, so a redacted line still parses. A rule that needs a quote to end its value can leave a line unparseable, which shows nothing: it fails closed. A test fails when the first pass is removed.
+- **The rules** are kitchen-setup's (`summary.py`: GitHub, `sk-`, `ops_`, Slack, bearer, private IPv4 including 100.64/10) plus: Basic credentials, Google, xAI and Hugging Face keys, AWS key ids, `NAME=value` and `"name": "value"` for names ending in token, secret, password or key (this covers the Box's `GH_REFRESH_TOKEN`, the renewal answer's `refresh_token=` and `APP_KEY`), `token=` in a URL's query or fragment (the Kitchen's pairing links), JSON web tokens and the Kitchen's own encrypted values (`eyJ`), Laravel keys (`base64:`), private key blocks, link-local IPv4 and private IPv6. GitHub tokens match without a word boundary in front, so one glued to a word is still caught; the others keep it, so `task-...` is not taken for an `sk-` key.
+- **Polling with an offset, through Inertia.** The PRD asks for partial reloads, and the brief for an offset. The prop is the read (`chunk`), not a merge prop: the page appends a chunk only if it starts where the page's text ends. A stray or repeated answer is dropped, not appended twice. Alternative: `inertia::merge`, which appends whatever arrives.
+- **Only whole records, and one byte of lookbehind.** A read from an offset starts one byte early; if that byte is not a line end, the read began inside a record and drops to the first line end. So a token split between two reads is never shown in part, and a `from` typed into the URL cannot show a fragment. A record longer than a read (512 KiB) is passed over and counted on the page.
+- **Bounds.** At most 200 sessions listed (newest first, subagents count), 512 KiB a read, 256 KiB of listing, and the Kitchen stops reading a Box that prints more than the limit. The page keeps at most 3000 entries. The transcript opens at its end; "Read it from the start" catches up 512 KiB per poll.
+- **GitHub's answer holds for a minute, in the reader's own session.** AGENTS.md says repository access comes from GitHub, never a cache. A poll every three seconds would spend 1200 GitHub calls an hour per open page, and five pages would exhaust a person's limit, after which every page that checks access fails for them. So an allow from `BoxPolicy::view` is kept for 60 seconds under the person's id and the Box's id in their encrypted session; a refusal is not kept. Losing access to the repository therefore stops the reading within a minute; the terminal never stops. Alternative: a slower poll, which makes the page less live. Every request also runs `sc ls`, because `sc connect` starts a stopped Machine and a reader must not start a Box that cleanup stopped. A Box stopped between the two calls is still started; `sc connect` has no flag to refuse. Alternative: add `--no-start` to `sc connect`, a Go change for a later slice.
+- **No GitHub token.** A page load goes through GitHub silently, as every page does. A poll is an Inertia XHR and cannot follow that redirect, so it gets `inertia::location` to the page (a `409` with `X-Inertia-Location`), and the browser loads the page in full and goes through GitHub. The terminal answers `401` on its socket; this is better because a page left open past the token's hour keeps working.
+- **`regex` is a direct dependency.** It was already in the lock through the framework. A table of patterns is the clearest form of the redaction.
+- **Review findings, fixed.** An independent review (fable) found that a token right after a JSON escape (`\n`, `\t`) was missed by every word-bounded rule in the raw line, and again in a tool's input that the parser shows as JSON, so a key in a `TodoWrite` call reached the page whole. The rules now start at a word boundary or a JSON escape. It found shapes no rule matched (Tailscale keys, `--flag value`, passwords in URLs and `curl -u`, `X-Api-Key`, `Authorization: token`, cookies, GitLab and npm tokens, quoted values with spaces, percent-encoded pairing links, `ip-10-0-0-5` host names and `*.ts.net` names); each is a rule and a case now. It found records lost to redaction (an unterminated key block ate the rest of the JSON line; `[secret]` in place of a number broke it) and over-redaction of code (`Token::new`, `token: string`, `a basic src/..`); a value now starts with neither a digit nor `:`, `(` or `[`, an unterminated block ends with its JSON string, and `Basic` counts only after `Authorization:`. A record shorter than a read was passed over when it began after the end of one that was; only a record that had the whole read is passed over now. A file that got shorter froze the page; the page now starts over from the end. A first read that failed made the next poll read from the start; it reads the end. A failed `sc ls` stopped the polling for good; the page keeps asking. The three outside calls can take longer than the framework's 30-second request limit, so the two routes have 75 seconds. A prompt, reply or thinking is clipped at 20,000 characters after redaction. Each fix has a test, and the redaction tests fail with the old boundary.
+- **Review findings, declined.** A secret written as digits only after a secret-looking name, a private address glued to a word (`x10.0.0.5`), and names such as `auth` alone are not caught: catching them would redact ordinary code. Two sessions with the same id in two project directories show the first `find` finds; Claude Code's ids are UUIDs. Stripe keys are not covered: GitHub's push protection refuses a test case of their shape, so no rule is kept untested. Back in the browser shows only the last read; reload to read the end again. A person without a GitHub token learns that a Box name exists before the 404, as on the terminal page. A Box stopped between `sc ls` and `sc connect` is started by that one read.
+- **Not proven here.** Reading a real Box through a live install: the brief forbids touching one. Phase 24 of `docs/e2e-sc2.md` is written for the headless runner and marked not run.
+
+## 2026-12-04: `sc connect <target>` (#268)
+
+- **The Kitchen's address is a top-level `kitchen` object on `GET /api/tenants`**, `{url, member}`, read from the Kitchen record on the infra project. A per-tenant field would be hidden from a person who is not a member of the Shared Tenant, and that person must still be told where the web is. `member` saves sc a second lookup, and the tenant's name is not sent to a non-member. Alternatives: `/healthz` (plain text, unauthenticated, read by `sc update`), or a new endpoint. With several Kitchens on one install the first tenant in name order wins; an install starts with one. A Kitchen deployed with `--no-publish` has no hostname and is not reported.
+- **A Launch Target is recognised by shape only**: a URL, a `/` or `#`, or a bare number. None of these can be a machine reference (machine names start with a letter; paths start with `/`, `./`, `../` or `~`), so a machine name never reaches the Kitchen and `sc connect <machine>` makes no new request. Before this change such arguments were errors.
+- **sc sends what the person typed** and the Kitchen parses it with `launch::pasted`. Only a bare number is resolved in sc, from `git config --get remote.origin.url`, to `owner/repo#n`. The remote's host is not sent; the Kitchen assumes its own GitHub.
+- **Membership is checked before anything else.** A non-member gets the reason and `<kitchen>/go?url=<target>` before signing in or launching, because nothing sc starts for them can end in a connect. Alternative: launch anyway and show the web link at the end, which leaves a Box they did not reach.
+- **A new Box needs a fresh browser approval.** GitHub accepts a refresh token once and each Box owns its grant, so one CLI sign-in cannot launch many Boxes. The approval page takes the person's GitHub token out of their session, as a web launch does, and the Kitchen keeps it encrypted in the `database` cache for at most an hour, keyed by the CLI token. The next launch consumes it. A run for an existing Box needs no grant. Alternative: keep the grant with sc, which would hand a GitHub refresh token to the laptop.
+- **The Kitchen token** is the framework's request guard with a SHA-256 hash column (laravel-rust `authentication.md`, "Stateless authentication"). sc keeps it in `~/.config/sandcastle/<remote>/kitchen-token.json`, mode 0600, with the Kitchen's URL; a token stored for another URL is never sent. `sc kitchen sign-out` revokes it. A `401` makes sc forget the token and sign in again.
+- **Headless approval** is one field on the simulated sign-in, `cli_code`, so the e2e runner needs no browser and no CSRF token.
+- **`sc connect` reaches the Box by its Sandcastle Path** (`KITCHEN_LAUNCH_PROJECT` plus the Machine), through the ordinary connect code. The `RunE` calls itself once with the path, which keeps the edit to `connect.go` to a few lines.
+- **Review findings, fixed.** An independent review found that one GitHub grant could reach two Boxes when two launches with one CLI token ran at once: the grant is now taken out of the cache as the claim (the database store's `forget` says whether it removed a live row) and put back on a refusal, a busy Box or an error. A Box being deleted was answered as launching and then "ready": it is now a `409`. The code was part of the approval link, so a link sent by someone else signed their `sc` in as the clicker with one click: the link is now `/cli` and the person types the code. Tokens now end 30 days after their last use. Grants could be left in the cache by a sweep, a revoke, or a poll racing an approval: each path now forgets them. In sc, a renewal of a token revoked meanwhile now uses the new token, a Box path that is no Sandcastle Path is refused (it would have looped), a throttled poll backs off, and a finished job's remaining lines are read.
+- **Review findings, not fixed here** (#292): the web launch and the CLI approval both take the GitHub token out of a session without a lock, so two tabs can hand one grant to two holders (the web launch already had this race); and there is no web page to list and revoke CLI tokens. Declined: with two published Kitchens on one install, the first one wins and a member of only the second is told they are not a member. An install has one Kitchen.
+
+## 2026-12-04: The Kitchen sets up and owns its GitHub App (#277)
+
+- **The setup link is the answer to "a stranger must not be able to set up".** `kitchen github-app:setup-link` mints a random token on the Kitchen's Machine and keeps its SHA-256 hash in the `database` cache store for 24 hours. `sc-adm kitchen deploy` runs it after `/healthz` and prints the link. Opening the link trades the token for a mark in a new session and redirects to an address without the token, so GitHub never sees it in `Referer`. Considered: first visitor wins (a stranger who finds the address first owns the Kitchen's GitHub identity), a token in the environment file (it would outlive its use and every Tenant Member can read that file), and requiring `KITCHEN_ADMINS` sign-in (nobody can sign in before the App exists). Once an App exists the link and its session are dead and the setup is for Kitchen admins.
+- **Sign-in with the stored App is the Kitchen's own OAuth code, not the framework's social login.** The framework reads `GITHUB_CLIENT_ID` once at start, and the stored App arrives later, at run time. `actions::github_app::oauth` does the same steps (state, PKCE S256, one callback per state). A client given at deploy still goes through the framework's driver, unchanged. An empty client ID or secret counts as none.
+- **A redeploy without sign-in flags keeps what the Kitchen has.** Review found that dropping the prompt for the client ID turned an upgrade deploy into "write an empty client, end sign-in". Deploy now reads the client and the simulate token from the Machine's environment file when the operator names neither, under both names the client has been written with (`KITCHEN_GITHUB_CLIENT_*` and `GITHUB_CLIENT_*`). `--own-github-app` is the explicit way to drop them. Considered refusing the deploy instead; that would break "run it again to upgrade".
+- **The known name mismatch is not touched here.** Deploy writes `KITCHEN_GITHUB_CLIENT_ID/SECRET` and the Kitchen reads `GITHUB_CLIENT_ID/SECRET`. Another branch fixes the two lines; this one leaves them alone and reads both names.
+- **A new App is stored before the old one is deleted,** so a failure in between leaves a working App. `stored()` is the newest row.
+- **The installation token is read-only and per repository,** and has a type of its own (`InstallationToken`) that no function for a person's token accepts. It is cached encrypted, keyed by installation, and the installation records are checked before the cache, so a suspended or removed installation gets nothing. Nothing in the launch path uses it; the cleanup slice is its first caller, and `kitchen github-app:target-state <owner/repo> <n>` exists so the e2e can prove a mint without a person.
+- **Webhooks carry no order.** A Box keeps the `updated_at` of the newest issue or pull request event taken (`boxes.target_updated_at`), and an older delivery changes nothing. Delivery IDs are not stored: every handler is idempotent, and the timestamp covers a replayed old delivery.
+- **`boxes.target_state` and `target_updated_at`** are new nullable columns, added in this slice's own migration. The home page shows "closed on GitHub" or "merged on GitHub" on a Box.
+- **Reading members is asked only of the installation on the Kitchen's organization.** GitHub has no such permission for a personal account.
+- **JWT and HMAC use `ring`,** which the framework already links. No new cryptography crate.
+- **Declined from review.** `redeem` reads, compares and then forgets, so two requests at once with the right token both pass; only the operator has that token. The fixed routes `/setup/github-app` and `/admin/github-app` hide a repository `github-app` of an account named `setup` or `admin`; the brief asks for a fixed first segment, and the Kitchen serves one organization. An App that GitHub created and the callback then refused stays on GitHub as an orphan; the Kitchen never held its key and cannot delete it.
+## 2026-12-06: Kitchen writes a summary of each deleted Box to the brain (#267)
+
+- **Own settings for the summary model.** kitchen-setup asked its model through the Boxes' model proxy (`PROXY_URL`, `PROXY_API_KEY`). The Kitchen takes `KITCHEN_SUMMARY_MODEL_URL` and `KITCHEN_SUMMARY_MODEL_KEY` of their own, and `KITCHEN_SUMMARY_MODEL` (default `claude-sonnet-5-5`, kitchen-setup's). Reusing `KITCHEN_PROXY_*` would tie this slice to the model proxy slice and make "configured" mean two things. An operator passes the same values twice when the proxy is the provider. Summaries are on only with all four of brain URL, brain token, model URL and model key; a deploy that names some of them is refused, so a typo does not leave summaries off in silence.
+- **The state is a table of its own, `summaries`,** not columns on `archives`. It needs no change to the delete slice's model, and a row outlives the archive's expiry, so the repository's page keeps every run, as kitchen-setup's `runs` table did. One row per archive (`archive_id` unique, no foreign key).
+- **The queue does the retrying.** `#[job(tries = 3, backoff = [1.minutes(), 10.minutes()])]`: kitchen-setup gave three counted tries and waited ten minutes after a failure. Each failed attempt records its error and number on the `Summary`; the `failed` hook marks it given up. kitchen-setup's "a missing secret does not count as a try" has no counterpart: without the secrets nothing is queued.
+- **The archive shows the slug, as a link only with `KITCHEN_BRAIN_PAGE_URL`.** kitchen-setup notes that a brain page has no public address, and the brain's web address for a page is not known here. The operator gives a prefix and the slug is appended. Without it the archive shows the slug as text. Either appears only once the page is written.
+- **The run record is left out.** kitchen-setup's page carried counted numbers (time working and waiting, cost, tool calls, failure signatures) in its frontmatter and in sections, and its repository page tabulated them, from `run.py`'s 242 lines of measuring. The issue asks for a summary and a rollup; the rollup here lists each run (day, target, launcher, page). The numbers are a follow-up.
+- **Redaction is one function, `brain::redact`,** a port of kitchen-setup's patterns (GitHub, `sk-`, 1Password service account, Slack, `Bearer` tokens; private IPv4 addresses). The sessions slice (#263) builds a transcript redactor; `redact` is the one place to switch to it. On top, `Settings::scrub` replaces the brain token, the model key and the Box proxy key by value, because those have no known shape. A model or brain error is cleaned the same way before it is stored, logged or shown: an error body may echo a header.
+- **The prompt says `kitchen` where kitchen-setup's said `kitchen-setup`** in the list of places a lesson belongs.
+- **A failed delete is never caused by the brain.** `brain::queue` logs its own failure and returns nothing. In tests the sync queue runs the job inside the delete, so this matters there too.
+- **Not proven here.** A page in a real brain from a real model: the brief forbids reaching either. The feature tests fake both through the framework's HTTP client, and Phase 29 of `docs/e2e-sc2.md` runs against `kitchen-mock`; it is written and marked not run.
+- **Review findings, fixed.** Clipping ran before scrubbing, so a secret straddling a 200-character tool line, the digest's cut or a 300-character error could leave a prefix that no pattern matches; each entry, the model's answer and a brain answer are now scrubbed before anything clips them. A delete retried after its first attempt set `deleted_at` never queued the page; that arm of `finish` now calls `brain::queue`, which is idempotent. The `Summary` row and its job are made in one transaction, so a row without a job cannot stay pending for good. An attempt that finds the brain turned off gives the page up instead of leaving it pending. The attempt number is stored before the work, and a page given up after a timeout says the last attempt ran out of time. Only the model's answer is scrubbed in the page, not its frontmatter and links, so a Machine named like `sk-…` keeps its links. Sessions without a prompt or reply no longer reach the model.
+- **Review findings, declined.** A test that the queue retries three times with its backoff would test the framework; the job declares `tries` and `backoff`, and the tests cover each attempt and the `failed` hook. The model key could follow a cross-host redirect: the URL is the operator's. A server-to-client MCP request with the same id is not something a brain with empty capabilities sends. A transcript longer than 8 MB loses its start, as the archive pages do (`archives::transcript`). The deployed worker runs one job at a time, so two repository pages are not written at once.
+## 2026-12-05: Kitchen cleans up idle Boxes (#266)
+
+- **One pure function decides.** `actions::cleanup::decide(&Facts, &Rules)` returns keep, or stop or delete with the time it is due. It reads no clock. A run in act mode, a run in report mode and the page call the same function, so report cannot drift from act. Alternative: decide inside the run with the clock, as kitchen-setup's `one()` did; then the page needs a second copy of the rules.
+- **Cleanup's delete does not rely on the stored work note.** The note says what a stop found. A Box started outside the Kitchen (`sc start`, `sc connect`), worked on and stopped again between two runs keeps its old `clean` note; kitchen-setup had this gap. So the delete Cleanup starts (`jobs::DeleteIdleBox`, `AskedBy::Cleanup`) refuses a Box that runs when the job begins, and asks the Box for its work again right before `sc delete`, when the archive is already kept. A Box that then holds work is stopped again, its note becomes `not_pushed`, and the job ends as failed with the reason. The check sits last so the window between check and delete is one `sc` call. Cost: an archive packed for nothing in that rare case; it is never shown and the next delete replaces it. A second attempt of an interrupted Cleanup delete finds the Box running (the first attempt started it) and refuses; the next run sees it running, stops it and takes a fresh note.
+- **A work note also loses its value when a run sees the Box running after it.** `box_watches.seen_running_at`; `Facts::of` drops an older note. kitchen-setup cleared `stopped` and `clean` on the row instead; here the shared `work` columns are not written by Cleanup's reads.
+- **The shared work check is tighter.** It now counts a stash, a commit reachable only from a detached `HEAD`, every clone in the home at any depth (not only `~/*/`; hidden directories and `node_modules` are skipped), files git does not track even when `status.showUntrackedFiles=no`, and a remote whose address is a path on the Box. A home that cannot be searched counts as not pushed. The delete slice's review named the first two gaps and this slice's review the rest. Cleanup deletes on this check, so it was changed in `stop::WORK` for the launcher's stop as well, and `tests/work_check.rs` runs it against real git. Known limits: files outside any clone, files git ignores, a clone in a hidden directory, a bare repository, and unpushed tags are not seen. A home with a directory the login user cannot read is never clean, so Cleanup never deletes that Box.
+- **Cleanup's observations live in `box_watches`, not in `boxes`.** Other slices edit `BoxRecord`; a table of its own keeps the restack clean and keeps Cleanup's reads apart from what a person did.
+- **Activity is read by a script on the Box.** kitchen-setup kept a T3 token per box and called T3 over the network from the service. Here the Box asks its own T3 on `127.0.0.1` with a five-minute read-only token it mints itself and prints the answer; the Kitchen parses it. No token is stored at the Kitchen and the Kitchen needs no route to a Box's address. A token session is left in T3 per run and Box until it expires.
+- **Agent transcripts count as use.** The newest `*.jsonl` under `~/.claude/projects` and `~/.codex/sessions` is a fifth signal beside kitchen-setup's four (launch, pairing, T3 thread times, a working agent). A person driving an agent CLI in a terminal never touches T3. The signal can only make a Box look used more recently.
+- **Unknown stays unknown.** No answer, a refused or missing token, and an answer that is not T3's all keep the Box. `T3: down` (connection refused) is the one case measured by the other signals, as in kitchen-setup.
+- **Issue state is asked live in each run, never stored for later runs.** kitchen-setup stored the state from people's page loads and used it however old. Here a run asks with `github::service_token()` (none until #277) or, failing that, with the token of the Kitchen admin who started the run. A scheduled run has neither today, so it never deletes sooner because of a closed issue; it deletes after the long wait. The state is kept on the watch only so the page can show the last run's view.
+- **The admin's token goes into the queue payload without its refresh token.** The run only reads. GitHub accepts a refresh token once, and the admin's session keeps theirs.
+- **Waits are fractional days and hours, as in kitchen-setup** (3, 30, 7 days; every 24 hours). They are read as text and parsed at use; a value that is not a number above zero fails the run and shows on the page, and `sc-adm` refuses it at deploy. Fractions are what lets the e2e make a Box idle in seconds; the Kitchen has no clock a runner could move.
+- **A fresh deploy is off, and the first admin change is final.** `KITCHEN_CLEANUP` is the start value. A `kitchen_settings` row written from the page wins from then on, also over a later `--cleanup`. A deploy without `--cleanup` writes `off` again, like every other deploy flag falls back to its default; with a row present that changes nothing.
+- **Turning Cleanup down takes effect within a run.** The mode is read again before each Box. Acting needs the run to have begun in act mode and the mode to still be act.
+- **Runs are one queued job with one attempt.** A stop runs inline in the run as a stop job of the launcher's; a delete is queued as its own job. A run interrupted with its worker is failed by the next start after 90 minutes.
+- **The mode's history is not kept.** The setting row holds who set it last and when; kitchen-setup noted every change in its run list. The application log has a line per change.
+- **Page visibility follows GitHub.** Everyone signed in sees the mode, the rules and each run's summary. A Box is named, in a note or in the outlook, only to its launcher and to people who can read its repository, Kitchen admins included.
+- **`AppLayout` got one link to `/cleanup`.** A page nobody can find is no page. The pages slice owns the navigation and may move it.
+- **Not proven here.** The activity script against a real T3 and the whole phase on a live install: Phase 26 of `docs/e2e-sc2.md` is written and marked not run. Turning Cleanup off in the middle of a run has no test: the fake `sc` cannot change the mode between two Boxes.
+- **Review findings, fixed** (independent reviewer on another model, read-only).
+  - The work check said clean with `status.showUntrackedFiles=no`, for a clone deeper than three directories, when `find` failed, and for commits "pushed" to a remote on the Box. All four now count as not pushed, each with a test against real git.
+  - A run decided from a listing and records taken at its start, up to an hour old, and `sc connect` starts a stopped Machine. A run now reads the record and the Launch Project again when each Box's turn comes and asks only a Box that runs then. The window left is the seconds between that listing and the connect; `sc connect --no-start` would close it and is not built, because the connect command is being changed by another slice.
+  - A delete that Cleanup had queued ran on after a Kitchen admin turned Cleanup off, and for a Box that was launched again meanwhile. The delete now asks the mode at its start and right before `sc delete`, and requires the record to still say clean.
+  - A Box started, used and stopped outside the Kitchen within the wait was deleted on the old stop's date. The delete now asks the started Box for its activity; an agent at work, or a thread or transcript newer than the stop, refuses the delete and takes a new note, so the wait starts again. Use without an agent (a shell and `git push`) leaves no trace the Kitchen reads, so that Box is still deleted on the old date; its work is pushed and its sessions are archived.
+  - A Box the delete started and then did not delete stayed running. It is stopped again.
+  - A lost run blocked the scheduler for good, because only a manual start gave it up. The scheduler's own check gives it up now.
+  - With `closed_days` above `stopped_days`, an unknown issue state took the shorter wait. Unknown takes the longer of the two.
+  - A wait too long for a date made every run and the page fail. Waits are bounded to 36500 days at deploy and in the Kitchen.
+  - T3 threads whose times cannot be read counted as never used. They count as unknown, and the Box is kept.
+  - Two Kitchen admins setting the first mode at once got an error; a stored mode that is no mode fell back to the deploy's, which may be act. The first is an update now, the second is off.
+  - A failed run showed its error text to everyone signed in. The page says the run failed; the log has the error.
+- **Review findings, declined.** Files outside any clone are not seen by the work check: the Kitchen cannot tell a person's notes from the files a tool left in the home, and counting every such file would mean no Box is ever clean. A run that is cancelled at its 60 minutes inside a stop leaves that stop job unfinished for up to 75 minutes, until `jobs::start` gives it up; the Box is not harmed. Run summaries ("2 Boxes: 1 would stop") are shown to everyone signed in; they name no Box. One read-only T3 session per run and running Box is accepted and documented. Whether a real T3 sends thread times in a form the Kitchen parses is not verified against a real T3; if not, such Boxes are kept, not stopped.
+- **The work check's tests wrote to the real git configuration once, and are fenced now.** A test run with `HOME` set to a temporary directory called `git config --global`; with `XDG_CONFIG_HOME` set and no `.gitconfig` in that directory, git wrote to the developer's own `~/.config/git/config`. The sections were removed again by their exact names. The tests now set `GIT_CONFIG_GLOBAL` and `XDG_CONFIG_HOME` to the temporary home and write its configuration as a file.
+
+## 2026-12-05: Third integration of the Kitchen slices (sessions, connect-target, github-app, brain, cleanup)
+
+Decisions made while merging, none of them in a slice's issue.
+
+- **`sc connect` of a Box that is being stopped answers 409.** The delete slice added the Stop job; the connect-target slice matched on launch and delete only, so the two did not compile together. `CliLaunch::BeingStopped` answers as a delete under way does, and the grant stays. Alternative: answer it as launching, which would send `sc` to follow a job that launches nothing.
+- **One `TargetState`.** The GitHub App slice and the Cleanup slice each defined an enum of that name with the same three values. The one in `models/box_record.rs` stays; `models/cleanup.rs` imports it and keeps its `is_closed`.
+- **Archive pages are redacted, the archive download is not.** `archives::transcript` reads through `actions::redact::read`. The download is the Box's own files for people who can read the repository; redacting a tar would change files a person may want back.
+- **One redaction table.** `brain::redact` calls `actions::redact::redact`. The brain's former two patterns are a subset of that table and used the same replacement words, so no brain test changed. `Settings::scrub` still removes the Kitchen's own three secrets by value first.
+- **One rule for who sees a Box** (the coordinator's decision): the launcher always sees and reaches their own Box; anyone else needs live read access; a GitHub error is never an allow. `actions::boxes::decide` holds it, and `BoxPolicy::view`, `boxes::access` and `visibility::Viewer` call it. Alternative: add the launcher rule to `BoxPolicy::view` alone, which would leave three copies to drift again. The terminal and the sessions still read the GitHub token from the session before they ask, so a launcher without a token makes the silent trip through GitHub; the sessions' 60 seconds of remembered access are unchanged.
+- **A Cleanup run asks the Kitchen's own GitHub App first.** `github::service_token()` is gone: an installation token is per repository, so a function without a repository could not return one. The run's target lookup calls `github_app::target_status`, and falls back to the starting admin's token, then to not known. Alternative: keep `service_token(repository)` returning the App's token as a `Token`; `InstallationToken` is deliberately not a person's `Token`, and `target_status` already reads the state with it.
+
+## 2026-12-04: kitchen-mock, the Kitchen e2e's GitHub, model and brain
+
+- **One stdlib-only program, `cmd/kitchen-mock` over `internal/e2e/kitchenmock`.** It builds static for a VM and
+  stays out of the release, which builds `./cmd/sandcastle` only. Alternative: a mode of the fat binary.
+  Rejected: test fakes do not belong in what operators install.
+- **TLS and plain HTTP share one port, chosen by the connection's first byte.** `gh` speaks only HTTPS to a host
+  that is not github.com, so Boxes need TLS and a CA. The Kitchen, the model and the brain can stay on `http://`
+  and need no CA; Claude Code is Node and ignores the system store.
+- **The mock must listen on 443 under a plain hostname.** `gh` matches a clone's remote to `GH_HOST` by hostname
+  without port; on another port `gh pr view` in a clone fails. The tests therefore re-run themselves in
+  `unshare -rn` to bind 443 and skip the `gh` tests where that is not allowed.
+- **GraphQL is parsed and projected, not canned.** `gh` 2.106 sends named fragments, and its strict decoder
+  rejects fields it did not ask for. Unknown fields are null.
+- **A refresh ends the old access and refresh tokens at once,** as `images/box/github-token.sh` expects of GitHub.
+- **Box override, documented, not made:** `bin/gh` exports `GH_ENTERPRISE_TOKEN` (gh ignores `GH_TOKEN` for a
+  non-github.com host; observed) and `box.sh` adds `$GH_HOST` to the credential helper hosts. The lines are in
+  `internal/e2e/kitchenmock/README.md`. The Box and Kitchen owners make them.
+- **Not served:** OpenAI `/v1/responses` for Codex. The brief named the Anthropic endpoint, and Codex is not on
+  this laptop to prove a shape against.
+- **`docs/e2e-sc2.md` is left to the e2e owner,** who writes the phase that starts the mock. The mock's contract
+  is its README.
+
+## 2026-12-04 — `sc-adm kitchen deploy`: the names the Kitchen reads, a GitHub address, and an env file (#256, found by the e2e)
+
+The first live run of the Kitchen's e2e (`scripts/kitchen-e2e.sh`) needed three things from the deploy.
+
+- **`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, not `KITCHEN_GITHUB_CLIENT_ID` and `…_SECRET`.** The Kitchen's
+  sign-in is the framework's, which reads the unprefixed names. With the old names a deployed Kitchen answered
+  404 on `/auth/github/redirect`. No deployed Kitchen exists, so nothing is migrated.
+- **`--github-url`.** Written as `GITHUB_URL` only when given: an empty value is not github.com to the framework.
+  A GitHub Enterprise Server needs it, and so does the e2e's mock GitHub.
+- **`--env-file`.** `KEY=value` lines appended to `/etc/kitchen/env`. The Kitchen reads settings the deploy has no
+  flag for (`KITCHEN_PROXY_URL`, `KITCHEN_PROXY_API_KEY`), and later slices add more. Alternative: one flag per
+  setting. Rejected for now: each new setting would need a deploy change before it can be used. A name the
+  deploy writes itself is refused, so a file cannot silently override `KITCHEN_ADMINS` or `APP_URL`. The file
+  takes part in the sha256 comparison like every other line, so a second deploy with the same file changes
+  nothing.
+
+## 2026-12-04 — a Box for a GitHub that is not github.com: `GH_HOST` (#255, #258, found by the e2e)
+
+The e2e runs a Box against a mock GitHub, and a GitHub Enterprise Server needs the same.
+
+- **`GH_HOST` is one more line of `box.sh secrets`.** It lands in `~/.kitchen-setup/env`, which every shell
+  exports, so `gh repo clone owner/repo` and `gh api` go to that host. The github step adds the host to git's
+  credential helpers.
+- **`bin/gh` exports `GH_ENTERPRISE_TOKEN` beside `GH_TOKEN`, always.** `gh` reads `GH_TOKEN` for github.com only.
+  Unconditional because git runs `bin/gh auth git-credential` from programs that do not have `GH_HOST`.
+- **No certificate travels to the Box.** The Box must trust the host through its system store. The alternative,
+  sending a CA on stdin and installing it, was dropped: the e2e's mock runs on a Machine of the tenant, behind
+  that Machine's own Caddy and Tenant CA leaf, which every Machine of the tenant trusts already.
+- The no-reply address of a commit is `…@users.noreply.<host>`, as GitHub Enterprise forms it.
+
+## 2026-12-04 — the Kitchen's end-to-end runner (`scripts/kitchen-e2e.sh`, #252)
+
+The runner takes a checkout to a verdict with no Tailscale key, no Cloudflare token and no GitHub credential.
+`scripts/kitchen-e2e/README.md` says how to use it. These are the choices it made.
+
+- **One VM on the computer's own Incus, Sandcastle on a nested Incus inside.** The runner uses a private Incus
+  client config that knows only `local` and refuses to run when its default is anything else, because the
+  user's own config may default to a real install. The client is a container in the VM: `sc login` on the
+  computer itself would change its resolver and trust store.
+- **Bash, one function per step.** A step prints `ok`, `FAIL` with the end of its log, or `SKIP` with the reason,
+  and removes what an earlier run of it left. Alternative: Go tests in `internal/e2e`. Rejected: every check is
+  a command on one of five computers and a comparison of its output, which a shell says in one line, and the
+  log of a step then reads as the commands a person would type.
+- **The Kitchen's hostname is its Machine Private Hostname.** With `--no-publish` it is the one name every Box
+  resolves and trusts, and the Kitchen's `APP_URL` must be reachable from a Box. The Machine's Caddy proxies
+  that name to port 3000, so the runner puts a socket there that forwards to the Kitchen's 8080. A published
+  Machine Tunnel's connector does that on a real install. Alternative: publish through a tunnel. Not possible
+  without a Cloudflare token.
+- **The browser is a Machine of the tenant.** The client has no tenant DNS and no Tenant CA, because its
+  `sc login` ran with `--skip-setup`. A Machine has both.
+- **`kitchen-mock` runs behind the Caddy of a Machine named `github`.** `gh` speaks only HTTPS on port 443 to a
+  host that is not github.com. The Machine's Caddy serves `https://github.default.<tenant>` with a Tenant CA
+  leaf, so no certificate is shipped to a Box and the Box image is the one a real install uses.
+- **No tailnet stand-ins beyond two.** A proxy device on the VM's port 80 for the Auth Hostname, and the Shared
+  Tenant's Incus remote enrolled at the host's address, because `sc tenant switch` asks for the sidecar's
+  tailnet address. Both are in `steps/10-install.sh`.
+- **The Box image is built with the real pinned tools; there is no stub mode.** The brief allowed one for a slow
+  link. The build took eight minutes, and a stub mode would be a second, untested path. `8f-build` keeps an
+  image built from the same `images/box`.
+- **`KITCHEN_E2E_CHECKOUT`.** The runner can build another checkout than its own. The slices of the Kitchen were
+  on sibling branches while the runner was written, so it ran against a local branch that merged them.
+- **What a run cannot prove is printed.** A step that needs an absent credential is a `SKIP` with the
+  credential's name. A part of a passing step that could not run is a `NOT RUN:` line in its log.
+- **Three steps of `docs/e2e-sc2.md` were wrong and are corrected:** 17a (the mode of `/dev/kvm` inside a
+  Machine is the image's udev rule, `incus admin init --auto` finds no subnet, and the Debian package's id range
+  for root does not fit inside a Machine), 17f (`sc delete` takes one machine), 18f and 18o (`sc` has no
+  `--project` flag; `sc-adm kitchen destroy` asks only on a terminal).
+
+## 2026-12-05: Fourth integration of the Kitchen slices (mocks, the e2e runner, three fixes)
+
+- **A list hides what GitHub fails to answer for; a single Box still fails.** `/boxes?view=others` and `/jobs` used `Viewer::sees` per row, so one failing answer was a `500` for the page. `Viewer::lists` hides the row, remembers the repository for the rest of the request, and the page says so in one line (`github_error`). `sees` is unchanged for a Box's own pages, where "hidden" would be a wrong `404`. An error is never an allow. A missing token is still `GitHubTokenNeeded`: it is no failure of GitHub and the browser can fix it.
+- **Mine needs no token; Deleted needs one only for other people's archives.** A launch takes the token out of the session, so `/boxes` right after a launch went through GitHub for rows that ask GitHub nothing. Deleted without a token renders when every archive is the person's own. With archives of other people it still asks for the token. Alternative: render the person's own archives and leave the others out. Rejected: the others would vanish silently in the common case, a session whose token a launch took.
+- **A row's issue state has two sources, in order.** GitHub's live answer with the person's token, else `record.target_state` from the App's webhooks, else absent. The two enums spell their values the same.
+- **`box.sh pair` says whether the router answers.** It prints `Router: T3 at the Box's HTTPS names` after T3's links when `/.kitchen-router` answers `204` on the Box. Alternative: the Kitchen probes `https://<hostname>/.kitchen-router`. Rejected: the Kitchen would need the Box's name to resolve and its certificate to be trusted from the Kitchen's Machine, and a Box already has the probe. A Box whose files are older prints no line and keeps the private address.
+- **`archives::readable_by` asks `boxes::decide`.** It keeps hiding on a GitHub error, which it does inside the `can_read` it hands to `decide`.
+- **`--env-file` also refuses `KITCHEN_GITHUB_CLIENT_ID` and `KITCHEN_GITHUB_CLIENT_SECRET`.** The deploy no longer writes them, but an upgrade reads them first, so such a line would replace the client on the next deploy.
+- **Cleanup's delete keeps a Box whose activity it asked for and could not read (from the review of the third integration).** `used_since_stop` took `Seen::Unknown` as "not used", so a failed reading let the delete go on. It is now `SinceStop::Unreadable`: the job fails with the reason and the Box is stopped again. The wait is not started again, unlike for a Box that was used, so the next run asks again and a Box that was only slow to boot is deleted a run later. Five tests of the Cleanup slice had a Box that "did not answer" and expected its delete; they now have a Box whose T3 is down, which is what a started Box without T3 says.
+- **A summary removes the repository's secret values (from the same review).** By value, from each raw transcript line before the parser clips it, as the launch log does, and as a JSON string spells the value. If the values cannot be read, the attempt fails before anything is sent.
+- **The App's status page names an uncovered repository only to an admin who can read it (from the same review).** Through `Viewer::can_read`. The admin's token is not asked for: without one the page says that some repositories are not named.
+- **The Kitchen's e2e phases are one sequence, 20 to 32, in the order the runner runs them.** The slices had numbered their sections alone: two were Phase 20, five were Phase 21, two had no number. A script (`renumber-e2e.py`, kept with the integration's trail) found each section by its title, moved its rows to the new number, and fixed each reference to another section by a table that says what the reference meant, because "20d" alone was a targets row and a delete row. `docs/e2e-sc2.md` now opens the Kitchen part with a table of phase, issue, runner step ids and credentials.
+## 2026-12-05 — a stop of the queue worker signals the worker alone (#256, #265, found by the e2e)
+
+`systemctl restart kitchen-queue` during a delete ended the job `failed` in its phase `pack`. systemd's default
+sends the stop signal to every process of the unit, so the `sc connect` the job was running died while the
+worker waited for the job to finish. The Box stayed and no archive was lost, but the delete did not finish, and
+`sc-adm kitchen deploy` and `sc-adm update` restart that unit.
+
+- **`KillMode=mixed` on `kitchen-queue.service`.** The stop signal goes to the worker, which finishes its job;
+  what the job started is killed only when the stop timeout (30 seconds) runs out. A job that needs longer is
+  then cut, and the second try the jobs already have picks it up.
+- The web server's unit keeps the default: a restart must end the terminals' `sc connect` with it.
+- Alternative: make `sc` ignore the signal. Rejected: the unit is where a stop's reach is said.
+
+## 2026-12-05: Four defects from the review of the Kitchen's pull request (#297)
+
+- **An archive whose stored repository is no name any more fails no list.** `archives::readable_by` parsed the repository of every archive before it asked who launched the Box, so one such row was a `500` for the Deleted list of everyone. The repository is parsed only where GitHub is asked, for someone else's archive, and a name that does not parse means "not shown". Alternative: return the error for other people's archives. Rejected: a list that one bad row takes down is the defect.
+- **The App's status page names an installation's repositories by the same rule as its "missing" sentences.** The `installations` prop sent every selected repository to any Kitchen admin. Each is now named only to an admin who has a Box there or whom `Viewer::can_read` lets read it; the rest are `repositories_not_named`, one count for "cannot read" and "GitHub could not be asked", since the page says the same for both. A Box of the admin's own names its repository without asking GitHub, as in the sentences. Cost: one GitHub question per selected repository per view, asked once a repository. Alternative: show only counts. Rejected: an admin who can read the repositories needs the names to see where the App is missing.
+- **Cleanup stops asking a Box after three failed readings in a row.** A Box that never answers was started, asked, stopped and left with a failed job on every run for good. The rule that such a Box is never deleted stays. The count is on the Box's watch (`box_watches.unreadable_count`, with `unreadable_why` and `unreadable_at`), written by Cleanup's delete, which is the only place that starts a Box to read it; a running Box a run cannot read costs nothing and is not counted. `decide` keeps a Box at the limit with "needs a person: activity could not be read (reason)". Decisions not in the brief: a Launch resets the count without touching the launch code, because a count whose `unreadable_at` is older than `launched_at` is no count; "run now for it" is a button on the Box's line (`POST /cleanup/boxes/{machine}/runs`, Kitchen admins) that forgets the count and starts a run, while the page's general "Run it now" does not reset, or an admin's routine run would start the loop again; the limit is a constant, not a deploy setting. The columns come in a new migration, because the table's own migration has run on the e2e installs.
+- **The Kitchen remembers what each Box was given, until its summary is done.** A summary removed the secret values stored when it ran, so a value replaced or removed after the Launch, which is what an admin does after a leak, reached the model and the brain from the transcripts. Table `given_secrets`, one row a value, encrypted like `RepositorySecret`: the repository secret values and the proxy key a Launch hands over, written before anything reaches the Box, and a Launch that cannot write them stops. A relaunch adds rows. The summary removes the union of these and the values stored now. Decisions not in the brief: rows are keyed by the Box's name while it lives and move to the archive's id at the delete, before the summary is queued, so a new Box of the same name inherits nothing and a job that runs at once finds them; a row that cannot be decrypted fails the summary attempt, and never a Launch (the value is then kept a second time); the GitHub token is not remembered, it has a shape the table of rules removes; a remembered value's lines are removed at any length, while a stored value keeps the eight-character floor its page enforces. Rows go when the summary is written, given up or turned off, at the delete when no summary is pending, with the archive on expiry, and with a Box deleted without an archive.
+- **Session pages and archive pages do not use the remembered values.** The brief asked for it if small. It is not: the rows are deleted when the summary is done, so an archive page would redact a value for some minutes and show it afterwards, and a running Box's page would hide what its archive page later shows. Doing it properly means keeping the rows for the archive's whole life, a different lifetime than the one specified. Left as it is and said in `docs/usage.html`.
+
+## 2026-12-05: What the saved logs of the e2e run 20261204-231858 said (#297)
+
+The VM was gone, so the four failed steps were decided from their logs and the code.
+
+- **A session that does not exist is said on stdout, not by an exit code (`sessions-e`, the product was wrong).**
+  The read exited 3 for it. `sc connect` prints `exit status 3` and exits 1, so the Kitchen took it for a Box
+  that did not answer and showed the page with `200`. The tests' stand-in `sc` passed the code through, which is
+  why they were green; it exits 1 now, as `sc` does. Alternative: `sc connect` exits with the remote code, as
+  `ssh` does. Not done here: it changes what an established command returns.
+- **`delete-h` asserted what `KillMode=mixed` ended (the step was wrong).** The step wanted the job unfinished
+  right after `systemctl restart kitchen-queue`. Since f77bb96 the stop waits for the worker's job, so the log
+  says `kitchen-queue restarted during: done`. The step now takes `done` without an interruption note, or a job
+  that was cut and runs again, and in both cases wants the six phases, no Box and one more archive. The cut
+  itself is a new step, `delete-j` (`systemctl kill --signal=KILL`), which has not run. Read from the code:
+  `sc delete` is reached only after the same attempt verified its own fetch; an attempt that finds the Machine
+  gone finishes with the archive an earlier attempt kept. `tests/delete.rs` has both, and now also a second
+  attempt whose fetch does not match after the first kept an archive.
+- **`secrets-4` compared sc's stderr (the step was wrong).** The Box had the value. `rc_of` joins stderr, and
+  the first connect to a new Box printed `sc: slow connect (no recorded host key ...)`. `box` drops sc's own
+  lines now. `18p` read its count from the first line and recorded the opposite of what it saw for the same
+  reason; it reads the last line.
+- **`sessions-b` is not decided.** A read from the transcript's end got "The Box did not answer.", which is a
+  non-zero exit of `sc connect`. The command exits 0 for that read with GNU tools here; the Box has Ubuntu
+  26.04's. The step prints what the Kitchen's own `sc` gets for the read when it happens again.
+
+## 2026-12-05: Five defects from the review of e5013e5..982a5a2 (#297)
+
+- **A Box that does not start or never answers reaches Cleanup's limit.** Cleanup's delete ended its job at a
+  failed `sc start` and at a Box that did not answer `sc connect`, before the count of failed readings. Such a
+  Box was started and stopped on every run for good. Both go through `delete::not_read` now, the same count as
+  an unreadable activity, with the reason saying which. The launcher's own delete is unchanged. The test of the
+  Box that never answers takes the minute the delete waits for a Box: the wait is real time.
+- **The App's status page asks GitHub about 25 repositories a view, and about none after an error.** It asked
+  once per selected repository and per uncovered repository with a Box, one after another, and went on after a
+  failed answer. `Asking` holds the count and the failure for one view; the "missing" sentences are served
+  first, then the installations. What was not asked about is counted as not named, with a sentence of its own
+  among the missing ones. One budget for the page, not one per list: the bound is on the page's time and the
+  admin's rate limit. An older test had the failing repository first in the alphabet and expected the page to
+  go on asking; its repository is asked about last now.
+- **"Run it now for this Box" is for a Box the admin sees.** `POST /cleanup/boxes/{machine}/runs` asked only
+  for a Kitchen admin. It now wants the Box to exist and to be one `/cleanup` names to this admin: their own,
+  or of a repository GitHub lets them read. Without a token, and when GitHub does not answer, it is a `404`, as
+  the page hides the line then.
+- **The launcher opens their own archive without its repository being parsed.** `archives::readable` parsed the
+  stored repository before it asked who launched the Box, so the page, a session's page and the download failed
+  for the launcher of an archive whose repository is no name any more; for anyone else that is a `404` now, with
+  no request to GitHub. The lists failed for the launcher as well, in `summary`, which the review did not name:
+  the home page was a `500`. `summary` now gives such an archive a target made of the stored words, with
+  GitHub's front page as its link.
+- **Showing an archive, handing it what the Box was given and queueing its page are one transaction.**
+  `brain::queue` logged every failure and returned none. When its first write failed, the rows stayed under the
+  Box's name for good, no page was queued, and the delete ended `done`. `delete::finish` now sets `deleted_at`
+  and calls `brain::queue` in one transaction; a failed write rolls back, the attempt fails, and the delete's
+  second attempt (or a delete asked for again) finds the archive not shown and does it again. Alternatives: a
+  scheduled sweep for rows without a Box (it cannot see a lost page of a Box that was given nothing), and
+  retries inside `queue` (they end, and then the state is the old one).
+- **The page's own failure still never fails the delete.** The framework pushes a job after the commit, for every
+  queue driver, so the `Summary` row does not commit with its job as an older comment said. An error from after
+  the commit is a `db::AfterCommitError`, and `brain::settle` reads the row: pending with no try means the push
+  failed, so the row is removed and the attempt fails, and the next one queues again; otherwise the `sync` queue
+  ran the job on the spot and the page failed by itself. Found by the review of these fixes, which also found
+  that the first version took every error for the page's once a row existed.
+- **Not fixed: a Box whose `sc connect` hangs.** `delete::answers` tries 30 times with a two-minute limit each.
+  When every try hangs to its limit, the attempt's 27 minutes end first and the delete stops with "ran out of
+  time", which is not counted as a failed reading. Whether `sc connect` hangs or fails fast on a Box that is up
+  and does not answer was not observed, so nothing was changed.
+- **A Box's rows are those since its record was created.** `remember` and `keep_for` take that time. Rows under
+  the name from before it were left by an earlier Box; `keep_for` removes them, because no archive waits for
+  them. The Launch Target's Box name is reused by design, so the name alone cannot say whose a row is.
+
+
+## 2026-12-05: Reaching a Box takes write access to its repository (#296, the owner's decision)
+
+- **The decision.** The owner chose option 2 of #296. A shell on a Box, which is the web terminal with its
+  socket and a new pairing link, is for the launcher and for everyone who can write to the repository on GitHub
+  (`permissions.push`; `maintain` and `admin` imply it), asked live with the person's own token. A person who
+  can only read the repository gets a `404` on those four routes, as a stranger does, and the Box list shows
+  them no Terminal link and no pairing button. Seeing a Box did not change: the lists, the jobs and launch log,
+  the sessions pages and the archive pages are for everyone who can read the repository.
+- **One function, one level.** `actions::boxes::decide` now takes GitHub's one answer about the repository
+  (`RepositoryAccess`: none, read, write, admin) and returns `Access::{Launcher, Writer, Reader, None}`. A
+  handler asks `can_see()` or `can_reach()`. Alternatives: a second function `decide_reach` beside `decide`
+  (two rules that can drift), and a `can_write` check in each of the four handlers (the scatter the brief ruled
+  out). One level from one GitHub call also means the write question costs no further request.
+- **Simulated sign-in.** `write=` joins `read=` and `admin=`. `read` stays what it was, which is now
+  read-only, so every existing test and e2e step about seeing a Box holds as written. The highest of the three
+  counts for a repository.
+- **No cache for the write answer.** The sessions pages keep GitHub's allow for 60 seconds in the reader's
+  session, because they poll. That key answers "may see" and nothing else. The terminal page, the socket and
+  the pairing routes ask GitHub each time.
+- **What stays open, and the docs now say so.** A person with write access who opens another person's Box can
+  read the launcher's GitHub token and the repository's secret values on it. So the secrets page and the docs
+  no longer say that only repository admins see the values: admins set them, and everyone who can write to the
+  repository can read them from a Box. A launcher with admin rights still shares their token with writers.
+  #296 stays open for the owner.
+- **Not done: the second half of option 2 as the issue words it** ("repository secrets only reach Boxes whose
+  every reader may see them"). Found by the review of this change. A Launch asks for read access only
+  (`launch::check`), and the launch hands every stored value to the Box, so a person who can only read the
+  repository gets the values on a Box they launch themselves. That was so before this change and is so after
+  it; the docs now say it. Closing it means a Launch by a person without write access gets no repository
+  secrets, or is refused when the repository asks for required ones. That changes who can launch, and the e2e
+  steps `secrets-3` and `secrets-4` launch as a reader today, so it is the owner's call and not part of this
+  change.
+- **Also open, from the same review.** The sessions and archive pages redact by shape, not by the values a Box
+  was given (`given_secrets` is used for the brain only), so a secret without a known shape that an agent
+  printed shows to readers. Reach is asked when a terminal opens or a link is asked for: an open terminal and a
+  paired T3 client outlive a lost write access. A member of the Shared Tenant reaches every Box over SSH
+  whatever GitHub says.
+- **The archive download follows the same rule. The coordinator's addition, not the owner's words, in its own
+  commit.** `/archives/<id>/download` is the Box's unredacted files, the launcher's GitHub token among them when
+  a session printed it. Left open to readers it would hand over what the terminal's rule now keeps back. So the
+  download asks `can_reach()`: the launcher, or write access. The archive's pages, which are redacted, stay for
+  readers, and the pages show no download link to a person who may not use it (`download` in the archive's
+  props). Reverting that one commit gives readers the download back and changes nothing else.
+- **Not changed.** `sc connect <path>` and the herdr link stay in the row of a Box a person only sees. They are
+  not ways in by themselves: Sandcastle decides who connects, by Tenant Access and SSH key, not the Kitchen.
+## 2026-12-05: A Box's sshd does not penalise private addresses (#298)
+
+Every `sc connect` runs `ssh-keyscan` first: three connections that never authenticate. Ubuntu 26.04 ships
+OpenSSH 10.2, whose `PerSourcePenalties` (on by default since 9.8) count each as `noauth` (1s) and refuse the
+address once 15s have built up. The Kitchen polls a live transcript every three seconds through `sc connect`, so
+a Box stopped answering it for 16 seconds at a time.
+
+- **Fixed in the Box image, not in `sc`.** The connect path is an established command; issue 298 keeps the
+  options for it (skip the keyscan when the host key is pinned, scan one key type, or the same exemption in
+  every Machine image). The step `sshd` of `box.sh tools` writes
+  `/etc/ssh/sshd_config.d/10-kitchen-box.conf` with
+  `PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7`.
+- **The exempt list, not `noauth:0s` and not `PerSourcePenalties no`.** The exempt list is the mechanism the
+  OpenSSH 9.8 release notes name for trusted addresses, and its effect is documented; whether a zero `noauth`
+  turns that penalty off is not stated in the manual. A Box is reached from the tenant's network only, so the
+  private ranges are every address that reaches it; the list still keeps every penalty for any other source,
+  and all penalties for a failed or crashing client from outside them. `PerSourcePenalties no` would drop them
+  for everyone.
+- **Guarded by trying the option, not by a version number.** sshd refuses to start on an unknown option, and
+  `scripts/box-image.sh build --from` takes any base. The step runs `sshd -t -o PerSourcePenaltyExemptList=...`
+  first and skips with a warning when sshd refuses it. That also leaves a Box with a broken sshd configuration
+  untouched, where a reload would fail.
+- **`already` by `sshd -T`, not by the file.** The step and the check read the configuration sshd builds from
+  every file, so a drop-in read earlier that sets the option is caught by the check rather than masked.
+- **Existing Boxes: by the next Launch, with a reload.** The step is in `tools()`, which the main form runs, so a
+  Launch onto an existing Box writes the drop-in too. It then runs `systemctl try-reload-or-restart ssh`: SIGHUP
+  makes the listener start again with the new configuration; open sessions, the Launch's own, are separate
+  processes and keep running. It does nothing when sshd is stopped. Not observed on a real Box yet.
+- **The image fails its own check.** The step `check` fails when `sshd -T` fails, or when sshd has penalties and
+  its effective `PerSourcePenaltyExemptList` is not the list. An sshd without penalties passes.
+
+## 2026-12-05: A Box's sshd drops only the `noauth` penalty, not every penalty for private addresses (#298)
+
+Replaces the choice of mechanism in the entry above. A review of that change found the exempt list wider than the
+defect: it dropped every penalty (in OpenSSH 10.2 `crash`, `authfail`, `grace-exceeded`, `refuseconnection`) for all private ranges and
+the whole tailnet, when the Kitchen's connects earn only `noauth`.
+
+- **`PerSourcePenalties noauth:0` in the same drop-in.** The entry above left this out because the manual does
+  not say that a zero turns the penalty off. It was then observed, on OpenSSH 10.6p2 run as a user on
+  127.0.0.1 with three host keys and `LogLevel DEBUG3`. With the default penalties, `ssh-keyscan` got keys three
+  times (18 connections, six per scan with that version's key types) and nothing on the next seven; sshd logged
+  `penalty: connections without attempting authentication` for each and no other class. With `noauth:0`, ten of
+  ten scans got keys over 60 connections, and the log has no penalty line. `sshd -T` shows `noauth:0.000000` and
+  the other penalties at their defaults. sshd_config(5) names `ssh-keyscan` under `noauth`. Loopback is not
+  exempt by default, so the observation is not masked. `grace-exceeded` does not apply: the scan disconnects
+  after the key exchange, long before `LoginGraceTime`.
+- **Alternatives.** The exempt list as it was: too wide, see above. The exempt list narrowed to the tenant's
+  subnet: `box.sh tools` also builds the image, which does not know the tenant, a Launch would have to find the
+  subnet and the tailnet range the Kitchen comes from, and it would still drop every penalty for the addresses
+  an attacker inside the tenant has. `noauth:0` is one fixed line and needs no address.
+- **What it gives up.** A source that only opens and closes connections is no longer slowed, from any address.
+  `MaxStartups` still limits unauthenticated connections, and a Box is reachable from the tenant's network only.
+- **Penalties merge per keyword.** Observed: sshd keeps the first value it reads for each penalty, so an earlier
+  drop-in with `noauth:5` wins and the step `check` fails the image; an earlier `authfail:9` stays beside the
+  step's `noauth:0`. `PerSourcePenalties no` anywhere before counts as satisfied: there is no penalty to drop.
+- **A broken configuration is reported as that.** The step runs `sshd -t` before `sshd -t -o`, so an sshd that
+  already refuses its configuration no longer reads as "refuses the option". Both cases close `skipped`.
+- **Existing Boxes converge.** The file name is the same and the step writes the whole file, so a Launch onto a
+  Box with the exempt list replaces it and reloads sshd. The step is `already` by `sshd -T`, so a Box whose
+  drop-in holds the old line is not `already`.
+- **Not observed yet:** the step on a real Box (Ubuntu 26.04, OpenSSH 10.2). Its `sshd -T` prints whole seconds
+  (`noauth:0`, read in `servconf.c` at V_10_2_P1) where 10.6 prints `noauth:0.000000`; the check takes both, and
+  the tests feed it the 10.2 form through a stub, not through a 10.2 sshd.
+
+## 2026-12-05: A job poll writes nothing, SQLite is opened for three processes, and `sc` rides out a failing Kitchen
+
+An end-to-end run under heavy I/O load ended `sc c acme/widgets#3` with `the Kitchen answered 500: Server Error`
+while the launch ran on to `done`. The Kitchen's journal had `the SQLite database is locked by another
+connection's write, and the busy timeout passed` on `GET /api/cli/jobs/30`, `update cli_tokens set last_used_at`
+statements of 10 to 27 seconds, and `The job's reservation couldn't be renewed`. Reproduced in `tests/cli.rs` with
+a second connection in a write transaction: the same error from the same statement.
+
+- **The token's use is written at most once a minute, and never fails the request** (`actions::cli::used`). The
+  guard wrote `last_used_at` on every request, so each two-second poll of `sc` was a write, and the slow writes
+  in the journal were those polls themselves holding the lock against each other and the worker. The column only
+  feeds the 30 days after which an unused token is revoked, so a minute of slack costs nothing. Alternatives: drop
+  the column (the 30-day rule needs it); write it from a background task (a write nobody waits for still takes
+  the lock, and a test would have to wait for it); once an hour (no gain over a minute, and "last used" would
+  read stale to a person).
+- **SQLite: WAL, `synchronous=normal`, busy timeout 10 s, set in `src/config/database.rs`.** Measured before
+  (`tests/database.rs`): `journal_mode=delete`, `synchronous=2`, `busy_timeout=5000`, SQLx's defaults, because
+  the deploy's `DATABASE_URL` names none. With the rollback journal a read cannot run while a write commits, and
+  each commit waits for the disk several times. The framework reads the three options from the URL, so the
+  Kitchen's config section adds those a SQLite URL does not name. Alternative: write them into the deploy's
+  `DATABASE_URL` in `internal/incusx/kitchen.go`. Not chosen: `sc-adm update` replaces the binary and never
+  rewrites `/etc/kitchen/env`, so installed Kitchens would have stayed on the rollback journal, and the options
+  would live in Go and Rust both. A URL that names an option keeps it; one that names its journal mode keeps
+  its `synchronous` too, because `normal` with the rollback journal has a small chance of corrupting the file on power loss. The first process
+  to open an existing database switches it to WAL, which needs a moment without another transaction; `migrate`
+  does it on an update, and fails with "database is locked" if the running Kitchen is in a transaction at that
+  instant, so deploy and `sc-adm update` now try the migrate up to five times, two seconds apart
+  (`shellRetrying`, `internal/incusx/kitchen.go`). Alternative: stop the units before the migrate; not chosen,
+  it changes the order every deploy has and takes the Kitchen down for each migrate. Connections that were open
+  follow the switch. Both observed
+  with two plain SQLite connections, not on an installed Kitchen. 10 seconds is the
+  Auth App's value and stays under the framework's 30-second request limit and the queue's 15-second heartbeat;
+  whether it is enough under the load of that run is not measured.
+- **The framework's session still writes on every web request.** `StartSession` saves the session row after
+  each request, the toast's and the pages' polls included, and a failed save fails the request. Not changed: it
+  is the framework's, the faster commits and the longer wait apply to it, and the toast ignores a failed poll.
+  `Throttle` counts in the `database` cache store, so the throttled routes (`/api/github-token`, the CLI
+  sign-in routes) write on every request too; none is polled faster than every two seconds, and `sc` now
+  repeats a failed sign-in poll. That helps while the sign-in is pending. `actions::cli::poll` claims the sign-in,
+  mints the token and moves the grant in separate writes, so a `500` after the claim, or an approved answer lost
+  on the way, still ends the sign-in: the repeat gets `404`. That was so before and is not changed here; one
+  transaction around the three would close it.
+- **`sc` repeats what the Kitchen failed to answer** (`kitchenClient.patiently`, `internal/cli/connect_target.go`).
+  No answer or a `5xx` on the job poll or the sign-in poll: ask again after 1, 2, 4, then every 8 seconds, for
+  at most 2 minutes of failures in a row, counted to the start of the last request, which may itself take the
+  client's 60 seconds. An answer cut off on the way counts as none. Two minutes covers a Kitchen restarting on `sc-adm update` and several
+  request timeouts of 30 seconds; longer, and a Kitchen that is really down keeps a terminal waiting. After it,
+  the error says the launch may still be running and names the job's page. `401`, `403`, `404`, every other
+  `4xx` and a failed job end the command at once.
+- **The launch request is repeated too, for 30 seconds.** Read in `actions::cli::launch`: a second
+  `POST /api/cli/launches` for the same target finds the unfinished launch job and answers it (`202` with the
+  same job), a ready Box answers `200`, the unique index allows one unfinished job per Box, and a grant is taken
+  once. So a repeat never makes a second Box or a second job. What a repeat can cost: when the first request is
+  still running, or was cut off after it took the grant, the repeat gets `428` and `sc` asks for the browser
+  approval once more. That is the existing path for a missing grant. The bound is shorter than the poll's because
+  nothing is under way yet that stopping would lose. `POST /api/cli/sign-ins` is not repeated: it mints a code,
+  and a person who reruns the command loses nothing.
+- **`The job's reservation couldn't be renewed` is a warning, not a loss.** The worker renews a running job's
+  `reserved_at` every 15 seconds (`HEARTBEAT`); a job whose reservation is older than 60 seconds (`LEASE`) may
+  be reserved by another worker. The message means one renewal's write failed; the next one, 15 seconds later,
+  tries again. The job is never lost: its row stays until the worker that finished it deletes it. It can run
+  twice only if renewals fail for a whole minute and another worker slot is free. The Kitchen runs one
+  `queue:work` with the default concurrency of 1, which reserves nothing while its job runs, so today no job
+  runs twice. With a second worker or `--concurrency 2` it could: `launch::run` and `delete::run` are written to
+  be repeated, but two runs at once on one Box are not tested, and a third reservation would exceed `tries = 2`
+  and end the `Job` as failed while the first attempt still works. Nothing changed here; do not add a worker
+  without settling that.
+
+## 2026-12-05: `box.sh` waits for a restarted unit as long as it is starting, not for 30 seconds
+
+**The defect.** In an end-to-end run on a host with a saturated disk every launch of a new Box failed in
+phase 4: `box.sh` restarted `kitchen-t3.service`, asked 30 times a second apart, and exited 1 while the unit
+was `active (running)` with 1.2 s of CPU in 30 s. The same runs show how thin the limit was without that
+load: the step `t3` took 13, 15, 16, 21, 21 and 29 seconds on launches that passed, and the step `router`
+up to 8 of its 10.
+
+**The decision.** One function, `unit_answers <unit> <probe...>`, for both units. It asks once a second for up
+to 180 tries, prints one line after 15 tries that it waits, and ends early in two cases read from
+`systemctl --user show -p ActiveState -p NRestarts`: the unit is `failed` or `inactive`, or `NRestarts` grew
+by three since the wait began. Checked on systemd 262 with a transient user unit that runs `false` with
+`Restart=on-failure`: the state alternates `active` and `activating (auto-restart)` and never reaches
+`failed`, `NRestarts` counts up, a manual restart sets it back to 0, and a unit that exits 0 reads
+`inactive`. So the state alone does not show a crash loop, and the count does. Three restarts, not one: a T3
+that dies once under load and comes up at its second start still passes.
+
+**The numbers.** 180 tries is a guess from one observation (not up after 30 s), six times the old limit; no
+run on a loaded disk has shown how long T3 needs there. The wait is counted in tries so that the tests can run it without sleeping (the stub of `sleep` returns at
+once; a clock cannot be stubbed in bash), and in seconds as well (`SECONDS`), since a probe that hangs takes
+curl's `-m` and 180 such tries would be nine minutes for T3 and twelve for the router. So each wait is three
+minutes at most, plus one last probe. Both fit in the 25 minutes of the connection that runs phases 3 to 5
+(`run.rs`, `.timeout(25.minutes())`), under the attempt's 27 (`DEADLINE`) and the queue's 30
+(`launch_box.rs`), so no limit in the Kitchen changed. A router that never answers now holds a Launch for
+three minutes where it held it for 10 seconds; a router that is not loaded or crashes ends its step sooner.
+
+**Alternatives.** Raising 30 to 180 alone would wait three minutes on every crash loop. `Type=notify` or a
+readiness probe in the unit would move the wait into systemd, but T3 does not notify, and a Box that an
+older `box.sh` set up would keep its unit until the next Launch.
+
+**Left as they are.** The 10 tries for `$XDG_RUNTIME_DIR/systemd/private` wait for the user's systemd after
+`enable-linger`, which also reads from the disk; no log shows it failing, and there is no user unit to ask
+whether it is still coming, so it stays. `box.sh pair` has no wait of its own: T3 answers before it runs,
+and the Kitchen gives it 2 minutes. The end-to-end runner waits 360 seconds for a mock launch
+(`scripts/kitchen-e2e/steps/60-mock-github.sh`), less than a launch whose T3 needs the whole wait.

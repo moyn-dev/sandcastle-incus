@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kitchen and kitchen-setup</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --card: #ffffff; --ink: #1c1d21; --muted: #62656e; --line: #c9c7bf;
+    --soft: #eeece5; --new: #0b6e4f; --new-bg: #e2f3ec; --gone: #a33a2a; --gone-bg: #f8e6e2;
+    --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #15161a; --card: #1e2026; --ink: #e9e8e3; --muted: #a0a3ad; --line: #454852;
+      --soft: #272a31; --new: #5fd0a6; --new-bg: #17362c; --gone: #f0907e; --gone-bg: #3a211d;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #15161a; --card: #1e2026; --ink: #e9e8e3; --muted: #a0a3ad; --line: #454852;
+    --soft: #272a31; --new: #5fd0a6; --new-bg: #17362c; --gone: #f0907e; --gone-bg: #3a211d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--font); }
+  main { max-width: 1320px; margin: 0 auto; padding: 28px 16px 56px; }
+  h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 18px; margin: 40px 0 12px; }
+  h3 { font-size: 15px; margin: 0 0 2px; }
+  p { margin: 0 0 10px; }
+  .lede { color: var(--muted); max-width: 70ch; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 14px 0 0; font-size: 13px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 14px; height: 10px; margin-right: 6px; border: 1.5px solid var(--line); border-radius: 2px; vertical-align: -1px; background: var(--card); }
+  .legend .l-new::before { border-color: var(--new); background: var(--new-bg); }
+  .legend .l-gone::before { border-color: var(--gone); background: var(--gone-bg); border-style: dashed; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+  .side { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+  .side > header { margin-bottom: 8px; }
+  .side > header p { color: var(--muted); font-size: 13.5px; margin: 0; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; padding: 1px 7px; border-radius: 99px; margin-bottom: 6px; }
+  .tag.new { color: var(--new); background: var(--new-bg); }
+  .tag.old { color: var(--muted); background: var(--soft); }
+  figure { margin: 0; }
+  svg { display: block; width: 100%; height: auto; color: var(--ink); font-family: var(--font); }
+  figcaption { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  .b { fill: var(--card); stroke: var(--line); stroke-width: 1.2; }
+  .zone { fill: none; stroke: var(--line); stroke-width: 1.2; }
+  .zone2 { fill: var(--soft); stroke: var(--line); stroke-width: 1; }
+  .chip { fill: var(--soft); stroke: var(--line); stroke-width: 1; }
+  .n { fill: var(--new-bg); stroke: var(--new); stroke-width: 1.6; }
+  .g { fill: var(--gone-bg); stroke: var(--gone); stroke-width: 1.4; stroke-dasharray: 5 4; }
+  .ghost { fill: none; stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 4; }
+  .t { fill: currentColor; font-size: 12px; }
+  .ts { fill: var(--muted); font-size: 11px; }
+  .tb { fill: currentColor; font-size: 12.5px; font-weight: 650; }
+  .tz { fill: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .03em; }
+  .tn { fill: var(--new); font-size: 11px; font-weight: 600; }
+  .tg { fill: var(--gone); font-size: 11px; font-weight: 600; }
+  .a { stroke: currentColor; stroke-width: 1.3; fill: none; }
+  .an { stroke: var(--new); stroke-width: 1.6; fill: none; }
+  .ag { stroke: var(--gone); stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; }
+  ol.steps { margin: 0; padding-left: 20px; }
+  ol.steps li { margin: 0 0 7px; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--soft); padding: 1px 4px; border-radius: 3px; }
+  .new-mark { color: var(--new); font-weight: 600; }
+  .gone-mark { color: var(--gone); font-weight: 600; }
+  .tablewrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  tr:last-child td { border-bottom: 0; }
+  td:first-child { font-weight: 600; white-space: nowrap; }
+  .note { color: var(--muted); font-size: 13px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>The Kitchen in Sandcastle, beside kitchen-setup today</h1>
+  <p class="lede">Both give a person a prepared machine for one GitHub issue. On the left it is a Sandcastle feature deployed with one command. On the right it is a separate project that drives Sandcastle from outside. The Sandcastle install underneath is the same in both.</p>
+  <div class="legend">
+    <span class="l-new">new with the Kitchen</span>
+    <span class="l-gone">exists today, goes away</span>
+    <span>unchanged</span>
+  </div>
+
+  <div class="cols">
+    <section class="side">
+      <header>
+        <span class="tag new">Target</span>
+        <h3>Sandcastle with the Kitchen</h3>
+        <p>One Rust service on laravel-rust, in the same repository and release as <code>sc</code>.</p>
+      </header>
+      <figure>
+        <svg viewBox="0 0 600 770" role="img" aria-label="Sandcastle with the Kitchen: a person reaches the Kitchen machine through a Machine Tunnel or with sc c; the Kitchen signs people in with GitHub and runs sc to create Boxes in the Launch Project; no proxy machine and no 1Password.">
+          <defs>
+            <marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+            <marker id="ahn1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--new)"/></marker>
+          </defs>
+          <!-- top row -->
+          <rect class="b" x="10" y="20" width="130" height="56" rx="6"/>
+          <text class="tb" x="75" y="44" text-anchor="middle">Person</text><text class="ts" x="75" y="61" text-anchor="middle">in a browser</text>
+          <rect class="b" x="150" y="20" width="130" height="56" rx="6"/>
+          <text class="tb" x="215" y="44" text-anchor="middle">Person</text><text class="ts" x="215" y="61" text-anchor="middle">in a terminal</text>
+          <rect class="b" x="290" y="20" width="140" height="56" rx="6"/>
+          <text class="tb" x="360" y="44" text-anchor="middle">GitHub</text><text class="ts" x="360" y="61" text-anchor="middle">the Kitchen's own App, org</text>
+          <rect class="b" x="440" y="20" width="150" height="56" rx="6"/>
+          <text class="tb" x="515" y="44" text-anchor="middle">Model proxy, brain</text><text class="ts" x="515" y="61" text-anchor="middle">optional settings</text>
+          <!-- host -->
+          <rect class="zone" x="10" y="110" width="580" height="650" rx="8"/>
+          <text class="tz" x="436" y="130">SANDCASTLE INSTALL</text>
+          <rect class="zone2" x="22" y="120" width="404" height="630" rx="8"/>
+          <text class="tz" x="34" y="138">SHARED TENANT</text>
+          <!-- services project -->
+          <rect class="zone" x="34" y="150" width="380" height="234" rx="6"/>
+          <text class="tz" x="46" y="168">PROJECT services</text>
+          <rect class="n" x="44" y="178" width="360" height="196" rx="6"/>
+          <text class="tb" x="56" y="198">Machine kitchen</text><text class="tn" x="392" y="198" text-anchor="end">the Kitchen</text>
+          <rect class="chip" x="52" y="208" width="112" height="32" rx="4"/><text class="t" x="108" y="228" text-anchor="middle">web, laravel-rust</text>
+          <rect class="chip" x="168" y="208" width="112" height="32" rx="4"/><text class="t" x="224" y="228" text-anchor="middle">queue worker</text>
+          <rect class="chip" x="284" y="208" width="112" height="32" rx="4"/><text class="t" x="340" y="228" text-anchor="middle">scheduler</text>
+          <rect class="chip" x="52" y="246" width="112" height="32" rx="4"/><text class="t" x="108" y="266" text-anchor="middle">Inertia + React</text>
+          <rect class="chip" x="168" y="246" width="112" height="32" rx="4"/><text class="t" x="224" y="266" text-anchor="middle">sc, same release</text>
+          <rect class="chip" x="284" y="246" width="112" height="32" rx="4"/><text class="t" x="340" y="266" text-anchor="middle">SQLite</text>
+          <text class="ts" x="56" y="302">Boxes, jobs, repository secrets (encrypted)</text>
+          <text class="ts" x="56" y="320">Web terminal: a pty running sc connect</text>
+          <text class="ts" x="56" y="338">One static binary, updated by sc-adm update</text>
+          <text class="ts" x="56" y="356">Incus certificate scoped to the Launch Project</text>
+          <!-- launch project -->
+          <rect class="zone" x="34" y="420" width="380" height="204" rx="6"/>
+          <text class="tz" x="46" y="438">PROJECT boxes, the Launch Project</text>
+          <rect class="b" x="44" y="448" width="176" height="120" rx="6"/>
+          <text class="tb" x="56" y="468">Box thies-app-12</text>
+          <text class="ts" x="56" y="488">repo on branch issues/12</text>
+          <text class="ts" x="56" y="506">T3, claude, codex, mise</text>
+          <text class="ts" x="56" y="524">launcher's GitHub token,</text>
+          <text class="ts" x="56" y="540">renewed through the Kitchen</text>
+          <rect class="b" x="228" y="448" width="176" height="120" rx="6"/>
+          <text class="tb" x="240" y="468">Box anna-api-pr7</text>
+          <text class="ts" x="240" y="488">head branch of the pull request</text>
+          <text class="ts" x="240" y="506">same image: kitchen-box-latest</text>
+          <text class="ts" x="240" y="524">built from images/box/</text>
+          <text class="tn" x="46" y="590">Hostname &lt;box&gt;.&lt;Project Domain&gt; with a Machine Certificate</text>
+          <text class="ts" x="46" y="608">served by the Box's own Machine Caddy</text>
+          <!-- bottom row in tenant -->
+          <rect class="b" x="34" y="650" width="184" height="84" rx="6"/>
+          <text class="tb" x="46" y="672">Sidecar</text><text class="ts" x="46" y="691">tenant DNS, tailnet,</text><text class="ts" x="46" y="707">Incus Reach</text>
+          <rect class="ghost" x="230" y="650" width="184" height="84" rx="6"/>
+          <text class="ts" x="322" y="696" text-anchor="middle">no proxy machine</text>
+          <!-- right strip -->
+          <rect class="b" x="436" y="150" width="144" height="118" rx="6"/>
+          <text class="tb" x="448" y="172">Auth App (Go)</text>
+          <text class="ts" x="448" y="192">unchanged</text>
+          <text class="ts" x="448" y="210">sc login, tenants,</text>
+          <text class="ts" x="448" y="226">DNS, certificates,</text>
+          <text class="ts" x="448" y="242">Machine Tunnels</text>
+          <rect class="n" x="436" y="290" width="144" height="94" rx="6"/>
+          <text class="tb" x="448" y="312">Operator</text>
+          <text class="tn" x="448" y="332">sc-adm kitchen deploy</text>
+          <text class="ts" x="448" y="350">one command, mints</text>
+          <text class="ts" x="448" y="366">the certificate and key</text>
+          <rect class="b" x="436" y="420" width="144" height="84" rx="6"/>
+          <text class="tb" x="448" y="442">Box image</text>
+          <text class="ts" x="448" y="462">mise image:box:</text>
+          <text class="ts" x="448" y="478">build-in-project,</text>
+          <text class="ts" x="448" y="494">then promote</text>
+          <!-- arrows -->
+          <line class="a" x1="75" y1="76" x2="75" y2="176" marker-end="url(#ah1)"/>
+          <text class="ts" x="81" y="98">HTTPS, Machine Tunnel</text>
+          <line class="an" x1="215" y1="76" x2="215" y2="176" marker-end="url(#ahn1)"/>
+          <text class="tn" x="221" y="98">sc c &lt;issue&gt;</text>
+          <line class="a" x1="360" y1="76" x2="360" y2="176" marker-start="url(#ah1)" marker-end="url(#ah1)"/>
+          <text class="ts" x="366" y="98">sign-in, org and repo checks</text>
+          <line class="a" x1="130" y1="374" x2="130" y2="446" marker-end="url(#ah1)"/>
+          <text class="ts" x="136" y="406">sc create, sc connect</text>
+          <line class="a" x1="320" y1="448" x2="320" y2="376" marker-end="url(#ah1)"/>
+          <text class="ts" x="326" y="406">token renewal</text>
+          <line class="an" x1="436" y1="336" x2="406" y2="336" marker-end="url(#ahn1)"/>
+        </svg>
+        <figcaption>The Kitchen is an ordinary Machine in the Shared Tenant. It reaches Sandcastle only by running <code>sc</code>, with a certificate that works in the Launch Project and nowhere else.</figcaption>
+      </figure>
+    </section>
+
+    <section class="side">
+      <header>
+        <span class="tag old">Today</span>
+        <h3>kitchen-setup with moyn-kitchen</h3>
+        <p>A Python service that calls a bash tool that calls <code>sc</code>, from its own repository.</p>
+      </header>
+      <figure>
+        <svg viewBox="0 0 600 770" role="img" aria-label="kitchen-setup today: a person reaches the service machine through a Machine Tunnel or runs the bash tool on a laptop; the service signs people in with the moyn-kitchen GitHub App, reads secrets from 1Password and calls a bash tool that runs sc; Box hostnames go through an extra proxy machine.">
+          <defs>
+            <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+            <marker id="ahg2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--gone)"/></marker>
+          </defs>
+          <rect class="b" x="10" y="20" width="130" height="56" rx="6"/>
+          <text class="tb" x="75" y="44" text-anchor="middle">Person</text><text class="ts" x="75" y="61" text-anchor="middle">in a browser</text>
+          <rect class="b" x="150" y="20" width="130" height="56" rx="6"/>
+          <text class="tb" x="215" y="44" text-anchor="middle">Person</text><text class="ts" x="215" y="61" text-anchor="middle">in a terminal</text>
+          <rect class="b" x="290" y="20" width="140" height="56" rx="6"/>
+          <text class="tb" x="360" y="44" text-anchor="middle">GitHub</text><text class="ts" x="360" y="61" text-anchor="middle">App moyn-kitchen, org</text>
+          <rect class="g" x="440" y="20" width="150" height="56" rx="6"/>
+          <text class="tb" x="515" y="44" text-anchor="middle">1Password</text><text class="ts" x="515" y="61" text-anchor="middle">secrets, proxy, brain keys</text>
+          <rect class="zone" x="10" y="110" width="580" height="650" rx="8"/>
+          <text class="tz" x="436" y="130">SANDCASTLE INSTALL</text>
+          <rect class="zone2" x="22" y="120" width="404" height="630" rx="8"/>
+          <text class="tz" x="34" y="138">SHARED TENANT kitchen-setup</text>
+          <rect class="zone" x="34" y="150" width="380" height="234" rx="6"/>
+          <text class="tz" x="46" y="168">PROJECT services</text>
+          <rect class="g" x="44" y="178" width="360" height="196" rx="6"/>
+          <text class="tb" x="56" y="198">Machine kitchen-setup</text><text class="tg" x="392" y="198" text-anchor="end">the service</text>
+          <rect class="chip" x="52" y="208" width="112" height="32" rx="4"/><text class="t" x="108" y="228" text-anchor="middle">server.py, threads</text>
+          <rect class="chip" x="168" y="208" width="112" height="32" rx="4"/><text class="t" x="224" y="228" text-anchor="middle">bin/kitchen-setup</text>
+          <rect class="chip" x="284" y="208" width="112" height="32" rx="4"/><text class="t" x="340" y="228" text-anchor="middle">cleaner thread</text>
+          <rect class="chip" x="52" y="246" width="112" height="32" rx="4"/><text class="t" x="108" y="266" text-anchor="middle">HTML in Python</text>
+          <rect class="chip" x="168" y="246" width="112" height="32" rx="4"/><text class="t" x="224" y="266" text-anchor="middle">sc, pinned v0.25</text>
+          <rect class="chip" x="284" y="246" width="112" height="32" rx="4"/><text class="t" x="340" y="266" text-anchor="middle">boxes.db</text>
+          <text class="ts" x="56" y="302">Jobs on threads; a restart marks them interrupted</text>
+          <text class="ts" x="56" y="320">Web terminal: a pty running sc connect</text>
+          <text class="ts" x="56" y="338">Deployed with git archive from a laptop</text>
+          <text class="ts" x="56" y="356">Restricted certificate made by hand</text>
+          <rect class="zone" x="34" y="420" width="380" height="204" rx="6"/>
+          <text class="tz" x="46" y="438">PROJECT boxes</text>
+          <rect class="b" x="44" y="448" width="176" height="120" rx="6"/>
+          <text class="tb" x="56" y="468">Box thies-app-12</text>
+          <text class="ts" x="56" y="488">repo on branch issues/12</text>
+          <text class="ts" x="56" y="506">T3, claude, codex, mise</text>
+          <text class="ts" x="56" y="524">launcher's GitHub token,</text>
+          <text class="ts" x="56" y="540">renewed through the service</text>
+          <rect class="b" x="228" y="448" width="176" height="120" rx="6"/>
+          <text class="tb" x="240" y="468">Box anna-api-pr7</text>
+          <text class="ts" x="240" y="488">head branch of the pull request</text>
+          <text class="ts" x="240" y="506">same image: kitchen-box-latest</text>
+          <text class="ts" x="240" y="524">built from box/ in the other repo</text>
+          <text class="tg" x="46" y="590">Hostname &lt;machine&gt;.&lt;BOX_DOMAIN&gt; through kitchen-proxy</text>
+          <text class="ts" x="46" y="608">one wildcard certificate on the proxy machine</text>
+          <rect class="b" x="34" y="650" width="184" height="84" rx="6"/>
+          <text class="tb" x="46" y="672">Sidecar</text><text class="ts" x="46" y="691">tenant DNS, tailnet,</text><text class="ts" x="46" y="707">Incus Reach</text>
+          <rect class="g" x="230" y="650" width="184" height="84" rx="6"/>
+          <text class="tb" x="242" y="672">Machine kitchen-proxy</text><text class="ts" x="242" y="691">Caddy router for Box</text><text class="ts" x="242" y="707">hostnames and ports</text>
+          <rect class="b" x="436" y="150" width="144" height="118" rx="6"/>
+          <text class="tb" x="448" y="172">Auth App (Go)</text>
+          <text class="ts" x="448" y="192">not involved in launches</text>
+          <text class="ts" x="448" y="210">sc login, tenants,</text>
+          <text class="ts" x="448" y="226">DNS, certificates,</text>
+          <text class="ts" x="448" y="242">Machine Tunnels</text>
+          <rect class="g" x="436" y="290" width="144" height="94" rx="6"/>
+          <text class="tb" x="448" y="312">Operator</text>
+          <text class="tg" x="448" y="332">8 runbook scripts</text>
+          <text class="ts" x="448" y="350">service/setup/*.sh,</text>
+          <text class="ts" x="448" y="366">certificate by hand</text>
+          <rect class="b" x="436" y="420" width="144" height="84" rx="6"/>
+          <text class="tb" x="448" y="442">Box image</text>
+          <text class="ts" x="448" y="462">mise image:build</text>
+          <text class="ts" x="448" y="478">then image:push</text>
+          <line class="a" x1="75" y1="76" x2="75" y2="176" marker-end="url(#ah2)"/>
+          <text class="ts" x="81" y="98">HTTPS, Machine Tunnel</text>
+          <line class="ag" x1="215" y1="76" x2="215" y2="108" marker-end="url(#ahg2)"/>
+          <text class="tg" x="221" y="98">bash tool, sc</text>
+          <line class="a" x1="360" y1="76" x2="360" y2="176" marker-start="url(#ah2)" marker-end="url(#ah2)"/>
+          <text class="ts" x="366" y="98">sign-in, checks</text>
+          <path class="ag" d="M515 76 V190 H406" marker-end="url(#ahg2)"/>
+          <line class="a" x1="130" y1="374" x2="130" y2="446" marker-end="url(#ah2)"/>
+          <text class="ts" x="136" y="406">sc create, sc connect</text>
+          <line class="a" x1="320" y1="448" x2="320" y2="376" marker-end="url(#ah2)"/>
+          <text class="ts" x="326" y="406">token renewal</text>
+          <line class="ag" x1="436" y1="336" x2="406" y2="336" marker-end="url(#ahg2)"/>
+        </svg>
+        <figcaption>Three things exist only here: the 1Password dependency, the hand-built setup, and the proxy machine. The bash tool on a laptop launches without the service, using the person's own <code>gh</code> token.</figcaption>
+      </figure>
+    </section>
+  </div>
+
+  <h2>A launch for issue 12, step by step</h2>
+  <div class="cols">
+    <section class="side">
+      <ol class="steps">
+        <li>Open <code>https://&lt;kitchen&gt;/&lt;org&gt;/&lt;repo&gt;/issues/12</code>, or run <span class="new-mark"><code>sc c &lt;issue url&gt;</code></span>.</li>
+        <li>Sign in with GitHub through the Kitchen's GitHub App. The Kitchen checks active org membership and read access to the repository.</li>
+        <li>The Kitchen queues a launch job. <span class="new-mark">The job is safe to repeat</span>, so a restart does not lose it.</li>
+        <li>The job runs <code>sc create --image kitchen-box-latest</code> with <span class="new-mark">nesting and KVM set at creation</span>, no stop and start.</li>
+        <li>It sends the Box scripts, the launcher's GitHub token with its renewal path, and the <span class="new-mark">repository secrets kept by the Kitchen</span>.</li>
+        <li>The Box checks out <code>issues/12</code>, runs the repository's setup, and starts T3 with a thread for the issue.</li>
+        <li>The job page shows each phase and ends with a pairing link. The Box answers on <span class="new-mark"><code>&lt;box&gt;.&lt;Project Domain&gt;</code></span>.</li>
+      </ol>
+    </section>
+    <section class="side">
+      <ol class="steps">
+        <li>Open <code>https://kitchen-setup.moyn.dev/&lt;org&gt;/&lt;repo&gt;/issues/12</code>, or run <span class="gone-mark"><code>kitchen-setup launch</code></span> on a laptop.</li>
+        <li>Sign in with GitHub through the <code>moyn-kitchen</code> App. The service checks active org membership and read access to the repository.</li>
+        <li>The service starts a thread that runs the bash tool. <span class="gone-mark">A restart marks the job interrupted.</span></li>
+        <li>The tool runs <code>sc create</code>, then <span class="gone-mark">stops the machine, adds devices and nesting with <code>sc incus</code>, and starts it again</span>.</li>
+        <li>It sends the Box scripts, the launcher's GitHub token with its renewal path, and <span class="gone-mark">secrets read from 1Password with <code>op</code></span>.</li>
+        <li>The Box checks out <code>issues/12</code>, runs the repository's setup, and starts T3 with a thread for the issue.</li>
+        <li>The job page shows each phase and ends with a pairing link. The Box answers on <span class="gone-mark"><code>&lt;machine&gt;.&lt;BOX_DOMAIN&gt;</code> through kitchen-proxy</span>.</li>
+      </ol>
+    </section>
+  </div>
+
+  <h2>What changes, what stays</h2>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>Part</th><th>Sandcastle with the Kitchen</th><th>kitchen-setup today</th></tr></thead>
+      <tbody>
+        <tr><td>GitHub App</td><td>The Kitchen creates its own App: the deploy prints a one-time setup link. An App registered by hand still works: add the callback <code>/auth/github/callback</code> and pass its client id and secret to the deploy.</td><td><code>moyn-kitchen</code>, client id and secret from 1Password.</td></tr>
+        <tr><td>Who may launch</td><td>Active org member with read access to the repository. No Sandcastle account needed on the web.</td><td>The same rule.</td></tr>
+        <tr><td>From a terminal</td><td><code>sc c &lt;target&gt;</code> through the Kitchen. Needs a Sandcastle user in the Shared Tenant.</td><td>The bash tool on a laptop, without the service.</td></tr>
+        <tr><td>Install</td><td><code>sc-adm kitchen deploy</code>, updated by <code>sc-adm update</code>.</td><td>Eight runbook scripts, deploy from a laptop.</td></tr>
+        <tr><td>Credential</td><td>Incus certificate scoped to the Launch Project, minted at deploy.</td><td>Restricted certificate made by hand.</td></tr>
+        <tr><td>Secrets</td><td>Kept by the Kitchen, encrypted, entered by a repository admin.</td><td>1Password vault, one item per repository.</td></tr>
+        <tr><td>Box hostnames</td><td>Project Domain and Machine Certificates.</td><td>Extra proxy machine with a wildcard certificate.</td></tr>
+        <tr><td>Background work</td><td>Framework queue and scheduler, jobs safe to repeat.</td><td>Daemon threads, no queue, no retry.</td></tr>
+        <tr><td>Box contents</td><td>Unchanged: same scripts, same <code>kitchen-setup.toml</code>.</td><td><code>box/</code> in the kitchen-setup repository.</td></tr>
+        <tr><td>Cleanup, archives, summaries</td><td>Same rules. Cleanup starts off, and only Kitchen admins switch it.</td><td>Any signed-in person switches cleanup.</td></tr>
+        <tr><td>Existing boxes</td><td>Not imported. The Kitchen starts empty.</td><td>Run out on the old service.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note">State on 4 December 2026: the Kitchen is being built as a stack of pull requests under PRD #252. Nothing has run on a real install yet.</p>
+</main>
+</body>
+</html>

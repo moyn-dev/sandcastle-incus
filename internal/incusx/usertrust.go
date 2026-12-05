@@ -3,6 +3,7 @@ package incusx
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -27,6 +28,12 @@ type TrustServer interface {
 	UpdateCertificate(fingerprint string, certificate api.CertificatePut, ETag string) error
 	DeleteCertificate(fingerprint string) error
 	CreateCertificateToken(certificate api.CertificatesPost) (incus.Operation, error)
+}
+
+// trustCertificateAdder is the part of the Incus API that trusts a
+// certificate directly, without an enrollment token.
+type trustCertificateAdder interface {
+	CreateCertificate(certificate api.CertificatesPost) error
 }
 
 type TrustManager struct {
@@ -262,6 +269,105 @@ func (m TrustManager) EnsureClientCertificate(ctx context.Context, certificatePE
 	return false, nil
 }
 
+// EnsureScopedCertificate trusts certificatePEM as a restricted client
+// certificate whose projects are EXACTLY projects. Unlike a user grant it
+// never unions: a service credential (the Kitchen's) must lose a project the
+// operator no longer names. It reports whether the trust store changed.
+func (m TrustManager) EnsureScopedCertificate(ctx context.Context, certificatePEM, name, description string, projects []string) (bool, error) {
+	fingerprint, err := certificatePEMFingerprint(certificatePEM)
+	if err != nil {
+		return false, err
+	}
+	if len(projects) == 0 {
+		return false, fmt.Errorf("a restricted certificate needs at least one project")
+	}
+	want := append([]string{}, projects...)
+	sort.Strings(want)
+	server, err := m.server()
+	if err != nil {
+		return false, err
+	}
+	certificates, err := server.GetCertificates()
+	if err != nil {
+		return false, fmt.Errorf("list Incus certificates: %w", err)
+	}
+	for _, cert := range certificates {
+		if !strings.EqualFold(cert.Fingerprint, fingerprint) {
+			continue
+		}
+		have := append([]string{}, cert.Projects...)
+		sort.Strings(have)
+		if cert.Restricted && cert.Type == api.CertificateTypeClient && cert.Name == name && strings.Join(have, ",") == strings.Join(want, ",") {
+			return false, nil
+		}
+		if err := server.UpdateCertificate(cert.Fingerprint, api.CertificatePut{
+			Name:        name,
+			Type:        api.CertificateTypeClient,
+			Restricted:  true,
+			Projects:    want,
+			Certificate: cert.Certificate,
+			Description: description,
+		}, ""); err != nil {
+			return false, fmt.Errorf("scope certificate %s: %w", cert.Fingerprint[:12], err)
+		}
+		return true, nil
+	}
+	adder, ok := server.(trustCertificateAdder)
+	if !ok {
+		return false, fmt.Errorf("this Incus connection cannot add a certificate")
+	}
+	block, _ := pem.Decode([]byte(certificatePEM))
+	if err := adder.CreateCertificate(api.CertificatesPost{
+		CertificatePut: api.CertificatePut{
+			Name:        name,
+			Type:        api.CertificateTypeClient,
+			Restricted:  true,
+			Projects:    want,
+			Certificate: base64.StdEncoding.EncodeToString(block.Bytes),
+			Description: description,
+		},
+	}); err != nil {
+		return false, fmt.Errorf("trust certificate %s: %w", name, err)
+	}
+	return true, nil
+}
+
+// kitchenCertificatePrefix starts the name of every Kitchen trust entry.
+// A person's entries start with usertrust.CertificateNamePrefix.
+const kitchenCertificatePrefix = "kitchen-"
+
+func isKitchenCertificate(cert api.Certificate) bool {
+	return strings.HasPrefix(cert.Name, kitchenCertificatePrefix)
+}
+
+// RemoveKitchenCertificate removes a Kitchen's trust entries: the one with
+// the recorded fingerprint, and any entry carrying the Kitchen's name. Both
+// come from the tenant's Kitchen record, never from the Machine. Entries that
+// are already gone are not an error.
+func (m TrustManager) RemoveKitchenCertificate(ctx context.Context, fingerprint, name string) (int, error) {
+	server, err := m.server()
+	if err != nil {
+		return 0, err
+	}
+	certificates, err := server.GetCertificates()
+	if err != nil {
+		return 0, fmt.Errorf("list Incus certificates: %w", err)
+	}
+	removed := 0
+	for _, cert := range certificates {
+		byFingerprint := fingerprint != "" && strings.EqualFold(cert.Fingerprint, fingerprint)
+		byName := name != "" && cert.Name == name && isKitchenCertificate(cert)
+		if !byFingerprint && !byName {
+			continue
+		}
+		if err := server.DeleteCertificate(cert.Fingerprint); err != nil {
+			return removed, fmt.Errorf("remove certificate %s: %w", cert.Fingerprint[:min(12, len(cert.Fingerprint))], err)
+		}
+		removed++
+	}
+	return removed, nil
+}
+
 // certificatePEMFingerprint returns the SHA-256 fingerprint (hex) of the
 // first certificate in the PEM, matching Incus trust-store fingerprints.
 func certificatePEMFingerprint(certificatePEM string) (string, error) {
@@ -450,6 +556,12 @@ func memberDeviceCertificates(server TrustServer, plan usertrust.UserPlan, membe
 		}
 		if cert.Name == plan.CertificateName {
 			named = append(named, cert)
+			continue
+		}
+		// A Kitchen's certificate is never a person's device. Its Launch
+		// Project in a Shared Tenant `alice-team` reads `<prefix>-alice-team-…`,
+		// which this prefix test alone would take for a project of `alice`.
+		if isKitchenCertificate(cert) {
 			continue
 		}
 		for _, project := range cert.Projects {

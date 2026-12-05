@@ -1,0 +1,24 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      t3:
+        specifier: 0.1.13
+        version: 0.1.13
+
+packages:
+
+  t3@0.1.13:
+    resolution: {integrity: sha512-eZwvOo6N+zZb9g8vK1PYI7S3kOeVyjcFLOAME3YVbpvRGp6qZo21VfBHRCgOidoJGWiUdNRtFkIEGUs1I1wTSw==}
+    engines: {node: '>=20.11'}
+    hasBin: true
+
+snapshots:
+
+  t3@0.1.13: {}

@@ -1,0 +1,4 @@
+# expect: refused: [secrets] GH_TOKEN_EXPIRES_AT is the Kitchen's own; a repository may not ask for it
+[secrets.GH_TOKEN_EXPIRES_AT]
+description = "d"
+required = false

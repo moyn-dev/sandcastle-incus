@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
+	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	tenant "github.com/moyn-dev/sandcastle-incus/internal/tenant"
 	"github.com/spf13/cobra"
@@ -105,19 +106,17 @@ func installMachineTunnel(ctx context.Context, config commandConfig, incusProjec
 	if err := run([]string{"file", "push", "-", machine + defaultsPath}, strings.NewReader("TUNNEL_TOKEN="+token+"\n")); err != nil {
 		return fmt.Errorf("install machine tunnel token: %w", err)
 	}
-	unit := "[Unit]\nDescription=Sandcastle Machine Cloudflare Tunnel (" + hostname + ")\nAfter=network-online.target\n\n[Service]\nEnvironmentFile=" + defaultsPath + "\nExecStart=/.sc/platform/sbin/cloudflared tunnel --no-autoupdate run\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
-	if err := run([]string{"file", "push", "-", machine + unitPath}, strings.NewReader(unit)); err != nil {
+	if err := run([]string{"file", "push", "-", machine + unitPath}, strings.NewReader(incusx.MachineTunnelUnit(hostname))); err != nil {
 		return fmt.Errorf("install machine tunnel service: %w", err)
 	}
-	script := "set -eu; test -x /.sc/platform/sbin/cloudflared; /.sc/platform/sbin/cloudflared --version; systemctl daemon-reload; systemctl enable --now " + unitName + ".service"
-	if err := run([]string{"exec", machine, "--", "sh", "-ceu", script}, nil); err != nil {
+	if err := run([]string{"exec", machine, "--", "sh", "-ceu", incusx.MachineTunnelStartScript(hostname)}, nil); err != nil {
 		return fmt.Errorf("start machine tunnel: %w", err)
 	}
 	return nil
 }
 
 func machineTunnelUnitName(hostname string) string {
-	return "sandcastle-cloudflared-" + strings.ReplaceAll(hostname, ".", "-")
+	return incusx.MachineTunnelUnitName(hostname)
 }
 
 func newTunnelUnpublishCommand(config commandConfig, opts *rootOptions) *cobra.Command {

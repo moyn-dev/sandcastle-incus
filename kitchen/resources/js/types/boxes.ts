@@ -1,0 +1,36 @@
+export type JobState = 'queued' | 'running' | 'done' | 'failed';
+
+export interface JobSummary {
+    id: number;
+    kind: 'launch' | 'delete' | 'stop';
+    state: JobState;
+}
+
+/** A Launch Target as the Kitchen shows it. `path` is its launch page, and its path on GitHub. */
+export interface Target {
+    label: string;
+    noun: string;
+    path: string;
+    github_url: string;
+}
+
+/** What a stop through the Kitchen found on a Box. */
+export type Work = 'clean' | 'not_pushed';
+
+/** The archive of a deleted Box, with a copy of what the Kitchen knew of the Box. */
+export interface ArchiveSummary {
+    id: number;
+    file: string;
+    machine: string;
+    target: Target;
+    title: string | null;
+    /** The launcher's login. */
+    login: string | null;
+    bytes: number;
+    launched_at: string;
+    deleted_at: string | null;
+    /** How many days after the delete the archive is removed. */
+    keep_days: number;
+    /** Whether the file itself is this person's to download: the launcher, or someone who can write to the repository. */
+    download: boolean;
+}

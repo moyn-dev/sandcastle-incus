@@ -1,0 +1,208 @@
+//! Running `sc`, the only way the Kitchen reaches Sandcastle. Every command goes through the
+//! framework's process API, so `process::fake()` answers it in tests. Each function builds one
+//! `sc` command for a Box in the Launch Project; the caller sets a timeout and runs it.
+//!
+//! Never turn the result of a command that talks to a Box into `ProcessFailed`
+//! (`ensure_successful`): that error carries the command's output, and the worker reports it to
+//! the log file. A pairing link or a secret a tool echoed would go with it.
+
+use std::env;
+
+use laravel::prelude::*;
+use laravel::process::Process;
+use serde::Deserialize;
+
+use crate::actions::launch::{BoxName, HostAccess};
+use crate::config::launch::Launch;
+
+/// A Machine of the Launch Project, as `sc ls --json` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    pub name: String,
+    pub state: MachineState,
+    /// Absent while the Machine has no address.
+    pub private_ip: Option<String>,
+    /// Its Machine Public Hostnames, none when the Launch Project has no Project Domain.
+    pub public_hostnames: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineState {
+    Running,
+    Stopped,
+}
+
+/// `sc` did not do what was asked. `output` is what it printed, for a job's log.
+#[derive(Debug, thiserror::Error)]
+#[error("{what}")]
+pub struct ScFailed {
+    pub what: String,
+    pub output: String,
+}
+
+/// The Machines of the Launch Project.
+pub async fn machines() -> laravel::Result<Vec<Machine>> {
+    #[derive(Deserialize)]
+    struct Payload {
+        listings: Vec<Listing>,
+    }
+    #[derive(Deserialize)]
+    struct Listing {
+        entries: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Entry {
+        name: String,
+        kind: String,
+        state: Option<String>,
+        #[serde(rename = "privateIP")]
+        private_ip: Option<String>,
+        #[serde(rename = "publicHostnames", default)]
+        public_hostnames: Vec<String>,
+    }
+
+    let project = project()?;
+    let result = sc(["ls", "--json", &project]).timeout(30.seconds()).run().await?;
+    if result.failed() {
+        return Err(ScFailed {
+            what: format!("Sandcastle did not answer `sc ls --json {project}`"),
+            output: format!("{}{}", result.output(), result.error_output()),
+        }
+        .into());
+    }
+    let payload: Payload = serde_json::from_str(&result.output()).map_err(|error| ScFailed {
+        what: format!("`sc ls --json {project}` did not print the listing the Kitchen reads: {error}"),
+        output: String::new(),
+    })?;
+
+    Ok(payload
+        .listings
+        .into_iter()
+        .flat_map(|listing| listing.entries)
+        .filter(|entry| entry.kind == "machine")
+        .map(|entry| Machine {
+            name: entry.name,
+            state: if entry.state.as_deref() == Some("running") {
+                MachineState::Running
+            } else {
+                MachineState::Stopped
+            },
+            private_ip: entry.private_ip.filter(|ip| !ip.is_empty()),
+            public_hostnames: entry.public_hostnames,
+        })
+        .collect())
+}
+
+/// `sc create`: a new Machine from an image, with what it gets from its host. A create with host
+/// access that cannot start removes what it made, so it may be tried again with less.
+pub fn create(name: &BoxName, image: &str, access: HostAccess) -> laravel::Result<Process> {
+    let mut arguments = vec!["create".to_owned(), path(name)?, "--image".to_owned(), image.to_owned()];
+    for (given, flag) in [
+        (access.nesting, "--nesting"),
+        (access.kvm, "--kvm"),
+        (access.vsock, "--vsock"),
+    ] {
+        if given {
+            arguments.push(flag.to_owned());
+        }
+    }
+
+    Ok(sc(arguments).timeout(10.minutes()))
+}
+
+/// `sc start`: starts a stopped Machine.
+pub fn start(name: &BoxName) -> laravel::Result<Process> {
+    Ok(sc(["start".to_owned(), path(name)?]).timeout(5.minutes()))
+}
+
+/// `sc stop`: stops a running Machine; it keeps its disk.
+pub fn stop(name: &BoxName) -> laravel::Result<Process> {
+    Ok(sc(["stop".to_owned(), path(name)?]).timeout(5.minutes()))
+}
+
+/// `sc delete --yes`: deletes the Machine and everything on it.
+pub fn delete(name: &BoxName) -> laravel::Result<Process> {
+    Ok(sc(["delete".to_owned(), path(name)?, "--yes".to_owned()]).timeout(5.minutes()))
+}
+
+/// `sc connect -q <box> -- <command>`: one shell command on the Box as its login user. The
+/// command reaches the Box's shell as written; give stdin with `.input(..)`. With `-q` the
+/// command's stdout is the Box's alone, and `sc`'s own lines are on stderr.
+pub fn connect(name: &BoxName, command: &str) -> laravel::Result<Process> {
+    Ok(sc([
+        "connect".to_owned(),
+        "-q".to_owned(),
+        path(name)?,
+        "--".to_owned(),
+        command.to_owned(),
+    ]))
+}
+
+/// `box.sh pair` on the Box: prints a new T3 pairing link, valid 15 minutes, and changes nothing
+/// else. Its output holds the link's token.
+pub fn pair(name: &BoxName) -> laravel::Result<Process> {
+    Ok(connect(name, "bash ~/.kitchen-setup/box/box.sh pair 2>&1")?.timeout(2.minutes()))
+}
+
+/// The Box's Sandcastle Path, which is how every `sc` command names it.
+pub fn path(name: &BoxName) -> laravel::Result<String> {
+    Ok(format!("{}/{name}", project()?))
+}
+
+/// The Launch Project's Sandcastle Path, without a trailing slash.
+pub fn project() -> laravel::Result<String> {
+    let config = laravel::config();
+    let project = config
+        .section::<Launch>()
+        .project
+        .as_deref()
+        .map(|project| project.trim_end_matches('/'))
+        .filter(|project| !project.is_empty())
+        .ok_or_else(|| {
+            laravel::Error::msg("KITCHEN_LAUNCH_PROJECT is not set, so the Kitchen has no Launch Project")
+        })?;
+
+    Ok(project.to_owned())
+}
+
+/// `sc` with the environment it needs and nothing else: `APP_KEY` and the GitHub App's secret
+/// stay in the Kitchen.
+fn sc<I, S>(arguments: I) -> Process
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let config = laravel::config();
+    let mut command = vec![config.section::<Launch>().sc_bin.clone()];
+    command.extend(arguments.into_iter().map(Into::into));
+
+    Process::new(command).without_inheriting_env().envs(kept_environment())
+}
+
+fn kept_environment() -> impl Iterator<Item = (String, String)> {
+    env::vars().filter(|(name, _)| {
+        matches!(name.as_str(), "PATH" | "HOME" | "USER" | "LOGNAME" | "LANG" | "TMPDIR")
+            || name.starts_with("SANDCASTLE_")
+    })
+}
+
+/// `sc connect <box>` as a command line for a terminal: the Box's login shell. The framework's
+/// process API has no pty, so the web terminal runs this one itself, with the environment every
+/// other `sc` call gets.
+pub struct Shell {
+    pub program: String,
+    pub arguments: Vec<String>,
+    pub environment: Vec<(String, String)>,
+}
+
+pub fn shell(name: &BoxName) -> laravel::Result<Shell> {
+    let mut environment: Vec<(String, String)> = kept_environment().collect();
+    environment.push(("TERM".to_owned(), "xterm-256color".to_owned()));
+
+    Ok(Shell {
+        program: laravel::config().section::<Launch>().sc_bin.clone(),
+        arguments: vec!["connect".to_owned(), path(name)?],
+        environment,
+    })
+}

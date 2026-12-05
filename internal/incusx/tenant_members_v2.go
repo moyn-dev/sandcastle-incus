@@ -91,9 +91,12 @@ func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []
 }
 
 // tenantV2AuthorizedKeys is THE key set a tenant's machines authorize: the
-// tenant's own keys (infra config, one per line) followed by every Tenant
-// Member's Personal Tenant keys. Members missing on this install contribute
-// nothing (and are reported by MemberSSHKeysV2 to the callers that care).
+// tenant's own keys (infra config, one per line), every Tenant Member's
+// Personal Tenant keys, and the key of the tenant's Kitchen when it has one.
+// Members missing on this install contribute nothing (and are reported by
+// MemberSSHKeysV2 to the callers that care). The Kitchen's key is kept in the
+// Kitchen record, not among the tenant's own keys: it must never be the key
+// that `tenant remove-ssh-key` counts as the tenant's last way in.
 func tenantV2AuthorizedKeys(server TenantCreateServer, installPrefix string, infraConfig map[string]string) string {
 	keys := meta.ParseSSHKeys(infraConfig[keyV2SSHKey])
 	memberKeys, _ := MemberSSHKeysV2(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
@@ -104,6 +107,9 @@ func tenantV2AuthorizedKeys(server TenantCreateServer, installPrefix string, inf
 	sort.Strings(members)
 	for _, member := range members {
 		keys = append(keys, meta.ParseSSHKeys(memberKeys[member])...)
+	}
+	if record, err := kitchenRecordFromConfig(infraConfig); err == nil && record != nil {
+		keys = append(keys, meta.ParseSSHKeys(record.SSHKey)...)
 	}
 	return meta.FormatSSHKeys(keys)
 }
