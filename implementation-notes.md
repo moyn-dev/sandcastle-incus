@@ -8561,7 +8561,7 @@ a Box stopped answering it for 16 seconds at a time.
 ## 2026-12-05: A Box's sshd drops only the `noauth` penalty, not every penalty for private addresses (#298)
 
 Replaces the choice of mechanism in the entry above. A review of that change found the exempt list wider than the
-defect: it dropped every penalty (`crash`, `authfail`, `invaliduser`, `grace-exceeded`) for all private ranges and
+defect: it dropped every penalty (in OpenSSH 10.2 `crash`, `authfail`, `grace-exceeded`, `refuseconnection`) for all private ranges and
 the whole tailnet, when the Kitchen's connects earn only `noauth`.
 
 - **`PerSourcePenalties noauth:0` in the same drop-in.** The entry above left this out because the manual does
@@ -8587,5 +8587,6 @@ the whole tailnet, when the Kitchen's connects earn only `noauth`.
 - **Existing Boxes converge.** The file name is the same and the step writes the whole file, so a Launch onto a
   Box with the exempt list replaces it and reloads sshd. The step is `already` by `sshd -T`, so a Box whose
   drop-in holds the old line is not `already`.
-- **Not observed yet:** the step on a real Box (Ubuntu 26.04, OpenSSH 10.2), including the format of its
-  `sshd -T` line, which the check matches as `noauth:0` with optional zeros after a point.
+- **Not observed yet:** the step on a real Box (Ubuntu 26.04, OpenSSH 10.2). Its `sshd -T` prints whole seconds
+  (`noauth:0`, read in `servconf.c` at V_10_2_P1) where 10.6 prints `noauth:0.000000`; the check takes both, and
+  the tests feed it the 10.2 form through a stub, not through a 10.2 sshd.

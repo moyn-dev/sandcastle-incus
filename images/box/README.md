@@ -149,9 +149,9 @@ The step `sshd` writes `/etc/ssh/sshd_config.d/10-kitchen-box.conf`:
 PerSourcePenalties noauth:0
 ```
 
-That sets the one penalty the keyscan earns to nothing, for every address. The penalties for a failed login, an
-unknown user, a login that takes too long and a client that makes sshd crash keep their values, also for the
-tenant's own addresses. Ubuntu's `sshd_config` includes `sshd_config.d/*.conf` before its own settings, and sshd
+That sets the one penalty the keyscan earns to nothing, for every address. The other penalties keep their values,
+also for the tenant's own addresses: in OpenSSH 10.2 those are `crash`, `authfail`, `grace-exceeded` and
+`refuseconnection`. Ubuntu's `sshd_config` includes `sshd_config.d/*.conf` before its own settings, and sshd
 keeps the first value it reads for each penalty, so the name sorts early. The step runs `sshd -t` first: an sshd
 whose configuration is already broken is left as it is, with `!! sshd refuses its configuration`. sshd refuses to
 start on an option it does not know, so the step then tries the option with `sshd -t -o`; an sshd older than the

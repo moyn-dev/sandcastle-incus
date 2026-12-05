@@ -282,7 +282,7 @@ python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])'
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$lb/stub/$1"; chmod +x "$lb/stub/$1"; }
 # sshd: this computer's own when it has penalties (OpenSSH 9.8 or later), with a config that includes the drop-ins
 # box.sh writes under $lb/root, and a host key of the test. Else an sshd older than the option, which the test can
-# drive without one: $lb/sshd-old makes the stub that too.
+# drive without one: $lb/sshd-old makes the stub that too. $lb/sshd-line makes it an sshd whose -T prints that file.
 real_sshd=''
 mkdir -p "$lb/root/etc/ssh/sshd_config.d"
 ssh-keygen -q -t ed25519 -N '' -f "$lb/hostkey" 2>/dev/null
@@ -292,6 +292,10 @@ done
 printf 'Include %s/root/etc/ssh/sshd_config.d/*.conf\nPidFile none\n' "$lb" > "$lb/sshd_config"
 # shellcheck disable=SC2016 # the stub expands them when it runs
 printf '#!/usr/bin/env bash
+if [ -e "$HOME/sshd-line" ]; then
+  case "$*" in *-T*) cat "$HOME/sshd-line" ;; esac
+  exit 0
+fi
 if [ -e "$HOME/sshd-old" ] || [ -z "%s" ]; then
   case "$*" in *PerSource*) echo "command-line: line 0: Bad configuration option: PerSourcePenalties"; exit 255 ;; esac
   echo "port 22"; exit 0
@@ -477,6 +481,20 @@ rm "$lb/sshd-old"
 check "an sshd older than the option is left as it is, with a warning" "$(printf -- '!! sshd refuses PerSourcePenalties noauth:0, so it is left as it is: command-line: line 0: Bad configuration option: PerSourcePenalties\n   skipped')" echo "$old"
 exact "an sshd older than the option gets no drop-in" "0" sh -c "ls '$dropin' 2>/dev/null | wc -l"
 check "an sshd without penalties passes the check" "rc=0" echo "$old"
+# OpenSSH 9.8 to 10.2 print whole seconds, where later ones print 0.000000.
+line='persourcepenalties crash:90 authfail:5 noauth:%s grace-exceeded:10 refuseconnection:10 max:600 min:15 max-sources4:65536 max-sources6:65536 overflow:permissive overflow6:permissive\n'
+# shellcheck disable=SC2059 # line is the format
+printf "$line" 0 > "$lb/sshd-line"
+tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "an sshd that prints noauth:0 in whole seconds has the setting" "$(printf -- '%s\n   already' "$sshd_step")" echo "$tools"
+check "and passes the check" "rc=0" echo "$tools"
+for v in 1 10 0.5; do
+  # shellcheck disable=SC2059
+  printf "$line" "$v" > "$lb/sshd-line"
+  tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+  check "an sshd that prints noauth:$v fails the check" "$(printf 'box.sh: sshd penalises connections that never authenticate (noauth)\nrc=1')" echo "$tools"
+done
+rm "$lb/sshd-line" "$dropin"
 rm "$lb/stub/msb"
 tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "a Box without a pinned tool fails the check" "$(printf 'box.sh: missing on this box: msb\nrc=1')" echo "$tools"
