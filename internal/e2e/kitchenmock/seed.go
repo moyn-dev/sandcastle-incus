@@ -106,6 +106,10 @@ func DefaultSeed() Seed {
 			Issues: []SeedIssue{
 				{Number: 1, Title: "Make the widgets shine", Body: "They are dull.", Author: "alice"},
 				{Number: 2, Title: "Better widgets", Author: "alice", Pull: &SeedPull{Head: "feature/better"}},
+				// 3 is launched by `sc c` alone (step ct-c), so its Box has no job before. 4 is spare: a
+				// test launches onto a Machine made by hand under its Box name.
+				{Number: 3, Title: "A Box that sc c launches", Author: "alice"},
+				{Number: 4, Title: "A Box on a Machine made by hand", Author: "alice"},
 			},
 		}},
 		Model: SeedModel{Reply: "The mock model read the sessions. The box did its work."},

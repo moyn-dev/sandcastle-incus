@@ -53,6 +53,10 @@ Machine of the Launch Project, whether it holds work that was not pushed, and, w
 delete job, Cleanup's notes and the archive read back against the recorded sha256.
 `scripts/kitchen-e2e/audit.sh judge <file>` then says whether the two rules held: no Box deleted by the Kitchen
 without a verified archive, no Box deleted by Cleanup with work that was not pushed.
+It answers `RULES HOLD` only when at least one Machine disappeared and each could be attributed; otherwise
+`NOTHING JUDGED`, `NOT JUDGED IN FULL` (the Kitchen or its database could not be read for some) or `RULE BROKEN`,
+all with exit 1. Its work check is the Kitchen's own: clones outside hidden directories and `node_modules`. It
+reads sshd's penalties from `/var/log/auth.log` on each Box and says on how many Boxes that log had sshd lines.
 
 ## Where things run
 
@@ -102,6 +106,7 @@ this computer            Incus (remote `local` only), project kitchen-e2e
 
 A step that needs one of the three absent credentials prints `SKIP` with the reason. Nothing is left out
 silently, and a part of a step that could not run prints a `NOT RUN:` line in its log.
+A step that only writes down what it saw has the result `recorded`, not `ok`: 18p, the accepted limit of #278.
 
 | What | Needs |
 |---|---|

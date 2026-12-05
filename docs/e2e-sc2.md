@@ -4113,7 +4113,11 @@ of its log, or `SKIP <id> <name>: <reason>`. The logs of a run are in `logs/kitc
 `results.md` ends with the sha256 of each. `KITCHEN_E2E_FRESH=1` removes the install first, so the run starts from a fresh `sc-adm install` of this checkout. `scripts/kitchen-e2e/audit.sh watch <file>` beside a run records every
 Machine of the Launch Project and, when one is gone, the Kitchen's delete job and its archive read back;
 `audit.sh judge <file>` says whether a Box was deleted without a verified archive, or by Cleanup with work that
-was not pushed.
+was not pushed. It says `RULES HOLD` only
+when a Machine disappeared and every disappearance could be attributed; an empty file is `NOTHING JUDGED`. Step
+18p has the result `recorded`: it judges nothing. Step `ct-c` runs `sc c` for issue 3 of the mock, which no other
+step launches: the Box is absent before, a launch job for it appears and ends `done` with five phases, the Box
+runs after, and the command's output comes from it.
 
 A step's id names the phase it runs:
 
