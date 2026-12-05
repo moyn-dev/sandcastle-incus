@@ -18,8 +18,8 @@ ct_setup() {
   same "$out" 200 "the Kitchen from the client, by its URL"
 }
 
-# ct_start <name> <sc arguments>: run sc on the client in the background, its output in ct-<name>.{out,err,rc}.
-ct_start() { client "rm -f ct-$1.*; setsid sh -c 'sc $2 >ct-$1.out 2>ct-$1.err; echo \$? >ct-$1.rc' </dev/null >/dev/null 2>&1 &"; }
+# ct_start <name> <sc arguments>: run sc on the client in the background, its output in ct-<name>.{out,err,rc}. An sc a failed step left waiting is ended first, so it cannot write into this one's files.
+ct_start() { client "pkill -x sc; rm -f ct-$1.*; setsid sh -c 'sc $2 >ct-$1.out 2>ct-$1.err; echo \$? >ct-$1.rc' </dev/null >/dev/null 2>&1 &"; }
 # ct_approve <name>: alice types the code sc shows into the Kitchen's page.
 ct_approve() {
   local code="" n=0
@@ -58,9 +58,10 @@ ct_first() {
   ct_setup
   has "$(boxes)" "$MOCK_BOX running" "Boxes"
   client "rm -f $ct_token"
-  ct_start first "c -q '$CT_TARGET' -- 'git -C ~/widgets rev-parse --abbrev-ref HEAD'"
+  ct_start first "c -q \"$CT_TARGET\" -- \"git -C ~/widgets rev-parse --abbrev-ref HEAD\""
   rc_of ct_approve first
-  matches "$out" "^30[23] " "typing the code as alice"
+  # The form answers a typed code with the page itself, not a redirect; the stderr below says who signed in.
+  matches "$out" "^200 " "typing the code as alice"
   rc_of ct_wait first
   has "$out" "rc=0" "sc c $CT_TARGET"
   has "$out" "Signed in to the Kitchen as alice." "stderr"
@@ -71,7 +72,7 @@ ct_first() {
 
 ct_second() {
   kitchen_mode mock
-  ct_start second "c -q '$CT_TARGET' -- 'git -C ~/widgets rev-parse --abbrev-ref HEAD'"
+  ct_start second "c -q \"$CT_TARGET\" -- \"git -C ~/widgets rev-parse --abbrev-ref HEAD\""
   rc_of ct_wait second
   has "$out" "rc=0" "the second sc c $CT_TARGET"
   same "$(sed -n '/^--- stdout/{n;p}' <<<"$out")" issues/1 "stdout"
