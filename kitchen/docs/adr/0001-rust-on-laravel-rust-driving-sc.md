@@ -67,8 +67,9 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
     removed from what pages show of a session and from what goes to the summary
     model and the brain. The Kitchen remembers what each Box was given at
     its Launches until its summary is done, so a value that was replaced or
-    removed after the Launch is still removed. The archive download is the Box's files unchanged,
-    for the people the access rule lets read it.
+    removed after the Launch is still removed. The archive download is the
+    Box's files unchanged, so it follows the rule for reaching a Box (decision
+    9): the launcher, and everyone who can write to the repository.
 11. **Cleanup is conservative and starts off.** Added 2026-12-05. A fresh
     Kitchen cleans up nothing until an operator or a Kitchen admin turns it
     on. Cleanup never deletes a Box with unpushed work, and never one whose

@@ -40,10 +40,15 @@ export default function DeletedArchives({ archives }: { archives: ArchiveSummary
                                     <td>{archive.login}</td>
                                     <td>{archive.deleted_at}</td>
                                     <td>
-                                        <Link href={`/archives/${archive.id}`}>Sessions</Link> &middot;{' '}
-                                        <a href={`/archives/${archive.id}/download`} download>
-                                            Download
-                                        </a>{' '}
+                                        <Link href={`/archives/${archive.id}`}>Sessions</Link>{' '}
+                                        {archive.download && (
+                                            <>
+                                                &middot;{' '}
+                                                <a href={`/archives/${archive.id}/download`} download>
+                                                    Download
+                                                </a>{' '}
+                                            </>
+                                        )}
                                         <span className="text-sm text-muted">{size(archive.bytes)}</span>
                                     </td>
                                 </tr>

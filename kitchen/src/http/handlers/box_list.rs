@@ -69,8 +69,8 @@ pub async fn index(
             Err(needed) if archives::any_of_others(&user).await? => return Err(needed.into()),
             Err(_) => None,
         };
-        for archive in archives::readable_by(&user, token).await? {
-            deleted.push(summary(&archive).await?);
+        for (archive, access) in archives::readable_by(&user, token).await? {
+            deleted.push(summary(&archive, access).await?);
         }
     }
 

@@ -8508,5 +8508,11 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   only reach Boxes whose every reader may see them") holds in this sense: every person who reaches a Box can
   write to the repository. A launcher with admin rights still shares their token with writers. #296 stays open
   for the owner.
+- **The archive download follows the same rule. The coordinator's addition, not the owner's words, in its own
+  commit.** `/archives/<id>/download` is the Box's unredacted files, the launcher's GitHub token among them when
+  a session printed it. Left open to readers it would hand over what the terminal's rule now keeps back. So the
+  download asks `can_reach()`: the launcher, or write access. The archive's pages, which are redacted, stay for
+  readers, and the pages show no download link to a person who may not use it (`download` in the archive's
+  props). Reverting that one commit gives readers the download back and changes nothing else.
 - **Not changed.** `sc connect <path>` and the herdr link stay in the row of a Box a person only sees. They are
   not ways in by themselves: Sandcastle decides who connects, by Tenant Access and SSH key, not the Kitchen.

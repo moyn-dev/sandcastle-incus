@@ -13,7 +13,7 @@ use tokio::runtime::Handle;
 
 use laravel::auth::social::Token;
 
-use crate::actions::boxes;
+use crate::actions::boxes::{self, Access};
 use crate::actions::github::{self, RepositoryAccess};
 use crate::actions::given_secrets;
 use crate::actions::redact;
@@ -36,12 +36,12 @@ pub async fn deleted() -> laravel::Result<Vec<Archive>> {
         .await
 }
 
-/// The deleted Boxes' archives a person may read, by the rule of [`boxes::decide`]: their own,
-/// and with a token, those of the repositories GitHub says they can read, asked once a
-/// repository. A GitHub that fails to answer hides the others' archives and fails nothing, so the
+/// The deleted Boxes' archives a person may read, each with what the person may do with it, by
+/// the rule of [`boxes::decide`]: their own, and with a token, those of the repositories GitHub
+/// says they can read, asked once a repository. A GitHub that fails to answer hides the others' archives and fails nothing, so the
 /// home page stays up. So does a stored repository that is no name any more: the launcher is known
 /// without it, and to anyone else such an archive is not shown.
-pub async fn readable_by(user: &User, token: Option<&Token>) -> laravel::Result<Vec<Archive>> {
+pub async fn readable_by(user: &User, token: Option<&Token>) -> laravel::Result<Vec<(Archive, Access)>> {
     let mut answers: Vec<(String, RepositoryAccess)> = Vec::new();
     let mut readable = Vec::new();
     for archive in deleted().await? {
@@ -62,7 +62,7 @@ pub async fn readable_by(user: &User, token: Option<&Token>) -> laravel::Result<
         })
         .await?;
         if access.can_see() {
-            readable.push(archive);
+            readable.push((archive, access));
         }
     }
 

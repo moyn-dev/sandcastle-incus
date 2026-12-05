@@ -84,7 +84,9 @@ has any. A Box that cannot answer counts as having unpushed work.
 ## Archive
 
 What is kept of a deleted Box: the agent sessions that ran on it, for a limited
-time. Readable by everyone who can read the repository.
+time. Its pages, with the secrets removed, are readable by everyone who can
+read the repository. The file itself is not redacted: only those who reach a
+Box may download it, the launcher and everyone who can write to the repository.
 
 ## Launcher access
 

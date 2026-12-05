@@ -97,8 +97,8 @@ pub fn state(machines: Option<&[Machine]>, name: &str) -> &'static str {
 async fn deleted_boxes(session: &Session, user: &User) -> laravel::Result<Vec<Value>> {
     let token = github::token(session, user).ok();
     let mut shown = Vec::new();
-    for archive in archives::readable_by(user, token.as_ref()).await? {
-        shown.push(summary(&archive).await?);
+    for (archive, access) in archives::readable_by(user, token.as_ref()).await? {
+        shown.push(summary(&archive, access).await?);
     }
 
     Ok(shown)

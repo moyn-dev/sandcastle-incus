@@ -106,7 +106,7 @@ export default function Session({ archive, session, clipped, entries }: Props) {
             <h1>{session.id}</h1>
             <p>
                 A Claude Code session of <code>{archive.machine}</code>, from its archive.{' '}
-                {clipped && 'It is long: its end is shown. The download has all of it.'}
+                {clipped && `It is long: its end is shown.${archive.download ? ' The download has all of it.' : ''}`}
             </p>
             {shown.length === 0 && <p className="text-muted">Nothing in this session reads as a transcript.</p>}
             <div className="flex flex-col gap-2">

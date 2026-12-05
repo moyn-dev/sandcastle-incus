@@ -12,7 +12,7 @@ pub async fn show(
     session: Session,
     Params((id, session_id)): Params<(u64, String)>,
 ) -> laravel::Result<Page> {
-    let archive = readable(&session, &user, id).await?;
+    let (archive, access) = readable(&session, &user, id).await?;
     let found = archives::sessions(&archive)
         .await?
         .into_iter()
@@ -24,7 +24,7 @@ pub async fn show(
     Ok(inertia::render(
         "Archives/Session",
         props! {
-            archive => summary(&archive).await?,
+            archive => summary(&archive, access).await?,
             session => found,
             clipped => clipped,
             entries => entries,
