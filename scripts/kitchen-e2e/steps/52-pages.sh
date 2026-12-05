@@ -44,6 +44,8 @@ pages_lists() {
 
 pages_pairing() {
   pages_people
+  # A pairing link is a way into the Box: for its launcher, and for a person who can write to the repository (#296).
+  browser "signin jar-e2e-reader e2e-reader -d write=$GITHUB_ORG/kitchen -d issues=$GITHUB_ORG/kitchen#7,$GITHUB_ORG/kitchen#9 -d closed=$GITHUB_ORG/kitchen#9" >/dev/null
   rc_of browser "post jar-e2e-reader /boxes/$BOX/pairing"
   matches "$out" "^30[23] $K/" "asking for a new pairing link"
   if [ "$out" = "303 $K/boxes/$BOX/pairing" ]; then

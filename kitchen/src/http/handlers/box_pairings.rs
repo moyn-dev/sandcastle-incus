@@ -12,14 +12,14 @@ use crate::actions::visibility::Viewer;
 use crate::http::handlers::launch::target_props;
 use crate::models::{JobKind, User};
 
-/// A Box's pairing page: the links the person asked for, while they are valid, and the button
-/// for new ones.
+/// A Box's pairing page, for a person who reaches the Box: the links they asked for, while they
+/// are valid, and the button for new ones.
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     session: Session,
     Params(machine): Params<String>,
 ) -> laravel::Result<Page> {
-    let record = Viewer::new(&session, &user).find_box(&machine).await?;
+    let record = Viewer::new(&session, &user).find_reachable_box(&machine).await?;
     let links = pairing::kept_asked(&record.machine, user.id).await?;
 
     Ok(inertia::render(
@@ -39,14 +39,14 @@ pub async fn show(
     ))
 }
 
-/// Asks a running Box for a new pairing link, for anyone who sees the Box. The link is kept for
+/// Asks a running Box for a new pairing link, for a person who reaches the Box. The link is kept for
 /// that person alone, encrypted, until it ends, and never written to a log.
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     session: Session,
     Params(machine): Params<String>,
 ) -> laravel::Result<Response> {
-    let mut record = Viewer::new(&session, &user).find_box(&machine).await?;
+    let mut record = Viewer::new(&session, &user).find_reachable_box(&machine).await?;
     let name = record.name()?;
     let back = format!("/boxes/{}/pairing", record.machine);
     let refuse = |message: String| Ok(Redirect::to(&back).with("status", message).into_response());

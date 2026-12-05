@@ -66,7 +66,7 @@ function State({ box }: { box: ListedBox }) {
 function BoxActions({ box }: { box: ListedBox }) {
     return (
         <div className="flex flex-col gap-1 text-sm">
-            {box.state === 'running' && !busy(box) && (
+            {box.reach && box.state === 'running' && !busy(box) && (
                 <Form action={`/boxes/${box.machine}/pairing`} method="post">
                     {({ processing }) => (
                         <button type="submit" disabled={processing} className="px-2 py-0.5 text-sm">
@@ -77,7 +77,7 @@ function BoxActions({ box }: { box: ListedBox }) {
             )}
             {box.state === 'running' && (
                 <div className="-ml-2">
-                    <TerminalLink machine={box.machine} />
+                    {box.reach && <TerminalLink machine={box.machine} />}
                     <SessionsLink machine={box.machine} />
                 </div>
             )}

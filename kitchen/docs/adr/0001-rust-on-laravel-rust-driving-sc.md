@@ -50,12 +50,18 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
    and secret given at deploy stay as an override for an App registered by
    hand.
 
-9. **One access rule.** Added 2026-12-05. The launcher always reaches their
-   own Box, also after they lose read access to its repository. Everyone else
-   needs read access to the repository on GitHub, asked live with their own
+9. **One access rule, two questions.** Added 2026-12-05, narrowed the same
+   day by the owner's decision on #296. The launcher always sees and reaches
+   their own Box, also after they lose read access to its repository. To see
+   a Box (the lists, its jobs and log, its sessions and archive pages,
+   redacted) everyone else needs read access to the repository on GitHub. To
+   reach a Box (the web terminal and a new pairing link, which are a shell on
+   it) everyone else needs write access: GitHub's `permissions.push`, which
+   `maintain` and `admin` imply. Both are asked live with the person's own
    token. An error from GitHub is never an allow: a single Box's page fails,
    and a list leaves the row out and says so. Every page, list, terminal and
-   archive asks the same function.
+   archive asks the same function, which answers with one level: launcher,
+   writer, reader or none. Stop and delete stay the launcher's.
 10. **Redaction covers what is shown and what leaves, not the archive.** Added
     2026-12-05. Token shapes, private addresses and stored secret values are
     removed from what pages show of a session and from what goes to the summary
@@ -95,8 +101,12 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
 - A person who launches from the web needs no Sandcastle account. A person who
   launches with `sc connect <target>` does, because the command ends in an
   ordinary connect.
-- Known and accepted, added 2026-12-05: everyone who can read a repository can
-  open a terminal on another person's Box for it, and so can read what the Box
-  holds, the launcher's GitHub token and the repository's secrets included.
-  That is the sharing model the Kitchen takes over from kitchen-setup
-  (decision 9). Narrowing it is tracked in #296.
+- Known and accepted, added 2026-12-05 and narrowed by the decision on #296:
+  everyone who can write to a repository can open a terminal on another
+  person's Box for it, and so can read what the Box holds, the launcher's
+  GitHub token and the repository's secrets included. A person who can only
+  read the repository cannot. So repository admins set the secret values, and
+  everyone with write access can read them; and a person with write access can
+  act on GitHub as a launcher whose rights are higher than their own.
+  kitchen-setup shared a Box with every reader; the Kitchen shares it with
+  writers (decision 9). What stays open is tracked in #296.

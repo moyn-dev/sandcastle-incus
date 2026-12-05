@@ -15,6 +15,8 @@ export interface ListedBox {
     /** The launcher's login. */
     launcher: string | null;
     mine: boolean;
+    /** Whether the person reaches the Box: its launcher, or someone who can write to its repository. */
+    reach: boolean;
     /** What Sandcastle says: `running`, `stopped`, `absent` when it lists no such Machine, or `unknown`. */
     state: 'running' | 'stopped' | 'absent' | 'unknown';
     launched_at: string;

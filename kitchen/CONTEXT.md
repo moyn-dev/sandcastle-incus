@@ -20,8 +20,12 @@ _Avoid_: kitchen-setup (the predecessor's name), "the service".
 A Machine launched by the Kitchen for one Launch Target, in a Launch Project. It
 holds a checkout of the repository on the right branch, the repository's tools,
 the agent tools, and the launcher's GitHub access. A Box belongs to the person
-who launched it, the **launcher**; everyone who can read the repository on GitHub
-can see and reach it.
+who launched it, the **launcher**. Everyone who can read the repository on GitHub
+can **see** it: its row in the lists, its jobs and launch log, its agent sessions
+with the secrets removed. To **reach** a Box is to get a shell on it, through the
+web terminal or a new pairing link. The launcher reaches their Box, and so does
+everyone who can write to the repository on GitHub. A person who can only read
+the repository does not.
 
 A Machine created with `sc create` is not a Box, even inside a Launch Project.
 
@@ -54,6 +58,9 @@ A named value a repository's Boxes need, such as an API key. The repository
 declares the names it asks for; a person with admin rights on the repository
 enters the values in the Kitchen, which keeps them and hands them to that
 repository's Boxes at Launch. A required secret with no value stops the Launch.
+The values are on the Box, so everyone who reaches a Box of the repository can
+read them: admins set them, and everyone who can write to the repository can
+read them.
 
 ## Kitchen admin
 
@@ -81,11 +88,15 @@ time. Readable by everyone who can read the repository.
 
 ## Launcher access
 
-Who may launch and who may see a Box is decided by GitHub, not by Sandcastle's
-allowlist: a person must be an active member of the Launch Project's GitHub
-organization, and must be able to read the repository. A launcher does not need
-to be a Sandcastle user. One who is, and is a member of the Shared Tenant, also
-reaches the Box with their own SSH key.
+Who may launch, who may see a Box and who may reach it is decided by GitHub, not
+by Sandcastle's allowlist: a person must be an active member of the Launch
+Project's GitHub organization, and must be able to read the repository. Reaching
+another person's Box takes write access to the repository. A Box holds its
+launcher's GitHub access and the repository's secrets, and a shell on it reads
+both, so a person with write access who opens another person's Box can read
+that launcher's GitHub token. A launcher does not need to be a Sandcastle user.
+One who is, and is a member of the Shared Tenant, also reaches the Box with
+their own SSH key.
 
 ## Box hostname
 

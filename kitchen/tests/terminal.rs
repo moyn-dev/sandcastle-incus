@@ -92,14 +92,20 @@ fn kitchen() -> Application {
         .create()
 }
 
-async fn sign_in(app: &Application, login: &str, read: &str) -> TestResponse {
+/// Signs `login` in with `access` (`read`, `write` or `admin`) to `repository`.
+async fn sign_in_with(app: &Application, login: &str, access: &str, repository: &str) -> TestResponse {
     let signed_in = app
         .post("/auth/simulate")
-        .form([("token", SIMULATE_TOKEN), ("login", login), ("read", read)])
+        .form([("token", SIMULATE_TOKEN), ("login", login), (access, repository)])
         .await;
     signed_in.assert_redirect();
 
     signed_in
+}
+
+/// Someone who can read `read` and write to nothing.
+async fn sign_in(app: &Application, login: &str, read: &str) -> TestResponse {
+    sign_in_with(app, login, "read", read).await
 }
 
 async fn sign_in_as_bob(app: &Application) -> TestResponse {
@@ -253,10 +259,12 @@ async fn gone_within(pid: u32, limit: Duration) {
 }
 
 #[laravel::test(app = kitchen)]
-async fn a_reader_of_the_repository_gets_the_terminal_page_of_a_running_box(app: Application) -> laravel::Result<()> {
+async fn a_person_who_can_write_to_the_repository_gets_the_terminal_page_of_a_running_box(
+    app: Application,
+) -> laravel::Result<()> {
     let bob = sign_in_as_bob(&app).await;
     bobs_box().await?;
-    let carol = sign_in(&app, "carol", "moyn-dev/kitchen").await;
+    let carol = sign_in_with(&app, "carol", "write", "moyn-dev/kitchen").await;
 
     app.get(format!("/boxes/{BOX}/terminal"))
         .with_cookies_from(&carol)
@@ -328,6 +336,37 @@ async fn the_launcher_reaches_the_terminal_of_their_box_without_read_access_and_
         .assert_not_found();
     let refused = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &cookies_of(&dave)).await);
     assert_eq!(refused, (404, "No such Box.\n".to_owned()));
+
+    Ok(())
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_person_who_only_reads_the_repository_gets_no_terminal_and_those_who_write_do(
+    app: Application,
+) -> laravel::Result<()> {
+    sign_in_as_bob(&app).await;
+    bobs_box().await?;
+    let erin = sign_in(&app, "erin", "moyn-dev/kitchen").await;
+    let kitchen = serve(&app).await;
+
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&erin)
+        .await
+        .assert_not_found();
+    let refused = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &cookies_of(&erin)).await);
+    assert_eq!(refused, (404, "No such Box.\n".to_owned()));
+    assert_eq!(shells_started(), 0);
+
+    for (login, access) in [("carol", "write"), ("frank", "admin")] {
+        let person = sign_in_with(&app, login, access, "moyn-dev/kitchen").await;
+        app.get(format!("/boxes/{BOX}/terminal"))
+            .with_cookies_from(&person)
+            .await
+            .assert_ok();
+        let mut socket = kitchen.open(&cookies_of(&person)).await;
+        until(&mut socket, &mut String::new(), "pid ").await;
+    }
+    assert_eq!(shells_started(), 2);
 
     Ok(())
 }

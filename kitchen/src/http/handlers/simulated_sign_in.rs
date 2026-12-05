@@ -9,17 +9,20 @@ use crate::http::handlers::{cli_approval, github_sign_in};
 use crate::models::User;
 
 /// Who to sign in as, and what simulated GitHub says about them. Lists are comma-separated:
-/// `read` and `admin` hold `owner/name`, `issues`, `pulls`, `forks`, `closed` and `merged` hold
+/// `read`, `write` and `admin` hold `owner/name`, `issues`, `pulls`, `forks`, `closed` and `merged` hold
 /// `owner/name#number`. A fork is a pull request whose head branch is in another repository.
 /// `kitchen_setup` is the text of the `kitchen-setup.toml` every repository the person can read
 /// has.
 /// `closed` and `merged` say where an issue or pull request stands; the rest are open.
+/// `read` is read-only: the person may push only to what `write` or `admin` names. The highest of
+/// the three counts for a repository.
 #[laravel::input]
 pub struct SimulatedSignIn {
     token: String,
     login: String,
     member: Option<bool>,
     read: Option<String>,
+    write: Option<String>,
     admin: Option<String>,
     issues: Option<String>,
     pulls: Option<String>,
@@ -73,6 +76,7 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
     };
     for (list, access) in [
         (&input.read, RepositoryAccess::Read),
+        (&input.write, RepositoryAccess::Write),
         (&input.admin, RepositoryAccess::Admin),
     ] {
         for name in items(list) {

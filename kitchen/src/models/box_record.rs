@@ -98,17 +98,32 @@ pub struct BoxPolicy;
 
 #[policy]
 impl BoxPolicy {
-    /// Seeing a Box and reaching it, its terminal and sessions included: its launcher always,
-    /// anyone else with read access to its repository, asked now. A Box the person may not see
-    /// looks like no Box.
+    /// Seeing a Box, its sessions included: its launcher always, anyone else with read access to
+    /// its repository, asked now. A Box the person may not see looks like no Box.
     pub async fn view(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<Access> {
-        let repository = record.repository()?;
-        let access = boxes::decide(user, record.user_id, github::can_read(token, &repository)).await?;
+        Ok(allow_or_no_box(Self::access(user, record, token).await?.can_see()))
+    }
 
-        Ok(if access.can_see() {
-            Access::allow()
-        } else {
-            Access::deny_as_not_found()
-        })
+    /// Reaching a Box, which is a shell on it: its launcher always, anyone else with write
+    /// access to its repository, asked now. To a person who only sees the Box, this way into it
+    /// looks like no Box.
+    pub async fn reach(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<Access> {
+        Ok(allow_or_no_box(Self::access(user, record, token).await?.can_reach()))
+    }
+}
+
+impl BoxPolicy {
+    async fn access(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<boxes::Access> {
+        let repository = record.repository()?;
+
+        boxes::decide(user, record.user_id, github::repository_access(token, &repository)).await
+    }
+}
+
+fn allow_or_no_box(allowed: bool) -> Access {
+    if allowed {
+        Access::allow()
+    } else {
+        Access::deny_as_not_found()
     }
 }

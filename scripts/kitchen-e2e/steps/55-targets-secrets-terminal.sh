@@ -171,6 +171,24 @@ terminal_page() {
   same "$out" $'Boxes/Terminal\nBoxes/Sessions\n404' "the launcher without read access, and another person without it"
 }
 
+# #296: read access shows a Box, write access reaches it.
+reach_of() { echo "page $1 '/boxes?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$BOX\") | .reach]'"; }
+terminal_read_only() {
+  terminal_signin
+  browser "signin reader e2e-reader -d read=$GITHUB_ORG/kitchen; signin writer e2e-writer -d write=$GITHUB_ORG/kitchen" >/dev/null
+  local before
+  before="$(opened_lines)"
+  rc_of browser "code reader /boxes/$BOX/terminal; code reader /boxes/$BOX/pairing; code reader /boxes/$BOX/pairing -X POST -H 'Sec-Fetch-Site: same-origin'; page reader /boxes/$BOX/sessions | jq -r .component; $(reach_of reader)"
+  same "$out" $'404\n404\n404\nBoxes/Sessions\n[false]' "read access: the terminal, the pairing page, a new pairing link, the sessions, the row"
+  rc_of socket -b reader -H "'Origin: $K'"
+  same "$out" 404 "the socket with read access"
+  same "$(opened_lines)" "$before" "terminals opened during the refusals"
+  rc_of browser "page writer /boxes/$BOX/terminal | jq -r .component; $(reach_of writer)"
+  same "$out" $'Boxes/Terminal\n[true]' "write access: the terminal page, the row"
+  rc_of probe -cookies writer -run hostname -expect "$BOX"
+  same "$rc" 0 "a shell on the Box with write access"
+}
+
 terminal_shell() {
   terminal_signin
   rc_of probe -cookies jar
@@ -275,3 +293,4 @@ step terminal-d "a stopped Box: 409, then a shell again after sc start" terminal
 step terminal-e "the browser leaves: the shell and sc connect end" terminal_leaves
 step terminal-f "a restart of kitchen-web ends terminals cleanly" terminal_restart
 step terminal-g "a socket quiet for 70 seconds stays open" terminal_quiet
+step terminal-h "read access sees a Box and does not reach it; write access does" terminal_read_only

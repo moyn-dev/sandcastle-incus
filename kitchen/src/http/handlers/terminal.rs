@@ -8,8 +8,8 @@ use crate::actions::sc::{self, MachineState};
 use crate::http::handlers::launch::target_props;
 use crate::models::{BoxPolicy, BoxRecord, User};
 
-/// The terminal page of a Box: a shell in the browser, for anyone who can read the Box's
-/// repository. The page opens `terminal_socket`; a Box that is not running gets the reason.
+/// The terminal page of a Box: a shell in the browser, for the Box's launcher and anyone who can
+/// write to the Box's repository. The page opens `terminal_socket`; a Box that is not running gets the reason.
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -19,7 +19,7 @@ pub async fn show(
         .await?
         .or_abort(404)?;
     let token = github::token(&session, &user)?;
-    user.authorize(BoxPolicy::view, (&record, &token)).await?;
+    user.authorize(BoxPolicy::reach, (&record, &token)).await?;
 
     let state = match sc::machines().await {
         Ok(machines) => match machines.iter().find(|listed| listed.name == record.machine) {

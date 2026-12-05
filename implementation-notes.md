@@ -8481,3 +8481,32 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   the name from before it were left by an earlier Box; `keep_for` removes them, because no archive waits for
   them. The Launch Target's Box name is reused by design, so the name alone cannot say whose a row is.
 
+
+## 2026-12-05: Reaching a Box takes write access to its repository (#296, the owner's decision)
+
+- **The decision.** The owner chose option 2 of #296. A shell on a Box, which is the web terminal with its
+  socket and a new pairing link, is for the launcher and for everyone who can write to the repository on GitHub
+  (`permissions.push`; `maintain` and `admin` imply it), asked live with the person's own token. A person who
+  can only read the repository gets a `404` on those four routes, as a stranger does, and the Box list shows
+  them no Terminal link and no pairing button. Seeing a Box did not change: the lists, the jobs and launch log,
+  the sessions pages and the archive pages are for everyone who can read the repository.
+- **One function, one level.** `actions::boxes::decide` now takes GitHub's one answer about the repository
+  (`RepositoryAccess`: none, read, write, admin) and returns `Access::{Launcher, Writer, Reader, None}`. A
+  handler asks `can_see()` or `can_reach()`. Alternatives: a second function `decide_reach` beside `decide`
+  (two rules that can drift), and a `can_write` check in each of the four handlers (the scatter the brief ruled
+  out). One level from one GitHub call also means the write question costs no further request.
+- **Simulated sign-in.** `write=` joins `read=` and `admin=`. `read` stays what it was, which is now
+  read-only, so every existing test and e2e step about seeing a Box holds as written. The highest of the three
+  counts for a repository.
+- **No cache for the write answer.** The sessions pages keep GitHub's allow for 60 seconds in the reader's
+  session, because they poll. That key answers "may see" and nothing else. The terminal page, the socket and
+  the pairing routes ask GitHub each time.
+- **What stays open, and the docs now say so.** A person with write access who opens another person's Box can
+  read the launcher's GitHub token and the repository's secret values on it. So the secrets page and the docs
+  no longer say that only repository admins see the values: admins set them, and everyone who can write to the
+  repository can read them from a Box. The second half of option 2 as the issue words it ("repository secrets
+  only reach Boxes whose every reader may see them") holds in this sense: every person who reaches a Box can
+  write to the repository. A launcher with admin rights still shares their token with writers. #296 stays open
+  for the owner.
+- **Not changed.** `sc connect <path>` and the herdr link stay in the row of a Box a person only sees. They are
+  not ways in by themselves: Sandcastle decides who connects, by Tenant Access and SSH key, not the Kitchen.

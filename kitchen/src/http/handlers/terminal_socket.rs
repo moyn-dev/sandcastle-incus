@@ -3,7 +3,7 @@
 //! This is the one module that steps outside the framework (ADR-0001, decision 3): the
 //! framework has no WebSocket and no pty, so the upgrade is axum's and the pty is run here.
 //! Everything before the upgrade is the framework's: the session guard says who asks, and
-//! `BoxPolicy::view` says whether they may. A refusal is plain HTTP and starts nothing.
+//! `BoxPolicy::reach` says whether they may. A refusal is plain HTTP and starts nothing.
 //! No terminal content is logged.
 
 use std::os::unix::process::ExitStatusExt;
@@ -73,7 +73,7 @@ pub async fn show(
     let Some(record) = BoxRecord::first_where(BoxRecord::machine.eq(&machine)).await? else {
         return Ok(refuse(StatusCode::NOT_FOUND, "No such Box.\n"));
     };
-    if !user.can(BoxPolicy::view, (&record, &token)).await? {
+    if !user.can(BoxPolicy::reach, (&record, &token)).await? {
         return Ok(refuse(StatusCode::NOT_FOUND, "No such Box.\n"));
     }
     let Ok(upgrade) = upgrade else {

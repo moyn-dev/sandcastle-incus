@@ -152,9 +152,9 @@ async fn admin_of(
     let token = github::token(session, user)?;
     match github::repository_access(&token, &repository).await? {
         RepositoryAccess::Admin => Ok((repository, token)),
-        RepositoryAccess::Read => Err(laravel::abort_with(
+        RepositoryAccess::Write | RepositoryAccess::Read => Err(laravel::abort_with(
             403,
-            format!("Only an admin of {repository} on GitHub may see or change its secrets."),
+            format!("Only an admin of {repository} on GitHub may set its secrets."),
         )),
         RepositoryAccess::None => Err(laravel::abort(404)),
     }
