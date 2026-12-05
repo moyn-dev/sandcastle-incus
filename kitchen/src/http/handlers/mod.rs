@@ -9,6 +9,7 @@ pub mod box_sessions;
 pub mod box_stops;
 pub mod boxes;
 pub mod cleanup;
+pub mod cleanup_box_runs;
 pub mod cleanup_mode;
 pub mod cleanup_runs;
 pub mod cli_approval;

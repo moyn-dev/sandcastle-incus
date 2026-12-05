@@ -317,6 +317,7 @@ async fn the_rules_decide_each_box_from_its_facts_as_time_passes(app: Applicatio
         work: None,
         target: Target::Unknown,
         is_pull_request: false,
+        gave_up: None,
     };
     let stopped = |work: Option<Work>, target: Target, is_pull_request: bool| Facts {
         running: false,
@@ -324,6 +325,7 @@ async fn the_rules_decide_each_box_from_its_facts_as_time_passes(app: Applicatio
         work: work.map(|work| (work, start)),
         target,
         is_pull_request,
+        gave_up: None,
     };
     let unknown = || Used::Unknown("the Box did not answer".to_owned());
     use Action::{Delete, Stop};
@@ -1389,6 +1391,142 @@ async fn a_stored_mode_that_is_no_mode_is_off(app: Application) -> laravel::Resu
     assert_eq!(cleanup::mode().await?, CleanupMode::Off);
     cleanup::start_when_due().await?;
     processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// The scheduler's next run, a day and an hour after the last.
+async fn scheduled_run(app: &Application) -> laravel::Result<CleanupRun> {
+    app.travel(25.hours());
+    let before = last_run().await?.id;
+    cleanup::start_when_due().await?;
+    let run = last_run().await?;
+    assert_ne!(run.id, before, "the scheduler started no run");
+
+    Ok(run)
+}
+
+async fn outlook_of_the_box(app: &Application) -> TestResponse {
+    let alice = alice(app).await;
+    app.get("/cleanup").with_cookies_from(&alice).await
+}
+
+const NEEDS_A_PERSON: &str = "needs a person: activity could not be read (the Box did not answer)";
+
+#[laravel::test(app = acting_app)]
+async fn after_three_failed_readings_in_a_row_cleanup_stops_asking_until_an_admin_says_so(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 31 * DAY).await?;
+    let project = Project::with("stopped", "Work: clean\n", None);
+    let processes = sc(&project);
+
+    run_now(&app).await?;
+    assert_eq!(ran(&processes, "sc start"), 1);
+    outlook_of_the_box(&app)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.action", "delete")
+        .equals("boxes.0.needs_person", false)
+        .etc();
+    scheduled_run(&app).await?;
+    scheduled_run(&app).await?;
+    assert_eq!(ran(&processes, "sc start"), 3);
+    assert_eq!(ran(&processes, "sc stop"), 3);
+
+    let fourth = scheduled_run(&app).await?;
+
+    assert_eq!(fourth.summary.as_deref(), Some("1 Box: nothing to do."));
+    assert_eq!(ran(&processes, "sc start"), 3, "the fourth run started the Box");
+    assert_eq!(ran(&processes, "sc delete"), 0);
+    assert_eq!(project.state(BOX), Some("stopped"));
+    app.assert_database_count("boxes", 1).await;
+    outlook_of_the_box(&app)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.machine", BOX)
+        .equals("boxes.0.action", "keep")
+        .equals("boxes.0.why", NEEDS_A_PERSON)
+        .equals("boxes.0.needs_person", true)
+        .etc();
+
+    let bob = sign_in(&app, "bob", &[("read", "moyn-dev/kitchen")]).await;
+    app.post(format!("/cleanup/boxes/{BOX}/runs"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_forbidden();
+    assert_eq!(ran(&processes, "sc start"), 3);
+
+    let alice = alice(&app).await;
+    app.post(format!("/cleanup/boxes/{BOX}/runs"))
+        .with_cookies_from(&alice)
+        .await
+        .assert_redirect_to("/cleanup");
+
+    assert_eq!(ran(&processes, "sc start"), 4, "the admin's run asked the Box again");
+    assert_eq!(project.state(BOX), Some("stopped"));
+    outlook_of_the_box(&app)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.action", "delete")
+        .equals("boxes.0.needs_person", false)
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = acting_app)]
+async fn a_launch_or_a_reading_that_works_starts_the_count_of_failed_readings_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 31 * DAY).await?;
+    let project = Project::with("stopped", "Work: clean\n", None);
+    let processes = sc(&project);
+
+    run_now(&app).await?;
+    scheduled_run(&app).await?;
+    assert_eq!(ran(&processes, "sc start"), 2);
+    // The Box answers once: someone used it after its stop, so its wait starts again.
+    project.change(BOX, |machine| machine.activity = t3_thread("idle", 0));
+    scheduled_run(&app).await?;
+    assert_eq!(ran(&processes, "sc start"), 3);
+    app.assert_database_count("boxes", 1).await;
+
+    project.change(BOX, |machine| machine.activity = None);
+    app.travel((31 * DAY).hours());
+    cleanup::start_when_due().await?;
+    scheduled_run(&app).await?;
+    scheduled_run(&app).await?;
+    assert_eq!(
+        ran(&processes, "sc start"),
+        6,
+        "two failed readings before the one that worked do not count"
+    );
+    scheduled_run(&app).await?;
+    assert_eq!(ran(&processes, "sc start"), 6);
+    outlook_of_the_box(&app)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.why", NEEDS_A_PERSON)
+        .etc();
+
+    // Bob launches the Box again and stops it with its work pushed.
+    update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
+        launched_at: laravel::now(),
+    })
+    .await?;
+    app.travel(1.hours());
+    stopped_with(&record, Work::Clean, 0).await?;
+    app.travel((31 * DAY).hours());
+    cleanup::start_when_due().await?;
+
+    assert_eq!(ran(&processes, "sc start"), 7, "a launch starts the count again");
 
     Ok(())
 }

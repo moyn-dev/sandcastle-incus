@@ -259,16 +259,25 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
     answers(&name).await?;
     if asked_by == AskedBy::Cleanup {
         match used_since_stop(&record, &name).await? {
-            SinceStop::Unused => {}
+            SinceStop::Unused => cleanup::forget_failed_readings(name.as_str()).await?,
             SinceStop::Used => {
+                cleanup::forget_failed_readings(name.as_str()).await?;
                 log.say("someone used the Box after it was stopped; its wait starts again")
                     .await?;
                 stop::check_work(&name).await?;
                 return stop("Someone used the Box after it was stopped, so Cleanup did not delete it. It stays.");
             }
-            // The wait is left as it is, so the next run asks the Box again.
+            // The wait is left as it is, so the next run asks the Box again, up to the limit.
             SinceStop::Unreadable(why) => {
                 log.say(format!("its activity could not be read: {why}")).await?;
+                if cleanup::could_not_read(&record, &why).await? >= cleanup::UNREADABLE_LIMIT {
+                    log.say("Cleanup stops asking this Box by itself; its page lists it as needing a person")
+                        .await?;
+                    return stop(format!(
+                        "The Box's activity could not be read {} times in a row, so Cleanup did not delete it and stops asking. It stays until a Kitchen admin has Cleanup ask again.",
+                        cleanup::UNREADABLE_LIMIT
+                    ));
+                }
                 return stop(
                     "The Box's activity could not be read, so Cleanup did not delete it. It stays; the next run asks again.",
                 );

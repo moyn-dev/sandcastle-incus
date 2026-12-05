@@ -42,4 +42,6 @@ export interface CleanupOutlook {
     is_due: boolean;
     why: string;
     note: string | null;
+    /** Cleanup gave up reading the Box and stopped asking. A Kitchen admin has it ask again. */
+    needs_person: boolean;
 }

@@ -173,6 +173,9 @@ async fn observe(record: &BoxRecord, running: bool, token: Option<&Token>) -> la
         previous.as_ref().and_then(|watch| watch.seen_running_at)
     };
     let target_state = target_state(record, token).await;
+    if matches!(activity, Activity::Working | Activity::Idle) && running {
+        super::forget_failed_readings(&record.machine).await?;
+    }
 
     match previous {
         Some(mut watch) => {
@@ -198,6 +201,7 @@ async fn observe(record: &BoxRecord, running: bool, token: Option<&Token>) -> la
                 note: note,
                 seen_running_at: seen_running_at,
                 target_state: target_state,
+                unreadable_count: 0_u32,
                 observed_at: now,
             })
             .await

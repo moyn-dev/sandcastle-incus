@@ -16,11 +16,11 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::{crypt, db};
 
-pub use self::decide::{Action, Facts, Outlook, Rules, Target, Used, decide, when};
+pub use self::decide::{Action, Facts, Outlook, Rules, Target, UNREADABLE_LIMIT, Used, decide, when};
 pub use self::run::run;
 use crate::config::cleanup::Cleanup;
 use crate::jobs::RunCleanup;
-use crate::models::{CleanupMode, CleanupRun, RunState, Setting, User};
+use crate::models::{BoxRecord, BoxWatch, CleanupMode, CleanupRun, RunState, Setting, User};
 
 const MODE_SETTING: &str = "cleanup";
 
@@ -221,6 +221,40 @@ async fn give_up_lost() -> laravel::Result<()> {
         state: RunState::Failed,
         summary: "The Kitchen lost track of this run.",
         ended_at: laravel::now(),
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// Cleanup's delete started the Box and could not read its activity. Answers how often in a row
+/// that has happened now, counted since the Box's last Launch.
+pub async fn could_not_read(record: &BoxRecord, why: &str) -> laravel::Result<u32> {
+    let Some(mut watch) = BoxWatch::first_where(BoxWatch::machine.eq(&record.machine)).await? else {
+        return Ok(0);
+    };
+    let before = match watch.unreadable_at {
+        Some(at) if at >= record.launched_at => watch.unreadable_count,
+        _ => 0,
+    };
+    let count = before + 1;
+    update!(watch {
+        unreadable_count: count,
+        unreadable_why: Some(why.to_owned()),
+        unreadable_at: Some(Timestamp::from(laravel::now())),
+    })
+    .await?;
+
+    Ok(count)
+}
+
+/// The Box's activity was read, or a Kitchen admin has Cleanup ask it again: the failed readings
+/// before do not count any more.
+pub async fn forget_failed_readings(machine: &str) -> laravel::Result<()> {
+    update!(BoxWatch::query().filter(BoxWatch::machine.eq(machine) & BoxWatch::unreadable_count.gt(0_u32)) {
+        unreadable_count: 0_u32,
+        unreadable_why: None::<String>,
+        unreadable_at: None::<Timestamp>,
     })
     .await?;
 

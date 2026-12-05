@@ -186,7 +186,8 @@ async fn outlooks(rules: &Rules, readable: &mut Readable<'_>) -> laravel::Result
         }
         let running = machine.state == MachineState::Running;
         let watch = watches.iter().find(|watch| watch.machine == record.machine);
-        let outlook = decide(&Facts::of(record, watch, running), rules);
+        let facts = Facts::of(record, watch, running);
+        let outlook = decide(&facts, rules);
         let (action, due) = match &outlook {
             Outlook::Keep { .. } => ("keep", None),
             Outlook::Stop { due, .. } => ("stop", Some(*due)),
@@ -200,6 +201,7 @@ async fn outlooks(rules: &Rules, readable: &mut Readable<'_>) -> laravel::Result
             "due": due.map(cleanup::when),
             "is_due": outlook.due(now).is_some(),
             "why": outlook.why(),
+            "needs_person": facts.gave_up.is_some() && action == "keep",
             "note": watch.and_then(|watch| watch.note.clone()),
         }));
     }

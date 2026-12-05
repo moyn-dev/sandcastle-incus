@@ -56,6 +56,12 @@ pub struct BoxWatch {
     pub seen_running_at: Option<Timestamp>,
     /// The issue's or pull request's state, when the run that read this could learn it.
     pub target_state: Option<TargetState>,
+    /// How often in a row Cleanup's delete started the Box and could not read its activity.
+    pub unreadable_count: u32,
+    /// Why the last of those readings failed.
+    pub unreadable_why: Option<String>,
+    /// When it failed. A count from before the Box's last Launch is no count.
+    pub unreadable_at: Option<Timestamp>,
     pub observed_at: Timestamp,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

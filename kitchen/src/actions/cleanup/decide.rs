@@ -31,7 +31,14 @@ pub struct Facts {
     pub work: Option<(Work, Timestamp)>,
     pub target: Target,
     pub is_pull_request: bool,
+    /// Set once Cleanup's delete could not read the Box [`UNREADABLE_LIMIT`] times in a row since
+    /// its last Launch: why the last reading failed.
+    pub gave_up: Option<String>,
 }
+
+/// After this many failed readings in a row Cleanup stops asking a Box by itself. Each one
+/// starts and stops the Box, and a Box that never answers would get that on every run for good.
+pub const UNREADABLE_LIMIT: u32 = 3;
 
 /// What is known of the Box's issue or pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +99,8 @@ pub fn when(at: Timestamp) -> String {
 
 /// A running Box is stopped once nobody used it for `rules.idle`. A stopped Box is deleted once
 /// it has been stopped for `rules.stopped`, or `rules.closed` when its issue or pull request is
-/// known to be closed, and only when the stop found all its work pushed. Everything else is kept.
+/// known to be closed, and only when the stop found all its work pushed. Everything else is kept,
+/// and so is a Box whose activity Cleanup's delete gave up reading: that one needs a person.
 pub fn decide(facts: &Facts, rules: &Rules) -> Outlook {
     let keep = |why: &str| Outlook::Keep { why: why.to_owned() };
 
@@ -112,6 +120,9 @@ pub fn decide(facts: &Facts, rules: &Rules) -> Outlook {
         None => keep("nobody looked for work that was not pushed when it stopped"),
         Some((Work::NotPushed, _)) => keep("it holds work that was not pushed"),
         Some((Work::Clean, stopped_at)) => {
+            if let Some(why) = &facts.gave_up {
+                return keep(&format!("needs a person: activity could not be read ({why})"));
+            }
             let closed = match facts.target {
                 Target::Known(state) if state.is_closed() => Some(state),
                 _ => None,
@@ -175,6 +186,17 @@ impl Facts {
                 (Some(_), None) => Target::Unknown,
             },
             is_pull_request: record.kind == "pull",
+            gave_up: watch
+                .filter(|watch| {
+                    watch.unreadable_count >= UNREADABLE_LIMIT
+                        && watch.unreadable_at.is_some_and(|at| at >= record.launched_at)
+                })
+                .map(|watch| {
+                    watch
+                        .unreadable_why
+                        .clone()
+                        .unwrap_or_else(|| "the Box did not say".to_owned())
+                }),
         }
     }
 }

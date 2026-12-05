@@ -134,7 +134,8 @@ export default function Show({
                 </li>
                 <li>
                     <strong>A Box that cannot be read is kept.</strong> When the Kitchen cannot tell whether a Box is
-                    used, it leaves it alone.
+                    used, it leaves it alone. After three readings in a row that failed it stops asking the Box and
+                    lists it below as needing a person.
                 </li>
             </ul>
 
@@ -210,6 +211,24 @@ export default function Show({
                                                 {box.why}
                                                 {box.note && `. ${box.note}`}
                                             </small>
+                                            {box.needs_person && can_administer && (
+                                                <>
+                                                    <br />
+                                                    <button
+                                                        type="button"
+                                                        disabled={running}
+                                                        onClick={() =>
+                                                            router.post(
+                                                                `/cleanup/boxes/${box.machine}/runs`,
+                                                                {},
+                                                                { preserveScroll: true },
+                                                            )
+                                                        }
+                                                    >
+                                                        Run it now for this Box
+                                                    </button>
+                                                </>
+                                            )}
                                         </td>
                                     </tr>
                                 ))}
