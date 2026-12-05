@@ -21,8 +21,8 @@ ct_setup() {
   same "$out" 200 "the Kitchen from the client, by its URL"
 }
 
-# ct_start <name> <sc arguments>: run sc on the client in the background, its output in ct-<name>.{out,err,rc}. An sc a failed step left waiting is ended first, so it cannot write into this one's files.
-ct_start() { client "pkill -x sc; rm -f ct-$1.*; setsid sh -c 'sc $2 >ct-$1.out 2>ct-$1.err; echo \$? >ct-$1.rc' </dev/null >/dev/null 2>&1 &"; }
+# ct_start <name> <sc arguments>: run sc on the client in the background, its output in ct-<name>.{out,err,rc}. An sc a failed step left waiting is ended first, and its shell given time to write its exit code, so that code is removed with the old files.
+ct_start() { client "pkill -x sc && sleep 2; rm -f ct-$1.*; setsid sh -c 'sc $2 >ct-$1.out 2>ct-$1.err; echo \$? >ct-$1.rc' </dev/null >/dev/null 2>&1 &"; }
 # ct_approve <name>: alice types the code sc shows into the Kitchen's page.
 ct_approve() {
   local code="" n=0
@@ -114,16 +114,19 @@ ct_restart() {
   same "$out" "wal 1" "the journal mode of the Kitchen's database, and a -wal file beside it"
   client "sc delete boxes:$CT_RESTART_BOX --yes >/dev/null 2>&1 || true"
   hasnt "$(boxes)" "$CT_RESTART_BOX " "Boxes before"
-  [ "$(client "ls $ct_token 2>/dev/null | wc -l")" = 1 ] || fail "sc is not signed in to the Kitchen: this step follows ct-e"
   local since n=0
   since="$(kitchen "date '+%F %T'" 9>/dev/null)"
   ct_start restart "c -q \"$MOCK_REPO#4\" -- \"git -C ~/widgets rev-parse --abbrev-ref HEAD\""
+  # A launch of a new Box asks for the person's GitHub access again, signed in or not: alice types the code.
+  rc_of ct_approve restart
+  matches "$out" "^200 " "typing the code as alice"
   until client "grep -q '^== 2\. ' ct-restart.err" 9>/dev/null; do
     n=$((n + 1))
     [ "$n" -lt 200 ] || fail "the launch did not reach its second phase: $(client "tail -n 5 ct-restart.err")"
     sleep 1
   done
-  rc_of kitchen "systemctl restart kitchen-web; systemctl is-active kitchen-web"
+  # A plain restart is over in less than a second and sc's poll can miss it: the server stays down for six.
+  rc_of kitchen "systemctl stop kitchen-web; sleep 6; systemctl start kitchen-web; systemctl is-active kitchen-web"
   same "$out" active "kitchen-web after the restart"
   rc_of ct_wait restart
   has "$out" "rc=0" "sc c $MOCK_REPO#4 across the restart"
