@@ -443,14 +443,13 @@ async fn finish(job: &Job, record: &BoxRecord, name: &BoxName, log: &mut JobLog)
             .await;
             let archive = match written {
                 Ok(archive) => archive,
-                // An error after the commit is the page's own, from a queue that runs it at once.
-                Err(error) => match Archive::find(id).await? {
-                    Some(archive) if archive.deleted_at.is_some() && brain::queued(&archive).await? => {
-                        brain::page_failed_where_it_was_queued(&archive, &error);
-                        archive
-                    }
-                    _ => return Err(error.into()),
-                },
+                Err(error) => {
+                    let Some(archive) = Archive::find(id).await? else {
+                        return Err(error.into());
+                    };
+                    brain::settle(&archive, error).await?;
+                    archive
+                }
             };
             log.say(format!("deleted; its sessions are in archives/{}", archive.file))
                 .await?;
@@ -460,7 +459,9 @@ async fn finish(job: &Job, record: &BoxRecord, name: &BoxName, log: &mut JobLog)
             Some(archive) => {
                 log.say(format!("deleted; its sessions are in archives/{}", archive.file))
                     .await?;
-                brain::queue(&archive, record.created_at).await?;
+                if let Err(error) = brain::queue(&archive, record.created_at).await {
+                    brain::settle(&archive, error).await?;
+                }
             }
             None => {
                 log.say("deleted before its sessions were archived; they went with its Machine")

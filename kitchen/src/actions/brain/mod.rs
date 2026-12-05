@@ -119,11 +119,10 @@ pub async fn shown(archive: &Archive) -> laravel::Result<Option<Value>> {
 ///
 /// All of it is one transaction, and the delete calls it inside the one that shows the archive
 /// as a deleted Box's. So a write that fails leaves nothing half done: no rows under the name
-/// of a Box that is gone, and no archive shown without its page queued. The delete's job fails
-/// that attempt and runs again. What becomes of the page after that is the page's own job, and
-/// never the delete's.
+/// of a Box that is gone, and no archive shown without its page's row. The job is pushed after
+/// the commit. The caller hands an error to [`settle`].
 pub async fn queue(archive: &Archive, since: Timestamp) -> laravel::Result<()> {
-    let written = db::transaction(async |_tx| {
+    db::transaction(async |_tx| {
         // Before the job is queued: it must find what the Box was given.
         given_secrets::keep_for(&archive.machine, since, archive.id).await?;
         if settings().is_some() {
@@ -139,29 +138,31 @@ pub async fn queue(archive: &Archive, since: Timestamp) -> laravel::Result<()> {
 
         Ok(())
     })
-    .await;
-    match written {
-        Err(error) if queued(archive).await? => {
-            page_failed_where_it_was_queued(archive, &error);
+    .await
+}
+
+/// What an error of the transaction around [`queue`] means for the delete. A write that failed
+/// rolled everything back: the error is returned, the delete's attempt fails and runs again.
+/// An error from after the commit is one of two. The job was never pushed: the page's row goes,
+/// so the next attempt queues it again, and the error is returned. Or the queue ran the job
+/// where it was pushed and the page itself failed: that is on its `Summary`, and never fails a
+/// delete.
+pub async fn settle(archive: &Archive, error: laravel::Error) -> laravel::Result<()> {
+    if !error.is::<db::AfterCommitError>() {
+        return Err(error);
+    }
+    let summary = Summary::first_where(Summary::archive_id.eq(archive.id)).await?;
+    match summary {
+        Some(summary) if summary.state == SummaryState::Pending && summary.tries == 0 => {
+            summary.delete().await?;
+            Err(error)
+        }
+        Some(_) => {
+            tracing::warn!(archive = archive.id, %error, "the brain page failed where it was queued");
             Ok(())
         }
-        written => written,
+        None => Err(error),
     }
-}
-
-/// Whether the archive's page has its row, which commits with everything [`queue`] writes.
-pub async fn queued(archive: &Archive) -> laravel::Result<bool> {
-    Summary::query()
-        .filter(Summary::archive_id.eq(archive.id))
-        .exists()
-        .await
-}
-
-/// A queue that runs a job where it is dispatched hands the page's own failure to whoever
-/// queued it, after the commit. It is the page's failure, recorded on its `Summary`, and no
-/// reason to fail a delete.
-pub fn page_failed_where_it_was_queued(archive: &Archive, error: &laravel::Error) {
-    tracing::warn!(archive = archive.id, %error, "the brain page failed where it was queued");
 }
 
 async fn queue_once(archive: &Archive) -> laravel::Result<()> {
@@ -177,7 +178,8 @@ async fn queue_once(archive: &Archive) -> laravel::Result<()> {
     let login = User::find(archive.user_id)
         .await?
         .map_or_else(|| "unknown".to_owned(), |user| user.login);
-    // The row and its job commit together: a row without a job would stay pending for good.
+    // The job is pushed once the row is committed. `settle` removes a row whose push failed: a
+    // row without a job would stay pending for good.
     db::transaction(async |_tx| {
         let summary = create!(Summary {
             archive_id: archive.id,

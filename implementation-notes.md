@@ -8467,9 +8467,16 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   second attempt (or a delete asked for again) finds the archive not shown and does it again. Alternatives: a
   scheduled sweep for rows without a Box (it cannot see a lost page of a Box that was given nothing), and
   retries inside `queue` (they end, and then the state is the old one).
-- **The page's own failure still never fails the delete.** With the `sync` queue, which the tests use, the job
-  runs where it is dispatched and its error comes back after the commit. `finish` and `queue` tell it apart by
-  what committed: the archive is shown and its `Summary` row is there.
+- **The page's own failure still never fails the delete.** The framework pushes a job after the commit, for every
+  queue driver, so the `Summary` row does not commit with its job as an older comment said. An error from after
+  the commit is a `db::AfterCommitError`, and `brain::settle` reads the row: pending with no try means the push
+  failed, so the row is removed and the attempt fails, and the next one queues again; otherwise the `sync` queue
+  ran the job on the spot and the page failed by itself. Found by the review of these fixes, which also found
+  that the first version took every error for the page's once a row existed.
+- **Not fixed: a Box whose `sc connect` hangs.** `delete::answers` tries 30 times with a two-minute limit each.
+  When every try hangs to its limit, the attempt's 27 minutes end first and the delete stops with "ran out of
+  time", which is not counted as a failed reading. Whether `sc connect` hangs or fails fast on a Box that is up
+  and does not answer was not observed, so nothing was changed.
 - **A Box's rows are those since its record was created.** `remember` and `keep_for` take that time. Rows under
   the name from before it were left by an earlier Box; `keep_for` removes them, because no archive waits for
   them. The Launch Target's Box name is reused by design, so the name alone cannot say whose a row is.

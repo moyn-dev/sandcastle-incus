@@ -22,6 +22,7 @@ poll() {
 # why_silent <from>: the Kitchen said the Box did not answer a read. Print what its own sc gets for that read:
 # the bytes, the exit codes on the Box, sc's exit code and its stderr.
 why_silent() {
+  local out rc
   rc_of kitchen_sc "connect -q $BOX -- 'f=$SESSION_DIR/$SESSION.jsonl; stat -c %s \"\$f\"; tail -c +$1 \"\$f\" | head -c 524289 | od -c | tail -n 3; echo \"on the Box: \${PIPESTATUS[*]}\"; tail --version | head -n 1'"
 }
 
