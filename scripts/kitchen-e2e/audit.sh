@@ -22,7 +22,7 @@ state=/run/kitchen-audit; mkdir -p $state/work; touch $state/prev
 sq=$(printf "\x27")
 now=$(date -u +%FT%TZ)
 # name,state,created: a Machine deleted and made again under its name between two ticks has a new creation time.
-list=$(incus list --project '"$KT_BOXES"' -f json 2>/dev/null | jq -r ".[] | [.name, .status, .created_at] | join(\",\")") || exit 0
+list=$(incus list --project '"$KT_BOXES"' -f json 2>/dev/null | jq -r ".[] | [.name, (.status | ascii_upcase), .created_at] | join(\",\")") || exit 0
 printf "%s\n" "$list" | grep . | sort >$state/now || true
 work_of() {
   timeout 20 incus exec --project '"$KT_BOXES"' "$1" -- bash -c "
@@ -40,7 +40,6 @@ work_of() {
 while IFS=, read -r name status created; do
   [ -n "$name" ] || continue
   old=$(grep "^$name,.*,$created\$" $state/prev | cut -d, -f2)
-  [ "$status" = Running ] && status=RUNNING; [ "$status" = Stopped ] && status=STOPPED
   if [ "$status" = RUNNING ]; then
     work=$(work_of "$name"); was=$(cat $state/work/$name 2>/dev/null || true)
     [ "$work" = unread ] && [ -n "$was" ] || echo "$work" >$state/work/$name

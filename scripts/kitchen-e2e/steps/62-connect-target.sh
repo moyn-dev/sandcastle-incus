@@ -45,7 +45,7 @@ ct_wait() { # <name> [seconds]
 ct_auth_app() {
   kitchen_mode mock
   ct_setup
-  rc_of client "curl -sS -H \"Authorization: Bearer \$(sed -n 's/^ *auth_token: *//p' ~/.config/sandcastle/config.yml | tr -d '\"' | head -n 1)\" http://$AUTH_HOST/api/tenants | jq -c '[.. | objects | select(has(\"kitchen\")) | .kitchen] | unique'"
+  rc_of client "curl -sS -H \"Authorization: Bearer \$(sed -n 's/^ *auth_token: *//p' ~/.config/sandcastle/config.yml | tr -d '\"' | head -n 1)\" http://$AUTH_HOST/api/tenants | jq -cS '[.. | objects | select(has(\"kitchen\")) | .kitchen] | unique'"
   same "$out" "[{\"member\":true,\"url\":\"$K\"}]" "the Kitchen in the Auth App's /api/tenants"
   rc_of client "sc c -q browser -- echo ok"
   same "$out" ok "a Machine's name still connects to the Machine"
