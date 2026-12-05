@@ -78,10 +78,16 @@ apt_install() {
 packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less'
 # What a box must answer to, image or not.
 commands='git curl jq make python3 mise gh claude codex node t3 msb'
-# RFC 1918, Tailscale's CGNAT range, and IPv6 unique local addresses (Tailscale's among them).
-sshd_exempt='10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7'
-# Before the base image's drop-ins: for each option sshd keeps the first value it reads.
+# sshd's penalty for a connection that closes without trying to authenticate, set to nothing. The others stay.
+sshd_set='PerSourcePenalties noauth:0'
+# Before the base image's drop-ins: sshd keeps the first value it reads for each penalty.
 sshd_conf=/etc/ssh/sshd_config.d/10-kitchen-box.conf
+# Reads sshd -T: true when it has per-source penalties and noauth is one of them.
+sshd_penalises_noauth() {
+  local line
+  line=$(grep -i '^persourcepenalties ' || true)
+  [ -n "$line" ] && ! grep -qiE '^persourcepenalties (no|.* noauth:0(\.0+)?( .*)?)$' <<<"$line"
+}
 
 tools() {
   step "packages: $packages"
@@ -111,21 +117,23 @@ tools() {
     printf '%s\n' "$want" | sudo tee "$dhcp" >/dev/null
   fi
 
-  # Every sc connect opens three connections that never authenticate, for its ssh-keyscan. OpenSSH 9.8 and later
-  # refuse an address that does that often, and the Kitchen reaches a Box only by sc connect, every few seconds
-  # (issue 298). A Box is reached from the tenant's network only, so its private ranges are exempt; the other
-  # penalties stay. sshd stops at an option it does not know, so the option is tried before it is written.
-  step "sshd: no per-source penalties for private addresses, which sc connect comes from"
+  # Every sc connect opens connections that never authenticate, for its ssh-keyscan. OpenSSH 9.8 and later count
+  # each as noauth and refuse an address that does it often, and the Kitchen reaches a Box only by sc connect,
+  # every few seconds (issue 298). Only that penalty goes. sshd stops at an option it does not know, so the
+  # option is tried before it is written; a configuration already broken is reported as that.
+  step "sshd: no penalty for connections that never authenticate, which sc connect's ssh-keyscan makes"
   local out
-  out=$(sudo sshd -T 2>/dev/null || true)
-  if grep -qixF "persourcepenaltyexemptlist $sshd_exempt" <<<"$out"; then
-    already
-  elif ! out=$(sudo sshd -t -o "PerSourcePenaltyExemptList=$sshd_exempt" 2>&1); then
-    echo "!! sshd refuses PerSourcePenaltyExemptList, so it is left as it is: $out"
+  if ! out=$(sudo sshd -t 2>&1); then
+    echo "!! sshd refuses its configuration, so it is left as it is: $out"
     skipped
+  elif ! out=$(sudo sshd -t -o "${sshd_set/ /=}" 2>&1); then
+    echo "!! sshd refuses $sshd_set, so it is left as it is: $out"
+    skipped
+  elif ! sudo sshd -T 2>/dev/null | sshd_penalises_noauth; then
+    already
   else
     sudo mkdir -p "${sshd_conf%/*}"
-    printf 'PerSourcePenaltyExemptList %s\n' "$sshd_exempt" | sudo tee "$sshd_conf" >/dev/null
+    printf '%s\n' "$sshd_set" | sudo tee "$sshd_conf" >/dev/null
     # A reload starts a new listener; the sessions it serves, this one too, keep running. A stopped sshd reads
     # the file when it starts.
     sudo systemctl try-reload-or-restart ssh
@@ -158,14 +166,13 @@ tools() {
   for c in $commands; do command -v "$c" >/dev/null || missing+=" $c"; done
   [ -z "$missing" ] || { echo "box.sh: missing on this box:$missing" >&2; exit 1; }
   (cd "$HOME" && mise ls --current --no-header)
-  # sshd's whole configuration as it reads it, so a drop-in read earlier that sets the option counts too.
+  # sshd's whole configuration as it reads it, so a drop-in read earlier that sets the penalty counts too.
   local effective
   effective=$(sudo sshd -T 2>&1) || { echo "box.sh: sshd refuses its configuration: $effective" >&2; exit 1; }
-  effective=$(grep -i '^persourcepenalt' <<<"$effective" || true)
-  if grep -qi '^persourcepenalties ' <<<"$effective"; then
-    grep -i '^persourcepenaltyexemptlist ' <<<"$effective" || true
-    grep -qixF "persourcepenaltyexemptlist $sshd_exempt" <<<"$effective" ||
-      { echo "box.sh: sshd does not exempt $sshd_exempt from its penalties" >&2; exit 1; }
+  grep -i '^persourcepenalties ' <<<"$effective" || true
+  if sshd_penalises_noauth <<<"$effective"; then
+    echo "box.sh: sshd penalises connections that never authenticate (noauth)" >&2
+    exit 1
   fi
 }
 

@@ -282,7 +282,7 @@ python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])'
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$lb/stub/$1"; chmod +x "$lb/stub/$1"; }
 # sshd: this computer's own when it has penalties (OpenSSH 9.8 or later), with a config that includes the drop-ins
 # box.sh writes under $lb/root, and a host key of the test. Else an sshd older than the option, which the test can
-# drive without one: $lb/sshd-old makes the stub that too.
+# drive without one: $lb/sshd-old makes the stub that too. $lb/sshd-line makes it an sshd whose -T prints that file.
 real_sshd=''
 mkdir -p "$lb/root/etc/ssh/sshd_config.d"
 ssh-keygen -q -t ed25519 -N '' -f "$lb/hostkey" 2>/dev/null
@@ -292,8 +292,12 @@ done
 printf 'Include %s/root/etc/ssh/sshd_config.d/*.conf\nPidFile none\n' "$lb" > "$lb/sshd_config"
 # shellcheck disable=SC2016 # the stub expands them when it runs
 printf '#!/usr/bin/env bash
+if [ -e "$HOME/sshd-line" ]; then
+  case "$*" in *-T*) cat "$HOME/sshd-line" ;; esac
+  exit 0
+fi
 if [ -e "$HOME/sshd-old" ] || [ -z "%s" ]; then
-  case "$*" in *PerSource*) echo "command-line: line 0: Bad configuration option: PerSourcePenaltyExemptList"; exit 255 ;; esac
+  case "$*" in *PerSource*) echo "command-line: line 0: Bad configuration option: PerSourcePenalties"; exit 255 ;; esac
   echo "port 22"; exit 0
 fi
 exec "%s" "$@" -f "$HOME/sshd_config" -h "$HOME/hostkey"
@@ -373,19 +377,21 @@ check "the router sends every other name to T3" "reverse_proxy 127.0.0.1:3773" c
 check "the router sends <port>.<name> to that port, 8000 to 8999 only" "$(printf '@published header_regexp published Host ^(8[0-9]{3})\\.\n\thandle @published {\n\t\treverse_proxy 127.0.0.1:{re.published.1}')" cat "$lb/.kitchen-setup/router.caddyfile"
 # shellcheck disable=SC2016 # the line as ~/.bashrc holds it
 check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
-exempt='PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7'
 dropin=$lb/root/etc/ssh/sshd_config.d/10-kitchen-box.conf
+sshd_step="-- sshd: no penalty for connections that never authenticate, which sc connect's ssh-keyscan makes"
 if [ -n "$real_sshd" ]; then
-  exact "sshd's drop-in exempts the private ranges from its penalties" "${exempt// /}" cat "$dropin"
+  # What this sshd shows by default, with only noauth set to nothing.
+  penalties=$("$real_sshd" -T -f /dev/null -h "$lb/hostkey" | grep -i '^persourcepenalties ' | sed -E 's/noauth:1(\.0+)?( |$)/noauth:0\1\2/')
+  exact "sshd's drop-in sets the noauth penalty to nothing, and no other" "PerSourcePenaltiesnoauth:0" cat "$dropin"
   check "sshd is reloaded, not restarted, so the Launch's own connection stays" "sudo systemctl try-reload-or-restart ssh" cat "$lb/calls"
-  check "the check shows the exemption in effect, as $real_sshd reads the drop-in" "$(printf -- '-- check: %s\ngh 2.106.0\n%s\n' "$(grep -o 'git curl.*msb' <<<"$first")" "$exempt")" echo "$first"
+  check "the check shows the penalties in effect, as $real_sshd reads the drop-in: noauth none, the others as they were" "$(printf -- '-- check: %s\ngh 2.106.0\n%s\n' "$(grep -o 'git curl.*msb' <<<"$first")" "$penalties")" echo "$first"
   check "this computer's sshd takes the drop-in" "rc=0" sh -c "'$real_sshd' -t -f '$lb/sshd_config' -h '$lb/hostkey'; echo rc=\$?"
 else
   skip "sshd's drop-in, checked by an sshd" "no OpenSSH 9.8 or later on this computer"
 fi
 again=$(launch https://proxy.test)
 if [ -n "$real_sshd" ]; then
-  check "a second Launch leaves sshd's drop-in alone" "$(printf -- '-- sshd: no per-source penalties for private addresses, which sc connect comes from\n   already')" echo "$again"
+  check "a second Launch leaves sshd's drop-in alone" "$(printf -- '%s\n   already' "$sshd_step")" echo "$again"
   exact "a second Launch does not reload sshd" "1" grep -c "try-reload-or-restart ssh" "$lb/calls"
 fi
 check "a second Launch keeps the thread it started" "thread #12 exists" echo "$again"
@@ -439,15 +445,31 @@ tools=$(rm "$lb/.kitchen-setup/env"; on_lb bash "$lb/.kitchen-setup/box/box.sh" 
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
 check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex node t3 msb" echo "$tools"
 if [ -n "$real_sshd" ]; then
-  # A drop-in read before box.sh's sets the option first, and sshd keeps the first value.
-  echo "PerSourcePenaltyExemptList 192.0.2.1" > "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  # A Box launched by an earlier version has the exempt list in the drop-in. The same file is written again.
+  echo "PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7" > "$dropin"
+  tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+  exact "a Box with the earlier drop-in gets this one in its place" "PerSourcePenaltiesnoauth:0" cat "$dropin"
+  exact "and its sshd is reloaded" "2" grep -c "try-reload-or-restart ssh" "$lb/calls"
+  check "and it passes the check" "rc=0" echo "$tools"
+  # A drop-in read before box.sh's sets the penalty first, and sshd keeps the first value.
+  echo "PerSourcePenalties noauth:5" > "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
   tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
   rm "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
-  check "an image whose sshd does not exempt the private ranges in effect fails the check" "$(printf 'PerSourcePenaltyExemptList 192.0.2.1\nbox.sh: sshd does not exempt %s from its penalties\nrc=1' "${exempt#* }")" echo "$tools"
+  check "an image whose sshd keeps the noauth penalty in effect fails the check" "$(printf 'box.sh: sshd penalises connections that never authenticate (noauth)\nrc=1')" echo "$tools"
+  echo "PerSourcePenalties no" > "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  rm "$dropin"
+  tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+  rm "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  check "an sshd with its penalties turned off needs no drop-in" "$(printf -- '%s\n   already' "$sshd_step")" echo "$tools"
+  exact "and gets none" "0" sh -c "ls '$dropin' 2>/dev/null | wc -l"
+  check "and passes the check" "rc=0" echo "$tools"
+  touch "$dropin"
   rm "$dropin"
   echo "PermitRootLogin" > "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
   tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
   rm "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  check "an sshd that refuses its configuration is left as it is, with that as the warning" "$(printf -- '%s\n!! sshd refuses its configuration, so it is left as it is: ' "$sshd_step")" echo "$tools"
+  exact "the warning does not blame the option" "0" grep -c "refuses PerSourcePenalties" <<<"$tools"
   check "an sshd that refuses its configuration fails the image" "box.sh: sshd refuses its configuration" echo "$tools"
   check "and the image check exits 1" "rc=1" echo "$tools"
   exact "an sshd that refuses its configuration gets no drop-in" "0" sh -c "ls '$dropin' 2>/dev/null | wc -l"
@@ -456,9 +478,23 @@ touch "$lb/sshd-old"
 rm -f "$dropin"
 old=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 rm "$lb/sshd-old"
-check "an sshd older than the option is left as it is, with a warning" "$(printf -- '!! sshd refuses PerSourcePenaltyExemptList, so it is left as it is: command-line: line 0: Bad configuration option: PerSourcePenaltyExemptList\n   skipped')" echo "$old"
+check "an sshd older than the option is left as it is, with a warning" "$(printf -- '!! sshd refuses PerSourcePenalties noauth:0, so it is left as it is: command-line: line 0: Bad configuration option: PerSourcePenalties\n   skipped')" echo "$old"
 exact "an sshd older than the option gets no drop-in" "0" sh -c "ls '$dropin' 2>/dev/null | wc -l"
 check "an sshd without penalties passes the check" "rc=0" echo "$old"
+# OpenSSH 9.8 to 10.2 print whole seconds, where later ones print 0.000000.
+line='persourcepenalties crash:90 authfail:5 noauth:%s grace-exceeded:10 refuseconnection:10 max:600 min:15 max-sources4:65536 max-sources6:65536 overflow:permissive overflow6:permissive\n'
+# shellcheck disable=SC2059 # line is the format
+printf "$line" 0 > "$lb/sshd-line"
+tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "an sshd that prints noauth:0 in whole seconds has the setting" "$(printf -- '%s\n   already' "$sshd_step")" echo "$tools"
+check "and passes the check" "rc=0" echo "$tools"
+for v in 1 10 0.5; do
+  # shellcheck disable=SC2059
+  printf "$line" "$v" > "$lb/sshd-line"
+  tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+  check "an sshd that prints noauth:$v fails the check" "$(printf 'box.sh: sshd penalises connections that never authenticate (noauth)\nrc=1')" echo "$tools"
+done
+rm "$lb/sshd-line" "$dropin"
 rm "$lb/stub/msb"
 tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "a Box without a pinned tool fails the check" "$(printf 'box.sh: missing on this box: msb\nrc=1')" echo "$tools"

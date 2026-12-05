@@ -28,7 +28,7 @@ in the Launch Project. `mise run image:box:update` moves the pins. The tasks are
 - The tools are in the login user's home on the machine the image was built on. A Box therefore must have the
   same login user, which machines of one project have. Do not create a Box with `sc create --home-share`: the
   project's shared home would hide the image's.
-- The image's sshd does not penalise the private address ranges, which `sc connect` comes from. See "sshd" below.
+- The image's sshd does not penalise connections that never authenticate, which `sc connect` makes. See "sshd" below.
 
 ## A Launch, in order
 
@@ -139,29 +139,34 @@ name: it needs an `sc login`, and the Kitchen has none. A name whose first label
 OpenSSH 9.8 and later have `PerSourcePenalties` on by default. Ubuntu 26.04 ships OpenSSH 10.2. Among the penalties,
 a source address that opens connections and closes them without trying to authenticate is refused for a while:
 `noauth` counts 1s each, and from 15s on sshd drops every connection from that address, for longer on repeats.
-Every `sc connect` runs `ssh-keyscan` first, which is three such connections (issue 298). The Kitchen reaches a
-Box only through `sc connect`, and a live transcript asks every three seconds, so after about ten connects the
-Box stopped answering the Kitchen for 16 seconds at a time.
+Every `sc connect` runs `ssh-keyscan` first, which is one such connection for each key type it asks for (issue
+298). The Kitchen reaches a Box only through `sc connect`, and a live transcript asks every three seconds, so after
+about ten connects the Box stopped answering the Kitchen for 16 seconds at a time.
 
 The step `sshd` writes `/etc/ssh/sshd_config.d/10-kitchen-box.conf`:
 
 ```
-PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7
+PerSourcePenalties noauth:0
 ```
 
-That is RFC 1918, the CGNAT range Tailscale's IPv4 addresses come from, and IPv6 unique local addresses, which hold
-Tailscale's IPv6 range. Every other penalty stays for every other address. Ubuntu's `sshd_config` includes
-`sshd_config.d/*.conf` before its own settings, and sshd keeps the first value it reads for an option, so the
-name sorts early. sshd refuses to start on an option it does not know, so the step first tries the option with
-`sshd -t -o`; an older sshd, or one whose configuration is broken, is left as it is with a `!!` warning and the
-step closes `skipped`. After writing, the step runs `systemctl try-reload-or-restart ssh`. The reload starts a new
-listener; sessions already open, the Launch's own among them, keep running. The step is `already` when
-`sshd -T` shows the exemption.
+That sets the one penalty the keyscan earns to nothing, for every address. The other penalties keep their values,
+also for the tenant's own addresses: in OpenSSH 10.2 those are `crash`, `authfail`, `grace-exceeded` and
+`refuseconnection`. Ubuntu's `sshd_config` includes `sshd_config.d/*.conf` before its own settings, and sshd
+keeps the first value it reads for each penalty, so the name sorts early. The step runs `sshd -t` first: an sshd
+whose configuration is already broken is left as it is, with `!! sshd refuses its configuration`. sshd refuses to
+start on an option it does not know, so the step then tries the option with `sshd -t -o`; an sshd older than the
+option is left as it is with `!! sshd refuses PerSourcePenalties noauth:0`. Both close `skipped`. After writing,
+the step runs `systemctl try-reload-or-restart ssh`. The reload starts a new listener; sessions already open, the
+Launch's own among them, keep running. The step is `already` when `sshd -T` shows `noauth:0`, or
+`PerSourcePenalties no`.
 
-The step `check` reads sshd's configuration with `sshd -T`. It prints the effective
-`PerSourcePenaltyExemptList` line, and fails when sshd refuses its configuration, or has penalties and does not
-exempt exactly those ranges, for instance because a drop-in read earlier sets the option. An sshd without
-penalties passes.
+Versions before this one wrote `PerSourcePenaltyExemptList` with the private address ranges into the same file,
+which dropped every penalty for those addresses. The step writes the whole file, so the next Launch onto such a
+Box replaces that line.
+
+The step `check` reads sshd's configuration with `sshd -T`. It prints the effective `PerSourcePenalties` line, and
+fails when sshd refuses its configuration, or has penalties and `noauth` is not 0, for instance because a drop-in
+read earlier sets it. An sshd without penalties passes.
 
 A Box made from an older image keeps the old behaviour until `box.sh` of this version runs on it. A Launch sends
 the Kitchen's own copy of this directory, so launching the same target again repairs the Box, sshd included. New
@@ -198,9 +203,9 @@ log, except the `!! t3 pair failed` line.
 | Form | 0 | Not 0 |
 |---|---|---|
 | `secrets` | written | the files could not be written |
-| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or does not exempt the private ranges (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
+| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or keeps the `noauth` penalty (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
 | `pair` | links printed | T3's own code, after `!! t3 pair failed (exit <n>)`; 1 without `~/.kitchen-setup/env` |
-| `tools` | every pinned tool answers, and sshd exempts the private ranges | 1 with `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd does not exempt <ranges> from its penalties`, or the failing command's code |
+| `tools` | every pinned tool answers, and sshd has no `noauth` penalty | 1 with `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd penalises connections that never authenticate (noauth)`, or the failing command's code |
 
 ## The GitHub token
 
