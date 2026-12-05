@@ -45,8 +45,8 @@ what each appliance ran.
 
 `KITCHEN_E2E_FRESH=1 scripts/kitchen-e2e.sh run` removes the install first, so that `s2` installs this
 checkout's build from nothing: the tenants by `sc-adm tenant delete --purge`, the Auth App and the broker by
-hand, since they have no uninstall command. Base images are copied to the nested Incus's default project
-before, so nothing is downloaded twice; the Box image is built again.
+hand, since they have no uninstall command. Base images are downloaded again and the Box image is built again:
+the copy that should keep the base images did not keep them when this ran.
 
 `scripts/kitchen-e2e/audit.sh watch <file>` runs beside a run and is independent of the steps. It records every
 Machine of the Launch Project, whether it holds work that was not pushed, and, when one is gone, the Kitchen's

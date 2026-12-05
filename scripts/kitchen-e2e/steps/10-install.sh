@@ -40,8 +40,9 @@ sync_appliances() {
 
 # KITCHEN_E2E_FRESH=1: remove the install that is there, so that s2 installs this checkout's build from nothing.
 # Tenants go by the product's own purge; the Auth App and the broker have no uninstall command, so what is left
-# under the prefix goes by hand, as docs/e2e-sc2.md Phase 0 has it. Base images are copied to the default
-# project first, so no later step downloads them again. The two people on the client start without a login.
+# under the prefix goes by hand, as docs/e2e-sc2.md Phase 0 has it. The copy of the base images to the default
+# project did not keep them in the one run of this so far, so later steps download them again. The two people on
+# the client start without a login and without the selection file `sc tenant switch` left in their home.
 remove_install() {
   rc_of vmsh "
     export SANDCASTLE_INCUS_PROJECT_PREFIX=$PREFIX
@@ -68,7 +69,7 @@ remove_install() {
     for network in \$(incus network list -f csv -c n | grep '^$PREFIX-' || true); do incus network delete \$network; done
     for entry in \$(incus config trust list -f csv | grep -E '^(sandcastle-|kitchen-$PREFIX-)' | cut -d, -f4); do incus config trust remove \$entry; done
     rm -rf /root/.config/sandcastle
-    for person in $OPERATOR $MEMBER; do incus exec client -- sh -c \"rm -rf /home/\$person/.config/sandcastle /home/\$person/.config/incus /home/\$person/.ssh/known_hosts /home/\$person/ct-*\"; done
+    for person in $OPERATOR $MEMBER; do incus exec client -- sh -c \"rm -rf /home/\$person/.config/sandcastle /home/\$person/.config/incus /home/\$person/.sandcastle.yml /home/\$person/.ssh/known_hosts /home/\$person/ct-*\"; done
     echo \"left: projects [\$(projects | tr '\\\\n' ' ')] networks [\$(incus network list -f csv -c n | grep '^$PREFIX-' | tr '\\\\n' ' ')] trust [\$(incus config trust list -f csv | grep -c -E '^(sandcastle-|kitchen-$PREFIX-)')]\"
   "
   has "$out" "left: projects [] networks [] trust [0]" "the install is removed"
