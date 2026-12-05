@@ -253,11 +253,21 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
                 .await?;
             *started = true;
             if run_logged(sc::start(&name)?, log).await? != Some(0) {
-                return stop("The Box could not be started, so its sessions could not be archived. It stays.");
+                let kept = "The Box could not be started, so its sessions could not be archived. It stays.";
+                if asked_by == AskedBy::Cleanup {
+                    return not_read(&record, log, "the Box could not be started", kept).await;
+                }
+                return stop(kept);
             }
         }
     }
-    answers(&name).await?;
+    if !answers(&name).await? {
+        let kept = "The Box does not answer `sc connect`, so its sessions could not be archived. It stays.";
+        if asked_by == AskedBy::Cleanup {
+            return not_read(&record, log, "the Box did not answer `sc connect`", kept).await;
+        }
+        return stop(kept);
+    }
     if asked_by == AskedBy::Cleanup {
         match used_since_stop(&record, &name).await? {
             SinceStop::Unused => cleanup::forget_failed_readings(name.as_str()).await?,
@@ -271,17 +281,13 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
             // The wait is left as it is, so the next run asks the Box again, up to the limit.
             SinceStop::Unreadable(why) => {
                 log.say(format!("its activity could not be read: {why}")).await?;
-                if cleanup::could_not_read(&record, &why).await? >= cleanup::UNREADABLE_LIMIT {
-                    log.say("Cleanup stops asking this Box by itself; its page lists it as needing a person")
-                        .await?;
-                    return stop(format!(
-                        "The Box's activity could not be read {} times in a row, so Cleanup did not delete it and stops asking. It stays until a Kitchen admin has Cleanup ask again.",
-                        cleanup::UNREADABLE_LIMIT
-                    ));
-                }
-                return stop(
+                return not_read(
+                    &record,
+                    log,
+                    &why,
                     "The Box's activity could not be read, so Cleanup did not delete it. It stays; the next run asks again.",
-                );
+                )
+                .await;
             }
         }
     }
@@ -364,6 +370,23 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
     }
 
     finish(job, &name, log).await
+}
+
+/// Cleanup's delete started or asked the Box and learned nothing of its use: it did not start,
+/// did not answer, or its activity could not be read. One count for all three, with `why` saying
+/// which, so a Box that never comes up is not started and stopped on every run for good. The Box
+/// stays, with `kept` as the job's failure until the limit is reached.
+async fn not_read<T>(record: &BoxRecord, log: &mut JobLog, why: &str, kept: &str) -> Result<T, Failure> {
+    if cleanup::could_not_read(record, why).await? >= cleanup::UNREADABLE_LIMIT {
+        log.say("Cleanup stops asking this Box by itself; its page lists it as needing a person")
+            .await?;
+        return stop(format!(
+            "The Box's activity could not be read {} times in a row, so Cleanup did not delete it and stops asking. It stays until a Kitchen admin has Cleanup ask again.",
+            cleanup::UNREADABLE_LIMIT
+        ));
+    }
+
+    stop(kept)
 }
 
 /// What a Box that Cleanup is about to delete says of its use since the stop whose note let the
@@ -498,18 +521,19 @@ impl Write for Counted {
     }
 }
 
-async fn answers(name: &BoxName) -> Result<(), Failure> {
+/// Whether the Box answers `sc connect` within a minute of tries.
+async fn answers(name: &BoxName) -> Result<bool, Failure> {
     for attempt in 1..=ANSWER_TRIES {
         let answered = sc::connect(name, "true")?.timeout(2.minutes()).run().await;
         if matches!(&answered, Ok(result) if result.successful()) {
-            return Ok(());
+            return Ok(true);
         }
         if attempt < ANSWER_TRIES {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
 
-    stop("The Box does not answer `sc connect`, so its sessions could not be archived. It stays.")
+    Ok(false)
 }
 
 /// Phase 2: the Box packs its sessions and names the tar's sha256 and size.

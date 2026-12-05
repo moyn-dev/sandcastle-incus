@@ -8436,3 +8436,11 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   non-zero exit of `sc connect`. The command exits 0 for that read with GNU tools here; the Box has Ubuntu
   26.04's. The step prints what the Kitchen's own `sc` gets for the read when it happens again.
 
+## 2026-12-05: Five defects from the review of e5013e5..982a5a2 (#297)
+
+- **A Box that does not start or never answers reaches Cleanup's limit.** Cleanup's delete ended its job at a
+  failed `sc start` and at a Box that did not answer `sc connect`, before the count of failed readings. Such a
+  Box was started and stopped on every run for good. Both go through `delete::not_read` now, the same count as
+  an unreadable activity, with the reason saying which. The launcher's own delete is unchanged. The test of the
+  Box that never answers takes the minute the delete waits for a Box: the wait is real time.
+
