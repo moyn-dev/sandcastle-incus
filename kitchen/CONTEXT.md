@@ -20,8 +20,12 @@ _Avoid_: kitchen-setup (the predecessor's name), "the service".
 A Machine launched by the Kitchen for one Launch Target, in a Launch Project. It
 holds a checkout of the repository on the right branch, the repository's tools,
 the agent tools, and the launcher's GitHub access. A Box belongs to the person
-who launched it, the **launcher**; everyone who can read the repository on GitHub
-can see and reach it.
+who launched it, the **launcher**. Everyone who can read the repository on GitHub
+can **see** it: its row in the lists, its jobs and launch log, its agent sessions
+with the secrets removed. To **reach** a Box is to get a shell on it, through the
+web terminal or a new pairing link. The launcher reaches their Box, and so does
+everyone who can write to the repository on GitHub. A person who can only read
+the repository does not.
 
 A Machine created with `sc create` is not a Box, even inside a Launch Project.
 
@@ -54,6 +58,10 @@ A named value a repository's Boxes need, such as an API key. The repository
 declares the names it asks for; a person with admin rights on the repository
 enters the values in the Kitchen, which keeps them and hands them to that
 repository's Boxes at Launch. A required secret with no value stops the Launch.
+The values are on the Box, so everyone who reaches a Box of the repository can
+read them. Admins set them. Everyone who can write to the repository can read
+them from any of its Boxes, and everyone who can launch a Box for it, which
+takes read access, can read them from their own.
 
 ## Kitchen admin
 
@@ -68,15 +76,41 @@ and a stopped Box whose work is all pushed is archived and deleted after a
 further wait, sooner when its issue or pull request is closed. A Box with
 unpushed work is never deleted.
 
+## Unpushed work
+
+Anything on a Box that exists nowhere else: a change or an untracked file in a
+clone, a commit no remote has, a stash. The **work check** asks a Box whether it
+has any. A Box that cannot answer counts as having unpushed work.
+
 ## Archive
 
 What is kept of a deleted Box: the agent sessions that ran on it, for a limited
-time. Readable by everyone who can read the repository.
+time. Its pages, with the secrets removed, are readable by everyone who can
+read the repository. The file itself is not redacted: only those who reach a
+Box may download it, the launcher and everyone who can write to the repository.
 
 ## Launcher access
 
-Who may launch and who may see a Box is decided by GitHub, not by Sandcastle's
-allowlist: a person must be an active member of the Launch Project's GitHub
-organization, and must be able to read the repository. A launcher does not need
-to be a Sandcastle user. One who is, and is a member of the Shared Tenant, also
-reaches the Box with their own SSH key.
+Who may launch, who may see a Box and who may reach it is decided by GitHub, not
+by Sandcastle's allowlist: a person must be an active member of the Launch
+Project's GitHub organization, and must be able to read the repository. Reaching
+another person's Box takes write access to the repository. A Box holds its
+launcher's GitHub access and the repository's secrets, and a shell on it reads
+both, so a person with write access who opens another person's Box can read
+that launcher's GitHub token. A launcher does not need to be a Sandcastle user.
+One who is, and is a member of the Shared Tenant, also reaches every Box with
+their own SSH key, whatever GitHub says: that is Sandcastle's Tenant Access, and
+the Kitchen's rule does not narrow it.
+
+## Box hostname
+
+The HTTPS name a Box answers on, `<box>.<Project Domain>`, which it has when its
+Launch Project has a Project Domain. It reaches only the tenant's network. A Box
+without one is reached at its private address.
+
+## Kitchen's GitHub App
+
+The GitHub App of one Kitchen. People sign in through it, and through it the
+Kitchen learns when an issue or pull request is closed or merged. The Kitchen
+creates it itself the first time an operator opens its setup link; an operator
+may instead give it an App registered by hand.

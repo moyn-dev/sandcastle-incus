@@ -78,6 +78,10 @@ apt_install() {
 packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less'
 # What a box must answer to, image or not.
 commands='git curl jq make python3 mise gh claude codex node t3 msb'
+# RFC 1918, Tailscale's CGNAT range, and IPv6 unique local addresses (Tailscale's among them).
+sshd_exempt='10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7'
+# Before the base image's drop-ins: for each option sshd keeps the first value it reads.
+sshd_conf=/etc/ssh/sshd_config.d/10-kitchen-box.conf
 
 tools() {
   step "packages: $packages"
@@ -107,6 +111,26 @@ tools() {
     printf '%s\n' "$want" | sudo tee "$dhcp" >/dev/null
   fi
 
+  # Every sc connect opens three connections that never authenticate, for its ssh-keyscan. OpenSSH 9.8 and later
+  # refuse an address that does that often, and the Kitchen reaches a Box only by sc connect, every few seconds
+  # (issue 298). A Box is reached from the tenant's network only, so its private ranges are exempt; the other
+  # penalties stay. sshd stops at an option it does not know, so the option is tried before it is written.
+  step "sshd: no per-source penalties for private addresses, which sc connect comes from"
+  local out
+  out=$(sudo sshd -T 2>/dev/null || true)
+  if grep -qixF "persourcepenaltyexemptlist $sshd_exempt" <<<"$out"; then
+    already
+  elif ! out=$(sudo sshd -t -o "PerSourcePenaltyExemptList=$sshd_exempt" 2>&1); then
+    echo "!! sshd refuses PerSourcePenaltyExemptList, so it is left as it is: $out"
+    skipped
+  else
+    sudo mkdir -p "${sshd_conf%/*}"
+    printf 'PerSourcePenaltyExemptList %s\n' "$sshd_exempt" | sudo tee "$sshd_conf" >/dev/null
+    # A reload starts a new listener; the sessions it serves, this one too, keep running. A stopped sshd reads
+    # the file when it starts.
+    sudo systemctl try-reload-or-restart ssh
+  fi
+
   step "tools: what box/mise.toml pins, by mise"
   wrote=''
   command -v mise >/dev/null || { curl -fsSL https://mise.run | sh; wrote=1; }
@@ -134,6 +158,15 @@ tools() {
   for c in $commands; do command -v "$c" >/dev/null || missing+=" $c"; done
   [ -z "$missing" ] || { echo "box.sh: missing on this box:$missing" >&2; exit 1; }
   (cd "$HOME" && mise ls --current --no-header)
+  # sshd's whole configuration as it reads it, so a drop-in read earlier that sets the option counts too.
+  local effective
+  effective=$(sudo sshd -T 2>&1) || { echo "box.sh: sshd refuses its configuration: $effective" >&2; exit 1; }
+  effective=$(grep -i '^persourcepenalt' <<<"$effective" || true)
+  if grep -qi '^persourcepenalties ' <<<"$effective"; then
+    grep -i '^persourcepenaltyexemptlist ' <<<"$effective" || true
+    grep -qixF "persourcepenaltyexemptlist $sshd_exempt" <<<"$effective" ||
+      { echo "box.sh: sshd does not exempt $sshd_exempt from its penalties" >&2; exit 1; }
+  fi
 }
 
 if [ "${1:-}" = tools ]; then
@@ -179,10 +212,16 @@ set -a
 . "$home/env"
 set +a
 
+# Only the router answers 204 here, so a dev server that took port 3000 does not pass for it.
+router_port=3000
+router_answers() { [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$router_port/.kitchen-router")" = 204 ]; }
+
 if [ "${1:-}" = pair ]; then
   # T3's own words can hold a link, so the Kitchen keeps none of them in a launch's log: this line it keeps.
   # On a line of its own, whatever T3 left unfinished.
   t3 pair --ttl 15m --label "Kitchen launch" || { rc=$?; printf '\n!! t3 pair failed (exit %s)\n' "$rc"; exit "$rc"; }
+  # A pairing asked for after the Launch has no router step before it, so it says itself whether the router answers.
+  ! router_answers || echo "Router: T3 at the Box's HTTPS names"
   exit 0
 fi
 
@@ -305,13 +344,14 @@ step "github: gh and git with the box's token, commits in that login's name"
 before=$(git config --global --list 2>/dev/null || true)
 # What `gh auth setup-git` writes, but through box/bin/gh: git then gets a renewed token in programs that
 # started with an older one.
-for host in github.com gist.github.com; do
+# GH_HOST, from the secrets of the Launch, is a GitHub Enterprise Server: gh then clones from it.
+for host in github.com gist.github.com ${GH_HOST:+"$GH_HOST"}; do
   git config --global --replace-all "credential.https://$host.helper" ''
   git config --global --add "credential.https://$host.helper" "!'$home/box/bin/gh' auth git-credential"
 done
 git config --global user.name >/dev/null || git config --global user.name "$(gh api user --jq '.name // .login')"
 git config --global user.email >/dev/null ||
-  git config --global user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
+  git config --global user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.'"${GH_HOST:-github.com}"'"')"
 # A new issues/<n> has no upstream until its first push; this gives it origin's branch of the same name.
 git config --global push.autoSetupRemote true
 [ "$before" != "$(git config --global --list)" ] || already
@@ -433,6 +473,71 @@ else
     { systemctl --user --no-pager status "$unit" || true; tail -20 "$home/t3.log"; exit 1; }
 fi
 echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
+
+# Sandcastle's Caddy on the Box ends HTTPS for each of the Box's names and hands every request to port 3000, the
+# name kept in its Host header. The router there sends <port>.<name> to that port and any other name to T3, so a
+# Box in a Launch Project with a Project Domain serves T3 at https://<box>.<domain>.
+step "router: T3 and ports 8000 to 8999 behind the Box's HTTPS names, on port $router_port"
+if ! caddy=$(command -v caddy); then
+  echo "!! no caddy on this box: its HTTPS names do not reach T3"
+  skipped
+else
+  wrote=''
+  put "$home/router.caddyfile" <<CADDY
+# Written by box/box.sh.
+{
+	admin off
+	persist_config off
+	auto_https off
+}
+
+http://:$router_port {
+	bind 127.0.0.1
+	handle /.kitchen-router {
+		respond 204
+	}
+	@published header_regexp published Host ^(8[0-9]{3})\.
+	handle @published {
+		reverse_proxy 127.0.0.1:{re.published.1}
+	}
+	@unpublished header_regexp Host ^[0-9]+\.
+	handle @unpublished {
+		respond "Not a published port. A Box publishes ports 8000 to 8999, at https://<port>.<the Box's name>" 404
+	}
+	handle {
+		reverse_proxy 127.0.0.1:$port
+	}
+}
+CADDY
+  router=kitchen-router.service
+  put "$HOME/.config/systemd/user/$router" <<UNIT
+# Written by box/box.sh.
+[Unit]
+Description=The Box's router: T3 and ports 8000 to 8999 behind its HTTPS names
+
+[Service]
+ExecStart=$caddy run --adapter caddyfile --config $home/router.caddyfile
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload
+  systemctl --user -q is-enabled "$router" 2>/dev/null || { systemctl --user -q enable "$router"; wrote=1; }
+  if [ -z "$wrote" ] && router_answers; then
+    already
+  else
+    systemctl --user restart "$router" || true
+    for _ in $(seq 10); do router_answers && break; sleep 1; done
+    if ! router_answers; then
+      systemctl --user --no-pager status "$router" || true
+      echo "!! the router does not answer on port $router_port: T3 is not reachable at the Box's HTTPS names"
+      outcome=failed
+    fi
+  fi
+  [ "$outcome" = failed ] || echo "Router: T3 at the Box's HTTPS names"
+fi
 
 step "project: $work"
 cd "$work"

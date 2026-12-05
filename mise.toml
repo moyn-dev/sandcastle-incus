@@ -69,6 +69,14 @@ run = [
 description = "Run the Kitchen for development with reload: server, queue worker and Vite on http://127.0.0.1:8000"
 run = "scripts/kitchen-dev.sh"
 
+[tasks."kitchen:e2e"]
+description = "Run the Kitchen's end-to-end test in a throwaway VM on this computer's Incus: install, Shared Tenant, Box image, deploy, launches against a mock GitHub (scripts/kitchen-e2e/README.md). Steps to run pass through after `--`"
+run = """
+set -euo pipefail
+scripts/kitchen-e2e.sh up
+scripts/kitchen-e2e.sh run "$@"
+"""
+
 [tasks."build:linux-amd64"]
 description = "Cross-compile the fat sandcastle binary for Linux amd64 (x86-64)"
 env = { GOOS = "linux", GOARCH = "amd64", CGO_ENABLED = "0", BIN_DIR = "bin/linux-amd64" }

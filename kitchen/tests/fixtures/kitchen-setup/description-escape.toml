@@ -1,0 +1,3 @@
+[secrets.C_TOKEN]
+description = "what\u001b[2J it\nis for"
+required = true

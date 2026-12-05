@@ -1,0 +1,4 @@
+# expect: refused: [secrets] GH_HOST is the Kitchen's own; a repository may not ask for it
+[secrets.GH_HOST]
+description = "d"
+required = false

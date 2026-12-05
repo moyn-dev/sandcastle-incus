@@ -28,12 +28,13 @@ in the Launch Project. `mise run image:box:update` moves the pins. The tasks are
 - The tools are in the login user's home on the machine the image was built on. A Box therefore must have the
   same login user, which machines of one project have. Do not create a Box with `sc create --home-share`: the
   project's shared home would hide the image's.
+- The image's sshd does not penalise the private address ranges, which `sc connect` comes from. See "sshd" below.
 
 ## A Launch, in order
 
 Every command runs on the Box as its login user, through `sc connect <machine> -- '<command>'`, with
 `SANDCASTLE_PROJECT` naming the Launch Project. The login user has `sudo` without a password. `box.sh` uses it for
-apt, the group `kvm`, a DHCP setting and `loginctl enable-linger`.
+apt, the group `kvm`, a DHCP setting, an sshd setting and `loginctl enable-linger`.
 
 The Box must have its devices and `security.nesting` before step 2. `box.sh` checks `/dev/kvm` and `/dev/vsock`
 when `kitchen-setup.toml` asks for `kvm`; it adds no device itself.
@@ -78,6 +79,7 @@ renewal under way finishes first. Exit 0.
 | `GH_TOKEN` | Required. The launcher's GitHub user token. The Box clones, pushes and runs `gh` with it |
 | `PROXY_API_KEY` | Required when `<proxy-url>` is not `-`. The key for the model proxy |
 | `GH_REFRESH_TOKEN`, `GH_REFRESH_URL`, `GH_TOKEN_EXPIRES_AT` | Optional, all three or none. With them the Box renews `GH_TOKEN` itself (below). `GH_TOKEN_EXPIRES_AT` is seconds since 1970. Without them the Box keeps `GH_TOKEN` as sent, and a refresh token of an earlier Launch is removed |
+| `GH_HOST` | Optional. The hostname of a GitHub Enterprise Server, without scheme or port, when the Kitchen's `GITHUB_URL` is not github.com. `gh` and `git` on the Box then use that host over HTTPS on port 443, with the same token. The Box must trust the host's certificate through its system store |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
 `env` gets every line except `GH_REFRESH_*` and `GH_TOKEN_EXPIRES_AT`. Every shell on the Box exports `env`.
@@ -113,6 +115,60 @@ least once. It changes nothing else on the Box.
 | `box.sh serve <port> <clone>` | T3 in the shells' environment. The user unit `kitchen-t3.service` runs it at every boot |
 | `github-token.sh get` / `renew` | Print the token, renewing it when it expires within 10 minutes / renew now |
 
+## The Box's HTTPS names
+
+Sandcastle's Caddy on the Box ends HTTPS for each of the Box's names and hands every request to port 3000, with
+the name in its `Host` header. The step `router` puts a second Caddy there, as the login user: the user unit
+`kitchen-router.service` runs the Box's `caddy` with `~/.kitchen-setup/router.caddyfile`, on `127.0.0.1:3000`.
+
+| Name the browser asks for | Where the router sends it |
+|---|---|
+| `<port>.<name>`, port 8000 to 8999 | `127.0.0.1:<port>` on the Box |
+| `<n>.<name>`, any other number | `404`, "Not a published port" |
+| `/.kitchen-router`, any name | `204`, the router's own probe |
+| any other name | T3, `127.0.0.1:<t3-port>` |
+
+So a Box in a Launch Project with a Project Domain serves T3 at `https://<box>.<domain>`, with the Launch
+Project's certificate. A port is served at `https://<port>.<box>.<domain>` once the Box carries the wildcard
+name `*.<box>.<domain>` (`sc hostname add`), which has a certificate of its own. The Kitchen does not claim that
+name: it needs an `sc login`, and the Kitchen has none. A name whose first label is all digits is read as a port, so such an explicit hostname never reaches T3. The names reach only the tenant's network, as every Machine Public Hostname. On a Box, port 3000 belongs to the router. When the step ends `done` or `already` it prints `Router: T3 at the Box's HTTPS names`; the Kitchen puts the links on the HTTPS name only after that line. A Box without
+`caddy` skips the step with a warning, and T3 is reached only at its private address.
+
+## sshd
+
+OpenSSH 9.8 and later have `PerSourcePenalties` on by default. Ubuntu 26.04 ships OpenSSH 10.2. Among the penalties,
+a source address that opens connections and closes them without trying to authenticate is refused for a while:
+`noauth` counts 1s each, and from 15s on sshd drops every connection from that address, for longer on repeats.
+Every `sc connect` runs `ssh-keyscan` first, which is three such connections (issue 298). The Kitchen reaches a
+Box only through `sc connect`, and a live transcript asks every three seconds, so after about ten connects the
+Box stopped answering the Kitchen for 16 seconds at a time.
+
+The step `sshd` writes `/etc/ssh/sshd_config.d/10-kitchen-box.conf`:
+
+```
+PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7
+```
+
+That is RFC 1918, the CGNAT range Tailscale's IPv4 addresses come from, and IPv6 unique local addresses, which hold
+Tailscale's IPv6 range. Every other penalty stays for every other address. Ubuntu's `sshd_config` includes
+`sshd_config.d/*.conf` before its own settings, and sshd keeps the first value it reads for an option, so the
+name sorts early. sshd refuses to start on an option it does not know, so the step first tries the option with
+`sshd -t -o`; an older sshd, or one whose configuration is broken, is left as it is with a `!!` warning and the
+step closes `skipped`. After writing, the step runs `systemctl try-reload-or-restart ssh`. The reload starts a new
+listener; sessions already open, the Launch's own among them, keep running. The step is `already` when
+`sshd -T` shows the exemption.
+
+The step `check` reads sshd's configuration with `sshd -T`. It prints the effective
+`PerSourcePenaltyExemptList` line, and fails when sshd refuses its configuration, or has penalties and does not
+exempt exactly those ranges, for instance because a drop-in read earlier sets the option. An sshd without
+penalties passes.
+
+A Box made from an older image keeps the old behaviour until `box.sh` of this version runs on it. A Launch sends
+the Kitchen's own copy of this directory, so launching the same target again repairs the Box, sshd included. New
+Boxes get the setting from the image once a new one is built and promoted (`mise run image:box:build-in-project`,
+then `mise run image:box:promote`; `mise run image:box:update` first if the pins should move too). A Box keeps
+the image it was made from; promoting a new image does not change it.
+
 ## Output
 
 The main form and `box.sh tools` write stderr into stdout, so an error stands under the step that made it. The
@@ -127,10 +183,11 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `Pairing URL: <url>` | From T3, after `== 5. pairing`: the browser's pairing link. Its origin is the address T3 listens on; put the Box's HTTPS origin in front of its path and fragment |
 | `App link: t3code://...` | From T3, after `== 5. pairing`: the link that adds the Box to the T3 desktop app |
 | `!! t3 pair failed (exit <n>)` | On a line of its own: the pairing failed |
+| `Router: T3 at the Box's HTTPS names` | The step `router` left a router that answers. `box.sh pair` prints it too when the router answers then |
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
-`dhcp`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `t3`, `project`,
-`thread`. `box.sh tools` prints the first five. kitchen-setup closed phase 4 as `already` when no step printed
+`dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `t3`,
+`router`, `project`, `thread`. `box.sh tools` prints the first six. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
@@ -141,9 +198,9 @@ log, except the `!! t3 pair failed` line.
 | Form | 0 | Not 0 |
 |---|---|---|
 | `secrets` | written | the files could not be written |
-| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
+| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or does not exempt the private ranges (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
 | `pair` | links printed | T3's own code, after `!! t3 pair failed (exit <n>)`; 1 without `~/.kitchen-setup/env` |
-| `tools` | every pinned tool answers | 1 with `box.sh: missing on this box: <tools>`, or the failing command's code |
+| `tools` | every pinned tool answers, and sshd exempts the private ranges | 1 with `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd does not exempt <ranges> from its penalties`, or the failing command's code |
 
 ## The GitHub token
 
@@ -159,9 +216,9 @@ new one, even in the last 10 minutes the old token is still valid. kitchen-setup
 ## Files on the Box
 
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-refresh`,
-`agent.env` (the proxy's variables for Claude Code; empty without a proxy), `shell.sh` (sourced from the top of
+`agent.env` (the proxy's variables for Claude Code; empty without a proxy), `router.caddyfile`, `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started) and `github-token.lock`. Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
-`~/.codex/config.toml` with a proxy, the global git config, the user unit
-`~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
-`/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf`.
+`~/.codex/config.toml` with a proxy, the global git config, the user units
+`~/.config/systemd/user/kitchen-t3.service` and `kitchen-router.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
+`/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`.

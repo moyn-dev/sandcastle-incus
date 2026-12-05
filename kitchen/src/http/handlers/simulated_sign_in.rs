@@ -5,19 +5,33 @@ use subtle::ConstantTimeEq;
 
 use crate::actions::github::{Repository, RepositoryAccess, SimulatedPerson};
 use crate::config::github::GitHub;
-use crate::http::handlers::github_sign_in;
+use crate::http::handlers::{cli_approval, github_sign_in};
 use crate::models::User;
 
 /// Who to sign in as, and what simulated GitHub says about them. Lists are comma-separated:
-/// `read` and `admin` hold `owner/name`, `issues` holds `owner/name#number`.
+/// `read`, `write` and `admin` hold `owner/name`, `issues`, `pulls`, `forks`, `closed` and `merged` hold
+/// `owner/name#number`. A fork is a pull request whose head branch is in another repository.
+/// `kitchen_setup` is the text of the `kitchen-setup.toml` every repository the person can read
+/// has.
+/// `closed` and `merged` say where an issue or pull request stands; the rest are open.
+/// `read` is read-only: the person may push only to what `write` or `admin` names. The highest of
+/// the three counts for a repository.
 #[laravel::input]
 pub struct SimulatedSignIn {
     token: String,
     login: String,
     member: Option<bool>,
     read: Option<String>,
+    write: Option<String>,
     admin: Option<String>,
     issues: Option<String>,
+    pulls: Option<String>,
+    forks: Option<String>,
+    kitchen_setup: Option<String>,
+    closed: Option<String>,
+    merged: Option<String>,
+    /// A CLI sign-in to approve as this person once they are signed in.
+    cli_code: Option<String>,
 }
 
 /// Signs a caller in as a named GitHub login without GitHub, given the shared simulate token.
@@ -39,7 +53,13 @@ pub async fn store(
     let person = simulated_person(&input).map_err(|message| laravel::abort_with(422, message))?;
     let token = person.token()?;
 
-    github_sign_in::finish(auth, session, &person.person(), token).await
+    let signed_in = github_sign_in::finish(auth, session.clone(), &person.person(), token).await?;
+    match &input.cli_code {
+        Some(code) if signed_in.status().is_redirection() => {
+            cli_approval::approve_as(&session, person.id(), code).await
+        }
+        _ => Ok(signed_in),
+    }
 }
 
 fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> {
@@ -51,10 +71,12 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
     let mut person = SimulatedPerson {
         login,
         member: input.member.unwrap_or(true),
+        kitchen_setup: input.kitchen_setup.clone(),
         ..SimulatedPerson::default()
     };
     for (list, access) in [
         (&input.read, RepositoryAccess::Read),
+        (&input.write, RepositoryAccess::Write),
         (&input.admin, RepositoryAccess::Admin),
     ] {
         for name in items(list) {
@@ -63,15 +85,25 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
             *held = (*held).max(access);
         }
     }
-    for issue in items(&input.issues) {
-        let parsed = issue
-            .split_once('#')
-            .and_then(|(name, number)| Some((name.parse::<Repository>().ok()?, number.parse::<u64>().ok()?)));
-        let Some(issue) = parsed else {
-            return Err(format!("{issue:?} is not an issue of the form owner/name#number."));
-        };
-        person.issues.insert(issue);
+    for (list, numbers) in [
+        (&input.issues, &mut person.issues),
+        (&input.pulls, &mut person.pulls),
+        (&input.forks, &mut person.forks),
+        (&input.closed, &mut person.closed),
+        (&input.merged, &mut person.merged),
+    ] {
+        for item in items(list) {
+            let parsed = item
+                .split_once('#')
+                .and_then(|(name, number)| Some((name.parse::<Repository>().ok()?, number.parse::<u64>().ok()?)));
+            let Some(numbered) = parsed else {
+                return Err(format!("{item:?} is not of the form owner/name#number."));
+            };
+            numbers.insert(numbered);
+        }
     }
+
+    person.pulls.extend(person.forks.iter().cloned());
 
     Ok(person)
 }

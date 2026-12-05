@@ -1,6 +1,7 @@
 # ADR-0001: The Kitchen is a Rust service on laravel-rust that drives Sandcastle through `sc`
 
-Date: 2026-12-04. Status: accepted (2026-12-04).
+Date: 2026-12-04. Status: accepted (2026-12-04). Amended 2026-12-05 (decision 5,
+decisions 9 to 11, a known consequence).
 
 The Kitchen brings what `moyn-dev/kitchen-setup` does into Sandcastle as an
 optional feature. It is written in Rust on the `laravel-rust` framework, by that
@@ -24,15 +25,55 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
    and calls no privileged Auth App API. What `sc` lacks for this (create flags
    for devices and nesting, named fields in `sc list --json`) is added to `sc`.
 5. **The Kitchen's credential is minted at deploy.** `sc-adm` gives the
-   appliance a restricted Incus certificate and an SSH key scoped to the Launch
-   Projects. General service accounts stay out of scope.
-6. **GitHub decides access.** A person signs in through a GitHub App the
-   operator registers per install. Organization membership and repository read
-   access decide who may launch and who may see a Box. Sandcastle's allowlist
-   is not consulted.
+   appliance an Incus certificate restricted to the Launch Projects, and an
+   SSH key. General service accounts stay out of scope. Amended 2026-12-05 to
+   say what the deploy does today: the certificate is scoped to the Launch
+   Projects, the SSH key is not. It is a key of the whole tenant, and tenant
+   members can reach the Kitchen's Machine and read it, its environment file
+   with the Kitchen's settings included. A project only operators can reach
+   and a project-scoped key are tracked in #278.
+6. **GitHub decides access.** A person signs in through the install's own
+   GitHub App, which the Kitchen sets up itself (decision 8). Organization
+   membership and repository read access decide who may launch and who may see
+   a Box. Sandcastle's allowlist is not consulted.
 7. **Boxes use standard Machine features.** A Launch Project claims a Project
    Domain, so a Box gets its Machine Public Hostname and Machine Certificate.
    There is no separate proxy machine.
+8. **The Kitchen owns its GitHub App.** Added 2026-12-04 (#277); it changes
+   decision 6, which had the operator register the App. The Kitchen creates
+   the App through GitHub's App manifest flow, started from a one-time setup
+   link that the deploy prints. It keeps the App's ID, client ID, client
+   secret, webhook secret and private key in its own database, encrypted with
+   the framework's encryption. It holds the private key so that it can mint
+   short-lived installation tokens for reads that have no person behind them.
+   Everything done for a person still uses that person's token. A client ID
+   and secret given at deploy stay as an override for an App registered by
+   hand.
+
+9. **One access rule, two questions.** Added 2026-12-05, narrowed the same
+   day by the owner's decision on #296. The launcher always sees and reaches
+   their own Box, also after they lose read access to its repository. To see
+   a Box (the lists, its jobs and log, its sessions and archive pages,
+   redacted) everyone else needs read access to the repository on GitHub. To
+   reach a Box (the web terminal and a new pairing link, which are a shell on
+   it) everyone else needs write access: GitHub's `permissions.push`, which
+   `maintain` and `admin` imply. Both are asked live with the person's own
+   token. An error from GitHub is never an allow: a single Box's page fails,
+   and a list leaves the row out and says so. Every page, list, terminal and
+   archive asks the same function, which answers with one level: launcher,
+   writer, reader or none. Stop and delete stay the launcher's.
+10. **Redaction covers what is shown and what leaves, not the archive.** Added
+    2026-12-05. Token shapes, private addresses and stored secret values are
+    removed from what pages show of a session and from what goes to the summary
+    model and the brain. The Kitchen remembers what each Box was given at
+    its Launches until its summary is done, so a value that was replaced or
+    removed after the Launch is still removed. The archive download is the
+    Box's files unchanged, so it follows the rule for reaching a Box (decision
+    9): the launcher, and everyone who can write to the repository.
+11. **Cleanup is conservative and starts off.** Added 2026-12-05. A fresh
+    Kitchen cleans up nothing until an operator or a Kitchen admin turns it
+    on. Cleanup never deletes a Box with unpushed work, and never one whose
+    activity it could not read.
 
 ## Considered options
 
@@ -61,3 +102,17 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
 - A person who launches from the web needs no Sandcastle account. A person who
   launches with `sc connect <target>` does, because the command ends in an
   ordinary connect.
+- Known and accepted, added 2026-12-05 and narrowed by the decision on #296:
+  everyone who can write to a repository can open a terminal on another
+  person's Box for it, and so can read what the Box holds, the launcher's
+  GitHub token and the repository's secrets included. A person who can only
+  read the repository cannot. So a person with write access can act on GitHub
+  as a launcher whose rights are higher than their own. Repository admins set
+  the secret values, and they are not private to admins: everyone with write
+  access reads them from any Box, and a person with read access still gets
+  them on a Box they launch themselves, because a Launch asks for read access
+  only. A terminal that is open, and a T3 client that is paired, stay so after
+  a person loses write access. Members of the Shared Tenant reach every Box
+  over SSH whatever GitHub says.
+  kitchen-setup shared a Box with every reader; the Kitchen shares it with
+  writers (decision 9). What stays open is tracked in #296.

@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::auth::social::Token;
+use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Person, Repository, RepositoryAccess};
+use super::refresh::SIMULATED_REFRESH_TOKEN;
+use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess};
+use crate::models::TargetState;
 
 const ACCESS_PREFIX: &str = "simulated:";
 
@@ -19,6 +22,21 @@ pub struct SimulatedPerson {
     pub repositories: BTreeMap<Repository, RepositoryAccess>,
     #[serde(default)]
     pub issues: BTreeSet<(Repository, u64)>,
+    /// Numbers that are pull requests. GitHub's issues API lists them as issues too.
+    #[serde(default)]
+    pub pulls: BTreeSet<(Repository, u64)>,
+    /// Pull requests whose head branch is in another repository.
+    #[serde(default)]
+    pub forks: BTreeSet<(Repository, u64)>,
+    /// The `kitchen-setup.toml` of every repository the person can read, on every branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kitchen_setup: Option<String>,
+    /// Issues and pull requests that are closed. Every other one is open.
+    #[serde(default)]
+    pub closed: BTreeSet<(Repository, u64)>,
+    /// Pull requests that were merged.
+    #[serde(default)]
+    pub merged: BTreeSet<(Repository, u64)>,
 }
 
 impl SimulatedPerson {
@@ -44,8 +62,9 @@ impl SimulatedPerson {
     pub fn token(&self) -> laravel::Result<Token> {
         Ok(Token {
             access: format!("{ACCESS_PREFIX}{}", serde_json::to_string(self)?),
-            refresh: None,
-            expires_at: None,
+            // So a simulated Box renews its token through the Kitchen as a real one does.
+            refresh: Some(SIMULATED_REFRESH_TOKEN.to_owned()),
+            expires_at: Some(Timestamp::from(laravel::now()) + 8.hours()),
             scopes: Vec::new(),
         })
     }
@@ -63,7 +82,67 @@ impl SimulatedPerson {
             .unwrap_or(RepositoryAccess::None)
     }
 
-    pub(super) fn has_issue(&self, repository: &Repository, number: u64) -> bool {
-        self.access(repository) >= RepositoryAccess::Read && self.issues.contains(&(repository.clone(), number))
+    pub(super) fn file(&self, repository: &Repository, name: &str) -> Option<String> {
+        if name != "kitchen-setup.toml" || self.access(repository) < RepositoryAccess::Read {
+            return None;
+        }
+
+        self.kitchen_setup.clone()
+    }
+
+    pub(super) fn issue(&self, repository: &Repository, number: u64) -> Option<Issue> {
+        if self.access(repository) < RepositoryAccess::Read {
+            return None;
+        }
+        let key = (repository.clone(), number);
+        let is_pull_request = self.pulls.contains(&key);
+        if !is_pull_request && !self.issues.contains(&key) {
+            return None;
+        }
+
+        Some(Issue {
+            title: format!(
+                "Simulated {} {number}",
+                if is_pull_request { "pull request" } else { "issue" }
+            ),
+            is_pull_request,
+            state: if is_pull_request && self.merged.contains(&key) {
+                IssueState::Merged
+            } else if self.closed.contains(&key) {
+                IssueState::Closed
+            } else {
+                IssueState::Open
+            },
+        })
+    }
+
+    pub(super) fn pull_request(&self, repository: &Repository, number: u64) -> Option<PullRequest> {
+        let key = (repository.clone(), number);
+        if self.access(repository) < RepositoryAccess::Read || !self.pulls.contains(&key) {
+            return None;
+        }
+
+        Some(PullRequest {
+            title: format!("Simulated pull request {number}"),
+            head_branch: format!("simulated/{number}"),
+            from_fork: self.forks.contains(&key),
+        })
+    }
+
+    pub(super) fn default_branch(&self, repository: &Repository) -> Option<String> {
+        (self.access(repository) >= RepositoryAccess::Read).then(|| "main".to_owned())
+    }
+
+    pub(super) fn state(&self, repository: &Repository, number: u64) -> Option<TargetState> {
+        self.issue(repository, number)?;
+        let key = (repository.clone(), number);
+
+        Some(if self.merged.contains(&key) {
+            TargetState::Merged
+        } else if self.closed.contains(&key) {
+            TargetState::Closed
+        } else {
+            TargetState::Open
+        })
     }
 }

@@ -17,6 +17,8 @@
     --kitchen-accent: #2563eb;
     --kitchen-accent-fg: #ffffff;
     --kitchen-code: #eef0f3;
+    --kitchen-ok: #1f7a32;
+    --kitchen-bad: #c4320a;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -29,6 +31,8 @@
         --kitchen-accent: #3b82f6;
         --kitchen-accent-fg: #ffffff;
         --kitchen-code: #23262d;
+        --kitchen-ok: #4ade80;
+        --kitchen-bad: #f87171;
     }
 }
 
@@ -42,6 +46,8 @@
     --color-accent: var(--kitchen-accent);
     --color-accent-fg: var(--kitchen-accent-fg);
     --color-code: var(--kitchen-code);
+    --color-ok: var(--kitchen-ok);
+    --color-bad: var(--kitchen-bad);
 }
 
 @layer base {
@@ -142,5 +148,18 @@
     th {
         color: var(--kitchen-muted);
         font-weight: 600;
+    }
+
+    pre.log {
+        background: var(--kitchen-code);
+        border-radius: 8px;
+        padding: 0.6rem 0.8rem;
+        margin: 0.3rem 0 0.8rem;
+        font-size: 0.8rem;
+        line-height: 1.45;
+        overflow-x: auto;
+        max-height: 28rem;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
     }
 }

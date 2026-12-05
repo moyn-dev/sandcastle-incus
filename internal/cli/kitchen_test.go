@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,6 +39,9 @@ func (f *fakeKitchenManager) DeployKitchen(_ context.Context, req incusx.Kitchen
 	}
 	if len(f.deploys) == 1 {
 		result.Changed = []string{"/usr/local/bin/kitchen"}
+	}
+	if req.Settings.GitHubClientID == "" && req.Settings.SimulateGitHubToken == "" {
+		result.GitHubAppSetupURL = "https://" + req.Hostname + "/setup/github-app?token=one-time"
 	}
 	return result, nil
 }
@@ -115,7 +119,8 @@ func TestKitchenDeployPublishesOnceAndKeepsTheSecretOutOfTheOutput(t *testing.T)
 		t.Fatalf("request = %+v", req)
 	}
 	if req.Settings.GitHubClientSecret != "top-s3cret" || req.Settings.GitHubOrg != "acme-org" ||
-		strings.Join(req.Settings.Admins, ",") != "alice,bob" || req.Settings.BoxImage != "kitchen-box-latest" {
+		strings.Join(req.Settings.Admins, ",") != "alice,bob" || req.Settings.BoxImage != "kitchen-box-latest" ||
+		req.Settings.ArchiveDays != 90 {
 		t.Fatalf("settings = %+v", req.Settings)
 	}
 	if got := manager.binaries[0]; string(got.Kitchen) != "kitchen-binary" || string(got.SC) != "sc-binary" || got.Version != "" {
@@ -171,17 +176,67 @@ func TestKitchenDeployNoPublishLeavesTheHostnameAlone(t *testing.T) {
 	}
 }
 
-func TestKitchenDeployRequiresGitHubCredentialsWithoutTheSimulateToken(t *testing.T) {
+// Issue #277: the Kitchen sets up its own GitHub App, so a deploy needs no
+// client id. It asks nothing about one and prints the Kitchen's setup link.
+func TestKitchenDeployWithoutAClientIDPrintsTheSetupLink(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, _ := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}
-	_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager, stdin: strings.NewReader("")},
+	out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager, stdin: strings.NewReader("")},
 		kitchenDeployArgs(kitchen, sc, "--no-publish")...)
-	if err == nil || !strings.Contains(err.Error(), "github-client-id is required") {
-		t.Fatalf("err = %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(manager.deploys) != 0 {
-		t.Fatal("nothing may be deployed before the inputs are complete")
+	if got := manager.deploys[0].Settings; got.GitHubClientID != "" || got.GitHubClientSecret != "" {
+		t.Fatalf("no client was given: %+v", got)
+	}
+	if strings.Contains(out, "client id:") || strings.Contains(out, "client secret:") {
+		t.Fatalf("the deploy must not ask for a client id:\n%s", out)
+	}
+	if !strings.Contains(out, "https://kitchen.example.com/setup/github-app?token=one-time") {
+		t.Fatalf("output lacks the setup link:\n%s", out)
+	}
+}
+
+func TestKitchenDeployWithAClientIDPrintsNoSetupLink(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[0].Settings; got.GitHubClientID != "Iv1.abc" || got.GitHubClientSecret != "top-s3cret" {
+		t.Fatalf("the override did not reach the deploy: %+v", got)
+	}
+	if strings.Contains(out, "/setup/github-app") {
+		t.Fatalf("an App registered by hand needs no setup link:\n%s", out)
+	}
+}
+
+func TestKitchenDeployRefusesHalfAGitHubClient(t *testing.T) {
+	kitchen, sc, secret := kitchenTestFiles(t)
+	for name, test := range map[string]struct {
+		env  string
+		args []string
+	}{
+		"client id without a secret":         {"", []string{"--github-client-id", "Iv1.abc"}},
+		"secret file without a client id":    {"", []string{"--github-client-secret-file", secret}},
+		"secret from the environment, alone": {"from-env-s3cret", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(kitchenGitHubClientSecretEnv, test.env)
+			manager := &fakeKitchenManager{}
+			_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager, stdin: strings.NewReader("")},
+				kitchenDeployArgs(kitchen, sc, append(test.args, "--no-publish")...)...)
+			if err == nil || !strings.Contains(err.Error(), "go together") {
+				t.Fatalf("err = %v", err)
+			}
+			if len(manager.deploys) != 0 {
+				t.Fatal("nothing may be deployed before the inputs are complete")
+			}
+		})
 	}
 }
 
@@ -346,5 +401,213 @@ func TestKitchenDestroyNeedsConfirmation(t *testing.T) {
 	}
 	if len(manager.destroyed) != 1 || manager.destroyed[0] != "sc2/acme" || !strings.Contains(out, "Kitchen sc2-acme-services/kitchen destroyed") || !strings.Contains(out, "Boxes were left in place") {
 		t.Fatalf("destroyed = %v, out = %q", manager.destroyed, out)
+	}
+}
+
+func TestKitchenDeployTakesCleanupsModeAndWaits(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
+		t.Fatal(err)
+	}
+	fresh := manager.deploys[0].Settings
+	if fresh.Cleanup != "off" || fresh.CleanupIdleDays != 3 || fresh.CleanupStoppedDays != 30 ||
+		fresh.CleanupClosedDays != 7 || fresh.CleanupEveryHours != 24 {
+		t.Fatalf("a deploy that says nothing of Cleanup got %+v, want off and 3, 30, 7 days, 24 hours", fresh)
+	}
+
+	if _, err := executeAdminForTestWithConfig(t, config, append(base,
+		"--cleanup", "Report", "--cleanup-idle-days", "0.00002", "--cleanup-stopped-days", "1.5",
+		"--cleanup-closed-days", "1", "--cleanup-every-hours", "0.5")...); err != nil {
+		t.Fatal(err)
+	}
+	set := manager.deploys[1].Settings
+	if set.Cleanup != "report" || set.CleanupIdleDays != 0.00002 || set.CleanupStoppedDays != 1.5 ||
+		set.CleanupClosedDays != 1 || set.CleanupEveryHours != 0.5 {
+		t.Fatalf("Settings = %+v, want what the flags gave", set)
+	}
+
+	for _, refused := range [][]string{
+		{"--cleanup", "on"},
+		{"--cleanup-idle-days", "0"},
+		{"--cleanup-stopped-days", "-1"},
+		{"--cleanup-closed-days", "NaN"},
+		{"--cleanup-every-hours", "+Inf"},
+		{"--cleanup-stopped-days", "3000000"},
+		{"--cleanup-every-hours", "876001"},
+	} {
+		_, err := executeAdminForTestWithConfig(t, config, append(base, refused...)...)
+		if err == nil || !strings.Contains(err.Error(), refused[0]+" must be") {
+			t.Fatalf("%v: err = %v, want it refused", refused, err)
+		}
+	}
+	if len(manager.deploys) != 2 {
+		t.Fatalf("a refused Cleanup setting deployed: %d deploys", len(manager.deploys))
+	}
+}
+
+func TestKitchenDeployTakesTheArchiveKeepTime(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	if _, err := executeAdminForTestWithConfig(t, config, append(base, "--archive-days", "30")...); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[0].Settings.ArchiveDays; got != 30 {
+		t.Fatalf("ArchiveDays = %d, want 30", got)
+	}
+
+	_, err := executeAdminForTestWithConfig(t, config, append(base, "--archive-days", "0")...)
+	if err == nil || !strings.Contains(err.Error(), "--archive-days must be at least 1") {
+		t.Fatalf("err = %v, want the keep time refused", err)
+	}
+	if len(manager.deploys) != 1 {
+		t.Fatalf("a refused keep time deployed: %d deploys", len(manager.deploys))
+	}
+}
+
+func TestKitchenDeployTurnsOnHerdrLinks(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeAdminForTestWithConfig(t, config, append(base, "--herdr-links")...); err != nil {
+		t.Fatal(err)
+	}
+	if manager.deploys[0].Settings.HerdrLinks || !manager.deploys[1].Settings.HerdrLinks {
+		t.Fatalf("HerdrLinks = %v then %v, want false then true", manager.deploys[0].Settings.HerdrLinks, manager.deploys[1].Settings.HerdrLinks)
+	}
+}
+
+func TestKitchenDeployOwnGitHubAppGoesAloneToTheDeploy(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--own-github-app", "--no-publish")...); err != nil {
+		t.Fatal(err)
+	}
+	if len(manager.deploys) != 1 || !manager.deploys[0].Settings.OwnGitHubApp {
+		t.Fatalf("deploys = %+v", manager.deploys)
+	}
+	for _, with := range [][]string{
+		{"--github-client-id", "Iv1.abc", "--github-client-secret", "s3cret"},
+		{"--simulate-github-token", "sim"},
+	} {
+		manager := &fakeKitchenManager{}
+		_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+			kitchenDeployArgs(kitchen, sc, append(with, "--own-github-app", "--no-publish")...)...)
+		if err == nil || !strings.Contains(err.Error(), "--own-github-app") || len(manager.deploys) != 0 {
+			t.Fatalf("%v: err = %v, deploys %d", with, err, len(manager.deploys))
+		}
+	}
+}
+
+func TestKitchenDeployTakesTheBrainSummariesAndKeepsTheirSecretsOutOfTheOutput(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	t.Setenv(kitchenBrainTokenEnv, "")
+	t.Setenv(kitchenSummaryModelKeyEnv, "model-s3cret-from-env")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	tokenFile := filepath.Join(t.TempDir(), "brain-token")
+	if err := os.WriteFile(tokenFile, []byte("brain-s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	args := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret,
+		"--brain-url", "http://mock.test", "--brain-token-file", tokenFile, "--brain-page-url", "https://brain.example.com/p/",
+		"--summary-model-url", "http://mock.test", "--summary-model", "test-model")
+
+	out, err := executeAdminForTestWithConfig(t, config, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := manager.deploys[0].Settings
+	if got.BrainURL != "http://mock.test" || got.BrainToken != "brain-s3cret" || got.BrainPageURL != "https://brain.example.com/p/" ||
+		got.SummaryModelURL != "http://mock.test" || got.SummaryModelKey != "model-s3cret-from-env" || got.SummaryModel != "test-model" {
+		t.Fatalf("settings = %+v", got)
+	}
+	for _, leaked := range []string{"brain-s3cret", "model-s3cret-from-env"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("deploy output shows a secret %q:\n%s", leaked, out)
+		}
+	}
+}
+
+func TestKitchenDeployWithoutBrainSettingsLeavesSummariesOff(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	t.Setenv(kitchenBrainTokenEnv, "")
+	t.Setenv(kitchenSummaryModelKeyEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[0].Settings; got.BrainURL != "" || got.BrainToken != "" || got.SummaryModelURL != "" || got.SummaryModelKey != "" {
+		t.Fatalf("settings = %+v, want brain summaries off", got)
+	}
+
+	_, err := executeAdminForTestWithConfig(t, config, append(base, "--brain-url", "http://mock.test", "--brain-token", "t")...)
+	if err == nil || !strings.Contains(err.Error(), "missing --summary-model-url, the summary model key") {
+		t.Fatalf("err = %v, want half the brain settings refused", err)
+	}
+	if len(manager.deploys) != 1 {
+		t.Fatalf("a refused deploy reached the manager: %d deploys", len(manager.deploys))
+	}
+}
+
+func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	envFile := filepath.Join(t.TempDir(), "kitchen.env")
+	if err := os.WriteFile(envFile, []byte("# the model proxy\nKITCHEN_PROXY_URL=http://proxy.example.com\n\nKITCHEN_PROXY_API_KEY = k=1 \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := &fakeKitchenManager{}
+	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish",
+			"--github-url", "https://github.example.com", "--env-file", envFile)...); err != nil {
+		t.Fatal(err)
+	}
+	got := manager.deploys[0].Settings
+	if got.GitHubURL != "https://github.example.com" {
+		t.Fatalf("GitHub address = %q", got.GitHubURL)
+	}
+	want := []incusx.KitchenEnvLine{{Key: "KITCHEN_PROXY_URL", Value: "http://proxy.example.com"}, {Key: "KITCHEN_PROXY_API_KEY", Value: "k=1"}}
+	if !slices.Equal(got.Extra, want) {
+		t.Fatalf("extra settings = %+v", got.Extra)
+	}
+
+	for name, content := range map[string]string{
+		"a setting the deploy writes": "KITCHEN_ADMINS=mallory\n",
+		"a line without =":            "KITCHEN_PROXY_URL\n",
+	} {
+		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refused := &fakeKitchenManager{}
+		if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
+			kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--env-file", envFile)...); err == nil || len(refused.deploys) != 0 {
+			t.Errorf("%s: err = %v, deploys = %d", name, err, len(refused.deploys))
+		}
+	}
+	refused := &fakeKitchenManager{}
+	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
+		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--github-url", "github.example.com")...); err == nil || len(refused.deploys) != 0 {
+		t.Errorf("a GitHub address without a scheme: err = %v, deploys = %d", err, len(refused.deploys))
 	}
 }

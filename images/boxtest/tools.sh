@@ -56,6 +56,8 @@ printf '[network]\n' > "$kt/bad.toml"
 check "an unknown table is refused" "kitchen-setup.toml has network" kp features "$kt/bad.toml"
 printf '[secrets.lower]\ndescription = "x"\nrequired = true\n' > "$kt/bad.toml"
 check "a secret that is no variable name is refused" "[secrets] lower is not a variable name" kp secrets "$kt/bad.toml"
+printf '[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n' > "$kt/bad.toml"
+check "a secret the Kitchen hands every box itself is refused" "[secrets] GH_TOKEN is the Kitchen's own" kp secrets "$kt/bad.toml"
 
 exact "the box makes nothing group-writable, for msb: box.sh and its shells set umask 022" "2" grep -c "^umask 022" images/box/box.sh
 check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh
@@ -278,20 +280,48 @@ mkdir -p "$lb/.kitchen-setup" "$lb/stub" "$lb/.local/bin" "$lb/run/systemd"
 cp -r images/box "$lb/.kitchen-setup/box"
 python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$lb/run/systemd/private"
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$lb/stub/$1"; chmod +x "$lb/stub/$1"; }
-# Each stub notes its call in calls; sudo changes nothing.
+# sshd: this computer's own when it has penalties (OpenSSH 9.8 or later), with a config that includes the drop-ins
+# box.sh writes under $lb/root, and a host key of the test. Else an sshd older than the option, which the test can
+# drive without one: $lb/sshd-old makes the stub that too.
+real_sshd=''
+mkdir -p "$lb/root/etc/ssh/sshd_config.d"
+ssh-keygen -q -t ed25519 -N '' -f "$lb/hostkey" 2>/dev/null
+for s in "$(command -v sshd 2>/dev/null)" /usr/sbin/sshd /usr/bin/sshd; do
+  if [ -x "$s" ] && "$s" -T -f /dev/null -h "$lb/hostkey" 2>/dev/null | grep -qi '^persourcepenalties '; then real_sshd=$s; break; fi
+done
+printf 'Include %s/root/etc/ssh/sshd_config.d/*.conf\nPidFile none\n' "$lb" > "$lb/sshd_config"
+# shellcheck disable=SC2016 # the stub expands them when it runs
+printf '#!/usr/bin/env bash
+if [ -e "$HOME/sshd-old" ] || [ -z "%s" ]; then
+  case "$*" in *PerSource*) echo "command-line: line 0: Bad configuration option: PerSourcePenaltyExemptList"; exit 255 ;; esac
+  echo "port 22"; exit 0
+fi
+exec "%s" "$@" -f "$HOME/sshd_config" -h "$HOME/hostkey"
+' "$real_sshd" "$real_sshd" > "$lb/stub/sshd"
+chmod +x "$lb/stub/sshd"
+# Each stub notes its call in calls. sudo changes nothing outside the test: tee writes under $lb/root.
 # shellcheck disable=SC2016 # the stubs expand them when they run
 {
-  stub sudo 'echo "sudo $*" >> "$HOME/calls"; [ "$1" != tee ] || cat > /dev/null'
+  stub sudo 'echo "sudo $*" >> "$HOME/calls"
+case $1 in
+  tee) mkdir -p "$HOME/root${2%/*}"; cat > "$HOME/root$2" ;;
+  sshd) shift; exec sshd "$@" ;;
+esac'
   stub dpkg-query 'for _ in $(seq $(($# - 3))); do echo installed; done'
   stub getent 'echo "kvm:x:992:"'
   stub loginctl 'echo no'
-  stub systemctl 'echo "systemctl $*" >> "$HOME/calls"; [ "$2" != -q ] || [ "$3" != is-enabled ]'
-  stub curl 'echo "curl $*" >> "$HOME/calls"'
+  stub systemctl 'echo "systemctl $*" >> "$HOME/calls"
+case "$2 $3" in
+  "-q enable") echo "$4" >> "$HOME/enabled" ;;
+  "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
+esac'
+  stub curl 'echo "curl $*" >> "$HOME/calls"; case "$*" in *.kitchen-router*) [ -e "$HOME/router-down" ] || printf 204 ;; esac'
   for c in claude codex msb jq make; do stub "$c" 'exit 0'; done
+  stub caddy 'echo "caddy $*" >> "$HOME/calls"'
   stub gh 'case "$1 $2" in
   "api user") case "$*" in *noreply*) echo "7+tester@users.noreply.github.com" ;; *) echo "Test Er" ;; esac ;;
   "repo clone") git clone -q "$HOME/origin.git" "$4" ;;
-  *) echo "gh $* with $GH_TOKEN" >> "$HOME/calls" ;;
+  *) echo "gh $* with $GH_TOKEN, for another host ${GH_ENTERPRISE_TOKEN:-none}" >> "$HOME/calls" ;;
 esac'
   stub t3 'echo "t3 $*" >> "$HOME/calls"
 case "$1 $2" in
@@ -324,8 +354,8 @@ launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/
 }
 first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
-check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- project -- thread" echo "$steps"
-check "every step has a closing line" "14 14" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
+check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- router -- project -- thread" echo "$steps"
+check "every step has a closing line" "16 16" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
 check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
 check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
@@ -336,13 +366,51 @@ check "the proxy goes to Claude Code" "ANTHROPIC_BASE_URL=https://proxy.test" ca
 check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.codex/config.toml"
 check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.kitchen-setup/box/box.sh serve 3773 $lb/foo" cat "$lb/.config/systemd/user/kitchen-t3.service"
 check "the unit is enabled and starts at boot" "systemctl --user -q enable kitchen-t3.service" cat "$lb/calls"
+check "the router runs as a user unit with the platform's caddy" "ExecStart=$lb/stub/caddy run --adapter caddyfile --config $lb/.kitchen-setup/router.caddyfile" cat "$lb/.config/systemd/user/kitchen-router.service"
+check "the router is enabled and started" "$(printf 'systemctl --user -q enable kitchen-router.service\nsystemctl --user restart kitchen-router.service')" cat "$lb/calls"
+check "the router listens where Sandcastle's Caddy sends a Box's HTTPS names" "$(printf 'http://:3000 {\n\tbind 127.0.0.1')" cat "$lb/.kitchen-setup/router.caddyfile"
+check "the router sends every other name to T3" "reverse_proxy 127.0.0.1:3773" cat "$lb/.kitchen-setup/router.caddyfile"
+check "the router sends <port>.<name> to that port, 8000 to 8999 only" "$(printf '@published header_regexp published Host ^(8[0-9]{3})\\.\n\thandle @published {\n\t\treverse_proxy 127.0.0.1:{re.published.1}')" cat "$lb/.kitchen-setup/router.caddyfile"
 # shellcheck disable=SC2016 # the line as ~/.bashrc holds it
 check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
+exempt='PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7'
+dropin=$lb/root/etc/ssh/sshd_config.d/10-kitchen-box.conf
+if [ -n "$real_sshd" ]; then
+  exact "sshd's drop-in exempts the private ranges from its penalties" "${exempt// /}" cat "$dropin"
+  check "sshd is reloaded, not restarted, so the Launch's own connection stays" "sudo systemctl try-reload-or-restart ssh" cat "$lb/calls"
+  check "the check shows the exemption in effect, as $real_sshd reads the drop-in" "$(printf -- '-- check: %s\ngh 2.106.0\n%s\n' "$(grep -o 'git curl.*msb' <<<"$first")" "$exempt")" echo "$first"
+  check "this computer's sshd takes the drop-in" "rc=0" sh -c "'$real_sshd' -t -f '$lb/sshd_config' -h '$lb/hostkey'; echo rc=\$?"
+else
+  skip "sshd's drop-in, checked by an sshd" "no OpenSSH 9.8 or later on this computer"
+fi
 again=$(launch https://proxy.test)
+if [ -n "$real_sshd" ]; then
+  check "a second Launch leaves sshd's drop-in alone" "$(printf -- '-- sshd: no per-source penalties for private addresses, which sc connect comes from\n   already')" echo "$again"
+  exact "a second Launch does not reload sshd" "1" grep -c "try-reload-or-restart ssh" "$lb/calls"
+fi
 check "a second Launch keeps the thread it started" "thread #12 exists" echo "$again"
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
+check "a second Launch leaves a router that answers alone" "$(printf -- "%s\n%s\n   already" "-- router: T3 and ports 8000 to 8999 behind the Box's HTTPS names, on port 3000" "Router: T3 at the Box's HTTPS names")" echo "$again"
+exact "a second Launch does not restart the router" "1" grep -c "restart kitchen-router.service" "$lb/calls"
+check "a Launch whose router answers says so for the Kitchen" "Router: T3 at the Box's HTTPS names" echo "$again"
+touch "$lb/router-down"
+down=$(launch https://proxy.test)
+rm "$lb/router-down"
+check "a router that does not answer fails its step and the Launch goes on" "$(printf -- "%s\n   failed" "!! the router does not answer on port 3000: T3 is not reachable at the Box's HTTPS names")" echo "$down"
+exact "a router that does not answer is not announced" "0" grep -c "^Router: " <<<"$down"
+check "a Launch with a failed router still ends well" "rc=0" echo "$down"
+mv "$lb/stub/caddy" "$lb/caddy.off"
+nocaddy=$(launch https://proxy.test)
+mv "$lb/caddy.off" "$lb/stub/caddy"
+check "a Box without caddy skips the router with a warning" "$(printf -- "%s\n   skipped" "!! no caddy on this box: its HTTPS names do not reach T3")" echo "$nocaddy"
+enterprise=$(printf 'PROXY_API_KEY=pk\nGH_TOKEN=gho_ENT\nGH_HOST=github.example.test\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
+  on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 https://proxy.test 3773 2>&1; echo "rc=$?")
+exact "a Launch for a GitHub Enterprise host exits 0" "rc=0" tail -1 <<<"$enterprise"
+check "git asks box/bin/gh for that host's token too" "!'$lb/.kitchen-setup/box/bin/gh' auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.example.test.helper
+on_lb bash "$lb/.kitchen-setup/box/bin/gh" auth status
+check "gh gets the token under the name it reads for another host" "gh auth status with gho_ENT, for another host gho_ENT" cat "$lb/calls"
 none=$(launch -)
 check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
 check "a Launch without a model proxy takes the proxy out of Codex" "no" sh -c "test -e $lb/.codex/config.toml || echo no"
@@ -356,6 +424,10 @@ exact "a Launch for the repo starts no thread" "0" grep -c '^-- thread' <<<"$rep
 check "a Launch for the repo ends after the project" "rc=0" echo "$repo"
 check "the pairing prints T3's links" "$(printf 'Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x')" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
 check "the pairing is labelled for the Kitchen" 't3 pair --ttl 15m --label Kitchen launch' cat "$lb/calls"
+check "a pairing asked for later says that the router answers" "Router: T3 at the Box's HTTPS names" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
+touch "$lb/router-down"
+exact "a pairing does not announce a router that does not answer" "0" grep -c "^Router: " <<<"$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair)"
+rm "$lb/router-down"
 paired=$(on_lb env T3_PAIR_FAILS=1 bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 check "a failed pairing says so on a line of its own and exits with T3's code" "$(printf '!! t3 pair failed (exit 7)\nrc=7')" echo "$paired"
 # The contract in images/box/README.md names the same commands the build and the test run.
@@ -366,6 +438,27 @@ check "the README lists the steps of the main form in order" "${order// -- /\`, 
 tools=$(rm "$lb/.kitchen-setup/env"; on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
 check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex node t3 msb" echo "$tools"
+if [ -n "$real_sshd" ]; then
+  # A drop-in read before box.sh's sets the option first, and sshd keeps the first value.
+  echo "PerSourcePenaltyExemptList 192.0.2.1" > "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+  rm "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  check "an image whose sshd does not exempt the private ranges in effect fails the check" "$(printf 'PerSourcePenaltyExemptList 192.0.2.1\nbox.sh: sshd does not exempt %s from its penalties\nrc=1' "${exempt#* }")" echo "$tools"
+  rm "$dropin"
+  echo "PermitRootLogin" > "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+  rm "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  check "an sshd that refuses its configuration fails the image" "box.sh: sshd refuses its configuration" echo "$tools"
+  check "and the image check exits 1" "rc=1" echo "$tools"
+  exact "an sshd that refuses its configuration gets no drop-in" "0" sh -c "ls '$dropin' 2>/dev/null | wc -l"
+fi
+touch "$lb/sshd-old"
+rm -f "$dropin"
+old=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+rm "$lb/sshd-old"
+check "an sshd older than the option is left as it is, with a warning" "$(printf -- '!! sshd refuses PerSourcePenaltyExemptList, so it is left as it is: command-line: line 0: Bad configuration option: PerSourcePenaltyExemptList\n   skipped')" echo "$old"
+exact "an sshd older than the option gets no drop-in" "0" sh -c "ls '$dropin' 2>/dev/null | wc -l"
+check "an sshd without penalties passes the check" "rc=0" echo "$old"
 rm "$lb/stub/msb"
 tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "a Box without a pinned tool fails the check" "$(printf 'box.sh: missing on this box: msb\nrc=1')" echo "$tools"

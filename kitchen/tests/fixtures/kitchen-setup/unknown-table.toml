@@ -1,0 +1,2 @@
+# expect: refused: kitchen-setup.toml has network; it knows only features, setup, secrets
+[network]
