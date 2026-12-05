@@ -49,7 +49,7 @@ configured for this repository correspond to the GH_HOST environment variable".
   "repositories": [{
     "full_name": "acme/widgets", "private": true, "default_branch": "main",
     "branches": [
-      {"name": "main", "files": {"README.md": "# widgets\n", "kitchen-setup.toml": "features = []\n"}},
+      {"name": "main", "files": {"README.md": "# widgets\n", "kitchen-setup.toml": "[features]\n"}},
       {"name": "feature/better", "from": "main", "files": {"better.txt": "better\n"}}
     ],
     "access": {"alice": "admin", "bob": "read"},

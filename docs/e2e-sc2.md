@@ -4110,7 +4110,7 @@ of its log, or `SKIP <id> <name>: <reason>`. The logs of a run are in `logs/kitc
 `results.md`, the table below.
 
 `s2` keeps an install that is there and replaces the binary of its appliances with the one this checkout built;
-`results.md` ends with the sha256 of each. `scripts/kitchen-e2e/audit.sh watch <file>` beside a run records every
+`results.md` ends with the sha256 of each. `KITCHEN_E2E_FRESH=1` removes the install first, so the run starts from a fresh `sc-adm install` of this checkout. `scripts/kitchen-e2e/audit.sh watch <file>` beside a run records every
 Machine of the Launch Project and, when one is gone, the Kitchen's delete job and its archive read back;
 `audit.sh judge <file>` says whether a Box was deleted without a verified archive, or by Cleanup with work that
 was not pushed.

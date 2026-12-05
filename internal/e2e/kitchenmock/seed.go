@@ -98,7 +98,7 @@ func DefaultSeed() Seed {
 			Branches: []SeedBranch{
 				{Name: "main", Files: map[string]string{
 					"README.md":          "# widgets\n",
-					"kitchen-setup.toml": "features = []\n",
+					"kitchen-setup.toml": "[features]\n",
 				}},
 				{Name: "feature/better", Files: map[string]string{"better.txt": "better\n"}},
 			},

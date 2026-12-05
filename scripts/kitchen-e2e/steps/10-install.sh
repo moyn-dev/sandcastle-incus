@@ -38,7 +38,45 @@ sync_appliances() {
   has "$out" "$PREFIX-infra/$PREFIX-auth-app" "the appliances looked at"
 }
 
+# KITCHEN_E2E_FRESH=1: remove the install that is there, so that s2 installs this checkout's build from nothing.
+# Tenants go by the product's own purge; the Auth App and the broker have no uninstall command, so what is left
+# under the prefix goes by hand, as docs/e2e-sc2.md Phase 0 has it. The copy of the base images to the default
+# project did not keep them in the one run of this so far, so later steps download them again. The two people on
+# the client start without a login and without the selection file `sc tenant switch` left in their home.
+remove_install() {
+  rc_of vmsh "
+    export SANDCASTLE_INCUS_PROJECT_PREFIX=$PREFIX
+    projects() { incus project list -f csv -c n | sed 's/ (current)//' | grep '^$PREFIX-' || true; }
+    for project in \$(projects); do
+      for image in \$(incus image list --project \$project -f json | jq -r '.[] | select(.update_source != null) | .fingerprint'); do
+        incus image info \$image --project default >/dev/null 2>&1 || incus image copy \$image local: --project \$project --target-project default --copy-aliases=false -q || true
+      done
+    done
+    for tenant in $TENANT $OPERATOR $MEMBER; do
+      incus project show $PREFIX-\$tenant >/dev/null 2>&1 || continue
+      sc-adm tenant delete \$tenant --yes --purge </dev/null && echo \"tenant \$tenant purged\" || echo \"tenant \$tenant: the purge failed, removing what is left by hand\"
+    done
+    for project in \$(projects); do
+      for instance in \$(incus list --project \$project -f csv -c n); do incus delete -f \$instance --project \$project; done
+      for image in \$(incus image list --project \$project -f csv -c f); do incus image delete \$image --project \$project; done
+      for profile in \$(incus profile list --project \$project -f csv -c n); do
+        for device in \$(incus query \"/1.0/profiles/\$profile?project=\$project\" | jq -r '.devices | keys[]'); do incus profile device remove \$profile \$device --project \$project; done
+        [ \$profile = default ] || incus profile delete \$profile --project \$project
+      done
+      for volume in \$(incus storage volume list default --project \$project -f csv -c tn | sed -n 's/^custom,//p'); do incus storage volume delete default \$volume --project \$project; done
+      incus project delete \$project
+    done
+    for network in \$(incus network list -f csv -c n | grep '^$PREFIX-' || true); do incus network delete \$network; done
+    for entry in \$(incus config trust list -f csv | grep -E '^(sandcastle-|kitchen-$PREFIX-)' | cut -d, -f4); do incus config trust remove \$entry; done
+    rm -rf /root/.config/sandcastle
+    for person in $OPERATOR $MEMBER; do incus exec client -- sh -c \"rm -rf /home/\$person/.config/sandcastle /home/\$person/.config/incus /home/\$person/.sandcastle.yml /home/\$person/.ssh/known_hosts /home/\$person/ct-*\"; done
+    echo \"left: projects [\$(projects | tr '\\\\n' ' ')] networks [\$(incus network list -f csv -c n | grep '^$PREFIX-' | tr '\\\\n' ' ')] trust [\$(incus config trust list -f csv | grep -c -E '^(sandcastle-|kitchen-$PREFIX-)')]\"
+  "
+  has "$out" "left: projects [] networks [] trust [0]" "the install is removed"
+}
+
 setup_install() {
+  [ "${KITCHEN_E2E_FRESH:-}" != 1 ] || remove_install
   if vmsh "incus project show $PREFIX-infra >/dev/null 2>&1"; then
     echo "install $PREFIX is there already"
     sync_appliances

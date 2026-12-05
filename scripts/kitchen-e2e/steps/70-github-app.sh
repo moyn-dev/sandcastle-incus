@@ -22,14 +22,14 @@ app_setup_link() {
   second="$(app_link "$out")"
   differs "$second" "$first" "the link of the next deploy"
   echo "$second" >"$E2E_STATE/app-link"
-  rc_of browser "code none '$first'; code none /setup/github-app; code none '/setup/github-app?token=guess'; code none '/setup/github-app/callback?code=x&state=y'; answer none /auth/github/redirect; mockctl apps"
+  rc_of browser "code none '${first#"$K"}'; code none /setup/github-app; code none '/setup/github-app?token=guess'; code none '/setup/github-app/callback?code=x&state=y'; answer none /auth/github/redirect; mockctl apps"
   same "$out" $'403\n403\n403\n403\n'"302 $K/"$'\n[]' "an old link, a stranger, sign-in without an App, the mock's Apps"
 }
 
 app_create() {
   local link
   link="$(cat "$E2E_STATE/app-link")"
-  rc_of browser "rm -f setup.jar; curl -sS -c setup.jar -o /dev/null -w '%{redirect_url}\n' '$link'; code none '$link'"
+  rc_of browser "rm -f setup.jar; curl -sS -c setup.jar -o /dev/null -w '%{redirect_url}\n' '$link'; code none '${link#"$K"}'"
   same "$out" "$K/setup/github-app"$'\n403' "the link opens once, to an address without the token"
   rc_of browser "page setup.jar /setup/github-app >offer.json; jq -r '.props.step, .props.action' offer.json; jq -r .props.manifest offer.json >manifest.json"
   same "$(sed -n 1p <<<"$out")" offer "the setup page"
@@ -44,10 +44,10 @@ app_create() {
 }
 
 app_holds() {
-  rc_of browser "mockctl apps | tee apps.json | jq -c '[.[] | .webhook_url]'"
+  rc_of browser "mockctl apps | tee apps.json | jq -c '[.[] | .app.webhook_url]'"
   same "$out" "[\"$K/api/github/webhook\"]" "the App at the mock"
   local secrets
-  secrets="$(browser "jq -r '.[0] | .client_secret, .webhook_secret' apps.json")"
+  secrets="$(browser "jq -r '.[0].app | .client_secret, .webhook_secret' apps.json")"
   rc_of kitchen "for s in $(tr '\n' ' ' <<<"$secrets") 'BEGIN RSA PRIVATE KEY'; do cat /var/lib/kitchen/data/kitchen.sqlite* | grep -ac -- \"\$s\"; journalctl -u kitchen-web -u kitchen-queue --no-pager | grep -c -- \"\$s\"; done | tr '\n' ' '"
   same "$out" "0 0 0 0 0 0 " "the App's secrets in the database file and the journal, in the clear"
   rc_of app_deploy
@@ -62,7 +62,7 @@ app_sign_in() {
   same "$out" "200 $K/" "alice after GitHub's web flow with the stored App"
   rc_of browser "page alice / | jq -r .props.user.login; mockctl 'requests?kind=oauth' | jq -c '[.[] | select(.path == \"/login/oauth/access_token\")] | length > 0'"
   same "$out" $'alice\ntrue' "the home page, and the token exchange at the mock"
-  rc_of browser "page alice /admin/github-app | tee app-status.json | jq -c '{sign_in: .props.sign_in, installations: [.props.installations[] | (.account // .org // .login)], missing: .props.missing}'; for s in \$(jq -r '.[0] | .client_secret, .webhook_secret' apps.json); do grep -c -- \"\$s\" app-status.json; done | tr '\n' ' '"
+  rc_of browser "page alice /admin/github-app | tee app-status.json | jq -c '{sign_in: .props.sign_in, installations: [.props.installations[] | (.account // .org // .login)], missing: .props.missing}'; for s in \$(jq -r '.[0].app | .client_secret, .webhook_secret' apps.json); do grep -c -- \"\$s\" app-status.json; done | tr '\n' ' '"
   same "$(sed -n 1p <<<"$out")" "{\"sign_in\":\"stored\",\"installations\":[\"$GITHUB_ORG\"],\"missing\":[]}" "the App's status page for an admin"
   same "$(sed -n 2p <<<"$out")" "0 0 " "the App's secrets on the status page"
   github_signin bob bob >/dev/null
