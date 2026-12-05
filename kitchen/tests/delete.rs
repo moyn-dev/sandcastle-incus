@@ -938,3 +938,46 @@ async fn a_work_note_from_before_the_last_launch_is_not_shown(app: Application) 
 
     Ok(())
 }
+
+#[laravel::test(app = simulated_app)]
+async fn the_launcher_opens_their_archive_whose_repository_is_no_name_any_more(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, carol, _) = people(&app).await?;
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+    let archive = Archive::query().first().await?.expect("an archive");
+    laravel::model::update!(Archive::query().filter(Archive::id.eq(archive.id)) { repo: "no name" }).await?;
+    let pages = [
+        format!("/archives/{}", archive.id),
+        format!("/archives/{}/sessions/{SESSION}", archive.id),
+        format!("/archives/{}/download", archive.id),
+    ];
+
+    app.get("/")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .has_count("deleted", 1)
+        .equals("deleted.0.target.label", "moyn-dev/no name")
+        .etc();
+    app.get("/boxes?view=deleted")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .has_count("archives", 1)
+        .etc();
+    for page in &pages {
+        app.get(page).with_cookies_from(&bob).await.assert_ok();
+    }
+
+    let http = client::fake().prevent_stray_requests();
+    for page in &pages {
+        app.get(page).with_cookies_from(&carol).await.assert_not_found();
+    }
+    http.assert_nothing_sent();
+
+    Ok(())
+}
