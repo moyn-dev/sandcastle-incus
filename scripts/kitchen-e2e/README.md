@@ -38,6 +38,17 @@ image), so a named step needs the steps before it to have passed once.
 The logs of a run are in `logs/kitchen-e2e/<UTC time>/`, one file per step with every command and its output,
 and `results.md`, the table. `logs/` is not committed. The table of the last full run is in `docs/e2e-sc2.md`.
 
+An install that is there is kept, and `s2` brings its appliances (the Auth App, the broker, every tenant's
+sidecar) to the binary this checkout built: an appliance keeps the binary it was deployed with, and the steps
+would otherwise test an earlier build's Auth App. `results.md` ends with the sha256 of the built binary and of
+what each appliance ran.
+
+`scripts/kitchen-e2e/audit.sh watch <file>` runs beside a run and is independent of the steps. It records every
+Machine of the Launch Project, whether it holds work that was not pushed, and, when one is gone, the Kitchen's
+delete job, Cleanup's notes and the archive read back against the recorded sha256.
+`scripts/kitchen-e2e/audit.sh judge <file>` then says whether the two rules held: no Box deleted by the Kitchen
+without a verified archive, no Box deleted by Cleanup with work that was not pushed.
+
 ## Where things run
 
 ```

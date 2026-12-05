@@ -14,11 +14,11 @@ app_setup_link() {
   same "$rc" 0 "the deploy without a client and without a simulate token"
   has "$out" "GitHub App: not set up yet" "deploy output"
   until [ "$(healthz "$KITCHEN_HOST")" = 200 ]; do sleep 1; done
-  rc_of app_deploy -o json
+  rc_of app_deploy --output json
   local first second
   first="$(app_link "$out")"
   matches "$first" "^$K/setup/github-app\?token=" "the setup link in the JSON output"
-  rc_of app_deploy -o json
+  rc_of app_deploy --output json
   second="$(app_link "$out")"
   differs "$second" "$first" "the link of the next deploy"
   echo "$second" >"$E2E_STATE/app-link"

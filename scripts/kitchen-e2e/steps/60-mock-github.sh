@@ -193,7 +193,7 @@ brain_state() { browser "page $1 /archives/$2 | jq -c '.props.brain // .props.ar
 mock_brain() {
   kitchen_mode mock
   vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --brain-url" || fail "this checkout's sc-adm has no --brain-url (the brain slice)"
-  rc_of vmsh "sc-adm kitchen status; sc-adm kitchen status -o json"
+  rc_of vmsh "sc-adm kitchen status; sc-adm kitchen status --output json"
   hasnt "$out" e2e-brain-token "sc-adm kitchen status"
   hasnt "$out" e2e-model-key "sc-adm kitchen status"
   rc_of kitchen "grep -c -e '^KITCHEN_BRAIN_URL=\"http://$MOCK_HOST:3000\"' -e '^KITCHEN_SUMMARY_MODEL=\"claude-sonnet-5-5\"' /etc/kitchen/env"

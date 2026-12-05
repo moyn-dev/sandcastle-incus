@@ -148,6 +148,24 @@ e2e_list() {
   for id in "${STEP_IDS[@]}"; do printf '%-6s %s\n' "$id" "${STEP_NAME[$id]}"; done
 }
 
+# What each appliance of the install runs, against the binary this checkout built: an install that an earlier
+# build made keeps that build's binary until s2 replaces it.
+appliance_binaries() {
+  local built
+  built="$(sha256sum "$root/bin/linux-amd64/sandcastle" | cut -d' ' -f1)"
+  printf '\nThe binary this checkout built: sha256 `%s`. What the appliances ran when the run ended:\n\n' "$built"
+  incus exec "local:$E2E_VM" --project "$E2E_PROJECT" -- bash -c "
+    for project in \$(incus project list -f csv -c n | sed 's/ (current)//' | grep '^$PREFIX-'); do
+      for instance in \$(incus list --project \$project -f csv -c ns | sed -n 's/,RUNNING\$//p'); do
+        for bin in /usr/local/bin/sandcastle-admin /usr/local/bin/sandcastle; do
+          have=\$(incus exec --project \$project \$instance -- sh -c \"[ -f \$bin ] && [ ! -L \$bin ] && sha256sum \$bin | cut -d' ' -f1\" 2>/dev/null) || continue
+          [ \"\$have\" = $built ] && verdict=same || verdict=DIFFERENT
+          echo \"- \\\`\$project/\$instance\\\` \$bin: \\\`\$have\\\`, \$verdict\"
+        done
+      done
+    done"
+}
+
 e2e_run() {
   guard_local
   local id want selected=() stamp dir ok=0 failed=0 skipped=0 rc log began took
@@ -208,5 +226,6 @@ e2e_run() {
   done
   printf '\n%s ok, %s FAIL, %s SKIP of %s steps. Logs: %s\n' "$ok" "$failed" "$skipped" "${#selected[@]}" "$dir"
   printf '\n%s ok, %s FAIL, %s SKIP of %s steps.\n' "$ok" "$failed" "$skipped" "${#selected[@]}" >>"$dir/results.md"
+  appliance_binaries >>"$dir/results.md" 2>/dev/null || echo "The appliances' binaries could not be read." >>"$dir/results.md"
   [ "$failed" -eq 0 ]
 }

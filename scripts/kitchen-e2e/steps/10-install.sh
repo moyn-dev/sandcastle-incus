@@ -17,9 +17,31 @@ setup_vm() {
   same "$rc" 0 "the Kitchen binary built in the VM runs"
 }
 
+# An install that is there already was made by an earlier build. Its appliances (the Auth App, the broker, every
+# tenant's sidecar) keep the binary they were deployed with, and a step would then test last night's Auth App.
+# A running executable cannot be overwritten, so the units stop, the binary is moved into place, and they start.
+sync_appliances() {
+  rc_of vmsh "
+    want=\$(sha256sum /usr/local/bin/sandcastle | cut -d' ' -f1)
+    bin=/usr/local/bin/sandcastle-admin
+    for project in \$(incus project list -f csv -c n | sed 's/ (current)//' | grep '^$PREFIX-'); do
+      for instance in \$(incus list --project \$project -f csv -c ns | sed -n 's/,RUNNING\$//p'); do
+        have=\$(incus exec --project \$project \$instance -- sh -c \"[ -f \$bin ] && [ ! -L \$bin ] && sha256sum \$bin | cut -d' ' -f1\" 2>/dev/null) || continue
+        [ \"\$have\" != \"\$want\" ] || { echo \"\$project/\$instance current\"; continue; }
+        units=\$(incus exec --project \$project \$instance -- sh -c \"grep -ls \$bin /etc/systemd/system/*.service | xargs -r -n1 basename | tr '\\\\n' ' '\")
+        incus file push -q --mode 0755 /usr/local/bin/sandcastle \$instance\$bin.new --project \$project
+        incus exec --project \$project \$instance -- sh -c \"systemctl stop \$units; mv \$bin.new \$bin; systemctl start \$units && sha256sum \$bin | cut -d' ' -f1 | grep -qx \$want\" || { echo \"\$project/\$instance NOT UPDATED\"; exit 1; }
+        echo \"\$project/\$instance updated (\$units)\"
+      done
+    done"
+  same "$rc" 0 "every appliance of the install runs this checkout's binary"
+  has "$out" "$PREFIX-infra/$PREFIX-auth-app" "the appliances looked at"
+}
+
 setup_install() {
   if vmsh "incus project show $PREFIX-infra >/dev/null 2>&1"; then
     echo "install $PREFIX is there already"
+    sync_appliances
   else
     rc_of vmsh "sc-adm install --prefix $PREFIX --auth-hostname $AUTH_HOST --simulate-github-token $SIM_TOKEN --admin-github-users $OPERATOR --ingress none --cidr-pool $CIDR_POOL </dev/null"
     same "$rc" 0 "sc-adm install"

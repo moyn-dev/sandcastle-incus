@@ -4018,7 +4018,7 @@ sc-adm kitchen deploy <Phase 18's flags> --brain-url "$M" --brain-token-file bra
 | Step | PASS criteria |
 |---|---|
 | **29a** off without settings | Before the deploy above, on Phase 25's Kitchen without brain flags: 25d leaves `curl -sS $M/_mock/pages` and `curl -sS $M/_mock/model` empty, and `page $K/archives/<a>` has no `"brain"` key. The deploy's `/etc/kitchen/env` has `KITCHEN_BRAIN_URL=""` |
-| **29b** status keeps the secrets | after the deploy above, `sc-adm kitchen status` and `sc-adm kitchen status -o json` contain neither `e2e-brain-token` nor `e2e-model-key`. `/etc/kitchen/env` has `KITCHEN_BRAIN_URL="$M"` and `KITCHEN_SUMMARY_MODEL="claude-sonnet-5-5"`; `journalctl -u kitchen-web -u kitchen-queue` contains neither secret |
+| **29b** status keeps the secrets | after the deploy above, `sc-adm kitchen status` and `sc-adm kitchen status --output json` contain neither `e2e-brain-token` nor `e2e-model-key`. `/etc/kitchen/env` has `KITCHEN_BRAIN_URL="$M"` and `KITCHEN_SUMMARY_MODEL="claude-sonnet-5-5"`; `journalctl -u kitchen-web -u kitchen-queue` contains neither secret |
 | **29c** a deleted Box gets a page | launch a Box for issue 7 again (19c), write a session into it as in 25a with a prompt that holds `ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E` and `10.11.12.13`, and delete it (25d). Within a minute `curl -sS $M/_mock/model` lists one call with model `claude-sonnet-5-5` whose last user message holds `e2e archive prompt`, and `[secret]` and `[private address]` in place of the token and the address. `curl -sS $M/_mock/pages` lists `boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>` with `source_id` `sessions`, its content holds `## Result`, `record: "box-run"` and a link to `$K/archives/<a>`, and then `repos/<org>/kitchen`, whose table links `[[boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>]]`. Neither the model call nor a page holds the token or the address |
 | **29d** the archive links to the page | `page $K/archives/<a>` has `"brain":{"state":"written",…,"slug":"boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>"` and `"url":"$M/_mock/pages?slug=boxes/…"` |
 | **29e** a failure is retried and given up (slow, about 12 minutes) | redeploy with a brain token file that holds `wrong-token`, launch and delete the Box again. `page $K/archives/<new a>` soon shows `"brain":{"state":"pending"`, `"tries":1` and an `"error"` with `HTTP 401`, and no `"url"`. About a minute later `"tries":2`, about ten minutes after that `"state":"failed"` with `"tries":3`. `curl -sS "$M/_mock/requests?kind=brain"` shows three `initialize` calls answered `401`, and the error, the page and the journal never contain `wrong-token`. Redeploy with the right token afterwards |
@@ -4047,7 +4047,7 @@ page() { curl -sS "$@" | sed 's/&quot;/"/g; s/&amp;/\&/g; s|\\/|/|g'; }
 
 | Step | PASS criteria |
 |---|---|
-| **30a** deploy prints the link | `sc-adm kitchen deploy … -o json` (no client, no simulate token) has `githubAppSetupUrl` = `$K/setup/github-app?token=…`; the text output says `GitHub App: not set up yet`. Call it `LINK`. A second deploy prints a different link, and `code "$FIRST_LINK"` is then `403` |
+| **30a** deploy prints the link | `sc-adm kitchen deploy … --output json` (no client, no simulate token) has `githubAppSetupUrl` = `$K/setup/github-app?token=…`; the text output says `GitHub App: not set up yet`. Call it `LINK`. A second deploy prints a different link, and `code "$FIRST_LINK"` is then `403` |
 | **30b** a stranger cannot set up | `code $K/setup/github-app`, `code "$K/setup/github-app?token=guess"` and `code "$K/setup/github-app/callback?code=x&state=y"` each print `403`. `to $K/auth/github/redirect` prints `$K/` (no App yet), and `curl -sS $M/_mock/apps` is `[]` |
 | **30c** the link opens once | `to -c jar "$LINK"` prints `$K/setup/github-app` (no token in the address). `code "$LINK"` then prints `403` |
 | **30d** manifest to GitHub and back | `page -b jar -c jar $K/setup/github-app` has `"step":"offer"`, an `"action"` starting `$M/organizations/$ORG/settings/apps/new?state=` and a `"manifest"`. POST the manifest to the action (`curl --data-urlencode manifest@manifest.json "$ACTION"`): the redirect is `$K/setup/github-app/callback?code=…&state=…`. `code` of that address without the jar prints `403`; with `-b jar -c jar` it redirects to `$K/setup/github-app`, whose page now has `"step":"created"` |
@@ -4107,6 +4107,12 @@ scripts/kitchen-e2e.sh down        # remove the VM and its Incus project
 `mise run kitchen:e2e` is `up` then `run`. Each step prints `ok <id> <name>`, `FAIL <id> <name>` with the end
 of its log, or `SKIP <id> <name>: <reason>`. The logs of a run are in `logs/kitchen-e2e/<UTC time>/`, with
 `results.md`, the table below.
+
+`s2` keeps an install that is there and replaces the binary of its appliances with the one this checkout built;
+`results.md` ends with the sha256 of each. `scripts/kitchen-e2e/audit.sh watch <file>` beside a run records every
+Machine of the Launch Project and, when one is gone, the Kitchen's delete job and its archive read back;
+`audit.sh judge <file>` says whether a Box was deleted without a verified archive, or by Cleanup with work that
+was not pushed.
 
 A step's id names the phase it runs:
 
