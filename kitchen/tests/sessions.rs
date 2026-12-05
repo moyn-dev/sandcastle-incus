@@ -1,7 +1,8 @@
 //! Reading a Box's Claude Code sessions. `sc` is a stand-in script: it lists the Box for `sc ls`
 //! and runs the command of `sc connect -q <box> -- <command>` with bash in a home directory of
 //! its own, so the Kitchen's commands for the Box really run against real files. Every call is
-//! written to a file, so a test can tell that a refusal reached no Box.
+//! written to a file, so a test can tell that a refusal reached no Box. Like the real `sc`, it
+//! exits 1 whatever the command's own failure code was.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -24,7 +25,7 @@ echo "$*" >> "$here/calls"
 if [ "$1" = ls ]; then cat "$here/listing.json"; exit 0; fi
 [ "$1 $2 $3 $4" = "connect -q /sc/acme/boxes/bob-kitchen-7 --" ] || { echo "wrong arguments: $*" >&2; exit 2; }
 [ -e "$here/silent" ] && exit 255
-HOME="$here/home" exec bash -c "$5"
+HOME="$here/home" bash -c "$5" || { echo "exit status $?" >&2; exit 1; }
 "#;
 
 fn stand_in() -> PathBuf {
