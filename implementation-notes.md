@@ -8450,4 +8450,8 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   among the missing ones. One budget for the page, not one per list: the bound is on the page's time and the
   admin's rate limit. An older test had the failing repository first in the alphabet and expected the page to
   go on asking; its repository is asked about last now.
+- **"Run it now for this Box" is for a Box the admin sees.** `POST /cleanup/boxes/{machine}/runs` asked only
+  for a Kitchen admin. It now wants the Box to exist and to be one `/cleanup` names to this admin: their own,
+  or of a repository GitHub lets them read. Without a token, and when GitHub does not answer, it is a `404`, as
+  the page hides the line then.
 
