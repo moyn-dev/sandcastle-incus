@@ -5,14 +5,15 @@
 //! No value from here goes into a prop, a log line or a failure text.
 
 use laravel::model::{create, update};
+use laravel::time::Timestamp;
 
 use crate::models::GivenSecret;
 
-/// Keeps the values a Launch is about to hand to the Box. A relaunch adds to what is kept and
-/// never replaces it: the transcripts hold the older values too.
-pub async fn remember(machine: &str, values: &[String]) -> laravel::Result<()> {
+/// Keeps the values a Launch is about to hand to the Box that exists since `since`. A relaunch
+/// adds to what is kept and never replaces it: the transcripts hold the older values too.
+pub async fn remember(machine: &str, since: Timestamp, values: &[String]) -> laravel::Result<()> {
     // Rows that cannot be read are no reason to refuse a Launch; the value is kept once more.
-    let known: Vec<String> = of_box(machine)
+    let known: Vec<String> = of_box(machine, since)
         .await
         .map(|rows| rows.into_iter().map(|row| row.value.into_inner()).collect())
         .unwrap_or_default();
@@ -33,16 +34,27 @@ pub async fn remember(machine: &str, values: &[String]) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn of_box(machine: &str) -> laravel::Result<Vec<GivenSecret>> {
+/// What the Box that exists since `since` was given. A row under its name from before that is
+/// an earlier Box's, left behind, and not this one's.
+async fn of_box(machine: &str, since: Timestamp) -> laravel::Result<Vec<GivenSecret>> {
     GivenSecret::query()
-        .filter(GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null())
+        .filter(
+            GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null() & GivenSecret::created_at.ge(since),
+        )
         .get()
         .await
 }
 
-/// The Box is deleted and `archive_id` holds its sessions: what it was given is the archive's
-/// from now on, so a new Box of the same name starts with nothing.
-pub async fn keep_for(machine: &str, archive_id: u64) -> laravel::Result<()> {
+/// The Box that existed since `since` is deleted and `archive_id` holds its sessions: what it
+/// was given is the archive's from now on, so a new Box of the same name starts with nothing.
+/// What an earlier Box of the name left behind goes away: no archive is waiting for it.
+pub async fn keep_for(machine: &str, since: Timestamp, archive_id: u64) -> laravel::Result<()> {
+    GivenSecret::query()
+        .filter(
+            GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null() & GivenSecret::created_at.lt(since),
+        )
+        .delete()
+        .await?;
     update!(GivenSecret::query().filter(GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null()) {
         archive_id: Some(archive_id),
     })

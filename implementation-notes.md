@@ -8460,4 +8460,17 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   no request to GitHub. The lists failed for the launcher as well, in `summary`, which the review did not name:
   the home page was a `500`. `summary` now gives such an archive a target made of the stored words, with
   GitHub's front page as its link.
+- **Showing an archive, handing it what the Box was given and queueing its page are one transaction.**
+  `brain::queue` logged every failure and returned none. When its first write failed, the rows stayed under the
+  Box's name for good, no page was queued, and the delete ended `done`. `delete::finish` now sets `deleted_at`
+  and calls `brain::queue` in one transaction; a failed write rolls back, the attempt fails, and the delete's
+  second attempt (or a delete asked for again) finds the archive not shown and does it again. Alternatives: a
+  scheduled sweep for rows without a Box (it cannot see a lost page of a Box that was given nothing), and
+  retries inside `queue` (they end, and then the state is the old one).
+- **The page's own failure still never fails the delete.** With the `sync` queue, which the tests use, the job
+  runs where it is dispatched and its error comes back after the commit. `finish` and `queue` tell it apart by
+  what committed: the archive is shown and its `Summary` row is there.
+- **A Box's rows are those since its record was created.** `remember` and `keep_for` take that time. Rows under
+  the name from before it were left by an earlier Box; `keep_for` removes them, because no archive waits for
+  them. The Launch Target's Box name is reused by design, so the name alone cannot say whose a row is.
 

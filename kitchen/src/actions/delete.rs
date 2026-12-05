@@ -9,6 +9,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use laravel::db;
 use laravel::prelude::*;
 use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::storage::{self, Bytes};
@@ -16,6 +17,7 @@ use laravel::stream::{StreamExt, TryStreamExt, stream};
 use sha2::{Digest, Sha256};
 
 use crate::actions::archives;
+use crate::actions::brain;
 use crate::actions::cleanup::{self, activity};
 use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
@@ -237,7 +239,7 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
         None => {
             log.say("not on Sandcastle").await?;
             log.outcome(PhaseOutcome::Already);
-            return finish(job, &name, log).await;
+            return finish(job, &record, &name, log).await;
         }
         Some(machine) if machine.state == MachineState::Running && asked_by == AskedBy::Cleanup => {
             log.say("running: someone started it, or an earlier attempt of this delete did")
@@ -369,7 +371,7 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
         return stop("Sandcastle did not delete the Box. Its archive is kept; deleting again finishes the delete.");
     }
 
-    finish(job, &name, log).await
+    finish(job, &record, &name, log).await
 }
 
 /// Cleanup's delete started or asked the Box and learned nothing of its use: it did not start,
@@ -416,28 +418,49 @@ async fn used_since_stop(record: &BoxRecord, name: &BoxName) -> laravel::Result<
 }
 
 /// The Machine is gone: its newest archive is shown from now on, and the Box's record goes.
-async fn finish(job: &Job, name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
+/// Showing the archive, handing it what the Box was given and queueing its page are one
+/// transaction: when a write of it fails, the archive stays as it was and the next attempt
+/// finds it here again.
+async fn finish(job: &Job, record: &BoxRecord, name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
     let pending = Archive::query()
         .filter(Archive::machine.eq(name.as_str()) & Archive::deleted_at.is_null())
         .order_by(Archive::id.desc())
         .first()
         .await?;
     match pending {
-        Some(mut archive) => {
-            laravel::model::update!(archive {
-                deleted_at: laravel::now()
+        Some(archive) => {
+            let id = archive.id;
+            let written = db::transaction(async |_tx| {
+                let mut archive = archive;
+                laravel::model::update!(archive {
+                    deleted_at: laravel::now()
+                })
+                .await?;
+                brain::queue(&archive, record.created_at).await?;
+
+                Ok(archive)
             })
-            .await?;
+            .await;
+            let archive = match written {
+                Ok(archive) => archive,
+                // An error after the commit is the page's own, from a queue that runs it at once.
+                Err(error) => match Archive::find(id).await? {
+                    Some(archive) if archive.deleted_at.is_some() && brain::queued(&archive).await? => {
+                        brain::page_failed_where_it_was_queued(&archive, &error);
+                        archive
+                    }
+                    _ => return Err(error.into()),
+                },
+            };
             log.say(format!("deleted; its sessions are in archives/{}", archive.file))
                 .await?;
-            crate::actions::brain::queue(&archive).await;
         }
         None => match Archive::first_where(Archive::file.eq(archive_file(job))).await? {
             // An earlier attempt of this job finished the archive and was stopped after that.
             Some(archive) => {
                 log.say(format!("deleted; its sessions are in archives/{}", archive.file))
                     .await?;
-                crate::actions::brain::queue(&archive).await;
+                brain::queue(&archive, record.created_at).await?;
             }
             None => {
                 log.say("deleted before its sessions were archived; they went with its Machine")

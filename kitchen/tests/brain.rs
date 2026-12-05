@@ -87,18 +87,20 @@ async fn sign_in(app: &Application, login: &str) -> TestResponse {
 async fn bob(app: &Application) -> laravel::Result<TestResponse> {
     let bob = sign_in(app, "bob").await;
     let launcher = User::first_where(User::login.eq("bob")).await?.expect("bob signed in");
-    create!(BoxRecord {
-        machine: BOX,
-        user_id: launcher.id,
-        owner: "moyn-dev",
-        repo: "kitchen",
-        kind: "issues",
-        number: 7_u64,
-        branch: "issues/7",
-        title: "Delete a Box",
-        launched_at: laravel::now(),
-    })
-    .await?;
+    if BoxRecord::first_where(BoxRecord::machine.eq(BOX)).await?.is_none() {
+        create!(BoxRecord {
+            machine: BOX,
+            user_id: launcher.id,
+            owner: "moyn-dev",
+            repo: "kitchen",
+            kind: "issues",
+            number: 7_u64,
+            branch: "issues/7",
+            title: "Delete a Box",
+            launched_at: laravel::now(),
+        })
+        .await?;
+    }
 
     Ok(bob)
 }
@@ -532,8 +534,8 @@ async fn a_box_without_a_session_gets_a_page_without_asking_the_model(app: Appli
         .with("http://brain.test/mcp", |request: &Request| brain(request, written()))
         .prevent_stray_requests();
 
-    app::actions::brain::queue(&archive).await;
-    app::actions::brain::queue(&archive).await;
+    app::actions::brain::queue(&archive, laravel::now().into()).await?;
+    app::actions::brain::queue(&archive, laravel::now().into()).await?;
 
     app.assert_database_count("summaries", 1).await;
     assert!(http.sent().iter().all(|request| !request.url().contains("model.test")));
@@ -1003,10 +1005,14 @@ async fn without_the_brain_what_a_box_was_given_goes_with_the_box(app: Applicati
     Ok(())
 }
 
-/// A Box that bob deletes, given `values` at a Launch before.
-async fn box_given(values: &[&str]) -> laravel::Result<()> {
+/// Bob's Box, which he then deletes, given `values` at a Launch.
+async fn box_given(app: &Application, values: &[&str]) -> laravel::Result<()> {
+    let _ = bob(app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
     let values: Vec<String> = values.iter().map(|value| (*value).to_owned()).collect();
-    app::actions::given_secrets::remember(BOX, &values).await
+    app::actions::given_secrets::remember(BOX, record.created_at, &values).await
 }
 
 #[laravel::test(app = brain_app)]
@@ -1017,7 +1023,7 @@ async fn a_proxy_key_changed_after_the_launch_reaches_neither_the_model_nor_the_
     let _processes = sc_with(tar_that_echoes(GIVEN_AT_LAUNCH));
     let http = brain_and_a_model_that_echoes(&[GIVEN_AT_LAUNCH]);
     // The Launch handed the Box the proxy key of then; the deploy has another now.
-    box_given(&[GIVEN_AT_LAUNCH]).await?;
+    box_given(&app, &[GIVEN_AT_LAUNCH]).await?;
 
     delete_box(&app).await?;
 
@@ -1035,7 +1041,7 @@ async fn what_a_box_was_given_and_cannot_be_read_sends_nothing_and_goes_when_the
     let _disk = storage::fake("local")?;
     let _processes = sc_with(tar_that_echoes(GIVEN_AT_LAUNCH));
     let http = brain_and_a_model_that_echoes(&[GIVEN_AT_LAUNCH]);
-    box_given(&[GIVEN_AT_LAUNCH]).await?;
+    box_given(&app, &[GIVEN_AT_LAUNCH]).await?;
     laravel::db::query!("UPDATE given_secrets SET value = 'written with another key'")
         .update()
         .await?;
@@ -1068,7 +1074,7 @@ async fn what_a_box_was_given_goes_with_its_archive_at_the_latest(app: Applicati
     let _processes = sc_with(tar_that_echoes(GIVEN_AT_LAUNCH));
     let _http = client::fake().with("*", 502);
     let _jobs = queue::fake().only::<SummarizeArchive>();
-    box_given(&[GIVEN_AT_LAUNCH]).await?;
+    box_given(&app, &[GIVEN_AT_LAUNCH]).await?;
 
     delete_box(&app).await?;
     app.assert_database_count("given_secrets", 1).await;

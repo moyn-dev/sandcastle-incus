@@ -11,6 +11,7 @@ mod redact;
 
 use laravel::db;
 use laravel::model::{create, update};
+use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
 pub use self::redact::redact;
@@ -112,32 +113,55 @@ pub async fn shown(archive: &Archive) -> laravel::Result<Option<Value>> {
     })))
 }
 
-/// Queues the page of a deleted Box's archive, when the brain is configured. A second call for
-/// the same archive queues nothing. A failure is logged, never returned: the Box is deleted
-/// whatever becomes of its page.
+/// Queues the page of a deleted Box's archive, when the brain is configured, and hands what the
+/// Box was given to the archive while a page is pending, else drops it. `since` is when the Box
+/// came to exist. A second call for the same archive queues nothing.
 ///
-/// What the Box was given goes with it: to the archive while a page is pending, else away.
-pub async fn queue(archive: &Archive) {
-    if let Err(error) = queue_given(archive).await {
-        tracing::warn!(archive = archive.id, %error, "the brain page was not queued");
+/// All of it is one transaction, and the delete calls it inside the one that shows the archive
+/// as a deleted Box's. So a write that fails leaves nothing half done: no rows under the name
+/// of a Box that is gone, and no archive shown without its page queued. The delete's job fails
+/// that attempt and runs again. What becomes of the page after that is the page's own job, and
+/// never the delete's.
+pub async fn queue(archive: &Archive, since: Timestamp) -> laravel::Result<()> {
+    let written = db::transaction(async |_tx| {
+        // Before the job is queued: it must find what the Box was given.
+        given_secrets::keep_for(&archive.machine, since, archive.id).await?;
+        if settings().is_some() {
+            queue_once(archive).await?;
+        }
+        let pending = Summary::query()
+            .filter(Summary::archive_id.eq(archive.id) & Summary::state.eq(SummaryState::Pending))
+            .exists()
+            .await?;
+        if !pending {
+            given_secrets::forget_archive(archive.id).await?;
+        }
+
+        Ok(())
+    })
+    .await;
+    match written {
+        Err(error) if queued(archive).await? => {
+            page_failed_where_it_was_queued(archive, &error);
+            Ok(())
+        }
+        written => written,
     }
 }
 
-async fn queue_given(archive: &Archive) -> laravel::Result<()> {
-    // Before the job is queued: it may run at once, and it must find what the Box was given.
-    given_secrets::keep_for(&archive.machine, archive.id).await?;
-    if settings().is_some() {
-        queue_once(archive).await?;
-    }
-    let pending = Summary::query()
-        .filter(Summary::archive_id.eq(archive.id) & Summary::state.eq(SummaryState::Pending))
+/// Whether the archive's page has its row, which commits with everything [`queue`] writes.
+pub async fn queued(archive: &Archive) -> laravel::Result<bool> {
+    Summary::query()
+        .filter(Summary::archive_id.eq(archive.id))
         .exists()
-        .await?;
-    if !pending {
-        given_secrets::forget_archive(archive.id).await?;
-    }
+        .await
+}
 
-    Ok(())
+/// A queue that runs a job where it is dispatched hands the page's own failure to whoever
+/// queued it, after the commit. It is the page's failure, recorded on its `Summary`, and no
+/// reason to fail a delete.
+pub fn page_failed_where_it_was_queued(archive: &Archive, error: &laravel::Error) {
+    tracing::warn!(archive = archive.id, %error, "the brain page failed where it was queued");
 }
 
 async fn queue_once(archive: &Archive) -> laravel::Result<()> {

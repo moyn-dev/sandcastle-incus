@@ -159,7 +159,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     given.extend(repository_secrets(&target.repository, &kitchen_setup.1, &mut secrets, log).await?);
     // Before anything reaches the Box: its summary removes what it was given, also a value that
     // is replaced or removed later.
-    given_secrets::remember(name.as_str(), &given).await?;
+    given_secrets::remember(name.as_str(), record.created_at, &given).await?;
     machine(&name, &kitchen_setup.1, log).await?;
 
     log.begin(2, "files").await?;
