@@ -68,11 +68,21 @@ ct_first() {
   rc_of ct_jobs "select count(*) from box_jobs where machine = '$CT_BOX' and state in ('queued', 'running')"
   same "$out" 0 "unfinished jobs for $CT_BOX before"
   client "rm -f $ct_token"
+  # KITCHEN_E2E_CT_LOAD=1: four writers on the VM's disk, each 1 GiB with a sync per block, again and again, for at
+  # most 200 seconds. They end with this step.
+  if [ -n "${KITCHEN_E2E_CT_LOAD:-}" ]; then
+    vmsh "for i in 1 2 3 4; do setsid nohup timeout 200 sh -c 'while :; do dd if=/dev/zero of=/root/e2e-load.'\$i' bs=1M count=1024 oflag=dsync 2>/dev/null; done' </dev/null >/dev/null 2>&1 & done; sleep 5; cat /proc/pressure/io"
+  fi
   ct_start first "c -q \"$CT_TARGET\" -- \"git -C ~/widgets rev-parse --abbrev-ref HEAD\""
   rc_of ct_approve first
   # The form answers a typed code with the page itself, not a redirect; the stderr below says who signed in.
   matches "$out" "^200 " "typing the code as alice"
   rc_of ct_wait first
+  if [ -n "${KITCHEN_E2E_CT_LOAD:-}" ]; then
+    local sc_out="$out" sc_rc="$rc"
+    rc_of vmsh "cat /proc/pressure/io; pkill -f e2e-load || true; sleep 1; rm -f /root/e2e-load.*; ls /root/e2e-load.* 2>/dev/null | wc -l"
+    out="$sc_out" rc="$sc_rc"
+  fi
   has "$out" "rc=0" "sc c $CT_TARGET"
   has "$out" "Signed in to the Kitchen as alice." "stderr"
   has "$out" "Launching Box $CT_BOX." "stderr"
@@ -94,6 +104,37 @@ ct_second() {
   same "$(sed -n '/^--- stdout/{n;p}' <<<"$out")" issues/3 "stdout"
   hasnt "$out" "Sign in" "stderr of the second run"
   hasnt "$out" "Launching Box" "stderr of the second run"
+}
+
+# 28l: the Kitchen's web server restarts while sc follows a launch. sc asks again and loses no line.
+CT_RESTART_BOX=alice-widgets-4
+ct_restart() {
+  kitchen_mode mock
+  rc_of kitchen_journal_mode
+  same "$out" "wal 1" "the journal mode of the Kitchen's database, and a -wal file beside it"
+  client "sc delete boxes:$CT_RESTART_BOX --yes >/dev/null 2>&1 || true"
+  hasnt "$(boxes)" "$CT_RESTART_BOX " "Boxes before"
+  [ "$(client "ls $ct_token 2>/dev/null | wc -l")" = 1 ] || fail "sc is not signed in to the Kitchen: this step follows ct-e"
+  local since n=0
+  since="$(kitchen "date '+%F %T'" 9>/dev/null)"
+  ct_start restart "c -q \"$MOCK_REPO#4\" -- \"git -C ~/widgets rev-parse --abbrev-ref HEAD\""
+  until client "grep -q '^== 2\. ' ct-restart.err" 9>/dev/null; do
+    n=$((n + 1))
+    [ "$n" -lt 200 ] || fail "the launch did not reach its second phase: $(client "tail -n 5 ct-restart.err")"
+    sleep 1
+  done
+  rc_of kitchen "systemctl restart kitchen-web; systemctl is-active kitchen-web"
+  same "$out" active "kitchen-web after the restart"
+  rc_of ct_wait restart
+  has "$out" "rc=0" "sc c $MOCK_REPO#4 across the restart"
+  same "$(sed -n '/^--- stdout/{n;p}' <<<"$out")" issues/4 "stdout: the branch of the Box's clone"
+  same "$(grep -c '^The Kitchen failed a request (.*)\. Asking again for up to 2m0s\.$' <<<"$out")" 1 "lines that say sc asks again"
+  same "$(grep '^== [0-9]' <<<"$out" | tr '\n' ' ')" "== 1. machine == 2. files == 3. secrets == 4. box == 5. pairing " "the phases in sc's log, each once"
+  rc_of ct_jobs "select kind || ' ' || state from box_jobs where machine = '$CT_RESTART_BOX' order by id desc limit 1"
+  same "$out" "launch done" "the job"
+  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue --no-pager --since '$since' | grep -c 'the SQLite database is locked' || true"
+  same "$out" 0 "journal lines with a locked database since the step began"
+  echo "NOT RUN: last_used_at changes at most once a minute while sc polls, and the same under I/O load (28l). kitchen/tests/cli.rs covers the first."
 }
 
 ct_clone_number() {
@@ -120,5 +161,6 @@ ct_sign_out() {
 step ct-a "the Auth App names the Kitchen; a Machine's name still connects to the Machine" ct_auth_app
 step ct-c "sc c <target> with no Box: signs in with a typed code, a launch job runs to done, the command runs on the new Box" ct_first
 step ct-e "a second sc c <target> connects at once" ct_second
+step ct-l "the Kitchen's web server restarts during a launch: sc asks again, loses no line, and ends 0 (28l)" ct_restart
 step ct-i "a bare number in a clone of the repository" ct_clone_number
 step ct-h "sc kitchen sign-out revokes the token" ct_sign_out

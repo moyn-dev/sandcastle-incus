@@ -3556,7 +3556,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 25 | delete a Box and keep its archive | #265 | `delete-b`, `delete-c`, `delete-d`, `delete-e`, `delete-h`, `delete-j`, `delete-i` | no |
 | 26 | Cleanup of idle Boxes, and Kitchen admins | #266 | `cleanup-a`, `cleanup-c` to `cleanup-i`, `cleanup-f2` | no |
 | 27 | a Box has its own HTTPS hostname | #260 | `mock-nohost` (27a), `mock-hosts` (27b to 27g, skipped); `scripts/e2e-kitchen-hostnames.sh` | 27a no; 27b to 27g yes: `SANDCASTLE_E2E=1`, `SANDCASTLE_E2E_CLOUDFLARE_TOKEN`, `SANDCASTLE_E2E_PUBLIC_DNS_ZONE` |
-| 28 | `sc connect <target>` from a terminal | #268 | `ct-a`, `ct-c`, `ct-e`, `ct-i`, `ct-h` | no |
+| 28 | `sc connect <target>` from a terminal | #268 | `ct-a`, `ct-c`, `ct-e`, `ct-l`, `ct-i`, `ct-h` | no |
 | 29 | a summary of each deleted Box in the brain | #267 | `mock-brain`, `mock-brain2` | no (the mock is the model and the brain) |
 | 30 | the Kitchen's own GitHub App | #277 | `app-a`, `app-c`, `app-e`, `app-f`, `app-h`, `app-j` | no (the mock creates the App) |
 | 31 | the Box list carries the terminal, stop, delete and archives | #261 with #262, #265 | none of its own; `delete-e` reads the Deleted view | no |

@@ -243,6 +243,9 @@ k18q() {
   echo "NOT RUN: the refusal while a tunnel is published. It needs the tunnel of 18h."
   local sums
   sums="$(key_sums)"
+  # The Machine goes with its journal: what the Kitchen logged up to here is kept on the VM.
+  vmsh "incus exec --project $KT_SERVICES kitchen -- journalctl -u kitchen-web -u kitchen-queue --no-pager -o short-iso >/root/kitchen-journal-before-destroy.txt" >/dev/null
+  rc_of kitchen_journal_mode
   local kitchen_key
   kitchen_key="$(vmsh "incus project get $KT_INFRA user.sandcastle.v2.kitchen | jq -r .sshKey | cut -d' ' -f2")"
   rc_of vmsh "sc-adm kitchen destroy --yes"
@@ -266,9 +269,16 @@ k18q() {
   same "$rc" 0 "a deploy after the destroy"
   differs "$(key_sums)" "$sums" "app key and certificate after the redeploy"
   same "$(healthz "$KITCHEN_HOST")" 200 "/healthz after the redeploy"
+  rc_of kitchen_journal_mode
 }
 
-step 18a "sc-adm kitchen deploy --no-publish: projects, credential, record" k18a
+k18a_and_mode() {
+  k18a
+  # Recorded, not judged here: step ct-l asserts it.
+  rc_of kitchen_journal_mode
+  rc_of kitchen "systemctl is-active kitchen-web kitchen-queue | tr '\n' ' '"
+}
+step 18a "sc-adm kitchen deploy --no-publish: projects, credential, record" k18a_and_mode
 step 18b "/healthz answers 200 with the Host, 400 without" k18b
 step 18c "the three units run; env, app key and client key are private" k18c
 step 18d "a second deploy changes nothing and restarts nothing" k18d
