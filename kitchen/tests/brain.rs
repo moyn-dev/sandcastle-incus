@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use app::jobs::DeleteBox;
 use app::jobs::SummarizeArchive;
-use app::models::{Archive, BoxRecord, Job, JobKind, JobState, Summary, SummaryState, User};
+use app::models::{Archive, BoxRecord, GivenSecret, Job, JobKind, JobState, Summary, SummaryState, User};
 use laravel::http::client::{self, Request};
 use laravel::model::create;
 use laravel::process::{self, Invocation, ProcessFake};
@@ -1077,6 +1077,102 @@ async fn what_a_box_was_given_goes_with_its_archive_at_the_latest(app: Applicati
     app::actions::archives::expire().await?;
 
     app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+async fn given(value: &str) -> laravel::Result<()> {
+    create!(GivenSecret {
+        machine: BOX,
+        value: value,
+        created_at: laravel::now(),
+    })
+    .await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_box_does_not_inherit_what_an_earlier_box_of_its_name_was_given(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _jobs = queue::fake().only::<SummarizeArchive>();
+    let _processes = sc();
+    // An earlier Box of this name is gone, and what it was given was left behind.
+    given("left-by-the-earlier-box").await?;
+    app.travel(1.hours());
+    let bob = bob(&app).await?;
+    given(GIVEN_AT_LAUNCH).await?;
+
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    let archive = Archive::query().first().await?.expect("an archive");
+    let kept = GivenSecret::query()
+        .filter(GivenSecret::archive_id.eq(archive.id))
+        .get()
+        .await?;
+    assert_eq!(
+        kept.len(),
+        1,
+        "the summary removes what this Box was given, and nothing else"
+    );
+    assert_eq!(kept[0].value.clone().into_inner(), GIVEN_AT_LAUNCH);
+    app.assert_database_count("given_secrets", 1).await;
+
+    Ok(())
+}
+
+/// The database refuses the write that hands what the Box was given to its archive, as a busy
+/// SQLite does. Nothing may be left half done: the delete runs again and then all of it holds.
+#[laravel::test(app = brain_app)]
+async fn a_delete_whose_last_writes_fail_runs_again_and_loses_neither_the_page_nor_what_was_given(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let jobs = queue::fake().only::<SummarizeArchive>();
+    let _processes = sc();
+    let _ = bob(&app).await?;
+    given(GIVEN_AT_LAUNCH).await?;
+    let launcher = User::first_where(User::login.eq("bob")).await?.expect("bob");
+    let job = create!(Job {
+        kind: JobKind::Delete,
+        machine: BOX,
+        user_id: launcher.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Queued,
+    })
+    .await?;
+    laravel::db::query!(
+        "CREATE TRIGGER busy BEFORE UPDATE ON given_secrets BEGIN SELECT RAISE(ABORT, 'database is locked'); END"
+    )
+    .update()
+    .await?;
+
+    app.job(DeleteBox { job: job.clone() }).await.assert_failed();
+
+    jobs.assert_pushed_times::<SummarizeArchive>(0);
+    app.assert_database_count("summaries", 0).await;
+    app.assert_database_count("boxes", 1).await;
+    let archive = Archive::query().first().await?.expect("the verified archive");
+    assert!(
+        archive.deleted_at.is_none(),
+        "the archive is shown as a deleted Box's before its delete finished"
+    );
+
+    laravel::db::query!("DROP TRIGGER busy").update().await?;
+    app.job(DeleteBox { job }).attempt(2).await.assert_succeeded();
+
+    jobs.assert_pushed_times::<SummarizeArchive>(1);
+    app.assert_database_count("summaries", 1).await;
+    app.assert_database_count("boxes", 0).await;
+    let archive = Archive::find_or_fail(archive.id).await?;
+    assert!(archive.deleted_at.is_some());
+    let kept = GivenSecret::query()
+        .filter(GivenSecret::archive_id.eq(archive.id))
+        .count()
+        .await?;
+    assert_eq!(kept, 1, "what the Box was given is the archive's");
+    app.assert_database_count("given_secrets", 1).await;
 
     Ok(())
 }
