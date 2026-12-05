@@ -8420,4 +8420,19 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   that did not answer and showed the page with `200`. The tests' stand-in `sc` passed the code through, which is
   why they were green; it exits 1 now, as `sc` does. Alternative: `sc connect` exits with the remote code, as
   `ssh` does. Not done here: it changes what an established command returns.
+- **`delete-h` asserted what `KillMode=mixed` ended (the step was wrong).** The step wanted the job unfinished
+  right after `systemctl restart kitchen-queue`. Since f77bb96 the stop waits for the worker's job, so the log
+  says `kitchen-queue restarted during: done`. The step now takes `done` without an interruption note, or a job
+  that was cut and runs again, and in both cases wants the six phases, no Box and one more archive. The cut
+  itself is a new step, `delete-j` (`systemctl kill --signal=KILL`), which has not run. Read from the code:
+  `sc delete` is reached only after the same attempt verified its own fetch; an attempt that finds the Machine
+  gone finishes with the archive an earlier attempt kept. `tests/delete.rs` has both, and now also a second
+  attempt whose fetch does not match after the first kept an archive.
+- **`secrets-4` compared sc's stderr (the step was wrong).** The Box had the value. `rc_of` joins stderr, and
+  the first connect to a new Box printed `sc: slow connect (no recorded host key ...)`. `box` drops sc's own
+  lines now. `18p` read its count from the first line and recorded the opposite of what it saw for the same
+  reason; it reads the last line.
+- **`sessions-b` is not decided.** A read from the transcript's end got "The Box did not answer.", which is a
+  non-zero exit of `sc connect`. The command exits 0 for that read with GNU tools here; the Box has Ubuntu
+  26.04's. The step prints what the Kitchen's own `sc` gets for the read when it happens again.
 

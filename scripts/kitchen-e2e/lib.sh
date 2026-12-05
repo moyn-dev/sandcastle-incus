@@ -95,9 +95,11 @@ mock() {
   printf '+ mock$ %s\n' "$1" >&9
   incus exec "local:$E2E_VM" --project "$E2E_PROJECT" -- incus exec --project "$KT_INFRA-default" github -- bash -c "set -o pipefail; $1"
 }
-# A Box, by its Machine name, as the operator on the client, without the line sc writes about where it connects.
+# A Box, by its Machine name, as the operator on the client, without the lines sc itself writes to stderr: where
+# it connects, and on a first connect or after a rebuild why it is slow and which host keys it replaced. rc_of
+# joins stderr to the output, so such a line would be part of what a step compares.
 box() { # <machine> <command>
-  client "sc connect -q boxes:$1 -- $(printf '%q' "$2") 2> >(grep -v '^Connecting to ' >&2)"
+  client "sc connect -q boxes:$1 -- $(printf '%q' "$2") 2> >(grep -v -e '^Connecting to ' -e '^sc: slow connect ' -e '^known_hosts: update ' >&2)"
 }
 boxes() { client "SANDCASTLE_PROJECT=boxes sc ls --json | jq -r '.machines[]? | \"\(.name) \(.state)\"'"; }
 

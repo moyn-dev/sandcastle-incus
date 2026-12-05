@@ -457,6 +457,47 @@ async fn a_delete_interrupted_in_any_step_converges_when_it_runs_again(app: Appl
     Ok(())
 }
 
+/// The first attempt kept a verified archive and was cut before `sc delete`. The second attempt
+/// packs again, and what it fetches is not what the Box packed.
+#[laravel::test(app = simulated_app)]
+async fn a_second_attempt_does_not_delete_on_the_archive_the_first_one_kept(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _ = people(&app).await?;
+    let job = interrupted_job().await?;
+    {
+        let _first = sc(&project, OnBox::honest(), &["sc delete *"]);
+        app.job(DeleteBox { job: job.clone() }).await.assert_failed();
+    }
+    let kept = Archive::query().first().await?.expect("the first attempt's archive");
+    assert!(kept.deleted_at.is_none());
+
+    let mut on_box = OnBox::honest();
+    on_box.sent.truncate(on_box.sent.len() - 512);
+    let processes = sc(&project, on_box, &[]);
+    app.job(DeleteBox { job: job.clone() })
+        .attempt(2)
+        .await
+        .assert_succeeded();
+
+    assert_eq!(ran(&processes, "sc delete"), 0, "{}", stored_log().await?);
+    assert_eq!(project.state(), Some("running"));
+    app.assert_database_count("boxes", 1).await;
+    let ended = Job::find_or_fail(job.id).await?;
+    assert_eq!(ended.state, JobState::Failed);
+    assert!(
+        ended.failure.as_deref().unwrap_or_default().contains("The Box stays"),
+        "{ended:?}"
+    );
+    // The archive of the first attempt is whole and not shown: its Box still exists.
+    let archives = Archive::query().get().await?;
+    assert_eq!(archives.len(), 1);
+    assert!(archives[0].deleted_at.is_none());
+    assert_eq!(stored_tar(&disk, &archives[0]).await?, box_tar());
+
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn a_delete_whose_machine_went_after_archiving_finishes_with_that_archive(
     app: Application,
