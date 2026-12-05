@@ -38,14 +38,14 @@ pub async fn deleted() -> laravel::Result<Vec<Archive>> {
 /// The deleted Boxes' archives a person may read, by the rule of [`boxes::decide`]: their own,
 /// and with a token, those of the repositories GitHub says they can read, asked once a
 /// repository. A GitHub that fails to answer hides the others' archives and fails nothing, so the
-/// home page stays up.
+/// home page stays up. So does a stored repository that is no name any more: the launcher is known
+/// without it, and to anyone else such an archive is not shown.
 pub async fn readable_by(user: &User, token: Option<&Token>) -> laravel::Result<Vec<Archive>> {
     let mut answers: Vec<(String, bool)> = Vec::new();
     let mut readable = Vec::new();
     for archive in deleted().await? {
-        let repository = archive.repository()?;
         let access = boxes::decide(user, archive.user_id, async {
-            let Some(token) = token else {
+            let (Some(token), Ok(repository)) = (token, archive.repository()) else {
                 return Ok(false);
             };
             let key = repository.to_string().to_lowercase();

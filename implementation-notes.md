@@ -8402,3 +8402,7 @@ worker waited for the job to finish. The Box stayed and no archive was lost, but
   then cut, and the second try the jobs already have picks it up.
 - The web server's unit keeps the default: a restart must end the terminals' `sc connect` with it.
 - Alternative: make `sc` ignore the signal. Rejected: the unit is where a stop's reach is said.
+
+## 2026-12-05: Four defects from the review of the Kitchen's pull request (#297)
+
+- **An archive whose stored repository is no name any more fails no list.** `archives::readable_by` parsed the repository of every archive before it asked who launched the Box, so one such row was a `500` for the Deleted list of everyone. The repository is parsed only where GitHub is asked, for someone else's archive, and a name that does not parse means "not shown". Alternative: return the error for other people's archives. Rejected: a list that one bad row takes down is the defect.

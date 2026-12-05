@@ -790,6 +790,32 @@ async fn a_github_that_does_not_answer_hides_other_peoples_archives_and_fails_no
 }
 
 #[laravel::test(app = simulated_app)]
+async fn an_archive_whose_repository_is_no_name_any_more_fails_no_list(_app: Application) -> laravel::Result<()> {
+    let http = client::fake().prevent_stray_requests();
+    let alice = User::factory().create().await?;
+    let bob = User::factory().create().await?;
+    deleted_archive(&alice, "no name", "own.tar.zst").await?;
+    deleted_archive(&bob, "no name", "others.tar.zst").await?;
+    let token = Token {
+        access: "ghu_alice".to_owned(),
+        refresh: None,
+        expires_at: None,
+        scopes: Vec::new(),
+    };
+
+    let shown: Vec<String> = archives::readable_by(&alice, Some(&token))
+        .await?
+        .into_iter()
+        .map(|archive| archive.file)
+        .collect();
+
+    assert_eq!(shown, ["own.tar.zst"]);
+    http.assert_nothing_sent();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
 async fn a_file_without_a_record_is_removed_after_the_keep_time(app: Application) -> laravel::Result<()> {
     let disk = storage::fake("local")?;
     disk.put(
