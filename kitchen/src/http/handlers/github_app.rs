@@ -43,9 +43,13 @@ pub async fn show(
         },
         None => (Vec::new(), None),
     };
-    let mut viewer = Viewer::new(&session, &user);
+    let mut asking = Asking {
+        viewer: Viewer::new(&session, &user),
+        asked: Vec::new(),
+        failed: false,
+    };
     let missing = match &app {
-        Some(app) => missing(app, &installations, github.org.as_deref(), &mut viewer).await?,
+        Some(app) => missing(app, &installations, github.org.as_deref(), &mut asking).await?,
         None if sign_in == "missing" => vec!["The Kitchen has no GitHub App, so nobody can sign in.".to_owned()],
         None => Vec::new(),
     };
@@ -58,7 +62,7 @@ pub async fn show(
         .collect();
     let mut shown = Vec::new();
     for installation in &installations {
-        shown.push(installation_props(installation, github.org.as_deref(), &own, &mut viewer).await);
+        shown.push(installation_props(installation, github.org.as_deref(), &own, &mut asking).await);
     }
 
     let web = laravel::config().social.github_url.trim_end_matches('/').to_owned();
@@ -74,6 +78,48 @@ pub async fn show(
             webhook_url => github_app::webhook_url(),
         },
     ))
+}
+
+/// The most repositories one view of the page asks GitHub about. An installation may select
+/// hundreds, each answer is a request with the admin's token, and they are asked one by one.
+const ASK_LIMIT: usize = 25;
+
+/// What one view of the page asks GitHub: whether the admin can read a repository, for at most
+/// [`ASK_LIMIT`] repositories, and for none after the first answer GitHub failed to give.
+struct Asking<'a> {
+    viewer: Viewer<'a>,
+    asked: Vec<String>,
+    failed: bool,
+}
+
+enum Answer {
+    Reads(bool),
+    /// GitHub could not be asked, here or earlier in this view.
+    Failed,
+    /// The view had asked about [`ASK_LIMIT`] repositories already.
+    NotAsked,
+}
+
+impl Asking<'_> {
+    async fn can_read(&mut self, repository: &Repository) -> Answer {
+        if self.failed {
+            return Answer::Failed;
+        }
+        let key = repository.to_string().to_ascii_lowercase();
+        if !self.asked.contains(&key) {
+            if self.asked.len() >= ASK_LIMIT {
+                return Answer::NotAsked;
+            }
+            self.asked.push(key);
+        }
+        match self.viewer.can_read(repository).await {
+            Ok(reads) => Answer::Reads(reads),
+            Err(_) => {
+                self.failed = true;
+                Answer::Failed
+            }
+        }
+    }
 }
 
 fn app_props(app: &GitHubApp, web: &str) -> Value {
@@ -104,12 +150,12 @@ fn not_granted(installation: &GitHubInstallation, org: Option<&str>) -> Vec<Stri
 
 /// An installation as the page shows it. A Kitchen admin is no reader of every repository, so a
 /// selected repository is named only to an admin who has a Box there or whom GitHub lets read
-/// it, as in [`missing`]. The others are a count, also when GitHub could not be asked.
+/// it, as in [`missing`]. The others are a count, also when GitHub could not be or was not asked.
 async fn installation_props(
     installation: &GitHubInstallation,
     org: Option<&str>,
     own: &[String],
-    viewer: &mut Viewer<'_>,
+    asking: &mut Asking<'_>,
 ) -> Value {
     let mut named = None;
     let mut not_named = 0;
@@ -118,7 +164,7 @@ async fn installation_props(
         for name in &names.0 {
             let can_read = own.contains(&name.to_ascii_lowercase())
                 || match name.parse::<Repository>() {
-                    Ok(repository) => viewer.can_read(&repository).await.unwrap_or(false),
+                    Ok(repository) => matches!(asking.can_read(&repository).await, Answer::Reads(true)),
                     Err(_) => false,
                 };
             if can_read {
@@ -147,7 +193,7 @@ async fn missing(
     app: &GitHubApp,
     installations: &[GitHubInstallation],
     org: Option<&str>,
-    viewer: &mut Viewer<'_>,
+    asking: &mut Asking<'_>,
 ) -> laravel::Result<Vec<String>> {
     let mut missing = Vec::new();
 
@@ -187,7 +233,7 @@ async fn missing(
         {
             continue;
         }
-        let own = record.user_id == viewer.user.id;
+        let own = record.user_id == asking.viewer.user.id;
         match uncovered
             .iter_mut()
             .find(|(owner, repo, _)| *owner == record.owner && *repo == record.repo)
@@ -197,22 +243,30 @@ async fn missing(
         }
     }
     uncovered.sort();
-    let (mut unreadable, mut unasked) = (0, 0);
+    let (mut unreadable, mut unasked, mut over_limit) = (0, 0, 0);
     for (owner, repo, own) in uncovered {
         let readable = match format!("{owner}/{repo}").parse::<Repository>() {
-            _ if own => Ok(true),
-            Ok(repository) => viewer.can_read(&repository).await,
-            Err(_) => Ok(false),
+            _ if own => Answer::Reads(true),
+            Ok(repository) => asking.can_read(&repository).await,
+            Err(_) => Answer::Reads(false),
         };
         match readable {
-            Ok(true) => missing.push(format!("The App is not installed on {owner}/{repo}, which has a Box.")),
-            Ok(false) => unreadable += 1,
-            Err(_) => unasked += 1,
+            Answer::Reads(true) => {
+                missing.push(format!("The App is not installed on {owner}/{repo}, which has a Box."));
+            }
+            Answer::Reads(false) => unreadable += 1,
+            Answer::Failed => unasked += 1,
+            Answer::NotAsked => over_limit += 1,
         }
     }
     if unreadable > 0 {
         missing.push(format!(
             "The App is not installed on {unreadable} more of the repositories that have a Box. You cannot read them on GitHub, so they are not named."
+        ));
+    }
+    if over_limit > 0 {
+        missing.push(format!(
+            "The App is not installed on {over_limit} more of the repositories that have a Box. GitHub was not asked about them: this page asks about {ASK_LIMIT} repositories at most."
         ));
     }
     if unasked > 0 {

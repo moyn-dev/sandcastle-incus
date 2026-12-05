@@ -266,7 +266,8 @@ async fn an_admin_is_not_told_the_names_of_repositories_they_cannot_read(app: Ap
         json!({ "permissions": { "pull": true } }),
     )
     .with("api.github.com/repos/moyn-dev/hidden", 404)
-    .with("api.github.com/repos/moyn-dev/down", 502);
+    // It is asked about last: after an answer GitHub fails to give, the page asks no more.
+    .with("api.github.com/repos/moyn-dev/unanswered", 502);
     stored_app().await?;
     let alice = person("alice").await?;
     let bob = person("bob").await?;
@@ -284,7 +285,7 @@ async fn an_admin_is_not_told_the_names_of_repositories_they_cannot_read(app: Ap
         ]),
     );
 
-    box_in(bob.id, "bob-down", "down").await?;
+    box_in(bob.id, "bob-unanswered", "unanswered").await?;
     let held = app.get("/probe/hold").acting_as(&alice).await;
     let with_token = app
         .get("/admin/github-app")
@@ -293,7 +294,7 @@ async fn an_admin_is_not_told_the_names_of_repositories_they_cannot_read(app: Ap
         .await;
     with_token
         .assert_dont_see("moyn-dev/hidden")
-        .assert_dont_see("moyn-dev/down");
+        .assert_dont_see("moyn-dev/unanswered");
     with_token.assert_inertia().equals(
         "missing",
         json!([

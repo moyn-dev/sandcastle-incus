@@ -8443,4 +8443,11 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   Box was started and stopped on every run for good. Both go through `delete::not_read` now, the same count as
   an unreadable activity, with the reason saying which. The launcher's own delete is unchanged. The test of the
   Box that never answers takes the minute the delete waits for a Box: the wait is real time.
+- **The App's status page asks GitHub about 25 repositories a view, and about none after an error.** It asked
+  once per selected repository and per uncovered repository with a Box, one after another, and went on after a
+  failed answer. `Asking` holds the count and the failure for one view; the "missing" sentences are served
+  first, then the installations. What was not asked about is counted as not named, with a sentence of its own
+  among the missing ones. One budget for the page, not one per list: the bound is on the page's time and the
+  admin's rate limit. An older test had the failing repository first in the alphabet and expected the page to
+  go on asking; its repository is asked about last now.
 

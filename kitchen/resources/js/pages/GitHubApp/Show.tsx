@@ -34,7 +34,7 @@ function repositories(installation: Installation): string {
         return installation.repositories.length === 0 ? 'no repository' : installation.repositories.join(', ');
     }
     const more = installation.repositories.length === 0 ? '' : ' more';
-    const rest = `${hidden}${more} that you cannot read on GitHub or that GitHub could not be asked about`;
+    const rest = `${hidden}${more} that you cannot read on GitHub or that GitHub was not asked about`;
 
     return [...installation.repositories, rest].join(', ');
 }
