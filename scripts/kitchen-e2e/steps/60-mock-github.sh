@@ -66,7 +66,8 @@ mock_signin() {
 
 mock_launch() {
   kitchen_mode mock
-  client "sc delete boxes:$MOCK_BOX --yes >/dev/null 2>&1 || true"
+  # KITCHEN_E2E_KEEP_BOX=1 launches onto the Machine that is there, for a Box made from an older image.
+  [ -n "${KITCHEN_E2E_KEEP_BOX:-}" ] || client "sc delete boxes:$MOCK_BOX --yes >/dev/null 2>&1 || true"
   github_signin alice alice >/dev/null
   rc_of browser "page alice /$MOCK_REPO/issues/1 | jq -c '{component, label: .props.target.label}'"
   same "$out" "{\"component\":\"Launch/Show\",\"label\":\"$MOCK_REPO#1\"}" "the launch page"
