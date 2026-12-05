@@ -1623,3 +1623,44 @@ async fn a_box_that_never_answers_counts_as_not_read_too(app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test(app = acting_app)]
+async fn an_admin_has_cleanup_ask_again_only_a_box_they_may_see(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 31 * DAY).await?;
+    let project = Project::with("stopped", "Work: clean\n", None);
+    let processes = sc(&project);
+    run_now(&app).await?;
+    scheduled_run(&app).await?;
+    scheduled_run(&app).await?;
+    let runs = CleanupRun::query().count().await?;
+
+    // Alice is a Kitchen admin, and here GitHub does not let her read the Box's repository.
+    let elsewhere = sign_in(&app, "alice", &[("read", "moyn-dev/elsewhere")]).await;
+    app.post(format!("/cleanup/boxes/{BOX}/runs"))
+        .with_cookies_from(&elsewhere)
+        .await
+        .assert_not_found();
+    let alice = alice(&app).await;
+    app.post("/cleanup/boxes/no-such-box/runs")
+        .with_cookies_from(&alice)
+        .await
+        .assert_not_found();
+
+    assert_eq!(
+        CleanupRun::query().count().await?,
+        runs,
+        "a refused request started a run"
+    );
+    assert_eq!(ran(&processes, "sc start"), 3);
+    outlook_of_the_box(&app)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.why", NEEDS_A_PERSON)
+        .equals("boxes.0.needs_person", true)
+        .etc();
+
+    Ok(())
+}
