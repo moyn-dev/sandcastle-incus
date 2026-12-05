@@ -42,11 +42,16 @@ pub async fn show(
     ))
 }
 
-/// A deleted Box's archive, for anyone who can read its repository. To anyone else, and while
-/// its Box is not deleted, there is none.
+/// A deleted Box's archive, for its launcher and anyone who can read its repository. To anyone
+/// else, and while its Box is not deleted, there is none. The launcher's own needs no
+/// repository: a stored one that is no name any more is theirs to open and nobody else's.
 pub async fn readable(session: &Session, user: &User, id: u64) -> laravel::Result<Archive> {
     let archive = archives::find(id).await?.or_abort(404)?;
-    if !boxes::access(session, user, archive.user_id, &archive.repository()?)
+    if archive.user_id == user.id {
+        return Ok(archive);
+    }
+    let repository = archive.repository().map_err(|_| laravel::abort(404))?;
+    if !boxes::access(session, user, archive.user_id, &repository)
         .await?
         .can_see()
     {
@@ -65,7 +70,10 @@ pub async fn summary(archive: &Archive) -> laravel::Result<Value> {
         "id": archive.id,
         "file": archive.file,
         "machine": archive.machine,
-        "target": target_props(&archive.target()?),
+        "target": match archive.target() {
+            Ok(target) => target_props(&target),
+            Err(_) => unnamed_target(archive),
+        },
         "title": archive.title,
         "login": launcher,
         "bytes": archive.bytes,
@@ -73,4 +81,18 @@ pub async fn summary(archive: &Archive) -> laravel::Result<Value> {
         "deleted_at": archive.deleted_at.map(|at| at.to_string()),
         "keep_days": keep_days,
     }))
+}
+
+/// The target of an archive whose stored repository or kind the Kitchen does not read any more,
+/// in the shape of `target_props`: the stored words as its label, and GitHub's front page where
+/// the target's page would be.
+fn unnamed_target(archive: &Archive) -> Value {
+    let web = laravel::config().social.github_url.trim_end_matches('/').to_owned();
+
+    json!({
+        "label": format!("{}/{}", archive.owner, archive.repo),
+        "noun": "repository",
+        "path": "/",
+        "github_url": web,
+    })
 }

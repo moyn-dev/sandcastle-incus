@@ -8454,4 +8454,10 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   for a Kitchen admin. It now wants the Box to exist and to be one `/cleanup` names to this admin: their own,
   or of a repository GitHub lets them read. Without a token, and when GitHub does not answer, it is a `404`, as
   the page hides the line then.
+- **The launcher opens their own archive without its repository being parsed.** `archives::readable` parsed the
+  stored repository before it asked who launched the Box, so the page, a session's page and the download failed
+  for the launcher of an archive whose repository is no name any more; for anyone else that is a `404` now, with
+  no request to GitHub. The lists failed for the launcher as well, in `summary`, which the review did not name:
+  the home page was a `500`. `summary` now gives such an archive a target made of the stored words, with
+  GitHub's front page as its link.
 
