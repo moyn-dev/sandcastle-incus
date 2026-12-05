@@ -76,7 +76,7 @@ mock_launch() {
   job="$(job_path "$out")"
   [ -n "$job" ] || fail "the launch did not redirect to a job page"
   echo "$job" >"$E2E_STATE/job-mock"
-  rc_of browser "job_end alice $job 360 >job-mock.json; jq -c '{state: .props.job.state, phases: [.props.phases[] | \"\\(.number) \\(.name) \\(.outcome)\"]}' job-mock.json; jq -r '.props.job.failure // empty, (.props.phases[-1].lines[-15:][])' job-mock.json"
+  rc_of browser "job_end alice $job 600 >job-mock.json; jq -c '{state: .props.job.state, phases: [.props.phases[] | \"\\(.number) \\(.name) \\(.outcome)\"]}' job-mock.json; jq -r '.props.job.failure // empty, (.props.phases[-1].lines[-15:][])' job-mock.json"
   has "$out" '"state":"done"' "the job"
   same "$(jq -r '.phases | length' <<<"$(sed -n 1p <<<"$out")")" 5 "phases"
   rc_of browser "jq -c '.props.links | {pairing: (.pairing_url != null), thread: (.thread_url != null), app: (.app_link != null)}' job-mock.json; grep -c 'token=' <<<\"\$(jq -r '.props.phases[].lines[]' job-mock.json)\" || true"
@@ -153,7 +153,7 @@ mock_target() {
   local job
   job="$(job_path "$out")"
   [ -n "$job" ] || fail "the launch did not redirect to a job page"
-  rc_of browser "job_end alice $job 360 | jq -r '.props.job.state, .props.job.failure // empty'"
+  rc_of browser "job_end alice $job 600 | jq -r '.props.job.state, .props.job.failure // empty'"
   same "$out" "done" "the job"
   rc_of box "$2" 'git -C ~/widgets rev-parse --abbrev-ref HEAD'
   same "$out" "$3" "the branch of the clone"

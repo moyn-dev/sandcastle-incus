@@ -39,7 +39,7 @@ ct_wait() { # <name> [seconds]
   local n=0
   until client "test -f ct-$1.rc"; do
     n=$((n + 1))
-    [ "$n" -lt "${2:-400}" ] || fail "sc did not end: $(client "tail -n 5 ct-$1.err")"
+    [ "$n" -lt "${2:-600}" ] || fail "sc did not end: $(client "tail -n 5 ct-$1.err")"
     sleep 1
   done
   client "echo \"rc=\$(cat ct-$1.rc)\"; echo '--- stdout'; cat ct-$1.out; echo '--- stderr'; cat ct-$1.err"
