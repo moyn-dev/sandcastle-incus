@@ -12,6 +12,7 @@ use laravel::stream::StreamExt;
 use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, box_files_archive};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
+use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
 use crate::actions::pairing::{self, PairingLinks};
@@ -129,9 +130,11 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
 
     let mut secrets = BoxSecrets::default();
     secrets.set("GH_TOKEN", &token.access);
+    let mut given = Vec::new();
     let proxy_url = match (&settings.proxy_url, &settings.proxy_api_key) {
         (Some(url), Some(key)) => {
             secrets.set("PROXY_API_KEY", key);
+            given.push(key.clone());
             url.as_str()
         }
         (Some(_), None) => {
@@ -153,7 +156,10 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
 
     log.begin(1, "machine").await?;
     let kitchen_setup = kitchen_setup(token, &target, &record.branch, log).await?;
-    repository_secrets(&target.repository, &kitchen_setup.1, &mut secrets, log).await?;
+    given.extend(repository_secrets(&target.repository, &kitchen_setup.1, &mut secrets, log).await?);
+    // Before anything reaches the Box: its summary removes what it was given, also a value that
+    // is replaced or removed later.
+    given_secrets::remember(name.as_str(), &given).await?;
     machine(&name, &kitchen_setup.1, log).await?;
 
     log.begin(2, "files").await?;
@@ -313,13 +319,14 @@ async fn kitchen_setup(
 }
 
 /// The repository's secrets that `kitchen-setup.toml` asks for and that have a value, added to
-/// what the Box gets. A required one without a value stops the Launch here, before the Machine.
+/// what the Box gets, and returned. A required one without a value stops the Launch here, before
+/// the Machine.
 async fn repository_secrets(
     repository: &Repository,
     setup: &KitchenSetup,
     secrets: &mut BoxSecrets,
     log: &mut JobLog,
-) -> Result<(), Failure> {
+) -> Result<Vec<String>, Failure> {
     let found = repository_secrets::for_launch(repository, &setup.secrets).await?;
     for (name, value) in &found.values {
         secrets.set(name.as_str(), value);
@@ -337,7 +344,7 @@ async fn repository_secrets(
 
     let missing: Vec<&str> = found.missing_required().map(|ask| ask.name.as_str()).collect();
     if missing.is_empty() {
-        return Ok(());
+        return Ok(found.values.into_iter().map(|(_, value)| value).collect());
     }
     stop(format!(
         "{repository} needs the secret{} {}, which has no value. An admin of the repository sets it at {}. Nothing was created or changed.",

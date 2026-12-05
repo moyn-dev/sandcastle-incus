@@ -6,6 +6,7 @@ pub mod cli;
 pub mod delete;
 pub mod github;
 pub mod github_app;
+pub mod given_secrets;
 pub mod job_log;
 pub mod job_toast;
 pub mod jobs;

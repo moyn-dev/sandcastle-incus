@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 pub use self::redact::redact;
 use crate::actions::archives;
+use crate::actions::given_secrets;
 use crate::actions::repository_secrets;
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::config::brain::Brain;
@@ -31,9 +32,10 @@ pub struct Settings {
     pub model_url: String,
     pub model_key: String,
     pub model: String,
-    /// The values of the repository's secrets, for the attempt at hand: removed by value from
-    /// everything the attempt sends or stores, as the Kitchen's own secrets are.
-    repository_secrets: Vec<String>,
+    /// What the Box was given and the values of the repository's secrets now, for the attempt at
+    /// hand: removed by value from everything the attempt sends or stores, as the Kitchen's own
+    /// secrets are.
+    given: Vec<String>,
 }
 
 pub fn settings() -> Option<Settings> {
@@ -54,7 +56,7 @@ pub fn settings() -> Option<Settings> {
         model_url: set(&brain.model_url)?,
         model_key: set(&brain.model_key)?,
         model: brain.model.trim().to_owned(),
-        repository_secrets: Vec::new(),
+        given: Vec::new(),
     })
 }
 
@@ -69,11 +71,12 @@ impl Settings {
                 .clone()
                 .filter(|key| !key.is_empty()),
         );
-        secrets.extend(self.repository_secrets.iter().cloned());
+        secrets.extend(self.given.iter().cloned());
         secrets
     }
 
-    /// `text` without the Kitchen's own secrets, the repository's secrets and token shapes.
+    /// `text` without the Kitchen's own secrets, what the Box was given, the repository's secrets
+    /// and token shapes.
     pub(super) fn scrub(&self, text: &str) -> String {
         let mut text = text.to_owned();
         for secret in self.secrets() {
@@ -112,13 +115,29 @@ pub async fn shown(archive: &Archive) -> laravel::Result<Option<Value>> {
 /// Queues the page of a deleted Box's archive, when the brain is configured. A second call for
 /// the same archive queues nothing. A failure is logged, never returned: the Box is deleted
 /// whatever becomes of its page.
+///
+/// What the Box was given goes with it: to the archive while a page is pending, else away.
 pub async fn queue(archive: &Archive) {
-    if settings().is_none() {
-        return;
-    }
-    if let Err(error) = queue_once(archive).await {
+    if let Err(error) = queue_given(archive).await {
         tracing::warn!(archive = archive.id, %error, "the brain page was not queued");
     }
+}
+
+async fn queue_given(archive: &Archive) -> laravel::Result<()> {
+    // Before the job is queued: it may run at once, and it must find what the Box was given.
+    given_secrets::keep_for(&archive.machine, archive.id).await?;
+    if settings().is_some() {
+        queue_once(archive).await?;
+    }
+    let pending = Summary::query()
+        .filter(Summary::archive_id.eq(archive.id) & Summary::state.eq(SummaryState::Pending))
+        .exists()
+        .await?;
+    if !pending {
+        given_secrets::forget_archive(archive.id).await?;
+    }
+
+    Ok(())
 }
 
 async fn queue_once(archive: &Archive) -> laravel::Result<()> {
@@ -172,21 +191,20 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
             error: Some("the brain was turned off before the page was written".to_owned()),
         })
         .await?;
+        given_secrets::forget_archive(summary.archive_id).await?;
         return Ok(());
     };
     // Counted before the work, so an attempt the queue stops at its timeout still counts.
     update!(summary { tries: number }).await?;
 
-    // Without the repository's secret values nothing is read or sent: a value that cannot be
-    // read cannot be removed.
-    let written = match repository_secret_values(&summary).await {
+    // Without the values to remove nothing is read or sent: a value that cannot be read cannot
+    // be removed.
+    let written = match given_values(&summary).await {
         Ok(values) => {
-            settings.repository_secrets = values;
+            settings.given = values;
             write(&settings, &summary).await
         }
-        Err(error) => Err(laravel::Error::msg(format!(
-            "the repository's secrets could not be read, so nothing was sent: {error}"
-        ))),
+        Err(error) => Err(error),
     };
     match written {
         Ok(slug) => {
@@ -198,6 +216,7 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
             })
             .await?;
             tracing::info!(summary = summary.id, slug, "brain page written");
+            given_secrets::forget_archive(summary.archive_id).await?;
             if let Err(error) = write_rollup(&settings, &summary).await {
                 let error = settings.scrub(&error.to_string());
                 tracing::warn!(repo = %format!("{}/{}", summary.owner, summary.repo), error, "the repository's brain page was not written; the next run writes it");
@@ -215,15 +234,35 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
     }
 }
 
-/// Every stored secret value of the summary's repository, as the text may hold it: each line of
-/// a value by itself, as the launch log hides it, and as a JSON string spells it, which is how a
-/// raw transcript line holds it. Longest first, because a value may hold a shorter one.
-async fn repository_secret_values(summary: &Summary) -> laravel::Result<Vec<String>> {
+/// Every value to remove from the summary of this Box, as the text may hold it: what the Box was
+/// given at its Launches, and what the repository's secrets hold now. The first are there because
+/// a secret replaced or removed after a Launch is still in the Box's transcripts; the second
+/// because a Box may have been launched before the Kitchen kept what it gave.
+///
+/// Each line of a value by itself, as the launch log hides it, and as a JSON string spells it,
+/// which is how a raw transcript line holds it. Longest first, because a value may hold a shorter
+/// one. The errors name no value.
+async fn given_values(summary: &Summary) -> laravel::Result<Vec<String>> {
+    let unreadable = |what: &str, error: laravel::Error| {
+        laravel::Error::msg(format!("{what} could not be read, so nothing was sent: {error}"))
+    };
     let repository = format!("{}/{}", summary.owner, summary.repo).parse()?;
+    let given = given_secrets::of_archive(summary.archive_id)
+        .await
+        .map_err(|error| unreadable("what the Box was given", error))?;
+    let stored = repository_secrets::stored(&repository)
+        .await
+        .map_err(|error| unreadable("the repository's secrets", error))?;
+
     let mut values = Vec::new();
-    for secret in repository_secrets::stored(&repository).await? {
-        for line in secret.value.into_inner().lines().map(str::trim) {
-            if line.len() < repository_secrets::MIN_LINE_CHARS {
+    let texts = given.into_iter().map(|value| (value, 1)).chain(
+        stored
+            .into_iter()
+            .map(|secret| (secret.value.into_inner(), repository_secrets::MIN_LINE_CHARS)),
+    );
+    for (text, shortest) in texts {
+        for line in text.lines().map(str::trim) {
+            if line.len() < shortest {
                 continue;
             }
             let spelled = serde_json::to_string(line)?;
@@ -253,6 +292,7 @@ pub async fn give_up(summary: &Summary) -> laravel::Result<()> {
         })
         .await?;
         tracing::warn!(summary = summary.id, "brain page given up");
+        given_secrets::forget_archive(summary.archive_id).await?;
     }
 
     Ok(())

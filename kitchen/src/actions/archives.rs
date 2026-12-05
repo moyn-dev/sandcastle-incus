@@ -15,6 +15,7 @@ use laravel::auth::social::Token;
 
 use crate::actions::boxes;
 use crate::actions::github;
+use crate::actions::given_secrets;
 use crate::actions::redact;
 use crate::actions::transcript::{Entry, Session};
 use crate::config::archives::Archives;
@@ -188,6 +189,7 @@ pub async fn expire() -> laravel::Result<u64> {
     let mut removed = 0;
     for archive in expired {
         storage::delete(&archive.path()).await?;
+        given_secrets::forget_archive(archive.id).await?;
         archive.delete().await?;
         removed += 1;
     }

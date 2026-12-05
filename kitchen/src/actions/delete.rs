@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::archives;
 use crate::actions::cleanup::{self, activity};
+use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::launch::BoxName;
@@ -418,6 +419,7 @@ async fn finish(job: &Job, name: &BoxName, log: &mut JobLog) -> Result<(), Failu
             None => {
                 log.say("deleted before its sessions were archived; they went with its Machine")
                     .await?;
+                given_secrets::forget_box(name.as_str()).await?;
             }
         },
     }

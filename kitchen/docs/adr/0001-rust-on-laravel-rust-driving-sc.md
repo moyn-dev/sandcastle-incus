@@ -59,7 +59,9 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
 10. **Redaction covers what is shown and what leaves, not the archive.** Added
     2026-12-05. Token shapes, private addresses and stored secret values are
     removed from what pages show of a session and from what goes to the summary
-    model and the brain. The archive download is the Box's files unchanged,
+    model and the brain. The Kitchen remembers what each Box was given at
+    its Launches until its summary is done, so a value that was replaced or
+    removed after the Launch is still removed. The archive download is the Box's files unchanged,
     for the people the access rule lets read it.
 11. **Cleanup is conservative and starts off.** Added 2026-12-05. A fresh
     Kitchen cleans up nothing until an operator or a Kitchen admin turns it

@@ -771,3 +771,312 @@ async fn a_repository_secret_that_cannot_be_read_sends_nothing(app: Application)
 
     Ok(())
 }
+
+const GIVEN_AT_LAUNCH: &str = "hunter2-plain-value";
+const GIVEN_AT_RELAUNCH: &str = "hunter3-plain-value";
+const STORED_NOW: &str = "hunter9-plain-value";
+const SECRETS_PAGE: &str = "/moyn-dev/kitchen/secrets";
+
+const ASKS_API_KEY: &str = r#"
+[secrets.API_KEY]
+description = "the key of the test API"
+required = false
+"#;
+
+/// A fake `sc` for a Box that is launched, whose agent then echoes `echoed`, and that is deleted.
+fn sc_for_a_launch_and_a_delete(echoed: &[&str]) -> ProcessFake {
+    let tar = tar_that_echoes(&echoed.join(" and "));
+    let packed = format!("{} {}\n", sha256(&tar), tar.len());
+    let machines = Arc::new(Mutex::new(Vec::<&str>::new()));
+    let (listed, created, deleted) = (machines.clone(), machines.clone(), machines.clone());
+
+    process::fake()
+        .with("sc ls --json *", move |_: &Invocation| {
+            let entries: Vec<Value> = listed
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|state| json!({ "name": BOX, "kind": "machine", "state": state, "privateIP": "10.0.0.5" }))
+                .collect();
+            process::result().output(
+                json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": entries }] }).to_string(),
+            )
+        })
+        .with("sc create *", move |_: &Invocation| {
+            created.lock().unwrap().push("running");
+            process::result()
+        })
+        .with("sc delete *", move |_: &Invocation| {
+            deleted.lock().unwrap().clear();
+            process::result().output("Deleted.\n")
+        })
+        .with(
+            "sc connect -q *box.sh secrets*",
+            "== 4. box\n-- repo: clone moyn-dev/kitchen\n   done 3s\nThread path: /threads/abc\n== 5. pairing\n\
+             Pairing URL: http://0.0.0.0:3773/pair#token=ghu_PairingToken1234567890\n\
+             App link: t3code://pair?token=ghu_PairingToken1234567890\n",
+        )
+        .with("sc connect -q *bash -s*", move |_: &Invocation| {
+            process::result().output(format!("Creating archive\n{packed}"))
+        })
+        .with("sc connect -q *cat ~/.kitchen-archive.tar*", move |_: &Invocation| {
+            process::result().output(tar.clone())
+        })
+        .with("sc connect *", "")
+        .prevent_stray_processes()
+}
+
+/// The model repeats what it read and adds every value in `echoed` itself.
+fn brain_and_a_model_that_echoes(echoed: &[&str]) -> client::HttpFake {
+    client::fake()
+        .with(
+            "http://model.test/v1/messages",
+            client::response().json(json!({
+                "content": [{"type": "text", "text": format!("{SUMMARY}\n\nThe agent used {}.", echoed.join(" and "))}],
+                "stop_reason": "end_turn",
+            })),
+        )
+        .with("http://brain.test/mcp", |request: &Request| brain(request, written()))
+        .prevent_stray_requests()
+}
+
+async fn repository_admin(app: &Application) -> TestResponse {
+    app.post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "alice"),
+            ("admin", "moyn-dev/kitchen"),
+            ("kitchen_setup", ASKS_API_KEY),
+        ])
+        .await
+}
+
+async fn set_api_key(app: &Application, admin: &TestResponse, value: &str) {
+    app.post(SECRETS_PAGE)
+        .with_cookies_from(admin)
+        .form([("name", "API_KEY"), ("value", value)])
+        .await
+        .assert_redirect_to(SECRETS_PAGE);
+}
+
+/// Bob launches his Box for moyn-dev/kitchen#7, or launches it again.
+async fn launch_box(app: &Application) -> laravel::Result<TestResponse> {
+    let bob = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "bob"),
+            ("read", "moyn-dev/kitchen"),
+            ("issues", "moyn-dev/kitchen#7"),
+            ("kitchen_setup", ASKS_API_KEY),
+        ])
+        .await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+    let job = Job::query().order_by(Job::id.desc()).first().await?.expect("a launch");
+    assert_eq!(
+        (job.kind, job.state),
+        (JobKind::Launch, JobState::Done),
+        "{:?}",
+        job.failure
+    );
+
+    Ok(bob)
+}
+
+async fn delete_launched_box(app: &Application, bob: &TestResponse) -> laravel::Result<()> {
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(bob).await;
+    let job = Job::query().order_by(Job::id.desc()).first().await?.expect("a delete");
+    assert_eq!(
+        (job.kind, job.state),
+        (JobKind::Delete, JobState::Done),
+        "{:?}",
+        job.failure
+    );
+
+    Ok(())
+}
+
+fn assert_never_sent(http: &client::HttpFake, values: &[&str]) {
+    assert!(
+        http.sent()
+            .iter()
+            .any(|request| request.url() == "http://model.test/v1/messages"),
+        "the model was not asked"
+    );
+    assert!(!puts(http).is_empty(), "no page was written");
+    for request in http.sent() {
+        let text = sent_text(&request);
+        for value in values {
+            assert!(
+                !text.contains(&value[..7]),
+                "a value the Box was given left the Kitchen: {text}"
+            );
+        }
+    }
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_secret_rotated_after_the_launch_reaches_neither_the_model_nor_the_brain(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_for_a_launch_and_a_delete(&[GIVEN_AT_LAUNCH]);
+    let http = brain_and_a_model_that_echoes(&[GIVEN_AT_LAUNCH]);
+    let admin = repository_admin(&app).await;
+    set_api_key(&app, &admin, GIVEN_AT_LAUNCH).await;
+    let bob = launch_box(&app).await?;
+
+    set_api_key(&app, &admin, STORED_NOW).await;
+    delete_launched_box(&app, &bob).await?;
+
+    let summary = Summary::query().first().await?.expect("a summary");
+    assert_eq!(summary.state, SummaryState::Written, "{:?}", summary.error);
+    assert_never_sent(&http, &[GIVEN_AT_LAUNCH]);
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_secret_removed_after_the_launch_reaches_neither_the_model_nor_the_brain(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_for_a_launch_and_a_delete(&[GIVEN_AT_LAUNCH]);
+    let http = brain_and_a_model_that_echoes(&[GIVEN_AT_LAUNCH]);
+    let admin = repository_admin(&app).await;
+    set_api_key(&app, &admin, GIVEN_AT_LAUNCH).await;
+    let bob = launch_box(&app).await?;
+
+    app.delete(format!("{SECRETS_PAGE}/API_KEY"))
+        .with_cookies_from(&admin)
+        .await
+        .assert_redirect_to(SECRETS_PAGE);
+    app.assert_database_count("repository_secrets", 0).await;
+    delete_launched_box(&app, &bob).await?;
+
+    let summary = Summary::query().first().await?.expect("a summary");
+    assert_eq!(summary.state, SummaryState::Written, "{:?}", summary.error);
+    assert_never_sent(&http, &[GIVEN_AT_LAUNCH]);
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_relaunch_keeps_the_value_of_the_launch_before_it(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_for_a_launch_and_a_delete(&[GIVEN_AT_LAUNCH, GIVEN_AT_RELAUNCH]);
+    let http = brain_and_a_model_that_echoes(&[GIVEN_AT_LAUNCH, GIVEN_AT_RELAUNCH]);
+    let admin = repository_admin(&app).await;
+    set_api_key(&app, &admin, GIVEN_AT_LAUNCH).await;
+    launch_box(&app).await?;
+    set_api_key(&app, &admin, GIVEN_AT_RELAUNCH).await;
+    let bob = launch_box(&app).await?;
+
+    set_api_key(&app, &admin, STORED_NOW).await;
+    delete_launched_box(&app, &bob).await?;
+
+    let summary = Summary::query().first().await?.expect("a summary");
+    assert_eq!(summary.state, SummaryState::Written, "{:?}", summary.error);
+    assert_never_sent(&http, &[GIVEN_AT_LAUNCH, GIVEN_AT_RELAUNCH]);
+
+    Ok(())
+}
+
+#[laravel::test(app = plain_app)]
+async fn without_the_brain_what_a_box_was_given_goes_with_the_box(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_for_a_launch_and_a_delete(&[GIVEN_AT_LAUNCH]);
+    let _http = client::fake().prevent_stray_requests();
+    let admin = repository_admin(&app).await;
+    set_api_key(&app, &admin, GIVEN_AT_LAUNCH).await;
+    let bob = launch_box(&app).await?;
+    app.assert_database_count("given_secrets", 1).await;
+    app.assert_database_missing("given_secrets", json!({ "value": GIVEN_AT_LAUNCH }))
+        .await;
+
+    delete_launched_box(&app, &bob).await?;
+
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+/// A Box that bob deletes, given `values` at a Launch before.
+async fn box_given(values: &[&str]) -> laravel::Result<()> {
+    let values: Vec<String> = values.iter().map(|value| (*value).to_owned()).collect();
+    app::actions::given_secrets::remember(BOX, &values).await
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_proxy_key_changed_after_the_launch_reaches_neither_the_model_nor_the_brain(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_with(tar_that_echoes(GIVEN_AT_LAUNCH));
+    let http = brain_and_a_model_that_echoes(&[GIVEN_AT_LAUNCH]);
+    // The Launch handed the Box the proxy key of then; the deploy has another now.
+    box_given(&[GIVEN_AT_LAUNCH]).await?;
+
+    delete_box(&app).await?;
+
+    let summary = Summary::query().first().await?.expect("a summary");
+    assert_eq!(summary.state, SummaryState::Written, "{:?}", summary.error);
+    assert_never_sent(&http, &[GIVEN_AT_LAUNCH]);
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn what_a_box_was_given_and_cannot_be_read_sends_nothing_and_goes_when_the_page_is_given_up(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_with(tar_that_echoes(GIVEN_AT_LAUNCH));
+    let http = brain_and_a_model_that_echoes(&[GIVEN_AT_LAUNCH]);
+    box_given(&[GIVEN_AT_LAUNCH]).await?;
+    laravel::db::query!("UPDATE given_secrets SET value = 'written with another key'")
+        .update()
+        .await?;
+
+    let archive = delete_box(&app).await?;
+
+    assert!(http.sent().is_empty(), "something was sent: {:?}", puts(&http));
+    let summary = Summary::query().first().await?.expect("a summary");
+    assert_eq!(
+        summary.state,
+        SummaryState::Failed,
+        "every try failed and the page is given up"
+    );
+    let shown = archive_page(&app, &archive).await;
+    shown.assert_dont_see(GIVEN_AT_LAUNCH);
+    shown
+        .assert_inertia()
+        .satisfies("brain.error", |error: String| {
+            error.contains("what the Box was given could not be read")
+        })
+        .etc();
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn what_a_box_was_given_goes_with_its_archive_at_the_latest(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_with(tar_that_echoes(GIVEN_AT_LAUNCH));
+    let _http = client::fake().with("*", 502);
+    let _jobs = queue::fake().only::<SummarizeArchive>();
+    box_given(&[GIVEN_AT_LAUNCH]).await?;
+
+    delete_box(&app).await?;
+    app.assert_database_count("given_secrets", 1).await;
+
+    app.travel((91 * 24).hours());
+    app::actions::archives::expire().await?;
+
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
