@@ -1182,3 +1182,44 @@ async fn a_delete_whose_last_writes_fail_runs_again_and_loses_neither_the_page_n
 
     Ok(())
 }
+
+/// What `db::transaction` returns when its writes are committed and the work after the commit
+/// failed, which is where a job is pushed.
+async fn failed_after_commit() -> laravel::Error {
+    laravel::db::transaction(async |_tx| {
+        laravel::db::after_commit(async move || Err::<(), _>(laravel::Error::msg("the push failed"))).await
+    })
+    .await
+    .expect_err("the work after the commit failed")
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_page_whose_job_was_never_pushed_is_queued_again_by_the_next_attempt(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let jobs = queue::fake().only::<SummarizeArchive>();
+    let _processes = sc();
+    let archive = delete_box(&app).await?;
+    let since = laravel::now().into();
+    jobs.assert_pushed_times::<SummarizeArchive>(1);
+
+    // The row committed and its job did not reach the queue: nothing would ever run it.
+    let settled = app::actions::brain::settle(&archive, failed_after_commit().await).await;
+
+    assert!(settled.is_err(), "the delete's attempt must fail so that it runs again");
+    app.assert_database_count("summaries", 0).await;
+    app::actions::brain::queue(&archive, since).await?;
+    app.assert_database_count("summaries", 1).await;
+    jobs.assert_pushed_times::<SummarizeArchive>(2);
+
+    // A page that ran where it was queued and failed has its own tries; the delete goes on.
+    laravel::db::query!("UPDATE summaries SET tries = 1").update().await?;
+    app::actions::brain::settle(&archive, failed_after_commit().await).await?;
+    app.assert_database_count("summaries", 1).await;
+    // A write that failed is no page's failure, whatever the page's state.
+    let refused = app::actions::brain::settle(&archive, laravel::Error::msg("database is locked")).await;
+    assert!(refused.is_err());
+
+    Ok(())
+}
