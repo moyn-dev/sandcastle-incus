@@ -97,14 +97,21 @@ watch() {
 judge() {
   local file="$1"
   jq -rs '
-    def by_kitchen: .jobs[0].kind == "delete";
-    def by_cleanup: (.jobs[0].id | tostring) as $job | [.cleanup_notes[]? | select(.what == "deleting" and (.why | endswith("job " + $job)))] | length > 0;
-    def archived: .archive_check == "verified" and (.archive[0].created_at >= .jobs[0].created_at);
-    [.[] | select(.event == "gone")] as $gone
+    # The delete job that removed the Box: its last job, or the one before a launch that is making the Box again.
+    # A Box that is gone after a launch has ended was removed by somebody else.
+    def del: if .jobs[0].kind == "delete" then .jobs[0] elif (.jobs[0].kind == "launch" and (.jobs[0].state | test("^(queued|running)$")) and .jobs[1].kind == "delete" and .jobs[1].state == "done") then .jobs[1] else null end;
+    def by_kitchen: .del != null;
+    def by_cleanup: (.del.id | tostring) as $job | [.cleanup_notes[]? | select(.what == "deleting" and (.why | endswith("job " + $job)))] | length > 0;
+    def archived: .archive_check == "verified" and (.archive[0].created_at >= .del.created_at);
+    # One delete job removes one Box: a Machine that a running launch replaces later is not deleted a second time.
+    (reduce (.[] | select(.event == "gone")) as $e ({seen: [], out: []};
+       ($e | del) as $d
+       | if $d != null and (.seen | index($d.id) | not) then .seen += [$d.id] | .out += [$e + {del: $d}] else .out += [$e + {del: null, replaced: ($d != null)}] end)
+     | .out) as $gone
     | ($gone | map(select(by_kitchen))) as $kitchen
     | ($kitchen | map(select(archived | not))) as $unarchived
     | ($kitchen | map(select(by_cleanup and (.last_work != "clean")))) as $lost
-    | ($gone[] | "\(.t) \(.machine) step=\(.step) by=\(if by_kitchen then (if by_cleanup then "cleanup" else "a person" end) else "the runner (last job: \(.jobs[0].kind // "none") \(.jobs[0].state // ""))" end) last_work=\(.last_work | split(" ")[0]) archive=\(.archive_check)"),
+    | ($gone[] | "\(.t) \(.machine) step=\(.step) by=\(if by_kitchen then (if by_cleanup then "cleanup" else "a person" end) elif .replaced then "a launch that made the Machine again" else "the runner (last job: \(.jobs[0].kind // "none") \(.jobs[0].state // ""))" end) last_work=\(.last_work | split(" ")[0]) archive=\(.archive_check)"),
       "sshd penalties seen on Boxes: \([.[] | select(.event == "sshd-penalty")] | length)",
       "Machines gone: \($gone | length). Deleted by the Kitchen: \($kitchen | length), by Cleanup among them: \($kitchen | map(select(by_cleanup)) | length).",
       "Deleted by the Kitchen without a verified archive: \($unarchived | length) \($unarchived | map(.machine) | join(" "))",
