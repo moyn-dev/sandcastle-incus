@@ -734,29 +734,32 @@ fn committing_app() -> Application {
         .create()
 }
 
-async fn database_file() -> laravel::Result<String> {
-    Ok(db::query!("select file from pragma_database_list where name = 'main'")
-        .scalar::<String>()
-        .await?
-        .expect("the test database is a file"))
+/// The test's database file, removed when the test ends, however it ends.
+struct OwnDatabase(String);
+
+impl OwnDatabase {
+    async fn of_this_test() -> laravel::Result<Self> {
+        Ok(Self(
+            db::query!("select file from pragma_database_list where name = 'main'")
+                .scalar::<String>()
+                .await?
+                .expect("the test database is a file"),
+        ))
+    }
 }
 
-async fn remove_database() -> laravel::Result<()> {
-    let file = database_file().await?;
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(format!("{file}{suffix}"));
+impl Drop for OwnDatabase {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0));
+        }
     }
-
-    Ok(())
 }
 
 /// What the queue worker is to the server while it writes: another connection to the same
 /// database, inside a write transaction. The lock is held until the connection is dropped.
-async fn write_lock() -> laravel::Result<SqliteConnection> {
-    let mut writer = SqliteConnectOptions::new()
-        .filename(database_file().await?)
-        .connect()
-        .await?;
+async fn write_lock(database: &OwnDatabase) -> laravel::Result<SqliteConnection> {
+    let mut writer = SqliteConnectOptions::new().filename(&database.0).connect().await?;
     sqlx::query("begin immediate").execute(&mut writer).await?;
 
     Ok(writer)
@@ -773,6 +776,7 @@ async fn last_used(token: &str) -> laravel::Result<Option<laravel::time::Timesta
 async fn following_a_job_needs_no_write_while_another_connection_holds_the_write_lock(
     app: Application,
 ) -> laravel::Result<()> {
+    let database = OwnDatabase::of_this_test().await?;
     app.command("migrate --force").await.assert_successful();
     let token = cli_token(&app, "bob").await;
     busy(JobKind::Launch, &bob().await?, "bob-kitchen-7", "kitchen").await?;
@@ -788,7 +792,7 @@ async fn following_a_job_needs_no_write_while_another_connection_holds_the_write
     let used = last_used(&token).await?.expect("the first request stamps the token");
 
     app.travel(30.seconds());
-    let writer = write_lock().await?;
+    let writer = write_lock(&database).await?;
     for _ in 0..3 {
         follow()
             .await
@@ -802,11 +806,12 @@ async fn following_a_job_needs_no_write_while_another_connection_holds_the_write
         "a poll within the minute stamps nothing"
     );
 
-    remove_database().await
+    Ok(())
 }
 
 #[laravel::test(app = committing_app)]
 async fn a_stamp_that_cannot_be_written_does_not_fail_the_request(app: Application) -> laravel::Result<()> {
+    let database = OwnDatabase::of_this_test().await?;
     app.command("migrate --force").await.assert_successful();
     let token = cli_token(&app, "bob").await;
     let follow = || {
@@ -818,7 +823,7 @@ async fn a_stamp_that_cannot_be_written_does_not_fail_the_request(app: Applicati
     let used = last_used(&token).await?.expect("the first request stamps the token");
 
     app.travel(2.minutes());
-    let writer = write_lock().await?;
+    let writer = write_lock(&database).await?;
     follow().await.assert_not_found();
     drop(writer);
     assert_eq!(last_used(&token).await?, Some(used), "the stamp was not written");
@@ -829,5 +834,5 @@ async fn a_stamp_that_cannot_be_written_does_not_fail_the_request(app: Applicati
         "the next request stamps the token"
     );
 
-    remove_database().await
+    Ok(())
 }

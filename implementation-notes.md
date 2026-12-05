@@ -8617,7 +8617,10 @@ a second connection in a write transaction: the same error from the same stateme
   its `synchronous` too, because `normal` with the rollback journal has a small chance of corrupting the file on power loss. The first process
   to open an existing database switches it to WAL, which needs a moment without another transaction; `migrate`
   does it on an update, and fails with "database is locked" if the running Kitchen is in a transaction at that
-  instant, in which case the update is run again; connections that were open follow the switch. Both observed
+  instant, so deploy and `sc-adm update` now try the migrate up to five times, two seconds apart
+  (`shellRetrying`, `internal/incusx/kitchen.go`). Alternative: stop the units before the migrate; not chosen,
+  it changes the order every deploy has and takes the Kitchen down for each migrate. Connections that were open
+  follow the switch. Both observed
   with two plain SQLite connections, not on an installed Kitchen. 10 seconds is the
   Auth App's value and stays under the framework's 30-second request limit and the queue's 15-second heartbeat;
   whether it is enough under the load of that run is not measured.
@@ -8626,10 +8629,14 @@ a second connection in a write transaction: the same error from the same stateme
   is the framework's, the faster commits and the longer wait apply to it, and the toast ignores a failed poll.
   `Throttle` counts in the `database` cache store, so the throttled routes (`/api/github-token`, the CLI
   sign-in routes) write on every request too; none is polled faster than every two seconds, and `sc` now
-  repeats a failed sign-in poll.
+  repeats a failed sign-in poll. That helps while the sign-in is pending. `actions::cli::poll` claims the sign-in,
+  mints the token and moves the grant in separate writes, so a `500` after the claim, or an approved answer lost
+  on the way, still ends the sign-in: the repeat gets `404`. That was so before and is not changed here; one
+  transaction around the three would close it.
 - **`sc` repeats what the Kitchen failed to answer** (`kitchenClient.patiently`, `internal/cli/connect_target.go`).
   No answer or a `5xx` on the job poll or the sign-in poll: ask again after 1, 2, 4, then every 8 seconds, for
-  at most 2 minutes of failures in a row. Two minutes covers a Kitchen restarting on `sc-adm update` and several
+  at most 2 minutes of failures in a row, counted to the start of the last request, which may itself take the
+  client's 60 seconds. An answer cut off on the way counts as none. Two minutes covers a Kitchen restarting on `sc-adm update` and several
   request timeouts of 30 seconds; longer, and a Kitchen that is really down keeps a terminal waiting. After it,
   the error says the launch may still be running and names the job's page. `401`, `403`, `404`, every other
   `4xx` and a failed job end the command at once.

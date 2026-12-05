@@ -216,8 +216,8 @@ person to approve in the browser; you cannot approve it yourself, so tell the
 person. A non-member of the Kitchen's Shared Tenant gets a message pointing
 at the web. While a launch is followed, a Kitchen that fails a request (no
 answer, or a `5xx`) does not end the command: sc prints `The Kitchen failed a
-request (…). Asking again for up to 2m0s.` and keeps asking; only after 2
-minutes of failures in a row does it exit 1 with `the Kitchen kept failing`,
+request (…). Asking again for up to 2m0s.` and keeps asking; only after about
+2 minutes of failures in a row does it exit 1 with `the Kitchen kept failing`,
 and then the launch may still be running, so run the same command again to
 follow it. `sc kitchen sign-out` revokes the Kitchen token. Machine names
 (start with a letter, no `/` or `#`) behave exactly as before.

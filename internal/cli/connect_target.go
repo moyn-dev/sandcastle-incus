@@ -254,7 +254,11 @@ func (c kitchenClient) do(ctx context.Context, method, path, token string, body 
 		return 0, fmt.Errorf("reach the Kitchen at %s: %w", c.base, err)
 	}
 	defer response.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		// An answer cut off on the way is no answer.
+		return 0, fmt.Errorf("read the Kitchen's answer from %s: %w", c.base, err)
+	}
 	if response.StatusCode >= 400 {
 		var answer struct {
 			Error   string `json:"error"`
@@ -272,11 +276,12 @@ func (c kitchenClient) do(ctx context.Context, method, path, token string, body 
 	return response.StatusCode, nil
 }
 
-// patiently is do for a request that is safe to repeat. A request the Kitchen
-// failed to answer (no answer at all, or a 5xx) is sent again, after a wait
-// that doubles from kitchenRetryBackoff to eight times that, until the Kitchen
-// answers or has failed for patience. Any other answer, a 401, 403 or 404
-// among them, is returned at once.
+// patiently is do for a request that does no harm when it is sent again. A
+// request the Kitchen failed to answer (no answer at all, or a 5xx) is sent
+// again, after a wait that doubles from kitchenRetryBackoff to eight times
+// that, until the Kitchen answers or has failed for patience, counted from the
+// first failed request to the start of the last one. Any other answer, a 401,
+// 403 or 404 among them, is returned at once.
 func (c kitchenClient) patiently(ctx context.Context, patience time.Duration, method, path, token string, body any, into any) (int, error) {
 	var failing time.Time
 	wait := kitchenRetryBackoff
@@ -376,6 +381,10 @@ func (c kitchenClient) signIn(ctx context.Context, renew string) (string, error)
 			Login string `json:"login"`
 			Token string `json:"token"`
 		}
+		// Repeating does no harm, and helps while the sign-in is pending. An
+		// approved answer that was lost is not recovered: the Kitchen hands
+		// the token out once, so the next poll is a 404 and the sign-in ends
+		// as expired, as it did before sc repeated anything.
 		status, err := c.patiently(ctx, kitchenPollPatience, http.MethodPost, "/api/cli/sign-ins/poll", "", map[string]string{"secret": start.Secret}, &answer)
 		if status == http.StatusTooManyRequests {
 			interval *= 2
