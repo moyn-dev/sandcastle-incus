@@ -26,8 +26,10 @@ pub const ENTRY_CHARS: usize = 20_000;
 /// The most bytes of a listing the Kitchen reads.
 const LISTING_BYTES: usize = 256 * 1024;
 
-/// What the read command answers when the Box has no session of that id.
-const NO_SUCH_SESSION: i32 = 3;
+/// What the read command prints, and nothing else, when the Box has no session of that id. It is
+/// said on stdout: `sc connect` exits 1 for every failure of the remote command, whatever its
+/// code was, so an exit code cannot tell "no such session" from a Box that did not answer.
+const NO_SUCH_SESSION: &str = "none";
 
 /// A session's id as its file names it: `<id>.jsonl`. It is put into a command line on the Box
 /// and into the page's URL, so only these characters pass, and only an id that shows nothing
@@ -154,7 +156,7 @@ pub async fn read(name: &BoxName, id: &SessionId, from: Option<u64>) -> Result<F
     // From an offset past 0 the read starts one byte early: whether that byte ends a line says
     // whether the read starts on a record or inside one.
     let command = format!(
-        r#"f=$(find "$HOME/.claude/projects" -type f -name '{id}.jsonl' -print -quit 2>/dev/null); [ -n "$f" ] || exit {NO_SUCH_SESSION}
+        r#"f=$(find "$HOME/.claude/projects" -type f -name '{id}.jsonl' -print -quit 2>/dev/null); [ -n "$f" ] || {{ echo {NO_SUCH_SESSION}; exit 0; }}
 s=$(stat -c %s -- "$f") || exit 4; from={from}
 [ "$from" -ge 0 ] || from=$(( s > {limit} ? s - {limit} : 0 ))
 [ "$from" -le "$s" ] || from=$s
@@ -164,15 +166,16 @@ if [ "$from" -gt 0 ]; then tail -c +"$from" -- "$f" | head -c {early}; else head
         early = limit + 1,
     );
     let (code, output) = on_box(name, &command, (limit + 64) as usize).await?;
-    match code {
-        Some(0) => {}
-        Some(NO_SUCH_SESSION) => return Err(ReadFailed::NoSuchSession),
-        _ => return Err(BoxSilent("The Box did not answer.".to_owned()).into()),
+    if code != Some(0) {
+        return Err(BoxSilent("The Box did not answer.".to_owned()).into());
     }
 
     let unreadable = || BoxSilent("The Box answered something the Kitchen does not read.".to_owned());
     let newline = output.iter().position(|byte| *byte == b'\n').ok_or_else(unreadable)?;
     let head = std::str::from_utf8(&output[..newline]).map_err(|_| unreadable())?;
+    if head == NO_SUCH_SESSION {
+        return Err(ReadFailed::NoSuchSession);
+    }
     let (size, from) = head.split_once(' ').ok_or_else(unreadable)?;
     let (size, from): (u64, u64) = (
         size.parse().map_err(|_| unreadable())?,
