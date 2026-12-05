@@ -65,9 +65,9 @@ export default function Index({ repository, file, asked, others }: Props) {
                 required secret without a value stops a Launch.
             </p>
             <p>
-                Admins of the repository set these values. Everyone who can write to the repository can read them: a
-                Box holds them in that file, and whoever can write to the repository can open a terminal on any of its
-                Boxes.
+                Admins of the repository set these values. They are not private to admins: a Box holds them in that
+                file. Whoever can write to the repository can open a terminal on any of its Boxes, and whoever can read
+                it can launch a Box of their own.
             </p>
             {file.state === 'none' && (
                 <p className="text-muted">

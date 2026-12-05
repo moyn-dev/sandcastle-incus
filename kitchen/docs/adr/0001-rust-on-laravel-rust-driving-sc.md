@@ -106,8 +106,13 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
   everyone who can write to a repository can open a terminal on another
   person's Box for it, and so can read what the Box holds, the launcher's
   GitHub token and the repository's secrets included. A person who can only
-  read the repository cannot. So repository admins set the secret values, and
-  everyone with write access can read them; and a person with write access can
-  act on GitHub as a launcher whose rights are higher than their own.
+  read the repository cannot. So a person with write access can act on GitHub
+  as a launcher whose rights are higher than their own. Repository admins set
+  the secret values, and they are not private to admins: everyone with write
+  access reads them from any Box, and a person with read access still gets
+  them on a Box they launch themselves, because a Launch asks for read access
+  only. A terminal that is open, and a T3 client that is paired, stay so after
+  a person loses write access. Members of the Shared Tenant reach every Box
+  over SSH whatever GitHub says.
   kitchen-setup shared a Box with every reader; the Kitchen shares it with
   writers (decision 9). What stays open is tracked in #296.

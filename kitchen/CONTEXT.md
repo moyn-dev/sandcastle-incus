@@ -59,8 +59,9 @@ declares the names it asks for; a person with admin rights on the repository
 enters the values in the Kitchen, which keeps them and hands them to that
 repository's Boxes at Launch. A required secret with no value stops the Launch.
 The values are on the Box, so everyone who reaches a Box of the repository can
-read them: admins set them, and everyone who can write to the repository can
-read them.
+read them. Admins set them. Everyone who can write to the repository can read
+them from any of its Boxes, and everyone who can launch a Box for it, which
+takes read access, can read them from their own.
 
 ## Kitchen admin
 
@@ -97,8 +98,9 @@ another person's Box takes write access to the repository. A Box holds its
 launcher's GitHub access and the repository's secrets, and a shell on it reads
 both, so a person with write access who opens another person's Box can read
 that launcher's GitHub token. A launcher does not need to be a Sandcastle user.
-One who is, and is a member of the Shared Tenant, also reaches the Box with
-their own SSH key.
+One who is, and is a member of the Shared Tenant, also reaches every Box with
+their own SSH key, whatever GitHub says: that is Sandcastle's Tenant Access, and
+the Kitchen's rule does not narrow it.
 
 ## Box hostname
 

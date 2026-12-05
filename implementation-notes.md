@@ -8504,10 +8504,21 @@ The VM was gone, so the four failed steps were decided from their logs and the c
 - **What stays open, and the docs now say so.** A person with write access who opens another person's Box can
   read the launcher's GitHub token and the repository's secret values on it. So the secrets page and the docs
   no longer say that only repository admins see the values: admins set them, and everyone who can write to the
-  repository can read them from a Box. The second half of option 2 as the issue words it ("repository secrets
-  only reach Boxes whose every reader may see them") holds in this sense: every person who reaches a Box can
-  write to the repository. A launcher with admin rights still shares their token with writers. #296 stays open
-  for the owner.
+  repository can read them from a Box. A launcher with admin rights still shares their token with writers.
+  #296 stays open for the owner.
+- **Not done: the second half of option 2 as the issue words it** ("repository secrets only reach Boxes whose
+  every reader may see them"). Found by the review of this change. A Launch asks for read access only
+  (`launch::check`), and the launch hands every stored value to the Box, so a person who can only read the
+  repository gets the values on a Box they launch themselves. That was so before this change and is so after
+  it; the docs now say it. Closing it means a Launch by a person without write access gets no repository
+  secrets, or is refused when the repository asks for required ones. That changes who can launch, and the e2e
+  steps `secrets-3` and `secrets-4` launch as a reader today, so it is the owner's call and not part of this
+  change.
+- **Also open, from the same review.** The sessions and archive pages redact by shape, not by the values a Box
+  was given (`given_secrets` is used for the brain only), so a secret without a known shape that an agent
+  printed shows to readers. Reach is asked when a terminal opens or a link is asked for: an open terminal and a
+  paired T3 client outlive a lost write access. A member of the Shared Tenant reaches every Box over SSH
+  whatever GitHub says.
 - **The archive download follows the same rule. The coordinator's addition, not the owner's words, in its own
   commit.** `/archives/<id>/download` is the Box's unredacted files, the launcher's GitHub token among them when
   a session printed it. Left open to readers it would hand over what the terminal's rule now keeps back. So the

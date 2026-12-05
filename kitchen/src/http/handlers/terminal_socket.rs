@@ -47,8 +47,8 @@ const LAST_OUTPUT: Duration = Duration::from_millis(500);
 /// signals every process of the unit at once.
 const STOP_GRACE: Duration = Duration::from_millis(100);
 
-/// Opens a terminal on a running Box for a signed-in person who can read the Box's repository,
-/// asked from the Kitchen's own pages. Another site's page would carry the cookie too, so the
+/// Opens a terminal on a running Box for a signed-in person who reaches it, its launcher or
+/// someone who can write to its repository, asked from the Kitchen's own pages. Another site's page would carry the cookie too, so the
 /// `Origin` must be the Kitchen's.
 pub async fn show(
     auth: Auth<User>,
