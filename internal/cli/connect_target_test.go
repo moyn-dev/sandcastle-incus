@@ -551,7 +551,7 @@ func TestConnectTargetRidesOutAKitchenThatFailsWhileTheJobIsFollowed(t *testing.
 			t.Fatalf("progress lacks %q:\n%s", want, out)
 		}
 	}
-	if got := strings.Count(out, "The Kitchen did not answer"); got != 1 {
+	if got := strings.Count(out, "The Kitchen failed a request"); got != 1 {
 		t.Fatalf("one outage is said once, not %d times:\n%s", got, out)
 	}
 	if strings.Join(kitchen.jobAfters, ",") != "0,3,4" {

@@ -3966,7 +3966,7 @@ browser: `sc` prints the approval link and its code on stderr, and the
 simulated sign-in approves it by the code. Feature coverage without an
 install: `go test ./internal/cli -run 'ConnectTarget|LaunchTarget|KitchenSignOut|ConnectWithAMachine'`,
 `go test ./internal/authapp -run TenantsAPI`, and `mise run kitchen:test`
-(`tests/cli.rs`).
+(`tests/cli.rs`, `tests/database.rs`).
 
 With simulated GitHub the Box gets a simulated token and its launch fails in
 phase 4, as in 19d; steps 28c to 28f then check the failure message instead
@@ -3993,6 +3993,7 @@ token_file=~/.config/sandcastle/$R/kitchen-token.json
 | **28h** sign-out revokes | `old=$(jq -r .token $token_file); sc kitchen sign-out` prints `Signed out of the Kitchen at $K`; the file is gone; `curl -sS -o /dev/null -w '%{http_code}' -H "Accept: application/json" -H "Authorization: Bearer $old" -X POST -d '{"target":"x/y"}' $K/api/cli/launches` prints `401` |
 | **28i** a bare number in a clone | In a clone whose `origin` is `<GITHUB_URL>/$ORG/kitchen`, `sc c -q 7 -- true` asks the Kitchen for `$ORG/kitchen#7` (with kitchen-mock: connects at once after 28e) |
 | **28j** typed code, not a link | `curl -sS -X POST -H 'Accept: application/json' -d '{"name":"x"}' -H 'Content-Type: application/json' $K/api/cli/sign-ins` answers `"url":"$K/cli"` with no code in it. Signed in in a browser, `$K/cli` asks for the code; a wrong one is answered with the form again |
+| **28l** a poll needs no write, and a failed poll does not end the command ⚠️ not yet run | On `KM`: `sqlite3 /var/lib/kitchen/data/kitchen.sqlite 'pragma journal_mode'` prints `wal`, and `kitchen.sqlite-wal` is beside the file. During a launch that `sc c` follows (28c or 28f), `systemctl restart kitchen-web` on `KM`: sc's stderr gets one line `The Kitchen failed a request (…). Asking again for up to 2m0s.`, then the rest of the log with no line missing or repeated, and the command ends as in 28d. `journalctl -u kitchen-web -u kitchen-queue` over the whole phase has no `the SQLite database is locked` and no `update cli_tokens set last_used_at` slower than a second; `select last_used_at from cli_tokens` changes at most once a minute while sc polls. Run it once more with the host under I/O load (the load of the run that found it: other suites building images beside it) |
 | **28k** cleanup | `sc delete $P/e2e-kitchen-kitchen-7 --yes`, `sc delete $P/e2e-kitchen-kitchen --yes` |
 
 ## Phase 29 — Kitchen: a summary of each deleted Box in the brain (#267) ⚠️ not yet run

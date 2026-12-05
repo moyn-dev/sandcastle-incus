@@ -8590,3 +8590,64 @@ the whole tailnet, when the Kitchen's connects earn only `noauth`.
 - **Not observed yet:** the step on a real Box (Ubuntu 26.04, OpenSSH 10.2). Its `sshd -T` prints whole seconds
   (`noauth:0`, read in `servconf.c` at V_10_2_P1) where 10.6 prints `noauth:0.000000`; the check takes both, and
   the tests feed it the 10.2 form through a stub, not through a 10.2 sshd.
+
+## 2026-12-05: A job poll writes nothing, SQLite is opened for three processes, and `sc` rides out a failing Kitchen
+
+An end-to-end run under heavy I/O load ended `sc c acme/widgets#3` with `the Kitchen answered 500: Server Error`
+while the launch ran on to `done`. The Kitchen's journal had `the SQLite database is locked by another
+connection's write, and the busy timeout passed` on `GET /api/cli/jobs/30`, `update cli_tokens set last_used_at`
+statements of 10 to 27 seconds, and `The job's reservation couldn't be renewed`. Reproduced in `tests/cli.rs` with
+a second connection in a write transaction: the same error from the same statement.
+
+- **The token's use is written at most once a minute, and never fails the request** (`actions::cli::used`). The
+  guard wrote `last_used_at` on every request, so each two-second poll of `sc` was a write, and the slow writes
+  in the journal were those polls themselves holding the lock against each other and the worker. The column only
+  feeds the 30 days after which an unused token is revoked, so a minute of slack costs nothing. Alternatives: drop
+  the column (the 30-day rule needs it); write it from a background task (a write nobody waits for still takes
+  the lock, and a test would have to wait for it); once an hour (no gain over a minute, and "last used" would
+  read stale to a person).
+- **SQLite: WAL, `synchronous=normal`, busy timeout 10 s, set in `src/config/database.rs`.** Measured before
+  (`tests/database.rs`): `journal_mode=delete`, `synchronous=2`, `busy_timeout=5000`, SQLx's defaults, because
+  the deploy's `DATABASE_URL` names none. With the rollback journal a read cannot run while a write commits, and
+  each commit waits for the disk several times. The framework reads the three options from the URL, so the
+  Kitchen's config section adds those a SQLite URL does not name. Alternative: write them into the deploy's
+  `DATABASE_URL` in `internal/incusx/kitchen.go`. Not chosen: `sc-adm update` replaces the binary and never
+  rewrites `/etc/kitchen/env`, so installed Kitchens would have stayed on the rollback journal, and the options
+  would live in Go and Rust both. A URL that names an option keeps it; one that names its journal mode keeps
+  its `synchronous` too, because `normal` with the rollback journal has a small chance of corrupting the file on power loss. The first process
+  to open an existing database switches it to WAL, which needs a moment without another transaction; `migrate`
+  does it on an update, and fails with "database is locked" if the running Kitchen is in a transaction at that
+  instant, in which case the update is run again; connections that were open follow the switch. Both observed
+  with two plain SQLite connections, not on an installed Kitchen. 10 seconds is the
+  Auth App's value and stays under the framework's 30-second request limit and the queue's 15-second heartbeat;
+  whether it is enough under the load of that run is not measured.
+- **The framework's session still writes on every web request.** `StartSession` saves the session row after
+  each request, the toast's and the pages' polls included, and a failed save fails the request. Not changed: it
+  is the framework's, the faster commits and the longer wait apply to it, and the toast ignores a failed poll.
+  `Throttle` counts in the `database` cache store, so the throttled routes (`/api/github-token`, the CLI
+  sign-in routes) write on every request too; none is polled faster than every two seconds, and `sc` now
+  repeats a failed sign-in poll.
+- **`sc` repeats what the Kitchen failed to answer** (`kitchenClient.patiently`, `internal/cli/connect_target.go`).
+  No answer or a `5xx` on the job poll or the sign-in poll: ask again after 1, 2, 4, then every 8 seconds, for
+  at most 2 minutes of failures in a row. Two minutes covers a Kitchen restarting on `sc-adm update` and several
+  request timeouts of 30 seconds; longer, and a Kitchen that is really down keeps a terminal waiting. After it,
+  the error says the launch may still be running and names the job's page. `401`, `403`, `404`, every other
+  `4xx` and a failed job end the command at once.
+- **The launch request is repeated too, for 30 seconds.** Read in `actions::cli::launch`: a second
+  `POST /api/cli/launches` for the same target finds the unfinished launch job and answers it (`202` with the
+  same job), a ready Box answers `200`, the unique index allows one unfinished job per Box, and a grant is taken
+  once. So a repeat never makes a second Box or a second job. What a repeat can cost: when the first request is
+  still running, or was cut off after it took the grant, the repeat gets `428` and `sc` asks for the browser
+  approval once more. That is the existing path for a missing grant. The bound is shorter than the poll's because
+  nothing is under way yet that stopping would lose. `POST /api/cli/sign-ins` is not repeated: it mints a code,
+  and a person who reruns the command loses nothing.
+- **`The job's reservation couldn't be renewed` is a warning, not a loss.** The worker renews a running job's
+  `reserved_at` every 15 seconds (`HEARTBEAT`); a job whose reservation is older than 60 seconds (`LEASE`) may
+  be reserved by another worker. The message means one renewal's write failed; the next one, 15 seconds later,
+  tries again. The job is never lost: its row stays until the worker that finished it deletes it. It can run
+  twice only if renewals fail for a whole minute and another worker slot is free. The Kitchen runs one
+  `queue:work` with the default concurrency of 1, which reserves nothing while its job runs, so today no job
+  runs twice. With a second worker or `--concurrency 2` it could: `launch::run` and `delete::run` are written to
+  be repeated, but two runs at once on one Box are not tested, and a third reservation would exceed `tries = 2`
+  and end the `Job` as failed while the first attempt still works. Nothing changed here; do not add a worker
+  without settling that.

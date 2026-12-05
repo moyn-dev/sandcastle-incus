@@ -26,7 +26,12 @@ fn environment() -> ApplicationBuilder {
         ("BROADCAST_CONNECTION", "discard"),
         ("CACHE_STORE", "memory"),
         ("DB_CONNECTION", "sqlite"),
-        ("DATABASE_URL", "sqlite://storage/app/testing.sqlite?mode=rwc"),
+        // A test is one connection in one transaction, so it keeps the rollback journal and the
+        // copies `refresh_database` hands out stay single files.
+        (
+            "DATABASE_URL",
+            "sqlite://storage/app/testing.sqlite?mode=rwc&journal_mode=delete",
+        ),
         ("FEATURE_STORE", "memory"),
         ("INERTIA_SSR", "false"),
         ("MAIL_MAILER", "log"),
