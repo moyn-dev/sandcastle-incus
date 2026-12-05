@@ -280,10 +280,33 @@ mkdir -p "$lb/.kitchen-setup" "$lb/stub" "$lb/.local/bin" "$lb/run/systemd"
 cp -r images/box "$lb/.kitchen-setup/box"
 python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$lb/run/systemd/private"
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$lb/stub/$1"; chmod +x "$lb/stub/$1"; }
-# Each stub notes its call in calls; sudo changes nothing.
+# sshd: this computer's own when it has penalties (OpenSSH 9.8 or later), with a config that includes the drop-ins
+# box.sh writes under $lb/root, and a host key of the test. Else an sshd older than the option, which the test can
+# drive without one: $lb/sshd-old makes the stub that too.
+real_sshd=''
+mkdir -p "$lb/root/etc/ssh/sshd_config.d"
+ssh-keygen -q -t ed25519 -N '' -f "$lb/hostkey" 2>/dev/null
+for s in "$(command -v sshd 2>/dev/null)" /usr/sbin/sshd /usr/bin/sshd; do
+  if [ -x "$s" ] && "$s" -T -f /dev/null -h "$lb/hostkey" 2>/dev/null | grep -qi '^persourcepenalties '; then real_sshd=$s; break; fi
+done
+printf 'Include %s/root/etc/ssh/sshd_config.d/*.conf\nPidFile none\n' "$lb" > "$lb/sshd_config"
+# shellcheck disable=SC2016 # the stub expands them when it runs
+printf '#!/usr/bin/env bash
+if [ -e "$HOME/sshd-old" ] || [ -z "%s" ]; then
+  case "$*" in *PerSource*) echo "command-line: line 0: Bad configuration option: PerSourcePenaltyExemptList"; exit 255 ;; esac
+  echo "port 22"; exit 0
+fi
+exec "%s" "$@" -f "$HOME/sshd_config" -h "$HOME/hostkey"
+' "$real_sshd" "$real_sshd" > "$lb/stub/sshd"
+chmod +x "$lb/stub/sshd"
+# Each stub notes its call in calls. sudo changes nothing outside the test: tee writes under $lb/root.
 # shellcheck disable=SC2016 # the stubs expand them when they run
 {
-  stub sudo 'echo "sudo $*" >> "$HOME/calls"; [ "$1" != tee ] || cat > /dev/null'
+  stub sudo 'echo "sudo $*" >> "$HOME/calls"
+case $1 in
+  tee) mkdir -p "$HOME/root${2%/*}"; cat > "$HOME/root$2" ;;
+  sshd) shift; exec sshd "$@" ;;
+esac'
   stub dpkg-query 'for _ in $(seq $(($# - 3))); do echo installed; done'
   stub getent 'echo "kvm:x:992:"'
   stub loginctl 'echo no'
@@ -331,8 +354,8 @@ launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/
 }
 first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
-check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- router -- project -- thread" echo "$steps"
-check "every step has a closing line" "15 15" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
+check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- router -- project -- thread" echo "$steps"
+check "every step has a closing line" "16 16" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
 check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
 check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
@@ -350,7 +373,21 @@ check "the router sends every other name to T3" "reverse_proxy 127.0.0.1:3773" c
 check "the router sends <port>.<name> to that port, 8000 to 8999 only" "$(printf '@published header_regexp published Host ^(8[0-9]{3})\\.\n\thandle @published {\n\t\treverse_proxy 127.0.0.1:{re.published.1}')" cat "$lb/.kitchen-setup/router.caddyfile"
 # shellcheck disable=SC2016 # the line as ~/.bashrc holds it
 check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
+exempt='PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7'
+dropin=$lb/root/etc/ssh/sshd_config.d/10-kitchen-box.conf
+if [ -n "$real_sshd" ]; then
+  exact "sshd's drop-in exempts the private ranges from its penalties" "${exempt// /}" cat "$dropin"
+  check "sshd is reloaded, not restarted, so the Launch's own connection stays" "sudo systemctl try-reload-or-restart ssh" cat "$lb/calls"
+  check "the check shows the exemption in effect, as $real_sshd reads the drop-in" "$(printf -- '-- check: %s\ngh 2.106.0\n%s\n' "$(grep -o 'git curl.*msb' <<<"$first")" "$exempt")" echo "$first"
+  check "this computer's sshd takes the drop-in" "rc=0" sh -c "'$real_sshd' -t -f '$lb/sshd_config' -h '$lb/hostkey'; echo rc=\$?"
+else
+  skip "sshd's drop-in, checked by an sshd" "no OpenSSH 9.8 or later on this computer"
+fi
 again=$(launch https://proxy.test)
+if [ -n "$real_sshd" ]; then
+  check "a second Launch leaves sshd's drop-in alone" "$(printf -- '-- sshd: no per-source penalties for private addresses, which sc connect comes from\n   already')" echo "$again"
+  exact "a second Launch does not reload sshd" "1" grep -c "try-reload-or-restart ssh" "$lb/calls"
+fi
 check "a second Launch keeps the thread it started" "thread #12 exists" echo "$again"
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
@@ -401,6 +438,27 @@ check "the README lists the steps of the main form in order" "${order// -- /\`, 
 tools=$(rm "$lb/.kitchen-setup/env"; on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
 check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex node t3 msb" echo "$tools"
+if [ -n "$real_sshd" ]; then
+  # A drop-in read before box.sh's sets the option first, and sshd keeps the first value.
+  echo "PerSourcePenaltyExemptList 192.0.2.1" > "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+  rm "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  check "an image whose sshd does not exempt the private ranges in effect fails the check" "$(printf 'PerSourcePenaltyExemptList 192.0.2.1\nbox.sh: sshd does not exempt %s from its penalties\nrc=1' "${exempt#* }")" echo "$tools"
+  rm "$dropin"
+  echo "PermitRootLogin" > "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+  rm "$lb/root/etc/ssh/sshd_config.d/05-other.conf"
+  check "an sshd that refuses its configuration fails the image" "box.sh: sshd refuses its configuration" echo "$tools"
+  check "and the image check exits 1" "rc=1" echo "$tools"
+  exact "an sshd that refuses its configuration gets no drop-in" "0" sh -c "ls '$dropin' 2>/dev/null | wc -l"
+fi
+touch "$lb/sshd-old"
+rm -f "$dropin"
+old=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+rm "$lb/sshd-old"
+check "an sshd older than the option is left as it is, with a warning" "$(printf -- '!! sshd refuses PerSourcePenaltyExemptList, so it is left as it is: command-line: line 0: Bad configuration option: PerSourcePenaltyExemptList\n   skipped')" echo "$old"
+exact "an sshd older than the option gets no drop-in" "0" sh -c "ls '$dropin' 2>/dev/null | wc -l"
+check "an sshd without penalties passes the check" "rc=0" echo "$old"
 rm "$lb/stub/msb"
 tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "a Box without a pinned tool fails the check" "$(printf 'box.sh: missing on this box: msb\nrc=1')" echo "$tools"

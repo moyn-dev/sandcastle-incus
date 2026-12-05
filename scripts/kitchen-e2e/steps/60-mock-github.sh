@@ -95,11 +95,18 @@ mock_hostnames() { skip "needs a Cloudflare token and a Public DNS Zone (scripts
 
 mock_pairing() {
   kitchen_mode mock
+  local link="page bob /boxes/$MOCK_BOX/pairing | jq -c '.props.links | {url: (.pairing_url | test(\"^(http://[0-9.]+:3773|https://[a-z0-9.-]+)/pair#token=\")), minutes_left}'"
   github_signin bob bob >/dev/null
-  rc_of browser "post bob /boxes/$MOCK_BOX/pairing"
-  same "$out" "303 $K/boxes/$MOCK_BOX/pairing" "asking for a new pairing link"
-  rc_of browser "page bob /boxes/$MOCK_BOX/pairing | jq -c '.props.links | {url: (.pairing_url | test(\"^(http://[0-9.]+:3773|https://[a-z0-9.-]+)/pair#token=\")), minutes_left}'"
-  same "$out" '{"url":true,"minutes_left":15}' "the link for who asked"
+  # bob reads the repository: he sees the Box and gets no way into it (#296).
+  rc_of browser "code bob /boxes/$MOCK_BOX/pairing -X POST -H 'Sec-Fetch-Site: same-origin'; code bob /boxes/$MOCK_BOX/terminal"
+  same "$out" $'404\n404' "a new pairing link and the terminal with read access"
+  browser "mockctl access -d '{\"repository\": \"$MOCK_REPO\", \"login\": \"bob\", \"permission\": \"write\"}' >/dev/null"
+  rc_of browser "post bob /boxes/$MOCK_BOX/pairing; $link"
+  browser "mockctl access -d '{\"repository\": \"$MOCK_REPO\", \"login\": \"bob\", \"permission\": \"read\"}' >/dev/null"
+  same "$(sed -n 1p <<<"$out")" "303 $K/boxes/$MOCK_BOX/pairing" "asking for a new pairing link with write access"
+  same "$(sed -n 2p <<<"$out")" '{"url":true,"minutes_left":15}' "the link for who asked"
+  rc_of browser "code bob /boxes/$MOCK_BOX/pairing"
+  same "$out" 404 "the pairing page once the write access is gone"
 }
 
 mock_box() {
@@ -260,6 +267,6 @@ step mock-hosts "a Box's public hostname, DNS, certificate, T3 and a port behind
 step mock-box "the Box: gh auth status, the clone on issues/1, git's identity" mock_box
 step mock-push "git push from the Box reaches the mock as the launcher" mock_push
 step mock-renew "an expired token: the Box renews at the Kitchen, the Kitchen at the mock" mock_renewal
-step mock-pair "a member with read access gets a new pairing link for the Box" mock_pairing
+step mock-pair "a member with write access gets a new pairing link for the Box; one with read access gets none" mock_pairing
 step mock-pull "a pull request's Box is on its head branch" mock_pull
 step mock-repo "a repository's Box is on the default branch" mock_repository

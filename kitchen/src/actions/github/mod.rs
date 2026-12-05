@@ -121,6 +121,8 @@ impl fmt::Display for Repository {
 pub enum RepositoryAccess {
     None,
     Read,
+    /// May push. GitHub's `maintain` implies it.
+    Write,
     Admin,
 }
 
@@ -180,6 +182,10 @@ pub async fn repository_access(token: &Token, repository: &Repository) -> larave
     struct Permissions {
         #[serde(default)]
         admin: bool,
+        #[serde(default)]
+        maintain: bool,
+        #[serde(default)]
+        push: bool,
     }
     #[derive(Deserialize)]
     struct Repo {
@@ -191,15 +197,20 @@ pub async fn repository_access(token: &Token, repository: &Repository) -> larave
         return Ok(RepositoryAccess::None);
     }
     let repo: Repo = response.json()?;
-    if repo.permissions.is_some_and(|permissions| permissions.admin) {
-        return Ok(RepositoryAccess::Admin);
-    }
 
-    Ok(RepositoryAccess::Read)
+    Ok(match repo.permissions {
+        Some(permissions) if permissions.admin => RepositoryAccess::Admin,
+        Some(permissions) if permissions.maintain || permissions.push => RepositoryAccess::Write,
+        _ => RepositoryAccess::Read,
+    })
 }
 
 pub async fn can_read(token: &Token, repository: &Repository) -> laravel::Result<bool> {
     Ok(repository_access(token, repository).await? >= RepositoryAccess::Read)
+}
+
+pub async fn can_write(token: &Token, repository: &Repository) -> laravel::Result<bool> {
+    Ok(repository_access(token, repository).await? >= RepositoryAccess::Write)
 }
 
 pub async fn is_admin(token: &Token, repository: &Repository) -> laravel::Result<bool> {

@@ -31,4 +31,6 @@ export interface ArchiveSummary {
     deleted_at: string | null;
     /** How many days after the delete the archive is removed. */
     keep_days: number;
+    /** Whether the file itself is this person's to download: the launcher, or someone who can write to the repository. */
+    download: boolean;
 }

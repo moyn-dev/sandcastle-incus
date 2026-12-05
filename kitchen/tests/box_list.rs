@@ -30,18 +30,18 @@ fn herdr_app() -> Application {
     kitchen().with_env("KITCHEN_HERDR_LINKS", "true").create()
 }
 
-/// Bob and Carol read `moyn-dev/kitchen`; Dave reads only `moyn-dev/secret`.
+/// Bob reads `moyn-dev/kitchen` and Carol can write to it; Dave reads only `moyn-dev/secret`.
 async fn sign_in(app: &Application, login: &str) -> TestResponse {
-    let read = if login == "dave" {
-        "moyn-dev/secret"
-    } else {
-        "moyn-dev/kitchen"
+    let access = match login {
+        "dave" => ("read", "moyn-dev/secret"),
+        "carol" => ("write", "moyn-dev/kitchen"),
+        _ => ("read", "moyn-dev/kitchen"),
     };
     app.post("/auth/simulate")
         .form([
             ("token", SIMULATE_TOKEN),
             ("login", login),
-            ("read", read),
+            access,
             ("issues", "moyn-dev/kitchen#7,moyn-dev/kitchen#9,moyn-dev/secret#1"),
             ("closed", "moyn-dev/kitchen#9"),
         ])
@@ -338,6 +338,15 @@ async fn a_toast_that_saw_the_end_while_polling_is_not_shown_again(app: Applicat
     Ok(())
 }
 
+/// How often a Box was asked for a pairing link.
+fn pairings_asked(processes: &ProcessFake) -> usize {
+    processes
+        .ran()
+        .iter()
+        .filter(|process| process.command().contains("box.sh pair"))
+        .count()
+}
+
 fn pairing_sc(running: &'static [&'static str]) -> ProcessFake {
     process::fake()
         .with("sc ls --json *", listing(running))
@@ -351,8 +360,10 @@ fn pairing_sc(running: &'static [&'static str]) -> ProcessFake {
 }
 
 #[laravel::test(app = simulated_app)]
-async fn any_reader_gets_a_new_pairing_link_for_a_running_box_for_them_alone(app: Application) -> laravel::Result<()> {
-    let processes = pairing_sc(&["bob-kitchen-7"]);
+async fn a_person_with_write_access_gets_a_new_pairing_link_for_a_running_box_for_them_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes = pairing_sc(&["bob-kitchen-7", "carol-kitchen-9"]);
     let (bob, carol, dave) = everyones_boxes(&app).await?;
 
     let asked = app.post("/boxes/bob-kitchen-7/pairing").with_cookies_from(&carol).await;
@@ -400,6 +411,17 @@ async fn any_reader_gets_a_new_pairing_link_for_a_running_box_for_them_alone(app
         .await
         .assert_not_found();
 
+    // Bob reads the repository of Carol's Box and cannot write to it.
+    app.post("/boxes/carol-kitchen-9/pairing")
+        .with_cookies_from(&bob)
+        .await
+        .assert_not_found();
+    app.get("/boxes/carol-kitchen-9/pairing")
+        .with_cookies_from(&bob)
+        .await
+        .assert_not_found();
+    assert_eq!(pairings_asked(&processes), 1);
+
     app.travel(16.minutes());
     let carol = sign_in(&app, "carol").await;
     app.get("/boxes/bob-kitchen-7/pairing")
@@ -409,6 +431,40 @@ async fn any_reader_gets_a_new_pairing_link_for_a_running_box_for_them_alone(app
         .assert_inertia()
         .equals("links", Value::Null)
         .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_list_offers_the_terminal_and_pairing_only_to_those_who_reach_the_box(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = sc_listing(&["bob-kitchen-7", "carol-kitchen-9"]);
+    let (bob, carol, _dave) = everyones_boxes(&app).await?;
+
+    let writes = app.get("/boxes?view=others").with_cookies_from(&carol).await;
+    assert_eq!(machines_of(&writes), ["bob-kitchen-7"]);
+    writes.assert_inertia().equals("boxes.0.reach", true).etc();
+
+    // Bob only reads the repository: he sees Carol's Box, its log and its sessions link, and no
+    // way into it.
+    let reads = app.get("/boxes?view=others").with_cookies_from(&bob).await;
+    assert_eq!(machines_of(&reads), ["carol-kitchen-9"]);
+    reads
+        .assert_inertia()
+        .equals("boxes.0.reach", false)
+        .equals("boxes.0.state", "running")
+        .etc();
+    app.get("/boxes/carol-kitchen-9/log")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect();
+
+    let own = app.get("/boxes").with_cookies_from(&bob).await;
+    assert_eq!(machines_of(&own), ["bob-kitchen-7"]);
+    own.assert_inertia().equals("boxes.0.reach", true).etc();
+    let home = app.get("/").with_cookies_from(&bob).await;
+    assert_eq!(machines_of(&home), ["bob-kitchen-7"]);
 
     Ok(())
 }
@@ -679,6 +735,102 @@ async fn a_github_that_fails_hides_other_peoples_rows_says_so_and_never_allows(
         .equals("boxes.0.issue_state", "closed")
         .equals("boxes.0.title", "Recorded title 7")
         .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn github_says_who_may_reach_a_box_and_its_failure_never_allows(app: Application) -> laravel::Result<()> {
+    let processes = pairing_sc(&["bob-kitchen-9", "bob-tools-9", "bob-infra-9", "bob-down-9"]);
+    let _http = client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with(
+            "api.github.com/user/memberships/orgs/moyn-dev",
+            json!({ "state": "active" }),
+        )
+        .with("api.github.com/user/emails", 404)
+        .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
+        .with("api.github.com/repos/moyn-dev/*/issues/*", 404)
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen",
+            json!({ "permissions": { "pull": true, "triage": true, "push": false, "maintain": false, "admin": false } }),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/tools",
+            json!({ "permissions": { "pull": true, "push": true, "admin": false } }),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/infra",
+            json!({ "permissions": { "pull": true, "maintain": true } }),
+        )
+        .with("api.github.com/repos/moyn-dev/down", 502)
+        .prevent_stray_requests();
+    let alice = alice_through_github(&app).await;
+    let bob = create!(User::factory() { login: "bob" }).await?;
+    for repo in ["kitchen", "tools", "infra", "down"] {
+        launched(&bob.login, repo, 9).await?;
+    }
+    let machine = |repo: &str| format!("{}-{repo}-9", bob.login);
+
+    for repo in ["tools", "infra"] {
+        app.get(format!("/boxes/{}/terminal", machine(repo)))
+            .with_cookies_from(&alice)
+            .await
+            .assert_ok();
+    }
+    app.post(format!("/boxes/{}/pairing", machine("tools")))
+        .with_cookies_from(&alice)
+        .await
+        .assert_redirect_to(format!("/boxes/{}/pairing", machine("tools")));
+    assert_eq!(pairings_asked(&processes), 1);
+
+    for path in ["terminal", "pairing"] {
+        app.get(format!("/boxes/{}/{path}", machine("kitchen")))
+            .with_cookies_from(&alice)
+            .await
+            .assert_not_found();
+        app.get(format!("/boxes/{}/{path}", machine("down")))
+            .with_cookies_from(&alice)
+            .await
+            .assert_server_error();
+    }
+    app.post(format!("/boxes/{}/pairing", machine("kitchen")))
+        .with_cookies_from(&alice)
+        .await
+        .assert_not_found();
+    app.post(format!("/boxes/{}/pairing", machine("down")))
+        .with_cookies_from(&alice)
+        .await
+        .assert_server_error();
+    assert_eq!(pairings_asked(&processes), 1);
+
+    let others = app.get("/boxes?view=others").with_cookies_from(&alice).await;
+    let reach: Vec<(String, bool)> = others
+        .assert_inertia()
+        .prop("boxes")
+        .and_then(Value::as_array)
+        .expect("a list of Boxes")
+        .iter()
+        .map(|row| {
+            (
+                row["target"]["label"].as_str().unwrap_or_default().to_owned(),
+                row["reach"] == json!(true),
+            )
+        })
+        .collect();
+    let mut reach = reach;
+    reach.sort();
+    assert_eq!(
+        reach,
+        [
+            ("moyn-dev/infra#9".to_owned(), true),
+            ("moyn-dev/kitchen#9".to_owned(), false),
+            ("moyn-dev/tools#9".to_owned(), true),
+        ]
+    );
 
     Ok(())
 }

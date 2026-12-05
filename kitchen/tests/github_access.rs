@@ -19,20 +19,54 @@ fn kitchen() -> Repository {
 }
 
 #[laravel::test]
-async fn a_reader_can_read_but_is_not_admin(_app: Application) -> laravel::Result<()> {
+async fn a_reader_can_read_but_cannot_write_and_is_not_admin(_app: Application) -> laravel::Result<()> {
     let http = client::fake()
         .with(
             "api.github.com/repos/moyn-dev/kitchen",
-            json!({ "full_name": "moyn-dev/kitchen", "permissions": { "admin": false, "push": true, "pull": true } }),
+            json!({ "full_name": "moyn-dev/kitchen", "permissions": { "admin": false, "push": false, "pull": true } }),
         )
         .prevent_stray_requests();
 
     assert!(github::can_read(&token(), &kitchen()).await?);
+    assert!(!github::can_write(&token(), &kitchen()).await?);
     assert!(!github::is_admin(&token(), &kitchen()).await?);
     http.assert_sent(|request| {
         request.url() == "https://api.github.com/repos/moyn-dev/kitchen"
             && request.has_header("authorization", "Bearer ghu_alice")
     });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn whoever_may_push_or_maintain_or_administer_can_write(_app: Application) -> laravel::Result<()> {
+    for (permissions, access) in [
+        (json!({ "pull": true, "push": true }), RepositoryAccess::Write),
+        (json!({ "pull": true, "maintain": true }), RepositoryAccess::Write),
+        (json!({ "pull": true, "admin": true }), RepositoryAccess::Admin),
+    ] {
+        let _http = client::fake()
+            .with(
+                "api.github.com/repos/moyn-dev/kitchen",
+                json!({ "permissions": permissions }),
+            )
+            .prevent_stray_requests();
+
+        assert_eq!(github::repository_access(&token(), &kitchen()).await?, access);
+        assert!(github::can_write(&token(), &kitchen()).await?);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_repository_without_permissions_in_the_answer_is_read_only(_app: Application) -> laravel::Result<()> {
+    let _http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", json!({}))
+        .prevent_stray_requests();
+
+    assert!(github::can_read(&token(), &kitchen()).await?);
+    assert!(!github::can_write(&token(), &kitchen()).await?);
 
     Ok(())
 }
@@ -86,6 +120,7 @@ async fn a_github_outage_or_rate_limit_is_an_error_not_a_refusal(_app: Applicati
         let _http = client::fake().with("api.github.com/repos/moyn-dev/kitchen", answer);
 
         assert!(github::can_read(&token(), &kitchen()).await.is_err());
+        assert!(github::can_write(&token(), &kitchen()).await.is_err());
     }
 }
 

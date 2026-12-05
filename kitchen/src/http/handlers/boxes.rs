@@ -26,14 +26,15 @@ pub async fn destroy(
     }
 }
 
-/// The Box's record, for its launcher. A reader is refused; to anyone else there is no Box.
+/// The Box's record, for its launcher. Someone else who sees the Box is refused; to anyone else
+/// there is no Box.
 pub async fn launchers_box(session: &Session, user: &User, machine: &str) -> laravel::Result<BoxRecord> {
     let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
         .await?
         .or_abort(404)?;
     match boxes::access(session, user, record.user_id, &record.target()?.repository).await? {
         Access::Launcher => Ok(record),
-        Access::Reader => Err(laravel::abort(403)),
+        Access::Writer | Access::Reader => Err(laravel::abort(403)),
         Access::None => Err(laravel::abort(404)),
     }
 }

@@ -31,11 +31,13 @@ export default function Show({ archive, sessions, brain }: Props) {
                 {archive.title && <> &middot; {archive.title}</>} &middot; launched by {archive.login} &middot; deleted{' '}
                 {archive.deleted_at}
             </p>
-            <p>
-                <a href={`/archives/${archive.id}/download`} download>
-                    Download {archive.file}
-                </a>
-            </p>
+            {archive.download && (
+                <p>
+                    <a href={`/archives/${archive.id}/download`} download>
+                        Download {archive.file}
+                    </a>
+                </p>
+            )}
             {brain && <BrainPageNote brain={brain} />}
 
             <h2>Claude Code sessions</h2>

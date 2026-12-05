@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::archives;
-use crate::actions::boxes;
+use crate::actions::boxes::{self, Access};
 use crate::actions::brain;
 use crate::actions::transcript;
 use crate::http::handlers::launch::target_props;
@@ -16,7 +16,7 @@ pub async fn show(
     session: Session,
     Params(id): Params<u64>,
 ) -> laravel::Result<Page> {
-    let archive = readable(&session, &user, id).await?;
+    let (archive, access) = readable(&session, &user, id).await?;
     let sessions: Vec<Value> = transcript::tree(archives::sessions(&archive).await?)
         .into_iter()
         .map(|(session, subagent)| {
@@ -33,7 +33,7 @@ pub async fn show(
     Ok(inertia::render(
         "Archives/Show",
         props! {
-            archive => summary(&archive).await?,
+            archive => summary(&archive, access).await?,
             sessions => sessions,
             if let Some(brain) = brain::shown(&archive).await? {
                 brain,
@@ -42,27 +42,27 @@ pub async fn show(
     ))
 }
 
-/// A deleted Box's archive, for its launcher and anyone who can read its repository. To anyone
-/// else, and while its Box is not deleted, there is none. The launcher's own needs no
-/// repository: a stored one that is no name any more is theirs to open and nobody else's.
-pub async fn readable(session: &Session, user: &User, id: u64) -> laravel::Result<Archive> {
+/// A deleted Box's archive, for its launcher and anyone who can read its repository, with what
+/// the person may do with it. To anyone else, and while its Box is not deleted, there is none.
+/// The launcher's own needs no repository: a stored one that is no name any more is theirs to
+/// open and nobody else's.
+pub async fn readable(session: &Session, user: &User, id: u64) -> laravel::Result<(Archive, Access)> {
     let archive = archives::find(id).await?.or_abort(404)?;
     if archive.user_id == user.id {
-        return Ok(archive);
+        return Ok((archive, Access::Launcher));
     }
     let repository = archive.repository().map_err(|_| laravel::abort(404))?;
-    if !boxes::access(session, user, archive.user_id, &repository)
-        .await?
-        .can_see()
-    {
+    let access = boxes::access(session, user, archive.user_id, &repository).await?;
+    if !access.can_see() {
         return Err(laravel::abort(404));
     }
 
-    Ok(archive)
+    Ok((archive, access))
 }
 
-/// An archive as the pages show it.
-pub async fn summary(archive: &Archive) -> laravel::Result<Value> {
+/// An archive as the pages show it to a person with `access` to it. `download` says whether
+/// the file itself is theirs to fetch.
+pub async fn summary(archive: &Archive, access: Access) -> laravel::Result<Value> {
     let launcher = User::find(archive.user_id).await?.map(|user| user.login);
     let keep_days = archives::keep_days();
 
@@ -80,6 +80,7 @@ pub async fn summary(archive: &Archive) -> laravel::Result<Value> {
         "launched_at": archive.launched_at.to_string(),
         "deleted_at": archive.deleted_at.map(|at| at.to_string()),
         "keep_days": keep_days,
+        "download": access.can_reach(),
     }))
 }
 

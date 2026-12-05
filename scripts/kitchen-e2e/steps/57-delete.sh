@@ -57,16 +57,23 @@ delete_box() {
 
 delete_archive() {
   delete_people
+  browser "signin writer.jar e2e-writer -d write=$GITHUB_ORG/kitchen" >/dev/null
   local id
   id="$(archives jar | jq -r '.[0] // empty')"
   [ -n "$id" ] || fail "the home page lists no archive of $BOX"
   echo "$id" >"$E2E_STATE/archive"
   local who
-  for who in jar reader.jar; do
+  for who in jar reader.jar writer.jar; do
     rc_of browser "page $who /archives/$id | jq -c '{component, session: ([.. | objects | select(.id? == \"e2e-session\")] | length > 0)}'"
     same "$out" '{"component":"Archives/Show","session":true}' "the archive's page for $who"
     rc_of browser "page $who /archives/$id/sessions/e2e-session | jq -r '.component, (tostring | contains(\"e2e archive prompt\")), (tostring | contains(\"[secret]\") and contains(\"[private address]\")), (tostring | contains(\"ghp_e2e\") or contains(\"10.11.12.13\"))'"
     same "$out" $'Archives/Session\ntrue\ntrue\nfalse' "the session's page for $who: the prompt, redacted"
+    # The download is not redacted: with read access alone there is none (#296).
+    if [ "$who" = reader.jar ]; then
+      rc_of browser "code $who /archives/$id/download; page $who /archives/$id | jq -c .props.archive.download"
+      same "$out" $'404\nfalse' "the download with read access"
+      continue
+    fi
     rc_of browser "command -v zstd >/dev/null || { export DEBIAN_FRONTEND=noninteractive; apt-get install -y -q zstd >/dev/null; }
       curl -sS -b $who -D headers -o a.tar.zst $K/archives/$id/download && grep -i -e '^content-type' -e '^content-disposition' headers | tr -d '\r' && zstd -t -q a.tar.zst && tar --zstd -tf a.tar.zst | grep -e '\.claude/projects/-e2e/e2e-session.jsonl' -e '\.t3/\$'"
     same "$rc" 0 "the download for $who"
@@ -160,7 +167,7 @@ delete_keep_time() {
 step delete-b "stop notes the work and stops the Box" delete_stop
 step delete-c "only the launcher deletes" delete_launcher_only
 step delete-d "delete: six phases, the Box is gone" delete_box
-step delete-e "the archive is listed, read and downloaded by who can read the repository" delete_archive
+step delete-e "the archive is listed and read by who can read the repository, and downloaded by who can write to it" delete_archive
 step delete-h "a restart of the queue worker lets a delete finish" delete_restarted
 step delete-j "a delete whose worker is killed runs again and finishes" delete_killed
 step delete-i "the keep time is deployed and the scheduler runs" delete_keep_time

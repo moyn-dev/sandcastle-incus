@@ -22,6 +22,7 @@ async fn access(
 
     Ok(Json(json!({
         "read": github::can_read(&token, &repository).await?,
+        "write": github::can_write(&token, &repository).await?,
         "admin": github::is_admin(&token, &repository).await?,
         "issue": github::issue_exists(&token, &repository, probe.issue).await?,
     })))
@@ -54,7 +55,8 @@ async fn sign_in_as_bob(app: &Application) -> TestResponse {
         .form([
             ("token", SIMULATE_TOKEN),
             ("login", "Bob"),
-            ("read", "moyn-dev/kitchen, moyn-dev/sandcastle-incus"),
+            ("read", "moyn-dev/kitchen, moyn-dev/sandcastle-incus, moyn-dev/tools"),
+            ("write", "moyn-dev/tools"),
             ("admin", "moyn-dev/sandcastle-incus"),
             ("issues", "moyn-dev/kitchen#7"),
         ])
@@ -100,13 +102,16 @@ async fn simulated_github_answers_repository_and_issue_questions(app: Applicatio
     ask("moyn-dev/kitchen", 7)
         .await
         .assert_ok()
-        .assert_json(json!({ "read": true, "admin": false, "issue": true }));
+        .assert_json(json!({ "read": true, "write": false, "admin": false, "issue": true }));
     ask("moyn-dev/sandcastle-incus", 7)
         .await
-        .assert_json(json!({ "read": true, "admin": true, "issue": false }));
+        .assert_json(json!({ "read": true, "write": true, "admin": true, "issue": false }));
+    ask("moyn-dev/tools", 7)
+        .await
+        .assert_json(json!({ "read": true, "write": true, "admin": false, "issue": false }));
     ask("moyn-dev/secret", 1)
         .await
-        .assert_json(json!({ "read": false, "admin": false, "issue": false }));
+        .assert_json(json!({ "read": false, "write": false, "admin": false, "issue": false }));
 
     http.assert_nothing_sent();
 }

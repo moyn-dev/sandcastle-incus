@@ -45,7 +45,8 @@ impl View {
 }
 
 /// The Box list: the person's Boxes, other people's Boxes in repositories the person can read,
-/// or deleted Boxes. A person's own rows need no GitHub, so their token is asked for only when
+/// or deleted Boxes. A row says whether the person reaches the Box (`reach`): only then the page
+/// offers its terminal and a pairing link. A person's own rows need no GitHub, so their token is asked for only when
 /// a row of someone else is in the view.
 pub async fn index(
     Authenticated(user): Authenticated<User>,
@@ -68,8 +69,8 @@ pub async fn index(
             Err(needed) if archives::any_of_others(&user).await? => return Err(needed.into()),
             Err(_) => None,
         };
-        for archive in archives::readable_by(&user, token).await? {
-            deleted.push(summary(&archive).await?);
+        for (archive, access) in archives::readable_by(&user, token).await? {
+            deleted.push(summary(&archive, access).await?);
         }
     }
 
@@ -101,8 +102,9 @@ async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Re
         .await?;
     let mut seen = Vec::new();
     for record in records {
-        if viewer.lists(record.user_id, &record.target()?.repository).await? {
-            seen.push(record);
+        let access = viewer.lists(record.user_id, &record.target()?.repository).await?;
+        if access.can_see() {
+            seen.push((record, access));
         }
     }
     if seen.is_empty() {
@@ -116,18 +118,18 @@ async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Re
             Some("Sandcastle did not answer, so the states of the Boxes are unknown.".to_owned()),
         ),
     };
-    let names: Vec<&str> = seen.iter().map(|record| record.machine.as_str()).collect();
+    let names: Vec<&str> = seen.iter().map(|(record, _)| record.machine.as_str()).collect();
     let jobs = Job::query()
         .filter(Job::machine.is_in(names))
         .order_by(Job::id.desc())
         .get()
         .await?;
-    let launcher_ids: Vec<u64> = seen.iter().map(|record| record.user_id).collect();
+    let launcher_ids: Vec<u64> = seen.iter().map(|(record, _)| record.user_id).collect();
     let launchers = User::query().filter(User::id.is_in(launcher_ids)).get().await?;
     let project = sc::project()?;
 
     let mut boxes = Vec::new();
-    for record in &seen {
+    for (record, access) in &seen {
         let target = record.target()?;
         // Where the issue stands is a detail of the row: GitHub failing to say must not fail
         // the list.
@@ -147,6 +149,7 @@ async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Re
             },
             "launcher": launchers.iter().find(|user| user.id == record.user_id).map(|user| user.login.clone()),
             "mine": record.user_id == viewer.user.id,
+            "reach": access.can_reach(),
             "state": state,
             "launched_at": record.launched_at.to_string(),
             "last_launch": record.last_launch,

@@ -2,7 +2,7 @@
 
 use laravel::prelude::*;
 
-use crate::actions::github::{self, Repository};
+use crate::actions::github::{self, Repository, RepositoryAccess};
 use crate::actions::sc::Machine;
 use crate::models::User;
 
@@ -33,37 +33,54 @@ pub fn t3_origin(machine: &Machine, router_ready: bool) -> Option<String> {
     }
 }
 
-/// What a person may do with a Box, or with what is kept of it.
+/// What a person may do with a Box, or with what is kept of it. There are two questions, and
+/// each handler asks the one it means: [`Self::can_see`] and [`Self::can_reach`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
-    /// The launcher: they see it, and they stop and delete it.
+    /// The launcher: they see it and reach it, and they stop and delete it.
     Launcher,
-    /// Someone who can read the repository on GitHub: they see it.
+    /// Someone who can write to the repository on GitHub: they see it and reach it.
+    Writer,
+    /// Someone who can only read the repository on GitHub: they see it.
     Reader,
     /// Anyone else. To them it does not exist.
     None,
 }
 
 impl Access {
+    /// Seeing a Box: the Box list, its jobs and launch log, its sessions and its archive pages,
+    /// the last two without the secrets (`actions::redact`).
     pub fn can_see(self) -> bool {
         self != Self::None
     }
+
+    /// Reaching a Box: a shell on it, through the terminal or a new pairing link, and the
+    /// download of its archive, which is not redacted. A shell reads the launcher's GitHub token
+    /// and the repository secrets on the Box, so reading the repository is not enough (#296).
+    pub fn can_reach(self) -> bool {
+        matches!(self, Self::Launcher | Self::Writer)
+    }
 }
 
-/// The one answer to "may this person see this Box", for every page, list and socket. The
-/// launcher always sees and reaches their own Box, also when they cannot read its repository any
-/// more. Anyone else needs read access now: `can_read` is GitHub's live answer and is awaited
-/// only for them. Its error is returned as an error, never taken as an allow.
+/// The one answer to "what may this person do with this Box", for every page, list and socket.
+/// The launcher always sees and reaches their own Box, also when they cannot read its repository
+/// any more. Anyone else is what GitHub says of them and the repository now: `repository_access`
+/// is its live answer and is awaited only for them. Its error is returned as an error, never
+/// taken as an allow.
 pub async fn decide(
     user: &User,
     launcher: u64,
-    can_read: impl Future<Output = laravel::Result<bool>>,
+    repository_access: impl Future<Output = laravel::Result<RepositoryAccess>>,
 ) -> laravel::Result<Access> {
     if user.id == launcher {
         return Ok(Access::Launcher);
     }
 
-    Ok(if can_read.await? { Access::Reader } else { Access::None })
+    Ok(match repository_access.await? {
+        RepositoryAccess::Admin | RepositoryAccess::Write => Access::Writer,
+        RepositoryAccess::Read => Access::Reader,
+        RepositoryAccess::None => Access::None,
+    })
 }
 
 /// [`decide`] with the token from the person's session, which only someone who is not the
@@ -71,7 +88,7 @@ pub async fn decide(
 pub async fn access(session: &Session, user: &User, launcher: u64, repository: &Repository) -> laravel::Result<Access> {
     decide(user, launcher, async {
         let token = github::token(session, user)?;
-        github::can_read(&token, repository).await
+        github::repository_access(&token, repository).await
     })
     .await
 }

@@ -28,12 +28,13 @@ in the Launch Project. `mise run image:box:update` moves the pins. The tasks are
 - The tools are in the login user's home on the machine the image was built on. A Box therefore must have the
   same login user, which machines of one project have. Do not create a Box with `sc create --home-share`: the
   project's shared home would hide the image's.
+- The image's sshd does not penalise the private address ranges, which `sc connect` comes from. See "sshd" below.
 
 ## A Launch, in order
 
 Every command runs on the Box as its login user, through `sc connect <machine> -- '<command>'`, with
 `SANDCASTLE_PROJECT` naming the Launch Project. The login user has `sudo` without a password. `box.sh` uses it for
-apt, the group `kvm`, a DHCP setting and `loginctl enable-linger`.
+apt, the group `kvm`, a DHCP setting, an sshd setting and `loginctl enable-linger`.
 
 The Box must have its devices and `security.nesting` before step 2. `box.sh` checks `/dev/kvm` and `/dev/vsock`
 when `kitchen-setup.toml` asks for `kvm`; it adds no device itself.
@@ -133,6 +134,41 @@ name `*.<box>.<domain>` (`sc hostname add`), which has a certificate of its own.
 name: it needs an `sc login`, and the Kitchen has none. A name whose first label is all digits is read as a port, so such an explicit hostname never reaches T3. The names reach only the tenant's network, as every Machine Public Hostname. On a Box, port 3000 belongs to the router. When the step ends `done` or `already` it prints `Router: T3 at the Box's HTTPS names`; the Kitchen puts the links on the HTTPS name only after that line. A Box without
 `caddy` skips the step with a warning, and T3 is reached only at its private address.
 
+## sshd
+
+OpenSSH 9.8 and later have `PerSourcePenalties` on by default. Ubuntu 26.04 ships OpenSSH 10.2. Among the penalties,
+a source address that opens connections and closes them without trying to authenticate is refused for a while:
+`noauth` counts 1s each, and from 15s on sshd drops every connection from that address, for longer on repeats.
+Every `sc connect` runs `ssh-keyscan` first, which is three such connections (issue 298). The Kitchen reaches a
+Box only through `sc connect`, and a live transcript asks every three seconds, so after about ten connects the
+Box stopped answering the Kitchen for 16 seconds at a time.
+
+The step `sshd` writes `/etc/ssh/sshd_config.d/10-kitchen-box.conf`:
+
+```
+PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7
+```
+
+That is RFC 1918, the CGNAT range Tailscale's IPv4 addresses come from, and IPv6 unique local addresses, which hold
+Tailscale's IPv6 range. Every other penalty stays for every other address. Ubuntu's `sshd_config` includes
+`sshd_config.d/*.conf` before its own settings, and sshd keeps the first value it reads for an option, so the
+name sorts early. sshd refuses to start on an option it does not know, so the step first tries the option with
+`sshd -t -o`; an older sshd, or one whose configuration is broken, is left as it is with a `!!` warning and the
+step closes `skipped`. After writing, the step runs `systemctl try-reload-or-restart ssh`. The reload starts a new
+listener; sessions already open, the Launch's own among them, keep running. The step is `already` when
+`sshd -T` shows the exemption.
+
+The step `check` reads sshd's configuration with `sshd -T`. It prints the effective
+`PerSourcePenaltyExemptList` line, and fails when sshd refuses its configuration, or has penalties and does not
+exempt exactly those ranges, for instance because a drop-in read earlier sets the option. An sshd without
+penalties passes.
+
+A Box made from an older image keeps the old behaviour until `box.sh` of this version runs on it. A Launch sends
+the Kitchen's own copy of this directory, so launching the same target again repairs the Box, sshd included. New
+Boxes get the setting from the image once a new one is built and promoted (`mise run image:box:build-in-project`,
+then `mise run image:box:promote`; `mise run image:box:update` first if the pins should move too). A Box keeps
+the image it was made from; promoting a new image does not change it.
+
 ## Output
 
 The main form and `box.sh tools` write stderr into stdout, so an error stands under the step that made it. The
@@ -150,9 +186,8 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `Router: T3 at the Box's HTTPS names` | The step `router` left a router that answers. `box.sh pair` prints it too when the router answers then |
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
-`dhcp`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `t3`, `router`,
-`project`,
-`thread`. `box.sh tools` prints the first five. kitchen-setup closed phase 4 as `already` when no step printed
+`dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `t3`,
+`router`, `project`, `thread`. `box.sh tools` prints the first six. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
@@ -163,9 +198,9 @@ log, except the `!! t3 pair failed` line.
 | Form | 0 | Not 0 |
 |---|---|---|
 | `secrets` | written | the files could not be written |
-| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
+| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or does not exempt the private ranges (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
 | `pair` | links printed | T3's own code, after `!! t3 pair failed (exit <n>)`; 1 without `~/.kitchen-setup/env` |
-| `tools` | every pinned tool answers | 1 with `box.sh: missing on this box: <tools>`, or the failing command's code |
+| `tools` | every pinned tool answers, and sshd exempts the private ranges | 1 with `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd does not exempt <ranges> from its penalties`, or the failing command's code |
 
 ## The GitHub token
 
@@ -186,4 +221,4 @@ Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.t
 started) and `github-token.lock`. Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
 `~/.codex/config.toml` with a proxy, the global git config, the user units
 `~/.config/systemd/user/kitchen-t3.service` and `kitchen-router.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
-`/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf`.
+`/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`.

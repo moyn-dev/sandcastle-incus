@@ -536,7 +536,7 @@ async fn a_delete_whose_machine_went_after_archiving_finishes_with_that_archive(
 }
 
 #[laravel::test(app = simulated_app)]
-async fn readers_read_and_download_the_archive_and_others_find_none(app: Application) -> laravel::Result<()> {
+async fn readers_read_the_archive_writers_download_it_and_others_find_none(app: Application) -> laravel::Result<()> {
     let disk = storage::fake("local")?;
     let project = Project::with("running");
     let _processes = sc(&project, OnBox::honest(), &[]);
@@ -599,17 +599,53 @@ async fn readers_read_and_download_the_archive_and_others_find_none(app: Applica
         .equals("entries.2.text", "test result: ok")
         .etc();
 
-    let download = app
-        .get(format!("/archives/{}/download", archive.id))
-        .with_cookies_from(&carol)
+    // The download is the Box's own files, not redacted: for the launcher and for a person who
+    // can write to the repository. Carol only reads it.
+    let wanda = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "wanda"),
+            ("write", "moyn-dev/kitchen"),
+        ])
         .await;
-    download
-        .assert_ok()
-        .assert_header("content-type", "application/zstd")
-        .assert_header_contains("content-disposition", "attachment")
-        .assert_header_contains("content-disposition", archive.file.as_str())
-        .assert_header("content-length", archive.bytes.to_string().as_str());
+    for may in [&bob, &wanda] {
+        let download = app
+            .get(format!("/archives/{}/download", archive.id))
+            .with_cookies_from(may)
+            .await;
+        download
+            .assert_ok()
+            .assert_header("content-type", "application/zstd")
+            .assert_header_contains("content-disposition", "attachment")
+            .assert_header_contains("content-disposition", archive.file.as_str())
+            .assert_header("content-length", archive.bytes.to_string().as_str());
+    }
     assert_eq!(stored_tar(&disk, &archive).await?, box_tar());
+    app.get(format!("/archives/{}/download", archive.id))
+        .with_cookies_from(&carol)
+        .await
+        .assert_not_found();
+    for (person, download) in [(&bob, true), (&wanda, true), (&carol, false)] {
+        app.get("/")
+            .with_cookies_from(person)
+            .await
+            .assert_inertia()
+            .equals("deleted.0.download", download)
+            .etc();
+        app.get("/boxes?view=deleted")
+            .with_cookies_from(person)
+            .await
+            .assert_inertia()
+            .equals("archives.0.download", download)
+            .etc();
+        app.get(format!("/archives/{}", archive.id))
+            .with_cookies_from(person)
+            .await
+            .assert_inertia()
+            .equals("archive.download", download)
+            .etc();
+    }
 
     app.get("/")
         .with_cookies_from(&dave)
@@ -822,7 +858,7 @@ async fn a_github_that_does_not_answer_hides_other_peoples_archives_and_fails_no
     let shown: Vec<String> = archives::readable_by(&alice, Some(&token))
         .await?
         .into_iter()
-        .map(|archive| archive.file)
+        .map(|(archive, _)| archive.file)
         .collect();
 
     assert_eq!(shown, ["a.tar.zst"]);
@@ -847,7 +883,7 @@ async fn an_archive_whose_repository_is_no_name_any_more_fails_no_list(_app: App
     let shown: Vec<String> = archives::readable_by(&alice, Some(&token))
         .await?
         .into_iter()
-        .map(|archive| archive.file)
+        .map(|(archive, _)| archive.file)
         .collect();
 
     assert_eq!(shown, ["own.tar.zst"]);
