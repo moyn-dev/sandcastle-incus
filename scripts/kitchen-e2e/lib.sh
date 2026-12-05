@@ -101,6 +101,11 @@ mock() {
 box() { # <machine> <command>
   client "sc connect -q boxes:$1 -- $(printf '%q' "$2") 2> >(grep -v -e '^Connecting to ' -e '^sc: slow connect ' -e '^known_hosts: update ' >&2)"
 }
+# The journal mode of the Kitchen's database, from the file's header (the Machine has no sqlite3), and whether a
+# -wal file is beside it: "wal 1" or "delete 0".
+kitchen_journal_mode() {
+  kitchen "case \"\$(od -An -tu1 -j18 -N2 /var/lib/kitchen/data/kitchen.sqlite | tr -d ' ')\" in 22) printf 'wal ' ;; 11) printf 'delete ' ;; *) printf 'unknown ' ;; esac; ls /var/lib/kitchen/data/ | grep -c '^kitchen.sqlite-wal\$' || true"
+}
 # kitchen_db <sql>: a query on a copy of the Kitchen's database, taken now. The Kitchen's Machine has no sqlite3.
 kitchen_db() {
   vmsh "d=\$(mktemp -d); for s in '' -wal -shm; do incus file pull -q --project $KT_SERVICES kitchen/var/lib/kitchen/data/kitchen.sqlite\$s \$d/ 2>/dev/null || true; done
