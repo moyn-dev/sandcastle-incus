@@ -305,3 +305,76 @@ async fn an_admin_is_not_told_the_names_of_repositories_they_cannot_read(app: Ap
 
     Ok(())
 }
+
+#[laravel::test(app = kitchen_with_a_token_page)]
+async fn an_installations_repositories_are_named_only_to_an_admin_who_can_read_them(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = client::fake()
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{
+                "id": 77,
+                "account": { "login": "moyn-dev" },
+                "repository_selection": "selected",
+                "permissions": granted(),
+                "suspended_at": null,
+            }]),
+        )
+        .with(
+            "api.github.com/app/installations/77/access_tokens",
+            client::response()
+                .status(201)
+                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+        )
+        .with(
+            "api.github.com/installation/repositories*",
+            json!({ "total_count": 4, "repositories": [
+                { "full_name": "moyn-dev/kitchen" },
+                { "full_name": "moyn-dev/open" },
+                { "full_name": "moyn-dev/hidden" },
+                { "full_name": "moyn-dev/down" },
+            ] }),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/open",
+            json!({ "permissions": { "pull": true } }),
+        )
+        .with("api.github.com/repos/moyn-dev/hidden", 404)
+        .with("api.github.com/repos/moyn-dev/down", 502)
+        .prevent_stray_requests();
+    stored_app().await?;
+    let alice = person("alice").await?;
+    box_in(alice.id, "alice-kitchen", "Kitchen").await?;
+
+    let without_token = app.get("/admin/github-app").acting_as(&alice).await;
+    without_token
+        .assert_dont_see("moyn-dev/open")
+        .assert_dont_see("moyn-dev/hidden")
+        .assert_dont_see("moyn-dev/down");
+    without_token
+        .assert_inertia()
+        .equals("installations.0.repositories", json!(["moyn-dev/kitchen"]))
+        .equals("installations.0.repositories_not_named", 3)
+        .etc();
+
+    let held = app.get("/probe/hold").acting_as(&alice).await;
+    let with_token = app
+        .get("/admin/github-app")
+        .acting_as(&alice)
+        .with_cookies_from(&held)
+        .await;
+    with_token
+        .assert_dont_see("moyn-dev/hidden")
+        .assert_dont_see("moyn-dev/down");
+    with_token
+        .assert_inertia()
+        .equals(
+            "installations.0.repositories",
+            json!(["moyn-dev/kitchen", "moyn-dev/open"]),
+        )
+        .equals("installations.0.repositories_not_named", 2)
+        .etc();
+
+    Ok(())
+}

@@ -43,14 +43,23 @@ pub async fn show(
         },
         None => (Vec::new(), None),
     };
+    let mut viewer = Viewer::new(&session, &user);
     let missing = match &app {
-        Some(app) => {
-            let mut viewer = Viewer::new(&session, &user);
-            missing(app, &installations, github.org.as_deref(), &mut viewer).await?
-        }
+        Some(app) => missing(app, &installations, github.org.as_deref(), &mut viewer).await?,
         None if sign_in == "missing" => vec!["The Kitchen has no GitHub App, so nobody can sign in.".to_owned()],
         None => Vec::new(),
     };
+    let own: Vec<String> = BoxRecord::query()
+        .filter(BoxRecord::user_id.eq(user.id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|record| format!("{}/{}", record.owner, record.repo).to_ascii_lowercase())
+        .collect();
+    let mut shown = Vec::new();
+    for installation in &installations {
+        shown.push(installation_props(installation, github.org.as_deref(), &own, &mut viewer).await);
+    }
 
     let web = laravel::config().social.github_url.trim_end_matches('/').to_owned();
     Ok(inertia::render(
@@ -59,7 +68,7 @@ pub async fn show(
             sign_in => sign_in,
             org => github.org.clone(),
             app => app.as_ref().map(|app| app_props(app, &web)),
-            installations => installations.iter().map(|installation| installation_props(installation, github.org.as_deref())).collect::<Vec<_>>(),
+            installations => shown,
             missing => missing,
             github_error => github_error,
             webhook_url => github_app::webhook_url(),
@@ -93,11 +102,39 @@ fn not_granted(installation: &GitHubInstallation, org: Option<&str>) -> Vec<Stri
     installation.permissions.missing(&needed)
 }
 
-fn installation_props(installation: &GitHubInstallation, org: Option<&str>) -> Value {
+/// An installation as the page shows it. A Kitchen admin is no reader of every repository, so a
+/// selected repository is named only to an admin who has a Box there or whom GitHub lets read
+/// it, as in [`missing`]. The others are a count, also when GitHub could not be asked.
+async fn installation_props(
+    installation: &GitHubInstallation,
+    org: Option<&str>,
+    own: &[String],
+    viewer: &mut Viewer<'_>,
+) -> Value {
+    let mut named = None;
+    let mut not_named = 0;
+    if let Some(names) = &installation.repositories {
+        let mut readable = Vec::new();
+        for name in &names.0 {
+            let can_read = own.contains(&name.to_ascii_lowercase())
+                || match name.parse::<Repository>() {
+                    Ok(repository) => viewer.can_read(&repository).await.unwrap_or(false),
+                    Err(_) => false,
+                };
+            if can_read {
+                readable.push(name);
+            } else {
+                not_named += 1;
+            }
+        }
+        named = Some(readable);
+    }
+
     json!({
         "account": installation.account,
         "repository_selection": installation.repository_selection,
-        "repositories": installation.repositories.as_ref().map(|names| &names.0),
+        "repositories": named,
+        "repositories_not_named": not_named,
         "suspended": installation.suspended,
         "missing_permissions": not_granted(installation, org),
     })

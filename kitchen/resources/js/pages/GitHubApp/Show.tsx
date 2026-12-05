@@ -29,7 +29,14 @@ function repositories(installation: Installation): string {
         return 'selected repositories';
     }
 
-    return installation.repositories.length === 0 ? 'no repository' : installation.repositories.join(', ');
+    const hidden = installation.repositories_not_named;
+    if (hidden === 0) {
+        return installation.repositories.length === 0 ? 'no repository' : installation.repositories.join(', ');
+    }
+    const more = installation.repositories.length === 0 ? '' : ' more';
+    const rest = `${hidden}${more} that you cannot read on GitHub or that GitHub could not be asked about`;
+
+    return [...installation.repositories, rest].join(', ');
 }
 
 export default function Show({ sign_in, org, app, installations, missing, github_error, webhook_url }: Props) {

@@ -6,8 +6,10 @@ export interface Permission {
 export interface Installation {
     account: string;
     repository_selection: 'all' | 'selected';
-    /** The selected repositories; absent when the App may reach all of the account's. */
+    /** The selected repositories the person may see named; absent when the App may reach all of the account's. */
     repositories: string[] | null;
+    /** Selected repositories that are not named: the person cannot read them on GitHub, or GitHub could not be asked. */
+    repositories_not_named: number;
     suspended: boolean;
     /** Permissions the Kitchen needs and the installation has not granted, as `name: level`. */
     missing_permissions: string[];
