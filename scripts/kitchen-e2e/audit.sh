@@ -22,7 +22,7 @@ state=/run/kitchen-audit; mkdir -p $state/work; touch $state/prev
 sq=$(printf "\x27")
 now=$(date -u +%FT%TZ)
 # name,state,created: a Machine deleted and made again under its name between two ticks has a new creation time.
-list=$(incus list --project '"$KT_BOXES"' -f json 2>/dev/null | jq -r ".[] | [.name, (.status | ascii_upcase), .created_at] | join(\",\")") || exit 0
+list=$(incus list --project '"$KT_BOXES"' -f json 2>/dev/null | jq -r ".[] | select(.created_at | startswith(\"0001\") | not) | [.name, (.status | ascii_upcase), .created_at] | join(\",\")") || exit 0
 printf "%s\n" "$list" | grep . | sort >$state/now || true
 work_of() {
   timeout 20 incus exec --project '"$KT_BOXES"' "$1" -- bash -c "
@@ -44,6 +44,8 @@ while IFS=, read -r name status created; do
     work=$(work_of "$name"); was=$(cat $state/work/$name 2>/dev/null || true)
     [ "$work" = unread ] && [ -n "$was" ] || echo "$work" >$state/work/$name
     [ "$work" = "$was" ] || [ "$work" = unread ] || jq -cn --arg t "$now" --arg m "$name" --arg w "$work" "{t:\$t,event:\"work\",machine:\$m,work:\$w}"
+    pen=$(timeout 10 incus exec --project '"$KT_BOXES"' "$name" -- sh -c "journalctl -u ssh -q --no-pager 2>/dev/null | grep srclimit_penalise | tail -n 1" 2>/dev/null </dev/null || true)
+    [ -z "$pen" ] || [ "$pen" = "$(cat $state/pen-$name 2>/dev/null)" ] || { echo "$pen" >$state/pen-$name; jq -cn --arg t "$now" --arg m "$name" --arg l "$pen" "{t:\$t,event:\"sshd-penalty\",machine:\$m,line:\$l}"; }
   fi
   [ "$old" = "$status" ] || jq -cn --arg t "$now" --arg m "$name" --arg s "$status" --arg o "$old" "{t:\$t,event:\"state\",machine:\$m,state:\$s,was:\$o}"
 done <$state/now
@@ -103,6 +105,7 @@ judge() {
     | ($kitchen | map(select(archived | not))) as $unarchived
     | ($kitchen | map(select(by_cleanup and (.last_work != "clean")))) as $lost
     | ($gone[] | "\(.t) \(.machine) step=\(.step) by=\(if by_kitchen then (if by_cleanup then "cleanup" else "a person" end) else "the runner (last job: \(.jobs[0].kind // "none") \(.jobs[0].state // ""))" end) last_work=\(.last_work | split(" ")[0]) archive=\(.archive_check)"),
+      "sshd penalties seen on Boxes: \([.[] | select(.event == "sshd-penalty")] | length)",
       "Machines gone: \($gone | length). Deleted by the Kitchen: \($kitchen | length), by Cleanup among them: \($kitchen | map(select(by_cleanup)) | length).",
       "Deleted by the Kitchen without a verified archive: \($unarchived | length) \($unarchived | map(.machine) | join(" "))",
       "Deleted by Cleanup with work that was not pushed: \($lost | length) \($lost | map(.machine) | join(" "))",

@@ -22,7 +22,7 @@ app_setup_link() {
   second="$(app_link "$out")"
   differs "$second" "$first" "the link of the next deploy"
   echo "$second" >"$E2E_STATE/app-link"
-  rc_of browser "code none '$first'; code none /setup/github-app; code none '/setup/github-app?token=guess'; code none '/setup/github-app/callback?code=x&state=y'; answer none /auth/github/redirect; mockctl apps"
+  rc_of browser "code none '${first#"$K"}'; code none /setup/github-app; code none '/setup/github-app?token=guess'; code none '/setup/github-app/callback?code=x&state=y'; answer none /auth/github/redirect; mockctl apps"
   same "$out" $'403\n403\n403\n403\n'"302 $K/"$'\n[]' "an old link, a stranger, sign-in without an App, the mock's Apps"
 }
 
