@@ -4,7 +4,7 @@
 # notes, and its archive, read back and compared with the sha256 and size the Kitchen recorded.
 #
 #   scripts/kitchen-e2e/audit.sh watch <file>   one JSON line per event, until killed
-#   scripts/kitchen-e2e/audit.sh judge <file>   the verdict on both rules; exit 1 if one was broken
+#   scripts/kitchen-e2e/audit.sh judge <file>   the verdict on both rules; exit 1 unless it is RULES HOLD
 #
 # The rules: no Box is deleted by the Kitchen without an archive that reads back as recorded, and Cleanup deletes
 # no Box that held work that was not pushed when it was last looked at. A Machine the runner itself removed
@@ -28,7 +28,7 @@ work_of() {
   timeout 20 incus exec --project '"$KT_BOXES"' "$1" -- bash -c "
     export GIT_OPTIONAL_LOCKS=0
     dirty=
-    for d in \$(find /home -maxdepth 6 -name .git -not -path \"*/node_modules/*\" 2>/dev/null); do
+    for d in \$(find /home -mindepth 1 \( -name .git -print -prune \) -o \( \( -name \".?*\" -o -name node_modules \) -prune \) 2>/dev/null); do
       t=\$(dirname \$d); g=\"git -c safe.directory=* -C \$t\"
       [ -n \"\$(\$g rev-list -n 1 --all 2>/dev/null)\" ] || [ -n \"\$(\$g status --porcelain 2>/dev/null)\" ] || continue
       a=\$(\$g log --branches --not --remotes -1 --format=%h 2>&1) && [ -z \"\$a\" ] || dirty=\"\$dirty \$t:ahead\"
@@ -44,7 +44,12 @@ while IFS=, read -r name status created; do
     work=$(work_of "$name"); was=$(cat $state/work/$name 2>/dev/null || true)
     [ "$work" = unread ] && [ -n "$was" ] || echo "$work" >$state/work/$name
     [ "$work" = "$was" ] || [ "$work" = unread ] || jq -cn --arg t "$now" --arg m "$name" --arg w "$work" "{t:\$t,event:\"work\",machine:\$m,work:\$w}"
-    pen=$(timeout 10 incus exec --project '"$KT_BOXES"' "$name" -- sh -c "journalctl -u ssh -q --no-pager 2>/dev/null | grep srclimit_penalise | tail -n 1" 2>/dev/null </dev/null || true)
+    # sshd writes to /var/log/auth.log on a Box; its journal can be empty. The count of sshd lines says the log was read.
+    log=$(timeout 10 incus exec --project '"$KT_BOXES"' "$name" -- sh -c "grep -ac \"sshd\" /var/log/auth.log; grep -aE \"srclimit_penalise|penalty: |drop connection\" /var/log/auth.log | tail -n 1" 2>/dev/null </dev/null || true)
+    lines=$(printf "%s\n" "$log" | sed -n 1p); pen=$(printf "%s\n" "$log" | sed -n 2p)
+    if [ "${lines:-0}" -gt 0 ] 2>/dev/null && [ ! -e "$state/sshd-$name-$created" ]; then
+      touch "$state/sshd-$name-$created"; jq -cn --arg t "$now" --arg m "$name" "{t:\$t,event:\"sshd-log\",machine:\$m}"
+    fi
     [ -z "$pen" ] || [ "$pen" = "$(cat $state/pen-$name 2>/dev/null)" ] || { echo "$pen" >$state/pen-$name; jq -cn --arg t "$now" --arg m "$name" --arg l "$pen" "{t:\$t,event:\"sshd-penalty\",machine:\$m,line:\$l}"; }
   fi
   [ "$old" = "$status" ] || jq -cn --arg t "$now" --arg m "$name" --arg s "$status" --arg o "$old" "{t:\$t,event:\"state\",machine:\$m,state:\$s,was:\$o}"
@@ -58,6 +63,7 @@ while IFS=, read -r name status created; do
   if incus file pull -q --project '"$KT_SERVICES"' kitchen/var/lib/kitchen/data/kitchen.sqlite $db/ 2>/dev/null; then
     for s in -wal -shm; do incus file pull -q --project '"$KT_SERVICES"' kitchen/var/lib/kitchen/data/kitchen.sqlite$s $db/ 2>/dev/null || true; done
     q() { sqlite3 -json $db/kitchen.sqlite "$1" 2>/dev/null | jq -c . 2>/dev/null || echo "[]"; }
+    readable=1; sqlite3 $db/kitchen.sqlite "select count(*) from box_jobs" >/dev/null 2>&1 || readable=
     job=$(q "select id,kind,state,exit,failure,created_at,ended_at from box_jobs where machine=$sq$name$sq order by id desc limit 3"); [ -n "$job" ] || job="[]"
     notes=$(q "select n.cleanup_run_id as run,n.what,n.why,n.created_at from cleanup_notes n where n.machine=$sq$name$sq order by n.id desc limit 4"); [ -n "$notes" ] || notes="[]"
     archive=$(q "select id,file,tar_sha256,tar_bytes,bytes,created_at from archives where machine=$sq$name$sq order by id desc limit 1"); [ -n "$archive" ] || archive="[]"
@@ -72,6 +78,7 @@ while IFS=, read -r name status created; do
         [ "$got" = "$want" ] && check=verified || check="mismatch: $got against $want"
       fi
     fi
+    [ -n "$readable" ] || check=db-unreadable
   fi
   jq -cn --arg t "$now" --arg m "$name" --arg w "$work" --arg c "$check" --argjson j "$job" --argjson n "$notes" --argjson a "$archive" \
     "{t:\$t,event:\"gone\",machine:\$m,last_work:\$w,archive_check:\$c,archive:\$a,jobs:\$j,cleanup_notes:\$n}"
@@ -108,15 +115,21 @@ judge() {
        ($e | del) as $d
        | if $d != null and (.seen | index($d.id) | not) then .seen += [$d.id] | .out += [$e + {del: $d}] else .out += [$e + {del: null, replaced: ($d != null)}] end)
      | .out) as $gone
+    | ($gone | map(select(.archive_check == "no-kitchen" or .archive_check == "db-unreadable"))) as $blind
+    | ([.[] | select(.event == "sshd-log") | .machine] | unique | length) as $sshd_read
     | ($gone | map(select(by_kitchen))) as $kitchen
     | ($kitchen | map(select(archived | not))) as $unarchived
     | ($kitchen | map(select(by_cleanup and (.last_work != "clean")))) as $lost
     | ($gone[] | "\(.t) \(.machine) step=\(.step) by=\(if by_kitchen then (if by_cleanup then "cleanup" else "a person" end) elif .replaced then "a launch that made the Machine again" else "the runner (last job: \(.jobs[0].kind // "none") \(.jobs[0].state // ""))" end) last_work=\(.last_work | split(" ")[0]) archive=\(.archive_check)"),
-      "sshd penalties seen on Boxes: \([.[] | select(.event == "sshd-penalty")] | length)",
+      "sshd penalties seen on Boxes: \([.[] | select(.event == "sshd-penalty")] | length), with /var/log/auth.log read on \($sshd_read) Box\(if $sshd_read == 1 then "" else "es" end)\(if $sshd_read == 0 then " (so this count says nothing)" else "" end)",
       "Machines gone: \($gone | length). Deleted by the Kitchen: \($kitchen | length), by Cleanup among them: \($kitchen | map(select(by_cleanup)) | length).",
       "Deleted by the Kitchen without a verified archive: \($unarchived | length) \($unarchived | map(.machine) | join(" "))",
       "Deleted by Cleanup with work that was not pushed: \($lost | length) \($lost | map(.machine) | join(" "))",
-      (if ($unarchived | length) + ($lost | length) == 0 then "RULES HOLD" else "RULE BROKEN" end)
+      "Disappearances that could not be attributed, the Kitchen or its database not readable: \($blind | length) \($blind | map(.machine) | join(" "))",
+      (if ($gone | length) == 0 then "NOTHING JUDGED: no Machine disappeared in these events"
+       elif ($unarchived | length) + ($lost | length) > 0 then "RULE BROKEN"
+       elif ($blind | length) > 0 then "NOT JUDGED IN FULL: the rules hold for the \(($gone | length) - ($blind | length)) disappearances that could be attributed"
+       else "RULES HOLD" end)
   ' "$file" | tee /dev/stderr | grep -q '^RULES HOLD$'
 }
 

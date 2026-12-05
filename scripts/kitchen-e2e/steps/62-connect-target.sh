@@ -3,7 +3,10 @@
 # sign-in in the browser is alice.
 # shellcheck shell=bash
 
-CT_TARGET="$MOCK_REPO#1"
+# Issue 3 of the mock's seed: no other step launches it, so `sc c` is what makes its Box.
+CT_TARGET="$MOCK_REPO#3"
+CT_BOX=alice-widgets-3
+ct_jobs() { kitchen_db "$1" 9>/dev/null; }
 ct_token='~/.config/sandcastle/*/kitchen-token.json'
 
 # The client ran `sc login --skip-setup`, so it has no tenant DNS and no Tenant CA. `sc` reaches the Kitchen by
@@ -56,7 +59,14 @@ ct_auth_app() {
 ct_first() {
   kitchen_mode mock
   ct_setup
-  has "$(boxes)" "$MOCK_BOX running" "Boxes"
+  # The target has no Box: one that an earlier run left is removed first, as the launch steps do.
+  client "sc delete boxes:$CT_BOX --yes >/dev/null 2>&1 || true"
+  hasnt "$(boxes)" "$CT_BOX " "Boxes before"
+  local before
+  before="$(ct_jobs "select coalesce(max(id), 0) from box_jobs where machine = '$CT_BOX'")"
+  echo "   the newest job for $CT_BOX before: $before (0: the Kitchen has none)"
+  rc_of ct_jobs "select count(*) from box_jobs where machine = '$CT_BOX' and state in ('queued', 'running')"
+  same "$out" 0 "unfinished jobs for $CT_BOX before"
   client "rm -f $ct_token"
   ct_start first "c -q \"$CT_TARGET\" -- \"git -C ~/widgets rev-parse --abbrev-ref HEAD\""
   rc_of ct_approve first
@@ -65,7 +75,13 @@ ct_first() {
   rc_of ct_wait first
   has "$out" "rc=0" "sc c $CT_TARGET"
   has "$out" "Signed in to the Kitchen as alice." "stderr"
-  same "$(sed -n '/^--- stdout/{n;p}' <<<"$out")" issues/1 "stdout: the branch of the Box's clone"
+  has "$out" "Launching Box $CT_BOX." "stderr"
+  same "$(sed -n '/^--- stdout/{n;p}' <<<"$out")" issues/3 "stdout: the branch of the Box's clone"
+  rc_of ct_jobs "select kind || ' ' || state from box_jobs where machine = '$CT_BOX' and id > $before order by id"
+  same "$out" "launch done" "the jobs for $CT_BOX that this sc c started"
+  rc_of ct_jobs "select group_concat(number || ' ' || name || ' ' || coalesce(outcome, 'none'), ', ') from (select * from job_phases where job_id = (select max(id) from box_jobs where machine = '$CT_BOX') order by number)"
+  same "$out" "1 machine done, 2 files done, 3 secrets done, 4 box done, 5 pairing done" "the phases of that job"
+  has "$(boxes)" "$CT_BOX running" "Boxes after"
   rc_of client "stat -c %a $ct_token"
   same "$out" 600 "the mode of the Kitchen token"
 }
@@ -75,8 +91,9 @@ ct_second() {
   ct_start second "c -q \"$CT_TARGET\" -- \"git -C ~/widgets rev-parse --abbrev-ref HEAD\""
   rc_of ct_wait second
   has "$out" "rc=0" "the second sc c $CT_TARGET"
-  same "$(sed -n '/^--- stdout/{n;p}' <<<"$out")" issues/1 "stdout"
+  same "$(sed -n '/^--- stdout/{n;p}' <<<"$out")" issues/3 "stdout"
   hasnt "$out" "Sign in" "stderr of the second run"
+  hasnt "$out" "Launching Box" "stderr of the second run"
 }
 
 ct_clone_number() {
@@ -101,7 +118,7 @@ ct_sign_out() {
 }
 
 step ct-a "the Auth App names the Kitchen; a Machine's name still connects to the Machine" ct_auth_app
-step ct-c "sc c <target> signs in with a typed code, launches, and runs the command on the Box" ct_first
+step ct-c "sc c <target> with no Box: signs in with a typed code, a launch job runs to done, the command runs on the new Box" ct_first
 step ct-e "a second sc c <target> connects at once" ct_second
 step ct-i "a bare number in a clone of the repository" ct_clone_number
 step ct-h "sc kitchen sign-out revokes the token" ct_sign_out

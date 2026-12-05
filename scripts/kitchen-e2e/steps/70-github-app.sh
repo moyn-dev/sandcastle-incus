@@ -50,6 +50,9 @@ app_holds() {
   secrets="$(browser "jq -r '.[0].app | .client_secret, .webhook_secret' apps.json")"
   rc_of kitchen "for s in $(tr '\n' ' ' <<<"$secrets") 'BEGIN RSA PRIVATE KEY'; do cat /var/lib/kitchen/data/kitchen.sqlite* | grep -ac -- \"\$s\"; journalctl -u kitchen-web -u kitchen-queue --no-pager | grep -c -- \"\$s\"; done | tr '\n' ' '"
   same "$out" "0 0 0 0 0 0 " "the App's secrets in the database file and the journal, in the clear"
+  # The two secrets in any file the Kitchen keeps, and that the journal searched above has lines at all.
+  rc_of kitchen "for s in $(tr '\n' ' ' <<<"$secrets"); do grep -rlaF -- \"\$s\" /etc/kitchen /var/lib/kitchen /var/log 2>/dev/null | wc -l; done | tr '\n' ' '; journalctl -u kitchen-web -u kitchen-queue --no-pager | wc -l"
+  matches "$out" "^0 0 [1-9][0-9]*\$" "files under /etc/kitchen, /var/lib/kitchen and /var/log with a secret in the clear, and the journal's lines"
   rc_of app_deploy
   same "$(last_line "$out")" "Nothing changed." "a deploy once the App exists"
   hasnt "$out" "setup/github-app?token=" "a deploy once the App exists"
@@ -98,7 +101,7 @@ app_upgrade() {
 
 step app-a "a deploy without a client prints a one-time setup link; a stranger cannot set up" app_setup_link
 step app-c "the link opens once; the manifest goes to GitHub and comes back as the Kitchen's App" app_create
-step app-e "GitHub and the Kitchen hold the App; its secrets are in no file or log in the clear" app_holds
+step app-e "the mock holds the App with the Kitchen's webhook; its two secrets are in no file of the Kitchen and not in its journal; a later deploy changes nothing" app_holds
 step app-f "sign-in with the stored App; the status page is for admins" app_sign_in
 step app-h "webhooks are checked by signature; the App's own token reads an issue" app_webhooks
 step app-j "a deploy that names no sign-in keeps the one the Kitchen has" app_upgrade

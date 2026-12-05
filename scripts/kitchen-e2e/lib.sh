@@ -101,6 +101,11 @@ mock() {
 box() { # <machine> <command>
   client "sc connect -q boxes:$1 -- $(printf '%q' "$2") 2> >(grep -v -e '^Connecting to ' -e '^sc: slow connect ' -e '^known_hosts: update ' >&2)"
 }
+# kitchen_db <sql>: a query on a copy of the Kitchen's database, taken now. The Kitchen's Machine has no sqlite3.
+kitchen_db() {
+  vmsh "d=\$(mktemp -d); for s in '' -wal -shm; do incus file pull -q --project $KT_SERVICES kitchen/var/lib/kitchen/data/kitchen.sqlite\$s \$d/ 2>/dev/null || true; done
+    sqlite3 \$d/kitchen.sqlite \"$1\"; rc=\$?; rm -rf \$d; exit \$rc"
+}
 boxes() { client "SANDCASTLE_PROJECT=boxes sc ls --json | jq -r '.machines[]? | \"\(.name) \(.state)\"'"; }
 
 # warm_image <incus project> <alias on images:>: put the image into the project as the admin, from another project
@@ -125,6 +130,8 @@ warm_image() {
 # --- assertions: each prints what it looked for and exits the step on a miss.
 fail() { echo "FAILED: $*"; exit 1; }
 skip() { echo "$*" >"$STEP_SKIP_FILE"; exit 77; }
+# recorded <what was seen>: the step judges nothing. Its result is `recorded`, never `ok`.
+recorded() { echo "$*" >"$STEP_SKIP_FILE"; exit 78; }
 has() { case "$1" in *"$2"*) echo "   has: $2" ;; *) fail "${3:-output} lacks: $2" ;; esac; }
 hasnt() { case "$1" in *"$2"*) fail "${3:-output} has: $2" ;; *) echo "   lacks, as it should: $2" ;; esac; }
 matches() { if grep -Eq -- "$2" <<<"$1"; then echo "   matches: $2"; else fail "${3:-output} does not match: $2"; fi; }
@@ -168,7 +175,7 @@ appliance_binaries() {
 
 e2e_run() {
   guard_local
-  local id want selected=() stamp dir ok=0 failed=0 skipped=0 rc log began took
+  local id want selected=() stamp dir ok=0 failed=0 skipped=0 noted=0 rc log began took
   if [ $# -eq 0 ]; then
     selected=("${STEP_IDS[@]}")
   else
@@ -216,6 +223,11 @@ e2e_run() {
         printf 'SKIP %s %s: %s\n' "$id" "${STEP_NAME[$id]}" "$(cat "$STEP_SKIP_FILE")"
         echo "| $id | SKIP | ${STEP_NAME[$id]} | $(cat "$STEP_SKIP_FILE") |" >>"$dir/results.md"
         ;;
+      78)
+        noted=$((noted + 1))
+        printf 'recorded %s %s: %s\n' "$id" "${STEP_NAME[$id]}" "$(cat "$STEP_SKIP_FILE")"
+        echo "| $id | recorded | ${STEP_NAME[$id]} | $(cat "$STEP_SKIP_FILE") |" >>"$dir/results.md"
+        ;;
       *)
         failed=$((failed + 1))
         printf 'FAIL %s %s (%ss)\n' "$id" "${STEP_NAME[$id]}" "$took"
@@ -224,8 +236,8 @@ e2e_run() {
         ;;
     esac
   done
-  printf '\n%s ok, %s FAIL, %s SKIP of %s steps. Logs: %s\n' "$ok" "$failed" "$skipped" "${#selected[@]}" "$dir"
-  printf '\n%s ok, %s FAIL, %s SKIP of %s steps.\n' "$ok" "$failed" "$skipped" "${#selected[@]}" >>"$dir/results.md"
+  printf '\n%s ok, %s FAIL, %s SKIP, %s recorded of %s steps. Logs: %s\n' "$ok" "$failed" "$skipped" "$noted" "${#selected[@]}" "$dir"
+  printf '\n%s ok, %s FAIL, %s SKIP, %s recorded of %s steps. A recorded step judges nothing.\n' "$ok" "$failed" "$skipped" "$noted" "${#selected[@]}" >>"$dir/results.md"
   appliance_binaries >>"$dir/results.md" 2>/dev/null || echo "The appliances' binaries could not be read." >>"$dir/results.md"
   [ "$failed" -eq 0 ]
 }
