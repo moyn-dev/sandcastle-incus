@@ -64,8 +64,17 @@ sc connect <machine> -- "{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 
 
 The phase headings `== 4. box` and `== 5. pairing` are the caller's, printed by `echo` in that command, so they
 arrive in order with the Box's output. Phase 4 holds some of T3's output too: what `t3 project add` and
-`t3 thread start` print, and the last 20 lines of `~/.kitchen-setup/t3.log` when T3 does not answer after a
-restart. The pairing link itself only follows `== 5. pairing`.
+`t3 thread start` print, and the unit's status and the last 20 lines of `~/.kitchen-setup/t3.log` when T3 does
+not answer after a restart. The pairing link itself only follows `== 5. pairing`.
+
+After it restarts `kitchen-t3.service` or `kitchen-router.service`, `box.sh` asks once a second whether the unit
+answers, for up to 180 tries and 180 seconds: a first start takes as long as the host's disk needs. After 15 tries it prints
+`<unit> does not answer yet: waiting up to 3 minutes while it starts`, once. It stops earlier, with a line that
+starts `!! <unit>`, when the unit is `failed` or `inactive`, or when systemd has started it again three times
+since the wait began (`Restart=on-failure` brings a crashed unit back every 5 seconds, so a crash loop ends the
+wait after about 15). A T3 that does not answer stops the Launch with exit 1; a router that does not answer
+fails its step and the Launch goes on. Both waits fit in the 25 minutes the Kitchen gives this connection
+(`kitchen/src/actions/launch/run.rs`): three minutes each, plus one last ask.
 
 #### `box.sh secrets`
 

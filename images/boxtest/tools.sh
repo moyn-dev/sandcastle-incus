@@ -318,8 +318,26 @@ esac'
 case "$2 $3" in
   "-q enable") echo "$4" >> "$HOME/enabled" ;;
   "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
+  "show kitchen-t3.service") n=$(cat "$HOME/t3-shows" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/t3-shows"
+    case $(cat "$HOME/t3-unit" 2>/dev/null) in
+      crashed-once) printf "ActiveState=active\nNRestarts=%s\n" $((n > 0)) ;;
+      crashes) printf "ActiveState=activating\nNRestarts=%s\n" $((n + 4)) ;;
+      ended) printf "ActiveState=inactive\nNRestarts=0\n" ;;
+      *) printf "ActiveState=active\nNRestarts=0\n" ;;
+    esac ;;
+  "--no-pager status") echo "the status of $4" ;;
 esac'
-  stub curl 'echo "curl $*" >> "$HOME/calls"; case "$*" in *.kitchen-router*) [ -e "$HOME/router-down" ] || printf 204 ;; esac'
+  # T3 answers, or fails for the number of asks that $HOME/t3-down holds. The router answers 204, or nothing: for
+  # the number of asks in $HOME/router-late, or always with $HOME/router-down.
+  stub curl 'echo "curl $*" >> "$HOME/calls"
+case "$*" in
+  *.kitchen-router*) n=$(cat "$HOME/router-late" 2>/dev/null || echo 0)
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$HOME/router-late"; elif [ ! -e "$HOME/router-down" ]; then printf 204; fi ;;
+  *127.0.0.1:3773) n=$(cat "$HOME/t3-down" 2>/dev/null || echo 0)
+    [ "$n" -le 0 ] || { echo $((n - 1)) > "$HOME/t3-down"; exit 7; } ;;
+esac'
+  # No test waits a second for a unit: each sleep is a line.
+  stub sleep 'echo sleep >> "$HOME/sleeps"'
   for c in claude codex msb jq make; do stub "$c" 'exit 0'; done
   stub caddy 'echo "caddy $*" >> "$HOME/calls"'
   stub gh 'case "$1 $2" in
@@ -407,6 +425,37 @@ rm "$lb/router-down"
 check "a router that does not answer fails its step and the Launch goes on" "$(printf -- "%s\n   failed" "!! the router does not answer on port 3000: T3 is not reachable at the Box's HTTPS names")" echo "$down"
 exact "a router that does not answer is not announced" "0" grep -c "^Router: " <<<"$down"
 check "a Launch with a failed router still ends well" "rc=0" echo "$down"
+# T3 after a restart (box.sh, unit_answers). slow <asks that fail> [unit]: a Launch, with what it slept.
+slow() {
+  echo "$1" > "$lb/t3-down"
+  echo "${2:-}" > "$lb/t3-unit"
+  rm -f "$lb/t3-shows"
+  : > "$lb/sleeps"
+  launch https://proxy.test
+  echo "sleeps=$(grep -c . "$lb/sleeps")"
+  rm -f "$lb/t3-down" "$lb/t3-unit"
+}
+echo "the last line of T3's log" > "$lb/.kitchen-setup/t3.log"
+late=$(slow 41)
+check "a T3 that answers after 40 s is waited for" "$(printf 'T3 answers on http://%s:3773 (#12)\n   done ' "$(hostname -f)")" echo "$late"
+exact "the Launch with a slow T3 ends well, after 40 tries" "rc=0sleeps=40" tail -2 <<<"$late"
+exact "the Launch says once that it waits for T3" "1" grep -c "^kitchen-t3.service does not answer yet: waiting up to 3 minutes while it starts$" <<<"$late"
+exact "the slow T3 was restarted once" "1" grep -c "restart kitchen-t3.service" "$lb/calls"
+crashing=$(slow 1000 crashes)
+check "a T3 that keeps crashing stops the Launch with the unit's status and the log's tail" "$(printf "!! kitchen-t3.service keeps failing: systemd has started it again 3 times\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1")" echo "$crashing"
+exact "a T3 that keeps crashing is not waited out" "sleeps=3" tail -1 <<<"$crashing"
+exact "a T3 that crashed once and then answers is waited for" "rc=0sleeps=4" tail -2 <<<"$(slow 5 crashed-once)"
+ended=$(slow 1000 ended)
+check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.service is inactive: it ended, and systemd does not start it again\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=0")" echo "$ended"
+silent=$(slow 1000)
+check "a T3 that runs and never answers stops the Launch after three minutes of tries" "$(printf "!! kitchen-t3.service runs and did not answer in 180 tries, ")" echo "$silent"
+check "and the Launch shows the unit's status and the log's tail" "$(printf " s\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=180")" echo "$silent"
+echo 12 > "$lb/router-late"
+: > "$lb/sleeps"
+late=$(launch https://proxy.test)
+rm "$lb/router-late"
+check "a router that answers after 11 s is waited for" "$(printf -- "Router: T3 at the Box's HTTPS names\n   done ")" echo "$late"
+exact "the Launch slept 11 times for the router" "11" grep -c . "$lb/sleeps"
 mv "$lb/stub/caddy" "$lb/caddy.off"
 nocaddy=$(launch https://proxy.test)
 mv "$lb/caddy.off" "$lb/stub/caddy"
