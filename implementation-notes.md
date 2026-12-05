@@ -8481,3 +8481,34 @@ The VM was gone, so the four failed steps were decided from their logs and the c
   the name from before it were left by an earlier Box; `keep_for` removes them, because no archive waits for
   them. The Launch Target's Box name is reused by design, so the name alone cannot say whose a row is.
 
+
+## 2026-12-05: A Box's sshd does not penalise private addresses (#298)
+
+Every `sc connect` runs `ssh-keyscan` first: three connections that never authenticate. Ubuntu 26.04 ships
+OpenSSH 10.2, whose `PerSourcePenalties` (on by default since 9.8) count each as `noauth` (1s) and refuse the
+address once 15s have built up. The Kitchen polls a live transcript every three seconds through `sc connect`, so
+a Box stopped answering it for 16 seconds at a time.
+
+- **Fixed in the Box image, not in `sc`.** The connect path is an established command; issue 298 keeps the
+  options for it (skip the keyscan when the host key is pinned, scan one key type, or the same exemption in
+  every Machine image). The step `sshd` of `box.sh tools` writes
+  `/etc/ssh/sshd_config.d/10-kitchen-box.conf` with
+  `PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7`.
+- **The exempt list, not `noauth:0s` and not `PerSourcePenalties no`.** The exempt list is the mechanism the
+  OpenSSH 9.8 release notes name for trusted addresses, and its effect is documented; whether a zero `noauth`
+  turns that penalty off is not stated in the manual. A Box is reached from the tenant's network only, so the
+  private ranges are every address that reaches it; the list still keeps every penalty for any other source,
+  and all penalties for a failed or crashing client from outside them. `PerSourcePenalties no` would drop them
+  for everyone.
+- **Guarded by trying the option, not by a version number.** sshd refuses to start on an unknown option, and
+  `scripts/box-image.sh build --from` takes any base. The step runs `sshd -t -o PerSourcePenaltyExemptList=...`
+  first and skips with a warning when sshd refuses it. That also leaves a Box with a broken sshd configuration
+  untouched, where a reload would fail.
+- **`already` by `sshd -T`, not by the file.** The step and the check read the configuration sshd builds from
+  every file, so a drop-in read earlier that sets the option is caught by the check rather than masked.
+- **Existing Boxes: by the next Launch, with a reload.** The step is in `tools()`, which the main form runs, so a
+  Launch onto an existing Box writes the drop-in too. It then runs `systemctl try-reload-or-restart ssh`: SIGHUP
+  makes the listener start again with the new configuration; open sessions, the Launch's own, are separate
+  processes and keep running. It does nothing when sshd is stopped. Not observed on a real Box yet.
+- **The image fails its own check.** The step `check` fails when `sshd -T` fails, or when sshd has penalties and
+  its effective `PerSourcePenaltyExemptList` is not the list. An sshd without penalties passes.
