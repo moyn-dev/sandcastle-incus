@@ -8658,3 +8658,38 @@ a second connection in a write transaction: the same error from the same stateme
   be repeated, but two runs at once on one Box are not tested, and a third reservation would exceed `tries = 2`
   and end the `Job` as failed while the first attempt still works. Nothing changed here; do not add a worker
   without settling that.
+
+## 2026-12-05: `box.sh` waits for a restarted unit as long as it is starting, not for 30 seconds
+
+**The defect.** In an end-to-end run on a host with a saturated disk every launch of a new Box failed in
+phase 4: `box.sh` restarted `kitchen-t3.service`, asked 30 times a second apart, and exited 1 while the unit
+was `active (running)` with 1.2 s of CPU in 30 s. The same runs show how thin the limit was without that
+load: the step `t3` took 13, 15, 16, 21, 21 and 29 seconds on launches that passed, and the step `router`
+up to 8 of its 10.
+
+**The decision.** One function, `unit_answers <unit> <probe...>`, for both units. It asks once a second for up
+to 180 tries, prints one line after 15 tries that it waits, and ends early in two cases read from
+`systemctl --user show -p ActiveState -p NRestarts`: the unit is `failed` or `inactive`, or `NRestarts` grew
+by three since the wait began. Checked on systemd 262 with a transient user unit that runs `false` with
+`Restart=on-failure`: the state alternates `active` and `activating (auto-restart)` and never reaches
+`failed`, `NRestarts` counts up, a manual restart sets it back to 0, and a unit that exits 0 reads
+`inactive`. So the state alone does not show a crash loop, and the count does. Three restarts, not one: a T3
+that dies once under load and comes up at its second start still passes.
+
+**The numbers.** 180 tries is a guess from one observation (not up after 30 s), six times the old limit; no
+run on a loaded disk has shown how long T3 needs there. The wait is counted in tries and not in seconds so
+that the tests can run it without sleeping (the stub of `sleep` returns at once; a clock cannot be stubbed
+in bash). The cost: 180 tries are three minutes only when each probe returns at once, and up to nine for T3
+and twelve for the router when each runs into curl's `-m`. Both fit in the 25 minutes of the connection that
+runs phases 3 to 5 (`run.rs`, `.timeout(25.minutes())`), under the attempt's 27 (`DEADLINE`) and the queue's
+30 (`launch_box.rs`), so no limit in the Kitchen changed.
+
+**Alternatives.** Raising 30 to 180 alone would wait three minutes on every crash loop. `Type=notify` or a
+readiness probe in the unit would move the wait into systemd, but T3 does not notify, and a Box that an
+older `box.sh` set up would keep its unit until the next Launch.
+
+**Left as they are.** The 10 tries for `$XDG_RUNTIME_DIR/systemd/private` wait for the user's systemd after
+`enable-linger`, which also reads from the disk; no log shows it failing, and there is no user unit to ask
+whether it is still coming, so it stays. `box.sh pair` has no wait of its own: T3 answers before it runs,
+and the Kitchen gives it 2 minutes. The end-to-end runner waits 360 seconds for a mock launch
+(`scripts/kitchen-e2e/steps/60-mock-github.sh`), less than a launch whose T3 needs the whole wait.

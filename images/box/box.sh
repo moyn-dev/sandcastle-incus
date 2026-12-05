@@ -223,6 +223,38 @@ set +a
 router_port=3000
 router_answers() { [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$router_port/.kitchen-router")" = 204 ]; }
 
+# A unit that was just restarted answers once its program is up, and that takes as long as the disk needs: on a
+# busy host T3's first start took up to 29 s and the router's 8, on a saturated one T3 took more than 30. So the
+# wait is $wait_tries tries a second apart, and it says once that it waits. It ends early when waiting cannot help:
+# the unit is no longer active or activating, or systemd has started it again $wait_restarts times since the wait
+# began. Restart=on-failure brings a crashed unit back after RestartSec, so a crash loop never reads as failed.
+wait_tries=180
+wait_restarts=3
+unit_answers() { # unit_answers <unit> <probe...>: 0 when the probe passes
+  local unit=$1 try props state restarts first=''
+  shift
+  for try in $(seq "$wait_tries"); do
+    "$@" && return 0
+    props=$(systemctl --user show "$unit" -p ActiveState -p NRestarts 2>/dev/null) || props=''
+    state=$(sed -n 's/^ActiveState=//p' <<<"$props")
+    restarts=$(sed -n 's/^NRestarts=//p' <<<"$props")
+    [[ $restarts =~ ^[0-9]+$ ]] || restarts=0
+    : "${first:=$restarts}"
+    case $state in
+      failed | inactive) echo "!! $unit is $state: it ended, and systemd does not start it again"; return 1 ;;
+    esac
+    if [ $((restarts - first)) -ge "$wait_restarts" ]; then
+      echo "!! $unit keeps failing: systemd has started it again $((restarts - first)) times"
+      return 1
+    fi
+    [ "$try" != 15 ] || echo "$unit does not answer yet: waiting up to $((wait_tries / 60)) minutes while it starts"
+    sleep 1
+  done
+  "$@" && return 0
+  echo "!! $unit runs and did not answer in $wait_tries tries"
+  return 1
+}
+
 if [ "${1:-}" = pair ]; then
   # T3's own words can hold a link, so the Kitchen keeps none of them in a launch's log: this line it keeps.
   # On a line of its own, whatever T3 left unfinished.
@@ -475,8 +507,7 @@ if curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
 else
   # Restarted, not started: a T3 that runs and does not answer is repaired too.
   systemctl --user restart "$unit"
-  for _ in $(seq 30); do curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port" && break; sleep 1; done
-  curl -fsS -o /dev/null -m 2 "http://127.0.0.1:$port" ||
+  unit_answers "$unit" curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port" ||
     { systemctl --user --no-pager status "$unit" || true; tail -20 "$home/t3.log"; exit 1; }
 fi
 echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
@@ -536,8 +567,7 @@ UNIT
     already
   else
     systemctl --user restart "$router" || true
-    for _ in $(seq 10); do router_answers && break; sleep 1; done
-    if ! router_answers; then
+    if ! unit_answers "$router" router_answers; then
       systemctl --user --no-pager status "$router" || true
       echo "!! the router does not answer on port $router_port: T3 is not reachable at the Box's HTTPS names"
       outcome=failed
