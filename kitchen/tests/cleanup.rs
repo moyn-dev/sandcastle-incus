@@ -133,6 +133,10 @@ struct FakeBox {
     activity: Option<String>,
     /// Whether it can pack its sessions for an archive.
     packs: bool,
+    /// Whether `sc start` starts it.
+    starts: bool,
+    /// Whether it answers `sc connect` once it runs.
+    answers: bool,
     /// Another Box that is stopped, outside the Kitchen, while this one is asked for its activity.
     stops_meanwhile: Option<&'static str>,
 }
@@ -156,6 +160,8 @@ impl Project {
                 work,
                 activity,
                 packs: true,
+                starts: true,
+                answers: true,
                 stops_meanwhile: None,
             },
         );
@@ -192,7 +198,8 @@ fn named(invocation: &Invocation) -> String {
 fn sc(project: &Project) -> ProcessFake {
     let tar = box_tar();
     let packed = format!("{} {}\n", sha256(&tar), tar.len());
-    let (listed, started, stopped, deleted, asked) = (
+    let (listed, started, stopped, deleted, asked, reached) = (
+        project.clone(),
         project.clone(),
         project.clone(),
         project.clone(),
@@ -205,8 +212,14 @@ fn sc(project: &Project) -> ProcessFake {
             process::result().output(listed.listing())
         })
         .with("sc start *", move |invocation: &Invocation| {
-            started.change(&named(invocation), |machine| machine.state = "running");
-            process::result()
+            let mut starts = true;
+            started.change(&named(invocation), |machine| {
+                starts = machine.starts;
+                if starts {
+                    machine.state = "running";
+                }
+            });
+            process::result().exit_code(if starts { 0 } else { 1 })
         })
         .with("sc stop *", move |invocation: &Invocation| {
             stopped.change(&named(invocation), |machine| machine.state = "stopped");
@@ -216,7 +229,15 @@ fn sc(project: &Project) -> ProcessFake {
             deleted.0.lock().unwrap().remove(&named(invocation));
             process::result().output("Deleted.\n")
         })
-        .with("sc connect -q * -- true", "")
+        .with("sc connect -q * -- true", move |invocation: &Invocation| {
+            let answers = reached
+                .0
+                .lock()
+                .unwrap()
+                .get(&named(invocation))
+                .is_some_and(|machine| machine.answers);
+            process::result().exit_code(if answers { 0 } else { 1 })
+        })
         .with("sc connect -q *bash -s*", move |invocation: &Invocation| {
             let script = String::from_utf8_lossy(invocation.input().unwrap_or_default()).into_owned();
             let machine = asked.0.lock().unwrap().get(&named(invocation)).cloned();
@@ -1527,6 +1548,78 @@ async fn a_launch_or_a_reading_that_works_starts_the_count_of_failed_readings_ag
     cleanup::start_when_due().await?;
 
     assert_eq!(ran(&processes, "sc start"), 7, "a launch starts the count again");
+
+    Ok(())
+}
+
+#[laravel::test(app = acting_app)]
+async fn a_box_that_cannot_be_started_counts_as_not_read_and_cleanup_stops_asking(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 31 * DAY).await?;
+    let project = Project::with("stopped", "Work: clean\n", t3_thread("idle", 48));
+    project.change(BOX, |machine| machine.starts = false);
+    let processes = sc(&project);
+
+    run_now(&app).await?;
+    scheduled_run(&app).await?;
+    scheduled_run(&app).await?;
+    assert_eq!(ran(&processes, "sc start"), 3);
+
+    let fourth = scheduled_run(&app).await?;
+
+    assert_eq!(fourth.summary.as_deref(), Some("1 Box: nothing to do."));
+    assert_eq!(ran(&processes, "sc start"), 3, "the fourth run started the Box");
+    assert_eq!(ran(&processes, "sc delete"), 0);
+    app.assert_database_count("boxes", 1).await;
+    outlook_of_the_box(&app)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.action", "keep")
+        .equals(
+            "boxes.0.why",
+            "needs a person: activity could not be read (the Box could not be started)",
+        )
+        .equals("boxes.0.needs_person", true)
+        .etc();
+
+    Ok(())
+}
+
+/// The delete asks a Box that was just started for a minute whether it answers, so this test
+/// takes that minute. Two failed readings are on the record already; this is the third.
+#[laravel::test(app = acting_app)]
+async fn a_box_that_never_answers_counts_as_not_read_too(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    app.freeze_time();
+    let record = bobs_box(&app, 40 * DAY).await?;
+    stopped_with(&record, Work::Clean, 31 * DAY).await?;
+    let project = Project::with("stopped", "Work: clean\n", None);
+    let processes = sc(&project);
+    run_now(&app).await?;
+    scheduled_run(&app).await?;
+    project.change(BOX, |machine| machine.answers = false);
+
+    scheduled_run(&app).await?;
+
+    assert_eq!(ran(&processes, "sc start"), 3);
+    assert_eq!(ran(&processes, "sc delete"), 0);
+    assert_eq!(project.state(BOX), Some("stopped"));
+    outlook_of_the_box(&app)
+        .await
+        .assert_inertia()
+        .equals("boxes.0.action", "keep")
+        .equals(
+            "boxes.0.why",
+            "needs a person: activity could not be read (the Box did not answer `sc connect`)",
+        )
+        .equals("boxes.0.needs_person", true)
+        .etc();
+    scheduled_run(&app).await?;
+    assert_eq!(ran(&processes, "sc start"), 3, "the next run started the Box");
 
     Ok(())
 }
