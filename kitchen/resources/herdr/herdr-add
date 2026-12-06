@@ -206,8 +206,9 @@ add() {
     fi
   fi
   if [[ $known != True ]]; then
+    # tail, not ${out: -1500}: that expansion is empty when the output is shorter than 1500 characters.
     out=$("${cmd[@]}" 2>&1) || die "hc machine add $target failed:
-${out: -1500}"
+$(printf '%s' "$out" | tail -c 1500)"
   fi
   # The window shows the machine's space: the one it has, else a new one. A machine just added reaches the window a
   # moment later, so a new space is tried for up to 15 seconds.

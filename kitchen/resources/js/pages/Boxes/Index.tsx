@@ -141,6 +141,16 @@ function BoxTable({ boxes }: { boxes: ListedBox[] }) {
     );
 }
 
+/** The Sandcastle Path of the tenant the listed Boxes live in: the first two labels of a Box's path. */
+function tenantPath(boxes: ListedBox[]): string | null {
+    const labels =
+        boxes
+            .find((box) => box.path)
+            ?.path.split('/')
+            .filter(Boolean) ?? [];
+    return labels.length >= 2 ? `/${labels[0]}/${labels[1]}` : null;
+}
+
 export default function Index({ view, boxes, archives, sandcastle_error, github_error, herdr }: Props) {
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
 
@@ -171,7 +181,9 @@ export default function Index({ view, boxes, archives, sandcastle_error, github_
             {herdr && view !== 'deleted' && (
                 <p className="text-sm text-muted">
                     &ldquo;Add to herdr&rdquo; needs the <a href="/herdr-add">herdr-add</a> handler on your computer:
-                    download it and run <code>bash herdr-add install</code> once.
+                    download it and run <code>bash herdr-add install</code> once. It reaches a Box with{' '}
+                    <code>sc connect</code>, so <code>sc</code> on your computer must know the Boxes&rsquo; tenant. Run{' '}
+                    <code>sc cd {tenantPath(boxes) ?? '<the tenant\u2019s path>'}</code> once.
                 </p>
             )}
         </AppLayout>
