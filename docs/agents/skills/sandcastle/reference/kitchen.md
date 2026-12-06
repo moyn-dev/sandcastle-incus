@@ -178,7 +178,29 @@ sc kitchen secret unset API_KEY --yes                 # --yes is required withou
 
 ## Cleanup
 
-`sc kitchen cleanup show, set-mode, run`. Not built yet.
+Cleanup stops idle Boxes and deletes stopped Boxes whose work is all pushed.
+Everyone reads it. Only a Kitchen admin changes it; anyone else gets
+`the Kitchen answered 403: Only a Kitchen admin may change Cleanup's mode or run it.`
+
+```bash
+sc kitchen cleanup show [--json]                # mode, rules, runs, what happens next to each Box
+sc kitchen cleanup set-mode off|report|act [--yes]
+sc kitchen cleanup run [--yes]                  # start a run now and return
+sc kitchen cleanup run <box> [--yes]            # ask a Box again that Cleanup gave up reading
+```
+
+- `show` names your own Boxes and those of repositories you can read. Without
+  a GitHub grant it names only your own and asks for no browser trip.
+  `--json` is the Cleanup page's props (`mode`, `can_administer`, `runs`,
+  `boxes[].{machine,action,due,why,needs_person}`, …).
+- `report` runs the rules and changes nothing. `act` stops and deletes.
+- `set-mode act`, and `run` while the mode is `act`, ask first. Without a
+  terminal they refuse unless `--yes`. Pass `--yes` only when the person asked
+  for Boxes to be stopped and deleted.
+- `run` does not wait. It prints `started` as `run`, `off` (nothing ran) or
+  `busy` (a run is going on). Read the outcome with `show`.
+- `run <box>` takes a Box that `show` lists with `needs_person`. Any Box `show`
+  does not name to you is a `404`.
 
 ## Status, sign-in and the GitHub App
 

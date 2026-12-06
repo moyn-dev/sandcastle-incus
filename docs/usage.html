@@ -452,7 +452,13 @@ sc kitchen secret unset API_KEY --yes</code></pre>
     <!-- Slice 7 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-cleanup">Cleanup</h4>
-    <p><code>sc kitchen cleanup show</code>, <code>sc kitchen cleanup set-mode off|report|act [--yes]</code>, <code>sc kitchen cleanup run [&lt;box&gt;] [--yes]</code>. Not built yet.</p>
+    <p>What the Kitchen's Cleanup page shows and does. Everyone signed in reads Cleanup. Only a Kitchen admin sets its mode or starts a run, and anyone else gets the Kitchen's <code>403</code>.</p>
+    <ul>
+      <li><code>sc kitchen cleanup show</code> prints the mode and who set it, the rules, the recent runs with their notes, and what happens next to each Box. It names your own Boxes and the Boxes of repositories GitHub lets you read. Without a GitHub grant it names only your own, as the page does, and asks for no browser trip. <code>--json</code> prints the page's props: <code>mode</code>, <code>mode_set_by</code>, <code>mode_set_at</code>, <code>can_administer</code>, <code>rules</code>, <code>running</code>, <code>runs</code>, <code>boxes</code>, <code>sandcastle_error</code>.</li>
+      <li><code>sc kitchen cleanup set-mode off|report|act [--yes]</code> sets the mode. It holds from then on, whatever the deploy set. <code>act</code> stops and deletes Boxes, so it asks first, as the page does. Without a terminal and without <code>--yes</code> it refuses and changes nothing. <code>--json</code> prints <code>{"mode": …}</code>.</li>
+      <li><code>sc kitchen cleanup run [--yes]</code> starts a run in the current mode and returns. It does not wait: <code>sc kitchen cleanup show</code> shows how the run went. In mode <code>act</code> the run stops and deletes Boxes, so it asks first, unless <code>--yes</code>. It prints whether a run started, Cleanup is off, or a run is going on already; <code>--json</code> prints <code>{"started": "run"|"off"|"busy"}</code>.</li>
+      <li><code>sc kitchen cleanup run &lt;box&gt; [--yes]</code> is for a Box Cleanup gave up reading (<code>show</code> says it needs a person). Cleanup forgets the failed readings and asks the Box again in a run that starts now. The Box must be one <code>show</code> names to you; any other is a <code>404</code>, even for a Kitchen admin.</li>
+    </ul>
     <!-- Slice 8 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-status">Status, sign-in and the GitHub App</h4>
