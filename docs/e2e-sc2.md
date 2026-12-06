@@ -4175,7 +4175,35 @@ Not built yet.
 
 Runner steps `cli-cleanup-*` in `scripts/kitchen-e2e/steps/67-cli-cleanup.sh` (slice 8).
 
-Not built yet.
+Against kitchen-mock, where alice is the Kitchen admin and bob reads `acme/widgets` and is no admin. sc runs on
+the client without a terminal.
+
+- **cli-cleanup-a.** As alice, `sc kitchen cleanup show --json`. PASS: rc 0, and its `mode`, `can_administer`
+  (true) and the `machine` of each of its `boxes` equal the props of `/cleanup` for alice.
+- **cli-cleanup-b.** As alice, `sc kitchen cleanup set-mode report`, then `sc kitchen cleanup set-mode act`
+  without `--yes`. PASS: the first ends 0 and `/cleanup` shows mode `report`, set by `alice`. The second ends 1
+  with `refusing to turn Cleanup on without --yes`, and the mode is still `report`.
+- **cli-cleanup-c.** As alice, `sc kitchen cleanup run --json` in mode report. PASS: rc 0 without a question,
+  `started` is `run` or `busy`, and once `/cleanup` shows no run going on, its newest run is in mode `report`
+  by `alice`.
+- **cli-cleanup-d.** As bob, `sc kitchen cleanup set-mode off` and `sc kitchen cleanup run`. PASS: both end 1,
+  the first with `403: Only a Kitchen admin may change Cleanup's mode or run it.`; the page answers bob's
+  `PUT /cleanup/mode` and `POST /cleanup/runs` with `403`; the mode is still `report`. Then alice sets the mode
+  back to what cli-cleanup-a found, with `--yes`, and that ends 0.
+
+Covered by tests, not by the runner:
+
+- `cargo test --test cli_cleanup`: `show` names the Boxes the page names (a reader sees the launcher's Box and
+  not another repository's; without a grant only their own); `set-mode` answers `403` to a person who is no
+  Kitchen admin, `422` with `field: "mode"` to a word that is no mode, and `200 {"mode"}` to an admin without
+  a grant; `runs` answers `202` with `started` `off`, `run` (one `RunCleanup` queued) and `busy`; `boxes/{box}/runs`
+  answers `403` to a writer, `404` to an admin who cannot read the Box's repository or holds no grant, and
+  `202` to an admin who reads it, and resets the Box's failed readings.
+- `cargo test --test cli_parity`: the four endpoints allow and refuse the seven people as `/cleanup`,
+  `PUT /cleanup/mode`, `POST /cleanup/runs` and `POST /cleanup/boxes/{machine}/runs` do.
+- `go test ./internal/cli -run KitchenCleanup`: text and `--json` of `show`; sign-in on first use and renewal on
+  `428`; `set-mode act` and `run` in mode `act` refuse without a terminal and without `--yes`, ask on a
+  terminal, and send nothing when declined; `run` in mode `report` asks nothing.
 
 ### 33i — Status, sign-in and the GitHub App (`sc kitchen status, sign-in, github-app`)
 
