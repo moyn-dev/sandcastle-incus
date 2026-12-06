@@ -8699,3 +8699,34 @@ and the Kitchen gives it 2 minutes. The end-to-end runner waits 360 seconds for 
 
 - **The handler's error was empty.** `herdr-add` cut the output of `hc machine add` with `${out: -1500}`, which bash expands to nothing when the output is shorter than 1500 characters. Every short error, such as `sc`'s "tenant … is not enrolled on this client", reached the dialog as "failed:" and a blank. It now cuts with `tail -c 1500`. Seen on the gutemine install, the first with `--herdr-links` on a client that was logged in to the install but not enrolled in the Kitchen's Shared Tenant. The script is a copy of kitchen-setup's, which has the same line.
 - **The Box list names the enrolment.** The note under the list now says `sc cd /<install>/<tenant>` once, with the path taken from a listed Box. Considered a prop from the server: the page has each Box's path already, and with no Box listed there is no link to click.
+
+## 2026-12-06: each deleted Box has a brain page of its own
+
+**The defect.** On a real install two Boxes named `thieso2-sandcastle-incus` were deleted on one day, at 14:36
+and 16:44 UTC. The slug of a Box's page was computed from owner, repository, Box name and the day of the
+delete, at every attempt, and a Box's name is used again when the same person launches the same target
+again. Both summaries got `boxes/moyn-dev/sandcastle-incus/thieso2-sandcastle-incus-2026-12-06`, the second
+`put_page` replaced the first page, and the repository's page listed the one link twice.
+
+**The decision.** The slug is decided once, at a summary's first attempt (`brain::slug_of`), and stored in
+`summaries.slug` before anything is sent. The first summary of a name and day takes the slug it always had.
+A later one takes the first free of `-2`, `-3`, found by asking the `summaries` table whether a slug is
+taken. The brain is never asked. Every later attempt reads the stored slug. A migration puts a unique index
+on `summaries.slug`, so two attempts cannot both store one slug: the second write fails, the attempt fails
+like any other, and its next try finds the slug taken.
+
+**Where it is decided.** At the first attempt, not when the row is made in the delete's transaction. One
+place then also serves the summaries that were pending without a slug when this was deployed.
+
+**Rows that already share a slug.** The index cannot be built over them, so the migration keeps the slug on
+the summary written last, which is the page the brain holds, and marks each earlier one given up, without a
+slug, with an error that says a Box of the same name replaced its page. That is what happened to it. No page
+in the brain is written, moved or removed. The repository's page still lists the old link twice until the
+next delete in that repository writes it again.
+
+**Alternatives.** The archive's id in every slug has no collision by construction, but changes the slug of
+every page, and this repository's rule is additive change. The time of the delete as the suffix needs no
+table, and two deletes in one minute or second collide again. Deciding the suffix without the index leaves
+two attempts free to read the same answer. Catching the unique violation and taking the next slug in the
+same attempt saves one of the three tries in a race nobody has seen; it was left out because no test here
+can make that race happen.
