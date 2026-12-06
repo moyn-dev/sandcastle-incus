@@ -14,7 +14,7 @@ use tokio::runtime::Handle;
 use laravel::auth::social::Token;
 
 use crate::actions::boxes::{self, Access};
-use crate::actions::github::{self, RepositoryAccess};
+use crate::actions::github::{self, GitHubSource, RepositoryAccess};
 use crate::actions::given_secrets;
 use crate::actions::redact;
 use crate::actions::transcript::{Entry, Session};
@@ -81,6 +81,36 @@ pub async fn any_of_others(user: &User) -> laravel::Result<bool> {
 /// A deleted Box's archive by its id. One whose Box is not deleted yet is not found.
 pub async fn find(id: u64) -> laravel::Result<Option<Archive>> {
     Archive::first_where(Archive::id.eq(id) & Archive::deleted_at.is_not_null()).await
+}
+
+/// A deleted Box's archive, for its launcher and anyone who can read its repository, with what
+/// the person may do with it. To anyone else, and while its Box is not deleted, there is none.
+/// The launcher's own needs no repository: a stored one that is no name any more is theirs to
+/// open and nobody else's.
+pub async fn readable(source: GitHubSource<'_>, user: &User, id: u64) -> laravel::Result<(Archive, Access)> {
+    let archive = find(id).await?.or_abort(404)?;
+    if archive.user_id == user.id {
+        return Ok((archive, Access::Launcher));
+    }
+    let repository = archive.repository().map_err(|_| laravel::abort(404))?;
+    let access = boxes::access(source, user, archive.user_id, &repository).await?;
+    if !access.can_see() {
+        return Err(laravel::abort(404));
+    }
+
+    Ok((archive, access))
+}
+
+/// A [`readable`] archive whose file is the person's to download: the Box's own files, not
+/// redacted, so for those who reach a Box, its launcher and whoever can write to its repository.
+/// To a person who only reads the archive's pages there is no download.
+pub async fn downloadable(source: GitHubSource<'_>, user: &User, id: u64) -> laravel::Result<Archive> {
+    let (archive, access) = readable(source, user, id).await?;
+    if !access.can_reach() {
+        return Err(laravel::abort(404));
+    }
+
+    Ok(archive)
 }
 
 /// The record of an archive the Kitchen has verified, a copy of its Box's record. Its Box is not
