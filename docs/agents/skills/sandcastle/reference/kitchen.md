@@ -132,7 +132,27 @@ sc box archive download 12 -o box.tar.zst    # the Box's own files, a .tar.zst
 
 ## Jobs
 
-`sc kitchen job list, show`. Not built yet.
+Launches, stops and deletes are jobs. `sc kitchen job` shows the jobs the
+Kitchen's job pages show the person: their own, and those in repositories
+they can read.
+
+```bash
+sc kitchen job list --json            # {"running": [JobRow], "past": [JobRow], "github_error": null|"..."}
+sc kitchen job show 42 --json         # the job with its whole log: id, kind, state, machine, exit, failure, phases, lines, links
+sc kitchen job show 42 --follow       # log to stderr until the job ends, then the job on stdout
+```
+
+- A `JobRow` is `id`, `kind` (`launch`, `stop`, `delete`), `state` (`queued`,
+  `running`, `done`, `failed`), `machine`, `repository`, `login`,
+  `started_at` and `seconds`. The list looks at the newest 500 jobs.
+- `job show` without `--follow` is a read: a failed job exits 0, with its
+  `failure`. With `--follow` a failed job exits 1.
+- `links` is there only for the starter of a launch whose pairing link is
+  still valid.
+- A job the person may not see answers `There is no such thing, or you may
+  not see it.` and exits 1.
+- To follow one Box's launch, `sc box log <box> --follow` finds the job for
+  you.
 
 ## Repository secrets
 
