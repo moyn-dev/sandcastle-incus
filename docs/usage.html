@@ -413,7 +413,15 @@ sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab --from 
     <!-- Slice 4 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-box-archive">Archives</h4>
-    <p><code>sc box archive show &lt;archive&gt;</code>, <code>sc box archive session &lt;archive&gt; &lt;session&gt;</code>, <code>sc box archive download &lt;archive&gt; [-o &lt;file&gt;]</code>. Not built yet.</p>
+    <p>The archive of a deleted Box, as its pages under <code>/archives/&lt;id&gt;</code> show it. An archive is named by its number, which <code>sc box list --deleted</code> prints. The person who launched the Box and everyone who can read its repository on GitHub read it; anyone else gets the answer for an archive that does not exist. The launcher's own archives need no GitHub access; another person's ask GitHub, and sc renews the grant through the browser when the Kitchen needs it.</p>
+    <pre><code>sc box archive show &lt;archive&gt;
+sc box archive session &lt;archive&gt; &lt;session&gt;
+sc box archive download &lt;archive&gt; [-o &lt;file&gt;] [--force]</code></pre>
+    <ul>
+      <li><code>show</code> prints the Box, its target, who launched it, when it was deleted, how long archives are kept, whether you may download it, the brain page's state when there is one, and its Claude Code sessions, a subagent's indented under its session. <code>--json</code> prints the Kitchen's answer: <code>archive</code> (the summary the pages show, with <code>download</code>), <code>sessions</code> and, when the brain has a page for it, <code>brain</code>.</li>
+      <li><code>session</code> prints one session as its page shows it: its last 8 MB, with tokens and private addresses replaced. <code>--json</code> prints <code>archive</code>, <code>session</code>, <code>clipped</code> and <code>entries</code>.</li>
+      <li><code>download</code> writes the archive, a <code>.tar.zst</code> of the Box's own files, not redacted. So it is for the launcher and those who can write to the repository, as on the page; to a person who only reads the repository it answers 404. Without <code>-o</code> the file takes the name the Kitchen gives it, with any directory removed, in the current directory. sc replaces no file that is there: without <code>-o</code> it refuses when the Kitchen's name is taken, and with <code>-o</code> it refuses an existing file unless <code>--force</code> is given. The file is written beside its name and renamed when it is complete, so a download that fails leaves nothing under the name. <code>--json</code> prints <code>{"archive", "file", "bytes"}</code>.</li>
+    </ul>
     <!-- Slice 5 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-job">Jobs</h4>
