@@ -8,6 +8,8 @@
 
 pub mod activity;
 mod decide;
+pub mod page;
+pub mod readable;
 mod run;
 
 use laravel::auth::social::Token;
@@ -118,6 +120,17 @@ pub enum Started {
     Off,
     /// A run is going on; nothing was started.
     Busy(CleanupRun),
+}
+
+impl Started {
+    /// The word `sc kitchen cleanup run` gets for it.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Run(_) => "run",
+            Self::Off => "off",
+            Self::Busy(_) => "busy",
+        }
+    }
 }
 
 /// Starts a run in the current mode and queues it. `by` is the Kitchen admin who asked, with
