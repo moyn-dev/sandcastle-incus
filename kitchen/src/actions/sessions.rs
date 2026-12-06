@@ -5,16 +5,22 @@
 //! The Box is not trusted to be small: the listing is capped, a read takes at most
 //! [`READ_BYTES`], and a record longer than that is passed over.
 
+use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::{LazyLock, Mutex};
 
 use laravel::prelude::*;
 use laravel::stream::StreamExt;
+use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::actions::boxes;
+use crate::actions::github::GitHubSource;
 use crate::actions::launch::BoxName;
 use crate::actions::redact::{self, redact};
-use crate::actions::sc;
+use crate::actions::sc::{self, MachineState};
 use crate::actions::transcript::{self, Entry, Session};
+use crate::models::{BoxRecord, User};
 
 /// The most sessions a Box lists, newest first. Subagents count.
 pub const SESSIONS: usize = 200;
@@ -62,6 +68,163 @@ impl SessionId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// How long GitHub's answer that a person sees a Box is taken as given. A reader polls a session
+/// every three seconds, and a GitHub call each time would spend their hourly limit in a few tabs.
+const VIEW_SECONDS: i64 = 60;
+
+/// GitHub's recent answers for `sc`, per CLI token and Box, until when they hold. Kept in memory:
+/// a poll writes no table (`kitchen/AGENTS.md`, "Guard"), and the `database` cache store is one.
+static CLI_VIEWS: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(Default::default);
+
+/// The Box of `machine`, if the person sees it: its launcher, and anyone GitHub lets read its
+/// repository. Anything else is a `404`. GitHub's yes holds for [`VIEW_SECONDS`], in the page's
+/// session or, for `sc`, per CLI token.
+pub async fn viewable(source: GitHubSource<'_>, user: &User, machine: &str) -> laravel::Result<BoxRecord> {
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
+        .await?
+        .or_abort(404)?;
+    let now = Timestamp::from(laravel::now()).as_second();
+    if view_holds(source, user, &record, now) {
+        return Ok(record);
+    }
+    if !boxes::access(source, user, record.user_id, &record.repository()?)
+        .await?
+        .can_see()
+    {
+        return Err(laravel::abort(404));
+    }
+    keep_view(source, user, &record, now + VIEW_SECONDS);
+
+    Ok(record)
+}
+
+fn view_holds(source: GitHubSource<'_>, user: &User, record: &BoxRecord, now: i64) -> bool {
+    let until = match source {
+        GitHubSource::Session(session) => session.get::<i64>(&session_view_key(user, record)),
+        GitHubSource::Cli(token) => CLI_VIEWS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&cli_view_key(&token.token_hash, record))
+            .copied(),
+    };
+
+    until.is_some_and(|until| now < until)
+}
+
+fn keep_view(source: GitHubSource<'_>, user: &User, record: &BoxRecord, until: i64) {
+    match source {
+        GitHubSource::Session(session) => session.put(&session_view_key(user, record), until),
+        GitHubSource::Cli(token) => {
+            let mut views = CLI_VIEWS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let now = until - VIEW_SECONDS;
+            views.retain(|_, held| now < *held);
+            views.insert(cli_view_key(&token.token_hash, record), until);
+        }
+    }
+}
+
+fn session_view_key(user: &User, record: &BoxRecord) -> String {
+    format!("box_view.{}.{}", user.id, record.id)
+}
+
+/// Keyed by the token's hash, so a reused row id never finds another token's answer.
+fn cli_view_key(token_hash: &str, record: &BoxRecord) -> String {
+    format!("{token_hash}.{}", record.id)
+}
+
+/// What Sandcastle says of a Box's Machine. Sessions are read from a running Box only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxState {
+    Running,
+    Stopped,
+    Absent,
+    /// Sandcastle did not answer.
+    Unknown,
+}
+
+impl BoxState {
+    /// Every read, a poll too, asks Sandcastle first: `sc connect` starts a stopped Machine, and a
+    /// reader must not start a Box that was stopped.
+    pub async fn of(record: &BoxRecord) -> Self {
+        match sc::machines().await {
+            Ok(machines) => match machines.iter().find(|listed| listed.name == record.machine) {
+                Some(listed) if listed.state == MachineState::Running => Self::Running,
+                Some(_) => Self::Stopped,
+                None => Self::Absent,
+            },
+            Err(_) => Self::Unknown,
+        }
+    }
+}
+
+/// A Box's sessions as the list page and `sc box session list` show them.
+#[derive(Debug, Clone, Serialize)]
+pub struct BoxSessions {
+    pub machine: String,
+    pub state: BoxState,
+    /// None unless the Box runs.
+    pub sessions: Vec<Listed>,
+    pub limit: usize,
+    /// Set when the Box did not answer.
+    pub error: Option<String>,
+}
+
+pub async fn of_box(record: &BoxRecord) -> laravel::Result<BoxSessions> {
+    let state = BoxState::of(record).await;
+    let (sessions, error) = if state == BoxState::Running {
+        match list(&record.name()?).await {
+            Ok(listed) => (listed, None),
+            Err(silent) => (Vec::new(), Some(silent.to_string())),
+        }
+    } else {
+        (Vec::new(), None)
+    };
+
+    Ok(BoxSessions {
+        machine: record.machine.clone(),
+        state,
+        sessions,
+        limit: SESSIONS,
+        error,
+    })
+}
+
+/// One read of a live session as the session page and `sc box session show` get it.
+#[derive(Debug, Clone, Serialize)]
+pub struct BoxSession {
+    pub machine: String,
+    pub state: BoxState,
+    pub session: SessionId,
+    /// `None` when the Box was not read.
+    pub chunk: Option<Followed>,
+    /// Set when the Box did not answer.
+    pub error: Option<String>,
+}
+
+/// Reads the session `id` of the Box from `from` on, as [`read`] does. A session the Box does not
+/// have is a `404`.
+pub async fn on_box_from(record: &BoxRecord, id: SessionId, from: Option<u64>) -> laravel::Result<BoxSession> {
+    let state = BoxState::of(record).await;
+    let (chunk, error) = if state == BoxState::Running {
+        match read(&record.name()?, &id, from).await {
+            Ok(followed) => (Some(followed), None),
+            Err(ReadFailed::NoSuchSession) => return Err(laravel::abort(404)),
+            Err(ReadFailed::BoxSilent(silent)) => (None, Some(silent.to_string())),
+        }
+    } else {
+        (None, None)
+    };
+
+    Ok(BoxSession {
+        machine: record.machine.clone(),
+        state,
+        session: id,
+        chunk,
+        error,
+    })
 }
 
 /// The Box did not answer, or answered something the Kitchen does not read.

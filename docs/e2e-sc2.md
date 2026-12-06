@@ -3561,6 +3561,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 30 | the Kitchen's own GitHub App | #277 | `app-a`, `app-c`, `app-e`, `app-f`, `app-h`, `app-j` | no (the mock creates the App) |
 | 31 | the Box list carries the terminal, stop, delete and archives | #261 with #262, #265 | none of its own; `delete-e` reads the Deleted view | no |
 | 32 | what the slices share after integration | #252 | none; the Kitchen's feature tests | no |
+| 33 | `sc` commands for the web pages | #302 | `cli-list-*`, `cli-pair-*`, `cli-sess-*`, `cli-arch-*`, `cli-job-*`, `cli-secret-*`, `cli-status-*`, `cli-cleanup-*`, `cli-life-*`, each present once its slice is merged | no |
 
 ---
 
@@ -4091,6 +4092,310 @@ Continues Phases 20 to 30 on the same Kitchen. **PASS:** every row.
 | **32f** a later pairing link is on the Box's hostname | on a Box whose hostname answers (Phase 27), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`. With `systemctl --user stop kitchen-router` on the Box the next link is `http://<private IP>:3773/pair#token=…` |
 | **32g** Cleanup's delete keeps a Box it cannot read | stop a clean Box as in Phase 26 and let its wait pass. Before the run that deletes it, make its T3 port answer something that is not T3 at boot (`sc connect -q $P/$B -- 'systemctl --user disable --now t3 2>/dev/null; printf "[Unit]\n[Service]\nExecStart=python3 -m http.server 3773\n[Install]\nWantedBy=default.target\n" > ~/.config/systemd/user/not-t3.service; systemctl --user enable not-t3'`, then `sc stop`). The run has `"what":"delete started"`; the delete job ends `failed` with `The Box's activity could not be read, so Cleanup did not delete it`, its log has `its activity could not be read:`, `sc ls` shows `$B` `stopped`, and no archive was made |
 
+## Phase 33 — Kitchen: `sc` commands for the web pages (#302) ⚠️ not yet run
+
+Run after Phase 28, on the same Kitchen against `kitchen-mock`, with the same
+`K`. alice is an admin of `acme/widgets`; bob reads it and does not write to
+it. Each sub-phase runs its commands on the client as alice and checks the
+result in the Kitchen's page or database. It also runs one refusal as bob and
+checks that the page refuses bob the same way.
+
+The commands need no Tenant Access. They find the Kitchen as `sc connect
+<target>` does, sign in on first use, and renew the GitHub grant when the
+Kitchen answers `428`.
+
+Feature coverage without an install:
+`go test ./internal/cli -run 'Kitchen|Box'` and `mise run kitchen:test`
+(`tests/cli_parity.rs`, `tests/cli_grant.rs`, `tests/cli_*.rs`).
+
+**33-0, the foundation, PASS without an install:**
+
+- `cargo test --test cli_parity`: every route of the API contract answers
+  `401` without a CLI token, is built (none answers `501`) and has rows in
+  the parity table; the page and the endpoint allow and refuse the same eight
+  people, each with a Box and a stored archive in the one repository, and
+  every row lets at least one of them in on both sides; each list (`GET
+  /cli/boxes` in its three views, `GET /cli/jobs`, `GET /cli/cleanup`) names
+  the same records to each person as its page; every route that is no `GET`
+  answers `413` to a body above its limit; no `cli_*` handler decides who may
+  see a record.
+- `cargo test --test cli_grant`: a read leaves the grant for the next launch;
+  a launch leaves an access-only copy, encrypted and without a refresh token;
+  the copy ends with the grant's hour, with `sc kitchen sign-out`, and when a
+  renewal brings a new grant. A sign-out in the middle of a launch, or while
+  a renewal is collected, leaves no grant and no copy in the cache, and a
+  launch that began before a renewal does not put its older grant over the
+  renewal's.
+  A refusal of each kind (a plain `404` and `403`, a `403` with its own
+  sentence, a policy's `authorize`) has the body `{"error": "<sentence>"}`,
+  and a refusal with `Error::context` answers a fixed sentence without the
+  context's words.
+- `go test ./internal/cli -run 'ConnectTarget|KitchenSignOut'` passes with
+  `connect_target_test.go` unchanged: `sc connect <target>` and
+  `sc kitchen sign-out` behave as in Phase 28.
+- `go test ./internal/cli -run 'KitchenCommandTree|KitchenHelp'`: the built
+  tree of `sc box` and `sc kitchen` is the tree of issue #302 with every flag,
+  no command is hidden, and no help lists a command twice.
+
+The runner's helpers are in `scripts/kitchen-e2e/steps/63-cli-setup.sh`
+(`cli_setup`, `cli_start`, `cli_approve`, `cli_wait`, `cli_sc`, `cli_as`),
+which registers no step. Phase 28's steps use them.
+
+Approving `sc`'s sign-in takes the person's GitHub token out of their browser
+session: the Kitchen keeps it as the CLI token's grant. So a step that reads
+a person's page after `sc` ran as that person signs them in to the browser
+again first (`github_signin <person> <person>`). By hand: open
+`$K/auth/github/redirect` in that person's browser before the page.
+
+Each sub-phase below belongs to one slice. The slice replaces the line "Not built yet." with its steps and
+PASS criteria, and edits nothing else in this file.
+
+### 33a — Box list, show and log (`sc box list, show, log`)
+
+Runner steps `cli-list-*` in `scripts/kitchen-e2e/steps/64-cli-box-list.sh` (slice 1).
+
+Feature coverage without an install: `cargo test --test cli_boxes`, the
+`GET /cli/boxes` and `GET /cli/boxes/{box}` rows of `cargo test --test
+cli_parity`, `cargo test --test box_list` (the page, unchanged), and
+`go test ./internal/cli -run 'BoxList|BoxShow|BoxLog'`.
+
+| Step | Run | PASS |
+|---|---|---|
+| `cli-list-a` | As alice: `sc box list --json`, then `sc box list`. | Both exit 0. `$MOCK_BOX` is in `.boxes` once, with `mine` and `reach` true. alice's `/boxes` page lists it too. The text list names it. |
+| `cli-list-b` | As alice: `sc box show $MOCK_BOX --json`, then `sc box log $MOCK_BOX`. | `.launch_job` is the job that `/boxes/$MOCK_BOX/log` redirects to. The log exits 0, shows `== 5. pairing`, ends with `The launch of Box $MOCK_BOX is done.`, and holds no `token=`. |
+| `cli-list-c` | As bob, who reads `acme/widgets`: `sc box list --others --json`, then `sc box show $MOCK_BOX --json`. | `$MOCK_BOX` is in bob's list with `mine` and `reach` false, and on bob's `/boxes?view=others` page. `sc box show` gives `{"reach":false,"pairing":null}`, and the pairing page answers bob `404`: no way into the Box either way. |
+| `cli-list-d` | As alice: `sc box list --deleted --json`. | The archive ids are the ones alice's `/boxes?view=deleted` page lists, in the same order. |
+
+### 33b — Stop, delete and launch (`sc box launch, stop, delete`)
+
+Runner steps `cli-life-*` in `scripts/kitchen-e2e/steps/68-cli-box-lifecycle.sh` (slice 2).
+
+They use issue 4 of the mock's seed. Its Box, `alice-widgets-4`, is Phase 28l's, and no step after Phase 28
+uses it. The first step removes it through Incus first, as 28l does, so the Kitchen launches it again.
+
+| Step | Does | PASS |
+|---|---|---|
+| `cli-life-a` | As alice: `sc box launch acme/widgets#4 --json`. | Exit 0. stderr has `Launching Box alice-widgets-4.`. stdout is `{"state":"ready","machine":"alice-widgets-4",...}`. The Box's newest job is `launch done`, and `sc ls` lists it running. |
+| `cli-life-b` | As alice: `sc box stop alice-widgets-4 --json`. | Exit 0. stderr has `Box alice-widgets-4 is stopped.`. stdout is the job with `kind` `stop` and `state` `done`. The Box's record has `work` `clean` or `not_pushed`, and `sc ls` lists it stopped. |
+| `cli-life-c` | As bob: `sc box stop alice-widgets-4`. Then bob's browser posts `/boxes/alice-widgets-4/stop`. | sc exits 1 with `the Kitchen answered 403`. The page answers `403`. No job was started. |
+| `cli-life-d` | As alice: `sc box delete alice-widgets-4` with no terminal, then `sc box delete alice-widgets-4 --yes --json`. | The first exits 1 with `refusing to delete Box alice-widgets-4 without --yes`, and the Box is still there. The second exits 0, stderr has `Box alice-widgets-4 is deleted.`, and stdout is the job with `kind` `delete` and `state` `done`. `sc ls` no longer lists the Box. Its archive is in `archives` with `deleted_at` set and on alice's home page. |
+
+**PASS without an install:**
+
+- `cargo test --test cli_box_lifecycle`: the launcher starts a stop and a delete job without a GitHub grant
+  (`202 {"job","kind","machine"}`, one queued job each). A Box with an unfinished job answers `409` with that job's
+  id and kind. A writer and a reader get `403`, a stranger and an unknown Box `404`. Someone who is not the
+  launcher and has no grant gets `428`. No CLI token is `401`. A refusal queues nothing.
+- `cargo test --test cli_parity`: the rows `POST /cli/boxes/{box}/stop` and `DELETE /cli/boxes/{box}` allow and
+  refuse the seven people as `POST /boxes/{box}/stop` and `DELETE /boxes/{box}` do.
+- `go test ./internal/cli -run 'BoxStop|BoxDelete|BoxLaunch'`: each command follows its job and prints it as it
+  ended with `--json`, `--detach` follows nothing, a busy Box is followed instead, a first use signs in, a `428`
+  renews the grant, `sc box delete` asks with the last work check, refuses without a terminal and without
+  `--yes` before any request, and deletes nothing on "no".
+
+### 33c — Pairing (`sc box pair`)
+
+Runner steps `cli-pair-*` in `scripts/kitchen-e2e/steps/64-cli-box-pair.sh` (slice 3).
+
+A pairing link holds a token. No step prints sc's stdout or the page's links:
+the steps compare the link's shape and a hash of it, and remove sc's output
+files from the client.
+
+**cli-pair-a, as alice, the launcher of `alice-widgets-1`:**
+
+```bash
+sc box pair alice-widgets-1 --json
+```
+
+**PASS:** exit 0. `pairing_url` matches
+`^(http://[0-9.]+:3773|https://[a-z0-9.-]+)/pair#token=`, `app_link` starts
+with `t3code://`, `minutes_left` is 15. `/boxes/alice-widgets-1/pairing`
+shows alice the same `pairing_url` (equal SHA-256).
+
+**cli-pair-b, as bob, who reads `acme/widgets` and does not write to it:**
+
+```bash
+sc box pair alice-widgets-1
+```
+
+**PASS:** exit 1 with the Kitchen's `404` and nothing on stdout. The page's
+`POST /boxes/alice-widgets-1/pairing` answers bob `404` too.
+
+**PASS without an install:** `cargo test --test cli_box_pairings` (`201` with
+the links for the launcher and for a writer, kept for that person alone and
+not in `job_lines`; `404` for a reader, a stranger and an unknown Box; `428`
+for a writer without a grant and none for the launcher; `409` for a stopped
+Box and for one with an unfinished job, which names the job; `502` with none
+of the Box's output; `503` when `sc ls` fails), `cargo test --test
+cli_parity` (the row `POST /cli/boxes/{box}/pairing`), `cargo test --test
+box_list` (the page unchanged), and `go test ./internal/cli -run BoxPair`.
+
+### 33d — Live sessions (`sc box session list, show`)
+
+Runner steps `cli-sess-*` in `scripts/kitchen-e2e/steps/65-cli-box-sessions.sh` (slice 4).
+
+They read the Box `alice-widgets-3` that Phase 28's `sc connect <target>` made, with a
+session planted on it.
+
+- **cli-sess-a.** As alice, `sc box session list alice-widgets-3 --json`.
+  **PASS:** exit 0; the planted session is in `.sessions[].id`, and the Box's
+  sessions page lists it too.
+- **cli-sess-b.** A record holding a `ghp_` token is appended, then
+  `sc box session show alice-widgets-3 <session> --from 0 --json`.
+  **PASS:** exit 0; `chunk.to` and the entries' texts equal the page's read
+  `?from=0`; the first prompt is there; no `ghp_e2e` in what sc printed.
+- **cli-sess-c.** `sc box session show alice-widgets-3 <session> --follow` in
+  the background; a record is appended to the transcript; sc is ended.
+  **PASS:** stdout holds the first prompt and the record appended while sc
+  followed.
+- **cli-sess-d.** bob, who reads `acme/widgets`, lists the sessions. The mock
+  then takes his read access; after a minute (GitHub's yes holds that long)
+  `sc box session show` runs as bob.
+  **PASS:** the list exits 0; the show exits 1 with the Kitchen's `404`; the
+  session page answers bob `404` too.
+
+PASS without an install: `cargo test --test cli_box_sessions` (the answers'
+shapes, `404` for a stranger, an unknown Box or session, `428` for a reader
+without a grant and none for the launcher, the minute GitHub's yes holds per
+CLI token, a stopped Box not asked, `from` passed to the Box);
+`cargo test --test cli_parity` (rows `GET /cli/boxes/{box}/sessions` and
+`GET /cli/boxes/{box}/sessions/{session}`); `cargo test --test sessions`
+unchanged; `go test ./internal/cli -run BoxSession` (text, `--json`, sign-in on
+first use, renewal on `428`, `--follow` from each read's `to`, a Box that does
+not answer once, the end when the Box stops).
+
+### 33e — Archives (`sc box archive show, session, download`)
+
+Runner steps `cli-arch-*` in `scripts/kitchen-e2e/steps/65-cli-archives.sh` (slice 5).
+
+They read the archive that step `delete-e` (Phase 25) left: the Box `$BOX` of
+`acme/kitchen`, launched with simulated GitHub by `e2e-kitchen`. kitchen-mock
+knows no such repository, so the launcher and the reader run with simulated
+GitHub (the step switches the Kitchen to it), and bob's refusal runs against
+kitchen-mock.
+
+| Step | What | PASS |
+|---|---|---|
+| `cli-arch-a` | As `e2e-kitchen`, the launcher: `sc box archive show <id> --json`, `sc box archive session <id> e2e-session --json`, `sc box archive download <id> -o arch-dl/a.tar.zst`, the same download again, and a download without `-o` in that directory. | `show` exits 0 with `archive.id`, `archive.machine` = `$BOX`, `archive.download` = `true`, and the same session ids as `/archives/<id>`. The session has the prompt, `[secret]` and `[private address]`, and no `ghp_e2e` or `10.11.12.13`. The download passes `zstd -t`, holds `.claude/projects/-e2e/e2e-session.jsonl`, and holds the token: it is the Box's own files. The second download exits 1 with `exists already` and leaves the file unchanged. Without `-o` the file is named `$BOX-<time>.tar.zst`. |
+| `cli-arch-b` | As `e2e-reader`, who reads `acme/kitchen`: `sc box archive show <id> --json`, `sc box archive download <id> -o arch-rd/a.tar.zst`. | `show` exits 0 with `archive.download` = `false`. The download exits 1 with the Kitchen's `404` and leaves no file. The page's `/archives/<id>/download` answers the reader `404` too. |
+| `cli-arch-c` | Against kitchen-mock, as bob, who cannot read `acme/kitchen`: `sc box archive show <id>`. | Exits 1 with `there is no such archive or session, or it is not yours to read or download`. `/archives/<id>` and `/archives/<id>/download` answer bob `404`. |
+
+**PASS without an install:** `cargo test --test cli_archives` (the three
+endpoints for the launcher, a writer, a reader, a stranger, and a person whose
+grant is gone: `428` for another person's archive, `200` for one's own),
+`cargo test --test cli_parity` (the three rows), and
+`go test ./internal/cli -run BoxArchive` (text and `--json`, sign-in on first
+use, renewal on `428`, a `404` explained, no file replaced without `--force`,
+the Kitchen's file name used without `-o` and never over an existing file).
+
+### 33f — Jobs (`sc kitchen job list, show`)
+
+Runner steps `cli-job-*` in `scripts/kitchen-e2e/steps/66-cli-jobs.sh` (slice 6). They read the launch job of
+the mock's Box (`alice-widgets-1`), and change nothing.
+
+- `cli-job-a`: alice runs `sc kitchen job list --json`, signing in on first use. **PASS:** exit 0, the list is
+  not empty, and the ids in `.running` and `.past` are the ids alice's `/jobs` page lists, in the same order.
+  The list holds the newest jobs of everyone alice may see, those of earlier phases too, so the step compares
+  with the page and expects no count.
+- `cli-job-b`: alice runs `sc kitchen job show <job> --json`. **PASS:** exit 0, `kind` is `launch`, `machine` is
+  `alice-widgets-1`, `lines` is not empty, and `state` is the `props.job.state` of the page `/jobs/<job>`. Then
+  `sc kitchen job show <job> --follow` exits 0 and says `Box alice-widgets-1 is ready.` on stderr.
+- `cli-job-c`: bob, who reads `acme/widgets`, runs `sc kitchen job show <job> --json` on alice's job. **PASS:**
+  exit 0, and `/jobs/<job>` answers bob `200`. `sc kitchen job show 999999` exits 1 with `There is no such
+  thing, or you may not see it.`, and `/jobs/999999` answers bob `404`.
+
+### 33g — Repository secrets (`sc kitchen secret list, set, unset`)
+
+Runner steps `cli-secret-*` in `scripts/kitchen-e2e/steps/66-cli-secrets.sh` (slice 7).
+
+Feature coverage without an install: `cargo test --test cli_repository_secrets`,
+the three secrets rows of `cargo test --test cli_parity`, and
+`go test ./internal/cli -run KitchenSecret`.
+
+1. `cli-secret-a`: as alice, who administers the mock repository,
+   `printf %s <value> | sc kitchen secret set E2E_CLI_SECRET --repo <mock repo> --json`.
+2. `cli-secret-b`: as alice, `sc kitchen secret list --repo <mock repo> --json`.
+3. `cli-secret-c`: as alice, `sc kitchen secret unset E2E_CLI_SECRET --repo <mock repo>`
+   without `--yes` and without a terminal, then again with `--yes --json`.
+4. `cli-secret-d`: as bob, who reads the mock repository and administers
+   nothing, `sc kitchen secret list --repo <mock repo>`, and bob's browser on
+   the secrets page.
+
+**PASS:**
+
+- `cli-secret-a` exits 0 and prints `{"name":"E2E_CLI_SECRET","set":true}`.
+  The secrets page, as alice, lists `E2E_CLI_SECRET` with `set_by` alice.
+  Neither sc's stdout and stderr nor the page holds the value.
+- `cli-secret-b` lists `E2E_CLI_SECRET` under `others` with `set_by` alice and
+  no field that holds the value; the value is in none of sc's output.
+- `cli-secret-c`: the first run exits 1 with `without --yes` and the page still
+  lists the secret; the second exits 0 with `"had_value":true`, and the page no
+  longer lists it.
+- `cli-secret-d`: sc exits 1 with the Kitchen's `403`, `Only an admin of … may
+  set its secrets.`, and the page answers bob `403` too.
+
+### 33h — Cleanup (`sc kitchen cleanup show, set-mode, run`)
+
+Runner steps `cli-cleanup-*` in `scripts/kitchen-e2e/steps/67-cli-cleanup.sh` (slice 8).
+
+Against kitchen-mock, where alice is the Kitchen admin and bob reads `acme/widgets` and is no admin. sc runs on
+the client without a terminal.
+
+- **cli-cleanup-a.** As alice, `sc kitchen cleanup show --json`. PASS: rc 0, and its `mode`, `can_administer`
+  (true) and the `machine` of each of its `boxes` equal the props of `/cleanup` for alice.
+- **cli-cleanup-b.** As alice, `sc kitchen cleanup set-mode report`, then `sc kitchen cleanup set-mode act`
+  without `--yes`. PASS: the first ends 0 and `/cleanup` shows mode `report`, set by `alice`. The second ends 1
+  with `refusing to turn Cleanup on without --yes`, and the mode is still `report`.
+- **cli-cleanup-c.** As alice, `sc kitchen cleanup run --json` in mode report. PASS: rc 0 without a question,
+  `started` is `run` or `busy`, and once `/cleanup` shows no run going on, its newest run is in mode `report`
+  by `alice`.
+- **cli-cleanup-d.** As bob, `sc kitchen cleanup set-mode off` and `sc kitchen cleanup run`. PASS: both end 1,
+  the first with `403: Only a Kitchen admin may change Cleanup's mode or run it.`; the page answers bob's
+  `PUT /cleanup/mode` and `POST /cleanup/runs` with `403`; the mode is still `report`. Then alice sets the mode
+  back to what cli-cleanup-a found, with `--yes`, and that ends 0.
+
+Covered by tests, not by the runner:
+
+- `cargo test --test cli_cleanup`: `show` names the Boxes the page names (a reader sees the launcher's Box and
+  not another repository's; without a grant only their own); `set-mode` answers `403` to a person who is no
+  Kitchen admin, `422` with `field: "mode"` to a word that is no mode, and `200 {"mode"}` to an admin without
+  a grant; `runs` answers `202` with `started` `off`, `run` (one `RunCleanup` queued) and `busy`; `boxes/{box}/runs`
+  answers `403` to a writer, `404` to an admin who cannot read the Box's repository or holds no grant, and
+  `202` to an admin who reads it, and resets the Box's failed readings.
+- `cargo test --test cli_parity`: the four endpoints allow and refuse the seven people as `/cleanup`,
+  `PUT /cleanup/mode`, `POST /cleanup/runs` and `POST /cleanup/boxes/{machine}/runs` do.
+- `go test ./internal/cli -run KitchenCleanup`: text and `--json` of `show`; sign-in on first use and renewal on
+  `428`; `set-mode act` and `run` in mode `act` refuse without a terminal and without `--yes`, ask on a
+  terminal, and send nothing when declined; `run` in mode `report` asks nothing.
+
+### 33i — Status, sign-in and the GitHub App (`sc kitchen status, sign-in, github-app`)
+
+Runner steps `cli-status-*` in `scripts/kitchen-e2e/steps/66-cli-status.sh` (slice 9).
+
+- **cli-status-a.** As alice, with no Kitchen token: `sc kitchen status --json`.
+  PASS: sc signs in with a typed code and exits 0; the answer has
+  `"login":"alice"`, `"kitchen_admin":true` and `"github":"ready"`; the home
+  page's `props.user.login` for alice is `alice`; `version` equals the one
+  `/healthz` reports.
+- **cli-status-b.** `sc kitchen sign-in` with alice's token from 33i-a, then
+  again after `cli_as alice` removed it. PASS: the first exits 0, prints
+  `Already signed in to the Kitchen as alice.` and shows no code; the second
+  signs in with a typed code, prints `Signed in to the Kitchen as alice.`, and
+  the token file names `alice`. NOT RUN: the renewal of a grant that is gone;
+  `go test ./internal/cli -run KitchenSignIn` covers it.
+- **cli-status-c.** As alice: `sc kitchen github-app --json`. As bob:
+  `sc kitchen github-app`. PASS: alice's run exits 0; its `setup_url` is
+  `$K/setup/github-app?replace=true`; its `sign_in`, `org`, `app`,
+  `installations`, `missing` and `webhook_url` equal the props of alice's
+  `/admin/github-app`. bob's run exits 1 with
+  `the GitHub App status is for Kitchen admins`, and bob's `/admin/github-app`
+  answers `403`.
+
+PASS without an install: `cargo test --test cli_me` (the answers, `403` for
+someone who is no Kitchen admin, `github: "needed"` instead of `428` without a
+grant, the same props as the page), the two rows of `cli_parity`, and
+`go test ./internal/cli -run 'KitchenStatus|KitchenSignIn|KitchenGitHubApp'`.
+
 ---
 
 ## The Kitchen's runner: `scripts/kitchen-e2e.sh`
@@ -4137,6 +4442,7 @@ A step's id names the phase it runs:
 | `cleanup-*` | Cleanup of idle Boxes |
 | `mock-*` | the same launch to its end against `kitchen-mock`: GitHub's web flow, `git push`, token renewal, pull request and repository Boxes, the brain summary |
 | `ct-*` | `sc connect <target>` |
+| `cli-*` | Phase 33, the `sc box` and `sc kitchen` commands: one step file per slice, `64-cli-*.sh` to `68-cli-*.sh`, each present once its slice is merged |
 | `app-*` | the Kitchen's own GitHub App |
 
 What the runner cannot run is a `SKIP` with the missing credential: a Machine Tunnel and Public DNS Zone

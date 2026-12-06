@@ -2,9 +2,9 @@
 
 use laravel::prelude::*;
 
-use crate::actions::github::{self, Repository, RepositoryAccess};
+use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess};
 use crate::actions::sc::Machine;
-use crate::models::User;
+use crate::models::{BoxRecord, User};
 
 /// The port T3 serves on, on a Box. kitchen-setup used the same.
 pub const T3_PORT: u16 = 3773;
@@ -83,12 +83,30 @@ pub async fn decide(
     })
 }
 
-/// [`decide`] with the token from the person's session, which only someone who is not the
-/// launcher needs: for them a missing token is `GitHubTokenNeeded`.
-pub async fn access(session: &Session, user: &User, launcher: u64, repository: &Repository) -> laravel::Result<Access> {
+/// [`decide`] with the person's token from `source`, which only someone who is not the launcher
+/// needs: for them a missing token is `GitHubTokenNeeded`.
+pub async fn access(
+    source: GitHubSource<'_>,
+    user: &User,
+    launcher: u64,
+    repository: &Repository,
+) -> laravel::Result<Access> {
     decide(user, launcher, async {
-        let token = github::token(session, user)?;
+        let token = source.token(user).await?;
         github::repository_access(&token, repository).await
     })
     .await
+}
+
+/// The Box's record, for its launcher, who alone stops and deletes it. Someone else who sees the
+/// Box is refused (`403`); to anyone else there is no Box (`404`).
+pub async fn launchers_box(source: GitHubSource<'_>, user: &User, machine: &str) -> laravel::Result<BoxRecord> {
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
+        .await?
+        .or_abort(404)?;
+    match access(source, user, record.user_id, &record.target()?.repository).await? {
+        Access::Launcher => Ok(record),
+        Access::Writer | Access::Reader => Err(laravel::abort(403)),
+        Access::None => Err(laravel::abort(404)),
+    }
 }

@@ -1,11 +1,12 @@
 use laravel::auth::Authenticated;
-use laravel::inertia::{self, Page, props};
+use laravel::inertia::{self, Page};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::archives;
-use crate::actions::boxes::{self, Access};
+use crate::actions::boxes::Access;
 use crate::actions::brain;
+use crate::actions::github::GitHubSource;
 use crate::actions::transcript;
 use crate::http::handlers::launch::target_props;
 use crate::models::{Archive, User};
@@ -16,8 +17,15 @@ pub async fn show(
     session: Session,
     Params(id): Params<u64>,
 ) -> laravel::Result<Page> {
-    let (archive, access) = readable(&session, &user, id).await?;
-    let sessions: Vec<Value> = transcript::tree(archives::sessions(&archive).await?)
+    let (archive, access) = archives::readable(GitHubSource::Session(&session), &user, id).await?;
+
+    Ok(inertia::render("Archives/Show", shown(&archive, access).await?))
+}
+
+/// What the archive's page shows, for this page and for `sc box archive show`: the archive, its
+/// sessions, and the brain's summary of it when there is one.
+pub async fn shown(archive: &Archive, access: Access) -> laravel::Result<Value> {
+    let sessions: Vec<Value> = transcript::tree(archives::sessions(archive).await?)
         .into_iter()
         .map(|(session, subagent)| {
             json!({
@@ -29,35 +37,15 @@ pub async fn show(
             })
         })
         .collect();
-
-    Ok(inertia::render(
-        "Archives/Show",
-        props! {
-            archive => summary(&archive, access).await?,
-            sessions => sessions,
-            if let Some(brain) = brain::shown(&archive).await? {
-                brain,
-            }
-        },
-    ))
-}
-
-/// A deleted Box's archive, for its launcher and anyone who can read its repository, with what
-/// the person may do with it. To anyone else, and while its Box is not deleted, there is none.
-/// The launcher's own needs no repository: a stored one that is no name any more is theirs to
-/// open and nobody else's.
-pub async fn readable(session: &Session, user: &User, id: u64) -> laravel::Result<(Archive, Access)> {
-    let archive = archives::find(id).await?.or_abort(404)?;
-    if archive.user_id == user.id {
-        return Ok((archive, Access::Launcher));
-    }
-    let repository = archive.repository().map_err(|_| laravel::abort(404))?;
-    let access = boxes::access(session, user, archive.user_id, &repository).await?;
-    if !access.can_see() {
-        return Err(laravel::abort(404));
+    let mut shown = json!({
+        "archive": summary(archive, access).await?,
+        "sessions": sessions,
+    });
+    if let Some(brain) = brain::shown(archive).await? {
+        shown["brain"] = brain;
     }
 
-    Ok((archive, access))
+    Ok(shown)
 }
 
 /// An archive as the pages show it to a person with `access` to it. `download` says whether

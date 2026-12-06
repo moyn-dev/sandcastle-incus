@@ -1,8 +1,9 @@
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
 
+use crate::actions::boxes::launchers_box;
+use crate::actions::github::GitHubSource;
 use crate::actions::stop;
-use crate::http::handlers::boxes::launchers_box;
 use crate::http::handlers::jobs as job_pages;
 use crate::models::User;
 
@@ -13,7 +14,7 @@ pub async fn store(
     session: Session,
     Params(machine): Params<String>,
 ) -> laravel::Result<Response> {
-    let record = launchers_box(&session, &user, &machine).await?;
+    let record = launchers_box(GitHubSource::Session(&session), &user, &machine).await?;
 
     match stop::start(&user, &record).await? {
         Ok(job) => Ok(redirect!(job_pages::show, job.id).into_response()),
