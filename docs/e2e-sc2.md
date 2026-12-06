@@ -4169,7 +4169,31 @@ Not built yet.
 
 Runner steps `cli-secret-*` in `scripts/kitchen-e2e/steps/66-cli-secrets.sh` (slice 7).
 
-Not built yet.
+Feature coverage without an install: `cargo test --test cli_repository_secrets`,
+the three secrets rows of `cargo test --test cli_parity`, and
+`go test ./internal/cli -run KitchenSecret`.
+
+1. `cli-secret-a`: as alice, who administers the mock repository,
+   `printf %s <value> | sc kitchen secret set E2E_CLI_SECRET --repo <mock repo> --json`.
+2. `cli-secret-b`: as alice, `sc kitchen secret list --repo <mock repo> --json`.
+3. `cli-secret-c`: as alice, `sc kitchen secret unset E2E_CLI_SECRET --repo <mock repo>`
+   without `--yes` and without a terminal, then again with `--yes --json`.
+4. `cli-secret-d`: as bob, who reads the mock repository and administers
+   nothing, `sc kitchen secret list --repo <mock repo>`, and bob's browser on
+   the secrets page.
+
+**PASS:**
+
+- `cli-secret-a` exits 0 and prints `{"name":"E2E_CLI_SECRET","set":true}`.
+  The secrets page, as alice, lists `E2E_CLI_SECRET` with `set_by` alice.
+  Neither sc's stdout and stderr nor the page holds the value.
+- `cli-secret-b` lists `E2E_CLI_SECRET` under `others` with `set_by` alice and
+  no field that holds the value; the value is in none of sc's output.
+- `cli-secret-c`: the first run exits 1 with `without --yes` and the page still
+  lists the secret; the second exits 0 with `"had_value":true`, and the page no
+  longer lists it.
+- `cli-secret-d`: sc exits 1 with the Kitchen's `403`, `Only an admin of … may
+  set its secrets.`, and the page answers bob `403` too.
 
 ### 33h — Cleanup (`sc kitchen cleanup show, set-mode, run`)
 

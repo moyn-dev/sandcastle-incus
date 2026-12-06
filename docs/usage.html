@@ -388,7 +388,16 @@ required = true</code></pre>
     <!-- Slice 6 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-secret">Repository secrets</h4>
-    <p><code>sc kitchen secret list [--repo &lt;owner/repo&gt;]</code>, <code>sc kitchen secret set &lt;NAME&gt; [--repo &lt;owner/repo&gt;] [--from-file &lt;path&gt;]</code>, <code>sc kitchen secret unset &lt;NAME&gt; [--repo &lt;owner/repo&gt;] [--yes]</code>. Not built yet.</p>
+    <p><code>sc kitchen secret list [--repo &lt;owner/repo&gt;]</code>, <code>sc kitchen secret set &lt;NAME&gt; [--repo &lt;owner/repo&gt;] [--from-file &lt;path&gt;]</code>, <code>sc kitchen secret unset &lt;NAME&gt; [--repo &lt;owner/repo&gt;] [--yes]</code>.</p>
+    <p>These do what the repository's secrets page, <code>&lt;APP_URL&gt;/&lt;org&gt;/&lt;repo&gt;/secrets</code>, does, for the same people: an admin of the repository on GitHub. Anyone who can read the repository but is no admin of it gets the page's 403; anyone who cannot read it, and every repository outside <code>KITCHEN_GITHUB_ORG</code>, gets a 404. GitHub is asked each time, so the Kitchen may ask for the person's GitHub access once more. <code>--repo</code> defaults to <code>owner/repo</code> of the clone's <code>origin</code>.</p>
+    <ul>
+      <li><code>list</code> prints the secrets the default branch's <code>kitchen-setup.toml</code> asks for (required or optional, with the description), the other names that have a value, and who set each value when. It never prints a value. <code>--json</code> prints the Kitchen's answer: <code>repository</code>, <code>file</code> (<code>state</code> <code>read</code>, <code>none</code> or <code>invalid</code> with a <code>reason</code>), <code>asked</code> and <code>others</code>, where <code>value</code> is <code>{"set_by","set_at"}</code> or <code>null</code>.</li>
+      <li><code>set &lt;NAME&gt;</code> sets or replaces a value. It reads the value from <code>--from-file</code>, or from stdin; on a terminal it asks for it and does not show what is typed. The value never goes on the command line, where shell history keeps it, and sc never prints it. One newline at the end is dropped. The Kitchen refuses what the page refuses, in the same words: a name that is no shell variable or one of the Kitchen's own, a value over 64 KiB, a line shorter than 8 characters.</li>
+      <li><code>unset &lt;NAME&gt;</code> removes a value and says whether there was one. It asks first; without a terminal it needs <code>--yes</code>.</li>
+    </ul>
+    <pre><code>op read op://vault/api/key | sc kitchen secret set API_KEY --repo moyn-dev/widgets
+sc kitchen secret list
+sc kitchen secret unset API_KEY --yes</code></pre>
     <!-- Slice 7 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-cleanup">Cleanup</h4>
