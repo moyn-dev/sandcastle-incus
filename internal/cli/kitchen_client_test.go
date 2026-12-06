@@ -222,6 +222,14 @@ func TestKitchenDownloadStreamsToTheNamedFileOrTheKitchensName(t *testing.T) {
 	if len(kitchen.signIns) != 1 {
 		t.Fatalf("the 428 was renewed %d times, want once", len(kitchen.signIns))
 	}
+	if _, err := run.client().download(context.Background(), "/api/cli/archives/3/download", ""); err == nil || !strings.Contains(err.Error(), "exists already") {
+		t.Fatalf("a second download to the Kitchen's name replaced the file: %v", err)
+	}
+	for header, want := range map[string]string{`attachment; filename=".bashrc"`: "", `attachment; filename="../.."`: "", `attachment; filename="a/b.tar.zst"`: "b.tar.zst", "": ""} {
+		if got := attachmentName(header); got != want {
+			t.Errorf("attachmentName(%q) = %q, want %q", header, got, want)
+		}
+	}
 }
 
 func TestKitchenDownloadLeavesNoFileWhenTheKitchenRefuses(t *testing.T) {
@@ -327,5 +335,33 @@ func TestKitchenHelpIsUnchangedWhileSignOutIsItsOnlyBuiltCommand(t *testing.T) {
 		if strings.Contains(help, "\n  box ") {
 			t.Fatalf("sc --help lists box, which has no built command:\n%s", help)
 		}
+	}
+}
+
+func TestKitchenDownloadFollowsNoRedirectWithTheToken(t *testing.T) {
+	var elsewhere []string
+	kitchen := newFakeKitchen(t)
+	inner := kitchen.server.Config.Handler
+	kitchen.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/cli/archives/3/download":
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+		case "/elsewhere":
+			elsewhere = append(elsewhere, r.Header.Get("Authorization"))
+		default:
+			inner.ServeHTTP(w, r)
+		}
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+	dir := t.TempDir()
+
+	_, err := run.client().download(context.Background(), "/api/cli/archives/3/download", filepath.Join(dir, "mine.tar.zst"))
+
+	if err == nil || !strings.Contains(err.Error(), "302") || len(elsewhere) != 0 {
+		t.Fatalf("err = %v, requests that followed the redirect: %v", err, elsewhere)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Fatalf("a redirect left %v", left)
 	}
 }

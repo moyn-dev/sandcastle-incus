@@ -503,7 +503,8 @@ func (c kitchenClient) followWith(ctx context.Context, token string, followed ki
 // download streams the Kitchen's answer to GET path into file, without
 // holding it in memory, and returns the path it wrote. With an empty file it
 // takes the name the Kitchen gives in Content-Disposition, in the current
-// directory. It writes beside the file and renames, so a download that fails
+// directory, and refuses to replace a file that is there. A named file is
+// replaced. It writes beside the file and renames, so a download that fails
 // leaves no half file under the name. It signs in and renews as call does.
 func (c kitchenClient) download(ctx context.Context, path, file string) (string, error) {
 	var written string
@@ -516,8 +517,9 @@ func (c kitchenClient) download(ctx context.Context, path, file string) (string,
 		client := c.http
 		if client == nil {
 			// No overall timeout: an archive takes as long as it takes, and
-			// ctx still ends it.
-			client = &http.Client{}
+			// ctx still ends it. No redirect is followed: the request
+			// carries the Kitchen token.
+			client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		}
 		response, err := client.Do(request)
 		if err != nil {
@@ -528,10 +530,17 @@ func (c kitchenClient) download(ctx context.Context, path, file string) (string,
 			data, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 			return response.StatusCode, kitchenErrorOf(response, data)
 		}
+		if response.StatusCode >= 300 {
+			return response.StatusCode, fmt.Errorf("the Kitchen answered %s to %s, not the file", response.Status, path)
+		}
 		target := file
 		if target == "" {
 			if target = attachmentName(response.Header.Get("Content-Disposition")); target == "" {
 				return response.StatusCode, fmt.Errorf("the Kitchen named no file for %s; name one with -o", path)
+			}
+			// The Kitchen chose this name, so it replaces nothing.
+			if _, err := os.Lstat(target); err == nil {
+				return response.StatusCode, fmt.Errorf("%s exists already; name another file with -o", target)
 			}
 		}
 		partial, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".*.part")
@@ -556,14 +565,15 @@ func (c kitchenClient) download(ctx context.Context, path, file string) (string,
 }
 
 // attachmentName is the file name of a Content-Disposition header, without
-// any directory a careless or hostile answer put in front of it.
+// any directory a careless or hostile answer put in front of it. A name that
+// starts with a dot is no name: a download writes no hidden file.
 func attachmentName(header string) string {
 	_, params, err := mime.ParseMediaType(header)
 	if err != nil {
 		return ""
 	}
 	name := filepath.Base(strings.ReplaceAll(params["filename"], "\\", "/"))
-	if name == "." || name == ".." || name == "/" {
+	if name == "/" || strings.HasPrefix(name, ".") {
 		return ""
 	}
 	return name

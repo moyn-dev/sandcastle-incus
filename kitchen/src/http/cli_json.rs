@@ -60,21 +60,20 @@ pub fn needs_github(request: &Request) -> Option<Response> {
     request.path().starts_with(PREFIX).then(github_token_needed)
 }
 
-/// A `403` or `404` the framework rendered for an `/api/cli` route (a finder's `abort`), in the
-/// shape above. Anything else stays as it is.
+/// A plain `404` or `403` the framework rendered for an `/api/cli` route (a finder's `abort`), in
+/// the shape above. An error with words of its own stays as the framework rendered it, which
+/// leaves out what the error was wrapped in; `sc` reads its `message`.
 pub fn shaped(response: Response, failed: &laravel::Error, request: &Request) -> Response {
     if !request.path().starts_with(PREFIX) {
         return response;
     }
-    let said = failed.to_string();
-    match response.status() {
-        StatusCode::NOT_FOUND if said == "Not Found" => {
+    match (response.status(), failed.to_string().as_str()) {
+        (StatusCode::NOT_FOUND, "Not Found") => {
             error(StatusCode::NOT_FOUND, "There is no such thing, or you may not see it.")
         }
-        StatusCode::FORBIDDEN if said == "Forbidden" => {
+        (StatusCode::FORBIDDEN, "Forbidden") => {
             error(StatusCode::FORBIDDEN, "You see this, and you may not do that to it.")
         }
-        status @ (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => error(status, &said),
         _ => response,
     }
 }

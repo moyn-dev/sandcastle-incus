@@ -340,6 +340,10 @@ pub async fn launch(user: &User, token: &CliToken, target: LaunchTarget) -> lara
             if let Err(error) = keep(&read_key(token), &grant.for_reads()).await {
                 tracing::warn!(token = token.id, %error, "the access-only copy of a CLI grant was not kept");
             }
+            // A sign-out while the Box was being started found no copy to remove.
+            if CliToken::find(token.id).await?.is_none() {
+                forget(&read_key(token)).await?;
+            }
             job
         }
         Ok(Started::Busy(job)) => {
