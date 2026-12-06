@@ -4009,7 +4009,8 @@ repository's page are written and linked, token shapes, private addresses and
 the Kitchen's own secrets never leave the Kitchen, a failed attempt is
 recorded and tried again, the last one gives up and the archive says so, a cut
 model answer and a refused page are failures, a Box without a session needs no
-model, and without the settings no job is queued and no page shows a trace) and
+model, two Boxes of one name deleted on one day get a page each and a page tried
+again keeps its slug, and without the settings no job is queued and no page shows a trace) and
 `go test ./internal/incusx ./internal/cli -run 'KitchenEnvironmentCarriesTheBrainSummaries|KitchenDeployTakesTheBrainSummaries|KitchenDeployWithoutBrainSettings'`.
 
 ```bash
@@ -4024,6 +4025,7 @@ sc-adm kitchen deploy <Phase 18's flags> --brain-url "$M" --brain-token-file bra
 | **29b** status keeps the secrets | after the deploy above, `sc-adm kitchen status` and `sc-adm kitchen status --output json` contain neither `e2e-brain-token` nor `e2e-model-key`. `/etc/kitchen/env` has `KITCHEN_BRAIN_URL="$M"` and `KITCHEN_SUMMARY_MODEL="claude-sonnet-5-5"`; `journalctl -u kitchen-web -u kitchen-queue` contains neither secret |
 | **29c** a deleted Box gets a page | launch a Box for issue 7 again (19c), write a session into it as in 25a with a prompt that holds `ghp_e2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2Ee2eE2E` and `10.11.12.13`, and delete it (25d). Within a minute `curl -sS $M/_mock/model` lists one call with model `claude-sonnet-5-5` whose last user message holds `e2e archive prompt`, and `[secret]` and `[private address]` in place of the token and the address. `curl -sS $M/_mock/pages` lists `boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>` with `source_id` `sessions`, its content holds `## Result`, `record: "box-run"` and a link to `$K/archives/<a>`, and then `repos/<org>/kitchen`, whose table links `[[boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>]]`. Neither the model call nor a page holds the token or the address |
 | **29d** the archive links to the page | `page $K/archives/<a>` has `"brain":{"state":"written",…,"slug":"boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>"` and `"url":"$M/_mock/pages?slug=boxes/…"` |
+| **29f** a second Box of the name on the same day gets its own page | on the same UTC day as 29c, with the right token deployed, launch a Box for issue 7 again and delete it. `curl -sS $M/_mock/pages` lists `boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>-2` beside 29c's page, whose content still links to 29c's archive. `repos/<org>/kitchen` links each of the two once, and `page $K/archives/<new a>` has `"slug":"boxes/<org>/kitchen/e2e-kitchen-kitchen-7-<UTC day>-2"` |
 | **29e** a failure is retried and given up (slow, about 12 minutes) | redeploy with a brain token file that holds `wrong-token`, launch and delete the Box again. `page $K/archives/<new a>` soon shows `"brain":{"state":"pending"`, `"tries":1` and an `"error"` with `HTTP 401`, and no `"url"`. About a minute later `"tries":2`, about ten minutes after that `"state":"failed"` with `"tries":3`. `curl -sS "$M/_mock/requests?kind=brain"` shows three `initialize` calls answered `401`, and the error, the page and the journal never contain `wrong-token`. Redeploy with the right token afterwards |
 
 ## Phase 30 — Kitchen: its own GitHub App (#277) ⚠️ not yet run

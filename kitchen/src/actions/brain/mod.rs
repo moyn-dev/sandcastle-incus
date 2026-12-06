@@ -228,7 +228,7 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
     let written = match given_values(&summary).await {
         Ok(values) => {
             settings.given = values;
-            write(&settings, &summary).await
+            write(&settings, &mut summary).await
         }
         Err(error) => Err(error),
     };
@@ -236,7 +236,6 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
         Ok(slug) => {
             update!(summary {
                 state: SummaryState::Written,
-                slug: Some(slug.clone()),
                 error: None::<String>,
                 tries: number,
             })
@@ -324,9 +323,37 @@ pub async fn give_up(summary: &Summary) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Writes the Box's page and answers its slug. The same archive gives the same slug, so a second
-/// attempt replaces what a first one may have written.
-async fn write(settings: &Settings, summary: &Summary) -> laravel::Result<String> {
+/// The slug of the summary's page, decided at its first attempt and kept from then on, so a later
+/// attempt replaces what an earlier one may have written. A Box's name is used again, so the
+/// first summary of a name and day takes `page::run_slug` and each later one the next free of
+/// `-2`, `-3`. The table's unique index refuses a slug two summaries would take at once: that
+/// attempt fails, and the next one finds the slug taken.
+async fn slug_of(summary: &mut Summary) -> laravel::Result<String> {
+    if let Some(slug) = &summary.slug {
+        return Ok(slug.clone());
+    }
+    let first = page::run_slug(summary);
+    let mut slug = first.clone();
+    let mut nth = 1;
+    while Summary::query()
+        .filter(Summary::slug.eq(slug.as_str()))
+        .exists()
+        .await?
+    {
+        nth += 1;
+        slug = format!("{first}-{nth}");
+    }
+    update!(summary {
+        slug: Some(slug.clone())
+    })
+    .await?;
+
+    Ok(slug)
+}
+
+/// Writes the Box's page and answers its slug.
+async fn write(settings: &Settings, summary: &mut Summary) -> laravel::Result<String> {
+    let slug = slug_of(summary).await?;
     let archive = Archive::find(summary.archive_id)
         .await?
         .ok_or_else(|| laravel::Error::msg("the archive is gone"))?;
@@ -356,7 +383,7 @@ async fn write(settings: &Settings, summary: &Summary) -> laravel::Result<String
         let prompt = page::prompt(summary, &page::digest(worked, page::DIGEST_LIMIT))?;
         settings.scrub(&model::ask(settings, &prompt).await?)
     };
-    let (slug, content) = page::page(summary, &archive, &body)?;
+    let content = page::page(summary, &archive, &body)?;
     mcp::put_page(settings, &slug, &content).await?;
 
     Ok(slug)

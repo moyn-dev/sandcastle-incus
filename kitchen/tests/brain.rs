@@ -1223,3 +1223,148 @@ async fn a_page_whose_job_was_never_pushed_is_queued_again_by_the_next_attempt(
 
     Ok(())
 }
+
+const BOX_PAGE: &str = "boxes/moyn-dev/kitchen/bob-kitchen-7-2026-12-06";
+
+/// Bob launches a Box of the same name again and deletes it at `at`. Answers its archive.
+async fn delete_box_at(app: &Application, at: &str) -> laravel::Result<Archive> {
+    app.travel_to(at.parse::<laravel::time::Timestamp>()?);
+    let _processes = sc();
+    let bob = bob(app).await?;
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    Ok(Archive::query()
+        .order_by(Archive::id.desc())
+        .first()
+        .await?
+        .expect("an archive"))
+}
+
+async fn summary_of(archive: &Archive) -> laravel::Result<Summary> {
+    Ok(Summary::first_where(Summary::archive_id.eq(archive.id))
+        .await?
+        .expect("the archive's summary"))
+}
+
+#[laravel::test(app = brain_app)]
+async fn two_boxes_of_one_name_deleted_on_one_day_get_a_page_each(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let http = client::fake()
+        .with("http://model.test/v1/messages", model())
+        .with("http://brain.test/mcp", |request: &Request| brain(request, written()))
+        .prevent_stray_requests();
+    let second_page = format!("{BOX_PAGE}-2");
+
+    let first = delete_box_at(&app, "2026-12-06T14:36:00Z").await?;
+    let second = delete_box_at(&app, "2026-12-06T16:44:00Z").await?;
+
+    assert_ne!(first.id, second.id);
+    let summaries = (summary_of(&first).await?, summary_of(&second).await?);
+    assert_eq!(
+        (summaries.0.state, summaries.0.slug.as_deref()),
+        (SummaryState::Written, Some(BOX_PAGE)),
+        "the first delete of a name on a day keeps the slug it always had"
+    );
+    assert_eq!(
+        (summaries.1.state, summaries.1.slug.as_deref()),
+        (SummaryState::Written, Some(second_page.as_str()))
+    );
+
+    let pages = puts(&http);
+    let slugs: Vec<&str> = pages.iter().filter_map(|page| page["slug"].as_str()).collect();
+    assert_eq!(
+        slugs,
+        [
+            BOX_PAGE,
+            "repos/moyn-dev/kitchen",
+            second_page.as_str(),
+            "repos/moyn-dev/kitchen"
+        ],
+        "each Box's page, each followed by the repository's"
+    );
+    for (page, archive) in [(&pages[0], &first), (&pages[2], &second)] {
+        let content = page["content"].as_str().unwrap_or_default();
+        assert!(
+            content.contains(&format!("https://kitchen.example.dev/archives/{})", archive.id)),
+            "{content}"
+        );
+    }
+    let index = pages[3]["content"].as_str().unwrap_or_default();
+    for slug in [BOX_PAGE, second_page.as_str()] {
+        assert_eq!(index.matches(&format!("[[{slug}]]")).count(), 1, "{slug} in {index}");
+    }
+    assert!(index.contains("runs: 2"), "{index}");
+
+    for (archive, slug) in [(&first, BOX_PAGE), (&second, second_page.as_str())] {
+        archive_page(&app, archive)
+            .await
+            .assert_inertia()
+            .equals("brain.state", "written")
+            .equals("brain.slug", slug)
+            .etc();
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = brain_app)]
+async fn a_page_tried_again_keeps_the_slug_of_its_first_attempt(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let working = || {
+        client::fake()
+            .with("http://model.test/v1/messages", model())
+            .with("http://brain.test/mcp", |request: &Request| brain(request, written()))
+            .prevent_stray_requests()
+    };
+    let http = working();
+    delete_box_at(&app, "2026-12-06T14:36:00Z").await?;
+    drop(http);
+
+    // The second Box's first attempt fails at the brain.
+    let jobs = queue::fake().only::<SummarizeArchive>();
+    let second = summary_of(&delete_box_at(&app, "2026-12-06T16:44:00Z").await?).await?;
+    let http = client::fake()
+        .with("http://model.test/v1/messages", model())
+        .with("http://brain.test/mcp", client::response().status(500))
+        .prevent_stray_requests();
+    app.job(SummarizeArchive {
+        summary: second.clone(),
+    })
+    .attempt(1)
+    .await
+    .assert_failed();
+    drop(http);
+
+    // A third Box of the name is deleted and written before the second is tried again.
+    let http = working();
+    let third = summary_of(&delete_box_at(&app, "2026-12-06T16:50:00Z").await?).await?;
+    app.job(SummarizeArchive { summary: third.clone() })
+        .attempt(1)
+        .await
+        .assert_succeeded();
+    app.job(SummarizeArchive {
+        summary: second.clone(),
+    })
+    .attempt(2)
+    .await
+    .assert_succeeded();
+    drop(jobs);
+
+    let slug = async |summary: &Summary| -> laravel::Result<Option<String>> {
+        Ok(Summary::find(summary.id).await?.and_then(|summary| summary.slug))
+    };
+    assert_eq!(slug(&third).await?, Some(format!("{BOX_PAGE}-3")));
+    assert_eq!(slug(&second).await?, Some(format!("{BOX_PAGE}-2")));
+    let slugs: Vec<Value> = puts(&http).into_iter().map(|page| page["slug"].clone()).collect();
+    assert_eq!(
+        slugs,
+        [
+            json!(format!("{BOX_PAGE}-3")),
+            json!("repos/moyn-dev/kitchen"),
+            json!(format!("{BOX_PAGE}-2")),
+            json!("repos/moyn-dev/kitchen")
+        ]
+    );
+
+    Ok(())
+}

@@ -8738,3 +8738,33 @@ Slice 0 of #302 exists so that nine slices can be built in parallel. The issue s
 **Docs: one subsection per slice, kept apart.** Git reports a conflict when two branches change adjacent lines. Each slice's subsection in `docs/usage.html`, `docs/e2e-sc2.md` and `reference/kitchen.md` is separated from the next by lines no slice changes, and the shared introductions are worded to stay true as slices land. The step ids of Phase 33 (`cli-list-*` and so on) are fixed now, so no slice edits the two index tables.
 
 **After an independent review of slice 0 (#302).** Fixed: a sign-out that lands while a launch starts its Box found no copy to remove, so the launch now checks that the CLI token still exists after it stores the copy and removes the copy when it does not. `cli_json::shaped` rewrites only the framework's plain `404` and `403`; an error with words of its own stays as the framework rendered it, because `Error::to_string` includes context the framework hides. `download` follows no redirect (the request carries the Kitchen token), refuses to replace a file when the Kitchen chose the name, and takes no name that starts with a dot. Left as they are, and known: (1) the put-back of a grant after a refused or busy launch can still land after a sign-out or overwrite a renewal's newer grant; that race is older than this slice and sits in `cli::launch`. (2) A read during the moment a launch holds the grant can answer `428`, which costs one needless browser trip. (3) `GET /cli/jobs/{job}` for someone else's job reads the grant from the `database` cache store, and that store deletes a row it finds expired, so one poll per expired entry writes a table. A starter's poll still touches no cache.
+## 2026-12-06: each deleted Box has a brain page of its own
+
+**The defect.** On a real install two Boxes named `thieso2-sandcastle-incus` were deleted on one day, at 14:36
+and 16:44 UTC. The slug of a Box's page was computed from owner, repository, Box name and the day of the
+delete, at every attempt, and a Box's name is used again when the same person launches the same target
+again. Both summaries got `boxes/moyn-dev/sandcastle-incus/thieso2-sandcastle-incus-2026-12-06`, the second
+`put_page` replaced the first page, and the repository's page listed the one link twice.
+
+**The decision.** The slug is decided once, at a summary's first attempt (`brain::slug_of`), and stored in
+`summaries.slug` before anything is sent. The first summary of a name and day takes the slug it always had.
+A later one takes the first free of `-2`, `-3`, found by asking the `summaries` table whether a slug is
+taken. The brain is never asked. Every later attempt reads the stored slug. A migration puts a unique index
+on `summaries.slug`, so two attempts cannot both store one slug: the second write fails, the attempt fails
+like any other, and its next try finds the slug taken.
+
+**Where it is decided.** At the first attempt, not when the row is made in the delete's transaction. One
+place then also serves the summaries that were pending without a slug when this was deployed.
+
+**Rows that already share a slug.** The index cannot be built over them, so the migration keeps the slug on
+the summary written last, which is the page the brain holds, and marks each earlier one given up, without a
+slug, with an error that says a Box of the same name replaced its page. That is what happened to it. No page
+in the brain is written, moved or removed. The repository's page still lists the old link twice until the
+next delete in that repository writes it again.
+
+**Alternatives.** The archive's id in every slug has no collision by construction, but changes the slug of
+every page, and this repository's rule is additive change. The time of the delete as the suffix needs no
+table, and two deletes in one minute or second collide again. Deciding the suffix without the index leaves
+two attempts free to read the same answer. Catching the unique violation and taking the next slug in the
+same attempt saves one of the three tries in a race nobody has seen; it was left out because no test here
+can make that race happen.

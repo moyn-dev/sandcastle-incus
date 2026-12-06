@@ -205,6 +205,8 @@ fn slug_part(text: &str) -> String {
     }
 }
 
+/// The slug of the first page of a Box's name on the day of its delete. `brain::slug_of` decides
+/// the slug a summary gets.
 pub fn run_slug(summary: &Summary) -> String {
     format!(
         "boxes/{}/{}/{}-{}",
@@ -223,9 +225,8 @@ fn quoted(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_default()
 }
 
-/// The slug and the whole page. The same inputs give the same page, so writing it again
-/// replaces it.
-pub fn page(summary: &Summary, archive: &Archive, body: &str) -> laravel::Result<(String, String)> {
+/// The whole page. The same inputs give the same page.
+pub fn page(summary: &Summary, archive: &Archive, body: &str) -> laravel::Result<String> {
     let target = target_props(&summary.target()?);
     let label = target["label"].as_str().unwrap_or_default();
     let url = target["github_url"].as_str().unwrap_or_default();
@@ -266,7 +267,7 @@ pub fn page(summary: &Summary, archive: &Archive, body: &str) -> laravel::Result
         body.trim()
     );
 
-    Ok((run_slug(summary), content))
+    Ok(content)
 }
 
 /// A repository's page: every written run of its Boxes, newest first.
