@@ -60,5 +60,21 @@ prints `` `sc box list` is not built yet (issue #302) `` and exits 1.
 
 ## Status, sign-in and the GitHub App
 
-`sc kitchen status, sign-in, github-app`. Not built yet.
+```bash
+sc kitchen status --json      # {"login","kitchen_admin","github":"ready"|"needed","version","org"}
+sc kitchen sign-in            # sign in, or renew GitHub access; a no-op when access is at hand
+sc kitchen github-app --json  # Kitchen admins: the GitHub App page's props plus "setup_url"
+```
+
+- Run `sc kitchen status --json` first to learn who sc acts as. It asks
+  GitHub nothing and never opens a browser for a renewal. `"github":"needed"`
+  means the next command that reads someone else's Box asks for a browser
+  approval; `sc kitchen sign-in` does that approval up front.
+- `sc kitchen sign-in` with a working token and GitHub access prints
+  `Already signed in to the Kitchen as <login>.` and does nothing. To act as
+  someone else, run `sc kitchen sign-out` first.
+- `sc kitchen github-app` is for Kitchen admins; anyone else gets exit 1 and
+  `the GitHub App status is for Kitchen admins, and you are not one`. Read
+  `missing` for what an admin has to fix. Setting up a new App needs a
+  browser: hand the person `setup_url`.
 

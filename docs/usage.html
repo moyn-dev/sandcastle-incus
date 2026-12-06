@@ -396,7 +396,14 @@ required = true</code></pre>
     <!-- Slice 8 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-status">Status, sign-in and the GitHub App</h4>
-    <p><code>sc kitchen status</code>, <code>sc kitchen sign-in</code>, <code>sc kitchen github-app</code>. Not built yet.</p>
+    <pre><span class="cmd">sc kitchen status</span> [<span class="flag">--json</span>]
+<span class="cmd">sc kitchen sign-in</span> [<span class="flag">--json</span>]
+<span class="cmd">sc kitchen github-app</span> [<span class="flag">--json</span>]</pre>
+    <ul>
+      <li><code>sc kitchen status</code> shows the Kitchen's address, who sc is signed in as, whether the Kitchen holds GitHub access for sc (<code>ready</code> or <code>needed</code>), whether you are a Kitchen admin, and the Kitchen's organization and version. It asks GitHub nothing and takes no grant, so it never opens the browser for a renewal. With no Kitchen token it signs in first. <code>--json</code> prints the Kitchen's answer to <code>GET /api/cli/me</code>: <code>{"login","kitchen_admin","github","version","org"}</code>.</li>
+      <li><code>sc kitchen sign-in</code> signs in through the browser when sc holds no Kitchen token, or one the Kitchen no longer accepts. With a token whose GitHub access is gone, the browser renews the access for the same token. With a token whose access is at hand it does nothing and says <code>Already signed in to the Kitchen as &lt;login&gt;.</code> To sign in as someone else, run <code>sc kitchen sign-out</code> first. It prints what <code>sc kitchen status</code> prints.</li>
+      <li><code>sc kitchen github-app</code> shows a Kitchen admin what the GitHub App page (<code>/admin/github-app</code>) shows: the App, which client signs people in, where the App is installed, which permissions an installation has not granted, and what is missing. A repository you cannot read on GitHub is counted and not named, as on the page. It ends with the browser link that sets up a new App (<code>/setup/github-app?replace=true</code>), because the setup is GitHub's manifest flow and needs a browser. A person who is no Kitchen admin gets <code>the GitHub App status is for Kitchen admins, and you are not one</code> and exit code 1. <code>--json</code> prints the page's props and <code>setup_url</code>.</li>
+    </ul>
     <!-- Slice 9 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
   </div>
