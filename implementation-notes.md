@@ -8768,3 +8768,21 @@ table, and two deletes in one minute or second collide again. Deciding the suffi
 two attempts free to read the same answer. Catching the unique violation and taking the next slug in the
 same attempt saves one of the three tries in a race nobody has seen; it was left out because no test here
 can make that race happen.
+
+## 2026-12-06: Box list, show and log for `sc` (#302, slice 1)
+
+**The page and the API share one function, not only one row type.** The issue asks for `listed` to move into `actions::box_list` as a typed `BoxRow`. The deleted view's token rule (ask for a token only when an archive of someone else exists) was inline in the page's handler, so it moved too, as `actions::box_list::deleted`. The archive summary stays `http::handlers::archives::summary` (slice 5's file), so the assembly of a whole view is `http::handlers::box_list::listing`, which `box_list::index` and `cli_boxes::index` both call. `tests/cli_boxes.rs` compares the API's `boxes` with the page's `boxes` prop for the same person. Alternative: two assemblies over the same finders, which could drift in which rows they add.
+
+**`issue_state` is typed as `IssueState`.** The page rendered `json!(issue.state)` or `json!(record.target_state)`: two enums that serialize to the same three words. The typed row maps a stored `TargetState` to `IssueState`, so the JSON is unchanged (`tests/box_list.rs` passes unchanged).
+
+**`sc box list` without a flag is the Box list's `mine` view, not the home page.** The inventory names the home page ("own Boxes and deleted Boxes") for `sc box list`. The home page's deleted list asks no GitHub and drops what it cannot check, while the Box list's deleted view answers `428` when an archive of someone else exists. Mixing the two would give `GET /cli/boxes?view=mine` the home page's archives and the parity row two different pages to match. So `mine` has no archives, as on `/boxes`, and `--deleted` is the place for them.
+
+**`pairing` is always in the answer of `GET /cli/boxes/{box}`, `null` when the person does not reach the Box.** The contract says "present only for a person who reaches the Box" and types it `{…}|null`. A key that is sometimes missing and sometimes `null` makes two shapes for a client to read, so it is always there. It is built from `pairing::kept_asked` for that person, so a launcher never sees a writer's link nor the other way round.
+
+**`launch_job` is the newest launch job of the Box, by the query `box_logs::show` uses.** It is `actions::box_list::launch_job`. `box_logs::show` keeps its own copy of the query because the handoff gives no slice that file; it can call the action in a later change.
+
+**`sc box log` without `--follow` prints the log on stdout and exits 0 however the launch ended.** It is a read: it pages through `GET /cli/jobs/{job}?after=` until an answer brings no line, prints the lines by phase, and ends with a line saying how the launch ended. With `--follow` it uses the shared `follow`, which prints to stderr, prints the job as it ended, and exits 1 for a failed launch, as every command that follows a job does.
+
+**`sc box show` prints the web terminal's URL for a person who reaches the Box.** Open question 2 of the issue defaults to that. It is `<kitchen>/boxes/<box>/terminal`, made in Go from the Kitchen's URL; the API carries no URL of its own for it.
+
+**Tests ran in a build directory of this worktree's own.** All worktrees share `kitchen/.cargo/config.toml`'s `build-dir`, and cargo names a path package's artifacts without its path, so a test run here used the library another worktree had just built (the endpoints answered `501` with this slice's code in place). The runs that count set `CARGO_BUILD_BUILD_DIR` to a directory of this slice for the invocation only; the config file is unchanged.

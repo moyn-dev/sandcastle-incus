@@ -4135,7 +4135,17 @@ PASS criteria, and edits nothing else in this file.
 
 Runner steps `cli-list-*` in `scripts/kitchen-e2e/steps/64-cli-box-list.sh` (slice 1).
 
-Not built yet.
+Feature coverage without an install: `cargo test --test cli_boxes`, the
+`GET /cli/boxes` and `GET /cli/boxes/{box}` rows of `cargo test --test
+cli_parity`, `cargo test --test box_list` (the page, unchanged), and
+`go test ./internal/cli -run 'BoxList|BoxShow|BoxLog'`.
+
+| Step | Run | PASS |
+|---|---|---|
+| `cli-list-a` | As alice: `sc box list --json`, then `sc box list`. | Both exit 0. `$MOCK_BOX` is in `.boxes` once, with `mine` and `reach` true. alice's `/boxes` page lists it too. The text list names it. |
+| `cli-list-b` | As alice: `sc box show $MOCK_BOX --json`, then `sc box log $MOCK_BOX`. | `.launch_job` is the job that `/boxes/$MOCK_BOX/log` redirects to. The log exits 0, shows `== 5. pairing`, ends with `The launch of Box $MOCK_BOX is done.`, and holds no `token=`. |
+| `cli-list-c` | As bob, who reads `acme/widgets`: `sc box list --others --json`, then `sc box show $MOCK_BOX --json`. | `$MOCK_BOX` is in bob's list with `mine` and `reach` false, and on bob's `/boxes?view=others` page. `sc box show` gives `{"reach":false,"pairing":null}`, and the pairing page answers bob `404`: no way into the Box either way. |
+| `cli-list-d` | As alice: `sc box list --deleted --json`. | The archive ids are the ones alice's `/boxes?view=deleted` page lists, in the same order. |
 
 ### 33b — Stop, delete and launch (`sc box launch, stop, delete`)
 

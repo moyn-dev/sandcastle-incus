@@ -28,7 +28,22 @@ prints `` `sc box list` is not built yet (issue #302) `` and exits 1.
 
 ## Box list, show and log
 
-`sc box list, show, log`. Not built yet.
+- `sc box list` lists your own Boxes. `--others` lists other people's Boxes
+  in repositories you can read; `--deleted` lists the archives of deleted
+  Boxes, with the id `sc box archive` takes. `--json` gives
+  `{"view","boxes":[row],"archives":[…],"sandcastle_error","github_error"}`.
+  A row has `machine`, `path` (the Sandcastle Path), `target.label`,
+  `title`, `issue_state`, `launcher`, `mine`, `reach`, `state`
+  (`running|stopped|absent|unknown`), `work` (`clean|not_pushed|null`),
+  `job` and `herdr_link`.
+- `sc box show <box>` is one row plus `launch_job` (an id or null) and
+  `pairing` (`{"pairing_url","app_link","minutes_left"}` or null). `pairing`
+  holds only links you asked for with `sc box pair`, and only when `reach` is
+  true. The text form also prints the web terminal URL when `reach` is true.
+- `sc box log <box>` prints the newest launch's log by phase on stdout and
+  exits 0 however the launch ended; the last line says how. `--follow`
+  streams it to stderr until the launch ends and exits 1 if it failed.
+- A Box you may not see answers `404`, the same as no Box.
 
 ## Stop, delete and launch
 
