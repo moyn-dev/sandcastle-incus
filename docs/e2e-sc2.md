@@ -3561,6 +3561,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 30 | the Kitchen's own GitHub App | #277 | `app-a`, `app-c`, `app-e`, `app-f`, `app-h`, `app-j` | no (the mock creates the App) |
 | 31 | the Box list carries the terminal, stop, delete and archives | #261 with #262, #265 | none of its own; `delete-e` reads the Deleted view | no |
 | 32 | what the slices share after integration | #252 | none; the Kitchen's feature tests | no |
+| 33 | `sc` commands for the web pages | #302 | `cli-list-*`, `cli-pair-*`, `cli-sess-*`, `cli-arch-*`, `cli-job-*`, `cli-secret-*`, `cli-status-*`, `cli-cleanup-*`, `cli-life-*`, each present once its slice is merged | no |
 
 ---
 
@@ -4089,6 +4090,99 @@ Continues Phases 20 to 30 on the same Kitchen. **PASS:** every row.
 | **32f** a later pairing link is on the Box's hostname | on a Box whose hostname answers (Phase 27), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`. With `systemctl --user stop kitchen-router` on the Box the next link is `http://<private IP>:3773/pair#token=…` |
 | **32g** Cleanup's delete keeps a Box it cannot read | stop a clean Box as in Phase 26 and let its wait pass. Before the run that deletes it, make its T3 port answer something that is not T3 at boot (`sc connect -q $P/$B -- 'systemctl --user disable --now t3 2>/dev/null; printf "[Unit]\n[Service]\nExecStart=python3 -m http.server 3773\n[Install]\nWantedBy=default.target\n" > ~/.config/systemd/user/not-t3.service; systemctl --user enable not-t3'`, then `sc stop`). The run has `"what":"delete started"`; the delete job ends `failed` with `The Box's activity could not be read, so Cleanup did not delete it`, its log has `its activity could not be read:`, `sc ls` shows `$B` `stopped`, and no archive was made |
 
+## Phase 33 — Kitchen: `sc` commands for the web pages (#302) ⚠️ not yet run
+
+Run after Phase 28, on the same Kitchen against `kitchen-mock`, with the same
+`K`. alice is an admin of `acme/widgets`; bob reads it and does not write to
+it. Each sub-phase runs its commands on the client as alice and checks the
+result in the Kitchen's page or database. It also runs one refusal as bob and
+checks that the page refuses bob the same way.
+
+The commands need no Tenant Access. They find the Kitchen as `sc connect
+<target>` does, sign in on first use, and renew the GitHub grant when the
+Kitchen answers `428`.
+
+Feature coverage without an install:
+`go test ./internal/cli -run 'Kitchen|Box'` and `mise run kitchen:test`
+(`tests/cli_parity.rs`, `tests/cli_grant.rs`, `tests/cli_*.rs`).
+
+**33-0, the foundation (slice 0), PASS without an install:**
+
+- `cargo test --test cli_parity`: every route of the API contract answers
+  `401` without a CLI token; a route that is built has rows in the parity
+  table; the page and the endpoint allow and refuse the same seven people; no
+  `cli_*` handler decides who may see a record.
+- `cargo test --test cli_grant`: a read leaves the grant for the next launch;
+  a launch leaves an access-only copy, encrypted and without a refresh token;
+  the copy ends with the grant's hour, with `sc kitchen sign-out`, and when a
+  renewal brings a new grant.
+- `go test ./internal/cli -run 'ConnectTarget|KitchenSignOut'` passes with
+  `connect_target_test.go` unchanged: `sc connect <target>` and
+  `sc kitchen sign-out` behave as in Phase 28.
+- `sc box --help` and `sc kitchen --help` list no command that is not built,
+  and a command that is not built exits 1 with `is not built yet (issue #302)`.
+
+The runner's helpers are in `scripts/kitchen-e2e/steps/63-cli-setup.sh`
+(`cli_setup`, `cli_start`, `cli_approve`, `cli_wait`, `cli_sc`, `cli_as`),
+which registers no step. Phase 28's steps use them.
+
+Each sub-phase below belongs to one slice. The slice replaces the line "Not built yet." with its steps and
+PASS criteria, and edits nothing else in this file.
+
+### 33a — Box list, show and log (`sc box list, show, log`)
+
+Runner steps `cli-list-*` in `scripts/kitchen-e2e/steps/64-cli-box-list.sh` (slice 1).
+
+Not built yet.
+
+### 33b — Stop, delete and launch (`sc box launch, stop, delete`)
+
+Runner steps `cli-life-*` in `scripts/kitchen-e2e/steps/68-cli-box-lifecycle.sh` (slice 2).
+
+Not built yet.
+
+### 33c — Pairing (`sc box pair`)
+
+Runner steps `cli-pair-*` in `scripts/kitchen-e2e/steps/64-cli-box-pair.sh` (slice 3).
+
+Not built yet.
+
+### 33d — Live sessions (`sc box session list, show`)
+
+Runner steps `cli-sess-*` in `scripts/kitchen-e2e/steps/65-cli-box-sessions.sh` (slice 4).
+
+Not built yet.
+
+### 33e — Archives (`sc box archive show, session, download`)
+
+Runner steps `cli-arch-*` in `scripts/kitchen-e2e/steps/65-cli-archives.sh` (slice 5).
+
+Not built yet.
+
+### 33f — Jobs (`sc kitchen job list, show`)
+
+Runner steps `cli-job-*` in `scripts/kitchen-e2e/steps/66-cli-jobs.sh` (slice 6).
+
+Not built yet.
+
+### 33g — Repository secrets (`sc kitchen secret list, set, unset`)
+
+Runner steps `cli-secret-*` in `scripts/kitchen-e2e/steps/66-cli-secrets.sh` (slice 7).
+
+Not built yet.
+
+### 33h — Cleanup (`sc kitchen cleanup show, set-mode, run`)
+
+Runner steps `cli-cleanup-*` in `scripts/kitchen-e2e/steps/67-cli-cleanup.sh` (slice 8).
+
+Not built yet.
+
+### 33i — Status, sign-in and the GitHub App (`sc kitchen status, sign-in, github-app`)
+
+Runner steps `cli-status-*` in `scripts/kitchen-e2e/steps/66-cli-status.sh` (slice 9).
+
+Not built yet.
+
 ---
 
 ## The Kitchen's runner: `scripts/kitchen-e2e.sh`
@@ -4135,6 +4229,7 @@ A step's id names the phase it runs:
 | `cleanup-*` | Cleanup of idle Boxes |
 | `mock-*` | the same launch to its end against `kitchen-mock`: GitHub's web flow, `git push`, token renewal, pull request and repository Boxes, the brain summary |
 | `ct-*` | `sc connect <target>` |
+| `cli-*` | Phase 33, the `sc box` and `sc kitchen` commands: one step file per slice, `64-cli-*.sh` to `68-cli-*.sh`, each present once its slice is merged |
 | `app-*` | the Kitchen's own GitHub App |
 
 What the runner cannot run is a `SKIP` with the missing credential: a Machine Tunnel and Public DNS Zone

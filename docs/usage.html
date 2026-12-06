@@ -350,6 +350,57 @@ required = true</code></pre>
     <p><strong>Headless.</strong> With the Kitchen's simulated GitHub, <code>POST /auth/simulate</code> with the field <code>cli_code=&lt;code&gt;</code> approves the CLI sign-in that shows that code, without a browser. sc prints the link and the code on stderr either way; where no browser opens, nothing else changes.</p>
   </div>
 
+  <div class="step" id="kitchen-cli">
+    <h3>Kitchen commands (<code>sc box</code>, <code>sc kitchen</code>) <span class="badge badge-user">user</span></h3>
+    <p>Everything the Kitchen's pages offer has an <code>sc</code> command (issue #302). <code>sc box</code> holds what belongs to one Box, and <code>sc kitchen</code> what belongs to the whole Kitchen. Each command calls an endpoint of the Kitchen under <code>/api/cli</code> that asks the same question as the page, so a person can do from a terminal what they can do in the browser, and no more.</p>
+    <p><strong>Built slice by slice.</strong> <code>sc box --help</code> and <code>sc kitchen --help</code> list the commands that are built. A command whose slice is not merged yet is hidden, prints <code>`sc box list` is not built yet (issue #302)</code> and exits 1. <code>sc connect &lt;target&gt;</code> and <code>sc kitchen sign-out</code> work as before. Each subsection below is written by the slice that builds its commands.</p>
+    <p><strong>What every command does.</strong></p>
+    <ul>
+      <li><code>&lt;box&gt;</code> is a Box name as <code>sc box list</code> prints it, such as <code>alice-widgets-3</code>.</li>
+      <li>It finds the Kitchen as <code>sc connect &lt;target&gt;</code> does, signs in through the browser on first use and again after the Kitchen refuses the token, and renews your GitHub access when the Kitchen asks for it.</li>
+      <li>It needs no Tenant Access. A person who is not a member of the Shared Tenant uses these commands as they use the pages. Only <code>sc connect</code> needs Tenant Access.</li>
+      <li>It honours <code>--json</code> and <code>--output json</code>. A read prints the Kitchen's answer, and a command that follows a job prints the job as it ended. Progress and log lines go to stderr.</li>
+      <li>Your own Boxes and jobs need no GitHub access. What other people launched needs it, because the Kitchen asks GitHub whether you can read the repository.</li>
+    </ul>
+    <p><strong><code>sc stop</code> and <code>sc delete</code> are not these commands.</strong> <code>sc stop &lt;machine&gt;</code> and <code>sc delete &lt;machine&gt;</code> act on the Machine through Incus, with no work check and no archive. <code>sc box stop</code> and <code>sc box delete</code> ask the Kitchen, which checks the Box's work and archives its sessions first.</p>
+    <h4 id="kitchen-cli-box-list">Box list, show and log</h4>
+    <p><code>sc box list [--others | --deleted]</code>, <code>sc box show &lt;box&gt;</code>, <code>sc box log &lt;box&gt; [--follow]</code>. Not built yet.</p>
+    <!-- Slice 1 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
+
+    <h4 id="kitchen-cli-box-lifecycle">Stop, delete and launch</h4>
+    <p><code>sc box launch &lt;target&gt; [--detach]</code>, <code>sc box stop &lt;box&gt; [--detach]</code>, <code>sc box delete &lt;box&gt; [--yes] [--detach]</code>. Not built yet.</p>
+    <!-- Slice 2 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
+
+    <h4 id="kitchen-cli-box-pair">Pairing</h4>
+    <p><code>sc box pair &lt;box&gt;</code>. Not built yet.</p>
+    <!-- Slice 3 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
+
+    <h4 id="kitchen-cli-box-session">Live sessions</h4>
+    <p><code>sc box session list &lt;box&gt;</code>, <code>sc box session show &lt;box&gt; &lt;session&gt; [--follow] [--from &lt;offset&gt;]</code>. Not built yet.</p>
+    <!-- Slice 4 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
+
+    <h4 id="kitchen-cli-box-archive">Archives</h4>
+    <p><code>sc box archive show &lt;archive&gt;</code>, <code>sc box archive session &lt;archive&gt; &lt;session&gt;</code>, <code>sc box archive download &lt;archive&gt; [-o &lt;file&gt;]</code>. Not built yet.</p>
+    <!-- Slice 5 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
+
+    <h4 id="kitchen-cli-job">Jobs</h4>
+    <p><code>sc kitchen job list</code>, <code>sc kitchen job show &lt;job&gt; [--follow]</code>. Not built yet.</p>
+    <!-- Slice 6 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
+
+    <h4 id="kitchen-cli-secret">Repository secrets</h4>
+    <p><code>sc kitchen secret list [--repo &lt;owner/repo&gt;]</code>, <code>sc kitchen secret set &lt;NAME&gt; [--repo &lt;owner/repo&gt;] [--from-file &lt;path&gt;]</code>, <code>sc kitchen secret unset &lt;NAME&gt; [--repo &lt;owner/repo&gt;] [--yes]</code>. Not built yet.</p>
+    <!-- Slice 7 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
+
+    <h4 id="kitchen-cli-cleanup">Cleanup</h4>
+    <p><code>sc kitchen cleanup show</code>, <code>sc kitchen cleanup set-mode off|report|act [--yes]</code>, <code>sc kitchen cleanup run [&lt;box&gt;] [--yes]</code>. Not built yet.</p>
+    <!-- Slice 8 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
+
+    <h4 id="kitchen-cli-status">Status, sign-in and the GitHub App</h4>
+    <p><code>sc kitchen status</code>, <code>sc kitchen sign-in</code>, <code>sc kitchen github-app</code>. Not built yet.</p>
+    <!-- Slice 9 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
+
+  </div>
+
   <div class="step">
     <h3>Cleanup of idle Boxes, and Kitchen admins</h3>
     <p>Cleanup stops Boxes nobody uses and deletes them later, so that the host does not fill up. It has three modes. <code>off</code>: nothing runs. <code>report</code>: every run decides and notes what it would do, and changes nothing on any Box. <code>act</code>: it stops and deletes. A fresh deploy is <code>off</code> unless <code>sc-adm kitchen deploy --cleanup report|act</code> says otherwise. <code>&lt;APP_URL&gt;/cleanup</code> shows the mode, the rules, the last 20 runs and what is in store for each Box; everyone signed in reads it, and a Box of a repository a person cannot read is not named. Only a <strong>Kitchen admin</strong> (a login in <code>--admins</code>) changes the mode (<code>PUT /cleanup/mode</code> with <code>mode=off|report|act</code>) or starts a run (<code>POST /cleanup/runs</code>); anyone else gets a 403. The mode a Kitchen admin sets is kept in the Kitchen's database and wins over the deploy's value from then on.</p>

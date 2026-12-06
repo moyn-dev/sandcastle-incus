@@ -289,6 +289,9 @@ carry the semantics and gotchas `--help` does not.
 - **`reference/admin.md`** — the `sc-adm` operator plane: installing a
   sandcastle, provisioning tenants and users, image aliases, appliances, and
   fleet updates.
+- **`reference/kitchen.md`** — the Kitchen's Boxes from the shell: `sc box`
+  (list, launch, stop, delete, pair, sessions, archives) and `sc kitchen`
+  (status, jobs, Repository secrets, Cleanup). Says which commands are built.
 - **`reference/internals.md`** — naming rules, Incus project and bridge layout,
   files on disk, environment variables, and JSON output shapes.
 - **`reference/troubleshooting.md`** — symptom → diagnosis → fix for connect,
