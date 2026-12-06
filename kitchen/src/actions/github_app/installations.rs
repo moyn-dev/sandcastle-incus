@@ -354,38 +354,56 @@ pub async fn members_reader(org: &str) -> laravel::Result<Option<MembersReader>>
 /// `sc`, which waits for it.
 const MEMBER_SECONDS: i64 = 5;
 
+/// What GitHub said when asked about a login.
+enum Asked {
+    Answer(github::Membership),
+    /// The login is no member, or is another account's. That says nothing about the person
+    /// until the login is known to be theirs still.
+    NotTheirs(String),
+}
+
 impl MembersReader {
     /// Whether the person is an active member of the organization, by the rule of sign-in: the
-    /// membership's state is `active`. GitHub is asked by login, and a login can pass to another
-    /// account, so the answer counts only for the account with `github_id`.
+    /// membership's state is `active`. GitHub is asked by login, and the Kitchen's record of a
+    /// login goes stale when the person renames their account. So a login that is no member, or
+    /// another account's, is looked up again by the account's id before the person counts as
+    /// gone.
     pub async fn membership(&self, org: &str, login: &str, github_id: u64) -> laravel::Result<github::Membership> {
+        let answer = match self.asked(org, login, github_id).await? {
+            Asked::Answer(membership) => return Ok(membership),
+            Asked::NotTheirs(answer) => answer,
+        };
+        let renamed = self
+            .login_of(github_id)
+            .await?
+            .filter(|current| !current.eq_ignore_ascii_case(login));
+        let Some(current) = renamed else {
+            return Ok(github::Membership::Inactive { answer });
+        };
+
+        Ok(match self.asked(org, &current, github_id).await? {
+            Asked::Answer(membership) => membership,
+            Asked::NotTheirs(answer) => github::Membership::Inactive { answer },
+        })
+    }
+
+    async fn asked(&self, org: &str, login: &str, github_id: u64) -> laravel::Result<Asked> {
         #[derive(Deserialize)]
         struct Answer {
             state: String,
-            user: Option<Member>,
+            user: Member,
         }
         #[derive(Deserialize)]
         struct Member {
             id: u64,
         }
 
-        let token = self.token().await?;
-        let response = client::get(format!("{}/orgs/{org}/memberships/{login}", github::api_url()))
-            .token(token.secret())
-            .accept("application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
-            .user_agent(&laravel::config().app.name)
-            .timeout(MEMBER_SECONDS.seconds())
-            .await?;
+        let response = self.get(&format!("/orgs/{org}/memberships/{login}")).await?;
         // GitHub answers `404` for a person who is no member. Every other refusal, a rate limit
         // among them, says nothing about the person.
         match response.status().as_u16() {
             200..=299 => {}
-            404 => {
-                return Ok(github::Membership::Inactive {
-                    answer: "HTTP 404".to_owned(),
-                });
-            }
+            404 => return Ok(Asked::NotTheirs("HTTP 404".to_owned())),
             status => {
                 return Err(laravel::Error::msg(format!(
                     "GitHub answered HTTP {status} for a membership"
@@ -393,22 +411,59 @@ impl MembersReader {
             }
         }
         let answer: Answer = response.json()?;
-        if answer.user.is_some_and(|member| member.id != github_id) {
-            return Ok(github::Membership::Inactive {
-                answer: format!("the login {login} is another account's now"),
-            });
+        if answer.user.id != github_id {
+            return Ok(Asked::NotTheirs(format!("the login {login} is another account's now")));
         }
         if answer.state != "active" {
-            return Ok(github::Membership::Inactive {
+            return Ok(Asked::Answer(github::Membership::Inactive {
                 answer: format!("membership {}", answer.state),
-            });
+            }));
         }
 
-        Ok(github::Membership::Active)
+        Ok(Asked::Answer(github::Membership::Active))
+    }
+
+    /// The login the account has now. `None` when GitHub knows no such account.
+    async fn login_of(&self, github_id: u64) -> laravel::Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Account {
+            login: String,
+        }
+
+        let response = self.get(&format!("/user/{github_id}")).await?;
+        match response.status().as_u16() {
+            200..=299 => Ok(Some(response.json::<Account>()?.login)),
+            404 => Ok(None),
+            status => Err(laravel::Error::msg(format!(
+                "GitHub answered HTTP {status} for an account"
+            ))),
+        }
+    }
+
+    /// A token GitHub no longer takes is dropped, so the next ask mints a new one and does not
+    /// fail for as long as the old one would have been kept.
+    async fn get(&self, path: &str) -> laravel::Result<client::Response> {
+        let token = self.token().await?;
+        let response = client::get(format!("{}{path}", github::api_url()))
+            .token(token.secret())
+            .accept("application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .user_agent(&laravel::config().app.name)
+            .timeout(MEMBER_SECONDS.seconds())
+            .await?;
+        if response.status() == 401 {
+            cache::forget(&self.token_key()).await?;
+        }
+
+        Ok(response)
+    }
+
+    fn token_key(&self) -> String {
+        format!("github-app:{}:{}:members", self.app.app_id, self.installation_id)
     }
 
     async fn token(&self) -> laravel::Result<InstallationToken> {
-        let key = format!("github-app:{}:{}:members", self.app.app_id, self.installation_id);
+        let key = self.token_key();
         if let Some(encrypted) = cache::get::<String>(&key).await?
             && let Ok(token) = crypt::decrypt_string(&encrypted)
         {

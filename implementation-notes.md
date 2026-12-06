@@ -8953,11 +8953,15 @@ The design and each rejected alternative are in issue #314. What follows is what
 
 **A failed ask is not repeated for 60 seconds.** Without it every request during a GitHub outage waits for the timeout. The ask itself has 5 seconds; minting the installation token keeps the client's default.
 
+**The approval of a CLI sign-in refuses and revokes nothing (review).** The first build cut the person off when the approval's question was refused. The question there goes out with the person's own GitHub token, and GitHub refuses that for an organization's SAML session that ran out or an OAuth app the organization restricts, which is no departure. Only the guard's question, asked with the Kitchen's installation token, and an admin revoke. A person who did leave loses what they hold at the next use of a token past the bound.
+
+**A rejected installation token is dropped (review).** The members token is cached for most of its hour. A `401` on a membership question now forgets it, so one bad token does not make every ask fail until the cache lets go. The minting call has no timeout of its own; it uses the client's default.
+
 **`cut_off` ends browser sessions and uncollected sign-ins too.** An approved sign-in that no CLI collected would mint a token after the cut-off. The sessions go by `user_id` from the `sessions` table, which holds them only with `SESSION_DRIVER=database`, as a deployed Kitchen has it. A poll that claimed its sign-in a moment before the cut-off can still mint one token; for a person who left, its first use asks GitHub and revokes it, and for an admin's cut-off of a member it is a token the member could have made anyway.
 
 **A web sign-in that is refused does not cut the person off.** It would be consistent, and it would make simulated GitHub's "this login left" (`member=false` at `/auth/simulate`) revoke the tokens itself, so no e2e could show the guard doing it. The guard does it within five minutes.
 
-**GitHub is asked by login, and the answer is checked against the account's id.** `GET /orgs/{org}/memberships/{login}` takes a login, and a login can pass to another account. The answer's `user.id` must be the person's `github_id`, else they are no member. A person who renamed their account is cut off once and signs in again, which records the new login.
+**GitHub is asked by login, and the answer is checked against the account's id.** `GET /orgs/{org}/memberships/{login}` takes a login, and a login can pass to another account. The answer's `user.id` must be the person's `github_id`. A `404` or another account's id does not make them no member yet: the review found that a member who renamed their account was cut off, with their browser sessions, five minutes after the rename. So the Kitchen asks `GET /user/{github_id}` for the login the account has now and asks about the membership once more by that login. It does not write the new login to `users.login`: sign-in does that, and the guard writes two timestamps only. The cost is two more GitHub calls per ask for as long as the record is stale.
 
 **No org installation in the records means "nothing to ask with", without a sync.** The repository token syncs once when a record is missing. Here that would be a GitHub call on every request of a Kitchen whose App is not on the organization. Webhooks and the admin page keep the records current.
 

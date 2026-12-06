@@ -4437,10 +4437,12 @@ PASS without an install: `cargo test --test cli_membership` (GitHub is asked
 once in five minutes and plain use does not extend the answer; a person who
 left is refused on every launcher-only route and holds no token, grant or
 uncollected sign-in after; a pending member and a login that is another
-account's now are no members; while GitHub cannot be asked the last answer
+account's now are no members; a member who renamed their account is asked
+about by the new login and stays; while GitHub cannot be asked the last answer
 serves for 24 hours, then the answer is `403` and nothing is revoked; a
 Kitchen with nothing to ask with answers `428`; a browser session of a person
-who left approves no CLI sign-in), `cargo test --test cli_tokens` (the list,
+who left approves no CLI sign-in, and the token they hold goes at its next
+use past the bound), `cargo test --test cli_tokens` (the list,
 revoking one's own other token, the admin's cut-off with the browser sessions
 it ends, and who may), the contract and body-limit tests of `cli_parity`, and
 `go test ./internal/cli -run 'KitchenToken|KitchenSignOut'`.

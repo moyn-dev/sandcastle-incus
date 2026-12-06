@@ -98,8 +98,9 @@ pub enum Approval {
     Expired,
     /// A renewal of a token that is not this person's.
     Foreign,
-    /// GitHub says the person is no active member of the organization any more. `reason` is
-    /// sign-in's sentence. Everything they held was ended.
+    /// GitHub does not say that the person is an active member of the organization. `reason`
+    /// is sign-in's sentence. Nothing is revoked here: GitHub also refuses a person's own token
+    /// for reasons that are no departure, and the guard's own question ends what they hold.
     NotMember {
         reason: String,
     },
@@ -124,7 +125,6 @@ pub async fn approve(session: &Session, user: &User, sign_in: &CliSignIn) -> lar
     }
     let token = github::token(session, user)?;
     if let Some(reason) = membership::refusal(&user.login, &token).await? {
-        membership::cut_off(user).await?;
         return Ok(Approval::NotMember { reason });
     }
     membership::confirmed(user).await;

@@ -81,7 +81,13 @@ fn member() -> Value {
 }
 
 fn github(answer: &Answer) -> HttpFake {
+    github_where_bob_is_called(answer, "bob")
+}
+
+/// GitHub, where bob's account has the login `login` now.
+fn github_where_bob_is_called(answer: &Answer, login: &str) -> HttpFake {
     let answer = answer.clone();
+    let login = Arc::new(Mutex::new(login.to_owned()));
 
     client::fake()
         .with(
@@ -89,6 +95,13 @@ fn github(answer: &Answer) -> HttpFake {
             client::response()
                 .status(201)
                 .json(json!({ "token": "ghs_reads_members", "expires_at": "2099-01-01T00:00:00Z" })),
+        )
+        .with("api.github.com/user/4242", move |_: &Asked| {
+            client::response().json(json!({ "id": BOB, "login": login.lock().unwrap().clone() }))
+        })
+        .with(
+            "api.github.com/orgs/moyn-dev/memberships/robert",
+            json!({ "state": "active", "user": { "login": "robert", "id": BOB } }),
         )
         .with("api.github.com/orgs/moyn-dev/memberships/bob", move |_: &Asked| {
             let said = answer.lock().unwrap().clone();
@@ -324,6 +337,62 @@ async fn an_installation_without_leave_to_read_members_is_nothing_to_ask_with(ap
     Ok(())
 }
 
+#[laravel::test(app = live_kitchen)]
+async fn a_member_who_renamed_their_account_is_asked_about_by_the_new_login_and_stays(
+    app: Application,
+) -> laravel::Result<()> {
+    app_on_the_organization().await?;
+    let (_, token) = bob().await?;
+    // GitHub knows no `bob` any more, and the account 4242 is `robert`, a member.
+    let answer: Answer = Arc::new(Mutex::new(json!({ "status": 404, "body": { "message": "Not Found" } })));
+    let http = github_where_bob_is_called(&answer, "robert");
+
+    me(&app, &token).await.assert_ok();
+    app.assert_database_count("cli_tokens", 1).await;
+    http.assert_sent(|request| request.url().ends_with("/orgs/moyn-dev/memberships/robert"));
+
+    // The old login is somebody else's now, who is a member: that is not bob's membership.
+    says(
+        &answer,
+        json!({ "status": 200, "body": { "state": "active", "user": { "login": "bob", "id": 7 } } }),
+    );
+    app.travel(6.minutes());
+    me(&app, &token).await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = live_kitchen)]
+async fn a_token_of_the_apps_that_github_rejects_is_not_kept(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    app_on_the_organization().await?;
+    let (_, token) = bob().await?;
+    let answer: Answer = Arc::new(Mutex::new(member()));
+    let http = github(&answer);
+    me(&app, &token).await.assert_ok();
+    let minted = || {
+        http.sent()
+            .iter()
+            .filter(|request| request.url().contains("/access_tokens"))
+            .count()
+    };
+    assert_eq!(minted(), 1);
+
+    says(
+        &answer,
+        json!({ "status": 401, "body": { "message": "Bad credentials" } }),
+    );
+    app.travel(6.minutes());
+    me(&app, &token).await.assert_ok();
+    says(&answer, member());
+    app.travel(61.seconds());
+    me(&app, &token).await.assert_ok();
+
+    assert_eq!(minted(), 2, "the rejected token was dropped and a new one minted");
+
+    Ok(())
+}
+
 /// Simulated GitHub is told that the login left: a sign-in as a non-member, which is refused in
 /// the web's sentence.
 async fn leaves(app: &Application, login: &'static str) {
@@ -428,8 +497,10 @@ async fn a_browser_session_of_a_person_who_left_approves_no_cli_sign_in(app: App
         .await
         .assert_ok()
         .assert_json_path("state", "pending");
-    // GitHub's answer at the approval cut him off: no wait for the token's next use.
-    app.assert_database_count("cli_tokens", 0).await;
+    // The approval revokes nothing: the guard does, when the token is next used past the bound.
+    app.assert_database_count("cli_tokens", 1).await;
+    app.travel(6.minutes());
+    get(&app, &held, "/api/cli/me").await.assert_unauthorized();
     assert!(!grant_kept(&held).await?);
 
     Ok(())

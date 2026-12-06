@@ -69,6 +69,22 @@ func (m *Mock) api(w http.ResponseWriter, r *http.Request, info *requestInfo, pa
 		if requireUser() {
 			writeJSON(w, http.StatusOK, []map[string]any{{"email": p.user.Email, "primary": true, "verified": true, "visibility": "private"}})
 		}
+	case is(http.MethodGet, "user", "*"):
+		// An account by its id: how the Kitchen learns the login of a person who renamed it.
+		id, _ := strconv.ParseInt(seg[1], 10, 64)
+		m.mu.Lock()
+		var found map[string]any
+		for _, u := range m.users {
+			if int64(u.ID) == id {
+				found = userJSON(u, base, false)
+			}
+		}
+		m.mu.Unlock()
+		if found == nil {
+			apiError(w, http.StatusNotFound, "Not Found")
+			return
+		}
+		writeJSON(w, http.StatusOK, found)
 	case is(http.MethodGet, "users", "*"):
 		m.mu.Lock()
 		u := m.users[strings.ToLower(seg[1])]

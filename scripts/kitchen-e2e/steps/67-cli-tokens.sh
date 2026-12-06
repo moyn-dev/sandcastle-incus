@@ -60,6 +60,7 @@ step cli-token-b "a Kitchen admin revokes every CLI token of a person at once, a
 # With the Kitchen's own App (70-github-app.sh registers this step between app-h and app-j): the Kitchen asks
 # GitHub about bob with its installation token, five minutes after the last answer at the latest.
 cli_token_membership() {
+  cli_setup
   client "sc kitchen sign-out >/dev/null 2>&1 || true; rm -f $cli_token"
   rc_of cli_sc token-member bob "kitchen status --json"
   has "$out" "rc=0" "bob signs in with sc while he is a member"

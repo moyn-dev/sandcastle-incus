@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 
 	"github.com/spf13/cobra"
 )
@@ -42,10 +43,22 @@ func (list kitchenTokenList) text() string {
 		if token.Current {
 			current = "this sc"
 		}
-		fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%s\t%s\n", token.ID, token.Login, token.Name, token.CreatedAt, used, current)
+		fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%s\t%s\n", token.ID, printable(token.Login), printable(token.Name), token.CreatedAt, used, current)
 	}
 	_ = table.Flush()
 	return strings.TrimRight(text.String(), "\n ")
+}
+
+// printable is a name as a terminal may show it. A CLI names its own token, so
+// the name of another person's token is text that person chose: a control
+// character in it must not move the cursor or break the table of an admin.
+func printable(name string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, name)
 }
 
 func newKitchenTokenCommand(config commandConfig, opts *rootOptions) *cobra.Command {
@@ -159,14 +172,21 @@ func newKitchenTokenRevokeCommand(config commandConfig, opts *rootOptions) *cobr
 			}
 			revoked := []int64{}
 			var text []string
+			// A refusal part way through must not hide the tokens that are gone already.
+			after := func(err error) error {
+				if len(text) == 0 {
+					return err
+				}
+				return fmt.Errorf("%s\n%w", strings.Join(text, "\n"), err)
+			}
 			for _, id := range args {
 				// Sent once: a second request after a first one that got through
 				// would find no such token.
 				if status, err := kitchen.sendingOnce().call(cmd.Context(), http.MethodDelete, "/api/cli/tokens/"+id, nil, nil); err != nil {
 					if cmd.Context().Err() == nil && (status == 0 || status >= 500) {
-						return fmt.Errorf("CLI token %s: %w. sc did not ask again, so it does not know whether the token was revoked: `sc kitchen token list` shows it", id, err)
+						return after(fmt.Errorf("CLI token %s: %w. sc did not ask again, so it does not know whether the token was revoked: `sc kitchen token list` shows it", id, err))
 					}
-					return fmt.Errorf("CLI token %s: %w", id, err)
+					return after(fmt.Errorf("CLI token %s: %w", id, err))
 				}
 				number, _ := strconv.ParseInt(id, 10, 64)
 				revoked = append(revoked, number)

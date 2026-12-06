@@ -238,3 +238,37 @@ func TestKitchenSignOutRevokesOnlyTheTokenScHolds(t *testing.T) {
 		t.Fatalf("sign-out asked a token route: %v", kitchen.calls)
 	}
 }
+
+func TestKitchenTokenRevokeSaysWhatWasRevokedBeforeARefusal(t *testing.T) {
+	kitchen := tokensKitchen(t)
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	_, _, err := run.sc("kitchen", "token", "revoke", "12", "99", "13", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "Revoked CLI token 12.") || !strings.Contains(err.Error(), "CLI token 99") {
+		t.Fatalf("a refusal after a revoked token: %v", err)
+	}
+	if want := []string{"DELETE /api/cli/tokens/12", "DELETE /api/cli/tokens/99"}; !reflect.DeepEqual(kitchen.calls, want) {
+		t.Fatalf("asked %v, want %v", kitchen.calls, want)
+	}
+}
+
+// A CLI names its own token, so an admin's list shows text another person chose.
+func TestKitchenTokenListShowsNoControlCharacterOfAName(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.handle("GET", "/cli/tokens", func(fakeKitchenCall) (int, any) {
+		return 200, map[string]any{"tokens": []map[string]any{
+			{"id": 7, "login": "mallory", "name": "sc\x1b[2J\non\tdesk", "created_at": "2026-12-01T09:00:00Z", "last_used_at": nil, "current": false},
+		}}
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, _, err := run.sc("kitchen", "token", "list", "--all")
+	if err != nil || strings.ContainsAny(stdout, "\x1b") || !strings.Contains(stdout, "sc?[2J?on?desk") {
+		t.Fatalf("list: %v %q", err, stdout)
+	}
+	if lines := strings.Split(strings.TrimSpace(stdout), "\n"); len(lines) != 2 {
+		t.Fatalf("a name broke the table into %d lines: %q", len(lines), stdout)
+	}
+}

@@ -91,9 +91,10 @@ pub async fn standing(user: &User) -> laravel::Result<Standing> {
         Unasked::GitHubFailed => laravel::abort_with(
             403,
             format!(
-                "The Kitchen could not ask GitHub for {CEILING_HOURS} hours whether {} is still a member of the \
+                "The Kitchen could not ask GitHub for {CEILING_HOURS} hours whether {} is still a member of the {} \
                  organization, so it does not serve this sign-in now. Try again when GitHub answers.",
-                user.login
+                user.login,
+                laravel::config().section::<GitHub>().org.as_deref().unwrap_or("GitHub"),
             ),
         ),
     }))
@@ -172,7 +173,8 @@ pub struct CutOff {
 /// sign-in they approved that no CLI collected yet, and their browser sessions. It does not keep
 /// them out: whoever is a member signs in again.
 pub async fn cut_off(user: &User) -> laravel::Result<CutOff> {
-    // The sign-ins go first: one left behind would mint a token after the tokens are gone.
+    // The sign-ins go first: one left behind would mint a token after the tokens are gone. A
+    // poll that claimed its sign-in a moment ago can still mint one.
     for sign_in in CliSignIn::query().filter(CliSignIn::user_id.eq(user.id)).get().await? {
         cli::withdraw(&sign_in).await?;
     }

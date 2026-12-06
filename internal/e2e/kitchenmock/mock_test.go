@@ -404,6 +404,14 @@ func TestManifestFlowAndInstallationToken(t *testing.T) {
 	if status != 200 || !strings.Contains(string(body), `"state":"active"`) || !strings.Contains(string(body), `"login":"alice"`) {
 		t.Fatalf("a member's membership, asked by the installation: %d %s", status, body)
 	}
+	// An account by its id, which is how a renamed login is found again.
+	status, body = call(t, "GET", srv.URL+"/user/1001", token, nil)
+	if status != 200 || !strings.Contains(string(body), `"login":"alice"`) {
+		t.Fatalf("an account by its id: %d %s", status, body)
+	}
+	if status, _ := call(t, "GET", srv.URL+"/user/999999", token, nil); status != 404 {
+		t.Fatalf("an account nobody has: HTTP %d", status)
+	}
 	if status, _ := call(t, "GET", srv.URL+"/orgs/acme/memberships/alice", "", nil); status != 403 {
 		t.Fatalf("a membership asked by nobody: HTTP %d", status)
 	}
