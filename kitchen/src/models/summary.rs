@@ -23,7 +23,8 @@ pub struct Summary {
     pub title: Option<String>,
     pub deleted_at: Timestamp,
     pub state: SummaryState,
-    /// The page's slug in the brain, once written.
+    /// The page's slug in the brain, decided at the first attempt and unique among summaries. The
+    /// page is there once the state is written.
     pub slug: Option<String>,
     /// Why the last attempt wrote no page, in a sentence free of secrets.
     pub error: Option<String>,
