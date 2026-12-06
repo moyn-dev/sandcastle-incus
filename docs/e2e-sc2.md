@@ -4178,7 +4178,38 @@ uses it. The first step removes it through Incus first, as 28l does, so the Kitc
 
 Runner steps `cli-pair-*` in `scripts/kitchen-e2e/steps/64-cli-box-pair.sh` (slice 3).
 
-Not built yet.
+A pairing link holds a token. No step prints sc's stdout or the page's links:
+the steps compare the link's shape and a hash of it, and remove sc's output
+files from the client.
+
+**cli-pair-a, as alice, the launcher of `alice-widgets-1`:**
+
+```bash
+sc box pair alice-widgets-1 --json
+```
+
+**PASS:** exit 0. `pairing_url` matches
+`^(http://[0-9.]+:3773|https://[a-z0-9.-]+)/pair#token=`, `app_link` starts
+with `t3code://`, `minutes_left` is 15. `/boxes/alice-widgets-1/pairing`
+shows alice the same `pairing_url` (equal SHA-256).
+
+**cli-pair-b, as bob, who reads `acme/widgets` and does not write to it:**
+
+```bash
+sc box pair alice-widgets-1
+```
+
+**PASS:** exit 1 with the Kitchen's `404` and nothing on stdout. The page's
+`POST /boxes/alice-widgets-1/pairing` answers bob `404` too.
+
+**PASS without an install:** `cargo test --test cli_box_pairings` (`201` with
+the links for the launcher and for a writer, kept for that person alone and
+not in `job_lines`; `404` for a reader, a stranger and an unknown Box; `428`
+for a writer without a grant and none for the launcher; `409` for a stopped
+Box and for one with an unfinished job, which names the job; `502` with none
+of the Box's output; `503` when `sc ls` fails), `cargo test --test
+cli_parity` (the row `POST /cli/boxes/{box}/pairing`), `cargo test --test
+box_list` (the page unchanged), and `go test ./internal/cli -run BoxPair`.
 
 ### 33d — Live sessions (`sc box session list, show`)
 

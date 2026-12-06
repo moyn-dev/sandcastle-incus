@@ -3,9 +3,14 @@
 //! the launcher. The queue worker keeps them and the server shows them, so they go to the
 //! `database` cache store whatever `CACHE_STORE` says: a memory store is one process's own.
 
+use laravel::model::update;
 use laravel::time::{Timestamp, ToSpan};
 use laravel::{cache, crypt};
 use serde::{Deserialize, Serialize};
+
+use crate::actions::sc::{self, MachineState};
+use crate::actions::{boxes, jobs};
+use crate::models::{BoxRecord, JobKind, User};
 
 /// T3 accepts a pairing link for 15 minutes (`images/box/README.md`, "`box.sh pair`").
 const VALID_MINUTES: i64 = 15;
@@ -95,6 +100,91 @@ pub async fn keep(job_id: u64, links: &PairingLinks) -> laravel::Result<()> {
 
 pub async fn kept(job_id: u64) -> laravel::Result<Option<PairingLinks>> {
     kept_under(&format!("pairing-links:{job_id}")).await
+}
+
+/// Why a Box gave no new pairing link. The page shows [`Refusal::message`]; `sc` gets it with a
+/// status of its own.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The Box has a job that has not ended.
+    Unfinished {
+        job: u64,
+        kind: JobKind,
+    },
+    NotRunning,
+    /// `sc ls` failed, so the Box was not asked.
+    SandcastleSilent,
+    /// `box.sh pair` failed or printed no link.
+    NoLink,
+}
+
+impl Refusal {
+    pub fn message(&self, machine: &str) -> String {
+        match self {
+            Self::Unfinished { kind, .. } => {
+                let kind = match kind {
+                    JobKind::Launch => "launch",
+                    _ => "job",
+                };
+                format!("{machine} has an unfinished {kind}. Ask for a pairing link when it has ended.")
+            }
+            Self::NotRunning => format!("{machine} is not running. Launch it again to start it."),
+            Self::SandcastleSilent => {
+                "Sandcastle did not answer, so no pairing link was asked for. Try again.".to_owned()
+            }
+            Self::NoLink => {
+                format!("{machine} gave no pairing link. Try again; if it fails again, launch the Box again.")
+            }
+        }
+    }
+}
+
+/// Asks a running Box for a new pairing link for `user`, whom the caller found able to reach it.
+/// The links are kept for that person alone and the Box notes when it was paired.
+pub async fn ask(mut record: BoxRecord, user: &User) -> laravel::Result<Result<PairingLinks, Refusal>> {
+    let name = record.name()?;
+    if let Some(job) = jobs::unfinished(&record.machine).await? {
+        return Ok(Err(Refusal::Unfinished {
+            job: job.id,
+            kind: job.kind,
+        }));
+    }
+    let Ok(machines) = sc::machines().await else {
+        return Ok(Err(Refusal::SandcastleSilent));
+    };
+    let Some(listed) = machines
+        .into_iter()
+        .find(|listed| listed.name == record.machine && listed.state == MachineState::Running)
+    else {
+        return Ok(Err(Refusal::NotRunning));
+    };
+
+    // Neither the output nor an error of the command leaves this function: both may hold the
+    // link's token.
+    let links = match sc::pair(&name)?.run().await {
+        // `box.sh pair` prints the router's line when the Box's router answers. A Box whose
+        // files are older prints none and keeps the private address, which always answers.
+        Ok(result) if result.successful() => {
+            let router_ready = result.output().lines().any(|line| line == boxes::ROUTER_READY);
+            PairingLinks::find(
+                None,
+                result.output().lines(),
+                boxes::t3_origin(&listed, router_ready).as_deref(),
+            )
+        }
+        _ => None,
+    };
+    let Some(links) = links else {
+        return Ok(Err(Refusal::NoLink));
+    };
+
+    keep_asked(&record.machine, user.id, &links).await?;
+    update!(record {
+        paired_at: laravel::now()
+    })
+    .await?;
+
+    Ok(Ok(links))
 }
 
 /// Keeps the links a person asked a running Box for, for them alone, until the pairing link ends.
