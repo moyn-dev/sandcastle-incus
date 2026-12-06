@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -50,13 +51,14 @@ func newKitchenJobListCommand(config commandConfig, opts *rootOptions) *cobra.Co
 				return err
 			}
 			var list kitchenJobList
-			if _, err := kitchen.call(cmd.Context(), http.MethodGet, "/api/cli/jobs", nil, &list); err != nil {
+			answer, err := kitchen.read(cmd.Context(), "/api/cli/jobs", &list)
+			if err != nil {
 				return err
 			}
 			if list.GitHubError != nil && opts.output == outputText {
 				fmt.Fprintln(config.stderr, *list.GitHubError)
 			}
-			return writeKitchenAnswer(config, opts, kitchenJobTable(list), list)
+			return writeKitchenAnswer(config, opts, kitchenJobTable(list), answer)
 		},
 	}
 }
@@ -107,16 +109,13 @@ func newKitchenJobShowCommand(config commandConfig, opts *rootOptions) *cobra.Co
 					return err
 				}
 				ended, err := kitchen.follow(cmd.Context(), kitchenJobRef{Job: job.ID, Kind: job.Kind, Machine: job.Machine})
-				if err != nil {
-					return err
-				}
-				return writeKitchenAnswer(config, opts, kitchenJobHeading(ended), ended)
+				return writeFollowed(config, opts, kitchenJobHeading(ended.kitchenJob), ended, err)
 			}
-			job, err := wholeKitchenJob(cmd, kitchen, id)
+			answer, job, err := wholeKitchenJob(cmd.Context(), kitchen, id)
 			if err != nil {
 				return err
 			}
-			return writeKitchenAnswer(config, opts, kitchenJobText(job), job)
+			return writeKitchenAnswer(config, opts, kitchenJobText(job), answer)
 		},
 	}
 	command.Flags().BoolVar(&follow, "follow", false, "Print the log to stderr as it grows, until the job ends; a failed job exits non-zero")
@@ -125,21 +124,47 @@ func newKitchenJobShowCommand(config commandConfig, opts *rootOptions) *cobra.Co
 
 // wholeKitchenJob reads a job with every line of its log. The Kitchen answers
 // at most a page of lines at a time, so it asks again after the last line it
-// got until a page comes back empty.
-func wholeKitchenJob(cmd *cobra.Command, kitchen kitchenClient, id int64) (kitchenJob, error) {
-	var whole kitchenJob
+// got until a page comes back empty. It returns the job as the Kitchen's last
+// answer gave it, with the lines of every page in "lines" as they came, and
+// what sc read out of that.
+func wholeKitchenJob(ctx context.Context, kitchen kitchenClient, id int64) (json.RawMessage, kitchenJob, error) {
+	var lines []json.RawMessage
 	var after int64
 	for {
-		var page kitchenJob
-		if _, err := kitchen.call(cmd.Context(), http.MethodGet, fmt.Sprintf("/api/cli/jobs/%d?after=%d", id, after), nil, &page); err != nil {
-			return kitchenJob{}, err
+		var page struct {
+			Lines []json.RawMessage `json:"lines"`
 		}
-		lines := append(whole.Lines, page.Lines...)
-		whole, whole.Lines = page, lines
-		if len(page.Lines) == 0 {
-			return whole, nil
+		answer, err := kitchen.read(ctx, fmt.Sprintf("/api/cli/jobs/%d?after=%d", id, after), &page)
+		if err != nil {
+			return nil, kitchenJob{}, err
 		}
-		after = page.Lines[len(page.Lines)-1].ID
+		if len(page.Lines) > 0 {
+			var last struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.Unmarshal(page.Lines[len(page.Lines)-1], &last); err != nil {
+				return nil, kitchenJob{}, fmt.Errorf("a line of job %d is not readable: %w", id, err)
+			}
+			lines, after = append(lines, page.Lines...), last.ID
+			continue
+		}
+		if len(lines) > 0 {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(answer, &fields); err != nil {
+				return nil, kitchenJob{}, fmt.Errorf("job %d is not readable: %w", id, err)
+			}
+			if fields["lines"], err = json.Marshal(lines); err != nil {
+				return nil, kitchenJob{}, err
+			}
+			if answer, err = json.Marshal(fields); err != nil {
+				return nil, kitchenJob{}, err
+			}
+		}
+		var job kitchenJob
+		if err := json.Unmarshal(answer, &job); err != nil {
+			return nil, kitchenJob{}, fmt.Errorf("job %d is not readable: %w", id, err)
+		}
+		return answer, job, nil
 	}
 }
 

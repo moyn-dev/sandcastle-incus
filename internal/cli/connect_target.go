@@ -56,7 +56,7 @@ func connectTarget(ctx context.Context, config commandConfig, target string, con
 		}
 	}
 	client := newKitchenClient(config, base)
-	box, err := client.launch(ctx, target)
+	box, _, err := client.launch(ctx, target)
 	if err != nil {
 		return err
 	}

@@ -43,7 +43,10 @@ type fakeKitchen struct {
 	revokeOnSignIn string
 	// faults are answered first, in order, per route ("launch", "job",
 	// "sign-in-poll"): a status, or 0 to drop the connection without an answer.
-	faults   map[string][]int
+	faults map[string][]int
+	// faultOn answers one request of a route, counted from 1, with a status,
+	// or drops it with 0: {"job": {2: 428}} fails the second request for a job.
+	faultOn  map[string]map[int]int
 	requests map[string]int
 	// calls are the requests that reached a route a test added with handle,
 	// as "METHOD /api/cli/path?query".
@@ -84,12 +87,20 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	route := faultRoute(r)
 	k.requests[route]++
-	if pending := k.faults[route]; len(pending) > 0 {
+	drop := func() {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
+	pending := k.faults[route]
+	if fault, ok := k.faultOn[route][k.requests[route]]; ok {
+		pending = []int{fault}
+	} else if len(pending) > 0 {
 		k.faults[route] = pending[1:]
+	}
+	if len(pending) > 0 {
 		if pending[0] == 0 {
-			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
-				_ = conn.Close()
-			}
+			drop()
 			return
 		}
 		// What the framework answers when a handler fails or times out.
@@ -113,6 +124,14 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(raw, &call.Body)
 		k.calls = append(k.calls, r.Method+" "+r.URL.RequestURI())
 		status, result := route.answer(call)
+		if status == 0 {
+			drop()
+			return
+		}
+		if stream, ok := result.(fakeKitchenStream); ok {
+			stream(w, r)
+			return
+		}
 		if file, ok := result.(fakeKitchenFile); ok {
 			w.Header().Set("Content-Type", "application/zstd")
 			w.Header().Set("Content-Disposition", `attachment; filename="`+file.Name+`"`)
@@ -253,6 +272,9 @@ type fakeKitchenFile struct {
 	Data []byte
 }
 
+// fakeKitchenStream is an answer the test writes itself, piece by piece.
+type fakeKitchenStream func(http.ResponseWriter, *http.Request)
+
 type fakeKitchenRoute struct {
 	method      string
 	segments    []string
@@ -262,7 +284,9 @@ type fakeKitchenRoute struct {
 
 // handle adds a route under /api, as kitchen/src/routes/api.rs writes it:
 // handle("GET", "/cli/boxes/{box}", ...). The function returns the status and
-// the body: a value to send as JSON, a fakeKitchenFile, or nil for no body.
+// the body: a value to send as JSON, a fakeKitchenFile, a fakeKitchenStream,
+// or nil for no body. With the status 0, the fake drops the connection after
+// the function ran: the request got through and its answer is lost.
 // A bearer the fake did not mint gets 401 before the function runs, so a test
 // of a revoked token deletes it from k.tokens.
 func (k *fakeKitchen) handle(method, path string, answer func(fakeKitchenCall) (int, any)) {

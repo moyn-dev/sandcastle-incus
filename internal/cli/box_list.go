@@ -185,7 +185,7 @@ func newBoxShowCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "show <box>",
 		Short: "Show one Box, with the pairing links you asked for",
-		Args:  cobra.ExactArgs(1),
+		Args:  kitchenNames("Box"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kitchen, err := kitchenFor(cmd.Context(), config)
 			if err != nil {
@@ -256,7 +256,7 @@ func newBoxLogCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 		Short: "Print a Box's launch log",
 		Long: "Print the log of a Box's newest launch, by phase.\n" +
 			"With --follow, print it to stderr as it grows until the launch ends, then the job.",
-		Args: cobra.ExactArgs(1),
+		Args: kitchenNames("Box"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kitchen, err := kitchenFor(cmd.Context(), config)
 			if err != nil {
@@ -271,41 +271,17 @@ func newBoxLogCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 			}
 			if follow {
 				job, err := kitchen.follow(cmd.Context(), kitchenJobRef{Job: *row.LaunchJob, Kind: "launch", Machine: row.Machine})
-				if err != nil {
-					return err
-				}
-				return writeKitchenAnswer(config, opts, fmt.Sprintf("The launch of Box %s is %s (job %d).", row.Machine, job.State, job.ID), job)
+				return writeFollowed(config, opts, fmt.Sprintf("The launch of Box %s is %s (job %d).", row.Machine, job.State, job.ID), job, err)
 			}
-			job, err := readKitchenJobLog(cmd.Context(), kitchen, *row.LaunchJob)
+			answer, job, err := wholeKitchenJob(cmd.Context(), kitchen, *row.LaunchJob)
 			if err != nil {
 				return err
 			}
-			return writeKitchenAnswer(config, opts, jobLogText(row.Machine, job), job)
+			return writeKitchenAnswer(config, opts, jobLogText(row.Machine, job), answer)
 		},
 	}
 	command.Flags().BoolVar(&follow, "follow", false, "print the log as it grows until the launch ends")
 	return command
-}
-
-// readKitchenJobLog reads a job with every line it has so far. The Kitchen
-// sends a limited number of lines an answer, so it asks again after the last
-// line it got until an answer brings none.
-func readKitchenJobLog(ctx context.Context, kitchen kitchenClient, id int64) (kitchenJob, error) {
-	var whole kitchenJob
-	var after int64
-	for {
-		var page kitchenJob
-		if _, err := kitchen.call(ctx, http.MethodGet, fmt.Sprintf("/api/cli/jobs/%d?after=%d", id, after), nil, &page); err != nil {
-			return kitchenJob{}, err
-		}
-		lines := append(whole.Lines, page.Lines...)
-		whole = page
-		whole.Lines = lines
-		if len(page.Lines) == 0 {
-			return whole, nil
-		}
-		after = page.Lines[len(page.Lines)-1].ID
-	}
 }
 
 func jobLogText(machine string, job kitchenJob) string {

@@ -10,8 +10,10 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
@@ -38,6 +40,20 @@ var kitchenPollPatience = 2 * time.Minute
 // kitchenLaunchPatience is the same for the launch request, where nothing is
 // under way yet that would be lost by stopping.
 var kitchenLaunchPatience = 30 * time.Second
+
+// kitchenAnswerTimeout is how long sc waits for the Kitchen's answer to one
+// request. Tests shorten it.
+var kitchenAnswerTimeout = 60 * time.Second
+
+// kitchenPairingTimeout and kitchenSessionsTimeout are the same for the
+// routes the Kitchen itself gives more time than that: each is a little above
+// the route's Timeout::after in kitchen/src/routes/api.rs (cli_boxes), so the
+// Kitchen's own answer arrives before sc gives up. The pairing route has
+// Timeout::after(3.minutes()), the two sessions routes Timeout::after(75.seconds()).
+var (
+	kitchenPairingTimeout  = 3*time.Minute + 15*time.Second
+	kitchenSessionsTimeout = 75*time.Second + 15*time.Second
+)
 
 // kitchenLocator is the Auth App call that says where the Kitchen is.
 type kitchenLocator interface {
@@ -130,7 +146,25 @@ type kitchenClient struct {
 	store       string
 	stderr      io.Writer
 	openBrowser func(string)
-	http        *http.Client
+	// timeout is how long one answer may take, where it is not
+	// kitchenAnswerTimeout.
+	timeout time.Duration
+	// once has call send a request one time only, whatever its method.
+	once bool
+}
+
+// waiting is the client for a route the Kitchen gives timeout to answer.
+func (c kitchenClient) waiting(timeout time.Duration) kitchenClient {
+	c.timeout = timeout
+	return c
+}
+
+// sendingOnce is the client for a request whose second sending would get a
+// different answer than the first: sc then says that it does not know how the
+// first one went, and not what the second one found.
+func (c kitchenClient) sendingOnce() kitchenClient {
+	c.once = true
+	return c
 }
 
 type kitchenBox struct {
@@ -197,11 +231,11 @@ func (c kitchenClient) do(ctx context.Context, method, path, token string, body 
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := c.http
-	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+	timeout := kitchenAnswerTimeout
+	if c.timeout > 0 {
+		timeout = c.timeout
 	}
-	response, err := client.Do(request)
+	response, err := (&http.Client{Timeout: timeout}).Do(request)
 	if err != nil {
 		return 0, fmt.Errorf("reach the Kitchen at %s: %w", c.base, err)
 	}
@@ -297,24 +331,44 @@ func (c kitchenClient) authorized(ctx context.Context, renewal string, attempt f
 // Kitchen's JSON answer into into. It signs in and renews as authorized does.
 // A GET, PUT or DELETE the Kitchen failed to answer is sent again, as
 // patiently does; a POST is sent once, because a second one could start a
-// second thing. A refusal comes back as a *kitchenError with its status.
+// second thing, and so is every request of a sendingOnce client. A refusal
+// comes back as a *kitchenError with its status.
 func (c kitchenClient) call(ctx context.Context, method, path string, body any, into any) (int, error) {
+	return c.callFor(ctx, kitchenLaunchPatience, method, path, body, into)
+}
+
+// callFor is call with the patience it has with a Kitchen that fails to answer.
+func (c kitchenClient) callFor(ctx context.Context, patience time.Duration, method, path string, body any, into any) (int, error) {
 	var status int
 	_, err := c.authorized(ctx, kitchenReadRenewal, func(token string) (int, error) {
 		var err error
-		if method == http.MethodPost {
+		if method == http.MethodPost || c.once {
 			status, err = c.do(ctx, method, path, token, body, into)
 		} else {
-			status, err = c.patiently(ctx, kitchenLaunchPatience, method, path, token, body, into)
+			status, err = c.patiently(ctx, patience, method, path, token, body, into)
 		}
 		return status, err
 	})
 	return status, err
 }
 
+// read is call for a GET whose answer --json prints: it returns the answer
+// as the Kitchen sent it, and reads it into shape for the text.
+func (c kitchenClient) read(ctx context.Context, path string, shape any) (json.RawMessage, error) {
+	var answer json.RawMessage
+	if _, err := c.call(ctx, http.MethodGet, path, nil, &answer); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(answer, shape); err != nil {
+		return nil, fmt.Errorf("the Kitchen's answer to GET %s is not readable: %w", path, err)
+	}
+	return answer, nil
+}
+
 // launch asks the Kitchen for the Box of a target, signing in first when sc
 // holds no token, and again when the Kitchen needs a fresh GitHub grant.
-func (c kitchenClient) launch(ctx context.Context, target string) (kitchenBox, error) {
+// A launch that failed comes back as the job it failed with, and an error.
+func (c kitchenClient) launch(ctx context.Context, target string) (kitchenBox, kitchenFollowed, error) {
 	var box kitchenBox
 	// Safe to repeat: the Kitchen answers a second request for a target with
 	// the launch that is under way or the Box that is ready, and a grant
@@ -324,17 +378,22 @@ func (c kitchenClient) launch(ctx context.Context, target string) (kitchenBox, e
 		return c.patiently(ctx, kitchenLaunchPatience, http.MethodPost, "/api/cli/launches", token, map[string]string{"target": target}, &box)
 	})
 	if err != nil {
-		return kitchenBox{}, err
+		return kitchenBox{}, kitchenFollowed{}, err
 	}
 	if box.State == "launching" {
-		if _, err := c.followWith(ctx, token, kitchenJobRef{Job: box.Job, Kind: "launch", Machine: box.Machine}); err != nil {
-			return kitchenBox{}, err
+		// The launch is followed with the token that started it, and a
+		// refusal ends the follow, as `sc connect <target>` always did.
+		poll := func(path string, answer *json.RawMessage) (int, error) {
+			return c.patiently(ctx, kitchenPollPatience, http.MethodGet, path, token, nil, answer)
+		}
+		if followed, err := c.followBy(ctx, kitchenJobRef{Job: box.Job, Kind: "launch", Machine: box.Machine}, poll); err != nil {
+			return kitchenBox{}, followed, err
 		}
 	}
 	if strings.TrimSpace(box.Path) == "" {
-		return kitchenBox{}, fmt.Errorf("the Kitchen named no Sandcastle Path for Box %s", box.Machine)
+		return kitchenBox{}, kitchenFollowed{}, fmt.Errorf("the Kitchen named no Sandcastle Path for Box %s", box.Machine)
 	}
-	return box, nil
+	return box, kitchenFollowed{}, nil
 }
 
 type kitchenSignIn struct {
@@ -408,20 +467,20 @@ type kitchenJob struct {
 	State   string `json:"state"`
 	Machine string `json:"machine"`
 	Exit    *int   `json:"exit"`
-	Failure string `json:"failure,omitempty"`
+	Failure string `json:"failure"`
 	Phases  []struct {
 		N       int    `json:"n"`
 		Name    string `json:"name"`
-		Outcome string `json:"outcome,omitempty"`
+		Outcome string `json:"outcome"`
 	} `json:"phases"`
 	Lines []struct {
 		ID    int64  `json:"id"`
 		Phase int    `json:"phase"`
 		Text  string `json:"text"`
-	} `json:"lines,omitempty"`
+	} `json:"lines"`
 	// Links are the ways into the Box, for the starter of a launch while the
 	// pairing link is valid.
-	Links json.RawMessage `json:"links,omitempty"`
+	Links json.RawMessage `json:"links"`
 }
 
 // kitchenJobRef names a job to follow, as the Kitchen's 202 and 409 answers
@@ -440,18 +499,26 @@ var kitchenJobWords = map[string]struct{ following, done, noun string }{
 	"delete": {"Deleting Box %s.", "Box %s is deleted.", "delete"},
 }
 
-// follow prints a job's log to stderr as it grows, by phase, until the job
-// ends, and returns the job as it ended, without its lines. A failed job is
-// an error. It uses the token the request before it signed in with.
-func (c kitchenClient) follow(ctx context.Context, job kitchenJobRef) (kitchenJob, error) {
-	token := readKitchenToken(c.store, c.base)
-	if token == "" {
-		return kitchenJob{}, errors.New("sc holds no Kitchen token to follow the job with; run the command again")
-	}
-	return c.followWith(ctx, token, job)
+// kitchenFollowed is a job as its follow ended: the Kitchen's last answer
+// about it as it came, which --json prints, and what sc read out of it. It is
+// empty when the follow ended before the job did.
+type kitchenFollowed struct {
+	kitchenJob
+	answer json.RawMessage
 }
 
-func (c kitchenClient) followWith(ctx context.Context, token string, followed kitchenJobRef) (kitchenJob, error) {
+// follow prints a job's log to stderr as it grows, by phase, until the job
+// ends, and returns the job as it ended. A failed job is an error, and comes
+// back with it. Each poll signs in and renews as call does, so a follow
+// outlasts the token and the GitHub grant it started with.
+func (c kitchenClient) follow(ctx context.Context, followed kitchenJobRef) (kitchenFollowed, error) {
+	return c.followBy(ctx, followed, func(path string, answer *json.RawMessage) (int, error) {
+		return c.callFor(ctx, kitchenPollPatience, http.MethodGet, path, nil, answer)
+	})
+}
+
+// followBy is follow with the request that asks the Kitchen for the job.
+func (c kitchenClient) followBy(ctx context.Context, followed kitchenJobRef, poll func(path string, answer *json.RawMessage) (int, error)) (kitchenFollowed, error) {
 	words, known := kitchenJobWords[followed.Kind]
 	if !known {
 		words = kitchenJobWords["launch"]
@@ -461,13 +528,17 @@ func (c kitchenClient) followWith(ctx context.Context, token string, followed ki
 	var after int64
 	shown := -1
 	for {
-		var job kitchenJob
+		var answer json.RawMessage
 		path := fmt.Sprintf("/api/cli/jobs/%d?after=%d", followed.Job, after)
-		if status, err := c.patiently(ctx, kitchenPollPatience, http.MethodGet, path, token, nil, &job); err != nil {
+		if status, err := poll(path, &answer); err != nil {
 			if ctx.Err() == nil && (status == 0 || status >= 500) {
-				return kitchenJob{}, fmt.Errorf("%w. The %s of Box %s may still be running: run the command again to follow it, or see %s/jobs/%d", err, words.noun, followed.Machine, c.base, followed.Job)
+				return kitchenFollowed{}, fmt.Errorf("%w. The %s of Box %s may still be running: run the command again to follow it, or see %s/jobs/%d", err, words.noun, followed.Machine, c.base, followed.Job)
 			}
-			return kitchenJob{}, err
+			return kitchenFollowed{}, err
+		}
+		var job kitchenJob
+		if err := json.Unmarshal(answer, &job); err != nil {
+			return kitchenFollowed{}, fmt.Errorf("the Kitchen's answer to GET %s is not readable: %w", path, err)
 		}
 		names := map[int]string{}
 		for _, phase := range job.Phases {
@@ -487,14 +558,13 @@ func (c kitchenClient) followWith(ctx context.Context, token string, followed ki
 		switch job.State {
 		case "done":
 			fmt.Fprintf(c.stderr, words.done+"\n", followed.Machine)
-			job.Lines = nil
-			return job, nil
+			return kitchenFollowed{job, answer}, nil
 		case "failed":
-			return kitchenJob{}, fmt.Errorf("the %s of Box %s failed: %s. The log is at %s/jobs/%d", words.noun, followed.Machine, firstNonEmptyString(job.Failure, "no reason given"), c.base, followed.Job)
+			return kitchenFollowed{job, answer}, fmt.Errorf("the %s of Box %s failed: %s. The log is at %s/jobs/%d", words.noun, followed.Machine, firstNonEmptyString(job.Failure, "no reason given"), c.base, followed.Job)
 		}
 		if len(job.Lines) == 0 {
 			if err := sleepContext(ctx, kitchenPollInterval); err != nil {
-				return kitchenJob{}, err
+				return kitchenFollowed{}, err
 			}
 		}
 	}
@@ -505,8 +575,15 @@ func (c kitchenClient) followWith(ctx context.Context, token string, followed ki
 // takes the name the Kitchen gives in Content-Disposition, in the current
 // directory, and refuses to replace a file that is there. A named file is
 // replaced. It writes beside the file and renames, so a download that fails
-// leaves no half file under the name. It signs in and renews as call does.
-func (c kitchenClient) download(ctx context.Context, path, file string) (string, error) {
+// leaves no half file under the name. With the file "-" it writes to stdout
+// instead. It signs in and renews as call does.
+//
+// Nothing else in sc handles a signal: Ctrl-C ends the process where it
+// stands, and the file beside the name would stay. So for as long as the
+// download runs, SIGINT and SIGTERM end it here, and it removes that file.
+func (c kitchenClient) download(ctx context.Context, path, file string, stdout io.Writer) (string, error) {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	var written string
 	_, err := c.authorized(ctx, kitchenReadRenewal, func(token string) (int, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
@@ -514,13 +591,10 @@ func (c kitchenClient) download(ctx context.Context, path, file string) (string,
 			return 0, err
 		}
 		request.Header.Set("Authorization", "Bearer "+token)
-		client := c.http
-		if client == nil {
-			// No overall timeout: an archive takes as long as it takes, and
-			// ctx still ends it. No redirect is followed: the request
-			// carries the Kitchen token.
-			client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		}
+		// No overall timeout: an archive takes as long as it takes, and ctx
+		// still ends it. No redirect is followed: the request carries the
+		// Kitchen token.
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		response, err := client.Do(request)
 		if err != nil {
 			return 0, fmt.Errorf("reach the Kitchen at %s: %w", c.base, err)
@@ -532,6 +606,13 @@ func (c kitchenClient) download(ctx context.Context, path, file string) (string,
 		}
 		if response.StatusCode >= 300 {
 			return response.StatusCode, fmt.Errorf("the Kitchen answered %s to %s, not the file", response.Status, path)
+		}
+		if file == "-" {
+			if _, err := io.Copy(stdout, response.Body); err != nil {
+				return 0, fmt.Errorf("read the Kitchen's answer from %s: %w", c.base, err)
+			}
+			written = file
+			return response.StatusCode, nil
 		}
 		target := file
 		if target == "" {
@@ -561,6 +642,9 @@ func (c kitchenClient) download(ctx context.Context, path, file string) (string,
 		written = target
 		return response.StatusCode, nil
 	})
+	if err != nil && ctx.Err() != nil {
+		return "", errors.New("the download was interrupted; nothing is kept of it")
+	}
 	return written, err
 }
 

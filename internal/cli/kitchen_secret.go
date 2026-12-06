@@ -8,8 +8,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
+	"slices"
 	"strings"
+	"syscall"
 	"text/tabwriter"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -45,6 +49,17 @@ type kitchenSecretValue struct {
 	SetAt string `json:"set_at"`
 }
 
+// kitchenSecretMaxBytes is the most bytes the Kitchen takes as a value:
+// MAX_VALUE_BYTES in kitchen/src/actions/repository_secrets.rs.
+const kitchenSecretMaxBytes = 64 * 1024
+
+// kitchenGitHubHosts are the hosts of a clone's origin whose owner/repo sc
+// takes for the Kitchen's repository of that name: github.com, and its SSH
+// address on port 443. Neither GET /api/cli/me nor the sign-in tells sc which
+// GitHub the Kitchen asks, so a Kitchen on a GitHub Enterprise Server has no
+// default, and its secret commands need --repo.
+var kitchenGitHubHosts = []string{"github.com", "ssh.github.com"}
+
 func (v *kitchenSecretValue) String() string {
 	if v == nil {
 		return "no value"
@@ -74,7 +89,7 @@ func newKitchenSecretListCommand(config commandConfig, opts *rootOptions) *cobra
 		Use:   "list",
 		Short: "List a repository's secrets by name",
 		Long: "List the secrets the repository's kitchen-setup.toml asks for, the others that have a value, and who " +
-			"set each value when. Never a value. --repo defaults to the clone's origin.",
+			"set each value when. Never a value. --repo defaults to the clone's origin when that is on github.com.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			repository, err := secretRepository(cmd, repository)
@@ -86,10 +101,11 @@ func newKitchenSecretListCommand(config commandConfig, opts *rootOptions) *cobra
 				return err
 			}
 			var listed kitchenSecretList
-			if _, err := kitchen.call(cmd.Context(), http.MethodGet, secretsPath(repository), nil, &listed); err != nil {
+			answer, err := kitchen.read(cmd.Context(), secretsPath(repository), &listed)
+			if err != nil {
 				return err
 			}
-			return writeKitchenAnswer(config, opts, secretListText(listed), listed)
+			return writeKitchenAnswer(config, opts, secretListText(listed), answer)
 		},
 	}
 	command.Flags().StringVar(&repository, "repo", "", "repository as owner/repo (default: the clone's origin)")
@@ -135,12 +151,13 @@ func newKitchenSecretSetCommand(config commandConfig, opts *rootOptions) *cobra.
 		Short: "Set a secret from stdin or a file",
 		Long: "Set or replace the value of secret NAME. The value comes from --from-file, or from stdin. On a " +
 			"terminal sc asks for it and does not show what you type. A value never goes on the command line, " +
-			"where shell history keeps it. One newline at the end of the value is dropped. --repo defaults to the " +
-			"clone's origin.",
+			"where shell history keeps it. One newline at the end of the value is dropped. The value is text: " +
+			"valid UTF-8 of at most 64 KiB, or sc refuses it and sends nothing. --repo defaults to the clone's " +
+			"origin when that is on github.com.",
 		Example: "  sc kitchen secret set API_KEY\n" +
 			"  op read op://vault/api/key | sc kitchen secret set API_KEY --repo moyn-dev/kitchen\n" +
 			"  sc kitchen secret set DEPLOY_KEY --from-file ~/.ssh/deploy_key",
-		Args: cobra.ExactArgs(1),
+		Args: kitchenNames("secret"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			repository, err := secretRepository(cmd, repository)
@@ -179,8 +196,8 @@ func newKitchenSecretUnsetCommand(config commandConfig, opts *rootOptions) *cobr
 		Short: "Remove a secret's value",
 		Long: "Remove the value of secret NAME. A Box launched afterwards goes without it, and a Launch fails while " +
 			"the repository requires it. sc asks first; without a terminal it needs --yes. --repo defaults to the " +
-			"clone's origin.",
-		Args: cobra.ExactArgs(1),
+			"clone's origin when that is on github.com.",
+		Args: kitchenNames("secret"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			repository, err := secretRepository(cmd, repository)
@@ -201,7 +218,12 @@ func newKitchenSecretUnsetCommand(config commandConfig, opts *rootOptions) *cobr
 				Name     string `json:"name"`
 				HadValue bool   `json:"had_value"`
 			}
-			if _, err := kitchen.call(cmd.Context(), http.MethodDelete, secretsPath(repository)+"/"+url.PathEscape(name), nil, &unset); err != nil {
+			// Sent once: the answer says whether the secret had a value, and a
+			// second request after a first one that got through would say no.
+			if status, err := kitchen.sendingOnce().call(cmd.Context(), http.MethodDelete, secretsPath(repository)+"/"+url.PathEscape(name), nil, &unset); err != nil {
+				if cmd.Context().Err() == nil && (status == 0 || status >= 500) {
+					return fmt.Errorf("%w. sc did not ask again, so it does not know whether the value of %s was removed: `sc kitchen secret list --repo %s` shows it", err, name, repository)
+				}
 				return err
 			}
 			text := fmt.Sprintf("%s has no value now.", unset.Name)
@@ -237,21 +259,48 @@ func secretRepository(cmd *cobra.Command, flag string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("the clone's origin %q names no owner/repo; name the repository with --repo owner/repo", origin)
 	}
+	// A secret set for the wrong repository reaches every Box of it, so the
+	// default is taken only where the origin is known to be that repository.
+	if host := gitRemoteHost(origin); !slices.Contains(kitchenGitHubHosts, host) {
+		return "", fmt.Errorf("the clone's origin is on %s, not on github.com, so sc does not take %s for the Kitchen's repository; name the repository with --repo owner/repo", host, repository)
+	}
 	return repository, nil
+}
+
+// gitRemoteHost is the host of a git remote URL in the forms githubRepositoryOf
+// reads, in lower case, without the user and the port.
+func gitRemoteHost(remote string) string {
+	host := strings.TrimSpace(remote)
+	if _, rest, ok := strings.Cut(host, "://"); ok {
+		host, _, _ = strings.Cut(rest, "/")
+	} else {
+		host, _, _ = strings.Cut(host, ":")
+	}
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		host = host[at+1:]
+	}
+	host, _, _ = strings.Cut(host, ":")
+	return strings.ToLower(host)
 }
 
 // secretValue reads the value of a secret from a file, from a terminal
 // without echo, or from whatever stdin is. It drops one newline at the end,
-// which echo and most editors add.
+// which echo and most editors add. It reads no more than the Kitchen takes,
+// and refuses what the Kitchen cannot store as it is: more than
+// kitchenSecretMaxBytes, and bytes that are not UTF-8, which the request's
+// JSON would replace without a word.
 func secretValue(config commandConfig, name, fromFile string) (string, error) {
 	var value string
 	switch {
 	case fromFile != "":
-		data, err := os.ReadFile(fromFile)
+		file, err := os.Open(fromFile)
 		if err != nil {
 			return "", fmt.Errorf("read the value of %s: %w", name, err)
 		}
-		value = string(data)
+		defer file.Close()
+		if value, err = readSecret(file); err != nil {
+			return "", fmt.Errorf("read the value of %s: %w", name, err)
+		}
 	case isTerminalInput(config):
 		fmt.Fprintf(config.stderr, "Value of %s (not shown): ", name)
 		typed, err := readHidden(config.stdin)
@@ -261,29 +310,73 @@ func secretValue(config commandConfig, name, fromFile string) (string, error) {
 		}
 		value = typed
 	default:
-		data, err := io.ReadAll(config.stdin)
-		if err != nil {
+		var err error
+		if value, err = readSecret(config.stdin); err != nil {
 			return "", fmt.Errorf("read the value of %s from stdin: %w", name, err)
 		}
-		value = string(data)
 	}
-	value = strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r")
-	if value == "" {
+	if end, ok := strings.CutSuffix(value, "\r\n"); ok {
+		value = end
+	} else {
+		value = strings.TrimSuffix(value, "\n")
+	}
+	switch {
+	case value == "":
 		return "", fmt.Errorf("the value of %s is empty; to remove a value, run sc kitchen secret unset %s", name, name)
+	case len(value) > kitchenSecretMaxBytes:
+		return "", fmt.Errorf("the value of %s is larger than %d KiB, the most the Kitchen takes; nothing was sent", name, kitchenSecretMaxBytes/1024)
+	case !utf8.ValidString(value):
+		return "", fmt.Errorf("the value of %s is not valid UTF-8, and the Kitchen stores a value as text; nothing was sent", name)
 	}
 	return value, nil
 }
 
+// readSecret reads a value up to the Kitchen's limit, the newline that is
+// dropped from its end, and one byte more, which says that it is too large.
+func readSecret(from io.Reader) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(from, int64(kitchenSecretMaxBytes+len("\r\n")+1)))
+	return string(data), err
+}
+
 // readHidden reads one line from a terminal without showing it. A reader
 // that is no terminal, as in a test, is read up to the end of the line.
+//
+// Nothing else in sc handles a signal: Ctrl-C ends the process where it
+// stands, here with the terminal's echo off. So for as long as it reads,
+// SIGINT and SIGTERM end the read instead, and the terminal is put back as
+// it was first.
 func readHidden(stdin io.Reader) (string, error) {
-	if file, ok := stdin.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
-		typed, err := term.ReadPassword(int(file.Fd()))
-		return string(typed), err
+	file, ok := stdin.(*os.File)
+	if !ok || !term.IsTerminal(int(file.Fd())) {
+		line, err := bufio.NewReader(stdin).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", err
+		}
+		return line, nil
 	}
-	line, err := bufio.NewReader(stdin).ReadString('\n')
-	if err != nil && err != io.EOF {
+	fd := int(file.Fd())
+	shown, err := term.GetState(fd)
+	if err != nil {
 		return "", err
 	}
-	return line, nil
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	type line struct {
+		typed []byte
+		err   error
+	}
+	read := make(chan line, 1)
+	go func() {
+		typed, err := term.ReadPassword(fd)
+		read <- line{typed, err}
+	}()
+	select {
+	case got := <-read:
+		return string(got.typed), got.err
+	case <-signals:
+		// The read itself goes on until the process ends, which the error does.
+		_ = term.Restore(fd, shown)
+		return "", errors.New("interrupted")
+	}
 }

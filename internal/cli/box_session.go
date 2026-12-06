@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strings"
 	"text/tabwriter"
@@ -45,6 +44,8 @@ type boxSessionRead struct {
 	Session string           `json:"session"`
 	Chunk   *boxSessionChunk `json:"chunk"`
 	Error   *string          `json:"error"`
+	// answer is the read as the Kitchen sent it, which --json prints.
+	answer json.RawMessage
 }
 
 // boxSessionChunk is the entries of the whole records between From and To.
@@ -94,24 +95,22 @@ same people: the Box's launcher, and anyone who can read its repository.
 It fails when the Box is not running or did not answer. With --json it prints
 the Kitchen's answer first.`,
 		Example: "  sc box session list alice-widgets-3\n  sc box session list alice-widgets-3 --json",
-		Args:    cobra.ExactArgs(1),
+		Args:    kitchenNames("Box"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kitchen, err := kitchenFor(cmd.Context(), config)
 			if err != nil {
 				return err
 			}
 			var listed boxSessions
-			if _, err := kitchen.call(cmd.Context(), http.MethodGet, "/api/cli/boxes/"+url.PathEscape(args[0])+"/sessions", nil, &listed); err != nil {
+			answer, err := kitchen.waiting(kitchenSessionsTimeout).read(cmd.Context(), "/api/cli/boxes/"+url.PathEscape(args[0])+"/sessions", &listed)
+			if err != nil {
 				return err
-			}
-			if listed.Sessions == nil {
-				listed.Sessions = []boxSessionListed{}
 			}
 			unread := boxSessionsUnread(listed.State, listed.Error)
 			if unread != nil && opts.output != outputJSON {
 				return unread
 			}
-			if err := writeKitchenAnswer(config, opts, boxSessionsText(listed), listed); err != nil {
+			if err := writeKitchenAnswer(config, opts, boxSessionsText(listed), answer); err != nil {
 				return err
 			}
 			return unread
@@ -137,7 +136,7 @@ brought something new.
 
 It fails when the Box is not running, did not answer, or has no such session.`,
 		Example: "  sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab\n  sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab --follow\n  sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab --from 0 --json",
-		Args:    cobra.ExactArgs(2),
+		Args:    kitchenNames("Box", "session"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			offset := int64(-1)
 			if cmd.Flags().Changed("from") {
@@ -151,7 +150,7 @@ It fails when the Box is not running, did not answer, or has no such session.`,
 				return err
 			}
 			reader := boxSessionReader{
-				kitchen: kitchen,
+				kitchen: kitchen.waiting(kitchenSessionsTimeout),
 				path:    "/api/cli/boxes/" + url.PathEscape(args[0]) + "/sessions/" + url.PathEscape(args[1]),
 				stdout:  config.stdout,
 				stderr:  config.stderr,
@@ -164,7 +163,7 @@ It fails when the Box is not running, did not answer, or has no such session.`,
 			unread := boxSessionsUnread(read.State, read.Error)
 			switch {
 			case unread != nil && reader.json:
-				if err := writeKitchenAnswer(config, opts, "", read); err != nil {
+				if err := writeKitchenAnswer(config, opts, "", read.answer); err != nil {
 					return err
 				}
 				return unread
@@ -173,7 +172,7 @@ It fails when the Box is not running, did not answer, or has no such session.`,
 			case follow:
 				return reader.follow(cmd.Context(), read)
 			}
-			if err := writeKitchenAnswer(config, opts, boxSessionText(read), read); err != nil {
+			if err := writeKitchenAnswer(config, opts, boxSessionText(read), read.answer); err != nil {
 				return err
 			}
 			reader.notes(read.Chunk)
@@ -283,7 +282,8 @@ func (r boxSessionReader) read(ctx context.Context, offset int64) (boxSessionRea
 		path += fmt.Sprintf("?from=%d", offset)
 	}
 	var read boxSessionRead
-	_, err := r.kitchen.call(ctx, http.MethodGet, path, nil, &read)
+	answer, err := r.kitchen.read(ctx, path, &read)
+	read.answer = answer
 	return read, err
 }
 
@@ -346,7 +346,7 @@ func (r boxSessionReader) follow(ctx context.Context, first boxSessionRead) erro
 // as one line of JSON.
 func (r boxSessionReader) show(read boxSessionRead) error {
 	if r.json {
-		return json.NewEncoder(r.stdout).Encode(read)
+		return json.NewEncoder(r.stdout).Encode(read.answer)
 	}
 	if read.Chunk == nil {
 		return nil

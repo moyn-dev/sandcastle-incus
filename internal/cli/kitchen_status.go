@@ -52,10 +52,11 @@ func newKitchenStatusCommand(config commandConfig, opts *rootOptions) *cobra.Com
 				return err
 			}
 			var me kitchenMe
-			if _, err := kitchen.call(cmd.Context(), http.MethodGet, "/api/cli/me", nil, &me); err != nil {
+			answer, err := kitchen.read(cmd.Context(), "/api/cli/me", &me)
+			if err != nil {
 				return err
 			}
-			return writeKitchenAnswer(config, opts, me.text(kitchen.base), me)
+			return writeKitchenAnswer(config, opts, me.text(kitchen.base), answer)
 		},
 	}
 }

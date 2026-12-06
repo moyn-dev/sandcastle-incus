@@ -36,7 +36,10 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 			var box kitchenBox
 			if !detach {
 				// launch follows the launch job to its end, so the Box is ready.
-				box, err = kitchen.launch(ctx, target)
+				var failed kitchenFollowed
+				if box, failed, err = kitchen.launch(ctx, target); err != nil {
+					return writeFollowed(config, opts, "", failed, err)
+				}
 				box.State = "ready"
 			} else {
 				_, err = kitchen.call(ctx, http.MethodPost, "/api/cli/launches", map[string]string{"target": target}, &box)
@@ -64,7 +67,7 @@ func newBoxStopCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 			"sc follows the stop job until it ends. If the Box has an unfinished job already, sc follows that " +
 			"job instead. `sc stop <machine>` is different: it stops the Machine through Incus, with no work check.",
 		Example: "  sc box stop alice-widgets-3\n  sc box stop alice-widgets-3 --detach --json",
-		Args:    cobra.ExactArgs(1),
+		Args:    kitchenNames("Box"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return startBoxJob(cmd, config, opts, http.MethodPost, "/api/cli/boxes/"+url.PathEscape(args[0])+"/stop", detach)
 		},
@@ -91,7 +94,7 @@ func newBoxDeleteCommand(config commandConfig, opts *rootOptions) *cobra.Command
 			"it refuses unless --yes is given. `sc delete <machine>` is different: it deletes the Machine through " +
 			"Incus, with no archive.",
 		Example: "  sc box delete alice-widgets-3\n  sc box delete alice-widgets-3 --yes --json",
-		Args:    cobra.ExactArgs(1),
+		Args:    kitchenNames("Box"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			machine := args[0]
 			path := "/api/cli/boxes/" + url.PathEscape(machine)
@@ -123,7 +126,7 @@ func newBoxDeleteCommand(config commandConfig, opts *rootOptions) *cobra.Command
 			return startBoxJob(cmd, config, opts, http.MethodDelete, path, detach)
 		},
 	}
-	command.Flags().BoolVar(&yes, "yes", false, "delete without asking")
+	command.Flags().BoolVarP(&yes, "yes", "y", false, "delete without asking")
 	command.Flags().BoolVar(&detach, "detach", false, "print the delete job and return without following it")
 	return command
 }
@@ -150,13 +153,10 @@ func startBoxJob(cmd *cobra.Command, config commandConfig, opts *rootOptions, me
 	if detach {
 		return writeKitchenAnswer(config, opts, fmt.Sprintf("Box %s: %s job %d. Follow it with `sc kitchen job show %d --follow`.", started.Machine, started.Kind, started.Job, started.Job), started)
 	}
-	job, err := kitchen.follow(ctx, started)
-	if err != nil {
-		return err
-	}
 	done := "The job of Box %s is done."
 	if words, known := kitchenJobWords[started.Kind]; known {
 		done = words.done
 	}
-	return writeKitchenAnswer(config, opts, fmt.Sprintf(done, started.Machine), job)
+	job, err := kitchen.follow(ctx, started)
+	return writeFollowed(config, opts, fmt.Sprintf(done, started.Machine), job, err)
 }

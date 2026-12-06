@@ -23,14 +23,14 @@ func newBoxPairCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 		Long: "Ask a running Box for a new pairing link for its T3, as the Box's pairing page does.\n" +
 			"You need to reach the Box: you launched it, or you can write to its repository.\n" +
 			"The link is valid for 15 minutes and holds a secret token: do not share or log it.",
-		Args: cobra.ExactArgs(1),
+		Args: kitchenNames("Box"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kitchen, err := kitchenFor(cmd.Context(), config)
 			if err != nil {
 				return err
 			}
 			var pairing kitchenPairing
-			if _, err := kitchen.call(cmd.Context(), http.MethodPost, "/api/cli/boxes/"+url.PathEscape(args[0])+"/pairing", nil, &pairing); err != nil {
+			if _, err := kitchen.waiting(kitchenPairingTimeout).call(cmd.Context(), http.MethodPost, "/api/cli/boxes/"+url.PathEscape(args[0])+"/pairing", nil, &pairing); err != nil {
 				return err
 			}
 			text := fmt.Sprintf("Pairing link for %s, valid for %d more minutes:\n  Browser:      %s\n  T3 app link:  %s",

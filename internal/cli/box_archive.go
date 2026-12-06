@@ -107,7 +107,7 @@ func newBoxArchiveSessionCommand(config commandConfig, opts *rootOptions) *cobra
 	return &cobra.Command{
 		Use:   "session <archive> <session>",
 		Short: "Read one agent session of a deleted Box, redacted",
-		Args:  cobra.ExactArgs(2),
+		Args:  kitchenNames("archive", "session"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := archiveID(args[0])
 			if err != nil {
@@ -133,14 +133,18 @@ func newBoxArchiveDownloadCommand(config commandConfig, opts *rootOptions) *cobr
 		Long: "Download a deleted Box's archive: the Box's own files, not redacted, so only its\n" +
 			"launcher and those who write to its repository may. Without -o the file takes the\n" +
 			"Kitchen's name for it, in the current directory. sc replaces no file that is there\n" +
-			"already, unless --force says to replace the one -o names.",
+			"already, unless --force says to replace the one -o names. -o - writes the archive\n" +
+			"to stdout and what sc says to stderr; it does not go with --json.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := archiveID(args[0])
 			if err != nil {
 				return err
 			}
-			if file != "" && !force {
+			if file == "-" && opts.output == outputJSON {
+				return errors.New("-o - writes the archive to stdout, so it does not go with --json")
+			}
+			if file != "" && file != "-" && !force {
 				if _, err := os.Lstat(file); err == nil {
 					return fmt.Errorf("%s exists already; name another file with -o, or replace it with --force", file)
 				}
@@ -149,9 +153,13 @@ func newBoxArchiveDownloadCommand(config commandConfig, opts *rootOptions) *cobr
 			if err != nil {
 				return err
 			}
-			written, err := kitchen.download(cmd.Context(), "/api/cli/archives/"+id+"/download", file)
+			written, err := kitchen.download(cmd.Context(), "/api/cli/archives/"+id+"/download", file, config.stdout)
 			if err != nil {
 				return archiveRefusal(err, id)
+			}
+			if written == "-" {
+				fmt.Fprintf(config.stderr, "Wrote archive %s to stdout.\n", id)
+				return nil
 			}
 			info, err := os.Stat(written)
 			if err != nil {
@@ -163,7 +171,7 @@ func newBoxArchiveDownloadCommand(config commandConfig, opts *rootOptions) *cobr
 			return writeKitchenAnswer(config, opts, text, answer)
 		},
 	}
-	command.Flags().StringVarP(&file, "file", "o", "", "write the archive to this file")
+	command.Flags().StringVarP(&file, "file", "o", "", "write the archive to this file, or to stdout with -")
 	command.Flags().BoolVar(&force, "force", false, "replace the file -o names if it exists")
 	return command
 }
@@ -175,14 +183,8 @@ func readArchive(ctx context.Context, config commandConfig, id, path string, sha
 	if err != nil {
 		return nil, err
 	}
-	var answer json.RawMessage
-	if _, err := kitchen.call(ctx, http.MethodGet, path, nil, &answer); err != nil {
-		return nil, archiveRefusal(err, id)
-	}
-	if err := json.Unmarshal(answer, shape); err != nil {
-		return nil, fmt.Errorf("the Kitchen's answer to GET %s is not readable: %w", path, err)
-	}
-	return answer, nil
+	answer, err := kitchen.read(ctx, path, shape)
+	return answer, archiveRefusal(err, id)
 }
 
 // archiveID checks that an archive is named by its number, as `sc box list

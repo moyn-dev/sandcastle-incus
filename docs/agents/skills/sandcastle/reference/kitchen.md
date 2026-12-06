@@ -7,21 +7,26 @@ what belongs to one Box. `sc kitchen` holds what belongs to the whole Kitchen.
 ## What every command does
 
 - `<box>` is a Box name as `sc box list` prints it, such as `alice-widgets-3`.
+  An empty name, `.`, `..` and a name with a `/` are refused before any
+  request, for a Box, a session and a secret.
 - A command finds the Kitchen as `sc connect <target>` does. It signs in
   through the browser on first use: it prints a link and a code on stderr, and
   waits until a person types the code into the Kitchen's page. An agent
   without a person at a browser cannot complete that step.
 - When the Kitchen needs the person's GitHub access again, sc prints
   `The Kitchen needs your GitHub access once more.` and waits for the same
-  approval. A person's own Boxes and jobs never need it.
+  approval. A person's own Boxes and jobs never need it. A `--follow`, a stop
+  and a delete sign in or renew in the middle of the follow too.
 - No Tenant Access is needed. Only `sc connect` needs it.
-- `--json` and `--output json` print the Kitchen's answer. A command that
-  follows a job prints the job as it ended. Progress goes to stderr.
-  In a job, `failure` and a phase's `outcome` are absent while the Kitchen
-  has none, and a log line outside every phase has `phase` 0.
+- `--json` and `--output json` print the Kitchen's answer unchanged, only
+  indented: every field is there, and a `null` stays a `null`. In a job,
+  `failure` and a phase's `outcome` are `null` while the Kitchen has none, and
+  a log line outside every phase has `phase` `null`. A command that follows a
+  job prints the Kitchen's last answer about it. A failed job is printed too:
+  the job on stdout, the reason on stderr, exit 1. Progress goes to stderr.
 - A refusal exits 1 with the Kitchen's sentence on stderr and nothing on
   stdout. A command that asks first refuses without a terminal unless `--yes`
-  is given.
+  (`-y`) is given.
 - `sc stop <machine>` and `sc delete <machine>` act on the Machine through
   Incus, with no work check and no archive. `sc box stop` and `sc box delete`
   ask the Kitchen, which checks the Box's work and archives its sessions.
@@ -42,7 +47,8 @@ what belongs to one Box. `sc kitchen` holds what belongs to the whole Kitchen.
   true. The text form also prints the web terminal URL when `reach` is true.
 - `sc box log <box>` prints the newest launch's log by phase on stdout and
   exits 0 however the launch ended; the last line says how. `--follow`
-  streams it to stderr until the launch ends and exits 1 if it failed.
+  streams it to stderr until the launch ends and exits 1 if it failed, after
+  the failed job with `--json`.
 - A Box you may not see answers `404`, the same as no Box.
 
 ## Stop, delete and launch
@@ -60,6 +66,7 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
   `{"state":"ready","machine","path","url","job"}`. Pass `path` to
   `sc connect` for a shell. A Box that is ready is not launched again. A new
   Box uses up sc's GitHub grant, so a later launch asks for the browser again.
+  A launch that failed prints the failed job, not the launch answer.
 - If the Box has an unfinished job already, sc follows that job instead and
   says so on stderr.
 - `sc box delete` asks with what the last stop found (`work all pushed`,
@@ -85,6 +92,8 @@ link, valid for 15 minutes; `--json` prints
 - Exit 1, nothing on stdout: `409` (not running, or an unfinished job: wait
   for it, `sc box log <box>`), `503` (Sandcastle did not answer), `502` (the
   Box gave no link: try again, then launch the Box again).
+- A Box can take minutes to answer: sc waits a little over three minutes, the
+  time the Kitchen gives the Box.
 - The link holds a secret token. Hand it to the person who asked; never write
   it to a log, a file in a repository, an issue or a PR.
 
@@ -127,8 +136,9 @@ sc box archive download 12 -o box.tar.zst    # the Box's own files, a .tar.zst
   private addresses replaced. `--json` has `clipped` and `entries`.
 - `download` never replaces a file. Without `-o` it writes the Kitchen's file
   name in the current directory and refuses if that name is taken. With `-o`
-  it refuses an existing file unless `--force` is given. A failed download
-  leaves no file.
+  it refuses an existing file unless `--force` is given. A failed or
+  interrupted download leaves no file. `-o -` writes the archive to stdout
+  and what sc says to stderr; it does not go with `--json`.
 
 ## Jobs
 
@@ -159,7 +169,10 @@ sc kitchen job show 42 --follow       # log to stderr until the job ends, then t
 `sc kitchen secret list, set, unset`. What the repository's secrets page does,
 for an admin of the repository on GitHub only: others get `403` (they read it)
 or `404` (they do not, or the repository is outside the Kitchen's
-organization). `--repo owner/repo` defaults to the clone's `origin`.
+organization). `--repo owner/repo` defaults to the clone's `origin` only when
+the origin is on `github.com`. In a clone from another host, and with a
+Kitchen on a GitHub Enterprise Server, pass `--repo`: sc refuses without it
+and sends nothing.
 
 ```bash
 sc kitchen secret list --json                         # names, required, who set each value when; never a value
@@ -168,7 +181,12 @@ sc kitchen secret unset API_KEY --yes                 # --yes is required withou
 ```
 
 - Never pass a value as an argument; `set` takes none. Pipe it or use
-  `--from-file`. sc drops one trailing newline and never prints the value.
+  `--from-file`. sc drops one trailing newline (`\n` or `\r\n`) and never
+  prints the value. sc refuses a value that is not valid UTF-8 or is over
+  64 KiB before it sends anything.
+- `unset` is sent once. If the Kitchen does not answer, sc exits 1 and says
+  that it does not know whether the value was removed: check with
+  `sc kitchen secret list`, do not conclude from a second `unset`.
 - A refused name or value exits 1 with the Kitchen's reason (`422`, a
   `field` of `name` or `value`): a reserved or non-shell name, more than
   64 KiB, or a line shorter than 8 characters.

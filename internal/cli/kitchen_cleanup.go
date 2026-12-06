@@ -223,7 +223,7 @@ func newKitchenCleanupSetModeCommand(config commandConfig, opts *rootOptions) *c
 			return writeKitchenAnswer(config, opts, kitchenCleanupModes[answer.Mode], answer)
 		},
 	}
-	command.Flags().BoolVar(&yes, "yes", false, "set act without asking")
+	command.Flags().BoolVarP(&yes, "yes", "y", false, "set act without asking")
 	return command
 }
 
@@ -235,6 +235,11 @@ func newKitchenCleanupRunCommand(config commandConfig, opts *rootOptions) *cobra
 		Long:  "Start a run of Cleanup now, in its current mode, and return. `sc kitchen cleanup show` shows how the run went. Only a Kitchen admin may.\n\nWith a Box, Cleanup forgets that it failed to read that Box and asks it again. The Box must be one `sc kitchen cleanup show` names to you.\n\nIn mode act a run stops and deletes Boxes, so it asks first, unless --yes.",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				if err := kitchenName("Box", args[0]); err != nil {
+					return err
+				}
+			}
 			kitchen, err := kitchenFor(cmd.Context(), config)
 			if err != nil {
 				return err
@@ -266,7 +271,7 @@ func newKitchenCleanupRunCommand(config commandConfig, opts *rootOptions) *cobra
 			return writeKitchenAnswer(config, opts, cleanupStartedText(answer.Started, args), answer)
 		},
 	}
-	command.Flags().BoolVar(&yes, "yes", false, "run in mode act without asking")
+	command.Flags().BoolVarP(&yes, "yes", "y", false, "run in mode act without asking")
 	return command
 }
 

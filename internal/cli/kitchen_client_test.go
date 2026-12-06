@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -211,11 +212,11 @@ func TestKitchenDownloadStreamsToTheNamedFileOrTheKitchensName(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	named, err := run.client().download(context.Background(), "/api/cli/archives/3/download", filepath.Join(dir, "mine.tar.zst"))
+	named, err := run.client().download(context.Background(), "/api/cli/archives/3/download", filepath.Join(dir, "mine.tar.zst"), io.Discard)
 	if err != nil || named != filepath.Join(dir, "mine.tar.zst") {
 		t.Fatalf("download to a named file: %q %v", named, err)
 	}
-	unnamed, err := run.client().download(context.Background(), "/api/cli/archives/3/download", "")
+	unnamed, err := run.client().download(context.Background(), "/api/cli/archives/3/download", "", io.Discard)
 	if err != nil || unnamed != "alice-kitchen-12.tar.zst" {
 		t.Fatalf("download to the Kitchen's name: %q %v", unnamed, err)
 	}
@@ -227,7 +228,7 @@ func TestKitchenDownloadStreamsToTheNamedFileOrTheKitchensName(t *testing.T) {
 	if len(kitchen.signIns) != 1 {
 		t.Fatalf("the 428 was renewed %d times, want once", len(kitchen.signIns))
 	}
-	if _, err := run.client().download(context.Background(), "/api/cli/archives/3/download", ""); err == nil || !strings.Contains(err.Error(), "exists already") {
+	if _, err := run.client().download(context.Background(), "/api/cli/archives/3/download", "", io.Discard); err == nil || !strings.Contains(err.Error(), "exists already") {
 		t.Fatalf("a second download to the Kitchen's name replaced the file: %v", err)
 	}
 	for header, want := range map[string]string{`attachment; filename=".bashrc"`: "", `attachment; filename="../.."`: "", `attachment; filename="a/b.tar.zst"`: "b.tar.zst", "": ""} {
@@ -246,7 +247,7 @@ func TestKitchenDownloadLeavesNoFileWhenTheKitchenRefuses(t *testing.T) {
 	run.signedIn()
 	dir := t.TempDir()
 
-	_, err := run.client().download(context.Background(), "/api/cli/archives/3/download", filepath.Join(dir, "mine.tar.zst"))
+	_, err := run.client().download(context.Background(), "/api/cli/archives/3/download", filepath.Join(dir, "mine.tar.zst"), io.Discard)
 
 	var refusal *kitchenError
 	if !errors.As(err, &refusal) || refusal.status != 404 {
@@ -403,7 +404,7 @@ func TestKitchenDownloadFollowsNoRedirectWithTheToken(t *testing.T) {
 	run.signedIn()
 	dir := t.TempDir()
 
-	_, err := run.client().download(context.Background(), "/api/cli/archives/3/download", filepath.Join(dir, "mine.tar.zst"))
+	_, err := run.client().download(context.Background(), "/api/cli/archives/3/download", filepath.Join(dir, "mine.tar.zst"), io.Discard)
 
 	if err == nil || !strings.Contains(err.Error(), "302") || len(elsewhere) != 0 {
 		t.Fatalf("err = %v, requests that followed the redirect: %v", err, elsewhere)
