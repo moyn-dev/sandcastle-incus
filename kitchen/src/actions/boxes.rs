@@ -1,8 +1,10 @@
 //! What the Kitchen knows about a Box beyond its record.
 
+use laravel::prelude::*;
+
 use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess};
 use crate::actions::sc::Machine;
-use crate::models::User;
+use crate::models::{BoxRecord, User};
 
 /// The port T3 serves on, on a Box. kitchen-setup used the same.
 pub const T3_PORT: u16 = 3773;
@@ -94,4 +96,17 @@ pub async fn access(
         github::repository_access(&token, repository).await
     })
     .await
+}
+
+/// The Box's record, for its launcher, who alone stops and deletes it. Someone else who sees the
+/// Box is refused (`403`); to anyone else there is no Box (`404`).
+pub async fn launchers_box(source: GitHubSource<'_>, user: &User, machine: &str) -> laravel::Result<BoxRecord> {
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
+        .await?
+        .or_abort(404)?;
+    match access(source, user, record.user_id, &record.target()?.repository).await? {
+        Access::Launcher => Ok(record),
+        Access::Writer | Access::Reader => Err(laravel::abort(403)),
+        Access::None => Err(laravel::abort(404)),
+    }
 }
