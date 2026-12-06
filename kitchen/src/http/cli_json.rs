@@ -59,17 +59,32 @@ pub fn needs_github(request: &Request) -> Option<Response> {
 /// finder's plain `abort`, a refusal that carries its own words (`abort_with`), and a policy's
 /// `authorize`. The framework's own shape is `{"message": …}`.
 ///
-/// The words are the error's own. `Error::context` would replace them with words for the
-/// developer, so nothing under `src/` adds context to an error a person is refused with.
+/// `sc` prints the sentence, so it is the refusal's own words or a fixed sentence, never words
+/// written for the developer ([`own_words`]).
 pub fn shaped(response: Response, failed: &laravel::Error, request: &Request) -> Response {
     if !request.path().starts_with(PREFIX) {
         return response;
     }
     let status = response.status();
-    match (status, failed.to_string().as_str()) {
-        (StatusCode::NOT_FOUND, "Not Found") => error(status, "There is no such thing, or you may not see it."),
-        (StatusCode::FORBIDDEN, "Forbidden") => error(status, "You see this, and you may not do that to it."),
-        (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::CONFLICT, words) => error(status, words),
+    match (status, own_words(failed).as_deref()) {
+        (StatusCode::NOT_FOUND, None | Some("Not Found")) => {
+            error(status, "There is no such thing, or you may not see it.")
+        }
+        (StatusCode::FORBIDDEN, None | Some("Forbidden")) => {
+            error(status, "You see this, and you may not do that to it.")
+        }
+        (StatusCode::CONFLICT, None) => error(status, "That cannot be done now."),
+        (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::CONFLICT, Some(words)) => error(status, words),
         _ => response,
     }
+}
+
+/// The error's message, when the error is a refusal and nothing else: `Error::context` puts its
+/// words for the developer in front, and an error that wraps another speaks of that one. Either
+/// is more than one error in the chain, and then the answer is a fixed sentence.
+fn own_words(failed: &laravel::Error) -> Option<String> {
+    let mut chain = failed.chain();
+    let only = chain.next()?;
+
+    chain.next().is_none().then(|| only.to_string())
 }

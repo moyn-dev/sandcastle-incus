@@ -8,6 +8,7 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::get(format!("/api/cli/archives/{}", subject.archive)),
             sc: None,
             fakes: None,
+            records: &[],
         },
         Row {
             endpoint: "GET /cli/archives/{archive}/sessions/{session}",
@@ -15,6 +16,7 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::get(format!("/api/cli/archives/{}/sessions/{SESSION}", subject.archive)),
             sc: None,
             fakes: None,
+            records: &[],
         },
         Row {
             endpoint: "GET /cli/archives/{archive}/download",
@@ -22,6 +24,7 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::get(format!("/api/cli/archives/{}/download", subject.archive)),
             sc: None,
             fakes: None,
+            records: &[],
         },
     ]
 }

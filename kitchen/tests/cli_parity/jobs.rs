@@ -7,5 +7,6 @@ pub fn rows() -> Vec<Row> {
         api: |subject| Call::get(format!("/api/cli/jobs/{}", subject.job)),
         sc: None,
         fakes: None,
+        records: &[],
     }]
 }

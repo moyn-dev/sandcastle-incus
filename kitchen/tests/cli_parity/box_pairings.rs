@@ -12,5 +12,6 @@ pub fn rows() -> Vec<Row> {
             )
         }),
         fakes: None,
+        records: &[],
     }]
 }

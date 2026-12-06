@@ -15,6 +15,7 @@ pub fn rows() -> Vec<Row> {
             api: |_| Call::get("/api/cli/cleanup"),
             sc: None,
             fakes: None,
+            records: &[("boxes", "machine")],
         },
         Row {
             endpoint: "PUT /cli/cleanup/mode",
@@ -22,6 +23,7 @@ pub fn rows() -> Vec<Row> {
             api: |_| Call::put("/api/cli/cleanup/mode").with(json!({ "mode": "report" })),
             sc: None,
             fakes: None,
+            records: &[],
         },
         Row {
             endpoint: "POST /cli/cleanup/runs",
@@ -29,6 +31,7 @@ pub fn rows() -> Vec<Row> {
             api: |_| Call::post("/api/cli/cleanup/runs"),
             sc: None,
             fakes: Some(no_run_runs),
+            records: &[],
         },
         Row {
             endpoint: "POST /cli/cleanup/boxes/{box}/runs",
@@ -36,6 +39,7 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::post(format!("/api/cli/cleanup/boxes/{}/runs", subject.machine)),
             sc: None,
             fakes: Some(no_run_runs),
+            records: &[],
         },
     ]
 }

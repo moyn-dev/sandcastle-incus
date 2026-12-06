@@ -8,6 +8,7 @@ pub fn rows() -> Vec<Row> {
             api: |_| Call::get("/api/cli/me"),
             sc: None,
             fakes: None,
+            records: &[],
         },
         Row {
             endpoint: "GET /cli/admin/github-app",
@@ -15,6 +16,7 @@ pub fn rows() -> Vec<Row> {
             api: |_| Call::get("/api/cli/admin/github-app"),
             sc: None,
             fakes: None,
+            records: &[],
         },
     ]
 }

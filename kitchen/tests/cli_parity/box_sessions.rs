@@ -15,6 +15,7 @@ pub fn rows() -> Vec<Row> {
                 )
             }),
             fakes: None,
+            records: &[],
         },
         Row {
             endpoint: "GET /cli/boxes/{box}/sessions/{session}",
@@ -22,6 +23,7 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::get(format!("/api/cli/boxes/{}/sessions/{SESSION}?from=0", subject.machine)),
             sc: Some(|project| project.with("sc connect -q * -- *stat -c*", "0 0\n")),
             fakes: None,
+            records: &[],
         },
     ]
 }

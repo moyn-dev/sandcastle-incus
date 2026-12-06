@@ -1,12 +1,12 @@
 //! What keeps a page and its `/api/cli` endpoint from drifting apart (#302):
 //!
 //! 1. The parity table. Each row names an endpoint and the web route that does the same thing.
-//!    The test runs both as seven people and fails where they do not allow and refuse the same
-//!    people in the same way.
+//!    The test runs both as eight people and fails where they do not allow and refuse the same
+//!    people in the same way, and where a list names other records to a person than its page.
 //! 2. The source scan. A `cli_*` handler gets every record from the `actions::*` finder the web
 //!    handler uses. It never decides who may see one.
 //! 3. The contract. Every route of the issue is registered behind the CLI token guard, is built,
-//!    and has a row in the table.
+//!    has a row in the table, and limits its body when it takes one.
 //!
 //! The rows are in one file per group of endpoints under `tests/cli_parity/`.
 
@@ -66,6 +66,11 @@ pub struct Row {
     /// Any other fake the row's calls need, such as `queue::fake()` for a row that starts a job.
     /// What it returns is kept until the row is through.
     pub fakes: Option<fn() -> Box<dyn Any>>,
+    /// For a list: where its records are, as `(list, field)`, such as `("boxes", "machine")`. The
+    /// page's props and the endpoint's answer have the same lists, and must name the same
+    /// records to each person. Both calls of such a row are made on one subject, so they read
+    /// the same records. Empty for a row that is no list.
+    pub records: &'static [(&'static str, &'static str)],
 }
 
 /// What a call is made on. Each call gets a subject of its own, so a row that stops or deletes
@@ -136,19 +141,22 @@ enum Who {
     Stranger,
     /// A Kitchen admin, who reads another repository only.
     KitchenAdmin,
+    /// A Kitchen admin who reads the repository: the one person Cleanup's run for one Box is for.
+    KitchenAdminReader,
     /// Reads the repository, and has no GitHub token: the browser's session has none and the
     /// CLI token's grant is gone.
     Grantless,
 }
 
 impl Who {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Launcher,
         Self::Writer,
         Self::Reader,
         Self::RepositoryAdmin,
         Self::Stranger,
         Self::KitchenAdmin,
+        Self::KitchenAdminReader,
         Self::Grantless,
     ];
 
@@ -161,6 +169,7 @@ impl Who {
             Self::RepositoryAdmin => Person::new("rae").administers(&kitchen),
             Self::Stranger => Person::new("sam").reads("moyn-dev/other"),
             Self::KitchenAdmin => Person::new("ada").reads("moyn-dev/other"),
+            Self::KitchenAdminReader => Person::new("ava").reads(&kitchen),
             Self::Grantless => Person::new("gus").reads(&kitchen),
         }
     }
@@ -214,7 +223,7 @@ struct SignedIn {
 }
 
 fn parity_app() -> Application {
-    kitchen().with_env("KITCHEN_ADMINS", "ada").create()
+    kitchen().with_env("KITCHEN_ADMINS", "ada,ava").create()
 }
 
 /// Everyone signs in to the browser and to `sc`. Approving `sc`'s sign-in takes the GitHub token
@@ -319,20 +328,49 @@ async fn web_and_api_allow_and_refuse_the_same_people(app: Application) -> larav
         let _processes = project.prevent_stray_processes();
         let _fakes = row.fakes.map(|fakes| fakes());
 
+        let mut allowed = false;
         for person in &people {
-            let subject = subjects.next().await?;
-            let web = send_web(&app, &person.browser, (row.web)(&subject)).await;
-            let subject = subjects.next().await?;
-            let call = (row.api)(&subject);
-            let api = call_api(&app, &person.token, call).await;
+            let mut subject = subjects.next().await?;
+            let web_call = (row.web)(&subject);
+            let asked = web_call.path.clone();
+            let web = send_web(&app, &person.browser, web_call).await;
+            if row.records.is_empty() {
+                subject = subjects.next().await?;
+            }
+            let api = call_api(&app, &person.token, (row.api)(&subject)).await;
 
-            let (web, api) = (Outcome::of_web(&web), Outcome::of_api(&api));
-            if web != api {
+            let outcomes = (Outcome::of_web(&web), Outcome::of_api(&api));
+            if outcomes.0 != outcomes.1 {
                 differences.push(format!(
-                    "{} as {:?}: the page {web:?}, the API {api:?}",
+                    "{} as {:?}: the page {:?}, the API {:?}",
+                    row.endpoint, person.who, outcomes.0, outcomes.1
+                ));
+                continue;
+            }
+            if outcomes.0 != Outcome::Allowed {
+                continue;
+            }
+            allowed = true;
+            if row.records.is_empty() {
+                continue;
+            }
+            let page = web.assert_inertia();
+            let (on_page, answered) = (
+                records(row.records, |list| page.prop(list).cloned()),
+                records(row.records, |list| api.json().get(list).cloned()),
+            );
+            if on_page != answered {
+                differences.push(format!(
+                    "{} ({asked}) as {:?}: the page names {on_page:?}, the API {answered:?}",
                     row.endpoint, person.who
                 ));
             }
+        }
+        if !allowed {
+            differences.push(format!(
+                "{}: nobody is let in by both, so the row compares no success",
+                row.endpoint
+            ));
         }
     }
 
@@ -343,6 +381,20 @@ async fn web_and_api_allow_and_refuse_the_same_people(app: Application) -> larav
     );
 
     Ok(())
+}
+
+/// The records of the lists `lists` names, as `list field=value`, sorted.
+fn records(lists: &[(&str, &str)], list_of: impl Fn(&str) -> Option<Value>) -> Vec<String> {
+    let mut found = Vec::new();
+    for (list, field) in lists {
+        let rows = list_of(list).unwrap_or_else(|| panic!("no list `{list}`"));
+        for row in rows.as_array().unwrap_or_else(|| panic!("`{list}` is no list")) {
+            found.push(format!("{list} {field}={}", row[field]));
+        }
+    }
+    found.sort();
+
+    found
 }
 
 async fn call_api(app: &Application, token: &str, request: Call) -> TestResponse {
@@ -425,6 +477,45 @@ async fn every_route_of_the_contract_is_behind_the_cli_token_guard(app: Applicat
     }
 }
 
+/// What `sc` sends that is no route of the issue's contract and takes a body or could.
+const OTHER_WRITES: &[(&str, &str)] = &[
+    ("POST", "/cli/sign-ins"),
+    ("POST", "/cli/sign-ins/poll"),
+    ("DELETE", "/cli/token"),
+    ("POST", "/cli/launches"),
+];
+
+/// Above the largest limit a route sets (a secret's `PUT`, 512 KiB) and below the 2 MB the
+/// framework gives a route that sets none.
+const TOO_LARGE: usize = 600 * 1024;
+
+/// `kitchen/AGENTS.md`: a `POST`, `PUT` or `DELETE` under `/cli/` has a limit of its own.
+#[laravel::test(app = parity_app)]
+async fn every_route_that_is_no_get_limits_its_body(app: Application) {
+    let token = cli_token(&app, &Who::Reader.person()).await;
+    let body = serde_json::json!({ "padding": "x".repeat(TOO_LARGE) });
+    let writes = CONTRACT
+        .iter()
+        .filter(|(method, _, _)| *method != "GET")
+        .map(|(method, path, sample)| (*method, *path, *sample))
+        .chain(OTHER_WRITES.iter().map(|(method, path)| (*method, *path, *path)));
+
+    let mut asked = 0;
+    for (method, path, sample) in writes {
+        let answer = call(&app, &token, method, &format!("/api{sample}"), Some(body.clone())).await;
+        assert_eq!(
+            answer.status().as_u16(),
+            413,
+            "{method} {path} sets no body limit and takes the framework's 2 MB"
+        );
+        asked += 1;
+    }
+    assert_eq!(
+        asked, 12,
+        "a route that is no GET was added or removed: check its limit"
+    );
+}
+
 /// Every route of the contract is built, and the table holds each of them.
 #[laravel::test(app = parity_app)]
 async fn every_endpoint_is_built_and_in_the_parity_table(app: Application) {
@@ -444,31 +535,36 @@ async fn every_endpoint_is_built_and_in_the_parity_table(app: Application) {
     }
 }
 
-/// What a `cli_*` handler must leave to `actions`: asking GitHub who may, comparing user ids,
-/// and loading a Box, an archive or a job itself. Each is a way to apply another rule than the
-/// page does.
-const LEFT_TO_ACTIONS: &[&str] = &[
-    "repository_access(",
-    "can_read(",
-    "can_write(",
-    "is_admin(",
-    "BoxRecord::first_where",
-    "BoxRecord::find(",
-    "Archive::find(",
-    "Archive::first_where",
-    "Job::find(",
-    "Job::first_where",
-    ".user_id ==",
-    ".user_id !=",
-];
+/// What a `cli_*` handler must leave to `actions`: asking GitHub who may, and, in [`left_to_actions`],
+/// comparing user ids and loading a Box, an archive or a job itself. Each is a way to apply
+/// another rule than the page does.
+const ASKS_GITHUB: &[&str] = &["repository_access(", "can_read(", "can_write(", "is_admin("];
 
-/// The lines of a handler's source that do what [`LEFT_TO_ACTIONS`] names, as `line: text`.
+/// The models whose records a finder decides on. Any call on the model itself loads records:
+/// `find`, `first_where`, `query`, `all` and whatever is added later.
+const DECIDED_BY_FINDERS: &[&str] = &["BoxRecord::", "Archive::", "Job::"];
+
+fn left_to_actions(line: &str) -> bool {
+    let compares_user_ids = line.contains("user_id") && (line.contains("==") || line.contains("!="));
+    let loads = DECIDED_BY_FINDERS.iter().any(|model| {
+        line.match_indices(model).any(|(at, _)| {
+            // `actions::Job::` and `JobKind::` are not the model `Job`.
+            let before = line[..at].chars().next_back();
+            let called = line[at + model.len()..].chars().next();
+            !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && called.is_some_and(char::is_lowercase)
+        })
+    });
+
+    compares_user_ids || loads || ASKS_GITHUB.iter().any(|call| line.contains(call))
+}
+
+/// The lines of a handler's source that do what [`left_to_actions`] names, as `line: text`.
 fn violations(source: &str) -> Vec<String> {
     source
         .lines()
         .enumerate()
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
-        .filter(|(_, line)| LEFT_TO_ACTIONS.iter().any(|pattern| line.contains(pattern)))
+        .filter(|(_, line)| left_to_actions(line))
         .map(|(number, line)| format!("{}: {}", number + 1, line.trim()))
         .collect()
 }
@@ -512,11 +608,17 @@ fn the_scan_finds_each_way_around_the_shared_finders() {
         let archive = Archive::find(id).await?;\n\
         if github::repository_access(&token, &repository).await? == RepositoryAccess::None {\n\
         if github::can_read(&token, &repository).await? {\n\
+        let all = BoxRecord::query().get().await?;\n\
+        let mine = Job::query().filter(Job::user_id.eq(user.id)).get().await?;\n\
+        if user.id == record.user_id {\n\
+        if user.id != archive.user_id {\n\
+        let kind = JobKind::Launch;\n\
         let job = jobs::visible(source, &user, id).await?;\n";
 
     let found = violations(handler);
 
-    assert_eq!(found.len(), 7, "{found:#?}");
+    assert_eq!(found.len(), 11, "{found:#?}");
+    assert!(!found.iter().any(|line| line.contains("JobKind")), "{found:#?}");
     assert!(found[0].starts_with("1: "), "{found:#?}");
     assert!(!found.iter().any(|line| line.contains("comment")), "{found:#?}");
     assert!(!found.iter().any(|line| line.contains("jobs::visible")), "{found:#?}");

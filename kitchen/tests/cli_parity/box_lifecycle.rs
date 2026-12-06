@@ -13,6 +13,7 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::post(format!("/api/cli/boxes/{}/stop", subject.machine)),
             sc: None,
             fakes: Some(held_jobs),
+            records: &[],
         },
         Row {
             endpoint: "DELETE /cli/boxes/{box}",
@@ -20,6 +21,7 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::delete(format!("/api/cli/boxes/{}", subject.machine)),
             sc: None,
             fakes: Some(held_jobs),
+            records: &[],
         },
     ]
 }

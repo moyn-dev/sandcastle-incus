@@ -10,6 +10,7 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::get(format!("/api/cli/repositories/{}/secrets", subject.repository)),
             sc: None,
             fakes: None,
+            records: &[],
         },
         Row {
             endpoint: "PUT /cli/repositories/{owner}/{repo}/secrets/{name}",
@@ -23,6 +24,7 @@ pub fn rows() -> Vec<Row> {
             },
             sc: None,
             fakes: None,
+            records: &[],
         },
         Row {
             endpoint: "DELETE /cli/repositories/{owner}/{repo}/secrets/{name}",
@@ -30,6 +32,7 @@ pub fn rows() -> Vec<Row> {
             api: |subject| Call::delete(format!("/api/cli/repositories/{}/secrets/API_KEY", subject.repository)),
             sc: None,
             fakes: None,
+            records: &[],
         },
     ]
 }

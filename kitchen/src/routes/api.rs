@@ -22,14 +22,16 @@ pub fn routes(route: &mut Router) {
 
     route
         .post("/cli/sign-ins", cli_sign_ins::store)
-        .middleware(LimitBody::bytes(4096))
+        .middleware(LimitBody::bytes(SMALL_BODY))
         .middleware(Throttle::per_minute(10).bucket("cli-sign-ins"));
     route
         .post("/cli/sign-ins/poll", cli_sign_in_polls::store)
-        .middleware(LimitBody::bytes(4096))
+        .middleware(LimitBody::bytes(SMALL_BODY))
         .middleware(Throttle::per_minute(60).bucket("cli-sign-in-polls"));
     route.middleware(Authenticate::via::<CliTokens>()).group(|route| {
-        route.delete("/cli/token", cli_tokens::destroy);
+        route
+            .delete("/cli/token", cli_tokens::destroy)
+            .middleware(LimitBody::bytes(SMALL_BODY));
         route
             .post("/cli/launches", cli_launches::store)
             .middleware(LimitBody::bytes(SMALL_BODY));
@@ -54,7 +56,9 @@ pub fn routes(route: &mut Router) {
 fn cli_boxes(route: &mut Router) {
     route.get("/cli/boxes", cli_boxes::index);
     route.get("/cli/boxes/{box}", cli_boxes::show);
-    route.delete("/cli/boxes/{box}", cli_box_deletes::destroy);
+    route
+        .delete("/cli/boxes/{box}", cli_box_deletes::destroy)
+        .middleware(LimitBody::bytes(SMALL_BODY));
     route
         .post("/cli/boxes/{box}/stop", cli_box_stops::store)
         .middleware(LimitBody::bytes(SMALL_BODY));
@@ -92,10 +96,12 @@ fn cli_repository_secrets(route: &mut Router) {
             cli_repository_secrets::update,
         )
         .middleware(LimitBody::bytes(512 * 1024));
-    route.delete(
-        "/cli/repositories/{owner}/{repo}/secrets/{name}",
-        cli_repository_secrets::destroy,
-    );
+    route
+        .delete(
+            "/cli/repositories/{owner}/{repo}/secrets/{name}",
+            cli_repository_secrets::destroy,
+        )
+        .middleware(LimitBody::bytes(SMALL_BODY));
 }
 
 fn cli_cleanup(route: &mut Router) {

@@ -141,15 +141,15 @@ pub async fn read_copy_kept(token: &str) -> laravel::Result<bool> {
     cache::store("database")?.has(&read_copy_key(token)).await
 }
 
-fn grant_key(token: &str) -> String {
+pub fn grant_key(token: &str) -> String {
     format!("cli-grant:token:{}", sha256(token))
 }
 
-fn read_copy_key(token: &str) -> String {
+pub fn read_copy_key(token: &str) -> String {
     format!("cli-grant:read:{}", sha256(token))
 }
 
-fn sha256(text: &str) -> String {
+pub fn sha256(text: &str) -> String {
     Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
