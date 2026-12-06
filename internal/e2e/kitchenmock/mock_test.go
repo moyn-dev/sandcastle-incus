@@ -400,6 +400,18 @@ func TestManifestFlowAndInstallationToken(t *testing.T) {
 		t.Fatalf("installation repositories: %d %s", status, body)
 	}
 
+	status, body = call(t, "GET", srv.URL+"/orgs/acme/memberships/alice", token, nil)
+	if status != 200 || !strings.Contains(string(body), `"state":"active"`) || !strings.Contains(string(body), `"login":"alice"`) {
+		t.Fatalf("a member's membership, asked by the installation: %d %s", status, body)
+	}
+	if status, _ := call(t, "GET", srv.URL+"/orgs/acme/memberships/alice", "", nil); status != 403 {
+		t.Fatalf("a membership asked by nobody: HTTP %d", status)
+	}
+	call(t, "POST", srv.URL+"/_mock/membership", "", map[string]any{"login": "alice", "member": false})
+	if status, _ := call(t, "GET", srv.URL+"/orgs/acme/memberships/alice", token, nil); status != 404 {
+		t.Fatalf("the membership of a person who left: HTTP %d", status)
+	}
+
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
 	if status, _ := call(t, "GET", srv.URL+"/app/installations", signJWT(other, id), nil); status != 401 {
 		t.Fatalf("a JWT from another key: HTTP %d", status)

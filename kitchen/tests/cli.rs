@@ -859,3 +859,38 @@ async fn a_stamp_that_cannot_be_written_does_not_fail_the_request(app: Applicati
 
     Ok(())
 }
+
+/// The membership answer is a write on a route `sc` polls. With the write lock held it is not
+/// noted, the request is served on GitHub's answer, and the next request asks again.
+#[laravel::test(app = committing_app)]
+async fn a_membership_answer_that_cannot_be_noted_does_not_fail_the_request(app: Application) -> laravel::Result<()> {
+    let database = OwnDatabase::of_this_test().await?;
+    app.command("migrate --force").await.assert_successful();
+    let token = cli_token(&app, "bob").await;
+    let confirmed =
+        async || -> laravel::Result<Option<laravel::time::Timestamp>> { Ok(bob().await?.membership_confirmed_at) };
+    let at_sign_in = confirmed().await?;
+    assert!(at_sign_in.is_some(), "sign-in noted GitHub's answer");
+
+    app.travel(6.minutes());
+    let writer = write_lock(&database).await?;
+    app.get("/api/cli/jobs/0")
+        .token(&token)
+        .header("accept", "application/json")
+        .await
+        .assert_not_found();
+    drop(writer);
+    assert_eq!(confirmed().await?, at_sign_in, "nothing was written under the lock");
+
+    app.get("/api/cli/jobs/0")
+        .token(&token)
+        .header("accept", "application/json")
+        .await
+        .assert_not_found();
+    assert!(
+        confirmed().await? > at_sign_in,
+        "the next request asked again and noted it"
+    );
+
+    Ok(())
+}

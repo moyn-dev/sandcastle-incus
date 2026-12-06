@@ -25,6 +25,9 @@ const READ_ONLY: &[(&str, &str)] = &[
     ("pull_requests", "read"),
 ];
 
+/// What the token that asks about a member of the organization may do, and nothing else.
+const MEMBERS: &[(&str, &str)] = &[("members", "read")];
+
 /// A cached token is dropped this long before GitHub ends it.
 const MARGIN_MINUTES: i64 = 5;
 
@@ -192,7 +195,7 @@ async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel
         full_name: String,
     }
 
-    let Some(token) = mint(app, installation_id, None).await? else {
+    let Some(token) = mint(app, installation_id, None, READ_ONLY).await? else {
         return Ok(None);
     };
     let mut names = Vec::new();
@@ -226,13 +229,14 @@ struct Minted {
     expires_at: Timestamp,
 }
 
-/// Asks GitHub for a read-only token of the installation, for one repository or for all of the
-/// installation's. `None` when GitHub knows no such installation, or the installation cannot
-/// reach the repository.
+/// Asks GitHub for a token of the installation that may do `permissions`, for one repository or
+/// for all of the installation's. `None` when GitHub knows no such installation, the
+/// installation cannot reach the repository, or it was not granted a permission.
 async fn mint(
     app: &GitHubApp,
     installation_id: u64,
     repository: Option<&Repository>,
+    permissions: &[(&str, &str)],
 ) -> laravel::Result<Option<Minted>> {
     #[derive(Deserialize)]
     struct Answer {
@@ -240,7 +244,7 @@ async fn mint(
         expires_at: Timestamp,
     }
 
-    let mut body = json!({ "permissions": READ_ONLY.iter().copied().collect::<BTreeMap<_, _>>() });
+    let mut body = json!({ "permissions": permissions.iter().copied().collect::<BTreeMap<_, _>>() });
     if let Some(repository) = repository {
         body["repositories"] = json!([repository.name()]);
     }
@@ -307,7 +311,7 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
         {
             return Ok(Ok(InstallationToken(token)));
         }
-        if let Some(minted) = mint(&app, found.installation_id, Some(repository)).await? {
+        if let Some(minted) = mint(&app, found.installation_id, Some(repository), READ_ONLY).await? {
             break (key, minted);
         }
     };
@@ -318,6 +322,110 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
     }
 
     Ok(Ok(minted.token))
+}
+
+/// The App as it is installed on an organization with leave to read its members: what the
+/// Kitchen asks GitHub with about a person who is not there to be asked.
+pub struct MembersReader {
+    app: GitHubApp,
+    installation_id: u64,
+}
+
+/// `None` when the Kitchen has no App, the App is not installed on the organization, or the
+/// installation was not granted `members: read`. It reads the records only, which GitHub's
+/// webhooks and the admin page keep current, and asks GitHub nothing.
+pub async fn members_reader(org: &str) -> laravel::Result<Option<MembersReader>> {
+    let Some(app) = super::stored().await? else {
+        return Ok(None);
+    };
+    let installation = GitHubInstallation::all().await?.into_iter().find(|installation| {
+        !installation.suspended
+            && installation.account.eq_ignore_ascii_case(org)
+            && installation.permissions.missing(MEMBERS).is_empty()
+    });
+
+    Ok(installation.map(|installation| MembersReader {
+        app,
+        installation_id: installation.installation_id,
+    }))
+}
+
+/// How long GitHub has to answer about a member. The answer is asked for inside a request of
+/// `sc`, which waits for it.
+const MEMBER_SECONDS: i64 = 5;
+
+impl MembersReader {
+    /// Whether the person is an active member of the organization, by the rule of sign-in: the
+    /// membership's state is `active`. GitHub is asked by login, and a login can pass to another
+    /// account, so the answer counts only for the account with `github_id`.
+    pub async fn membership(&self, org: &str, login: &str, github_id: u64) -> laravel::Result<github::Membership> {
+        #[derive(Deserialize)]
+        struct Answer {
+            state: String,
+            user: Option<Member>,
+        }
+        #[derive(Deserialize)]
+        struct Member {
+            id: u64,
+        }
+
+        let token = self.token().await?;
+        let response = client::get(format!("{}/orgs/{org}/memberships/{login}", github::api_url()))
+            .token(token.secret())
+            .accept("application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .user_agent(&laravel::config().app.name)
+            .timeout(MEMBER_SECONDS.seconds())
+            .await?;
+        // GitHub answers `404` for a person who is no member. Every other refusal, a rate limit
+        // among them, says nothing about the person.
+        match response.status().as_u16() {
+            200..=299 => {}
+            404 => {
+                return Ok(github::Membership::Inactive {
+                    answer: "HTTP 404".to_owned(),
+                });
+            }
+            status => {
+                return Err(laravel::Error::msg(format!(
+                    "GitHub answered HTTP {status} for a membership"
+                )));
+            }
+        }
+        let answer: Answer = response.json()?;
+        if answer.user.is_some_and(|member| member.id != github_id) {
+            return Ok(github::Membership::Inactive {
+                answer: format!("the login {login} is another account's now"),
+            });
+        }
+        if answer.state != "active" {
+            return Ok(github::Membership::Inactive {
+                answer: format!("membership {}", answer.state),
+            });
+        }
+
+        Ok(github::Membership::Active)
+    }
+
+    async fn token(&self) -> laravel::Result<InstallationToken> {
+        let key = format!("github-app:{}:{}:members", self.app.app_id, self.installation_id);
+        if let Some(encrypted) = cache::get::<String>(&key).await?
+            && let Ok(token) = crypt::decrypt_string(&encrypted)
+        {
+            return Ok(InstallationToken(token));
+        }
+        let Some(minted) = mint(&self.app, self.installation_id, None, MEMBERS).await? else {
+            return Err(laravel::Error::msg(
+                "GitHub gave the App no token to read the organization's members with",
+            ));
+        };
+        let seconds = minted.expires_at.as_second() - Timestamp::from(laravel::now()).as_second() - MARGIN_MINUTES * 60;
+        if seconds > 0 {
+            cache::put(&key, crypt::encrypt_string(minted.token.secret())?, seconds.seconds()).await?;
+        }
+
+        Ok(minted.token)
+    }
 }
 
 /// An issue or pull request as GitHub knows it now.

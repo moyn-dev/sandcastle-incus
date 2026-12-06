@@ -3,7 +3,7 @@ use laravel::config::Section;
 use laravel::prelude::*;
 use subtle::ConstantTimeEq;
 
-use crate::actions::github::{Repository, RepositoryAccess, SimulatedPerson};
+use crate::actions::github::{self, Repository, RepositoryAccess, SimulatedPerson};
 use crate::config::github::GitHub;
 use crate::http::handlers::{cli_approval, github_sign_in};
 use crate::models::User;
@@ -16,6 +16,8 @@ use crate::models::User;
 /// `closed` and `merged` say where an issue or pull request stands; the rest are open.
 /// `read` is read-only: the person may push only to what `write` or `admin` names. The highest of
 /// the three counts for a repository.
+/// `member` also tells simulated GitHub whether the login is a member from now on: `false` is how
+/// a person leaves the organization, and what the Kitchen then hears when it asks about them.
 #[laravel::input]
 pub struct SimulatedSignIn {
     token: String,
@@ -52,11 +54,12 @@ pub async fn store(
 
     let person = simulated_person(&input).map_err(|message| laravel::abort_with(422, message))?;
     let token = person.token()?;
+    github::set_simulated_member(&person.login, person.member).await?;
 
-    let signed_in = github_sign_in::finish(auth, session.clone(), &person.person(), token).await?;
+    let signed_in = github_sign_in::finish(auth.clone(), session.clone(), &person.person(), token).await?;
     match &input.cli_code {
         Some(code) if signed_in.status().is_redirection() => {
-            cli_approval::approve_as(&session, person.id(), code).await
+            cli_approval::approve_as(&auth, &session, person.id(), code).await
         }
         _ => Ok(signed_in),
     }
