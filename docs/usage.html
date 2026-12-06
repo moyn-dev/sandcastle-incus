@@ -399,7 +399,17 @@ Pairing link for alice-widgets-3, valid for 15 more minutes:
     <!-- Slice 3 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-box-session">Live sessions</h4>
-    <p><code>sc box session list &lt;box&gt;</code>, <code>sc box session show &lt;box&gt; &lt;session&gt; [--follow] [--from &lt;offset&gt;]</code>. Not built yet.</p>
+    <p><code>sc box session list &lt;box&gt;</code> lists the Claude Code sessions on a running Box, newest first, each followed by its subagents (at most 200). <code>sc box session show &lt;box&gt; &lt;session&gt; [--follow] [--from &lt;offset&gt;]</code> prints one session's prompts, replies, tool calls and results, redacted as the Box's session page shows them. Both show what the page shows, to the same people: the Box's launcher, and anyone who can read its repository. Anyone else gets <code>404</code>.</p>
+    <ul>
+      <li>Without <code>--from</code>, <code>show</code> prints the transcript's end, at most its last 512 KiB, and says on stderr that the start is not shown. <code>--from 0</code> reads it from the start. The offset is a byte offset into the transcript; the JSON answer's <code>chunk.to</code> is where the next read goes on from.</li>
+      <li><code>--follow</code> reads the session again every three seconds, as the page does, and prints what the agent wrote since. It keeps trying when the Box does not answer once, and stops when the Box stops or on Ctrl-C. With <code>--json</code>, it prints one line of JSON for each read that brought entries, and one for the read that found the Box stopped.</li>
+      <li><code>--json</code> prints the Kitchen's answer: <code>{"machine","state","sessions","limit","error"}</code> for <code>list</code> and <code>{"machine","state","session","chunk","error"}</code> for <code>show</code>.</li>
+      <li>Sessions are read from a running Box only, and reading one never starts the Box. Both commands exit 1 when the Box is stopped, is not on Sandcastle, or did not answer, and say why; with <code>--json</code> they print the answer first. An unknown session is <code>404</code>.</li>
+      <li>Reading another person's Box asks GitHub whether you can read its repository. Its yes holds for a minute per sign-in, as on the page. Your own Boxes ask GitHub nothing.</li>
+    </ul>
+<pre><code>sc box session list alice-widgets-3
+sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab --follow
+sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab --from 0 --json | jq '.chunk.entries[].text'</code></pre>
     <!-- Slice 4 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-box-archive">Archives</h4>
