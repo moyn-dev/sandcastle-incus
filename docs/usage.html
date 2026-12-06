@@ -372,7 +372,17 @@ required = true</code></pre>
     <!-- Slice 2 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-box-pair">Pairing</h4>
-    <p><code>sc box pair &lt;box&gt;</code>. Not built yet.</p>
+    <p><code>sc box pair &lt;box&gt;</code> asks a running Box for a new pairing link for its T3, as the <strong>New pairing link</strong> button on <code>/boxes/&lt;box&gt;/pairing</code> does. It prints the browser's pairing link and the <code>t3code://</code> app link, which are valid for 15 minutes. The pairing page shows the same links to you, and to nobody else.</p>
+    <pre><code>$ sc box pair alice-widgets-3
+Pairing link for alice-widgets-3, valid for 15 more minutes:
+  Browser:      https://alice-widgets-3.boxes.example.dev/pair#token=…
+  T3 app link:  t3code://pair?token=…</code></pre>
+    <ul>
+      <li>Who may: the Box's launcher, and anyone who can write to its repository. To anyone else the Box does not exist (404), also to a person who can read the repository and not write to it. Your own Box needs no GitHub access.</li>
+      <li>With <code>--json</code> it prints <code>{"pairing_url", "app_link", "minutes_left"}</code>.</li>
+      <li>It refuses, exits 1 and prints nothing on stdout when the Box is not running or has an unfinished job (409), when Sandcastle does not answer (503), or when the Box gives no link (502). The message is the one the page shows.</li>
+      <li>A link holds a secret token. It goes to stdout only: do not paste it into a log or a ticket. The Kitchen keeps it encrypted and never writes it to a log.</li>
+    </ul>
     <!-- Slice 3 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-box-session">Live sessions</h4>

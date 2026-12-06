@@ -36,7 +36,18 @@ prints `` `sc box list` is not built yet (issue #302) `` and exits 1.
 
 ## Pairing
 
-`sc box pair`. Not built yet.
+`sc box pair <box>` asks a running Box for a new T3 pairing link, as the
+Box's pairing page does. It prints the browser link and the `t3code://` app
+link, valid for 15 minutes; `--json` prints
+`{"pairing_url", "app_link", "minutes_left"}`.
+
+- Who may: the launcher, and anyone who can write to the Box's repository.
+  Anyone else gets `404`. Your own Box needs no GitHub access.
+- Exit 1, nothing on stdout: `409` (not running, or an unfinished job: wait
+  for it, `sc box log <box>`), `503` (Sandcastle did not answer), `502` (the
+  Box gave no link: try again, then launch the Box again).
+- The link holds a secret token. Hand it to the person who asked; never write
+  it to a log, a file in a repository, an issue or a PR.
 
 ## Live sessions
 
