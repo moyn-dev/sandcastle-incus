@@ -8878,3 +8878,17 @@ can make that race happen.
 **`run` reads the mode before it asks.** The issue says `run` asks when the mode is `act`. sc does not know the mode, so without `--yes` it first reads `GET /cli/cleanup`, and asks only in `act`. A mode changed between that read and the `POST` is not noticed; `--yes` skips the read. `run <box>` asks the same way, because it starts a whole run. `set-mode act` asks before it signs in, and a refusal reaches the Kitchen not at all.
 
 **`run` and `run <box>` answer `202` with `started`, also for `off` and `busy`.** The contract lists only `202 {"started"}`. sc prints the page's flash sentence for each word and exits 0, because nothing was refused: the page also redirects with a status for all three.
+
+## 2026-12-06: Status, sign-in and the GitHub App from the shell (#302, slice 9)
+
+**The GitHub App page's body moved into `actions::github_app::status`.** The page's handler built its props inline and authorized with `KitchenPolicy::administer`. Both now live in `actions/github_app/status.rs`, which takes a `GitHubSource` and returns a `Status` struct that serializes to the page's props. The page renders it as before and `GET /cli/admin/github-app` serializes it and adds `setup_url`. The existing `tests/github_app/status.rs` passes unchanged. Alternative: a second props builder for the API, which would drift from the page.
+
+**`setup_url` is `/setup/github-app?replace=true`, also when there is no App.** It is the link the page shows in both cases, and the setup handler accepts it for a Kitchen admin whether or not an App is stored. A one-time setup link (`github-app:setup-link`) is for the operator before anyone can sign in, and minting one from an API call would end the operator's link, so the API never mints one.
+
+**`GET /cli/me` never answers `428`.** It reports `"github":"needed"` instead, because the question it answers is whether a grant is at hand. The issue's "each endpoint is tested for `428` without a grant" does not apply to it, nor to `/cli/admin/github-app`: the page asks GitHub only to decide which repositories to name, and treats a missing token as "GitHub could not be asked", so the page and the API both answer `200` and name fewer repositories. `tests/cli_me.rs` pins both.
+
+**`sc kitchen sign-in` converges instead of always opening the browser.** With no token, or one the Kitchen answers `401` for, it signs in anew. With a token whose grant is gone, it renews that token's grant (no second token is minted, and the old one is not left valid on the server). With a token whose grant is at hand it prints `Already signed in to the Kitchen as <login>.` and does nothing. Switching person is `sc kitchen sign-out` then `sc kitchen sign-in`. Alternative: always mint a new token, which leaves the old token valid on the Kitchen for 30 days unless sc revokes it, and costs a browser trip that changes nothing.
+
+**`sc kitchen status` signs in on first use**, as every command in the tree does, though it could instead print "not signed in". The issue's rule is uniform, and an agent that runs `status` first learns whether a person is needed at the browser either way.
+
+**A non-admin's `403` from `/cli/admin/github-app` has the framework's `{"message":"This action is unauthorized."}` body**, not `{"error"}`: the refusal is the page's `authorize` call, and `cli_json::shaped` rewrites only a plain `Forbidden`. sc reads both keys, and `sc kitchen github-app` turns a `403` into `the GitHub App status is for Kitchen admins, and you are not one`.

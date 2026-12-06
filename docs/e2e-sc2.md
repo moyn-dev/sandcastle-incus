@@ -4351,7 +4351,29 @@ Covered by tests, not by the runner:
 
 Runner steps `cli-status-*` in `scripts/kitchen-e2e/steps/66-cli-status.sh` (slice 9).
 
-Not built yet.
+- **cli-status-a.** As alice, with no Kitchen token: `sc kitchen status --json`.
+  PASS: sc signs in with a typed code and exits 0; the answer has
+  `"login":"alice"`, `"kitchen_admin":true` and `"github":"ready"`; the home
+  page's `props.user.login` for alice is `alice`; `version` equals the one
+  `/healthz` reports.
+- **cli-status-b.** `sc kitchen sign-in` with alice's token from 33i-a, then
+  again after `cli_as alice` removed it. PASS: the first exits 0, prints
+  `Already signed in to the Kitchen as alice.` and shows no code; the second
+  signs in with a typed code, prints `Signed in to the Kitchen as alice.`, and
+  the token file names `alice`. NOT RUN: the renewal of a grant that is gone;
+  `go test ./internal/cli -run KitchenSignIn` covers it.
+- **cli-status-c.** As alice: `sc kitchen github-app --json`. As bob:
+  `sc kitchen github-app`. PASS: alice's run exits 0; its `setup_url` is
+  `$K/setup/github-app?replace=true`; its `sign_in`, `org`, `app`,
+  `installations`, `missing` and `webhook_url` equal the props of alice's
+  `/admin/github-app`. bob's run exits 1 with
+  `the GitHub App status is for Kitchen admins`, and bob's `/admin/github-app`
+  answers `403`.
+
+PASS without an install: `cargo test --test cli_me` (the answers, `403` for
+someone who is no Kitchen admin, `github: "needed"` instead of `428` without a
+grant, the same props as the page), the two rows of `cli_parity`, and
+`go test ./internal/cli -run 'KitchenStatus|KitchenSignIn|KitchenGitHubApp'`.
 
 ---
 

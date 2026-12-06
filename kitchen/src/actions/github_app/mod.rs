@@ -7,6 +7,7 @@ mod jwt;
 mod manifest;
 mod oauth;
 mod setup_link;
+mod status;
 mod webhook;
 
 pub use self::installations::{
@@ -15,6 +16,7 @@ pub use self::installations::{
 pub use self::manifest::{ConversionRefused, EVENTS, PERMISSIONS, convert, creation_url, manifest, webhook_url};
 pub use self::oauth::{Callback, redirect_url, user};
 pub use self::setup_link::{mint as mint_setup_link, redeem as redeem_setup_link};
+pub use self::status::{Status, status};
 pub use self::webhook::{Handled, handle, signed};
 use crate::models::GitHubApp;
 
