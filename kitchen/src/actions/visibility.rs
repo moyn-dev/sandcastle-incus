@@ -8,13 +8,13 @@ use laravel::auth::social::Token;
 use laravel::prelude::*;
 
 use crate::actions::boxes::{self, Access};
-use crate::actions::github::{self, GitHubTokenNeeded, Repository, RepositoryAccess};
+use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Repository, RepositoryAccess};
 use crate::models::{BoxRecord, User};
 
-/// The signed-in person, asking what they may see. The token is taken from the session only when
-/// a question needs GitHub, so a launcher sees their own Boxes and jobs without one.
+/// The signed-in person, asking what they may see. The token is read from its source only when a
+/// question needs GitHub, so a launcher sees their own Boxes and jobs without one.
 pub struct Viewer<'a> {
-    session: &'a Session,
+    source: GitHubSource<'a>,
     pub user: &'a User,
     token: Option<Token>,
     answers: HashMap<String, RepositoryAccess>,
@@ -22,9 +22,9 @@ pub struct Viewer<'a> {
 }
 
 impl<'a> Viewer<'a> {
-    pub fn new(session: &'a Session, user: &'a User) -> Self {
+    pub fn new(source: GitHubSource<'a>, user: &'a User) -> Self {
         Self {
-            session,
+            source,
             user,
             token: None,
             answers: HashMap::new(),
@@ -101,18 +101,18 @@ impl<'a> Viewer<'a> {
         if let Some(known) = self.answers.get(&key) {
             return Ok(*known);
         }
-        let answer = github::repository_access(self.token()?, repository).await?;
+        let answer = github::repository_access(self.token().await?, repository).await?;
         self.answers.insert(key, answer);
 
         Ok(answer)
     }
 
     /// The person's GitHub token. Without one it fails with [`GitHubTokenNeeded`], which sends a
-    /// browser through GitHub and back.
-    pub fn token(&mut self) -> Result<&Token, GitHubTokenNeeded> {
+    /// browser through GitHub and back, and answers `sc` with a `428`.
+    pub async fn token(&mut self) -> laravel::Result<&Token> {
         let token = match self.token.take() {
             Some(token) => token,
-            None => github::token(self.session, self.user)?,
+            None => self.source.token(self.user).await?,
         };
 
         Ok(&*self.token.insert(token))

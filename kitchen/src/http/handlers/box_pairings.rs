@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::actions::boxes;
+use crate::actions::github::GitHubSource;
 use crate::actions::jobs;
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::sc::{self, MachineState};
@@ -19,7 +20,9 @@ pub async fn show(
     session: Session,
     Params(machine): Params<String>,
 ) -> laravel::Result<Page> {
-    let record = Viewer::new(&session, &user).find_reachable_box(&machine).await?;
+    let record = Viewer::new(GitHubSource::Session(&session), &user)
+        .find_reachable_box(&machine)
+        .await?;
     let links = pairing::kept_asked(&record.machine, user.id).await?;
 
     Ok(inertia::render(
@@ -46,7 +49,9 @@ pub async fn store(
     session: Session,
     Params(machine): Params<String>,
 ) -> laravel::Result<Response> {
-    let mut record = Viewer::new(&session, &user).find_reachable_box(&machine).await?;
+    let mut record = Viewer::new(GitHubSource::Session(&session), &user)
+        .find_reachable_box(&machine)
+        .await?;
     let name = record.name()?;
     let back = format!("/boxes/{}/pairing", record.machine);
     let refuse = |message: String| Ok(Redirect::to(&back).with("status", message).into_response());

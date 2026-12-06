@@ -7,7 +7,10 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
+use crate::actions::github::GitHubSource;
 use crate::actions::launch::BoxName;
+use crate::actions::pairing::{self, PairingLinks};
+use crate::actions::visibility::Viewer;
 use crate::models::{Job, JobKind, JobState, User};
 
 /// A job that neither ran nor ended for this long is taken for lost, so a Box cannot stay
@@ -74,6 +77,28 @@ pub async fn start(kind: JobKind, machine: &BoxName, owner: &str, repo: &str, us
 /// The Box's unfinished job, if it has one.
 pub async fn unfinished(machine: &str) -> laravel::Result<Option<Job>> {
     Job::first_where(Job::machine.eq(machine) & Job::state.is_in(JobState::UNFINISHED)).await
+}
+
+/// The job, for its starter and for anyone who sees what was started in its repository
+/// ([`Viewer::sees`]). To anyone else there is no such job: a `404`. The starter is asked for no
+/// GitHub token.
+pub async fn visible(source: GitHubSource<'_>, user: &User, id: u64) -> laravel::Result<Job> {
+    let job = Job::find(id).await?.or_abort(404)?;
+    if job.user_id != user.id && !Viewer::new(source, user).sees(job.user_id, &job.repository()?).await? {
+        return Err(laravel::abort(404));
+    }
+
+    Ok(job)
+}
+
+/// The ways into the Box that a launch printed, for the person who started it, while the pairing
+/// link is valid. A pairing link is a way into the Box, so nobody else gets it.
+pub async fn starters_links(user: &User, job: &Job) -> laravel::Result<Option<PairingLinks>> {
+    if job.user_id != user.id {
+        return Ok(None);
+    }
+
+    pairing::kept(job.id).await
 }
 
 /// Marks the job as running. A second attempt of the same job finds it running already.

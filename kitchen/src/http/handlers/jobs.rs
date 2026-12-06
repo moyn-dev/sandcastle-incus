@@ -4,11 +4,11 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
-use crate::actions::github;
+use crate::actions::github::GitHubSource;
+use crate::actions::jobs;
 use crate::actions::launch::LaunchTarget;
-use crate::actions::pairing;
 use crate::http::handlers::launch::target_props;
-use crate::models::{BoxRecord, Job, JobLine, JobPhase, User};
+use crate::models::{BoxRecord, JobLine, JobPhase, User};
 
 /// The newest lines of a job's log that the page shows.
 const LINES: u64 = 3000;
@@ -20,23 +20,14 @@ pub async fn show(
     session: Session,
     Params(id): Params<u64>,
 ) -> laravel::Result<Page> {
-    let job = Job::find(id).await?.or_abort(404)?;
-    let is_starter = job.user_id == user.id;
-    // The person who started a job sees it. Anyone else must be able to read the repository,
-    // and a job of a repository they cannot read looks like no job.
-    if !is_starter {
-        let token = github::token(&session, &user)?;
-        if !github::can_read(&token, &job.repository()?).await? {
-            return Err(laravel::abort(404));
-        }
-    }
+    let job = jobs::visible(GitHubSource::Session(&session), &user, id).await?;
 
     let starter = User::find(job.user_id).await?.map(|user| user.login);
     let target = match BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? {
         Some(record) => record.target()?,
         None => LaunchTarget::from_words(job.repository()?, "repo", None)?,
     };
-    let links = if is_starter { pairing::kept(job.id).await? } else { None };
+    let links = jobs::starters_links(&user, &job).await?;
 
     let phases = JobPhase::query()
         .filter(JobPhase::job_id.eq(job.id))
@@ -91,13 +82,7 @@ pub async fn show(
             target => target_props(&target),
             phases => phases,
             notes => lines_of(None),
-            links => links.map(|links| json!({
-                "pairing_url": links.pairing_url,
-                "thread_url": links.thread_url,
-                "app_link": links.app_link,
-                "minutes_left": links.minutes_left(),
-                "hostname": links.hostname,
-            })),
+            links => links.map(|links| links.shown()),
         },
     ))
 }

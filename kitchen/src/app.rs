@@ -4,6 +4,7 @@ use laravel::{Application, inertia, model};
 
 use crate::actions::github::GitHubTokenNeeded;
 use crate::config::github::GitHub;
+use crate::http::cli_json;
 use crate::http::handlers::github_sign_in;
 use crate::http::middleware::HandleInertiaRequests;
 use crate::models::User;
@@ -45,7 +46,10 @@ pub fn configure() -> ApplicationBuilder {
             middleware.replace(TrimStrings::except(["value"]));
         })
         .with_errors(|errors, _| {
-            errors.render(|_: &GitHubTokenNeeded, request, _| github_sign_in::reauthorize(request));
+            errors.render(|_: &GitHubTokenNeeded, request, _| {
+                cli_json::needs_github(request).or_else(|| github_sign_in::reauthorize(request))
+            });
+            errors.respond(cli_json::shaped);
             // A repository secret's value never goes back to the browser, not even as old input.
             errors.dont_flash(["value"]);
         })

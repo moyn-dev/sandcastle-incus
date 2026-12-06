@@ -4,7 +4,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use crate::actions::github::Repository;
+use crate::actions::github::{GitHubSource, Repository};
 use crate::actions::github_app::{self, EVENTS, PERMISSIONS};
 use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
@@ -44,7 +44,7 @@ pub async fn show(
         None => (Vec::new(), None),
     };
     let mut asking = Asking {
-        viewer: Viewer::new(&session, &user),
+        viewer: Viewer::new(GitHubSource::Session(&session), &user),
         asked: Vec::new(),
         failed: false,
     };

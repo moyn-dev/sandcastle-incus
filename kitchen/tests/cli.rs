@@ -500,18 +500,41 @@ async fn a_revoked_token_is_refused(app: Application) {
         .assert_unauthorized();
 }
 
+/// As on the job's page (#302): its starter, and anyone who can read its repository.
 #[laravel::test(app = simulated_app)]
-async fn another_persons_job_is_not_found(app: Application) {
+async fn a_job_of_a_repository_the_person_cannot_read_is_not_found(app: Application) {
     let (_processes, _) = sc();
     let bob = cli_token(&app, "bob").await;
     let job = launch(&app, &bob, "kitchen#7").await.json()["job"].as_u64().unwrap();
     let alice = cli_token(&app, "alice").await;
+    let browser = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "dave"),
+            ("read", "moyn-dev/secret"),
+        ])
+        .await;
+    let started = begin(&app, None).await;
+    approve(&app, &browser, started["user_code"].as_str().unwrap()).await;
+    let dave = poll(&app, started["secret"].as_str().unwrap()).await.json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
+    app.get(format!("/api/cli/jobs/{job}"))
+        .token(&dave)
+        .header("accept", "application/json")
+        .await
+        .assert_not_found()
+        .assert_exact_json(json!({ "error": "There is no such thing, or you may not see it." }));
     app.get(format!("/api/cli/jobs/{job}"))
         .token(&alice)
         .header("accept", "application/json")
         .await
-        .assert_not_found();
+        .assert_ok()
+        .assert_json(json!({ "id": job, "kind": "launch" }))
+        .assert_json_missing_path("links");
     app.get(format!("/api/cli/jobs/{job}"))
         .token(&bob)
         .header("accept", "application/json")

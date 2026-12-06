@@ -1,6 +1,7 @@
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
 
+use crate::actions::github::GitHubSource;
 use crate::actions::visibility::Viewer;
 use crate::http::handlers::jobs as job_pages;
 use crate::models::{Job, JobKind, User};
@@ -11,7 +12,9 @@ pub async fn show(
     session: Session,
     Params(machine): Params<String>,
 ) -> laravel::Result<Response> {
-    let record = Viewer::new(&session, &user).find_box(&machine).await?;
+    let record = Viewer::new(GitHubSource::Session(&session), &user)
+        .find_box(&machine)
+        .await?;
     let launch = Job::query()
         .filter(
             Job::machine.eq(&record.machine)

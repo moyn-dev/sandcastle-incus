@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::archives;
-use crate::actions::github;
+use crate::actions::github::{self, GitHubSource};
 use crate::actions::sc;
 use crate::actions::visibility::Viewer;
 use crate::config::herdr::Herdr;
@@ -55,7 +55,7 @@ pub async fn index(
     herdr: Section<Herdr>,
 ) -> laravel::Result<Page> {
     let view = View::of(query.view.as_deref());
-    let mut viewer = Viewer::new(&session, &user);
+    let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
 
     let (boxes, sandcastle_error) = match view {
         View::Mine | View::Others => listed(&mut viewer, view, herdr.links).await?,
@@ -64,9 +64,9 @@ pub async fn index(
 
     let mut deleted = Vec::new();
     if view == View::Deleted {
-        let token = match viewer.token() {
+        let token = match viewer.token().await {
             Ok(token) => Some(token),
-            Err(needed) if archives::any_of_others(&user).await? => return Err(needed.into()),
+            Err(needed) if archives::any_of_others(&user).await? => return Err(needed),
             Err(_) => None,
         };
         for (archive, access) in archives::readable_by(&user, token).await? {
@@ -133,7 +133,7 @@ async fn listed(viewer: &mut Viewer<'_>, view: View, herdr: bool) -> laravel::Re
         let target = record.target()?;
         // Where the issue stands is a detail of the row: GitHub failing to say must not fail
         // the list.
-        let issue = match (target.number(), viewer.token()) {
+        let issue = match (target.number(), viewer.token().await) {
             (Some(number), Ok(token)) => github::issue(token, &target.repository, number).await.unwrap_or(None),
             _ => None,
         };

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::actions::archives;
 use crate::actions::boxes::{self, Access};
 use crate::actions::brain;
+use crate::actions::github::GitHubSource;
 use crate::actions::transcript;
 use crate::http::handlers::launch::target_props;
 use crate::models::{Archive, User};
@@ -52,7 +53,7 @@ pub async fn readable(session: &Session, user: &User, id: u64) -> laravel::Resul
         return Ok((archive, Access::Launcher));
     }
     let repository = archive.repository().map_err(|_| laravel::abort(404))?;
-    let access = boxes::access(session, user, archive.user_id, &repository).await?;
+    let access = boxes::access(GitHubSource::Session(session), user, archive.user_id, &repository).await?;
     if !access.can_see() {
         return Err(laravel::abort(404));
     }

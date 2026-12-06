@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
+use crate::actions::github::GitHubSource;
 use crate::actions::visibility::Viewer;
 use crate::models::{Job, User};
 
@@ -13,7 +14,7 @@ const NEWEST: u64 = 500;
 /// The jobs the person sees, running first, then the rest, newest first: their own, and those of
 /// repositories they can read.
 pub async fn index(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Page> {
-    let mut viewer = Viewer::new(&session, &user);
+    let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
     let jobs = Job::query().order_by(Job::id.desc()).limit(NEWEST).get().await?;
     let mut seen = Vec::new();
     for job in jobs {

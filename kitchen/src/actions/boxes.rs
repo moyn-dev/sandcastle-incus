@@ -1,8 +1,6 @@
 //! What the Kitchen knows about a Box beyond its record.
 
-use laravel::prelude::*;
-
-use crate::actions::github::{self, Repository, RepositoryAccess};
+use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess};
 use crate::actions::sc::Machine;
 use crate::models::User;
 
@@ -83,11 +81,16 @@ pub async fn decide(
     })
 }
 
-/// [`decide`] with the token from the person's session, which only someone who is not the
-/// launcher needs: for them a missing token is `GitHubTokenNeeded`.
-pub async fn access(session: &Session, user: &User, launcher: u64, repository: &Repository) -> laravel::Result<Access> {
+/// [`decide`] with the person's token from `source`, which only someone who is not the launcher
+/// needs: for them a missing token is `GitHubTokenNeeded`.
+pub async fn access(
+    source: GitHubSource<'_>,
+    user: &User,
+    launcher: u64,
+    repository: &Repository,
+) -> laravel::Result<Access> {
     decide(user, launcher, async {
-        let token = github::token(session, user)?;
+        let token = source.token(user).await?;
         github::repository_access(&token, repository).await
     })
     .await

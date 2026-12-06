@@ -3,6 +3,7 @@ use laravel::prelude::*;
 
 use crate::actions::boxes::{self, Access};
 use crate::actions::delete::{self, Started};
+use crate::actions::github::GitHubSource;
 use crate::http::handlers::jobs as job_pages;
 use crate::models::{BoxRecord, User};
 
@@ -32,7 +33,14 @@ pub async fn launchers_box(session: &Session, user: &User, machine: &str) -> lar
     let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
         .await?
         .or_abort(404)?;
-    match boxes::access(session, user, record.user_id, &record.target()?.repository).await? {
+    match boxes::access(
+        GitHubSource::Session(session),
+        user,
+        record.user_id,
+        &record.target()?.repository,
+    )
+    .await?
+    {
         Access::Launcher => Ok(record),
         Access::Writer | Access::Reader => Err(laravel::abort(403)),
         Access::None => Err(laravel::abort(404)),

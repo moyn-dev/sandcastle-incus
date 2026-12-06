@@ -4,7 +4,9 @@ use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use crate::models::{Job, JobLine, JobPhase, User};
+use crate::actions::jobs;
+use crate::http::cli_json;
+use crate::models::{JobLine, JobPhase, User};
 
 /// The most lines one answer carries. `sc` asks again with the last id it got.
 const LINES: u64 = 500;
@@ -15,17 +17,17 @@ pub struct After {
     after: u64,
 }
 
-/// A job as `sc` follows it: its state, its phases, and its stored lines after `after`. Only the
-/// person who started it sees it.
+/// A job as `sc` follows it: its kind, its state, its phases, and its stored lines after `after`.
+/// The people who see the job's page see it (`jobs::visible`). `sc` polls this, so it writes no
+/// table.
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     Params(id): Params<u64>,
     Query(after): Query<After>,
+    request: Request,
 ) -> laravel::Result<Json<Value>> {
-    let job = Job::find(id).await?.or_abort(404)?;
-    if job.user_id != user.id {
-        return Err(laravel::abort(404));
-    }
+    let token = cli_json::token(&request).await?;
+    let job = jobs::visible(cli_json::source(&token), &user, id).await?;
 
     let phases = JobPhase::query()
         .filter(JobPhase::job_id.eq(job.id))
@@ -40,8 +42,9 @@ pub async fn show(
         .await?;
     let numbers: HashMap<u64, u32> = phases.iter().map(|phase| (phase.id, phase.number)).collect();
 
-    Ok(Json(json!({
+    let mut answer = json!({
         "id": job.id,
+        "kind": job.kind,
         "state": job.state,
         "machine": job.machine,
         "exit": job.exit,
@@ -56,5 +59,10 @@ pub async fn show(
             "phase": line.job_phase_id.and_then(|phase| numbers.get(&phase)),
             "text": line.text,
         })).collect::<Vec<_>>(),
-    })))
+    });
+    if let Some(links) = jobs::starters_links(&user, &job).await? {
+        answer["links"] = links.shown();
+    }
+
+    Ok(Json(answer))
 }

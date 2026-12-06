@@ -65,6 +65,17 @@ impl PairingLinks {
         })
     }
 
+    /// The links as the job page and `sc` show them.
+    pub fn shown(&self) -> serde_json::Value {
+        serde_json::json!({
+            "pairing_url": self.pairing_url,
+            "thread_url": self.thread_url,
+            "app_link": self.app_link,
+            "minutes_left": self.minutes_left(),
+            "hostname": self.hostname,
+        })
+    }
+
     pub fn minutes_left(&self) -> i64 {
         let seconds = self.until.as_second() - Timestamp::from(laravel::now()).as_second();
 

@@ -6,6 +6,11 @@
 //! A grant is kept encrypted in the `database` cache store for at most an hour and never past
 //! GitHub's own expiry, keyed by the hash of the sign-in's secret and then of the CLI token, so a
 //! key is never reused by another sign-in or token.
+//!
+//! `sc`'s reads ask GitHub too (who may see another person's Box), and a read must not use up the
+//! grant. So a read reads the grant where it is ([`github_token`]). A launch hands the grant to
+//! the Box and leaves an access-only copy, without the refresh token, kept the same way under the
+//! token's hash for the time the grant had left. The copy cannot renew itself or anything else.
 
 use laravel::auth::social::Token;
 use laravel::model::{create, update};
@@ -194,6 +199,8 @@ pub async fn poll(secret: &str) -> laravel::Result<Poll> {
     };
     if let Some(grant) = take(&sign_in_key(&sign_in)).await? {
         keep(&token_key(&token), &grant).await?;
+        // The new grant answers the reads from now on.
+        forget(&read_key(&token)).await?;
     }
 
     Ok(Poll::Approved {
@@ -243,7 +250,24 @@ pub async fn used(mut token: CliToken) {
     }
 }
 
-/// Ends a token, its grant and a renewal of it that is under way, with the renewal's grant.
+/// The GitHub token `sc`'s reads ask GitHub with: the grant's, read and left where it is, or the
+/// access-only copy a launch left. Neither comes with a refresh token. Without one of them, or
+/// for a person the CLI token is not of, it fails with [`GitHubTokenNeeded`].
+pub async fn github_token(token: &CliToken, user: &User) -> laravel::Result<Token> {
+    if token.user_id != user.id {
+        return Err(GitHubTokenNeeded.into());
+    }
+    for key in [token_key(token), read_key(token)] {
+        if let Some(grant) = read(&key).await? {
+            return Ok(grant.for_reads().token);
+        }
+    }
+
+    Err(GitHubTokenNeeded.into())
+}
+
+/// Ends a token, its grant, its access-only copy and a renewal of it that is under way, with the
+/// renewal's grant.
 pub async fn revoke(token: &CliToken) -> laravel::Result<()> {
     let renewals = CliSignIn::query()
         .filter(CliSignIn::cli_token_id.eq(token.id))
@@ -253,6 +277,7 @@ pub async fn revoke(token: &CliToken) -> laravel::Result<()> {
         forget(&sign_in_key(renewal)).await?;
     }
     forget(&token_key(token)).await?;
+    forget(&read_key(token)).await?;
     CliToken::query().filter(CliToken::id.eq(token.id)).delete().await?;
 
     Ok(())
@@ -309,7 +334,14 @@ pub async fn launch(user: &User, token: &CliToken, target: LaunchTarget) -> lara
     };
 
     let job = match launch::start(user, &grant.token, &checked).await {
-        Ok(Started::Launched(job)) => job,
+        Ok(Started::Launched(job)) => {
+            // The Box owns the grant now. A copy that could not be kept costs a browser trip at
+            // the next read, not the launch.
+            if let Err(error) = keep(&read_key(token), &grant.for_reads()).await {
+                tracing::warn!(token = token.id, %error, "the access-only copy of a CLI grant was not kept");
+            }
+            job
+        }
         Ok(Started::Busy(job)) => {
             keep(&key, &grant).await?;
             job
@@ -404,6 +436,18 @@ impl Grant {
         Self { token, until }
     }
 
+    /// The grant as a read may use it: the access token until the same end, and no refresh
+    /// token, so it renews nothing.
+    fn for_reads(&self) -> Self {
+        let mut token = self.token.clone();
+        token.refresh = None;
+
+        Self {
+            token,
+            until: self.until,
+        }
+    }
+
     fn seconds_left(&self) -> i64 {
         self.until.as_second() - Timestamp::from(laravel::now()).as_second()
     }
@@ -436,6 +480,16 @@ async fn take(key: &str) -> laravel::Result<Option<Grant>> {
     Ok(grant.filter(|grant| grant.seconds_left() > 0))
 }
 
+/// Reads a grant and leaves it in the store.
+async fn read(key: &str) -> laravel::Result<Option<Grant>> {
+    let Some(encrypted) = cache::store(STORE)?.get::<String>(key).await? else {
+        return Ok(None);
+    };
+    let grant: Option<Grant> = crypt::decrypt(&encrypted).ok();
+
+    Ok(grant.filter(|grant| grant.seconds_left() > 0))
+}
+
 async fn forget(key: &str) -> laravel::Result<()> {
     cache::store(STORE)?.forget(key).await?;
 
@@ -448,6 +502,10 @@ fn sign_in_key(sign_in: &CliSignIn) -> String {
 
 fn token_key(token: &CliToken) -> String {
     format!("cli-grant:token:{}", token.token_hash)
+}
+
+fn read_key(token: &CliToken) -> String {
+    format!("cli-grant:read:{}", token.token_hash)
 }
 
 fn hash(secret: &str) -> String {
