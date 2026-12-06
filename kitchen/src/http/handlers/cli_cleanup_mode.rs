@@ -15,9 +15,7 @@ pub struct CliSetMode {
 /// `sc kitchen cleanup set-mode`: a Kitchen admin sets Cleanup's mode, as on the page. It holds
 /// from now on, whatever the deploy says.
 pub async fn update(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Response> {
-    if let Some(refusal) = cli_cleanup::not_an_admin(&user).await? {
-        return Ok(refusal);
-    }
+    cli_cleanup::admins_only(&user).await?;
     let Some(mode) = request.parse::<CliSetMode>().ok().and_then(|input| input.mode) else {
         return Ok(cli_json::invalid("mode", "The mode is off, report or act."));
     };

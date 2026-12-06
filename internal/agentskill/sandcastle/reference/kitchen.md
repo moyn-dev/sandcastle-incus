@@ -4,11 +4,6 @@ The Kitchen launches a Box for a GitHub repository, issue or pull request.
 Everything its pages offer has an `sc` command (issue #302). `sc box` holds
 what belongs to one Box. `sc kitchen` holds what belongs to the whole Kitchen.
 
-**Built slice by slice.** `sc box --help` and `sc kitchen --help` list the
-commands that are built. A command whose slice is not merged yet is hidden,
-prints `` `sc box list` is not built yet (issue #302) `` and exits 1.
-`sc connect <target>` and `sc kitchen sign-out` work today.
-
 ## What every command does
 
 - `<box>` is a Box name as `sc box list` prints it, such as `alice-widgets-3`.
@@ -22,6 +17,11 @@ prints `` `sc box list` is not built yet (issue #302) `` and exits 1.
 - No Tenant Access is needed. Only `sc connect` needs it.
 - `--json` and `--output json` print the Kitchen's answer. A command that
   follows a job prints the job as it ended. Progress goes to stderr.
+  In a job, `failure` and a phase's `outcome` are absent while the Kitchen
+  has none, and a log line outside every phase has `phase` 0.
+- A refusal exits 1 with the Kitchen's sentence on stderr and nothing on
+  stdout. A command that asks first refuses without a terminal unless `--yes`
+  is given.
 - `sc stop <machine>` and `sc delete <machine>` act on the Machine through
   Incus, with no work check and no archive. `sc box stop` and `sc box delete`
   ask the Kitchen, which checks the Box's work and archives its sessions.

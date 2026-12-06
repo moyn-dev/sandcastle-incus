@@ -13,13 +13,15 @@ pub async fn show(Authenticated(user): Authenticated<User>, request: Request) ->
     Ok(Json(page::shown(cli_json::source(&token), &user).await?))
 }
 
-/// The refusal of a person who is not a Kitchen admin, in a sentence `sc` prints. The page asks
-/// the same `KitchenPolicy::administer`.
-pub async fn not_an_admin(user: &User) -> laravel::Result<Option<Response>> {
-    Ok((!user.can(KitchenPolicy::administer, ()).await?).then(|| {
-        cli_json::error(
-            StatusCode::FORBIDDEN,
-            "Only a Kitchen admin may change Cleanup's mode or run it.",
-        )
-    }))
+/// Refuses a person who is not a Kitchen admin, in a sentence `sc` prints. The page asks the same
+/// `KitchenPolicy::administer`.
+pub async fn admins_only(user: &User) -> laravel::Result<()> {
+    if user.can(KitchenPolicy::administer, ()).await? {
+        return Ok(());
+    }
+
+    Err(laravel::abort_with(
+        403,
+        "Only a Kitchen admin may change Cleanup's mode or run it.",
+    ))
 }

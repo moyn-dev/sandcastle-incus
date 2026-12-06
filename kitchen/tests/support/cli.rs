@@ -224,7 +224,8 @@ pub async fn launched_box(launcher: &str, repo: &str, number: u64) -> laravel::R
     Ok((record, job))
 }
 
-/// The archive of a deleted Box of `launcher` for issue `number` of `ORG/repo`. It has no file.
+/// The archive of a deleted Box of `launcher` for issue `number` of `ORG/repo`. It has no file
+/// until a test stores one, such as [`packed_archive`], at its `path()`.
 pub async fn deleted_archive(launcher: &str, repo: &str, number: u64) -> laravel::Result<Archive> {
     let user = user(launcher).await?;
     create!(Archive {
@@ -243,6 +244,30 @@ pub async fn deleted_archive(launcher: &str, repo: &str, number: u64) -> laravel
         deleted_at: laravel::now(),
     })
     .await
+}
+
+/// A Box's sessions as it packs them: one session `session` with one prompt.
+pub fn packed_archive(session: &str) -> Vec<u8> {
+    let prompt = serde_json::json!({
+        "type": "user",
+        "timestamp": "2026-12-04T10:00:00Z",
+        "message": { "content": "Fix the archive" },
+    });
+    let data = format!("{prompt}\n");
+    let mut header = tar::Header::new_gnu();
+    header.set_size(data.len() as u64);
+    header.set_mode(0o644);
+    header.set_mtime(1_800_000_000);
+    header.set_cksum();
+    let mut tar = tar::Builder::new(Vec::new());
+    tar.append_data(
+        &mut header,
+        format!(".claude/projects/-home-lena-kitchen/{session}.jsonl"),
+        data.as_bytes(),
+    )
+    .unwrap();
+
+    zstd::encode_all(&tar.into_inner().unwrap()[..], 0).unwrap()
 }
 
 /// The Machines a fake Launch Project lists. Push a Box's name to have it running.

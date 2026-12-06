@@ -5,10 +5,10 @@
 //!    people in the same way.
 //! 2. The source scan. A `cli_*` handler gets every record from the `actions::*` finder the web
 //!    handler uses. It never decides who may see one.
-//! 3. The contract. Every route of the issue is registered behind the CLI token guard, and a
-//!    route that is built has rows in the table.
+//! 3. The contract. Every route of the issue is registered behind the CLI token guard, is built,
+//!    and has a row in the table.
 //!
-//! A slice adds its rows in its own file under `tests/cli_parity/`. Nobody edits this file.
+//! The rows are in one file per group of endpoints under `tests/cli_parity/`.
 
 mod support;
 
@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use app::actions::github::GitHubTokenNeeded;
 use laravel::process::ProcessFake;
+use laravel::storage::{self, FakeDisk};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -48,6 +49,12 @@ mod repository_secrets;
 /// The repository every subject is in.
 pub const REPO: &str = "kitchen";
 
+/// A subject's archive is of the issue this far above its Box's, so the two never share a name.
+const ARCHIVED: u64 = 10_000;
+
+/// The session in every subject's archive.
+pub const SESSION: &str = "0b9c-session";
+
 /// One endpoint and the web route that does the same thing.
 pub struct Row {
     /// The endpoint as [`CONTRACT`] names it, such as `GET /cli/jobs/{job}`.
@@ -69,7 +76,8 @@ pub struct Subject {
     pub machine: String,
     /// That Box's finished launch job.
     pub job: u64,
-    /// The archive of another, deleted Box of the launcher's in the same repository.
+    /// The archive of another, deleted Box of the launcher's in the same repository. Its file is
+    /// stored, with one session, [`SESSION`].
     pub archive: u64,
     /// `moyn-dev/kitchen`, as a path: `owner/repo`.
     pub repository: String,
@@ -231,13 +239,17 @@ async fn everyone(app: &Application) -> laravel::Result<Vec<SignedIn>> {
 struct Subjects {
     made: u64,
     machines: Machines,
+    /// The one disk the archives are stored on. A disk can be faked only before the app first
+    /// uses one, so it is installed once, before the first row.
+    disk: FakeDisk,
 }
 
 impl Subjects {
     async fn next(&mut self) -> laravel::Result<Subject> {
         self.made += 1;
         let (record, job) = launched_box("lena", REPO, self.made).await?;
-        let archive = deleted_archive("lena", "gone", self.made).await?;
+        let archive = deleted_archive("lena", REPO, ARCHIVED + self.made).await?;
+        self.disk.put(&archive.path(), packed_archive(SESSION)).await?;
         self.machines.lock().unwrap().push(record.machine.clone());
 
         Ok(Subject {
@@ -283,10 +295,12 @@ async fn send_web(app: &Application, browser: &TestResponse, call: Call) -> Test
 
 #[laravel::test(app = parity_app)]
 async fn web_and_api_allow_and_refuse_the_same_people(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
     let people = everyone(&app).await?;
     let mut subjects = Subjects {
         made: 0,
         machines: Arc::new(Mutex::new(Vec::new())),
+        disk,
     };
 
     let mut differences = Vec::new();
@@ -411,10 +425,9 @@ async fn every_route_of_the_contract_is_behind_the_cli_token_guard(app: Applicat
     }
 }
 
-/// A handler that still answers `501` has nothing to compare. Once it answers anything else, the
-/// table must hold it.
+/// Every route of the contract is built, and the table holds each of them.
 #[laravel::test(app = parity_app)]
-async fn every_built_endpoint_is_in_the_parity_table(app: Application) {
+async fn every_endpoint_is_built_and_in_the_parity_table(app: Application) {
     let machines: Machines = Arc::new(Mutex::new(Vec::new()));
     let _processes = launch_project(&machines).prevent_stray_processes();
     let token = cli_token(&app, &Who::Reader.person()).await;
@@ -423,13 +436,10 @@ async fn every_built_endpoint_is_in_the_parity_table(app: Application) {
     for (method, path, sample) in CONTRACT {
         let answer = call(&app, &token, method, &format!("/api{sample}"), None).await;
         let endpoint = format!("{method} {path}");
-        if answer.status().as_u16() == 501 {
-            answer.assert_exact_json(serde_json::json!({ "error": "not built yet" }));
-            continue;
-        }
+        assert_ne!(answer.status().as_u16(), 501, "{endpoint} is not built");
         assert!(
             in_table.contains(&endpoint.as_str()),
-            "{endpoint} is built and has no row in tests/cli_parity/"
+            "{endpoint} has no row in tests/cli_parity/"
         );
     }
 }

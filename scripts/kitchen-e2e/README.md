@@ -145,7 +145,7 @@ name order and the steps run in the order they are registered. `lib.sh` has the 
 - `steps/63-cli-setup.sh` has the helpers for `sc` against the Kitchen from the client: `cli_as <person>` (sign
   sc out, so the next command signs in as that person), `cli_sc <name> <person> "<sc arguments>"` (run sc to its
   end, with the person typing each code sc asks for), `cli_stdout "$out"`, and the parts `cli_setup`,
-  `cli_start`, `cli_approve`, `cli_wait`. `kitchen/docs/cli-slices.md` shows a step written with them.
+  `cli_start`, `cli_approve`, `cli_wait`. `steps/66-cli-jobs.sh` is a short step written with them.
 - `rc_of <command…>` runs without stopping the step and leaves `$rc` and `$out`.
 - `same`, `differs`, `has`, `hasnt`, `matches` assert and print what they looked at. `fail <why>` and
   `skip <reason>` end the step.

@@ -4108,21 +4108,25 @@ Feature coverage without an install:
 `go test ./internal/cli -run 'Kitchen|Box'` and `mise run kitchen:test`
 (`tests/cli_parity.rs`, `tests/cli_grant.rs`, `tests/cli_*.rs`).
 
-**33-0, the foundation (slice 0), PASS without an install:**
+**33-0, the foundation, PASS without an install:**
 
 - `cargo test --test cli_parity`: every route of the API contract answers
-  `401` without a CLI token; a route that is built has rows in the parity
-  table; the page and the endpoint allow and refuse the same seven people; no
+  `401` without a CLI token, is built (none answers `501`) and has rows in
+  the parity table; the page and the endpoint allow and refuse the same seven
+  people, each with a Box and a stored archive in the one repository; no
   `cli_*` handler decides who may see a record.
 - `cargo test --test cli_grant`: a read leaves the grant for the next launch;
   a launch leaves an access-only copy, encrypted and without a refresh token;
   the copy ends with the grant's hour, with `sc kitchen sign-out`, and when a
   renewal brings a new grant.
+  A refusal of each kind (a plain `404` and `403`, a `403` with its own
+  sentence, a policy's `authorize`) has the body `{"error": "<sentence>"}`.
 - `go test ./internal/cli -run 'ConnectTarget|KitchenSignOut'` passes with
   `connect_target_test.go` unchanged: `sc connect <target>` and
   `sc kitchen sign-out` behave as in Phase 28.
-- `sc box --help` and `sc kitchen --help` list no command that is not built,
-  and a command that is not built exits 1 with `is not built yet (issue #302)`.
+- `go test ./internal/cli -run 'KitchenCommandTree|KitchenHelp'`: the built
+  tree of `sc box` and `sc kitchen` is the tree of issue #302 with every flag,
+  no command is hidden, and no help lists a command twice.
 
 The runner's helpers are in `scripts/kitchen-e2e/steps/63-cli-setup.sh`
 (`cli_setup`, `cli_start`, `cli_approve`, `cli_wait`, `cli_sc`, `cli_as`),

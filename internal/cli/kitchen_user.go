@@ -39,11 +39,11 @@ func signOutOfKitchen(ctx context.Context, config commandConfig) error {
 
 // newKitchenCommand is the user's `sc kitchen`: what belongs to the whole
 // Kitchen and not to one Box (#302). As in newBoxCommand, each subcommand is
-// built in the file of the slice that owns it.
+// built in its own file.
 func newKitchenCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "kitchen",
-		Short: "The Kitchen sign-in that `sc connect <target>` uses",
+		Short: "The Kitchen: your sign-in, its jobs, Repository secrets and Cleanup",
 	}
 	command.AddCommand(&cobra.Command{
 		Use:   "sign-out",
@@ -61,10 +61,5 @@ func newKitchenCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 		newKitchenCleanupCommand(config, opts),
 		newKitchenGitHubAppCommand(config, opts),
 	)
-	// sign-out was the only command here before #302. The wider description
-	// appears with the first command a slice builds.
-	if builtCommands(command) > 1 {
-		command.Short = "The Kitchen: your sign-in, its jobs, Repository secrets and Cleanup"
-	}
 	return command
 }

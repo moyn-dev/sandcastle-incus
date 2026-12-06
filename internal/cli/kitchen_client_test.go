@@ -6,10 +6,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 func (r *kitchenRun) client() kitchenClient {
@@ -262,78 +267,120 @@ func TestKitchenForSaysWhenTheInstallHasNoKitchen(t *testing.T) {
 	}
 }
 
-// The tree of #302. A slice makes its commands visible by building them; the
-// wiring in box.go and kitchen_user.go already holds every one.
-var kitchenCommandTree = []string{
-	"box list", "box show", "box log", "box launch", "box stop", "box delete", "box pair",
-	"box session list", "box session show",
-	"box archive show", "box archive session", "box archive download",
-	"kitchen status", "kitchen sign-in", "kitchen sign-out",
-	"kitchen job list", "kitchen job show",
-	"kitchen secret list", "kitchen secret set", "kitchen secret unset",
-	"kitchen cleanup show", "kitchen cleanup set-mode", "kitchen cleanup run",
-	"kitchen github-app",
+// The tree of issue #302: every command with its flags, as the issue writes
+// them. `sc box archive download` has --force beyond the issue; see
+// implementation-notes.md.
+var kitchenCommandTree = map[string][]string{
+	"box list":             {"others", "deleted"},
+	"box show":             {},
+	"box log":              {"follow"},
+	"box launch":           {"detach"},
+	"box stop":             {"detach"},
+	"box delete":           {"yes", "detach"},
+	"box pair":             {},
+	"box session list":     {},
+	"box session show":     {"follow", "from"},
+	"box archive show":     {},
+	"box archive session":  {},
+	"box archive download": {"file", "force"},
+
+	"kitchen status":           {},
+	"kitchen sign-in":          {},
+	"kitchen sign-out":         {},
+	"kitchen job list":         {},
+	"kitchen job show":         {"follow"},
+	"kitchen secret list":      {"repo"},
+	"kitchen secret set":       {"repo", "from-file"},
+	"kitchen secret unset":     {"repo", "yes"},
+	"kitchen cleanup show":     {},
+	"kitchen cleanup set-mode": {"yes"},
+	"kitchen cleanup run":      {"yes"},
+	"kitchen github-app":       {},
 }
 
-func TestEveryCommandOfTheKitchenTreeIsWired(t *testing.T) {
+// builtKitchenTree walks `sc box` and `sc kitchen` and returns each command
+// that runs, by its path, with its own flags. It fails on a hidden command
+// and on two commands of one group with the same name.
+func builtKitchenTree(t *testing.T) map[string][]string {
+	t.Helper()
 	root := NewRootCommand(commandConfig{name: "sc"})
-	for _, path := range kitchenCommandTree {
-		command, rest, err := root.Find(strings.Fields(path))
-		if err != nil || len(rest) != 0 || command.CommandPath() != "sc "+path {
-			t.Errorf("sc %s is not wired: found %q, rest %v, err %v", path, command.CommandPath(), rest, err)
+	built := map[string][]string{}
+	var walk func(command *cobra.Command)
+	walk = func(command *cobra.Command) {
+		path := strings.TrimPrefix(command.CommandPath(), "sc ")
+		if command.Hidden {
+			t.Errorf("sc %s is hidden", path)
+		}
+		names := map[string]bool{}
+		for _, child := range command.Commands() {
+			if names[child.Name()] {
+				t.Errorf("sc %s has two commands named %s", path, child.Name())
+			}
+			names[child.Name()] = true
+			walk(child)
+		}
+		if len(command.Commands()) > 0 {
+			return
+		}
+		flags := []string{}
+		command.LocalNonPersistentFlags().VisitAll(func(flag *pflag.Flag) {
+			if flag.Hidden {
+				t.Errorf("sc %s hides --%s", path, flag.Name)
+			}
+			flags = append(flags, flag.Name)
+		})
+		sort.Strings(flags)
+		built[path] = flags
+	}
+	for _, group := range []string{"box", "kitchen"} {
+		command, _, err := root.Find([]string{group})
+		if err != nil || command.Name() != group {
+			t.Fatalf("sc %s is not wired: %v", group, err)
+		}
+		walk(command)
+	}
+	return built
+}
+
+func TestTheKitchenCommandTreeIsTheIssuesTree(t *testing.T) {
+	want := map[string][]string{}
+	for path, flags := range kitchenCommandTree {
+		sorted := append([]string{}, flags...)
+		sort.Strings(sorted)
+		want[path] = sorted
+	}
+
+	if built := builtKitchenTree(t); !reflect.DeepEqual(built, want) {
+		t.Errorf("the built tree is not the issue's.\nbuilt: %v\nwant:  %v", built, want)
+	}
+}
+
+// Help prints what the tree holds: each command of a group once.
+func TestKitchenHelpListsEveryCommandOnce(t *testing.T) {
+	groups := map[string][]string{}
+	for path := range kitchenCommandTree {
+		words := strings.Fields(path)
+		for depth := 1; depth < len(words); depth++ {
+			group := strings.Join(words[:depth], " ")
+			if !slices.Contains(groups[group], words[depth]) {
+				groups[group] = append(groups[group], words[depth])
+			}
 		}
 	}
-}
-
-func TestACommandThatIsNotBuiltIsHiddenAndSaysSo(t *testing.T) {
-	root := NewRootCommand(commandConfig{name: "sc"})
-	for _, path := range kitchenCommandTree {
-		command, _, _ := root.Find(strings.Fields(path))
-		if !command.Hidden {
-			continue
+	for group, names := range groups {
+		help, err := executeForTestWithConfig(t, commandConfig{}, append(strings.Fields(group), "--help")...)
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, _, err := executeForTestWithConfigAndStderr(t, commandConfig{}, append(strings.Fields(path), "--json", "anything")...)
-		if err == nil || !strings.Contains(err.Error(), " "+path+"` is not built yet") {
-			t.Errorf("sc %s: err = %v", path, err)
+		_, listed, _ := strings.Cut(help, "Available Commands:")
+		listed, _, _ = strings.Cut(listed, "\n\n")
+		for _, name := range names {
+			if count := len(regexp.MustCompile(`(?m)^  `+regexp.QuoteMeta(name)+` `).FindAllString(listed, -1)); count != 1 {
+				t.Errorf("sc %s --help lists %s %d times:\n%s", group, name, count, help)
+			}
 		}
-	}
-}
-
-func TestAGroupIsHiddenOnlyWhileNothingInItIsBuilt(t *testing.T) {
-	group := &cobra.Command{Use: "box"}
-	group.AddCommand(kitchenStub("list", "List Boxes"), kitchenStub("session", "Sessions", kitchenStub("list", "List sessions")))
-	hideWhileUnbuilt(group)
-	if !group.Hidden {
-		t.Fatal("a group of stubs shows in help")
-	}
-
-	group.AddCommand(&cobra.Command{Use: "stop", Run: func(*cobra.Command, []string) {}})
-	hideWhileUnbuilt(group)
-	if group.Hidden {
-		t.Fatal("a group with a built command is hidden")
-	}
-}
-
-// Until a slice builds a second `sc kitchen` command, its help is what it
-// was before #302.
-func TestKitchenHelpIsUnchangedWhileSignOutIsItsOnlyBuiltCommand(t *testing.T) {
-	root := NewRootCommand(commandConfig{name: "sc"})
-	kitchen, _, _ := root.Find([]string{"kitchen"})
-	if builtCommands(kitchen) != 1 {
-		t.Skip("a slice has built an `sc kitchen` command")
-	}
-	out, err := executeForTestWithConfig(t, commandConfig{}, "kitchen", "--help")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "The Kitchen sign-in that `sc connect <target>` uses\n\nUsage:\n  sandcastle kitchen [flags]\n  sandcastle kitchen [command]\n\nAvailable Commands:\n  sign-out    Revoke the Kitchen token sc holds for the current remote, and forget it\n\nFlags:"
-	if !strings.HasPrefix(out, want) {
-		t.Fatalf("sc kitchen --help changed:\n%s", out)
-	}
-	if box, _, _ := root.Find([]string{"box"}); builtCommands(box) == 0 {
-		help, _ := executeForTestWithConfig(t, commandConfig{}, "--help")
-		if strings.Contains(help, "\n  box ") {
-			t.Fatalf("sc --help lists box, which has no built command:\n%s", help)
+		if lines := strings.Count(strings.TrimSpace(listed), "\n") + 1; lines != len(names) {
+			t.Errorf("sc %s --help lists %d commands, the issue has %d:\n%s", group, lines, len(names), help)
 		}
 	}
 }

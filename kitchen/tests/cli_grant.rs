@@ -179,12 +179,37 @@ async fn the_starter_of_a_launch_gets_its_links_and_nobody_else_does(app: Applic
     Ok(())
 }
 
+/// The contract: every error body is `{"error": "<a sentence>"}`. The framework renders a refusal
+/// as `{"message": …}`, so each kind of refusal is pinned here: a finder's plain `404` and `403`,
+/// a `403` with words of its own, and a policy's `authorize`.
 #[laravel::test(app = simulated_app)]
-async fn a_route_that_is_not_built_says_so_in_the_shared_shape(app: Application) {
-    let alice = cli_token(&app, &alice()).await;
+async fn a_refusal_of_each_kind_has_the_shared_shape(app: Application) -> laravel::Result<()> {
+    cli_token(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    let stop = format!("/api/cli/boxes/{}/stop", record.machine);
+    let wanda = cli_token(&app, &Person::new("wanda").writes("moyn-dev/kitchen")).await;
+    let sam = cli_token(&app, &Person::new("sam").reads("moyn-dev/other")).await;
 
-    get(&app, &alice, "/api/cli/me")
+    post(&app, &sam, &stop, json!({}))
         .await
-        .assert_status(501)
-        .assert_exact_json(json!({ "error": "not built yet" }));
+        .assert_status(404)
+        .assert_exact_json(json!({ "error": "There is no such thing, or you may not see it." }));
+    post(&app, &wanda, &stop, json!({}))
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "error": "You see this, and you may not do that to it." }));
+    get(&app, &wanda, "/api/cli/repositories/moyn-dev/kitchen/secrets")
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "error": "Only an admin of moyn-dev/kitchen on GitHub may set its secrets." }));
+    get(&app, &wanda, "/api/cli/admin/github-app")
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "error": "This action is unauthorized." }));
+    put(&app, &wanda, "/api/cli/cleanup/mode", json!({ "mode": "act" }))
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "error": "Only a Kitchen admin may change Cleanup's mode or run it." }));
+
+    Ok(())
 }

@@ -14,9 +14,7 @@ pub async fn store(
     Params(machine): Params<String>,
     request: Request,
 ) -> laravel::Result<Response> {
-    if let Some(refusal) = cli_cleanup::not_an_admin(&user).await? {
-        return Ok(refusal);
-    }
+    cli_cleanup::admins_only(&user).await?;
     let token = cli_json::token(&request).await?;
     let (record, github) = readable::named_box(cli_json::source(&token), &user, &machine).await?;
     cleanup::forget_failed_readings(&record.machine).await?;

@@ -4,6 +4,8 @@
 mod support;
 
 use app::actions::pairing::{self, PairingLinks};
+use app::models::{BoxRecord, Work};
+use laravel::model::update;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use support::cli::*;
@@ -184,6 +186,32 @@ async fn a_box_shows_its_launch_job_to_whoever_sees_it(app: Application) -> lara
         .await
         .assert_status(428)
         .assert_exact_json(json!({ "error": "github_token_needed" }));
+
+    Ok(())
+}
+
+/// `sc box delete` asks with what the last stop found, so a Box's answer says it.
+#[laravel::test(app = simulated_app)]
+async fn a_box_says_what_its_last_work_check_found(app: Application) -> laravel::Result<()> {
+    let machines_running: Machines = Default::default();
+    let _processes = launch_project(&machines_running).prevent_stray_processes();
+    let token = cli_token(&app, &lena()).await;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    let path = format!("/api/cli/boxes/{}", record.machine);
+
+    let unchecked = get(&app, &token, &path).await.assert_ok().json();
+    assert_eq!(unchecked["work"], Value::Null, "{unchecked}");
+
+    for (work, word) in [(Work::NotPushed, "not_pushed"), (Work::Clean, "clean")] {
+        update!(BoxRecord::query().filter(BoxRecord::machine.eq(record.machine.as_str())) {
+            work: work,
+            work_checked_at: laravel::now(),
+        })
+        .await?;
+
+        let checked = get(&app, &token, &path).await.assert_ok().json();
+        assert_eq!(checked["work"], word, "{checked}");
+    }
 
     Ok(())
 }

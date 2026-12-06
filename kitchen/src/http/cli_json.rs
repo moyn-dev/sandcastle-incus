@@ -40,11 +40,6 @@ pub fn invalid(field: &str, message: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-/// `501`: the route is part of the contract and its handler is not written yet.
-pub fn not_built() -> Response {
-    error(StatusCode::NOT_IMPLEMENTED, "not built yet")
-}
-
 /// The CLI token the request presented. The guard let the request in with it, so it is there.
 pub async fn token(request: &Request) -> laravel::Result<CliToken> {
     cli::presented(request).await?.or_abort(401)
@@ -60,20 +55,21 @@ pub fn needs_github(request: &Request) -> Option<Response> {
     request.path().starts_with(PREFIX).then(github_token_needed)
 }
 
-/// A plain `404` or `403` the framework rendered for an `/api/cli` route (a finder's `abort`), in
-/// the shape above. An error with words of its own stays as the framework rendered it, which
-/// leaves out what the error was wrapped in; `sc` reads its `message`.
+/// A `404`, `403` or `409` the framework rendered for an `/api/cli` route, in the shape above: a
+/// finder's plain `abort`, a refusal that carries its own words (`abort_with`), and a policy's
+/// `authorize`. The framework's own shape is `{"message": …}`.
+///
+/// The words are the error's own. `Error::context` would replace them with words for the
+/// developer, so nothing under `src/` adds context to an error a person is refused with.
 pub fn shaped(response: Response, failed: &laravel::Error, request: &Request) -> Response {
     if !request.path().starts_with(PREFIX) {
         return response;
     }
-    match (response.status(), failed.to_string().as_str()) {
-        (StatusCode::NOT_FOUND, "Not Found") => {
-            error(StatusCode::NOT_FOUND, "There is no such thing, or you may not see it.")
-        }
-        (StatusCode::FORBIDDEN, "Forbidden") => {
-            error(StatusCode::FORBIDDEN, "You see this, and you may not do that to it.")
-        }
+    let status = response.status();
+    match (status, failed.to_string().as_str()) {
+        (StatusCode::NOT_FOUND, "Not Found") => error(status, "There is no such thing, or you may not see it."),
+        (StatusCode::FORBIDDEN, "Forbidden") => error(status, "You see this, and you may not do that to it."),
+        (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::CONFLICT, words) => error(status, words),
         _ => response,
     }
 }
