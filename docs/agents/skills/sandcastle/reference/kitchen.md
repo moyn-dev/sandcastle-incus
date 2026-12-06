@@ -156,7 +156,25 @@ sc kitchen job show 42 --follow       # log to stderr until the job ends, then t
 
 ## Repository secrets
 
-`sc kitchen secret list, set, unset`. Not built yet.
+`sc kitchen secret list, set, unset`. What the repository's secrets page does,
+for an admin of the repository on GitHub only: others get `403` (they read it)
+or `404` (they do not, or the repository is outside the Kitchen's
+organization). `--repo owner/repo` defaults to the clone's `origin`.
+
+```bash
+sc kitchen secret list --json                         # names, required, who set each value when; never a value
+printf %s "$VALUE" | sc kitchen secret set API_KEY    # value from stdin; --from-file <path> also works
+sc kitchen secret unset API_KEY --yes                 # --yes is required without a terminal
+```
+
+- Never pass a value as an argument; `set` takes none. Pipe it or use
+  `--from-file`. sc drops one trailing newline and never prints the value.
+- A refused name or value exits 1 with the Kitchen's reason (`422`, a
+  `field` of `name` or `value`): a reserved or non-shell name, more than
+  64 KiB, or a line shorter than 8 characters.
+- `list --json`: `{"repository","file":{"state":"read"|"none"|"invalid","reason"?},
+  "asked":[{"name","description","required","value":{"set_by","set_at"}|null}],
+  "others":[{"name","value"}]}`.
 
 ## Cleanup
 
