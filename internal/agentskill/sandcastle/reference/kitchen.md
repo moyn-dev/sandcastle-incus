@@ -32,7 +32,31 @@ prints `` `sc box list` is not built yet (issue #302) `` and exits 1.
 
 ## Stop, delete and launch
 
-`sc box launch, stop, delete`. Not built yet.
+```bash
+sc box launch <target> [--detach]       # owner/repo#n, owner/repo, a GitHub URL, or n in a clone
+sc box stop <box> [--detach]            # your own Box; notes whether its work is pushed
+sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, then deletes
+```
+
+- Each starts a job on the Kitchen and follows it: the log goes to stderr,
+  and `--json` prints the job as it ended (`{"id","kind","state",...}`).
+  `--detach` prints `{"job","kind","machine"}` and returns.
+- `sc box launch --json` prints the launch answer instead:
+  `{"state":"ready","machine","path","url","job"}`. Pass `path` to
+  `sc connect` for a shell. A Box that is ready is not launched again. A new
+  Box uses up sc's GitHub grant, so a later launch asks for the browser again.
+- If the Box has an unfinished job already, sc follows that job instead and
+  says so on stderr.
+- `sc box delete` asks with what the last stop found (`work all pushed`,
+  `work not pushed`, or no check since the launch). An agent has no
+  terminal: without `--yes` the command refuses and exits 1. Run
+  `sc box stop` first to get a fresh work check, read it with
+  `sc box show <box> --json` (`work`), and pass `--yes` only when unpushed
+  work may be lost.
+- Only the launcher stops or deletes: someone else who sees the Box gets
+  `the Kitchen answered 403`, anyone else `404`.
+- Do not use `sc stop`/`sc delete <machine>` for a Box: they skip the work
+  check and the archive.
 
 ## Pairing
 

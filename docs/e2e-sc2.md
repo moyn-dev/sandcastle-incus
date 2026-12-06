@@ -4139,7 +4139,28 @@ Not built yet.
 
 Runner steps `cli-life-*` in `scripts/kitchen-e2e/steps/68-cli-box-lifecycle.sh` (slice 2).
 
-Not built yet.
+They use issue 4 of the mock's seed. Its Box, `alice-widgets-4`, is Phase 28l's, and no step after Phase 28
+uses it. The first step removes it through Incus first, as 28l does, so the Kitchen launches it again.
+
+| Step | Does | PASS |
+|---|---|---|
+| `cli-life-a` | As alice: `sc box launch acme/widgets#4 --json`. | Exit 0. stderr has `Launching Box alice-widgets-4.`. stdout is `{"state":"ready","machine":"alice-widgets-4",...}`. The Box's newest job is `launch done`, and `sc ls` lists it running. |
+| `cli-life-b` | As alice: `sc box stop alice-widgets-4 --json`. | Exit 0. stderr has `Box alice-widgets-4 is stopped.`. stdout is the job with `kind` `stop` and `state` `done`. The Box's record has `work` `clean` or `not_pushed`, and `sc ls` lists it stopped. |
+| `cli-life-c` | As bob: `sc box stop alice-widgets-4`. Then bob's browser posts `/boxes/alice-widgets-4/stop`. | sc exits 1 with `the Kitchen answered 403`. The page answers `403`. No job was started. |
+| `cli-life-d` | As alice: `sc box delete alice-widgets-4` with no terminal, then `sc box delete alice-widgets-4 --yes --json`. | The first exits 1 with `refusing to delete Box alice-widgets-4 without --yes`, and the Box is still there. The second exits 0, stderr has `Box alice-widgets-4 is deleted.`, and stdout is the job with `kind` `delete` and `state` `done`. `sc ls` no longer lists the Box. Its archive is in `archives` with `deleted_at` set and on alice's home page. |
+
+**PASS without an install:**
+
+- `cargo test --test cli_box_lifecycle`: the launcher starts a stop and a delete job without a GitHub grant
+  (`202 {"job","kind","machine"}`, one queued job each). A Box with an unfinished job answers `409` with that job's
+  id and kind. A writer and a reader get `403`, a stranger and an unknown Box `404`. Someone who is not the
+  launcher and has no grant gets `428`. No CLI token is `401`. A refusal queues nothing.
+- `cargo test --test cli_parity`: the rows `POST /cli/boxes/{box}/stop` and `DELETE /cli/boxes/{box}` allow and
+  refuse the seven people as `POST /boxes/{box}/stop` and `DELETE /boxes/{box}` do.
+- `go test ./internal/cli -run 'BoxStop|BoxDelete|BoxLaunch'`: each command follows its job and prints it as it
+  ended with `--json`, `--detach` follows nothing, a busy Box is followed instead, a first use signs in, a `428`
+  renews the grant, `sc box delete` asks with the last work check, refuses without a terminal and without
+  `--yes` before any request, and deletes nothing on "no".
 
 ### 33c — Pairing (`sc box pair`)
 
