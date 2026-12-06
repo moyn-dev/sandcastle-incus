@@ -384,7 +384,17 @@ required = true</code></pre>
     <!-- Slice 5 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-job">Jobs</h4>
-    <p><code>sc kitchen job list</code>, <code>sc kitchen job show &lt;job&gt; [--follow]</code>. Not built yet.</p>
+    <p>Launches, stops and deletes are jobs. These commands show the jobs that the Kitchen's job pages show you: your own, and those in repositories you can read.</p>
+    <pre><span class="cmd">sc kitchen job list</span>                       <span class="comment"># running jobs first, then the past ones, newest first</span>
+<span class="cmd">sc kitchen job show</span> <span class="arg">42</span>                    <span class="comment"># the job, how it ended, and its whole log by phase</span>
+<span class="cmd">sc kitchen job show</span> <span class="arg">42</span> <span class="flag">--follow</span>           <span class="comment"># print the log to stderr as it grows, until the job ends</span></pre>
+    <ul>
+      <li><code>sc kitchen job list</code> looks at the newest 500 jobs, as the page does. It prints a table of job, kind, state, Box, repository, who started it, when, and how long it took. With <code>--json</code> it prints the Kitchen's answer, <code>{"running": [...], "past": [...], "github_error": ...}</code>. When GitHub did not answer, the other people's jobs it could not check are left out, and sc says so on stderr.</li>
+      <li><code>sc kitchen job show &lt;job&gt;</code> takes the number from the list. It prints the job's state and its log to stdout, and the pairing link while the Kitchen still shows it to you, as the job page does. A failed job is a read like any other and exits 0.</li>
+      <li><code>--follow</code> prints the log to stderr until the job ends, then the job as it ended on stdout. It exits 1 when the job failed, as <code>sc box stop</code> does.</li>
+      <li>A job you may not see is answered as one that does not exist: <code>There is no such thing, or you may not see it.</code></li>
+      <li>Your own jobs need no GitHub access. When the list holds another person's job, the Kitchen asks GitHub whether you can read its repository, and sc renews your GitHub access first if the Kitchen needs it.</li>
+    </ul>
     <!-- Slice 6 of #302 writes the subsection above. Leave this line: it keeps two slices' edits apart. -->
 
     <h4 id="kitchen-cli-secret">Repository secrets</h4>

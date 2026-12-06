@@ -4161,9 +4161,17 @@ Not built yet.
 
 ### 33f — Jobs (`sc kitchen job list, show`)
 
-Runner steps `cli-job-*` in `scripts/kitchen-e2e/steps/66-cli-jobs.sh` (slice 6).
+Runner steps `cli-job-*` in `scripts/kitchen-e2e/steps/66-cli-jobs.sh` (slice 6). They read the launch job of
+the mock's Box (`alice-widgets-1`), and change nothing.
 
-Not built yet.
+- `cli-job-a`: alice runs `sc kitchen job list --json`, signing in on first use. **PASS:** exit 0, and the newest
+  launch job of `alice-widgets-1` is in `.running` or `.past` once. alice's `/jobs` page lists the same id.
+- `cli-job-b`: alice runs `sc kitchen job show <job> --json`. **PASS:** exit 0, `kind` is `launch`, `machine` is
+  `alice-widgets-1`, `lines` is not empty, and `state` is the `props.job.state` of the page `/jobs/<job>`. Then
+  `sc kitchen job show <job> --follow` exits 0 and says `Box alice-widgets-1 is ready.` on stderr.
+- `cli-job-c`: bob, who reads `acme/widgets`, runs `sc kitchen job show <job> --json` on alice's job. **PASS:**
+  exit 0, and `/jobs/<job>` answers bob `200`. `sc kitchen job show 999999` exits 1 with `There is no such
+  thing, or you may not see it.`, and `/jobs/999999` answers bob `404`.
 
 ### 33g — Repository secrets (`sc kitchen secret list, set, unset`)
 
