@@ -44,7 +44,24 @@ prints `` `sc box list` is not built yet (issue #302) `` and exits 1.
 
 ## Archives
 
-`sc box archive show, session, download`. Not built yet.
+A deleted Box's archive, as the Kitchen's archive pages show it. The archive
+is named by its number, which `sc box list --deleted` prints.
+
+```bash
+sc box archive show 12 --json                # the archive, its sessions, may I download it
+sc box archive session 12 0b9c-session       # one Claude Code session, redacted
+sc box archive download 12 -o box.tar.zst    # the Box's own files, a .tar.zst
+```
+
+- The launcher and everyone who reads the repository read an archive. Only
+  the launcher and those who write to the repository download it:
+  `.archive.download` in `show --json` says which. Anyone else gets `404`.
+- `session` prints the end of the transcript (8 MB at most) with tokens and
+  private addresses replaced. `--json` has `clipped` and `entries`.
+- `download` never replaces a file. Without `-o` it writes the Kitchen's file
+  name in the current directory and refuses if that name is taken. With `-o`
+  it refuses an existing file unless `--force` is given. A failed download
+  leaves no file.
 
 ## Jobs
 

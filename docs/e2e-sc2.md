@@ -4157,7 +4157,25 @@ Not built yet.
 
 Runner steps `cli-arch-*` in `scripts/kitchen-e2e/steps/65-cli-archives.sh` (slice 5).
 
-Not built yet.
+They read the archive that step `delete-e` (Phase 25) left: the Box `$BOX` of
+`acme/kitchen`, launched with simulated GitHub by `e2e-kitchen`. kitchen-mock
+knows no such repository, so the launcher and the reader run with simulated
+GitHub (the step switches the Kitchen to it), and bob's refusal runs against
+kitchen-mock.
+
+| Step | What | PASS |
+|---|---|---|
+| `cli-arch-a` | As `e2e-kitchen`, the launcher: `sc box archive show <id> --json`, `sc box archive session <id> e2e-session --json`, `sc box archive download <id> -o arch-dl/a.tar.zst`, the same download again, and a download without `-o` in that directory. | `show` exits 0 with `archive.id`, `archive.machine` = `$BOX`, `archive.download` = `true`, and the same session ids as `/archives/<id>`. The session has the prompt, `[secret]` and `[private address]`, and no `ghp_e2e` or `10.11.12.13`. The download passes `zstd -t`, holds `.claude/projects/-e2e/e2e-session.jsonl`, and holds the token: it is the Box's own files. The second download exits 1 with `exists already` and leaves the file unchanged. Without `-o` the file is named `$BOX-<time>.tar.zst`. |
+| `cli-arch-b` | As `e2e-reader`, who reads `acme/kitchen`: `sc box archive show <id> --json`, `sc box archive download <id> -o arch-rd/a.tar.zst`. | `show` exits 0 with `archive.download` = `false`. The download exits 1 with the Kitchen's `404` and leaves no file. The page's `/archives/<id>/download` answers the reader `404` too. |
+| `cli-arch-c` | Against kitchen-mock, as bob, who cannot read `acme/kitchen`: `sc box archive show <id>`. | Exits 1 with `there is no such archive or session, or it is not yours to read or download`. `/archives/<id>` and `/archives/<id>/download` answer bob `404`. |
+
+**PASS without an install:** `cargo test --test cli_archives` (the three
+endpoints for the launcher, a writer, a reader, a stranger, and a person whose
+grant is gone: `428` for another person's archive, `200` for one's own),
+`cargo test --test cli_parity` (the three rows), and
+`go test ./internal/cli -run BoxArchive` (text and `--json`, sign-in on first
+use, renewal on `428`, a `404` explained, no file replaced without `--force`,
+the Kitchen's file name used without `-o` and never over an existing file).
 
 ### 33f — Jobs (`sc kitchen job list, show`)
 
