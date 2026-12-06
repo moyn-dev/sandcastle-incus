@@ -40,7 +40,24 @@ prints `` `sc box list` is not built yet (issue #302) `` and exits 1.
 
 ## Live sessions
 
-`sc box session list, show`. Not built yet.
+```bash
+sc box session list <box> [--json]
+sc box session show <box> <session> [--from <offset>] [--follow] [--json]
+```
+
+- `list` prints the Claude Code sessions on a running Box, newest first, each
+  followed by its subagents (indented). Take a session id from it.
+- `show` prints the transcript's end (at most 512 KiB) unless `--from` names a
+  byte offset; `--from 0` reads from the start. Texts are redacted.
+- `--follow` asks again every three seconds and prints what is new, until the
+  Box stops or the process is ended. It does not end on its own while the Box
+  runs: an agent runs it with a timeout or in the background. With `--json`
+  each read with new entries is one line of JSON.
+- To poll without `--follow`, read `.chunk.to` from a `--json` answer and pass
+  it as `--from` next time.
+- Both exit 1 when the Box is not running or did not answer (stderr says
+  which), and on `404`: no such Box or session, or the person may not read the
+  repository. A read never starts a stopped Box.
 
 ## Archives
 

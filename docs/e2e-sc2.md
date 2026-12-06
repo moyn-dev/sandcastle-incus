@@ -4151,7 +4151,35 @@ Not built yet.
 
 Runner steps `cli-sess-*` in `scripts/kitchen-e2e/steps/65-cli-box-sessions.sh` (slice 4).
 
-Not built yet.
+They read the Box `alice-widgets-3` that Phase 28's `sc connect <target>` made, with a
+session planted on it.
+
+- **cli-sess-a.** As alice, `sc box session list alice-widgets-3 --json`.
+  **PASS:** exit 0; the planted session is in `.sessions[].id`, and the Box's
+  sessions page lists it too.
+- **cli-sess-b.** A record holding a `ghp_` token is appended, then
+  `sc box session show alice-widgets-3 <session> --from 0 --json`.
+  **PASS:** exit 0; `chunk.to` and the entries' texts equal the page's read
+  `?from=0`; the first prompt is there; no `ghp_e2e` in what sc printed.
+- **cli-sess-c.** `sc box session show alice-widgets-3 <session> --follow` in
+  the background; a record is appended to the transcript; sc is ended.
+  **PASS:** stdout holds the first prompt and the record appended while sc
+  followed.
+- **cli-sess-d.** bob, who reads `acme/widgets`, lists the sessions. The mock
+  then takes his read access; after a minute (GitHub's yes holds that long)
+  `sc box session show` runs as bob.
+  **PASS:** the list exits 0; the show exits 1 with the Kitchen's `404`; the
+  session page answers bob `404` too.
+
+PASS without an install: `cargo test --test cli_box_sessions` (the answers'
+shapes, `404` for a stranger, an unknown Box or session, `428` for a reader
+without a grant and none for the launcher, the minute GitHub's yes holds per
+CLI token, a stopped Box not asked, `from` passed to the Box);
+`cargo test --test cli_parity` (rows `GET /cli/boxes/{box}/sessions` and
+`GET /cli/boxes/{box}/sessions/{session}`); `cargo test --test sessions`
+unchanged; `go test ./internal/cli -run BoxSession` (text, `--json`, sign-in on
+first use, renewal on `428`, `--follow` from each read's `to`, a Box that does
+not answer once, the end when the Box stops).
 
 ### 33e — Archives (`sc box archive show, session, download`)
 
