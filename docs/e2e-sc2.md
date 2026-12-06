@@ -3561,7 +3561,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 30 | the Kitchen's own GitHub App | #277 | `app-a`, `app-c`, `app-e`, `app-f`, `app-h`, `app-j` | no (the mock creates the App) |
 | 31 | the Box list carries the terminal, stop, delete and archives | #261 with #262, #265 | none of its own; `delete-e` reads the Deleted view | no |
 | 32 | what the slices share after integration | #252 | none; the Kitchen's feature tests | no |
-| 33 | `sc` commands for the web pages | #302 | `cli-list-*`, `cli-pair-*`, `cli-sess-*`, `cli-arch-*`, `cli-job-*`, `cli-secret-*`, `cli-status-*`, `cli-cleanup-*`, `cli-life-*`, each present once its slice is merged | no |
+| 33 | `sc` commands for the web pages | #302 | `cli-list-*`, `cli-pair-*`, `cli-sess-*`, `cli-arch-*`, `cli-job-*`, `cli-secret-*`, `cli-status-*`, `cli-token-*` (#314), `cli-cleanup-*`, `cli-life-*`, each present once its slice is merged | no |
 
 ---
 
@@ -4395,6 +4395,55 @@ PASS without an install: `cargo test --test cli_me` (the answers, `403` for
 someone who is no Kitchen admin, `github: "needed"` instead of `428` without a
 grant, the same props as the page), the two rows of `cli_parity`, and
 `go test ./internal/cli -run 'KitchenStatus|KitchenSignIn|KitchenGitHubApp'`.
+
+### 33j — CLI tokens and membership (`sc kitchen token list, revoke`, #314)
+
+Runner steps `cli-token-*` in `scripts/kitchen-e2e/steps/67-cli-tokens.sh`.
+`cli-token-c` runs among the Phase 30 steps, while the Kitchen has its own
+GitHub App: only then can the Kitchen ask GitHub about a person who is not
+there. ⚠️ not yet run on an install.
+
+- **cli-token-a.** As alice: `sc kitchen token list --json`, then
+  `sc kitchen token list`. PASS: exit 0; exactly one token has
+  `"current":true` and its `login` is `alice`; the list has as many tokens as
+  the Kitchen's `cli_tokens` table has for alice; neither output contains the
+  value in sc's token file; the text marks one line `this sc`.
+  `sc kitchen token revoke <that id> --yes` exits 1 and names
+  `sc kitchen sign-out`. `sc kitchen token revoke 1 </dev/null` prints
+  `refusing to revoke without --yes`.
+- **cli-token-b.** bob signs in with sc. As bob:
+  `sc kitchen token revoke --login alice --yes` and
+  `sc kitchen token list --all`. As alice:
+  `sc kitchen token revoke --login bob --yes`. PASS: both of bob's commands
+  print `Only a Kitchen admin may see or revoke another person's CLI tokens.`;
+  alice's exits 0, names how many of bob's tokens it revoked and prints
+  `This does not keep bob out`; bob's token then answers `401` on
+  `GET /api/cli/me` and the table has no token of bob; bob signs in with sc
+  again and exits 0.
+- **cli-token-c.** With the Kitchen's own App: bob signs in with sc;
+  `POST $M/_mock/membership {"login":"bob","member":false}`; ask
+  `GET /api/cli/me` with bob's token at once, and `GET /api/cli/boxes` five
+  minutes and ten seconds later. PASS: the first answers `200` (the last
+  answer counts for five minutes); the second answers `401`; the table has no
+  token of bob; `$M/_mock/requests` shows
+  `GET /orgs/$ORG/memberships/bob` asked by `installation:<id>`; bob's sign-in
+  through GitHub's web flow then answers `403`. The step makes bob a member
+  again when it ends.
+- NOT RUN on an install: GitHub out of reach for a day, and a Kitchen with a
+  client registered by hand (its bound is the 24 hours, and `sc` then renews
+  through the browser). The tests below cover both.
+
+PASS without an install: `cargo test --test cli_membership` (GitHub is asked
+once in five minutes and plain use does not extend the answer; a person who
+left is refused on every launcher-only route and holds no token, grant or
+uncollected sign-in after; a pending member and a login that is another
+account's now are no members; while GitHub cannot be asked the last answer
+serves for 24 hours, then the answer is `403` and nothing is revoked; a
+Kitchen with nothing to ask with answers `428`; a browser session of a person
+who left approves no CLI sign-in), `cargo test --test cli_tokens` (the list,
+revoking one's own other token, the admin's cut-off with the browser sessions
+it ends, and who may), the contract and body-limit tests of `cli_parity`, and
+`go test ./internal/cli -run 'KitchenToken|KitchenSignOut'`.
 
 ---
 

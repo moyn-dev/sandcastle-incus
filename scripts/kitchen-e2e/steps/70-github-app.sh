@@ -104,4 +104,6 @@ step app-c "the link opens once; the manifest goes to GitHub and comes back as t
 step app-e "the mock holds the App with the Kitchen's webhook; its two secrets are in no file of the Kitchen and not in its journal; a later deploy changes nothing" app_holds
 step app-f "sign-in with the stored App; the status page is for admins" app_sign_in
 step app-h "webhooks are checked by signature; the App's own token reads an issue" app_webhooks
+# Here, while the Kitchen has its own App: the function is in 67-cli-tokens.sh.
+step cli-token-c "a person who left the organization loses sc within five minutes, on a route that asks GitHub nothing" cli_token_membership
 step app-j "a deploy that names no sign-in keeps the one the Kitchen has" app_upgrade

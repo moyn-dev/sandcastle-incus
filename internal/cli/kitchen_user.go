@@ -43,7 +43,7 @@ func signOutOfKitchen(ctx context.Context, config commandConfig) error {
 func newKitchenCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "kitchen",
-		Short: "The Kitchen: your sign-in, its jobs, Repository secrets and Cleanup",
+		Short: "The Kitchen: your sign-in and CLI tokens, its jobs, Repository secrets and Cleanup",
 	}
 	command.AddCommand(&cobra.Command{
 		Use:   "sign-out",
@@ -56,6 +56,7 @@ func newKitchenCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.AddCommand(
 		newKitchenStatusCommand(config, opts),
 		newKitchenSignInCommand(config, opts),
+		newKitchenTokenCommand(config, opts),
 		newKitchenJobCommand(config, opts),
 		newKitchenSecretCommand(config, opts),
 		newKitchenCleanupCommand(config, opts),

@@ -288,6 +288,8 @@ var kitchenCommandTree = map[string][]string{
 	"kitchen status":           {},
 	"kitchen sign-in":          {},
 	"kitchen sign-out":         {},
+	"kitchen token list":       {"login", "all"},
+	"kitchen token revoke":     {"login", "yes"},
 	"kitchen job list":         {},
 	"kitchen job show":         {"follow"},
 	"kitchen secret list":      {"repo"},
