@@ -4112,15 +4112,24 @@ Feature coverage without an install:
 
 - `cargo test --test cli_parity`: every route of the API contract answers
   `401` without a CLI token, is built (none answers `501`) and has rows in
-  the parity table; the page and the endpoint allow and refuse the same seven
-  people, each with a Box and a stored archive in the one repository; no
-  `cli_*` handler decides who may see a record.
+  the parity table; the page and the endpoint allow and refuse the same eight
+  people, each with a Box and a stored archive in the one repository, and
+  every row lets at least one of them in on both sides; each list (`GET
+  /cli/boxes` in its three views, `GET /cli/jobs`, `GET /cli/cleanup`) names
+  the same records to each person as its page; every route that is no `GET`
+  answers `413` to a body above its limit; no `cli_*` handler decides who may
+  see a record.
 - `cargo test --test cli_grant`: a read leaves the grant for the next launch;
   a launch leaves an access-only copy, encrypted and without a refresh token;
   the copy ends with the grant's hour, with `sc kitchen sign-out`, and when a
-  renewal brings a new grant.
+  renewal brings a new grant. A sign-out in the middle of a launch, or while
+  a renewal is collected, leaves no grant and no copy in the cache, and a
+  launch that began before a renewal does not put its older grant over the
+  renewal's.
   A refusal of each kind (a plain `404` and `403`, a `403` with its own
-  sentence, a policy's `authorize`) has the body `{"error": "<sentence>"}`.
+  sentence, a policy's `authorize`) has the body `{"error": "<sentence>"}`,
+  and a refusal with `Error::context` answers a fixed sentence without the
+  context's words.
 - `go test ./internal/cli -run 'ConnectTarget|KitchenSignOut'` passes with
   `connect_target_test.go` unchanged: `sc connect <target>` and
   `sc kitchen sign-out` behave as in Phase 28.
@@ -4131,6 +4140,12 @@ Feature coverage without an install:
 The runner's helpers are in `scripts/kitchen-e2e/steps/63-cli-setup.sh`
 (`cli_setup`, `cli_start`, `cli_approve`, `cli_wait`, `cli_sc`, `cli_as`),
 which registers no step. Phase 28's steps use them.
+
+Approving `sc`'s sign-in takes the person's GitHub token out of their browser
+session: the Kitchen keeps it as the CLI token's grant. So a step that reads
+a person's page after `sc` ran as that person signs them in to the browser
+again first (`github_signin <person> <person>`). By hand: open
+`$K/auth/github/redirect` in that person's browser before the page.
 
 Each sub-phase below belongs to one slice. The slice replaces the line "Not built yet." with its steps and
 PASS criteria, and edits nothing else in this file.
@@ -4278,8 +4293,10 @@ the Kitchen's file name used without `-o` and never over an existing file).
 Runner steps `cli-job-*` in `scripts/kitchen-e2e/steps/66-cli-jobs.sh` (slice 6). They read the launch job of
 the mock's Box (`alice-widgets-1`), and change nothing.
 
-- `cli-job-a`: alice runs `sc kitchen job list --json`, signing in on first use. **PASS:** exit 0, and the newest
-  launch job of `alice-widgets-1` is in `.running` or `.past` once. alice's `/jobs` page lists the same id.
+- `cli-job-a`: alice runs `sc kitchen job list --json`, signing in on first use. **PASS:** exit 0, the list is
+  not empty, and the ids in `.running` and `.past` are the ids alice's `/jobs` page lists, in the same order.
+  The list holds the newest jobs of everyone alice may see, those of earlier phases too, so the step compares
+  with the page and expects no count.
 - `cli-job-b`: alice runs `sc kitchen job show <job> --json`. **PASS:** exit 0, `kind` is `launch`, `machine` is
   `alice-widgets-1`, `lines` is not empty, and `state` is the `props.job.state` of the page `/jobs/<job>`. Then
   `sc kitchen job show <job> --follow` exits 0 and says `Box alice-widgets-1 is ready.` on stderr.

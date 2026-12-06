@@ -11,6 +11,7 @@ cli_status_me() {
   same "$(cli_stdout "$out" | jq -c '{login, kitchen_admin, github}')" '{"login":"alice","kitchen_admin":true,"github":"ready"}' "who sc is signed in as"
   local version
   version="$(cli_stdout "$out" | jq -r .version)"
+  github_signin alice alice >/dev/null
   rc_of browser "page alice / | jq -r .props.user.login; curl -sS $K/healthz | jq -r .version"
   same "$out" "alice"$'\n'"$version" "the page's signed-in login, and the Kitchen's version"
 }
@@ -39,6 +40,7 @@ cli_status_github_app() {
   local api
   api="$(cli_stdout "$out")"
   same "$(jq -r .setup_url <<<"$api")" "$K/setup/github-app?replace=true" "the setup link"
+  github_signin alice alice >/dev/null
   rc_of browser "page alice /admin/github-app | jq -cS '.props | {sign_in, org, app, installations, missing, webhook_url}'"
   same "$out" "$(jq -cS '{sign_in, org, app, installations, missing, webhook_url}' <<<"$api")" "the page's props and sc's answer"
 

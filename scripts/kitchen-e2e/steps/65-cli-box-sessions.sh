@@ -27,6 +27,7 @@ cli_sess_list() {
   rc_of cli_sc sess-list alice "box session list $CT_BOX --json"
   has "$out" "rc=0" "sc box session list"
   same "$(cli_stdout "$out" | jq -r '.sessions[].id' | grep -c "^$CS_SESSION\$")" 1 "the session in sc's list"
+  github_signin alice alice >/dev/null
   rc_of browser "page alice /boxes/$CT_BOX/sessions | jq -r '.props.sessions[].id' | grep -c '^$CS_SESSION\$'"
   same "$out" 1 "the same session on the page"
 }
@@ -38,6 +39,7 @@ cli_sess_show() {
   has "$out" "rc=0" "sc box session show"
   local api page
   api="$(cli_stdout "$out" | jq -c '{to: .chunk.to, text: [.chunk.entries[].text]}')"
+  github_signin alice alice >/dev/null
   page="$(browser "page alice '/boxes/$CT_BOX/sessions/$CS_SESSION?from=0' | jq -c '{to: .props.chunk.to, text: [.props.chunk.entries[].text]}'")"
   same "$api" "$page" "sc and the page read the same transcript"
   has "$api" "fix issue 3" "the first prompt"

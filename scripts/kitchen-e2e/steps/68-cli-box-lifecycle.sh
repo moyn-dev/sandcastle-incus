@@ -60,6 +60,7 @@ cli_life_delete() {
   hasnt "$(boxes)" "$LIFE_BOX " "Boxes after the delete"
   rc_of cli_jobs "select count(*) from archives where machine = '$LIFE_BOX' and deleted_at is not null"
   matches "$out" "^[1-9]" "the Box's archive"
+  github_signin alice alice >/dev/null
   rc_of browser "page alice / | jq -r '[.props.deleted[]? | select(.machine == \"$LIFE_BOX\")] | length'"
   matches "$out" "^[1-9]" "the archive on alice's home page"
 }

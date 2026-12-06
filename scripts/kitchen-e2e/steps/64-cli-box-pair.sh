@@ -18,6 +18,7 @@ cli_pair_mine() {
   same "$(sed -n 2p <<<"$out")" "url=true app=true minutes=15" "the links sc printed"
   local mine
   mine="$(sed -n 3p <<<"$out")"
+  github_signin alice alice >/dev/null
   rc_of browser "page alice /boxes/$MOCK_BOX/pairing | jq -j .props.links.pairing_url | sha256sum | cut -c1-16"
   same "$(last_line "$out")" "$mine" "the page shows alice the link sc asked for"
 }

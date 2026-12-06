@@ -12,9 +12,14 @@ cli_job_list() {
   [ -n "$job" ] || fail "the Kitchen has no launch job for $MOCK_BOX; run the mock launch steps first"
   rc_of cli_sc jlist alice "kitchen job list --json"
   has "$out" "rc=0" "sc kitchen job list"
-  same "$(cli_stdout "$out" | jq "[.running[], .past[] | select(.id == $job)] | length")" 1 "the launch job in the list"
-  rc_of browser "page alice /jobs | jq '[.props.running[], .props.past[] | select(.id == $job)] | length'"
-  same "$out" 1 "the same job on the page"
+  # The list holds the newest jobs of everyone alice may see, those of the earlier steps too. So it is compared
+  # with the page, job for job, and not with a count.
+  local listed
+  listed="$(cli_stdout "$out" | jq -c '[.running[], .past[] | .id]')"
+  differs "$listed" "[]" "the jobs sc lists"
+  github_signin alice alice >/dev/null
+  rc_of browser "page alice /jobs | jq -c '[.props.running[], .props.past[] | .id]'"
+  same "$out" "$listed" "the jobs sc lists and the page lists"
 }
 step cli-job-a "sc kitchen job list shows what the job list page shows" cli_job_list
 
@@ -27,6 +32,7 @@ cli_job_show() {
   same "$(cli_stdout "$out" | jq -c '{kind, machine, logged: (.lines | length > 0)}')" "{\"kind\":\"launch\",\"machine\":\"$MOCK_BOX\",\"logged\":true}" "the job and its log"
   local state
   state="$(cli_stdout "$out" | jq -r .state)"
+  github_signin alice alice >/dev/null
   rc_of browser "page alice /jobs/$job | jq -r .props.job.state"
   same "$out" "$state" "the state the job page shows"
   rc_of cli_sc jfollow alice "kitchen job show $job --follow"

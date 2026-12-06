@@ -10,6 +10,7 @@ cli_list_mine() {
   has "$out" "rc=0" "sc box list"
   same "$(cli_stdout "$out" | jq -r '.boxes[].machine' | grep -c "^$MOCK_BOX\$")" 1 "alice's Box in the list"
   same "$(cli_stdout "$out" | jq -r ".boxes[] | select(.machine == \"$MOCK_BOX\") | \"\(.mine) \(.reach)\"")" "true true" "alice's row"
+  github_signin alice alice >/dev/null
   rc_of browser "page alice /boxes | jq -r '.props.boxes[].machine' | grep -c '^$MOCK_BOX\$'"
   same "$out" 1 "the same Box on the page"
   rc_of cli_sc list-text alice "box list"
@@ -23,6 +24,7 @@ cli_list_show_and_log() {
   has "$out" "rc=0" "sc box show"
   local job
   job="$(cli_stdout "$out" | jq -r '.launch_job')"
+  github_signin alice alice >/dev/null
   rc_of browser "answer alice /boxes/$MOCK_BOX/log"
   same "$(sed -E 's|.*/jobs/([0-9]+).*|\1|' <<<"$out")" "$job" "the launch job sc names and the launch log page opens"
   rc_of cli_sc log alice "box log $MOCK_BOX"
@@ -37,6 +39,7 @@ cli_list_reader() {
   rc_of cli_sc others bob "box list --others --json"
   has "$out" "rc=0" "sc box list --others as bob"
   same "$(cli_stdout "$out" | jq -r ".boxes[] | select(.machine == \"$MOCK_BOX\") | \"\(.mine) \(.reach)\"")" "false false" "alice's Box in bob's list"
+  github_signin bob bob >/dev/null
   rc_of browser "page bob '/boxes?view=others' | jq -r '.props.boxes[].machine' | grep -c '^$MOCK_BOX\$'"
   same "$out" 1 "the same Box on bob's page"
   # bob reads the repository: he sees the Box and gets no way into it (#296), here as on the pairing page.
@@ -53,6 +56,7 @@ cli_list_deleted() {
   has "$out" "rc=0" "sc box list --deleted"
   local listed
   listed="$(cli_stdout "$out" | jq -c '[.archives[].id]')"
+  github_signin alice alice >/dev/null
   rc_of browser "page alice '/boxes?view=deleted' | jq -c '[.props.archives[].id]'"
   same "$out" "$listed" "the archives sc lists and the page lists"
 }
