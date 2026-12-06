@@ -8694,3 +8694,8 @@ older `box.sh` set up would keep its unit until the next Launch.
 whether it is still coming, so it stays. `box.sh pair` has no wait of its own: T3 answers before it runs,
 and the Kitchen gives it 2 minutes. The end-to-end runner waits 360 seconds for a mock launch
 (`scripts/kitchen-e2e/steps/60-mock-github.sh`), less than a launch whose T3 needs the whole wait.
+
+## 2026-12-06: herdr-add shows why adding a Box failed
+
+- **The handler's error was empty.** `herdr-add` cut the output of `hc machine add` with `${out: -1500}`, which bash expands to nothing when the output is shorter than 1500 characters. Every short error, such as `sc`'s "tenant … is not enrolled on this client", reached the dialog as "failed:" and a blank. It now cuts with `tail -c 1500`. Seen on the gutemine install, the first with `--herdr-links` on a client that was logged in to the install but not enrolled in the Kitchen's Shared Tenant. The script is a copy of kitchen-setup's, which has the same line.
+- **The Box list names the enrolment.** The note under the list now says `sc cd /<install>/<tenant>` once, with the path taken from a listed Box. Considered a prop from the server: the page has each Box's path already, and with no Box listed there is no link to click.
