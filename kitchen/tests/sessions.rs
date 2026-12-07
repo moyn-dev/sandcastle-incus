@@ -18,6 +18,10 @@ const PROJECT: &str = "/sc/acme/boxes";
 const BOX: &str = "bob-kitchen-7";
 const SESSION: &str = "5f0c1d2e-aaaa-bbbb-cccc-0123456789ab";
 const GITHUB_TOKEN: &str = "ghu_0123456789abcdefghijABCDEFGHIJ0123";
+/// Values no shape rule knows: words, a value with JSON's special characters, a short one.
+const PROXY_KEY: &str = "proxy/Kitchen/model/key";
+const WORDS: &str = "correct horse battery staple";
+const QUOTED: &str = r#"pa"ss\word/of/the/mirror"#;
 
 const STAND_IN_SC: &str = r#"#!/bin/bash
 here=$(dirname "$0")
@@ -86,8 +90,23 @@ fn kitchen() -> Application {
             ("KITCHEN_SC_BIN", sc.to_str().unwrap()),
             ("KITCHEN_LAUNCH_PROJECT", PROJECT),
             ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+            ("KITCHEN_PROXY_URL", "https://proxy.example.dev"),
+            ("KITCHEN_PROXY_API_KEY", PROXY_KEY),
         ])
         .create()
+}
+
+/// Gives the Box's repository a secret, as its admin does on the secrets page.
+async fn repository_secret(name: &str, value: &str) {
+    let admin = User::factory().create().await.unwrap();
+    app::actions::repository_secrets::set(
+        &"moyn-dev/kitchen".parse().unwrap(),
+        &app::actions::launch::SecretName::parse(name).unwrap(),
+        value,
+        &admin,
+    )
+    .await
+    .unwrap();
 }
 
 async fn sign_in(app: &Application, login: &str, read: &str) -> TestResponse {
@@ -448,4 +467,66 @@ async fn a_poll_without_a_github_token_reloads_the_page_in_full(app: Application
         .await
         .assert_redirect();
     assert_eq!(box_calls(), calls, "no Box is read without a token");
+}
+
+/// #296: a repository's secret has any shape its admin typed, so the pages also remove the values
+/// the Kitchen holds, whatever they look like.
+#[laravel::test(app = kitchen)]
+async fn a_value_the_kitchen_holds_is_not_shown_whatever_its_shape(app: Application) {
+    let bob = sign_in(&app, "bob", "moyn-dev/kitchen").await;
+    let record = bobs_box().await;
+    repository_secret("DEPLOY_PHRASE", WORDS).await;
+    repository_secret("MIRROR", QUOTED).await;
+    repository_secret("LONGER", &format!("{WORDS} and more")).await;
+    repository_secret("SHORT", "1").await;
+    // What a Launch gave the Box is known after an admin replaced or removed it.
+    app::actions::given_secrets::remember(BOX, record.created_at, &["replaced since the launch".to_owned()])
+        .await
+        .unwrap();
+    let file = format!("-home-dev-kitchen/{SESSION}.jsonl");
+    append(
+        &file,
+        &said(
+            "assistant",
+            &format!(
+                "issue 1: I used {WORDS} and more, then {WORDS}, then {QUOTED} through {PROXY_KEY}. \
+                 Before: replaced since the launch"
+            ),
+        ),
+    );
+
+    app.get(session_path(None))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_dont_see("horse battery")
+        .assert_dont_see("of/the/mirror")
+        .assert_dont_see("Kitchen/model")
+        .assert_dont_see("since the launch")
+        .assert_inertia()
+        .has_count("chunk.entries", 1)
+        .equals(
+            "chunk.entries.0.text",
+            "issue 1: I used [secret], then [secret], then [secret] through [secret]. Before: [secret]",
+        );
+}
+
+#[laravel::test(app = kitchen)]
+async fn a_session_named_for_a_value_the_kitchen_holds_is_listed_without_it(app: Application) {
+    let bob = sign_in(&app, "bob", "moyn-dev/kitchen").await;
+    bobs_box().await;
+    repository_secret("PROJECT_DIR", "-home-dev-hushhush").await;
+    append(
+        &format!("-home-dev-hushhush/{SESSION}.jsonl"),
+        &said("user", "fix issue 7"),
+    );
+
+    app.get(format!("/boxes/{BOX}/sessions"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_dont_see("hushhush")
+        .assert_inertia()
+        .has_count("sessions", 1)
+        .equals("sessions.0.path", format!("[secret]/{SESSION}.jsonl"));
 }

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 pub use self::redact::redact;
 use crate::actions::archives;
 use crate::actions::given_secrets;
+use crate::actions::redact::Redactor;
 use crate::actions::repository_secrets;
 use crate::actions::transcript::{Entry, EntryKind};
 use crate::config::brain::Brain;
@@ -33,10 +34,10 @@ pub struct Settings {
     pub model_url: String,
     pub model_key: String,
     pub model: String,
-    /// What the Box was given and the values of the repository's secrets now, for the attempt at
-    /// hand: removed by value from everything the attempt sends or stores, as the Kitchen's own
-    /// secrets are.
-    given: Vec<String>,
+    /// Removes the Kitchen's own secrets by value and, for the attempt at hand, what the Box was
+    /// given and the values of the repository's secrets now, from everything the attempt sends or
+    /// stores. The sessions and archive pages redact with the same type.
+    known: Redactor,
 }
 
 pub fn settings() -> Option<Settings> {
@@ -50,40 +51,28 @@ pub fn settings() -> Option<Settings> {
             .map(str::to_owned)
     };
 
+    let brain_token = set(&brain.token)?;
+    let model_key = set(&brain.model_key)?;
+    let own = [brain_token.clone(), model_key.clone()]
+        .into_iter()
+        .chain(config.section::<Launch>().proxy_api_key.clone());
+
     Some(Settings {
         brain_url: set(&brain.url)?,
-        brain_token: set(&brain.token)?,
+        brain_token,
         page_url: set(&brain.page_url),
         model_url: set(&brain.model_url)?,
-        model_key: set(&brain.model_key)?,
+        model_key,
         model: brain.model.trim().to_owned(),
-        given: Vec::new(),
+        known: Redactor::shapes().and(own, 1),
     })
 }
 
 impl Settings {
-    /// The values that must never appear in what the Kitchen stores or sends of an attempt.
-    fn secrets(&self) -> Vec<String> {
-        let mut secrets = vec![self.brain_token.clone(), self.model_key.clone()];
-        secrets.extend(
-            laravel::config()
-                .section::<Launch>()
-                .proxy_api_key
-                .clone()
-                .filter(|key| !key.is_empty()),
-        );
-        secrets.extend(self.given.iter().cloned());
-        secrets
-    }
-
     /// `text` without the Kitchen's own secrets, what the Box was given, the repository's secrets
     /// and token shapes.
     pub(super) fn scrub(&self, text: &str) -> String {
-        let mut text = text.to_owned();
-        for secret in self.secrets() {
-            text = text.replace(&secret, "[secret]");
-        }
-        redact(&text)
+        self.known.text(text)
     }
 
     /// Where a person reads the page `slug`, when the operator said where pages are read.
@@ -225,9 +214,9 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
 
     // Without the values to remove nothing is read or sent: a value that cannot be read cannot
     // be removed.
-    let written = match given_values(&summary).await {
-        Ok(values) => {
-            settings.given = values;
+    let written = match knowing_the_given(settings.known.clone(), &summary).await {
+        Ok(known) => {
+            settings.known = known;
             write(&settings, &mut summary).await
         }
         Err(error) => Err(error),
@@ -259,15 +248,12 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
     }
 }
 
-/// Every value to remove from the summary of this Box, as the text may hold it: what the Box was
-/// given at its Launches, and what the repository's secrets hold now. The first are there because
-/// a secret replaced or removed after a Launch is still in the Box's transcripts; the second
-/// because a Box may have been launched before the Kitchen kept what it gave.
-///
-/// Each line of a value by itself, as the launch log hides it, and as a JSON string spells it,
-/// which is how a raw transcript line holds it. Longest first, because a value may hold a shorter
-/// one. The errors name no value.
-async fn given_values(summary: &Summary) -> laravel::Result<Vec<String>> {
+/// `known` and every value to remove from the summary of this Box: what the Box was given at its
+/// Launches, and what the repository's secrets hold now. The first are there because a secret
+/// replaced or removed after a Launch is still in the Box's transcripts; the second because a Box
+/// may have been launched before the Kitchen kept what it gave. A given value's lines count at
+/// any length, a stored one's from the floor its page enforces. The errors name no value.
+async fn knowing_the_given(known: Redactor, summary: &Summary) -> laravel::Result<Redactor> {
     let unreadable = |what: &str, error: laravel::Error| {
         laravel::Error::msg(format!("{what} could not be read, so nothing was sent: {error}"))
     };
@@ -279,26 +265,10 @@ async fn given_values(summary: &Summary) -> laravel::Result<Vec<String>> {
         .await
         .map_err(|error| unreadable("the repository's secrets", error))?;
 
-    let mut values = Vec::new();
-    let texts = given.into_iter().map(|value| (value, 1)).chain(
-        stored
-            .into_iter()
-            .map(|secret| (secret.value.into_inner(), repository_secrets::MIN_LINE_CHARS)),
-    );
-    for (text, shortest) in texts {
-        for line in text.lines().map(str::trim) {
-            if line.len() < shortest {
-                continue;
-            }
-            let spelled = serde_json::to_string(line)?;
-            values.push(spelled[1..spelled.len() - 1].to_owned());
-            values.push(line.to_owned());
-        }
-    }
-    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    values.dedup();
-
-    Ok(values)
+    Ok(known.and(given, 1).and(
+        stored.into_iter().map(|secret| secret.value.into_inner()),
+        repository_secrets::MIN_LINE_CHARS,
+    ))
 }
 
 /// The last attempt failed: the page is given up, and the archive says so.

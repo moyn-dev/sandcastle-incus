@@ -9003,3 +9003,25 @@ The design and each rejected alternative are in issue #314. What follows is what
 **What a reader's Box was given is remembered as nothing.** `given_secrets::remember` gets only what was handed over, so the proxy key alone when a proxy is set.
 
 **The e2e steps changed with it.** `secrets-4` (22e) launched as a reader and wanted the value on the Box. It launches with write access now, and a new step `secrets-5` (22d2) runs before it: the same person with read access gets a Box whose env has no `API_KEY`. Neither has run against a real install yet. `tests/brain.rs` launched as a reader and wanted the values remembered; its launcher writes now.
+
+## 2026-12-07: Session and archive pages also remove the values the Kitchen knows (#296, part 3)
+
+**The decision is the owner's.** The pages redacted by shape only, so a repository secret without a known shape that an agent printed was shown to every reader. Now the session pages, the archive session page and their `/api/cli` twins also replace the values the Kitchen knows with the same `[secret]`. The shape rules stay and run after.
+
+**One type, `redact::Redactor`, and the summary uses it too.** There was no single place: `sessions::follow` and `archives::transcript_through` each called the free function `redact::entries`, and the brain's `Settings::scrub` had its own list of values and its own loop. `Redactor` holds the known values and has `text` and `entries`. `sessions::list`, `read` and `follow` take a `&Redactor` as an argument, and `archives::transcript` builds one, so a new read path cannot leave it out without a compile error. `Settings::scrub` is now `Redactor::text`, and the code that spelled a value by line and as JSON moved from `brain::given_values` into `Redactor::and`. Alternative, built first and replaced: a second loader for the pages that read the stored secrets only. It duplicated the summary's code and did not know a rotated value.
+
+**What is known.** For a running Box (`Redactor::of_box`): what its Launches gave it (`given_secrets`), the repository's stored values now, and `KITCHEN_PROXY_API_KEY`. For an archive (`Redactor::of_archive`): the same, with what the Box was given for as long as those rows exist. This reverses the note of 2026-12-05, "Session pages and archive pages do not use the remembered values". Its reason was that an archive page would hide a value for some minutes and show it afterwards. That is still so for one case, and it is now the documented limit instead of a reason to hide nothing.
+
+**The limit.** `given_secrets` rows are deleted when the archive's summary is written or given up, at the delete when summaries are off, and with the archive. From then on an archive's pages know the stored values and the proxy key only. A value that an admin replaced or removed after the Box ran is then hidden by its shape or not at all. A running Box's pages do not have this limit. Alternative: keep the rows for the archive's whole life (90 days by default). Not done: it changes how long the Kitchen keeps secret values that an admin has removed, which is the owner's call. It would be a small change: stop calling `forget_archive` after the summary.
+
+**Forms and floor.** A value counts whole, by each of its lines, and as JSON spells it once and twice over, because a raw transcript line is JSON and a tool's input inside it is JSON again. Longest first. On a page nothing shorter than 8 bytes counts (`repository_secrets::MIN_LINE_CHARS`, the floor the secrets page and the job log already use), so a secret `1` does not blank a page. The summary keeps its own floors as they were: a given value's lines at any length, a stored value's from 8. The summary now also removes a whole value of several lines and the twice-escaped form, which it did not before.
+
+**A value that cannot be read fails the page.** A stored or given value that cannot be decrypted is an error (`500`), as it already fails a summary attempt. Showing the transcript without removing the value would be the bug again.
+
+**A known value that is also an ordinary word is replaced everywhere.** A secret set to `assistant` would replace that word in every raw line and the page would show no entry. The 8-byte floor and the secrets page's rules make this unlikely, and the failure is on the closed side.
+
+**Removed: `redact::read` and the free `redact::entries`.** Neither had a caller left in `src`. Shape-only redaction is `Redactor::shapes()`.
+
+**An archive whose repository is no name any more** has no secrets page, so `of_archive` takes no stored value for it and still opens for its launcher (`tests/delete.rs`).
+
+**Not changed.** The archive download stays unredacted, for people who reach the Box. The list of sessions in an archive shows each session's path as it is, as before. The e2e steps `sessions-g` (24f2) and 32a2 are new and have not run against a real install.

@@ -16,7 +16,7 @@ use laravel::auth::social::Token;
 use crate::actions::boxes::{self, Access};
 use crate::actions::github::{self, GitHubSource, RepositoryAccess};
 use crate::actions::given_secrets;
-use crate::actions::redact;
+use crate::actions::redact::Redactor;
 use crate::actions::transcript::{Entry, Session};
 use crate::config::archives::Archives;
 use crate::models::{Archive, BoxRecord, User};
@@ -173,18 +173,35 @@ pub async fn sessions(archive: &Archive) -> laravel::Result<Vec<Session>> {
 }
 
 /// The end of one transcript in an archive, at most `TRANSCRIPT_LIMIT` bytes, as entries,
-/// redacted like a running Box's sessions.
+/// redacted like a running Box's sessions: by shape, and by the values the Kitchen knows
+/// ([`Redactor::of_archive`]).
 pub async fn transcript(archive: &Archive, session: &Session) -> laravel::Result<Vec<Entry>> {
-    transcript_through(archive, session, str::to_owned).await
+    let known = Redactor::of_archive(archive).await?;
+
+    Ok(transcript_end(archive, session)
+        .await?
+        .lines()
+        .flat_map(|line| known.entries(line))
+        .collect())
 }
 
-/// [`transcript`] whose every raw line goes through `scrub` first: before the line is parsed, so
-/// before the parser clips a long text and cuts a value in half.
+/// [`transcript`] for a reader that knows the values itself: every raw line goes through `scrub`
+/// first, before the line is parsed, so before the parser clips a long text and cuts a value in
+/// half. The shape rules follow.
 pub async fn transcript_through(
     archive: &Archive,
     session: &Session,
     scrub: impl Fn(&str) -> String,
 ) -> laravel::Result<Vec<Entry>> {
+    Ok(transcript_end(archive, session)
+        .await?
+        .lines()
+        .flat_map(|line| Redactor::shapes().entries(&scrub(line)))
+        .collect())
+}
+
+/// The last `TRANSCRIPT_LIMIT` bytes of a transcript in an archive, as they are.
+async fn transcript_end(archive: &Archive, session: &Session) -> laravel::Result<String> {
     let wanted = format!("{PROJECTS}{}", session.path);
     let bytes = read_tar(&archive.path(), move |tar| {
         for entry in tar.entries()? {
@@ -203,10 +220,7 @@ pub async fn transcript_through(
     })
     .await?;
 
-    Ok(String::from_utf8_lossy(&bytes)
-        .lines()
-        .flat_map(|line| redact::entries(&scrub(line)))
-        .collect())
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Removes the archives whose keep time is over, file and record. An archive whose Box was never

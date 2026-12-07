@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::actions::boxes;
 use crate::actions::github::GitHubSource;
 use crate::actions::launch::BoxName;
-use crate::actions::redact::{self, redact};
+use crate::actions::redact::{Redactor, redact};
 use crate::actions::sc::{self, MachineState};
 use crate::actions::transcript::{self, Entry, Session};
 use crate::models::{BoxRecord, User};
@@ -175,7 +175,7 @@ pub struct BoxSessions {
 pub async fn of_box(record: &BoxRecord) -> laravel::Result<BoxSessions> {
     let state = BoxState::of(record).await;
     let (sessions, error) = if state == BoxState::Running {
-        match list(&record.name()?).await {
+        match list(&record.name()?, &Redactor::of_box(record).await?).await {
             Ok(listed) => (listed, None),
             Err(silent) => (Vec::new(), Some(silent.to_string())),
         }
@@ -209,7 +209,7 @@ pub struct BoxSession {
 pub async fn on_box_from(record: &BoxRecord, id: SessionId, from: Option<u64>) -> laravel::Result<BoxSession> {
     let state = BoxState::of(record).await;
     let (chunk, error) = if state == BoxState::Running {
-        match read(&record.name()?, &id, from).await {
+        match read(&record.name()?, &id, from, &Redactor::of_box(record).await?).await {
             Ok(followed) => (Some(followed), None),
             Err(ReadFailed::NoSuchSession) => return Err(laravel::abort(404)),
             Err(ReadFailed::BoxSilent(silent)) => (None, Some(silent.to_string())),
@@ -256,7 +256,7 @@ pub struct Listed {
 
 /// The sessions on the Box, newest first, each followed by its subagents. A Box without
 /// `~/.claude/projects` has none.
-pub async fn list(name: &BoxName) -> Result<Vec<Listed>, BoxSilent> {
+pub async fn list(name: &BoxName, known: &Redactor) -> Result<Vec<Listed>, BoxSilent> {
     let command = format!(
         r#"d="$HOME/.claude/projects"; [ -d "$d" ] || exit 0
 find "$d" -type f -name '*.jsonl' -printf '%s %Ts %P\n' 2>/dev/null | sort -k2,2nr | head -n {SESSIONS}"#
@@ -266,12 +266,12 @@ find "$d" -type f -name '*.jsonl' -printf '%s %Ts %P\n' 2>/dev/null | sort -k2,2
         return Err(BoxSilent("The Box did not list its sessions.".to_owned()));
     }
 
-    Ok(listing(&String::from_utf8_lossy(&output)))
+    Ok(listing(&String::from_utf8_lossy(&output), known))
 }
 
 /// The sessions in what `find -printf '%s %Ts %P\n'` printed. A file whose name is no session id
 /// is left out.
-pub fn listing(printed: &str) -> Vec<Listed> {
+pub fn listing(printed: &str, known: &Redactor) -> Vec<Listed> {
     let sessions = printed
         .lines()
         .filter_map(|line| {
@@ -288,10 +288,10 @@ pub fn listing(printed: &str) -> Vec<Listed> {
         .filter_map(|(session, subagent)| {
             Some(Listed {
                 id: session.id.parse().ok()?,
-                path: redact(&session.path),
+                path: known.text(&session.path),
                 bytes: session.bytes,
                 modified: session.modified,
-                parent: session.parent.map(|parent| redact(&parent)),
+                parent: session.parent.map(|parent| known.text(&parent)),
                 subagent,
             })
         })
@@ -313,7 +313,7 @@ pub struct Followed {
 
 /// Reads the session `id` on the Box from the offset `from`, or, without one, its last
 /// [`READ_BYTES`].
-pub async fn read(name: &BoxName, id: &SessionId, from: Option<u64>) -> Result<Followed, ReadFailed> {
+pub async fn read(name: &BoxName, id: &SessionId, from: Option<u64>, known: &Redactor) -> Result<Followed, ReadFailed> {
     let from = from.map_or_else(|| "-1".to_owned(), |from| from.to_string());
     let limit = READ_BYTES;
     // From an offset past 0 the read starts one byte early: whether that byte ends a line says
@@ -357,17 +357,17 @@ if [ "$from" -gt 0 ]; then tail -c +"$from" -- "$f" | head -c {early}; else head
 
     Ok(Followed {
         size,
-        ..follow(body, from, at_line_start, full)
+        ..follow(known, body, from, at_line_start, full)
     })
 }
 
-/// The redacted entries of the whole records in `bytes`, read from the offset `from`, and the
+/// The entries of the whole records in `bytes`, redacted by `known`, read from the offset `from`, and the
 /// offset to go on from. `at_line_start` says whether `bytes` starts on a record; if not, the
 /// part up to the first line end is no whole record and shows nothing. `full` says the read took
 /// all it may: then a record that does not end in `bytes` is too long and is passed over, where
 /// otherwise it waits for the agent to finish writing it. It touches no file and no Box, so an
 /// Archive may follow a transcript with it as well.
-pub fn follow(bytes: &[u8], from: u64, at_line_start: bool, full: bool) -> Followed {
+pub fn follow(known: &Redactor, bytes: &[u8], from: u64, at_line_start: bool, full: bool) -> Followed {
     let mut followed = Followed {
         from,
         to: from,
@@ -397,7 +397,7 @@ pub fn follow(bytes: &[u8], from: u64, at_line_start: bool, full: bool) -> Follo
 
     followed.entries = String::from_utf8_lossy(&rest[..end])
         .lines()
-        .flat_map(redact::entries)
+        .flat_map(|line| known.entries(line))
         .map(|entry| Entry {
             text: clip(entry.text),
             ..entry

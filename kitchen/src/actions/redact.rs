@@ -1,12 +1,17 @@
 //! What must not reach a browser from a transcript, whatever the agent wrote: tokens in their
-//! known shapes and private addresses. Every page that shows a transcript, from a running Box or
-//! from an Archive, shows only what went through here.
+//! known shapes, private addresses, and the values the Kitchen holds for the Box's repository,
+//! whatever they look like. Every page and `/api/cli` answer that shows a transcript, from a
+//! running Box or from an Archive, shows only what went through a [`Redactor`].
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::actions::github::Repository;
 use crate::actions::transcript::{self, Entry};
+use crate::actions::{given_secrets, repository_secrets};
+use crate::config::launch::Launch;
+use crate::models::{Archive, BoxRecord};
 
 /// One shape of a secret, and what it becomes. Named groups keep what stands before the value,
 /// such as a variable's name, so a reader still sees that something was there.
@@ -169,24 +174,125 @@ pub fn redact(text: &str) -> String {
     })
 }
 
-/// What one transcript line shows, redacted. The line is redacted before it is parsed, because
-/// the parser clips a long text and a token cut in half by the clip no longer has its shape;
-/// each field is redacted again after, for a value that only takes its shape once decoded.
-pub fn entries(line: &str) -> Vec<Entry> {
-    transcript::entries(&redact(line))
-        .into_iter()
-        .map(|entry| Entry {
-            at: redact(&entry.at),
-            text: redact(&entry.text),
-            name: redact(&entry.name),
-            r#ref: redact(&entry.r#ref),
-            ..entry
-        })
-        .collect()
+/// What a reader is shown of a Box's sessions, and what a summary sends: the shape rules, and
+/// before them the values the Kitchen knows, replaced wherever they stand.
+#[derive(Clone, Default)]
+pub struct Redactor {
+    /// Longest first: a longer value may hold a shorter one.
+    known: Vec<String>,
 }
 
-/// [`transcript::read`], redacted: what the whole lines of `chunk` show. An Archive's pages read
-/// a transcript through this.
-pub fn read(chunk: &[u8]) -> Vec<Entry> {
-    String::from_utf8_lossy(chunk).lines().flat_map(entries).collect()
+/// Never the values.
+impl std::fmt::Debug for Redactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Redactor({} known)", self.known.len())
+    }
+}
+
+impl Redactor {
+    /// The shape rules alone.
+    pub fn shapes() -> Self {
+        Self::default()
+    }
+
+    /// The shape rules and `values`, at the floor a page uses: a value or a line of one shorter
+    /// than `MIN_LINE_CHARS` is left alone, because a secret `1` would blank the page and hide
+    /// nothing. The secrets page takes no such value.
+    pub fn knowing(values: impl IntoIterator<Item = String>) -> Self {
+        Self::shapes().and(values, repository_secrets::MIN_LINE_CHARS)
+    }
+
+    /// Also `values`. A value counts whole and by each of its lines, as the launch log hides it,
+    /// since a tool may print one line of it; and as JSON spells it, once and twice over: a raw
+    /// transcript line is JSON, and a tool's input inside it is JSON again. Nothing shorter than
+    /// `shortest` bytes counts.
+    pub fn and(mut self, values: impl IntoIterator<Item = String>, shortest: usize) -> Self {
+        for value in values {
+            let lines: Vec<String> = value.lines().map(|line| line.trim().to_owned()).collect();
+            for plain in std::iter::once(value).chain(lines) {
+                if plain.is_empty() || plain.len() < shortest {
+                    continue;
+                }
+                let once = json_escaped(&plain);
+                let twice = json_escaped(&once);
+                self.known.extend([twice, once, plain]);
+            }
+        }
+        self.known.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        self.known.dedup();
+
+        self
+    }
+
+    /// For the sessions of a running Box: what its Launches gave it, which holds a value that was
+    /// replaced or removed since, what its repository's secrets hold now, and the model proxy's
+    /// key. A value that cannot be read is an error, and the page shows nothing.
+    pub async fn of_box(record: &BoxRecord) -> laravel::Result<Self> {
+        let given = given_secrets::of_box(&record.machine, record.created_at).await?;
+
+        Self::of(Some(&record.repository()?), given).await
+    }
+
+    /// For the sessions in an archive: what the Box was given, for as long as the Kitchen keeps
+    /// that, which is until the archive's summary is done; what the repository's secrets hold
+    /// now; and the model proxy's key. After the summary, a value that was replaced or removed is
+    /// not known any more, and only its shape can still hide it.
+    pub async fn of_archive(archive: &Archive) -> laravel::Result<Self> {
+        let given = given_secrets::of_archive(archive.id).await?;
+        // An archive outlives its repository's name. A name that is none has no secrets page, so
+        // no stored value.
+        let repository = archive.repository().ok();
+
+        Self::of(repository.as_ref(), given).await
+    }
+
+    async fn of(repository: Option<&Repository>, given: Vec<String>) -> laravel::Result<Self> {
+        let stored = match repository {
+            Some(repository) => repository_secrets::stored(repository).await?,
+            None => Vec::new(),
+        };
+        let proxy_key = laravel::config().section::<Launch>().proxy_api_key.clone();
+
+        Ok(Self::knowing(
+            given
+                .into_iter()
+                .chain(stored.into_iter().map(|secret| secret.value.into_inner()))
+                .chain(proxy_key),
+        ))
+    }
+
+    /// `text` with every known value, secret shape and private address replaced.
+    pub fn text(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        for value in &self.known {
+            if text.contains(value.as_str()) {
+                text = text.replace(value.as_str(), "[secret]");
+            }
+        }
+
+        redact(&text)
+    }
+
+    /// What one transcript line shows, redacted. The line is redacted before it is parsed,
+    /// because the parser clips a long text and a value cut in half by the clip is no longer
+    /// found; each field is redacted again after, for a value that only shows once decoded.
+    pub fn entries(&self, line: &str) -> Vec<Entry> {
+        transcript::entries(&self.text(line))
+            .into_iter()
+            .map(|entry| Entry {
+                at: self.text(&entry.at),
+                text: self.text(&entry.text),
+                name: self.text(&entry.name),
+                r#ref: self.text(&entry.r#ref),
+                ..entry
+            })
+            .collect()
+    }
+}
+
+/// `text` as it stands inside a JSON string.
+fn json_escaped(text: &str) -> String {
+    let quoted = serde_json::Value::from(text).to_string();
+
+    quoted[1..quoted.len() - 1].to_owned()
 }
