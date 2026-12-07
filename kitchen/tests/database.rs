@@ -286,3 +286,73 @@ async fn rows_without_an_id_go_to_one_repository_when_two_ask_at_once(app: Appli
 
     Ok(())
 }
+
+/// What GitHub answers about moyn-dev/kitchen when the repository of that name has this id and
+/// was created then.
+fn kitchen_created(id: u64, created: &str) -> ResolvedRepository {
+    let repository: app::actions::github::Repository = "moyn-dev/kitchen".parse().expect("owner/name");
+    let admin: SimulatedPerson = serde_json::from_value(serde_json::json!({
+        "login": "alice",
+        "member": true,
+        "repositories": { "moyn-dev/kitchen": "admin" },
+        "repository_ids": { "moyn-dev/kitchen": id },
+        "repository_created": { "moyn-dev/kitchen": created },
+    }))
+    .expect("a simulated person");
+
+    admin.resolve(&repository).expect("an admin sees the repository").0
+}
+
+/// #325: a repository that was created after the values were set asks first, together with the
+/// one that had the name then. The newer one gets no row, whoever commits first.
+#[laravel::test(app = deployed_app)]
+async fn rows_set_before_a_repository_was_created_stay_out_of_it_when_two_ask_at_once(
+    app: Application,
+) -> laravel::Result<()> {
+    let _database = OwnDatabase::of_this_test().await?;
+    secrets_from_before_the_id(&app, &["A_SECRET", "B_SECRET", "C_SECRET", "D_SECRET"]).await?;
+    app.command("migrate --force").await.assert_successful();
+    let earlier = kitchen_created(41, "2020-01-01T00:00:00Z");
+    let newer = kitchen_created(42, "2026-12-06T00:00:00Z");
+
+    let (a, b, c, d) = tokio::join!(
+        repository_secrets::stored(&newer),
+        repository_secrets::stored(&earlier),
+        repository_secrets::stored(&newer),
+        repository_secrets::stored(&earlier),
+    );
+
+    assert_eq!([a?.len(), b?.len(), c?.len(), d?.len()], [0, 4, 0, 4]);
+    let owners: Vec<Option<u64>> = RepositorySecret::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|row| row.repository_id)
+        .collect();
+    assert_eq!(owners, [Some(41); 4]);
+
+    // Alone, and again: the newer repository still takes none.
+    secrets_set_now_without_an_id().await?;
+    for _ in 0..2 {
+        assert_eq!(
+            repository_secrets::stored(&kitchen_created(43, "2099-01-01T00:00:00Z"))
+                .await?
+                .len(),
+            0
+        );
+    }
+
+    Ok(())
+}
+
+async fn secrets_set_now_without_an_id() -> laravel::Result<()> {
+    let value = crypt::encrypt_string("the-value-of-E_SECRET")?;
+    db::query!(
+        "INSERT INTO repository_secrets (owner, repo, name, value, set_by, set_at) \
+         SELECT 'moyn-dev', 'kitchen', 'E_SECRET', {value}, set_by, '2026-12-05T10:00:00Z' FROM repository_secrets LIMIT 1"
+    )
+    .statement()
+    .await?;
+
+    Ok(())
+}
