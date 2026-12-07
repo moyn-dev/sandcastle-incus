@@ -1,0 +1,6 @@
+# expect: not TOML 1.0, line 6
+[secrets.C_TOKEN]
+required = true
+description = """
+what it
+is \x66or"""
