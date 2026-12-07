@@ -6,11 +6,13 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::refresh::SIMULATED_REFRESH_TOKEN;
 use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess};
 use crate::models::TargetState;
 
 const ACCESS_PREFIX: &str = "simulated:";
+
+/// The refresh token a simulated sign-in carries, as a real one does.
+const SIMULATED_REFRESH_TOKEN: &str = "simulated_refresh_token";
 
 /// Where simulated GitHub keeps who left the organization. A simulated token carries its person
 /// as they were when it was issued, so it cannot say that they left afterwards.
@@ -88,7 +90,6 @@ impl SimulatedPerson {
     pub fn token(&self) -> laravel::Result<Token> {
         Ok(Token {
             access: format!("{ACCESS_PREFIX}{}", serde_json::to_string(self)?),
-            // So a simulated Box renews its token through the Kitchen as a real one does.
             refresh: Some(SIMULATED_REFRESH_TOKEN.to_owned()),
             expires_at: Some(Timestamp::from(laravel::now()) + 8.hours()),
             scopes: Vec::new(),

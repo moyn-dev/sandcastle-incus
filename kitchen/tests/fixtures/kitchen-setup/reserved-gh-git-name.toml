@@ -1,0 +1,4 @@
+# expect: refused: [secrets] GH_GIT_NAME is the Kitchen's own; a repository may not ask for it
+[secrets.GH_GIT_NAME]
+description = "d"
+required = false

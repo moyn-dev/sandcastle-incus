@@ -23,6 +23,16 @@ const CASES: &[(&str, &str, &str)] = &[
         "[secret] renewed",
     ),
     (
+        "GitHub installation token, which a Box holds",
+        "GH_TOKEN=ghs_16C7e42F292c6912E7710c838347Ae178B4a git push",
+        "GH_TOKEN=[secret] git push",
+    ),
+    (
+        "a Box's renewal secret",
+        "GH_RENEWAL_SECRET=kitchen_box_0123456789abcdefghijABCDEFGHIJ0123456789",
+        "GH_RENEWAL_SECRET=[secret]",
+    ),
+    (
         "GitHub fine-grained token",
         "github_pat_11AAAAAAA0abcdefghij_klmnopqrstuvwxyz0123456789",
         "[secret]",

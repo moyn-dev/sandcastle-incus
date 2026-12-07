@@ -19,7 +19,8 @@ _Avoid_: kitchen-setup (the predecessor's name), "the service".
 
 A Machine launched by the Kitchen for one Launch Target, in a Launch Project. It
 holds a checkout of the repository on the right branch, the repository's tools,
-the agent tools, and the launcher's GitHub access. A Box belongs to the person
+the agent tools, and a **Box token**: the Kitchen's GitHub App token for that
+one repository, never a person's token. A Box belongs to the person
 who launched it, the **launcher**. Everyone who can read the repository on GitHub
 can **see** it: its row in the lists, its jobs and launch log, its agent sessions
 with the secrets removed. To **reach** a Box is to get a shell on it, through the
@@ -94,10 +95,11 @@ Box may download it, the launcher and everyone who can write to the repository.
 Who may launch, who may see a Box and who may reach it is decided by GitHub, not
 by Sandcastle's allowlist: a person must be an active member of the Launch
 Project's GitHub organization, and must be able to read the repository. Reaching
-another person's Box takes write access to the repository. A Box holds its
-launcher's GitHub access and the repository's secrets, and a shell on it reads
-both, so a person with write access who opens another person's Box can read
-that launcher's GitHub token. A launcher does not need to be a Sandcastle user.
+another person's Box takes write access to the repository. A Box holds its Box
+token and the repository's secrets, and a shell on it reads both, so a person
+with write access who opens another person's Box can act on that one repository
+as the Kitchen's App, which they could do with their own access already, and on
+no other. A launcher does not need to be a Sandcastle user.
 One who is, and is a member of the Shared Tenant, also reaches every Box with
 their own SSH key, whatever GitHub says: that is Sandcastle's Tenant Access, and
 the Kitchen's rule does not narrow it.
@@ -107,6 +109,16 @@ the Kitchen's rule does not narrow it.
 The HTTPS name a Box answers on, `<box>.<Project Domain>`, which it has when its
 Launch Project has a Project Domain. It reaches only the tenant's network. A Box
 without one is reached at its private address.
+
+## Box token
+
+The token a Box acts on GitHub with: an installation token of the Kitchen's
+GitHub App, for the Box's repository alone, living an hour. It may write when
+the launcher could write to the repository at the Launch, and only read
+otherwise. The Box renews it from the Kitchen with a renewal secret that the
+Kitchen made at the Launch and that GitHub does not know. Commits on the Box are
+the launcher's; pushes and pull requests are the App's.
+_Avoid_: the launcher's token, the Box's GitHub grant.
 
 ## Kitchen's GitHub App
 

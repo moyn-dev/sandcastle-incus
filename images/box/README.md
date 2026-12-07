@@ -79,19 +79,21 @@ fails its step and the Launch goes on. Both waits fit in the 25 minutes the Kitc
 #### `box.sh secrets`
 
 Stdin is `KEY=value` lines, one each, with the value quoted for bash (`printf '%s=%q\n'`): the files it writes are
-sourced. It writes `~/.kitchen-setup/env` (mode 0600) and, when a refresh token is among them,
-`~/.kitchen-setup/github-refresh` (mode 0600). It takes the lock `~/.kitchen-setup/github-token.lock`, so a
+sourced. It writes `~/.kitchen-setup/env` (mode 0600) and, when a renewal secret is among them,
+`~/.kitchen-setup/github-renewal` (mode 0600). It removes `~/.kitchen-setup/github-refresh`, where a Box launched
+before #296 kept its launcher's refresh token. It takes the lock `~/.kitchen-setup/github-token.lock`, so a
 renewal under way finishes first. Exit 0.
 
 | Key | |
 |---|---|
-| `GH_TOKEN` | Required. The launcher's GitHub user token. The Box clones, pushes and runs `gh` with it |
+| `GH_TOKEN` | Required. The Kitchen's GitHub App installation token (`ghs_`) for this Box's repository alone, which lives an hour. The Box clones, pushes and runs `gh` with it. It is never a person's token |
 | `PROXY_API_KEY` | Required when `<proxy-url>` is not `-`. The key for the model proxy |
-| `GH_REFRESH_TOKEN`, `GH_REFRESH_URL`, `GH_TOKEN_EXPIRES_AT` | Optional, all three or none. With them the Box renews `GH_TOKEN` itself (below). `GH_TOKEN_EXPIRES_AT` is seconds since 1970. Without them the Box keeps `GH_TOKEN` as sent, and a refresh token of an earlier Launch is removed |
+| `GH_RENEWAL_SECRET`, `GH_RENEWAL_URL`, `GH_TOKEN_EXPIRES_AT` | Optional, all three or none. With them the Box renews `GH_TOKEN` itself (below). The secret is worth nothing at GitHub: only the Kitchen that made it renews with it. `GH_TOKEN_EXPIRES_AT` is seconds since 1970. Without them the Box keeps `GH_TOKEN` as sent, and a renewal secret of an earlier Launch is removed |
+| `GH_GIT_NAME`, `GH_GIT_EMAIL` | The launcher's GitHub name (else login) and `<id>+<login>@users.noreply.<host>`. The step `github` makes them git's `user.name` and `user.email` when none is set, so commits are the launcher's. An installation token cannot ask GitHub who the launcher is |
 | `GH_HOST` | Optional. The hostname of a GitHub Enterprise Server, without scheme or port, when the Kitchen's `GITHUB_URL` is not github.com. `gh` and `git` on the Box then use that host over HTTPS on port 443, with the same token. The Box must trust the host's certificate through its system store |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
-`env` gets every line except `GH_REFRESH_*` and `GH_TOKEN_EXPIRES_AT`. Every shell on the Box exports `env`.
+`env` gets every line except `GH_RENEWAL_*` and `GH_TOKEN_EXPIRES_AT`. Every shell on the Box exports `env`.
 
 #### `box.sh <owner>/<repo> <kind> <n> <proxy-url> <t3-port>`
 
@@ -218,18 +220,28 @@ log, except the `!! t3 pair failed` line.
 
 ## The GitHub token
 
-`git` and `gh` on the Box ask `bin/gh`, which asks `github-token.sh get`. With a refresh token, `get` renews 10
-minutes before `GH_TOKEN_EXPIRES_AT`: it POSTs `refresh_token=<token>` (form-encoded) to `GH_REFRESH_URL`. The
-Kitchen answers 2xx with three lines, `access_token=<token>`, `refresh_token=<token>` and
-`expires_at=<seconds since 1970>`, each token of `[A-Za-z0-9_]`. Any other answer leaves the files as they were;
-a non-2xx answer's body is printed. The renewal rewrites `github-refresh`, then `GH_TOKEN` in `env`.
+The token is the Kitchen's GitHub App installation token for the Box's repository alone (#296). It may push,
+open pull requests and comment on issues there when the launcher could write to the repository at the Launch,
+and only read otherwise. It reaches no other repository. Commits keep the launcher as author; pushes, pull
+requests and comments are the App's (`<app>[bot]` on GitHub).
+
+`git` and `gh` on the Box ask `bin/gh`, which asks `github-token.sh get`. With a renewal secret, `get` renews 10
+minutes before `GH_TOKEN_EXPIRES_AT`: it POSTs `secret=<secret>` (form-encoded) to `GH_RENEWAL_URL`. The Kitchen
+answers 2xx with two lines, `access_token=<token>` and `expires_at=<seconds since 1970>`, the token of
+`[A-Za-z0-9_]`. Any other answer leaves the files as they were; a non-2xx answer's body is printed. The renewal
+rewrites `github-renewal`, then `GH_TOKEN` in `env`. A renewal does not end the token before it.
+
+The Kitchen refuses a renewal (`403`) when no Box has the secret (the Box was deleted, or launched again, which
+gives it a new secret) and when the launcher is no longer a member of the organization. It answers `503` when its
+GitHub App lacks a permission a Box needs, naming the permission and where an organisation owner accepts it. A
+Box launched before #296 POSTs `refresh_token=` and gets `410`: launch it again.
 
 A renewal that fails makes `get` fail, so `gh` and git get no token until a renewal succeeds or a Launch sends a
 new one, even in the last 10 minutes the old token is still valid. kitchen-setup behaved the same.
 
 ## Files on the Box
 
-Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-refresh`,
+Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-renewal`,
 `agent.env` (the proxy's variables for Claude Code; empty without a proxy), `router.caddyfile`, `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started) and `github-token.lock`. Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),

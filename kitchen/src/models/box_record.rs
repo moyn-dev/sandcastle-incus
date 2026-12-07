@@ -42,8 +42,23 @@ pub struct BoxRecord {
     /// When GitHub last changed the issue or pull request, as of the newest webhook taken. A
     /// delivery that is older changes nothing.
     pub target_updated_at: Option<Timestamp>,
+    /// SHA-256 hex of the secret the Box renews its GitHub token with. The last Launch's only:
+    /// the record goes with the Box, and a relaunch replaces it.
+    #[serde(skip)]
+    pub github_renewal_hash: Option<String>,
+    /// What the Box's GitHub token may do, by its launcher's access at the last Launch.
+    pub github_access: Option<BoxAccess>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// What a Box's GitHub token may do on its repository: what the launcher could do there when
+/// they launched it, never more than [`crate::actions::github_app::BOX_PERMISSIONS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxAccess {
+    Read,
+    Write,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]

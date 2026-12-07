@@ -3,15 +3,16 @@
 #   github-token.sh get     print the token; renew it first when it expires within 10 minutes. box/bin/gh calls this
 #   github-token.sh renew   renew it now
 #
-# Reads ~/.kitchen-setup/env (GH_TOKEN) and ~/.kitchen-setup/github-refresh (GH_TOKEN, GH_REFRESH_TOKEN,
-# GH_REFRESH_URL, GH_TOKEN_EXPIRES_AT), both written by `box.sh secrets` at a Launch. A box launched without a refresh
-# token has no github-refresh: `get` prints the token as handed over, `renew` is an error.
+# The token is the Kitchen's GitHub App token for this box's repository alone, and lives an hour. The box renews it
+# from the Kitchen with its renewal secret, which GitHub does not know.
 #
-# github-refresh is the record: a renewal replaces it in one rename, then copies its token into env for new
-# shells. `get` repairs an env that a crash left behind.
+# Reads ~/.kitchen-setup/env (GH_TOKEN) and ~/.kitchen-setup/github-renewal (GH_TOKEN, GH_RENEWAL_SECRET,
+# GH_RENEWAL_URL, GH_TOKEN_EXPIRES_AT), both written by `box.sh secrets` at a Launch. A box launched without a
+# renewal secret has no github-renewal: `get` prints the token as handed over, `renew` is an error.
 #
-# A renewal ends the old token at GitHub at once, so `get` renews late, never early: a process that read
-# $GH_TOKEN before the renewal holds a dead token afterwards.
+# github-renewal is the record: a renewal replaces it in one rename, then copies its token into env for new
+# shells. `get` repairs an env that a crash left behind. A renewal does not end the token before it, so a process
+# that read $GH_TOKEN earlier keeps a working token until that one expires.
 set -euo pipefail
 
 home=$HOME/.kitchen-setup
@@ -19,18 +20,18 @@ margin=600
 die() { echo "github-token.sh: $*" >&2; exit 1; }
 
 load() {
-  GH_TOKEN='' GH_REFRESH_TOKEN='' GH_REFRESH_URL='' GH_TOKEN_EXPIRES_AT=''
+  GH_TOKEN='' GH_RENEWAL_SECRET='' GH_RENEWAL_URL='' GH_TOKEN_EXPIRES_AT=''
   [ -f "$home/env" ] || die "$home/env is missing. A Launch writes it"
   # shellcheck disable=SC1091 # written by box.sh secrets
   . "$home/env"
   [ -n "$GH_TOKEN" ] || die "$home/env holds no GH_TOKEN"
   env_token=$GH_TOKEN
-  [ -f "$home/github-refresh" ] || return 0
+  [ -f "$home/github-renewal" ] || return 0
   GH_TOKEN=''
   # shellcheck disable=SC1091
-  . "$home/github-refresh"
-  [[ -n $GH_TOKEN && -n $GH_REFRESH_TOKEN && -n $GH_REFRESH_URL && $GH_TOKEN_EXPIRES_AT =~ ^[0-9]+$ ]] ||
-    die "$home/github-refresh must hold GH_TOKEN, GH_REFRESH_TOKEN, GH_REFRESH_URL and GH_TOKEN_EXPIRES_AT. Launch again to rewrite it"
+  . "$home/github-renewal"
+  [[ -n $GH_TOKEN && -n $GH_RENEWAL_SECRET && -n $GH_RENEWAL_URL && $GH_TOKEN_EXPIRES_AT =~ ^[0-9]+$ ]] ||
+    die "$home/github-renewal must hold GH_TOKEN, GH_RENEWAL_SECRET, GH_RENEWAL_URL and GH_TOKEN_EXPIRES_AT. Launch again to rewrite it"
 }
 
 # New shells read GH_TOKEN from env.
@@ -42,32 +43,31 @@ sync_env() {
   env_token=$GH_TOKEN
 }
 
-renewable() { [ -n "$GH_REFRESH_TOKEN" ]; }
+renewable() { [ -n "$GH_RENEWAL_SECRET" ]; }
 due() { [ "$(date +%s)" -ge $((GH_TOKEN_EXPIRES_AT - margin)) ]; }
 
-# The Kitchen answers three lines: access_token=, refresh_token=, expires_at=.
+# The Kitchen answers two lines: access_token=, expires_at=.
 renew() {
-  local answer key value token='' refresh='' expires=''
-  answer=$(printf '%s' "$GH_REFRESH_TOKEN" |
-    curl -sS -m 30 --fail-with-body --data-urlencode refresh_token@- "$GH_REFRESH_URL" 2>&1) ||
-    die "$GH_REFRESH_URL did not renew the GitHub token: ${answer:-no answer}
-  The token on this box stays as it is. If GitHub did renew and the answer was lost, that token has ended.
-  Launching again from the issue's link writes a new one."
+  local answer key value token='' expires=''
+  answer=$(printf '%s' "$GH_RENEWAL_SECRET" |
+    curl -sS -m 30 --fail-with-body --data-urlencode secret@- "$GH_RENEWAL_URL" 2>&1) ||
+    die "$GH_RENEWAL_URL did not renew the GitHub token: ${answer:-no answer}
+  The token on this box stays as it is until it expires. Launching again from the issue's link writes a new one."
   while IFS='=' read -r key value; do
-    case $key in access_token) token=$value ;; refresh_token) refresh=$value ;; expires_at) expires=$value ;; esac
+    case $key in access_token) token=$value ;; expires_at) expires=$value ;; esac
   done <<<"$answer"
-  [[ $token =~ ^[A-Za-z0-9_]+$ && $refresh =~ ^[A-Za-z0-9_]+$ && $expires =~ ^[0-9]+$ ]] ||
-    die "$GH_REFRESH_URL answered something that is not a token. The token in $home/env stays as it is"
+  [[ $token =~ ^[A-Za-z0-9_]+$ && $expires =~ ^[0-9]+$ ]] ||
+    die "$GH_RENEWAL_URL answered something that is not a token. The token in $home/env stays as it is"
 
   umask 077
-  printf 'GH_TOKEN=%q\nGH_REFRESH_TOKEN=%q\nGH_REFRESH_URL=%q\nGH_TOKEN_EXPIRES_AT=%q\n' \
-    "$token" "$refresh" "$GH_REFRESH_URL" "$expires" > "$home/github-refresh.new"
-  mv "$home/github-refresh.new" "$home/github-refresh"
+  printf 'GH_TOKEN=%q\nGH_RENEWAL_SECRET=%q\nGH_RENEWAL_URL=%q\nGH_TOKEN_EXPIRES_AT=%q\n' \
+    "$token" "$GH_RENEWAL_SECRET" "$GH_RENEWAL_URL" "$expires" > "$home/github-renewal.new"
+  mv "$home/github-renewal.new" "$home/github-renewal"
   GH_TOKEN=$token GH_TOKEN_EXPIRES_AT=$expires
   sync_env
 }
 
-# One at a time: GitHub accepts a refresh token once. `box.sh secrets` takes the same lock.
+# One at a time, so two renewals do not race over the files. `box.sh secrets` takes the same lock.
 locked() {
   [ -d "$home" ] || die "$home is missing. A Launch writes it"
   exec 9> "$home/github-token.lock"
@@ -84,7 +84,7 @@ case ${1:-} in
     ;;
   renew)
     locked
-    renewable || die "this box has no refresh token: it was launched with a GH_TOKEN alone. Launch again with a new GH_TOKEN"
+    renewable || die "this box has no renewal secret: it was launched with a GH_TOKEN alone. Launch again with a new GH_TOKEN"
     renew
     echo "renewed GH_TOKEN in $home/env. It expires $(date -d "@$GH_TOKEN_EXPIRES_AT" 2>/dev/null || echo "at $GH_TOKEN_EXPIRES_AT")."
     echo "Shells and programs started before now hold the old token in \$GH_TOKEN; gh and git read the new one."

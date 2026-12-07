@@ -2,7 +2,6 @@
 //! the framework's HTTP client, or, in simulated-GitHub mode, answers from the simulated person
 //! the token carries.
 
-mod refresh;
 mod simulated;
 mod source;
 mod target_state;
@@ -16,7 +15,6 @@ use laravel::auth::social::{self, Token};
 use laravel::http::client::{self, PendingRequest, Response};
 use serde::{Deserialize, Serialize};
 
-pub use self::refresh::{RefreshRefused, Renewed, refresh, refresh_url};
 pub use self::simulated::{SimulatedPerson, left as simulated_left, set_member as set_simulated_member};
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;

@@ -10,7 +10,7 @@ mod summary;
 mod user;
 
 pub use archive::Archive;
-pub use box_record::{BoxPolicy, BoxRecord, LaunchResult, TargetState, Work};
+pub use box_record::{BoxAccess, BoxPolicy, BoxRecord, LaunchResult, TargetState, Work};
 pub use cleanup::{Activity, BoxWatch, CleanupMode, CleanupNote, CleanupRun, NoteKind, RunState, Setting};
 pub use cli_token::{CliSignIn, CliToken, SignInState};
 pub use github_app::{Events, GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection};

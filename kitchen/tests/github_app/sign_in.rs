@@ -173,28 +173,3 @@ async fn an_empty_client_id_from_the_deploy_is_no_override(app: Application) -> 
 
     Ok(())
 }
-
-#[laravel::test(app = fresh_kitchen)]
-async fn a_box_renews_its_token_with_the_stored_apps_client(app: Application) -> laravel::Result<()> {
-    let http = client::fake()
-        .with(
-            "github.com/login/oauth/access_token",
-            json!({ "access_token": "ghu_new", "refresh_token": "ghr_new", "expires_in": 28800 }),
-        )
-        .prevent_stray_requests();
-    stored_app().await?;
-
-    app.post("/api/github-token")
-        .form([("refresh_token", "ghr_old")])
-        .await
-        .assert_ok()
-        .assert_see("access_token=ghu_new");
-
-    http.assert_sent(|request| {
-        request.data()["client_id"] == "Iv23-stored"
-            && request.data()["client_secret"] == CLIENT_SECRET
-            && request.data()["refresh_token"] == "ghr_old"
-    });
-
-    Ok(())
-}

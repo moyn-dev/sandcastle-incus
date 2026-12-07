@@ -95,9 +95,9 @@ const RULES: &[Rule] = &[
     },
     // Prefixes rare enough to need no word boundary, so a token glued to a word is still one:
     // GitHub's personal, OAuth, user-to-server, server-to-server and refresh tokens, Anthropic's
-    // keys, GitLab's, Tailscale's.
+    // keys, GitLab's, Tailscale's, and the secret a Box renews its GitHub token with.
     Rule {
-        pattern: r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|tskey-[A-Za-z0-9-]{20,})",
+        pattern: r"(?:gh[pousr]_[A-Za-z0-9]{20,}|kitchen_box_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|tskey-[A-Za-z0-9-]{20,})",
         replacement: "[secret]",
     },
     // Model providers: OpenAI (`sk-..`), Google (`AIza..`), xAI, Hugging Face; npm.

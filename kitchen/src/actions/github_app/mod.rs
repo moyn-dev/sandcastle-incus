@@ -11,10 +11,13 @@ mod status;
 mod webhook;
 
 pub use self::installations::{
-    AppUnavailable, InstallationToken, MembersReader, TargetStatus, installation_token, members_reader, sync,
-    target_status,
+    AppUnavailable, BoxToken, BoxTokenRefused, InstallationToken, MembersReader, TargetStatus, accept_url, box_token,
+    installation_token, members_reader, sync, target_status,
 };
-pub use self::manifest::{ConversionRefused, EVENTS, PERMISSIONS, convert, creation_url, manifest, webhook_url};
+pub use self::manifest::{
+    BOX_PERMISSIONS, ConversionRefused, EVENTS, ORGANIZATION_PERMISSIONS, box_permissions, convert, creation_url,
+    manifest, permissions, webhook_url,
+};
 pub use self::oauth::{Callback, redirect_url, user};
 pub use self::setup_link::{mint as mint_setup_link, redeem as redeem_setup_link};
 pub use self::status::{Status, status};

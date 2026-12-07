@@ -71,8 +71,8 @@ async fn an_admin_sees_the_app_where_it_is_installed_and_what_is_missing(app: Ap
         .equals(
             "missing",
             json!([
-                "The installation on moyn-dev has not granted the permission issues: write.",
-                "The installation on moyn-dev has not granted the permission members: read.",
+                "The installation on moyn-dev has not granted the permission issues: write. A Box's GitHub token needs it, so a Launch that needs it fails until it is granted. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission members: read. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The App is not installed on moyn-dev/other, which has a Box.",
             ]),
         );
@@ -222,7 +222,7 @@ async fn an_installation_without_a_token_keeps_its_list_and_a_person_is_not_aske
         .equals("installations.1.missing_permissions", json!([]))
         .equals(
             "missing",
-            json!(["The installation on moyn-dev has not granted the permission issues: write."]),
+            json!(["The installation on moyn-dev has not granted the permission issues: write. A Box's GitHub token needs it, so a Launch that needs it fails until it is granted. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77."]),
         );
 
     Ok(())

@@ -61,8 +61,10 @@ const RESERVED: &[&str] = &[
     "OP_SERVICE_ACCOUNT_TOKEN",
     "GH_HOST",
     "GH_ENTERPRISE_TOKEN",
+    "GH_GIT_NAME",
+    "GH_GIT_EMAIL",
 ];
-const RESERVED_PREFIX: &str = "GH_REFRESH_";
+const RESERVED_PREFIXES: &[&str] = &["GH_REFRESH_", "GH_RENEWAL_"];
 
 impl SecretName {
     pub fn parse(name: &str) -> Result<Self, InvalidKitchenSetup> {
@@ -74,7 +76,7 @@ impl SecretName {
                 "[secrets] {name} is not a variable name: upper case letters, digits and _"
             ));
         }
-        if RESERVED.contains(&name) || name.starts_with(RESERVED_PREFIX) {
+        if RESERVED.contains(&name) || RESERVED_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
             return refuse(format!(
                 "[secrets] {name} is the Kitchen's own; a repository may not ask for it"
             ));

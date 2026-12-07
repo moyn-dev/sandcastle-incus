@@ -1,3 +1,5 @@
+mod support;
+
 use std::sync::{Arc, Mutex};
 
 use app::actions::launch::{BoxName, LaunchTarget};
@@ -11,6 +13,7 @@ use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
+use support::github_app::{MINT_PATH, a_writer, box_write, granted, installed, minted};
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
@@ -396,6 +399,8 @@ fn github_token() -> laravel::Result<String> {
 
 fn github_with(kitchen_setup: &str) -> client::HttpFake {
     client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with(MINT_PATH, minted(box_write()))
         .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
         .with(
             "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
@@ -405,6 +410,7 @@ fn github_with(kitchen_setup: &str) -> client::HttpFake {
 }
 
 async fn launch(app: &Application) -> laravel::Result<Job> {
+    installed(granted()).await?;
     let job = recorded_launch().await?;
     app.job(LaunchBox {
         job: job.clone(),

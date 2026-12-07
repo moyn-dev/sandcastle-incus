@@ -9,18 +9,46 @@ use serde_json::{Value, json};
 use super::{jwt, setup_link};
 use crate::actions::github;
 use crate::config::github::GitHub;
-use crate::models::{Events, GitHubApp, GitHubInstallation, Permissions};
+use crate::models::{BoxAccess, Events, GitHubApp, GitHubInstallation, Permissions};
 
-/// What the App may do. Contents, issues and pull requests are written by a Box with its
-/// launcher's token, which acts within these. Members is what the membership check at sign-in
-/// reads.
-pub const PERMISSIONS: &[(&str, &str)] = &[
+/// What a Box's installation token may do on its one repository when its launcher can write
+/// there: clone and push, open and check out pull requests, read and comment on its issue.
+/// GitHub requires `metadata` with any repository permission. A launcher who can only read gets
+/// each of these at `read` ([`box_permissions`]).
+pub const BOX_PERMISSIONS: &[(&str, &str)] = &[
     ("contents", "write"),
     ("issues", "write"),
-    ("members", "read"),
     ("metadata", "read"),
     ("pull_requests", "write"),
 ];
+
+/// What the Kitchen reads of its organization: the membership check.
+pub const ORGANIZATION_PERMISSIONS: &[(&str, &str)] = &[("members", "read")];
+
+/// What the App asks GitHub for: what a Box needs and what the Kitchen reads of the
+/// organization. The manifest, the setup page and the status page read this, and a Box's mint
+/// reads [`BOX_PERMISSIONS`], so the two cannot drift.
+pub fn permissions() -> Vec<(&'static str, &'static str)> {
+    let mut all: Vec<_> = BOX_PERMISSIONS
+        .iter()
+        .chain(ORGANIZATION_PERMISSIONS)
+        .copied()
+        .collect();
+    all.sort_unstable();
+
+    all
+}
+
+/// What a Box's token asks for at the launcher's access to its repository.
+pub fn box_permissions(access: BoxAccess) -> Vec<(&'static str, &'static str)> {
+    BOX_PERMISSIONS
+        .iter()
+        .map(|&(name, level)| match access {
+            BoxAccess::Write => (name, level),
+            BoxAccess::Read => (name, "read"),
+        })
+        .collect()
+}
 
 /// The webhook events that keep a Box's title and state current. GitHub sends installation
 /// events to every App without being asked.
@@ -57,7 +85,7 @@ pub fn manifest() -> Value {
         "setup_url": url::to("/admin/github-app"),
         "setup_on_update": false,
         "request_oauth_on_install": false,
-        "default_permissions": PERMISSIONS.iter().copied().collect::<BTreeMap<_, _>>(),
+        "default_permissions": permissions().into_iter().collect::<BTreeMap<_, _>>(),
         "default_events": EVENTS,
     })
 }

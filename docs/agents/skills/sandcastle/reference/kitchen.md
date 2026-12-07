@@ -66,6 +66,9 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
   `{"state":"ready","machine","path","url","job"}`. Pass `path` to
   `sc connect` for a shell. A Box that is ready is not launched again. A new
   Box uses up sc's GitHub grant, so a later launch asks for the browser again.
+  The Box itself holds the Kitchen's GitHub App token for its one repository,
+  never yours: commits on it are yours, pushes and pull requests show as the
+  App on GitHub.
   A launch that failed prints the failed job, not the launch answer.
 - If the Box has an unfinished job already, sc follows that job instead and
   says so on stderr.

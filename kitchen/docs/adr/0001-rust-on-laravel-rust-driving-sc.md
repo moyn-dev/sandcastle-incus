@@ -74,6 +74,21 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
     Kitchen cleans up nothing until an operator or a Kitchen admin turns it
     on. Cleanup never deletes a Box with unpushed work, and never one whose
     activity it could not read.
+12. **A Box holds no person's token.** Added 2026-12-07 by the owner's decision
+    on #296. A Box gets an installation token of the Kitchen's own GitHub App
+    for its one repository, living an hour: contents, issues and pull requests
+    write and metadata read when the launcher could write to the repository at
+    the Launch, the same at read otherwise. One constant holds that set, and the
+    manifest asks for it. The Box renews the token from the Kitchen with a
+    renewal secret the Kitchen made at the Launch and keeps only as a hash on
+    the Box's record; GitHub does not know it, it yields a token for that
+    record's repository only, it ends with the Box or its next Launch, and it
+    yields nothing once the launcher is no member of the organization. Commits
+    stay the launcher's; pushes are the App's. A Kitchen without its own App,
+    or whose installation lacks a permission, launches no Box and says what to
+    accept. It never falls back to a person's token. Boxes launched before keep
+    the launcher's token they hold until GitHub ends it, at most eight hours,
+    and get no renewal: launching again repairs them.
 
 ## Considered options
 
@@ -102,17 +117,24 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
 - A person who launches from the web needs no Sandcastle account. A person who
   launches with `sc connect <target>` does, because the command ends in an
   ordinary connect.
-- Known and accepted, added 2026-12-05 and narrowed by the decision on #296:
+- Known and accepted, added 2026-12-05 and narrowed by the decisions on #296:
   everyone who can write to a repository can open a terminal on another
-  person's Box for it, and so can read what the Box holds, the launcher's
-  GitHub token and the repository's secrets included. A person who can only
-  read the repository cannot. So a person with write access can act on GitHub
-  as a launcher whose rights are higher than their own. Repository admins set
+  person's Box for it, and so can read what the Box holds: its Box token
+  (decision 12), its renewal secret and the repository's secrets. The Box token
+  acts on that one repository only, with no more than a writer can do there
+  already. Whoever copied the renewal secret renews the token until the Box is
+  deleted or launched again, or its launcher leaves the organization; the
+  secret is not bound to the Box's address. No person's GitHub token is on a Box,
+  so nobody acts on GitHub as a launcher whose rights are higher than their
+  own. A person who can only read the repository cannot open the terminal.
+  Repository admins set
   the secret values, and they are not private to admins: everyone with write
   access reads them from any Box, and a person with read access still gets
   them on a Box they launch themselves, because a Launch asks for read access
   only. A terminal that is open, and a T3 client that is paired, stay so after
   a person loses write access. Members of the Shared Tenant reach every Box
-  over SSH whatever GitHub says.
+  over SSH whatever GitHub says. A Box's token keeps the access its launcher
+  had at the Launch until the next Launch: a launcher who loses write access
+  leaves a Box that can still push for that repository.
   kitchen-setup shared a Box with every reader; the Kitchen shares it with
   writers (decision 9). What stays open is tracked in #296.

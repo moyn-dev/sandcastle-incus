@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{EVENTS, PERMISSIONS};
+use super::{BOX_PERMISSIONS, EVENTS, ORGANIZATION_PERMISSIONS, permissions};
 use crate::actions::github::{GitHubSource, Repository};
 use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
@@ -150,11 +150,8 @@ fn app_props(app: &GitHubApp, web: &str) -> Value {
 /// permission, and the Kitchen reads only the members of its own organization.
 fn not_granted(installation: &GitHubInstallation, org: Option<&str>) -> Vec<String> {
     let on_org = org.is_some_and(|org| installation.account.eq_ignore_ascii_case(org));
-    let needed: Vec<(&str, &str)> = PERMISSIONS
-        .iter()
-        .copied()
-        .filter(|(name, _)| on_org || *name != "members")
-        .collect();
+    let organization: &[(&str, &str)] = if on_org { ORGANIZATION_PERMISSIONS } else { &[] };
+    let needed: Vec<(&str, &str)> = BOX_PERMISSIONS.iter().chain(organization).copied().collect();
 
     installation.permissions.missing(&needed)
 }
@@ -208,7 +205,7 @@ async fn missing(
 ) -> laravel::Result<Vec<String>> {
     let mut missing = Vec::new();
 
-    for permission in app.permissions.missing(PERMISSIONS) {
+    for permission in app.permissions.missing(&permissions()) {
         missing.push(format!("The App does not ask for the permission {permission}."));
     }
     for event in EVENTS {
@@ -229,9 +226,18 @@ async fn missing(
             missing.push(format!("The installation on {} is suspended.", installation.account));
         }
         for permission in not_granted(installation, org) {
+            let for_boxes = BOX_PERMISSIONS
+                .iter()
+                .any(|(name, _)| permission.starts_with(&format!("{name}:")));
             missing.push(format!(
-                "The installation on {} has not granted the permission {permission}.",
-                installation.account
+                "The installation on {account} has not granted the permission {permission}.{} An owner of {account} accepts it at {url}.",
+                if for_boxes {
+                    " A Box's GitHub token needs it, so a Launch that needs it fails until it is granted."
+                } else {
+                    ""
+                },
+                account = installation.account,
+                url = super::accept_url(installation),
             ));
         }
     }
