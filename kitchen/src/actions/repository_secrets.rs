@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use laravel::auth::social::Token;
+use laravel::db;
 use laravel::model::{create, update};
 use serde::Serialize;
 
-use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess};
+use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess, ResolvedRepository};
 use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, SecretAsk, SecretName};
 use crate::config::github::GitHub;
 use crate::models::{RepositorySecret, User};
@@ -26,25 +27,32 @@ pub fn redactable(value: &str) -> bool {
     lines.peek().is_some() && lines.all(|line| line.len() >= MIN_LINE_CHARS)
 }
 
-/// The repository, when it is the Launch Project's organization's and the person is an admin of
-/// it on GitHub, asked now, with the token it was asked with. Someone who cannot read it gets a
-/// `404`, like a repository that does not exist; someone who can read it but is no admin gets a
-/// `403`.
+/// The repository GitHub has under this name now, when it is the Launch Project's organization's
+/// and the person is an admin of it on GitHub, asked now, with the token it was asked with.
+/// Someone who cannot read it gets a `404`, like a repository that does not exist; someone who can
+/// read it but is no admin gets a `403`.
 pub async fn admin_of(
     source: GitHubSource<'_>,
     user: &User,
     owner: &str,
     repo: &str,
-) -> laravel::Result<(Repository, Token)> {
-    let repository: Repository = format!("{owner}/{repo}").parse().map_err(|_| laravel::abort(404))?;
+) -> laravel::Result<(ResolvedRepository, Token)> {
+    let named: Repository = format!("{owner}/{repo}").parse().map_err(|_| laravel::abort(404))?;
     let config = laravel::config();
     let org = config.section::<GitHub>().org.as_deref().unwrap_or_default();
-    if !repository.owner().eq_ignore_ascii_case(org) {
+    if !named.owner().eq_ignore_ascii_case(org) {
         return Err(laravel::abort(404));
     }
 
     let token = source.token(user).await?;
-    match github::repository_access(&token, &repository).await? {
+    let Some((repository, access)) = github::resolve(&token, &named).await? else {
+        return Err(laravel::abort(404));
+    };
+    // GitHub follows an old name to where the repository is now, which may be elsewhere.
+    if !repository.repository().owner().eq_ignore_ascii_case(org) {
+        return Err(laravel::abort(404));
+    }
+    match access {
         RepositoryAccess::Admin => Ok((repository, token)),
         RepositoryAccess::Write | RepositoryAccess::Read => Err(laravel::abort_with(
             403,
@@ -81,7 +89,7 @@ impl Refused {
 /// ask for, a value of at most [`MAX_VALUE_BYTES`], and one the job log can hide. Nothing is
 /// stored when a check refuses.
 pub async fn set_checked(
-    repository: &Repository,
+    repository: &ResolvedRepository,
     name: &str,
     value: &str,
     by: &User,
@@ -150,7 +158,7 @@ pub struct SetValue {
     pub set_at: String,
 }
 
-pub async fn listing(token: &Token, repository: &Repository) -> laravel::Result<Listing> {
+pub async fn listing(token: &Token, repository: &ResolvedRepository) -> laravel::Result<Listing> {
     let mut setters: BTreeMap<u64, String> = BTreeMap::new();
     let mut values: BTreeMap<String, SetValue> = BTreeMap::new();
     for secret in stored(repository).await? {
@@ -172,7 +180,7 @@ pub async fn listing(token: &Token, repository: &Repository) -> laravel::Result<
         );
     }
 
-    let (file, asks) = match asked(token, repository).await? {
+    let (file, asks) = match asked(token, repository.repository()).await? {
         Asked::NoFile => (FileState::None, Vec::new()),
         Asked::Invalid(invalid) => (
             FileState::Invalid {
@@ -199,7 +207,7 @@ pub async fn listing(token: &Token, repository: &Repository) -> laravel::Result<
     Ok(Listing { file, asked, others })
 }
 
-/// GitHub compares owners and names without case, so the Kitchen keys a secret the same way.
+/// GitHub compares owners and names without case, so the Kitchen keeps a name the same way.
 fn key(repository: &Repository) -> (String, String) {
     (
         repository.owner().to_ascii_lowercase(),
@@ -207,24 +215,158 @@ fn key(repository: &Repository) -> (String, String) {
     )
 }
 
-/// The repository's secrets that have a value, by name.
-pub async fn stored(repository: &Repository) -> laravel::Result<Vec<RepositorySecret>> {
-    let (owner, repo) = key(repository);
+/// Makes the rows agree with what GitHub just answered about a repository. Every function that
+/// takes a [`ResolvedRepository`] starts here, so afterwards the id alone finds the rows.
+///
+/// A row from before the Kitchen stored the id has none. The repository that has the row's name
+/// now takes it when it existed when the value was set, and then the row is that repository's for
+/// good: the statement that gives it an id takes only rows without one, so of two requests, or two
+/// repositories, one gets the row and the other finds nothing to take. A second run changes
+/// nothing.
+///
+/// A repository that GitHub says was created after the value was set took the name from an
+/// earlier repository, and gets nothing of it. The row keeps no id and notes that repository's, so
+/// an operator finds it ([`leftovers`]). The earlier repository still takes it when the name is
+/// its own again.
+///
+/// A row without an id whose secret the repository already holds by id is older than that one,
+/// which was set after this change. It goes, and does not wait under the name for the next
+/// repository that gets it.
+///
+/// Last, the names on the repository's rows follow a rename.
+///
+/// It reads first and writes only when a row has to change, so a request for a repository whose
+/// rows are in order takes no write lock.
+async fn claim(repository: &ResolvedRepository) -> laravel::Result<()> {
+    let id = repository.id();
+    let (owner, repo) = key(repository.repository());
+    let (owner, repo) = (owner.as_str(), repo.as_str());
 
+    let waiting = RepositorySecret::query()
+        .filter(
+            RepositorySecret::repository_id.is_null()
+                & RepositorySecret::owner.eq(owner)
+                & RepositorySecret::repo.eq(repo),
+        )
+        .get()
+        .await?;
+    let (own, earlier): (Vec<_>, Vec<_>) = waiting
+        .into_iter()
+        .partition(|row| repository.created_at() <= row.set_at);
+    let unnoted: Vec<u64> = earlier
+        .into_iter()
+        .filter(|row| row.newer_repository_id.is_none())
+        .map(|row| row.id)
+        .collect();
+    let renamed = RepositorySecret::query()
+        .filter(
+            RepositorySecret::repository_id.eq(id)
+                & (RepositorySecret::owner.ne(owner) | RepositorySecret::repo.ne(repo)),
+        )
+        .first()
+        .await?
+        .is_some();
+    if own.is_empty() && unnoted.is_empty() && !renamed {
+        return Ok(());
+    }
+
+    db::transaction(async |_tx| {
+        for row in &own {
+            let (row_id, name) = (row.id, row.name.as_str());
+            db::query!(
+                "DELETE FROM repository_secrets WHERE id = {row_id} AND repository_id IS NULL \
+                 AND EXISTS (SELECT 1 FROM repository_secrets AS held \
+                 WHERE held.repository_id = {id} AND held.name = {name})"
+            )
+            .delete()
+            .await?;
+            db::query!(
+                "UPDATE repository_secrets SET repository_id = {id}, newer_repository_id = NULL \
+                 WHERE id = {row_id} AND repository_id IS NULL"
+            )
+            .update()
+            .await?;
+        }
+        for row_id in &unnoted {
+            db::query!(
+                "UPDATE repository_secrets SET newer_repository_id = {id} \
+                 WHERE id = {row_id} AND repository_id IS NULL AND newer_repository_id IS NULL"
+            )
+            .update()
+            .await?;
+        }
+        db::query!(
+            "UPDATE repository_secrets SET owner = {owner}, repo = {repo} \
+             WHERE repository_id = {id} AND (owner <> {owner} OR repo <> {repo})"
+        )
+        .update()
+        .await?;
+
+        Ok(())
+    })
+    .await
+}
+
+/// The rows no repository got: each has no id, and the repository that has its name now was
+/// created after its value was set. No page shows them. An operator lists them with
+/// `kitchen secrets:leftovers`.
+pub async fn leftovers() -> laravel::Result<Vec<RepositorySecret>> {
     RepositorySecret::query()
-        .filter(RepositorySecret::owner.eq(owner))
-        .filter(RepositorySecret::repo.eq(repo))
+        .filter(RepositorySecret::repository_id.is_null() & RepositorySecret::newer_repository_id.is_not_null())
+        .order_by(RepositorySecret::owner.asc())
+        .order_by(RepositorySecret::repo.asc())
         .order_by(RepositorySecret::name.asc())
         .get()
         .await
 }
 
-/// Sets or replaces a value.
-pub async fn set(repository: &Repository, name: &SecretName, value: &str, by: &User) -> laravel::Result<()> {
+/// Removes the leftovers under a name, and says how many there were. A row that still waits for
+/// its repository's first request is no leftover and stays.
+pub async fn remove_leftovers(repository: &Repository) -> laravel::Result<u64> {
     let (owner, repo) = key(repository);
+
+    RepositorySecret::query()
+        .filter(
+            RepositorySecret::repository_id.is_null()
+                & RepositorySecret::newer_repository_id.is_not_null()
+                & RepositorySecret::owner.eq(owner)
+                & RepositorySecret::repo.eq(repo),
+        )
+        .delete()
+        .await
+}
+
+/// The repository's secrets that have a value, by name.
+pub async fn stored(repository: &ResolvedRepository) -> laravel::Result<Vec<RepositorySecret>> {
+    claim(repository).await?;
+
+    RepositorySecret::query()
+        .filter(RepositorySecret::repository_id.eq(repository.id()))
+        .order_by(RepositorySecret::name.asc())
+        .get()
+        .await
+}
+
+/// The rows that carry this name, whichever repository they belong to, claimed or not. For
+/// hiding values only: a Box and an archive know their repository by name, and
+/// hiding one value too many costs nothing. Never hand a value out from here.
+pub async fn stored_under_name(repository: &Repository) -> laravel::Result<Vec<RepositorySecret>> {
+    let (owner, repo) = key(repository);
+
+    RepositorySecret::query()
+        .filter(RepositorySecret::owner.eq(owner))
+        .filter(RepositorySecret::repo.eq(repo))
+        .get()
+        .await
+}
+
+/// Sets or replaces a value.
+pub async fn set(repository: &ResolvedRepository, name: &SecretName, value: &str, by: &User) -> laravel::Result<()> {
+    claim(repository).await?;
+
+    let (owner, repo) = key(repository.repository());
     let existing = RepositorySecret::query()
-        .filter(RepositorySecret::owner.eq(&owner))
-        .filter(RepositorySecret::repo.eq(&repo))
+        .filter(RepositorySecret::repository_id.eq(repository.id()))
         .filter(RepositorySecret::name.eq(name.as_str()))
         .first()
         .await?;
@@ -239,6 +381,8 @@ pub async fn set(repository: &Repository, name: &SecretName, value: &str, by: &U
         }
         None => {
             create!(RepositorySecret {
+                repository_id: Some(repository.id()),
+                newer_repository_id: None::<u64>,
                 owner: owner,
                 repo: repo,
                 name: name.as_str(),
@@ -254,11 +398,11 @@ pub async fn set(repository: &Repository, name: &SecretName, value: &str, by: &U
 }
 
 /// Removes a value. `false` when there was none.
-pub async fn remove(repository: &Repository, name: &str) -> laravel::Result<bool> {
-    let (owner, repo) = key(repository);
+pub async fn remove(repository: &ResolvedRepository, name: &str) -> laravel::Result<bool> {
+    claim(repository).await?;
+
     let removed = RepositorySecret::query()
-        .filter(RepositorySecret::owner.eq(owner))
-        .filter(RepositorySecret::repo.eq(repo))
+        .filter(RepositorySecret::repository_id.eq(repository.id()))
         .filter(RepositorySecret::name.eq(name))
         .delete()
         .await?;
@@ -313,9 +457,36 @@ impl ForLaunch {
 
 /// What a Launch by the person behind `token` hands over. The values are for people who can write
 /// to the repository (#296): a Launch takes read access only, and a Box's launcher has a shell on
-/// it. GitHub is asked now, and only when there is a value to hand over.
+/// it. GitHub is asked now which repository the name means and what the launcher may do with it,
+/// and only when the Launch asks for a secret. Without GitHub's answer the Kitchen does not know
+/// whose values these would be, so the Box gets none, and the Launch stops when one is required
+/// (`launch::run`).
 pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAsk]) -> laravel::Result<ForLaunch> {
-    let mut stored = stored(repository).await?;
+    if asks.is_empty() {
+        return Ok(ForLaunch {
+            values: Vec::new(),
+            missing: Vec::new(),
+            withheld: None,
+        });
+    }
+    let unknown = |why| ForLaunch {
+        values: Vec::new(),
+        missing: Vec::new(),
+        withheld: Some(Withheld {
+            names: asks.iter().map(|ask| ask.name.clone()).collect(),
+            why,
+        }),
+    };
+    let (resolved, access) = match github::resolve(token, repository).await {
+        Ok(Some(answer)) => answer,
+        Ok(None) => return Ok(unknown(NoWriteAccess::Denied)),
+        Err(error) => {
+            tracing::warn!(%repository, %error, "GitHub did not say which repository this is or whether the launcher can write, so the Box gets no repository secret");
+            return Ok(unknown(NoWriteAccess::Unanswered));
+        }
+    };
+
+    let mut stored = stored(&resolved).await?;
     let mut values = Vec::new();
     let mut missing = Vec::new();
     for ask in asks {
@@ -327,7 +498,7 @@ pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAs
             None => missing.push(ask.clone()),
         }
     }
-    if values.is_empty() {
+    if values.is_empty() || access >= RepositoryAccess::Write {
         return Ok(ForLaunch {
             values,
             missing,
@@ -335,27 +506,12 @@ pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAs
         });
     }
 
-    let why = match github::repository_access(token, repository).await {
-        Ok(access) if access >= RepositoryAccess::Write => {
-            return Ok(ForLaunch {
-                values,
-                missing,
-                withheld: None,
-            });
-        }
-        Ok(_) => NoWriteAccess::Denied,
-        Err(error) => {
-            tracing::warn!(%repository, %error, "GitHub did not say whether a launcher can write, so the Box gets no repository secret");
-            NoWriteAccess::Unanswered
-        }
-    };
-
     Ok(ForLaunch {
         values: Vec::new(),
         missing,
         withheld: Some(Withheld {
             names: values.into_iter().map(|(name, _)| name).collect(),
-            why,
+            why: NoWriteAccess::Denied,
         }),
     })
 }

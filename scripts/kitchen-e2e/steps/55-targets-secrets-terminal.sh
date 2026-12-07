@@ -159,6 +159,60 @@ EOF
   hasnt "$out" e2e-admin-kitchen-7 "Boxes"
 }
 
+# as_numbered <name> <id>: sign in e2e-admin as an admin of the repository that has this name and this GitHub id
+# now. Without `ids` a simulated repository has the id its name gives, which is what the steps above use.
+as_numbered() {
+  kitchen_mode simulated
+  browser "signin jar-admin e2e-admin -d admin=$GITHUB_ORG/$1 -d ids=$GITHUB_ORG/$1=$2 -d issues=$GITHUB_ORG/$1#7 --data-urlencode kitchen_setup=$(printf '%q' "$SECRET_ASKS")"
+}
+
+# A value from before the id that is older than the repository of its name is on no page (#325). An operator
+# lists and removes such rows on the Kitchen's Machine. The e2e cannot write a row from before the id, so it reads
+# the commands on an install that has none; the Kitchen's suite has the rest.
+secrets_leftovers() {
+  rc_of kitchen_command secrets:leftovers
+  same "$rc" 0 "kitchen secrets:leftovers"
+  hasnt "$out" API_KEY "the leftovers"
+  rc_of kitchen_command "secrets:remove-leftovers $GITHUB_ORG/kitchen"
+  has "$out" "Removed 0 leftover secrets under $GITHUB_ORG/kitchen." "kitchen secrets:remove-leftovers"
+  as admin admin >/dev/null
+  rc_of browser "page jar-admin /$GITHUB_ORG/kitchen/secrets | jq -r '.props.asked[] | select(.name == \"API_KEY\") | .value.set_by'"
+  same "$out" e2e-admin "API_KEY, which has an id and is no leftover"
+}
+
+# A secret belongs to GitHub's repository id, not to the repository's name (#325). Runs while API_KEY has the
+# value secrets-4 set for the repository the name `kitchen` gives.
+secrets_rename() {
+  local value api_key='.props.asked[] | select(.name == \"API_KEY\") | .value.set_by'
+  value="sk-e2e-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  as_numbered kitchen 4101 >/dev/null
+  rc_of browser "page jar-admin $secrets_path | jq -c '[.props.asked[] | select(.name == \"API_KEY\") | .value], .props.others'"
+  same "$out" $'[null]\n[]' "the secrets of a new repository under the name kitchen"
+  rc_of browser "post jar-admin /$GITHUB_ORG/kitchen/issues/7"
+  local job
+  job="$(job_path "$out")"
+  [ -n "$job" ] || fail "the launch did not redirect to a job page"
+  rc_of browser "job_end jar-admin $job | jq -r '.props.job.state, .props.job.failure'"
+  same "$(sed -n 1p <<<"$out")" failed "the new repository's launch"
+  has "$out" API_KEY "the failure"
+  rc_of boxes
+  hasnt "$out" e2e-admin-kitchen-7 "Boxes"
+
+  rc_of browser "post jar-admin $secrets_path -d name=API_KEY --data-urlencode value=$value"
+  matches "$out" "^30[23] $K$secrets_path\$" "setting a value for the new repository"
+  as_numbered galley 4101 >/dev/null
+  rc_of browser "page jar-admin /$GITHUB_ORG/galley/secrets | tee secrets-renamed.json | jq -r '.props.repository.label, ($api_key)'; grep -c $value secrets-renamed.json || true"
+  same "$out" "$GITHUB_ORG/galley"$'\ne2e-admin\n0' "the renamed repository's page: its name, who set API_KEY, and no value"
+  rc_of kitchen_db "select repo from repository_secrets where repository_id = 4101"
+  same "$out" galley "the name on the row follows the rename"
+  rc_of browser "post jar-admin /$GITHUB_ORG/galley/secrets/API_KEY -d _method=DELETE"
+  matches "$out" "^30[23] $K/$GITHUB_ORG/galley/secrets\$" "removing the renamed repository's value"
+
+  as admin admin >/dev/null
+  rc_of browser "page jar-admin $secrets_path | jq -r '$api_key'"
+  same "$out" e2e-admin "the first repository's API_KEY, untouched"
+}
+
 secrets_remove() {
   as admin admin >/dev/null
   rc_of browser "post jar-admin $secrets_path/API_KEY -d _method=DELETE"
@@ -338,6 +392,8 @@ step secrets-3 "a required secret without a value stops the launch before Sandca
 step secrets-5 "a launcher with read access gets a Box without the repository's secrets" secrets_reader
 step secrets-4 "a value reaches a writer's Box, and no page, log or journal" secrets_set
 step secrets-6 "reserved names, [setup] run and TOML 1.1 are refused" secrets_reserved
+step secrets-8 "a new repository under the name gets no secret; a renamed one keeps its own" secrets_rename
+step secrets-9 "an operator's commands find no leftover on an install without rows from before the id" secrets_leftovers
 step secrets-7 "removing a value" secrets_remove
 step terminal-a "the terminal page; 404 for a stranger, sign-in for nobody" terminal_page
 step terminal-b "a shell on the Box over the WebSocket, with resize" terminal_shell

@@ -295,6 +295,62 @@ func TestRepositoryAccessFollowsTheSeedAndTheControlAPI(t *testing.T) {
 	}
 }
 
+func TestARenamedRepositoryKeepsItsIDAndLeavesItsOldName(t *testing.T) {
+	_, srv := newMock(t)
+	alice := signIn(t, srv.URL, "")
+	repository := func(name string) (int, map[string]any) {
+		status, body := call(t, "GET", srv.URL+"/repos/acme/"+name, alice.AccessToken, nil)
+		if status != 200 {
+			return status, nil
+		}
+		return status, decode[map[string]any](t, body)
+	}
+	_, before := repository("widgets")
+	id, ok := before["id"].(float64)
+	if !ok || id == 0 {
+		t.Fatalf("the repository has no id: %v", before)
+	}
+	if before["created_at"] != DefaultRepoCreatedAt {
+		t.Fatalf("a seeded repository that names no created_at: %v", before["created_at"])
+	}
+
+	status, body := call(t, "POST", srv.URL+"/_mock/rename", "", map[string]string{"repository": "acme/widgets", "name": "gadgets"})
+	if answer := decode[map[string]any](t, body); status != 200 || answer["repository"] != "acme/gadgets" || answer["id"] != id {
+		t.Fatalf("rename: %d %s", status, body)
+	}
+	status, after := repository("gadgets")
+	if status != 200 || after["id"] != id || after["full_name"] != "acme/gadgets" || after["name"] != "gadgets" ||
+		after["created_at"] != DefaultRepoCreatedAt {
+		t.Fatalf("the repository under its new name: %d %v", status, after)
+	}
+	if after["permissions"].(map[string]any)["admin"] != true {
+		t.Fatalf("alice is still its admin: %v", after["permissions"])
+	}
+	if status, _ := repository("widgets"); status != 404 {
+		t.Fatalf("the old name: HTTP %d", status)
+	}
+	if status, _ := call(t, "GET", srv.URL+"/repos/acme/gadgets/issues/1", alice.AccessToken, nil); status != 200 {
+		t.Fatalf("its issue under the new name: HTTP %d", status)
+	}
+	dir := t.TempDir()
+	if out, err := git(t, dir, "clone", "-q", "http://x:"+alice.AccessToken+"@"+strings.TrimPrefix(srv.URL, "http://")+"/acme/gadgets.git", "work"); err != nil {
+		t.Fatalf("clone under the new name: %v: %s", err, out)
+	}
+
+	if status, _ := call(t, "POST", srv.URL+"/_mock/rename", "", map[string]string{"repository": "acme/widgets", "name": "other"}); status != 404 {
+		t.Fatalf("renaming a name that is gone: HTTP %d", status)
+	}
+	if status, _ := call(t, "POST", srv.URL+"/_mock/rename", "", map[string]string{"repository": "acme/gadgets", "name": "a/b"}); status != 400 {
+		t.Fatalf("a name with an owner: HTTP %d", status)
+	}
+
+	call(t, "POST", srv.URL+"/_mock/reset", "", nil)
+	alice = signIn(t, srv.URL, "")
+	if status, again := repository("widgets"); status != 200 || again["id"] != id {
+		t.Fatalf("after a reset the seed's name has the same id: %d %v", status, again)
+	}
+}
+
 func git(t *testing.T, dir string, args ...string) (string, error) {
 	t.Helper()
 	cmd := exec.Command("git", args...)

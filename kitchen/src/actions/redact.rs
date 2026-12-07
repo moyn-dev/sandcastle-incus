@@ -267,7 +267,7 @@ impl Redactor {
 
     async fn of(repository: Option<&Repository>, given: Vec<String>) -> laravel::Result<Self> {
         let stored = match repository {
-            Some(repository) => repository_secrets::stored(repository).await?,
+            Some(repository) => repository_secrets::stored_under_name(repository).await?,
             None => Vec::new(),
         };
         let proxy_key = laravel::config().section::<Launch>().proxy_api_key.clone();

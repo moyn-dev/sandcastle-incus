@@ -111,6 +111,9 @@ kitchen_db() {
   vmsh "d=\$(mktemp -d); for s in '' -wal -shm; do incus file pull -q --project $KT_SERVICES kitchen/var/lib/kitchen/data/kitchen.sqlite\$s \$d/ 2>/dev/null || true; done
     sqlite3 \$d/kitchen.sqlite \"$1\"; rc=\$?; rm -rf \$d; exit \$rc"
 }
+# kitchen_command <command>: a console command of the Kitchen on its Machine, as the service user with the unit's
+# environment, as deploy runs `migrate`.
+kitchen_command() { kitchen "systemd-run --quiet --wait --collect --pipe -p User=kitchen -p Group=kitchen -p WorkingDirectory=/var/lib/kitchen -p EnvironmentFile=/etc/kitchen/env -p EnvironmentFile=/etc/kitchen/app.key /usr/local/bin/kitchen $1"; }
 boxes() { client "SANDCASTLE_PROJECT=boxes sc ls --json | jq -r '.machines[]? | \"\(.name) \(.state)\"'"; }
 
 # warm_image <incus project> <alias on images:>: put the image into the project as the admin, from another project

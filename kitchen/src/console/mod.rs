@@ -1,4 +1,5 @@
 mod github_app;
+mod secrets;
 
 use laravel::schedule::{self, Schedule};
 

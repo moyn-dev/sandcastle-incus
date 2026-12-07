@@ -47,6 +47,36 @@ cli_secret_unset() {
 }
 step cli-secret-c "sc kitchen secret unset asks first, and with --yes removes the value from the page" cli_secret_unset
 
+# kitchen-mock renames the repository and keeps its id, as GitHub does (#325). The mock answers the old name with
+# a 404, where GitHub redirects.
+cli_secret_rename() {
+  local renamed="${MOCK_REPO%/*}/gadgets" listed
+  listed=".others[] | select(.name == \"$CLI_SECRET\") | .value.set_by"
+  cli_as alice
+  client "umask 077; printf %s $CLI_SECRET_VALUE >$CLI_SECRET_FILE"
+  rc_of cli_sc secret-rename-set alice "kitchen secret set $CLI_SECRET --repo $MOCK_REPO --from-file $CLI_SECRET_FILE --json"
+  client "rm -f $CLI_SECRET_FILE"
+  has "$out" "rc=0" "sc kitchen secret set"
+  rc_of browser "mockctl rename -d '{\"repository\": \"$MOCK_REPO\", \"name\": \"gadgets\"}' | jq -r .repository"
+  same "$out" "$renamed" "the mock's rename"
+  rc_of cli_sc secret-rename-new alice "kitchen secret list --repo $renamed --json"
+  local new_name="$out"
+  rc_of cli_sc secret-rename-old alice "kitchen secret list --repo $MOCK_REPO --json"
+  local old_name="$out"
+  # The name goes back before anything is compared, so a failure here leaves the mock as the later steps need it.
+  rc_of browser "mockctl rename -d '{\"repository\": \"$renamed\", \"name\": \"${MOCK_REPO#*/}\"}' | jq -r .repository"
+  same "$out" "$MOCK_REPO" "the mock's rename back"
+  has "$new_name" "rc=0" "sc kitchen secret list under the new name"
+  same "$(cli_stdout "$new_name" | jq -r ".repository, ($listed)")" "$renamed"$'\nalice' "the renamed repository and who set its secret"
+  has "$old_name" "rc=1" "sc kitchen secret list under the old name"
+  has "$old_name" "404" "the Kitchen's answer for the old name"
+  rc_of cli_sc secret-rename-back alice "kitchen secret list --repo $MOCK_REPO --json"
+  same "$(cli_stdout "$out" | jq -r "$listed")" alice "the secret after the name is back"
+  rc_of cli_sc secret-rename-unset alice "kitchen secret unset $CLI_SECRET --repo $MOCK_REPO --yes --json"
+  same "$(cli_stdout "$out" | jq -cS .)" "{\"had_value\":true,\"name\":\"$CLI_SECRET\"}" "sc kitchen secret unset"
+}
+step cli-secret-e "a renamed repository keeps its secrets, for sc as for the page" cli_secret_rename
+
 cli_secret_bob() {
   cli_as bob
   rc_of cli_sc secret-bob bob "kitchen secret list --repo $MOCK_REPO"
