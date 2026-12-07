@@ -705,6 +705,29 @@ async fn row_from(repo: &str, name: &str, value: &str, set_at: &str) -> laravel:
     .await
 }
 
+/// #338: a repository that was renamed twice before the Kitchen stored ids has a value under each
+/// old name. Whichever name it answers to first, the value that was set last is the one it keeps.
+#[laravel::test(app = simulated_app)]
+async fn of_two_values_from_before_the_id_the_newer_one_stays(app: Application) -> laravel::Result<()> {
+    row_from("kitchen", "API_KEY", "the-value-set-first", "2026-06-01T10:00:00Z").await?;
+    row_from("galley", "API_KEY", VALUE, "2026-07-01T10:00:00Z").await?;
+
+    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/kitchen", 41).await;
+    app.get(PAGE).with_cookies_from(&alice).await.assert_ok();
+    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/galley", 41).await;
+    app.get("/moyn-dev/galley/secrets")
+        .with_cookies_from(&alice)
+        .await
+        .assert_ok();
+
+    let secrets = RepositorySecret::query().get().await?;
+    let values: Vec<&str> = secrets.iter().map(|secret| secret.value.as_str()).collect();
+    assert_eq!(values, [VALUE]);
+    assert_eq!(owners().await?, [("API_KEY".to_owned(), Some(41), "galley".to_owned())]);
+
+    Ok(())
+}
+
 /// Signs `login` in as an admin of the repository that has this name and id now and that GitHub
 /// says was created at `created`.
 async fn sign_in_to_one_created(

@@ -229,9 +229,8 @@ fn key(repository: &Repository) -> (String, String) {
 /// an operator finds it ([`leftovers`]). The earlier repository still takes it when the name is
 /// its own again.
 ///
-/// A row without an id whose secret the repository already holds by id is older than that one,
-/// which was set after this change. It goes, and does not wait under the name for the next
-/// repository that gets it.
+/// A repository holds one value of a secret. When it already holds one by id, the value that was
+/// set last stays and the other goes ([`adopt`]).
 ///
 /// Last, the names on the repository's rows follow a rename.
 ///
@@ -270,22 +269,19 @@ async fn claim(repository: &ResolvedRepository) -> laravel::Result<()> {
         return Ok(());
     }
 
+    let mut held = Vec::new();
+    for row in &own {
+        held.push(
+            RepositorySecret::query()
+                .filter(RepositorySecret::repository_id.eq(id) & RepositorySecret::name.eq(row.name.as_str()))
+                .first()
+                .await?,
+        );
+    }
+
     db::transaction(async |_tx| {
-        for row in &own {
-            let (row_id, name) = (row.id, row.name.as_str());
-            db::query!(
-                "DELETE FROM repository_secrets WHERE id = {row_id} AND repository_id IS NULL \
-                 AND EXISTS (SELECT 1 FROM repository_secrets AS held \
-                 WHERE held.repository_id = {id} AND held.name = {name})"
-            )
-            .delete()
-            .await?;
-            db::query!(
-                "UPDATE repository_secrets SET repository_id = {id}, newer_repository_id = NULL \
-                 WHERE id = {row_id} AND repository_id IS NULL"
-            )
-            .update()
-            .await?;
+        for (row, held) in own.iter().zip(&held) {
+            adopt(row, held.as_ref(), id).await?;
         }
         for row_id in &unnoted {
             db::query!(
@@ -305,6 +301,47 @@ async fn claim(repository: &ResolvedRepository) -> laravel::Result<()> {
         Ok(())
     })
     .await
+}
+
+/// Gives a row without an id to the repository with this id, which may already hold a value of
+/// the same secret: `held`, as it was read before. Of the two, the one set last stays. A
+/// repository that was renamed twice before the Kitchen stored ids has a row under each old name,
+/// and the first one it took is not the newer for that.
+///
+/// Every statement names what it expects to find. A row that got an id since, or a held value
+/// that was set again since, is left alone, and the next run decides from what is there then.
+async fn adopt(row: &RepositorySecret, held: Option<&RepositorySecret>, id: u64) -> laravel::Result<()> {
+    let (row_id, name) = (row.id, row.name.as_str());
+    match held {
+        Some(held) if held.set_at >= row.set_at => {
+            db::query!("DELETE FROM repository_secrets WHERE id = {row_id} AND repository_id IS NULL")
+                .delete()
+                .await?;
+
+            return Ok(());
+        }
+        Some(held) => {
+            let (held_id, held_set_at) = (held.id, held.set_at);
+            db::query!(
+                "DELETE FROM repository_secrets WHERE id = {held_id} AND set_at = {held_set_at} \
+                 AND EXISTS (SELECT 1 FROM repository_secrets AS waiting \
+                 WHERE waiting.id = {row_id} AND waiting.repository_id IS NULL)"
+            )
+            .delete()
+            .await?;
+        }
+        None => {}
+    }
+    db::query!(
+        "UPDATE repository_secrets SET repository_id = {id}, newer_repository_id = NULL \
+         WHERE id = {row_id} AND repository_id IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM repository_secrets AS held \
+         WHERE held.repository_id = {id} AND held.name = {name})"
+    )
+    .update()
+    .await?;
+
+    Ok(())
 }
 
 /// The rows no repository got: each has no id, and the repository that has its name now was
