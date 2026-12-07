@@ -3550,7 +3550,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 19 | launch a Box for an issue | #258 | `web-edge`, `launch-a` to `launch-g`; against the mock GitHub `mock-up`, `mock-deploy`, `mock-signin`, `mock-launch`, `mock-box`, `mock-push`, `mock-renew`, `mock-access`, `mock-codex` | no, except `launch-g` (19g, 19h: a real GitHub App and a browser) |
 | 20 | the Box list, jobs and launch log | #261 | `pages-a`, `pages-b`, `pages-f`, `pages-h`, `mock-pair` | no |
 | 21 | pull request and repository targets, pasted links | #259 | `targets-a`, `targets-c`, `targets-f`, `mock-pull`, `mock-repo` | no |
-| 22 | repository secrets | #264 | `secrets-1`, `secrets-3`, `secrets-4`, `secrets-6`, `secrets-7` | no |
+| 22 | repository secrets | #264, #325 | `secrets-1`, `secrets-3`, `secrets-4`, `secrets-6`, `secrets-8`, `secrets-7` | no |
 | 23 | a terminal in the browser | #262, #296 | `terminal-a` to `terminal-h` | no |
 | 24 | read a Box's agent sessions live | #263 | `sessions-a`, `sessions-b`, `sessions-e`, `sessions-f` | no |
 | 25 | delete a Box and keep its archive | #265 | `delete-b`, `delete-c`, `delete-d`, `delete-e`, `delete-h`, `delete-j`, `delete-i` | no |
@@ -3731,7 +3731,8 @@ launch_at() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_ur
 
 Run after Phase 19, on the same simulated-GitHub Kitchen, with the same `K`,
 `ORG` and `P`. Simulated GitHub gives every repository a person can read the
-`kitchen-setup.toml` passed as `kitchen_setup` at sign-in. Feature coverage
+`kitchen-setup.toml` passed as `kitchen_setup` at sign-in, and an id that
+follows from its name unless `ids` (`owner/name=number`) names another. Feature coverage
 without an install: `mise run kitchen:test` (`tests/repository_secrets.rs`, and
 `tests/kitchen_setup.rs`, which runs the Kitchen's reader and
 `images/box/kitchen.py` over the same files).
@@ -3757,6 +3758,7 @@ as admin admin; as reader read; as stranger ""
 | **22d2** a launcher with read access gets a Box without the values (#296) | `as reader read`, then `post reader $K/$ORG/kitchen/issues/7`. The job's phase 3 `secrets` has `"outcome":"done"`; its log has `secret API_KEY: not handed to the Box. That takes write access to $ORG/kitchen, which the launcher does not have.` and no `secret API_KEY: set`; `page reader $K/jobs/<id>` does not contain `$V`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^API_KEY=" ~/.kitchen-setup/env; test -s ~/.kitchen-setup/env && echo env'` prints `0` then `env`: the Box has its other settings and no repository secret. (Under simulated GitHub the job then fails in phase 4 at `github`, as in Phase 19.) |
 | **22e** the value reaches a writer's Box and no log | `as reader write`, then `post reader $K/$ORG/kitchen/issues/7`, which launches the Box of 22d2 again. The job's phase 3 `secrets` has `"outcome":"done"`; its log has `secret API_KEY: set` and `secret MIRROR_TOKEN: optional, and it has no value, so the Box goes without it`; `page reader $K/jobs/<id>` does not contain `$V`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^API_KEY=" ~/.kitchen-setup/env; grep -c "^MIRROR_TOKEN=" ~/.kitchen-setup/env'` prints `1` then `0`. (Under simulated GitHub the job then fails in phase 4 at `github`, as in Phase 19.) |
 | **22f** reserved names | `as admin admin $'[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n'`: `page admin $K/$ORG/kitchen/secrets` has `"state":"invalid"` and `GH_TOKEN is the Kitchen's own`; `post admin $K/$ORG/kitchen/issues/7` makes a job that fails with the same words, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. The same for `$'[setup]\nrun = "x"\n'`, whose failure says `[setup] run is gone` |
+| **22g2** a secret belongs to the repository's id, not its name (#325) | `numbered() { curl -sS -c jar-admin -o /dev/null -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-admin -d "admin=$ORG/$1" -d "ids=$ORG/$1=$2" -d issues="$ORG/$1#7" --data-urlencode kitchen_setup="$ASKS" "$K/auth/simulate"; }`. Runs while `API_KEY` has the value of 22d. **A new repository under the name:** `numbered kitchen 4101`, then `page admin $K/$ORG/kitchen/secrets` shows `"value":null` for `API_KEY` and `"others":[]`; `post admin $K/$ORG/kitchen/issues/7` makes a job that ends `"state":"failed"` with a `"failure"` that names `API_KEY`, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. **A rename:** `post admin $K/$ORG/kitchen/secrets -d name=API_KEY --data-urlencode value="$V2"` with a second value `V2`, then `numbered galley 4101`: `page admin $K/$ORG/galley/secrets` has `"label":"$ORG/galley"`, shows `"set_by":"e2e-admin"` for `API_KEY` and does not contain `$V2`; in the Kitchen's database `select repo from repository_secrets where repository_id = 4101` prints `galley`. `post admin $K/$ORG/galley/secrets/API_KEY -d _method=DELETE` redirects to `$K/$ORG/galley/secrets`. **The first repository is untouched:** `as admin admin`, then `page admin $K/$ORG/kitchen/secrets` still shows `"set_by":"e2e-admin"` for `API_KEY` |
 | **22g** remove | `as admin admin`, then `post admin $K/$ORG/kitchen/secrets/API_KEY -d _method=DELETE` redirects to the page, which shows `"value":null` for `API_KEY` |
 | **22h** cleanup | `sc delete $P/e2e-reader-kitchen-7 --yes`; `rm -f jar-admin jar-reader jar-stranger` |
 
@@ -4321,7 +4323,14 @@ the three secrets rows of `cargo test --test cli_parity`, and
 2. `cli-secret-b`: as alice, `sc kitchen secret list --repo <mock repo> --json`.
 3. `cli-secret-c`: as alice, `sc kitchen secret unset E2E_CLI_SECRET --repo <mock repo>`
    without `--yes` and without a terminal, then again with `--yes --json`.
-4. `cli-secret-d`: as bob, who reads the mock repository and administers
+4. `cli-secret-e` (#325): as alice, set `E2E_CLI_SECRET` again, then rename the
+   mock repository: `POST /_mock/rename` with
+   `{"repository": "acme/widgets", "name": "gadgets"}`. Run
+   `sc kitchen secret list --repo acme/gadgets --json` and
+   `sc kitchen secret list --repo acme/widgets --json`. Rename it back with
+   `{"repository": "acme/gadgets", "name": "widgets"}`, list once more under
+   `acme/widgets`, and `sc kitchen secret unset E2E_CLI_SECRET --repo acme/widgets --yes --json`.
+5. `cli-secret-d`: as bob, who reads the mock repository and administers
    nothing, `sc kitchen secret list --repo <mock repo>`, and bob's browser on
    the secrets page.
 
@@ -4335,6 +4344,13 @@ the three secrets rows of `cargo test --test cli_parity`, and
 - `cli-secret-c`: the first run exits 1 with `without --yes` and the page still
   lists the secret; the second exits 0 with `"had_value":true`, and the page no
   longer lists it.
+- `cli-secret-e`: each rename answers the repository's new full name. Under
+  `acme/gadgets` sc exits 0, `repository` is `acme/gadgets` and
+  `E2E_CLI_SECRET` is under `others` with `set_by` alice: the secret followed
+  the rename. Under `acme/widgets`, while the repository has the other name, sc
+  exits 1 with the Kitchen's `404` (kitchen-mock does not redirect an old name
+  as GitHub does). After the rename back the list under `acme/widgets` has the
+  secret again, and the unset prints `"had_value":true`.
 - `cli-secret-d`: sc exits 1 with the Kitchen's `403`, `Only an admin of … may
   set its secrets.`, and the page answers bob `403` too.
 

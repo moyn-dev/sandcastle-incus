@@ -1,6 +1,8 @@
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 
+use crate::actions::github::{Repository, RepositoryAccess, ResolvedRepository, SimulatedPerson};
+
 /// Create a fresh application for tests, reading `.env.testing` or `.env` with the overrides below.
 pub fn create() -> Application {
     configure().create()
@@ -42,4 +44,17 @@ fn environment() -> ApplicationBuilder {
         ("SMS_SENDER", "log"),
         ("WORKFLOW_STORE", "memory"),
     ])
+}
+
+/// What simulated GitHub answers about the repository of this name, for a test that stores a
+/// secret without a sign-in. The id is the one the name gives, as at `/auth/simulate` without
+/// `ids`.
+pub fn repository(full_name: &str) -> ResolvedRepository {
+    let repository: Repository = full_name.parse().expect("owner/name");
+    let admin = SimulatedPerson {
+        repositories: [(repository.clone(), RepositoryAccess::Admin)].into(),
+        ..SimulatedPerson::default()
+    };
+
+    admin.resolve(&repository).expect("an admin sees the repository").0
 }

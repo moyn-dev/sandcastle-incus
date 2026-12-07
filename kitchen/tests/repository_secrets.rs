@@ -354,7 +354,7 @@ async fn a_launch_that_github_does_not_answer_hands_over_no_repository_secret(ap
     let processes = sc(&machines);
     let admin = User::factory().create().await?;
     app::actions::repository_secrets::set(
-        &"moyn-dev/Kitchen".parse()?,
+        &app::testing::repository("moyn-dev/Kitchen"),
         &app::actions::launch::SecretName::parse("GIT_MOYN_TOKEN")?,
         VALUE,
         &admin,
@@ -440,20 +440,146 @@ async fn a_new_repository_under_an_old_name_gets_none_of_the_old_values(app: App
     let job = the_job().await?;
     assert_eq!(job.state, JobState::Failed);
     assert!(
-        job.failure
-            .as_deref()
-            .is_some_and(|failure| failure.starts_with("moyn-dev/kitchen needs the secret API_KEY, which has no value.")),
+        job.failure.as_deref().is_some_and(
+            |failure| failure.starts_with("moyn-dev/kitchen needs the secret API_KEY, which has no value.")
+        ),
         "{:?}",
         job.failure
     );
 
-    // The first repository's values stay until an admin removes them.
-    app.assert_database_count("repository_secrets", 2).await;
+    // The first repository's values stay until an admin of it removes them.
+    let carol = sign_in_to(&app, "carol", "admin", "moyn-dev/kitchen", 42).await;
     app.delete(format!("{PAGE}/API_KEY"))
         .with_cookies_from(&carol)
         .await
         .assert_session_has("status", "API_KEY had no value.");
     app.assert_database_count("repository_secrets", 2).await;
+
+    Ok(())
+}
+
+/// A row as the Kitchen wrote it before it stored GitHub's id.
+async fn row_without_an_id(repo: &str, name: &str, value: &str) -> laravel::Result<RepositorySecret> {
+    let admin = User::factory().create().await?;
+
+    create!(RepositorySecret {
+        repository_id: None::<u64>,
+        owner: "moyn-dev",
+        repo: repo,
+        name: name,
+        value: value,
+        set_by: admin.id,
+        set_at: laravel::now(),
+    })
+    .await
+}
+
+async fn owners() -> laravel::Result<Vec<(String, Option<u64>, String)>> {
+    let rows = RepositorySecret::query()
+        .order_by(RepositorySecret::id.asc())
+        .get()
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.name, row.repository_id, row.repo))
+        .collect())
+}
+
+/// A row from before has no id. The repository that has its name takes it at first use, and no
+/// other repository can take it after that.
+#[laravel::test(app = simulated_app)]
+async fn a_row_without_an_id_goes_to_the_first_repository_of_its_name_and_to_no_second(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes = process::fake().prevent_stray_processes();
+    let admin = User::find_or_fail(row_without_an_id("kitchen", "API_KEY", VALUE).await?.set_by).await?;
+    row_without_an_id("elsewhere", "API_KEY", "another-repositorys-value").await?;
+    let mine = || ("API_KEY".to_owned(), Some(41), "kitchen".to_owned());
+    let untouched = || ("API_KEY".to_owned(), None, "elsewhere".to_owned());
+
+    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/kitchen", 41).await;
+    for _ in 0..2 {
+        app.get(PAGE)
+            .with_cookies_from(&alice)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("asked.0.name", "API_KEY")
+            .equals("asked.0.value.set_by", admin.login.as_str())
+            .etc();
+        assert_eq!(owners().await?, [mine(), untouched()]);
+    }
+
+    let carol = sign_in_to(&app, "carol", "admin", "moyn-dev/kitchen", 42).await;
+    app.get(PAGE)
+        .with_cookies_from(&carol)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("asked.0.value", Value::Null)
+        .equals("others", json!([]))
+        .etc();
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&carol).await;
+    processes.assert_nothing_ran();
+    assert_eq!(the_job().await?.state, JobState::Failed);
+    assert_eq!(owners().await?, [mine(), untouched()]);
+
+    Ok(())
+}
+
+/// A Launch is a first use too, and a renamed repository's rows are found by the id from then on.
+#[laravel::test(app = simulated_app)]
+async fn a_launch_adopts_a_row_without_an_id_and_a_rename_keeps_it(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines);
+    row_without_an_id("kitchen", "API_KEY", VALUE).await?;
+
+    let bob = sign_in_to(&app, "bob", "write", "moyn-dev/kitchen", 41).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+
+    let job = the_job().await?;
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    assert!(box_stdin(&processes).contains(&format!("API_KEY={VALUE}\n")));
+    assert_eq!(
+        owners().await?,
+        [("API_KEY".to_owned(), Some(41), "kitchen".to_owned())]
+    );
+
+    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/galley", 41).await;
+    app.get("/moyn-dev/galley/secrets")
+        .with_cookies_from(&alice)
+        .await
+        .assert_ok();
+    assert_eq!(owners().await?, [("API_KEY".to_owned(), Some(41), "galley".to_owned())]);
+
+    Ok(())
+}
+
+/// A repository that was renamed before the Kitchen stored ids set a value under its new name,
+/// and is then given its old name back, where an older row without an id waits.
+#[laravel::test(app = simulated_app)]
+async fn a_row_without_an_id_does_not_outlive_the_value_its_repository_set_since(
+    app: Application,
+) -> laravel::Result<()> {
+    row_without_an_id("kitchen", "API_KEY", "the-value-from-before").await?;
+    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/galley", 41).await;
+    app.post("/moyn-dev/galley/secrets")
+        .with_cookies_from(&alice)
+        .form([("name", "API_KEY"), ("value", VALUE)])
+        .await
+        .assert_redirect_to("/moyn-dev/galley/secrets");
+
+    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/kitchen", 41).await;
+    app.get(PAGE).with_cookies_from(&alice).await.assert_ok();
+
+    let secrets = RepositorySecret::query().get().await?;
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(secrets[0].value.as_str(), VALUE);
+    assert_eq!(
+        owners().await?,
+        [("API_KEY".to_owned(), Some(41), "kitchen".to_owned())]
+    );
 
     Ok(())
 }
@@ -564,6 +690,15 @@ fn github_token() -> laravel::Result<String> {
     })
 }
 
+/// GitHub's answer about moyn-dev/kitchen to a launcher who can write to it.
+fn the_repository() -> Value {
+    json!({
+        "id": app::testing::repository("moyn-dev/kitchen").id(),
+        "full_name": "moyn-dev/kitchen",
+        "permissions": { "pull": true, "push": true },
+    })
+}
+
 fn github_with(kitchen_setup: &str) -> client::HttpFake {
     client::fake()
         .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
@@ -592,7 +727,8 @@ fn fixture(name: &str) -> String {
 
 #[laravel::test(app = live_app)]
 async fn this_repositorys_own_kitchen_setup_toml_launches_unchanged(app: Application) -> laravel::Result<()> {
-    let _http = github_with(&fixture("../kitchen-setup.toml"));
+    let _http =
+        github_with(&fixture("../kitchen-setup.toml")).with("api.github.com/repos/moyn-dev/kitchen", the_repository());
     let machines = Machines::default();
     let processes = sc(&machines);
 
@@ -626,15 +762,13 @@ async fn this_repositorys_own_kitchen_setup_toml_launches_unchanged(app: Applica
 
 #[laravel::test(app = live_app)]
 async fn kitchen_setups_demo_launches_once_its_secret_has_a_value(app: Application) -> laravel::Result<()> {
-    let _http = github_with(&fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml")).with(
-        "api.github.com/repos/moyn-dev/kitchen",
-        json!({ "permissions": { "pull": true, "push": true } }),
-    );
+    let _http = github_with(&fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"))
+        .with("api.github.com/repos/moyn-dev/kitchen", the_repository());
     let machines = Machines::default();
     let processes = sc(&machines);
     let admin = User::factory().create().await?;
     app::actions::repository_secrets::set(
-        &"moyn-dev/Kitchen".parse()?,
+        &app::testing::repository("moyn-dev/Kitchen"),
         &app::actions::launch::SecretName::parse("GIT_MOYN_TOKEN")?,
         VALUE,
         &admin,

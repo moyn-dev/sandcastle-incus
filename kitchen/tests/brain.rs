@@ -696,7 +696,7 @@ fn tar_that_echoes(value: &str) -> Vec<u8> {
 async fn repository_secret(value: &str) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     app::actions::repository_secrets::set(
-        &"moyn-dev/kitchen".parse()?,
+        &app::testing::repository("moyn-dev/kitchen"),
         &app::actions::launch::SecretName::parse("STRIPE")?,
         value,
         &admin,

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::refresh::SIMULATED_REFRESH_TOKEN;
-use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess};
+use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess, ResolvedRepository};
 use crate::models::TargetState;
 
 const ACCESS_PREFIX: &str = "simulated:";
@@ -46,6 +46,10 @@ pub struct SimulatedPerson {
     pub member: bool,
     #[serde(default)]
     pub repositories: BTreeMap<Repository, RepositoryAccess>,
+    /// The id of a repository that does not have the one its name gives. Two sign-ins that give
+    /// two names one id are a rename; one name with two ids is a new repository under an old name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub repository_ids: BTreeMap<Repository, u64>,
     #[serde(default)]
     pub issues: BTreeSet<(Repository, u64)>,
     /// Numbers that are pull requests. GitHub's issues API lists them as issues too.
@@ -106,6 +110,31 @@ impl SimulatedPerson {
             .get(repository)
             .copied()
             .unwrap_or(RepositoryAccess::None)
+    }
+
+    /// The repository of this name, when the person can see it. Without an id of its own it has
+    /// the one its lower-case name gives, the same at every sign-in and for every person.
+    pub fn resolve(&self, repository: &Repository) -> Option<(ResolvedRepository, RepositoryAccess)> {
+        let access = self.access(repository);
+        if access < RepositoryAccess::Read {
+            return None;
+        }
+        let id = self.repository_ids.get(repository).copied().unwrap_or_else(|| {
+            let name = repository.to_string().to_ascii_lowercase();
+            let sum = Sha256::digest(format!("sandcastle-simulated-github-repository:{name}"));
+            let mut first = [0; 8];
+            first.copy_from_slice(&sum[..8]);
+
+            u64::from_be_bytes(first) >> 1
+        });
+
+        Some((
+            ResolvedRepository {
+                id,
+                repository: repository.clone(),
+            },
+            access,
+        ))
     }
 
     pub(super) fn file(&self, repository: &Repository, name: &str) -> Option<String> {

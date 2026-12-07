@@ -1,6 +1,9 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use app::models::{Summary, SummaryState};
+use app::actions::github::{RepositoryAccess, ResolvedRepository, SimulatedPerson};
+use app::actions::repository_secrets;
+use app::models::{RepositorySecret, Summary, SummaryState, User};
+use laravel::crypt;
 use laravel::db;
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -154,6 +157,132 @@ async fn summaries_that_shared_a_slug_keep_it_only_where_the_page_is(app: Applic
         second.as_ref().is_err_and(db::is_unique_violation),
         "the database refuses a slug a second time: {second:?}"
     );
+
+    Ok(())
+}
+
+/// What GitHub answers about moyn-dev/kitchen when the repository of that name has this id.
+fn kitchen_numbered(id: u64) -> ResolvedRepository {
+    let repository: app::actions::github::Repository = "moyn-dev/kitchen".parse().expect("owner/name");
+    let admin = SimulatedPerson {
+        repositories: [(repository.clone(), RepositoryAccess::Admin)].into(),
+        repository_ids: [(repository.clone(), id)].into(),
+        ..SimulatedPerson::default()
+    };
+
+    admin.resolve(&repository).expect("an admin sees the repository").0
+}
+
+/// The database of a Kitchen from before #325, with the secrets an admin had set.
+async fn secrets_from_before_the_id(app: &Application, names: &[&str]) -> laravel::Result<User> {
+    app.command("migrate --force").await.assert_successful();
+    db::query!("DROP INDEX repository_secrets_repository_id_name_unique")
+        .statement()
+        .await?;
+    db::query!("DROP INDEX repository_secrets_owner_repo_index")
+        .statement()
+        .await?;
+    db::query!("ALTER TABLE repository_secrets DROP COLUMN repository_id")
+        .statement()
+        .await?;
+    db::query!(
+        "CREATE UNIQUE INDEX repository_secrets_owner_repo_name_unique ON repository_secrets (owner, repo, name)"
+    )
+    .statement()
+    .await?;
+    db::query!("DELETE FROM migrations WHERE migration LIKE '%add_repository_id_to_repository_secrets_table'")
+        .delete()
+        .await?;
+
+    let admin = User::factory().create().await?;
+    for &name in names {
+        let value = crypt::encrypt_string(&format!("the-value-of-{name}"))?;
+        db::query!(
+            "INSERT INTO repository_secrets (owner, repo, name, value, set_by, set_at) \
+             VALUES ('moyn-dev', 'kitchen', {name}, {value}, {admin.id}, '2026-12-05T10:00:00Z')"
+        )
+        .statement()
+        .await?;
+    }
+
+    Ok(admin)
+}
+
+/// #325: one install has secrets from before the id. The migration keeps each row and its value,
+/// and the database then holds one secret of a name for each repository id.
+#[laravel::test(app = deployed_app)]
+async fn secrets_from_before_the_repository_id_survive_the_migration(app: Application) -> laravel::Result<()> {
+    let _database = OwnDatabase::of_this_test().await?;
+    let admin = secrets_from_before_the_id(&app, &["API_KEY", "MIRROR_TOKEN"]).await?;
+
+    app.command("migrate --force").await.assert_successful();
+
+    let rows = RepositorySecret::query()
+        .order_by(RepositorySecret::name.asc())
+        .get()
+        .await?;
+    let read: Vec<_> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.repository_id, row.value.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("API_KEY", None, "the-value-of-API_KEY"),
+            ("MIRROR_TOKEN", None, "the-value-of-MIRROR_TOKEN"),
+        ]
+    );
+
+    let stored = repository_secrets::stored(&kitchen_numbered(41)).await?;
+    assert_eq!(stored.len(), 2);
+    assert!(stored.iter().all(|row| row.repository_id == Some(41)));
+
+    // A new repository under the name holds a secret of the same name beside the first one's.
+    let name = app::actions::launch::SecretName::parse("API_KEY")?;
+    repository_secrets::set(&kitchen_numbered(42), &name, "the-new-repositorys-value", &admin).await?;
+    let again = db::query!(
+        "INSERT INTO repository_secrets (repository_id, owner, repo, name, value, set_by, set_at) \
+         SELECT repository_id, owner, repo, name, value, set_by, set_at FROM repository_secrets WHERE repository_id = 42"
+    )
+    .statement()
+    .await;
+    assert!(
+        again.as_ref().is_err_and(db::is_unique_violation),
+        "the database refuses a second secret of one name for one repository: {again:?}"
+    );
+
+    Ok(())
+}
+
+/// Requests for two repositories that both answer to one name arrive together, as after a rename
+/// that GitHub has told one request about and not yet the other. Every row from before goes to
+/// one of them, and all of them to the same one.
+#[laravel::test(app = deployed_app)]
+async fn rows_without_an_id_go_to_one_repository_when_two_ask_at_once(app: Application) -> laravel::Result<()> {
+    let _database = OwnDatabase::of_this_test().await?;
+    secrets_from_before_the_id(&app, &["A_SECRET", "B_SECRET", "C_SECRET", "D_SECRET"]).await?;
+    app.command("migrate --force").await.assert_successful();
+    let (first, second) = (kitchen_numbered(41), kitchen_numbered(42));
+
+    let (a, b, c, d) = tokio::join!(
+        repository_secrets::stored(&first),
+        repository_secrets::stored(&second),
+        repository_secrets::stored(&first),
+        repository_secrets::stored(&second),
+    );
+    let counts = [a?.len(), b?.len(), c?.len(), d?.len()];
+
+    let owners: Vec<Option<u64>> = RepositorySecret::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|row| row.repository_id)
+        .collect();
+    let winner = owners[0].expect("every row has a repository now");
+    assert_eq!(owners, [Some(winner); 4]);
+    assert!(counts == [4, 0, 4, 0] || counts == [0, 4, 0, 4], "{counts:?}");
+    let loser = if winner == 41 { &second } else { &first };
+    assert_eq!(repository_secrets::stored(loser).await?.len(), 0);
 
     Ok(())
 }

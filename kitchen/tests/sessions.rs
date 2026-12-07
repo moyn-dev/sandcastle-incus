@@ -100,7 +100,7 @@ fn kitchen() -> Application {
 async fn repository_secret(name: &str, value: &str) {
     let admin = User::factory().create().await.unwrap();
     app::actions::repository_secrets::set(
-        &"moyn-dev/kitchen".parse().unwrap(),
+        &app::testing::repository("moyn-dev/kitchen"),
         &app::actions::launch::SecretName::parse(name).unwrap(),
         value,
         &admin,

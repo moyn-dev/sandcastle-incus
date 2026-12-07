@@ -117,6 +117,31 @@ impl fmt::Display for Repository {
     }
 }
 
+/// A repository as GitHub answers about it now: its id, and the owner and name it has today. The
+/// id stays when the repository is renamed or moved, and a new repository under an old name gets
+/// another one. Only [`resolve`] makes one, so every one comes from a GitHub answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRepository {
+    id: u64,
+    repository: Repository,
+}
+
+impl ResolvedRepository {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+}
+
+impl fmt::Display for ResolvedRepository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.repository.fmt(f)
+    }
+}
+
 /// What a person may do with a repository, from least to most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -176,21 +201,32 @@ pub async fn membership(token: &Token, org: &str) -> laravel::Result<Membership>
     })
 }
 
+#[derive(Deserialize)]
+struct Permissions {
+    #[serde(default)]
+    admin: bool,
+    #[serde(default)]
+    maintain: bool,
+    #[serde(default)]
+    push: bool,
+}
+
+impl Permissions {
+    fn access(permissions: Option<Self>) -> RepositoryAccess {
+        match permissions {
+            Some(permissions) if permissions.admin => RepositoryAccess::Admin,
+            Some(permissions) if permissions.maintain || permissions.push => RepositoryAccess::Write,
+            _ => RepositoryAccess::Read,
+        }
+    }
+}
+
 pub async fn repository_access(token: &Token, repository: &Repository) -> laravel::Result<RepositoryAccess> {
     let api = match Source::of(token)? {
         Source::Simulated(person) => return Ok(person.access(repository)),
         Source::Live(api) => api,
     };
 
-    #[derive(Deserialize)]
-    struct Permissions {
-        #[serde(default)]
-        admin: bool,
-        #[serde(default)]
-        maintain: bool,
-        #[serde(default)]
-        push: bool,
-    }
     #[derive(Deserialize)]
     struct Repo {
         permissions: Option<Permissions>,
@@ -202,11 +238,38 @@ pub async fn repository_access(token: &Token, repository: &Repository) -> larave
     }
     let repo: Repo = response.json()?;
 
-    Ok(match repo.permissions {
-        Some(permissions) if permissions.admin => RepositoryAccess::Admin,
-        Some(permissions) if permissions.maintain || permissions.push => RepositoryAccess::Write,
-        _ => RepositoryAccess::Read,
-    })
+    Ok(Permissions::access(repo.permissions))
+}
+
+/// Which repository has this name now, and what the person may do with it. `None` when the
+/// person cannot see a repository of that name.
+pub async fn resolve(
+    token: &Token,
+    repository: &Repository,
+) -> laravel::Result<Option<(ResolvedRepository, RepositoryAccess)>> {
+    let api = match Source::of(token)? {
+        Source::Simulated(person) => return Ok(person.resolve(repository)),
+        Source::Live(api) => api,
+    };
+
+    #[derive(Deserialize)]
+    struct Repo {
+        id: u64,
+        full_name: String,
+        permissions: Option<Permissions>,
+    }
+
+    let response = get(&api, token, &format!("/repos/{repository}")).await?;
+    if hidden(&response)? {
+        return Ok(None);
+    }
+    let repo: Repo = response.json()?;
+    let resolved = ResolvedRepository {
+        id: repo.id,
+        repository: repo.full_name.parse()?,
+    };
+
+    Ok(Some((resolved, Permissions::access(repo.permissions))))
 }
 
 pub async fn can_read(token: &Token, repository: &Repository) -> laravel::Result<bool> {
