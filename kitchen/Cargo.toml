@@ -25,6 +25,8 @@ rustix = { version = "1", features = ["process"] }
 mimalloc = "0.1"
 # Redaction of transcripts (`src/actions/redact.rs`). Already in the tree through the framework.
 regex = "1"
+# The known values, found in one pass (`Redactor::known_values`). Already in the tree through regex.
+aho-corasick = "1"
 base64 = "0.22"
 # The GitHub App's JWT is RS256 and its webhooks are HMAC-SHA256. The framework's TLS already
 # builds ring.

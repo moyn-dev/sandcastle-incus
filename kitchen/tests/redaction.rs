@@ -379,3 +379,95 @@ fn a_known_value_is_removed_whole_by_line_and_as_json_writes_it() {
     assert!(!shown.contains("of a key"), "{shown}");
     assert!(!shown.contains("value"), "{shown}");
 }
+
+/// Two known values that overlap in the text are both gone: neither is found only after the
+/// other was cut out. Values that touch become one `[secret]`.
+#[test]
+fn known_values_that_overlap_in_the_text_are_both_removed() {
+    let known = Redactor::knowing(["AAAABBBBCCCC", "CCCCDDDDEEEE", "FFFFGGGG"].map(str::to_owned));
+
+    assert_eq!(known.text("x AAAABBBBCCCCDDDDEEEE y"), "x [secret] y");
+    assert_eq!(known.text("x AAAABBBBCCCCFFFFGGGG y"), "x [secret] y");
+    assert_eq!(known.text("x AAAABBBBCCCC, FFFFGGGG y"), "x [secret], [secret] y");
+}
+
+/// A known value in a URL is percent-encoded, with upper or lower case hex and a space as `%20`
+/// or `+`, by the rules of the encoders a Box is likely to run. Base64 of a value is not
+/// recognised: no test here claims it.
+#[test]
+fn a_known_value_is_removed_as_a_url_spells_it() {
+    let known = Redactor::knowing(["p@ss word/with+signs=!".to_owned()]);
+
+    for spelled in [
+        // RFC 3986 unreserved characters only (Python `quote(safe="")`, Go `PathEscape`).
+        "p%40ss%20word%2Fwith%2Bsigns%3D%21",
+        "p%40ss%20word%2fwith%2bsigns%3d%21",
+        // A query (Go `QueryEscape`, Python `quote_plus`).
+        "p%40ss+word%2Fwith%2Bsigns%3D%21",
+        // JavaScript's `encodeURIComponent` keeps `!`.
+        "p%40ss%20word%2Fwith%2Bsigns%3D!",
+        // Python's `quote` keeps `/`.
+        "p%40ss%20word/with%2Bsigns%3D%21",
+    ] {
+        assert_eq!(
+            known.text(&format!("open https://example.dev/hook/{spelled}/done")),
+            "open https://example.dev/hook/[secret]/done",
+            "{spelled}"
+        );
+    }
+}
+
+/// Not a test: the cost of redacting the most a page shows, for `implementation-notes.md`. Run
+/// with `cargo test --release --test redaction -- --ignored --nocapture the_cost`.
+#[test]
+#[ignore = "a measurement, not a test"]
+fn the_cost_of_redacting_the_longest_transcript_a_page_shows() {
+    use std::time::Instant;
+
+    let values: Vec<String> = (0..97)
+        .map(|n| format!("known-value-{n:03}-with \"quotes\" and\ta tab {}", "z".repeat(n % 13)))
+        .collect();
+    let words = "The agent read the file and ran the tests, then wrote src/actions/redact.rs again. ";
+    let mut transcript = String::new();
+    let mut n = 0;
+    while transcript.len() < 8_000_000 {
+        let mut text = words.repeat(24);
+        if n % 50 == 0 {
+            text.push_str(&values[n / 50 % values.len()]);
+        }
+        let line = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-12-04T10:00:00Z",
+            "message": { "content": [{ "type": "text", "text": text }] },
+        });
+        transcript.push_str(&line.to_string());
+        transcript.push('\n');
+        n += 1;
+    }
+
+    for round in 0..7 {
+        let started = Instant::now();
+        let known = Redactor::knowing(values.clone());
+        let built = started.elapsed();
+
+        let mut times = Vec::new();
+        for redactor in [&known, &Redactor::shapes()] {
+            let started = Instant::now();
+            let entries: Vec<_> = transcript.lines().flat_map(|line| redactor.entries(line)).collect();
+            let took = started.elapsed();
+            let secrets: usize = entries.iter().map(|entry| entry.text.matches("[secret]").count()).sum();
+            times.push((took, entries.len(), secrets));
+        }
+        println!(
+            "round {round}: {} bytes, {n} lines; build {built:?}; with 97 values {:?} ({} entries, {} [secret]); \
+             shapes alone {:?} ({} entries, {} [secret])",
+            transcript.len(),
+            times[0].0,
+            times[0].1,
+            times[0].2,
+            times[1].0,
+            times[1].1,
+            times[1].2,
+        );
+    }
+}

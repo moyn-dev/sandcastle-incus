@@ -175,9 +175,7 @@ pub async fn sessions(archive: &Archive) -> laravel::Result<Vec<Session>> {
 /// The end of one transcript in an archive, at most `TRANSCRIPT_LIMIT` bytes, as entries,
 /// redacted like a running Box's sessions: by shape, and by the values the Kitchen knows
 /// ([`Redactor::of_archive`]).
-pub async fn transcript(archive: &Archive, session: &Session) -> laravel::Result<Vec<Entry>> {
-    let known = Redactor::of_archive(archive).await?;
-
+pub async fn transcript(archive: &Archive, session: &Session, known: &Redactor) -> laravel::Result<Vec<Entry>> {
     Ok(transcript_end(archive, session)
         .await?
         .lines()

@@ -108,4 +108,4 @@ step sessions-a "the sessions of a Box, a subagent's among them; 404 for a stran
 step sessions-b "a transcript; half a record shows nothing, the whole one is redacted" sessions_transcript
 step sessions-e "refused sessions reach no Box" sessions_refusals
 step sessions-f "a reader does not start a stopped Box" sessions_stopped
-step sessions-g "a value the Kitchen holds shows as [secret], whatever its shape" sessions_known_value
+step sessions-g "a value the Kitchen holds shows as [secret] though no shape rule matches it" sessions_known_value

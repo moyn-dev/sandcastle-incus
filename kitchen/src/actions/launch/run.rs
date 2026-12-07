@@ -16,6 +16,7 @@ use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
 use crate::actions::pairing::{self, PairingLinks};
+use crate::actions::redact::Redactor;
 use crate::actions::repository_secrets::{self, NoWriteAccess};
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
@@ -152,6 +153,9 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     if let Some(host) = github::enterprise_host() {
         secrets.tell("GH_HOST", host);
     }
+    // The job's page is for every reader of the repository, and the Box may print a value this
+    // Launch does not hand over: one kept back from a reader, or one from an earlier Launch.
+    log.redact_known(Redactor::of_launch(&record).await?);
     log.redact(secrets.values());
 
     log.begin(1, "machine").await?;

@@ -530,3 +530,34 @@ async fn a_session_named_for_a_value_the_kitchen_holds_is_listed_without_it(app:
         .has_count("sessions", 1)
         .equals("sessions.0.path", format!("[secret]/{SESSION}.jsonl"));
 }
+
+/// Not a test: what each three-second poll of a session page pays to learn the known values
+/// again, read from the database and decrypted, for `implementation-notes.md`. Run with
+/// `cargo test --release --test sessions -- --ignored --nocapture what_a_poll_pays`.
+#[laravel::test(app = kitchen)]
+#[ignore = "a measurement, not a test"]
+async fn what_a_poll_pays_to_know_the_values_again(app: Application) {
+    sign_in(&app, "bob", "moyn-dev/kitchen").await;
+    let record = bobs_box().await;
+    let values: Vec<String> = (0..97)
+        .map(|n| format!("known-value-{n:03}-with \"quotes\" and\ta tab"))
+        .collect();
+    for (n, value) in values.iter().enumerate().take(49) {
+        repository_secret(&format!("SECRET_{n}"), value).await;
+    }
+    app::actions::given_secrets::remember(BOX, record.created_at, &values[49..])
+        .await
+        .unwrap();
+
+    for round in 0..7 {
+        let started = std::time::Instant::now();
+        for _ in 0..100 {
+            let known = app::actions::redact::Redactor::of_box(&record).await.unwrap();
+            assert_eq!(known.text(&values[96]), "[secret]");
+        }
+        println!(
+            "round {round}: Redactor::of_box, 49 stored and 48 given values: {:?} each",
+            started.elapsed() / 100
+        );
+    }
+}
