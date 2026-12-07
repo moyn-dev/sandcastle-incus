@@ -4510,7 +4510,16 @@ Runner steps `cli-status-*` in `scripts/kitchen-e2e/steps/66-cli-status.sh` (sli
   `Already signed in to the Kitchen as alice.` and shows no code; the second
   signs in with a typed code, prints `Signed in to the Kitchen as alice.`, and
   the token file names `alice`. NOT RUN: the renewal of a grant that is gone;
-  `go test ./internal/cli -run KitchenSignIn` covers it.
+  `go test ./internal/cli -run KitchenSignIn` covers it. NOT RUN: a sign-in
+  that runs into GitHub's rate limit (#340), because simulated GitHub has no
+  rate limit. The browser's page and `sc` then say
+  `GitHub's rate limit for your account is used up, so try again after <HH:MM> UTC, in <n> minutes.`,
+  the page with `503`, the poll with `424`, and `sc` exits 1 with nothing on
+  stdout. The page appears whichever GitHub request of the sign-in is limited
+  (the token exchange, the profile, the membership), with either sign-in
+  client; `cargo test --test sign_in --test cli --test github_app rate_limited`
+  in `kitchen/` and
+  `go test ./internal/cli -run KitchenSignInSaysWhenGitHubsRateLimitEnds` cover it.
 - **cli-status-c.** As alice: `sc kitchen github-app --json`. As bob:
   `sc kitchen github-app`. PASS: alice's run exits 0; its `setup_url` is
   `$K/setup/github-app?replace=true`; its `sign_in`, `org`, `app`,
