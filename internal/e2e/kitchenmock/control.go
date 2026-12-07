@@ -200,6 +200,36 @@ func (m *Mock) control(w http.ResponseWriter, r *http.Request, path string) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"repository": repo.FullName(), "login": u.Login, "permission": perm.String()})
+	case post && path == "/rename":
+		name := str("name")
+		if name == "" || strings.Contains(name, "/") {
+			apiError(w, http.StatusBadRequest, "name must be the new name, without the owner")
+			return
+		}
+		m.mu.Lock()
+		from := strings.ToLower(str("repository"))
+		repo := m.repos[from]
+		var to string
+		taken := false
+		if repo != nil {
+			to = strings.ToLower(repo.Owner + "/" + name)
+			taken = to != from && m.repos[to] != nil
+			if !taken {
+				delete(m.repos, from)
+				repo.Name = name
+				m.repos[to] = repo
+			}
+		}
+		m.mu.Unlock()
+		if repo == nil {
+			apiError(w, http.StatusNotFound, "no repository "+str("repository"))
+			return
+		}
+		if taken {
+			apiError(w, http.StatusUnprocessableEntity, "a repository of that name exists")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"repository": repo.FullName(), "id": repo.ID})
 	case post && path == "/issue":
 		number, _ := body["number"].(float64)
 		state := str("state")

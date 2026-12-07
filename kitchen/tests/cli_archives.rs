@@ -205,7 +205,7 @@ async fn a_value_the_kitchen_holds_is_not_shown_whatever_its_shape(app: Applicat
     let (archive, size) = archive_of_lena(&disk).await?;
     let [_, session, download] = paths(&archive);
     app::actions::repository_secrets::set(
-        &"moyn-dev/kitchen".parse()?,
+        &app::testing::repository("moyn-dev/kitchen"),
         &app::actions::launch::SecretName::parse("PHRASE")?,
         "the archive",
         &user("lena").await?,
@@ -220,7 +220,7 @@ async fn a_value_the_kitchen_holds_is_not_shown_whatever_its_shape(app: Applicat
 
     // What the Box was given is known as long as the Kitchen keeps it, also after an admin
     // removed the value.
-    app::actions::repository_secrets::remove(&"moyn-dev/kitchen".parse()?, "PHRASE").await?;
+    app::actions::repository_secrets::remove(&app::testing::repository("moyn-dev/kitchen"), "PHRASE").await?;
     get(&app, &lena, &session)
         .await
         .assert_ok()
@@ -255,7 +255,7 @@ async fn a_session_path_named_for_a_value_the_kitchen_holds_is_shown_without_it(
     let (archive, _) = archive_of_lena(&disk).await?;
     let [shown, session, _] = paths(&archive);
     app::actions::repository_secrets::set(
-        &"moyn-dev/kitchen".parse()?,
+        &app::testing::repository("moyn-dev/kitchen"),
         &app::actions::launch::SecretName::parse("PROJECT_DIR")?,
         "-home-lena-kitchen",
         &user("lena").await?,
@@ -292,7 +292,7 @@ async fn a_value_that_cannot_be_decrypted_fails_the_session_with_a_sentence(app:
     let (archive, _) = archive_of_lena(&disk).await?;
     let [_, session, _] = paths(&archive);
     app::actions::repository_secrets::set(
-        &"moyn-dev/kitchen".parse()?,
+        &app::testing::repository("moyn-dev/kitchen"),
         &app::actions::launch::SecretName::parse("PHRASE")?,
         "the archive",
         &user("lena").await?,

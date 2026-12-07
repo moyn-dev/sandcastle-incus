@@ -59,6 +59,8 @@ A named value a repository's Boxes need, such as an API key. The repository
 declares the names it asks for; a person with admin rights on the repository
 enters the values in the Kitchen, which keeps them and hands them to that
 repository's Boxes at Launch, when the launcher can write to the repository.
+A value belongs to the repository GitHub numbers, not to its name: a renamed
+repository keeps its values, and a new repository under an old name has none.
 A required secret with no value stops the Launch.
 The values are on the Box, so everyone who reaches a Box of the repository can
 read them. Admins set them. Everyone who can write to the repository can read

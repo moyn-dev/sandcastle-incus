@@ -19,7 +19,7 @@ use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::redact::Redactor;
-use crate::actions::repository_secrets::{self, NoWriteAccess};
+use crate::actions::repository_secrets::{self, NoWriteAccess, Withheld};
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome, User};
@@ -366,7 +366,8 @@ async fn kitchen_setup(
 /// The repository's secrets that `kitchen-setup.toml` asks for and that have a value, added to
 /// what the Box gets, and returned. A launcher who cannot write to the repository gets none of
 /// them, and the log says which. A required one without a value stops the Launch here, before the
-/// Machine.
+/// Machine. So does a required one when GitHub does not say which repository the name means:
+/// whether it has a value is then unknown.
 async fn repository_secrets(
     token: &Token,
     repository: &Repository,
@@ -380,6 +381,25 @@ async fn repository_secrets(
         log.say(format!("secret {name}: set")).await?;
     }
     log.redact(secrets.values());
+    if let Some(Withheld {
+        why: NoWriteAccess::Unanswered,
+        ..
+    }) = &found.withheld
+    {
+        let required: Vec<&str> = setup
+            .secrets
+            .iter()
+            .filter(|ask| ask.required)
+            .map(|ask| ask.name.as_str())
+            .collect();
+        if !required.is_empty() {
+            return stop(format!(
+                "GitHub did not answer, so the Kitchen could not check the required secret{} {} of {repository}. Launch again in a moment. Nothing was created or changed.",
+                if required.len() == 1 { "" } else { "s" },
+                required.join(", "),
+            ));
+        }
+    }
     if let Some(withheld) = &found.withheld {
         let names: Vec<&str> = withheld.names.iter().map(SecretName::as_str).collect();
         log.say(format!(

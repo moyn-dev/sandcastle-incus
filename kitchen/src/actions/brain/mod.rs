@@ -261,7 +261,7 @@ async fn knowing_the_given(known: Redactor, summary: &Summary) -> laravel::Resul
     let given = given_secrets::of_archive(summary.archive_id)
         .await
         .map_err(|error| unreadable("what the Box was given", error))?;
-    let stored = repository_secrets::stored(&repository)
+    let stored = repository_secrets::stored_under_name(&repository)
         .await
         .map_err(|error| unreadable("the repository's secrets", error))?;
 

@@ -54,6 +54,7 @@ type Repo struct {
 	Owner         string
 	Name          string
 	ID            int64
+	CreatedAt     time.Time
 	DefaultBranch string
 	Private       bool
 	Access        map[string]Permission // by lower-case login
@@ -306,7 +307,7 @@ func (m *Mock) Reset(seed Seed) error {
 	for _, sr := range seed.Repositories {
 		owner, name, _ := strings.Cut(sr.FullName, "/")
 		r := &Repo{
-			Owner: owner, Name: name, ID: m.id(),
+			Owner: owner, Name: name, ID: m.id(), CreatedAt: sr.created(),
 			DefaultBranch: sr.DefaultBranch,
 			Private:       sr.Private == nil || *sr.Private,
 			Access:        map[string]Permission{},

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
@@ -342,6 +343,7 @@ func (m *Mock) repoJSON(repo *Repo, perm Permission, base string) map[string]any
 		"owner":   map[string]any{"login": repo.Owner, "id": 1, "type": "Organization"},
 		"private": repo.Private, "visibility": visibility, "fork": false, "archived": false, "disabled": false,
 		"default_branch": repo.DefaultBranch,
+		"created_at":     repo.CreatedAt.UTC().Format(time.RFC3339),
 		"html_url":       base + "/" + repo.FullName(),
 		"clone_url":      base + "/" + repo.FullName() + ".git",
 		"url":            base + "/api/v3/repos/" + repo.FullName(),

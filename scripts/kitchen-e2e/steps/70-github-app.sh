@@ -5,7 +5,6 @@
 
 app_deploy() { vmsh "sc-adm kitchen deploy $(deploy_flags) --admins alice --no-publish --own-github-app --github-url https://$MOCK_HOST $* </dev/null"; }
 app_link() { jq -r '.githubAppSetupUrl // empty' <<<"$(sed -n '/^{/,$p' <<<"$1")"; }
-kitchen_command() { kitchen "systemd-run --quiet --wait --collect --pipe -p User=kitchen -p Group=kitchen -p WorkingDirectory=/var/lib/kitchen -p EnvironmentFile=/etc/kitchen/env -p EnvironmentFile=/etc/kitchen/app.key /usr/local/bin/kitchen $1"; }
 
 app_setup_link() {
   vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --own-github-app" || fail "this checkout's sc-adm has no --own-github-app (the GitHub App slice)"

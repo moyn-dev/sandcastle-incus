@@ -13,6 +13,7 @@ use std::str::FromStr;
 
 use laravel::auth::social::{self, Token};
 use laravel::http::client::{self, PendingRequest, Response};
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub use self::simulated::{
@@ -118,6 +119,37 @@ impl fmt::Display for Repository {
     }
 }
 
+/// A repository as GitHub answers about it now: its id, and the owner and name it has today. The
+/// id stays when the repository is renamed or moved, and a new repository under an old name gets
+/// another one. Only [`resolve`] makes one, so every one comes from a GitHub answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRepository {
+    id: u64,
+    repository: Repository,
+    created_at: Timestamp,
+}
+
+impl ResolvedRepository {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+
+    /// When GitHub says the repository was created. Nothing from before then is its own.
+    pub fn created_at(&self) -> Timestamp {
+        self.created_at
+    }
+}
+
+impl fmt::Display for ResolvedRepository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.repository.fmt(f)
+    }
+}
+
 /// What a person may do with a repository, from least to most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -177,22 +209,8 @@ pub async fn membership(token: &Token, org: &str) -> laravel::Result<Membership>
     })
 }
 
-/// A repository as GitHub identifies it. The id stays when the repository is renamed or moved,
-/// and a repository created again under an old name has a new one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedRepository {
-    pub id: u64,
-    pub name: Repository,
-}
-
 #[derive(Deserialize)]
-struct Seen {
-    id: Option<u64>,
-    permissions: Option<SeenPermissions>,
-}
-
-#[derive(Deserialize)]
-struct SeenPermissions {
+struct Permissions {
     #[serde(default)]
     admin: bool,
     #[serde(default)]
@@ -201,24 +219,14 @@ struct SeenPermissions {
     push: bool,
 }
 
-impl Seen {
-    fn access(&self) -> RepositoryAccess {
-        match &self.permissions {
+impl Permissions {
+    fn access(permissions: Option<Self>) -> RepositoryAccess {
+        match permissions {
             Some(permissions) if permissions.admin => RepositoryAccess::Admin,
             Some(permissions) if permissions.maintain || permissions.push => RepositoryAccess::Write,
             _ => RepositoryAccess::Read,
         }
     }
-}
-
-/// The repository as GitHub shows it to the person. `None` when they may not see it.
-async fn seen(api: &str, token: &Token, repository: &Repository) -> laravel::Result<Option<Seen>> {
-    let response = get(api, token, &format!("/repos/{repository}")).await?;
-    if hidden(&response)? {
-        return Ok(None);
-    }
-
-    Ok(Some(response.json()?))
 }
 
 pub async fn repository_access(token: &Token, repository: &Repository) -> laravel::Result<RepositoryAccess> {
@@ -227,47 +235,60 @@ pub async fn repository_access(token: &Token, repository: &Repository) -> larave
         Source::Live(api) => api,
     };
 
-    Ok(seen(&api, token, repository)
-        .await?
-        .map_or(RepositoryAccess::None, |seen| seen.access()))
+    #[derive(Deserialize)]
+    struct Repo {
+        permissions: Option<Permissions>,
+    }
+
+    let response = get(&api, token, &format!("/repos/{repository}")).await?;
+    if hidden(&response)? {
+        return Ok(RepositoryAccess::None);
+    }
+    let repo: Repo = response.json()?;
+
+    Ok(Permissions::access(repo.permissions))
 }
 
-/// The repository's id at GitHub and what the person may do there, in one answer. `None` when
-/// the person may not see the repository.
+/// Which repository has this name now, and what the person may do with it. `None` when the
+/// person cannot see a repository of that name.
 pub async fn resolve(
     token: &Token,
     repository: &Repository,
 ) -> laravel::Result<Option<(ResolvedRepository, RepositoryAccess)>> {
     let api = match Source::of(token)? {
         Source::Simulated(person) => {
-            let access = person.access(repository);
-            if access == RepositoryAccess::None {
-                return Ok(None);
-            }
+            let resolved = person.resolve(repository);
             // Simulated GitHub's only state is the token. A Box's renewal has no token, so what
             // this one says is noted for it.
-            simulated::set_access(&person.login, repository, access).await?;
-            let resolved = ResolvedRepository {
-                id: simulated::repository_id(repository),
-                name: repository.clone(),
-            };
+            if let Some((_, access)) = &resolved {
+                simulated::set_access(&person.login, repository, *access).await?;
+            }
 
-            return Ok(Some((resolved, access)));
+            return Ok(resolved);
         }
         Source::Live(api) => api,
     };
-    let Some(seen) = seen(&api, token, repository).await? else {
+
+    #[derive(Deserialize)]
+    struct Repo {
+        id: u64,
+        full_name: String,
+        created_at: Timestamp,
+        permissions: Option<Permissions>,
+    }
+
+    let response = get(&api, token, &format!("/repos/{repository}")).await?;
+    if hidden(&response)? {
         return Ok(None);
-    };
-    let Some(id) = seen.id else {
-        return Err(laravel::Error::msg(format!("GitHub gave no id for {repository}")));
-    };
+    }
+    let repo: Repo = response.json()?;
     let resolved = ResolvedRepository {
-        id,
-        name: repository.clone(),
+        id: repo.id,
+        repository: repo.full_name.parse()?,
+        created_at: repo.created_at,
     };
 
-    Ok(Some((resolved, seen.access())))
+    Ok(Some((resolved, Permissions::access(repo.permissions))))
 }
 
 pub async fn can_read(token: &Token, repository: &Repository) -> laravel::Result<bool> {
@@ -437,7 +458,7 @@ pub fn api_url() -> String {
 /// Where the answers come from: GitHub's API, or the simulated person in the token.
 enum Source {
     Live(String),
-    Simulated(SimulatedPerson),
+    Simulated(Box<SimulatedPerson>),
 }
 
 impl Source {
@@ -447,7 +468,7 @@ impl Source {
         }
 
         SimulatedPerson::from_token(token)
-            .map(Self::Simulated)
+            .map(|person| Self::Simulated(Box::new(person)))
             .ok_or_else(|| laravel::Error::msg("simulated GitHub was asked with a token it did not issue"))
     }
 }

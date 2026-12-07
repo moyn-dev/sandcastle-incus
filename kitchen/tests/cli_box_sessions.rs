@@ -270,7 +270,7 @@ async fn a_value_the_kitchen_holds_is_not_shown_whatever_its_shape(app: Applicat
     let _processes = project.prevent_stray_processes();
     let lena = lenas_box(&app).await?;
     app::actions::repository_secrets::set(
-        &"moyn-dev/kitchen".parse()?,
+        &app::testing::repository("moyn-dev/kitchen"),
         &app::actions::launch::SecretName::parse("GREETING")?,
         "from the Box",
         &user("lena").await?,
