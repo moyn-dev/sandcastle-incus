@@ -1,11 +1,21 @@
-//! Whether a person is still an active member of the Launch Project's organization, for the
-//! requests of `sc`. Sign-in asks GitHub once. A CLI token is used for weeks, so the Kitchen asks
-//! again while the token is in use (#314).
+//! Whether a person is still an active member of the Launch Project's organization. Sign-in asks
+//! GitHub once. A CLI token is used for weeks and a terminal stays open for hours, so the Kitchen
+//! asks again while they are in use (#314, #324).
 //!
 //! A positive answer is kept on the person (`membership_confirmed_at`) and trusted for
 //! [`RECHECK_MINUTES`]. Only an answer from GitHub writes it: plain use of a token never does. A
-//! negative answer is never kept: it cuts the person off ([`cut_off`]). When GitHub cannot be
-//! asked, the last positive answer counts for [`CEILING_HOURS`] and nothing is revoked.
+//! negative answer is never kept.
+//!
+//! One rule says what an answer means, for every caller: [`standing`] for a request of `sc`, and
+//! [`standing_with`] for a way onto a Box, which has the person's own GitHub token.
+//!
+//! - **A definite no** cuts the person off ([`cut_off`]). Only the Kitchen's own question is
+//!   definite: its App reads the members and confirms the account by its id.
+//! - **An uncertain no** refuses and revokes nothing. That is a no to the person's own token,
+//!   which GitHub also gives a member whose organization enforces SAML single sign-on or
+//!   restricts OAuth apps.
+//! - **No answer** (GitHub cannot be asked): the last positive answer counts for
+//!   [`CEILING_HOURS`] ([`held`]), then the person is refused. Nothing is revoked.
 
 use laravel::auth::social::Token;
 use laravel::db::{self, col};
@@ -51,20 +61,69 @@ pub enum Unasked {
     GitHubFailed,
 }
 
-/// What a request with a CLI token gets.
+/// What the rule says of a person now.
 pub enum Standing {
     Served,
-    /// The person is no member: they were cut off, and the request is not authenticated.
+    /// The person is no member: they were cut off.
     Left,
-    /// The request is refused and nothing is revoked.
+    /// The membership could not be confirmed inside the ceiling. The person is refused with
+    /// this error and nothing is revoked.
     Refused(laravel::Error),
 }
 
-/// Decides whether a person's CLI token is served now, and cuts off a person who left. The
+/// What the rule says where the person's own GitHub token could be asked with.
+pub enum Asked {
+    Settled(Standing),
+    /// GitHub said no to the person's own token. The person is refused and nothing is revoked.
+    Doubted,
+}
+
+/// Whether a last positive answer still counts while GitHub cannot be asked: it is inside the
+/// ceiling. The one place that tests it.
+pub fn held(since: Option<Timestamp>) -> bool {
+    let now = Timestamp::from(laravel::now());
+
+    since.is_some_and(|since| now < since + CEILING_HOURS.hours())
+}
+
+/// The rule for a request with a CLI token, which has nothing of the person's to ask with. The
 /// `CliTokens` guard is its one caller, so every route behind the guard gets the same answer.
 pub async fn standing(user: &User) -> laravel::Result<Standing> {
-    let (since, why) = match of(user).await? {
-        Membership::Member => return Ok(Standing::Served),
+    settled(user, of(user).await?).await
+}
+
+/// The rule for a way onto a Box: the terminal, a pairing link, and the open terminal that asks
+/// again. Where the Kitchen has nothing of its own to ask with, `own` asks: the person's GitHub
+/// token, which is awaited only then. An error is the token's: there is none, or GitHub rejects it.
+pub async fn standing_with(user: &User, own: impl Future<Output = laravel::Result<Token>>) -> laravel::Result<Asked> {
+    let since = match of(user).await? {
+        Membership::Unknown {
+            since,
+            why: Unasked::NoCredential,
+        } => since,
+        known => return Ok(Asked::Settled(settled(user, known).await?)),
+    };
+
+    Ok(match refusal(&user.login, &own.await?).await {
+        Ok(None) => {
+            confirmed(user).await;
+            Asked::Settled(Standing::Served)
+        }
+        Ok(Some(answer)) => {
+            tracing::info!(login = %user.login, answer, "GitHub said no to a person's own token: refused, nothing revoked");
+            Asked::Doubted
+        }
+        Err(error) if error.is::<GitHubTokenNeeded>() => return Err(error),
+        Err(error) => {
+            tracing::warn!(login = %user.login, %error, "GitHub could not be asked about a member with their own token");
+            Asked::Settled(unasked(user, since, Unasked::GitHubFailed))
+        }
+    })
+}
+
+async fn settled(user: &User, membership: Membership) -> laravel::Result<Standing> {
+    Ok(match membership {
+        Membership::Member => Standing::Served,
         Membership::NotMember { answer } => {
             let ended = cut_off(user).await?;
             tracing::info!(
@@ -74,16 +133,18 @@ pub async fn standing(user: &User) -> laravel::Result<Standing> {
                 sessions = ended.sessions,
                 "a person who is no member of the organization was cut off"
             );
-            return Ok(Standing::Left);
+            Standing::Left
         }
-        Membership::Unknown { since, why } => (since, why),
-    };
-    let now = Timestamp::from(laravel::now());
-    if since.is_some_and(|since| now < since + CEILING_HOURS.hours()) {
-        return Ok(Standing::Served);
+        Membership::Unknown { since, why } => unasked(user, since, why),
+    })
+}
+
+fn unasked(user: &User, since: Option<Timestamp>, why: Unasked) -> Standing {
+    if held(since) {
+        return Standing::Served;
     }
 
-    Ok(Standing::Refused(match why {
+    Standing::Refused(match why {
         // `sc` renews through the browser, where the approval asks GitHub with the person's own
         // token.
         Unasked::NoCredential => GitHubTokenNeeded.into(),
@@ -97,7 +158,7 @@ pub async fn standing(user: &User) -> laravel::Result<Standing> {
                 laravel::config().section::<GitHub>().org.as_deref().unwrap_or("GitHub"),
             ),
         ),
-    }))
+    })
 }
 
 /// The person's membership: the answer GitHub gave within the bound, or a new one.

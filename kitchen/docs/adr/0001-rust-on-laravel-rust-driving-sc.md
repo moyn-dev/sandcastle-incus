@@ -115,8 +115,12 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
   when GitHub says, at launch time, that the launcher can write (#296). Their
   Box works without them. A terminal that is open ends within a minute after its person loses
   write access, and within six minutes after they leave the organization: the
-  Kitchen asks again every 60 seconds (#324). While GitHub cannot be asked, the
-  terminal stays open for at most five minutes after the last yes. A T3 client
+  Kitchen asks again every 60 seconds (#324). While GitHub cannot be asked about
+  the repository, the terminal stays open for at most five minutes after the
+  last yes. While it cannot be asked about the membership, the last yes counts
+  for 24 hours, for an open terminal, a new one, a pairing link and `sc` alike.
+  Only a no that the Kitchen's own App confirmed ends a person's sign-ins; a no
+  to the person's own token refuses the Box and revokes nothing. A T3 client
   that is paired stays paired after its person loses write access, because
   T3 Code holds its own session on the Box. Members of the Shared Tenant reach
   every Box over SSH whatever GitHub says.

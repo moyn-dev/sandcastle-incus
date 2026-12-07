@@ -32,7 +32,7 @@ const PIECE = 64 * 1024;
 
 /** The Kitchen asked again and the person reaches the Box no more. The reason says what they lost. */
 const REACH_LOST = 4403;
-/** GitHub could not say for five minutes whether the person still reaches the Box. */
+/** GitHub could not say whether the person still reaches the Box: for five minutes about the repository, for 24 hours about the membership. */
 const GITHUB_UNKNOWN = 4503;
 
 /** What a close of the socket means, by the codes the Kitchen sends. */

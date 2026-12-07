@@ -188,7 +188,8 @@ enum Ending {
     Restarting,
     /// A recheck found that the person reaches the Box no more.
     ReachLost(Lost),
-    /// GitHub could not be asked for [`GITHUB_TOLERANCE`] since the last yes.
+    /// GitHub could not be asked about the repository for [`GITHUB_TOLERANCE`] since the last
+    /// yes, or about the membership for its own ceiling (`membership::held`).
     GitHubUnknown,
 }
 
@@ -239,9 +240,9 @@ struct Asker {
     token: Token,
 }
 
-/// Resolves when the terminal must end because of its person: they reach the Box no more, or
-/// GitHub could not say so for [`GITHUB_TOLERANCE`] since the last yes. The yes at the upgrade
-/// is the first.
+/// Resolves when the terminal must end because of its person: they reach the Box no more, GitHub
+/// could not say so about the repository for [`GITHUB_TOLERANCE`] since the last yes, or the
+/// membership is not confirmed inside its own ceiling. The yes at the upgrade is the first.
 async fn reach_ends(asker: &Asker, pace: Pace) -> Ending {
     let mut last_yes = Instant::now();
     let mut unknown = false;
@@ -260,6 +261,7 @@ async fn reach_ends(asker: &Asker, pace: Pace) -> Ending {
                 unknown = false;
             }
             Reach::No(lost) => return Ending::ReachLost(lost),
+            Reach::Unconfirmed => return Ending::GitHubUnknown,
             Reach::Unknown if last_yes.elapsed() >= pace.github_tolerance => return Ending::GitHubUnknown,
             Reach::Unknown => unknown = true,
         }

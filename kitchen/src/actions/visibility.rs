@@ -69,23 +69,13 @@ impl<'a> Viewer<'a> {
         Ok(self.access(launcher, repository).await?.can_see())
     }
 
-    /// The record of a Box the person sees. A Box they do not see is no Box: a `404`.
+    /// The record of a Box the person sees. A Box they do not see is no Box: a `404`. A way onto
+    /// a Box asks `actions::reach::find_box`.
     pub async fn find_box(&mut self, machine: &str) -> laravel::Result<BoxRecord> {
-        self.find_box_where(machine, Access::can_see).await
-    }
-
-    /// The record of a Box the person reaches, for `sc`: the `CliTokens` guard asked about the
-    /// membership already. A page in the browser asks `actions::reach::find_box`. To a person who
-    /// only sees the Box, a way into it is no Box: a `404`.
-    pub async fn find_reachable_box(&mut self, machine: &str) -> laravel::Result<BoxRecord> {
-        self.find_box_where(machine, Access::can_reach).await
-    }
-
-    async fn find_box_where(&mut self, machine: &str, allowed: fn(Access) -> bool) -> laravel::Result<BoxRecord> {
         let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
             .await?
             .or_abort(404)?;
-        if !allowed(self.access(record.user_id, &record.target()?.repository).await?) {
+        if !self.sees(record.user_id, &record.target()?.repository).await? {
             return Err(laravel::abort(404));
         }
 

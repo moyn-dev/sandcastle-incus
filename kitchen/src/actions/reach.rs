@@ -1,18 +1,18 @@
 //! Whether a person reaches a Box, which is a shell on it. One rule, [`lost`], for the door of
-//! every way onto a Box in a browser (the terminal page, its socket, the pairing routes) and for
-//! the open terminal that asks again later, when the request and its session are gone (#324).
+//! every way onto a Box (the terminal page, its socket, the pairing routes in the browser and of
+//! `sc`) and for the open terminal that asks again later, when the request and its session are
+//! gone (#324).
 //!
-//! The rule asks two things: the membership of the organization (`actions::membership`, with
-//! that module's bound), so the launcher is asked about too, and `boxes::decide` with
-//! `Access::can_reach()`. A person found to be no member is cut off, as `membership::standing`
-//! does for `sc`.
+//! The rule asks two things. The membership of the organization, so the launcher is asked about
+//! too: `membership::standing_with` owns what a no, an uncertain no and no answer mean, and this
+//! module adds nothing to it. Then `boxes::decide` with `Access::can_reach()`.
 
 use laravel::auth::social::Token;
 use laravel::prelude::*;
 
 use crate::actions::boxes;
 use crate::actions::github::{self, GitHubSource};
-use crate::actions::membership::{self, Membership, Unasked};
+use crate::actions::membership::{self, Asked, Standing};
 use crate::models::{BoxRecord, User};
 
 /// One answer to "does this person still reach this Box".
@@ -20,15 +20,19 @@ use crate::models::{BoxRecord, User};
 pub enum Reach {
     Yes,
     No(Lost),
-    /// GitHub could not be asked, or the person's token is of no use any more. Neither a yes nor
-    /// a no.
+    /// GitHub could not be asked about the repository, or the person's token is of no use any
+    /// more. Neither a yes nor a no, and nothing stored says how old the last yes is: the open
+    /// terminal counts from its own.
     Unknown,
+    /// The membership could not be confirmed inside its ceiling (`membership::held`). The door
+    /// refuses the person now, so the open terminal ends now.
+    Unconfirmed,
 }
 
 /// What a person lost who reaches a Box no more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lost {
-    /// They are no active member of the organization: the launcher too.
+    /// GitHub says they are no active member of the organization: the launcher too.
     Membership,
     /// They are not the launcher and cannot write to the Box's repository.
     Access,
@@ -66,37 +70,22 @@ impl TokenFrom<'_> {
     }
 }
 
-/// What the person lost, if they do not reach the Box now. The token is read only when GitHub
-/// must be asked with the person's own: about someone who is not the launcher, and about the
-/// membership in a Kitchen whose GitHub App cannot read the members.
-///
-/// A person who is no member is cut off here (`membership::cut_off`): their sessions and CLI
-/// tokens end, so no reload brings them back in. An error means GitHub could not be asked, and
-/// is never an allow.
-pub async fn lost(user: &User, record: &BoxRecord, token: TokenFrom<'_>) -> laravel::Result<Option<Lost>> {
-    match membership::of(user).await? {
-        Membership::Member => {}
-        Membership::NotMember { answer } => return left(user, &answer).await,
-        Membership::Unknown {
-            why: Unasked::GitHubFailed,
-            ..
-        } => {
-            return Err(laravel::abort_with(
-                503,
-                "GitHub could not be asked whether you are still a member of the organization. Try again in a minute.",
-            ));
-        }
-        // The Kitchen has nothing of its own to ask with, so the person's token asks, as at
-        // sign-in.
-        Membership::Unknown {
-            why: Unasked::NoCredential,
-            ..
-        } => {
-            if let Some(answer) = membership::refusal(&user.login, &token.token(user).await?).await? {
-                return left(user, &answer).await;
-            }
-            membership::confirmed(user).await;
-        }
+/// One answer of the rule.
+enum Answer {
+    Reaches,
+    Lost(Lost),
+    /// The membership could not be confirmed inside its ceiling: the refusal for the person.
+    Unconfirmed(laravel::Error),
+}
+
+/// The token is read only when GitHub must be asked with the person's own: about someone who is
+/// not the launcher, and about the membership in a Kitchen whose GitHub App cannot read the
+/// members. An error is the token's or the repository question's, and is never an allow.
+async fn ask(user: &User, record: &BoxRecord, token: TokenFrom<'_>) -> laravel::Result<Answer> {
+    match membership::standing_with(user, token.token(user)).await? {
+        Asked::Settled(Standing::Served) => {}
+        Asked::Settled(Standing::Left) | Asked::Doubted => return Ok(Answer::Lost(Lost::Membership)),
+        Asked::Settled(Standing::Refused(refusal)) => return Ok(Answer::Unconfirmed(refusal)),
     }
 
     let repository = record.repository()?;
@@ -105,24 +94,25 @@ pub async fn lost(user: &User, record: &BoxRecord, token: TokenFrom<'_>) -> lara
     })
     .await?;
 
-    Ok((!access.can_reach()).then_some(Lost::Access))
+    Ok(if access.can_reach() {
+        Answer::Reaches
+    } else {
+        Answer::Lost(Lost::Access)
+    })
 }
 
-async fn left(user: &User, answer: &str) -> laravel::Result<Option<Lost>> {
-    let ended = membership::cut_off(user).await?;
-    tracing::info!(
-        login = %user.login,
-        answer,
-        tokens = ended.tokens,
-        sessions = ended.sessions,
-        "a person who is no member of the organization was cut off on the way onto a Box"
-    );
-
-    Ok(Some(Lost::Membership))
+/// What the person lost, if they do not reach the Box now, for a door. A membership that could
+/// not be confirmed inside its ceiling is the error `membership` words, which `sc` gets too.
+pub async fn lost(user: &User, record: &BoxRecord, token: TokenFrom<'_>) -> laravel::Result<Option<Lost>> {
+    match ask(user, record, token).await? {
+        Answer::Reaches => Ok(None),
+        Answer::Lost(lost) => Ok(Some(lost)),
+        Answer::Unconfirmed(refusal) => Err(refusal),
+    }
 }
 
-/// The record of a Box the person reaches, for a page in the browser. Any other Box is no Box: a
-/// `404`.
+/// The record of a Box the person reaches, for a page in the browser and for `sc`. Any other Box
+/// is no Box: a `404`.
 pub async fn find_box(source: GitHubSource<'_>, user: &User, machine: &str) -> laravel::Result<BoxRecord> {
     let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
         .await?
@@ -140,15 +130,19 @@ pub async fn still(user_id: u64, record: &BoxRecord, kept: &Token) -> Reach {
     let asked = async {
         // Read again: the membership answers are kept on the person.
         let Some(user) = User::find(user_id).await? else {
-            return Ok(Some(Lost::Access));
+            return Ok(Answer::Lost(Lost::Access));
         };
 
-        lost(&user, record, TokenFrom::NewestOr(kept)).await
+        ask(&user, record, TokenFrom::NewestOr(kept)).await
     };
 
     match asked.await {
-        Ok(None) => Reach::Yes,
-        Ok(Some(lost)) => Reach::No(lost),
+        Ok(Answer::Reaches) => Reach::Yes,
+        Ok(Answer::Lost(lost)) => Reach::No(lost),
+        Ok(Answer::Unconfirmed(refusal)) => {
+            tracing::warn!(machine = %record.machine, %refusal, "an open terminal ends: the membership is not confirmed");
+            Reach::Unconfirmed
+        }
         Err(error) => {
             tracing::warn!(
                 machine = %record.machine,
