@@ -132,6 +132,7 @@ secrets_reserved() {
   done <<'EOF'
 [secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n|GH_TOKEN is the Kitchen's own
 [setup]\nrun = "x"\n|[setup] run is gone
+[secrets]\nAPI_KEY = {\n  description = "x",\n  required = false,\n}\n|TOML 1.0 is required: line 2 has a line break inside an inline table
 EOF
   rc_of boxes
   hasnt "$out" e2e-admin-kitchen-7 "Boxes"
@@ -284,7 +285,7 @@ step targets-f "a pull request and a repository launch a Box each (simulated: to
 step secrets-1 "the secrets page; admins only" secrets_page
 step secrets-3 "a required secret without a value stops the launch before Sandcastle" secrets_required
 step secrets-4 "a value reaches the Box, and no page, log or journal" secrets_set
-step secrets-6 "reserved names and [setup] run are refused" secrets_reserved
+step secrets-6 "reserved names, [setup] run and TOML 1.1 are refused" secrets_reserved
 step secrets-7 "removing a value" secrets_remove
 step terminal-a "the terminal page; 404 for a stranger, sign-in for nobody" terminal_page
 step terminal-b "a shell on the Box over the WebSocket, with resize" terminal_shell
