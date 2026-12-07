@@ -1018,6 +1018,15 @@ func TestAnUnreadableKitchenRecordDoesNotHideTheRestOfTheFleet(t *testing.T) {
 			t.Fatalf("row %q is missing: %v", want, rows)
 		}
 	}
+	// The Kitchen that cannot be found is a row of its own, which names the
+	// tenant's infra project and says why, so that nobody takes it for updated.
+	last := components[len(components)-1]
+	if last.Kind != meta.KindKitchen || last.Project != "tc2-beta" || last.Tenant != "beta" || last.Instance != "" || !strings.Contains(last.Error, "not readable") {
+		t.Fatalf("the unreadable Kitchen has no row: %+v", last)
+	}
+	if len(components) != 4 {
+		t.Fatalf("components = %+v", components)
+	}
 }
 
 // `sc login`, `sc-adm tenant create` on an existing tenant and the broker's

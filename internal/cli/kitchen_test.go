@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -609,5 +611,50 @@ func TestKitchenDeployTakesAGitHubAddressAndExtraSettings(t *testing.T) {
 	if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: refused},
 		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish", "--github-url", "github.example.com")...); err == nil || len(refused.deploys) != 0 {
 		t.Errorf("a GitHub address without a scheme: err = %v, deploys = %d", err, len(refused.deploys))
+	}
+}
+
+// An unreadable Kitchen record in one install: that install's update reports
+// the Kitchen as failed and still updates everything else, and the neighbour
+// install on the same Incus remote does not see the row at all.
+func TestUpdateReportsAnUnreadableKitchenAndUpdatesTheRest(t *testing.T) {
+	broken := incusx.ComponentVersion{Kind: meta.KindKitchen, Project: "tc2-beta", Tenant: "beta", Error: "the Kitchen record is not readable"}
+	components := append(kitchenFleet(), broken)
+
+	neighbour, err := selectUpdateTargets(filterInstallComponents(components, "sc2", ""), nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if failed := applyComponentUpdates(&out, neighbour, "v0.31.0", func(incusx.ComponentVersion) error { return nil }); failed != 0 || strings.Contains(out.String(), "tc2-") {
+		t.Fatalf("a bad record of install tc2 must not touch install sc2: failed = %d\n%s", failed, out.String())
+	}
+
+	targets, err := selectUpdateTargets(filterInstallComponents(components, "tc2", ""), nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	var updated []string
+	failed := applyComponentUpdates(&out, targets, "v0.31.0", func(target incusx.ComponentVersion) error {
+		updated = append(updated, target.Project+"/"+target.Instance)
+		return nil
+	})
+	if failed != 1 {
+		t.Fatalf("failed = %d, want the Kitchen alone\n%s", failed, out.String())
+	}
+	if len(updated) != len(targets)-1 || slices.Contains(updated, "tc2-beta/") {
+		t.Fatalf("every target but the unreadable Kitchen is updated: %v", updated)
+	}
+	for _, want := range []string{"ok   auth-app tc2-infra/tc2-auth-app → v0.31.0", "ok   broker tc2-broker/tc2-broker → v0.31.0", "ok   kitchen tc2-acme-services/kitchen → v0.31.0", "FAIL kitchen tc2-beta: the Kitchen record is not readable"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+
+	var table bytes.Buffer
+	renderFleetTable(commandConfig{stdout: &table, stderr: io.Discard}, filterInstallComponents(components, "tc2", ""), "v0.31.0", nil)
+	if !strings.Contains(table.String(), "not updatable: the Kitchen record is not readable") {
+		t.Fatalf("--check must show the Kitchen as not updatable:\n%s", table.String())
 	}
 }
