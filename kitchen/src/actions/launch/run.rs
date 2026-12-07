@@ -416,8 +416,16 @@ async fn repository_secrets(
     if missing.is_empty() {
         return Ok(found.values.into_iter().map(|(_, value)| value).collect());
     }
+    // Rows from before the Kitchen stored GitHub's repository id are under the name and nobody's
+    // (#338). The launcher learns that one exists, not its value and not who set it.
+    let waiting = repository_secrets::waiting_under(for_box.repository.repository()).await?;
+    let waits = if missing.iter().any(|name| waiting.iter().any(|waiting| waiting == name)) {
+        " A value from before the Kitchen's update is kept under this repository's name and waits for an operator of the Kitchen to place it."
+    } else {
+        ""
+    };
     stop(format!(
-        "{repository} needs the secret{} {}, which has no value. An admin of the repository sets it at {}. Nothing was created or changed.",
+        "{repository} needs the secret{} {}, which has no value.{waits} An admin of the repository sets it at {}. Nothing was created or changed.",
         if missing.len() == 1 { "" } else { "s" },
         missing.join(", "),
         repository_secrets::page_url(repository),

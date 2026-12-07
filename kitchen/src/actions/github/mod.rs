@@ -101,7 +101,8 @@ impl fmt::Display for Repository {
 
 /// A repository as GitHub answers about it now: its id, and the owner and name it has today. The
 /// id stays when the repository is renamed or moved, and a new repository under an old name gets
-/// another one. Only [`resolve`] makes one, so every one comes from a GitHub answer.
+/// another one. Only [`resolve`] and [`resolve_for_app`] make one, so every one comes from a
+/// GitHub answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedRepository {
     id: u64,
@@ -249,26 +250,61 @@ pub async fn resolve(
         Source::Live(api) => api,
     };
 
-    #[derive(Deserialize)]
-    struct Repo {
-        id: u64,
-        full_name: String,
-        created_at: Timestamp,
-        permissions: Option<Permissions>,
-    }
-
     let response = get(&api, token, &format!("/repos/{repository}")).await?;
     if hidden(&response)? {
         return Ok(None);
     }
     let repo: Repo = response.json()?;
-    let resolved = ResolvedRepository {
-        id: repo.id,
-        repository: repo.full_name.parse()?,
-        created_at: repo.created_at,
-    };
+    let resolved = repo.resolved()?;
 
     Ok(Some((resolved, Permissions::access(repo.permissions))))
+}
+
+/// GitHub's answer to `GET /repos/{owner}/{repo}`. GitHub follows a name the repository had
+/// before to the repository, so `full_name` may be another name than the one asked for.
+#[derive(Deserialize)]
+struct Repo {
+    id: u64,
+    full_name: String,
+    created_at: Timestamp,
+    permissions: Option<Permissions>,
+}
+
+impl Repo {
+    fn resolved(&self) -> laravel::Result<ResolvedRepository> {
+        Ok(ResolvedRepository {
+            id: self.id,
+            repository: self.full_name.parse()?,
+            created_at: self.created_at,
+        })
+    }
+}
+
+/// Which repository has this name now, asked with a token of the Kitchen's own App, for work
+/// that has no person behind it (`github_app::RepositoryReader`). `None` when GitHub answers
+/// `404` or `410`: the token sees no repository of that name. Every other refusal is an error,
+/// because it says nothing about the name.
+pub(crate) async fn resolve_for_app(
+    installation_token: &str,
+    repository: &Repository,
+) -> laravel::Result<Option<ResolvedRepository>> {
+    let response = client::get(format!("{}/repos/{repository}", api_url()))
+        .token(installation_token)
+        .accept("application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .user_agent(&laravel::config().app.name)
+        .await?;
+    if matches!(response.status().as_u16(), 404 | 410) {
+        return Ok(None);
+    }
+    if hidden(&response)? {
+        return Err(laravel::Error::msg(format!(
+            "GitHub answered HTTP {} to the Kitchen's App",
+            response.status().as_u16()
+        )));
+    }
+
+    Ok(Some(response.json::<Repo>()?.resolved()?))
 }
 
 pub async fn can_read(token: &Token, repository: &Repository) -> laravel::Result<bool> {

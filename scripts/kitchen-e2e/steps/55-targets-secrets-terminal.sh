@@ -166,14 +166,24 @@ as_numbered() {
   browser "signin jar-admin e2e-admin -d admin=$GITHUB_ORG/$1 -d ids=$GITHUB_ORG/$1=$2 -d issues=$GITHUB_ORG/$1#7 --data-urlencode kitchen_setup=$(printf '%q' "$SECRET_ASKS")"
 }
 
-# A value from before the id that is older than the repository of its name is on no page (#325). An operator
-# lists and removes such rows on the Kitchen's Machine. The e2e cannot write a row from before the id, so it reads
-# the commands on an install that has none; the Kitchen's suite has the rest.
+# A value from before the id has no repository and is on no page until an operator places it (#338, #325). An
+# operator lists, places and removes such rows on the Kitchen's Machine. The e2e cannot write a row from before
+# the id, so it reads the commands on an install that has none; the Kitchen's suite has the rest.
 secrets_leftovers() {
   rc_of kitchen_command secrets:leftovers
   same "$rc" 0 "kitchen secrets:leftovers"
+  has "$out" "No repository secret is left over from before the Kitchen stored GitHub's repository id." "kitchen secrets:leftovers"
   hasnt "$out" API_KEY "the leftovers"
+  rc_of kitchen_command "secrets:place-leftovers $GITHUB_ORG/kitchen --id 1"
+  differs "$rc" 0 "the exit of kitchen secrets:place-leftovers without --yes"
+  has "$out" "without --yes" "kitchen secrets:place-leftovers without --yes"
+  rc_of kitchen_command "secrets:place-leftovers $GITHUB_ORG/kitchen --id 1 --yes"
+  same "$rc" 0 "kitchen secrets:place-leftovers with nothing to place"
+  has "$out" "No secret is left over under $GITHUB_ORG/kitchen." "kitchen secrets:place-leftovers"
   rc_of kitchen_command "secrets:remove-leftovers $GITHUB_ORG/kitchen"
+  differs "$rc" 0 "the exit of kitchen secrets:remove-leftovers without --yes"
+  has "$out" "without --yes" "kitchen secrets:remove-leftovers without --yes"
+  rc_of kitchen_command "secrets:remove-leftovers $GITHUB_ORG/kitchen --yes"
   has "$out" "Removed 0 leftover secrets under $GITHUB_ORG/kitchen." "kitchen secrets:remove-leftovers"
   as admin admin >/dev/null
   rc_of browser "page jar-admin /$GITHUB_ORG/kitchen/secrets | jq -r '.props.asked[] | select(.name == \"API_KEY\") | .value.set_by'"

@@ -9,6 +9,8 @@ interface Props {
     file: KitchenSetupFile;
     asked: AskedSecret[];
     others: OtherSecret[];
+    /** Values from before the Kitchen stored GitHub's repository id are kept under this name, with no repository. */
+    waiting: boolean;
 }
 
 function SetValue({ path, name, value }: { path: string; name: string; value: SecretValue | null }) {
@@ -55,7 +57,7 @@ function SetBy({ value }: { value: SecretValue | null }) {
     );
 }
 
-export default function Index({ repository, file, asked, others }: Props) {
+export default function Index({ repository, file, asked, others, waiting }: Props) {
     return (
         <AppLayout>
             <h1>Secrets of {repository.label}</h1>
@@ -69,6 +71,13 @@ export default function Index({ repository, file, asked, others }: Props) {
                 file, and whoever can write to the repository can open a terminal on any of its Boxes. A person who can
                 only read the repository can launch a Box, and that Box gets none of these values.
             </p>
+            {waiting && (
+                <p role="status">
+                    Values from before the Kitchen&rsquo;s update are kept under this repository&rsquo;s name and wait
+                    for an operator of the Kitchen to place them, so they are not shown here and no Box gets them. Ask
+                    the operator, or set the values again.
+                </p>
+            )}
             {file.state === 'none' && (
                 <p className="text-muted">
                     The default branch has no <code>kitchen-setup.toml</code>, so the repository asks for no secrets.

@@ -226,6 +226,11 @@ type KitchenDeployResult struct {
 	// at deploy and has no GitHub App of its own. Such a Kitchen signs people
 	// in and launches no Box: a Box gets its GitHub token from the App.
 	GitHubAppMissing bool `json:"githubAppMissing,omitempty"`
+	// RepositorySecrets is what `kitchen secrets:leftovers` printed in this
+	// run: the repository secrets from before the Kitchen stored GitHub's
+	// repository id, which no repository has until an operator places them,
+	// line by line. It is empty when there are none.
+	RepositorySecrets []string `json:"repositorySecrets,omitempty"`
 }
 
 // kitchenPlan is everything a deploy derives before it touches the Machine.
@@ -609,12 +614,71 @@ func shellRetrying(command string, tries, pause int) string {
 }
 
 func kitchenCommandScript(command string) string {
+	return kitchenCommandScriptWith(command, "")
+}
+
+// kitchenCommandScriptWith runs a Kitchen command as the service user with
+// the unit's environment. unitOptions are more systemd-run options.
+func kitchenCommandScriptWith(command, unitOptions string) string {
+	if unitOptions != "" {
+		unitOptions = " " + unitOptions
+	}
 	return "systemctl daemon-reload && systemd-run --quiet --wait --collect --pipe" +
 		" -p User=" + KitchenUser + " -p Group=" + KitchenUser +
 		" -p WorkingDirectory=" + KitchenWorkDir +
 		" -p EnvironmentFile=" + KitchenEnvPath +
-		" -p EnvironmentFile=" + KitchenAppKeyPath +
+		" -p EnvironmentFile=" + KitchenAppKeyPath + unitOptions +
 		" " + KitchenBinaryPath + " " + command
+}
+
+// kitchenSecretLeftoversCommand lists the repository secrets from before the
+// Kitchen stored GitHub's repository id, with what GitHub says about each
+// name now and the command that places them (#338). It changes nothing: which
+// repository a value was set for is an operator's to say, because GitHub's
+// answer for a name cannot tell the repository that left it from an older one
+// that was renamed into it. Every deploy and every update prints the listing.
+const kitchenSecretLeftoversCommand = "secrets:leftovers"
+
+// kitchenSecretLeftoversIdle is what the command prints when there are none.
+const kitchenSecretLeftoversIdle = "No repository secret is left over from before the Kitchen stored GitHub's repository id."
+
+// kitchenSecretLeftoversLog is where the listing's stderr goes on the
+// Kitchen's Machine, for the run that did not finish.
+const kitchenSecretLeftoversLog = "/var/log/kitchen-secrets-leftovers.log"
+
+// kitchenSecretLeftoversSeconds bounds the listing. It asks GitHub once per
+// owner and once per name, and the Kitchen's HTTP client gives up on a
+// request after 30 seconds.
+const kitchenSecretLeftoversSeconds = 120
+
+// kitchenSecretLeftoversScript runs the listing with a time limit. The unit
+// inherits the shell's stderr, so the Kitchen's log lines land in the log file
+// and not in the deploy's output.
+func kitchenSecretLeftoversScript() string {
+	return kitchenCommandScriptWith(kitchenSecretLeftoversCommand, fmt.Sprintf("-p RuntimeMaxSec=%d", kitchenSecretLeftoversSeconds)) +
+		" 2>" + kitchenSecretLeftoversLog
+}
+
+// kitchenSecretLeftovers runs the listing and returns what it printed, line
+// by line, and nothing when no secret is left over. It never fails a deploy:
+// the command asks GitHub, and a deploy must not depend on GitHub answering.
+func (c TenantCreator) kitchenSecretLeftovers(server applianceExecServer, instance string) []string {
+	c.log("list the repository secrets from before GitHub's repository id")
+	printed, err := execSidecarCapture(server, instance, kitchenSecretLeftoversScript())
+	if err != nil {
+		c.log("  " + err.Error())
+		return []string{fmt.Sprintf(
+			"the Kitchen did not finish `kitchen %s` within %d seconds or failed; its log is %s on the Kitchen's Machine. Run the command there to see which secrets wait.",
+			kitchenSecretLeftoversCommand, kitchenSecretLeftoversSeconds, kitchenSecretLeftoversLog)}
+	}
+	var said []string
+	for _, line := range strings.Split(printed, "\n") {
+		if line = strings.TrimRight(line, " \t\r"); line != "" && line != kitchenSecretLeftoversIdle {
+			c.log("  " + line)
+			said = append(said, line)
+		}
+	}
+	return said
 }
 
 // kitchenSetupLinkCommand makes the Kitchen print a one-time link that sets
@@ -989,6 +1053,7 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	if err := execSidecar(psrv, plan.Machine, kitchenMigrateScript()); err != nil {
 		return result, fmt.Errorf("kitchen migrate --force: %w", err)
 	}
+	result.RepositorySecrets = c.kitchenSecretLeftovers(psrv, plan.Machine)
 	if restart {
 		c.log("restart " + KitchenWebUnit + ", " + KitchenQueueUnit + " and " + KitchenSchedulerTimerUnit)
 		if err := execSidecar(psrv, plan.Machine, kitchenRestartScript()); err != nil {
@@ -1119,15 +1184,16 @@ func (c TenantCreator) ensureKitchenSSHKey(psrv applianceExecServer, plan kitche
 
 // UpdateKitchen is the Kitchen's part of `sc-adm update`: replace both
 // binaries, migrate, restart the web server and the queue worker, stamp the
-// version. The scheduler's next run picks the new binary up by itself.
-func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenBinaries) error {
+// version. The scheduler's next run picks the new binary up by itself. It
+// returns what `kitchen secrets:leftovers` printed, for the operator to read.
+func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenBinaries) ([]string, error) {
 	server, err := c.resolveV2Server()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	psrv := server.UseProject(project)
 	if _, _, err := psrv.GetInstance(instance); err != nil {
-		return fmt.Errorf("kitchen %s/%s: %w", project, instance, err)
+		return nil, fmt.Errorf("kitchen %s/%s: %w", project, instance, err)
 	}
 	c.log("push the Kitchen and sc into " + project + "/" + instance)
 	for _, f := range []applianceFile{
@@ -1135,20 +1201,21 @@ func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenB
 		{KitchenSandcastlePath, binaries.SC, 0o755},
 	} {
 		if err := writeApplianceFile(psrv, instance, f); err != nil {
-			return fmt.Errorf("push %s into %s/%s: %w", f.path, project, instance, err)
+			return nil, fmt.Errorf("push %s into %s/%s: %w", f.path, project, instance, err)
 		}
 	}
 	c.log("migrate the Kitchen's database")
 	if err := execSidecar(psrv, instance, kitchenMigrateScript()); err != nil {
-		return fmt.Errorf("kitchen migrate --force in %s/%s: %w", project, instance, err)
+		return nil, fmt.Errorf("kitchen migrate --force in %s/%s: %w", project, instance, err)
 	}
+	leftovers := c.kitchenSecretLeftovers(psrv, instance)
 	for _, unit := range []string{KitchenWebUnit, KitchenQueueUnit} {
 		c.log("restart " + unit + " in " + instance)
 		if err := execSidecar(psrv, instance, restartUnitScript(unit)); err != nil {
-			return fmt.Errorf("restart %s in %s/%s: %w", unit, project, instance, err)
+			return leftovers, fmt.Errorf("restart %s in %s/%s: %w", unit, project, instance, err)
 		}
 	}
-	return stampBinaryVersion(psrv, instance, binaries.Version)
+	return leftovers, stampBinaryVersion(psrv, instance, binaries.Version)
 }
 
 // KitchenStatus is what `sc-adm kitchen status` reports about one Kitchen.

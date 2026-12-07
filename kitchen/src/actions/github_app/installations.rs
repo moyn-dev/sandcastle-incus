@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::jwt;
-use crate::actions::github::{self, Repository};
+use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::config::github::GitHub;
 use crate::models::{GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection, TargetState};
 
@@ -28,6 +28,9 @@ const READ_ONLY: &[(&str, &str)] = &[
     ("metadata", "read"),
     ("pull_requests", "read"),
 ];
+
+/// What the token that asks which repository has a name may do, and nothing else.
+const METADATA: &[(&str, &str)] = &[("metadata", "read")];
 
 /// What the token that asks about a member of the organization may do, and nothing else.
 const MEMBERS: &[(&str, &str)] = &[("members", "read")];
@@ -265,6 +268,8 @@ pub(super) struct Minted {
     pub permissions: Permissions,
     /// The repositories GitHub says the token is for, when it is for chosen ones.
     pub repositories: Vec<MintedRepository>,
+    /// GitHub's `repository_selection` of the installation, as this mint answered it.
+    pub repository_selection: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -300,6 +305,8 @@ pub(super) async fn mint(
         permissions: BTreeMap<String, String>,
         #[serde(default)]
         repositories: Option<Vec<MintedRepository>>,
+        #[serde(default)]
+        repository_selection: Option<String>,
     }
 
     let mut body = json!({ "permissions": permissions.iter().copied().collect::<BTreeMap<_, _>>() });
@@ -339,6 +346,7 @@ pub(super) async fn mint(
         expires_at: answer.expires_at,
         permissions: Permissions(answer.permissions),
         repositories: answer.repositories.unwrap_or_default(),
+        repository_selection: answer.repository_selection,
     }))
 }
 
@@ -409,6 +417,64 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
     }
 
     Ok(Ok(minted.token))
+}
+
+/// The App as it is installed on an account, for asking which repository has a name now when no
+/// person is there to ask with their token (`kitchen secrets:leftovers`).
+pub struct RepositoryReader {
+    token: InstallationToken,
+    sees_all: bool,
+}
+
+/// What GitHub tells the App about a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    /// The repository that has the name now, or had it last: GitHub follows a rename.
+    Repository(ResolvedRepository),
+    /// The installation reaches all of the account's repositories and none has the name.
+    Nothing,
+    /// The installation is on selected repositories and sees none of that name. There may be one
+    /// it was not given.
+    Unseen,
+}
+
+/// `None` when the Kitchen has no App, or the App has no installation on the account that is not
+/// suspended, or GitHub gives that installation no token. The records are checked against GitHub
+/// once when they show no installation, as for [`installation_token`].
+pub async fn repository_reader(account: &str) -> laravel::Result<Option<RepositoryReader>> {
+    let Some(app) = super::stored().await? else {
+        return Ok(None);
+    };
+    let on_account = |installations: Vec<GitHubInstallation>| {
+        installations
+            .into_iter()
+            .find(|installation| !installation.suspended && installation.account.eq_ignore_ascii_case(account))
+    };
+    let installation = match on_account(GitHubInstallation::all().await?) {
+        Some(installation) => Some(installation),
+        None => on_account(sync(&app).await?),
+    };
+    let Some(installation) = installation else {
+        return Ok(None);
+    };
+    let minted = mint(&app, installation.installation_id, Reach::All, METADATA).await?;
+
+    // The Kitchen's own record of the selection is kept by webhooks, and one may have been missed.
+    // Only GitHub's word in this answer makes a `404` mean that the name has no repository.
+    Ok(minted.map(|minted| RepositoryReader {
+        sees_all: minted.repository_selection.as_deref() == Some("all"),
+        token: minted.token,
+    }))
+}
+
+impl RepositoryReader {
+    pub async fn named(&self, repository: &Repository) -> laravel::Result<Named> {
+        Ok(match github::resolve_for_app(self.token.secret(), repository).await? {
+            Some(resolved) => Named::Repository(resolved),
+            None if self.sees_all => Named::Nothing,
+            None => Named::Unseen,
+        })
+    }
 }
 
 /// The App as it is installed on an organization with leave to read its members: what the

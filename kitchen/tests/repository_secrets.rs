@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use app::actions::launch::{BoxName, LaunchTarget};
 use app::jobs::LaunchBox;
-use app::models::{BoxRecord, Job, JobKind, JobLine, JobState, RepositorySecret, User};
+use app::models::{BoxRecord, Job, JobKind, JobLine, JobState, RepositorySecret, RepositorySelection, User};
 use laravel::auth::social::Token;
 use laravel::crypt;
 use laravel::http::client;
@@ -672,102 +672,113 @@ async fn owners() -> laravel::Result<Vec<(String, Option<u64>, String)>> {
         .collect())
 }
 
-/// A row from before has no id. The repository that has its name takes it at first use, and no
-/// other repository can take it after that.
+/// #338: repository A set values before the Kitchen stored ids and was renamed away, and an older
+/// repository B was renamed into its name. B existed when the values were set, so its age does not
+/// tell it from A. No request gives a row an id: B's page shows none of A's values, B's Launch
+/// gets none, and both say that a value waits, without the value and without who set it.
 #[laravel::test(app = simulated_app)]
-async fn a_row_without_an_id_goes_to_the_first_repository_of_its_name_and_to_no_second(
+async fn an_older_repository_renamed_into_a_vacated_name_gets_no_row_from_before_the_id(
     app: Application,
 ) -> laravel::Result<()> {
     let processes = process::fake().prevent_stray_processes();
-    let admin = User::find_or_fail(row_without_an_id("kitchen", "API_KEY", VALUE).await?.set_by).await?;
-    row_without_an_id("elsewhere", "API_KEY", "another-repositorys-value").await?;
-    let mine = || ("API_KEY".to_owned(), Some(41), "kitchen".to_owned());
-    let untouched = || ("API_KEY".to_owned(), None, "elsewhere".to_owned());
+    let row = row_without_an_id("kitchen", "API_KEY", VALUE).await?;
+    let set_by = User::find_or_fail(row.set_by).await?.login;
+    row_without_an_id("kitchen", "LEFT_OVER", "a-value-nobody-asks-for").await?;
+    let untouched = || {
+        [
+            ("API_KEY".to_owned(), None, "kitchen".to_owned()),
+            ("LEFT_OVER".to_owned(), None, "kitchen".to_owned()),
+        ]
+    };
 
-    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/kitchen", 41).await;
-    for _ in 0..2 {
-        app.get(PAGE)
-            .with_cookies_from(&alice)
-            .await
-            .assert_ok()
-            .assert_inertia()
-            .equals("asked.0.name", "API_KEY")
-            .equals("asked.0.value.set_by", admin.login.as_str())
-            .etc();
-        assert_eq!(owners().await?, [mine(), untouched()]);
-    }
-
-    let carol = sign_in_to(&app, "carol", "admin", "moyn-dev/kitchen", 42).await;
+    let bob = sign_in_to_one_created(&app, "bob", "moyn-dev/kitchen", 42, "2019-01-01T00:00:00Z").await;
     app.get(PAGE)
-        .with_cookies_from(&carol)
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_dont_see(VALUE)
+        .assert_dont_see(&set_by)
+        .assert_inertia()
+        .equals("asked.0.name", "API_KEY")
+        .equals("asked.0.value", Value::Null)
+        .equals("others", json!([]))
+        .equals("waiting", true)
+        .etc();
+    assert_eq!(owners().await?, untouched());
+
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+    processes.assert_nothing_ran();
+    let job = the_job().await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(
+        failure.starts_with(
+            "moyn-dev/kitchen needs the secret API_KEY, which has no value. A value from before the Kitchen's \
+             update is kept under this repository's name and waits for an operator of the Kitchen to place it. An \
+             admin of the repository sets it at "
+        ),
+        "{failure}"
+    );
+    assert!(!failure.contains(VALUE) && !failure.contains(&set_by), "{failure}");
+    assert_eq!(owners().await?, untouched());
+
+    Ok(())
+}
+
+/// A repository reads nothing about a waiting value that is none of its concern: its page when
+/// the rows are under another name, and its Launch when the row under its name is of another
+/// secret than the one that has no value.
+#[laravel::test(app = simulated_app)]
+async fn nothing_says_that_a_value_waits_when_none_does(app: Application) -> laravel::Result<()> {
+    let processes = process::fake().prevent_stray_processes();
+    row_without_an_id("galley", "API_KEY", VALUE).await?;
+
+    let bob = sign_in(&app, "bob", "admin", ASKS).await;
+    app.get(PAGE)
+        .with_cookies_from(&bob)
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("asked.0.value", Value::Null)
-        .equals("others", json!([]))
+        .equals("waiting", false)
         .etc();
-    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&carol).await;
-    processes.assert_nothing_ran();
-    assert_eq!(the_job().await?.state, JobState::Failed);
-    assert_eq!(owners().await?, [mine(), untouched()]);
 
-    Ok(())
-}
-
-/// A Launch is a first use too, and a renamed repository's rows are found by the id from then on.
-#[laravel::test(app = simulated_app)]
-async fn a_launch_adopts_a_row_without_an_id_and_a_rename_keeps_it(app: Application) -> laravel::Result<()> {
-    let machines = Machines::default();
-    let processes = sc(&machines);
-    row_without_an_id("kitchen", "API_KEY", VALUE).await?;
-
-    let bob = sign_in_to(&app, "bob", "write", "moyn-dev/kitchen", 41).await;
+    row_without_an_id("kitchen", "ANOTHER_SECRET", "a-value-nobody-asks-for").await?;
     app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
-
-    let job = the_job().await?;
-    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
-    assert!(box_stdin(&processes).contains(&format!("API_KEY={VALUE}\n")));
-    assert_eq!(
-        owners().await?,
-        [("API_KEY".to_owned(), Some(41), "kitchen".to_owned())]
+    processes.assert_nothing_ran();
+    let failure = the_job().await?.failure.unwrap_or_default();
+    assert!(
+        failure.starts_with(
+            "moyn-dev/kitchen needs the secret API_KEY, which has no value. An admin of the repository sets it at "
+        ),
+        "{failure}"
     );
-
-    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/galley", 41).await;
-    app.get("/moyn-dev/galley/secrets")
-        .with_cookies_from(&alice)
-        .await
-        .assert_ok();
-    assert_eq!(owners().await?, [("API_KEY".to_owned(), Some(41), "galley".to_owned())]);
 
     Ok(())
 }
 
-/// A repository that was renamed before the Kitchen stored ids set a value under its new name,
-/// and is then given its old name back, where an older row without an id waits.
-#[laravel::test(app = simulated_app)]
-async fn a_row_without_an_id_does_not_outlive_the_value_its_repository_set_since(
-    app: Application,
-) -> laravel::Result<()> {
-    row_without_an_id("kitchen", "API_KEY", "the-value-from-before").await?;
-    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/galley", 41).await;
-    app.post("/moyn-dev/galley/secrets")
-        .with_cookies_from(&alice)
-        .form([("name", "API_KEY"), ("value", VALUE)])
-        .await
-        .assert_redirect_to("/moyn-dev/galley/secrets");
+/// The Kitchen's database, for comparing it before and after: every column of every secret.
+async fn every_row() -> laravel::Result<Vec<String>> {
+    let rows = RepositorySecret::query()
+        .order_by(RepositorySecret::id.asc())
+        .get()
+        .await?;
 
-    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/kitchen", 41).await;
-    app.get(PAGE).with_cookies_from(&alice).await.assert_ok();
-
-    let secrets = RepositorySecret::query().get().await?;
-    assert_eq!(secrets.len(), 1);
-    assert_eq!(secrets[0].value.as_str(), VALUE);
-    assert_eq!(
-        owners().await?,
-        [("API_KEY".to_owned(), Some(41), "kitchen".to_owned())]
-    );
-
-    Ok(())
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            format!(
+                "{} {:?} {:?} {}/{} {} {} {}",
+                row.id,
+                row.repository_id,
+                row.newer_repository_id,
+                row.owner,
+                row.repo,
+                row.name,
+                row.value.as_str(),
+                row.set_at
+            )
+        })
+        .collect())
 }
 
 /// A row without an id whose value was set at `set_at`.
@@ -808,12 +819,340 @@ async fn sign_in_to_one_created(
         .await
 }
 
-/// #325: a repository that took a deleted repository's name before the Kitchen stored ids is the
-/// first one GitHub answers for under that name. It did not exist when the value was set, so the
-/// row is not its own, at the first request and at every later one.
-#[laravel::test(app = simulated_app)]
-async fn a_row_set_before_the_repository_was_created_is_not_adopted(app: Application) -> laravel::Result<()> {
+/// What GitHub answers the Kitchen's App about a repository.
+fn a_repository(id: u64, full_name: &str, created_at: &str) -> client::FakeHandler {
+    json!({ "id": id, "full_name": full_name, "created_at": created_at }).into()
+}
+
+/// The token GitHub gives the App's installation to ask about repositories with, and what GitHub
+/// says there of which repositories the installation reaches.
+fn the_apps_token_reaching(repository_selection: Value) -> client::FakeResponse {
+    client::response().status(201).json(json!({
+        "token": BOX_TOKEN,
+        "expires_at": "2099-01-01T00:00:00Z",
+        "permissions": { "metadata": "read" },
+        "repository_selection": repository_selection,
+    }))
+}
+
+fn the_apps_token() -> client::FakeResponse {
+    the_apps_token_reaching(json!("all"))
+}
+
+/// GitHub for the App's questions: it gives the App a token, and has an answer about each of
+/// `names` in moyn-dev. A question about any other name fails.
+fn github_knowing(names: impl IntoIterator<Item = (&'static str, client::FakeHandler)>) -> client::HttpFake {
+    names
+        .into_iter()
+        .fold(
+            client::fake().with(MINT_PATH, the_apps_token()),
+            |github, (name, answer)| github.with(&format!("api.github.com/repos/moyn-dev/{name}"), answer),
+        )
+        .prevent_stray_requests()
+}
+
+const NO_LEFTOVERS: &str = "No repository secret is left over from before the Kitchen stored GitHub's repository id.";
+
+/// #338, the reviewer's probe: repository A set a value on 2026-06-01 under moyn-dev/kitchen and
+/// left the name, and the older repository B, id 99 and created in 2019, has the name when the
+/// Kitchen is updated. GitHub's answer for the name is B, and B existed when the value was set,
+/// so nothing GitHub says tells B from A. Asking GitHub gives the row no id, and B's Launch gets
+/// nothing. The listing shows an operator what GitHub answered and never the value.
+#[laravel::test(app = live_app)]
+async fn asking_github_gives_an_older_repository_that_has_the_name_now_no_row(app: Application) -> laravel::Result<()> {
+    const B: u64 = 99;
+    installed(granted()).await?;
+    let row = row_from("kitchen", "GIT_MOYN_TOKEN", VALUE, "2026-06-01T10:00:00Z").await?;
+    let set_by = User::find_or_fail(row.set_by).await?.login;
+    let before = every_row().await?;
+    let b = json!({
+        "id": B,
+        "full_name": "moyn-dev/kitchen",
+        "created_at": "2019-01-01T00:00:00Z",
+        "permissions": { "pull": true, "push": true },
+    });
+    let _http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", b)
+        .with(MINT_PATH, |request: &client::Request| {
+            let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            if body.get("repository_ids").is_some() {
+                minted_as(BOX_TOKEN, box_write(), B, "moyn-dev/kitchen")
+            } else {
+                the_apps_token()
+            }
+        })
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
+            client::response().body(fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml")),
+        )
+        .prevent_stray_requests();
     let processes = process::fake().prevent_stray_processes();
+
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: candidate\n")
+        .assert_output_contains("  GitHub now: repository 99, moyn-dev/kitchen, created 2019-01-01T00:00:00Z.\n")
+        .assert_output_contains(&format!("  GIT_MOYN_TOKEN, set 2026-06-01T10:00:00Z by {set_by}\n"))
+        .assert_output_contains("GitHub cannot say whether it had the name moyn-dev/kitchen then")
+        .assert_output_contains("kitchen secrets:place-leftovers moyn-dev/kitchen --id 99 --yes")
+        .assert_output_contains("kitchen secrets:remove-leftovers moyn-dev/kitchen --yes")
+        .assert_output_missing(VALUE);
+
+    assert_eq!(every_row().await?, before, "asking GitHub must give the row to nobody");
+    assert!(
+        app::actions::repository_secrets::stored(&kitchen_numbered(B))
+            .await?
+            .is_empty()
+    );
+    let job = launch(&app).await?;
+    assert_eq!(job.state, JobState::Failed);
+    assert!(
+        job.failure.as_deref().is_some_and(
+            |failure| failure.starts_with("moyn-dev/kitchen needs the secret GIT_MOYN_TOKEN, which has no value.")
+        ),
+        "{:?}",
+        job.failure
+    );
+    processes.assert_nothing_ran();
+    assert_eq!(every_row().await?, before);
+
+    Ok(())
+}
+
+/// #338: an operator who knows that the repository is the one the values were set for places
+/// them, naming the id the listing printed. A Launch of that repository then hands the value
+/// over, and a second placing finds nothing to do.
+#[laravel::test(app = live_app)]
+async fn an_operator_places_a_row_with_its_repository_and_a_launch_hands_the_value_over(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = app::testing::repository("moyn-dev/kitchen").id();
+    installed(granted()).await?;
+    row_from("kitchen", "GIT_MOYN_TOKEN", VALUE, "2026-06-01T10:00:00Z").await?;
+    let _http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", the_repository())
+        .with(MINT_PATH, move |request: &client::Request| {
+            let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            if body.get("repository_ids").is_some() {
+                minted_as(BOX_TOKEN, box_write(), id, "moyn-dev/kitchen")
+            } else {
+                the_apps_token()
+            }
+        })
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
+            client::response().body(fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml")),
+        )
+        .prevent_stray_requests();
+    let machines = Machines::default();
+    let processes = sc(&machines);
+    let before = every_row().await?;
+
+    app.command(&format!("secrets:place-leftovers moyn-dev/kitchen --id {id}"))
+        .await
+        .assert_failed()
+        .assert_error_output_contains("refusing to place the leftover secrets under moyn-dev/kitchen without --yes");
+    assert_eq!(every_row().await?, before);
+
+    let place = format!("secrets:place-leftovers moyn-dev/Kitchen --id {id} --yes");
+    app.command(&place)
+        .await
+        .assert_successful()
+        .assert_output_contains(&format!(
+            "moyn-dev/Kitchen: 1 secret is now with moyn-dev/kitchen, GitHub's repository {id}."
+        ))
+        .assert_output_missing(VALUE);
+    assert_eq!(
+        owners().await?,
+        [("GIT_MOYN_TOKEN".to_owned(), Some(id), "kitchen".to_owned())]
+    );
+    let placed = every_row().await?;
+
+    app.command(&place)
+        .await
+        .assert_successful()
+        .assert_output_contains("No secret is left over under moyn-dev/Kitchen.");
+    assert_eq!(every_row().await?, placed);
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_contains(NO_LEFTOVERS);
+
+    let job = launch(&app).await?;
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    assert!(box_stdin(&processes).contains(&format!("GIT_MOYN_TOKEN={VALUE}\n")));
+
+    Ok(())
+}
+
+/// #338: the operator names the id they saw. When GitHub's repository under the name is another
+/// one by the time they place, or GitHub does not say, nothing is placed.
+#[laravel::test(app = live_app)]
+async fn placing_refuses_when_github_does_not_answer_the_id_the_operator_named(
+    app: Application,
+) -> laravel::Result<()> {
+    installed(granted()).await?;
+    row_from("kitchen", "API_KEY", VALUE, "2026-06-01T10:00:00Z").await?;
+    let before = every_row().await?;
+    let place = "secrets:place-leftovers moyn-dev/kitchen --id 41 --yes";
+
+    for (answer, said) in [
+        (
+            a_repository(99, "moyn-dev/kitchen", "2019-01-01T00:00:00Z"),
+            "nothing was placed: GitHub's repository under moyn-dev/kitchen is 99 now, moyn-dev/kitchen, not 41.",
+        ),
+        (
+            404.into(),
+            "nothing was placed: GitHub has no repository under moyn-dev/kitchen now.",
+        ),
+        (
+            502.into(),
+            "nothing was placed: GitHub did not say which repository has the name",
+        ),
+        (
+            a_repository(41, "elsewhere/kitchen", "2019-01-01T00:00:00Z"),
+            "nothing was placed: GitHub follows moyn-dev/kitchen to elsewhere/kitchen, which is another owner's.",
+        ),
+    ] {
+        let _http = github_knowing([("kitchen", answer)]);
+        app.command(place)
+            .await
+            .assert_failed()
+            .assert_error_output_contains(said);
+        assert_eq!(every_row().await?, before, "{said}");
+    }
+
+    let _http = github_knowing([("kitchen", a_repository(41, "elsewhere/kitchen", "2019-01-01T00:00:00Z"))]);
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: another owner\n")
+        .assert_output_contains("GitHub redirects moyn-dev/kitchen to it.")
+        .assert_output_missing("place-leftovers");
+
+    Ok(())
+}
+
+/// #338: a repository that was renamed before the Kitchen stored ids has its rows under the old
+/// name. GitHub follows the old name to the repository, the listing says so, and the operator
+/// places the rows under the name they are stored by.
+#[laravel::test(app = live_app)]
+async fn a_row_under_a_name_its_repository_had_before_goes_to_that_repository(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    row_from("kitchen", "API_KEY", VALUE, "2026-06-01T10:00:00Z").await?;
+    let _http = github_knowing([("kitchen", a_repository(41, "moyn-dev/Galley", "2020-01-01T00:00:00Z"))]);
+
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: candidate\n")
+        .assert_output_contains(
+            "  GitHub now: repository 41, moyn-dev/Galley, created 2020-01-01T00:00:00Z. GitHub redirects \
+             moyn-dev/kitchen to it.\n",
+        );
+    app.command("secrets:place-leftovers moyn-dev/kitchen --id 41 --yes")
+        .await
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: 1 secret is now with moyn-dev/Galley, GitHub's repository 41.");
+
+    assert_eq!(owners().await?, [("API_KEY".to_owned(), Some(41), "galley".to_owned())]);
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_missing("API_KEY");
+
+    Ok(())
+}
+
+/// A repository that was renamed twice before the Kitchen stored ids has a value under each old
+/// name, and GitHub follows both names to it. The value that was set last stays.
+async fn the_newer_of_two_values_stays(app: &Application, placed_first: &str) -> laravel::Result<()> {
+    installed(granted()).await?;
+    row_from("galley", "API_KEY", "the-value-set-first", "2026-06-01T10:00:00Z").await?;
+    row_from("kitchen", "API_KEY", VALUE, "2026-07-01T10:00:00Z").await?;
+    let pantry = || a_repository(41, "moyn-dev/pantry", "2020-01-01T00:00:00Z");
+    let _http = github_knowing([("kitchen", pantry()), ("galley", pantry())]);
+    let placed_last = if placed_first == "kitchen" { "galley" } else { "kitchen" };
+
+    for name in [placed_first, placed_last] {
+        app.command(&format!("secrets:place-leftovers moyn-dev/{name} --id 41 --yes"))
+            .await
+            .assert_successful();
+    }
+
+    let secrets = RepositorySecret::query().get().await?;
+    let values: Vec<&str> = secrets.iter().map(|secret| secret.value.as_str()).collect();
+    assert_eq!(values, [VALUE]);
+    assert_eq!(owners().await?, [("API_KEY".to_owned(), Some(41), "pantry".to_owned())]);
+
+    Ok(())
+}
+
+/// #338: the older value is placed first, and the newer one replaces it.
+#[laravel::test(app = live_app)]
+async fn of_two_values_from_before_the_id_the_newer_one_stays_when_it_is_placed_last(
+    app: Application,
+) -> laravel::Result<()> {
+    the_newer_of_two_values_stays(&app, "galley").await
+}
+
+/// #338: and the other way round.
+#[laravel::test(app = live_app)]
+async fn of_two_values_from_before_the_id_the_newer_one_stays_when_it_is_placed_first(
+    app: Application,
+) -> laravel::Result<()> {
+    the_newer_of_two_values_stays(&app, "kitchen").await
+}
+
+/// A repository whose admin set a secret after the Kitchen stored ids holds that value by id. A
+/// row of the same secret from before is the older one, and goes.
+#[laravel::test(app = live_app)]
+async fn a_row_without_an_id_does_not_outlive_the_value_its_repository_set_since(
+    app: Application,
+) -> laravel::Result<()> {
+    installed(granted()).await?;
+    let kitchen = app::testing::repository("moyn-dev/kitchen");
+    row_from("kitchen", "API_KEY", "the-value-from-before", "2026-06-01T10:00:00Z").await?;
+    let admin = User::factory().create().await?;
+    app::actions::repository_secrets::set(
+        &kitchen,
+        &app::actions::launch::SecretName::parse("API_KEY")?,
+        VALUE,
+        &admin,
+    )
+    .await?;
+    let _http = github_knowing([("kitchen", the_repository().into())]);
+
+    app.command(&format!(
+        "secrets:place-leftovers moyn-dev/kitchen --id {} --yes",
+        kitchen.id()
+    ))
+    .await
+    .assert_successful()
+    .assert_output_contains(
+        "moyn-dev/kitchen: 1 secret was removed, because moyn-dev/kitchen holds a later value of it.",
+    );
+
+    let secrets = RepositorySecret::query().get().await?;
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(secrets[0].value.as_str(), VALUE);
+    assert_eq!(
+        owners().await?,
+        [("API_KEY".to_owned(), Some(kitchen.id()), "kitchen".to_owned())]
+    );
+
+    Ok(())
+}
+
+/// #325: a repository that took a deleted repository's name did not exist when the value was
+/// set, so the row is not its own. That much GitHub's answer proves: the listing says `newer
+/// repository` and offers no placing, and a placing that names the repository leaves the row.
+#[laravel::test(app = live_app)]
+async fn a_row_set_before_the_repository_was_created_is_never_placed_with_it(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
     row_from("kitchen", "API_KEY", VALUE, "2026-06-01T10:00:00Z").await?;
     row_from(
         "kitchen",
@@ -822,66 +1161,32 @@ async fn a_row_set_before_the_repository_was_created_is_not_adopted(app: Applica
         "2026-06-01T10:00:00Z",
     )
     .await?;
-    let waiting = || {
-        [
-            ("API_KEY".to_owned(), None, "kitchen".to_owned()),
-            ("LEFT_OVER".to_owned(), None, "kitchen".to_owned()),
-        ]
-    };
+    let before = every_row().await?;
+    let _http = github_knowing([("kitchen", a_repository(42, "moyn-dev/kitchen", "2026-09-01T00:00:00Z"))]);
 
-    let carol = sign_in_to_one_created(&app, "carol", "moyn-dev/kitchen", 42, "2026-09-01T00:00:00Z").await;
-    for _ in 0..2 {
-        app.get(PAGE)
-            .with_cookies_from(&carol)
-            .await
-            .assert_ok()
-            .assert_inertia()
-            .equals("asked.0.name", "API_KEY")
-            .equals("asked.0.value", Value::Null)
-            .equals("others", json!([]))
-            .etc();
-        assert_eq!(owners().await?, waiting());
-    }
-
-    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&carol).await;
-    processes.assert_nothing_ran();
-    let job = the_job().await?;
-    assert_eq!(job.state, JobState::Failed);
-    assert!(
-        job.failure.as_deref().is_some_and(
-            |failure| failure.starts_with("moyn-dev/kitchen needs the secret API_KEY, which has no value.")
-        ),
-        "{:?}",
-        job.failure
-    );
-    assert_eq!(owners().await?, waiting());
-
-    // The repository that had the name when the values were set gets them when the name is its
-    // own again.
-    let alice = sign_in_to_one_created(&app, "alice", "moyn-dev/kitchen", 41, "2020-01-01T00:00:00Z").await;
-    app.get(PAGE)
-        .with_cookies_from(&alice)
+    app.command("secrets:leftovers")
         .await
-        .assert_ok()
-        .assert_inertia()
-        .equals("asked.0.value.set_at", "2026-06-01T10:00:00Z")
-        .equals("others.0.name", "LEFT_OVER")
-        .etc();
-    assert_eq!(
-        owners().await?,
-        [
-            ("API_KEY".to_owned(), Some(41), "kitchen".to_owned()),
-            ("LEFT_OVER".to_owned(), Some(41), "kitchen".to_owned()),
-        ]
-    );
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: newer repository\n")
+        .assert_output_contains("  GitHub now: repository 42, moyn-dev/kitchen, created 2026-09-01T00:00:00Z.\n")
+        .assert_output_contains("The repository was created after every value was set, so none is its own.")
+        .assert_output_missing("place-leftovers");
+    app.command("secrets:place-leftovers moyn-dev/kitchen --id 42 --yes")
+        .await
+        .assert_successful()
+        .assert_output_contains(
+            "moyn-dev/kitchen: 2 secrets stay without a repository. moyn-dev/kitchen was created after they were set.",
+        );
+    assert_eq!(every_row().await?, before);
 
     Ok(())
 }
 
 /// The other side of the guard: a value set at the moment the repository was created, or later,
-/// is the repository's, and one set a second before is not.
-#[laravel::test(app = simulated_app)]
-async fn a_row_set_when_the_repository_existed_is_adopted(app: Application) -> laravel::Result<()> {
+/// may be the repository's, and one set a second before is not.
+#[laravel::test(app = live_app)]
+async fn a_row_set_when_the_repository_existed_can_be_placed(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
     row_from("kitchen", "API_KEY", VALUE, "2026-09-01T00:00:00Z").await?;
     row_from(
         "kitchen",
@@ -891,28 +1196,207 @@ async fn a_row_set_when_the_repository_existed_is_adopted(app: Application) -> l
     )
     .await?;
     row_from("kitchen", "TOO_EARLY", "a-value-from-before", "2026-08-31T23:59:59Z").await?;
+    let _http = github_knowing([("kitchen", a_repository(42, "moyn-dev/kitchen", "2026-09-01T00:00:00Z"))]);
 
-    let carol = sign_in_to_one_created(&app, "carol", "moyn-dev/kitchen", 42, "2026-09-01T00:00:00Z").await;
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: candidate for 2 of 3 secrets, newer repository for the others\n");
+    app.command("secrets:place-leftovers moyn-dev/kitchen --id 42 --yes")
+        .await
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: 2 secrets are now with moyn-dev/kitchen, GitHub's repository 42.")
+        .assert_output_contains("moyn-dev/kitchen: 1 secret stays without a repository.");
+
+    assert_eq!(
+        owners().await?,
+        [
+            ("API_KEY".to_owned(), Some(42), "kitchen".to_owned()),
+            ("MIRROR_TOKEN".to_owned(), Some(42), "kitchen".to_owned()),
+            ("TOO_EARLY".to_owned(), None, "kitchen".to_owned()),
+        ]
+    );
+
+    Ok(())
+}
+
+/// #338: that GitHub has no repository under a row's name is what one listing found, and it is
+/// stored nowhere. When the name has a repository again, the next listing says so, and the
+/// operator decides then.
+#[laravel::test(app = live_app)]
+async fn that_a_name_has_no_repository_is_a_verdict_of_one_listing_and_not_kept(
+    app: Application,
+) -> laravel::Result<()> {
+    installed(granted()).await?;
+    row_from("kitchen", "API_KEY", VALUE, "2026-06-01T10:00:00Z").await?;
+    let before = every_row().await?;
+
+    {
+        let _http = github_knowing([("kitchen", 404.into())]);
+        app.command("secrets:leftovers")
+            .await
+            .assert_successful()
+            .assert_output_contains("moyn-dev/kitchen: no repository\n")
+            .assert_output_contains("  GitHub now: no repository of that name.\n")
+            .assert_output_contains(
+                "If the repository is gone for good: kitchen secrets:remove-leftovers moyn-dev/kitchen --yes",
+            )
+            .assert_output_missing(VALUE);
+    }
+    assert_eq!(every_row().await?, before);
+
+    let _http = github_knowing([("kitchen", a_repository(41, "moyn-dev/kitchen", "2020-01-01T00:00:00Z"))]);
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: candidate\n");
+    assert_eq!(every_row().await?, before);
+    app.command("secrets:place-leftovers moyn-dev/kitchen --id 41 --yes")
+        .await
+        .assert_successful();
+    assert_eq!(
+        owners().await?,
+        [("API_KEY".to_owned(), Some(41), "kitchen".to_owned())]
+    );
+
+    Ok(())
+}
+
+/// #338: the listing changes nothing, however often it runs and whatever GitHub answers.
+#[laravel::test(app = live_app)]
+async fn the_listing_changes_nothing(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    row_from("kitchen", "API_KEY", VALUE, "2026-06-01T10:00:00Z").await?;
+    row_from("galley", "API_KEY", "the-value-set-first", "2026-05-01T10:00:00Z").await?;
+    row_from(
+        "reused",
+        "API_KEY",
+        "an-earlier-repositorys-value",
+        "2026-06-01T10:00:00Z",
+    )
+    .await?;
+    row_from(
+        "deleted",
+        "API_KEY",
+        "a-deleted-repositorys-value",
+        "2026-06-01T10:00:00Z",
+    )
+    .await?;
+    row_from("failing", "API_KEY", "a-value-github-fails-on", "2026-06-01T10:00:00Z").await?;
+    let before = every_row().await?;
+    let kitchen = || a_repository(41, "moyn-dev/kitchen", "2020-01-01T00:00:00Z");
+    let _http = github_knowing([
+        ("kitchen", kitchen()),
+        ("galley", kitchen()),
+        ("reused", a_repository(42, "moyn-dev/reused", "2026-09-01T00:00:00Z")),
+        ("deleted", 404.into()),
+        ("failing", 502.into()),
+    ]);
+
     for _ in 0..2 {
-        app.get(PAGE).with_cookies_from(&carol).await.assert_ok();
-        assert_eq!(
-            owners().await?,
-            [
-                ("API_KEY".to_owned(), Some(42), "kitchen".to_owned()),
-                ("MIRROR_TOKEN".to_owned(), Some(42), "kitchen".to_owned()),
-                ("TOO_EARLY".to_owned(), None, "kitchen".to_owned()),
-            ]
-        );
+        app.command("secrets:leftovers")
+            .await
+            .assert_successful()
+            .assert_output_contains("moyn-dev/kitchen: candidate\n")
+            .assert_output_contains("moyn-dev/galley: candidate\n")
+            .assert_output_contains("moyn-dev/reused: newer repository\n")
+            .assert_output_contains("moyn-dev/deleted: no repository\n")
+            .assert_output_contains("moyn-dev/failing: cannot ask\n");
+        assert_eq!(every_row().await?, before);
     }
 
     Ok(())
 }
 
-/// A row no repository adopted is not on any page. An operator lists and removes it on the
-/// Kitchen's Machine. A row that waits for a repository nobody has asked GitHub about is not a
-/// leftover, and stays.
+/// When GitHub cannot be asked, the rows are listed all the same, with the reason. Here the
+/// Kitchen has no App yet, then GitHub fails.
+#[laravel::test(app = live_app)]
+async fn the_listing_says_why_github_could_not_be_asked(app: Application) -> laravel::Result<()> {
+    row_from("kitchen", "API_KEY", VALUE, "2026-06-01T10:00:00Z").await?;
+    let before = every_row().await?;
+
+    {
+        let _http = client::fake().prevent_stray_requests();
+        app.command("secrets:leftovers")
+            .await
+            .assert_successful()
+            .assert_output_contains("moyn-dev/kitchen: cannot ask\n")
+            .assert_output_contains(
+                "  GitHub now: not asked. The Kitchen has no GitHub App that is installed on the owner and gives \
+                 it a token.\n",
+            )
+            .assert_output_contains("  API_KEY, set 2026-06-01T10:00:00Z by ")
+            .assert_output_contains("Run `kitchen secrets:leftovers` again when that has changed.")
+            .assert_output_missing("place-leftovers");
+    }
+
+    installed(granted()).await?;
+    let _http = github_knowing([("kitchen", 502.into())]);
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_contains("  GitHub now: not asked. GitHub did not say which repository has the name");
+    assert_eq!(every_row().await?, before);
+
+    Ok(())
+}
+
+/// An installation on selected repositories does not see the others, so GitHub's `404` to it does
+/// not say that the name has no repository. Which kind the installation is comes from GitHub's
+/// answer to the token mint, not from the Kitchen's record of it, which a missed webhook leaves
+/// stale: here the record says every repository.
+#[laravel::test(app = live_app)]
+async fn a_404_means_no_repository_only_when_github_says_the_app_reaches_all(app: Application) -> laravel::Result<()> {
+    let installation = installed(granted()).await?;
+    assert_eq!(installation.repository_selection, RepositorySelection::All);
+    row_from("kitchen", "API_KEY", VALUE, "2026-06-01T10:00:00Z").await?;
+
+    for reaching in [json!("selected"), Value::Null] {
+        let _http = client::fake()
+            .with(MINT_PATH, the_apps_token_reaching(reaching))
+            .with("api.github.com/repos/moyn-dev/kitchen", 404)
+            .prevent_stray_requests();
+        app.command("secrets:leftovers")
+            .await
+            .assert_successful()
+            .assert_output_contains("moyn-dev/kitchen: cannot ask\n")
+            .assert_output_contains(
+                "The Kitchen's GitHub App is installed on selected repositories and sees none of this name.",
+            )
+            .assert_output_missing("no repository");
+    }
+
+    Ok(())
+}
+
+/// Simulated GitHub has no App to ask, so there the rows are listed and nothing is placed.
 #[laravel::test(app = simulated_app)]
-async fn an_operator_lists_and_removes_the_rows_of_an_earlier_repository(app: Application) -> laravel::Result<()> {
+async fn under_simulated_github_the_rows_are_listed_and_none_is_placed(app: Application) -> laravel::Result<()> {
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_contains(NO_LEFTOVERS);
+
+    row_without_an_id("kitchen", "API_KEY", VALUE).await?;
+    let before = every_row().await?;
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: cannot ask\n")
+        .assert_output_contains("GitHub is simulated here");
+    app.command("secrets:place-leftovers moyn-dev/kitchen --id 41 --yes")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("nothing was placed: GitHub is simulated here");
+    assert_eq!(every_row().await?, before);
+
+    Ok(())
+}
+
+/// An operator removes the rows under a name that are nobody's, and only under that name. The
+/// values are gone for good, so the command does nothing until it is told `--yes` (#338).
+#[laravel::test(app = live_app)]
+async fn an_operator_removes_the_rows_without_a_repository_under_a_name(app: Application) -> laravel::Result<()> {
     row_from("kitchen", "API_KEY", VALUE, "2026-06-01T10:00:00Z").await?;
     row_from(
         "elsewhere",
@@ -921,32 +1405,34 @@ async fn an_operator_lists_and_removes_the_rows_of_an_earlier_repository(app: Ap
         "2026-06-01T10:00:00Z",
     )
     .await?;
-    app.command("secrets:leftovers")
-        .await
-        .assert_successful()
-        .assert_output_missing("API_KEY");
-
-    let carol = sign_in_to_one_created(&app, "carol", "moyn-dev/kitchen", 42, "2026-09-01T00:00:00Z").await;
-    app.get(PAGE).with_cookies_from(&carol).await.assert_ok();
-
-    app.command("secrets:leftovers")
-        .await
-        .assert_successful()
-        .assert_output_contains("moyn-dev/kitchen API_KEY")
-        .assert_output_contains("2026-06-01T10:00:00Z")
-        .assert_output_missing("elsewhere")
-        .assert_output_missing(VALUE);
-    app.command("secrets:remove-leftovers moyn-dev/elsewhere")
-        .await
-        .assert_successful()
-        .assert_output_contains("Removed 0");
-    app.assert_database_count("repository_secrets", 2).await;
+    let admin = User::factory().create().await?;
+    app::actions::repository_secrets::set(
+        &app::testing::repository("moyn-dev/kitchen"),
+        &app::actions::launch::SecretName::parse("HELD")?,
+        "a-value-the-repository-holds",
+        &admin,
+    )
+    .await?;
 
     app.command("secrets:remove-leftovers moyn-dev/Kitchen")
         .await
+        .assert_failed()
+        .assert_error_output_contains("refusing to remove the leftover secrets under moyn-dev/Kitchen without --yes")
+        .assert_output_missing("Removed");
+    app.assert_database_count("repository_secrets", 3).await;
+
+    app.command("secrets:remove-leftovers moyn-dev/Kitchen --yes")
+        .await
         .assert_successful()
         .assert_output_contains("Removed 1");
-    assert_eq!(owners().await?, [("API_KEY".to_owned(), None, "elsewhere".to_owned())]);
+    let held = app::testing::repository("moyn-dev/kitchen").id();
+    assert_eq!(
+        owners().await?,
+        [
+            ("API_KEY".to_owned(), None, "elsewhere".to_owned()),
+            ("HELD".to_owned(), Some(held), "kitchen".to_owned()),
+        ]
+    );
 
     Ok(())
 }

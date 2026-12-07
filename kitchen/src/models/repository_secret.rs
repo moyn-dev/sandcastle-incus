@@ -8,11 +8,12 @@ use laravel::time::Timestamp;
 #[model(table = "repository_secrets")]
 pub struct RepositorySecret {
     pub id: u64,
-    /// `None` on a row from before the Kitchen stored the id, until its repository claims it.
+    /// `None` on a row from before the Kitchen stored the id, until an operator gives it one with
+    /// `kitchen secrets:place-leftovers`. No request does, and no answer of GitHub's does.
     pub repository_id: Option<u64>,
-    /// On a row without an id that a repository of its name did not get, because GitHub says that
-    /// repository was created after the value was set: that repository's id. The row is a leftover
-    /// of an earlier repository of the name. `None` on every other row.
+    /// Nothing writes or reads this since #338. Before, a request noted here the id of a newer
+    /// repository of the row's name. The column stays because the binary that an update replaces
+    /// still serves, and reads it, until the restart.
     pub newer_repository_id: Option<u64>,
     pub owner: String,
     pub repo: String,

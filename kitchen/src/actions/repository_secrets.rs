@@ -7,10 +7,11 @@ use std::collections::btree_map::Entry;
 use laravel::auth::social::Token;
 use laravel::db;
 use laravel::model::{create, update};
+use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess, ResolvedRepository};
-use crate::actions::github_app::BoxAccess;
+use crate::actions::github_app::{self, BoxAccess};
 use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, SecretAsk, SecretName};
 use crate::config::github::GitHub;
 use crate::models::{RepositorySecret, User};
@@ -128,6 +129,9 @@ pub struct Listing {
     pub file: FileState,
     pub asked: Vec<AskedSecret>,
     pub others: Vec<OtherSecret>,
+    /// Whether values from before the Kitchen stored GitHub's repository id are kept under the
+    /// repository's name and wait for an operator ([`waiting_under`]).
+    pub waiting: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -205,7 +209,14 @@ pub async fn listing(token: &Token, repository: &ResolvedRepository) -> laravel:
         .map(|(name, value)| OtherSecret { name, value })
         .collect();
 
-    Ok(Listing { file, asked, others })
+    let waiting = !waiting_under(repository.repository()).await?.is_empty();
+
+    Ok(Listing {
+        file,
+        asked,
+        others,
+        waiting,
+    })
 }
 
 /// GitHub compares owners and names without case, so the Kitchen keeps a name the same way.
@@ -216,49 +227,21 @@ fn key(repository: &Repository) -> (String, String) {
     )
 }
 
-/// Makes the rows agree with what GitHub just answered about a repository. Every function that
-/// takes a [`ResolvedRepository`] starts here, so afterwards the id alone finds the rows.
+/// Makes the names on a repository's rows agree with what GitHub just answered: they follow a
+/// rename. Every function that takes a [`ResolvedRepository`] starts here.
 ///
-/// A row from before the Kitchen stored the id has none. The repository that has the row's name
-/// now takes it when it existed when the value was set, and then the row is that repository's for
-/// good: the statement that gives it an id takes only rows without one, so of two requests, or two
-/// repositories, one gets the row and the other finds nothing to take. A second run changes
-/// nothing.
+/// It gives no row an id. A row from before the Kitchen stored the id has none, and a request
+/// knows only which repository has the row's name now, not which had it when the value was set:
+/// an older repository that was renamed into a vacated name would take the values of the one
+/// that left (#338). Only [`place_leftovers`] gives a row an id, on an operator's word.
 ///
-/// A repository that GitHub says was created after the value was set took the name from an
-/// earlier repository, and gets nothing of it. The row keeps no id and notes that repository's, so
-/// an operator finds it ([`leftovers`]). The earlier repository still takes it when the name is
-/// its own again.
-///
-/// A row without an id whose secret the repository already holds by id is older than that one,
-/// which was set after this change. It goes, and does not wait under the name for the next
-/// repository that gets it.
-///
-/// Last, the names on the repository's rows follow a rename.
-///
-/// It reads first and writes only when a row has to change, so a request for a repository whose
+/// It reads first and writes only when a name has to change, so a request for a repository whose
 /// rows are in order takes no write lock.
 async fn claim(repository: &ResolvedRepository) -> laravel::Result<()> {
     let id = repository.id();
     let (owner, repo) = key(repository.repository());
     let (owner, repo) = (owner.as_str(), repo.as_str());
 
-    let waiting = RepositorySecret::query()
-        .filter(
-            RepositorySecret::repository_id.is_null()
-                & RepositorySecret::owner.eq(owner)
-                & RepositorySecret::repo.eq(repo),
-        )
-        .get()
-        .await?;
-    let (own, earlier): (Vec<_>, Vec<_>) = waiting
-        .into_iter()
-        .partition(|row| repository.created_at() <= row.set_at);
-    let unnoted: Vec<u64> = earlier
-        .into_iter()
-        .filter(|row| row.newer_repository_id.is_none())
-        .map(|row| row.id)
-        .collect();
     let renamed = RepositorySecret::query()
         .filter(
             RepositorySecret::repository_id.eq(id)
@@ -267,74 +250,384 @@ async fn claim(repository: &ResolvedRepository) -> laravel::Result<()> {
         .first()
         .await?
         .is_some();
-    if own.is_empty() && unnoted.is_empty() && !renamed {
+    if !renamed {
         return Ok(());
     }
 
+    db::query!(
+        "UPDATE repository_secrets SET owner = {owner}, repo = {repo} \
+         WHERE repository_id = {id} AND (owner <> {owner} OR repo <> {repo})"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
+/// What became of a row that [`adopt`] was asked to give to a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adopted {
+    /// The row is the repository's now.
+    Placed,
+    /// The repository holds a value of the secret that was set later, so the row went.
+    Superseded,
+    /// The row or the held value changed after it was read. Nothing was written.
+    Untouched,
+}
+
+/// Gives a row without an id to a repository, which may already hold a value of the same secret:
+/// `held`, as it was read before. Of the two, the one set last stays. A repository that was
+/// renamed twice before the Kitchen stored ids has a row under each old name, and the first one
+/// it took is not the newer for that.
+///
+/// Every statement names what it expects to find, so this is safe beside a Kitchen that serves.
+/// A row that got an id since, or a held value that an admin set again since, is left alone, and
+/// the caller looks again.
+async fn adopt(
+    row: &RepositorySecret,
+    held: Option<&RepositorySecret>,
+    repository: &ResolvedRepository,
+) -> laravel::Result<Adopted> {
+    let id = repository.id();
+    let (owner, repo) = key(repository.repository());
+    let (row_id, name) = (row.id, row.name.as_str());
+
     db::transaction(async |_tx| {
-        for row in &own {
-            let (row_id, name) = (row.id, row.name.as_str());
-            db::query!(
-                "DELETE FROM repository_secrets WHERE id = {row_id} AND repository_id IS NULL \
-                 AND EXISTS (SELECT 1 FROM repository_secrets AS held \
-                 WHERE held.repository_id = {id} AND held.name = {name})"
-            )
-            .delete()
-            .await?;
-            db::query!(
-                "UPDATE repository_secrets SET repository_id = {id}, newer_repository_id = NULL \
-                 WHERE id = {row_id} AND repository_id IS NULL"
-            )
-            .update()
-            .await?;
+        match held {
+            Some(held) if held.set_at >= row.set_at => {
+                let removed =
+                    db::query!("DELETE FROM repository_secrets WHERE id = {row_id} AND repository_id IS NULL")
+                        .delete()
+                        .await?;
+
+                return Ok(if removed > 0 {
+                    Adopted::Superseded
+                } else {
+                    Adopted::Untouched
+                });
+            }
+            Some(held) => {
+                let (held_id, held_set_at) = (held.id, held.set_at);
+                db::query!(
+                    "DELETE FROM repository_secrets WHERE id = {held_id} AND set_at = {held_set_at} \
+                     AND EXISTS (SELECT 1 FROM repository_secrets AS waiting \
+                     WHERE waiting.id = {row_id} AND waiting.repository_id IS NULL)"
+                )
+                .delete()
+                .await?;
+            }
+            None => {}
         }
-        for row_id in &unnoted {
-            db::query!(
-                "UPDATE repository_secrets SET newer_repository_id = {id} \
-                 WHERE id = {row_id} AND repository_id IS NULL AND newer_repository_id IS NULL"
-            )
-            .update()
-            .await?;
-        }
-        db::query!(
-            "UPDATE repository_secrets SET owner = {owner}, repo = {repo} \
-             WHERE repository_id = {id} AND (owner <> {owner} OR repo <> {repo})"
+        let placed = db::query!(
+            "UPDATE repository_secrets SET repository_id = {id}, newer_repository_id = NULL, \
+             owner = {owner}, repo = {repo} WHERE id = {row_id} AND repository_id IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM repository_secrets AS held \
+             WHERE held.repository_id = {id} AND held.name = {name})"
         )
         .update()
         .await?;
 
-        Ok(())
+        Ok(if placed > 0 {
+            Adopted::Placed
+        } else {
+            Adopted::Untouched
+        })
     })
     .await
 }
 
-/// The rows no repository got: each has no id, and the repository that has its name now was
-/// created after its value was set. No page shows them. An operator lists them with
-/// `kitchen secrets:leftovers`.
-pub async fn leftovers() -> laravel::Result<Vec<RepositorySecret>> {
-    RepositorySecret::query()
-        .filter(RepositorySecret::repository_id.is_null() & RepositorySecret::newer_repository_id.is_not_null())
-        .order_by(RepositorySecret::owner.asc())
+/// The rows without an id under one stored name, and what GitHub says about that name now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftoverName {
+    /// The name on the rows, `owner/name` in lower case.
+    pub name: String,
+    pub answer: Answer,
+    pub secrets: Vec<Leftover>,
+}
+
+/// One row without an id. Never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    pub name: String,
+    pub set_at: Timestamp,
+    /// The login of who set it, or `user <id>` when the Kitchen has no such user any more.
+    pub set_by: String,
+}
+
+/// What GitHub says now about a name that rows without an id carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// GitHub has a repository under the name, or follows the name to one.
+    Repository(ResolvedRepository),
+    /// The App reaches every repository of the owner, and none has the name.
+    NoRepository,
+    /// GitHub could not be asked, and why.
+    CannotAsk(String),
+}
+
+/// What an operator can do with the rows under a name. It is worked out from GitHub's answer at
+/// every listing and stored nowhere, so an answer that was wrong once, or has changed, binds
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The repository existed when `placeable` of the values were set, so they may be its own.
+    /// GitHub cannot say that they are: see [`place_leftovers`].
+    Candidate {
+        placeable: usize,
+    },
+    /// The repository was created after every value was set. None is its own.
+    NewerRepository,
+    /// GitHub follows the name to a repository of another owner.
+    AnotherOwner,
+    NoRepository,
+    CannotAsk,
+}
+
+impl LeftoverName {
+    pub fn verdict(&self) -> Verdict {
+        match &self.answer {
+            Answer::NoRepository => Verdict::NoRepository,
+            Answer::CannotAsk(_) => Verdict::CannotAsk,
+            Answer::Repository(repository) if !same_owner(&self.name, repository) => Verdict::AnotherOwner,
+            Answer::Repository(repository) => {
+                match self
+                    .secrets
+                    .iter()
+                    .filter(|secret| existed(repository, secret.set_at))
+                    .count()
+                {
+                    0 => Verdict::NewerRepository,
+                    placeable => Verdict::Candidate { placeable },
+                }
+            }
+        }
+    }
+
+    /// Whether GitHub followed the stored name to a repository that has another name today.
+    pub fn redirected(&self) -> bool {
+        matches!(&self.answer, Answer::Repository(repository) if !self.name.eq_ignore_ascii_case(&repository.repository().to_string()))
+    }
+}
+
+/// A value set before the repository was created was set for an earlier repository of the name.
+/// This is the one thing GitHub's answer proves about a row.
+fn existed(repository: &ResolvedRepository, set_at: Timestamp) -> bool {
+    repository.created_at() <= set_at
+}
+
+fn same_owner(stored: &str, repository: &ResolvedRepository) -> bool {
+    stored
+        .split_once('/')
+        .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(repository.repository().owner()))
+}
+
+/// The rows no repository has: each is from before the Kitchen stored GitHub's repository id and
+/// has none. No page shows them and no Launch hands them over. This lists them by stored name
+/// with what GitHub answers for the name now, asked with the Kitchen's own App, for
+/// `kitchen secrets:leftovers`, which `sc-adm kitchen deploy` and `sc-adm update` print.
+///
+/// It writes nothing (#338). GitHub's answer for a name is the repository that has the name
+/// today. The repository the value was set for may have left the name, and an older one may have
+/// been renamed into it: the two look alike in every field GitHub returns. So an answer never
+/// gives a row an id. An operator who knows the repositories does, with [`place_leftovers`].
+pub async fn leftovers() -> laravel::Result<Vec<LeftoverName>> {
+    let mut by_name: BTreeMap<(String, String), Vec<RepositorySecret>> = BTreeMap::new();
+    for row in without_an_id(None).await? {
+        by_name
+            .entry((row.owner.clone(), row.repo.clone()))
+            .or_default()
+            .push(row);
+    }
+
+    let mut readers: BTreeMap<String, Result<github_app::RepositoryReader, String>> = BTreeMap::new();
+    let mut setters: BTreeMap<u64, String> = BTreeMap::new();
+    let mut names = Vec::new();
+    for ((owner, repo), rows) in by_name {
+        let name = format!("{owner}/{repo}");
+        let reader = match readers.entry(owner.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(reader_of(&owner).await),
+        };
+        let answer = asked_about(reader.as_ref(), &name).await;
+        let mut secrets = Vec::new();
+        for row in rows {
+            let set_by = match setters.entry(row.set_by) {
+                Entry::Occupied(entry) => entry.get().clone(),
+                Entry::Vacant(entry) => {
+                    let login = User::find(row.set_by)
+                        .await?
+                        .map_or_else(|| format!("user {}", row.set_by), |user| user.login);
+                    entry.insert(login).clone()
+                }
+            };
+            secrets.push(Leftover {
+                name: row.name,
+                set_at: row.set_at,
+                set_by,
+            });
+        }
+        names.push(LeftoverName { name, answer, secrets });
+    }
+
+    Ok(names)
+}
+
+/// The rows without an id, all of them or the ones under one name.
+async fn without_an_id(under: Option<&Repository>) -> laravel::Result<Vec<RepositorySecret>> {
+    let mut rows = RepositorySecret::query().filter(RepositorySecret::repository_id.is_null());
+    if let Some(repository) = under {
+        let (owner, repo) = key(repository);
+        rows = rows.filter(RepositorySecret::owner.eq(owner) & RepositorySecret::repo.eq(repo));
+    }
+
+    rows.order_by(RepositorySecret::owner.asc())
         .order_by(RepositorySecret::repo.asc())
         .order_by(RepositorySecret::name.asc())
         .get()
         .await
 }
 
-/// Removes the leftovers under a name, and says how many there were. A row that still waits for
-/// its repository's first request is no leftover and stays.
+/// The App's token for an owner's repositories, or why there is none. A failure is that owner's,
+/// and the names of the other owners are still asked about.
+async fn reader_of(owner: &str) -> Result<github_app::RepositoryReader, String> {
+    if github::is_simulated() {
+        return Err("GitHub is simulated here, so there is no GitHub App to ask.".to_owned());
+    }
+    match github_app::repository_reader(owner).await {
+        Ok(Some(reader)) => Ok(reader),
+        Ok(None) => {
+            Err("The Kitchen has no GitHub App that is installed on the owner and gives it a token.".to_owned())
+        }
+        Err(error) => {
+            tracing::warn!(%owner, %error, "the Kitchen's GitHub App got no token to ask about this owner's repositories");
+            Err(format!("GitHub gave the Kitchen's App no token ({error})."))
+        }
+    }
+}
+
+async fn asked_about(reader: Result<&github_app::RepositoryReader, &String>, name: &str) -> Answer {
+    let reader = match reader {
+        Ok(reader) => reader,
+        Err(why) => return Answer::CannotAsk(why.clone()),
+    };
+    let Ok(named) = name.parse::<Repository>() else {
+        return Answer::CannotAsk("The name is not of the form owner/name.".to_owned());
+    };
+    match reader.named(&named).await {
+        Ok(github_app::Named::Repository(repository)) => Answer::Repository(repository),
+        Ok(github_app::Named::Nothing) => Answer::NoRepository,
+        Ok(github_app::Named::Unseen) => Answer::CannotAsk(
+            "The Kitchen's GitHub App is installed on selected repositories and sees none of this name.".to_owned(),
+        ),
+        Err(error) => {
+            tracing::warn!(%name, %error, "GitHub did not say which repository has this name");
+            Answer::CannotAsk(format!("GitHub did not say which repository has the name ({error})."))
+        }
+    }
+}
+
+/// What [`place_leftovers`] did with the rows under a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub repository: ResolvedRepository,
+    /// Rows that are the repository's now.
+    pub placed: u64,
+    /// Rows that went, because the repository holds a later value of their secret.
+    pub superseded: u64,
+    /// Rows that stay without an id: they were set before the repository was created.
+    pub older: u64,
+}
+
+/// Why [`place_leftovers`] placed nothing, in words for the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotPlaced(pub String);
+
+/// Gives the rows without an id under `stored` to the repository GitHub numbers `id`, on the
+/// word of an operator who read [`leftovers`] and knows that this repository is the one the
+/// values were set for (`kitchen secrets:place-leftovers`). This is the one place a row gets an
+/// id.
+///
+/// It asks GitHub again and places nothing unless the name still leads to `id`, in the owner the
+/// rows are stored under. A row set before that repository was created stays: that much GitHub
+/// does prove. `None` when no row waits under the name, so a second run changes nothing and asks
+/// nothing. It is safe beside a Kitchen that serves ([`adopt`]).
+pub async fn place_leftovers(stored: &Repository, id: u64) -> laravel::Result<Option<Result<Placed, NotPlaced>>> {
+    let (owner, repo) = key(stored);
+    let rows = without_an_id(Some(stored)).await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+
+    let name = format!("{owner}/{repo}");
+    let refused = |why: String| Ok(Some(Err(NotPlaced(why))));
+    let repository = match asked_about(reader_of(&owner).await.as_ref(), &name).await {
+        Answer::Repository(repository) => repository,
+        Answer::NoRepository => return refused(format!("GitHub has no repository under {name} now.")),
+        Answer::CannotAsk(why) => return refused(why),
+    };
+    if repository.id() != id {
+        return refused(format!(
+            "GitHub's repository under {name} is {} now, {repository}, not {id}.",
+            repository.id()
+        ));
+    }
+    if !same_owner(&name, &repository) {
+        return refused(format!(
+            "GitHub follows {name} to {repository}, which is another owner's."
+        ));
+    }
+
+    let (mut placed, mut superseded, mut older) = (0, 0, 0);
+    for row in &rows {
+        if !existed(&repository, row.set_at) {
+            older += 1;
+            continue;
+        }
+        // An admin who sets the secret between the read and the write leaves the row untouched.
+        // The second look finds that value held, and decides against it.
+        for _ in 0..2 {
+            let held = RepositorySecret::query()
+                .filter(RepositorySecret::repository_id.eq(id) & RepositorySecret::name.eq(row.name.as_str()))
+                .first()
+                .await?;
+            match adopt(row, held.as_ref(), &repository).await? {
+                Adopted::Placed => placed += 1,
+                Adopted::Superseded => superseded += 1,
+                Adopted::Untouched => continue,
+            }
+            break;
+        }
+    }
+
+    Ok(Some(Ok(Placed {
+        repository,
+        placed,
+        superseded,
+        older,
+    })))
+}
+
+/// Removes every row without an id under a name, and says how many there were.
 pub async fn remove_leftovers(repository: &Repository) -> laravel::Result<u64> {
     let (owner, repo) = key(repository);
 
     RepositorySecret::query()
         .filter(
             RepositorySecret::repository_id.is_null()
-                & RepositorySecret::newer_repository_id.is_not_null()
                 & RepositorySecret::owner.eq(owner)
                 & RepositorySecret::repo.eq(repo),
         )
         .delete()
         .await
+}
+
+/// The secrets that have a row without an id under the name a repository has today. A page and
+/// a Launch use it to say that a value waits for an operator, and for nothing else: the name
+/// does not make the rows this repository's.
+pub async fn waiting_under(repository: &Repository) -> laravel::Result<Vec<String>> {
+    let rows = without_an_id(Some(repository)).await?;
+
+    Ok(rows.into_iter().map(|row| row.name).collect())
 }
 
 /// The repository's secrets that have a value, by name.
@@ -366,36 +659,42 @@ pub async fn set(repository: &ResolvedRepository, name: &SecretName, value: &str
     claim(repository).await?;
 
     let (owner, repo) = key(repository.repository());
-    let existing = RepositorySecret::query()
-        .filter(RepositorySecret::repository_id.eq(repository.id()))
-        .filter(RepositorySecret::name.eq(name.as_str()))
-        .first()
-        .await?;
-    match existing {
-        Some(mut secret) => {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let existing = RepositorySecret::query()
+            .filter(RepositorySecret::repository_id.eq(repository.id()))
+            .filter(RepositorySecret::name.eq(name.as_str()))
+            .first()
+            .await?;
+        if let Some(mut secret) = existing {
             update!(secret {
                 value: value,
                 set_by: by.id,
                 set_at: laravel::now(),
             })
             .await?;
+
+            return Ok(());
         }
-        None => {
-            create!(RepositorySecret {
-                repository_id: Some(repository.id()),
-                newer_repository_id: None::<u64>,
-                owner: owner,
-                repo: repo,
-                name: name.as_str(),
-                value: value,
-                set_by: by.id,
-                set_at: laravel::now(),
-            })
-            .await?;
+        let created = create!(RepositorySecret {
+            repository_id: Some(repository.id()),
+            owner: owner.as_str(),
+            repo: repo.as_str(),
+            name: name.as_str(),
+            value: value,
+            set_by: by.id,
+            set_at: laravel::now(),
+        })
+        .await;
+        match created {
+            Ok(_) => return Ok(()),
+            // An operator's placing, or another admin, gave the repository this secret since the read.
+            // The second look finds that row and replaces its value.
+            Err(error) if tries == 1 && db::is_unique_violation(&error) => {}
+            Err(error) => return Err(error),
         }
     }
-
-    Ok(())
 }
 
 /// Removes a value. `false` when there was none.

@@ -134,6 +134,7 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 				return b, nil
 			}
 
+			var secretLeftovers []string
 			failed := applyComponentUpdates(config.stdout, targets, release.TagName, func(t incusx.ComponentVersion) error {
 				binary, err := fetchFor(t.Architecture)
 				if err != nil {
@@ -148,10 +149,15 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 					if err != nil {
 						return err
 					}
-					return creator.UpdateKitchen(t.Project, t.Instance, incusx.KitchenBinaries{Kitchen: kitchen, SC: binary, Version: release.TagName})
+					leftovers, err := creator.UpdateKitchen(t.Project, t.Instance, incusx.KitchenBinaries{Kitchen: kitchen, SC: binary, Version: release.TagName})
+					secretLeftovers = append(secretLeftovers, leftovers...)
+					return err
 				}
 				return creator.UpdateApplianceBinary(t.Project, t.Instance, binary, release.TagName, componentUnits[t.Kind]...)
 			})
+			for _, line := range kitchenSecretLeftoverLines(secretLeftovers) {
+				fmt.Fprintln(config.stdout, line)
+			}
 			if failed > 0 {
 				return fmt.Errorf("%d of %d components failed to update — re-run to repair", failed, len(targets))
 			}

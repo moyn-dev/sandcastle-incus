@@ -30,6 +30,7 @@ pub async fn index(
             file => json!(listing.file),
             asked => json!(listing.asked),
             others => json!(listing.others),
+            waiting => listing.waiting,
         },
     ))
 }
