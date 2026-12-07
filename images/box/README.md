@@ -233,16 +233,17 @@ the files as they were; a non-2xx answer's body is printed. The renewal rewrites
 in `env`. A renewal does not end the token before it.
 
 What counts as a token is one rule, the same in the script (`token_shaped`) and in the Kitchen
-(`InstallationToken::parse`): it starts with `ghs_`, has at least one character after that, has no whitespace and
-no control character (visible ASCII only), and is at most 4096 characters long. The rule does not fix a length or
-an alphabet, because GitHub changed both: a token was 40 characters of `[A-Za-z0-9_]`, and since 2026 it is
-`ghs_<app id>_<JWT>`, about 520 characters with `.` and `-` in it. Both pass. An empty answer, an error page and a
-value with a line break in it do not. Never compare a token's length with a fixed number.
+(`InstallationToken::PATTERN`, which is also what the Kitchen removes from a transcript): it starts with `ghs_`,
+has 20 or more characters after that from `A-Z a-z 0-9 . _ ~ + / = -` (base64 and a JWT), and is at most 4096
+characters long. The rule fixes no length, because GitHub changed it: a token was 40 characters of
+`[A-Za-z0-9_]`, and since 2026 it is `ghs_<app id>_<JWT>`, about 520 characters with `.` and `-` in it. Both pass.
+An empty answer, an error page, a value with a line break or a quote in it do not. Never compare a token's length
+with a fixed number.
 
 The Kitchen refuses a renewal with `403` for what stands until a person changes something: no Box has the secret
-(the Box was deleted, or launched again, which gives it a new secret), the launcher is no longer a member of the
-organization, the launcher can no longer read the repository, or the repository is no longer the one the Box was
-launched for. It answers `503` for what may pass by itself: GitHub did not answer the Kitchen, or the Kitchen's
+(the Box was deleted, or it has proved a newer secret since, as a successful Launch makes it do), the launcher is
+no longer a member of the organization, the launcher can no longer read the repository, or the repository is no
+longer the one the Box was launched for. It answers `503` for what may pass by itself: GitHub did not answer the Kitchen, or the Kitchen's
 GitHub App lacks a permission a Box needs (the body names the permission and where an organisation owner accepts
 it). The script tries three times, five seconds apart, on `503` and on no answer at all, and gives up at once on
 every other status. A Box launched before #296 POSTs `refresh_token=` and gets `410`: launch it again.

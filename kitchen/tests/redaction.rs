@@ -38,6 +38,11 @@ const CASES: &[(&str, &str, &str)] = &[
         r#"{"out":"x[secret]\n"}"#,
     ),
     (
+        "GitHub installation token with the rest of base64 in it, whole",
+        "GH_TOKEN is ghs_9001_abcDEF0123+abcDEF0123/abcDEF0123== and more",
+        "GH_TOKEN is [secret] and more",
+    ),
+    (
         "a Box's renewal secret",
         "GH_RENEWAL_SECRET=kitchen_box_0123456789abcdefghijABCDEFGHIJ0123456789",
         "GH_RENEWAL_SECRET=[secret]",

@@ -66,7 +66,7 @@ fn installed() -> client::HttpFake {
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_listing_0123456789abcdefgh", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with(
             "api.github.com/installation/repositories*",

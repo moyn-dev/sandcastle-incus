@@ -32,7 +32,7 @@ fn github() -> client::HttpFake {
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_the_apps_own", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_the_apps_own_0123456789abcd", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with(
             "api.github.com/repos/moyn-dev/kitchen/issues/5",
@@ -103,7 +103,7 @@ async fn a_read_without_a_person_uses_a_read_only_token_the_app_minted(_app: App
     });
     http.assert_sent(|request| {
         request.url().ends_with("/repos/moyn-dev/kitchen/issues/5")
-            && request.has_header("authorization", "Bearer ghs_the_apps_own")
+            && request.has_header("authorization", "Bearer ghs_the_apps_own_0123456789abcd")
     });
 
     Ok(())
@@ -135,7 +135,7 @@ async fn a_merged_pull_request_and_a_missing_number_are_told_apart(_app: Applica
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_the_apps_own", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_the_apps_own_0123456789abcd", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with(
             "api.github.com/repos/moyn-dev/kitchen/issues/9",
@@ -186,7 +186,7 @@ async fn a_repository_the_installation_was_not_given_gets_no_token(_app: Applica
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_listing_0123456789abcdefgh", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with(
             "api.github.com/installation/repositories*",

@@ -7,6 +7,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         .alter("boxes", |table| {
             table.string("github_renewal_hash").nullable();
             table.string("github_renewal_next_hash").nullable();
+            table.text("github_renewal_next").nullable();
             table.big_integer("github_repository_id").nullable();
         })
         .await?;

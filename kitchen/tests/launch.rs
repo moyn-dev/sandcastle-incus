@@ -1322,3 +1322,121 @@ async fn a_launch_that_fails_after_the_box_took_its_new_secret_ends_the_old_one(
 
     Ok(())
 }
+
+/// The Box wrote its secrets, and the connection ended before `== 4. box` reached the Kitchen.
+fn written_and_lost() -> impl Fn(&Invocation) -> process::FakeResult + Send + Sync {
+    |_| process::result().output("").exit_code(255)
+}
+
+async fn launch_as_bob(app: &Application) {
+    let signed_in = sign_in_as_bob(app).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+}
+
+async fn renew_with(app: &Application, secret: &str) -> TestResponse {
+    app.post("/api/github-token").form([("secret", secret)]).await
+}
+
+/// The second review's finding: the Box took a secret the Kitchen did not see it take, and the
+/// Launch after that failed before the Box wrote anything.
+#[laravel::test(app = simulated_app)]
+async fn a_box_that_took_a_secret_unseen_keeps_a_working_one_through_the_launches_after(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let first = {
+        let processes = sc(&machines, box_output());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    // The Box holds the second Launch's secret from here on.
+    let second = {
+        let processes = sc(&machines, written_and_lost());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    assert_ne!(first, second);
+    let third = {
+        let processes = sc(&machines, secrets_not_written());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    // The Box may hold the pending secret already, so no third is made beside it.
+    assert_eq!(third, second);
+
+    // Nothing proved yet which of the two the Box holds, so the old one renews too.
+    renew_with(&app, &first).await.assert_ok();
+    renew_with(&app, &second)
+        .await
+        .assert_ok()
+        .assert_see("access_token=ghs_");
+    // The Box's renewal was its proof.
+    renew_with(&app, &first).await.assert_forbidden();
+    renew_with(&app, &second).await.assert_ok();
+
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    assert_eq!(record.github_renewal_next_hash, None);
+    assert_eq!(record.github_renewal_next, None);
+
+    Ok(())
+}
+
+/// The same job delivered a second time, after its first attempt died with the worker: the Box
+/// may hold the first attempt's secret.
+#[laravel::test(app = simulated_app)]
+async fn the_second_attempt_of_a_launch_sends_the_secret_the_first_attempt_sent(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let first = {
+        let processes = sc(&machines, box_output());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    let second = {
+        let processes = sc(&machines, written_and_lost());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    // As a worker that was killed leaves the job, and as the queue delivers it again.
+    let job = Job::query().order_by(Job::id.desc()).first().await?.expect("a job");
+    let jobs = Job::query().filter(Job::id.eq(job.id));
+    laravel::model::update!(jobs {
+        state: JobState::Running,
+        failure: None::<String>,
+    })
+    .await?;
+    let token = crypt::encrypt(
+        SimulatedPerson {
+            login: "bob".to_owned(),
+            member: true,
+            repositories: [("moyn-dev/kitchen".parse()?, RepositoryAccess::Read)].into(),
+            ..SimulatedPerson::default()
+        }
+        .token()?,
+    )?;
+
+    let processes = sc(&machines, box_output());
+    app.job(LaunchBox {
+        job: Job {
+            state: JobState::Queued,
+            ..job.clone()
+        },
+        token,
+    })
+    .attempt(2)
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert_eq!(handed(&processes, "GH_RENEWAL_SECRET"), Some(second.clone()));
+    // The launch log reached phase 4: the Box's proof, without a renewal.
+    renew_with(&app, &first).await.assert_forbidden();
+    renew_with(&app, &second).await.assert_ok();
+
+    Ok(())
+}

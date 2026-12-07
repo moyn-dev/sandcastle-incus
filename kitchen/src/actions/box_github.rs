@@ -1,25 +1,38 @@
 //! A Box's GitHub token (#296). A Box holds the Kitchen's installation token for its one
 //! repository, never a person's. It renews that token at `POST /api/github-token` with a secret
-//! the Kitchen made for it at its Launch. The secret is worth nothing at GitHub, the Kitchen keeps
-//! only its hash on the Box's record, and it names that record, so it yields a token for that
-//! Box's repository and no other, and stops working when the Box is deleted or launched again.
+//! the Kitchen made for it at its Launch. The secret is worth nothing at GitHub. The Kitchen keeps
+//! its hash on the Box's record, and the secret itself, encrypted, only while the Box has not
+//! proved that it holds it. The secret names that record, so it yields a token for that Box's
+//! repository and no other.
+//!
+//! What ends a secret, and nothing else does: the Box proving that it holds the next one (a
+//! Launch whose log reached phase 4, or the Box's first renewal with the new secret), the Box's
+//! deletion, and a Launch that finds the repository under another id at GitHub. [`handover`]
+//! has the states. So a successful Launch ends the secret before it at once, with one exception:
+//! when the Launch before it stopped after it had sent a secret and before the Box proved it,
+//! the Box may hold that secret already, so the Launch sends the same one again and it stays the
+//! Box's. The Launch after that makes a new one.
 //!
 //! The Box's record keeps GitHub's id of the repository, not only its name. At every renewal the
 //! Kitchen asks GitHub again: is the launcher still a member of the organization, and what may
 //! they do on the repository now. Nothing a Launch found about the launcher's access is kept.
 
 use std::fmt;
+use std::net::IpAddr;
 
 use laravel::auth::social::Token;
 use laravel::model::update;
-use laravel::str;
-use sha2::{Digest, Sha256};
+use laravel::{crypt, str};
 
 use crate::actions::github::{self, Repository};
 use crate::actions::github_app::{self, AppUnavailable, BoxAccess, BoxToken, BoxTokenRefused, RenewedRefused};
 use crate::actions::launch::BoxSecrets;
 use crate::actions::membership::{self, Standing};
 use crate::models::{BoxRecord, User};
+
+pub mod handover;
+
+use self::handover::{Handover, Matched, SecretHash, Sends};
 
 /// How a renewal secret starts, so a page or a summary that shows one redacts it by its shape.
 pub const SECRET_PREFIX: &str = "kitchen_box_";
@@ -28,6 +41,10 @@ pub const SECRET_PREFIX: &str = "kitchen_box_";
 pub struct RenewalSecret(String);
 
 impl RenewalSecret {
+    pub fn hash(&self) -> SecretHash {
+        SecretHash::of(&self.0)
+    }
+
     fn generate() -> Self {
         Self(format!("{SECRET_PREFIX}{}", str::random(40)))
     }
@@ -43,13 +60,6 @@ impl fmt::Debug for RenewalSecret {
     }
 }
 
-fn hash(secret: &str) -> String {
-    Sha256::digest(secret)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 /// Where a Box renews its GitHub token: the Kitchen's own address, from `APP_URL`.
 pub fn renewal_url() -> String {
     format!("{}/api/github-token", laravel::config().app.url.trim_end_matches('/'))
@@ -61,7 +71,6 @@ pub struct ForBox {
     pub token: BoxToken,
     pub access: BoxAccess,
     repository_id: u64,
-    secret: RenewalSecret,
 }
 
 /// Why a Launch gets no token for its Box.
@@ -94,18 +103,17 @@ pub async fn for_launch(
             token,
             access,
             repository_id: resolved.id,
-            secret: RenewalSecret::generate(),
         })
         .map_err(LaunchRefused::Token))
 }
 
 impl ForBox {
-    /// The lines `box.sh secrets` reads: the token, the renewal secret and where to renew, and
-    /// the launcher's name and address for git, which an installation token cannot ask GitHub
-    /// for. Commits on the Box stay the launcher's; pushes are the App's.
+    /// The lines `box.sh secrets` reads, but for the renewal secret, which [`ForBox::offer`]
+    /// gives: the token, where to renew, and the launcher's name and address for git, which an
+    /// installation token cannot ask GitHub for. Commits on the Box stay the launcher's; pushes
+    /// are the App's.
     pub fn hand_over(&self, launcher: &User, secrets: &mut BoxSecrets) {
         secrets.set("GH_TOKEN", self.token.token.secret());
-        secrets.set("GH_RENEWAL_SECRET", self.secret.as_str());
         secrets.tell("GH_RENEWAL_URL", renewal_url());
         secrets.tell("GH_TOKEN_EXPIRES_AT", self.token.expires_at.as_second().to_string());
         let name = launcher
@@ -126,49 +134,90 @@ impl ForBox {
         );
     }
 
-    /// Before the secrets go to the Box: the new secret renews beside the one the Box holds.
-    /// The Kitchen cannot know which of the two is on the Box until the Box has written the new
-    /// one, and a Launch that fails here must leave a running Box its working secret.
+    /// Before the secrets go to the Box: the secret this Launch sends, which renews from now on
+    /// beside the one the Box holds. A Launch that fails after this leaves a running Box its
+    /// working secret.
+    ///
+    /// When a Launch before this one offered a secret that the Box has not proved yet, the Box
+    /// may hold it already, so this Launch sends that one again and makes no third. The Kitchen
+    /// keeps a pending secret encrypted for that, until it is proved.
     ///
     /// A secret is for one repository id. When GitHub knows the repository by another id than
-    /// at the last Launch, it was created again under its name, and the old secret ends here.
-    pub async fn offer(&self, record: &BoxRecord) -> laravel::Result<()> {
-        let boxes = BoxRecord::query().filter(BoxRecord::id.eq(record.id));
-        if record.github_repository_id == Some(self.repository_id) {
-            update!(boxes {
-                github_renewal_next_hash: hash(self.secret.as_str()),
-            })
-            .await?;
-        } else {
-            update!(boxes {
-                github_renewal_hash: None::<String>,
-                github_renewal_next_hash: hash(self.secret.as_str()),
+    /// at the last Launch, it was created again under its name, and the old secrets end here.
+    pub async fn offer(&self, record: &BoxRecord) -> laravel::Result<RenewalSecret> {
+        let new = RenewalSecret::generate();
+        // A renewal may prove the pending secret while this runs, so the record is read now and
+        // written only if its pending secret is still the one read.
+        for _ in 0..3 {
+            let record = BoxRecord::find_or_fail(record.id).await?;
+            let repository = if record.github_repository_id == Some(self.repository_id) {
+                handover::Repository::Same
+            } else {
+                handover::Repository::Other
+            };
+            let (state, sends) = Handover::of(
+                record.github_renewal_hash.as_deref(),
+                record.github_renewal_next_hash.as_deref(),
+            )
+            .offered(new.hash(), repository);
+            if sends == Sends::Pending {
+                match record.github_renewal_next.as_deref().map(crypt::decrypt_string) {
+                    Some(Ok(pending)) => return Ok(RenewalSecret(pending)),
+                    // The pending secret cannot be read, as after a change of `APP_KEY`. A Box
+                    // that holds it loses it here and gets the new one when this Launch writes it.
+                    _ => tracing::warn!(
+                        r#box = %record.machine,
+                        "a Box's pending renewal secret could not be read and is replaced"
+                    ),
+                }
+            }
+
+            let boxes = BoxRecord::query().filter(BoxRecord::id.eq(record.id));
+            let boxes = match &record.github_renewal_next_hash {
+                Some(pending) => boxes.filter(BoxRecord::github_renewal_next_hash.eq(pending)),
+                None => boxes.filter(BoxRecord::github_renewal_next_hash.is_null()),
+            };
+            let written = update!(boxes {
+                github_renewal_hash: state.current().map(|hash| hash.as_str().to_owned()),
+                github_renewal_next_hash: new.hash().as_str().to_owned(),
+                github_renewal_next: crypt::encrypt_string(new.as_str())?,
                 github_repository_id: self.repository_id,
             })
             .await?;
+            if written == 1 {
+                return Ok(new);
+            }
         }
 
-        Ok(())
+        Err(laravel::Error::msg(format!(
+            "the renewal secrets of the Box {} kept changing while a Launch offered a new one",
+            record.machine
+        )))
     }
+}
 
-    /// Once the Box has written the secrets: the new one is its only secret, and the last
-    /// Launch's renews nothing any more.
-    pub async fn settle(&self, record: &BoxRecord) -> laravel::Result<()> {
-        let boxes = BoxRecord::query().filter(BoxRecord::id.eq(record.id));
-        update!(boxes {
-            github_renewal_hash: hash(self.secret.as_str()),
-            github_renewal_next_hash: None::<String>,
-        })
-        .await?;
+/// The Box proved that it holds the secret with this hash: the launch log reached phase 4, or a
+/// renewal arrived with it. When it is the pending one, it becomes the Box's only secret and the
+/// one before it renews nothing any more. Otherwise nothing changes, so a proof that arrives
+/// twice, or late, is harmless.
+pub async fn proved(record: &BoxRecord, hash: &SecretHash) -> laravel::Result<()> {
+    let boxes = BoxRecord::query()
+        .filter(BoxRecord::id.eq(record.id))
+        .filter(BoxRecord::github_renewal_next_hash.eq(hash.as_str()));
+    update!(boxes {
+        github_renewal_hash: hash.as_str(),
+        github_renewal_next_hash: None::<String>,
+        github_renewal_next: None::<String>,
+    })
+    .await?;
 
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Why a renewal gives no token.
 #[derive(Debug, thiserror::Error)]
 pub enum RenewalRefused {
-    /// No Box has this secret: it is wrong, or its Box was deleted or launched again since.
+    /// No Box has this secret: it is wrong, its Box was deleted, or the Box proved a newer one.
     #[error("The Kitchen knows no Box with this renewal secret. Launch the Box again to get a new one.")]
     Unknown,
     #[error("The Box's launcher is no longer a member of the organization, so the Box gets no GitHub token.")]
@@ -184,7 +233,8 @@ pub enum RenewalRefused {
     )]
     LauncherLostAccess { login: String, repository: Repository },
     #[error(
-        "{repository} is no longer the repository this Box was launched for, or the Kitchen's GitHub App no longer reaches it: GitHub gives the App no token for the repository with the id {id}. A repository that was deleted and created again under its name, or moved out of its organization, is another repository to GitHub. Launch the Box again."
+        "{repository} is no longer the repository this Box was launched for, or the Kitchen's GitHub App no longer reaches it, or its organization was renamed: the Kitchen finds no installation of its App on {owner} that gives a token for the repository with the id {id}. A repository that was deleted and created again under its name, or moved out of its organization, is another repository to GitHub. The Kitchen finds the App's installation by the organization's name, so after a rename of the organization a Box launched before it renews nothing. Launch the Box again.",
+        owner = repository.owner()
     )]
     RepositoryGone { repository: Repository, id: u64 },
     /// GitHub did not answer, or answered something the Kitchen cannot read. That is never a
@@ -218,35 +268,58 @@ impl RenewalRefused {
     }
 }
 
-/// A Box renews its token. The secret finds the Box's record. The launcher must still be a
-/// member of the organization (the rule a CLI token follows, which cuts off a person who left),
-/// and GitHub is asked what the launcher may do on the repository now: write or more mints the
-/// write set, read the read-only set, nothing refuses. The token is for the repository GitHub
-/// knows by the record's id. Every renewal is logged, without the secret and without the token,
-/// so that the use of a copied secret shows.
-pub async fn renew(secret: &str) -> laravel::Result<Result<BoxToken, RenewalRefused>> {
-    let hash = hash(secret);
-    let record = match BoxRecord::first_where(BoxRecord::github_renewal_hash.eq(&hash)).await? {
+/// A Box renews its token. The secret finds the Box's record, and a renewal with the pending
+/// secret proves that the Box holds it, whatever else the renewal comes to. The launcher must
+/// still be a member of the organization (the rule a CLI token follows, which cuts off a person
+/// who left), and GitHub is asked what the launcher may do on the repository now: write or more
+/// mints the write set, read the read-only set, nothing refuses. The token is for the repository
+/// GitHub knows by the record's id.
+///
+/// Every renewal is logged with its Box, the caller's address as the Kitchen sees it, and
+/// whether the secret was the Box's current or its next one. Never the secret, its hash or the
+/// token.
+pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxToken, RenewalRefused>> {
+    let hash = SecretHash::of(secret);
+    let record = match BoxRecord::first_where(BoxRecord::github_renewal_hash.eq(hash.as_str())).await? {
         Some(record) => Some(record),
-        None => BoxRecord::first_where(BoxRecord::github_renewal_next_hash.eq(&hash)).await?,
+        None => BoxRecord::first_where(BoxRecord::github_renewal_next_hash.eq(hash.as_str())).await?,
     };
-    let Some(record) = record else {
+    let matched = record.as_ref().and_then(|record| {
+        Handover::of(
+            record.github_renewal_hash.as_deref(),
+            record.github_renewal_next_hash.as_deref(),
+        )
+        .accepts(&hash)
+    });
+    let (Some(record), Some(matched)) = (record, matched) else {
         tracing::info!(
+            %client,
+            secret = "unknown",
             outcome = RenewalRefused::Unknown.outcome(),
             "a Box's GitHub token renewal was refused"
         );
         return Ok(Err(RenewalRefused::Unknown));
     };
+    if matched == Matched::Next {
+        proved(&record, &hash).await?;
+    }
 
     let renewed = renew_for(&record).await?;
     let repository = format!("{}/{}", record.owner, record.repo);
     match &renewed {
-        Ok(_) => {
-            tracing::info!(r#box = %record.machine, %repository, outcome = "renewed", "a Box renewed its GitHub token")
-        }
+        Ok(_) => tracing::info!(
+            r#box = %record.machine,
+            %repository,
+            %client,
+            secret = matched.word(),
+            outcome = "renewed",
+            "a Box renewed its GitHub token"
+        ),
         Err(refused) => tracing::info!(
             r#box = %record.machine,
             %repository,
+            %client,
+            secret = matched.word(),
             outcome = refused.outcome(),
             "a Box's GitHub token renewal was refused"
         ),

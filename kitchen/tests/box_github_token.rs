@@ -615,3 +615,179 @@ async fn a_kitchen_without_its_own_app_hands_a_box_no_token(app: Application) ->
 
     Ok(())
 }
+
+/// A Box whose Launch offered `next` beside the secret the Box holds.
+async fn offered(record: &BoxRecord, next: &str) -> laravel::Result<()> {
+    let boxes = BoxRecord::query().filter(BoxRecord::id.eq(record.id));
+    update!(boxes {
+        github_renewal_next_hash: hash(next),
+    })
+    .await?;
+
+    Ok(())
+}
+
+const NEXT: &str = "kitchen_box_TheNextLaunchsSecret0123456789";
+
+async fn renew_with(app: &Application, secret: &str) -> TestResponse {
+    app.post("/api/github-token").form([("secret", secret)]).await
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_renewal_with_the_new_secret_proves_the_box_holds_it_and_ends_the_old_one(
+    app: Application,
+) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+    offered(&record, NEXT).await?;
+
+    // Until the Box proves which one it holds, both renew.
+    renew_with(&app, SECRET).await.assert_ok();
+    renew_with(&app, NEXT).await.assert_ok();
+
+    renew_with(&app, SECRET)
+        .await
+        .assert_forbidden()
+        .assert_dont_see("ghs_");
+    renew_with(&app, NEXT).await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_renewal_that_gets_no_token_still_proves_which_secret_the_box_holds(app: Application) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+    offered(&record, NEXT).await?;
+    github::set_simulated_access("bob", &"moyn-dev/kitchen".parse()?, RepositoryAccess::None).await?;
+
+    renew_with(&app, NEXT).await.assert_forbidden();
+
+    github::set_simulated_access("bob", &"moyn-dev/kitchen".parse()?, RepositoryAccess::Write).await?;
+    renew_with(&app, SECRET).await.assert_forbidden();
+    renew_with(&app, NEXT).await.assert_ok();
+
+    Ok(())
+}
+
+/// GitHub's answer about a person names the account it is about. An answer that names none says
+/// nothing about the launcher.
+#[laravel::test(app = app_kitchen)]
+async fn an_answer_about_access_that_names_no_account_is_never_an_allow(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    for answer in [
+        json!({ "permission": "write", "user": null }),
+        json!({ "permission": "write" }),
+        json!({ "permission": "admin", "user": { "login": "bob" } }),
+    ] {
+        let http = client::fake()
+            .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+            .with(PERMISSION_PATH, answer)
+            .prevent_stray_requests();
+
+        renew(&app)
+            .await
+            .assert_status(503)
+            .assert_see("The Kitchen could not ask GitHub")
+            .assert_dont_see("ghs_");
+
+        http.assert_not_sent(asks_for_contents);
+    }
+
+    Ok(())
+}
+
+/// The Kitchen hands on only a token it would also remove from a transcript whole.
+#[laravel::test(app = app_kitchen)]
+async fn a_token_the_kitchen_hands_on_is_one_its_redaction_removes_whole(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    for (token, handed_on) in [
+        ("ghs_9001_abcDEF0123+abcDEF0123/abcDEF0123==".to_owned(), true),
+        ("ghs_9001_abc~DEF0123.abcDEF-0123_abcDEF0123".to_owned(), true),
+        (stateless_token(), true),
+        ("ghs_abcDEF0123abcDEF0123\"abcDEF0123".to_owned(), false),
+        ("ghs_abcDEF0123abcDEF0123\\nabcDEF0123".to_owned(), false),
+        ("ghs_abcDEF0123abcDEF0123<abcDEF0123".to_owned(), false),
+        ("ghs_tooShort".to_owned(), false),
+    ] {
+        let minted = token.clone();
+        let _http = client::fake()
+            .with(MINT_PATH, move |request: &client::Request| {
+                let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+                minted_as(&minted, body["permissions"].clone(), REPOSITORY_ID, "moyn-dev/kitchen")
+            })
+            .with(PERMISSION_PATH, may("write", "bob", BOB))
+            .prevent_stray_requests();
+
+        let answer = renew(&app).await;
+
+        if handed_on {
+            answer.assert_ok();
+            assert_eq!(answer.text(), format!("access_token={token}\nexpires_at=4070908800\n"));
+            assert_eq!(
+                app::actions::redact::redact(&format!("x{token} y")),
+                "x[secret] y",
+                "{token}"
+            );
+        } else {
+            answer.assert_status(503).assert_dont_see("access_token=");
+        }
+    }
+
+    Ok(())
+}
+
+/// The record of the installation is stale: it says a permission is granted that the owner has
+/// not accepted, so GitHub answers the mint `422`.
+#[laravel::test(app = app_kitchen)]
+async fn a_stale_installation_record_still_says_which_permission_is_missing(app: Application) -> laravel::Result<()> {
+    let narrowed = json!({ "contents": "write", "issues": "read", "members": "read", "metadata": "read", "pull_requests": "write" });
+    let _http = client::fake()
+        .with(MINT_PATH, |request: &client::Request| {
+            let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            if body["permissions"].get("issues").is_some() {
+                return client::response().status(422).json(json!({ "message": "The permissions requested are not granted to this installation." }));
+            }
+            minted_as(BOX_TOKEN, body["permissions"].clone(), REPOSITORY_ID, "moyn-dev/kitchen")
+        })
+        .with(PERMISSION_PATH, may("write", "bob", BOB))
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{ "id": 77, "account": { "login": "moyn-dev" }, "repository_selection": "all", "permissions": narrowed, "suspended_at": null }]),
+        )
+        .prevent_stray_requests();
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    renew(&app)
+        .await
+        .assert_status(503)
+        .assert_see("has not granted issues: write, which a Box needs.");
+
+    Ok(())
+}
+
+/// The organization was renamed: the Box's record and the Kitchen's settings still say moyn-dev.
+#[laravel::test(app = app_kitchen)]
+async fn a_renamed_organization_is_named_as_a_reason_a_box_gets_no_token(app: Application) -> laravel::Result<()> {
+    let _http = client::fake()
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{ "id": 77, "account": { "login": "moyn" }, "repository_selection": "all", "permissions": granted(), "suspended_at": null }]),
+        )
+        .prevent_stray_requests();
+    installed(granted()).await?;
+    let boxes = app::models::GitHubInstallation::query();
+    update!(boxes { account: "moyn" }).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    renew(&app)
+        .await
+        .assert_forbidden()
+        .assert_see("or its organization was renamed")
+        .assert_see("Launch the Box again");
+
+    Ok(())
+}

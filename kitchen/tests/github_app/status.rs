@@ -13,7 +13,7 @@ fn github(installations: Value) -> client::HttpFake {
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_listing_0123456789abcdefgh", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with(
             "api.github.com/installation/repositories*",
@@ -370,7 +370,7 @@ async fn an_installations_repositories_are_named_only_to_an_admin_who_can_read_t
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_listing_0123456789abcdefgh", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with(
             "api.github.com/installation/repositories*",
@@ -446,7 +446,7 @@ fn forty_repositories(repository: impl Into<client::FakeHandler>) -> client::Htt
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_listing_0123456789abcdefgh", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with(
             "api.github.com/installation/repositories*",

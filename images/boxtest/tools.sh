@@ -104,7 +104,7 @@ and_then() {
 # shellcheck disable=SC2329 # exact calls it
 calls() { cat "$box/answers/calls"; }
 now=$(date +%s)
-renewed=$'access_token=ghs_NEW\nexpires_at=4000000000\n'
+renewed=$'access_token=ghs_NEW_0123456789abcdefghij\nexpires_at=4000000000\n'
 # GitHub's two formats of an installation token: 40 characters, and since 2026 ghs_<app id>_<JWT>, about 520
 # characters with dots and dashes. Made up: no key signed the long one.
 short_token=ghs_16C7e42F292c6912E7710c838347Ae178B4a
@@ -158,6 +158,11 @@ not_a_token "no token line" "token=$short_token"
 not_a_token "a token of two words" "access_token=ghs_two words"
 not_a_token "a token of another kind" "access_token=gho_16C7e42F292c6912E7710c838347Ae178B4a"
 not_a_token "a token with a control character" $'access_token=ghs_16C7e42F292c\tAe178B4a'
+not_a_token "a token with a quote in it" 'access_token=ghs_16C7e42F292c6912E771"c838347Ae178B4a'
+not_a_token "a token of fewer than 20 characters" "access_token=ghs_16C7e42F292c"
+answer 200 $'access_token=ghs_9001_abcDEF0123+abcDEF0123/abcDEF0123==\nexpires_at=4000000000\n'
+check "a token with the rest of base64 in it is taken whole" "ghs_9001_abcDEF0123+abcDEF0123/abcDEF0123==" token get
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
 not_a_token "a token of 5000 characters" "access_token=ghs_$(printf 'a%.0s' $(seq 5000))"
 answer 200 $'access_token='"$short_token"$'\nexpires_at=soon\n'
 check "an expiry that is no number is refused" "answered something that is not a token" token get
@@ -165,13 +170,13 @@ check "an expiry that is no number is refused" "answered something that is not a
 # 503 is the Kitchen saying "not now": GitHub did not answer it, or its App lacks something for the moment.
 answer 503 "The Kitchen could not ask GitHub what bob may do on moyn-dev/kitchen now"
 and_then 200 "$renewed"
-check "a renewal the Kitchen cannot answer yet is tried again" "ghs_NEW" token get
+check "a renewal the Kitchen cannot answer yet is tried again" "ghs_NEW_0123456789abcdefghij" token get
 exact "the second try was the one that renewed" "2" calls
 check "the box waits between two tries" "5" cat "$box/slept"
 secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
 answer down ""
 and_then 200 "$renewed"
-check "a Kitchen that does not answer is tried again" "ghs_NEW" token get
+check "a Kitchen that does not answer is tried again" "ghs_NEW_0123456789abcdefghij" token get
 secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
 answer 503 "The Kitchen could not ask GitHub what bob may do on moyn-dev/kitchen now"
 check "after three tries the renewal stops with the Kitchen's reason" "did not renew the GitHub token: The Kitchen could not ask GitHub" token get
@@ -191,27 +196,27 @@ exact "the long token is GitHub's stateless shape: about 520 characters, with do
 
 secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
 answer 200 "$renewed"
-check "a token about to expire is renewed" "ghs_NEW" token get
+check "a token about to expire is renewed" "ghs_NEW_0123456789abcdefghij" token get
 check "the Kitchen is sent the renewal secret, off the command line" "--data-urlencode secret@- https://ks.test/renew kitchen_box_OLD" xargs < "$box/sent"
-check "a renewal rewrites the token for new shells" "GH_TOKEN=ghs_NEW" cat "$state/env"
+check "a renewal rewrites the token for new shells" "GH_TOKEN=ghs_NEW_0123456789abcdefghij" cat "$state/env"
 check "a renewal keeps the proxy key" "PROXY_API_KEY=pk" cat "$state/env"
 check "a renewal keeps the renewal secret and takes the new expiry" "GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew GH_TOKEN_EXPIRES_AT=4000000000" xargs < "$state/github-renewal"
 # A renewal that died after its one rename: the record is new, env is not.
 sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghs_OLD/' "$state/env"
-check "a renewal cut short still gives the new token" "ghs_NEW" token get
-check "a renewal cut short is finished by the next call" "GH_TOKEN=ghs_NEW" cat "$state/env"
+check "a renewal cut short still gives the new token" "ghs_NEW_0123456789abcdefghij" token get
+check "a renewal cut short is finished by the next call" "GH_TOKEN=ghs_NEW_0123456789abcdefghij" cat "$state/env"
 # The same for a token no renewal would answer: it is written as a shell word, not pasted into a pattern.
 record=$(grep -v '^GH_TOKEN=' "$state/github-renewal")
 printf 'GH_TOKEN=%q\n%s\n' 'odd&token' "$record" > "$state/github-renewal"
 check "a token with a special character is given whole" "odd&token" token get
 check "a token with a special character is copied whole" "odd&token" on_box bash -c ". $state/env && echo \$GH_TOKEN"
 exact "a token with a special character leaves one GH_TOKEN line" "1" grep -c '^GH_TOKEN=' "$state/env"
-sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghs_NEW/' "$state/github-renewal"
+sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghs_NEW_0123456789abcdefghij/' "$state/github-renewal"
 check "a renewal keeps the files for the login user only" "600 600" xargs <<<"$(stat -c %a "$state/env" "$state/github-renewal")"
-check "gh in a program with the old token gets the new one" "gh pr list with ghs_NEW" on_box env GH_TOKEN=ghs_OLD gh pr list
-answer 200 $'access_token=ghs_HAND\nexpires_at=4000000001\n'
+check "gh in a program with the old token gets the new one" "gh pr list with ghs_NEW_0123456789abcdefghij" on_box env GH_TOKEN=ghs_OLD gh pr list
+answer 200 $'access_token=ghs_HAND_0123456789abcdefghi\nexpires_at=4000000001\n'
 check "renew renews a token that is not due" "renewed GH_TOKEN" token renew
-check "renew wrote the new token" "GH_TOKEN=ghs_HAND" cat "$state/env"
+check "renew wrote the new token" "GH_TOKEN=ghs_HAND_0123456789abcdefghi" cat "$state/env"
 
 # A renewal under way when a launch by hand arrives: the launch waits for it, then its token stands.
 # flock here tells the test that it was asked, so the test knows the launch has reached the lock.

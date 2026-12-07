@@ -31,7 +31,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
         return Ok((StatusCode::BAD_REQUEST, USAGE).into_response());
     };
 
-    Ok(match box_github::renew(secret).await? {
+    Ok(match box_github::renew(secret, request.ip()).await? {
         Ok(renewed) => (
             StatusCode::OK,
             format!(

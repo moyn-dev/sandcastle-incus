@@ -83,10 +83,20 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
     do at the Launch, with the launcher's token, and again at every renewal,
     with the App's own token, and never mints from an earlier answer (the
     review of pull request 331). The Box renews the token from the Kitchen with
-    a renewal secret the Kitchen made at the Launch and keeps only as a hash on
-    the Box's record; GitHub does not know it, it ends with the Box or its next
-    Launch, and it yields nothing once the launcher is no member of the
-    organization or cannot read the repository. The record keeps GitHub's id of
+    a renewal secret the Kitchen made at the Launch and keeps as a hash on the
+    Box's record; GitHub does not know it, and it yields nothing once the
+    launcher is no member of the organization or cannot read the repository.
+    The Kitchen accepts the secret the Box holds and at most one other, the one
+    a Launch sent, and that only until the Box has proved that it holds the new
+    one: the launch log reached phase 4, which is after the Box wrote its
+    secrets, or a renewal arrived with the new secret. The old secret ends at
+    that moment. So a secret ends with the Box's next successful Launch, with
+    the Box's first renewal after a Launch that broke off, with the Box, and
+    when a Launch finds the repository under another id. A Launch never puts a
+    third secret beside two: when one is still pending it sends that one
+    again, and keeps a pending secret encrypted for that until it is proved
+    (the second review of pull request 331; the states are in
+    `src/actions/box_github/handover.rs`). The record keeps GitHub's id of
     the repository: the token is minted for that id and handed out only when
     GitHub says it is for that one repository, so a repository created again
     under an old name gets nothing from an old secret, and a renamed one keeps
@@ -142,10 +152,23 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
   An organization that needs a second person requires two approvals, or a
   review from a code owner, on the branch. GitHub's documentation names no
   setting that leaves an App's approval out of the count. Whoever copied the
-  renewal secret renews the token until the Box is deleted or launched again,
-  or its launcher leaves the organization or loses access to the repository;
-  the secret is not bound to the Box's address, and each renewal is logged
-  with its Box and outcome. No person's GitHub token is on a Box, so nobody
+  renewal secret renews the token until that secret ends, or the launcher
+  leaves the organization or loses access to the repository. A secret ends
+  when the Box proves it holds a newer one, which a successful Launch makes it
+  do at once and a Launch that broke off after the Box wrote its secrets makes
+  it do at its next renewal (the next `gh` or `git` call within ten minutes of
+  the token's end); when the Box is deleted; and when a Launch finds the
+  repository under another id. One Launch does not replace the secret: the
+  one after a Launch that stopped between sending its secret and the Box's
+  proof. It sends that same secret again, because the Box may hold it, and the
+  Launch after it makes a new one. The secret is not bound to the Box's
+  address. Each renewal is logged with its Box, its outcome, the caller's
+  address and whether the secret was the Box's current one or the one a
+  Launch just sent. The address is the one the tunnel connector on loopback
+  reports, or the peer's when the caller is not that connector. A copy used
+  from another network shows as an address that is not the Box's host. A copy
+  used behind the same gateway as the Box, such as another machine on its
+  Incus host, shows the Box's address, and the log cannot tell the two apart. No person's GitHub token is on a Box, so nobody
   acts on GitHub as a launcher whose rights are higher than their own. A person who can only read the repository cannot open the terminal.
   Repository admins set
   the secret values, and they are not private to admins: everyone with write

@@ -234,7 +234,14 @@ async fn asked(token: &InstallationToken, full_name: &str, login: &str, github_i
         }
     }
     let answer: Answer = response.json()?;
-    if answer.user.is_some_and(|user| user.id != github_id) {
+    // The answer names the account it is about. One that names none says nothing about the
+    // launcher, and is no allow.
+    let Some(account) = answer.user else {
+        return Err(laravel::Error::msg(
+            "GitHub answered a person's access to a repository without naming the account",
+        ));
+    };
+    if account.id != github_id {
         return Ok(Asked::NotTheirs);
     }
 

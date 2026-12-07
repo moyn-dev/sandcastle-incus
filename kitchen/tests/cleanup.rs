@@ -888,7 +888,7 @@ fn github_for_the_app(issue: impl Into<client::FakeHandler>) -> client::HttpFake
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_the_apps_own", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_the_apps_own_0123456789abcd", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with("api.github.com/repos/moyn-dev/kitchen/issues/7", issue)
         .prevent_stray_requests()
@@ -943,7 +943,7 @@ async fn a_scheduled_run_learns_a_closed_issue_from_the_kitchens_own_github_app(
     assert_eq!(project.state(BOX), None);
     github.assert_sent(|request| {
         request.url().ends_with("/repos/moyn-dev/kitchen/issues/7")
-            && request.has_header("authorization", "Bearer ghs_the_apps_own")
+            && request.has_header("authorization", "Bearer ghs_the_apps_own_0123456789abcd")
     });
 
     Ok(())

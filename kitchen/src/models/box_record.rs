@@ -42,15 +42,18 @@ pub struct BoxRecord {
     /// When GitHub last changed the issue or pull request, as of the newest webhook taken. A
     /// delivery that is older changes nothing.
     pub target_updated_at: Option<Timestamp>,
-    /// SHA-256 hex of the secret the Box renews its GitHub token with: the one the Box is known
-    /// to hold. The record goes with the Box, and a relaunch replaces it.
+    /// SHA-256 hex of the renewal secret the Box proved it holds. The three fields are one
+    /// state, which `actions::box_github::handover` reads and changes.
     #[serde(skip)]
     pub github_renewal_hash: Option<String>,
-    /// The same for the secret a Launch under way is handing to the Box. The Kitchen cannot know
-    /// which of the two the Box holds until the Box has written the new one, so both renew until
-    /// then.
+    /// The same for a secret a Launch sent that the Box has not proved yet. Both renew until it
+    /// has.
     #[serde(skip)]
     pub github_renewal_next_hash: Option<String>,
+    /// That pending secret, encrypted, so that the next Launch sends the same one again: the Box
+    /// may hold it already. Gone once the Box proved it.
+    #[serde(skip)]
+    pub github_renewal_next: Option<String>,
     /// GitHub's id of the repository the Box was launched for. A renewal mints for this id: a
     /// renamed repository keeps it, and one created again under the same name has another.
     pub github_repository_id: Option<u64>,

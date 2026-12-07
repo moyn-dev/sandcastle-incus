@@ -149,6 +149,13 @@ renewed="$(curl -fsS --data-urlencode "secret=$secret" "$base/api/github-token")
 case "$renewed" in access_token=ghs_*) ;; *) fail "POST /api/github-token did not renew the Box's token with its secret" ;; esac
 code="$(curl -sS -o /dev/null -w '%{http_code}' -d secret=kitchen_box_NotThisBoxsSecret0123456789 "$base/api/github-token")"
 [ "$code" = 403 ] || fail "a renewal secret no Box has got HTTP $code, not 403"
+# The launch log reached phase 4, so the Box proved its secret and it is the current one. The log names the
+# caller and which secret it was, and holds no secret.
+grep 'a Box renewed its GitHub token' server.log | grep -q -e 'box=smoke-user-kitchen-7.*client=127\.0\.0\.1.*secret="current"' ||
+  fail "the renewal is not in the log with its Box, the caller's address and secret=\"current\""
+grep "GitHub token renewal was refused" server.log | grep -q 'secret="unknown"' ||
+  fail "the refused renewal is not in the log with secret=\"unknown\""
+! grep -q kitchen_box_ server.log worker.log || fail "a renewal secret is in a log file"
 echo "launched the Box smoke-user-kitchen-7 through the queue worker, $(wc -l <sc-box-files) Box files sent"
 
 # Pull requests and pasted references: the redirects, the fork refusal, and a launch on the head branch.

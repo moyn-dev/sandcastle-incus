@@ -175,7 +175,9 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         return stop("The Box files could not be sent to the Box.");
     }
 
-    for_box.offer(&record).await?;
+    let renewal = for_box.offer(&record).await?;
+    secrets.set("GH_RENEWAL_SECRET", renewal.as_str());
+    log.redact(secrets.values());
     log.begin(3, "secrets").await?;
     let command = format!(
         "{{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 4. box' && \
@@ -205,9 +207,10 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     )
     .await?;
     // `== 4. box` follows `box.sh secrets` in the one command, so a Box that reached it has
-    // written the new renewal secret over the old one.
+    // written the renewal secret: that is its proof, and the secret before it ends here. A
+    // stream that ended earlier proves nothing, and the Box's next renewal does.
     if log.phase_number().is_some_and(|phase| phase >= 4) {
-        for_box.settle(&record).await?;
+        box_github::proved(&record, &renewal.hash()).await?;
     }
 
     let machine = sc::machines()

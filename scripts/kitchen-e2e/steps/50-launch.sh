@@ -115,6 +115,12 @@ launch_box_files() {
   has "$out" renewed "the renewal"
   rc_of browser "curl -sS -o /dev/null -w '%{http_code}' -d secret=kitchen_box_NotThisBoxsSecret0123456789 $K/api/github-token"
   same "$out" 403 "a renewal with a secret the Kitchen did not give"
+  # The renewal log (#296): the Box, the caller's address as the Kitchen sees it, and which secret it was. The
+  # launch log reached phase 4, so the Box's secret is the current one. Never the secret.
+  rc_of kitchen "journalctl -u kitchen-web --no-pager | grep 'a Box renewed its GitHub token' | grep 'box=e2e-kitchen-kitchen-7' | tail -n 1; journalctl -u kitchen-web -u kitchen-queue --no-pager | grep -c kitchen_box_ || true"
+  has "$out" 'secret="current"' "the renewal is logged as made with the Box's current secret"
+  has "$out" 'client=' "the renewal is logged with the caller's address"
+  same "${out##*$'\n'}" 0 "no renewal secret in the Kitchen's log"
   rc_of browser "curl -sS -o /dev/null -w '%{http_code}' -d refresh_token=ghr_nope $K/api/github-token"
   same "$out" 410 "a renewal with a refresh token, as a Box launched before #296 sends"
   # No person's token is on the Box (#296): the Kitchen's installation token, a renewal secret, and no refresh token.

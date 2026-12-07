@@ -6,11 +6,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::LazyLock;
 
 use laravel::http::client::{self, PendingRequest};
 use laravel::model::{create, update};
 use laravel::time::{Timestamp, ToSpan};
 use laravel::{cache, crypt};
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -45,16 +47,23 @@ const TOKEN_LENGTH: usize = 4096;
 pub struct InstallationToken(String);
 
 impl InstallationToken {
-    /// GitHub's answer to a mint, if it is an installation token. GitHub says to treat the token
-    /// as opaque: it was `ghs_` and 36 letters and digits, and is `ghs_<app id>_<JWT>` since 2026,
-    /// with `.` and `-` in it. So the rule is only what keeps an error page, an empty answer or
-    /// a second line from being handed on as a token: the `ghs_` prefix, nothing but visible
-    /// ASCII, and a bounded length.
+    /// The shape of an installation token, for this type and for redaction
+    /// (`actions::redact`), so that every token the Kitchen hands on is one it removes whole
+    /// from what a browser sees. GitHub says to treat the token as opaque: it was `ghs_` and 36
+    /// letters and digits, and is `ghs_<app id>_<JWT>` since 2026, with `.`, `-` and `_` in it.
+    /// The pattern takes those and the rest of base64 (`+`, `/`, `=`, `~`), and nothing that ends
+    /// a JSON string or a shell word.
+    pub const PATTERN: &str = r"ghs_[A-Za-z0-9._~+/=-]{20,}";
+
+    /// GitHub's answer to a mint, if it is an installation token: [`Self::PATTERN`] and nothing
+    /// else, of a bounded length. An error page, an empty answer, a second line or a token of
+    /// another alphabet is none, and the mint fails.
     pub(super) fn parse(token: String) -> Option<Self> {
-        let shaped = token.len() <= TOKEN_LENGTH
-            && token
-                .strip_prefix("ghs_")
-                .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_graphic()));
+        static WHOLE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(&format!("^(?:{})$", InstallationToken::PATTERN)).expect("the token pattern compiles")
+        });
+        // `$` also matches before a last newline.
+        let shaped = token.len() <= TOKEN_LENGTH && !token.ends_with('\n') && WHOLE.is_match(&token);
 
         shaped.then_some(Self(token))
     }

@@ -9035,3 +9035,51 @@ The review found that a renewal minted from what the Launch had found. This entr
 **The reviews consequence is documented, not removed.** A Box's token is the App's, so a launcher can approve a pull request their Box opened. GitHub's pages on protected branches and rulesets name required approvals and code-owner review, and no setting that leaves an App's approval out. Whether GitHub counts an approval made with an installation token toward a required review is not stated on the pages read; the docs assume it does.
 
 **Not proven.** Nothing ran against github.com. The collaborator question with an installation token, the `422` for a foreign id and the long token format rest on GitHub's documentation and on kitchen-mock. The e2e step `mock-renew-access` is written and was not run: it needs an Incus host.
+
+## 2026-12-07: The second review of pull request 331: the renewal secrets are a state machine (#296, part 1)
+
+This entry replaces the paragraph "Two hashes hand a secret over" of the entry above, and its sentence "One rule says what a token is" where the two differ.
+
+**The defect.** `ForBox::offer` wrote the new secret's hash over `github_renewal_next_hash` without looking, and `settle` ran only when the launch log reached phase 4. A Launch whose stream ended after the Box wrote secret 2, and a Launch after it that failed before the Box wrote secret 3, left the Kitchen accepting 1 and 3 and the Box holding 2.
+
+**The rule, and the states that keep it.** The Kitchen accepts the secret the Box holds, and at most one other, and that only until the Box has proved it holds the new one. `kitchen/src/actions/box_github/handover.rs` is the state machine, pure and without the database:
+
+| State | The Kitchen accepts | The Box may hold |
+|---|---|---|
+| `Empty` | nothing | nothing |
+| `Held { current }` | `current` | `current` |
+| `Offered { current, next }` | `current`, `next` | `current` or `next` |
+
+| Event | `Empty` | `Held { c }` | `Offered { c, n }` |
+|---|---|---|---|
+| a Launch offers, same repository | `Offered { -, new }` | `Offered { c, new }` | unchanged: the Launch sends `n` again |
+| a Launch offers, the repository has another id | `Offered { -, new }` | `Offered { -, new }` | `Offered { -, new }` |
+| the Box wrote the secret it was sent | - | - | unchanged: the Kitchen did not see it |
+| proof of `n` (the log reached phase 4, or a renewal with `n`) | unchanged | unchanged | `Held { n }`: `c` ends |
+| a renewal with `c` | refused | renews | renews, unchanged |
+| the Launch fails, or its job runs again | unchanged | unchanged | unchanged |
+| the Box is deleted | the record goes, and every secret with it | | |
+
+The tests run the table's histories and every history of up to six steps (597,871 of them) against a model of what the Box holds.
+
+**A pending secret is sent again, not replaced.** The alternatives were to keep both pending secrets until one is proved, or to ask the Box which secret it holds before offering. Keeping both makes three accepted secrets after one retry and four after two, which is the rule broken in the other direction. Asking the Box adds a step to every Launch that can fail by itself, and an answer the Kitchen cannot check. Sending the pending one again keeps two secrets at most and needs no new step on the Box. Its cost: the Kitchen must be able to read the pending secret, so `boxes.github_renewal_next` keeps it encrypted with `APP_KEY` until it is proved, where before only hashes were kept. A pending secret that cannot be decrypted, as after a change of `APP_KEY`, is replaced with a warning in the log; a Box that held it gets the new one when that Launch writes it.
+
+**`settle` is gone; phase 4 stayed, as one of two proofs.** `box_github::proved(record, hash)` is the one promotion: a conditional `UPDATE` that does nothing unless `hash` is the pending one. `run.rs` calls it once the log reached phase 4, and `renew` calls it when a renewal arrives with the pending secret, before the launcher's membership or GitHub is asked, so a renewal that is refused still proves. Considered: dropping phase 4 and having the Launch call the renewal from the Box as its last step. That costs two mints and a question to GitHub at every Launch and makes the handover depend on the Box reaching `APP_URL` during the Launch. The log line is the same proof on the connection the Launch already has. Without either, a Box that is idle would keep two secrets for as long as it runs no `gh` or `git`, because the Box renews when it is asked for a token, not on a timer.
+
+**What ends a secret now.** The Box's proof of a newer one: at once for a Launch whose log reached phase 4, and at the Box's next renewal for a Launch that broke off after the Box wrote its secrets. The Box's deletion. A Launch that finds the repository under another id. Nothing else. One Launch does not replace the secret: the one after a Launch that stopped between sending its secret and the proof sends the same secret again. The Launch after it makes a new one. The docs say so; "until the Box is deleted or launched again" was not true and is gone.
+
+**The one exception to the rule.** A repository with another id was deleted and created again. GitHub mints nothing for the old id, so neither old secret renewed anything any more. Both end at the offer, and a Launch that then fails before the Box wrote leaves the Box a secret that was dead already.
+
+**An assumption the model states.** A secret travels to the Box alone. So a renewal with the pending secret comes from the Box or from a copy made on it after it was written, and it proves the Box holds it. A program on the Box that renews with a secret from stdin that `box.sh secrets` then fails to write would end the Box's working secret; that is the Box harming itself.
+
+**The renewal log names the caller.** `client` is `request.ip()`: the address the trusted proxy on loopback reports (`app.rs` trusts `127.0.0.0/8` and `::1`), or the peer's. `secret` is `current`, `next` or `unknown`. The docs now claim only what that shows: a copy used from another network, and an ended secret being tried. A copy used behind the Box's own gateway has the Box's address and does not show.
+
+**GitHub's answer about access must name the account.** `asked` took a missing or null `user` as the launcher. It is an error now (`503`, no mint).
+
+**One pattern for a token.** `InstallationToken::PATTERN` (`ghs_` and 20 or more of `A-Za-z0-9._~+/=-`) is what `parse` takes and what redaction removes. Before, `parse` took any visible ASCII and redaction stopped at `+`, `/` or `=`. Rejected: widening redaction to all visible ASCII, because a token in a transcript's JSON would take the closing quote and brace with it. So the rule is narrower than "treat it as opaque": a token of another alphabet fails the mint, loudly, and the constant is widened then. The Box's `token_shaped` repeats the rule.
+
+**A renamed organization: recorded, not fixed.** The installation is found by the owner's name on the Box's record. Neither the Box's record nor the installation's has GitHub's id of the organization, so there is nothing stable to look up by. After a rename a Box launched before it gets `403`, and `RepositoryGone` now says that this is one of the reasons. Launching again repairs it once `KITCHEN_GITHUB_ORG` names the new name. Fixing it means keeping the account's id on `github_installations` and the installation's id on the Box's record.
+
+**A stale installation record and a missing permission: not reproduced.** The review said a `422` for a permission the record wrongly shows as granted becomes "repository gone". `a_stale_installation_record_still_says_which_permission_is_missing` sets that up and passes on the code as it was: the first `422` makes `mint` sync the installations, and the second pass names the permission (`503`). What cannot be told apart is a `422` for a permission that GitHub's own list of installations still shows as granted; that stays "repository gone".
+
+**Not proven.** Nothing ran against github.com or an Incus host. The e2e lines added to step `launch-e` (the renewal log in the appliance's journal) are written and were not run.
