@@ -8,6 +8,7 @@
 
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
@@ -32,6 +33,37 @@ use crate::models::{BoxPolicy, BoxRecord, User};
 
 /// A ping when nothing was sent for this long, so a proxy on the way keeps a quiet socket open.
 const PING_AFTER: Duration = Duration::from_secs(30);
+/// How long after one answer an open terminal asks again whether its person still reaches the
+/// Box. A person who lost that loses the shell within this time (#324).
+pub const RECHECK_AFTER: Duration = Duration::from_secs(60);
+/// How long a terminal stays open after the last yes while GitHub cannot be asked. An error is
+/// neither a yes nor a no.
+pub const GITHUB_TOLERANCE: Duration = Duration::from_secs(5 * 60);
+
+/// The two times of the recheck, as a terminal reads them when it opens.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    pub recheck_after: Duration,
+    pub github_tolerance: Duration,
+}
+
+impl Pace {
+    pub const PRODUCTION: Self = Self {
+        recheck_after: RECHECK_AFTER,
+        github_tolerance: GITHUB_TOLERANCE,
+    };
+}
+
+static PACE: Mutex<Pace> = Mutex::new(Pace::PRODUCTION);
+
+/// Sets the pace of the terminals that open from now on. Only tests call it, to see a recheck
+/// without a minute of waiting: no configuration reaches it, so a deployed Kitchen always runs
+/// [`Pace::PRODUCTION`].
+#[doc(hidden)]
+pub fn set_pace(pace: Pace) {
+    *PACE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = pace;
+}
+
 /// The most one message from the browser may hold: typing, a paste, a resize.
 const MESSAGE_LIMIT: usize = 1 << 20;
 /// The pty's size until the browser says its own: rows, columns.
