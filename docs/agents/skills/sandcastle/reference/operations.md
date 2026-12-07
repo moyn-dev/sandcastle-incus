@@ -70,6 +70,15 @@ The text in parentheses is the reason and the rest is what to do or expect.
 `sc login <auth-host>`. "did not answer within 2s" means the Auth App is slow.
 "no recorded host key" is a first connect, and the next one is fast.
 
+Without a stored login the line names both ways out:
+
+```
+sc: slow connect (no Auth App login is stored for this remote); sc login <auth-host> enables the fast path; SANDCASTLE_CONNECT_CACHE=0 silences this line where no login is possible
+```
+
+A person runs `sc login <auth-host>`. A service user that cannot log in sets
+`SANDCASTLE_CONNECT_CACHE=0`. The Kitchen does that for every `sc` it runs.
+
 The live dial is short for a running machine whose host key `known_hosts`
 already pins: one instance read and one profile read, then ssh. It skips the
 instance-state read, the cloud-init wait and the host-key file reads. A first
@@ -376,8 +385,9 @@ the Auth App's event-fed resource cache (one request) and fall back to live
 Incus on any non-answer. `VERBOSE=1` prints `tenant store: cache unavailable
 …` / `connect cache: falling back …` when that happens, and `sc connect`
 prints its `sc: slow connect (…)` line without it. A persistent fallback means
-the stored login token expired (run `sc login <auth-host>`), the appliance is
-older than the CLI, or its cache is off (`SANDCASTLE_RESOURCE_CACHE`).
+the stored login token expired or no login is stored (run
+`sc login <auth-host>`), the appliance is older than the CLI, or its cache is
+off (`SANDCASTLE_RESOURCE_CACHE`).
 `SANDCASTLE_CONNECT_CACHE=0` forces live.
 
 ## Login and enrollment

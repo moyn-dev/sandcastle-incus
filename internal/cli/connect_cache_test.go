@@ -207,6 +207,22 @@ func TestSlowConnectWarningForARejectedTokenNamesTheLogin(t *testing.T) {
 	}
 }
 
+func TestSlowConnectWarningWithoutALoginSpeaksToAPersonAndAServiceUser(t *testing.T) {
+	t.Setenv("SANDCASTLE_AUTH_HOSTNAME", "https://obelix.example.dev")
+	t.Setenv("SANDCASTLE_CONNECT_CACHE", "")
+	t.Setenv("VERBOSE", "")
+	var stderr bytes.Buffer
+	config := commandConfig{adminConfig: scconfig.Admin{Tenant: "thieso2"}, stderr: &stderr}
+
+	_, miss, _ := dialV2MachineViaCache(context.Background(), config, "wordpress:dev")
+	warnSlowConnect(config, miss)
+
+	want := "sc: slow connect (no Auth App login is stored for this remote); sc login obelix.example.dev enables the fast path; SANDCASTLE_CONNECT_CACHE=0 silences this line where no login is possible\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q\nwant     %q", stderr.String(), want)
+	}
+}
+
 func TestSlowConnectWarningIsOneLineForEveryReason(t *testing.T) {
 	for reason := missReferenceNeedsLive; reason <= missNoLoginKey; reason++ {
 		var stderr bytes.Buffer

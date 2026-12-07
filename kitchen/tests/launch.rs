@@ -152,6 +152,32 @@ async fn a_box_is_told_the_host_of_a_github_that_is_not_github_com(app: Applicat
     Ok(())
 }
 
+/// The Kitchen's service user has no Auth App login, so `sc connect` could never take the cache
+/// path, and each try wrote a `sc: slow connect` line into the launch log.
+#[laravel::test(app = simulated_app)]
+async fn every_sc_command_of_a_launch_runs_without_the_connect_cache(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+
+    let ran = processes.ran();
+    assert!(ran.iter().any(|process| process.command().contains("box.sh secrets")));
+    for process in ran.iter() {
+        assert_eq!(
+            process.env("SANDCASTLE_CONNECT_CACHE").and_then(|value| value.to_str()),
+            Some("0"),
+            "{}",
+            process.command()
+        );
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: Application) -> laravel::Result<()> {
     let machines = Machines::default();

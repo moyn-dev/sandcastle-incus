@@ -153,7 +153,8 @@ func (m connectCacheMiss) explain() (why string, hint string) {
 	case missReferenceNeedsLive:
 		return fmt.Sprintf("reference %q needs live resolution", m.subject), "name one machine as project:machine for the fast path"
 	case missNotLoggedIn:
-		return "no Auth App login is stored for this remote", "run: sc login " + firstNonEmptyString(m.subject, "<auth-host>")
+		return "no Auth App login is stored for this remote", "sc login " + firstNonEmptyString(m.subject, "<auth-host>") +
+			" enables the fast path; " + connectCacheEnv + "=0 silences this line where no login is possible"
 	case missTokenRejected:
 		return m.subject + " rejected the stored login token", "run: sc login " + m.subject
 	case missAuthAppTimeout:

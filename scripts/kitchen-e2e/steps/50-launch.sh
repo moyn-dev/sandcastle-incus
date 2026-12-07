@@ -104,6 +104,8 @@ launch_issue() {
   matches "$out" "4|box" "the failure names phase 4"
   rc_of browser "grep -c -e 'simulated:' -e 'Pairing URL' job-issue.json || true"
   same "$out" 0 "the token and a pairing link on the job page"
+  rc_of browser "grep -c 'slow connect' job-issue.json || true"
+  same "$out" 0 "sc's slow-connect line in the launch log"
   rc_of boxes
   has "$out" "e2e-kitchen-kitchen-7 running" "Boxes"
 }
