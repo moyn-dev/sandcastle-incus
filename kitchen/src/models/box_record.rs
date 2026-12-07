@@ -42,23 +42,20 @@ pub struct BoxRecord {
     /// When GitHub last changed the issue or pull request, as of the newest webhook taken. A
     /// delivery that is older changes nothing.
     pub target_updated_at: Option<Timestamp>,
-    /// SHA-256 hex of the secret the Box renews its GitHub token with. The last Launch's only:
-    /// the record goes with the Box, and a relaunch replaces it.
+    /// SHA-256 hex of the secret the Box renews its GitHub token with: the one the Box is known
+    /// to hold. The record goes with the Box, and a relaunch replaces it.
     #[serde(skip)]
     pub github_renewal_hash: Option<String>,
-    /// What the Box's GitHub token may do, by its launcher's access at the last Launch.
-    pub github_access: Option<BoxAccess>,
+    /// The same for the secret a Launch under way is handing to the Box. The Kitchen cannot know
+    /// which of the two the Box holds until the Box has written the new one, so both renew until
+    /// then.
+    #[serde(skip)]
+    pub github_renewal_next_hash: Option<String>,
+    /// GitHub's id of the repository the Box was launched for. A renewal mints for this id: a
+    /// renamed repository keeps it, and one created again under the same name has another.
+    pub github_repository_id: Option<u64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-}
-
-/// What a Box's GitHub token may do on its repository: what the launcher could do there when
-/// they launched it, never more than [`crate::actions::github_app::BOX_PERMISSIONS`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
-#[serde(rename_all = "snake_case")]
-pub enum BoxAccess {
-    Read,
-    Write,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]

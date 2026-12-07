@@ -12,6 +12,7 @@ interface Props {
     /** Set when GitHub did not answer and the installations are as its webhooks last said. */
     github_error: string | null;
     webhook_url: string;
+    reviews: string;
 }
 
 const SIGN_IN_WORDS: Record<Props['sign_in'], string> = {
@@ -39,7 +40,7 @@ function repositories(installation: Installation): string {
     return [...installation.repositories, rest].join(', ');
 }
 
-export default function Show({ sign_in, org, app, installations, missing, github_error, webhook_url }: Props) {
+export default function Show({ sign_in, org, app, installations, missing, github_error, webhook_url, reviews }: Props) {
     return (
         <AppLayout>
             <h1>GitHub App</h1>
@@ -123,6 +124,9 @@ export default function Show({ sign_in, org, app, installations, missing, github
                     ))}
                 </ul>
             )}
+
+            <h2>Reviews</h2>
+            <p>{reviews}</p>
 
             <p>
                 <a href="/setup/github-app?replace=true">

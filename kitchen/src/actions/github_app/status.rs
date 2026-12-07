@@ -23,7 +23,17 @@ pub struct Status {
     pub missing: Vec<String>,
     pub github_error: Option<String>,
     pub webhook_url: String,
+    /// What the Box's token means for required reviews, for the admin to read once.
+    pub reviews: &'static str,
 }
+
+/// A Box acts on GitHub as the App, so the App is a second identity beside the launcher (#296).
+/// Accepted, and said here in plain words, with what an organization can do about it. Only
+/// what GitHub's documentation confirms is named as a remedy.
+pub const REVIEWS: &str = "A pull request opened from a Box is authored by this App, not by the person who launched the Box. \
+     So where a branch requires one approval, that person can approve and merge it alone, and a Box can approve \
+     its launcher's own pull request. To prevent that, require two approvals or a review from a code owner on \
+     the branch. GitHub documents no setting that leaves an App's approval out.";
 
 /// The status, for a Kitchen admin; `403` for anyone else. GitHub is asked with the admin's
 /// token from `source` where it is at hand; without it the status names fewer repositories, as
@@ -65,6 +75,10 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
     let missing = match &app {
         Some(app) => missing(app, &installations, github.org.as_deref(), &mut asking).await?,
         None if sign_in == "missing" => vec!["The Kitchen has no GitHub App, so nobody can sign in.".to_owned()],
+        None if sign_in == "configured" => vec![
+            "The Kitchen signs people in with the client ID and secret given at deploy and has no GitHub App of its own, so it launches no Box: a Box gets its GitHub token from the App. Set the App up at /setup/github-app."
+                .to_owned(),
+        ],
         None => Vec::new(),
     };
     let own: Vec<String> = BoxRecord::query()
@@ -88,6 +102,7 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         missing,
         github_error,
         webhook_url: super::webhook_url(),
+        reviews: REVIEWS,
     })
 }
 

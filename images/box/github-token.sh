@@ -46,17 +46,37 @@ sync_env() {
 renewable() { [ -n "$GH_RENEWAL_SECRET" ]; }
 due() { [ "$(date +%s)" -ge $((GH_TOKEN_EXPIRES_AT - margin)) ]; }
 
-# The Kitchen answers two lines: access_token=, expires_at=.
+# A GitHub installation token, in either of GitHub's formats: `ghs_` and 36 letters and digits, or, since 2026,
+# `ghs_<app id>_<JWT>` of about 520 characters with `.` and `-` in it. GitHub says to treat it as opaque, so the
+# rule only keeps an error page, an empty answer or two words from being written as a token: the prefix, visible
+# ASCII alone, at most 4096 characters.
+token_shaped() {
+  local LC_ALL=C
+  [[ ${#1} -le 4096 && $1 =~ ^ghs_[[:graph:]]+$ ]]
+}
+
+# The Kitchen answers 200 with two lines: access_token=, expires_at=. It answers 503 when it could not ask GitHub
+# or its GitHub App lacks something for now: that is tried again, three times in all. Any other answer is final.
 renew() {
-  local answer key value token='' expires=''
-  answer=$(printf '%s' "$GH_RENEWAL_SECRET" |
-    curl -sS -m 30 --fail-with-body --data-urlencode secret@- "$GH_RENEWAL_URL" 2>&1) ||
-    die "$GH_RENEWAL_URL did not renew the GitHub token: ${answer:-no answer}
+  local answer status body line token='' expires='' try
+  for try in 1 2 3; do
+    [ "$try" = 1 ] || sleep 5
+    status='' body=''
+    if answer=$(printf '%s' "$GH_RENEWAL_SECRET" |
+      curl -sS -m 30 -w '\n%{http_code}' --data-urlencode secret@- "$GH_RENEWAL_URL" 2>&1); then
+      status=${answer##*$'\n'} body=${answer%$'\n'*}
+    else
+      body=$answer
+    fi
+    [[ $status == 503 || -z $status ]] || break
+  done
+  [ "$status" = 200 ] ||
+    die "$GH_RENEWAL_URL did not renew the GitHub token: ${body:-no answer}
   The token on this box stays as it is until it expires. Launching again from the issue's link writes a new one."
-  while IFS='=' read -r key value; do
-    case $key in access_token) token=$value ;; expires_at) expires=$value ;; esac
-  done <<<"$answer"
-  [[ $token =~ ^[A-Za-z0-9_]+$ && $expires =~ ^[0-9]+$ ]] ||
+  while IFS= read -r line; do
+    case $line in access_token=*) token=${line#access_token=} ;; expires_at=*) expires=${line#expires_at=} ;; esac
+  done <<<"$body"
+  token_shaped "$token" && [[ $expires =~ ^[0-9]+$ ]] ||
     die "$GH_RENEWAL_URL answered something that is not a token. The token in $home/env stays as it is"
 
   umask 077

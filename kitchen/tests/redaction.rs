@@ -28,6 +28,16 @@ const CASES: &[(&str, &str, &str)] = &[
         "GH_TOKEN=[secret] git push",
     ),
     (
+        "GitHub installation token in the stateless format, whole",
+        "GH_TOKEN is ghs_9001_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI5MDAxIiwiaW5zdCI6Nzd9.c2lnbmF0dXJl-_0aZc2lnbmF0dXJl-_0aZ and more",
+        "GH_TOKEN is [secret] and more",
+    ),
+    (
+        "the same token glued to a word and in JSON",
+        r#"{"out":"xghs_9001_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI5MDAxIiwiaW5zdCI6Nzd9.c2lnbmF0dXJl-_0aZ\n"}"#,
+        r#"{"out":"x[secret]\n"}"#,
+    ),
+    (
         "a Box's renewal secret",
         "GH_RENEWAL_SECRET=kitchen_box_0123456789abcdefghijABCDEFGHIJ0123456789",
         "GH_RENEWAL_SECRET=[secret]",

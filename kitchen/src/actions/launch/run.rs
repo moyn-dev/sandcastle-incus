@@ -13,6 +13,7 @@ use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, box_files_archive};
 use crate::actions::box_github::{self, ForBox};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
+use crate::actions::github_app::BoxAccess;
 use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
@@ -20,7 +21,7 @@ use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::repository_secrets;
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
-use crate::models::{BoxAccess, BoxRecord, Job, JobState, LaunchResult, PhaseOutcome, User};
+use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome, User};
 
 const PAIRING: &str = "pairing";
 
@@ -174,7 +175,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         return stop("The Box files could not be sent to the Box.");
     }
 
-    for_box.bind(&record).await?;
+    for_box.offer(&record).await?;
     log.begin(3, "secrets").await?;
     let command = format!(
         "{{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 4. box' && \
@@ -203,6 +204,11 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         },
     )
     .await?;
+    // `== 4. box` follows `box.sh secrets` in the one command, so a Box that reached it has
+    // written the new renewal secret over the old one.
+    if log.phase_number().is_some_and(|phase| phase >= 4) {
+        for_box.settle(&record).await?;
+    }
 
     let machine = sc::machines()
         .await
@@ -292,7 +298,7 @@ async fn github_token(
     let Some(launcher) = User::find(record.user_id).await? else {
         return stop("The Box's launcher is gone, so there is nothing to launch.");
     };
-    match box_github::for_launch(token, &target.repository).await? {
+    match box_github::for_launch(&launcher, token, &target.repository).await? {
         Ok(for_box) => {
             log.say(format!(
                 "github: the Kitchen's GitHub App token for {}, {} access",

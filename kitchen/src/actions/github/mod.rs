@@ -15,7 +15,10 @@ use laravel::auth::social::{self, Token};
 use laravel::http::client::{self, PendingRequest, Response};
 use serde::{Deserialize, Serialize};
 
-pub use self::simulated::{SimulatedPerson, left as simulated_left, set_member as set_simulated_member};
+pub use self::simulated::{
+    SimulatedPerson, access as simulated_access, left as simulated_left, set_access as set_simulated_access,
+    set_member as set_simulated_member,
+};
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;
 pub use self::targets::{PullRequest, default_branch, pull_request};
@@ -174,37 +177,97 @@ pub async fn membership(token: &Token, org: &str) -> laravel::Result<Membership>
     })
 }
 
+/// A repository as GitHub identifies it. The id stays when the repository is renamed or moved,
+/// and a repository created again under an old name has a new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRepository {
+    pub id: u64,
+    pub name: Repository,
+}
+
+#[derive(Deserialize)]
+struct Seen {
+    id: Option<u64>,
+    permissions: Option<SeenPermissions>,
+}
+
+#[derive(Deserialize)]
+struct SeenPermissions {
+    #[serde(default)]
+    admin: bool,
+    #[serde(default)]
+    maintain: bool,
+    #[serde(default)]
+    push: bool,
+}
+
+impl Seen {
+    fn access(&self) -> RepositoryAccess {
+        match &self.permissions {
+            Some(permissions) if permissions.admin => RepositoryAccess::Admin,
+            Some(permissions) if permissions.maintain || permissions.push => RepositoryAccess::Write,
+            _ => RepositoryAccess::Read,
+        }
+    }
+}
+
+/// The repository as GitHub shows it to the person. `None` when they may not see it.
+async fn seen(api: &str, token: &Token, repository: &Repository) -> laravel::Result<Option<Seen>> {
+    let response = get(api, token, &format!("/repos/{repository}")).await?;
+    if hidden(&response)? {
+        return Ok(None);
+    }
+
+    Ok(Some(response.json()?))
+}
+
 pub async fn repository_access(token: &Token, repository: &Repository) -> laravel::Result<RepositoryAccess> {
     let api = match Source::of(token)? {
         Source::Simulated(person) => return Ok(person.access(repository)),
         Source::Live(api) => api,
     };
 
-    #[derive(Deserialize)]
-    struct Permissions {
-        #[serde(default)]
-        admin: bool,
-        #[serde(default)]
-        maintain: bool,
-        #[serde(default)]
-        push: bool,
-    }
-    #[derive(Deserialize)]
-    struct Repo {
-        permissions: Option<Permissions>,
-    }
+    Ok(seen(&api, token, repository)
+        .await?
+        .map_or(RepositoryAccess::None, |seen| seen.access()))
+}
 
-    let response = get(&api, token, &format!("/repos/{repository}")).await?;
-    if hidden(&response)? {
-        return Ok(RepositoryAccess::None);
-    }
-    let repo: Repo = response.json()?;
+/// The repository's id at GitHub and what the person may do there, in one answer. `None` when
+/// the person may not see the repository.
+pub async fn resolve(
+    token: &Token,
+    repository: &Repository,
+) -> laravel::Result<Option<(ResolvedRepository, RepositoryAccess)>> {
+    let api = match Source::of(token)? {
+        Source::Simulated(person) => {
+            let access = person.access(repository);
+            if access == RepositoryAccess::None {
+                return Ok(None);
+            }
+            // Simulated GitHub's only state is the token. A Box's renewal has no token, so what
+            // this one says is noted for it.
+            simulated::set_access(&person.login, repository, access).await?;
+            let resolved = ResolvedRepository {
+                id: simulated::repository_id(repository),
+                name: repository.clone(),
+            };
 
-    Ok(match repo.permissions {
-        Some(permissions) if permissions.admin => RepositoryAccess::Admin,
-        Some(permissions) if permissions.maintain || permissions.push => RepositoryAccess::Write,
-        _ => RepositoryAccess::Read,
-    })
+            return Ok(Some((resolved, access)));
+        }
+        Source::Live(api) => api,
+    };
+    let Some(seen) = seen(&api, token, repository).await? else {
+        return Ok(None);
+    };
+    let Some(id) = seen.id else {
+        return Err(laravel::Error::msg(format!("GitHub gave no id for {repository}")));
+    };
+    let resolved = ResolvedRepository {
+        id,
+        name: repository.clone(),
+    };
+
+    Ok(Some((resolved, seen.access())))
 }
 
 pub async fn can_read(token: &Token, repository: &Repository) -> laravel::Result<bool> {

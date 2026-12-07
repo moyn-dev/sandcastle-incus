@@ -77,16 +77,25 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
 12. **A Box holds no person's token.** Added 2026-12-07 by the owner's decision
     on #296. A Box gets an installation token of the Kitchen's own GitHub App
     for its one repository, living an hour: contents, issues and pull requests
-    write and metadata read when the launcher could write to the repository at
-    the Launch, the same at read otherwise. One constant holds that set, and the
-    manifest asks for it. The Box renews the token from the Kitchen with a
-    renewal secret the Kitchen made at the Launch and keeps only as a hash on
-    the Box's record; GitHub does not know it, it yields a token for that
-    record's repository only, it ends with the Box or its next Launch, and it
-    yields nothing once the launcher is no member of the organization. Commits
-    stay the launcher's; pushes are the App's. A Kitchen without its own App,
-    or whose installation lacks a permission, launches no Box and says what to
-    accept. It never falls back to a person's token. Boxes launched before keep
+    write and metadata read when the launcher can write to the repository, the
+    same at read when the launcher can only read. One constant holds that set,
+    and the manifest asks for it. The Kitchen asks GitHub what the launcher may
+    do at the Launch, with the launcher's token, and again at every renewal,
+    with the App's own token, and never mints from an earlier answer (the
+    review of pull request 331). The Box renews the token from the Kitchen with
+    a renewal secret the Kitchen made at the Launch and keeps only as a hash on
+    the Box's record; GitHub does not know it, it ends with the Box or its next
+    Launch, and it yields nothing once the launcher is no member of the
+    organization or cannot read the repository. The record keeps GitHub's id of
+    the repository: the token is minted for that id and handed out only when
+    GitHub says it is for that one repository, so a repository created again
+    under an old name gets nothing from an old secret, and a renamed one keeps
+    working. Commits stay the launcher's; pushes are the App's. A Kitchen
+    without its own App launches no Box and refuses at the request, also when
+    it signs people in with a client given at deploy (this replaces what #277
+    said of such a Kitchen); one whose installation lacks a permission stops
+    the Launch and says what to accept. It never falls back to a person's
+    token. Boxes launched before keep
     the launcher's token they hold until GitHub ends it, at most eight hours,
     and get no renewal: launching again repairs them.
 
@@ -121,20 +130,34 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
   everyone who can write to a repository can open a terminal on another
   person's Box for it, and so can read what the Box holds: its Box token
   (decision 12), its renewal secret and the repository's secrets. The Box token
-  acts on that one repository only, with no more than a writer can do there
-  already. Whoever copied the renewal secret renews the token until the Box is
-  deleted or launched again, or its launcher leaves the organization; the
-  secret is not bound to the Box's address. No person's GitHub token is on a Box,
-  so nobody acts on GitHub as a launcher whose rights are higher than their
-  own. A person who can only read the repository cannot open the terminal.
+  acts on that one repository only, with contents, issues and pull requests at
+  write. That is not the same as "no more than a writer can do there already",
+  which an earlier version of this record said: the token acts as the App, a
+  second identity beside every person. A pull request opened from a Box is
+  authored by the App, not by its launcher. So where a branch requires one
+  approving review, the launcher can approve and merge that pull request
+  alone, and a Box can approve a pull request its launcher opened under their
+  own name. The owner accepted this on #296 and it is not hidden: opening a
+  pull request from a Box is the main flow, so `pull_requests: write` stays.
+  An organization that needs a second person requires two approvals, or a
+  review from a code owner, on the branch. GitHub's documentation names no
+  setting that leaves an App's approval out of the count. Whoever copied the
+  renewal secret renews the token until the Box is deleted or launched again,
+  or its launcher leaves the organization or loses access to the repository;
+  the secret is not bound to the Box's address, and each renewal is logged
+  with its Box and outcome. No person's GitHub token is on a Box, so nobody
+  acts on GitHub as a launcher whose rights are higher than their own. A person who can only read the repository cannot open the terminal.
   Repository admins set
   the secret values, and they are not private to admins: everyone with write
   access reads them from any Box, and a person with read access still gets
   them on a Box they launch themselves, because a Launch asks for read access
   only. A terminal that is open, and a T3 client that is paired, stay so after
   a person loses write access. Members of the Shared Tenant reach every Box
-  over SSH whatever GitHub says. A Box's token keeps the access its launcher
-  had at the Launch until the next Launch: a launcher who loses write access
-  leaves a Box that can still push for that repository.
+  over SSH whatever GitHub says. A Box's token follows its launcher's access
+  with a delay of one token's life: a launcher who loses write access leaves a
+  Box that can still push for at most an hour, until the token it holds ends.
+  On a Kitchen whose App cannot read the organization's members, a launcher
+  who left the organization is noticed only when their last confirmed
+  membership is 24 hours old; a renewal is refused from then on.
   kitchen-setup shared a Box with every reader; the Kitchen shares it with
   writers (decision 9). What stays open is tracked in #296.

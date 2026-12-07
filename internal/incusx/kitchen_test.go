@@ -832,6 +832,51 @@ func TestDeployKitchenAsksForTheSetupLinkOnlyWithoutAGitHubClient(t *testing.T) 
 		}
 	})
 
+	t.Run("a client id given by hand and no App: the Kitchen launches no Box, and the result says so", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		result, err := deploy(t, host, func(*KitchenSettings) {})
+		if err != nil || !result.GitHubAppMissing {
+			t.Fatalf("err %v, missing %v, ran %v", err, result.GitHubAppMissing, host.machine.scripts)
+		}
+		if health, asked := slices.Index(host.machine.scripts, "healthz"), slices.Index(host.machine.scripts, "box-tokens"); health < 0 || asked < health {
+			t.Fatalf("the Kitchen was asked before it answered /healthz: %v", host.machine.scripts)
+		}
+	})
+
+	t.Run("a client id given by hand beside the Kitchen's own App is no warning", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		host.machine.hasGitHubApp = true
+		result, err := deploy(t, host, func(*KitchenSettings) {})
+		if err != nil || result.GitHubAppMissing {
+			t.Fatalf("err %v, missing %v", err, result.GitHubAppMissing)
+		}
+	})
+
+	t.Run("a Kitchen that cannot say whether it has its App does not fail the deploy", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		host.machine.failOnce = "box-tokens"
+		result, err := deploy(t, host, func(*KitchenSettings) {})
+		if err != nil || result.GitHubAppMissing {
+			t.Fatalf("err %v, missing %v", err, result.GitHubAppMissing)
+		}
+	})
+
+	t.Run("simulated GitHub and a Kitchen with a setup link are not asked", func(t *testing.T) {
+		host := newFakeKitchenHost()
+		result, err := deploy(t, host, func(settings *KitchenSettings) {
+			noClient(settings)
+			settings.SimulateGitHubToken = "sim"
+		})
+		if err != nil || result.GitHubAppMissing || slices.Contains(host.machine.scripts, "box-tokens") {
+			t.Fatalf("simulated: err %v, missing %v, ran %v", err, result.GitHubAppMissing, host.machine.scripts)
+		}
+		host = newFakeKitchenHost()
+		result, err = deploy(t, host, noClient)
+		if err != nil || result.GitHubAppMissing || result.GitHubAppSetupURL == "" || slices.Contains(host.machine.scripts, "box-tokens") {
+			t.Fatalf("with a link: err %v, missing %v, ran %v", err, result.GitHubAppMissing, host.machine.scripts)
+		}
+	})
+
 	t.Run("simulated GitHub needs no link", func(t *testing.T) {
 		host := newFakeKitchenHost()
 		result, err := deploy(t, host, func(settings *KitchenSettings) {

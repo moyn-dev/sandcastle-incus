@@ -1,7 +1,6 @@
 use laravel::prelude::*;
 
-use crate::actions::box_github::{self, RenewalRefused};
-use crate::actions::github_app::BoxTokenRefused;
+use crate::actions::box_github;
 
 const USAGE: &str = "POST secret=<the Box's renewal secret>, form-encoded.\n";
 
@@ -15,7 +14,9 @@ pub struct Renewal {
 }
 
 /// A Box renews its GitHub token. Its renewal secret is the credential: a Box has no session.
-/// The answer is the two lines `images/box/github-token.sh` reads. Nothing is logged.
+/// The answer is the two lines `images/box/github-token.sh` reads. A refusal that may pass by
+/// itself is `503`, which the Box's script tries again; one that stands until a person changes
+/// something is `403`.
 pub async fn store(request: Request) -> laravel::Result<Response> {
     let renewal = request.parse::<Renewal>().ok();
     let secret = renewal
@@ -40,7 +41,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
             ),
         )
             .into_response(),
-        Err(refused @ RenewalRefused::Token(BoxTokenRefused::Unavailable(_) | BoxTokenRefused::NotGranted { .. })) => {
+        Err(refused) if refused.is_for_now() => {
             (StatusCode::SERVICE_UNAVAILABLE, format!("{refused}\n")).into_response()
         }
         Err(refused) => (StatusCode::FORBIDDEN, format!("{refused}\n")).into_response(),

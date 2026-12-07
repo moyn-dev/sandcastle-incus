@@ -114,15 +114,19 @@ without one is reached at its private address.
 
 The token a Box acts on GitHub with: an installation token of the Kitchen's
 GitHub App, for the Box's repository alone, living an hour. It may write when
-the launcher could write to the repository at the Launch, and only read
-otherwise. The Box renews it from the Kitchen with a renewal secret that the
-Kitchen made at the Launch and that GitHub does not know. Commits on the Box are
-the launcher's; pushes and pull requests are the App's.
+the launcher can write to the repository, and only read when the launcher can
+only read. The Kitchen asks GitHub that at the Launch and again at every
+renewal, so the token follows the launcher's access within an hour. The Box
+renews it from the Kitchen with a renewal secret that the Kitchen made at the
+Launch and that GitHub does not know. Commits on the Box are the launcher's;
+pushes and pull requests are the App's, so on GitHub the App is a second
+identity beside the launcher.
 _Avoid_: the launcher's token, the Box's GitHub grant.
 
 ## Kitchen's GitHub App
 
 The GitHub App of one Kitchen. People sign in through it, and through it the
 Kitchen learns when an issue or pull request is closed or merged. The Kitchen
-creates it itself the first time an operator opens its setup link; an operator
-may instead give it an App registered by hand.
+creates it itself the first time an operator opens its setup link. An operator
+may give the Kitchen the client of an App registered by hand for sign-in; a
+Kitchen with that client and no App of its own launches no Box.

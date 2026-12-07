@@ -1,6 +1,6 @@
 //! Where the App is installed, and the App's own tokens. An installation token is for reads
 //! that have no person behind them, such as an issue's state during cleanup, and is what a Box
-//! holds ([`box_token`]). Everything the Kitchen does for a person uses that person's token,
+//! holds (`box_token.rs`). Everything the Kitchen does for a person uses that person's token,
 //! which is why this token has a type of its own and no function that takes a person's token
 //! accepts it.
 
@@ -10,16 +10,14 @@ use std::fmt;
 use laravel::http::client::{self, PendingRequest};
 use laravel::model::{create, update};
 use laravel::time::{Timestamp, ToSpan};
-use laravel::{cache, crypt, str};
+use laravel::{cache, crypt};
 use serde::Deserialize;
 use serde_json::json;
 
 use super::jwt;
 use crate::actions::github::{self, Repository};
 use crate::config::github::GitHub;
-use crate::models::{
-    BoxAccess, GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection, TargetState,
-};
+use crate::models::{GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection, TargetState};
 
 /// What a token for a read without a person may do.
 const READ_ONLY: &[(&str, &str)] = &[
@@ -38,11 +36,34 @@ const MARGIN_MINUTES: i64 = 5;
 /// The most pages of 100 repositories read for one installation.
 const REPOSITORY_PAGES: u32 = 20;
 
-/// The App's own short-lived, read-only token for one repository.
+/// The longest installation token the Kitchen takes. GitHub's are about 520 characters since
+/// 2026 and vary with what they carry.
+const TOKEN_LENGTH: usize = 4096;
+
+/// A short-lived token of the App's installation.
 #[derive(Clone)]
 pub struct InstallationToken(String);
 
 impl InstallationToken {
+    /// GitHub's answer to a mint, if it is an installation token. GitHub says to treat the token
+    /// as opaque: it was `ghs_` and 36 letters and digits, and is `ghs_<app id>_<JWT>` since 2026,
+    /// with `.` and `-` in it. So the rule is only what keeps an error page, an empty answer or
+    /// a second line from being handed on as a token: the `ghs_` prefix, nothing but visible
+    /// ASCII, and a bounded length.
+    pub(super) fn parse(token: String) -> Option<Self> {
+        let shaped = token.len() <= TOKEN_LENGTH
+            && token
+                .strip_prefix("ghs_")
+                .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_graphic()));
+
+        shaped.then_some(Self(token))
+    }
+
+    /// A token simulated GitHub hands out, of the same shape, that reaches nothing.
+    pub(super) fn simulated() -> Self {
+        Self(format!("ghs_{}", laravel::str::random(36)))
+    }
+
     pub fn secret(&self) -> &str {
         &self.0
     }
@@ -199,7 +220,7 @@ async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel
         full_name: String,
     }
 
-    let Some(token) = mint(app, installation_id, None, READ_ONLY).await? else {
+    let Some(token) = mint(app, installation_id, Reach::All, READ_ONLY).await? else {
         return Ok(None);
     };
     let mut names = Vec::new();
@@ -228,20 +249,38 @@ async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel
     Ok(Some(names))
 }
 
-struct Minted {
-    token: InstallationToken,
-    expires_at: Timestamp,
+pub(super) struct Minted {
+    pub token: InstallationToken,
+    pub expires_at: Timestamp,
     /// What GitHub says the token may do.
-    permissions: Permissions,
+    pub permissions: Permissions,
+    /// The repositories GitHub says the token is for, when it is for chosen ones.
+    pub repositories: Vec<MintedRepository>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct MintedRepository {
+    pub id: u64,
+    pub full_name: String,
+}
+
+/// Which of the installation's repositories a token is for.
+#[derive(Clone, Copy)]
+pub(super) enum Reach<'a> {
+    All,
+    Named(&'a Repository),
+    /// GitHub's id of the repository, which stays when the repository is renamed and is
+    /// another one for a repository created again under the same name.
+    Id(u64),
 }
 
 /// Asks GitHub for a token of the installation that may do `permissions`, for one repository or
 /// for all of the installation's. `None` when GitHub knows no such installation, the
 /// installation cannot reach the repository, or it was not granted a permission.
-async fn mint(
+pub(super) async fn mint(
     app: &GitHubApp,
     installation_id: u64,
-    repository: Option<&Repository>,
+    reach: Reach<'_>,
     permissions: &[(&str, &str)],
 ) -> laravel::Result<Option<Minted>> {
     #[derive(Deserialize)]
@@ -250,11 +289,15 @@ async fn mint(
         expires_at: Timestamp,
         #[serde(default)]
         permissions: BTreeMap<String, String>,
+        #[serde(default)]
+        repositories: Option<Vec<MintedRepository>>,
     }
 
     let mut body = json!({ "permissions": permissions.iter().copied().collect::<BTreeMap<_, _>>() });
-    if let Some(repository) = repository {
-        body["repositories"] = json!([repository.name()]);
+    match reach {
+        Reach::All => {}
+        Reach::Named(repository) => body["repositories"] = json!([repository.name()]),
+        Reach::Id(id) => body["repository_ids"] = json!([id]),
     }
     let response = client::post(format!(
         "{}/app/installations/{installation_id}/access_tokens",
@@ -276,37 +319,18 @@ async fn mint(
         }
     }
     let answer: Answer = response.json()?;
+    let Some(token) = InstallationToken::parse(answer.token) else {
+        return Err(laravel::Error::msg(
+            "GitHub answered a mint with something that is no installation token",
+        ));
+    };
 
     Ok(Some(Minted {
-        token: InstallationToken(answer.token),
+        token,
         expires_at: answer.expires_at,
         permissions: Permissions(answer.permissions),
+        repositories: answer.repositories.unwrap_or_default(),
     }))
-}
-
-/// The token a Box holds: the App's, for the Box's one repository, for an hour.
-#[derive(Debug, Clone)]
-pub struct BoxToken {
-    pub token: InstallationToken,
-    pub expires_at: Timestamp,
-}
-
-/// Why the Kitchen gives a Box no token. There is no other token to give it instead: a Box never
-/// gets a person's.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BoxTokenRefused {
-    #[error("{0} A Box gets its GitHub token from the Kitchen's own GitHub App.")]
-    Unavailable(AppUnavailable),
-    #[error(
-        "The Kitchen's GitHub App installation on {account} has not granted {}, which a Box needs. An owner of {account} accepts {} on GitHub at {accept_url}. The Kitchen's GitHub App page (/admin/github-app) lists what is missing.",
-        missing.join(", "),
-        if missing.len() == 1 { "it" } else { "them" }
-    )]
-    NotGranted {
-        account: String,
-        missing: Vec<String>,
-        accept_url: String,
-    },
 }
 
 /// Where an owner of the installation's account reviews and accepts the App's permissions.
@@ -326,82 +350,6 @@ pub fn accept_url(installation: &GitHubInstallation) -> String {
         )
     } else {
         format!("{web}/settings/installations/{}", installation.installation_id)
-    }
-}
-
-/// Mints a Box's token: for `repository` alone, with [`super::box_permissions`] at the
-/// launcher's access, never cached, so no two Boxes share one. A permission the installation
-/// has not granted, or a token GitHub narrowed below what was asked, is refused with what to
-/// accept. Simulated GitHub hands out a token of the same shape that reaches nothing.
-pub async fn box_token(
-    repository: &Repository,
-    access: BoxAccess,
-) -> laravel::Result<Result<BoxToken, BoxTokenRefused>> {
-    if github::is_simulated() {
-        return Ok(Ok(BoxToken {
-            token: InstallationToken(format!("ghs_{}", str::random(36))),
-            expires_at: Timestamp::from(laravel::now()) + 1.hour(),
-        }));
-    }
-
-    let Some(app) = super::stored().await? else {
-        return Ok(Err(BoxTokenRefused::Unavailable(AppUnavailable::NoApp)));
-    };
-    let wanted = super::box_permissions(access);
-    let covering = |installations: Vec<GitHubInstallation>| {
-        installations
-            .into_iter()
-            .find(|installation| installation.covers(repository.owner(), repository.name()))
-    };
-    let not_granted = |installation: &GitHubInstallation, missing: Vec<String>| BoxTokenRefused::NotGranted {
-        account: installation.account.clone(),
-        missing,
-        accept_url: accept_url(installation),
-    };
-
-    // The records may be stale when a webhook was lost: GitHub is asked once before a refusal.
-    let mut synced = false;
-    let mut installation = covering(GitHubInstallation::all().await?);
-    loop {
-        let Some(found) = installation.take() else {
-            if synced {
-                return Ok(Err(BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(
-                    repository.clone(),
-                ))));
-            }
-            synced = true;
-            installation = covering(sync(&app).await?);
-            continue;
-        };
-        let missing = found.permissions.missing(&wanted);
-        if !missing.is_empty() {
-            if synced {
-                return Ok(Err(not_granted(&found, missing)));
-            }
-            synced = true;
-            installation = covering(sync(&app).await?);
-            continue;
-        }
-
-        let Some(minted) = mint(&app, found.installation_id, Some(repository), &wanted).await? else {
-            if synced {
-                return Err(laravel::Error::msg(format!(
-                    "GitHub refused the Kitchen's GitHub App a token for {repository}"
-                )));
-            }
-            synced = true;
-            installation = covering(sync(&app).await?);
-            continue;
-        };
-        let narrowed = minted.permissions.missing(&wanted);
-        if !narrowed.is_empty() {
-            return Ok(Err(not_granted(&found, narrowed)));
-        }
-
-        return Ok(Ok(BoxToken {
-            token: minted.token,
-            expires_at: minted.expires_at,
-        }));
     }
 }
 
@@ -441,7 +389,7 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
         {
             return Ok(Ok(InstallationToken(token)));
         }
-        if let Some(minted) = mint(&app, found.installation_id, Some(repository), READ_ONLY).await? {
+        if let Some(minted) = mint(&app, found.installation_id, Reach::Named(repository), READ_ONLY).await? {
             break (key, minted);
         }
     };
@@ -599,7 +547,7 @@ impl MembersReader {
         {
             return Ok(InstallationToken(token));
         }
-        let Some(minted) = mint(&self.app, self.installation_id, None, MEMBERS).await? else {
+        let Some(minted) = mint(&self.app, self.installation_id, Reach::All, MEMBERS).await? else {
             return Err(laravel::Error::msg(
                 "GitHub gave the App no token to read the organization's members with",
             ));

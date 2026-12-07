@@ -68,7 +68,14 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
   Box uses up sc's GitHub grant, so a later launch asks for the browser again.
   The Box itself holds the Kitchen's GitHub App token for its one repository,
   never yours: commits on it are yours, pushes and pull requests show as the
-  App on GitHub.
+  App on GitHub. The token follows what the launcher may do on the repository
+  now, asked again about once an hour: read access gives a token that cannot
+  push, and no access gives none. A pull request from a Box is the App's, so
+  its launcher can approve it; do not approve one for the person.
+- `This Kitchen has no GitHub App of its own, so it cannot give a Box a GitHub
+  token and launches none.` (exit 1, no job, the grant is kept): a Kitchen
+  admin has to set the App up at the address the sentence names. Retrying
+  does not help.
   A launch that failed prints the failed job, not the launch answer.
 - If the Box has an unfinished job already, sc follows that job instead and
   says so on stderr.
@@ -267,6 +274,7 @@ sc kitchen github-app --json  # Kitchen admins: the GitHub App page's props plus
   someone else, run `sc kitchen sign-out` first.
 - `sc kitchen github-app` is for Kitchen admins; anyone else gets exit 1 and
   `the GitHub App status is for Kitchen admins, and you are not one`. Read
-  `missing` for what an admin has to fix. Setting up a new App needs a
-  browser: hand the person `setup_url`.
+  `missing` for what an admin has to fix, and `reviews` for what a Box's
+  token means for required reviews. Setting up a new App needs a browser:
+  hand the person `setup_url`.
 

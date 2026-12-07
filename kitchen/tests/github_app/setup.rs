@@ -359,6 +359,33 @@ async fn a_kitchen_deployed_with_a_client_id_gets_no_setup_link(app: Application
         .assert_output_missing("/setup/github-app");
 }
 
+/// What `sc-adm kitchen deploy` asks, to warn the operator of a Kitchen that launches no Box.
+#[laravel::test(app = configured_kitchen)]
+async fn a_kitchen_says_whether_it_can_give_a_box_a_token(app: Application) -> laravel::Result<()> {
+    app.command("github-app:box-tokens")
+        .await
+        .assert_successful()
+        .assert_output_contains("no-app");
+
+    stored_app().await?;
+
+    app.command("github-app:box-tokens")
+        .await
+        .assert_successful()
+        .assert_output_contains("ready")
+        .assert_output_missing("no-app");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_kitchen)]
+async fn simulated_github_gives_a_box_a_token_without_an_app(app: Application) {
+    app.command("github-app:box-tokens")
+        .await
+        .assert_successful()
+        .assert_output_contains("ready");
+}
+
 fn simulated_kitchen() -> Application {
     app::testing::configure()
         .with_envs([

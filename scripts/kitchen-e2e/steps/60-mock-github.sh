@@ -164,6 +164,29 @@ mock_renewal() {
   rc_of browser "mockctl requests | jq '[.[] | select(.path | endswith(\"/access_tokens\"))] | length'"
   [ "$out" -gt "$before" ] || fail "the Kitchen did not mint a new installation token at the mock: $out mints, $before before"
   echo "   the Kitchen minted at the mock: $before, then $out installation tokens"
+  rc_of box "$MOCK_BOX" '. ~/.kitchen-setup/env && case $GH_TOKEN in ghs_*.*.*) echo "stateless ${#GH_TOKEN}" ;; *) echo "short ${#GH_TOKEN}" ;; esac'
+  has "$out" stateless "the renewed token is in GitHub's long format, which the Box takes whole"
+}
+
+# What the launcher may do on the repository today decides the next token (#296): the Kitchen asks the mock at
+# every renewal, with the App's token, and mints nothing from what the Launch found.
+mock_renewal_access() {
+  local access="mockctl access -d '{\"repository\": \"$MOCK_REPO\", \"login\": \"alice\", \"permission\": \"%s\"}' >/dev/null"
+  # shellcheck disable=SC2059 # the format is the line above
+  browser "$(printf "$access" read)"
+  rc_of box "$MOCK_BOX" 'bash ~/.kitchen-setup/box/github-token.sh renew >/dev/null && cd ~/widgets && git fetch -q origin && echo fetched; git commit -q --allow-empty -m "not to be pushed"; git push -q origin issues/1 >/dev/null 2>&1; echo "push=$?"; git reset -q --hard HEAD~1'
+  has "$out" fetched "a launcher who can only read now: the renewed token reads"
+  [[ $out != *push=0* ]] || fail "a launcher who can only read now: the renewed token still pushes"
+  rc_of browser "mockctl requests | jq -r '[.[] | select(.path | endswith(\"/collaborators/alice/permission\"))] | length'"
+  [ "$out" -ge 1 ] || fail "the Kitchen did not ask the mock what the launcher may do on the repository"
+  # shellcheck disable=SC2059
+  browser "$(printf "$access" none)"
+  rc_of box "$MOCK_BOX" 'bash ~/.kitchen-setup/box/github-token.sh renew 2>&1 | head -n 3'
+  has "$out" "alice can no longer read $MOCK_REPO" "a launcher removed from the repository: the renewal is refused"
+  # shellcheck disable=SC2059
+  browser "$(printf "$access" admin)"
+  rc_of box "$MOCK_BOX" 'bash ~/.kitchen-setup/box/github-token.sh renew >/dev/null && cd ~/widgets && git push -q origin issues/1 2>&1; echo "push=$?"'
+  has "$out" "push=0" "a launcher with write access again: the next renewal pushes again"
 }
 
 # mock_target <path> <machine> <branch>: a launch that ends done, and the branch of the clone.
@@ -290,6 +313,7 @@ step mock-hosts "a Box's public hostname, DNS, certificate, T3 and a port behind
 step mock-box "the Box: gh with the App's token, no person's token, the clone on issues/1, git's identity" mock_box
 step mock-push "git push from the Box reaches the mock as the App, the commit as the launcher" mock_push
 step mock-renew "the Box renews its token at the Kitchen with its renewal secret, the Kitchen mints at the mock" mock_renewal
+step mock-renew-access "a renewal follows what the launcher may do on the repository now: read, none, write again" mock_renewal_access
 step mock-pair "a member with write access gets a new pairing link for the Box; one with read access gets none" mock_pairing
 step mock-pull "a pull request's Box is on its head branch" mock_pull
 step mock-repo "a repository's Box is on the default branch" mock_repository

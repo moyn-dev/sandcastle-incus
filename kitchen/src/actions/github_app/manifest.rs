@@ -7,9 +7,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{jwt, setup_link};
-use crate::actions::github;
+use crate::actions::github::{self, RepositoryAccess};
 use crate::config::github::GitHub;
-use crate::models::{BoxAccess, Events, GitHubApp, GitHubInstallation, Permissions};
+use crate::models::{Events, GitHubApp, GitHubInstallation, Permissions};
 
 /// What a Box's installation token may do on its one repository when its launcher can write
 /// there: clone and push, open and check out pull requests, read and comment on its issue.
@@ -37,6 +37,25 @@ pub fn permissions() -> Vec<(&'static str, &'static str)> {
     all.sort_unstable();
 
     all
+}
+
+/// What a Box's GitHub token may do on its repository: what its launcher can do there, never
+/// more than [`BOX_PERMISSIONS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxAccess {
+    Read,
+    Write,
+}
+
+impl BoxAccess {
+    /// The Box's access for a launcher's. `None` for a launcher without access: no Box token.
+    pub fn of(access: RepositoryAccess) -> Option<Self> {
+        match access {
+            RepositoryAccess::None => None,
+            RepositoryAccess::Read => Some(Self::Read),
+            RepositoryAccess::Write | RepositoryAccess::Admin => Some(Self::Write),
+        }
+    }
 }
 
 /// What a Box's token asks for at the launcher's access to its repository.

@@ -388,12 +388,14 @@ func (m *Mock) sendWebhook(req WebhookRequest, base string) (Delivery, error) {
 }
 
 // installationToken mints an installation token as GitHub does: narrowed to the repositories
-// (by name, of the installation's account) and the permissions the body asks for, and refused
-// with 422 when it asks for a permission the App was not granted or a repository it cannot reach.
+// (by name, of the installation's account, or by id) and the permissions the body asks for, and
+// refused with 422 when it asks for a permission the App was not granted or a repository it
+// cannot reach. The answer names the repositories of a narrowed token, as GitHub's does.
 func (m *Mock) installationToken(w http.ResponseWriter, r *http.Request, inst *Installation, app *App) {
 	var req struct {
-		Repositories []string          `json:"repositories"`
-		Permissions  map[string]string `json:"permissions"`
+		Repositories  []string          `json:"repositories"`
+		RepositoryIDs []int64           `json:"repository_ids"`
+		Permissions   map[string]string `json:"permissions"`
 	}
 	if r.ContentLength != 0 {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -407,6 +409,10 @@ func (m *Mock) installationToken(w http.ResponseWriter, r *http.Request, inst *I
 			granted[name] = s
 		}
 	}
+	// GitHub gives every App with a repository permission the metadata to read.
+	if len(granted) > 0 && granted["metadata"] == "" {
+		granted["metadata"] = "read"
+	}
 	permissions := granted
 	if len(req.Permissions) > 0 {
 		for name, level := range req.Permissions {
@@ -419,26 +425,60 @@ func (m *Mock) installationToken(w http.ResponseWriter, r *http.Request, inst *I
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	unreachable := func() {
+		apiError(w, http.StatusUnprocessableEntity, "There is at least one repository that does not exist or is not accessible to the parent installation.")
+	}
 	var repositories []string
+	var named []map[string]any
 	for _, name := range req.Repositories {
-		full := strings.ToLower(inst.Account + "/" + name)
-		if m.repos[full] == nil {
-			apiError(w, http.StatusUnprocessableEntity, "There is at least one repository that does not exist or is not accessible to the parent installation.")
+		repo := m.repos[strings.ToLower(inst.Account+"/"+name)]
+		if repo == nil {
+			unreachable()
 			return
 		}
-		repositories = append(repositories, full)
+		repositories = append(repositories, strings.ToLower(repo.FullName()))
+		named = append(named, map[string]any{"id": repo.ID, "name": repo.Name, "full_name": repo.FullName()})
 	}
-	t := &Token{Value: "ghs_" + random(36), Kind: tokenInstallation, InstallationID: inst.ID, Expires: m.now().Add(time.Hour),
+	for _, id := range req.RepositoryIDs {
+		var repo *Repo
+		for _, candidate := range m.repos {
+			if candidate.ID == id && strings.EqualFold(candidate.Owner, inst.Account) {
+				repo = candidate
+			}
+		}
+		if repo == nil {
+			unreachable()
+			return
+		}
+		repositories = append(repositories, strings.ToLower(repo.FullName()))
+		named = append(named, map[string]any{"id": repo.ID, "name": repo.Name, "full_name": repo.FullName()})
+	}
+	t := &Token{Value: statelessToken(app.ID), Kind: tokenInstallation, InstallationID: inst.ID, Expires: m.now().Add(time.Hour),
 		Repositories: repositories, Permissions: permissions}
 	m.tokens[t.Value] = t
-	selection := "all"
-	if len(repositories) > 0 {
-		selection = "selected"
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{
+	answer := map[string]any{
 		"token": t.Value, "expires_at": t.Expires.UTC().Format(time.RFC3339),
-		"permissions": permissions, "repository_selection": selection,
-	})
+		"permissions": permissions, "repository_selection": "all",
+	}
+	if len(repositories) > 0 {
+		answer["repository_selection"] = "selected"
+		answer["repositories"] = named
+	}
+	writeJSON(w, http.StatusCreated, answer)
+}
+
+// statelessToken makes an installation token in the format GitHub mints since 2026:
+// ghs_<app id>_<JWT>, about 520 characters, with dots, and dashes and underscores from the
+// JWT's base64url. The JWT is made up: the mock finds a token by its whole value.
+func statelessToken(appID int64) string {
+	part := func(n int) string {
+		b := make([]byte, n)
+		if _, err := rand.Read(b); err != nil {
+			panic(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	return fmt.Sprintf("ghs_%d_%s.%s.%s", appID, part(27), part(96), part(256))
 }
 
 func permissionRank(level string) int {

@@ -116,6 +116,11 @@ impl JobLog {
             .map(|phase| format!("{}. {}", phase.record.number, phase.record.name))
     }
 
+    /// The open phase's number.
+    pub fn phase_number(&self) -> Option<u32> {
+        self.phase.as_ref().map(|phase| phase.record.number)
+    }
+
     /// A line of the job's own, stored even in the withheld phase. Never pass process output.
     pub async fn say(&mut self, text: impl AsRef<str>) -> laravel::Result<()> {
         for line in text.as_ref().lines() {

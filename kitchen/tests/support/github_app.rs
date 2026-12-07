@@ -12,8 +12,24 @@ use serde_json::{Value, json};
 
 pub const INSTALLATION: u64 = 77;
 
-/// What an installation token for a Box is, as GitHub would mint it.
-pub const BOX_TOKEN: &str = "ghs_BoxToken1234567890abcdefghij";
+/// An installation token in GitHub's format before 2026: `ghs_` and 36 letters and digits.
+pub const BOX_TOKEN: &str = "ghs_BoxToken1234567890abcdefghijklmnopqr";
+
+/// GitHub's id of `moyn-dev/kitchen`.
+pub const REPOSITORY_ID: u64 = 4711;
+
+/// An installation token in GitHub's stateless format: `ghs_<app id>_<JWT>`, about 520
+/// characters, with `.` and `-` in it. Made up: no key signed it.
+pub fn stateless_token() -> String {
+    let part = |seed: &str, length: usize| -> String { seed.chars().cycle().take(length).collect() };
+
+    format!(
+        "ghs_9001_{}.{}.{}",
+        part("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9", 36),
+        part("eyJpc3MiOiI5MDAxIiwiaW5zdCI6Nzd9-_Qx", 128),
+        part("c2lnbmF0dXJl-_0aZ", 342),
+    )
+}
 
 pub const MINT_PATH: &str = "api.github.com/app/installations/77/access_tokens";
 
@@ -75,15 +91,46 @@ pub async fn installed(permissions: Value) -> laravel::Result<GitHubInstallation
     .await
 }
 
-/// GitHub's answer to a mint: the token, with the permissions it was given.
+/// GitHub's answer to a mint: the token, with the permissions it was given, for
+/// `moyn-dev/kitchen`.
 pub fn minted(permissions: Value) -> client::FakeResponse {
+    minted_as(BOX_TOKEN, permissions, REPOSITORY_ID, "moyn-dev/kitchen")
+}
+
+/// GitHub's answer to a mint of `token` for the one repository with `id`, which is called
+/// `full_name` now.
+pub fn minted_as(token: &str, permissions: Value, id: u64, full_name: &str) -> client::FakeResponse {
     client::response().status(201).json(json!({
-        "token": BOX_TOKEN,
+        "token": token,
         "expires_at": "2099-01-01T00:00:00Z",
         "permissions": permissions,
         "repository_selection": "selected",
+        "repositories": [{ "id": id, "full_name": full_name }],
     }))
 }
+
+/// GitHub minting what it is asked for: the request's permissions, for the repository whose id
+/// the request names, called `full_name` now. A request for another id gets GitHub's `422`.
+pub fn mints(id: u64, full_name: &'static str) -> impl Fn(&client::Request) -> client::FakeResponse + Send + Sync {
+    move |request| {
+        let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+        if body["repository_ids"] != json!([id]) {
+            return client::response()
+                .status(422)
+                .json(json!({ "message": "Validation Failed" }));
+        }
+
+        minted_as(BOX_TOKEN, body["permissions"].clone(), id, full_name)
+    }
+}
+
+/// GitHub's answer to "what may this account do on the repository": `permission` is `admin`,
+/// `write`, `read` or `none`.
+pub fn may(permission: &str, login: &str, github_id: u64) -> Value {
+    json!({ "permission": permission, "role_name": permission, "user": { "login": login, "id": github_id } })
+}
+
+pub const PERMISSION_PATH: &str = "api.github.com/repos/moyn-dev/kitchen/collaborators/bob/permission";
 
 /// The permissions a Box's token asks for at write access.
 pub fn box_write() -> Value {
@@ -95,16 +142,23 @@ pub fn box_read() -> Value {
     json!({ "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read" })
 }
 
-/// Whether a request is the mint of a Box's token for `repo` alone, asking for `permissions`.
-pub fn is_box_mint(request: &client::Request, repo: &str, permissions: &Value) -> bool {
+/// Whether a request is the mint of a Box's token for the repository with `id` alone, asking
+/// for `permissions`.
+pub fn is_box_mint(request: &client::Request, id: u64, permissions: &Value) -> bool {
     let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
 
     request.url().ends_with("/app/installations/77/access_tokens")
-        && body["repositories"] == json!([repo])
+        && body["repository_ids"] == json!([id])
+        && body.get("repositories").is_none()
         && &body["permissions"] == permissions
 }
 
 /// GitHub's answer about `moyn-dev/kitchen` to a launcher who can push there.
 pub fn a_writer() -> Value {
-    json!({ "full_name": "moyn-dev/kitchen", "permissions": { "admin": false, "maintain": false, "push": true, "pull": true } })
+    json!({ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen", "permissions": { "admin": false, "maintain": false, "push": true, "pull": true } })
+}
+
+/// GitHub's answer about `moyn-dev/kitchen` to a launcher who can read it and not push.
+pub fn a_reader() -> Value {
+    json!({ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen", "permissions": { "admin": false, "maintain": false, "push": false, "pull": true } })
 }

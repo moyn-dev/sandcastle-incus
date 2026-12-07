@@ -28,6 +28,18 @@ pub async fn setup_link(console: &mut Console, github: Section<GitHub>) -> larav
     Ok(())
 }
 
+/// Print whether the Kitchen can give a Box a GitHub token: `ready`, or `no-app` when it has no GitHub App of its own.
+#[command("github-app:box-tokens")]
+pub async fn box_tokens(console: &mut Console) -> laravel::Result<()> {
+    console.line(if github_app::serves_boxes().await? {
+        "ready"
+    } else {
+        "no-app"
+    });
+
+    Ok(())
+}
+
 /// Print the state of an issue or pull request, read with the GitHub App's own token.
 #[command("github-app:target-state")]
 pub async fn target_state(

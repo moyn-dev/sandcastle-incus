@@ -4,9 +4,11 @@
 mod support;
 
 use app::actions::github;
-use app::models::{BoxAccess, BoxRecord, User};
+use app::actions::github::RepositoryAccess;
+use app::models::{BoxRecord, User};
 use laravel::http::client;
 use laravel::model::{create, update};
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -37,17 +39,22 @@ fn hash(secret: &str) -> String {
         .collect()
 }
 
-/// bob, confirmed a member just now, so a renewal asks GitHub nothing about him.
+const BOB: u64 = 1001;
+const WIDGETS_ID: u64 = 4712;
+
+/// bob, confirmed a member just now, so a renewal asks GitHub nothing about his membership.
 async fn bob() -> laravel::Result<User> {
     create!(User::factory() {
         login: "bob",
+        github_id: BOB,
         membership_confirmed_at: laravel::now(),
     })
     .await
 }
 
-/// A Box of bob's for `repo`, whose last Launch gave it `secret`.
-async fn launched(user: &User, repo: &str, secret: &str, access: BoxAccess) -> laravel::Result<BoxRecord> {
+/// A Box of bob's for `repo`, which GitHub knew as `id` at its last Launch, and which that
+/// Launch gave `secret`.
+async fn launched(user: &User, repo: &str, id: u64, secret: &str) -> laravel::Result<BoxRecord> {
     create!(BoxRecord {
         machine: format!("bob-{repo}"),
         user_id: user.id,
@@ -57,9 +64,35 @@ async fn launched(user: &User, repo: &str, secret: &str, access: BoxAccess) -> l
         branch: "main",
         launched_at: laravel::now(),
         github_renewal_hash: hash(secret),
-        github_access: access,
+        github_repository_id: id,
     })
     .await
+}
+
+/// bob's Box for `moyn-dev/kitchen`, with simulated GitHub knowing that bob may write there.
+async fn simulated_box(secret: &str) -> laravel::Result<BoxRecord> {
+    github::set_simulated_access("bob", &"moyn-dev/kitchen".parse()?, RepositoryAccess::Write).await?;
+
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, secret).await
+}
+
+/// GitHub as a renewal finds it: it mints what the App asks for `moyn-dev/kitchen`, and says
+/// that bob has `permission` there.
+fn github_where_bob_has(permission: &str) -> client::HttpFake {
+    client::fake()
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+        .with(PERMISSION_PATH, may(permission, "bob", BOB))
+        .prevent_stray_requests()
+}
+
+fn asks_for_contents(request: &client::Request) -> bool {
+    let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+
+    request.url().ends_with("/access_tokens") && body["permissions"].get("contents").is_some()
+}
+
+async fn renew(app: &Application) -> TestResponse {
+    app.post("/api/github-token").form([("secret", SECRET)]).await
 }
 
 #[laravel::test(app = simulated_app)]
@@ -67,10 +100,10 @@ async fn a_box_renews_its_token_with_its_renewal_secret(app: Application) -> lar
     let github = client::fake().prevent_stray_requests();
     app.freeze_time();
     let now = laravel::now().timestamp().as_second();
-    launched(&bob().await?, "kitchen", SECRET, BoxAccess::Write).await?;
+    simulated_box(SECRET).await?;
 
     // A Box has no session and no CSRF token.
-    let answer = app.post("/api/github-token").form([("secret", SECRET)]).await;
+    let answer = renew(&app).await;
 
     answer.assert_ok();
     let text = answer.text();
@@ -78,7 +111,10 @@ async fn a_box_renews_its_token_with_its_renewal_secret(app: Application) -> lar
         .strip_prefix("access_token=")
         .and_then(|rest| rest.split_once('\n'))
         .expect("the first line is the token");
-    assert!(token.starts_with("ghs_") && token.len() == 40, "{text}");
+    assert!(
+        token.starts_with("ghs_") && !token.contains(char::is_whitespace),
+        "{text}"
+    );
     assert_eq!(rest, format!("expires_at={}\n", now + 3600));
     github.assert_nothing_sent();
 
@@ -87,7 +123,7 @@ async fn a_box_renews_its_token_with_its_renewal_secret(app: Application) -> lar
 
 #[laravel::test(app = simulated_app)]
 async fn a_wrong_secret_gets_no_token(app: Application) -> laravel::Result<()> {
-    launched(&bob().await?, "kitchen", SECRET, BoxAccess::Write).await?;
+    simulated_box(SECRET).await?;
 
     for wrong in [
         "kitchen_box_SomeoneElsesGuess0123456789".to_owned(),
@@ -107,38 +143,28 @@ async fn a_wrong_secret_gets_no_token(app: Application) -> laravel::Result<()> {
 
 #[laravel::test(app = simulated_app)]
 async fn the_secret_of_a_deleted_box_gets_no_token(app: Application) -> laravel::Result<()> {
-    let record = launched(&bob().await?, "kitchen", SECRET, BoxAccess::Write).await?;
-    app.post("/api/github-token")
-        .form([("secret", SECRET)])
-        .await
-        .assert_ok();
+    let record = simulated_box(SECRET).await?;
+    renew(&app).await.assert_ok();
 
     BoxRecord::query().filter(BoxRecord::id.eq(record.id)).delete().await?;
 
-    app.post("/api/github-token")
-        .form([("secret", SECRET)])
-        .await
-        .assert_forbidden()
-        .assert_dont_see("ghs_");
+    renew(&app).await.assert_forbidden().assert_dont_see("ghs_");
 
     Ok(())
 }
 
 #[laravel::test(app = simulated_app)]
 async fn the_secret_of_the_launch_before_gets_no_token(app: Application) -> laravel::Result<()> {
-    let record = launched(&bob().await?, "kitchen", SECRET, BoxAccess::Write).await?;
+    let record = simulated_box(SECRET).await?;
 
-    // A Launch of the same Box binds a new secret in place of the old one.
+    // A Launch of the same Box puts a new secret in the place of the old one.
     let boxes = BoxRecord::query().filter(BoxRecord::id.eq(record.id));
     update!(boxes {
         github_renewal_hash: hash("kitchen_box_TheNextLaunchsSecret0123456789"),
     })
     .await?;
 
-    app.post("/api/github-token")
-        .form([("secret", SECRET)])
-        .await
-        .assert_forbidden();
+    renew(&app).await.assert_forbidden();
     app.post("/api/github-token")
         .form([("secret", "kitchen_box_TheNextLaunchsSecret0123456789")])
         .await
@@ -149,16 +175,31 @@ async fn the_secret_of_the_launch_before_gets_no_token(app: Application) -> lara
 
 #[laravel::test(app = simulated_app)]
 async fn a_launcher_who_left_the_organization_gets_their_box_no_token(app: Application) -> laravel::Result<()> {
-    launched(&bob().await?, "kitchen", SECRET, BoxAccess::Write).await?;
+    simulated_box(SECRET).await?;
     // The answer noted at sign-in is older than the bound, so the Kitchen asks again.
     app.travel(6.minutes());
     github::set_simulated_member("bob", false).await?;
 
-    app.post("/api/github-token")
-        .form([("secret", SECRET)])
+    renew(&app)
         .await
         .assert_forbidden()
         .assert_see("no longer a member of the organization")
+        .assert_dont_see("ghs_");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn simulated_github_is_asked_at_every_renewal_what_the_launcher_may_do(app: Application) -> laravel::Result<()> {
+    simulated_box(SECRET).await?;
+    renew(&app).await.assert_ok();
+
+    github::set_simulated_access("bob", &"moyn-dev/kitchen".parse()?, RepositoryAccess::None).await?;
+
+    renew(&app)
+        .await
+        .assert_forbidden()
+        .assert_see("bob can no longer read moyn-dev/kitchen")
         .assert_dont_see("ghs_");
 
     Ok(())
@@ -206,46 +247,303 @@ async fn renewals_are_throttled(app: Application) {
 
 #[laravel::test(app = app_kitchen)]
 async fn a_secret_yields_a_token_for_its_own_boxs_repository_alone(app: Application) -> laravel::Result<()> {
-    let http = client::fake()
-        .with(MINT_PATH, minted(box_write()))
-        .prevent_stray_requests();
+    let http = github_where_bob_has("write");
     installed(granted()).await?;
     let bob = bob().await?;
-    launched(&bob, "kitchen", SECRET, BoxAccess::Write).await?;
+    launched(&bob, "kitchen", REPOSITORY_ID, SECRET).await?;
     launched(
         &bob,
         "widgets",
+        WIDGETS_ID,
         "kitchen_box_TheWidgetsBoxsSecret0123456789",
-        BoxAccess::Write,
     )
     .await?;
 
-    app.post("/api/github-token")
-        .form([("secret", SECRET)])
+    renew(&app)
         .await
         .assert_ok()
         .assert_see(&format!("access_token={BOX_TOKEN}\nexpires_at=4070908800\n"));
 
-    http.assert_sent(|request| is_box_mint(request, "kitchen", &box_write()));
-    http.assert_not_sent(|request| is_box_mint(request, "widgets", &box_write()));
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_write()));
+    http.assert_not_sent(|request| {
+        let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+        request.url().ends_with("/access_tokens") && body["repository_ids"] != json!([REPOSITORY_ID])
+    });
+
+    Ok(())
+}
+
+/// The reviewer's finding 1: the access a Launch found is not the access of today.
+#[laravel::test(app = app_kitchen)]
+async fn a_launcher_who_can_only_read_now_gets_a_token_that_only_reads(app: Application) -> laravel::Result<()> {
+    let http = github_where_bob_has("read");
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    renew(&app).await.assert_ok();
+
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_read()));
+    http.assert_not_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_write()));
 
     Ok(())
 }
 
 #[laravel::test(app = app_kitchen)]
-async fn a_box_launched_by_a_reader_gets_a_token_that_only_reads(app: Application) -> laravel::Result<()> {
+async fn an_admin_of_the_repository_gets_the_write_set_and_no_more(app: Application) -> laravel::Result<()> {
+    let http = github_where_bob_has("admin");
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    renew(&app).await.assert_ok();
+
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_write()));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_launcher_removed_from_the_repository_gets_no_token(app: Application) -> laravel::Result<()> {
+    let http = github_where_bob_has("none");
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    renew(&app)
+        .await
+        .assert_forbidden()
+        .assert_see("bob can no longer read moyn-dev/kitchen")
+        .assert_dont_see("ghs_");
+
+    http.assert_not_sent(asks_for_contents);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn the_launchers_access_is_asked_with_the_apps_own_token_for_metadata_alone(
+    app: Application,
+) -> laravel::Result<()> {
     let http = client::fake()
-        .with(MINT_PATH, minted(box_read()))
+        .with(MINT_PATH, |request: &client::Request| {
+            let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            let token = if body["permissions"] == json!({ "metadata": "read" }) {
+                "ghs_TheAppsTokenToAskWith0123456789abcdef"
+            } else {
+                BOX_TOKEN
+            };
+            minted_as(token, body["permissions"].clone(), REPOSITORY_ID, "moyn-dev/kitchen")
+        })
+        .with(PERMISSION_PATH, may("write", "bob", BOB))
         .prevent_stray_requests();
     installed(granted()).await?;
-    launched(&bob().await?, "kitchen", SECRET, BoxAccess::Read).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
 
-    app.post("/api/github-token")
-        .form([("secret", SECRET)])
+    renew(&app)
         .await
-        .assert_ok();
+        .assert_ok()
+        .assert_see(&format!("access_token={BOX_TOKEN}\n"))
+        .assert_dont_see("ghs_TheAppsTokenToAskWith");
 
-    http.assert_sent(|request| is_box_mint(request, "kitchen", &box_read()));
+    http.assert_sent(|request| {
+        request.url().ends_with("/collaborators/bob/permission")
+            && request.header("authorization") == Some("Bearer ghs_TheAppsTokenToAskWith0123456789abcdef")
+    });
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &json!({ "metadata": "read" })));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn an_answer_github_does_not_give_is_never_an_allow(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    let failures: [client::FakeHandler; 4] = [
+        500.into(),
+        client::response().status(403).header("retry-after", "60").into(),
+        client::failed_connection(),
+        json!({ "permission": "owner" }).into(),
+    ];
+    for failure in failures {
+        let http = client::fake()
+            .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+            .with(PERMISSION_PATH, failure)
+            .prevent_stray_requests();
+
+        renew(&app)
+            .await
+            .assert_status(503)
+            .assert_see("The Kitchen could not ask GitHub")
+            .assert_dont_see("ghs_");
+
+        http.assert_not_sent(asks_for_contents);
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_launcher_who_renamed_their_account_is_asked_about_by_their_new_login(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = client::fake()
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+        // The login bob is another account's now.
+        .with(PERMISSION_PATH, may("none", "bob", 2002))
+        .with("api.github.com/user/1001", json!({ "login": "robert", "id": BOB }))
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/collaborators/robert/permission",
+            may("write", "robert", BOB),
+        )
+        .prevent_stray_requests();
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    renew(&app).await.assert_ok();
+
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_write()));
+
+    Ok(())
+}
+
+/// The reviewer's finding 2: the Box is for the repository GitHub knew by this id, whatever it
+/// is called now, and for no other that took its name.
+#[laravel::test(app = app_kitchen)]
+async fn a_repository_created_again_under_the_same_name_gets_no_token(app: Application) -> laravel::Result<()> {
+    // moyn-dev/kitchen was deleted and created again: GitHub knows it by a new id.
+    let http = client::fake()
+        .with(MINT_PATH, mints(9999, "moyn-dev/kitchen"))
+        .with(PERMISSION_PATH, may("write", "bob", BOB))
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{ "id": 77, "account": { "login": "moyn-dev" }, "repository_selection": "all", "permissions": granted(), "suspended_at": null }]),
+        )
+        .prevent_stray_requests();
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    renew(&app)
+        .await
+        .assert_forbidden()
+        .assert_see("is no longer the repository this Box was launched for")
+        .assert_dont_see("ghs_");
+
+    http.assert_not_sent(|request| {
+        let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+        body.get("repositories").is_some()
+    });
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_renamed_repository_keeps_its_token(app: Application) -> laravel::Result<()> {
+    let http = client::fake()
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/galley"))
+        .with(
+            "api.github.com/repos/moyn-dev/galley/collaborators/bob/permission",
+            may("write", "bob", BOB),
+        )
+        .prevent_stray_requests();
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    renew(&app)
+        .await
+        .assert_ok()
+        .assert_see(&format!("access_token={BOX_TOKEN}\n"));
+
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_write()));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_token_github_minted_for_another_repository_is_not_handed_out(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    for repositories in [
+        json!([{ "id": 9999, "full_name": "moyn-dev/kitchen" }]),
+        json!([{ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen" }, { "id": 9999, "full_name": "moyn-dev/widgets" }]),
+        json!([]),
+        json!(null),
+    ] {
+        let _http = client::fake()
+            .with(MINT_PATH, move |request: &client::Request| {
+                let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+                // The token to ask with is as it should be; the Box's own is not.
+                let named = if body["permissions"].get("contents").is_some() {
+                    repositories.clone()
+                } else {
+                    json!([{ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen" }])
+                };
+                client::response().status(201).json(json!({
+                    "token": BOX_TOKEN,
+                    "expires_at": "2099-01-01T00:00:00Z",
+                    "permissions": body["permissions"],
+                    "repositories": named,
+                }))
+            })
+            .with(PERMISSION_PATH, may("write", "bob", BOB))
+            .prevent_stray_requests();
+
+        renew(&app).await.assert_status(503).assert_dont_see("ghs_");
+    }
+
+    Ok(())
+}
+
+/// The reviewer's finding 3: GitHub's installation tokens are `ghs_<app id>_<JWT>` since 2026.
+#[laravel::test(app = app_kitchen)]
+async fn a_token_in_either_of_githubs_formats_is_handed_on_whole(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    for token in [BOX_TOKEN.to_owned(), stateless_token()] {
+        let minted = token.clone();
+        let _http = client::fake()
+            .with(MINT_PATH, move |request: &client::Request| {
+                let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+                minted_as(&minted, body["permissions"].clone(), REPOSITORY_ID, "moyn-dev/kitchen")
+            })
+            .with(PERMISSION_PATH, may("write", "bob", BOB))
+            .prevent_stray_requests();
+
+        let answer = renew(&app).await;
+
+        answer.assert_ok();
+        assert_eq!(answer.text(), format!("access_token={token}\nexpires_at=4070908800\n"));
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn an_answer_that_is_no_token_is_not_handed_to_a_box(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    for not_a_token in [
+        "",
+        "<html>Bad Gateway</html>",
+        "ghs_two words",
+        "ghs_a\nexpires_at=9999999999",
+    ] {
+        let _http = client::fake()
+            .with(MINT_PATH, move |request: &client::Request| {
+                let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+                minted_as(
+                    not_a_token,
+                    body["permissions"].clone(),
+                    REPOSITORY_ID,
+                    "moyn-dev/kitchen",
+                )
+            })
+            .with(PERMISSION_PATH, may("write", "bob", BOB))
+            .prevent_stray_requests();
+
+        renew(&app).await.assert_status(503).assert_dont_see("access_token=");
+    }
 
     Ok(())
 }
@@ -254,24 +552,26 @@ async fn a_box_launched_by_a_reader_gets_a_token_that_only_reads(app: Applicatio
 async fn a_permission_not_granted_gives_no_token_and_says_what_to_accept(app: Application) -> laravel::Result<()> {
     let narrowed = json!({ "contents": "write", "issues": "read", "members": "read", "metadata": "read", "pull_requests": "write" });
     let http = client::fake()
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+        .with(PERMISSION_PATH, may("write", "bob", BOB))
         .with(
             "api.github.com/app/installations?*",
             json!([{ "id": 77, "account": { "login": "moyn-dev" }, "repository_selection": "all", "permissions": narrowed, "suspended_at": null }]),
         )
         .prevent_stray_requests();
     installed(narrowed.clone()).await?;
-    launched(&bob().await?, "kitchen", SECRET, BoxAccess::Write).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
 
-    app.post("/api/github-token")
-        .form([("secret", SECRET)])
+    renew(&app)
         .await
         .assert_status(503)
         .assert_see("has not granted issues: write, which a Box needs.")
         .assert_see("https://github.com/organizations/moyn-dev/settings/installations/77");
 
-    // GitHub was asked once more about the installation before the refusal, and no token was minted.
+    // GitHub was asked once more about the installation before the refusal, and no token for a
+    // Box was minted.
     http.assert_sent(|request| request.url().contains("/app/installations?"));
-    http.assert_not_sent(|request| request.url().ends_with("/access_tokens"));
+    http.assert_not_sent(asks_for_contents);
 
     Ok(())
 }
@@ -279,16 +579,21 @@ async fn a_permission_not_granted_gives_no_token_and_says_what_to_accept(app: Ap
 #[laravel::test(app = app_kitchen)]
 async fn a_token_github_narrowed_is_not_handed_out(app: Application) -> laravel::Result<()> {
     let _http = client::fake()
-        .with(
-            MINT_PATH,
-            minted(json!({ "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write" })),
-        )
+        .with(MINT_PATH, |request: &client::Request| {
+            let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            let given = if body["permissions"].get("contents").is_some() {
+                json!({ "contents": "read", "issues": "write", "metadata": "read", "pull_requests": "write" })
+            } else {
+                body["permissions"].clone()
+            };
+            minted_as(BOX_TOKEN, given, REPOSITORY_ID, "moyn-dev/kitchen")
+        })
+        .with(PERMISSION_PATH, may("write", "bob", BOB))
         .prevent_stray_requests();
     installed(granted()).await?;
-    launched(&bob().await?, "kitchen", SECRET, BoxAccess::Write).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
 
-    app.post("/api/github-token")
-        .form([("secret", SECRET)])
+    renew(&app)
         .await
         .assert_status(503)
         .assert_see("has not granted contents: write")
@@ -300,10 +605,9 @@ async fn a_token_github_narrowed_is_not_handed_out(app: Application) -> laravel:
 #[laravel::test(app = app_kitchen)]
 async fn a_kitchen_without_its_own_app_hands_a_box_no_token(app: Application) -> laravel::Result<()> {
     let http = client::fake().prevent_stray_requests();
-    launched(&bob().await?, "kitchen", SECRET, BoxAccess::Write).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
 
-    app.post("/api/github-token")
-        .form([("secret", SECRET)])
+    renew(&app)
         .await
         .assert_status(503)
         .assert_see("This Kitchen has no GitHub App of its own.");

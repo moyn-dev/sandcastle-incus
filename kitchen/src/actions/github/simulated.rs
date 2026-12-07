@@ -35,6 +35,44 @@ pub async fn left(login: &str) -> laravel::Result<bool> {
     cache::store(ROSTER)?.has(&left_key(login)).await
 }
 
+/// Records what simulated GitHub lets the login do on the repository from now on. A renewal has
+/// no person's token to read it from, so a Launch notes it here and a test changes it.
+pub async fn set_access(login: &str, repository: &Repository, access: RepositoryAccess) -> laravel::Result<()> {
+    cache::store(ROSTER)?
+        .put(&access_key(login, repository), access, (10 * 365).days())
+        .await
+}
+
+/// What simulated GitHub lets the login do on the repository now.
+pub async fn access(login: &str, repository: &Repository) -> laravel::Result<RepositoryAccess> {
+    Ok(cache::store(ROSTER)?
+        .get(&access_key(login, repository))
+        .await?
+        .unwrap_or(RepositoryAccess::None))
+}
+
+/// Simulated GitHub's id of a repository: the same for the same name, as nothing is ever
+/// deleted or renamed there.
+pub(super) fn repository_id(repository: &Repository) -> u64 {
+    let sum = Sha256::digest(format!(
+        "sandcastle-simulated-github:repository:{}",
+        repository.to_string().to_ascii_lowercase()
+    ));
+    let mut first = [0; 8];
+    first.copy_from_slice(&sum[..8]);
+
+    // SQLite's integers are signed, 64 bits wide.
+    u64::from_be_bytes(first) >> 1
+}
+
+fn access_key(login: &str, repository: &Repository) -> String {
+    format!(
+        "simulated-github:access:{}:{}",
+        login.to_ascii_lowercase(),
+        repository.to_string().to_ascii_lowercase()
+    )
+}
+
 fn left_key(login: &str) -> String {
     format!("simulated-github:left:{}", login.to_ascii_lowercase())
 }

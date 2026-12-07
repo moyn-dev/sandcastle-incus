@@ -165,6 +165,7 @@ async fn the_github_app_status_is_the_page_and_a_setup_link(app: Application) ->
         "app",
         "installations",
         "missing",
+        "reviews",
         "github_error",
         "webhook_url",
     ];

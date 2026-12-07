@@ -1,3 +1,6 @@
+#[path = "support/github_app.rs"]
+mod github_app_support;
+
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -691,7 +694,9 @@ fn github_app() -> Application {
 }
 
 #[laravel::test(app = github_app)]
-async fn a_grant_github_no_longer_accepts_sends_sc_to_sign_in_again(app: Application) {
+async fn a_grant_github_no_longer_accepts_sends_sc_to_sign_in_again(app: Application) -> laravel::Result<()> {
+    // The Kitchen has its own App: without one it refuses a launch before it asks GitHub.
+    github_app_support::installed(github_app_support::granted()).await?;
     let http = client::fake()
         .with(
             "github.com/login/oauth/access_token",
@@ -734,6 +739,8 @@ async fn a_grant_github_no_longer_accepts_sends_sc_to_sign_in_again(app: Applica
         .filter(|request| request.url().contains("/repos/"))
         .count();
     assert_eq!(asked, 1, "the refused grant is not tried again");
+
+    Ok(())
 }
 
 /// An application whose database commits, with a short busy timeout so that a test which waits

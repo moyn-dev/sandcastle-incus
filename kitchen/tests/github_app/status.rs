@@ -174,6 +174,50 @@ async fn a_kitchen_without_an_app_says_what_is_missing(app: Application) -> lara
     Ok(())
 }
 
+/// The owner's decision on #296: the second identity is accepted and not hidden.
+#[laravel::test(app = fresh_kitchen)]
+async fn the_page_says_what_a_boxs_token_means_for_required_reviews(app: Application) -> laravel::Result<()> {
+    let _http = github(json!([]));
+    stored_app().await?;
+    let alice = person("alice").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(
+            "reviews",
+            "A pull request opened from a Box is authored by this App, not by the person who launched the Box. So where a branch requires one approval, that person can approve and merge it alone, and a Box can approve its launcher's own pull request. To prevent that, require two approvals or a review from a code owner on the branch. GitHub documents no setting that leaves an App's approval out.",
+        )
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = hand_registered_kitchen)]
+async fn a_kitchen_with_a_client_given_at_deploy_and_no_app_is_told_that_it_launches_no_box(
+    app: Application,
+) -> laravel::Result<()> {
+    let alice = person("alice").await?;
+
+    app.get("/admin/github-app")
+        .acting_as(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sign_in", "configured")
+        .equals("app", Value::Null)
+        .equals(
+            "missing",
+            json!([
+                "The Kitchen signs people in with the client ID and secret given at deploy and has no GitHub App of its own, so it launches no Box: a Box gets its GitHub token from the App. Set the App up at /setup/github-app."
+            ]),
+        );
+
+    Ok(())
+}
+
 #[laravel::test(app = fresh_kitchen)]
 async fn an_installation_without_a_token_keeps_its_list_and_a_person_is_not_asked_for_members(
     app: Application,

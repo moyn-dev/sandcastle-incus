@@ -221,20 +221,31 @@ log, except the `!! t3 pair failed` line.
 ## The GitHub token
 
 The token is the Kitchen's GitHub App installation token for the Box's repository alone (#296). It may push,
-open pull requests and comment on issues there when the launcher could write to the repository at the Launch,
-and only read otherwise. It reaches no other repository. Commits keep the launcher as author; pushes, pull
+open pull requests and comment on issues there when the launcher can write to the repository, and only read when
+the launcher can only read. The Kitchen asks GitHub that again at every renewal, so the token a renewal brings may
+do more or less than the one before it. It reaches no other repository. Commits keep the launcher as author; pushes, pull
 requests and comments are the App's (`<app>[bot]` on GitHub).
 
 `git` and `gh` on the Box ask `bin/gh`, which asks `github-token.sh get`. With a renewal secret, `get` renews 10
 minutes before `GH_TOKEN_EXPIRES_AT`: it POSTs `secret=<secret>` (form-encoded) to `GH_RENEWAL_URL`. The Kitchen
-answers 2xx with two lines, `access_token=<token>` and `expires_at=<seconds since 1970>`, the token of
-`[A-Za-z0-9_]`. Any other answer leaves the files as they were; a non-2xx answer's body is printed. The renewal
-rewrites `github-renewal`, then `GH_TOKEN` in `env`. A renewal does not end the token before it.
+answers 2xx with two lines, `access_token=<token>` and `expires_at=<seconds since 1970>`. Any other answer leaves
+the files as they were; a non-2xx answer's body is printed. The renewal rewrites `github-renewal`, then `GH_TOKEN`
+in `env`. A renewal does not end the token before it.
 
-The Kitchen refuses a renewal (`403`) when no Box has the secret (the Box was deleted, or launched again, which
-gives it a new secret) and when the launcher is no longer a member of the organization. It answers `503` when its
-GitHub App lacks a permission a Box needs, naming the permission and where an organisation owner accepts it. A
-Box launched before #296 POSTs `refresh_token=` and gets `410`: launch it again.
+What counts as a token is one rule, the same in the script (`token_shaped`) and in the Kitchen
+(`InstallationToken::parse`): it starts with `ghs_`, has at least one character after that, has no whitespace and
+no control character (visible ASCII only), and is at most 4096 characters long. The rule does not fix a length or
+an alphabet, because GitHub changed both: a token was 40 characters of `[A-Za-z0-9_]`, and since 2026 it is
+`ghs_<app id>_<JWT>`, about 520 characters with `.` and `-` in it. Both pass. An empty answer, an error page and a
+value with a line break in it do not. Never compare a token's length with a fixed number.
+
+The Kitchen refuses a renewal with `403` for what stands until a person changes something: no Box has the secret
+(the Box was deleted, or launched again, which gives it a new secret), the launcher is no longer a member of the
+organization, the launcher can no longer read the repository, or the repository is no longer the one the Box was
+launched for. It answers `503` for what may pass by itself: GitHub did not answer the Kitchen, or the Kitchen's
+GitHub App lacks a permission a Box needs (the body names the permission and where an organisation owner accepts
+it). The script tries three times, five seconds apart, on `503` and on no answer at all, and gives up at once on
+every other status. A Box launched before #296 POSTs `refresh_token=` and gets `410`: launch it again.
 
 A renewal that fails makes `get` fail, so `gh` and git get no token until a renewal succeeds or a Launch sends a
 new one, even in the last 10 minutes the old token is still valid. kitchen-setup behaved the same.
