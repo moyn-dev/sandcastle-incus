@@ -38,7 +38,7 @@ use laravel::db::Condition;
 use laravel::model::update;
 use laravel::str;
 
-use crate::actions::github::{self, Repository};
+use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::actions::github_app::{
     self, AppUnavailable, BoxAccess, BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused,
 };
@@ -81,12 +81,15 @@ pub fn renewal_url() -> String {
     format!("{}/api/github-token", laravel::config().app.url.trim_end_matches('/'))
 }
 
-/// What a Launch hands a Box for GitHub.
+/// What a Launch hands a Box for GitHub, and GitHub's one answer it follows: which repository
+/// the name means now. The repository's secrets follow the same answer
+/// (`repository_secrets::for_launch`), so a Box never gets one repository's token and another's
+/// values.
 #[derive(Debug)]
 pub struct ForBox {
     pub token: BoxToken,
     pub access: BoxAccess,
-    repository_id: u64,
+    pub repository: ResolvedRepository,
 }
 
 /// Why a Launch gets no token for its Box.
@@ -125,7 +128,7 @@ pub async fn for_launch(
         .map(|token| ForBox {
             token,
             access,
-            repository_id: resolved.id(),
+            repository: resolved,
         })
         .map_err(LaunchRefused::Token))
 }
@@ -159,7 +162,7 @@ impl ForBox {
 
     /// [`offer`], for the repository this Launch found at GitHub.
     pub async fn offer(&self, record: &BoxRecord) -> laravel::Result<RenewalSecret> {
-        offer(record, self.repository_id).await
+        offer(record, self.repository.id()).await
     }
 }
 

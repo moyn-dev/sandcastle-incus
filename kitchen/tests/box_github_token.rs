@@ -190,6 +190,59 @@ async fn a_launcher_who_left_the_organization_gets_their_box_no_token(app: Appli
     Ok(())
 }
 
+/// GitHub as a renewal finds it during an outage of the members API: bob may write to
+/// `moyn-dev/kitchen`, and nothing says whether he is still a member.
+fn github_that_cannot_say_whether_bob_is_a_member() -> client::HttpFake {
+    let mints_for_the_box = mints(REPOSITORY_ID, "moyn-dev/kitchen");
+
+    client::fake()
+        .with(MINT_PATH, move |request: &client::Request| {
+            let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            if body.get("repository_ids").is_some() {
+                return mints_for_the_box(request);
+            }
+            client::response()
+                .status(201)
+                .json(json!({ "token": "ghs_reads_members_0123456789ab", "expires_at": "2099-01-01T00:00:00Z" }))
+        })
+        .with(PERMISSION_PATH, may("write", "bob", BOB))
+        .with("api.github.com/orgs/moyn-dev/memberships/bob", 503)
+        .prevent_stray_requests()
+}
+
+/// #341: the last positive answer about the launcher counts for 24 hours while GitHub cannot be
+/// asked, and no longer. Nothing is revoked: the Box renews again once GitHub says yes.
+#[laravel::test(app = app_kitchen)]
+async fn a_launcher_not_confirmed_a_member_for_24_hours_gets_their_box_no_token(
+    app: Application,
+) -> laravel::Result<()> {
+    app.freeze_time();
+    let http = github_that_cannot_say_whether_bob_is_a_member();
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    app.travel((24 * 60 * 60 - 1).seconds());
+    renew(&app).await.assert_ok().assert_see("access_token=ghs_");
+    http.assert_sent(|request| request.url().ends_with("/orgs/moyn-dev/memberships/bob"));
+    let minted = http.sent().iter().filter(|request| asks_for_contents(request)).count();
+
+    app.travel(1.second());
+    renew(&app)
+        .await
+        .assert_forbidden()
+        .assert_see("The Kitchen could not confirm for 24 hours that bob is still a member of the organization")
+        .assert_dont_see("ghs_");
+    assert_eq!(
+        http.sent().iter().filter(|request| asks_for_contents(request)).count(),
+        minted,
+        "no token is minted for a Box whose launcher is not confirmed"
+    );
+    app.assert_database_has("boxes", json!({ "github_renewal_hash": hash(SECRET) }))
+        .await;
+
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn simulated_github_is_asked_at_every_renewal_what_the_launcher_may_do(app: Application) -> laravel::Result<()> {
     simulated_box(SECRET).await?;
@@ -362,7 +415,7 @@ async fn an_answer_github_does_not_give_is_never_an_allow(app: Application) -> l
         500.into(),
         client::response().status(403).header("retry-after", "60").into(),
         client::failed_connection(),
-        json!({ "permission": "owner" }).into(),
+        may("owner", "bob", BOB).into(),
     ];
     for failure in failures {
         let http = client::fake()
