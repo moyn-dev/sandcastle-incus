@@ -123,13 +123,9 @@ pub async fn start(user: &User, record: &BoxRecord) -> laravel::Result<Result<Jo
 
 /// The queued stop: `stop`, with what it found in the job's log.
 pub async fn run(job: Job) -> laravel::Result<()> {
-    let Some(job) = Job::find(job.id).await? else {
-        return Ok(());
-    };
-    if !job.state.is_unfinished() {
+    if jobs::begin(&job).await?.is_none() {
         return Ok(());
     }
-    jobs::begin(&job).await?;
     let name: BoxName = job.machine.parse()?;
 
     let mut log = JobLog::open(&job);

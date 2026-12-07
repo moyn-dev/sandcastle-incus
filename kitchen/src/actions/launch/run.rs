@@ -16,7 +16,7 @@ use crate::actions::github::{self, Repository};
 use crate::actions::github_app::BoxAccess;
 use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
-use crate::actions::jobs::{self, End};
+use crate::actions::jobs::{self, Begun, End};
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::redact::Redactor;
 use crate::actions::repository_secrets;
@@ -64,16 +64,12 @@ fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
 pub async fn run(job: Job, token: Token) -> laravel::Result<()> {
     // The queue's copy of the job is as old as the dispatch. The row says what happened since:
     // an attempt that was interrupted, or a job that has ended and is delivered again.
-    let Some(job) = Job::find(job.id).await? else {
+    let Some(begun) = jobs::begin(&job).await? else {
         return Ok(());
     };
-    if !job.state.is_unfinished() {
-        return Ok(());
-    }
-    jobs::begin(&job).await?;
 
     let mut log = JobLog::open(&job).withhold_from(PAIRING);
-    if job.state == JobState::Running {
+    if begun == Begun::Again {
         log.say("The Kitchen was interrupted during this launch. It runs again from the start; what is there is kept.")
             .await?;
     }
