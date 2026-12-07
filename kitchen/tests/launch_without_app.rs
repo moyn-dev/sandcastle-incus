@@ -15,6 +15,11 @@ use support::github_app::*;
 const SENTENCE: &str = "This Kitchen has no GitHub App of its own, so it cannot give a Box a GitHub token and launches none. \
      A Kitchen admin sets the App up at https://kitchen.example.dev/setup/github-app.";
 
+const UNREADABLE: &str = "The Kitchen cannot decrypt a value this launch needs: one the launch log must hide for this Box or \
+                          its repository, or a secret of the Kitchen's GitHub App. That is what a changed APP_KEY leaves \
+                          behind: an operator must put the key the value was written with into APP_PREVIOUS_KEYS. No \
+                          Machine was created or changed.";
+
 fn hand_registered_kitchen() -> Application {
     app::testing::configure()
         .with_envs([
@@ -131,6 +136,50 @@ async fn with_its_app_the_same_kitchen_checks_the_target(app: Application) -> la
         .assert_inertia()
         .equals("refusal", Value::Null)
         .etc();
+
+    Ok(())
+}
+
+/// #337: after an `APP_KEY` change without `APP_PREVIOUS_KEYS` the stored App's secrets cannot be
+/// read, so the Kitchen cannot tell whether it can give a Box a token. The launch page, its
+/// button and `sc` say what an operator must do, and no job is made.
+#[laravel::test(app = hand_registered_kitchen)]
+async fn an_app_whose_secrets_cannot_be_read_launches_nothing_and_says_why(app: Application) -> laravel::Result<()> {
+    let http = github();
+    let processes = laravel::process::fake().prevent_stray_processes();
+    installed(granted()).await?;
+    laravel::db::query!(
+        "UPDATE github_apps SET private_key = 'written with another key', client_secret = 'written with another key', \
+         webhook_secret = 'written with another key'"
+    )
+    .update()
+    .await?;
+    let signed_in = sign_in(&app).await;
+
+    app.get("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_status(422)
+        .assert_inertia()
+        .component("Launch/Show")
+        .equals("refusal", UNREADABLE)
+        .etc();
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/moyn-dev/kitchen/issues/7")
+        .assert_session_has("status", UNREADABLE)
+        .assert_session_present("github_token");
+    let token = cli_token_approved_by(&app, &signed_in).await;
+    launch(&app, &token, "moyn-dev/kitchen#7")
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({ "error": UNREADABLE }));
+
+    assert!(grant_kept(&token).await?, "the refusal used up the grant");
+    assert_eq!(Job::query().count().await?, 0);
+    processes.assert_nothing_ran();
+    assert!(!asked_about_a_repository(&http));
 
     Ok(())
 }

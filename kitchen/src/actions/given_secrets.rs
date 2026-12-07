@@ -11,10 +11,10 @@ use laravel::time::Timestamp;
 use crate::models::GivenSecret;
 
 /// Keeps the values a Launch is about to hand to the Box that exists since `since`. A relaunch
-/// adds to what is kept and never replaces it: the transcripts hold the older values too.
+/// adds to what is kept and never replaces it: the transcripts hold the older values too. Rows
+/// that cannot be read are an error, as everywhere: the Launch has stopped on them before this.
 pub async fn remember(machine: &str, since: Timestamp, values: &[String]) -> laravel::Result<()> {
-    // Rows that cannot be read are no reason to refuse a Launch; the value is kept once more.
-    let known = of_box(machine, since).await.unwrap_or_default();
+    let known = of_box(machine, since).await?;
     let mut added: Vec<&String> = Vec::new();
     for value in values {
         if value.is_empty() || known.contains(value) || added.contains(&value) {

@@ -380,6 +380,93 @@ async fn a_relaunch_by_a_reader_logs_no_value_the_box_was_given_before(app: Appl
     Ok(())
 }
 
+/// #337: `APP_KEY` changed without `APP_PREVIOUS_KEYS`, and one of the values the Box was given
+/// before cannot be read. The Kitchen cannot hide that value, so the Launch stops before
+/// Sandcastle is asked: no Box runs, so nothing a Box prints reaches the log.
+#[laravel::test(app = simulated_app)]
+async fn a_relaunch_stops_when_a_value_the_box_was_given_cannot_be_read(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines);
+    let alice = sign_in(&app, "alice", "admin", ASKS).await;
+    set(&app, &alice, "API_KEY", VALUE).await.assert_redirect_to(PAGE);
+    let bob = sign_in(&app, "bob", "write", ASKS).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+    set(&app, &alice, "API_KEY", "a-second-value-123")
+        .await
+        .assert_redirect_to(PAGE);
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box's record");
+    app::actions::given_secrets::remember(BOX, record.created_at, &["given-under-the-old-key".to_owned()]).await?;
+    app.assert_database_count("given_secrets", 2).await;
+    laravel::db::query!("UPDATE given_secrets SET value = 'written with another key' WHERE id = 2")
+        .update()
+        .await?;
+    let asked_before = processes.ran().len();
+
+    let bob = sign_in(&app, "bob", "read", ASKS).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+
+    let jobs = Job::query().order_by(Job::id.asc()).get().await?;
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[1].state, JobState::Failed, "{:?}", jobs[1]);
+    assert_eq!(
+        jobs[1].failure.as_deref(),
+        Some(
+            "The Kitchen cannot decrypt a value this launch needs: one the launch log must hide for this Box or its \
+             repository, or a secret of the Kitchen's GitHub App. That is what a changed APP_KEY leaves behind: an \
+             operator must put the key the value was written with into APP_PREVIOUS_KEYS. No Machine was created or \
+             changed."
+        )
+    );
+    assert_eq!(processes.ran().len(), asked_before, "Sandcastle was asked");
+
+    Ok(())
+}
+
+/// #337: the same for a stored value of the repository, which the log must hide as well. The
+/// Launch stops once, with the same sentence, and is not tried again.
+#[laravel::test(app = simulated_app)]
+async fn a_launch_stops_when_a_stored_value_cannot_be_read(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines);
+    let alice = sign_in(&app, "alice", "admin", ASKS).await;
+    set(&app, &alice, "API_KEY", VALUE).await.assert_redirect_to(PAGE);
+    laravel::db::query!("UPDATE repository_secrets SET value = 'written with another key'")
+        .update()
+        .await?;
+
+    let bob = sign_in(&app, "bob", "write", ASKS).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+
+    let job = the_job().await?;
+    assert_eq!(job.state, JobState::Failed, "{job:?}");
+    let failure = job.failure.unwrap_or_default();
+    assert!(failure.contains("APP_PREVIOUS_KEYS"), "{failure}");
+    processes.assert_nothing_ran();
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+/// #337: what a Launch is about to hand over is not kept beside rows that cannot be read, so the
+/// Launch never goes on without knowing what the Box holds.
+#[laravel::test(app = simulated_app)]
+async fn what_a_box_is_given_is_not_kept_beside_a_value_that_cannot_be_read(app: Application) -> laravel::Result<()> {
+    let since: laravel::time::Timestamp = laravel::now().into();
+    app::actions::given_secrets::remember(BOX, since, &["given-under-the-old-key".to_owned()]).await?;
+    laravel::db::query!("UPDATE given_secrets SET value = 'written with another key'")
+        .update()
+        .await?;
+
+    let kept = app::actions::given_secrets::remember(BOX, since, &[VALUE.to_owned()]).await;
+
+    assert!(kept.is_err(), "the unreadable row was taken for no row");
+    app.assert_database_count("given_secrets", 1).await;
+
+    Ok(())
+}
+
 /// A GitHub error is never an allow. A Launch asks GitHub once which repository the name means
 /// and what the launcher may do there. Without that answer nothing is created and no value leaves
 /// the Kitchen, and the queue's next attempt asks again.

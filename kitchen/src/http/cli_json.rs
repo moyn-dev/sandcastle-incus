@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::actions::cli;
 use crate::actions::github::GitHubSource;
+use crate::actions::redact;
 use crate::models::{CliToken, Job};
 
 /// Under this path every answer is JSON for `sc`.
@@ -77,7 +78,7 @@ pub fn shaped(response: Response, failed: &laravel::Error, request: &Request) ->
         }
         (StatusCode::CONFLICT, None) => error(status, "That cannot be done now."),
         (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::CONFLICT, Some(words)) => error(status, words),
-        (StatusCode::INTERNAL_SERVER_ERROR, _) if undecryptable(failed) => error(status, UNDECRYPTABLE),
+        (StatusCode::INTERNAL_SERVER_ERROR, _) if redact::undecryptable(failed) => error(status, UNDECRYPTABLE),
         _ => response,
     }
 }
@@ -87,17 +88,6 @@ pub fn shaped(response: Response, failed: &laravel::Error, request: &Request) ->
 /// the Kitchen cannot redact a value it cannot read.
 pub const UNDECRYPTABLE: &str = "The Kitchen cannot decrypt a value it stores, so it shows nothing here. An operator \
                                  must put the key the value was written with into APP_PREVIOUS_KEYS.";
-
-/// Whether a stored value that could not be decrypted is among the error's causes. An `Encrypted`
-/// column's failure reaches here inside the database's decoding error, boxed in a type of the
-/// framework's that is not public, so a cause is known by what it says and not by its type.
-fn undecryptable(failed: &laravel::Error) -> bool {
-    use laravel::crypt::DecryptError::{Failed, InvalidMac, InvalidPayload};
-
-    let says = [InvalidPayload, InvalidMac, Failed].map(|cause| cause.to_string());
-
-    failed.chain().any(|cause| says.contains(&cause.to_string()))
-}
 
 /// The error's message, when the error is a refusal and nothing else: `Error::context` puts its
 /// words for the developer in front, and an error that wraps another speaks of that one. Either

@@ -18,13 +18,21 @@ use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, Begun, End};
 use crate::actions::pairing::{self, PairingLinks};
-use crate::actions::redact::Redactor;
+use crate::actions::redact::{self, Redactor};
 use crate::actions::repository_secrets;
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome, User};
 
 const PAIRING: &str = "pairing";
+
+/// Why a Launch stops when a value it needs cannot be decrypted: one its log must hide, or a
+/// secret of the App that mints the Box's token.
+pub(super) const UNREADABLE_VALUE: &str = "The Kitchen cannot decrypt a value this launch needs: one the launch log must hide \
+                                           for this Box or its repository, or a secret of the Kitchen's GitHub App. That \
+                                           is what a changed APP_KEY leaves behind: an operator must put the key the \
+                                           value was written with into APP_PREVIOUS_KEYS. No Machine was created or \
+                                           changed.";
 
 /// How often the job asks a Box that was just created or started whether it answers.
 const ANSWER_TRIES: u32 = 30;
@@ -147,8 +155,13 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         secrets.tell("GH_HOST", host);
     }
     // The job's page is for every reader of the repository, and the Box may print a value this
-    // Launch does not hand over: one kept back from a reader, or one from an earlier Launch.
-    log.redact_known(Redactor::of_launch(&record).await?);
+    // Launch does not hand over: one kept back from a reader, or one from an earlier Launch. A
+    // value the Kitchen cannot read is one it cannot hide, so the Launch ends here.
+    match Redactor::of_box(&record).await {
+        Ok(known) => log.redact_known(known),
+        Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
+        Err(error) => return Err(error.into()),
+    }
     log.redact(secrets.values());
 
     log.begin(1, "machine").await?;
@@ -302,7 +315,12 @@ async fn github_token(
     let Some(launcher) = User::find(record.user_id).await? else {
         return stop("The Box's launcher is gone, so there is nothing to launch.");
     };
-    match box_github::for_launch(&launcher, token, &target.repository).await? {
+    let for_box = match box_github::for_launch(&launcher, token, &target.repository).await {
+        // The App's secrets are `Encrypted` too, and they are read before any value of the Box.
+        Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
+        answered => answered?,
+    };
+    match for_box {
         Ok(for_box) => {
             log.say(format!(
                 "github: the Kitchen's GitHub App token for {}, {} access",
