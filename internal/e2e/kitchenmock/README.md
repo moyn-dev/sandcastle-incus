@@ -98,7 +98,7 @@ not issue, or that expired, gets 401 `Bad credentials`. What a person may not re
 | `GET /orgs/{org}/members/{login}` | 204 or 404 |
 | `GET /user/{id}` | The account with that id, else 404 |
 | `GET /orgs/{org}/memberships/{login}` | For the organization's installation token or a member: `state: active` with the `user`, else 404. Anyone else gets 403. `POST /_mock/membership` makes a person leave |
-| `GET /repos/{o}/{r}` | With `permissions` (`admin`, `maintain`, `push`, `triage`, `pull`) for the caller |
+| `GET /repos/{o}/{r}` | With `id`, `full_name` and `permissions` (`admin`, `maintain`, `push`, `triage`, `pull`) for the caller. The `id` follows from the seed, so the same seed gives the same `id` after a reset and a restart, and it stays through `POST /_mock/rename` |
 | `GET`, `PATCH /repos/{o}/{r}/issues/{n}` | A pull request is an issue with `pull_request` too. `PATCH` takes `state` |
 | `GET /repos/{o}/{r}/pulls/{n}` | `head` and `base` with `ref`, `sha` and `repo` |
 | `GET /repos/{o}/{r}/contents/{path}?ref=` | base64 JSON, or the raw file with `Accept: application/vnd.github.raw` |
@@ -168,6 +168,7 @@ Control requests are not in the request log. Bodies are JSON.
 | `POST /_mock/default-user` | `{"login": "bob"}`: whom `authorize` signs in without `login=` |
 | `POST /_mock/membership` | `{"login": "alice", "member": false}` |
 | `POST /_mock/access` | `{"repository": "acme/widgets", "login": "alice", "permission": "none"}` |
+| `POST /_mock/rename` | `{"repository": "acme/widgets", "name": "gadgets"}` renames the repository. It keeps its `id`, its commits, issues and access; the answer is `{"repository": "acme/gadgets", "id": 1004}`. The old name is a 404 afterwards for the API and for git: the mock does not redirect as GitHub does. A name another repository has is a 422. A reset gives the seed's names back |
 | `POST /_mock/issue` | `{"repository": "acme/widgets", "number": 1, "state": "closed"}` |
 | `GET /_mock/ca.pem` | The CA |
 
