@@ -48,8 +48,8 @@ type fakeKitchenMachine struct {
 	// hasGitHubApp makes it print none, as a Kitchen that has its App does.
 	setupLinks   int
 	hasGitHubApp bool
-	// backfilled makes `kitchen secrets:backfill` find no secret that waits.
-	backfilled bool
+	// noLeftovers makes `kitchen secrets:leftovers` find no secret.
+	noLeftovers bool
 	// failOnce names a script that exits non-zero the next time it runs.
 	failOnce string
 	// failDelete makes the next DeleteInstance fail.
@@ -166,11 +166,11 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 		}
 	case strings.Contains(script, "migrate --force"):
 		ran = "migrate"
-	case strings.Contains(script, kitchenSecretsBackfillCommand):
-		ran = "secrets-backfill"
-		out = "moyn-dev/kitchen: 1 secret is now with moyn-dev/kitchen, GitHub's repository 41.\n"
-		if m.backfilled {
-			out = kitchenSecretsBackfillIdle + "\n"
+	case strings.Contains(script, kitchenSecretLeftoversCommand):
+		ran = "secret-leftovers"
+		out = fakeKitchenSecretLeftovers
+		if m.noLeftovers {
+			out = kitchenSecretLeftoversIdle + "\n"
 		}
 	case strings.Contains(script, kitchenSetupLinkCommand):
 		ran = "setup-link"
@@ -356,3 +356,9 @@ func newFakeKitchenHost(ownKeys ...string) *fakeKitchenHost {
 		machine: &fakeKitchenMachine{instance: instance, files: map[string]string{}, modes: map[string]int{}, profiles: map[string]api.ProfilePut{}},
 	}
 }
+
+// fakeKitchenSecretLeftovers is a listing as the Kitchen prints it.
+const fakeKitchenSecretLeftovers = "moyn-dev/kitchen: candidate\n" +
+	"  GitHub now: repository 41, moyn-dev/kitchen, created 2020-01-01T00:00:00Z.\n" +
+	"  API_KEY, set 2026-06-01T10:00:00Z by alice\n" +
+	"  If you know it is the repository the values were set for: kitchen secrets:place-leftovers moyn-dev/kitchen --id 41 --yes\n"

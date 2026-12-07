@@ -779,7 +779,7 @@ func TestEnsureScopedCertificateNarrowsToExactlyTheNamedProjects(t *testing.T) {
 
 func TestUpdateKitchenMigratesBeforeRestartAndStampsTheVersion(t *testing.T) {
 	host := newFakeKitchenHost()
-	err := TenantCreator{Server: host}.UpdateKitchen("sc2-acme-services", "kitchen",
+	leftovers, err := TenantCreator{Server: host}.UpdateKitchen("sc2-acme-services", "kitchen",
 		KitchenBinaries{Kitchen: []byte("new-kitchen"), SC: []byte("new-sc"), Version: "v0.31.0"})
 	if err != nil {
 		t.Fatal(err)
@@ -788,8 +788,11 @@ func TestUpdateKitchenMigratesBeforeRestartAndStampsTheVersion(t *testing.T) {
 	if machine.files[KitchenBinaryPath] != "new-kitchen" || machine.files[KitchenSandcastlePath] != "new-sc" {
 		t.Fatalf("both binaries must be replaced: %v", machine.writes)
 	}
-	if !slices.Equal(machine.scripts, []string{"migrate", "secrets-backfill", "restart", "restart"}) {
-		t.Fatalf("update must migrate, backfill the repository secrets, then restart both units; ran %v", machine.scripts)
+	if !slices.Equal(machine.scripts, []string{"migrate", "secret-leftovers", "restart", "restart"}) {
+		t.Fatalf("update must migrate, list the secret leftovers, then restart both units; ran %v", machine.scripts)
+	}
+	if want := strings.Split(strings.TrimSpace(fakeKitchenSecretLeftovers), "\n"); !slices.Equal(leftovers, want) {
+		t.Fatalf("update must return the Kitchen's listing as printed, got %q", leftovers)
 	}
 	if machine.instance.Config[meta.KeyBinaryVersion] != "v0.31.0" {
 		t.Fatalf("version stamp = %q", machine.instance.Config[meta.KeyBinaryVersion])
@@ -812,46 +815,68 @@ func TestInstallKitchenTunnelRecordsTheHostname(t *testing.T) {
 	}
 }
 
-// Issue #338: every deploy gives the repository secrets from before GitHub's
-// repository id their repository, after the migrations and before the units
-// restart, and says what the Kitchen answered. A Kitchen that cannot do it,
-// because GitHub does not answer, does not fail the deploy.
-func TestDeployKitchenBackfillsRepositorySecretsAfterTheMigrations(t *testing.T) {
+// Issue #338: every deploy lists the repository secrets from before GitHub's
+// repository id, which wait for an operator, and places none: the one Kitchen
+// command it runs for them is the listing. It returns the listing as the
+// Kitchen printed it, indentation included. A listing that does not finish
+// does not fail the deploy, and the deploy says where its log is instead of
+// printing it.
+func TestDeployKitchenListsSecretLeftoversAndPlacesNone(t *testing.T) {
 	host := newFakeKitchenHost()
 	creator := TenantCreator{Server: host}
-	order := func() (migrate, backfill, restart int) {
-		scripts := host.machine.scripts
-		return slices.Index(scripts, "migrate"), slices.Index(scripts, "secrets-backfill"), slices.Index(scripts, "restart")
-	}
 
 	first, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if migrate, backfill, restart := order(); migrate < 0 || backfill < migrate || restart < backfill {
-		t.Fatalf("the backfill runs after the migrations and before the restart, ran %v", host.machine.scripts)
+	scripts := host.machine.scripts
+	if migrate, listing := slices.Index(scripts, "migrate"), slices.Index(scripts, "secret-leftovers"); migrate < 0 || listing < migrate {
+		t.Fatalf("the listing runs after the migrations, ran %v", scripts)
 	}
-	if !slices.Equal(first.RepositorySecrets, []string{"moyn-dev/kitchen: 1 secret is now with moyn-dev/kitchen, GitHub's repository 41."}) {
-		t.Fatalf("the deploy must say what the backfill did, result %q", first.RepositorySecrets)
+	if want := strings.Split(strings.TrimSpace(fakeKitchenSecretLeftovers), "\n"); !slices.Equal(first.RepositorySecrets, want) {
+		t.Fatalf("the deploy must return the listing as printed, result %q", first.RepositorySecrets)
 	}
 
 	host.machine.scripts = nil
-	host.machine.backfilled = true
+	host.machine.noLeftovers = true
 	second, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
 	if err != nil || len(second.Changed) != 0 || len(second.RepositorySecrets) != 0 {
 		t.Fatalf("second deploy: err %v, changed %v, repository secrets %q", err, second.Changed, second.RepositorySecrets)
 	}
-	if _, backfill, _ := order(); backfill < 0 {
-		t.Fatalf("every deploy runs the backfill, ran %v", host.machine.scripts)
+	if !slices.Contains(host.machine.scripts, "secret-leftovers") {
+		t.Fatalf("every deploy runs the listing, ran %v", host.machine.scripts)
 	}
 
-	host.machine.failOnce = "secrets-backfill"
+	host.machine.failOnce = "secret-leftovers"
 	third, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
 	if err != nil {
-		t.Fatalf("a backfill that fails must not fail the deploy: %v", err)
+		t.Fatalf("a listing that fails must not fail the deploy: %v", err)
 	}
-	if len(third.RepositorySecrets) != 1 || !strings.Contains(third.RepositorySecrets[0], "the Kitchen did not finish `kitchen secrets:backfill`") {
-		t.Fatalf("the deploy must say that the backfill did not finish, result %q", third.RepositorySecrets)
+	if len(third.RepositorySecrets) != 1 ||
+		!strings.Contains(third.RepositorySecrets[0], "the Kitchen did not finish `kitchen secrets:leftovers`") ||
+		!strings.Contains(third.RepositorySecrets[0], kitchenSecretLeftoversLog) {
+		t.Fatalf("the deploy must say that the listing did not finish and where its log is, result %q", third.RepositorySecrets)
+	}
+	if len(third.RepositorySecrets[0]) > 300 || strings.Contains(third.RepositorySecrets[0], "stderr") {
+		t.Fatalf("the deploy must not print the command's stderr, result %q", third.RepositorySecrets)
+	}
+}
+
+// Issue #338: the listing has a time limit, keeps the Kitchen's log lines out
+// of the deploy's output, and no deploy or update script names a command that
+// places a secret.
+func TestTheSecretLeftoversScriptIsBoundedAndPlacesNothing(t *testing.T) {
+	script := kitchenSecretLeftoversScript()
+	for _, want := range []string{" -p RuntimeMaxSec=120 ", KitchenBinaryPath + " secrets:leftovers 2>" + kitchenSecretLeftoversLog} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("the script lacks %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "place") || strings.Contains(script, "--yes") {
+		t.Fatalf("the script must place nothing:\n%s", script)
+	}
+	if strings.Contains(kitchenMigrateScript(), "RuntimeMaxSec") {
+		t.Fatal("the time limit is the listing's alone")
 	}
 }
 

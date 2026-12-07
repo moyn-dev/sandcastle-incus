@@ -268,6 +268,8 @@ pub(super) struct Minted {
     pub permissions: Permissions,
     /// The repositories GitHub says the token is for, when it is for chosen ones.
     pub repositories: Vec<MintedRepository>,
+    /// GitHub's `repository_selection` of the installation, as this mint answered it.
+    pub repository_selection: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -303,6 +305,8 @@ pub(super) async fn mint(
         permissions: BTreeMap<String, String>,
         #[serde(default)]
         repositories: Option<Vec<MintedRepository>>,
+        #[serde(default)]
+        repository_selection: Option<String>,
     }
 
     let mut body = json!({ "permissions": permissions.iter().copied().collect::<BTreeMap<_, _>>() });
@@ -342,6 +346,7 @@ pub(super) async fn mint(
         expires_at: answer.expires_at,
         permissions: Permissions(answer.permissions),
         repositories: answer.repositories.unwrap_or_default(),
+        repository_selection: answer.repository_selection,
     }))
 }
 
@@ -415,7 +420,7 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
 }
 
 /// The App as it is installed on an account, for asking which repository has a name now when no
-/// person is there to ask with their token (`kitchen secrets:backfill`).
+/// person is there to ask with their token (`kitchen secrets:leftovers`).
 pub struct RepositoryReader {
     token: InstallationToken,
     sees_all: bool,
@@ -454,9 +459,11 @@ pub async fn repository_reader(account: &str) -> laravel::Result<Option<Reposito
     };
     let minted = mint(&app, installation.installation_id, Reach::All, METADATA).await?;
 
+    // The Kitchen's own record of the selection is kept by webhooks, and one may have been missed.
+    // Only GitHub's word in this answer makes a `404` mean that the name has no repository.
     Ok(minted.map(|minted| RepositoryReader {
+        sees_all: minted.repository_selection.as_deref() == Some("all"),
         token: minted.token,
-        sees_all: installation.repository_selection == RepositorySelection::All,
     }))
 }
 

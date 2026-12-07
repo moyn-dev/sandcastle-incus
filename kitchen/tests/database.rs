@@ -236,7 +236,7 @@ async fn secrets_from_before_the_repository_id_survive_the_migration(app: Applic
         ]
     );
 
-    // No request gives a row an id (#338): that is `kitchen secrets:backfill`'s to do.
+    // No request gives a row an id (#338): that takes an operator's `kitchen secrets:place-leftovers`.
     assert_eq!(repository_secrets::stored(&kitchen_numbered(41)).await?.len(), 0);
 
     // A new repository under the name holds a secret of the same name beside the first one's.
@@ -256,11 +256,11 @@ async fn secrets_from_before_the_repository_id_survive_the_migration(app: Applic
     Ok(())
 }
 
-/// #338: the backfill runs while the Kitchen serves, and may be started twice. Two runs at once,
-/// beside an admin who sets one of the secrets, end with every row with its repository, one
-/// value of each secret, and the admin's value for the one that was set.
+/// #338: an operator places rows while the Kitchen serves, and may start the command twice. Two
+/// runs at once, beside an admin who sets one of the secrets, end with every row with its
+/// repository, one value of each secret, and the admin's value for the one that was set.
 #[laravel::test(app = deployed_app)]
-async fn two_backfills_at_once_beside_an_admin_leave_one_value_of_each_secret(app: Application) -> laravel::Result<()> {
+async fn two_placings_at_once_beside_an_admin_leave_one_value_of_each_secret(app: Application) -> laravel::Result<()> {
     let _database = OwnDatabase::of_this_test().await?;
     let admin = secrets_from_before_the_id(&app, &["A_SECRET", "B_SECRET", "C_SECRET", "D_SECRET"]).await?;
     app.command("migrate --force").await.assert_successful();
@@ -272,6 +272,7 @@ async fn two_backfills_at_once_beside_an_admin_leave_one_value_of_each_secret(ap
                 "token": support::github_app::BOX_TOKEN,
                 "expires_at": "2099-01-01T00:00:00Z",
                 "permissions": { "metadata": "read" },
+                "repository_selection": "all",
             })),
         )
         .with(
@@ -282,9 +283,10 @@ async fn two_backfills_at_once_beside_an_admin_leave_one_value_of_each_secret(ap
     let kitchen = kitchen_numbered(41);
     let name = app::actions::launch::SecretName::parse("A_SECRET")?;
 
+    let stored: app::actions::github::Repository = "moyn-dev/kitchen".parse()?;
     let (first, second, set) = tokio::join!(
-        repository_secrets::backfill(),
-        repository_secrets::backfill(),
+        repository_secrets::place_leftovers(&stored, 41),
+        repository_secrets::place_leftovers(&stored, 41),
         repository_secrets::set(&kitchen, &name, "the-value-set-meanwhile", &admin),
     );
     first?;

@@ -540,6 +540,24 @@ func publishKitchen(ctx context.Context, config commandConfig, manager kitchenMa
 	return true, nil
 }
 
+// kitchenSecretLeftoverLines is what a deploy and an update print about the
+// repository secrets that wait for an operator: the Kitchen's own listing,
+// under one line that says what it is. Nothing when none waits.
+func kitchenSecretLeftoverLines(listing []string) []string {
+	if len(listing) == 0 {
+		return nil
+	}
+	lines := []string{
+		"Repository secrets from before the Kitchen stored GitHub's repository id are with no repository.",
+		"  No page shows them and no Box gets them until an operator places them. Nothing was placed.",
+		"  The commands below run on the Kitchen's Machine (`kitchen secrets:leftovers` prints this again):",
+	}
+	for _, line := range listing {
+		lines = append(lines, "  "+line)
+	}
+	return lines
+}
+
 func formatKitchenDeploy(result incusx.KitchenDeployResult, published, noPublish bool) string {
 	lines := []string{
 		fmt.Sprintf("Kitchen: machine %s in project %s of tenant %s (Incus project %s)", result.Machine, result.Project, result.Tenant, result.IncusProject),
@@ -572,12 +590,7 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, published, noPublish
 			"  Kitchen's own GitHub App and never a person's, so a launch is refused until the App exists.",
 			"  A Kitchen admin signs in and sets the App up at https://"+result.Hostname+"/setup/github-app")
 	}
-	if len(result.RepositorySecrets) > 0 {
-		lines = append(lines, "Repository secrets from before the Kitchen stored GitHub's repository id:")
-		for _, said := range result.RepositorySecrets {
-			lines = append(lines, "  "+said)
-		}
-	}
+	lines = append(lines, kitchenSecretLeftoverLines(result.RepositorySecrets)...)
 	return strings.Join(lines, "\n")
 }
 

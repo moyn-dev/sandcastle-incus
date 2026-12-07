@@ -25,7 +25,7 @@ type fakeKitchenManager struct {
 	simulated bool
 	// noGitHubApp makes a deploy report a Kitchen that has no GitHub App of its own.
 	noGitHubApp bool
-	// repositorySecrets is what the Kitchen's backfill said in the deploy.
+	// repositorySecrets is the Kitchen's listing of secret leftovers in the deploy.
 	repositorySecrets []string
 }
 
@@ -245,13 +245,18 @@ func TestKitchenDeployWarnsThatAKitchenWithoutItsAppLaunchesNoBox(t *testing.T) 
 	}
 }
 
-// Issue #338: what the Kitchen's backfill said about repository secrets from
-// before GitHub's repository id is on the deploy's output, and a deploy in
-// which none waited says nothing about them.
-func TestKitchenDeployPrintsWhatTheSecretsBackfillSaid(t *testing.T) {
+// Issue #338: the Kitchen's listing of repository secrets from before GitHub's
+// repository id is on the deploy's output as the Kitchen printed it, under a
+// line that says nothing was placed. A deploy with no such secret says nothing
+// about them.
+func TestKitchenDeployPrintsTheSecretLeftovers(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, _ := kitchenTestFiles(t)
-	said := "acme/old: 1 secret is left over. GitHub has no repository of that name. See `kitchen secrets:leftovers`."
+	listing := []string{
+		"acme/old: candidate",
+		"  GitHub now: repository 41, acme/old, created 2020-01-01T00:00:00Z.",
+		"  If you know it is the repository the values were set for: kitchen secrets:place-leftovers acme/old --id 41 --yes",
+	}
 	deploy := func(manager *fakeKitchenManager) string {
 		t.Helper()
 		out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager}, kitchenDeployArgs(kitchen, sc, "--no-publish")...)
@@ -261,12 +266,18 @@ func TestKitchenDeployPrintsWhatTheSecretsBackfillSaid(t *testing.T) {
 		return out
 	}
 
-	out := deploy(&fakeKitchenManager{repositorySecrets: []string{said}})
-	if !strings.Contains(out, "Repository secrets from before the Kitchen stored GitHub's repository id:\n  "+said) {
-		t.Fatalf("output lacks the backfill's answer:\n%s", out)
+	out := deploy(&fakeKitchenManager{repositorySecrets: listing})
+	for _, want := range []string{
+		"Repository secrets from before the Kitchen stored GitHub's repository id are with no repository.\n",
+		"Nothing was placed.\n",
+		"\n  acme/old: candidate\n    GitHub now: repository 41, acme/old, created 2020-01-01T00:00:00Z.\n    If you know it is the repository the values were set for: kitchen secrets:place-leftovers acme/old --id 41 --yes",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
 	}
 	if out := deploy(&fakeKitchenManager{}); strings.Contains(out, "Repository secrets") {
-		t.Fatalf("a deploy in which no secret waited says nothing about them:\n%s", out)
+		t.Fatalf("a deploy with no secret left over says nothing about them:\n%s", out)
 	}
 }
 
