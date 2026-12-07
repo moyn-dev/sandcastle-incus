@@ -70,6 +70,21 @@ async fn sign_in(app: &Application, login: &str, access: &str, kitchen_setup: &s
     app.post("/auth/simulate").form(form).await
 }
 
+/// Signs `login` in with `access` to the repository that has this name and this GitHub id now.
+/// Issue 7 exists in it, and its file is `ASKS`.
+async fn sign_in_to(app: &Application, login: &str, access: &str, repository: &str, id: u64) -> TestResponse {
+    app.post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN.to_owned()),
+            ("login", login.to_owned()),
+            ("issues", format!("{repository}#7")),
+            ("kitchen_setup", ASKS.to_owned()),
+            (access, repository.to_owned()),
+            ("ids", format!("{repository}={id}")),
+        ])
+        .await
+}
+
 async fn set(app: &Application, signed_in: &TestResponse, name: &str, value: &str) -> TestResponse {
     app.post(PAGE)
         .with_cookies_from(signed_in)
@@ -101,6 +116,10 @@ fn box_output() -> String {
 }
 
 fn sc(machines: &Machines) -> ProcessFake {
+    sc_of(machines, BOX)
+}
+
+fn sc_of(machines: &Machines, name: &'static str) -> ProcessFake {
     let listed = machines.clone();
     let created = machines.clone();
 
@@ -109,7 +128,7 @@ fn sc(machines: &Machines) -> ProcessFake {
             process::result().output(listing(&listed))
         })
         .with("sc create *", move |_: &Invocation| {
-            created.lock().unwrap().push(BOX);
+            created.lock().unwrap().push(name);
             process::result()
         })
         .with("sc connect -q *box.sh secrets*", box_output())
@@ -357,6 +376,84 @@ async fn a_launch_that_github_does_not_answer_hands_over_no_repository_secret(ap
         ),
         "{log}"
     );
+
+    Ok(())
+}
+
+/// #325: a secret belongs to the repository GitHub numbers, not to the name it has.
+#[laravel::test(app = simulated_app)]
+async fn a_renamed_repository_keeps_its_secrets(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc_of(&machines, "bob-galley-7");
+    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/kitchen", 41).await;
+    set(&app, &alice, "API_KEY", VALUE).await.assert_redirect_to(PAGE);
+
+    let bob = sign_in_to(&app, "bob", "write", "moyn-dev/galley", 41).await;
+    app.post("/moyn-dev/galley/issues/7").with_cookies_from(&bob).await;
+
+    let job = the_job().await?;
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    let stdin = box_stdin(&processes);
+    assert!(stdin.contains(&format!("API_KEY={VALUE}\n")), "{stdin}");
+
+    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/galley", 41).await;
+    app.get("/moyn-dev/galley/secrets")
+        .with_cookies_from(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("repository.label", "moyn-dev/galley")
+        .equals("asked.0.name", "API_KEY")
+        .equals("asked.0.value.set_by", "alice")
+        .etc();
+    app.assert_database_has(
+        "repository_secrets",
+        json!({ "repository_id": 41, "owner": "moyn-dev", "repo": "galley", "name": "API_KEY" }),
+    )
+    .await;
+
+    Ok(())
+}
+
+/// #325: a repository that takes a deleted repository's name is another repository.
+#[laravel::test(app = simulated_app)]
+async fn a_new_repository_under_an_old_name_gets_none_of_the_old_values(app: Application) -> laravel::Result<()> {
+    let processes = process::fake().prevent_stray_processes();
+    let alice = sign_in_to(&app, "alice", "admin", "moyn-dev/kitchen", 41).await;
+    set(&app, &alice, "API_KEY", VALUE).await.assert_redirect_to(PAGE);
+    set(&app, &alice, "LEFT_OVER", "a-value-nobody-asks-for")
+        .await
+        .assert_redirect_to(PAGE);
+
+    let carol = sign_in_to(&app, "carol", "admin", "moyn-dev/kitchen", 42).await;
+    let page = app.get(PAGE).with_cookies_from(&carol).await;
+    page.assert_ok()
+        .assert_inertia()
+        .equals("asked.0.name", "API_KEY")
+        .equals("asked.0.value", Value::Null)
+        .equals("others", json!([]))
+        .etc();
+
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&carol).await;
+
+    processes.assert_nothing_ran();
+    let job = the_job().await?;
+    assert_eq!(job.state, JobState::Failed);
+    assert!(
+        job.failure
+            .as_deref()
+            .is_some_and(|failure| failure.starts_with("moyn-dev/kitchen needs the secret API_KEY, which has no value.")),
+        "{:?}",
+        job.failure
+    );
+
+    // The first repository's values stay until an admin removes them.
+    app.assert_database_count("repository_secrets", 2).await;
+    app.delete(format!("{PAGE}/API_KEY"))
+        .with_cookies_from(&carol)
+        .await
+        .assert_session_has("status", "API_KEY had no value.");
+    app.assert_database_count("repository_secrets", 2).await;
 
     Ok(())
 }
