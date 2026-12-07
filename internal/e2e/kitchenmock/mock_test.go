@@ -310,13 +310,17 @@ func TestARenamedRepositoryKeepsItsIDAndLeavesItsOldName(t *testing.T) {
 	if !ok || id == 0 {
 		t.Fatalf("the repository has no id: %v", before)
 	}
+	if before["created_at"] != DefaultRepoCreatedAt {
+		t.Fatalf("a seeded repository that names no created_at: %v", before["created_at"])
+	}
 
 	status, body := call(t, "POST", srv.URL+"/_mock/rename", "", map[string]string{"repository": "acme/widgets", "name": "gadgets"})
 	if answer := decode[map[string]any](t, body); status != 200 || answer["repository"] != "acme/gadgets" || answer["id"] != id {
 		t.Fatalf("rename: %d %s", status, body)
 	}
 	status, after := repository("gadgets")
-	if status != 200 || after["id"] != id || after["full_name"] != "acme/gadgets" || after["name"] != "gadgets" {
+	if status != 200 || after["id"] != id || after["full_name"] != "acme/gadgets" || after["name"] != "gadgets" ||
+		after["created_at"] != DefaultRepoCreatedAt {
 		t.Fatalf("the repository under its new name: %d %v", status, after)
 	}
 	if after["permissions"].(map[string]any)["admin"] != true {

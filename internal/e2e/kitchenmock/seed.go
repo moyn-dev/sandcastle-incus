@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // Seed is what the mock knows at start and after a reset: one organization, its people, and
@@ -39,7 +40,9 @@ type SeedUser struct {
 }
 
 type SeedRepo struct {
-	FullName      string            `json:"full_name"`
+	FullName string `json:"full_name"`
+	// CreatedAt is when GitHub says the repository was created, in RFC 3339. Empty is DefaultRepoCreatedAt.
+	CreatedAt     string            `json:"created_at,omitempty"`
 	Private       *bool             `json:"private,omitempty"`
 	DefaultBranch string            `json:"default_branch,omitempty"`
 	Branches      []SeedBranch      `json:"branches"`
@@ -153,6 +156,9 @@ func (s Seed) validate() error {
 		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
 			return fmt.Errorf("seed: %q is not owner/name", repo.FullName)
 		}
+		if _, err := time.Parse(time.RFC3339, repo.CreatedAt); repo.CreatedAt != "" && err != nil {
+			return fmt.Errorf("seed: %s: created_at %q is not an RFC 3339 time", repo.FullName, repo.CreatedAt)
+		}
 		if len(repo.Branches) == 0 {
 			return fmt.Errorf("seed: %s has no branches", repo.FullName)
 		}
@@ -166,4 +172,17 @@ func (s Seed) validate() error {
 		}
 	}
 	return nil
+}
+
+// DefaultRepoCreatedAt is the created_at of a seeded repository that names none: long before any
+// test sets a secret, so the Kitchen takes the repository to be older than its secrets (#325).
+const DefaultRepoCreatedAt = "2020-01-01T00:00:00Z"
+
+func (sr SeedRepo) created() time.Time {
+	at := sr.CreatedAt
+	if at == "" {
+		at = DefaultRepoCreatedAt
+	}
+	t, _ := time.Parse(time.RFC3339, at)
+	return t
 }

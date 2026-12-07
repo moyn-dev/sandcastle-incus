@@ -98,7 +98,7 @@ not issue, or that expired, gets 401 `Bad credentials`. What a person may not re
 | `GET /orgs/{org}/members/{login}` | 204 or 404 |
 | `GET /user/{id}` | The account with that id, else 404 |
 | `GET /orgs/{org}/memberships/{login}` | For the organization's installation token or a member: `state: active` with the `user`, else 404. Anyone else gets 403. `POST /_mock/membership` makes a person leave |
-| `GET /repos/{o}/{r}` | With `id`, `full_name` and `permissions` (`admin`, `maintain`, `push`, `triage`, `pull`) for the caller. The `id` follows from the seed, so the same seed gives the same `id` after a reset and a restart, and it stays through `POST /_mock/rename` |
+| `GET /repos/{o}/{r}` | With `id`, `full_name`, `created_at` and `permissions` (`admin`, `maintain`, `push`, `triage`, `pull`) for the caller. The `id` follows from the seed, so the same seed gives the same `id` after a reset and a restart, and it stays through `POST /_mock/rename`. `created_at` is the seed's `created_at` for the repository, or `2020-01-01T00:00:00Z` when the seed names none, and a rename keeps it |
 | `GET`, `PATCH /repos/{o}/{r}/issues/{n}` | A pull request is an issue with `pull_request` too. `PATCH` takes `state` |
 | `GET /repos/{o}/{r}/pulls/{n}` | `head` and `base` with `ref`, `sha` and `repo` |
 | `GET /repos/{o}/{r}/contents/{path}?ref=` | base64 JSON, or the raw file with `Accept: application/vnd.github.raw` |
