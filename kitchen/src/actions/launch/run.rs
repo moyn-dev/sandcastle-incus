@@ -16,10 +16,10 @@ use crate::actions::github::{self, Repository};
 use crate::actions::github_app::BoxAccess;
 use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
-use crate::actions::jobs::{self, End};
+use crate::actions::jobs::{self, Begun, End};
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::redact::Redactor;
-use crate::actions::repository_secrets::{self, NoWriteAccess, Withheld};
+use crate::actions::repository_secrets;
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome, User};
@@ -64,16 +64,12 @@ fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
 pub async fn run(job: Job, token: Token) -> laravel::Result<()> {
     // The queue's copy of the job is as old as the dispatch. The row says what happened since:
     // an attempt that was interrupted, or a job that has ended and is delivered again.
-    let Some(job) = Job::find(job.id).await? else {
+    let Some(begun) = jobs::begin(&job).await? else {
         return Ok(());
     };
-    if !job.state.is_unfinished() {
-        return Ok(());
-    }
-    jobs::begin(&job).await?;
 
     let mut log = JobLog::open(&job).withhold_from(PAIRING);
-    if job.state == JobState::Running {
+    if begun == Begun::Again {
         log.say("The Kitchen was interrupted during this launch. It runs again from the start; what is there is kept.")
             .await?;
     }
@@ -157,7 +153,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
 
     log.begin(1, "machine").await?;
     let kitchen_setup = kitchen_setup(token, &target, &record.branch, log).await?;
-    given.extend(repository_secrets(token, &target.repository, &kitchen_setup.1, &mut secrets, log).await?);
+    given.extend(repository_secrets(&for_box, &target.repository, &kitchen_setup.1, &mut secrets, log).await?);
     // Before anything reaches the Box: its summary removes what it was given, also a value that
     // is replaced or removed later.
     given_secrets::remember(name.as_str(), record.created_at, &given).await?;
@@ -363,55 +359,29 @@ async fn kitchen_setup(
     }
 }
 
-/// The repository's secrets that `kitchen-setup.toml` asks for and that have a value, added to
-/// what the Box gets, and returned. A launcher who cannot write to the repository gets none of
-/// them, and the log says which. A required one without a value stops the Launch here, before the
-/// Machine. So does a required one when GitHub does not say which repository the name means:
-/// whether it has a value is then unknown.
+/// The secrets `kitchen-setup.toml` asks for that have a value in the repository the Box's token
+/// is for, added to what the Box gets, and returned. A launcher who cannot write to the
+/// repository gets none of them, and the log says which. A required one without a value stops
+/// the Launch here, before the Machine.
 async fn repository_secrets(
-    token: &Token,
+    for_box: &ForBox,
     repository: &Repository,
     setup: &KitchenSetup,
     secrets: &mut BoxSecrets,
     log: &mut JobLog,
 ) -> Result<Vec<String>, Failure> {
-    let found = repository_secrets::for_launch(token, repository, &setup.secrets).await?;
+    let found = repository_secrets::for_launch(&for_box.repository, for_box.access, &setup.secrets).await?;
     for (name, value) in &found.values {
         secrets.set(name.as_str(), value);
         log.say(format!("secret {name}: set")).await?;
     }
     log.redact(secrets.values());
-    if let Some(Withheld {
-        why: NoWriteAccess::Unanswered,
-        ..
-    }) = &found.withheld
-    {
-        let required: Vec<&str> = setup
-            .secrets
-            .iter()
-            .filter(|ask| ask.required)
-            .map(|ask| ask.name.as_str())
-            .collect();
-        if !required.is_empty() {
-            return stop(format!(
-                "GitHub did not answer, so the Kitchen could not check the required secret{} {} of {repository}. Launch again in a moment. Nothing was created or changed.",
-                if required.len() == 1 { "" } else { "s" },
-                required.join(", "),
-            ));
-        }
-    }
     if let Some(withheld) = &found.withheld {
         let names: Vec<&str> = withheld.names.iter().map(SecretName::as_str).collect();
         log.say(format!(
-            "secret{} {}: not handed to the Box. {}",
+            "secret{} {}: not handed to the Box. That takes write access to {repository}, which the launcher does not have.",
             if names.len() == 1 { "" } else { "s" },
             names.join(", "),
-            match withheld.why {
-                NoWriteAccess::Denied =>
-                    format!("That takes write access to {repository}, which the launcher does not have."),
-                NoWriteAccess::Unanswered =>
-                    format!("GitHub did not say whether the launcher can write to {repository}."),
-            },
         ))
         .await?;
     }

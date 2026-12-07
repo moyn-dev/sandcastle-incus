@@ -380,45 +380,19 @@ async fn a_relaunch_by_a_reader_logs_no_value_the_box_was_given_before(app: Appl
     Ok(())
 }
 
-/// A GitHub error is never an allow. Without GitHub's answer the Kitchen does not know which
-/// repository the name means, so it cannot tell whether a required secret has a value. The Launch
-/// stops where a required secret without a value stops it: before the Machine.
+/// A GitHub error is never an allow. A Launch asks GitHub once which repository the name means
+/// and what the launcher may do there. Without that answer nothing is created and no value leaves
+/// the Kitchen, and the queue's next attempt asks again.
 #[laravel::test(app = live_app)]
-async fn a_launch_that_github_does_not_answer_stops_when_its_file_requires_a_secret(
+async fn a_launch_that_github_does_not_answer_hands_over_nothing_and_is_tried_again(
     app: Application,
 ) -> laravel::Result<()> {
     let _http = github_answering(
-        answered_once(),
+        client::sequence().push(500).push(the_repository()),
         &fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"),
     );
-    let processes = process::fake().prevent_stray_processes();
-
-    let job = launch(&app).await?;
-
-    processes.assert_nothing_ran();
-    assert_eq!(job.state, JobState::Failed);
-    assert_eq!(
-        job.failure.as_deref(),
-        Some(
-            "GitHub did not answer, so the Kitchen could not check the required secret GIT_MOYN_TOKEN of \
-             moyn-dev/kitchen. Launch again in a moment. Nothing was created or changed."
-        )
-    );
-    app.assert_database_count("given_secrets", 0).await;
-
-    Ok(())
-}
-
-/// The same with a value stored: the Kitchen cannot tell that it is this repository's.
-#[laravel::test(app = live_app)]
-async fn a_launch_that_github_does_not_answer_hands_over_no_required_secret_and_stops(
-    app: Application,
-) -> laravel::Result<()> {
-    let _http = github_answering(
-        answered_once(),
-        &fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"),
-    );
-    let processes = process::fake().prevent_stray_processes();
+    let machines = Machines::default();
+    let processes = sc(&machines);
     let admin = User::factory().create().await?;
     app::actions::repository_secrets::set(
         &app::testing::repository("moyn-dev/Kitchen"),
@@ -427,60 +401,80 @@ async fn a_launch_that_github_does_not_answer_hands_over_no_required_secret_and_
         &admin,
     )
     .await?;
+    installed(granted()).await?;
+    let job = recorded_launch().await?;
+    let attempt = || LaunchBox {
+        job: job.clone(),
+        token: github_token().expect("a token"),
+    };
 
-    let job = launch(&app).await?;
+    app.job(attempt()).await.assert_failed();
 
     processes.assert_nothing_ran();
-    assert_eq!(job.state, JobState::Failed);
-    assert!(
-        job.failure
-            .as_deref()
-            .is_some_and(|failure| failure.starts_with("GitHub did not answer")),
-        "{:?}",
-        job.failure
-    );
+    app.assert_database_count("given_secrets", 0).await;
+    assert!(Job::find_or_fail(job.id).await?.state.is_unfinished());
+
+    app.job(attempt()).attempt(2).await.assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert!(box_stdin(&processes).contains(&format!("GIT_MOYN_TOKEN={VALUE}\n")));
 
     Ok(())
 }
 
-const OPTIONAL_ASK: &str = r#"
-[secrets.MIRROR_TOKEN]
-description = "a token for the mirror"
-required = false
-"#;
+/// What GitHub answers about moyn-dev/kitchen once that name is another repository's, with this id.
+fn the_repository_numbered(id: u64) -> Value {
+    json!({
+        "id": id,
+        "full_name": "moyn-dev/kitchen",
+        "created_at": "2020-01-01T00:00:00Z",
+        "permissions": { "pull": true, "push": true },
+    })
+}
 
-/// A file that asks only for optional secrets launches without them when GitHub does not answer.
+/// The repository simulated GitHub knows as moyn-dev/kitchen with this id, to store a value for.
+fn kitchen_numbered(id: u64) -> app::actions::github::ResolvedRepository {
+    let repository: app::actions::github::Repository = "moyn-dev/kitchen".parse().expect("owner/name");
+    let admin = app::actions::github::SimulatedPerson {
+        repositories: [(repository.clone(), app::actions::github::RepositoryAccess::Admin)].into(),
+        repository_ids: [(repository.clone(), id)].into(),
+        ..Default::default()
+    };
+
+    admin.resolve(&repository).expect("an admin sees the repository").0
+}
+
+/// #341: moyn-dev/kitchen is renamed away during a Launch and another repository takes the name.
+/// The Box is for the repository GitHub named first, so it gets that one's values and none of the
+/// other's, whatever GitHub would say when asked again.
 #[laravel::test(app = live_app)]
-async fn a_launch_that_github_does_not_answer_goes_on_without_its_optional_secrets(
+async fn a_box_gets_the_secrets_of_the_repository_its_token_is_for_and_of_no_other(
     app: Application,
 ) -> laravel::Result<()> {
-    let _http = github_answering(answered_once(), OPTIONAL_ASK);
+    const REPLACEMENT: u64 = 9_999;
+    const REPLACEMENTS_VALUE: &str = "sk-live-TheOtherRepositorys-9876543210";
+    let _http = github_answering(
+        client::sequence()
+            .push(the_repository())
+            .push(the_repository_numbered(REPLACEMENT)),
+        &fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"),
+    );
     let machines = Machines::default();
     let processes = sc(&machines);
     let admin = User::factory().create().await?;
-    app::actions::repository_secrets::set(
-        &app::testing::repository("moyn-dev/Kitchen"),
-        &app::actions::launch::SecretName::parse("MIRROR_TOKEN")?,
-        VALUE,
-        &admin,
-    )
-    .await?;
+    let name = app::actions::launch::SecretName::parse("GIT_MOYN_TOKEN")?;
+    let launched_for = app::testing::repository("moyn-dev/kitchen");
+    app::actions::repository_secrets::set(&launched_for, &name, VALUE, &admin).await?;
+    app::actions::repository_secrets::set(&kitchen_numbered(REPLACEMENT), &name, REPLACEMENTS_VALUE, &admin).await?;
 
     let job = launch(&app).await?;
 
     assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
     let stdin = box_stdin(&processes);
-    assert!(stdin.lines().any(|line| line.starts_with("GH_TOKEN=")), "{stdin}");
-    assert!(!stdin.contains("MIRROR_TOKEN="), "{stdin}");
-    assert!(!stdin.contains(VALUE), "{stdin}");
-    let log = stored_log().await?;
-    assert!(
-        log.contains(
-            "secret MIRROR_TOKEN: not handed to the Box. GitHub did not say whether the launcher can write to \
-             moyn-dev/kitchen."
-        ),
-        "{log}"
-    );
+    assert!(!stdin.contains(REPLACEMENTS_VALUE), "{stdin}");
+    assert!(stdin.contains(&format!("GIT_MOYN_TOKEN={VALUE}\n")), "{stdin}");
+    let record = BoxRecord::query().first().await?.expect("the Box's record");
+    assert_eq!(record.github_repository_id, Some(launched_for.id()));
 
     Ok(())
 }
@@ -986,19 +980,13 @@ fn the_repository() -> Value {
     })
 }
 
-/// GitHub answering the Launch's first question about moyn-dev/kitchen, which the Box's token
-/// needs, and not the second, which the repository's secrets need.
-fn answered_once() -> client::Sequence {
-    client::sequence().push(the_repository()).push(500)
-}
-
 /// GitHub for a launcher who can push to `moyn-dev/kitchen`.
 fn github_with(kitchen_setup: &str) -> client::HttpFake {
     github_answering(the_repository(), kitchen_setup)
 }
 
-/// GitHub, with `repository` as its answer about `moyn-dev/kitchen`. A Launch asks that twice:
-/// for the Box's token, then for the repository's secrets.
+/// GitHub, with `repository` as its answer about `moyn-dev/kitchen`. A Launch asks that once, for
+/// the Box's token and the repository's secrets alike.
 fn github_answering(repository: impl Into<client::FakeHandler>, kitchen_setup: &str) -> client::HttpFake {
     client::fake()
         .with("api.github.com/repos/moyn-dev/kitchen", repository)

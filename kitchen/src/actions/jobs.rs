@@ -2,7 +2,7 @@
 //! unfinished `box_jobs` rows per Machine name is the claim, so a second start is refused by the
 //! database, whichever process asks.
 
-use laravel::db;
+use laravel::db::{self, Condition};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -13,9 +13,16 @@ use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::visibility::Viewer;
 use crate::models::{Job, JobKind, JobState, User};
 
-/// A job that neither ran nor ended for this long is taken for lost, so a Box cannot stay
-/// claimed for good after a crash between recording a job and queueing it. It is longer than
-/// every attempt of the longest job (`jobs::LaunchBox`: two attempts of 30 minutes).
+/// An unfinished job is taken for lost when it was created this long ago and no attempt of it
+/// began since, so a Box cannot stay claimed for good after a crash between recording a job and
+/// queueing it, or after the queue lost a job with its worker.
+///
+/// The count is from the latest attempt and not from the job's creation or its first attempt,
+/// because the queue bounds neither the wait before an attempt nor the one between two. It
+/// bounds an attempt: the worker drops it at the queued job's `timeout`, 30 minutes at most, and
+/// the `sc` it waits for is killed with it. So a job that is given up has had no worker for 45
+/// minutes, and nothing of it can write to the Box beside the job that takes its place.
+/// `every_attempt_ends_long_before_its_job_is_given_up_as_lost` holds the two numbers together.
 const LOST_AFTER_MINUTES: i64 = 75;
 
 pub enum Start {
@@ -101,15 +108,38 @@ pub async fn starters_links(user: &User, job: &Job) -> laravel::Result<Option<Pa
     pairing::kept(job.id).await
 }
 
-/// Marks the job as running. A second attempt of the same job finds it running already.
-pub async fn begin(job: &Job) -> laravel::Result<()> {
-    update!(Job::query().filter(Job::id.eq(job.id) & Job::state.eq(JobState::Queued)) {
+/// Which attempt of a job has begun.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Begun {
+    First,
+    /// An attempt before this one was interrupted.
+    Again,
+}
+
+/// Claims the job for an attempt that begins now: marks it as running and notes the time, from
+/// which [`LOST_AFTER_MINUTES`] count. `None` when the job has ended or is gone, as when it was
+/// given up as lost while it waited in the queue: the attempt must not run then, another job may
+/// hold the Box.
+///
+/// Each statement decides by the row as it is, not by a read before it, so beside `start` giving
+/// the job up either the job is failed first and nothing begins, or the time is noted first and
+/// the job is not lost.
+pub async fn begin(job: &Job) -> laravel::Result<Option<Begun>> {
+    let first = update!(Job::query().filter(Job::id.eq(job.id) & Job::state.eq(JobState::Queued)) {
         state: JobState::Running,
         started_at: laravel::now(),
+        attempt_started_at: laravel::now(),
+    })
+    .await?;
+    if first > 0 {
+        return Ok(Some(Begun::First));
+    }
+    let again = update!(Job::query().filter(Job::id.eq(job.id) & Job::state.eq(JobState::Running)) {
+        attempt_started_at: laravel::now(),
     })
     .await?;
 
-    Ok(())
+    Ok((again > 0).then_some(Begun::Again))
 }
 
 /// Ends the job and frees its Box. A job that has ended stays as it ended, so the `failed` hook
@@ -126,11 +156,18 @@ pub async fn end(job: &Job, end: End) -> laravel::Result<bool> {
     Ok(ended > 0)
 }
 
-async fn give_up_lost(machine: &BoxName) -> laravel::Result<()> {
+/// Holds for an unfinished job that is lost ([`LOST_AFTER_MINUTES`]). A job without an attempt
+/// counts from its creation: it waits in the queue, or it never got there.
+pub fn lost() -> Condition {
     let before = Timestamp::from(laravel::now()) - LOST_AFTER_MINUTES.minutes();
-    update!(Job::query().filter(
-        Job::machine.eq(machine.as_str()) & Job::state.is_in(JobState::UNFINISHED) & Job::created_at.lt(before)
-    ) {
+
+    Job::state.is_in(JobState::UNFINISHED)
+        & Job::created_at.lt(before)
+        & (Job::attempt_started_at.is_null() | Job::attempt_started_at.lt(before))
+}
+
+async fn give_up_lost(machine: &BoxName) -> laravel::Result<()> {
+    update!(Job::query().filter(Job::machine.eq(machine.as_str()) & lost()) {
         state: JobState::Failed,
         failure: "The Kitchen lost track of this job. Start it again: a second run repairs the Box.",
         ended_at: laravel::now(),
@@ -138,4 +175,37 @@ async fn give_up_lost(machine: &BoxName) -> laravel::Result<()> {
     .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use laravel::queue::Job as Queued;
+
+    use super::LOST_AFTER_MINUTES;
+    use crate::jobs::{DeleteBox, DeleteIdleBox, LaunchBox, StopBox};
+
+    /// The queue worker drops an attempt at its job's timeout, and that is what ends the work of
+    /// a job before it is given up as lost. A job without a timeout, or with one near the limit,
+    /// would still run when the next job claims its Box. Half the limit leaves room for a clock
+    /// that is set while an attempt runs.
+    #[test]
+    fn every_attempt_ends_long_before_its_job_is_given_up_as_lost() {
+        let lost_after = Duration::from_secs(LOST_AFTER_MINUTES.unsigned_abs() * 60);
+        let timeouts = [
+            ("LaunchBox", LaunchBox::options().timeout),
+            ("DeleteBox", DeleteBox::options().timeout),
+            ("DeleteIdleBox", DeleteIdleBox::options().timeout),
+            ("StopBox", StopBox::options().timeout),
+        ];
+
+        for (job, timeout) in timeouts {
+            let timeout = Duration::from(timeout.unwrap_or_else(|| panic!("{job} has no timeout")));
+            assert!(
+                timeout * 2 <= lost_after,
+                "{job} runs for up to {timeout:?} and is given up as lost after {lost_after:?}"
+            );
+        }
+    }
 }

@@ -10,6 +10,7 @@ use laravel::model::{create, update};
 use serde::Serialize;
 
 use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess, ResolvedRepository};
+use crate::actions::github_app::BoxAccess;
 use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, SecretAsk, SecretName};
 use crate::config::github::GitHub;
 use crate::models::{RepositorySecret, User};
@@ -436,17 +437,9 @@ pub struct ForLaunch {
     pub withheld: Option<Withheld>,
 }
 
-/// The secrets a Launch keeps back, by name, and why.
+/// The secrets a Launch keeps back, by name, because the launcher cannot write to the repository.
 pub struct Withheld {
     pub names: Vec<SecretName>,
-    pub why: NoWriteAccess,
-}
-
-pub enum NoWriteAccess {
-    /// GitHub says the launcher cannot write to the repository.
-    Denied,
-    /// GitHub did not answer, which is never an allow.
-    Unanswered,
 }
 
 impl ForLaunch {
@@ -455,13 +448,16 @@ impl ForLaunch {
     }
 }
 
-/// What a Launch by the person behind `token` hands over. The values are for people who can write
-/// to the repository (#296): a Launch takes read access only, and a Box's launcher has a shell on
-/// it. GitHub is asked now which repository the name means and what the launcher may do with it,
-/// and only when the Launch asks for a secret. Without GitHub's answer the Kitchen does not know
-/// whose values these would be, so the Box gets none, and the Launch stops when one is required
-/// (`launch::run`).
-pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAsk]) -> laravel::Result<ForLaunch> {
+/// What a Launch hands over, for the repository and the access its Box's token is for
+/// (`box_github::for_launch`). Both come from the one answer GitHub gave that Launch, so the
+/// values are never another repository's than the token's (#341). The values are for people who
+/// can write to the repository (#296): a Launch takes read access only, and a Box's launcher has
+/// a shell on it.
+pub async fn for_launch(
+    repository: &ResolvedRepository,
+    access: BoxAccess,
+    asks: &[SecretAsk],
+) -> laravel::Result<ForLaunch> {
     if asks.is_empty() {
         return Ok(ForLaunch {
             values: Vec::new(),
@@ -469,24 +465,8 @@ pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAs
             withheld: None,
         });
     }
-    let unknown = |why| ForLaunch {
-        values: Vec::new(),
-        missing: Vec::new(),
-        withheld: Some(Withheld {
-            names: asks.iter().map(|ask| ask.name.clone()).collect(),
-            why,
-        }),
-    };
-    let (resolved, access) = match github::resolve(token, repository).await {
-        Ok(Some(answer)) => answer,
-        Ok(None) => return Ok(unknown(NoWriteAccess::Denied)),
-        Err(error) => {
-            tracing::warn!(%repository, %error, "GitHub did not say which repository this is or whether the launcher can write, so the Box gets no repository secret");
-            return Ok(unknown(NoWriteAccess::Unanswered));
-        }
-    };
 
-    let mut stored = stored(&resolved).await?;
+    let mut stored = stored(repository).await?;
     let mut values = Vec::new();
     let mut missing = Vec::new();
     for ask in asks {
@@ -498,7 +478,7 @@ pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAs
             None => missing.push(ask.clone()),
         }
     }
-    if values.is_empty() || access >= RepositoryAccess::Write {
+    if values.is_empty() || access == BoxAccess::Write {
         return Ok(ForLaunch {
             values,
             missing,
@@ -511,7 +491,6 @@ pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAs
         missing,
         withheld: Some(Withheld {
             names: values.into_iter().map(|(name, _)| name).collect(),
-            why: NoWriteAccess::Denied,
         }),
     })
 }
