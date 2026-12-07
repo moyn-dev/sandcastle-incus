@@ -249,7 +249,8 @@ impl Redactor {
 
     /// For the sessions of a running Box: what its Launches gave it, which holds a value that was
     /// replaced or removed since, what its repository's secrets hold now, and the model proxy's
-    /// key. A value that cannot be read is an error, and the page shows nothing.
+    /// key. A value that cannot be read is an error: the page shows nothing, and a Launch, whose
+    /// log every reader of the repository sees, stops ([`undecryptable`]).
     pub async fn of_box(record: &BoxRecord) -> laravel::Result<Self> {
         let given = given_secrets::of_box(&record.machine, record.created_at).await?;
 
@@ -282,19 +283,6 @@ impl Redactor {
                 .chain(stored.into_iter().map(|secret| secret.value.into_inner()))
                 .chain(proxy_key),
         ))
-    }
-
-    /// For a Launch's log, which every reader of the Box's repository sees: [`Redactor::of_box`],
-    /// so also a value this Launch keeps back from a launcher who cannot write, and one an earlier
-    /// Launch handed over. The Box may print either from a file it still has. What the Box was
-    /// given before and cannot be read now is left out, as `given_secrets::remember` leaves it:
-    /// rows that cannot be read are no reason to refuse a Launch.
-    pub async fn of_launch(record: &BoxRecord) -> laravel::Result<Self> {
-        let given = given_secrets::of_box(&record.machine, record.created_at)
-            .await
-            .unwrap_or_default();
-
-        Self::of(Some(&record.repository()?), given).await
     }
 
     /// `text` with every known value, secret shape and private address replaced.
@@ -366,6 +354,18 @@ impl Redactor {
 }
 
 /// `text` as it stands inside a JSON string.
+/// Whether a stored value that could not be decrypted is among the error's causes, which is what
+/// an `APP_KEY` change without `APP_PREVIOUS_KEYS` leaves behind. An `Encrypted` column's failure
+/// arrives inside the database's decoding error, boxed in a type of the framework's that is not
+/// public, so a cause is known by what it says and not by its type.
+pub fn undecryptable(failed: &laravel::Error) -> bool {
+    use laravel::crypt::DecryptError::{Failed, InvalidMac, InvalidPayload};
+
+    let says = [InvalidPayload, InvalidMac, Failed].map(|cause| cause.to_string());
+
+    failed.chain().any(|cause| says.contains(&cause.to_string()))
+}
+
 fn json_escaped(text: &str) -> String {
     let quoted = serde_json::Value::from(text).to_string();
 
