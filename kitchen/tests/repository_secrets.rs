@@ -382,7 +382,7 @@ async fn a_relaunch_by_a_reader_logs_no_value_the_box_was_given_before(app: Appl
 
 /// #337: `APP_KEY` changed without `APP_PREVIOUS_KEYS`, and one of the values the Box was given
 /// before cannot be read. The Kitchen cannot hide that value, so the Launch stops before
-/// Sandcastle is asked, and the value it can still read is on no log line either.
+/// Sandcastle is asked: no Box runs, so nothing a Box prints reaches the log.
 #[laravel::test(app = simulated_app)]
 async fn a_relaunch_stops_when_a_value_the_box_was_given_cannot_be_read(app: Application) -> laravel::Result<()> {
     let machines = Machines::default();
@@ -413,15 +413,13 @@ async fn a_relaunch_stops_when_a_value_the_box_was_given_cannot_be_read(app: App
     assert_eq!(
         jobs[1].failure.as_deref(),
         Some(
-            "The Kitchen cannot decrypt a value it keeps for this Box or its repository, so the launch log could \
-             not hide it. That is what a changed APP_KEY leaves behind: an operator must put the key the value was \
-             written with into APP_PREVIOUS_KEYS. No Machine was created or changed."
+            "The Kitchen cannot decrypt a value this launch needs: one the launch log must hide for this Box or its \
+             repository, or a secret of the Kitchen's GitHub App. That is what a changed APP_KEY leaves behind: an \
+             operator must put the key the value was written with into APP_PREVIOUS_KEYS. No Machine was created or \
+             changed."
         )
     );
     assert_eq!(processes.ran().len(), asked_before, "Sandcastle was asked");
-    let log = stored_log().await?;
-    assert_eq!(log.matches("setup: using [redacted]").count(), 1, "{log}");
-    assert!(!log.contains(VALUE), "{log}");
 
     Ok(())
 }

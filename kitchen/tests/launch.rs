@@ -20,6 +20,10 @@ const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
 const BOX: &str = "bob-kitchen-7";
 const PAIRING_TOKEN: &str = "ghu_PairingToken1234567890";
+const UNREADABLE: &str = "The Kitchen cannot decrypt a value this launch needs: one the launch log must hide for this Box or \
+                          its repository, or a secret of the Kitchen's GitHub App. That is what a changed APP_KEY leaves \
+                          behind: an operator must put the key the value was written with into APP_PREVIOUS_KEYS. No \
+                          Machine was created or changed.";
 
 fn kitchen() -> laravel::foundation::ApplicationBuilder {
     app::testing::configure().with_envs([
@@ -1146,6 +1150,39 @@ async fn a_box_gets_the_apps_token_for_its_repository_and_no_persons_token(app: 
     assert!(!hash.contains(&secret[12..]));
     // The Box is for the repository GitHub knows by this id, whatever it is called later.
     assert_eq!(record.github_repository_id, Some(REPOSITORY_ID));
+
+    Ok(())
+}
+
+/// #337: `APP_KEY` changed without `APP_PREVIOUS_KEYS` on a Kitchen with its own App. The App's
+/// key is read before any value the log must hide, and it cannot be read either. The Launch stops
+/// once with the sentence an operator can act on, and the queue does not try it again.
+#[laravel::test(app = live_app)]
+async fn a_launch_stops_when_the_apps_secrets_cannot_be_read(app: Application) -> laravel::Result<()> {
+    let http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .prevent_stray_requests();
+    let processes = process::fake().prevent_stray_processes();
+    let job = recorded_launch(JobState::Queued).await?;
+    laravel::db::query!(
+        "UPDATE github_apps SET private_key = 'written with another key', client_secret = 'written with another key', \
+         webhook_secret = 'written with another key'"
+    )
+    .update()
+    .await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed, "{job:?}");
+    assert_eq!(job.failure.as_deref(), Some(UNREADABLE));
+    processes.assert_nothing_ran();
+    http.assert_not_sent(|request| request.url().ends_with("/access_tokens"));
 
     Ok(())
 }
