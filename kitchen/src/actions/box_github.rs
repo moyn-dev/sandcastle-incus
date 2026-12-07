@@ -214,6 +214,9 @@ pub async fn offer_as_read(read: &BoxRecord, repository_id: u64) -> laravel::Res
     )
     .offered(new.hash(), repository);
     if sends == Sends::Pending {
+        // Sent as read, with no check at the send: the secret stays the pending or the current
+        // one until another Launch offers, and no other Launch of this Box runs beside this one
+        // (`jobs::lost`).
         match read.github_renewal_next.as_ref().map(PendingSecret::open) {
             Some(Ok(pending)) => return Ok(Some(RenewalSecret(pending))),
             // The pending secret cannot be read, as after a change of `APP_KEY`. A Box that
