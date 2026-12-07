@@ -599,6 +599,13 @@ SANDCASTLE_AUTH_TOKEN=not-a-token sc c <project>:<machine> -- true
 # PASS: stderr has exactly one line
 #       "sc: slow connect (<auth-host> rejected the stored login token); run: sc login <auth-host>"
 #       and the session still opens.
+SANDCASTLE_AUTH_TOKEN= sc c <project>:<machine> -- true    # on a user with no stored login
+# PASS: stderr has exactly one line
+#       "sc: slow connect (no Auth App login is stored for this remote); sc login <auth-host> enables the fast path; SANDCASTLE_CONNECT_CACHE=0 silences this line where no login is possible"
+#       and the session still opens. A user with a stored login takes the
+#       fast path here and prints no line: run it as a service user, for
+#       example `sudo -u kitchen -H sc connect -q <box> -- true` on the
+#       Kitchen Machine.
 SANDCASTLE_CONNECT_CACHE=0 sc c <project>:<machine> -- true
 # PASS: no "sc: slow connect" line (the user turned the cache off).
 # Other reasons name what to expect: "did not answer within 2s" (the connect

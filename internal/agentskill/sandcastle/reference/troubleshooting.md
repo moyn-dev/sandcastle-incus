@@ -58,7 +58,10 @@ ping -c1 <machine-ip>
 - **`sc: slow connect (…)` on every connect** — the line names the reason.
   "rejected the stored login token" is an expired CLI token (they last 90
   days), fixed by `sc login <auth-host>`. "did not answer within 2s" is a slow
-  Auth App. The connect itself still works over the Incus API.
+  Auth App. "no Auth App login is stored for this remote" is a user that never
+  logged in: run `sc login <auth-host>`, or set `SANDCASTLE_CONNECT_CACHE=0`
+  for a service user that cannot log in. The connect itself still works over
+  the Incus API.
 
 ## `REMOTE HOST IDENTIFICATION HAS CHANGED`
 
