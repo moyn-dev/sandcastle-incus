@@ -24,7 +24,7 @@ pub enum Reach {
     /// more. Neither a yes nor a no, and nothing stored says how old the last yes is: the open
     /// terminal counts from its own.
     Unknown,
-    /// The membership could not be confirmed inside its ceiling (`membership::held`). The door
+    /// The membership could not be confirmed inside its ceiling (`membership::Outside::held`). The door
     /// refuses the person now, so the open terminal ends now.
     Unconfirmed,
 }

@@ -189,7 +189,7 @@ enum Ending {
     /// A recheck found that the person reaches the Box no more.
     ReachLost(Lost),
     /// GitHub could not be asked about the repository for [`GITHUB_TOLERANCE`] since the last
-    /// yes, or about the membership for its own ceiling (`membership::held`).
+    /// yes, or about the membership for its own ceiling (`membership::Outside::held`).
     GitHubUnknown,
 }
 

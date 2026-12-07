@@ -119,6 +119,7 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
   the repository, the terminal stays open for at most five minutes after the
   last yes. While it cannot be asked about the membership, the last yes counts
   for 24 hours, for an open terminal, a new one, a pairing link and `sc` alike.
+  A failure of the person's own token is not such a case: they sign in again.
   Only a no that the Kitchen's own App confirmed ends a person's sign-ins; a no
   to the person's own token refuses the Box and revokes nothing. A T3 client
   that is paired stays paired after its person loses write access, because
