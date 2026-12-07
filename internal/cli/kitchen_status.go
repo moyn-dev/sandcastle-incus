@@ -139,6 +139,9 @@ type kitchenGitHubApp struct {
 	GitHubError *string  `json:"github_error"`
 	WebhookURL  string   `json:"webhook_url"`
 	SetupURL    string   `json:"setup_url"`
+	// Reviews says what a Box's token means for required reviews. A Kitchen from
+	// before it sends none.
+	Reviews string `json:"reviews"`
 }
 
 var kitchenSignInClients = map[string]string{
@@ -207,6 +210,11 @@ func (s kitchenGitHubApp) text() string {
 		line("  - %s", sentence)
 	}
 	line("")
+	if s.Reviews != "" {
+		line("Reviews:")
+		line("  %s", s.Reviews)
+		line("")
+	}
 	if s.App == nil {
 		b.WriteString("Set up the GitHub App in the browser: " + s.SetupURL)
 	} else {

@@ -222,6 +222,10 @@ type KitchenDeployResult struct {
 	// GitHub App. It is empty when the Kitchen needs none: a client id was
 	// given, GitHub is simulated, or the Kitchen already has its App.
 	GitHubAppSetupURL string `json:"githubAppSetupUrl,omitempty"`
+	// GitHubAppMissing says that the Kitchen runs with a GitHub client given
+	// at deploy and has no GitHub App of its own. Such a Kitchen signs people
+	// in and launches no Box: a Box gets its GitHub token from the App.
+	GitHubAppMissing bool `json:"githubAppMissing,omitempty"`
 }
 
 // kitchenPlan is everything a deploy derives before it touches the Machine.
@@ -619,6 +623,20 @@ func kitchenCommandScript(command string) string {
 // this command's output.
 const kitchenSetupLinkCommand = "github-app:setup-link"
 
+// kitchenBoxTokensCommand makes the Kitchen print whether it can give a Box a
+// GitHub token: "ready", or "no-app" when it has no GitHub App of its own.
+const kitchenBoxTokensCommand = "github-app:box-tokens"
+
+// kitchenHasNoApp reads the answer of kitchenBoxTokensCommand.
+func kitchenHasNoApp(output string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		if strings.TrimSpace(line) == "no-app" {
+			return true
+		}
+	}
+	return false
+}
+
 // kitchenSetupLink reads the link out of what the command printed. Only a
 // link to this Kitchen's own setup page is passed on to the operator.
 func kitchenSetupLink(output, hostname string) string {
@@ -1006,6 +1024,17 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 			return result, fmt.Errorf("kitchen %s: %w", kitchenSetupLinkCommand, err)
 		}
 		result.GitHubAppSetupURL = kitchenSetupLink(printed, plan.Hostname)
+	}
+	if result.GitHubAppSetupURL == "" && strings.TrimSpace(settings.SimulateGitHubToken) == "" {
+		c.log("ask the Kitchen whether it can give a Box a GitHub token")
+		printed, err := execSidecarCapture(psrv, plan.Machine, kitchenCommandScript(kitchenBoxTokensCommand))
+		if err != nil {
+			// A Kitchen binary from before the command has none to run. The answer only
+			// feeds a warning, so it does not fail a deploy that is otherwise done.
+			c.log(fmt.Sprintf("the Kitchen did not say (kitchen %s: %v)", kitchenBoxTokensCommand, err))
+		} else {
+			result.GitHubAppMissing = kitchenHasNoApp(printed)
+		}
 	}
 	return result, nil
 }

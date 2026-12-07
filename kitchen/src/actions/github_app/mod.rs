@@ -2,6 +2,7 @@
 //! database with its secrets encrypted, and used for sign-in, for webhooks and for
 //! installation tokens.
 
+mod box_token;
 mod installations;
 mod jwt;
 mod manifest;
@@ -10,21 +11,32 @@ mod setup_link;
 mod status;
 mod webhook;
 
+pub use self::box_token::{BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused, box_token, renewed_box_token};
 pub use self::installations::{
-    AppUnavailable, InstallationToken, MembersReader, TargetStatus, installation_token, members_reader, sync,
-    target_status,
+    AppUnavailable, InstallationToken, MembersReader, TargetStatus, accept_url, installation_token, members_reader,
+    sync, target_status,
 };
-pub use self::manifest::{ConversionRefused, EVENTS, PERMISSIONS, convert, creation_url, manifest, webhook_url};
+pub use self::manifest::{
+    BOX_PERMISSIONS, BoxAccess, ConversionRefused, EVENTS, ORGANIZATION_PERMISSIONS, box_permissions, convert,
+    creation_url, manifest, permissions, webhook_url,
+};
 pub use self::oauth::{Callback, redirect_url, user};
 pub use self::setup_link::{mint as mint_setup_link, redeem as redeem_setup_link};
 pub use self::status::{Status, status};
 pub use self::webhook::{Handled, handle, signed};
+use crate::actions::github;
 use crate::models::GitHubApp;
 
 /// The stored App, if the Kitchen has been set up with one. A setup stores the new App before
 /// it removes the old one, so the newest row is the App.
 pub async fn stored() -> laravel::Result<Option<GitHubApp>> {
     GitHubApp::query().order_by(GitHubApp::id.desc()).first().await
+}
+
+/// Whether this Kitchen can give a Box a GitHub token: it has its own App, or GitHub is
+/// simulated. A Kitchen that only signs people in with a client given at deploy cannot.
+pub async fn serves_boxes() -> laravel::Result<bool> {
+    Ok(github::is_simulated() || stored().await?.is_some())
 }
 
 /// Which OAuth client signs people in.

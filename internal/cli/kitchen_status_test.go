@@ -148,6 +148,7 @@ var gitHubAppAnswer = map[string]any{
 		"repositories_not_named": 2, "suspended": false, "missing_permissions": []any{"members: read"},
 	}},
 	"missing":      []any{"The App is not installed on moyn-dev/other, which has a Box."},
+	"reviews":      "A pull request opened from a Box is authored by this App, not by the person who launched the Box.",
 	"github_error": nil,
 	"webhook_url":  "https://kitchen.example.dev/api/github/webhook",
 	"setup_url":    "https://kitchen.example.dev/setup/github-app?replace=true",
@@ -171,6 +172,7 @@ func TestKitchenGitHubAppShowsThePageAndTheSetupLink(t *testing.T) {
 		"moyn-dev: 3 selected repositories: moyn-dev/kitchen (2 you cannot read are not named)",
 		"not granted: members: read",
 		"  - The App is not installed on moyn-dev/other, which has a Box.",
+		"Reviews:\n  A pull request opened from a Box is authored by this App, not by the person who launched the Box.",
 		"Put a new App in its place in the browser: https://kitchen.example.dev/setup/github-app?replace=true",
 	} {
 		if !strings.Contains(stdout, want) {

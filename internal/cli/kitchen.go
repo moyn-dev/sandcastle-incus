@@ -565,6 +565,13 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, published, noPublish
 			"  "+result.GitHubAppSetupURL,
 			"  It is the only way in until then, so keep it to yourself. This command prints a new one each time it runs.")
 	}
+	if result.GitHubAppMissing {
+		lines = append(lines,
+			"WARNING: this Kitchen has no GitHub App of its own, so it launches no Box.",
+			"  It signs people in with the GitHub client given at deploy. A Box gets its GitHub token from the",
+			"  Kitchen's own GitHub App and never a person's, so a launch is refused until the App exists.",
+			"  A Kitchen admin signs in and sets the App up at https://"+result.Hostname+"/setup/github-app")
+	}
 	return strings.Join(lines, "\n")
 }
 

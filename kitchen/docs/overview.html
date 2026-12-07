@@ -133,7 +133,7 @@
           <text class="tb" x="56" y="468">Box thies-app-12</text>
           <text class="ts" x="56" y="488">repo on branch issues/12</text>
           <text class="ts" x="56" y="506">T3, claude, codex, mise</text>
-          <text class="ts" x="56" y="524">launcher's GitHub token,</text>
+          <text class="ts" x="56" y="524">the Kitchen's App token,</text>
           <text class="ts" x="56" y="540">renewed through the Kitchen</text>
           <rect class="b" x="228" y="448" width="176" height="120" rx="6"/>
           <text class="tb" x="240" y="468">Box anna-api-pr7</text>
@@ -279,7 +279,7 @@
         <li>Sign in with GitHub through the Kitchen's GitHub App. The Kitchen checks active org membership and read access to the repository.</li>
         <li>The Kitchen queues a launch job. <span class="new-mark">The job is safe to repeat</span>, so a restart does not lose it.</li>
         <li>The job runs <code>sc create --image kitchen-box-latest</code> with <span class="new-mark">nesting and KVM set at creation</span>, no stop and start.</li>
-        <li>It sends the Box scripts, the launcher's GitHub token with its renewal path, and the <span class="new-mark">repository secrets kept by the Kitchen</span>.</li>
+        <li>It sends the Box scripts, <span class="new-mark">a token of the Kitchen's own GitHub App for the Box's one repository</span> with its renewal secret, and the <span class="new-mark">repository secrets kept by the Kitchen</span>. No person's GitHub token reaches a Box.</li>
         <li>The Box checks out <code>issues/12</code>, runs the repository's setup, and starts T3 with a thread for the issue.</li>
         <li>The job page shows each phase and ends with a pairing link. The Box answers on <span class="new-mark"><code>&lt;box&gt;.&lt;Project Domain&gt;</code></span>.</li>
       </ol>

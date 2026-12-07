@@ -2,7 +2,6 @@
 //! the framework's HTTP client, or, in simulated-GitHub mode, answers from the simulated person
 //! the token carries.
 
-mod refresh;
 mod simulated;
 mod source;
 mod target_state;
@@ -17,8 +16,10 @@ use laravel::http::client::{self, PendingRequest, Response};
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-pub use self::refresh::{RefreshRefused, Renewed, refresh, refresh_url};
-pub use self::simulated::{SimulatedPerson, left as simulated_left, set_member as set_simulated_member};
+pub use self::simulated::{
+    SimulatedPerson, access as simulated_access, left as simulated_left, set_access as set_simulated_access,
+    set_member as set_simulated_member,
+};
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;
 pub use self::targets::{PullRequest, default_branch, pull_request};
@@ -255,7 +256,16 @@ pub async fn resolve(
     repository: &Repository,
 ) -> laravel::Result<Option<(ResolvedRepository, RepositoryAccess)>> {
     let api = match Source::of(token)? {
-        Source::Simulated(person) => return Ok(person.resolve(repository)),
+        Source::Simulated(person) => {
+            let resolved = person.resolve(repository);
+            // Simulated GitHub's only state is the token. A Box's renewal has no token, so what
+            // this one says is noted for it.
+            if let Some((_, access)) = &resolved {
+                simulated::set_access(&person.login, repository, *access).await?;
+            }
+
+            return Ok(resolved);
+        }
         Source::Live(api) => api,
     };
 

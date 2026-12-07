@@ -5,7 +5,7 @@
 # tests/tool.sh, where these checks covered box/.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
-unset PROXY_API_KEY GH_TOKEN GH_REFRESH_TOKEN GH_REFRESH_URL GH_TOKEN_EXPIRES_AT GIT_CONFIG_GLOBAL
+unset PROXY_API_KEY GH_TOKEN GH_RENEWAL_SECRET GH_RENEWAL_URL GH_TOKEN_EXPIRES_AT GH_GIT_NAME GH_GIT_EMAIL GIT_CONFIG_GLOBAL
 # A Mac's own stat and wc are not GNU's. Homebrew's coreutils has those, under their own names, here.
 gnubin=/opt/homebrew/opt/coreutils/libexec/gnubin
 [ ! -d "$gnubin" ] || PATH=$gnubin:$PATH
@@ -68,30 +68,51 @@ trap 'rm -rf "$box" "$kt"' EXIT
 mkdir -p "$box/.kitchen-setup" "$box/stub"
 cp -r images/box "$box/.kitchen-setup/box"
 state=$box/.kitchen-setup
-# The service: answers what $box/answer holds and exits as $box/answer.rc says; keeps what it was sent.
+# The service: answers its calls in turn with the bodies and HTTP statuses in $box/answers, the last one for every
+# call after it, as curl -w '\n%{http_code}' prints them; keeps what it was sent. A status of "down" is a
+# connection that fails.
 cat > "$box/stub/curl" <<'SH'
 #!/usr/bin/env bash
 { echo "$*"; cat; echo; } >> "$HOME/sent"
-cat "$HOME/answer"
-exit "$(cat "$HOME/answer.rc")"
+n=$(($(cat "$HOME/answers/calls") + 1))
+echo "$n" > "$HOME/answers/calls"
+[ -e "$HOME/answers/$n.status" ] || n=$(ls "$HOME/answers" | grep -c status)
+status=$(cat "$HOME/answers/$n.status")
+[ "$status" != down ] || { echo "curl: (7) Failed to connect" >&2; exit 7; }
+cat "$HOME/answers/$n.body"
+printf '\n%s' "$status"
 SH
+# github-token.sh waits 5 seconds between two tries. The test does not: it notes the wait.
+# shellcheck disable=SC2016 # the stub expands them, on the box
+printf '#!/bin/sh\n[ "$1" = 5 ] || exec %s "$@"\necho "$1" >> "$HOME/slept"\n' "$(command -v sleep)" > "$box/stub/sleep"
 # gh: says which token it was given.
 cat > "$box/stub/gh" <<'SH'
 #!/bin/sh
 echo "gh $* with $GH_TOKEN"
 SH
-chmod +x "$box/stub/curl" "$box/stub/gh"
+chmod +x "$box/stub/curl" "$box/stub/gh" "$box/stub/sleep"
 on_box() { env -u GH_TOKEN HOME="$box" PATH="$state/box/bin:$box/stub:$PATH" "$@"; }
 # shellcheck disable=SC2329 # check calls it
 token() { on_box bash "$state/box/github-token.sh" "$@"; }
 secrets() { printf '%s\n' "$@" | on_box bash "$state/box/box.sh" secrets; }
-answer() { printf '%s' "$2" > "$box/answer"; echo "$1" > "$box/answer.rc"; rm -f "$box/sent"; }
+# answer <status> <body>: what the service answers from now on. and_then <status> <body>: its answer to the call after.
+answer() { rm -rf "$box/answers" "$box/sent" "$box/slept"; mkdir "$box/answers"; echo 0 > "$box/answers/calls"; and_then "$@"; }
+and_then() {
+  local n=$(($(find "$box/answers" -name '*.status' | wc -l) + 1))
+  printf '%s' "$2" > "$box/answers/$n.body"; echo "$1" > "$box/answers/$n.status"
+}
+# shellcheck disable=SC2329 # exact calls it
+calls() { cat "$box/answers/calls"; }
 now=$(date +%s)
-renewed=$'access_token=ghu_NEW\nrefresh_token=ghr_NEW\nexpires_at=4000000000\n'
+renewed=$'access_token=ghs_NEW_0123456789abcdefghij\nexpires_at=4000000000\n'
+# GitHub's two formats of an installation token: 40 characters, and since 2026 ghs_<app id>_<JWT>, about 520
+# characters with dots and dashes. Made up: no key signed the long one.
+short_token=ghs_16C7e42F292c6912E7710c838347Ae178B4a
+long_token=ghs_9001_$(printf 'eyJhbGciOiJSUzI1NiJ9%.0s' 1 2).$(printf 'eyJpbnN0Ijo3N30-_%.0s' $(seq 8)).$(printf 'c2lnbmF0dXJl-_0aZ%.0s' $(seq 20))
 
-answer 0 "$renewed"
+answer 200 "$renewed"
 secrets PROXY_API_KEY=pk GH_TOKEN=gho_HAND
-check "by hand: the box gets no refresh token" "no" sh -c "test -e $state/github-refresh || echo no"
+check "by hand: the box gets no renewal secret" "no" sh -c "test -e $state/github-renewal || echo no"
 check "by hand: the token is the one handed over" "gho_HAND" token get
 check "by hand: gh gets the box's token, not the one its caller started with" "gh api user with gho_HAND" on_box env GH_TOKEN=gho_STALE gh api user
 # mise: names the box's gh only from $HOME, where the box's own config is; mise's shim stops in any other directory.
@@ -112,44 +133,90 @@ check "under systemd's PATH, with no gh on it, gh is the one mise installed" "gh
 check "mise's shim is passed over: it stops in a directory it does not trust" "gh api user with gho_HAND" in_unit "$box/.local/share/mise/shims:$box/sys"
 rm -rf "$box/.local" "$box/sys"
 check "by hand: nothing is renewed" "no" sh -c "test -e $box/sent || echo no"
-check "by hand: renew says there is no refresh token" "this box has no refresh token" token renew
+check "by hand: renew says there is no renewal secret" "this box has no renewal secret" token renew
 
-secrets PROXY_API_KEY=pk GH_TOKEN=ghu_OLD GH_REFRESH_TOKEN=ghr_OLD GH_REFRESH_URL=https://ks.test/refresh "GH_TOKEN_EXPIRES_AT=$((now + 3600))"
-check "the secrets are for the login user only" "600 600" xargs <<<"$(stat -c %a "$state/env" "$state/github-refresh")"
-exact "the refresh token stays out of the env that every shell exports" "0" grep -c GH_REFRESH "$state/env"
-check "a token with an hour left is not renewed" "ghu_OLD" token get
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 3600))"
+check "the secrets are for the login user only" "600 600" xargs <<<"$(stat -c %a "$state/env" "$state/github-renewal")"
+exact "the renewal secret stays out of the env that every shell exports" "0" grep -c GH_RENEWAL "$state/env"
+check "a token with an hour left is not renewed" "ghs_OLD" token get
 check "a token with an hour left asks the service nothing" "no" sh -c "test -e $box/sent || echo no"
 
-secrets PROXY_API_KEY=pk GH_TOKEN=ghu_OLD GH_REFRESH_TOKEN=ghr_OLD GH_REFRESH_URL=https://ks.test/refresh "GH_TOKEN_EXPIRES_AT=$((now + 60))"
-answer 22 "GitHub did not renew the token (bad_refresh_token)."
-check "a refused renewal stops with the service's reason" "did not renew the GitHub token: GitHub did not renew the token (bad_refresh_token)" token get
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
+answer 403 "The Kitchen knows no Box with this renewal secret."
+check "a refused renewal stops with the service's reason" "did not renew the GitHub token: The Kitchen knows no Box with this renewal secret." token get
+exact "a refusal is final: the service is asked once" "1" calls
 exact "a refused renewal gives gh no token" "0" grep -c "gh api" <<<"$(on_box gh api user 2>/dev/null)"
-check "a refused renewal leaves the token as it was" "GH_TOKEN=ghu_OLD" cat "$state/env"
-answer 0 "<html>a login page</html>"
-check "an answer that is not a token is refused" "answered something that is not a token" token get
+check "a refused renewal leaves the token as it was" "GH_TOKEN=ghs_OLD" cat "$state/env"
+not_a_token() { # not_a_token <name> <the service's token line>
+  answer 200 "$2"$'\nexpires_at=4000000000\n'
+  check "$1 is refused" "answered something that is not a token" token get
+  check "$1 leaves the token as it was" "GH_TOKEN=ghs_OLD" cat "$state/env"
+}
+not_a_token "an error page" "<html>a login page</html>"
+not_a_token "an empty token" "access_token="
+not_a_token "no token line" "token=$short_token"
+not_a_token "a token of two words" "access_token=ghs_two words"
+not_a_token "a token of another kind" "access_token=gho_16C7e42F292c6912E7710c838347Ae178B4a"
+not_a_token "a token with a control character" $'access_token=ghs_16C7e42F292c\tAe178B4a'
+not_a_token "a token with a quote in it" 'access_token=ghs_16C7e42F292c6912E771"c838347Ae178B4a'
+not_a_token "a token of fewer than 20 characters" "access_token=ghs_16C7e42F292c"
+answer 200 $'access_token=ghs_9001_abcDEF0123+abcDEF0123/abcDEF0123==\nexpires_at=4000000000\n'
+check "a token with the rest of base64 in it is taken whole" "ghs_9001_abcDEF0123+abcDEF0123/abcDEF0123==" token get
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
+not_a_token "a token of 5000 characters" "access_token=ghs_$(printf 'a%.0s' $(seq 5000))"
+answer 200 $'access_token='"$short_token"$'\nexpires_at=soon\n'
+check "an expiry that is no number is refused" "answered something that is not a token" token get
 
-answer 0 "$renewed"
-check "a token about to expire is renewed" "ghu_NEW" token get
-check "the service is sent the refresh token, off the command line" "--data-urlencode refresh_token@- https://ks.test/refresh ghr_OLD" xargs < "$box/sent"
-check "a renewal rewrites the token for new shells" "GH_TOKEN=ghu_NEW" cat "$state/env"
+# 503 is the Kitchen saying "not now": GitHub did not answer it, or its App lacks something for the moment.
+answer 503 "The Kitchen could not ask GitHub what bob may do on moyn-dev/kitchen now"
+and_then 200 "$renewed"
+check "a renewal the Kitchen cannot answer yet is tried again" "ghs_NEW_0123456789abcdefghij" token get
+exact "the second try was the one that renewed" "2" calls
+check "the box waits between two tries" "5" cat "$box/slept"
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
+answer down ""
+and_then 200 "$renewed"
+check "a Kitchen that does not answer is tried again" "ghs_NEW_0123456789abcdefghij" token get
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
+answer 503 "The Kitchen could not ask GitHub what bob may do on moyn-dev/kitchen now"
+check "after three tries the renewal stops with the Kitchen's reason" "did not renew the GitHub token: The Kitchen could not ask GitHub" token get
+exact "the service was asked three times" "3" calls
+check "three tries that failed leave the token as it was" "GH_TOKEN=ghs_OLD" cat "$state/env"
+
+# Both of GitHub's token formats come through whole.
+for format in short long; do
+  wanted=${format}_token
+  secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
+  answer 200 "access_token=${!wanted}"$'\nexpires_at=4000000000\n'
+  exact "a $format token is renewed whole" "${!wanted}" token get
+  exact "a $format token is written whole for new shells" "${!wanted}" on_box bash -c ". $state/env && echo \$GH_TOKEN"
+  check "gh gets the $format token" "gh api user with ${!wanted}" on_box gh api user
+done
+exact "the long token is GitHub's stateless shape: about 520 characters, with dots and dashes" "yes" sh -c "[ ${#long_token} -ge 500 ] && case $long_token in *.*-*) echo yes ;; esac"
+
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
+answer 200 "$renewed"
+check "a token about to expire is renewed" "ghs_NEW_0123456789abcdefghij" token get
+check "the Kitchen is sent the renewal secret, off the command line" "--data-urlencode secret@- https://ks.test/renew kitchen_box_OLD" xargs < "$box/sent"
+check "a renewal rewrites the token for new shells" "GH_TOKEN=ghs_NEW_0123456789abcdefghij" cat "$state/env"
 check "a renewal keeps the proxy key" "PROXY_API_KEY=pk" cat "$state/env"
-check "a renewal keeps GitHub's new refresh token and expiry" "GH_REFRESH_TOKEN=ghr_NEW GH_REFRESH_URL=https://ks.test/refresh GH_TOKEN_EXPIRES_AT=4000000000" xargs < "$state/github-refresh"
+check "a renewal keeps the renewal secret and takes the new expiry" "GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew GH_TOKEN_EXPIRES_AT=4000000000" xargs < "$state/github-renewal"
 # A renewal that died after its one rename: the record is new, env is not.
-sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghu_OLD/' "$state/env"
-check "a renewal cut short still gives the new token" "ghu_NEW" token get
-check "a renewal cut short is finished by the next call" "GH_TOKEN=ghu_NEW" cat "$state/env"
+sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghs_OLD/' "$state/env"
+check "a renewal cut short still gives the new token" "ghs_NEW_0123456789abcdefghij" token get
+check "a renewal cut short is finished by the next call" "GH_TOKEN=ghs_NEW_0123456789abcdefghij" cat "$state/env"
 # The same for a token no renewal would answer: it is written as a shell word, not pasted into a pattern.
-record=$(grep -v '^GH_TOKEN=' "$state/github-refresh")
-printf 'GH_TOKEN=%q\n%s\n' 'odd&token' "$record" > "$state/github-refresh"
+record=$(grep -v '^GH_TOKEN=' "$state/github-renewal")
+printf 'GH_TOKEN=%q\n%s\n' 'odd&token' "$record" > "$state/github-renewal"
 check "a token with a special character is given whole" "odd&token" token get
 check "a token with a special character is copied whole" "odd&token" on_box bash -c ". $state/env && echo \$GH_TOKEN"
 exact "a token with a special character leaves one GH_TOKEN line" "1" grep -c '^GH_TOKEN=' "$state/env"
-sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghu_NEW/' "$state/github-refresh"
-check "a renewal keeps the files for the login user only" "600 600" xargs <<<"$(stat -c %a "$state/env" "$state/github-refresh")"
-check "gh in a program with the old token gets the new one" "gh pr list with ghu_NEW" on_box env GH_TOKEN=ghu_OLD gh pr list
-answer 0 $'access_token=ghu_HAND\nrefresh_token=ghr_HAND\nexpires_at=4000000001\n'
+sed -i 's/^GH_TOKEN=.*/GH_TOKEN=ghs_NEW_0123456789abcdefghij/' "$state/github-renewal"
+check "a renewal keeps the files for the login user only" "600 600" xargs <<<"$(stat -c %a "$state/env" "$state/github-renewal")"
+check "gh in a program with the old token gets the new one" "gh pr list with ghs_NEW_0123456789abcdefghij" on_box env GH_TOKEN=ghs_OLD gh pr list
+answer 200 $'access_token=ghs_HAND_0123456789abcdefghi\nexpires_at=4000000001\n'
 check "renew renews a token that is not due" "renewed GH_TOKEN" token renew
-check "renew wrote the new token" "GH_TOKEN=ghu_HAND" cat "$state/env"
+check "renew wrote the new token" "GH_TOKEN=ghs_HAND_0123456789abcdefghi" cat "$state/env"
 
 # A renewal under way when a launch by hand arrives: the launch waits for it, then its token stands.
 # flock here tells the test that it was asked, so the test knows the launch has reached the lock.
@@ -164,9 +231,10 @@ cat > "$box/stub/curl" <<'SH'
 cat > /dev/null
 touch "$HOME/asked"
 while [ ! -e "$HOME/go" ]; do sleep 0.05; done
-cat "$HOME/answer"
+cat "$HOME/answers/1.body"
+printf '\n200'
 SH
-answer 0 "$renewed"
+answer 200 "$renewed"
 token renew > /dev/null 2>&1 &
 while [ ! -e "$box/asked" ]; do sleep 0.05; done
 secrets PROXY_API_KEY=pk GH_TOKEN=gho_HAND &
@@ -176,7 +244,12 @@ exact "a launch writes nothing while a renewal holds the lock" "0" grep -c gho_H
 touch "$box/go"
 wait
 check "a launch during a renewal ends with the launch's token" "gho_HAND" token get
-check "a launch by hand takes an earlier refresh token off the box" "no" sh -c "test -e $state/github-refresh || echo no"
+check "a launch by hand takes an earlier renewal secret off the box" "no" sh -c "test -e $state/github-renewal || echo no"
+# A box launched before #296 kept its launcher's refresh token. The next Launch removes it.
+printf 'GH_REFRESH_TOKEN=ghr_LAUNCHERS\n' > "$state/github-refresh"
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_LAUNCH GH_RENEWAL_SECRET=kitchen_box_NEW GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 3600))"
+check "a Launch takes a launcher's refresh token off a box launched before" "no" sh -c "test -e $state/github-refresh || echo no"
+exact "no refresh token is left anywhere a Launch writes" "0" sh -c "cat $state/env $state/github-renewal | grep -c ghr_"
 
 # The repo's own setup, with real mise: the task runs with what the box was handed, and its failure is no stop.
 secrets PROXY_API_KEY=pk GH_TOKEN=gho_HAND GIT_MOYN_TOKEN=mirror-token
@@ -341,7 +414,8 @@ esac'
   for c in claude codex msb jq make; do stub "$c" 'exit 0'; done
   stub caddy 'echo "caddy $*" >> "$HOME/calls"'
   stub gh 'case "$1 $2" in
-  "api user") case "$*" in *noreply*) echo "7+tester@users.noreply.github.com" ;; *) echo "Test Er" ;; esac ;;
+  # What GitHub answers an installation token, which is all a box holds.
+  "api user") echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
   "repo clone") git clone -q "$HOME/origin.git" "$4" ;;
   *) echo "gh $* with $GH_TOKEN, for another host ${GH_ENTERPRISE_TOKEN:-none}" >> "$HOME/calls" ;;
 esac'
@@ -370,7 +444,8 @@ rm -rf "$lb/seed"
 on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" "$@"; }
 # shellcheck disable=SC2329 # check calls it
 launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/foo#12, as one stream
-  printf 'PROXY_API_KEY=pk\nGH_TOKEN=gho_LAUNCH\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
+  printf 'PROXY_API_KEY=pk\nGH_TOKEN=ghs_LAUNCH\nGH_GIT_NAME=%q\nGH_GIT_EMAIL=7+tester@users.noreply.github.com\n' 'Test Er' |
+    on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
     on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 "$1" 3773 2>&1
   echo "rc=$?"
 }
@@ -382,7 +457,8 @@ check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
 check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
 check "the clone is on the issue's branch" "issues/12" git -C "$lb/foo" rev-parse --abbrev-ref HEAD
-check "commits carry the launcher's GitHub name" "Test Er" git config -f "$lb/.gitconfig" user.name
+check "commits carry the launcher's GitHub name, which the Launch names" "Test Er" git config -f "$lb/.gitconfig" user.name
+check "commits carry the launcher's GitHub address" "7+tester@users.noreply.github.com" git config -f "$lb/.gitconfig" user.email
 check "git asks box/bin/gh for the token" "!'$lb/.kitchen-setup/box/bin/gh' auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
 check "the proxy goes to Claude Code" "ANTHROPIC_BASE_URL=https://proxy.test" cat "$lb/.kitchen-setup/agent.env"
 check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.codex/config.toml"

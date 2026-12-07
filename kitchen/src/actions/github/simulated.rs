@@ -6,11 +6,13 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::refresh::SIMULATED_REFRESH_TOKEN;
 use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess, ResolvedRepository};
 use crate::models::TargetState;
 
 const ACCESS_PREFIX: &str = "simulated:";
+
+/// The refresh token a simulated sign-in carries, as a real one does.
+const SIMULATED_REFRESH_TOKEN: &str = "simulated_refresh_token";
 
 /// Where simulated GitHub keeps who left the organization. A simulated token carries its person
 /// as they were when it was issued, so it cannot say that they left afterwards.
@@ -31,6 +33,30 @@ pub async fn set_member(login: &str, member: bool) -> laravel::Result<()> {
 /// Whether simulated GitHub was told that the login left the organization.
 pub async fn left(login: &str) -> laravel::Result<bool> {
     cache::store(ROSTER)?.has(&left_key(login)).await
+}
+
+/// Records what simulated GitHub lets the login do on the repository from now on. A renewal has
+/// no person's token to read it from, so a Launch notes it here and a test changes it.
+pub async fn set_access(login: &str, repository: &Repository, access: RepositoryAccess) -> laravel::Result<()> {
+    cache::store(ROSTER)?
+        .put(&access_key(login, repository), access, (10 * 365).days())
+        .await
+}
+
+/// What simulated GitHub lets the login do on the repository now.
+pub async fn access(login: &str, repository: &Repository) -> laravel::Result<RepositoryAccess> {
+    Ok(cache::store(ROSTER)?
+        .get(&access_key(login, repository))
+        .await?
+        .unwrap_or(RepositoryAccess::None))
+}
+
+fn access_key(login: &str, repository: &Repository) -> String {
+    format!(
+        "simulated-github:access:{}:{}",
+        login.to_ascii_lowercase(),
+        repository.to_string().to_ascii_lowercase()
+    )
 }
 
 fn left_key(login: &str) -> String {
@@ -99,7 +125,6 @@ impl SimulatedPerson {
     pub fn token(&self) -> laravel::Result<Token> {
         Ok(Token {
             access: format!("{ACCESS_PREFIX}{}", serde_json::to_string(self)?),
-            // So a simulated Box renews its token through the Kitchen as a real one does.
             refresh: Some(SIMULATED_REFRESH_TOKEN.to_owned()),
             expires_at: Some(Timestamp::from(laravel::now()) + 8.hours()),
             scopes: Vec::new(),

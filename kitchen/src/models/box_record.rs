@@ -1,5 +1,8 @@
+use std::fmt;
+
 use laravel::auth::social::Token;
 use laravel::auth::{Access, policy};
+use laravel::crypt;
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -42,8 +45,49 @@ pub struct BoxRecord {
     /// When GitHub last changed the issue or pull request, as of the newest webhook taken. A
     /// delivery that is older changes nothing.
     pub target_updated_at: Option<Timestamp>,
+    /// SHA-256 hex of the renewal secret the Box proved it holds. The three fields are one
+    /// state, which `actions::box_github::handover` reads and changes.
+    #[serde(skip)]
+    pub github_renewal_hash: Option<String>,
+    /// The same for a secret a Launch sent that the Box has not proved yet. Both renew until it
+    /// has.
+    #[serde(skip)]
+    pub github_renewal_next_hash: Option<String>,
+    /// That pending secret, encrypted, so that the next Launch sends the same one again: the Box
+    /// may hold it already. Gone once the Box proved it.
+    #[serde(skip)]
+    pub github_renewal_next: Option<PendingSecret>,
+    /// GitHub's id of the repository the Box was launched for. A renewal mints for this id: a
+    /// renamed repository keeps it, and one created again under the same name has another.
+    pub github_repository_id: Option<u64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// A renewal secret a Launch sent that its Box has not proved yet, as the record keeps it:
+/// encrypted with `APP_KEY`. Its `Debug` prints neither the secret nor its ciphertext, so a
+/// record in an error or a log line gives nothing to try against an `APP_KEY`.
+///
+/// Not `crypt::Encrypted<String>`, which decrypts when the record is read: one value that cannot
+/// be read, as after a change of `APP_KEY`, would then fail every read of its Box. This one is
+/// opened only by the Launch that sends it again, which replaces one it cannot read.
+#[derive(Clone, PartialEq, Eq, Newtype)]
+pub struct PendingSecret(String);
+
+impl PendingSecret {
+    pub fn seal(secret: &str) -> laravel::Result<Self> {
+        Ok(Self(crypt::encrypt_string(secret)?))
+    }
+
+    pub fn open(&self) -> laravel::Result<String> {
+        crypt::decrypt_string(&self.0)
+    }
+}
+
+impl fmt::Debug for PendingSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PendingSecret([encrypted])")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]

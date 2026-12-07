@@ -134,14 +134,28 @@ grep -q '"state":"done"' job.html || launch_failed "the launch job did not end a
 grep -q '"pairing_url":"http://10.9.8.7:3773/pair#token=smokepairingtoken"' job.html || launch_failed "the job page does not show the launcher the pairing link"
 grep -q -- '--image kitchen-box-latest' sc-created || launch_failed "the Machine was not created from the Box image"
 grep -qx 'box/box.sh' sc-box-files || launch_failed "the binary did not send the Box's files"
-grep -qx "GH_REFRESH_URL=$base/api/github-token" sc-secrets || launch_failed "the Box was not handed the Kitchen's refresh URL"
-# A simulated GitHub token starts with `simulated:`. It must be nowhere but in the Box.
-grep -q "^GH_TOKEN='simulated:" sc-secrets || launch_failed "the Box was not handed the launcher's GitHub token"
-! grep -q 'simulated:' job.html server.log worker.log || launch_failed "the Box's GitHub token is on the job page or in a log file"
-! grep -rqa 'simulated:' storage || launch_failed "the Box's GitHub token is at rest under storage/"
+grep -qx "GH_RENEWAL_URL=$base/api/github-token" sc-secrets || launch_failed "the Box was not handed the Kitchen's renewal URL"
+# The Box gets the Kitchen's installation token and a renewal secret (#296). The launcher's simulated token
+# starts with `simulated:`, and neither it nor a refresh token reaches the Box, a page or a log.
+grep -q "^GH_TOKEN=ghs_" sc-secrets || launch_failed "the Box was not handed the Kitchen's installation token"
+! grep -q -e 'simulated' -e '^GH_REFRESH' sc-secrets || launch_failed "the Box was handed the launcher's GitHub token or refresh token"
+secret="$(sed -n 's/^GH_RENEWAL_SECRET=//p' sc-secrets)"
+case "$secret" in kitchen_box_*) ;; *) launch_failed "the Box was not handed a renewal secret" ;; esac
+! grep -q -e 'simulated:' -e 'ghs_' -e "$secret" job.html server.log worker.log ||
+  launch_failed "a GitHub token or the renewal secret is on the job page or in a log file"
+! grep -rqa -e 'simulated:' -e "$secret" storage || launch_failed "a GitHub token or the renewal secret is at rest under storage/"
 ! grep -q smokepairingtoken server.log worker.log || launch_failed "the pairing token is in a log file"
-renewed="$(curl -fsS -d refresh_token=simulated_refresh_token "$base/api/github-token")"
-case "$renewed" in access_token=simulated_*) ;; *) fail "POST /api/github-token did not renew a simulated Box's token: $renewed" ;; esac
+renewed="$(curl -fsS --data-urlencode "secret=$secret" "$base/api/github-token")"
+case "$renewed" in access_token=ghs_*) ;; *) fail "POST /api/github-token did not renew the Box's token with its secret" ;; esac
+code="$(curl -sS -o /dev/null -w '%{http_code}' -d secret=kitchen_box_NotThisBoxsSecret0123456789 "$base/api/github-token")"
+[ "$code" = 403 ] || fail "a renewal secret no Box has got HTTP $code, not 403"
+# The launch log reached phase 4, so the Box proved its secret and it is the current one. The log names the
+# caller and which secret it was, and holds no secret.
+grep 'a Box renewed its GitHub token' server.log | grep -q -e 'box=smoke-user-kitchen-7.*client=127\.0\.0\.1.*secret="current"' ||
+  fail "the renewal is not in the log with its Box, the caller's address and secret=\"current\""
+grep "GitHub token renewal was refused" server.log | grep -q 'secret="unknown"' ||
+  fail "the refused renewal is not in the log with secret=\"unknown\""
+! grep -q kitchen_box_ server.log worker.log || fail "a renewal secret is in a log file"
 echo "launched the Box smoke-user-kitchen-7 through the queue worker, $(wc -l <sc-box-files) Box files sent"
 
 # Pull requests and pasted references: the redirects, the fork refusal, and a launch on the head branch.

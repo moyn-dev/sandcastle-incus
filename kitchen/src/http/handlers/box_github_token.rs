@@ -1,35 +1,49 @@
 use laravel::prelude::*;
 
-use crate::actions::github;
+use crate::actions::box_github;
 
-const USAGE: &str = "POST refresh_token=<the refresh token>, form-encoded.\n";
+const USAGE: &str = "POST secret=<the Box's renewal secret>, form-encoded.\n";
+
+const LAUNCHED_BEFORE: &str = "This Box holds its launcher's GitHub token, which the Kitchen no longer renews. \
+     Launch the Box again: it then gets the Kitchen's own token for its repository.\n";
 
 #[laravel::input]
 pub struct Renewal {
+    secret: Option<String>,
     refresh_token: Option<String>,
 }
 
-/// A Box renews its GitHub token. The refresh token is the credential: a Box has no session. The
-/// answer is the three lines `images/box/github-token.sh` reads. Nothing is stored or logged.
+/// A Box renews its GitHub token. Its renewal secret is the credential: a Box has no session.
+/// The answer is the two lines `images/box/github-token.sh` reads. A refusal that may pass by
+/// itself is `503`, which the Box's script tries again; one that stands until a person changes
+/// something is `403`.
 pub async fn store(request: Request) -> laravel::Result<Response> {
-    let refresh_token = request
-        .parse::<Renewal>()
-        .ok()
-        .and_then(|renewal| renewal.refresh_token)
-        .filter(|token| !token.is_empty());
-    let Some(refresh_token) = refresh_token else {
+    let renewal = request.parse::<Renewal>().ok();
+    let secret = renewal
+        .as_ref()
+        .and_then(|renewal| renewal.secret.as_deref())
+        .filter(|secret| !secret.is_empty());
+    let Some(secret) = secret else {
+        // A Box launched before #296 sends its launcher's refresh token.
+        if renewal.is_some_and(|renewal| renewal.refresh_token.is_some_and(|token| !token.is_empty())) {
+            return Ok((StatusCode::GONE, LAUNCHED_BEFORE).into_response());
+        }
         return Ok((StatusCode::BAD_REQUEST, USAGE).into_response());
     };
 
-    Ok(match github::refresh(&refresh_token).await? {
+    Ok(match box_github::renew(secret, request.ip()).await? {
         Ok(renewed) => (
             StatusCode::OK,
             format!(
-                "access_token={}\nrefresh_token={}\nexpires_at={}\n",
-                renewed.access_token, renewed.refresh_token, renewed.expires_at
+                "access_token={}\nexpires_at={}\n",
+                renewed.token.secret(),
+                renewed.expires_at.as_second()
             ),
         )
             .into_response(),
+        Err(refused) if refused.is_for_now() => {
+            (StatusCode::SERVICE_UNAVAILABLE, format!("{refused}\n")).into_response()
+        }
         Err(refused) => (StatusCode::FORBIDDEN, format!("{refused}\n")).into_response(),
     })
 }

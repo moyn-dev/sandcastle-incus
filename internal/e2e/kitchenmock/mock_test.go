@@ -476,6 +476,81 @@ func TestManifestFlowAndInstallationToken(t *testing.T) {
 		t.Fatalf("the membership of a person who left: HTTP %d", status)
 	}
 
+	// A Box's token: one repository, the permissions asked for, and no more than the App was granted.
+	mint := fmt.Sprintf("%s/app/installations/%d/access_tokens", srv.URL, inst)
+	status, body = call(t, "POST", mint, signJWT(key, id), map[string]any{
+		"repositories": []string{"widgets"}, "permissions": map[string]string{"contents": "read", "issues": "read"}})
+	narrowed := decode[map[string]any](t, body)
+	if status != 201 || narrowed["repository_selection"] != "selected" ||
+		narrowed["permissions"].(map[string]any)["contents"] != "read" {
+		t.Fatalf("a narrowed installation token: %d %s", status, body)
+	}
+	if status, body := call(t, "POST", mint, signJWT(key, id), map[string]any{"permissions": map[string]string{"issues": "write"}}); status != 422 {
+		t.Fatalf("a permission the App was not granted: %d %s", status, body)
+	}
+	if status, body := call(t, "POST", mint, signJWT(key, id), map[string]any{"repositories": []string{"nope"}}); status != 422 {
+		t.Fatalf("a repository the installation cannot reach: %d %s", status, body)
+	}
+	if status, body := call(t, "GET", srv.URL+"/user", narrowed["token"].(string), nil); status != 403 ||
+		!strings.Contains(string(body), "Resource not accessible by integration") {
+		t.Fatalf("an installation token asked who it is: %d %s", status, body)
+	}
+
+	// A token is in GitHub's stateless format, ghs_<app id>_<JWT>: long, with dots in it.
+	if parts := strings.Split(token, "."); len(token) < 400 || len(parts) != 3 || !strings.HasPrefix(token, fmt.Sprintf("ghs_%d_", id)) {
+		t.Fatalf("an installation token of %d characters is not in the stateless format", len(token))
+	}
+
+	// A Box's renewal: a token for one repository by its id, which names the repository in its
+	// answer, and what a person may do there, asked with a token for the metadata alone.
+	_, body = call(t, "GET", srv.URL+"/installation/repositories", token, nil)
+	widgets := int64(decode[map[string]any](t, body)["repositories"].([]any)[0].(map[string]any)["id"].(float64))
+	status, body = call(t, "POST", mint, signJWT(key, id), map[string]any{
+		"repository_ids": []int64{widgets}, "permissions": map[string]string{"metadata": "read"}})
+	asker := decode[map[string]any](t, body)
+	if status != 201 {
+		t.Fatalf("a token by repository id: %d %s", status, body)
+	}
+	named := asker["repositories"].([]any)
+	if len(named) != 1 || named[0].(map[string]any)["full_name"] != "acme/widgets" || int64(named[0].(map[string]any)["id"].(float64)) != widgets {
+		t.Fatalf("the repositories of a token by id: %s", body)
+	}
+	if status, body := call(t, "POST", mint, signJWT(key, id), map[string]any{"repository_ids": []int64{widgets + 1000}}); status != 422 {
+		t.Fatalf("a repository id the installation does not have: %d %s", status, body)
+	}
+	may := func(login string) (int, string) {
+		status, body := call(t, "GET", srv.URL+"/repos/acme/widgets/collaborators/"+login+"/permission", asker["token"].(string), nil)
+		if status != 200 {
+			return status, ""
+		}
+		return status, decode[map[string]any](t, body)["permission"].(string)
+	}
+	call(t, "POST", srv.URL+"/_mock/access", "", map[string]string{"repository": "acme/widgets", "login": "bob", "permission": "write"})
+	if _, permission := may("alice"); permission != "admin" {
+		t.Fatalf("alice's permission, asked by the installation: %q", permission)
+	}
+	if _, permission := may("bob"); permission != "write" {
+		t.Fatalf("bob's permission: %q", permission)
+	}
+	call(t, "POST", srv.URL+"/_mock/access", "", map[string]string{"repository": "acme/widgets", "login": "bob", "permission": "read"})
+	if _, permission := may("bob"); permission != "read" {
+		t.Fatalf("bob's permission after a downgrade: %q", permission)
+	}
+	call(t, "POST", srv.URL+"/_mock/access", "", map[string]string{"repository": "acme/widgets", "login": "bob", "permission": "none"})
+	if status, permission := may("bob"); status != 200 || permission != "none" {
+		t.Fatalf("bob's permission after he was removed: %d %q", status, permission)
+	}
+	if status, _ := may("nobody-has-this-login"); status != 404 {
+		t.Fatalf("the permission of a login nobody has: HTTP %d", status)
+	}
+	// The token for the metadata alone reads nothing else of the repository.
+	if status, _ := call(t, "GET", srv.URL+"/repos/acme/widgets/contents/README.md", asker["token"].(string), nil); status != 404 {
+		t.Fatalf("a token for the metadata read the contents: HTTP %d", status)
+	}
+	if status, _ := call(t, "GET", srv.URL+"/repos/acme/widgets/collaborators/alice/permission", "", nil); status == 200 {
+		t.Fatalf("a permission asked by nobody was answered")
+	}
+
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
 	if status, _ := call(t, "GET", srv.URL+"/app/installations", signJWT(other, id), nil); status != 401 {
 		t.Fatalf("a JWT from another key: HTTP %d", status)
