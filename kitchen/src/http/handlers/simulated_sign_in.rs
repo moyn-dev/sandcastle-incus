@@ -1,6 +1,7 @@
 use laravel::auth::Auth;
 use laravel::config::Section;
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use subtle::ConstantTimeEq;
 
 use crate::actions::github::{self, Repository, RepositoryAccess, SimulatedPerson};
@@ -13,6 +14,11 @@ use crate::models::User;
 /// `owner/name#number`. A fork is a pull request whose head branch is in another repository.
 /// `kitchen_setup` is the text of the `kitchen-setup.toml` every repository the person can read
 /// has.
+/// `ids` holds `owner/name=number`: the GitHub id of a repository, which otherwise follows from its
+/// name. A new name with an old id is a renamed repository; an old name with a new id is a new
+/// repository under that name.
+/// `created` holds `owner/name=time`: when GitHub says the repository was created, as an RFC 3339
+/// time such as `2026-09-01T00:00:00Z`. Without it the repository is older than every secret.
 /// `closed` and `merged` say where an issue or pull request stands; the rest are open.
 /// `read` is read-only: the person may push only to what `write` or `admin` names. The highest of
 /// the three counts for a repository.
@@ -32,6 +38,8 @@ pub struct SimulatedSignIn {
     kitchen_setup: Option<String>,
     closed: Option<String>,
     merged: Option<String>,
+    ids: Option<String>,
+    created: Option<String>,
     /// A CLI sign-in to approve as this person once they are signed in.
     cli_code: Option<String>,
 }
@@ -104,6 +112,26 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
             };
             numbers.insert(numbered);
         }
+    }
+
+    for item in items(&input.ids) {
+        let parsed = item
+            .split_once('=')
+            .and_then(|(name, id)| Some((name.parse::<Repository>().ok()?, id.parse::<u64>().ok()?)));
+        let Some((repository, id)) = parsed else {
+            return Err(format!("{item:?} is not of the form owner/name=number."));
+        };
+        person.repository_ids.insert(repository, id);
+    }
+
+    for item in items(&input.created) {
+        let parsed = item
+            .split_once('=')
+            .and_then(|(name, at)| Some((name.parse::<Repository>().ok()?, at.parse::<Timestamp>().ok()?)));
+        let Some((repository, created_at)) = parsed else {
+            return Err(format!("{item:?} is not of the form owner/name=time."));
+        };
+        person.repository_created.insert(repository, created_at);
     }
 
     person.pulls.extend(person.forks.iter().cloned());
