@@ -14,6 +14,7 @@ use std::str::FromStr;
 
 use laravel::auth::social::{self, Token};
 use laravel::http::client::{self, PendingRequest, Response};
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub use self::refresh::{RefreshRefused, Renewed, refresh, refresh_url};
@@ -124,6 +125,7 @@ impl fmt::Display for Repository {
 pub struct ResolvedRepository {
     id: u64,
     repository: Repository,
+    created_at: Timestamp,
 }
 
 impl ResolvedRepository {
@@ -133,6 +135,11 @@ impl ResolvedRepository {
 
     pub fn repository(&self) -> &Repository {
         &self.repository
+    }
+
+    /// When GitHub says the repository was created. Nothing from before then is its own.
+    pub fn created_at(&self) -> Timestamp {
+        self.created_at
     }
 }
 
@@ -256,6 +263,7 @@ pub async fn resolve(
     struct Repo {
         id: u64,
         full_name: String,
+        created_at: Timestamp,
         permissions: Option<Permissions>,
     }
 
@@ -267,6 +275,7 @@ pub async fn resolve(
     let resolved = ResolvedRepository {
         id: repo.id,
         repository: repo.full_name.parse()?,
+        created_at: repo.created_at,
     };
 
     Ok(Some((resolved, Permissions::access(repo.permissions))))
@@ -439,7 +448,7 @@ pub fn api_url() -> String {
 /// Where the answers come from: GitHub's API, or the simulated person in the token.
 enum Source {
     Live(String),
-    Simulated(SimulatedPerson),
+    Simulated(Box<SimulatedPerson>),
 }
 
 impl Source {
@@ -449,7 +458,7 @@ impl Source {
         }
 
         SimulatedPerson::from_token(token)
-            .map(Self::Simulated)
+            .map(|person| Self::Simulated(Box::new(person)))
             .ok_or_else(|| laravel::Error::msg("simulated GitHub was asked with a token it did not issue"))
     }
 }

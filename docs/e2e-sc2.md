@@ -3550,7 +3550,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 19 | launch a Box for an issue | #258 | `web-edge`, `launch-a` to `launch-g`; against the mock GitHub `mock-up`, `mock-deploy`, `mock-signin`, `mock-launch`, `mock-box`, `mock-push`, `mock-renew`, `mock-access`, `mock-codex` | no, except `launch-g` (19g, 19h: a real GitHub App and a browser) |
 | 20 | the Box list, jobs and launch log | #261 | `pages-a`, `pages-b`, `pages-f`, `pages-h`, `mock-pair` | no |
 | 21 | pull request and repository targets, pasted links | #259 | `targets-a`, `targets-c`, `targets-f`, `mock-pull`, `mock-repo` | no |
-| 22 | repository secrets | #264, #325 | `secrets-1`, `secrets-3`, `secrets-4`, `secrets-6`, `secrets-8`, `secrets-7` | no |
+| 22 | repository secrets | #264, #325 | `secrets-1`, `secrets-3`, `secrets-4`, `secrets-6`, `secrets-8`, `secrets-9`, `secrets-7` | no |
 | 23 | a terminal in the browser | #262, #296 | `terminal-a` to `terminal-h` | no |
 | 24 | read a Box's agent sessions live | #263 | `sessions-a`, `sessions-b`, `sessions-e`, `sessions-f` | no |
 | 25 | delete a Box and keep its archive | #265 | `delete-b`, `delete-c`, `delete-d`, `delete-e`, `delete-h`, `delete-j`, `delete-i` | no |
@@ -3732,7 +3732,9 @@ launch_at() { curl -sS -b jar -c jar -o /dev/null -w '%{http_code} %{redirect_ur
 Run after Phase 19, on the same simulated-GitHub Kitchen, with the same `K`,
 `ORG` and `P`. Simulated GitHub gives every repository a person can read the
 `kitchen-setup.toml` passed as `kitchen_setup` at sign-in, and an id that
-follows from its name unless `ids` (`owner/name=number`) names another. Feature coverage
+follows from its name unless `ids` (`owner/name=number`) names another. A simulated
+repository was created on 2008-01-01 unless `created` (`owner/name=time`) says
+otherwise. Feature coverage
 without an install: `mise run kitchen:test` (`tests/repository_secrets.rs`, and
 `tests/kitchen_setup.rs`, which runs the Kitchen's reader and
 `images/box/kitchen.py` over the same files).
@@ -3759,6 +3761,7 @@ as admin admin; as reader read; as stranger ""
 | **22e** the value reaches a writer's Box and no log | `as reader write`, then `post reader $K/$ORG/kitchen/issues/7`, which launches the Box of 22d2 again. The job's phase 3 `secrets` has `"outcome":"done"`; its log has `secret API_KEY: set` and `secret MIRROR_TOKEN: optional, and it has no value, so the Box goes without it`; `page reader $K/jobs/<id>` does not contain `$V`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^API_KEY=" ~/.kitchen-setup/env; grep -c "^MIRROR_TOKEN=" ~/.kitchen-setup/env'` prints `1` then `0`. (Under simulated GitHub the job then fails in phase 4 at `github`, as in Phase 19.) |
 | **22f** reserved names | `as admin admin $'[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n'`: `page admin $K/$ORG/kitchen/secrets` has `"state":"invalid"` and `GH_TOKEN is the Kitchen's own`; `post admin $K/$ORG/kitchen/issues/7` makes a job that fails with the same words, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. The same for `$'[setup]\nrun = "x"\n'`, whose failure says `[setup] run is gone` |
 | **22g2** a secret belongs to the repository's id, not its name (#325) | `numbered() { curl -sS -c jar-admin -o /dev/null -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login=e2e-admin -d "admin=$ORG/$1" -d "ids=$ORG/$1=$2" -d issues="$ORG/$1#7" --data-urlencode kitchen_setup="$ASKS" "$K/auth/simulate"; }`. Runs while `API_KEY` has the value of 22d. **A new repository under the name:** `numbered kitchen 4101`, then `page admin $K/$ORG/kitchen/secrets` shows `"value":null` for `API_KEY` and `"others":[]`; `post admin $K/$ORG/kitchen/issues/7` makes a job that ends `"state":"failed"` with a `"failure"` that names `API_KEY`, and `sc ls --json $P` lists no `e2e-admin-kitchen-7`. **A rename:** `post admin $K/$ORG/kitchen/secrets -d name=API_KEY --data-urlencode value="$V2"` with a second value `V2`, then `numbered galley 4101`: `page admin $K/$ORG/galley/secrets` has `"label":"$ORG/galley"`, shows `"set_by":"e2e-admin"` for `API_KEY` and does not contain `$V2`; in the Kitchen's database `select repo from repository_secrets where repository_id = 4101` prints `galley`. `post admin $K/$ORG/galley/secrets/API_KEY -d _method=DELETE` redirects to `$K/$ORG/galley/secrets`. **The first repository is untouched:** `as admin admin`, then `page admin $K/$ORG/kitchen/secrets` still shows `"set_by":"e2e-admin"` for `API_KEY` |
+| **22g3** an operator's commands for leftovers (#325) | On `KM`, as the service user with the unit's environment: `kitchen secrets:leftovers` exits 0 and names no secret, and `kitchen secrets:remove-leftovers $ORG/kitchen` prints `Removed 0 leftover secrets under $ORG/kitchen.`. Then `page admin $K/$ORG/kitchen/secrets` still shows `"set_by":"e2e-admin"` for `API_KEY`: a value that has an id is no leftover. Not covered here, because the e2e cannot write a row from before the id: a row whose value is older than the repository of its name is not adopted, and a Launch that GitHub does not answer stops when its file requires a secret. `tests/repository_secrets.rs` and `tests/database.rs` cover both |
 | **22g** remove | `as admin admin`, then `post admin $K/$ORG/kitchen/secrets/API_KEY -d _method=DELETE` redirects to the page, which shows `"value":null` for `API_KEY` |
 | **22h** cleanup | `sc delete $P/e2e-reader-kitchen-7 --yes`; `rm -f jar-admin jar-reader jar-stranger` |
 

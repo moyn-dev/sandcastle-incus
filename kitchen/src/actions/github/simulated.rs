@@ -50,6 +50,9 @@ pub struct SimulatedPerson {
     /// two names one id are a rename; one name with two ids is a new repository under an old name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub repository_ids: BTreeMap<Repository, u64>,
+    /// When a repository was created, for one that is not as old as [`CREATED_LONG_AGO`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub repository_created: BTreeMap<Repository, Timestamp>,
     #[serde(default)]
     pub issues: BTreeSet<(Repository, u64)>,
     /// Numbers that are pull requests. GitHub's issues API lists them as issues too.
@@ -68,6 +71,10 @@ pub struct SimulatedPerson {
     #[serde(default)]
     pub merged: BTreeSet<(Repository, u64)>,
 }
+
+/// When simulated GitHub says a repository was created, unless a sign-in says otherwise: before
+/// the Kitchen stored any secret, so the repository is older than every value.
+pub const CREATED_LONG_AGO: &str = "2008-01-01T00:00:00Z";
 
 impl SimulatedPerson {
     /// The same ID the Auth App's simulated GitHub gives the login, so one simulated person is
@@ -128,10 +135,17 @@ impl SimulatedPerson {
             u64::from_be_bytes(first) >> 1
         });
 
+        let created_at = self
+            .repository_created
+            .get(repository)
+            .copied()
+            .unwrap_or_else(|| CREATED_LONG_AGO.parse().expect("a timestamp"));
+
         Some((
             ResolvedRepository {
                 id,
                 repository: repository.clone(),
+                created_at,
             },
             access,
         ))

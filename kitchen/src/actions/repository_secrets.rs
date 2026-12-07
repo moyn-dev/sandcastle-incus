@@ -219,33 +219,82 @@ fn key(repository: &Repository) -> (String, String) {
 /// takes a [`ResolvedRepository`] starts here, so afterwards the id alone finds the rows.
 ///
 /// A row from before the Kitchen stored the id has none. The repository that has the row's name
-/// now takes it, and then the row is that repository's for good: the statement that gives it an
-/// id takes only rows without one, so of two requests, or two repositories, one gets the row and
-/// the other finds nothing to take. A second run changes nothing.
+/// now takes it when it existed when the value was set, and then the row is that repository's for
+/// good: the statement that gives it an id takes only rows without one, so of two requests, or two
+/// repositories, one gets the row and the other finds nothing to take. A second run changes
+/// nothing.
+///
+/// A repository that GitHub says was created after the value was set took the name from an
+/// earlier repository, and gets nothing of it. The row keeps no id and notes that repository's, so
+/// an operator finds it ([`leftovers`]). The earlier repository still takes it when the name is
+/// its own again.
 ///
 /// A row without an id whose secret the repository already holds by id is older than that one,
 /// which was set after this change. It goes, and does not wait under the name for the next
 /// repository that gets it.
 ///
 /// Last, the names on the repository's rows follow a rename.
+///
+/// It reads first and writes only when a row has to change, so a request for a repository whose
+/// rows are in order takes no write lock.
 async fn claim(repository: &ResolvedRepository) -> laravel::Result<()> {
     let id = repository.id();
     let (owner, repo) = key(repository.repository());
+    let (owner, repo) = (owner.as_str(), repo.as_str());
+
+    let waiting = RepositorySecret::query()
+        .filter(
+            RepositorySecret::repository_id.is_null()
+                & RepositorySecret::owner.eq(owner)
+                & RepositorySecret::repo.eq(repo),
+        )
+        .get()
+        .await?;
+    let (own, earlier): (Vec<_>, Vec<_>) = waiting
+        .into_iter()
+        .partition(|row| repository.created_at() <= row.set_at);
+    let unnoted: Vec<u64> = earlier
+        .into_iter()
+        .filter(|row| row.newer_repository_id.is_none())
+        .map(|row| row.id)
+        .collect();
+    let renamed = RepositorySecret::query()
+        .filter(
+            RepositorySecret::repository_id.eq(id)
+                & (RepositorySecret::owner.ne(owner) | RepositorySecret::repo.ne(repo)),
+        )
+        .first()
+        .await?
+        .is_some();
+    if own.is_empty() && unnoted.is_empty() && !renamed {
+        return Ok(());
+    }
 
     db::transaction(async |_tx| {
-        db::query!(
-            "DELETE FROM repository_secrets WHERE repository_id IS NULL AND owner = {owner} AND repo = {repo} \
-             AND EXISTS (SELECT 1 FROM repository_secrets AS held \
-             WHERE held.repository_id = {id} AND held.name = repository_secrets.name)"
-        )
-        .delete()
-        .await?;
-        db::query!(
-            "UPDATE repository_secrets SET repository_id = {id} \
-             WHERE repository_id IS NULL AND owner = {owner} AND repo = {repo}"
-        )
-        .update()
-        .await?;
+        for row in &own {
+            let (row_id, name) = (row.id, row.name.as_str());
+            db::query!(
+                "DELETE FROM repository_secrets WHERE id = {row_id} AND repository_id IS NULL \
+                 AND EXISTS (SELECT 1 FROM repository_secrets AS held \
+                 WHERE held.repository_id = {id} AND held.name = {name})"
+            )
+            .delete()
+            .await?;
+            db::query!(
+                "UPDATE repository_secrets SET repository_id = {id}, newer_repository_id = NULL \
+                 WHERE id = {row_id} AND repository_id IS NULL"
+            )
+            .update()
+            .await?;
+        }
+        for row_id in &unnoted {
+            db::query!(
+                "UPDATE repository_secrets SET newer_repository_id = {id} \
+                 WHERE id = {row_id} AND repository_id IS NULL AND newer_repository_id IS NULL"
+            )
+            .update()
+            .await?;
+        }
         db::query!(
             "UPDATE repository_secrets SET owner = {owner}, repo = {repo} \
              WHERE repository_id = {id} AND (owner <> {owner} OR repo <> {repo})"
@@ -256,6 +305,35 @@ async fn claim(repository: &ResolvedRepository) -> laravel::Result<()> {
         Ok(())
     })
     .await
+}
+
+/// The rows no repository got: each has no id, and the repository that has its name now was
+/// created after its value was set. No page shows them. An operator lists them with
+/// `kitchen secrets:leftovers`.
+pub async fn leftovers() -> laravel::Result<Vec<RepositorySecret>> {
+    RepositorySecret::query()
+        .filter(RepositorySecret::repository_id.is_null() & RepositorySecret::newer_repository_id.is_not_null())
+        .order_by(RepositorySecret::owner.asc())
+        .order_by(RepositorySecret::repo.asc())
+        .order_by(RepositorySecret::name.asc())
+        .get()
+        .await
+}
+
+/// Removes the leftovers under a name, and says how many there were. A row that still waits for
+/// its repository's first request is no leftover and stays.
+pub async fn remove_leftovers(repository: &Repository) -> laravel::Result<u64> {
+    let (owner, repo) = key(repository);
+
+    RepositorySecret::query()
+        .filter(
+            RepositorySecret::repository_id.is_null()
+                & RepositorySecret::newer_repository_id.is_not_null()
+                & RepositorySecret::owner.eq(owner)
+                & RepositorySecret::repo.eq(repo),
+        )
+        .delete()
+        .await
 }
 
 /// The repository's secrets that have a value, by name.
@@ -304,6 +382,7 @@ pub async fn set(repository: &ResolvedRepository, name: &SecretName, value: &str
         None => {
             create!(RepositorySecret {
                 repository_id: Some(repository.id()),
+                newer_repository_id: None::<u64>,
                 owner: owner,
                 repo: repo,
                 name: name.as_str(),
@@ -380,7 +459,8 @@ impl ForLaunch {
 /// to the repository (#296): a Launch takes read access only, and a Box's launcher has a shell on
 /// it. GitHub is asked now which repository the name means and what the launcher may do with it,
 /// and only when the Launch asks for a secret. Without GitHub's answer the Kitchen does not know
-/// whose values these would be, so the Box gets none.
+/// whose values these would be, so the Box gets none, and the Launch stops when one is required
+/// (`launch::run`).
 pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAsk]) -> laravel::Result<ForLaunch> {
     if asks.is_empty() {
         return Ok(ForLaunch {

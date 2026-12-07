@@ -165,6 +165,20 @@ as_numbered() {
   browser "signin jar-admin e2e-admin -d admin=$GITHUB_ORG/$1 -d ids=$GITHUB_ORG/$1=$2 -d issues=$GITHUB_ORG/$1#7 --data-urlencode kitchen_setup=$(printf '%q' "$SECRET_ASKS")"
 }
 
+# A value from before the id that is older than the repository of its name is on no page (#325). An operator
+# lists and removes such rows on the Kitchen's Machine. The e2e cannot write a row from before the id, so it reads
+# the commands on an install that has none; the Kitchen's suite has the rest.
+secrets_leftovers() {
+  rc_of kitchen_command secrets:leftovers
+  same "$rc" 0 "kitchen secrets:leftovers"
+  hasnt "$out" API_KEY "the leftovers"
+  rc_of kitchen_command "secrets:remove-leftovers $GITHUB_ORG/kitchen"
+  has "$out" "Removed 0 leftover secrets under $GITHUB_ORG/kitchen." "kitchen secrets:remove-leftovers"
+  as admin admin >/dev/null
+  rc_of browser "page jar-admin /$GITHUB_ORG/kitchen/secrets | jq -r '.props.asked[] | select(.name == \"API_KEY\") | .value.set_by'"
+  same "$out" e2e-admin "API_KEY, which has an id and is no leftover"
+}
+
 # A secret belongs to GitHub's repository id, not to the repository's name (#325). Runs while API_KEY has the
 # value secrets-4 set for the repository the name `kitchen` gives.
 secrets_rename() {
@@ -348,6 +362,7 @@ step secrets-5 "a launcher with read access gets a Box without the repository's 
 step secrets-4 "a value reaches a writer's Box, and no page, log or journal" secrets_set
 step secrets-6 "reserved names and [setup] run are refused" secrets_reserved
 step secrets-8 "a new repository under the name gets no secret; a renamed one keeps its own" secrets_rename
+step secrets-9 "an operator's commands find no leftover on an install without rows from before the id" secrets_leftovers
 step secrets-7 "removing a value" secrets_remove
 step terminal-a "the terminal page; 404 for a stranger, sign-in for nobody" terminal_page
 step terminal-b "a shell on the Box over the WebSocket, with resize" terminal_shell

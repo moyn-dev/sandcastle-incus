@@ -10,6 +10,10 @@ pub struct RepositorySecret {
     pub id: u64,
     /// `None` on a row from before the Kitchen stored the id, until its repository claims it.
     pub repository_id: Option<u64>,
+    /// On a row without an id that a repository of its name did not get, because GitHub says that
+    /// repository was created after the value was set: that repository's id. The row is a leftover
+    /// of an earlier repository of the name. `None` on every other row.
+    pub newer_repository_id: Option<u64>,
     pub owner: String,
     pub repo: String,
     pub name: String,
