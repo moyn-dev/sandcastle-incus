@@ -633,6 +633,63 @@ async fn an_older_repository_renamed_into_a_vacated_name_gets_no_row_from_before
     Ok(())
 }
 
+/// #338, the reviewer's probe: repository A set a value on 2026-06-01 under moyn-dev/kitchen and
+/// left the name, and the older repository B, id 99 and created in 2019, has the name when the
+/// Kitchen is updated. GitHub's answer for the name is B, and B existed when the value was set,
+/// so nothing GitHub says tells B from A. Asking GitHub gives the row no id, and B's Launch gets
+/// nothing.
+#[laravel::test(app = live_app)]
+async fn asking_github_gives_an_older_repository_that_has_the_name_now_no_row(app: Application) -> laravel::Result<()> {
+    const B: u64 = 99;
+    installed(granted()).await?;
+    row_from("kitchen", "GIT_MOYN_TOKEN", VALUE, "2026-06-01T10:00:00Z").await?;
+    let before = every_row().await?;
+    let b = json!({
+        "id": B,
+        "full_name": "moyn-dev/kitchen",
+        "created_at": "2019-01-01T00:00:00Z",
+        "permissions": { "pull": true, "push": true },
+    });
+    let _http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", b)
+        .with(MINT_PATH, |request: &client::Request| {
+            let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            if body.get("repository_ids").is_some() {
+                minted_as(BOX_TOKEN, box_write(), B, "moyn-dev/kitchen")
+            } else {
+                the_apps_token()
+            }
+        })
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
+            client::response().body(fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml")),
+        )
+        .prevent_stray_requests();
+    let processes = process::fake().prevent_stray_processes();
+
+    app.command("secrets:backfill").await.assert_successful();
+
+    assert_eq!(every_row().await?, before, "asking GitHub must give the row to nobody");
+    assert!(
+        app::actions::repository_secrets::stored(&kitchen_numbered(B))
+            .await?
+            .is_empty()
+    );
+    let job = launch(&app).await?;
+    assert_eq!(job.state, JobState::Failed);
+    assert!(
+        job.failure.as_deref().is_some_and(
+            |failure| failure.starts_with("moyn-dev/kitchen needs the secret GIT_MOYN_TOKEN, which has no value.")
+        ),
+        "{:?}",
+        job.failure
+    );
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
 /// The Kitchen's database, for comparing it before and after: every column of every secret.
 async fn every_row() -> laravel::Result<Vec<String>> {
     let rows = RepositorySecret::query()
