@@ -745,8 +745,7 @@ async fn a_grant_github_no_longer_accepts_sends_sc_to_sign_in_again(app: Applica
 
 /// The approval asks GitHub with the person's token whether they are still a member. When that
 /// token is rate limited the browser and the terminal both say so, and `sc` stops waiting.
-#[laravel::test(app = github_app)]
-async fn a_rate_limited_approval_tells_the_browser_and_the_terminal_when_to_try_again(app: Application) {
+async fn a_rate_limited_approval_says(app: &Application, limit: client::FakeResponse, sentence: &str) {
     app.travel_to("2026-12-07T14:00:20Z".parse::<laravel::time::Timestamp>().unwrap());
     let github = |membership: client::FakeHandler| {
         client::fake()
@@ -755,7 +754,6 @@ async fn a_rate_limited_approval_tells_the_browser_and_the_terminal_when_to_try_
                 json!({ "access_token": "ghu_bob", "refresh_token": "ghr_bob", "expires_in": 28800 }),
             )
             .with("api.github.com/user/memberships/orgs/moyn-dev", membership)
-            .with("api.github.com/user/emails", 404)
             .with("api.github.com/user", json!({ "id": 4242, "login": "bob" }))
             .prevent_stray_requests()
     };
@@ -768,35 +766,53 @@ async fn a_rate_limited_approval_tells_the_browser_and_the_terminal_when_to_try_
             .with_cookies_from(&redirect)
             .await
     };
-    let sentence = "GitHub's rate limit for your account is used up, so try again after 14:23 UTC, in 23 minutes.";
-    let reset: laravel::time::Timestamp = "2026-12-07T14:22:40Z".parse().unwrap();
-    let _http = github(
-        client::response()
-            .status(403)
-            .header("x-ratelimit-remaining", "0")
-            .header("x-ratelimit-reset", &reset.as_second().to_string())
-            .into(),
-    );
+    let _http = github(limit.into());
 
-    let started = begin(&app, None).await;
+    let started = begin(app, None).await;
     let secret = started["secret"].as_str().unwrap();
-    poll(&app, secret)
+    poll(app, secret)
         .await
         .assert_ok()
         .assert_json(json!({ "state": "pending" }));
-    let approval = approve(&app, &browser, started["user_code"].as_str().unwrap()).await;
+    let approval = approve(app, &browser, started["user_code"].as_str().unwrap()).await;
 
     approval.assert_status(503).assert_authenticated();
     approval
         .assert_inertia()
         .component("GitHubRateLimited")
         .equals("message", sentence);
-    poll(&app, secret)
+    poll(app, secret)
         .await
         .assert_status(424)
         .assert_exact_json(json!({ "error": sentence }));
-    poll(&app, secret).await.assert_not_found();
+    poll(app, secret).await.assert_not_found();
     app.assert_database_count("cli_tokens", 0).await;
+}
+
+#[laravel::test(app = github_app)]
+async fn a_rate_limited_approval_tells_the_browser_and_the_terminal_when_to_try_again(app: Application) {
+    let reset: laravel::time::Timestamp = "2026-12-07T14:22:40Z".parse().unwrap();
+
+    a_rate_limited_approval_says(
+        &app,
+        client::response()
+            .status(403)
+            .header("x-ratelimit-remaining", "0")
+            .header("x-ratelimit-reset", &reset.as_second().to_string()),
+        "GitHub's rate limit for your account is used up, so try again after 14:23 UTC, in 23 minutes.",
+    )
+    .await;
+}
+
+/// GitHub named no time, so the note for the poll holds none.
+#[laravel::test(app = github_app)]
+async fn a_rate_limited_approval_without_a_reset_time_tells_the_terminal_to_wait_a_few_minutes(app: Application) {
+    a_rate_limited_approval_says(
+        &app,
+        client::response().status(403).header("x-ratelimit-remaining", "0"),
+        "GitHub's rate limit for your account is used up, so try again in a few minutes.",
+    )
+    .await;
 }
 
 /// An application whose database commits, with a short busy timeout so that a test which waits
