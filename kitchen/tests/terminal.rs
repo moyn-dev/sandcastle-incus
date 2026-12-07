@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use app::actions::github;
 use app::http::handlers::terminal_socket::{self, Pace};
-use app::models::{BoxRecord, User};
+use app::models::{BoxRecord, CliToken, User};
 use futures_util::{SinkExt, StreamExt};
 use laravel::http::client::{self, HttpFake, Request as Asked};
 use laravel::model::create;
@@ -1057,6 +1057,133 @@ async fn a_person_who_left_the_organization_loses_the_terminal_where_only_their_
             "You are no longer a member of the organization on GitHub.".to_owned()
         ))
     );
+
+    Ok(())
+}
+
+/// The door asks what the recheck asks, and a person found to have left is cut off. Without
+/// both, a reload after the close gives the launcher a new shell until the next recheck.
+#[laravel::test(app = kitchen)]
+async fn a_launcher_who_left_the_organization_gets_no_new_terminal_after_the_close(
+    app: Application,
+) -> laravel::Result<()> {
+    let signed_in = sign_in_as_bob(&app).await;
+    let bob = cookies_of(&signed_in);
+    let record = bobs_box().await?;
+    create!(CliToken {
+        user_id: record.user_id,
+        name: "sc on bob's laptop",
+        token_hash: "a-hash",
+        created_at: laravel::now(),
+    })
+    .await?;
+    let kitchen = serve(&app).await;
+    terminal_socket::set_pace(QUICK);
+    let mut socket = kitchen.open(&bob).await;
+    until(&mut socket, &mut String::new(), "ready").await;
+
+    github::set_simulated_member("bob", false).await?;
+    app.travel(6.minutes());
+    assert_eq!(ending(&mut socket).await.map(|(code, _)| code), Some(4403));
+
+    let refused = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &bob).await);
+    assert_eq!(refused, (404, "No such Box.\n".to_owned()));
+    assert_eq!(shells_started(), 1, "the reload started no second shell");
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_not_found();
+    app.assert_database_count("cli_tokens", 0).await;
+
+    Ok(())
+}
+
+/// Someone who left the organization and can still push, as an outside collaborator.
+#[laravel::test(app = live_kitchen)]
+async fn a_writer_who_left_the_organization_gets_no_new_terminal_after_the_close(
+    app: Application,
+) -> laravel::Result<()> {
+    let says = GitHubSays::carol_writes();
+    let _http = says.fake();
+    bobs_box_on_the_live_kitchen().await?;
+    let carol = cookies_of(&carol_signs_in(&app).await);
+    let kitchen = serve(&app).await;
+    terminal_socket::set_pace(QUICK);
+    let mut socket = kitchen.open(&carol).await;
+    until(&mut socket, &mut String::new(), "ready").await;
+
+    says.of_the_membership(json!({ "status": 404, "body": { "message": "Not Found" } }));
+    app.travel(6.minutes());
+    assert_eq!(ending(&mut socket).await.map(|(code, _)| code), Some(4403));
+
+    let refused = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &carol).await);
+    assert_eq!(refused, (404, "No such Box.\n".to_owned()));
+    assert_eq!(shells_started(), 1, "the reload started no second shell");
+
+    Ok(())
+}
+
+/// Every way onto a Box asks about the membership, also where no terminal was open to notice.
+#[laravel::test(app = kitchen)]
+async fn a_launcher_who_left_the_organization_is_refused_at_the_terminal_and_the_pairing(
+    app: Application,
+) -> laravel::Result<()> {
+    let bob = sign_in_as_bob(&app).await;
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+
+    github::set_simulated_member("bob", false).await?;
+    // The membership answer of the sign-in is trusted for five minutes (`actions::membership`).
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok();
+    app.travel(6.minutes());
+
+    let refused = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &cookies_of(&bob)).await);
+    assert_eq!(refused, (404, "No such Box.\n".to_owned()));
+    assert_eq!(shells_started(), 0);
+    for path in ["terminal", "pairing"] {
+        app.get(format!("/boxes/{BOX}/{path}"))
+            .with_cookies_from(&bob)
+            .await
+            .assert_not_found();
+    }
+    app.post(format!("/boxes/{BOX}/pairing"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+fn kitchen_with_sessions_in_the_database() -> Application {
+    kitchen_with(&[
+        ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+        ("SESSION_DRIVER", "database"),
+    ])
+}
+
+/// A deployed Kitchen keeps its sessions in the database, where the cut-off ends them.
+#[laravel::test(app = kitchen_with_sessions_in_the_database)]
+async fn a_person_who_left_the_organization_is_signed_out_when_the_terminal_closes(
+    app: Application,
+) -> laravel::Result<()> {
+    let signed_in = sign_in_as_bob(&app).await;
+    bobs_box().await?;
+    let kitchen = serve(&app).await;
+    terminal_socket::set_pace(QUICK);
+    let mut socket = kitchen.open(&cookies_of(&signed_in)).await;
+    until(&mut socket, &mut String::new(), "ready").await;
+
+    github::set_simulated_member("bob", false).await?;
+    app.travel(6.minutes());
+    assert_eq!(ending(&mut socket).await.map(|(code, _)| code), Some(4403));
+
+    app.get("/boxes")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/");
 
     Ok(())
 }
