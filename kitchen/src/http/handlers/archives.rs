@@ -7,6 +7,7 @@ use crate::actions::archives;
 use crate::actions::boxes::Access;
 use crate::actions::brain;
 use crate::actions::github::GitHubSource;
+use crate::actions::redact::Redactor;
 use crate::actions::transcript;
 use crate::http::handlers::launch::target_props;
 use crate::models::{Archive, User};
@@ -25,9 +26,11 @@ pub async fn show(
 /// What the archive's page shows, for this page and for `sc box archive show`: the archive, its
 /// sessions, and the brain's summary of it when there is one.
 pub async fn shown(archive: &Archive, access: Access) -> laravel::Result<Value> {
+    let known = Redactor::of_archive(archive).await?;
     let sessions: Vec<Value> = transcript::tree(archives::sessions(archive).await?)
         .into_iter()
         .map(|(session, subagent)| {
+            let session = known.session(session);
             json!({
                 "id": session.id,
                 "path": session.path,

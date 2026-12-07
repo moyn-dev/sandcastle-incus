@@ -57,7 +57,9 @@ pub fn needs_github(request: &Request) -> Option<Response> {
 
 /// A `404`, `403` or `409` the framework rendered for an `/api/cli` route, in the shape above: a
 /// finder's plain `abort`, a refusal that carries its own words (`abort_with`), and a policy's
-/// `authorize`. The framework's own shape is `{"message": …}`.
+/// `authorize`. The framework's own shape is `{"message": …}`. So is a `500` whose cause is a
+/// stored value that cannot be decrypted ([`UNDECRYPTABLE`]); any other `500` stays the
+/// framework's.
 ///
 /// `sc` prints the sentence, so it is the refusal's own words or a fixed sentence, never words
 /// written for the developer ([`own_words`]).
@@ -75,8 +77,26 @@ pub fn shaped(response: Response, failed: &laravel::Error, request: &Request) ->
         }
         (StatusCode::CONFLICT, None) => error(status, "That cannot be done now."),
         (StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::CONFLICT, Some(words)) => error(status, words),
+        (StatusCode::INTERNAL_SERVER_ERROR, _) if undecryptable(failed) => error(status, UNDECRYPTABLE),
         _ => response,
     }
+}
+
+/// What `sc` prints when the Kitchen cannot decrypt a value it stores, which is what an `APP_KEY`
+/// change without `APP_PREVIOUS_KEYS` leaves behind. A session is then not shown at all, because
+/// the Kitchen cannot redact a value it cannot read.
+pub const UNDECRYPTABLE: &str = "The Kitchen cannot decrypt a value it stores, so it shows nothing here. An operator \
+                                 must put the key the value was written with into APP_PREVIOUS_KEYS.";
+
+/// Whether a stored value that could not be decrypted is among the error's causes. An `Encrypted`
+/// column's failure reaches here inside the database's decoding error, boxed in a type of the
+/// framework's that is not public, so a cause is known by what it says and not by its type.
+fn undecryptable(failed: &laravel::Error) -> bool {
+    use laravel::crypt::DecryptError::{Failed, InvalidMac, InvalidPayload};
+
+    let says = [InvalidPayload, InvalidMac, Failed].map(|cause| cause.to_string());
+
+    failed.chain().any(|cause| says.contains(&cause.to_string()))
 }
 
 /// The error's message, when the error is a refusal and nothing else: `Error::context` puts its

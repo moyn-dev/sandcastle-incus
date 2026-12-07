@@ -84,7 +84,28 @@ sessions_stopped() {
   box "$BOX" "rm -rf $SESSION_DIR"
 }
 
+# A repository secret has any shape its admin typed. The pages replace the values the Kitchen holds (#296).
+sessions_known_value() {
+  local value
+  value="e2e-known-value-$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  as admin admin >/dev/null
+  rc_of browser "post jar-admin $secrets_path -d name=E2E_KNOWN --data-urlencode value=$value"
+  matches "$out" "^30[23] $K$secrets_path\$" "setting a value"
+  sessions_signin
+  box "$BOX" "rm -rf $SESSION_DIR"
+  plant "{\"type\":\"assistant\",\"timestamp\":\"2026-12-04T10:00:05Z\",\"message\":{\"content\":\"I used $value here\"}}"$'\n' "$SESSION.jsonl"
+  rc_of browser "page jar /boxes/$BOX/sessions/$SESSION | jq -c '[.props.chunk.entries[].text]'"
+  same "$out" '["I used [secret] here"]' "the transcript while the Kitchen holds the value"
+  hasnt "$out" "$value" "the page"
+  rc_of browser "post jar-admin $secrets_path/E2E_KNOWN -d _method=DELETE"
+  matches "$out" "^30[23] $K$secrets_path\$" "removing the value"
+  rc_of browser "page jar /boxes/$BOX/sessions/$SESSION | jq -c '[.props.chunk.entries[].text]'"
+  same "$out" "[\"I used $value here\"]" "the transcript once the Kitchen holds the value no more"
+  box "$BOX" "rm -rf $SESSION_DIR"
+}
+
 step sessions-a "the sessions of a Box, a subagent's among them; 404 for a stranger" sessions_list
 step sessions-b "a transcript; half a record shows nothing, the whole one is redacted" sessions_transcript
 step sessions-e "refused sessions reach no Box" sessions_refusals
 step sessions-f "a reader does not start a stopped Box" sessions_stopped
+step sessions-g "a value the Kitchen holds shows as [secret] though no shape rule matches it" sessions_known_value

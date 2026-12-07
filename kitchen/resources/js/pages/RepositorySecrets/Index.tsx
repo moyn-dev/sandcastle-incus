@@ -60,14 +60,14 @@ export default function Index({ repository, file, asked, others }: Props) {
         <AppLayout>
             <h1>Secrets of {repository.label}</h1>
             <p>
-                A Box of <a href={repository.github_url}>{repository.label}</a> gets these values at every Launch, in{' '}
-                <code>~/.kitchen-setup/env</code>. The Kitchen keeps them encrypted and never shows a value again. A
-                required secret without a value stops a Launch.
+                A Box of <a href={repository.github_url}>{repository.label}</a> gets these values at every Launch by a
+                person who can write to the repository, in <code>~/.kitchen-setup/env</code>. The Kitchen keeps them
+                encrypted and never shows a value again. A required secret without a value stops a Launch.
             </p>
             <p>
                 Admins of the repository set these values. They are not private to admins: a Box holds them in that
-                file. Whoever can write to the repository can open a terminal on any of its Boxes, and whoever can read
-                it can launch a Box of their own.
+                file, and whoever can write to the repository can open a terminal on any of its Boxes. A person who can
+                only read the repository can launch a Box, and that Box gets none of these values.
             </p>
             {file.state === 'none' && (
                 <p className="text-muted">
