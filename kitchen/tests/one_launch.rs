@@ -235,6 +235,24 @@ async fn a_job_is_not_lost_while_its_second_attempt_runs_however_late_that_began
     Ok(())
 }
 
+#[laravel::test(app = faked_app)]
+async fn a_job_that_was_given_up_as_lost_is_not_begun(app: Application) -> laravel::Result<()> {
+    let _processes = process::fake().prevent_stray_processes();
+    let _queue = queue::fake();
+    launch_as_bob(&app).await;
+    let lost = the_newest_job().await?;
+    app.travel(76.minutes());
+    launch_as_bob(&app).await;
+
+    // The worker holds the job as the queue delivered it, queued, and asks to begin it.
+    assert!(jobs::begin(&lost).await?.is_none());
+    let lost = Job::find_or_fail(lost.id).await?;
+    assert_eq!(lost.state, JobState::Failed);
+    assert_eq!(lost.started_at, None);
+
+    Ok(())
+}
+
 /// The issue's case. The first Launch waited in the queue and stalls in phase 3, holding its
 /// secret. Two more Launches are asked for while it is stalled: one alone sends the pending
 /// secret again, and it takes the second to end that secret. Each runs if the Kitchen starts it.

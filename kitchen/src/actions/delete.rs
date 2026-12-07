@@ -21,12 +21,12 @@ use crate::actions::brain;
 use crate::actions::cleanup::{self, activity};
 use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
-use crate::actions::jobs::{self, End, Start};
+use crate::actions::jobs::{self, Begun, End, Start};
 use crate::actions::launch::BoxName;
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::actions::stop;
 use crate::jobs::{DeleteBox, DeleteIdleBox};
-use crate::models::{Archive, BoxRecord, CleanupMode, Job, JobKind, JobState, PhaseOutcome, User, Work};
+use crate::models::{Archive, BoxRecord, CleanupMode, Job, JobKind, PhaseOutcome, User, Work};
 
 /// Where the Box writes its tar, in its login user's home.
 const BOX_TAR: &str = "~/.kitchen-archive.tar";
@@ -132,16 +132,12 @@ fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
 /// Runs one attempt of a delete and records how it ended. Returns an error only for a failure
 /// worth a second attempt.
 pub async fn run(job: Job, asked_by: AskedBy) -> laravel::Result<()> {
-    let Some(job) = Job::find(job.id).await? else {
+    let Some(begun) = jobs::begin(&job).await? else {
         return Ok(());
     };
-    if !job.state.is_unfinished() {
-        return Ok(());
-    }
-    jobs::begin(&job).await?;
 
     let mut log = JobLog::open(&job);
-    if job.state == JobState::Running {
+    if begun == Begun::Again {
         log.say("The Kitchen was interrupted during this delete. It runs again from the start; the Box stays until its archive is kept.")
             .await?;
     }

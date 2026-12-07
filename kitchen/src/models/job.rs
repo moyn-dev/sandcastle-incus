@@ -27,6 +27,8 @@ pub struct Job {
     /// Why the job failed, in a sentence for the page. Never output of a tool.
     pub failure: Option<String>,
     pub started_at: Option<Timestamp>,
+    /// When the queue worker began the job's latest attempt. `started_at` is the first one's.
+    pub attempt_started_at: Option<Timestamp>,
     pub ended_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
