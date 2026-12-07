@@ -13,8 +13,8 @@ mod webhook;
 
 pub use self::box_token::{BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused, box_token, renewed_box_token};
 pub use self::installations::{
-    AppUnavailable, InstallationToken, MembersReader, TargetStatus, accept_url, installation_token, members_reader,
-    sync, target_status,
+    AppUnavailable, InstallationToken, MembersReader, Named, RepositoryReader, TargetStatus, accept_url,
+    installation_token, members_reader, repository_reader, sync, target_status,
 };
 pub use self::manifest::{
     BOX_PERMISSIONS, BoxAccess, ConversionRefused, EVENTS, ORGANIZATION_PERMISSIONS, box_permissions, convert,

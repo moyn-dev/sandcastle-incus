@@ -166,10 +166,14 @@ as_numbered() {
   browser "signin jar-admin e2e-admin -d admin=$GITHUB_ORG/$1 -d ids=$GITHUB_ORG/$1=$2 -d issues=$GITHUB_ORG/$1#7 --data-urlencode kitchen_setup=$(printf '%q' "$SECRET_ASKS")"
 }
 
-# A value from before the id that is older than the repository of its name is on no page (#325). An operator
-# lists and removes such rows on the Kitchen's Machine. The e2e cannot write a row from before the id, so it reads
-# the commands on an install that has none; the Kitchen's suite has the rest.
+# A value from before the id gets its repository from `kitchen secrets:backfill` (#338), and one that is older than
+# the repository of its name is on no page (#325). An operator lists and removes such rows on the Kitchen's
+# Machine. The e2e cannot write a row from before the id, so it reads the commands on an install that has none;
+# the Kitchen's suite has the rest.
 secrets_leftovers() {
+  rc_of kitchen_command secrets:backfill
+  same "$rc" 0 "kitchen secrets:backfill"
+  has "$out" "No repository secret waits for its repository's id." "kitchen secrets:backfill"
   rc_of kitchen_command secrets:leftovers
   same "$rc" 0 "kitchen secrets:leftovers"
   hasnt "$out" API_KEY "the leftovers"

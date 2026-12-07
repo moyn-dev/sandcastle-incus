@@ -1,3 +1,5 @@
+mod support;
+
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use app::actions::github::{RepositoryAccess, ResolvedRepository, SimulatedPerson};
@@ -5,6 +7,7 @@ use app::actions::repository_secrets;
 use app::models::{RepositorySecret, Summary, SummaryState, User};
 use laravel::crypt;
 use laravel::db;
+use laravel::http::client;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
@@ -233,9 +236,8 @@ async fn secrets_from_before_the_repository_id_survive_the_migration(app: Applic
         ]
     );
 
-    let stored = repository_secrets::stored(&kitchen_numbered(41)).await?;
-    assert_eq!(stored.len(), 2);
-    assert!(stored.iter().all(|row| row.repository_id == Some(41)));
+    // No request gives a row an id (#338): that is `kitchen secrets:backfill`'s to do.
+    assert_eq!(repository_secrets::stored(&kitchen_numbered(41)).await?.len(), 0);
 
     // A new repository under the name holds a secret of the same name beside the first one's.
     let name = app::actions::launch::SecretName::parse("API_KEY")?;
@@ -254,105 +256,58 @@ async fn secrets_from_before_the_repository_id_survive_the_migration(app: Applic
     Ok(())
 }
 
-/// Requests for two repositories that both answer to one name arrive together, as after a rename
-/// that GitHub has told one request about and not yet the other. Every row from before goes to
-/// one of them, and all of them to the same one.
+/// #338: the backfill runs while the Kitchen serves, and may be started twice. Two runs at once,
+/// beside an admin who sets one of the secrets, end with every row with its repository, one
+/// value of each secret, and the admin's value for the one that was set.
 #[laravel::test(app = deployed_app)]
-async fn rows_without_an_id_go_to_one_repository_when_two_ask_at_once(app: Application) -> laravel::Result<()> {
+async fn two_backfills_at_once_beside_an_admin_leave_one_value_of_each_secret(app: Application) -> laravel::Result<()> {
     let _database = OwnDatabase::of_this_test().await?;
-    secrets_from_before_the_id(&app, &["A_SECRET", "B_SECRET", "C_SECRET", "D_SECRET"]).await?;
+    let admin = secrets_from_before_the_id(&app, &["A_SECRET", "B_SECRET", "C_SECRET", "D_SECRET"]).await?;
     app.command("migrate --force").await.assert_successful();
-    let (first, second) = (kitchen_numbered(41), kitchen_numbered(42));
+    support::github_app::installed(support::github_app::granted()).await?;
+    let _http = client::fake()
+        .with(
+            support::github_app::MINT_PATH,
+            client::response().status(201).json(serde_json::json!({
+                "token": support::github_app::BOX_TOKEN,
+                "expires_at": "2099-01-01T00:00:00Z",
+                "permissions": { "metadata": "read" },
+            })),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen",
+            serde_json::json!({ "id": 41, "full_name": "moyn-dev/kitchen", "created_at": "2020-01-01T00:00:00Z" }),
+        )
+        .prevent_stray_requests();
+    let kitchen = kitchen_numbered(41);
+    let name = app::actions::launch::SecretName::parse("A_SECRET")?;
 
-    let (a, b, c, d) = tokio::join!(
-        repository_secrets::stored(&first),
-        repository_secrets::stored(&second),
-        repository_secrets::stored(&first),
-        repository_secrets::stored(&second),
+    let (first, second, set) = tokio::join!(
+        repository_secrets::backfill(),
+        repository_secrets::backfill(),
+        repository_secrets::set(&kitchen, &name, "the-value-set-meanwhile", &admin),
     );
-    let counts = [a?.len(), b?.len(), c?.len(), d?.len()];
+    first?;
+    second?;
+    set?;
 
-    let owners: Vec<Option<u64>> = RepositorySecret::query()
+    let rows = RepositorySecret::query()
+        .order_by(RepositorySecret::name.asc())
         .get()
-        .await?
-        .into_iter()
-        .map(|row| row.repository_id)
+        .await?;
+    let read: Vec<_> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.repository_id, row.value.as_str()))
         .collect();
-    let winner = owners[0].expect("every row has a repository now");
-    assert_eq!(owners, [Some(winner); 4]);
-    assert!(counts == [4, 0, 4, 0] || counts == [0, 4, 0, 4], "{counts:?}");
-    let loser = if winner == 41 { &second } else { &first };
-    assert_eq!(repository_secrets::stored(loser).await?.len(), 0);
-
-    Ok(())
-}
-
-/// What GitHub answers about moyn-dev/kitchen when the repository of that name has this id and
-/// was created then.
-fn kitchen_created(id: u64, created: &str) -> ResolvedRepository {
-    let repository: app::actions::github::Repository = "moyn-dev/kitchen".parse().expect("owner/name");
-    let admin: SimulatedPerson = serde_json::from_value(serde_json::json!({
-        "login": "alice",
-        "member": true,
-        "repositories": { "moyn-dev/kitchen": "admin" },
-        "repository_ids": { "moyn-dev/kitchen": id },
-        "repository_created": { "moyn-dev/kitchen": created },
-    }))
-    .expect("a simulated person");
-
-    admin.resolve(&repository).expect("an admin sees the repository").0
-}
-
-/// #325: a repository that was created after the values were set asks first, together with the
-/// one that had the name then. The newer one gets no row, whoever commits first.
-#[laravel::test(app = deployed_app)]
-async fn rows_set_before_a_repository_was_created_stay_out_of_it_when_two_ask_at_once(
-    app: Application,
-) -> laravel::Result<()> {
-    let _database = OwnDatabase::of_this_test().await?;
-    secrets_from_before_the_id(&app, &["A_SECRET", "B_SECRET", "C_SECRET", "D_SECRET"]).await?;
-    app.command("migrate --force").await.assert_successful();
-    let earlier = kitchen_created(41, "2020-01-01T00:00:00Z");
-    let newer = kitchen_created(42, "2026-12-06T00:00:00Z");
-
-    let (a, b, c, d) = tokio::join!(
-        repository_secrets::stored(&newer),
-        repository_secrets::stored(&earlier),
-        repository_secrets::stored(&newer),
-        repository_secrets::stored(&earlier),
+    assert_eq!(
+        read,
+        [
+            ("A_SECRET", Some(41), "the-value-set-meanwhile"),
+            ("B_SECRET", Some(41), "the-value-of-B_SECRET"),
+            ("C_SECRET", Some(41), "the-value-of-C_SECRET"),
+            ("D_SECRET", Some(41), "the-value-of-D_SECRET"),
+        ]
     );
-
-    assert_eq!([a?.len(), b?.len(), c?.len(), d?.len()], [0, 4, 0, 4]);
-    let owners: Vec<Option<u64>> = RepositorySecret::query()
-        .get()
-        .await?
-        .into_iter()
-        .map(|row| row.repository_id)
-        .collect();
-    assert_eq!(owners, [Some(41); 4]);
-
-    // Alone, and again: the newer repository still takes none.
-    secrets_set_now_without_an_id().await?;
-    for _ in 0..2 {
-        assert_eq!(
-            repository_secrets::stored(&kitchen_created(43, "2099-01-01T00:00:00Z"))
-                .await?
-                .len(),
-            0
-        );
-    }
-
-    Ok(())
-}
-
-async fn secrets_set_now_without_an_id() -> laravel::Result<()> {
-    let value = crypt::encrypt_string("the-value-of-E_SECRET")?;
-    db::query!(
-        "INSERT INTO repository_secrets (owner, repo, name, value, set_by, set_at) \
-         SELECT 'moyn-dev', 'kitchen', 'E_SECRET', {value}, set_by, '2026-12-05T10:00:00Z' FROM repository_secrets LIMIT 1"
-    )
-    .statement()
-    .await?;
 
     Ok(())
 }

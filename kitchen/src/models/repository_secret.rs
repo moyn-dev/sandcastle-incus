@@ -8,12 +8,17 @@ use laravel::time::Timestamp;
 #[model(table = "repository_secrets")]
 pub struct RepositorySecret {
     pub id: u64,
-    /// `None` on a row from before the Kitchen stored the id, until its repository claims it.
+    /// `None` on a row from before the Kitchen stored the id, until `kitchen secrets:backfill`
+    /// gives it one. No request does.
     pub repository_id: Option<u64>,
     /// On a row without an id that a repository of its name did not get, because GitHub says that
     /// repository was created after the value was set: that repository's id. The row is a leftover
     /// of an earlier repository of the name. `None` on every other row.
     pub newer_repository_id: Option<u64>,
+    /// On a row without an id whose name GitHub had no repository under when the backfill asked:
+    /// when it asked. The row is a leftover of a repository that is gone. `None` on every other
+    /// row.
+    pub orphaned_at: Option<Timestamp>,
     pub owner: String,
     pub repo: String,
     pub name: String,
