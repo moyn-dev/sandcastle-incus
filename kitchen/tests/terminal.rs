@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use app::actions::github;
+use app::actions::{github, membership};
 use app::http::handlers::terminal_socket::{self, Pace};
 use app::models::{BoxRecord, CliToken, User};
 use futures_util::{SinkExt, StreamExt};
+use laravel::auth::social::Token;
 use laravel::http::client::{self, HttpFake, Request as Asked};
 use laravel::model::create;
 use laravel::testing::TestResponse;
@@ -1184,6 +1185,59 @@ async fn a_person_who_left_the_organization_is_signed_out_when_the_terminal_clos
         .with_cookies_from(&signed_in)
         .await
         .assert_redirect_to("/");
+
+    Ok(())
+}
+
+/// The door itself cuts a person off who left, where no terminal was open to notice.
+#[laravel::test(app = kitchen_with_sessions_in_the_database)]
+async fn a_person_who_left_the_organization_is_signed_out_at_the_door(app: Application) -> laravel::Result<()> {
+    let bob = sign_in_as_bob(&app).await;
+    bobs_box().await?;
+
+    github::set_simulated_member("bob", false).await?;
+    app.travel(6.minutes());
+    app.get(format!("/boxes/{BOX}/pairing"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_not_found();
+
+    app.get("/boxes").with_cookies_from(&bob).await.assert_redirect_to("/");
+
+    Ok(())
+}
+
+/// A token past its expiry, which `newest_token` hands back only when nothing newer is kept.
+fn an_expired_token() -> Token {
+    Token {
+        access: "ghu_old".to_owned(),
+        refresh: None,
+        expires_at: Some(laravel::time::Timestamp::from(laravel::now()) - 1.minute()),
+        scopes: Vec::new(),
+    }
+}
+
+#[laravel::test(app = kitchen)]
+async fn the_copy_of_a_persons_token_in_memory_goes_when_they_sign_out_or_are_cut_off(
+    app: Application,
+) -> laravel::Result<()> {
+    // A login of this test alone: the copies are the process's, and other tests sign bob in.
+    let signed_in = sign_in(&app, "nora", "moyn-dev/kitchen").await;
+    let nora = User::first_where(User::login.eq("nora"))
+        .await?
+        .expect("nora signed in");
+    assert!(github::newest_token(&nora, &an_expired_token()).is_ok());
+
+    app.post("/sign-out")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/");
+    assert!(github::newest_token(&nora, &an_expired_token()).is_err());
+
+    sign_in(&app, "nora", "moyn-dev/kitchen").await;
+    assert!(github::newest_token(&nora, &an_expired_token()).is_ok());
+    membership::cut_off(&nora).await?;
+    assert!(github::newest_token(&nora, &an_expired_token()).is_err());
 
     Ok(())
 }

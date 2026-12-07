@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::actions::boxes;
 use crate::actions::github::{self, Repository};
 use crate::actions::launch::{BoxName, LaunchTarget};
+use crate::actions::reach::{self, TokenFrom};
 use crate::models::User;
 
 /// The Kitchen's record of a Box: the Machine it launched for one Launch Target. The type is not
@@ -104,11 +105,13 @@ impl BoxPolicy {
         Ok(allow_or_no_box(Self::access(user, record, token).await?.can_see()))
     }
 
-    /// Reaching a Box, which is a shell on it: its launcher always, anyone else with write
-    /// access to its repository, asked now. To a person who only sees the Box, this way into it
-    /// looks like no Box.
+    /// Reaching a Box, which is a shell on it: an active member of the organization who is its
+    /// launcher or can write to its repository, asked now. The rule is `actions::reach::lost`,
+    /// which an open terminal asks again. To anyone else this way into the Box looks like no Box.
     pub async fn reach(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<Access> {
-        Ok(allow_or_no_box(Self::access(user, record, token).await?.can_reach()))
+        let lost = reach::lost(user, record, TokenFrom::AtHand(token)).await?;
+
+        Ok(allow_or_no_box(lost.is_none()))
     }
 }
 

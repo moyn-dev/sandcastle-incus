@@ -8999,7 +8999,19 @@ The terminal socket asked `BoxPolicy::reach` once, at the upgrade. It now asks a
 
 **Membership uses `actions::membership::of` unchanged, so it has that module's bound.** A yes about membership is trusted for five minutes (#314). A person who left the organization therefore loses the terminal within six minutes, not one. Asking GitHub on every recheck would need a second way into the membership module that skips its bound and its retry pause. Lost write access is asked on every recheck and ends the terminal within a minute. A Kitchen with no App that reads members asks with the person's token, as sign-in does, and notes a yes with `membership::confirmed`.
 
-**A person found to be no member loses the terminal and nothing else.** `membership::standing` cuts such a person off (CLI tokens, sessions). The recheck does not call `cut_off`: the next request of `sc` or the next sign-in does.
+**A person found to be no member is cut off.** The first version closed the terminal and nothing else. A review found the hole: the door asked no membership question, so a reload after the `4403` close gave the launcher, or a writer who left the organization and kept push as an outside collaborator, a new shell for 60 seconds, again and again. Now `reach::lost` calls `membership::cut_off`, as `membership::standing` does for `sc`: the sessions, the CLI tokens and the token copy in memory go.
+
+**The door asks what the recheck asks.** `BoxPolicy::reach` (terminal page and socket) and `reach::find_box` (pairing page and its button) run `reach::lost`, the function the recheck runs. The alternative was to leave the door as it was and rely on the cut-off alone. That was rejected: the cut-off only happens where something asked, so a person who left and had no terminal open would still get one, and a pairing link. The cost is within the membership module's bound: `membership::of` trusts a yes for five minutes, and sign-in writes one, so the door asks GitHub about a person at most once in five minutes. One consequence was accepted: when GitHub cannot be asked about the membership and the last yes is older than five minutes, the door answers `503`, for the launcher too, who needed no GitHub before. An open terminal has the five minutes of tolerance, and a new one has the five minutes of the last yes.
+
+**`sc box pair` keeps `Viewer::find_reachable_box`.** Every `/api/cli` request passes the `CliTokens` guard, which asks `membership::standing` and serves a person for 24 hours while GitHub cannot be asked (#314). Running `reach::lost` there would turn that ceiling into a refusal for this one command.
+
+**Not closed here: the other pages of a launcher who left.** A browser session asks about the membership only at sign-in, and a launcher's own pages need no GitHub token, so no new sign-in comes. Until a terminal or pairing door, or a request of `sc`, finds that they left, such a person still sees their Box list and can stop and delete their own Boxes. Closing that needs the membership question in the session guard, as the `CliTokens` guard has it, which is a change to every page and not part of #324.
+
+**The token of the rule is a `TokenFrom`.** The three callers get the person's token in three ways: from the session when needed, from the request that read it already, and from the newest sign-in. An async closure was tried first and failed to compile in the framework's `Send` handlers, so the three ways are an enum.
+
+**The token copies in memory are removed.** Sign-out and `cut_off` drop the person's copy, and each sign-in drops every copy that expired. Before, the map kept one entry per person for the life of the process. A terminal that is open when its person signs out asks with the token it was opened with from then on.
+
+**Later, with #331.** Once pull request #331 lands, the recheck should ask about repository access with the App's installation token (`/repos/{o}/{r}/collaborators/{login}/permission`), which removes the eight-hour limit for writers and the token copies in memory.
 
 **The rule is not copied.** `actions::reach` calls `boxes::decide` with `Access::can_reach()`, as `BoxPolicy::reach` does. It does not go through `GitHubSource`: that type is matched in `actions::sessions` for the 60-second view cache, where a third variant would mean nothing.
 
@@ -9009,7 +9021,7 @@ The terminal socket asked `BoxPolicy::reach` once, at the upgrade. It now asks a
 
 **Close codes `4403` and `4503`.** Both are in the range WebSocket leaves to applications. The reason is the sentence the page shows, so the Go probe and the journal read the same words.
 
-**Tests shorten the two times with `terminal_socket::set_pace`.** No environment variable or configuration reaches it, so a deployed Kitchen cannot run a weaker pace. The alternative, tokio's paused clock, does not fit tests that drive a real socket and a real child process.
+**Tests shorten the two times with `terminal_socket::set_pace`.** No environment variable or configuration reaches it, so a deployed Kitchen cannot run a weaker pace. The function exists only with the crate's `testing` feature. The crate had no mechanism for test hooks yet, and `cfg(test)` does not reach the library from `tests/`, so the package has a dev-dependency on itself with that feature: `cargo test` and `cargo clippy --all-targets` build with it, `cargo build --release` without. It costs one line in `Cargo.lock`. The alternative, tokio's paused clock, does not fit tests that drive a real socket and a real child process.
 
 **Tests change GitHub's answer in two ways.** `live_kitchen()` runs without simulated GitHub and with `client::fake()` as GitHub, which is how write access is taken away, an error is given and a token is rejected. Simulated GitHub answers from the token, so there the person signs in again with other access. The e2e step `23i` uses the second way.
 

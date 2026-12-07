@@ -21,7 +21,7 @@ pub use self::simulated::{SimulatedPerson, left as simulated_left, set_member as
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;
 pub use self::targets::{PullRequest, default_branch, pull_request};
-pub use self::token::{GitHubTokenNeeded, forget_token, newest_token, remember_token, token};
+pub use self::token::{GitHubTokenNeeded, forget_newest_token, forget_token, newest_token, remember_token, token};
 use crate::config::github::GitHub;
 
 /// A person as GitHub knows them.

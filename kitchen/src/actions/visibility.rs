@@ -74,8 +74,9 @@ impl<'a> Viewer<'a> {
         self.find_box_where(machine, Access::can_see).await
     }
 
-    /// The record of a Box the person reaches. To a person who only sees the Box, a way into it
-    /// is no Box: a `404`.
+    /// The record of a Box the person reaches, for `sc`: the `CliTokens` guard asked about the
+    /// membership already. A page in the browser asks `actions::reach::find_box`. To a person who
+    /// only sees the Box, a way into it is no Box: a `404`.
     pub async fn find_reachable_box(&mut self, machine: &str) -> laravel::Result<BoxRecord> {
         self.find_box_where(machine, Access::can_reach).await
     }

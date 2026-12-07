@@ -29,7 +29,9 @@ pub struct GitHubTokenNeeded;
 
 /// The access token of each person's newest sign-in, by GitHub ID, in this process's memory and
 /// nowhere else. It is for work that outlives its request and has no session to read: an open
-/// terminal ([`newest_token`]). It holds no refresh token, so it renews nothing.
+/// terminal ([`newest_token`]). It holds no refresh token, so it renews nothing. A person's copy
+/// goes when they sign out or are cut off ([`forget_newest_token`]), and an expired one when
+/// anyone signs in.
 static NEWEST: LazyLock<Mutex<HashMap<u64, Token>>> = LazyLock::new(Mutex::default);
 
 /// Keeps the person's token in their session, encrypted with `APP_KEY`, for at most an hour and
@@ -39,12 +41,15 @@ pub fn remember_token(session: &Session, user: &User, token: Token) -> laravel::
         refresh: None,
         ..token.clone()
     };
-    NEWEST
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(user.github_id, access_only);
+    let now = Timestamp::from(laravel::now());
+    keep(
+        &mut NEWEST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+        user.github_id,
+        access_only,
+        now,
+    );
 
-    let mut until = Timestamp::from(laravel::now()) + 1.hour();
+    let mut until = now + 1.hour();
     if let Some(expires_at) = token.expires_at {
         until = until.min(expires_at - 1.minute());
     }
@@ -61,6 +66,26 @@ pub fn remember_token(session: &Session, user: &User, token: Token) -> laravel::
 
 pub fn forget_token(session: &Session) {
     session.forget(SESSION_KEY);
+}
+
+/// Drops the copy of the person's token that work without a session asks with. A terminal of
+/// theirs that is still open asks with the token it was opened with from then on.
+pub fn forget_newest_token(user: &User) {
+    NEWEST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&user.github_id);
+}
+
+/// Puts a person's token among the newest ones, and drops everyone's that expired by `now`: the
+/// people who never signed out.
+fn keep(newest: &mut HashMap<u64, Token>, github_id: u64, token: Token, now: Timestamp) {
+    newest.retain(|_, token| !expired(token, now));
+    newest.insert(github_id, token);
+}
+
+fn expired(token: &Token, now: Timestamp) -> bool {
+    token.expires_at.is_some_and(|expires_at| expires_at <= now)
 }
 
 /// The signed-in person's GitHub token. Without one that is theirs and still fresh, it fails
@@ -95,8 +120,7 @@ pub fn newest_token(user: &User, kept: &Token) -> Result<Token, GitHubTokenNeede
         Some(newest) if outlasts(&newest, kept) => newest,
         _ => kept.clone(),
     };
-    let now = Timestamp::from(laravel::now());
-    if token.expires_at.is_some_and(|expires_at| expires_at <= now) {
+    if expired(&token, Timestamp::from(laravel::now())) {
         return Err(GitHubTokenNeeded);
     }
 
@@ -109,5 +133,40 @@ fn outlasts(token: &Token, other: &Token) -> bool {
         (Some(expires_at), Some(other)) => expires_at > other,
         (None, Some(_)) => true,
         (_, None) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use laravel::auth::social::Token;
+    use laravel::time::{Timestamp, ToSpan};
+
+    use super::keep;
+
+    fn token(expires_at: Option<Timestamp>) -> Token {
+        Token {
+            access: "ghu_someone".to_owned(),
+            refresh: None,
+            expires_at,
+            scopes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_sign_in_drops_the_expired_tokens_of_everyone() {
+        let now = Timestamp::now();
+        let mut newest = HashMap::from([
+            (1, token(Some(now - 1.minute()))),
+            (2, token(Some(now + 1.hour()))),
+            (3, token(None)),
+        ]);
+
+        keep(&mut newest, 4, token(Some(now + 8.hours())), now);
+
+        let mut kept: Vec<u64> = newest.into_keys().collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [2, 3, 4]);
     }
 }

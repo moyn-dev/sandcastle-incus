@@ -3,13 +3,13 @@
 //! This is the one module that steps outside the framework (ADR-0001, decision 3): the
 //! framework has no WebSocket and no pty, so the upgrade is axum's and the pty is run here.
 //! Everything before the upgrade is the framework's: the session guard says who asks, and
-//! `BoxPolicy::reach` says whether they may. A refusal is plain HTTP and starts nothing.
-//! While the terminal is open, `actions::reach` asks the same again every [`RECHECK_AFTER`].
+//! `BoxPolicy::reach` says whether they may, with the rule of `actions::reach`. A refusal is
+//! plain HTTP and starts nothing. While the terminal is open, `actions::reach` asks the same
+//! again every [`RECHECK_AFTER`].
 //! No terminal content is logged.
 
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
@@ -57,14 +57,25 @@ impl Pace {
     };
 }
 
-static PACE: Mutex<Pace> = Mutex::new(Pace::PRODUCTION);
+#[cfg(feature = "testing")]
+static PACE: std::sync::Mutex<Pace> = std::sync::Mutex::new(Pace::PRODUCTION);
 
-/// Sets the pace of the terminals that open from now on. Only tests call it, to see a recheck
-/// without a minute of waiting: no configuration reaches it, so a deployed Kitchen always runs
-/// [`Pace::PRODUCTION`].
-#[doc(hidden)]
+/// Sets the pace of the terminals that open from now on, so a test sees a recheck without a
+/// minute of waiting. It exists only with the `testing` feature, which `tests/` turn on: a
+/// release build has no such function and always runs [`Pace::PRODUCTION`].
+#[cfg(feature = "testing")]
 pub fn set_pace(pace: Pace) {
     *PACE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = pace;
+}
+
+#[cfg(feature = "testing")]
+fn pace() -> Pace {
+    *PACE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(not(feature = "testing"))]
+fn pace() -> Pace {
+    Pace::PRODUCTION
 }
 
 /// The most one message from the browser may hold: typing, a paste, a resize.
@@ -257,7 +268,7 @@ async fn reach_ends(asker: &Asker, pace: Pace) -> Ending {
 
 async fn relay(mut socket: WebSocket, shell: &Shell, asker: &Asker, login: &str) {
     let machine = asker.record.machine.as_str();
-    let pace = *PACE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let pace = pace();
     let (pty, mut child, group) = match start(shell) {
         Ok(started) => started,
         Err(error) => {

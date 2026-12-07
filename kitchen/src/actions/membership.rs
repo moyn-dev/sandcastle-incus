@@ -170,9 +170,10 @@ pub struct CutOff {
 }
 
 /// Ends everything a person holds in the Kitchen: each CLI token with its grants, each CLI
-/// sign-in they approved that no CLI collected yet, and their browser sessions. It does not keep
-/// them out: whoever is a member signs in again.
+/// sign-in they approved that no CLI collected yet, their browser sessions, and the copy of
+/// their GitHub token in memory. It does not keep them out: whoever is a member signs in again.
 pub async fn cut_off(user: &User) -> laravel::Result<CutOff> {
+    github::forget_newest_token(user);
     // The sign-ins go first: one left behind would mint a token after the tokens are gone. A
     // poll that claimed its sign-in a moment ago can still mint one.
     for sign_in in CliSignIn::query().filter(CliSignIn::user_id.eq(user.id)).get().await? {

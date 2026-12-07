@@ -50,7 +50,7 @@ function whyEnded(event: CloseEvent, wasOpen: boolean): string {
         return `The Kitchen closed this terminal. ${event.reason || 'You no longer reach this Box.'}`;
     }
     if (event.code === GITHUB_UNKNOWN) {
-        return `The Kitchen closed this terminal. ${event.reason || 'GitHub could not confirm that you still reach this Box.'} Reload the page to sign in with GitHub again and get a new shell.`;
+        return `The Kitchen closed this terminal. ${event.reason || 'GitHub could not confirm that you still reach this Box.'} Reload the page for a new shell. The reload signs you in with GitHub again if your sign-in has run out. If GitHub is not answering, try again in a few minutes.`;
     }
 
     return 'The connection to the Box ended. Reload the page for a new shell.';
