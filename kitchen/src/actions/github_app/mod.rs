@@ -11,7 +11,8 @@ mod status;
 mod webhook;
 
 pub use self::installations::{
-    AppUnavailable, InstallationToken, TargetStatus, installation_token, sync, target_status,
+    AppUnavailable, InstallationToken, MembersReader, TargetStatus, installation_token, members_reader, sync,
+    target_status,
 };
 pub use self::manifest::{ConversionRefused, EVENTS, PERMISSIONS, convert, creation_url, manifest, webhook_url};
 pub use self::oauth::{Callback, redirect_url, user};

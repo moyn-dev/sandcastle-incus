@@ -69,6 +69,22 @@ func (m *Mock) api(w http.ResponseWriter, r *http.Request, info *requestInfo, pa
 		if requireUser() {
 			writeJSON(w, http.StatusOK, []map[string]any{{"email": p.user.Email, "primary": true, "verified": true, "visibility": "private"}})
 		}
+	case is(http.MethodGet, "user", "*"):
+		// An account by its id: how the Kitchen learns the login of a person who renamed it.
+		id, _ := strconv.ParseInt(seg[1], 10, 64)
+		m.mu.Lock()
+		var found map[string]any
+		for _, u := range m.users {
+			if int64(u.ID) == id {
+				found = userJSON(u, base, false)
+			}
+		}
+		m.mu.Unlock()
+		if found == nil {
+			apiError(w, http.StatusNotFound, "Not Found")
+			return
+		}
+		writeJSON(w, http.StatusOK, found)
 	case is(http.MethodGet, "users", "*"):
 		m.mu.Lock()
 		u := m.users[strings.ToLower(seg[1])]
@@ -104,6 +120,32 @@ func (m *Mock) api(w http.ResponseWriter, r *http.Request, info *requestInfo, pa
 			w.WriteHeader(http.StatusNoContent)
 		} else {
 			w.WriteHeader(http.StatusNotFound)
+		}
+	case is(http.MethodGet, "orgs", "*", "memberships", "*"):
+		// What the Kitchen asks with its App's installation token about a person who is not
+		// there. GitHub answers it to the organization's own installation and to its members.
+		m.mu.Lock()
+		u := m.users[strings.ToLower(seg[3])]
+		ours := strings.EqualFold(seg[1], m.seed.Organization)
+		asker := p != nil && ((p.installation != nil && strings.EqualFold(p.installation.Account, seg[1])) ||
+			(p.user != nil && m.users[strings.ToLower(p.user.Login)].Member))
+		member := u != nil && u.Member && ours
+		var body map[string]any
+		if member {
+			body = map[string]any{
+				"state": "active", "role": "member",
+				"organization": map[string]any{"login": m.seed.Organization, "id": 1, "type": "Organization"},
+				"user":         map[string]any{"login": u.Login, "id": u.ID},
+			}
+		}
+		m.mu.Unlock()
+		switch {
+		case !asker:
+			apiError(w, http.StatusForbidden, "Resource not accessible by integration")
+		case !member:
+			apiError(w, http.StatusNotFound, "Not Found")
+		default:
+			writeJSON(w, http.StatusOK, body)
 		}
 	case is(http.MethodGet, "installation", "repositories"):
 		m.installationRepositories(w, r, p, base)

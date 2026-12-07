@@ -220,6 +220,33 @@ sc kitchen cleanup run <box> [--yes]            # ask a Box again that Cleanup g
 - `run <box>` takes a Box that `show` lists with `needs_person`. Any Box `show`
   does not name to you is a `404`.
 
+## CLI tokens
+
+```bash
+sc kitchen token list --json                 # {"tokens":[{"id","login","name","created_at","last_used_at","current"}]}
+sc kitchen token revoke 12 15 --yes          # your own tokens, by id
+sc kitchen token revoke --login alice --yes  # Kitchen admins: every token of alice, and her browser sessions
+```
+
+- A token is named by its id. The Kitchen keeps only a hash, so no command
+  prints a token's value. `"current":true` marks the token this sc holds.
+- `revoke <id>` refuses the token this sc holds: use `sc kitchen sign-out`,
+  which also deletes the file. Another person's id answers `404`.
+- `--login` and `--all` on `list`, and `revoke --login`, are for Kitchen
+  admins. Anyone else gets exit 1 and
+  `Only a Kitchen admin may see or revoke another person's CLI tokens.`
+- `revoke --login` does not keep the person out. A member of the organization
+  signs in again. To keep someone out, they must be removed from the
+  organization on GitHub. Say so when a person asks to "block" someone.
+- `revoke` asks first and refuses without a terminal unless `--yes`. Pass
+  `--yes` only when the person asked for these tokens to be revoked.
+- A CLI token ends with membership. The Kitchen asks GitHub about each person
+  at most once in 5 minutes. A person who left gets `401`, sc asks for a new
+  sign-in, and the sign-in is refused. `403` with
+  `The Kitchen could not ask GitHub for 24 hours` means GitHub was out of
+  reach for a day: nothing was revoked, and the same token works again when
+  GitHub answers.
+
 ## Status, sign-in and the GitHub App
 
 ```bash

@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::github::{self, GitHubTokenNeeded};
 use crate::actions::launch::{self, BoxName, Checked, LaunchTarget, Refusal, Started, TargetKind};
-use crate::actions::{jobs, sc};
+use crate::actions::{jobs, membership, sc};
 use crate::models::{BoxRecord, CliSignIn, CliToken, Job, JobKind, LaunchResult, SignInState, User};
 
 const STORE: &str = "database";
@@ -98,10 +98,19 @@ pub enum Approval {
     Expired,
     /// A renewal of a token that is not this person's.
     Foreign,
+    /// GitHub does not say that the person is an active member of the organization. `reason`
+    /// is sign-in's sentence. Nothing is revoked here: GitHub also refuses a person's own token
+    /// for reasons that are no departure, and the guard's own question ends what they hold.
+    NotMember {
+        reason: String,
+    },
 }
 
 /// Approves a sign-in as `user` and hands it their GitHub token, which leaves the session. A
 /// sign-in that is approved already stays as it is.
+///
+/// GitHub is asked first, with that token, whether the person is still a member: a browser's
+/// session outlives a membership, and a CLI token must not be minted from one that did.
 pub async fn approve(session: &Session, user: &User, sign_in: &CliSignIn) -> laravel::Result<Approval> {
     match sign_in.state() {
         SignInState::Expired => return Ok(Approval::Expired),
@@ -114,7 +123,12 @@ pub async fn approve(session: &Session, user: &User, sign_in: &CliSignIn) -> lar
             return Ok(Approval::Foreign);
         }
     }
-    let grant = Grant::new(github::token(session, user)?);
+    let token = github::token(session, user)?;
+    if let Some(reason) = membership::refusal(&user.login, &token).await? {
+        return Ok(Approval::NotMember { reason });
+    }
+    membership::confirmed(user).await;
+    let grant = Grant::new(token);
     let seconds = grant.seconds_left();
     if seconds <= 0 {
         github::forget_token(session);
@@ -282,6 +296,14 @@ pub async fn revoke(token: &CliToken) -> laravel::Result<()> {
         forget(&sign_in_key(renewal)).await?;
     }
     forget_grants(token).await
+}
+
+/// Ends a sign-in nobody may collect any more, with its grant. The row goes first, as in
+/// [`revoke`]: an approval that stored a grant and then finds no row to claim forgets it.
+pub async fn withdraw(sign_in: &CliSignIn) -> laravel::Result<()> {
+    CliSignIn::query().filter(CliSignIn::id.eq(sign_in.id)).delete().await?;
+
+    forget(&sign_in_key(sign_in)).await
 }
 
 /// Removes what was just stored for a token that was revoked meanwhile. Call it after the write:

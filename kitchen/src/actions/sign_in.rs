@@ -1,8 +1,8 @@
 use laravel::auth::social::Token;
 use laravel::model::{create, update};
 
-use crate::actions::github::{self, Membership, Person};
-use crate::config::github::GitHub;
+use crate::actions::github::Person;
+use crate::actions::membership;
 use crate::models::User;
 
 pub enum SignIn {
@@ -18,22 +18,11 @@ pub struct Refusal {
 
 /// Lets in an active member of the Launch Project's organization, and records who they are.
 pub async fn sign_in(person: &Person, token: &Token) -> laravel::Result<SignIn> {
-    let refuse = |reason: String| {
-        Ok(SignIn::Refused(Refusal {
+    if let Some(reason) = membership::refusal(&person.login, token).await? {
+        return Ok(SignIn::Refused(Refusal {
             login: person.login.clone(),
             reason,
-        }))
-    };
-
-    let config = laravel::config();
-    let Some(org) = &config.section::<GitHub>().org else {
-        return refuse("This Kitchen has no GitHub organization set, so nobody may sign in yet.".to_owned());
-    };
-    if let Membership::Inactive { answer } = github::membership(token, org).await? {
-        return refuse(format!(
-            "{} is not an active member of the {org} organization on GitHub (GitHub answered {answer}).",
-            person.login
-        ));
+        }));
     }
 
     let user = match User::first_where(User::github_id.eq(person.id)).await? {
@@ -56,6 +45,8 @@ pub async fn sign_in(person: &Person, token: &Token) -> laravel::Result<SignIn> 
             .await?
         }
     };
+
+    membership::confirmed(&user).await;
 
     Ok(SignIn::SignedIn(user))
 }

@@ -19,6 +19,10 @@ pub struct User {
     pub password: Option<PasswordHash>,
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
+    /// When GitHub last said that the person is an active member of the organization.
+    pub membership_confirmed_at: Option<Timestamp>,
+    /// When the Kitchen last tried to ask GitHub that, whatever came of it.
+    pub membership_asked_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

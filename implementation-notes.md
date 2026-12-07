@@ -8938,3 +8938,38 @@ The foundation and the nine slices were built apart and merged here for the firs
 **`-o -` writes the archive to stdout, and is refused with `--json` (G10).** Both would write to stdout.
 
 **The e2e steps sign the person in again before each page they read after `sc` ran (E1).** Approving `sc`'s sign-in takes the GitHub token out of the browser session. The sign-in is written at each read, as the steps that already had it do, and not into `cli_approve`: a step may want the session as the approval left it. `cli-job-a` compares the ids of sc's list with the page's and expects no count, since jobs of earlier steps are in both.
+
+## 2026-12-06: A CLI token ends with membership, and an admin's cut-off (#314)
+
+The design and each rejected alternative are in issue #314. What follows is what the issue does not say, or what changed while building.
+
+**The last positive answer is on `users`, not on `cli_tokens`.** The brief suggested a column per token. Membership is a fact about the person: one answer serves all their tokens, sign-in can note the same answer, and a later check of the web session reads the same column. Two columns: `membership_confirmed_at` and `membership_asked_at`. Alternative: the cache, which is a second place for a fact that decides access and, with the `memory` store, forgets on restart.
+
+**Bound 5 minutes, ceiling 24 hours, both constants.** A setting for either needs a deploy flag and a place in the status output. Nobody asked for one, and the e2e waits the five minutes out.
+
+**"Could not ask" has two kinds, and they end differently.** GitHub failing past the ceiling is a `403` with a sentence: a `503` would be the honest status, but `sc` sends a request the Kitchen failed again for a while. Having nothing to ask with (no App on the organization with `members: read`) is `GitHubTokenNeeded`, the `428` `sc` renews on, because there the person's own GitHub token can answer and the approval of the renewal asks with it. A Kitchen with a client registered by hand therefore works, with one browser trip a day, where a plain refusal would have locked it out for good after the first day.
+
+**The approval of a CLI sign-in asks GitHub again.** It was not in the brief. Without it a browser session with a fresh GitHub token mints a new CLI token for a person who left, which the guard then revokes on first use: a loop that never shows the web's sentence. On a Kitchen without an App it is also the only place that can notice.
+
+**A failed ask is not repeated for 60 seconds.** Without it every request during a GitHub outage waits for the timeout. The ask itself has 5 seconds; minting the installation token keeps the client's default.
+
+**The approval of a CLI sign-in refuses and revokes nothing (review).** The first build cut the person off when the approval's question was refused. The question there goes out with the person's own GitHub token, and GitHub refuses that for an organization's SAML session that ran out or an OAuth app the organization restricts, which is no departure. Only the guard's question, asked with the Kitchen's installation token, and an admin revoke. A person who did leave loses what they hold at the next use of a token past the bound.
+
+**A rejected installation token is dropped (review).** The members token is cached for most of its hour. A `401` on a membership question now forgets it, so one bad token does not make every ask fail until the cache lets go. The minting call has no timeout of its own; it uses the client's default.
+
+**`cut_off` ends browser sessions and uncollected sign-ins too.** An approved sign-in that no CLI collected would mint a token after the cut-off. The sessions go by `user_id` from the `sessions` table, which holds them only with `SESSION_DRIVER=database`, as a deployed Kitchen has it. A poll that claimed its sign-in a moment before the cut-off can still mint one token; for a person who left, its first use asks GitHub and revokes it, and for an admin's cut-off of a member it is a token the member could have made anyway.
+
+**A web sign-in that is refused does not cut the person off.** It would be consistent, and it would make simulated GitHub's "this login left" (`member=false` at `/auth/simulate`) revoke the tokens itself, so no e2e could show the guard doing it. The guard does it within five minutes.
+
+**GitHub is asked by login, and the answer is checked against the account's id.** `GET /orgs/{org}/memberships/{login}` takes a login, and a login can pass to another account. The answer's `user.id` must be the person's `github_id`. A `404` or another account's id does not make them no member yet: the review found that a member who renamed their account was cut off, with their browser sessions, five minutes after the rename. So the Kitchen asks `GET /user/{github_id}` for the login the account has now and asks about the membership once more by that login. It does not write the new login to `users.login`: sign-in does that, and the guard writes two timestamps only. The cost is two more GitHub calls per ask for as long as the record is stale.
+
+**No org installation in the records means "nothing to ask with", without a sync.** The repository token syncs once when a record is missing. Here that would be a GitHub call on every request of a Kitchen whose App is not on the organization. Webhooks and the admin page keep the records current.
+
+**`DELETE /api/cli/tokens/{id}` refuses the presented token with `409`.** Revoking it would leave `sc` with a file for a dead token; `sc kitchen sign-out` does both. `sc` sends that `DELETE` once, as `secret unset`: a repeat after a first one that got through would answer `404`.
+
+**The three token endpoints are exempt from the parity table by name.** No page lists CLI tokens. `WITHOUT_A_PAGE` in `tests/cli_parity.rs` names each with its reason; an endpoint in both lists or in neither fails the test. They are still in `CONTRACT`, so the guard and body-limit tests run them.
+
+**kitchen-mock answers `GET /orgs/{org}/memberships/{login}`** to the organization's installation token or a member, so the App's question has something to hit in the e2e. `scripts/kitchen-e2e/steps/67-cli-tokens.sh` was written against the runner's helpers and not run: this work was not to touch an Incus host.
+
+**Not verified against github.com.** That an installation token narrowed to `members: read` may call the membership endpoint is from GitHub's documentation and the mock. The first deploy against the real organization should watch the Kitchen's log for `GitHub could not be asked about a member`.
+

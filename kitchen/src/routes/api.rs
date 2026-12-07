@@ -7,7 +7,8 @@ use crate::http::handlers::{box_github_token, github_webhook};
 use crate::http::handlers::{
     cli_archive_downloads, cli_archive_sessions, cli_archives, cli_box_deletes, cli_box_pairings, cli_box_sessions,
     cli_box_stops, cli_boxes, cli_cleanup, cli_cleanup_box_runs, cli_cleanup_mode, cli_cleanup_runs, cli_github_app,
-    cli_job_list, cli_jobs, cli_launches, cli_me, cli_repository_secrets, cli_sign_in_polls, cli_sign_ins, cli_tokens,
+    cli_job_list, cli_jobs, cli_launches, cli_me, cli_own_tokens, cli_repository_secrets, cli_sign_in_polls,
+    cli_sign_ins, cli_token_revocations, cli_tokens,
 };
 
 /// What a request `sc` sends with a small body, or none, may carry.
@@ -28,10 +29,12 @@ pub fn routes(route: &mut Router) {
         .post("/cli/sign-ins/poll", cli_sign_in_polls::store)
         .middleware(LimitBody::bytes(SMALL_BODY))
         .middleware(Throttle::per_minute(60).bucket("cli-sign-in-polls"));
+    // Signing out needs the token and nothing else, so it is outside the guard: a person whose
+    // membership cannot be asked about now, or who left, still ends their own token.
+    route
+        .delete("/cli/token", cli_tokens::destroy)
+        .middleware(LimitBody::bytes(SMALL_BODY));
     route.middleware(Authenticate::via::<CliTokens>()).group(|route| {
-        route
-            .delete("/cli/token", cli_tokens::destroy)
-            .middleware(LimitBody::bytes(SMALL_BODY));
         route
             .post("/cli/launches", cli_launches::store)
             .middleware(LimitBody::bytes(SMALL_BODY));
@@ -43,6 +46,7 @@ pub fn routes(route: &mut Router) {
         cli_repository_secrets(route);
         cli_cleanup(route);
         route.get("/cli/admin/github-app", cli_github_app::show);
+        cli_own_tokens(route);
     });
 
     // GitHub sends no payload above 25 MB.
@@ -51,6 +55,16 @@ pub fn routes(route: &mut Router) {
         .middleware(LimitBody::bytes(25 * 1024 * 1024));
 
     route.fallback(async || laravel::abort(404));
+}
+
+fn cli_own_tokens(route: &mut Router) {
+    route.get("/cli/tokens", cli_own_tokens::index);
+    route
+        .delete("/cli/tokens/{token}", cli_own_tokens::destroy)
+        .middleware(LimitBody::bytes(SMALL_BODY));
+    route
+        .post("/cli/admin/revocations", cli_token_revocations::store)
+        .middleware(LimitBody::bytes(SMALL_BODY));
 }
 
 fn cli_boxes(route: &mut Router) {

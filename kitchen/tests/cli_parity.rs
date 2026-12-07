@@ -461,6 +461,20 @@ const CONTRACT: &[(&str, &str, &str)] = &[
     ),
     ("GET", "/cli/me", "/cli/me"),
     ("GET", "/cli/admin/github-app", "/cli/admin/github-app"),
+    ("GET", "/cli/tokens", "/cli/tokens"),
+    ("DELETE", "/cli/tokens/{token}", "/cli/tokens/999999"),
+    ("POST", "/cli/admin/revocations", "/cli/admin/revocations"),
+];
+
+/// Endpoints no page does the same as, so the table has nothing to compare them with. Each one
+/// is named here with the reason, and has tests of who may in a file of its own. An endpoint
+/// that gets a page moves from here into the table.
+const WITHOUT_A_PAGE: &[(&str, &str)] = &[
+    // No page lists a person's CLI tokens (#314). `tests/cli_tokens.rs` has who may see whose.
+    ("GET /cli/tokens", "no page lists CLI tokens"),
+    ("DELETE /cli/tokens/{token}", "no page revokes a CLI token"),
+    // A Kitchen admin's cut-off of a person exists in `sc` only (#314).
+    ("POST /cli/admin/revocations", "no page cuts a person off"),
 ];
 
 /// A route that is not registered in the CLI group does not answer `401`: `/api/<x>` falls
@@ -511,7 +525,7 @@ async fn every_route_that_is_no_get_limits_its_body(app: Application) {
         asked += 1;
     }
     assert_eq!(
-        asked, 12,
+        asked, 14,
         "a route that is no GET was added or removed: check its limit"
     );
 }
@@ -528,9 +542,18 @@ async fn every_endpoint_is_built_and_in_the_parity_table(app: Application) {
         let answer = call(&app, &token, method, &format!("/api{sample}"), None).await;
         let endpoint = format!("{method} {path}");
         assert_ne!(answer.status().as_u16(), 501, "{endpoint} is not built");
+        let exempt = WITHOUT_A_PAGE.iter().any(|(without, _)| *without == endpoint);
         assert!(
-            in_table.contains(&endpoint.as_str()),
-            "{endpoint} has no row in tests/cli_parity/"
+            in_table.contains(&endpoint.as_str()) != exempt,
+            "{endpoint} has a row in tests/cli_parity/ or is in WITHOUT_A_PAGE, and not both"
+        );
+    }
+    for (endpoint, _) in WITHOUT_A_PAGE {
+        assert!(
+            CONTRACT
+                .iter()
+                .any(|(method, path, _)| format!("{method} {path}") == *endpoint),
+            "{endpoint} is in WITHOUT_A_PAGE and not in the contract"
         );
     }
 }

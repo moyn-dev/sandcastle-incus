@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::auth::social::Token;
+use laravel::cache;
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,6 +11,31 @@ use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess
 use crate::models::TargetState;
 
 const ACCESS_PREFIX: &str = "simulated:";
+
+/// Where simulated GitHub keeps who left the organization. A simulated token carries its person
+/// as they were when it was issued, so it cannot say that they left afterwards.
+const ROSTER: &str = "database";
+
+/// Records whether simulated GitHub counts the login as a member from now on.
+pub async fn set_member(login: &str, member: bool) -> laravel::Result<()> {
+    let store = cache::store(ROSTER)?;
+    if member {
+        store.forget(&left_key(login)).await?;
+    } else {
+        store.put(&left_key(login), true, (10 * 365).days()).await?;
+    }
+
+    Ok(())
+}
+
+/// Whether simulated GitHub was told that the login left the organization.
+pub async fn left(login: &str) -> laravel::Result<bool> {
+    cache::store(ROSTER)?.has(&left_key(login)).await
+}
+
+fn left_key(login: &str) -> String {
+    format!("simulated-github:left:{}", login.to_ascii_lowercase())
+}
 
 /// A person as simulated GitHub knows them. The simulated token carries the whole person, so
 /// every GitHub question asked with that token, in a request or in a queued job, gets the same

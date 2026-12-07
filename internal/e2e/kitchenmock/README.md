@@ -96,6 +96,8 @@ not issue, or that expired, gets 401 `Bad credentials`. What a person may not re
 | `GET /user`, `/user/emails`, `/users/{login}` | The person, their primary verified email |
 | `GET /user/memberships/orgs/{org}` | `state: active` for a member, else 404 |
 | `GET /orgs/{org}/members/{login}` | 204 or 404 |
+| `GET /user/{id}` | The account with that id, else 404 |
+| `GET /orgs/{org}/memberships/{login}` | For the organization's installation token or a member: `state: active` with the `user`, else 404. Anyone else gets 403. `POST /_mock/membership` makes a person leave |
 | `GET /repos/{o}/{r}` | With `permissions` (`admin`, `maintain`, `push`, `triage`, `pull`) for the caller |
 | `GET`, `PATCH /repos/{o}/{r}/issues/{n}` | A pull request is an issue with `pull_request` too. `PATCH` takes `state` |
 | `GET /repos/{o}/{r}/pulls/{n}` | `head` and `base` with `ref`, `sha` and `repo` |

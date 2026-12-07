@@ -17,7 +17,7 @@ use laravel::http::client::{self, PendingRequest, Response};
 use serde::{Deserialize, Serialize};
 
 pub use self::refresh::{RefreshRefused, Renewed, refresh, refresh_url};
-pub use self::simulated::SimulatedPerson;
+pub use self::simulated::{SimulatedPerson, left as simulated_left, set_member as set_simulated_member};
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;
 pub use self::targets::{PullRequest, default_branch, pull_request};
@@ -140,7 +140,9 @@ pub enum Membership {
 
 pub async fn membership(token: &Token, org: &str) -> laravel::Result<Membership> {
     let api = match Source::of(token)? {
-        Source::Simulated(person) if person.member => return Ok(Membership::Active),
+        Source::Simulated(person) if person.member && !simulated::left(&person.login).await? => {
+            return Ok(Membership::Active);
+        }
         Source::Simulated(_) => {
             return Ok(Membership::Inactive {
                 answer: "simulated: not a member".to_owned(),
@@ -349,6 +351,11 @@ fn enterprise_host_of(github_url: &str) -> Option<String> {
     let host = host.split(':').next().unwrap_or_default().to_ascii_lowercase();
 
     (!host.is_empty() && host != "github.com").then_some(host)
+}
+
+/// Whether simulated GitHub answers instead of GitHub.
+pub fn is_simulated() -> bool {
+    laravel::config().section::<GitHub>().simulate_token.is_some()
 }
 
 /// GitHub's API address.

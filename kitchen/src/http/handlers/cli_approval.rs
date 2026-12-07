@@ -1,10 +1,11 @@
-use laravel::auth::Authenticated;
+use laravel::auth::{Auth, Authenticated};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::cli::{self, Approval};
 use crate::actions::github;
+use crate::http::handlers::github_sign_in;
 use crate::models::{CliSignIn, SignInState, User};
 
 #[laravel::input]
@@ -24,6 +25,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, session: Session) ->
 /// goes with it.
 pub async fn store(
     Authenticated(user): Authenticated<User>,
+    auth: Auth<User>,
     session: Session,
     request: Request,
 ) -> laravel::Result<Response> {
@@ -33,18 +35,18 @@ pub async fn store(
         .and_then(|input| input.code)
         .unwrap_or_default();
 
-    approve(&session, &user, &code).await
+    approve(&auth, &session, &user, &code).await
 }
 
 /// Approves as the person simulated GitHub just signed in, so a headless runner completes a CLI
 /// sign-in without a browser.
-pub async fn approve_as(session: &Session, github_id: u64, code: &str) -> laravel::Result<Response> {
+pub async fn approve_as(auth: &Auth<User>, session: &Session, github_id: u64, code: &str) -> laravel::Result<Response> {
     let user = User::first_where(User::github_id.eq(github_id)).await?.or_abort(403)?;
 
-    approve(session, &user, code).await
+    approve(auth, session, &user, code).await
 }
 
-async fn approve(session: &Session, user: &User, code: &str) -> laravel::Result<Response> {
+async fn approve(auth: &Auth<User>, session: &Session, user: &User, code: &str) -> laravel::Result<Response> {
     let Some(sign_in) = cli::by_code(code).await? else {
         let error = "No sign-in waits with this code. Type the code your terminal shows, or start again there.";
         return Ok(form(Some(error)).with_status(404).into_response());
@@ -54,6 +56,7 @@ async fn approve(session: &Session, user: &User, code: &str) -> laravel::Result<
         Approval::Approved => Ok(page(&sign_in, SignInState::Approved(user.id)).into_response()),
         Approval::Expired => Ok(page(&sign_in, SignInState::Expired).with_status(410).into_response()),
         Approval::Foreign => Err(laravel::abort_with(403, "This sign-in renews another person's token.")),
+        Approval::NotMember { reason } => github_sign_in::refused(auth, user.login.clone(), reason).await,
     }
 }
 

@@ -64,22 +64,23 @@ pub async fn callback(
 pub async fn finish(auth: Auth<User>, session: Session, person: &Person, token: Token) -> laravel::Result<Response> {
     let user = match sign_in(person, &token).await? {
         SignIn::SignedIn(user) => user,
-        SignIn::Refused(refusal) => {
-            // A refusal on a silent re-authorization means the person left the organization.
-            auth.logout().await?;
-            let org = laravel::config().section::<GitHub>().org.clone();
-            let page = inertia::render(
-                "SignInRefused",
-                props! { login => refusal.login, org => org, reason => refusal.reason },
-            );
-            return Ok((StatusCode::FORBIDDEN, page).into_response());
-        }
+        SignIn::Refused(refusal) => return refused(&auth, refusal.login, refusal.reason).await,
     };
 
     auth.login(&user).await?;
     github::remember_token(&session, &user, token)?;
 
     Ok(Redirect::intended(home::show, ()).into_response())
+}
+
+/// Signs the browser out and shows why the person may not use the Kitchen. A refusal on a silent
+/// re-authorization, or at the approval of a CLI sign-in, means the person left the organization.
+pub async fn refused(auth: &Auth<User>, login: String, reason: String) -> laravel::Result<Response> {
+    auth.logout().await?;
+    let org = laravel::config().section::<GitHub>().org.clone();
+    let page = inertia::render("SignInRefused", props! { login => login, org => org, reason => reason });
+
+    Ok((StatusCode::FORBIDDEN, page).into_response())
 }
 
 /// How a browser that needs the person's GitHub token gets one: back through GitHub, then to the
