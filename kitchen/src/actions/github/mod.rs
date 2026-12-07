@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use laravel::auth::social::{self, Token};
 use laravel::http::client::{self, PendingRequest, Response};
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 pub use self::simulated::{
@@ -485,6 +485,39 @@ pub fn is_outage(error: &laravel::Error) -> bool {
     error.is::<ServerError>() || matches!(error.downcast_ref(), Some(client::Error::Connection(_)))
 }
 
+/// GitHub refused a request because the token's requests are used up. Nobody else's are: another
+/// person's token, or the same one later, is answered.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("GitHub's rate limit is exhausted")]
+pub struct RateLimited {
+    /// GitHub's own words about it, from the answer's `message`.
+    pub message: Option<String>,
+    /// When GitHub takes the token's requests again, if the answer says.
+    pub resets_at: Option<Timestamp>,
+}
+
+impl RateLimited {
+    /// GitHub names the end of the hourly limit as a time (`x-ratelimit-reset`, in seconds since
+    /// 1970) and of a secondary limit as a wait (`retry-after`, in seconds).
+    fn of(response: &Response) -> Self {
+        #[derive(Deserialize)]
+        struct Answer {
+            message: Option<String>,
+        }
+
+        let seconds = |name| response.header(name).and_then(|value| value.trim().parse::<i64>().ok());
+        let resets_at = match seconds("retry-after") {
+            Some(wait) => Some(Timestamp::from(laravel::now()) + wait.seconds()),
+            None => seconds("x-ratelimit-reset").and_then(|at| Timestamp::from_second(at).ok()),
+        };
+
+        Self {
+            message: response.json::<Answer>().ok().and_then(|answer| answer.message),
+            resets_at,
+        }
+    }
+}
+
 fn get(api: &str, token: &Token, path: &str) -> PendingRequest {
     client::get(format!("{api}{path}"))
         .token(&token.access)
@@ -494,14 +527,14 @@ fn get(api: &str, token: &Token, path: &str) -> PendingRequest {
 }
 
 /// GitHub answers `404` for what a person may not see, and `403` when the GitHub App may not see
-/// it. A `403` that is a rate limit is an error, not an answer. A `401` means the token no longer
+/// it. A `403` or `429` that is a rate limit is an error, [`RateLimited`], not an answer. A `401` means the token no longer
 /// works, so the person must sign in again.
 fn hidden(response: &Response) -> laravel::Result<bool> {
     let rate_limited =
         response.header("x-ratelimit-remaining") == Some("0") || response.header("retry-after").is_some();
     match response.status().as_u16() {
         200..=299 => Ok(false),
-        403 if rate_limited => Err(laravel::Error::msg("GitHub's rate limit is exhausted")),
+        403 | 429 if rate_limited => Err(RateLimited::of(response).into()),
         403 | 404 | 410 => Ok(true),
         401 => Err(GitHubTokenNeeded.into()),
         status @ 500..=599 => Err(ServerError(status).into()),

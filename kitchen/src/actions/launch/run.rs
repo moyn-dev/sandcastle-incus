@@ -19,7 +19,7 @@ use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::redact::Redactor;
-use crate::actions::repository_secrets::{self, NoWriteAccess, Withheld};
+use crate::actions::repository_secrets::{self, NoWriteAccess, Unanswered, Withheld};
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome, User};
@@ -382,7 +382,7 @@ async fn repository_secrets(
     }
     log.redact(secrets.values());
     if let Some(Withheld {
-        why: NoWriteAccess::Unanswered,
+        why: NoWriteAccess::Unanswered(why),
         ..
     }) = &found.withheld
     {
@@ -393,11 +393,30 @@ async fn repository_secrets(
             .map(|ask| ask.name.as_str())
             .collect();
         if !required.is_empty() {
-            return stop(format!(
-                "GitHub did not answer, so the Kitchen could not check the required secret{} {} of {repository}. Launch again in a moment. Nothing was created or changed.",
+            let unchecked = format!(
+                "so the Kitchen could not check the required secret{} {} of {repository}",
                 if required.len() == 1 { "" } else { "s" },
                 required.join(", "),
-            ));
+            );
+            return stop(
+                match why {
+                    Unanswered::Outage => format!("GitHub did not answer, {unchecked}. Launch again in a moment."),
+                    Unanswered::RateLimited(limit) => format!(
+                        "GitHub's rate limit is used up, {unchecked}.{} Launch again {}.",
+                        limit
+                            .message
+                            .as_deref()
+                            .map(|message| format!(" GitHub says: {}", sentence(message)))
+                            .unwrap_or_default(),
+                        limit
+                            .resets_at
+                            .map_or_else(|| "later".to_owned(), |at| format!("after {at}")),
+                    ),
+                    Unanswered::TokenExpired => format!(
+                        "GitHub no longer takes the launcher's token, {unchecked}. Launch again: the Kitchen gets a new token from GitHub first."
+                    ),
+                } + " Nothing was created or changed.",
+            );
         }
     }
     if let Some(withheld) = &found.withheld {
@@ -406,11 +425,18 @@ async fn repository_secrets(
             "secret{} {}: not handed to the Box. {}",
             if names.len() == 1 { "" } else { "s" },
             names.join(", "),
-            match withheld.why {
+            match &withheld.why {
                 NoWriteAccess::Denied =>
                     format!("That takes write access to {repository}, which the launcher does not have."),
-                NoWriteAccess::Unanswered =>
+                NoWriteAccess::Unanswered(Unanswered::Outage) =>
                     format!("GitHub did not say whether the launcher can write to {repository}."),
+                NoWriteAccess::Unanswered(Unanswered::RateLimited(limit)) => format!(
+                    "GitHub's rate limit is used up{}, so it did not say whether the launcher can write to {repository}.",
+                    limit.resets_at.map(|at| format!(" until {at}")).unwrap_or_default(),
+                ),
+                NoWriteAccess::Unanswered(Unanswered::TokenExpired) => format!(
+                    "GitHub no longer takes the launcher's token, so it did not say whether the launcher can write to {repository}."
+                ),
             },
         ))
         .await?;
@@ -434,6 +460,16 @@ async fn repository_secrets(
         missing.join(", "),
         repository_secrets::page_url(repository),
     ))
+}
+
+/// GitHub's words as one sentence that ends in a full stop.
+fn sentence(message: &str) -> String {
+    let message = message.trim();
+    if message.ends_with(['.', '!', '?']) {
+        message.to_owned()
+    } else {
+        format!("{message}.")
+    }
 }
 
 /// Phase 1: the Box's Machine exists, runs and answers.
