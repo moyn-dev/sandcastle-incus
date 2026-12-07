@@ -2,26 +2,19 @@
 //! unfinished job the person started, and shows how that job ended once.
 
 use laravel::prelude::*;
-use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
+use crate::actions::jobs;
 use crate::models::{Job, JobState};
 
 const FOLLOWED: &str = "job_toast";
-
-/// An unfinished job older than this was lost with its worker (`actions::jobs`), so the toast
-/// stops following it.
-const LOST_AFTER_MINUTES: i64 = 75;
 
 /// The job the toast shows on this page: the person's newest unfinished job, else the job it
 /// followed until it ended, once.
 pub async fn followed(session: &Session, user_id: u64) -> laravel::Result<Option<Job>> {
     let unfinished = Job::query()
-        .filter(
-            Job::user_id.eq(user_id)
-                & Job::state.is_in(JobState::UNFINISHED)
-                & Job::created_at.gt(Timestamp::from(laravel::now()) - LOST_AFTER_MINUTES.minutes()),
-        )
+        // A job that was lost with its worker stays unfinished until the next start for its Box.
+        .filter(Job::user_id.eq(user_id) & Job::state.is_in(JobState::UNFINISHED) & !jobs::lost())
         .order_by(Job::id.desc())
         .first()
         .await?;
