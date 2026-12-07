@@ -1,0 +1,3 @@
+# expect: not TOML 1.0, line 3
+[secrets]
+"\x43_TOKEN" = { description = "what it is for", required = true }

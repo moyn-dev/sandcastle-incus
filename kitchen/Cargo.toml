@@ -39,6 +39,9 @@ tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "signal", "sync", "time"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+# The parser under `toml`, already in the tree through it. `launch/toml_1_0.rs` reads its events
+# to refuse TOML 1.1 syntax, which the Box cannot read.
+toml_parser = { version = "1.1", default-features = false, features = ["std"] }
 tracing = "0.1"
 zstd = "0.13"
 

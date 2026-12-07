@@ -3,8 +3,20 @@
 //! here over the same files and must agree on every one: accept it and read the same, or refuse
 //! it with the same words.
 //!
-//! A fixture's first line may say `# expect: accepted` or `# expect: refused[: words]`. A file
-//! without one is expected to be accepted.
+//! A fixture's first line may say `# expect: accepted`, `# expect: refused[: words]` or
+//! `# expect: not TOML 1.0, line N`. A file without one is expected to be accepted.
+//!
+//! The Box reads the file with Python's `tomllib`, which reads TOML 1.0 up to Python 3.14 and
+//! TOML 1.1 from Python 3.15. The Box has Python 3.14 or earlier, so the test needs a `python3`
+//! from 3.11 to 3.14 and fails without one. `KITCHEN_BOX_PYTHON` names another interpreter.
+//!
+//! The fixtures name the differences that are known. To look for others, run both readers over
+//! a directory of TOML files, such as the `tests` directory of
+//! <https://github.com/toml-lang/toml-test>:
+//!
+//! ```sh
+//! KITCHEN_TOML_CORPUS=/path/to/toml-test/tests cargo test --test kitchen_setup -- --ignored
+//! ```
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,6 +41,8 @@ fn fixtures() -> Vec<PathBuf> {
 enum Expect {
     Accepted,
     Refused(String),
+    /// Syntax that TOML 1.1 added, on this line.
+    NotToml10(usize),
 }
 
 fn expectation(text: &str) -> Expect {
@@ -38,6 +52,11 @@ fn expectation(text: &str) -> Expect {
         .next()
         .and_then(|line| line.strip_prefix("# expect: "))
     {
+        Some(rest) if rest.starts_with("not TOML 1.0, line ") => Expect::NotToml10(
+            rest.trim_start_matches("not TOML 1.0, line ")
+                .parse()
+                .expect("a line number"),
+        ),
         Some(rest) if rest.starts_with("refused") => Expect::Refused(
             rest.trim_start_matches("refused")
                 .trim_start_matches(':')
@@ -50,7 +69,7 @@ fn expectation(text: &str) -> Expect {
 
 /// `kitchen.py <command> <file>`: whether it succeeded, and what it printed.
 fn kitchen_py(command: &str, file: &Path) -> (bool, String, String) {
-    let output = Command::new("python3")
+    let output = Command::new(python())
         .arg(Path::new(MANIFEST).join("../images/box/kitchen.py"))
         .arg(command)
         .arg(file)
@@ -64,6 +83,33 @@ fn kitchen_py(command: &str, file: &Path) -> (bool, String, String) {
     )
 }
 
+fn python() -> String {
+    std::env::var("KITCHEN_BOX_PYTHON").unwrap_or_else(|_| "python3".to_owned())
+}
+
+/// The interpreter must read TOML as the Box's does. Without this, a `python3` of 3.15 or later
+/// would accept the TOML 1.1 fixtures and the test would say that the Kitchen is wrong to refuse
+/// them.
+fn assert_python_reads_toml_1_0() {
+    let python = python();
+    let output = Command::new(&python)
+        .args(["-c", "import sys; print(sys.version_info[0], sys.version_info[1])"])
+        .output()
+        .unwrap_or_else(|error| panic!("{python} does not run: {error}. The test needs Python 3.11 to 3.14"));
+    let version = String::from_utf8_lossy(&output.stdout);
+    let numbers: Vec<u32> = version
+        .split_whitespace()
+        .map(|number| number.parse().expect("a version number"))
+        .collect();
+    assert!(
+        matches!(numbers[..], [3, 11..=14]),
+        "{python} is Python {}. Its tomllib does not read TOML 1.0 as the Box's does: the test needs \
+         Python 3.11 to 3.14. Name one in KITCHEN_BOX_PYTHON. If the Box has Python 3.15 or later, \
+         its tomllib reads TOML 1.1 and the Kitchen's TOML 1.0 check can go",
+        version.trim().replace(' ', ".")
+    );
+}
+
 fn sorted_lines(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     lines.sort();
@@ -72,6 +118,7 @@ fn sorted_lines(text: &str) -> Vec<String> {
 
 #[test]
 fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
+    assert_python_reads_toml_1_0();
     let files = fixtures();
     assert!(files.len() > 20, "the fixtures are there");
 
@@ -81,6 +128,21 @@ fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
         let kitchen = KitchenSetup::parse(&text);
 
         match expectation(&text) {
+            Expect::NotToml10(line) => {
+                let refusal = kitchen.expect_err(&format!("the Kitchen refuses {shown}"));
+                let words = format!("TOML 1.0 is required: line {line} has ");
+                assert!(
+                    refusal.reason().starts_with(&words),
+                    "{shown}: the Kitchen says {:?}, not {words:?}",
+                    refusal.reason()
+                );
+                let (ok, _, stderr) = kitchen_py("secrets", &file);
+                assert!(!ok, "kitchen.py refuses {shown}");
+                assert!(
+                    stderr.contains(" is not TOML: ") && stderr.contains(&format!("(at line {line}, ")),
+                    "{shown}: kitchen.py says {stderr:?}, not that line {line} is not TOML"
+                );
+            }
             Expect::Refused(words) => {
                 let refusal = kitchen.expect_err(&format!("the Kitchen refuses {shown}"));
                 assert!(
@@ -150,4 +212,62 @@ fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
             }
         }
     }
+}
+
+/// Whether each reader takes the file for TOML. What the file says is not compared: no file of
+/// a TOML test suite is a `kitchen-setup.toml`, so both refuse its keys.
+#[test]
+#[ignore = "needs KITCHEN_TOML_CORPUS, a directory of TOML files"]
+fn the_kitchen_and_the_box_take_the_same_files_for_toml() {
+    assert_python_reads_toml_1_0();
+    let corpus = std::env::var("KITCHEN_TOML_CORPUS").expect("KITCHEN_TOML_CORPUS names a directory");
+    let mut directories = vec![PathBuf::from(corpus)];
+    let mut compared = 0;
+    let mut differences = Vec::new();
+
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory).expect("a readable directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                directories.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "toml") {
+                continue;
+            }
+            // The Kitchen gets the file from GitHub as text, so one that is not UTF-8 never
+            // reaches either reader.
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let kitchen = !KitchenSetup::parse(&text).is_err_and(|refusal| {
+                refusal.reason().starts_with("not TOML") || refusal.reason().starts_with("TOML 1.0")
+            });
+            let (_, _, stderr) = kitchen_py("secrets", &path);
+            assert!(
+                !stderr.contains("Traceback"),
+                "{}: kitchen.py fails: {stderr}",
+                path.display()
+            );
+            let the_box = !stderr.contains(" is not TOML: ");
+            compared += 1;
+            if kitchen != the_box {
+                differences.push(format!(
+                    "{}: TOML for {}",
+                    path.display(),
+                    if kitchen { "the Kitchen only" } else { "the Box only" }
+                ));
+            }
+        }
+    }
+
+    assert!(compared > 0, "the corpus has TOML files");
+    differences.sort();
+    assert!(
+        differences.is_empty(),
+        "{} of {compared} files:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+    println!("{compared} files, no difference");
 }
