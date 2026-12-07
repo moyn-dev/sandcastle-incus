@@ -239,7 +239,7 @@
       <thead><tr><th>Variable</th><th>Purpose</th></tr></thead>
       <tbody>
         <tr><td><code>KITCHEN_LAUNCH_PROJECT</code></td><td>The Launch Project as a Sandcastle Path, for example <code>/sc2/acme/boxes</code>. Without it no Box can be launched or listed.</td></tr>
-        <tr><td><code>KITCHEN_SC_BIN</code></td><td>The <code>sc</code> binary the Kitchen runs. Default <code>/usr/local/bin/sc</code>. It runs as the Kitchen's user with that user's enrollment, and gets only <code>PATH</code>, <code>HOME</code>, <code>USER</code>, <code>LOGNAME</code>, <code>LANG</code>, <code>TMPDIR</code> and <code>SANDCASTLE_*</code> from the Kitchen's environment.</td></tr>
+        <tr><td><code>KITCHEN_SC_BIN</code></td><td>The <code>sc</code> binary the Kitchen runs. Default <code>/usr/local/bin/sc</code>. It runs as the Kitchen's user with that user's enrollment, and gets only <code>PATH</code>, <code>HOME</code>, <code>USER</code>, <code>LOGNAME</code>, <code>LANG</code>, <code>TMPDIR</code> and <code>SANDCASTLE_*</code> from the Kitchen's environment. The Kitchen always sets <code>SANDCASTLE_CONNECT_CACHE=0</code> for it: the Kitchen's user has no Auth App login (its certificate is the credential), so <code>sc connect</code> goes straight to the Incus API and a launch log holds no <code>sc: slow connect</code> line.</td></tr>
         <tr><td><code>KITCHEN_BOX_IMAGE</code></td><td>The image a new Box starts from. Default <code>kitchen-box-latest</code>.</td></tr>
         <tr><td><code>KITCHEN_PROXY_URL</code>, <code>KITCHEN_PROXY_API_KEY</code></td><td>The model proxy a Box's agents use, and its key. Without the URL a Box is set up with no proxy.</td></tr>
       </tbody>

@@ -180,11 +180,18 @@ where
     Process::new(command).without_inheriting_env().envs(kept_environment())
 }
 
+/// `sc connect` asks the Auth App's cache first and needs a person's login for it. The Kitchen's
+/// user has none, its certificate is the credential, so every try would fall back to Incus and
+/// write a `sc: slow connect` line into the launch log.
+const CONNECT_CACHE: &str = "SANDCASTLE_CONNECT_CACHE";
+
 fn kept_environment() -> impl Iterator<Item = (String, String)> {
-    env::vars().filter(|(name, _)| {
-        matches!(name.as_str(), "PATH" | "HOME" | "USER" | "LOGNAME" | "LANG" | "TMPDIR")
-            || name.starts_with("SANDCASTLE_")
-    })
+    env::vars()
+        .filter(|(name, _)| {
+            matches!(name.as_str(), "PATH" | "HOME" | "USER" | "LOGNAME" | "LANG" | "TMPDIR")
+                || (name.starts_with("SANDCASTLE_") && name != CONNECT_CACHE)
+        })
+        .chain([(CONNECT_CACHE.to_owned(), "0".to_owned())])
 }
 
 /// `sc connect <box>` as a command line for a terminal: the Box's login shell. The framework's

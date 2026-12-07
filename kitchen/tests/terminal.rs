@@ -43,7 +43,7 @@ fi
 [ "$*" = "connect /sc/acme/boxes/bob-kitchen-7" ] || { echo "wrong arguments: $*"; exit 2; }
 [ -e "$here/ignore-hup" ] && trap '' HUP
 trap 'echo "winch $(stty size)"' WINCH
-echo "leader $(( $(ps -o sid= -p $$) == $$ )) term $TERM size $(stty size) pid $$ key ${APP_KEY:-none}"
+echo "leader $(( $(ps -o sid= -p $$) == $$ )) term $TERM size $(stty size) pid $$ key ${APP_KEY:-none} cache ${SANDCASTLE_CONNECT_CACHE:-unset}"
 echo ready
 # A short read timeout, so the WINCH trap runs while nothing is typed: bash defers a trap until a read ends.
 while true; do
@@ -614,6 +614,8 @@ async fn bytes_go_both_ways_and_a_resize_reaches_the_shell(app: Application) -> 
     // The shell leads its session on a pty of 24 by 80, and the Kitchen's key stays behind.
     assert!(seen.contains("leader 1 term xterm-256color size 24 80"), "{seen}");
     assert!(seen.contains("key none"), "{seen}");
+    // The Kitchen has no Auth App login, so its `sc` does not try the connect cache.
+    assert!(seen.contains("cache 0"), "{seen}");
 
     for ignored in [
         r#"{"cols": 0, "rows": 5}"#,
