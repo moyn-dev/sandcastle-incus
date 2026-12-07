@@ -1367,6 +1367,83 @@ async fn a_no_to_the_persons_own_token_closes_the_terminal_and_revokes_nothing(
     Ok(())
 }
 
+/// carol's own Box, in a Kitchen without an App that reads members: only her own token can ask
+/// about her membership, and the repository is not asked about for the launcher.
+async fn carols_box_where_only_her_token_asks(app: &Application) -> laravel::Result<TestResponse> {
+    let signed_in = carol_signs_in(app).await;
+    let user = User::first_where(User::login.eq("carol"))
+        .await?
+        .expect("carol signed in");
+    box_of(&user).await?;
+
+    Ok(signed_in)
+}
+
+/// What GitHub answers a token whose grant the person revoked.
+fn bad_credentials() -> Value {
+    json!({ "status": 401, "body": { "message": "Bad credentials" } })
+}
+
+/// A person can make their own token fail: they revoke the Kitchen's grant on GitHub. That is
+/// not "GitHub could not be asked", so the last yes does not count for the ceiling.
+#[laravel::test(app = live_kitchen)]
+async fn a_launcher_whose_own_token_github_rejects_gets_no_new_terminal_inside_the_ceiling(
+    app: Application,
+) -> laravel::Result<()> {
+    let says = GitHubSays::carol_writes();
+    let _http = says.fake();
+    let signed_in = carols_box_where_only_her_token_asks(&app).await?;
+    let kitchen = serve(&app).await;
+
+    says.of_the_membership(bad_credentials());
+    app.travel(6.minutes());
+
+    let page = app
+        .get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&signed_in)
+        .await;
+    assert!(
+        page.error()
+            .is_some_and(|error| error.is::<github::GitHubTokenNeeded>()),
+        "the page sends her through GitHub, and answered {}",
+        page.status()
+    );
+    let (status, _) = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &cookies_of(&signed_in)).await);
+    assert_eq!(status, 401);
+    assert_eq!(shells_started(), 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = live_kitchen)]
+async fn a_launcher_whose_own_token_github_rejects_loses_the_open_terminal_after_the_tolerance(
+    app: Application,
+) -> laravel::Result<()> {
+    let says = GitHubSays::carol_writes();
+    let _http = says.fake();
+    let carol = cookies_of(&carols_box_where_only_her_token_asks(&app).await?);
+    let kitchen = serve(&app).await;
+    terminal_socket::set_pace(QUICK);
+    let mut socket = kitchen.open(&carol).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+
+    says.of_the_membership(bad_credentials());
+    app.travel(6.minutes());
+    tokio::time::sleep(QUICK.recheck_after * 2).await;
+    still_open(&mut socket, &mut seen, "not at once").await;
+
+    assert_eq!(
+        ending(&mut socket).await,
+        Some((
+            4503,
+            "GitHub could not confirm that you still reach this Box.".to_owned()
+        ))
+    );
+
+    Ok(())
+}
+
 /// A token past its expiry, which `newest_token` hands back only when nothing newer is kept.
 fn an_expired_token() -> Token {
     Token {

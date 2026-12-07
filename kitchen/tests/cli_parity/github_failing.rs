@@ -42,9 +42,17 @@ fn github(answer: &Answer) -> HttpFake {
         let answer = answer.clone();
         move |_: &Asked| {
             let said = answer.lock().unwrap().clone();
-            client::response()
+            if said["status"] == 0 {
+                return client::failed_connection();
+            }
+            let mut response = client::response()
                 .status(said["status"].as_u64().unwrap() as u16)
-                .json(said["body"].clone())
+                .json(said["body"].clone());
+            for (name, value) in said["headers"].as_object().into_iter().flatten() {
+                response = response.header(name, value.as_str().unwrap());
+            }
+
+            response.into()
         }
     };
 
@@ -220,6 +228,95 @@ async fn a_no_to_the_persons_own_token_refuses_the_pairing_link_in_the_browser_a
     );
     app.assert_database_count("cli_tokens", 1).await;
     get(&app, &lena.token, "/api/cli/me").await.assert_ok();
+
+    Ok(())
+}
+
+/// What GitHub answers a token whose grant the person revoked.
+fn bad_credentials() -> Value {
+    json!({ "status": 401, "body": { "message": "Bad credentials" } })
+}
+
+/// What GitHub answers a token that used up its hourly requests, which its person can do.
+fn rate_limited() -> Value {
+    json!({
+        "status": 403,
+        "headers": { "x-ratelimit-remaining": "0" },
+        "body": { "message": "API rate limit exceeded for user ID 6161." },
+    })
+}
+
+/// No response arrives: the fake fails the connection.
+fn unreachable() -> Value {
+    json!({ "status": 0 })
+}
+
+/// A Kitchen without an App that reads members, six minutes after lena's last yes, so her own
+/// token is asked about her membership. She launched the Box, so nothing asks about the
+/// repository. `said` is what GitHub then answers to her token.
+async fn six_minutes_after_the_last_yes_github_says(
+    app: &Application,
+    said: Value,
+) -> laravel::Result<(Outcome, Outcome)> {
+    let answer: Answer = Arc::new(Mutex::new(member()));
+    let _http = github(&answer);
+    let lena = lena_with_a_box(app).await?;
+
+    *answer.lock().unwrap() = said;
+    app.travel(6.minutes());
+    let outcomes = asks_for_a_pairing_link(app, &lena).await;
+    app.assert_database_count("cli_tokens", 1).await;
+
+    Ok(outcomes)
+}
+
+/// A person can make their own token fail: they revoke the Kitchen's grant on GitHub. That is
+/// not "GitHub could not be asked", so the last yes does not count for the ceiling.
+#[laravel::test(app = live_kitchen)]
+async fn a_launcher_whose_own_token_github_rejects_gets_a_trip_through_github_and_no_pairing_link(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_eq!(
+        six_minutes_after_the_last_yes_github_says(&app, bad_credentials()).await?,
+        (Outcome::NeedsGitHub, Outcome::NeedsGitHub)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = live_kitchen)]
+async fn a_launcher_whose_own_token_is_rate_limited_gets_a_trip_through_github_and_no_pairing_link(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_eq!(
+        six_minutes_after_the_last_yes_github_says(&app, rate_limited()).await?,
+        (Outcome::NeedsGitHub, Outcome::NeedsGitHub)
+    );
+
+    Ok(())
+}
+
+/// What no person can bring on keeps the ceiling, also where their own token asks.
+#[laravel::test(app = live_kitchen)]
+async fn a_server_error_to_the_persons_own_token_keeps_the_pairing_link_inside_the_ceiling(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_eq!(
+        six_minutes_after_the_last_yes_github_says(&app, unavailable()).await?,
+        (Outcome::Allowed, Outcome::Allowed)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = live_kitchen)]
+async fn a_failed_connection_for_the_persons_own_token_keeps_the_pairing_link_inside_the_ceiling(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_eq!(
+        six_minutes_after_the_last_yes_github_says(&app, unreachable()).await?,
+        (Outcome::Allowed, Outcome::Allowed)
+    );
 
     Ok(())
 }
