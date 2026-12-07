@@ -327,8 +327,10 @@ and stdout is empty.
   time GitHub names, rounded up to the minute. Without one the sentence ends
   `so try again in a few minutes.`; a time more than a day away reads
   `after 2026-12-09 09:10 UTC.` without the minutes.
-- When the browser shows the sentence before it asked for the code, the
-  Kitchen's own sign-in at GitHub ran into the limit. `sc` is not told then
+- When the browser shows the sentence before the approval went through, the
+  Kitchen's own sign-in at GitHub ran into the limit. That happens before the
+  page asks for the code, and also after the code was typed when the Kitchen
+  first had to send the person through GitHub again. `sc` is not told then
   and waits until its sign-in expires after 10 minutes
   (`the Kitchen sign-in expired before it was approved`). Stop it with Ctrl-C
   and run the command again after the time the browser shows.
