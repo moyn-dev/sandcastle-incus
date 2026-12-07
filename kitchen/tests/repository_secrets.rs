@@ -779,6 +779,29 @@ async fn the_backfill_gives_a_row_its_repositorys_id_and_a_launch_hands_the_valu
     Ok(())
 }
 
+/// #338: a repository that was renamed before the Kitchen stored ids has its rows under the old
+/// name. GitHub follows the old name to the repository, so the backfill gives it the rows, under
+/// the name it has now.
+#[laravel::test(app = live_app)]
+async fn a_row_under_a_name_its_repository_had_before_goes_to_that_repository(app: Application) -> laravel::Result<()> {
+    installed(granted()).await?;
+    row_from("kitchen", "API_KEY", VALUE, "2026-06-01T10:00:00Z").await?;
+    let _http = github_knowing([("kitchen", a_repository(41, "moyn-dev/Galley", "2020-01-01T00:00:00Z"))]);
+
+    app.command("secrets:backfill")
+        .await
+        .assert_successful()
+        .assert_output_contains("moyn-dev/kitchen: 1 secret is now with moyn-dev/Galley, GitHub's repository 41.");
+
+    assert_eq!(owners().await?, [("API_KEY".to_owned(), Some(41), "galley".to_owned())]);
+    app.command("secrets:leftovers")
+        .await
+        .assert_successful()
+        .assert_output_missing("API_KEY");
+
+    Ok(())
+}
+
 /// A repository that was renamed twice before the Kitchen stored ids has a value under each old
 /// name, and GitHub follows both names to it. The value that was set last stays.
 async fn the_newer_of_two_values_stays(app: &Application, newer_under: &str) -> laravel::Result<()> {
