@@ -3,6 +3,7 @@ package incusx
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -115,17 +116,18 @@ func tenantV2AuthorizedKeys(server TenantCreateServer, installPrefix string, inf
 }
 
 // withTenantAuthorizedKeys returns the plan with SSHPublicKey widened to the
-// full authorized set (own keys + members'); used wherever a profile is
-// rendered from a CreatePlanV2 that only carries the tenant's own keys.
+// tenant's full authorized set. A CreatePlanV2 carries only the tenant's own
+// keys and the members a create was asked for; the stored members and the
+// Kitchen record are on the infra project. So the set is computed from the
+// infra project's config as this create leaves it: what is stored, with the
+// plan's settings on top. A tenant that does not exist yet has only the plan.
 func withTenantAuthorizedKeys(server TenantCreateServer, plan tenant.CreatePlanV2) tenant.CreatePlanV2 {
-	if len(plan.Members) == 0 {
-		return plan
+	config := map[string]string{}
+	if infra, _, err := server.GetProject(plan.InfraProject); err == nil && infra != nil {
+		maps.Copy(config, infra.Config)
 	}
-	plan.SSHPublicKey = tenantV2AuthorizedKeys(server, plan.Prefix, map[string]string{
-		keyV2SSHKey:  plan.SSHPublicKey,
-		keyV2Members: meta.FormatMembers(plan.Members),
-		keyV2Prefix:  plan.Prefix,
-	})
+	maps.Copy(config, v2InfraMetadata(plan))
+	plan.SSHPublicKey = tenantV2AuthorizedKeys(server, plan.Prefix, config)
 	return plan
 }
 
