@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::actions::pairing::{self, Refusal};
-use crate::actions::visibility::Viewer;
+use crate::actions::reach;
 use crate::http::cli_json;
 use crate::models::User;
 
@@ -15,9 +15,7 @@ pub async fn store(
     request: Request,
 ) -> laravel::Result<Response> {
     let token = cli_json::token(&request).await?;
-    let record = Viewer::new(cli_json::source(&token), &user)
-        .find_reachable_box(&machine)
-        .await?;
+    let record = reach::find_box(cli_json::source(&token), &user, &machine).await?;
     let machine = record.machine.clone();
 
     Ok(match pairing::ask(record, &user).await? {

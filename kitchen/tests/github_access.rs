@@ -208,3 +208,47 @@ async fn kitchen_admins_are_the_configured_logins(_app: Application) -> laravel:
 
     Ok(())
 }
+
+/// Which failures of a question asked with a person's own token nobody who asks can bring on.
+/// `actions::membership` lets the last yes count for its ceiling only for these.
+#[laravel::test]
+async fn only_a_server_error_or_no_response_is_an_outage(_app: Application) -> laravel::Result<()> {
+    let rate_limited = || client::response().status(403).header("x-ratelimit-remaining", "0");
+    let asked = async |github: client::FakeHandler| {
+        let _http = client::fake()
+            .with("api.github.com/user/memberships/orgs/moyn-dev", github)
+            .prevent_stray_requests();
+
+        github::membership(&token(), "moyn-dev")
+            .await
+            .expect_err("GitHub gave no answer")
+    };
+
+    for status in [500_u16, 502, 503, 504] {
+        assert!(github::is_outage(&asked(status.into()).await), "HTTP {status}");
+    }
+    assert!(github::is_outage(&asked(client::failed_connection()).await));
+
+    for status in [400_u16, 401, 409, 422, 429] {
+        assert!(!github::is_outage(&asked(status.into()).await), "HTTP {status}");
+    }
+    assert!(!github::is_outage(&asked(rate_limited().into()).await));
+    assert!(!github::is_outage(&asked("not JSON".into()).await));
+
+    Ok(())
+}
+
+/// A request that times out, against a listener that accepts and never answers.
+#[laravel::test]
+async fn a_timeout_is_an_outage(_app: Application) -> laravel::Result<()> {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let timed_out = client::get(format!("http://{}/", silent.local_addr()?))
+        .timeout(200.milliseconds())
+        .await
+        .expect_err("nothing answers");
+
+    assert!(timed_out.is_timeout(), "{timed_out}");
+    assert!(github::is_outage(&timed_out.into()));
+
+    Ok(())
+}

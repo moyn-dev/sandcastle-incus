@@ -354,6 +354,36 @@ terminal_quiet() {
   same "$rc" 0 "a socket that was quiet for 70 seconds"
 }
 
+# #324: an open terminal asks again every 60 seconds whether its person still reaches the Box.
+terminal_recheck() {
+  terminal_signin
+  browser "rm -f writer.rc launcher.rc; signin writer e2e-writer -d write=$GITHUB_ORG/kitchen" >/dev/null
+  browser "kitchenterminal -url $K -box $BOX -cookies writer -run 'sleep 300' -expect never -timeout 200s >writer.out 2>&1; echo \$? >writer.rc" &
+  browser "kitchenterminal -url $K -box $BOX -cookies jar -run 'sleep 150; echo still-here' -expect still-here -timeout 200s >launcher.out 2>&1; echo \$? >launcher.rc" &
+  sleep 70
+  rc_of browser "ls writer.rc launcher.rc 2>/dev/null || true"
+  same "$out" "" "probes that ended although their people reach the Box"
+  # Simulated GitHub answers from the token: a new sign-in with read access only takes write access away.
+  browser "signin writer-now e2e-writer -d read=$GITHUB_ORG/kitchen" >/dev/null
+  local began=$SECONDS
+  until [ -n "$(browser "cat writer.rc 2>/dev/null || true")" ]; do
+    [ $((SECONDS - began)) -le 65 ] || fail "the writer's terminal is still open after 65 seconds"
+    sleep 2
+  done
+  rc_of browser "cat writer.rc writer.out"
+  same "$(sed -n 1p <<<"$out")" 1 "the writer's probe's exit"
+  has "$out" "close 4403: You can no longer write to this Box's repository on GitHub." "the writer's probe"
+  rc_of kitchen "journalctl -u kitchen-web --no-pager | grep 'terminal $BOX: closed for e2e-writer' | tail -n 1"
+  has "$out" "You can no longer write to this Box's repository on GitHub." "the journal"
+  rc_of socket -b writer-now -H "'Origin: $K'"
+  same "$out" 404 "a new socket for the writer"
+  wait
+  rc_of browser "cat launcher.rc launcher.out"
+  same "$(sed -n 1p <<<"$out")" 0 "the launcher's probe's exit"
+  rc_of kitchen "pgrep -u kitchen -f 'sc connect .*$BOX' || true"
+  same "$out" "" "sc connect of the Kitchen after both terminals"
+}
+
 step targets-a "a pull request's page; one from a fork is refused" targets_pages
 step targets-c "redirects, pasted links, the organization rule" targets_redirects
 step targets-f "a pull request and a repository launch a Box each (simulated: to phase 4)" targets_launch
@@ -373,3 +403,4 @@ step terminal-e "the browser leaves: the shell and sc connect end" terminal_leav
 step terminal-f "a restart of kitchen-web ends terminals cleanly" terminal_restart
 step terminal-g "a socket quiet for 70 seconds stays open" terminal_quiet
 step terminal-h "read access sees a Box and does not reach it; write access does" terminal_read_only
+step terminal-i "an open terminal ends within a minute after its person loses write access" terminal_recheck

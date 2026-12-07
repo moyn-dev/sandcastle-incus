@@ -13,6 +13,9 @@ name = "app"
 # Builds `public/` and `resources/views/` into the binary. `main` writes them beside the
 # binary's working directory on start, so a release ships as one file. Run `npm run build` first.
 embed-assets = []
+# The library's hooks for `tests/` (`terminal_socket::set_pace`). The dev-dependency on this
+# package turns it on for tests only, so a release build has none of them.
+testing = []
 
 [dependencies]
 # Pinned exactly: laravel-rust is in beta and any 0.x release may break its API.
@@ -46,6 +49,7 @@ tracing = "0.1"
 zstd = "0.13"
 
 [dev-dependencies]
+kitchen = { path = ".", features = ["testing"] }
 futures-util = "0.3"
 tokio-tungstenite = "0.29"
 

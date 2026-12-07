@@ -1,11 +1,25 @@
-//! Whether a person is still an active member of the Launch Project's organization, for the
-//! requests of `sc`. Sign-in asks GitHub once. A CLI token is used for weeks, so the Kitchen asks
-//! again while the token is in use (#314).
+//! Whether a person is still an active member of the Launch Project's organization. Sign-in asks
+//! GitHub once. A CLI token is used for weeks and a terminal stays open for hours, so the Kitchen
+//! asks again while they are in use (#314, #324).
 //!
 //! A positive answer is kept on the person (`membership_confirmed_at`) and trusted for
 //! [`RECHECK_MINUTES`]. Only an answer from GitHub writes it: plain use of a token never does. A
-//! negative answer is never kept: it cuts the person off ([`cut_off`]). When GitHub cannot be
-//! asked, the last positive answer counts for [`CEILING_HOURS`] and nothing is revoked.
+//! negative answer is never kept.
+//!
+//! One rule says what an answer means, for every caller: [`standing`] for a request of `sc`, and
+//! [`standing_with`] for a way onto a Box, which has the person's own GitHub token.
+//!
+//! - **A definite no** cuts the person off ([`cut_off`]). Only the Kitchen's own question is
+//!   definite: its App reads the members and confirms the account by its id.
+//! - **An uncertain no** refuses and revokes nothing. That is a no to the person's own token,
+//!   which GitHub also gives a member whose organization enforces SAML single sign-on or
+//!   restricts OAuth apps.
+//! - **No answer, for a reason the person cannot bring on** ([`Outside`]: an outage, a timeout,
+//!   a failure of the Kitchen's own credential): the last positive answer counts for
+//!   [`CEILING_HOURS`] ([`Outside::held`]), then the person is refused. Nothing is revoked.
+//! - **No answer, because the person's own token failed** ([`Unasked::OwnToken`]): the person
+//!   signs in with GitHub again, as when a sign-in expired. The last positive answer does not
+//!   count, since a person can make their own token fail. Nothing is revoked.
 
 use laravel::auth::social::Token;
 use laravel::db::{self, col};
@@ -36,35 +50,117 @@ pub enum Membership {
     /// GitHub says the person is no active member. `answer` is what it answered.
     NotMember { answer: String },
     /// GitHub could not be asked. `since` is the last positive answer, if there ever was one.
-    Unknown { since: Option<Timestamp>, why: Unasked },
+    Unknown { since: Option<Timestamp>, why: Outside },
 }
 
-/// Why GitHub could not be asked about a person.
+/// Why GitHub could not be asked about a person, by who controls the cause. Only [`Outside`]
+/// has the ceiling ([`Outside::held`]), so no failure of the person's own token can reach it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unasked {
+    Outside(Outside),
+    /// The person's own GitHub token could not ask: GitHub rejects it, limits its rate, or
+    /// answers it with something that is neither a yes nor a no. The person can bring each of
+    /// these on, so they sign in with GitHub again and the last positive answer does not count.
+    OwnToken,
+}
+
+impl Unasked {
+    /// Sorts an ask with the person's own token that failed. Only what is known to be out of
+    /// the person's hands is [`Outside`]. Every other error is the token's, and so is each kind
+    /// of error that is added later.
+    fn with_own_token(error: &laravel::Error) -> Self {
+        if github::is_outage(error) {
+            Self::Outside(Outside::GitHubFailed)
+        } else {
+            Self::OwnToken
+        }
+    }
+}
+
+/// A reason GitHub could not be asked that the person cannot bring on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outside {
     /// The Kitchen has nothing to ask with: no GitHub App of its own, or one that is not
     /// installed on the organization with `members: read`. Only the person's own GitHub token
     /// can answer, which a browser trip brings.
     NoCredential,
-    /// GitHub did not answer, or answered with something that says nothing about the person:
-    /// an outage, a rate limit, a timeout.
+    /// No response arrived or GitHub answered with a server error, whoever asked. Or the
+    /// Kitchen's own App could not ask: its credential failed or ran into its rate limit.
     GitHubFailed,
 }
 
-/// What a request with a CLI token gets.
+impl Outside {
+    /// Whether a last positive answer still counts: it is inside the ceiling. The one place
+    /// that tests it.
+    pub fn held(self, since: Option<Timestamp>) -> bool {
+        let now = Timestamp::from(laravel::now());
+
+        since.is_some_and(|since| now < since + CEILING_HOURS.hours())
+    }
+}
+
+/// What the rule says of a person now.
 pub enum Standing {
     Served,
-    /// The person is no member: they were cut off, and the request is not authenticated.
+    /// The person is no member: they were cut off.
     Left,
-    /// The request is refused and nothing is revoked.
+    /// The membership could not be confirmed inside the ceiling. The person is refused with
+    /// this error and nothing is revoked.
     Refused(laravel::Error),
 }
 
-/// Decides whether a person's CLI token is served now, and cuts off a person who left. The
-/// `CliTokens` guard is its one caller, so every route behind the guard gets the same answer.
+/// What the rule says where the person's own GitHub token could be asked with.
+pub enum Asked {
+    Settled(Standing),
+    /// GitHub said no to the person's own token. The person is refused and nothing is revoked.
+    Doubted,
+}
+
+/// The rule for a caller that has nothing of the person's to ask with. The `CliTokens` guard
+/// calls it for a request with a CLI token, so every route behind the guard gets the same answer.
+/// A Box's renewal (`box_github::renew`) calls it for the Box's launcher.
 pub async fn standing(user: &User) -> laravel::Result<Standing> {
-    let (since, why) = match of(user).await? {
-        Membership::Member => return Ok(Standing::Served),
+    settled(user, of(user).await?).await
+}
+
+/// The rule for a way onto a Box: the terminal, a pairing link, and the open terminal that asks
+/// again. Where the Kitchen has nothing of its own to ask with, `own` asks: the person's GitHub
+/// token, which is awaited only then. An error is [`GitHubTokenNeeded`] when the token failed, or
+/// there is none: a door sends the person through GitHub, an open terminal counts its tolerance.
+pub async fn standing_with(user: &User, own: impl Future<Output = laravel::Result<Token>>) -> laravel::Result<Asked> {
+    let since = match of(user).await? {
+        Membership::Unknown {
+            since,
+            why: Outside::NoCredential,
+        } => since,
+        known => return Ok(Asked::Settled(settled(user, known).await?)),
+    };
+
+    Ok(match refusal(&user.login, &own.await?).await {
+        Ok(None) => {
+            confirmed(user).await;
+            Asked::Settled(Standing::Served)
+        }
+        Ok(Some(answer)) => {
+            tracing::info!(login = %user.login, answer, "GitHub said no to a person's own token: refused, nothing revoked");
+            Asked::Doubted
+        }
+        Err(error) => match Unasked::with_own_token(&error) {
+            Unasked::Outside(why) => {
+                tracing::warn!(login = %user.login, %error, "GitHub could not be asked about a member with their own token");
+                Asked::Settled(unasked(user, since, why))
+            }
+            Unasked::OwnToken => {
+                tracing::info!(login = %user.login, %error, "a person's own token could not ask about their membership: they sign in again");
+                return Err(GitHubTokenNeeded.into());
+            }
+        },
+    })
+}
+
+async fn settled(user: &User, membership: Membership) -> laravel::Result<Standing> {
+    Ok(match membership {
+        Membership::Member => Standing::Served,
         Membership::NotMember { answer } => {
             let ended = cut_off(user).await?;
             tracing::info!(
@@ -74,30 +170,32 @@ pub async fn standing(user: &User) -> laravel::Result<Standing> {
                 sessions = ended.sessions,
                 "a person who is no member of the organization was cut off"
             );
-            return Ok(Standing::Left);
+            Standing::Left
         }
-        Membership::Unknown { since, why } => (since, why),
-    };
-    let now = Timestamp::from(laravel::now());
-    if since.is_some_and(|since| now < since + CEILING_HOURS.hours()) {
-        return Ok(Standing::Served);
+        Membership::Unknown { since, why } => unasked(user, since, why),
+    })
+}
+
+fn unasked(user: &User, since: Option<Timestamp>, why: Outside) -> Standing {
+    if why.held(since) {
+        return Standing::Served;
     }
 
-    Ok(Standing::Refused(match why {
+    Standing::Refused(match why {
         // `sc` renews through the browser, where the approval asks GitHub with the person's own
         // token.
-        Unasked::NoCredential => GitHubTokenNeeded.into(),
+        Outside::NoCredential => GitHubTokenNeeded.into(),
         // Not a `5xx`: `sc` sends a request the Kitchen failed again, and this is a refusal.
-        Unasked::GitHubFailed => laravel::abort_with(
+        Outside::GitHubFailed => laravel::abort_with(
             403,
             format!(
                 "The Kitchen could not ask GitHub for {CEILING_HOURS} hours whether {} is still a member of the {} \
-                 organization, so it does not serve this sign-in now. Try again when GitHub answers.",
+                 organization, so it does not let them in now. Try again when GitHub answers.",
                 user.login,
                 laravel::config().section::<GitHub>().org.as_deref().unwrap_or("GitHub"),
             ),
         ),
-    }))
+    })
 }
 
 /// The person's membership: the answer GitHub gave within the bound, or a new one.
@@ -115,13 +213,13 @@ pub async fn of(user: &User) -> laravel::Result<Membership> {
     };
 
     let Some(asker) = Asker::at_hand().await? else {
-        return Ok(unknown(Unasked::NoCredential));
+        return Ok(unknown(Outside::NoCredential));
     };
     if user
         .membership_asked_at
         .is_some_and(|asked| now < asked + RETRY_SECONDS.seconds())
     {
-        return Ok(unknown(Unasked::GitHubFailed));
+        return Ok(unknown(Outside::GitHubFailed));
     }
 
     match asker.ask(user).await {
@@ -133,7 +231,7 @@ pub async fn of(user: &User) -> laravel::Result<Membership> {
         Err(error) => {
             tracing::warn!(login = %user.login, %error, "GitHub could not be asked about a member");
             stamp(user, None).await;
-            Ok(unknown(Unasked::GitHubFailed))
+            Ok(unknown(Outside::GitHubFailed))
         }
     }
 }
@@ -170,9 +268,10 @@ pub struct CutOff {
 }
 
 /// Ends everything a person holds in the Kitchen: each CLI token with its grants, each CLI
-/// sign-in they approved that no CLI collected yet, and their browser sessions. It does not keep
-/// them out: whoever is a member signs in again.
+/// sign-in they approved that no CLI collected yet, their browser sessions, and the copy of
+/// their GitHub token in memory. It does not keep them out: whoever is a member signs in again.
 pub async fn cut_off(user: &User) -> laravel::Result<CutOff> {
+    github::forget_newest_token(user);
     // The sign-ins go first: one left behind would mint a token after the tokens are gone. A
     // poll that claimed its sign-in a moment ago can still mint one.
     for sign_in in CliSignIn::query().filter(CliSignIn::user_id.eq(user.id)).get().await? {

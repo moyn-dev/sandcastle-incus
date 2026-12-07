@@ -23,7 +23,7 @@ pub use self::simulated::{
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;
 pub use self::targets::{PullRequest, default_branch, pull_request};
-pub use self::token::{GitHubTokenNeeded, forget_token, remember_token, token};
+pub use self::token::{GitHubTokenNeeded, forget_newest_token, forget_token, newest_token, remember_token, token};
 use crate::config::github::GitHub;
 
 /// A person as GitHub knows them.
@@ -473,6 +473,18 @@ impl Source {
     }
 }
 
+/// GitHub answered with a server error.
+#[derive(Debug, thiserror::Error)]
+#[error("GitHub answered HTTP {0}")]
+pub struct ServerError(u16);
+
+/// Whether a question to GitHub failed for a reason that nobody who asks can bring on: no
+/// response arrived (the network, a timeout), or GitHub answered with a server error. Every
+/// other failure can be the token's.
+pub fn is_outage(error: &laravel::Error) -> bool {
+    error.is::<ServerError>() || matches!(error.downcast_ref(), Some(client::Error::Connection(_)))
+}
+
 fn get(api: &str, token: &Token, path: &str) -> PendingRequest {
     client::get(format!("{api}{path}"))
         .token(&token.access)
@@ -492,6 +504,7 @@ fn hidden(response: &Response) -> laravel::Result<bool> {
         403 if rate_limited => Err(laravel::Error::msg("GitHub's rate limit is exhausted")),
         403 | 404 | 410 => Ok(true),
         401 => Err(GitHubTokenNeeded.into()),
+        status @ 500..=599 => Err(ServerError(status).into()),
         status => Err(laravel::Error::msg(format!("GitHub answered HTTP {status}"))),
     }
 }
