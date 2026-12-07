@@ -163,14 +163,7 @@ func (m *Mock) appAPI(w http.ResponseWriter, r *http.Request, info *requestInfo,
 		case r.Method == http.MethodGet && len(seg) == 2:
 			writeJSON(w, http.StatusOK, installationJSON(inst, app, base))
 		case r.Method == http.MethodPost && len(seg) == 3 && seg[2] == "access_tokens":
-			m.mu.Lock()
-			t := &Token{Value: "ghs_" + random(36), Kind: tokenInstallation, InstallationID: inst.ID, Expires: m.now().Add(time.Hour)}
-			m.tokens[t.Value] = t
-			m.mu.Unlock()
-			writeJSON(w, http.StatusCreated, map[string]any{
-				"token": t.Value, "expires_at": t.Expires.UTC().Format(time.RFC3339),
-				"permissions": app.Permissions, "repository_selection": "all",
-			})
+			m.installationToken(w, r, inst, app)
 		default:
 			apiError(w, http.StatusNotFound, "Not Found")
 		}
@@ -392,4 +385,70 @@ func (m *Mock) sendWebhook(req WebhookRequest, base string) (Delivery, error) {
 	m.deliveries = append(m.deliveries, d)
 	m.mu.Unlock()
 	return d, nil
+}
+
+// installationToken mints an installation token as GitHub does: narrowed to the repositories
+// (by name, of the installation's account) and the permissions the body asks for, and refused
+// with 422 when it asks for a permission the App was not granted or a repository it cannot reach.
+func (m *Mock) installationToken(w http.ResponseWriter, r *http.Request, inst *Installation, app *App) {
+	var req struct {
+		Repositories []string          `json:"repositories"`
+		Permissions  map[string]string `json:"permissions"`
+	}
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			apiError(w, http.StatusBadRequest, "Problems parsing JSON")
+			return
+		}
+	}
+	granted := map[string]string{}
+	for name, level := range app.Permissions {
+		if s, ok := level.(string); ok {
+			granted[name] = s
+		}
+	}
+	permissions := granted
+	if len(req.Permissions) > 0 {
+		for name, level := range req.Permissions {
+			if permissionRank(granted[name]) < permissionRank(level) {
+				apiError(w, http.StatusUnprocessableEntity, "The permissions requested are not granted to this installation.")
+				return
+			}
+		}
+		permissions = req.Permissions
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var repositories []string
+	for _, name := range req.Repositories {
+		full := strings.ToLower(inst.Account + "/" + name)
+		if m.repos[full] == nil {
+			apiError(w, http.StatusUnprocessableEntity, "There is at least one repository that does not exist or is not accessible to the parent installation.")
+			return
+		}
+		repositories = append(repositories, full)
+	}
+	t := &Token{Value: "ghs_" + random(36), Kind: tokenInstallation, InstallationID: inst.ID, Expires: m.now().Add(time.Hour),
+		Repositories: repositories, Permissions: permissions}
+	m.tokens[t.Value] = t
+	selection := "all"
+	if len(repositories) > 0 {
+		selection = "selected"
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token": t.Value, "expires_at": t.Expires.UTC().Format(time.RFC3339),
+		"permissions": permissions, "repository_selection": selection,
+	})
+}
+
+func permissionRank(level string) int {
+	switch level {
+	case "read":
+		return 1
+	case "write":
+		return 2
+	case "admin":
+		return 3
+	}
+	return 0
 }

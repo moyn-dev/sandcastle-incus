@@ -420,6 +420,26 @@ func TestManifestFlowAndInstallationToken(t *testing.T) {
 		t.Fatalf("the membership of a person who left: HTTP %d", status)
 	}
 
+	// A Box's token: one repository, the permissions asked for, and no more than the App was granted.
+	mint := fmt.Sprintf("%s/app/installations/%d/access_tokens", srv.URL, inst)
+	status, body = call(t, "POST", mint, signJWT(key, id), map[string]any{
+		"repositories": []string{"widgets"}, "permissions": map[string]string{"contents": "read", "issues": "read"}})
+	narrowed := decode[map[string]any](t, body)
+	if status != 201 || narrowed["repository_selection"] != "selected" ||
+		narrowed["permissions"].(map[string]any)["contents"] != "read" {
+		t.Fatalf("a narrowed installation token: %d %s", status, body)
+	}
+	if status, body := call(t, "POST", mint, signJWT(key, id), map[string]any{"permissions": map[string]string{"issues": "write"}}); status != 422 {
+		t.Fatalf("a permission the App was not granted: %d %s", status, body)
+	}
+	if status, body := call(t, "POST", mint, signJWT(key, id), map[string]any{"repositories": []string{"nope"}}); status != 422 {
+		t.Fatalf("a repository the installation cannot reach: %d %s", status, body)
+	}
+	if status, body := call(t, "GET", srv.URL+"/user", narrowed["token"].(string), nil); status != 403 ||
+		!strings.Contains(string(body), "Resource not accessible by integration") {
+		t.Fatalf("an installation token asked who it is: %d %s", status, body)
+	}
+
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
 	if status, _ := call(t, "GET", srv.URL+"/app/installations", signJWT(other, id), nil); status != 401 {
 		t.Fatalf("a JWT from another key: HTTP %d", status)

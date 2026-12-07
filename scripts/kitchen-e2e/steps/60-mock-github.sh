@@ -1,5 +1,6 @@
-# The Kitchen against kitchen-mock (internal/e2e/kitchenmock/README.md): GitHub's web flow, a launch that runs to
-# its end, `git push` from a Box, token renewal, pull request and repository targets. The mock's built-in seed has
+# The Kitchen against kitchen-mock (internal/e2e/kitchenmock/README.md): GitHub's web flow, the Kitchen's own App, a
+# launch that runs to its end, `git push` from a Box with the App's token, its renewal, pull request and repository
+# targets. The mock's built-in seed has
 # the organization acme, alice (admin of acme/widgets), bob (read) and mallory (no member), issue 1 and pull
 # request 2 (head feature/better).
 # shellcheck shell=bash
@@ -64,6 +65,22 @@ mock_signin() {
   has "$out" /login/oauth/access_token "the mock's log"
 }
 
+# The Kitchen's own App at the mock (#296). A Box's GitHub token is the App's installation token, so a Kitchen
+# deployed with a client of its own sets up the App too before it launches a Box. alice is a Kitchen admin.
+mock_app() {
+  kitchen_mode mock
+  github_signin alice alice >/dev/null
+  rc_of browser "page alice '/setup/github-app?replace=true' >offer.json; jq -r '.props.step, .props.action' offer.json; jq -r .props.manifest offer.json >manifest.json"
+  same "$(sed -n 1p <<<"$out")" offer "the setup page for a Kitchen admin"
+  local action back
+  action="$(sed -n 2p <<<"$out")"
+  rc_of browser "curl -sS -o /dev/null -w '%{redirect_url}\n' --data-urlencode manifest@manifest.json '$action'"
+  back="$out"
+  matches "$back" "^$K/setup/github-app/callback\?code=.*&state=" "GitHub's redirect back"
+  rc_of browser "curl -sS -b alice -c alice -o /dev/null -w '%{redirect_url}\n' '$back'; mockctl apps | jq -c '[.[0].installations[] | .account]'"
+  same "$out" "$K/setup/github-app"$'\n'"[\"${MOCK_REPO%%/*}\"]" "the App, installed on the organization at the mock"
+}
+
 mock_launch() {
   kitchen_mode mock
   # KITCHEN_E2E_KEEP_BOX=1 launches onto the Machine that is there, for a Box made from an older image.
@@ -111,10 +128,14 @@ mock_pairing() {
 }
 
 mock_box() {
-  rc_of box "$MOCK_BOX" 'gh auth status 2>&1 | head -n 4; gh api user --jq .login; git -C ~/widgets rev-parse --abbrev-ref HEAD; git -C ~/widgets remote get-url origin; git -C ~/widgets config user.name; cat ~/widgets/README.md'
+  rc_of box "$MOCK_BOX" 'gh api repos/'"$MOCK_REPO"' --jq .full_name; gh api user 2>&1 | tail -n 1; git -C ~/widgets rev-parse --abbrev-ref HEAD; git -C ~/widgets remote get-url origin; git -C ~/widgets config user.name; cat ~/widgets/README.md'
   same "$rc" 0 "gh and git on the Box"
-  has "$out" "Logged in to $MOCK_HOST" "gh auth status"
-  has "$out" alice "gh api user"
+  same "$(sed -n 1p <<<"$out")" "$MOCK_REPO" "gh with the Box's token"
+  has "$out" "Resource not accessible by integration" "gh api user: the Box's token is the App's, no person's"
+  has "$out" "Alice Example" "git's user.name, the launcher's, from the Launch"
+  # No person's token is on the Box (#296), and its token reaches no other repository.
+  rc_of box "$MOCK_BOX" 'cd ~/.kitchen-setup && test ! -e github-refresh && cat env github-renewal | grep -c -e ghu_ -e ghr_ -e GH_REFRESH; grep -c "^GH_TOKEN=ghs_" github-renewal'
+  same "$out" $'0\n1' "a person's token or refresh token on the Box, and the App's token"
   has "$out" issues/1 "the branch"
   has "$out" "https://$MOCK_HOST/$MOCK_REPO" "the remote"
   has "$out" "# widgets" "the clone"
@@ -127,22 +148,22 @@ mock_push() {
   commit="$(last_line "$out")"
   rc_of browser "mockctl refs/$MOCK_REPO | jq -r 'to_entries[] | \"\\(.key) \\(.value)\"' 2>/dev/null || mockctl refs/$MOCK_REPO"
   has "$out" "$commit" "the mock's refs"
-  rc_of browser "mockctl pushes | jq -c '.[-1] | {repository, who}'"
-  same "$out" "{\"repository\":\"$MOCK_REPO\",\"who\":\"alice\"}" "the push the mock recorded"
+  rc_of browser "mockctl pushes | jq -c '.[-1] | {repository, app: (.who | startswith(\"installation:\"))}'"
+  same "$out" "{\"repository\":\"$MOCK_REPO\",\"app\":true}" "the push the mock recorded, made with the App's token"
+  rc_of box "$MOCK_BOX" 'git -C ~/widgets log -1 --format=%an'
+  same "$out" "Alice Example" "the commit's author, the launcher"
 }
 
 mock_renewal() {
-  rc_of browser "mockctl 'requests?kind=oauth' | jq '[.[] | select(.path == \"/login/oauth/access_token\")] | length'"
+  rc_of browser "mockctl requests | jq '[.[] | select(.path | endswith(\"/access_tokens\"))] | length'"
   local before="$out"
-  rc_of browser "mockctl tokens/expire -d '{\"login\": \"alice\"}' -o /dev/null -w '%{http_code}'"
-  same "$out" 200 "expiring alice's access tokens at the mock"
-  rc_of box "$MOCK_BOX" 'bash ~/.kitchen-setup/box/github-token.sh renew && gh api user --jq .login && cd ~/widgets && git fetch -q origin && echo fetched'
-  same "$rc" 0 "the Box after its token expired"
-  has "$out" alice "gh api user with the renewed token"
+  rc_of box "$MOCK_BOX" 'bash ~/.kitchen-setup/box/github-token.sh renew && gh api repos/'"$MOCK_REPO"' --jq .full_name && cd ~/widgets && git fetch -q origin && echo fetched'
+  same "$rc" 0 "the Box renews its token with its renewal secret"
+  has "$out" "$MOCK_REPO" "gh with the renewed token"
   has "$out" fetched "git fetch with the renewed token"
-  rc_of browser "mockctl 'requests?kind=oauth' | jq '[.[] | select(.path == \"/login/oauth/access_token\")] | length'"
-  [ "$out" -gt "$before" ] || fail "the Kitchen did not refresh at the mock: $out token requests, $before before"
-  echo "   the Kitchen refreshed at the mock: $before, then $out token requests"
+  rc_of browser "mockctl requests | jq '[.[] | select(.path | endswith(\"/access_tokens\"))] | length'"
+  [ "$out" -gt "$before" ] || fail "the Kitchen did not mint a new installation token at the mock: $out mints, $before before"
+  echo "   the Kitchen minted at the mock: $before, then $out installation tokens"
 }
 
 # mock_target <path> <machine> <branch>: a launch that ends done, and the branch of the clone.
@@ -262,12 +283,13 @@ mock_codex() { skip "kitchen-mock does not serve OpenAI's /v1/responses, so a Co
 step mock-up "kitchen-mock on a Machine of the tenant, at https://$MOCK_HOST" mock_up
 step mock-deploy "sc-adm kitchen deploy --github-url, client id, --env-file: the Kitchen against the mock" mock_deploy
 step mock-signin "GitHub's web flow signs a member in and refuses one who is none" mock_signin
+step mock-app "the Kitchen's own App at the mock, which a Box's GitHub token comes from" mock_app
 step mock-launch "a launch for an issue runs its five phases; only the launcher sees the links" mock_launch
 step mock-nohost "without a Project Domain the links are private and the log says so" mock_no_hostname
 step mock-hosts "a Box's public hostname, DNS, certificate, T3 and a port behind it" mock_hostnames
-step mock-box "the Box: gh auth status, the clone on issues/1, git's identity" mock_box
-step mock-push "git push from the Box reaches the mock as the launcher" mock_push
-step mock-renew "an expired token: the Box renews at the Kitchen, the Kitchen at the mock" mock_renewal
+step mock-box "the Box: gh with the App's token, no person's token, the clone on issues/1, git's identity" mock_box
+step mock-push "git push from the Box reaches the mock as the App, the commit as the launcher" mock_push
+step mock-renew "the Box renews its token at the Kitchen with its renewal secret, the Kitchen mints at the mock" mock_renewal
 step mock-pair "a member with write access gets a new pairing link for the Box; one with read access gets none" mock_pairing
 step mock-pull "a pull request's Box is on its head branch" mock_pull
 step mock-repo "a repository's Box is on the default branch" mock_repository

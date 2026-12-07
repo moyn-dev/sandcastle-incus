@@ -45,6 +45,11 @@ func (m *Mock) api(w http.ResponseWriter, r *http.Request, info *requestInfo, pa
 		return
 	}
 	requireUser := func() bool {
+		if p != nil && p.installation != nil {
+			// What GitHub answers an installation token on a person's endpoint.
+			apiError(w, http.StatusForbidden, "Resource not accessible by integration")
+			return false
+		}
 		if p == nil || p.user == nil {
 			apiError(w, http.StatusUnauthorized, "Requires authentication")
 			return false

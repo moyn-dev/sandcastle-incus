@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -87,10 +88,14 @@ type Token struct {
 	Kind           tokenKind `json:"kind"`
 	Login          string    `json:"login,omitempty"`
 	InstallationID int64     `json:"installation_id,omitempty"`
-	ClientID       string    `json:"client_id,omitempty"`
-	Expires        time.Time `json:"expires_at"`
-	Revoked        bool      `json:"revoked"`
-	Partner        string    `json:"-"`
+	// Repositories and Permissions narrow an installation token: lower-case full names, none for
+	// every repository of the installation.
+	Repositories []string          `json:"repositories,omitempty"`
+	Permissions  map[string]string `json:"permissions,omitempty"`
+	ClientID     string            `json:"client_id,omitempty"`
+	Expires      time.Time         `json:"expires_at"`
+	Revoked      bool              `json:"revoked"`
+	Partner      string            `json:"-"`
 }
 
 func (t *Token) live(now time.Time) bool {
@@ -394,11 +399,23 @@ func (m *Mock) permission(p *principal, r *Repo) Permission {
 	case p.user != nil:
 		return max(base, r.Access[strings.ToLower(p.user.Login)])
 	case p.installation != nil && strings.EqualFold(p.installation.Account, r.Owner):
-		app := m.apps[p.installation.AppID]
-		if app != nil && app.Permissions["contents"] == "write" {
-			return PermWrite
+		if p.token != nil && len(p.token.Repositories) > 0 && !slices.Contains(p.token.Repositories, strings.ToLower(r.FullName())) {
+			return base
 		}
-		return PermRead
+		contents := ""
+		if app := m.apps[p.installation.AppID]; app != nil {
+			contents, _ = app.Permissions["contents"].(string)
+		}
+		if p.token != nil && p.token.Permissions != nil {
+			contents = p.token.Permissions["contents"]
+		}
+		switch contents {
+		case "write":
+			return PermWrite
+		case "read":
+			return PermRead
+		}
+		return base
 	}
 	return base
 }
