@@ -226,6 +226,10 @@ type KitchenDeployResult struct {
 	// at deploy and has no GitHub App of its own. Such a Kitchen signs people
 	// in and launches no Box: a Box gets its GitHub token from the App.
 	GitHubAppMissing bool `json:"githubAppMissing,omitempty"`
+	// RepositorySecrets is what `kitchen secrets:backfill` said in this run
+	// about repository secrets from before the Kitchen stored GitHub's
+	// repository id, one line per name. It is empty when none waited.
+	RepositorySecrets []string `json:"repositorySecrets,omitempty"`
 }
 
 // kitchenPlan is everything a deploy derives before it touches the Machine.
@@ -617,6 +621,39 @@ func kitchenCommandScript(command string) string {
 		" " + KitchenBinaryPath + " " + command
 }
 
+// kitchenSecretsBackfillCommand gives every repository secret from before the
+// Kitchen stored GitHub's repository id the id of the repository that has its
+// name now, asked with the Kitchen's GitHub App (#338). A second run changes
+// nothing, and it is safe beside a Kitchen that serves, so every deploy and
+// every update runs it after the migrations and before the units restart.
+const kitchenSecretsBackfillCommand = "secrets:backfill"
+
+// kitchenSecretsBackfillIdle is what the command prints when no secret waits.
+const kitchenSecretsBackfillIdle = "No repository secret waits for its repository's id."
+
+// backfillKitchenSecrets runs kitchenSecretsBackfillCommand and returns what
+// it said, one line per name, and nothing when no secret waited. It never
+// fails a deploy: the command asks GitHub, and a deploy must not depend on
+// GitHub answering. A secret it could not place waits, on no page, for the
+// next run.
+func (c TenantCreator) backfillKitchenSecrets(server applianceExecServer, instance string) []string {
+	c.log("give the repository secrets from before GitHub's repository id their repository")
+	printed, err := execSidecarCapture(server, instance, kitchenCommandScript(kitchenSecretsBackfillCommand))
+	if err != nil {
+		said := fmt.Sprintf("the Kitchen did not finish `kitchen %s` (%v); run it on the Kitchen's Machine, or deploy again", kitchenSecretsBackfillCommand, err)
+		c.log("  " + said)
+		return []string{said}
+	}
+	var said []string
+	for _, line := range strings.Split(printed, "\n") {
+		if line = strings.TrimSpace(line); line != "" && line != kitchenSecretsBackfillIdle {
+			c.log("  " + line)
+			said = append(said, line)
+		}
+	}
+	return said
+}
+
 // kitchenSetupLinkCommand makes the Kitchen print a one-time link that sets
 // up its own GitHub App, and nothing when it already has one. The Kitchen
 // keeps only a hash of the link's token, so the link exists nowhere but in
@@ -989,6 +1026,7 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	if err := execSidecar(psrv, plan.Machine, kitchenMigrateScript()); err != nil {
 		return result, fmt.Errorf("kitchen migrate --force: %w", err)
 	}
+	result.RepositorySecrets = c.backfillKitchenSecrets(psrv, plan.Machine)
 	if restart {
 		c.log("restart " + KitchenWebUnit + ", " + KitchenQueueUnit + " and " + KitchenSchedulerTimerUnit)
 		if err := execSidecar(psrv, plan.Machine, kitchenRestartScript()); err != nil {
@@ -1118,7 +1156,8 @@ func (c TenantCreator) ensureKitchenSSHKey(psrv applianceExecServer, plan kitche
 }
 
 // UpdateKitchen is the Kitchen's part of `sc-adm update`: replace both
-// binaries, migrate, restart the web server and the queue worker, stamp the
+// binaries, migrate, backfill the repository secrets, restart the web server
+// and the queue worker, stamp the
 // version. The scheduler's next run picks the new binary up by itself.
 func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenBinaries) error {
 	server, err := c.resolveV2Server()
@@ -1142,6 +1181,7 @@ func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenB
 	if err := execSidecar(psrv, instance, kitchenMigrateScript()); err != nil {
 		return fmt.Errorf("kitchen migrate --force in %s/%s: %w", project, instance, err)
 	}
+	c.backfillKitchenSecrets(psrv, instance)
 	for _, unit := range []string{KitchenWebUnit, KitchenQueueUnit} {
 		c.log("restart " + unit + " in " + instance)
 		if err := execSidecar(psrv, instance, restartUnitScript(unit)); err != nil {

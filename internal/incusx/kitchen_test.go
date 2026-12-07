@@ -788,8 +788,8 @@ func TestUpdateKitchenMigratesBeforeRestartAndStampsTheVersion(t *testing.T) {
 	if machine.files[KitchenBinaryPath] != "new-kitchen" || machine.files[KitchenSandcastlePath] != "new-sc" {
 		t.Fatalf("both binaries must be replaced: %v", machine.writes)
 	}
-	if !slices.Equal(machine.scripts, []string{"migrate", "restart", "restart"}) {
-		t.Fatalf("update must migrate, then restart both units; ran %v", machine.scripts)
+	if !slices.Equal(machine.scripts, []string{"migrate", "secrets-backfill", "restart", "restart"}) {
+		t.Fatalf("update must migrate, backfill the repository secrets, then restart both units; ran %v", machine.scripts)
 	}
 	if machine.instance.Config[meta.KeyBinaryVersion] != "v0.31.0" {
 		t.Fatalf("version stamp = %q", machine.instance.Config[meta.KeyBinaryVersion])
@@ -809,6 +809,49 @@ func TestInstallKitchenTunnelRecordsTheHostname(t *testing.T) {
 	}
 	if got := machine.instance.Config; got[meta.KeyV2MachineTunnelHostnames] != "kitchen.example.com" || got[meta.KeyV2MachineTunnelPendingHostnames] != "" {
 		t.Fatalf("the hostname must be recorded and no longer pending: %v", got)
+	}
+}
+
+// Issue #338: every deploy gives the repository secrets from before GitHub's
+// repository id their repository, after the migrations and before the units
+// restart, and says what the Kitchen answered. A Kitchen that cannot do it,
+// because GitHub does not answer, does not fail the deploy.
+func TestDeployKitchenBackfillsRepositorySecretsAfterTheMigrations(t *testing.T) {
+	host := newFakeKitchenHost()
+	creator := TenantCreator{Server: host}
+	order := func() (migrate, backfill, restart int) {
+		scripts := host.machine.scripts
+		return slices.Index(scripts, "migrate"), slices.Index(scripts, "secrets-backfill"), slices.Index(scripts, "restart")
+	}
+
+	first, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrate, backfill, restart := order(); migrate < 0 || backfill < migrate || restart < backfill {
+		t.Fatalf("the backfill runs after the migrations and before the restart, ran %v", host.machine.scripts)
+	}
+	if !slices.Equal(first.RepositorySecrets, []string{"moyn-dev/kitchen: 1 secret is now with moyn-dev/kitchen, GitHub's repository 41."}) {
+		t.Fatalf("the deploy must say what the backfill did, result %q", first.RepositorySecrets)
+	}
+
+	host.machine.scripts = nil
+	host.machine.backfilled = true
+	second, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
+	if err != nil || len(second.Changed) != 0 || len(second.RepositorySecrets) != 0 {
+		t.Fatalf("second deploy: err %v, changed %v, repository secrets %q", err, second.Changed, second.RepositorySecrets)
+	}
+	if _, backfill, _ := order(); backfill < 0 {
+		t.Fatalf("every deploy runs the backfill, ran %v", host.machine.scripts)
+	}
+
+	host.machine.failOnce = "secrets-backfill"
+	third, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
+	if err != nil {
+		t.Fatalf("a backfill that fails must not fail the deploy: %v", err)
+	}
+	if len(third.RepositorySecrets) != 1 || !strings.Contains(third.RepositorySecrets[0], "the Kitchen did not finish `kitchen secrets:backfill`") {
+		t.Fatalf("the deploy must say that the backfill did not finish, result %q", third.RepositorySecrets)
 	}
 }
 

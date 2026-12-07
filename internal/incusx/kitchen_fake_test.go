@@ -48,6 +48,8 @@ type fakeKitchenMachine struct {
 	// hasGitHubApp makes it print none, as a Kitchen that has its App does.
 	setupLinks   int
 	hasGitHubApp bool
+	// backfilled makes `kitchen secrets:backfill` find no secret that waits.
+	backfilled bool
 	// failOnce names a script that exits non-zero the next time it runs.
 	failOnce string
 	// failDelete makes the next DeleteInstance fail.
@@ -164,6 +166,12 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 		}
 	case strings.Contains(script, "migrate --force"):
 		ran = "migrate"
+	case strings.Contains(script, kitchenSecretsBackfillCommand):
+		ran = "secrets-backfill"
+		out = "moyn-dev/kitchen: 1 secret is now with moyn-dev/kitchen, GitHub's repository 41.\n"
+		if m.backfilled {
+			out = kitchenSecretsBackfillIdle + "\n"
+		}
 	case strings.Contains(script, kitchenSetupLinkCommand):
 		ran = "setup-link"
 		if !m.hasGitHubApp {

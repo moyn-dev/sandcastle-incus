@@ -25,6 +25,8 @@ type fakeKitchenManager struct {
 	simulated bool
 	// noGitHubApp makes a deploy report a Kitchen that has no GitHub App of its own.
 	noGitHubApp bool
+	// repositorySecrets is what the Kitchen's backfill said in the deploy.
+	repositorySecrets []string
 }
 
 func (f *fakeKitchenManager) DeployKitchen(_ context.Context, req incusx.KitchenDeployRequest) (incusx.KitchenDeployResult, error) {
@@ -48,6 +50,7 @@ func (f *fakeKitchenManager) DeployKitchen(_ context.Context, req incusx.Kitchen
 		result.GitHubAppSetupURL = "https://" + req.Hostname + "/setup/github-app?token=one-time"
 	}
 	result.GitHubAppMissing = f.noGitHubApp
+	result.RepositorySecrets = f.repositorySecrets
 	return result, nil
 }
 
@@ -239,6 +242,31 @@ func TestKitchenDeployWarnsThatAKitchenWithoutItsAppLaunchesNoBox(t *testing.T) 
 	}
 	if strings.Contains(out, "?token=") {
 		t.Fatalf("the warning is no setup link:\n%s", out)
+	}
+}
+
+// Issue #338: what the Kitchen's backfill said about repository secrets from
+// before GitHub's repository id is on the deploy's output, and a deploy in
+// which none waited says nothing about them.
+func TestKitchenDeployPrintsWhatTheSecretsBackfillSaid(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, _ := kitchenTestFiles(t)
+	said := "acme/old: 1 secret is left over. GitHub has no repository of that name. See `kitchen secrets:leftovers`."
+	deploy := func(manager *fakeKitchenManager) string {
+		t.Helper()
+		out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager}, kitchenDeployArgs(kitchen, sc, "--no-publish")...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	out := deploy(&fakeKitchenManager{repositorySecrets: []string{said}})
+	if !strings.Contains(out, "Repository secrets from before the Kitchen stored GitHub's repository id:\n  "+said) {
+		t.Fatalf("output lacks the backfill's answer:\n%s", out)
+	}
+	if out := deploy(&fakeKitchenManager{}); strings.Contains(out, "Repository secrets") {
+		t.Fatalf("a deploy in which no secret waited says nothing about them:\n%s", out)
 	}
 }
 

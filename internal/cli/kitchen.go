@@ -572,6 +572,12 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, published, noPublish
 			"  Kitchen's own GitHub App and never a person's, so a launch is refused until the App exists.",
 			"  A Kitchen admin signs in and sets the App up at https://"+result.Hostname+"/setup/github-app")
 	}
+	if len(result.RepositorySecrets) > 0 {
+		lines = append(lines, "Repository secrets from before the Kitchen stored GitHub's repository id:")
+		for _, said := range result.RepositorySecrets {
+			lines = append(lines, "  "+said)
+		}
+	}
 	return strings.Join(lines, "\n")
 }
 
