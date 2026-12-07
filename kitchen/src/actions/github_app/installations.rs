@@ -1,20 +1,24 @@
 //! Where the App is installed, and the App's own tokens. An installation token is for reads
-//! that have no person behind them, such as an issue's state during cleanup. Everything done
-//! for a person uses that person's token, which is why this token has a type of its own and no
-//! function that takes a person's token accepts it.
+//! that have no person behind them, such as an issue's state during cleanup, and is what a Box
+//! holds (`box_token.rs`). Everything the Kitchen does for a person uses that person's token,
+//! which is why this token has a type of its own and no function that takes a person's token
+//! accepts it.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::LazyLock;
 
 use laravel::http::client::{self, PendingRequest};
 use laravel::model::{create, update};
 use laravel::time::{Timestamp, ToSpan};
 use laravel::{cache, crypt};
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
 
 use super::jwt;
 use crate::actions::github::{self, Repository};
+use crate::config::github::GitHub;
 use crate::models::{GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection, TargetState};
 
 /// What a token for a read without a person may do.
@@ -34,11 +38,41 @@ const MARGIN_MINUTES: i64 = 5;
 /// The most pages of 100 repositories read for one installation.
 const REPOSITORY_PAGES: u32 = 20;
 
-/// The App's own short-lived, read-only token for one repository.
+/// The longest installation token the Kitchen takes. GitHub's are about 520 characters since
+/// 2026 and vary with what they carry.
+const TOKEN_LENGTH: usize = 4096;
+
+/// A short-lived token of the App's installation.
 #[derive(Clone)]
 pub struct InstallationToken(String);
 
 impl InstallationToken {
+    /// The shape of an installation token, for this type and for redaction
+    /// (`actions::redact`), so that every token the Kitchen hands on is one it removes whole
+    /// from what a browser sees. GitHub says to treat the token as opaque: it was `ghs_` and 36
+    /// letters and digits, and is `ghs_<app id>_<JWT>` since 2026, with `.`, `-` and `_` in it.
+    /// The pattern takes those and the rest of base64 (`+`, `/`, `=`, `~`), and nothing that ends
+    /// a JSON string or a shell word.
+    pub const PATTERN: &str = r"ghs_[A-Za-z0-9._~+/=-]{20,}";
+
+    /// GitHub's answer to a mint, if it is an installation token: [`Self::PATTERN`] and nothing
+    /// else, of a bounded length. An error page, an empty answer, a second line or a token of
+    /// another alphabet is none, and the mint fails.
+    pub(super) fn parse(token: String) -> Option<Self> {
+        static WHOLE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(&format!("^(?:{})$", InstallationToken::PATTERN)).expect("the token pattern compiles")
+        });
+        // `$` also matches before a last newline.
+        let shaped = token.len() <= TOKEN_LENGTH && !token.ends_with('\n') && WHOLE.is_match(&token);
+
+        shaped.then_some(Self(token))
+    }
+
+    /// A token simulated GitHub hands out, of the same shape, that reaches nothing.
+    pub(super) fn simulated() -> Self {
+        Self(format!("ghs_{}", laravel::str::random(36)))
+    }
+
     pub fn secret(&self) -> &str {
         &self.0
     }
@@ -195,7 +229,7 @@ async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel
         full_name: String,
     }
 
-    let Some(token) = mint(app, installation_id, None, READ_ONLY).await? else {
+    let Some(token) = mint(app, installation_id, Reach::All, READ_ONLY).await? else {
         return Ok(None);
     };
     let mut names = Vec::new();
@@ -224,29 +258,55 @@ async fn selected_repositories(app: &GitHubApp, installation_id: u64) -> laravel
     Ok(Some(names))
 }
 
-struct Minted {
-    token: InstallationToken,
-    expires_at: Timestamp,
+pub(super) struct Minted {
+    pub token: InstallationToken,
+    pub expires_at: Timestamp,
+    /// What GitHub says the token may do.
+    pub permissions: Permissions,
+    /// The repositories GitHub says the token is for, when it is for chosen ones.
+    pub repositories: Vec<MintedRepository>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct MintedRepository {
+    pub id: u64,
+    pub full_name: String,
+}
+
+/// Which of the installation's repositories a token is for.
+#[derive(Clone, Copy)]
+pub(super) enum Reach<'a> {
+    All,
+    Named(&'a Repository),
+    /// GitHub's id of the repository, which stays when the repository is renamed and is
+    /// another one for a repository created again under the same name.
+    Id(u64),
 }
 
 /// Asks GitHub for a token of the installation that may do `permissions`, for one repository or
 /// for all of the installation's. `None` when GitHub knows no such installation, the
 /// installation cannot reach the repository, or it was not granted a permission.
-async fn mint(
+pub(super) async fn mint(
     app: &GitHubApp,
     installation_id: u64,
-    repository: Option<&Repository>,
+    reach: Reach<'_>,
     permissions: &[(&str, &str)],
 ) -> laravel::Result<Option<Minted>> {
     #[derive(Deserialize)]
     struct Answer {
         token: String,
         expires_at: Timestamp,
+        #[serde(default)]
+        permissions: BTreeMap<String, String>,
+        #[serde(default)]
+        repositories: Option<Vec<MintedRepository>>,
     }
 
     let mut body = json!({ "permissions": permissions.iter().copied().collect::<BTreeMap<_, _>>() });
-    if let Some(repository) = repository {
-        body["repositories"] = json!([repository.name()]);
+    match reach {
+        Reach::All => {}
+        Reach::Named(repository) => body["repositories"] = json!([repository.name()]),
+        Reach::Id(id) => body["repository_ids"] = json!([id]),
     }
     let response = client::post(format!(
         "{}/app/installations/{installation_id}/access_tokens",
@@ -268,11 +328,38 @@ async fn mint(
         }
     }
     let answer: Answer = response.json()?;
+    let Some(token) = InstallationToken::parse(answer.token) else {
+        return Err(laravel::Error::msg(
+            "GitHub answered a mint with something that is no installation token",
+        ));
+    };
 
     Ok(Some(Minted {
-        token: InstallationToken(answer.token),
+        token,
         expires_at: answer.expires_at,
+        permissions: Permissions(answer.permissions),
+        repositories: answer.repositories.unwrap_or_default(),
     }))
+}
+
+/// Where an owner of the installation's account reviews and accepts the App's permissions.
+pub fn accept_url(installation: &GitHubInstallation) -> String {
+    let config = laravel::config();
+    let web = config.social.github_url.trim_end_matches('/');
+    let is_org = config
+        .section::<GitHub>()
+        .org
+        .as_deref()
+        .is_some_and(|org| org.eq_ignore_ascii_case(&installation.account));
+
+    if is_org {
+        format!(
+            "{web}/organizations/{}/settings/installations/{}",
+            installation.account, installation.installation_id
+        )
+    } else {
+        format!("{web}/settings/installations/{}", installation.installation_id)
+    }
 }
 
 /// The App's own read-only token for the repository. It is kept, encrypted, until shortly
@@ -311,7 +398,7 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
         {
             return Ok(Ok(InstallationToken(token)));
         }
-        if let Some(minted) = mint(&app, found.installation_id, Some(repository), READ_ONLY).await? {
+        if let Some(minted) = mint(&app, found.installation_id, Reach::Named(repository), READ_ONLY).await? {
             break (key, minted);
         }
     };
@@ -469,7 +556,7 @@ impl MembersReader {
         {
             return Ok(InstallationToken(token));
         }
-        let Some(minted) = mint(&self.app, self.installation_id, None, MEMBERS).await? else {
+        let Some(minted) = mint(&self.app, self.installation_id, Reach::All, MEMBERS).await? else {
             return Err(laravel::Error::msg(
                 "GitHub gave the App no token to read the organization's members with",
             ));

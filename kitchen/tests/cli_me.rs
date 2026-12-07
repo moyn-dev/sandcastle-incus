@@ -66,7 +66,7 @@ fn installed() -> client::HttpFake {
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_listing_0123456789abcdefgh", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with(
             "api.github.com/installation/repositories*",
@@ -165,6 +165,7 @@ async fn the_github_app_status_is_the_page_and_a_setup_link(app: Application) ->
         "app",
         "installations",
         "missing",
+        "reviews",
         "github_error",
         "webhook_url",
     ];

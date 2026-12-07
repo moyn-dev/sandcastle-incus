@@ -10,8 +10,10 @@ use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
 use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, SecretName, box_files_archive};
+use crate::actions::box_github::{self, ForBox};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
+use crate::actions::github_app::BoxAccess;
 use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
@@ -20,7 +22,7 @@ use crate::actions::redact::Redactor;
 use crate::actions::repository_secrets::{self, NoWriteAccess, Withheld};
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
-use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome};
+use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome, User};
 
 const PAIRING: &str = "pairing";
 
@@ -130,7 +132,6 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     let settings = config.section::<Launch>();
 
     let mut secrets = BoxSecrets::default();
-    secrets.set("GH_TOKEN", &token.access);
     let mut given = Vec::new();
     let proxy_url = match (&settings.proxy_url, &settings.proxy_api_key) {
         (Some(url), Some(key)) => {
@@ -145,11 +146,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         }
         (None, _) => "-",
     };
-    if let (Some(refresh), Some(expires_at)) = (&token.refresh, token.expires_at) {
-        secrets.set("GH_REFRESH_TOKEN", refresh);
-        secrets.tell("GH_REFRESH_URL", github::refresh_url());
-        secrets.tell("GH_TOKEN_EXPIRES_AT", expires_at.as_second().to_string());
-    }
+    let for_box = github_token(&record, &target, token, &mut secrets, log).await?;
     if let Some(host) = github::enterprise_host() {
         secrets.tell("GH_HOST", host);
     }
@@ -182,6 +179,9 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         return stop("The Box files could not be sent to the Box.");
     }
 
+    let renewal = for_box.offer(&record).await?;
+    secrets.set("GH_RENEWAL_SECRET", renewal.as_str());
+    log.redact(secrets.values());
     log.begin(3, "secrets").await?;
     let command = format!(
         "{{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 4. box' && \
@@ -210,6 +210,13 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         },
     )
     .await?;
+    // `== 4. box` follows `box.sh secrets` in the one command, so a Box that reached it says it
+    // has written the renewal secret, and the secret before it ends here. The line is the Box's
+    // signal and no proof: it arrives in the Box's output (`box_github::handover`). A stream
+    // that ended earlier says nothing, and the Box's next renewal proves the secret.
+    if log.phase_number().is_some_and(|phase| phase >= 4) {
+        box_github::proved(&renewal.hash()).await?;
+    }
 
     let machine = sc::machines()
         .await
@@ -282,6 +289,40 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
                 exit: exit.map(i64::from),
                 failure,
             }))
+        }
+    }
+}
+
+/// The Box's GitHub token: the Kitchen's own installation token for the Box's repository, at
+/// what the launcher may do there. Without it the Launch stops: a Box never gets the launcher's
+/// token in its place.
+async fn github_token(
+    record: &BoxRecord,
+    target: &LaunchTarget,
+    token: &Token,
+    secrets: &mut BoxSecrets,
+    log: &mut JobLog,
+) -> Result<ForBox, Failure> {
+    let Some(launcher) = User::find(record.user_id).await? else {
+        return stop("The Box's launcher is gone, so there is nothing to launch.");
+    };
+    match box_github::for_launch(&launcher, token, &target.repository).await? {
+        Ok(for_box) => {
+            log.say(format!(
+                "github: the Kitchen's GitHub App token for {}, {} access",
+                target.repository,
+                match for_box.access {
+                    BoxAccess::Write => "write",
+                    BoxAccess::Read => "read",
+                }
+            ))
+            .await?;
+            for_box.hand_over(&launcher, secrets);
+            Ok(for_box)
+        }
+        Err(refused) => {
+            log.say(format!("!! {refused}")).await?;
+            stop(format!("{refused} Nothing was created or changed."))
         }
     }
 }

@@ -1,6 +1,8 @@
+mod support;
+
 use std::sync::{Arc, Mutex};
 
-use app::actions::github::SimulatedPerson;
+use app::actions::github::{RepositoryAccess, SimulatedPerson};
 use app::actions::launch::{BoxName, LaunchTarget};
 use app::jobs::LaunchBox;
 use app::models::{BoxRecord, Job, JobKind, JobLine, JobPhase, JobState, LaunchResult, PhaseOutcome, User};
@@ -12,6 +14,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::{crypt, queue};
 use serde_json::{Value, json};
+use support::github_app::*;
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
@@ -154,6 +157,11 @@ async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: A
     let machines = Machines::default();
     let processes = sc(&machines, box_output());
     let signed_in = sign_in_as_bob(&app).await;
+    let bob_id = SimulatedPerson {
+        login: "bob".to_owned(),
+        ..SimulatedPerson::default()
+    }
+    .id();
 
     app.get("/moyn-dev/kitchen/issues/7")
         .with_cookies_from(&signed_in)
@@ -192,10 +200,14 @@ async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: A
         .assert_ran_where(|process| {
             let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
             process.command().contains("box.sh moyn-dev/kitchen issues 7 - 3773")
-                && stdin.contains("GH_TOKEN='simulated:")
-                && stdin.contains("GH_REFRESH_URL=https://kitchen.example.dev/api/github-token\n")
-                && stdin.contains("GH_REFRESH_TOKEN=")
+                && stdin.contains("GH_TOKEN=ghs_")
+                && stdin.contains("GH_RENEWAL_URL=https://kitchen.example.dev/api/github-token\n")
+                && stdin.contains("GH_RENEWAL_SECRET=kitchen_box_")
                 && stdin.contains("GH_TOKEN_EXPIRES_AT=")
+                && stdin.contains("GH_GIT_NAME=bob\n")
+                && stdin.contains(&format!("GH_GIT_EMAIL={bob_id}+bob@users.noreply.github.com\n"))
+                && !stdin.contains("simulated")
+                && !stdin.contains("GH_REFRESH")
                 && !stdin.contains("PROXY_API_KEY")
                 && !stdin.contains("GH_HOST")
         })
@@ -525,7 +537,8 @@ async fn a_phase_that_fails_shows_as_failed_and_no_secret_reaches_the_log(app: A
     let log = stored_log().await?;
     assert!(log.contains("gh: Bad credentials (HTTP 401)"), "{log}");
     assert!(log.contains("GH_TOKEN=[redacted]"), "{log}");
-    assert!(log.contains("GH_REFRESH_TOKEN=[redacted]"), "{log}");
+    assert!(log.contains("GH_RENEWAL_SECRET=[redacted]"), "{log}");
+    assert!(!log.contains("ghs_") && !log.contains("kitchen_box_"), "{log}");
     assert!(
         !log.contains(token_start) && !log.contains("simulated_refresh_token"),
         "{log}"
@@ -603,6 +616,7 @@ async fn a_launch_that_exits_0_without_links_is_failed(app: Application) -> lara
 
 /// A Box's record and its launch job, as `POST` on the launch page leaves them.
 async fn recorded_launch(state: JobState) -> laravel::Result<Job> {
+    installed(granted()).await?;
     let user = User::factory().create().await?;
     let target = LaunchTarget::issue("moyn-dev/kitchen".parse()?, 7);
     let name = BoxName::of("bob", &target)?;
@@ -648,6 +662,7 @@ async fn a_launch_that_was_interrupted_converges_when_it_runs_again(app: Applica
         SimulatedPerson {
             login: "bob".to_owned(),
             member: true,
+            repositories: [("moyn-dev/kitchen".parse()?, RepositoryAccess::Read)].into(),
             ..SimulatedPerson::default()
         }
         .token()?,
@@ -688,6 +703,8 @@ async fn a_launch_that_was_interrupted_converges_when_it_runs_again(app: Applica
 
 fn github_with(kitchen_setup: impl Into<client::FakeHandler>) -> client::HttpFake {
     client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
         .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
         .with(
             "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
@@ -743,10 +760,11 @@ async fn what_the_repository_requires_decides_how_the_machine_is_created(app: Ap
         process
             .command()
             .contains("box.sh moyn-dev/kitchen issues 7 https://proxy.example.dev 3773")
-            && stdin.contains("GH_TOKEN=ghu_LauncherToken1234567890\n")
+            && stdin.contains(&format!("GH_TOKEN={BOX_TOKEN}\n"))
             && stdin.contains("PROXY_API_KEY=proxy-key-12345678\n")
-            && stdin.contains("GH_REFRESH_TOKEN=ghr_LauncherRefresh1234567890\n")
-            && stdin.contains("GH_TOKEN_EXPIRES_AT=4000000000\n")
+            && stdin.contains("GH_TOKEN_EXPIRES_AT=4070908800\n")
+            && !stdin.contains("ghu_")
+            && !stdin.contains("ghr_")
     });
     http.assert_sent(|request| {
         request.url().ends_with("/contents/kitchen-setup.toml")
@@ -1037,4 +1055,419 @@ async fn the_last_pairing_link_the_box_printed_is_the_one(_app: Application) {
 
     assert_eq!(links.pairing_url, "http://10.0.0.5:3773/pair#token=real");
     assert_eq!(links.app_link, "t3code://pair?token=real");
+}
+
+/// The value of `name` on the stdin of the Launch's `box.sh secrets`, as bash reads it back.
+fn handed(processes: &ProcessFake, name: &str) -> Option<String> {
+    let invocations = processes.ran();
+    let stdin = invocations
+        .iter()
+        .rev()
+        .find(|process| process.command().contains("box.sh secrets"))
+        .map(|process| String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned())?;
+
+    stdin
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{name}=")))
+        .map(str::to_owned)
+}
+
+#[laravel::test(app = live_app)]
+async fn a_box_gets_the_apps_token_for_its_repository_and_no_persons_token(app: Application) -> laravel::Result<()> {
+    let http = github_with(404);
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    // Minted for this repository alone, at what the launcher may do there.
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_write()));
+    // What the Box receives holds no token or refresh token of the launcher.
+    let secrets = ran(&processes, "box.sh secrets");
+    assert_eq!(secrets.len(), 1);
+    for process in processes.ran() {
+        let input = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        assert!(
+            !input.contains("ghu_LauncherToken1234567890") && !input.contains("ghr_LauncherRefresh"),
+            "{}",
+            process.command()
+        );
+    }
+    let stdin = processes
+        .ran()
+        .iter()
+        .find(|process| process.command().contains("box.sh secrets"))
+        .map(|process| String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned())
+        .unwrap_or_default();
+    assert!(!stdin.contains("GH_REFRESH") && !stdin.contains("ghr_"), "{stdin}");
+    assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(BOX_TOKEN));
+    let secret = handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret");
+    assert!(secret.starts_with("kitchen_box_") && secret.len() == 52, "{secret}");
+
+    // The record keeps the secret's hash, never the secret.
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let hash = record.github_renewal_hash.expect("the secret's hash");
+    assert_eq!(hash.len(), 64);
+    assert!(!hash.contains(&secret[12..]));
+    // The Box is for the repository GitHub knows by this id, whatever it is called later.
+    assert_eq!(record.github_repository_id, Some(REPOSITORY_ID));
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_permission_the_app_lacks_stops_the_launch_with_what_to_accept(app: Application) -> laravel::Result<()> {
+    let narrowed = json!({ "contents": "write", "issues": "read", "members": "read", "metadata": "read", "pull_requests": "write" });
+    let http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{ "id": 77, "account": { "login": "moyn-dev" }, "repository_selection": "all", "permissions": narrowed, "suspended_at": null }]),
+        )
+        .prevent_stray_requests();
+    installed(narrowed.clone()).await?;
+    let processes = process::fake().prevent_stray_processes();
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(
+        failure.contains("has not granted issues: write, which a Box needs.")
+            && failure.contains("https://github.com/organizations/moyn-dev/settings/installations/77")
+            && failure.ends_with("Nothing was created or changed."),
+        "{failure}"
+    );
+    assert!(stored_log().await?.contains("has not granted issues: write"));
+    // No fallback: nothing reached a Box, and no token was minted.
+    processes.assert_nothing_ran();
+    http.assert_not_sent(|request| request.url().ends_with("/access_tokens"));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_renews_with_its_launchs_secret_until_it_is_launched_again(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+    let first = handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret");
+    app.post("/api/github-token")
+        .form([("secret", first.as_str())])
+        .await
+        .assert_ok()
+        .assert_see("access_token=ghs_");
+
+    let signed_in = sign_in_as_bob(&app).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+    let second = handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret");
+    assert_ne!(first, second);
+
+    app.post("/api/github-token")
+        .form([("secret", first.as_str())])
+        .await
+        .assert_forbidden();
+    app.post("/api/github-token")
+        .form([("secret", second.as_str())])
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+/// The reviewer's finding 4: a Box never gives more than its launcher has.
+#[laravel::test(app = live_app)]
+async fn a_launcher_who_can_only_read_gets_a_box_whose_token_only_reads(app: Application) -> laravel::Result<()> {
+    let http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_reader())
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with("api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml", 404)
+        .prevent_stray_requests();
+    installed(granted()).await?;
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_read()));
+    http.assert_not_sent(|request| {
+        let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+        request.url().ends_with("/access_tokens") && body["permissions"]["contents"] == "write"
+    });
+    assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(BOX_TOKEN));
+    let log = stored_log().await?;
+    assert!(log.contains("for moyn-dev/kitchen, read access"), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_box_takes_githubs_long_token_whole(app: Application) -> laravel::Result<()> {
+    let long = stateless_token();
+    let minted = long.clone();
+    let _http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with(MINT_PATH, move |request: &client::Request| {
+            let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            minted_as(&minted, body["permissions"].clone(), REPOSITORY_ID, "moyn-dev/kitchen")
+        })
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with("api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml", 404)
+        .prevent_stray_requests();
+    installed(granted()).await?;
+    let machines = Machines::default();
+    // A tool on the Box echoes the token it was given.
+    let processes = sc(&machines, |process: &Invocation| {
+        let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        process::result().output(format!("{stdin}{}", box_output()))
+    });
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert!(long.len() > 500 && long.contains('.') && long.contains('-'));
+    assert_eq!(handed(&processes, "GH_TOKEN"), Some(long.clone()));
+    let log = stored_log().await?;
+    assert!(
+        !log.contains("ghs_") && !log.contains(&long[40..80]) && !log.contains(&long[400..440]),
+        "{log}"
+    );
+
+    Ok(())
+}
+
+/// A launch whose connection ends before the Box wrote its secrets: `box.sh secrets` failed.
+fn secrets_not_written() -> impl Fn(&Invocation) -> process::FakeResult + Send + Sync {
+    |_| {
+        process::result()
+            .output("box.sh: the secrets could not be written\n")
+            .exit_code(1)
+    }
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launch_that_fails_before_the_box_has_its_new_secret_leaves_the_old_one_working(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let renewed = |secret: String| {
+        let app = &app;
+        async move { app.post("/api/github-token").form([("secret", secret.as_str())]).await }
+    };
+    let first = {
+        let processes = sc(&machines, box_output());
+        let signed_in = sign_in_as_bob(&app).await;
+        app.post("/moyn-dev/kitchen/issues/7")
+            .with_cookies_from(&signed_in)
+            .await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    renewed(first.clone()).await.assert_ok();
+
+    {
+        let _processes = sc(&machines, secrets_not_written());
+        let signed_in = sign_in_as_bob(&app).await;
+        app.post("/moyn-dev/kitchen/issues/7")
+            .with_cookies_from(&signed_in)
+            .await;
+    }
+    let job = Job::query().order_by(Job::id.desc()).first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Failed);
+
+    // The Box still holds the first Launch's secret, and nothing else.
+    renewed(first.clone()).await.assert_ok().assert_see("access_token=ghs_");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launch_that_fails_after_the_box_took_its_new_secret_ends_the_old_one(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let renewed = |secret: String| {
+        let app = &app;
+        async move { app.post("/api/github-token").form([("secret", secret.as_str())]).await }
+    };
+    let first = {
+        let processes = sc(&machines, box_output());
+        let signed_in = sign_in_as_bob(&app).await;
+        app.post("/moyn-dev/kitchen/issues/7")
+            .with_cookies_from(&signed_in)
+            .await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+
+    // The secrets were written (`== 4. box` follows them), and the Box's setup then failed.
+    let second = {
+        let processes = sc(&machines, |_: &Invocation| {
+            process::result()
+                .output("== 4. box\n-- repo: clone moyn-dev/kitchen\nfatal: no\n")
+                .exit_code(1)
+        });
+        let signed_in = sign_in_as_bob(&app).await;
+        app.post("/moyn-dev/kitchen/issues/7")
+            .with_cookies_from(&signed_in)
+            .await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    assert_ne!(first, second);
+
+    renewed(second).await.assert_ok();
+    renewed(first).await.assert_forbidden();
+
+    Ok(())
+}
+
+/// The Box wrote its secrets, and the connection ended before `== 4. box` reached the Kitchen.
+fn written_and_lost() -> impl Fn(&Invocation) -> process::FakeResult + Send + Sync {
+    |_| process::result().output("").exit_code(255)
+}
+
+async fn launch_as_bob(app: &Application) {
+    let signed_in = sign_in_as_bob(app).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+}
+
+async fn renew_with(app: &Application, secret: &str) -> TestResponse {
+    app.post("/api/github-token").form([("secret", secret)]).await
+}
+
+/// The second review's finding: the Box took a secret the Kitchen did not see it take, and the
+/// Launch after that failed before the Box wrote anything.
+#[laravel::test(app = simulated_app)]
+async fn a_box_that_took_a_secret_unseen_keeps_a_working_one_through_the_launches_after(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let first = {
+        let processes = sc(&machines, box_output());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    // The Box holds the second Launch's secret from here on.
+    let second = {
+        let processes = sc(&machines, written_and_lost());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    assert_ne!(first, second);
+    let third = {
+        let processes = sc(&machines, secrets_not_written());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    // The Box may hold the pending secret already, so no third is made beside it.
+    assert_eq!(third, second);
+
+    // Nothing proved yet which of the two the Box holds, so the old one renews too.
+    renew_with(&app, &first).await.assert_ok();
+    renew_with(&app, &second)
+        .await
+        .assert_ok()
+        .assert_see("access_token=ghs_");
+    // The Box's renewal was its proof.
+    renew_with(&app, &first).await.assert_forbidden();
+    renew_with(&app, &second).await.assert_ok();
+
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    assert_eq!(record.github_renewal_next_hash, None);
+    assert_eq!(record.github_renewal_next, None);
+
+    Ok(())
+}
+
+/// The same job delivered a second time, after its first attempt died with the worker: the Box
+/// may hold the first attempt's secret.
+#[laravel::test(app = simulated_app)]
+async fn the_second_attempt_of_a_launch_sends_the_secret_the_first_attempt_sent(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let first = {
+        let processes = sc(&machines, box_output());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    let second = {
+        let processes = sc(&machines, written_and_lost());
+        launch_as_bob(&app).await;
+        handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+    };
+    // As a worker that was killed leaves the job, and as the queue delivers it again.
+    let job = Job::query().order_by(Job::id.desc()).first().await?.expect("a job");
+    let jobs = Job::query().filter(Job::id.eq(job.id));
+    laravel::model::update!(jobs {
+        state: JobState::Running,
+        failure: None::<String>,
+    })
+    .await?;
+    let token = crypt::encrypt(
+        SimulatedPerson {
+            login: "bob".to_owned(),
+            member: true,
+            repositories: [("moyn-dev/kitchen".parse()?, RepositoryAccess::Read)].into(),
+            ..SimulatedPerson::default()
+        }
+        .token()?,
+    )?;
+
+    let processes = sc(&machines, box_output());
+    app.job(LaunchBox {
+        job: Job {
+            state: JobState::Queued,
+            ..job.clone()
+        },
+        token,
+    })
+    .attempt(2)
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert_eq!(handed(&processes, "GH_RENEWAL_SECRET"), Some(second.clone()));
+    // The launch log reached phase 4: the Box's proof, without a renewal.
+    renew_with(&app, &first).await.assert_forbidden();
+    renew_with(&app, &second).await.assert_ok();
+
+    Ok(())
 }

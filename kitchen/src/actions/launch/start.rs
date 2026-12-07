@@ -3,8 +3,8 @@ use laravel::crypt;
 use laravel::model::{create, update};
 
 use super::{BoxName, InvalidBoxName, LaunchTarget, TargetKind};
-use crate::actions::github;
 use crate::actions::jobs::{self, End, Start};
+use crate::actions::{github, github_app};
 use crate::config::github::GitHub;
 use crate::jobs::LaunchBox;
 use crate::models::{BoxRecord, Job, JobKind, User};
@@ -37,16 +37,26 @@ pub enum Refusal {
     Fork(LaunchTarget),
     #[error("{0}. Launch from a repository with a shorter name.")]
     Name(#[from] InvalidBoxName),
+    /// The Kitchen signs people in with a client given at deploy and has no GitHub App of its
+    /// own. A Box gets its GitHub token from the App and never a person's, so nothing launches.
+    #[error(
+        "This Kitchen has no GitHub App of its own, so it cannot give a Box a GitHub token and launches none. A Kitchen admin sets the App up at {0}."
+    )]
+    NoApp(String),
     #[error(
         "The Box name {0} is taken by another Box. A Box name keeps only letters, digits and dashes, so two targets can come to the same one."
     )]
     Taken(BoxName),
 }
 
-/// Everything that must hold before a Machine is created: the repository is the Launch
+/// Everything that must hold before a Machine is created: the Kitchen can give a Box a token,
+/// which is asked first and of nobody but the Kitchen, the repository is the Launch
 /// Project's organization's, the person can read it, the issue or pull request exists, a pull
 /// request's head branch is in the repository itself, and the Box's name fits.
 pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel::Result<Result<Checked, Refusal>> {
+    if !github_app::serves_boxes().await? {
+        return Ok(Err(Refusal::NoApp(laravel::url::to("/setup/github-app"))));
+    }
     let config = laravel::config();
     let org = config.section::<GitHub>().org.as_deref().unwrap_or_default();
     if !target.repository.owner().eq_ignore_ascii_case(org) {
@@ -117,7 +127,8 @@ pub enum Started {
 }
 
 /// Starts the Launch of a checked target: claims the Box, records it, and queues the work with
-/// the launcher's GitHub token. The token goes to the Box, so the caller must not keep using it.
+/// the launcher's GitHub token. The job reads GitHub with it and the Box never gets it; the caller must not
+/// keep using it.
 pub async fn start(user: &User, token: &Token, checked: &Checked) -> laravel::Result<Started> {
     let repository = &checked.target.repository;
     let job = match jobs::start(

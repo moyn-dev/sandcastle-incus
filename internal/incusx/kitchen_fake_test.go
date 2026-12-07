@@ -170,6 +170,12 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 			m.setupLinks++
 			out = fmt.Sprintf("https://kitchen.example.com/setup/github-app?token=link-%d\n", m.setupLinks)
 		}
+	case strings.Contains(script, kitchenBoxTokensCommand):
+		ran = "box-tokens"
+		out = "ready\n"
+		if !m.hasGitHubApp {
+			out = "no-app\n"
+		}
 	case strings.Contains(script, "/healthz"):
 		ran = "healthz"
 		out = `{"status":"ok","version":"dev"}` + "\n"

@@ -94,7 +94,7 @@ fn github_where_bob_is_called(answer: &Answer, login: &str) -> HttpFake {
             "api.github.com/app/installations/77/access_tokens",
             client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_reads_members", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_reads_members_0123456789ab", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with("api.github.com/user/4242", move |_: &Asked| {
             client::response().json(json!({ "id": BOB, "login": login.lock().unwrap().clone() }))

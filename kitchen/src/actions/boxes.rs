@@ -55,8 +55,8 @@ impl Access {
     }
 
     /// Reaching a Box: a shell on it, through the terminal or a new pairing link, and the
-    /// download of its archive, which is not redacted. A shell reads the launcher's GitHub token
-    /// and the repository secrets on the Box, so reading the repository is not enough (#296).
+    /// download of its archive, which is not redacted. A shell reads the Box's GitHub token, which may
+    /// write to the repository, and the repository secrets on the Box, so reading the repository is not enough (#296).
     pub fn can_reach(self) -> bool {
         matches!(self, Self::Launcher | Self::Writer)
     }

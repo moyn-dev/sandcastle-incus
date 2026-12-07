@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subtle::ConstantTimeEq;
 
-use crate::actions::github_app::{self, EVENTS, PERMISSIONS};
+use crate::actions::github_app::{self, EVENTS};
 use crate::config::github::GitHub;
 use crate::models::User;
 
@@ -103,7 +103,7 @@ pub async fn show(
             action => github_app::creation_url(&state),
             manifest => github_app::manifest().to_string(),
             org => github.org.clone(),
-            permissions => PERMISSIONS.iter().map(|(name, level)| json!({ "name": name, "level": level })).collect::<Vec<_>>(),
+            permissions => github_app::permissions().into_iter().map(|(name, level)| json!({ "name": name, "level": level })).collect::<Vec<_>>(),
             events => EVENTS,
             webhook_url => github_app::webhook_url(),
             replaces => app.map(|app| app.name),

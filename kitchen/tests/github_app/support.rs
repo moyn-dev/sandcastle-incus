@@ -18,6 +18,19 @@ pub fn fresh_kitchen() -> Application {
         .create()
 }
 
+/// A Kitchen deployed with the client ID and secret of an App registered by hand, and no App of
+/// its own.
+pub fn hand_registered_kitchen() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("KITCHEN_GITHUB_ORG", ORG),
+            ("KITCHEN_ADMINS", "alice"),
+            ("GITHUB_CLIENT_ID", "Iv23-by-hand"),
+            ("GITHUB_CLIENT_SECRET", "by-hand-secret"),
+        ])
+        .create()
+}
+
 /// An RSA key made for this test run. `openssl` makes it, so no private key is in the repository.
 pub fn private_key() -> &'static str {
     static KEY: OnceLock<String> = OnceLock::new();

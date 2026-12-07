@@ -1,3 +1,5 @@
+mod support;
+
 use std::sync::{Arc, Mutex};
 
 use app::actions::launch::{BoxName, LaunchTarget};
@@ -11,6 +13,7 @@ use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
+use support::github_app::{BOX_TOKEN, MINT_PATH, box_write, granted, installed, minted_as};
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
 const PROJECT: &str = "/sc/acme/boxes";
@@ -384,8 +387,10 @@ async fn a_relaunch_by_a_reader_logs_no_value_the_box_was_given_before(app: Appl
 async fn a_launch_that_github_does_not_answer_stops_when_its_file_requires_a_secret(
     app: Application,
 ) -> laravel::Result<()> {
-    let _http = github_with(&fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"))
-        .with("api.github.com/repos/moyn-dev/kitchen", 500);
+    let _http = github_answering(
+        answered_once(),
+        &fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"),
+    );
     let processes = process::fake().prevent_stray_processes();
 
     let job = launch(&app).await?;
@@ -409,8 +414,10 @@ async fn a_launch_that_github_does_not_answer_stops_when_its_file_requires_a_sec
 async fn a_launch_that_github_does_not_answer_hands_over_no_required_secret_and_stops(
     app: Application,
 ) -> laravel::Result<()> {
-    let _http = github_with(&fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"))
-        .with("api.github.com/repos/moyn-dev/kitchen", 500);
+    let _http = github_answering(
+        answered_once(),
+        &fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"),
+    );
     let processes = process::fake().prevent_stray_processes();
     let admin = User::factory().create().await?;
     app::actions::repository_secrets::set(
@@ -447,7 +454,7 @@ required = false
 async fn a_launch_that_github_does_not_answer_goes_on_without_its_optional_secrets(
     app: Application,
 ) -> laravel::Result<()> {
-    let _http = github_with(OPTIONAL_ASK).with("api.github.com/repos/moyn-dev/kitchen", 500);
+    let _http = github_answering(answered_once(), OPTIONAL_ASK);
     let machines = Machines::default();
     let processes = sc(&machines);
     let admin = User::factory().create().await?;
@@ -979,8 +986,31 @@ fn the_repository() -> Value {
     })
 }
 
+/// GitHub answering the Launch's first question about moyn-dev/kitchen, which the Box's token
+/// needs, and not the second, which the repository's secrets need.
+fn answered_once() -> client::Sequence {
+    client::sequence().push(the_repository()).push(500)
+}
+
+/// GitHub for a launcher who can push to `moyn-dev/kitchen`.
 fn github_with(kitchen_setup: &str) -> client::HttpFake {
+    github_answering(the_repository(), kitchen_setup)
+}
+
+/// GitHub, with `repository` as its answer about `moyn-dev/kitchen`. A Launch asks that twice:
+/// for the Box's token, then for the repository's secrets.
+fn github_answering(repository: impl Into<client::FakeHandler>, kitchen_setup: &str) -> client::HttpFake {
     client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", repository)
+        .with(
+            MINT_PATH,
+            minted_as(
+                BOX_TOKEN,
+                box_write(),
+                app::testing::repository("moyn-dev/kitchen").id(),
+                "moyn-dev/kitchen",
+            ),
+        )
         .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
         .with(
             "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
@@ -990,6 +1020,7 @@ fn github_with(kitchen_setup: &str) -> client::HttpFake {
 }
 
 async fn launch(app: &Application) -> laravel::Result<Job> {
+    installed(granted()).await?;
     let job = recorded_launch().await?;
     app.job(LaunchBox {
         job: job.clone(),
@@ -1007,8 +1038,7 @@ fn fixture(name: &str) -> String {
 
 #[laravel::test(app = live_app)]
 async fn this_repositorys_own_kitchen_setup_toml_launches_unchanged(app: Application) -> laravel::Result<()> {
-    let _http =
-        github_with(&fixture("../kitchen-setup.toml")).with("api.github.com/repos/moyn-dev/kitchen", the_repository());
+    let _http = github_with(&fixture("../kitchen-setup.toml"));
     let machines = Machines::default();
     let processes = sc(&machines);
 
@@ -1042,8 +1072,7 @@ async fn this_repositorys_own_kitchen_setup_toml_launches_unchanged(app: Applica
 
 #[laravel::test(app = live_app)]
 async fn kitchen_setups_demo_launches_once_its_secret_has_a_value(app: Application) -> laravel::Result<()> {
-    let _http = github_with(&fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"))
-        .with("api.github.com/repos/moyn-dev/kitchen", the_repository());
+    let _http = github_with(&fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"));
     let machines = Machines::default();
     let processes = sc(&machines);
     let admin = User::factory().create().await?;

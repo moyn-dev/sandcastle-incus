@@ -1,4 +1,5 @@
 pub mod archives;
+pub mod box_github;
 pub mod box_list;
 pub mod boxes;
 pub mod brain;

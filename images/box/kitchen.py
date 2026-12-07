@@ -39,8 +39,8 @@ FEATURES = ("nesting", "kvm")
 # What a Launch hands every box itself; a repo may not ask for these. The Kitchen refuses them too
 # (kitchen/src/actions/launch/kitchen_setup.rs).
 RESERVED = ("PROXY_API_KEY", "GH_TOKEN", "GH_TOKEN_EXPIRES_AT", "OP_SERVICE_ACCOUNT_TOKEN", "GH_HOST",
-            "GH_ENTERPRISE_TOKEN")
-RESERVED_PREFIX = "GH_REFRESH_"
+            "GH_ENTERPRISE_TOKEN", "GH_GIT_NAME", "GH_GIT_EMAIL")
+RESERVED_PREFIXES = ("GH_REFRESH_", "GH_RENEWAL_")
 
 
 def die(message: str) -> None:
@@ -94,7 +94,7 @@ def kitchen(path: str) -> dict:
     for name, hint in secrets.items():
         if not NAME.fullmatch(name):
             die(f"[secrets] {name} is not a variable name: upper case letters, digits and _")
-        if name in RESERVED or name.startswith(RESERVED_PREFIX):
+        if name in RESERVED or name.startswith(RESERVED_PREFIXES):
             die(f"[secrets] {name} is the Kitchen's own; a repository may not ask for it")
         if not isinstance(hint, dict):
             die(f"[secrets.{name}] must be a table with description and required")

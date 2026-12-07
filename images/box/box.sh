@@ -15,9 +15,10 @@
 #   box.sh pair                                           print a T3 pairing link
 #   box.sh secrets                                        stdin: the KEY=value lines a Launch sends:
 #                                                         the tool's own and the ones the repo asks for.
-#                                                         They go to ~/.kitchen-setup/env and, with a refresh
-#                                                         token, to ~/.kitchen-setup/github-refresh
-# gh and git get the box's GitHub token through box/bin/gh, which github-token.sh keeps renewed.
+#                                                         They go to ~/.kitchen-setup/env and, with a renewal
+#                                                         secret, to ~/.kitchen-setup/github-renewal
+# gh and git get the box's GitHub token through box/bin/gh, which github-token.sh keeps renewed. The token is the
+# Kitchen's GitHub App token for this repository alone; no person's token is on the box.
 set -euo pipefail
 # Ubuntu's 002 leaves what the box makes group-writable, and msb refuses a store under a group-writable directory.
 # T3, its agents and the repo's setup task start from here and keep this.
@@ -189,15 +190,17 @@ if [ "${1:-}" = secrets ]; then
   # github-token.sh takes this lock: a renewal that is under way finishes before the new secrets replace its result.
   exec 9> "$home/github-token.lock"
   flock 9
-  # env first: cut short after it, the box keeps the record of the launch before, whose tokens still work.
-  grep -v '^GH_REFRESH_\|^GH_TOKEN_EXPIRES_AT=' <<<"$secrets" > "$home/env.new"
+  # env first: cut short after it, the box keeps the record of the launch before, whose token still works.
+  grep -v '^GH_RENEWAL_\|^GH_TOKEN_EXPIRES_AT=' <<<"$secrets" > "$home/env.new"
   mv "$home/env.new" "$home/env"
-  if grep -q '^GH_REFRESH_TOKEN=' <<<"$secrets"; then
-    grep '^GH_TOKEN=\|^GH_REFRESH_\|^GH_TOKEN_EXPIRES_AT=' <<<"$secrets" > "$home/github-refresh.new"
-    mv "$home/github-refresh.new" "$home/github-refresh"
+  # A box launched before the Kitchen handed out its own token holds the launcher's refresh token here.
+  rm -f "$home/github-refresh"
+  if grep -q '^GH_RENEWAL_SECRET=' <<<"$secrets"; then
+    grep '^GH_TOKEN=\|^GH_RENEWAL_\|^GH_TOKEN_EXPIRES_AT=' <<<"$secrets" > "$home/github-renewal.new"
+    mv "$home/github-renewal.new" "$home/github-renewal"
   else
-    # A launch without a refresh token leaves the box none: an older one would renew over the token just handed over.
-    rm -f "$home/github-refresh"
+    # A launch without a renewal secret leaves the box none: an older one would renew over the token just handed over.
+    rm -f "$home/github-renewal"
   fi
   exit 0
 fi
@@ -381,7 +384,7 @@ fi
 one_stream
 tools
 
-step "github: gh and git with the box's token, commits in that login's name"
+step "github: gh and git with the box's token, commits in the launcher's name"
 before=$(git config --global --list 2>/dev/null || true)
 # What `gh auth setup-git` writes, but through box/bin/gh: git then gets a renewed token in programs that
 # started with an older one.
@@ -390,9 +393,11 @@ for host in github.com gist.github.com ${GH_HOST:+"$GH_HOST"}; do
   git config --global --replace-all "credential.https://$host.helper" ''
   git config --global --add "credential.https://$host.helper" "!'$home/box/bin/gh' auth git-credential"
 done
-git config --global user.name >/dev/null || git config --global user.name "$(gh api user --jq '.name // .login')"
+# The token is the Kitchen's GitHub App's, which cannot ask GitHub who the launcher is: the Launch names them.
+git config --global user.name >/dev/null ||
+  git config --global user.name "${GH_GIT_NAME:?the launch sent no GH_GIT_NAME. Launch the box again}"
 git config --global user.email >/dev/null ||
-  git config --global user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.'"${GH_HOST:-github.com}"'"')"
+  git config --global user.email "${GH_GIT_EMAIL:?the launch sent no GH_GIT_EMAIL. Launch the box again}"
 # A new issues/<n> has no upstream until its first push; this gives it origin's branch of the same name.
 git config --global push.autoSetupRemote true
 [ "$before" != "$(git config --global --list)" ] || already

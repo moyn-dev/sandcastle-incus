@@ -303,7 +303,7 @@ async fn an_installation_that_goes_from_all_repositories_to_selected_ones_is_rea
             "api.github.com/app/installations/77/access_tokens",
             laravel::http::client::response()
                 .status(201)
-                .json(json!({ "token": "ghs_listing", "expires_at": "2099-01-01T00:00:00Z" })),
+                .json(json!({ "token": "ghs_listing_0123456789abcdefgh", "expires_at": "2099-01-01T00:00:00Z" })),
         )
         .with(
             "api.github.com/installation/repositories*",

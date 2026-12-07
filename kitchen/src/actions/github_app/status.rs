@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{EVENTS, PERMISSIONS};
+use super::{BOX_PERMISSIONS, EVENTS, ORGANIZATION_PERMISSIONS, permissions};
 use crate::actions::github::{GitHubSource, Repository};
 use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
@@ -23,7 +23,17 @@ pub struct Status {
     pub missing: Vec<String>,
     pub github_error: Option<String>,
     pub webhook_url: String,
+    /// What the Box's token means for required reviews, for the admin to read once.
+    pub reviews: &'static str,
 }
+
+/// A Box acts on GitHub as the App, so the App is a second identity beside the launcher (#296).
+/// Accepted, and said here in plain words, with what an organization can do about it. Only
+/// what GitHub's documentation confirms is named as a remedy.
+pub const REVIEWS: &str = "A pull request opened from a Box is authored by this App, not by the person who launched the Box. \
+     So where a branch requires one approval, that person can approve and merge it alone, and a Box can approve \
+     its launcher's own pull request. To prevent that, require two approvals or a review from a code owner on \
+     the branch. GitHub documents no setting that leaves an App's approval out.";
 
 /// The status, for a Kitchen admin; `403` for anyone else. GitHub is asked with the admin's
 /// token from `source` where it is at hand; without it the status names fewer repositories, as
@@ -65,6 +75,10 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
     let missing = match &app {
         Some(app) => missing(app, &installations, github.org.as_deref(), &mut asking).await?,
         None if sign_in == "missing" => vec!["The Kitchen has no GitHub App, so nobody can sign in.".to_owned()],
+        None if sign_in == "configured" => vec![
+            "The Kitchen signs people in with the client ID and secret given at deploy and has no GitHub App of its own, so it launches no Box: a Box gets its GitHub token from the App. Set the App up at /setup/github-app."
+                .to_owned(),
+        ],
         None => Vec::new(),
     };
     let own: Vec<String> = BoxRecord::query()
@@ -88,6 +102,7 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         missing,
         github_error,
         webhook_url: super::webhook_url(),
+        reviews: REVIEWS,
     })
 }
 
@@ -150,11 +165,8 @@ fn app_props(app: &GitHubApp, web: &str) -> Value {
 /// permission, and the Kitchen reads only the members of its own organization.
 fn not_granted(installation: &GitHubInstallation, org: Option<&str>) -> Vec<String> {
     let on_org = org.is_some_and(|org| installation.account.eq_ignore_ascii_case(org));
-    let needed: Vec<(&str, &str)> = PERMISSIONS
-        .iter()
-        .copied()
-        .filter(|(name, _)| on_org || *name != "members")
-        .collect();
+    let organization: &[(&str, &str)] = if on_org { ORGANIZATION_PERMISSIONS } else { &[] };
+    let needed: Vec<(&str, &str)> = BOX_PERMISSIONS.iter().chain(organization).copied().collect();
 
     installation.permissions.missing(&needed)
 }
@@ -208,7 +220,7 @@ async fn missing(
 ) -> laravel::Result<Vec<String>> {
     let mut missing = Vec::new();
 
-    for permission in app.permissions.missing(PERMISSIONS) {
+    for permission in app.permissions.missing(&permissions()) {
         missing.push(format!("The App does not ask for the permission {permission}."));
     }
     for event in EVENTS {
@@ -229,9 +241,18 @@ async fn missing(
             missing.push(format!("The installation on {} is suspended.", installation.account));
         }
         for permission in not_granted(installation, org) {
+            let for_boxes = BOX_PERMISSIONS
+                .iter()
+                .any(|(name, _)| permission.starts_with(&format!("{name}:")));
             missing.push(format!(
-                "The installation on {} has not granted the permission {permission}.",
-                installation.account
+                "The installation on {account} has not granted the permission {permission}.{} An owner of {account} accepts it at {url}.",
+                if for_boxes {
+                    " A Box's GitHub token needs it, so a Launch that needs it fails until it is granted."
+                } else {
+                    ""
+                },
+                account = installation.account,
+                url = super::accept_url(installation),
             ));
         }
     }

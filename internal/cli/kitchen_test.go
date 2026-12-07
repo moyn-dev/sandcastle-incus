@@ -23,6 +23,8 @@ type fakeKitchenManager struct {
 	destroyed []string
 	kitchens  []incusx.KitchenRef
 	simulated bool
+	// noGitHubApp makes a deploy report a Kitchen that has no GitHub App of its own.
+	noGitHubApp bool
 }
 
 func (f *fakeKitchenManager) DeployKitchen(_ context.Context, req incusx.KitchenDeployRequest) (incusx.KitchenDeployResult, error) {
@@ -45,6 +47,7 @@ func (f *fakeKitchenManager) DeployKitchen(_ context.Context, req incusx.Kitchen
 	if req.Settings.GitHubClientID == "" && req.Settings.SimulateGitHubToken == "" {
 		result.GitHubAppSetupURL = "https://" + req.Hostname + "/setup/github-app?token=one-time"
 	}
+	result.GitHubAppMissing = f.noGitHubApp
 	return result, nil
 }
 
@@ -214,6 +217,28 @@ func TestKitchenDeployWithAClientIDPrintsNoSetupLink(t *testing.T) {
 	}
 	if strings.Contains(out, "/setup/github-app") {
 		t.Fatalf("an App registered by hand needs no setup link:\n%s", out)
+	}
+}
+
+func TestKitchenDeployWarnsThatAKitchenWithoutItsAppLaunchesNoBox(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{noGitHubApp: true}
+	out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"WARNING: this Kitchen has no GitHub App of its own, so it launches no Box.",
+		"A Kitchen admin signs in and sets the App up at https://kitchen.example.com/setup/github-app",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "?token=") {
+		t.Fatalf("the warning is no setup link:\n%s", out)
 	}
 }
 

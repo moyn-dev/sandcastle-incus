@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,11 @@ func (m *Mock) api(w http.ResponseWriter, r *http.Request, info *requestInfo, pa
 		return
 	}
 	requireUser := func() bool {
+		if p != nil && p.installation != nil {
+			// What GitHub answers an installation token on a person's endpoint.
+			apiError(w, http.StatusForbidden, "Resource not accessible by integration")
+			return false
+		}
 		if p == nil || p.user == nil {
 			apiError(w, http.StatusUnauthorized, "Requires authentication")
 			return false
@@ -166,6 +172,10 @@ func (m *Mock) repoAPI(w http.ResponseWriter, r *http.Request, info *requestInfo
 		perm = m.permission(p, repo)
 	}
 	m.mu.Unlock()
+	if repo != nil && r.Method == http.MethodGet && len(rest) == 3 && rest[0] == "collaborators" && rest[2] == "permission" {
+		m.collaboratorPermission(w, p, repo, rest[1])
+		return
+	}
 	if repo == nil || perm < PermRead {
 		apiError(w, http.StatusNotFound, "Not Found")
 		return
@@ -214,6 +224,42 @@ func (m *Mock) repoAPI(w http.ResponseWriter, r *http.Request, info *requestInfo
 		info.detail = "not served"
 		apiError(w, http.StatusNotFound, "Not Found")
 	}
+}
+
+// collaboratorPermission answers what a login may do on the repository, as GitHub's "Get
+// repository permissions for a user" does: for an installation token that reaches the
+// repository and may read its metadata, and for a person who can push there. A login without
+// access is `none`, not an error; a login nobody has is 404.
+func (m *Mock) collaboratorPermission(w http.ResponseWriter, p *principal, repo *Repo, login string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	allowed := false
+	switch {
+	case p == nil:
+	case p.user != nil:
+		allowed = m.permission(p, repo) >= PermWrite
+	case p.installation != nil && strings.EqualFold(p.installation.Account, repo.Owner) && p.token != nil:
+		reaches := len(p.token.Repositories) == 0 || slices.Contains(p.token.Repositories, strings.ToLower(repo.FullName()))
+		allowed = reaches && (p.token.Permissions == nil || permissionRank(p.token.Permissions["metadata"]) >= 1)
+	}
+	if !allowed {
+		apiError(w, http.StatusForbidden, "Resource not accessible by integration")
+		return
+	}
+	user := m.users[strings.ToLower(login)]
+	if user == nil {
+		apiError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	perm := repo.Access[strings.ToLower(login)]
+	if !repo.Private {
+		perm = max(perm, PermRead)
+	}
+	name := map[Permission]string{PermNone: "none", PermRead: "read", PermWrite: "write", PermAdmin: "admin"}[perm]
+	writeJSON(w, http.StatusOK, map[string]any{
+		"permission": name, "role_name": name,
+		"user": map[string]any{"login": user.Login, "id": user.ID, "type": "User"},
+	})
 }
 
 func (m *Mock) contents(w http.ResponseWriter, r *http.Request, repo *Repo, base, path string) {
