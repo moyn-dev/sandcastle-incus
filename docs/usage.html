@@ -692,6 +692,7 @@ remote: sc-alice</code></pre>
 
 <span class="comment"># Show all resources (metadata + machines across all projects) for a specific tenant</span>
 <span class="cmd">sandcastle-admin tenant list</span> <span class="arg">acme</span></code></pre>
+    <p>With <code>--json</code>, each tenant is one summary object. A tenant whose Kitchen is published carries <code>kitchenHostname</code>, the hostname of that Kitchen, read from the Kitchen record on the tenant's infra project. The field is absent for a tenant without a published Kitchen. It is also absent when the reader holds a restricted certificate, as a Tenant Member's <code>sc</code> does, because that certificate cannot see the record. <code>sandcastle-admin tenant status</code> and <code>sandcastle status --json</code> print the same summary under <code>summary</code>.</p>
   </div>
 
   <div class="step">
