@@ -57,11 +57,12 @@ Project. An install starts with one Launch Project.
 A named value a repository's Boxes need, such as an API key. The repository
 declares the names it asks for; a person with admin rights on the repository
 enters the values in the Kitchen, which keeps them and hands them to that
-repository's Boxes at Launch. A required secret with no value stops the Launch.
+repository's Boxes at Launch, when the launcher can write to the repository.
+A required secret with no value stops the Launch.
 The values are on the Box, so everyone who reaches a Box of the repository can
 read them. Admins set them. Everyone who can write to the repository can read
-them from any of its Boxes, and everyone who can launch a Box for it, which
-takes read access, can read them from their own.
+them from any of its Boxes. A Launch takes read access only, so a launcher who
+cannot write to the repository gets a Box without them.
 
 ## Kitchen admin
 

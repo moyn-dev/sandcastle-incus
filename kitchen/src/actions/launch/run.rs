@@ -9,14 +9,14 @@ use laravel::prelude::*;
 use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
-use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, box_files_archive};
+use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, SecretName, box_files_archive};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
 use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
 use crate::actions::pairing::{self, PairingLinks};
-use crate::actions::repository_secrets;
+use crate::actions::repository_secrets::{self, NoWriteAccess};
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome};
@@ -156,7 +156,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
 
     log.begin(1, "machine").await?;
     let kitchen_setup = kitchen_setup(token, &target, &record.branch, log).await?;
-    given.extend(repository_secrets(&target.repository, &kitchen_setup.1, &mut secrets, log).await?);
+    given.extend(repository_secrets(token, &target.repository, &kitchen_setup.1, &mut secrets, log).await?);
     // Before anything reaches the Box: its summary removes what it was given, also a value that
     // is replaced or removed later.
     given_secrets::remember(name.as_str(), record.created_at, &given).await?;
@@ -319,20 +319,37 @@ async fn kitchen_setup(
 }
 
 /// The repository's secrets that `kitchen-setup.toml` asks for and that have a value, added to
-/// what the Box gets, and returned. A required one without a value stops the Launch here, before
-/// the Machine.
+/// what the Box gets, and returned. A launcher who cannot write to the repository gets none of
+/// them, and the log says which. A required one without a value stops the Launch here, before the
+/// Machine.
 async fn repository_secrets(
+    token: &Token,
     repository: &Repository,
     setup: &KitchenSetup,
     secrets: &mut BoxSecrets,
     log: &mut JobLog,
 ) -> Result<Vec<String>, Failure> {
-    let found = repository_secrets::for_launch(repository, &setup.secrets).await?;
+    let found = repository_secrets::for_launch(token, repository, &setup.secrets).await?;
     for (name, value) in &found.values {
         secrets.set(name.as_str(), value);
         log.say(format!("secret {name}: set")).await?;
     }
     log.redact(secrets.values());
+    if let Some(withheld) = &found.withheld {
+        let names: Vec<&str> = withheld.names.iter().map(SecretName::as_str).collect();
+        log.say(format!(
+            "secret{} {}: not handed to the Box. {}",
+            if names.len() == 1 { "" } else { "s" },
+            names.join(", "),
+            match withheld.why {
+                NoWriteAccess::Denied =>
+                    format!("That takes write access to {repository}, which the launcher does not have."),
+                NoWriteAccess::Unanswered =>
+                    format!("GitHub did not say whether the launcher can write to {repository}."),
+            },
+        ))
+        .await?;
+    }
     for ask in &found.missing {
         let what = if ask.required {
             "required, and it has no value"

@@ -868,7 +868,7 @@ async fn launch_box(app: &Application) -> laravel::Result<TestResponse> {
         .form([
             ("token", SIMULATE_TOKEN),
             ("login", "bob"),
-            ("read", "moyn-dev/kitchen"),
+            ("write", "moyn-dev/kitchen"),
             ("issues", "moyn-dev/kitchen#7"),
             ("kitchen_setup", ASKS_API_KEY),
         ])

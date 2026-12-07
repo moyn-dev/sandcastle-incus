@@ -284,10 +284,25 @@ pub async fn asked(token: &Token, repository: &Repository) -> laravel::Result<As
     })
 }
 
-/// The values a Launch hands to the Box, and the asked-for secrets that have none.
+/// The values a Launch hands to the Box, the asked-for secrets that have none, and the ones that
+/// have a value the Box does not get.
 pub struct ForLaunch {
     pub values: Vec<(SecretName, String)>,
     pub missing: Vec<SecretAsk>,
+    pub withheld: Option<Withheld>,
+}
+
+/// The secrets a Launch keeps back, by name, and why.
+pub struct Withheld {
+    pub names: Vec<SecretName>,
+    pub why: NoWriteAccess,
+}
+
+pub enum NoWriteAccess {
+    /// GitHub says the launcher cannot write to the repository.
+    Denied,
+    /// GitHub did not answer, which is never an allow.
+    Unanswered,
 }
 
 impl ForLaunch {
@@ -296,7 +311,10 @@ impl ForLaunch {
     }
 }
 
-pub async fn for_launch(repository: &Repository, asks: &[SecretAsk]) -> laravel::Result<ForLaunch> {
+/// What a Launch by the person behind `token` hands over. The values are for people who can write
+/// to the repository (#296): a Launch takes read access only, and a Box's launcher has a shell on
+/// it. GitHub is asked now, and only when there is a value to hand over.
+pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAsk]) -> laravel::Result<ForLaunch> {
     let mut stored = stored(repository).await?;
     let mut values = Vec::new();
     let mut missing = Vec::new();
@@ -309,8 +327,37 @@ pub async fn for_launch(repository: &Repository, asks: &[SecretAsk]) -> laravel:
             None => missing.push(ask.clone()),
         }
     }
+    if values.is_empty() {
+        return Ok(ForLaunch {
+            values,
+            missing,
+            withheld: None,
+        });
+    }
 
-    Ok(ForLaunch { values, missing })
+    let why = match github::repository_access(token, repository).await {
+        Ok(access) if access >= RepositoryAccess::Write => {
+            return Ok(ForLaunch {
+                values,
+                missing,
+                withheld: None,
+            });
+        }
+        Ok(_) => NoWriteAccess::Denied,
+        Err(error) => {
+            tracing::warn!(%repository, %error, "GitHub did not say whether a launcher can write, so the Box gets no repository secret");
+            NoWriteAccess::Unanswered
+        }
+    };
+
+    Ok(ForLaunch {
+        values: Vec::new(),
+        missing,
+        withheld: Some(Withheld {
+            names: values.into_iter().map(|(name, _)| name).collect(),
+            why,
+        }),
+    })
 }
 
 /// Where a repository admin sets the repository's secrets.

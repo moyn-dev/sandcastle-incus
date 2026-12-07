@@ -54,7 +54,7 @@ fn live_app() -> Application {
         .create()
 }
 
-/// Signs `login` in through simulated GitHub. `access` is `admin` or `read` on moyn-dev/kitchen,
+/// Signs `login` in through simulated GitHub. `access` is `admin`, `write` or `read` on moyn-dev/kitchen,
 /// or anything else for none; issue 7 exists, and `kitchen_setup` is the repository's file.
 async fn sign_in(app: &Application, login: &str, access: &str, kitchen_setup: &str) -> TestResponse {
     let mut form = vec![
@@ -63,7 +63,7 @@ async fn sign_in(app: &Application, login: &str, access: &str, kitchen_setup: &s
         ("issues", "moyn-dev/kitchen#7"),
         ("kitchen_setup", kitchen_setup),
     ];
-    if access == "admin" || access == "read" {
+    if ["admin", "write", "read"].contains(&access) {
         form.push((access, "moyn-dev/kitchen"));
     }
 
@@ -262,7 +262,7 @@ async fn a_set_value_reaches_the_box_and_no_log_line_page_or_response(app: Appli
     let alice = sign_in(&app, "alice", "admin", ASKS).await;
     set(&app, &alice, "API_KEY", VALUE).await.assert_redirect_to(PAGE);
 
-    let bob = sign_in(&app, "bob", "read", ASKS).await;
+    let bob = sign_in(&app, "bob", "write", ASKS).await;
     let launched = app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
     launched.assert_dont_see(VALUE);
     let job = the_job().await?;
@@ -284,6 +284,79 @@ async fn a_set_value_reaches_the_box_and_no_log_line_page_or_response(app: Appli
         .await
         .assert_ok()
         .assert_dont_see(VALUE);
+
+    Ok(())
+}
+
+/// #296: a Launch needs read access only, and a repository's secrets are for those who can write
+/// to it.
+#[laravel::test(app = simulated_app)]
+async fn a_reader_launches_a_working_box_without_the_repositorys_secrets(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines);
+    let alice = sign_in(&app, "alice", "admin", ASKS).await;
+    set(&app, &alice, "API_KEY", VALUE).await.assert_redirect_to(PAGE);
+    set(&app, &alice, "MIRROR_TOKEN", "mirror-value-0123456789")
+        .await
+        .assert_redirect_to(PAGE);
+
+    let bob = sign_in(&app, "bob", "read", ASKS).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+    let job = the_job().await?;
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+
+    let stdin = box_stdin(&processes);
+    assert!(stdin.lines().any(|line| line.starts_with("GH_TOKEN=")), "{stdin}");
+    assert!(!stdin.contains("API_KEY="), "{stdin}");
+    assert!(!stdin.contains("MIRROR_TOKEN="), "{stdin}");
+    assert!(!stdin.contains(VALUE), "{stdin}");
+    assert!(!stdin.contains("mirror-value-0123456789"), "{stdin}");
+
+    let log = stored_log().await?;
+    assert!(
+        log.contains(
+            "secrets API_KEY, MIRROR_TOKEN: not handed to the Box. That takes write access to moyn-dev/kitchen, \
+             which the launcher does not have."
+        ),
+        "{log}"
+    );
+    assert!(!log.contains("secret API_KEY: set"), "{log}");
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+/// A GitHub error is never an allow: the Box is launched, without the values.
+#[laravel::test(app = live_app)]
+async fn a_launch_that_github_does_not_answer_hands_over_no_repository_secret(app: Application) -> laravel::Result<()> {
+    let _http = github_with(&fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"))
+        .with("api.github.com/repos/moyn-dev/kitchen", 500);
+    let machines = Machines::default();
+    let processes = sc(&machines);
+    let admin = User::factory().create().await?;
+    app::actions::repository_secrets::set(
+        &"moyn-dev/Kitchen".parse()?,
+        &app::actions::launch::SecretName::parse("GIT_MOYN_TOKEN")?,
+        VALUE,
+        &admin,
+    )
+    .await?;
+
+    let job = launch(&app).await?;
+
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    let stdin = box_stdin(&processes);
+    assert!(stdin.lines().any(|line| line.starts_with("GH_TOKEN=")), "{stdin}");
+    assert!(!stdin.contains("GIT_MOYN_TOKEN="), "{stdin}");
+    assert!(!stdin.contains(VALUE), "{stdin}");
+    let log = stored_log().await?;
+    assert!(
+        log.contains(
+            "secret GIT_MOYN_TOKEN: not handed to the Box. GitHub did not say whether the launcher can write to \
+             moyn-dev/kitchen."
+        ),
+        "{log}"
+    );
 
     Ok(())
 }
@@ -456,7 +529,10 @@ async fn this_repositorys_own_kitchen_setup_toml_launches_unchanged(app: Applica
 
 #[laravel::test(app = live_app)]
 async fn kitchen_setups_demo_launches_once_its_secret_has_a_value(app: Application) -> laravel::Result<()> {
-    let _http = github_with(&fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"));
+    let _http = github_with(&fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml")).with(
+        "api.github.com/repos/moyn-dev/kitchen",
+        json!({ "permissions": { "pull": true, "push": true } }),
+    );
     let machines = Machines::default();
     let processes = sc(&machines);
     let admin = User::factory().create().await?;
