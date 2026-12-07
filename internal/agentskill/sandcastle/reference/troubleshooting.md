@@ -319,17 +319,24 @@ GitHub's rate limit for your account is used up, so try again after 14:23 UTC, i
 
 `sc kitchen sign-in`, and every `sc box` or `sc kitchen` command that signs in
 or renews GitHub access on the way, ends with this sentence and exit 1 when the
-approval in the browser ran into GitHub's rate limit. The browser shows the
-same sentence. `--json` changes nothing: the sentence is on stderr and stdout
-is empty.
+approval of the code in the browser ran into GitHub's rate limit. The browser
+shows the same sentence. `--json` changes nothing: the sentence is on stderr
+and stdout is empty.
 
 - Wait until the time in the sentence, then run the command again. It is the
-  time GitHub names. Without one the sentence ends
-  `so try again in a few minutes.`
+  time GitHub names, rounded up to the minute. Without one the sentence ends
+  `so try again in a few minutes.`; a time more than a day away reads
+  `after 2026-12-09 09:10 UTC.` without the minutes.
+- When the browser shows the sentence before it asked for the code, the
+  Kitchen's own sign-in at GitHub ran into the limit. `sc` is not told then
+  and waits until its sign-in expires after 10 minutes
+  (`the Kitchen sign-in expired before it was approved`). Stop it with Ctrl-C
+  and run the command again after the time the browser shows.
 - Do not retry in a loop before that time: each try asks GitHub again.
 - The limit belongs to the person's GitHub account, 5,000 requests an hour
   across everything that acts as them: the Kitchen, `gh` and scripts on their
-  own computer, other apps they authorized. `gh api rate_limit` on their
+  own computer, other apps they authorized. GitHub also has secondary limits,
+  for example on many requests at once; those name a wait in seconds or none. `gh api rate_limit` on their
   computer shows what is left. `gh` on a Box does not count against it: a Box
   holds a token of the Kitchen's GitHub App, which has a limit of its own.
 - An sc older than this message prints it as

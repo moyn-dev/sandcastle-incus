@@ -4515,7 +4515,10 @@ Runner steps `cli-status-*` in `scripts/kitchen-e2e/steps/66-cli-status.sh` (sli
   rate limit. The browser's page and `sc` then say
   `GitHub's rate limit for your account is used up, so try again after <HH:MM> UTC, in <n> minutes.`,
   the page with `503`, the poll with `424`, and `sc` exits 1 with nothing on
-  stdout; `cargo test --test sign_in --test cli rate_limited` in `kitchen/` and
+  stdout. The page appears whichever GitHub request of the sign-in is limited
+  (the token exchange, the profile, the membership), with either sign-in
+  client; `cargo test --test sign_in --test cli --test github_app rate_limited`
+  in `kitchen/` and
   `go test ./internal/cli -run KitchenSignInSaysWhenGitHubsRateLimitEnds` cover it.
 - **cli-status-c.** As alice: `sc kitchen github-app --json`. As bob:
   `sc kitchen github-app`. PASS: alice's run exits 0; its `setup_url` is

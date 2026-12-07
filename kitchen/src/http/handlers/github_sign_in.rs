@@ -6,20 +6,18 @@ use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
 use crate::actions::github::{self, Person, RateLimited};
-use crate::actions::github_app::{self, SignInClient};
+use crate::actions::github_app::{self, CallbackFailed};
 use crate::actions::sign_in::{SignIn, sign_in};
 use crate::config::github::GitHub;
 use crate::http::handlers::home;
 use crate::models::User;
 
 /// Sends the person to GitHub to authorize the Kitchen's GitHub App. A GitHub App asks for no
-/// scopes: its permissions are set on the App. A client ID and secret given at deploy go through
-/// the framework's social login; the Kitchen's stored App goes through the same steps here.
+/// scopes: its permissions are set on the App.
 pub async fn redirect(session: Session, github: Section<GitHub>) -> laravel::Result<Response> {
-    Ok(match github_app::sign_in_client().await? {
-        SignInClient::Configured => social::redirect(Provider::GITHUB)?.into_response(),
-        SignInClient::Stored(app) => inertia::location(github_app::redirect_url(&session, &app))?.into_response(),
-        SignInClient::Missing => Redirect::to("/")
+    Ok(match github_app::oauth_client().await? {
+        Some(client) => inertia::location(github_app::redirect_url(&session, &client))?.into_response(),
+        None => Redirect::to("/")
             .with(
                 "status",
                 if github.simulate_token.as_deref().is_some_and(|token| !token.is_empty()) {
@@ -39,21 +37,18 @@ pub async fn callback(
     session: Session,
     Query(answer): Query<github_app::Callback>,
 ) -> laravel::Result<Response> {
-    let signed_in = match github_app::sign_in_client().await? {
-        SignInClient::Stored(app) => github_app::user(&session, &app, answer).await,
-        SignInClient::Configured | SignInClient::Missing => match social::user(Provider::GITHUB).await {
-            Ok(profile) => Ok((Person::from_social(&profile)?, profile.token)),
-            Err(error) => Err(error),
-        },
+    let Some(client) = github_app::oauth_client().await? else {
+        return Err(social::Error::NotConfigured(Provider::GITHUB).into());
     };
-    let (person, token) = match signed_in {
+    let (person, token) = match github_app::user(&session, &client, answer).await {
         Ok(signed_in) => signed_in,
-        Err(social::Error::Denied) => {
+        Err(CallbackFailed::Refused(social::Error::Denied)) => {
             return Ok(redirect!(home::show)
                 .with("status", "You cancelled the sign-in at GitHub.")
                 .into_response());
         }
-        Err(error) => return Err(error.into()),
+        Err(CallbackFailed::RateLimited(limited)) => return Ok(rate_limited(&limited)),
+        Err(CallbackFailed::Refused(error)) => return Err(error.into()),
     };
 
     finish(auth, session, &person, token).await

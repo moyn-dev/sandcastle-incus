@@ -11,7 +11,7 @@ mod token;
 use std::fmt;
 use std::str::FromStr;
 
-use laravel::auth::social::{self, Token};
+use laravel::auth::social::Token;
 use laravel::http::client::{self, PendingRequest, Response};
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
@@ -33,26 +33,6 @@ pub struct Person {
     pub login: String,
     pub name: Option<String>,
     pub avatar_url: Option<String>,
-}
-
-impl Person {
-    pub fn from_social(profile: &social::User) -> laravel::Result<Self> {
-        let id = profile
-            .id
-            .parse()
-            .map_err(|_| laravel::Error::msg(format!("GitHub sent the user ID {:?}", profile.id)))?;
-        let login = profile
-            .nickname
-            .clone()
-            .ok_or_else(|| laravel::Error::msg("GitHub's profile has no login"))?;
-
-        Ok(Self {
-            id,
-            login,
-            name: profile.name.clone(),
-            avatar_url: profile.avatar.clone(),
-        })
-    }
 }
 
 /// A repository's full name, `owner/name`.
@@ -504,13 +484,24 @@ pub struct RateLimited {
 impl RateLimited {
     /// GitHub answers a rate limit with `403` or `429`. A primary limit has
     /// `x-ratelimit-remaining: 0` and ends at `x-ratelimit-reset`, in epoch seconds. A secondary
-    /// limit has `retry-after`, in seconds from now. With both, the later one counts.
-    fn of(response: &Response) -> Option<Self> {
+    /// limit has `retry-after`, in seconds from now. With both, the later one counts. A secondary
+    /// limit can come with neither, and then only its body names it.
+    pub(crate) fn of(response: &Response) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Refusal {
+            message: String,
+        }
+
         let exhausted = response.header("x-ratelimit-remaining") == Some("0");
         let retry_after = response.header("retry-after");
+        let named = || {
+            response
+                .json::<Refusal>()
+                .is_ok_and(|refusal| refusal.message.to_ascii_lowercase().contains("secondary rate limit"))
+        };
         match response.status().as_u16() {
             429 => {}
-            403 if exhausted || retry_after.is_some() => {}
+            403 if exhausted || retry_after.is_some() || named() => {}
             _ => return None,
         }
 
@@ -534,16 +525,22 @@ impl RateLimited {
     }
 
     /// What the person reads, on a page and in their terminal. The time is rounded up to the
-    /// minute, so a try at that minute is not a moment too early.
+    /// minute, so a try at that minute is not a moment too early, and the minutes count up to
+    /// that rounded time, so the two agree. A time more than a day away is given with its date
+    /// and without the minutes.
     pub fn sentence(&self) -> String {
         const USED_UP: &str = "GitHub's rate limit for your account is used up, so try again";
-        let (Some(reset), Some(left)) = (self.reset, self.seconds_left()) else {
+        let at = self
+            .seconds_left()
+            .and(self.reset)
+            .and_then(|reset| Timestamp::from_second((reset.as_second() + 59) / 60 * 60).ok());
+        let Some(at) = at else {
             return format!("{USED_UP} in a few minutes.");
         };
-        let Ok(at) = Timestamp::from_second((reset.as_second() + 59) / 60 * 60) else {
-            return format!("{USED_UP} in a few minutes.");
-        };
-        let minutes = (left + 59) / 60;
+        let minutes = (at.as_second() - Timestamp::from(laravel::now()).as_second() + 59) / 60;
+        if minutes > 24 * 60 {
+            return format!("{USED_UP} after {}.", at.strftime("%Y-%m-%d %H:%M UTC"));
+        }
 
         format!(
             "{USED_UP} after {}, in {minutes} minute{}.",
