@@ -989,3 +989,32 @@ func TestShellRetryingRunsUntilTheCommandSucceedsAndGivesUpAfterItsTries(t *test
 		t.Fatalf("the migrate script is not retried: %s", kitchenMigrateScript())
 	}
 }
+
+// Two installs share the Incus remote. The Kitchen record of the neighbour
+// install `tc2` is not readable. The fleet listing still answers, with every
+// other component and the readable Kitchen.
+func TestAnUnreadableKitchenRecordDoesNotHideTheRestOfTheFleet(t *testing.T) {
+	host := newFakeKitchenHost(kitchenTestOwnerKey)
+	host.projects["tc2-beta"] = &api.Project{Name: "tc2-beta", ProjectPut: api.ProjectPut{Config: map[string]string{
+		meta.KeyKind: meta.KindInfra, meta.KeyVersion: "2", meta.KeyTenant: "beta", keyV2Prefix: "tc2",
+		meta.KeyV2Kitchen: `{"project":`,
+	}}}
+	host.instances = []api.InstanceFull{
+		fullInstance("sc2-infra", "sc2-auth-app", meta.KindAuthApp, "", "v0.30.0", "Running"),
+		fullInstance("sc2-acme-services", "kitchen", "", "", "v0.30.0", "Running"),
+		fullInstance("tc2-infra", "tc2-auth-app", meta.KindAuthApp, "", "v0.30.0", "Running"),
+	}
+	components, err := TenantCreator{Server: host}.ListBinaryVersions()
+	if err != nil {
+		t.Fatalf("one unreadable record must not fail the listing: %v", err)
+	}
+	var rows []string
+	for _, component := range components {
+		rows = append(rows, component.Kind+" "+component.Project+"/"+component.Instance)
+	}
+	for _, want := range []string{"auth-app sc2-infra/sc2-auth-app", "auth-app tc2-infra/tc2-auth-app", "kitchen sc2-acme-services/kitchen"} {
+		if !slices.Contains(rows, want) {
+			t.Fatalf("row %q is missing: %v", want, rows)
+		}
+	}
+}
