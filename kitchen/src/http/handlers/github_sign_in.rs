@@ -5,7 +5,7 @@ use laravel::http::Method;
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
-use crate::actions::github::{self, Person};
+use crate::actions::github::{self, Person, RateLimited};
 use crate::actions::github_app::{self, SignInClient};
 use crate::actions::sign_in::{SignIn, sign_in};
 use crate::config::github::GitHub;
@@ -62,9 +62,15 @@ pub async fn callback(
 /// Signs the person in, or shows why they may not. The GitHub and the simulated sign-in end
 /// here alike.
 pub async fn finish(auth: Auth<User>, session: Session, person: &Person, token: Token) -> laravel::Result<Response> {
-    let user = match sign_in(person, &token).await? {
-        SignIn::SignedIn(user) => user,
-        SignIn::Refused(refusal) => return refused(&auth, refusal.login, refusal.reason).await,
+    let user = match sign_in(person, &token).await {
+        Ok(SignIn::SignedIn(user)) => user,
+        Ok(SignIn::Refused(refusal)) => return refused(&auth, refusal.login, refusal.reason).await,
+        Err(error) => {
+            return match error.downcast_ref::<RateLimited>() {
+                Some(limited) => Ok(rate_limited(limited)),
+                None => Err(error),
+            };
+        }
     };
 
     auth.login(&user).await?;
@@ -81,6 +87,21 @@ pub async fn refused(auth: &Auth<User>, login: String, reason: String) -> larave
     let page = inertia::render("SignInRefused", props! { login => login, org => org, reason => reason });
 
     Ok((StatusCode::FORBIDDEN, page).into_response())
+}
+
+/// The page for a sign-in or an approval that GitHub's rate limit stopped. It signs nobody in or
+/// out: the limit says nothing about the person. A page, not a redirect, so a browser a door
+/// sent through GitHub stops here.
+pub fn rate_limited(limited: &RateLimited) -> Response {
+    let page = inertia::render("GitHubRateLimited", props! { message => limited.sentence() });
+    let response = (StatusCode::SERVICE_UNAVAILABLE, page);
+
+    match limited.seconds_left() {
+        Some(seconds) => response
+            .with_headers([("retry-after", seconds.to_string())])
+            .into_response(),
+        None => response.into_response(),
+    }
 }
 
 /// How a browser that needs the person's GitHub token gets one: back through GitHub, then to the

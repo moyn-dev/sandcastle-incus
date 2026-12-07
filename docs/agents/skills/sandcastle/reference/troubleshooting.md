@@ -311,6 +311,30 @@ sc route status <hostname>
 - **"Already logged in at …"** — the saved token still works. `--force` to
   re-authenticate.
 
+## The Kitchen says `GitHub's rate limit for your account is used up`
+
+```text
+GitHub's rate limit for your account is used up, so try again after 14:23 UTC, in 23 minutes.
+```
+
+`sc kitchen sign-in`, and every `sc box` or `sc kitchen` command that signs in
+or renews GitHub access on the way, ends with this sentence and exit 1 when the
+approval in the browser ran into GitHub's rate limit. The browser shows the
+same sentence. `--json` changes nothing: the sentence is on stderr and stdout
+is empty.
+
+- Wait until the time in the sentence, then run the command again. It is the
+  time GitHub names. Without one the sentence ends
+  `so try again in a few minutes.`
+- Do not retry in a loop before that time: each try asks GitHub again.
+- The limit belongs to the person's GitHub account, 5,000 requests an hour
+  across everything that acts as them: the Kitchen, `gh` and scripts on their
+  own computer, other apps they authorized. `gh api rate_limit` on their
+  computer shows what is left. `gh` on a Box does not count against it: a Box
+  holds a token of the Kitchen's GitHub App, which has a limit of its own.
+- An sc older than this message prints it as
+  `the Kitchen answered 424: GitHub's rate limit …`.
+
 ## A command refuses without a prompt
 
 Destructive commands prompt on a TTY and **error** without one. That is the

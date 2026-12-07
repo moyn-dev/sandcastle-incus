@@ -30,6 +30,11 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
             }
             Json(answer).into_response()
         }
+        Poll::RateLimited(limited) => (
+            StatusCode::FAILED_DEPENDENCY,
+            Json(json!({ "error": limited.sentence() })),
+        )
+            .into_response(),
         Poll::Expired => (
             StatusCode::GONE,
             Json(json!({ "error": "The sign-in expired before it was approved. Start it again." })),
