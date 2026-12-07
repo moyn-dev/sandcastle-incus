@@ -9042,7 +9042,9 @@ The terminal socket asked `BoxPolicy::reach` once, at the upgrade. It now asks a
 
 **The token copies in memory are removed.** Sign-out and `cut_off` drop the person's copy, and each sign-in drops every copy that expired. Before, the map kept one entry per person for the life of the process. A terminal that is open when its person signs out asks with the token it was opened with from then on.
 
-**Later, with #331.** Once pull request #331 lands, the recheck should ask about repository access with the App's installation token (`/repos/{o}/{r}/collaborators/{login}/permission`), which removes the eight-hour limit for writers and the token copies in memory.
+**Later, now possible.** Pull request #331 has landed (merge `1af74b1`), so the recheck can ask about repository access with the App's installation token (`/repos/{o}/{r}/collaborators/{login}/permission`, as `github_app::renewed_box_token` does for a renewal). That removes the eight-hour limit for writers and the token copies in memory. It is not built here.
+
+**Merging `main` (#331).** Two documents conflicted and no code did. A Box's renewal (`box_github::renew`) is a third caller of `membership::standing`, whose signature and rule this work left as they were, so a launcher who left still gets `403` and the 24 hours still apply to a Kitchen whose App cannot read members. A cut-off does not touch a Box's renewal secret: the next renewal asks `standing` about the launcher itself and refuses. The App's new calls (the collaborator permission, `GET /user/{id}`) read GitHub's status themselves and do not go through `github::hidden`, so `ServerError` changes nothing for them, and a renewal answers `503` for any error. Since #331 a Box uses no refresh token of a person, so the open question below about an access token after a Box used the refresh token no longer arises for a new Box.
 
 **The rule is not copied.** `actions::reach` calls `boxes::decide` with `Access::can_reach()`, as `BoxPolicy::reach` does. It does not go through `GitHubSource`: that type is matched in `actions::sessions` for the 60-second view cache, where a third variant would mean nothing.
 

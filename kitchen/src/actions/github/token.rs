@@ -109,7 +109,7 @@ pub fn token(session: &Session, user: &User) -> Result<Token, GitHubTokenNeeded>
 /// The token for work that kept `kept` from the request that started it and still runs: the one
 /// of the person's newest sign-in in any browser when that lasts longer, else `kept`. A token
 /// GitHub lets expire is not renewed here, since GitHub accepts a refresh token once and that one
-/// is the session's or a Box's. Past its expiry it fails with [`GitHubTokenNeeded`].
+/// is the session's or a Launch's. Past its expiry it fails with [`GitHubTokenNeeded`].
 pub fn newest_token(user: &User, kept: &Token) -> Result<Token, GitHubTokenNeeded> {
     let newest = NEWEST
         .lock()

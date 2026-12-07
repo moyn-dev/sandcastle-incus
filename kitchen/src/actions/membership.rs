@@ -116,8 +116,9 @@ pub enum Asked {
     Doubted,
 }
 
-/// The rule for a request with a CLI token, which has nothing of the person's to ask with. The
-/// `CliTokens` guard is its one caller, so every route behind the guard gets the same answer.
+/// The rule for a caller that has nothing of the person's to ask with. The `CliTokens` guard
+/// calls it for a request with a CLI token, so every route behind the guard gets the same answer.
+/// A Box's renewal (`box_github::renew`) calls it for the Box's launcher.
 pub async fn standing(user: &User) -> laravel::Result<Standing> {
     settled(user, of(user).await?).await
 }
