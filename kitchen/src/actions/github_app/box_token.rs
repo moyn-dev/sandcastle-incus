@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::installations::{self, AppUnavailable, InstallationToken, Minted, Reach, accept_url};
 use super::manifest::{BoxAccess, box_permissions};
-use crate::actions::github::{self, RepositoryAccess, ResolvedRepository};
+use crate::actions::github::{self, Repository, RepositoryAccess};
 use crate::models::{GitHubInstallation, User};
 
 /// What the token that asks about a person's access to a repository may do, and nothing else.
@@ -52,11 +52,21 @@ pub enum RenewedRefused {
     NoAccess,
 }
 
+/// The repository a Box's token is for. `id` is GitHub's, from its answer at the Launch
+/// (`github::ResolvedRepository`) or from the Box's record since, and it alone decides what the
+/// token reaches. `name` is the name the Box was launched under: its owner says which
+/// installation mints.
+#[derive(Debug, Clone, Copy)]
+pub struct BoxRepository<'a> {
+    pub id: u64,
+    pub name: &'a Repository,
+}
+
 /// Mints a Box's token at a Launch: for the repository alone, with [`box_permissions`] at the
 /// launcher's access, never cached, so no two Boxes share one. Simulated GitHub hands out a
 /// token of the same shape that reaches nothing.
 pub async fn box_token(
-    repository: &ResolvedRepository,
+    repository: BoxRepository<'_>,
     access: BoxAccess,
 ) -> laravel::Result<Result<BoxToken, BoxTokenRefused>> {
     if github::is_simulated() {
@@ -75,11 +85,11 @@ pub async fn box_token(
 /// asked with the App's own token for the repository's metadata; nothing a Launch found is
 /// used. An answer GitHub does not give is an error, never an access.
 pub async fn renewed_box_token(
-    repository: &ResolvedRepository,
+    repository: BoxRepository<'_>,
     launcher: &User,
 ) -> laravel::Result<Result<BoxToken, RenewedRefused>> {
     if github::is_simulated() {
-        let access = github::simulated_access(&launcher.login, &repository.name).await?;
+        let access = github::simulated_access(&launcher.login, repository.name).await?;
         return Ok(match BoxAccess::of(access) {
             Some(_) => Ok(simulated()),
             None => Err(RenewedRefused::NoAccess),
@@ -119,7 +129,7 @@ fn simulated() -> BoxToken {
 /// GitHub narrowed below what was asked, is refused with what to accept. A token GitHub says is
 /// for any other repository is an error and reaches nobody.
 async fn mint(
-    repository: &ResolvedRepository,
+    repository: BoxRepository<'_>,
     wanted: &[(&str, &str)],
 ) -> laravel::Result<Result<Minted, BoxTokenRefused>> {
     let Some(app) = super::stored().await? else {

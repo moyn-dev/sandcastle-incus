@@ -39,7 +39,9 @@ use laravel::model::update;
 use laravel::str;
 
 use crate::actions::github::{self, Repository};
-use crate::actions::github_app::{self, AppUnavailable, BoxAccess, BoxToken, BoxTokenRefused, RenewedRefused};
+use crate::actions::github_app::{
+    self, AppUnavailable, BoxAccess, BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused,
+};
 use crate::actions::launch::BoxSecrets;
 use crate::actions::membership::{self, Standing};
 use crate::models::{BoxRecord, PendingSecret, User};
@@ -111,12 +113,19 @@ pub async fn for_launch(
         }));
     };
 
-    Ok(github_app::box_token(&resolved, access)
+    // The installation is found by the owner of the name the Launch was checked under. GitHub
+    // follows an old name to where the repository is now, which may be another organization.
+    let for_box = BoxRepository {
+        id: resolved.id(),
+        name: repository,
+    };
+
+    Ok(github_app::box_token(for_box, access)
         .await?
         .map(|token| ForBox {
             token,
             access,
-            repository_id: resolved.id,
+            repository_id: resolved.id(),
         })
         .map_err(LaunchRefused::Token))
 }
@@ -383,21 +392,16 @@ async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxToken, Renew
         Standing::Refused(_) => return Ok(Err(RenewalRefused::LauncherUnconfirmed(launcher.login))),
     }
 
-    let repository = github::ResolvedRepository {
-        id,
-        name: record.repository()?,
-    };
-    let refused = match github_app::renewed_box_token(&repository, &launcher).await {
+    let repository = record.repository()?;
+    let for_box = BoxRepository { id, name: &repository };
+    let refused = match github_app::renewed_box_token(for_box, &launcher).await {
         Ok(Ok(token)) => return Ok(Ok(token)),
         Ok(Err(RenewedRefused::NoAccess)) => RenewalRefused::LauncherLostAccess {
             login: launcher.login,
-            repository: repository.name,
+            repository,
         },
         Ok(Err(RenewedRefused::Token(BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(_))))) => {
-            RenewalRefused::RepositoryGone {
-                repository: repository.name,
-                id,
-            }
+            RenewalRefused::RepositoryGone { repository, id }
         }
         Ok(Err(RenewedRefused::Token(refused))) => RenewalRefused::Token(refused),
         // An error is GitHub's, or the Kitchen's while asking it. It is never an allow, and
@@ -406,7 +410,7 @@ async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxToken, Renew
             tracing::warn!(r#box = %record.machine, %error, "GitHub could not be asked for a Box's renewal");
             RenewalRefused::GitHubFailed {
                 login: launcher.login,
-                repository: repository.name,
+                repository,
             }
         }
     };

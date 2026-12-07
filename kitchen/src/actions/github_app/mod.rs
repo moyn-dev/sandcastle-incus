@@ -11,7 +11,7 @@ mod setup_link;
 mod status;
 mod webhook;
 
-pub use self::box_token::{BoxToken, BoxTokenRefused, RenewedRefused, box_token, renewed_box_token};
+pub use self::box_token::{BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused, box_token, renewed_box_token};
 pub use self::installations::{
     AppUnavailable, InstallationToken, MembersReader, TargetStatus, accept_url, installation_token, members_reader,
     sync, target_status,

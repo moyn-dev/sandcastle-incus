@@ -155,10 +155,10 @@ pub fn is_box_mint(request: &client::Request, id: u64, permissions: &Value) -> b
 
 /// GitHub's answer about `moyn-dev/kitchen` to a launcher who can push there.
 pub fn a_writer() -> Value {
-    json!({ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen", "permissions": { "admin": false, "maintain": false, "push": true, "pull": true } })
+    json!({ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen", "created_at": "2020-01-01T00:00:00Z", "permissions": { "admin": false, "maintain": false, "push": true, "pull": true } })
 }
 
 /// GitHub's answer about `moyn-dev/kitchen` to a launcher who can read it and not push.
 pub fn a_reader() -> Value {
-    json!({ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen", "permissions": { "admin": false, "maintain": false, "push": false, "pull": true } })
+    json!({ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen", "created_at": "2020-01-01T00:00:00Z", "permissions": { "admin": false, "maintain": false, "push": false, "pull": true } })
 }

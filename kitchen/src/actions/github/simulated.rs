@@ -51,20 +51,6 @@ pub async fn access(login: &str, repository: &Repository) -> laravel::Result<Rep
         .unwrap_or(RepositoryAccess::None))
 }
 
-/// Simulated GitHub's id of a repository: the same for the same name, as nothing is ever
-/// deleted or renamed there.
-pub(super) fn repository_id(repository: &Repository) -> u64 {
-    let sum = Sha256::digest(format!(
-        "sandcastle-simulated-github:repository:{}",
-        repository.to_string().to_ascii_lowercase()
-    ));
-    let mut first = [0; 8];
-    first.copy_from_slice(&sum[..8]);
-
-    // SQLite's integers are signed, 64 bits wide.
-    u64::from_be_bytes(first) >> 1
-}
-
 fn access_key(login: &str, repository: &Repository) -> String {
     format!(
         "simulated-github:access:{}:{}",
