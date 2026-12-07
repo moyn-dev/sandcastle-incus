@@ -16,6 +16,7 @@ pub mod jobs;
 pub mod launch;
 pub mod membership;
 pub mod pairing;
+pub mod reach;
 pub mod redact;
 pub mod repository_secrets;
 pub mod sc;

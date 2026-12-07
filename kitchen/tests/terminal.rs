@@ -111,11 +111,11 @@ fn kitchen_with(github: &[(&str, &str)]) -> Application {
         .create()
 }
 
-/// A recheck every 100 ms, and 600 ms of tolerance for GitHub's errors. The production values
+/// A recheck every 100 ms, and one second of tolerance for GitHub's errors. The production values
 /// are a minute and five minutes.
 const QUICK: Pace = Pace {
     recheck_after: Duration::from_millis(100),
-    github_tolerance: Duration::from_millis(600),
+    github_tolerance: Duration::from_secs(1),
 };
 
 /// What GitHub answers about carol, to change while a test runs: each is `{"status", "body"}`.

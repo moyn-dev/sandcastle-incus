@@ -8985,3 +8985,34 @@ The design and each rejected alternative are in issue #314. What follows is what
 **A tenant create takes the default project's keys from the infra project, not from its plan.** `CreateTenantV2` runs again on every `sc login`, on `sc-adm tenant create` for an existing tenant and on the broker's tenant provisioning. It rendered the default project's profile from the plan: the tenant's own keys, plus the members' keys only when the plan named members. The Kitchen's key was never in it, so after any of those runs a Machine made in the tenant's default project did not authorize the Kitchen. Running Machines kept their keys, since cloud-init runs once, and the other projects were not touched, so the Kitchen lost its way in only where the Launch Project is the tenant's default project. Every other render (member add and remove, key add, remove and set, `tenant render-profiles`, project create, project domain, Kitchen deploy) already went through `tenantV2AuthorizedKeys` over the infra project's config and kept the key. `withTenantAuthorizedKeys` now does the same: the stored config with the plan's settings on top, which is the config `ensureV2InfraProject` has just written. This also keeps stored members' keys when a plan names none, which the broker path could drop.
 
 **The test for it renders, and does not run `CreateTenantV2`.** No test runs the whole create: it launches and provisions a sidecar. The test calls the two functions the create calls for the profile, on the Kitchen fake.
+
+
+## 2026-12-07: An open terminal asks again whether its person reaches the Box (#324)
+
+The terminal socket asked `BoxPolicy::reach` once, at the upgrade. It now asks again every 60 seconds (`RECHECK_AFTER`) and closes when the answer is no. The brief fixed the interval, the five minutes of tolerance for GitHub's errors (`GITHUB_TOLERANCE`) and that a paired T3 client is out of scope. The rest was decided here.
+
+**The socket keeps the access token it was opened with, and takes a newer one from the person's next sign-in.** The recheck needs a GitHub token for everyone but the launcher, and the request's session is gone by then. Three ways were open. Reading the session again later does not work: every sign-in, also the silent trip through GitHub, gives the session a new ID (`Guard::start_session` calls `session.regenerate()`), so the ID the socket saw is dead after the first renewal. Renewing the token from the socket with its refresh token was rejected: GitHub accepts a refresh token once, and that one belongs to the session or, after a launch, to a Box, which would then fail to renew. So the socket keeps an access-only copy, and `github::remember_token` also puts an access-only copy of every sign-in into process memory by GitHub ID. `github::newest_token` picks the one that lasts longer. The copy is never written to disk and holds no refresh token.
+
+**What follows for a person.** The launcher needs no token when the Kitchen's GitHub App reads the organization's members, so their terminal has no time limit. Anyone else keeps a terminal until their newest token expires (eight hours after their last sign-in in any browser), then five more minutes, and gets a notice that names GitHub. A reload signs in again. A terminal without a time limit for writers would need a token the Kitchen can renew by itself, which is a grant of its own per terminal.
+
+**An expired or rejected token is an error, not a no.** GitHub's `401` and a token past its expiry both become `Reach::Unknown`. The terminal then closes after the tolerance with `4503`, never at once with `4403`.
+
+**Membership uses `actions::membership::of` unchanged, so it has that module's bound.** A yes about membership is trusted for five minutes (#314). A person who left the organization therefore loses the terminal within six minutes, not one. Asking GitHub on every recheck would need a second way into the membership module that skips its bound and its retry pause. Lost write access is asked on every recheck and ends the terminal within a minute. A Kitchen with no App that reads members asks with the person's token, as sign-in does, and notes a yes with `membership::confirmed`.
+
+**A person found to be no member loses the terminal and nothing else.** `membership::standing` cuts such a person off (CLI tokens, sessions). The recheck does not call `cut_off`: the next request of `sc` or the next sign-in does.
+
+**The rule is not copied.** `actions::reach` calls `boxes::decide` with `Access::can_reach()`, as `BoxPolicy::reach` does. It does not go through `GitHubSource`: that type is matched in `actions::sessions` for the 60-second view cache, where a third variant would mean nothing.
+
+**The recheck is a future of its own in the relay's `select!`.** A call inside a branch would stop the terminal's bytes while GitHub is slow.
+
+**The tolerance is exact.** While answers are unknown, the next ask is at the earlier of the next recheck and the end of the tolerance. Otherwise a terminal could stay open for up to a minute longer than five minutes after the last yes.
+
+**Close codes `4403` and `4503`.** Both are in the range WebSocket leaves to applications. The reason is the sentence the page shows, so the Go probe and the journal read the same words.
+
+**Tests shorten the two times with `terminal_socket::set_pace`.** No environment variable or configuration reaches it, so a deployed Kitchen cannot run a weaker pace. The alternative, tokio's paused clock, does not fit tests that drive a real socket and a real child process.
+
+**Tests change GitHub's answer in two ways.** `live_kitchen()` runs without simulated GitHub and with `client::fake()` as GitHub, which is how write access is taken away, an error is given and a token is rejected. Simulated GitHub answers from the token, so there the person signs in again with other access. The e2e step `23i` uses the second way.
+
+**The page was checked in a browser once, by hand-run script, not by a test in the repository.** The release binary ran as `scripts/kitchen-smoke.sh` runs it, headless Chromium opened the terminal page as a writer, and the writer signed in again with read access only. After 60 seconds the page showed "The Kitchen closed this terminal. You can no longer write to this Box's repository on GitHub." with the Reload button. The Kitchen has no browser test runner, so nothing repeats this.
+
+**Not verified.** The e2e step `23i` and `terminal-i` in `scripts/kitchen-e2e/steps/55-targets-secrets-terminal.sh` were written and not run, since this work was not to touch an Incus host. Whether GitHub rejects an access token after its refresh token was used by a Box was not tested against github.com; if it does, a writer who launched a Box from the same sign-in gets the `4503` close once that Box renews.

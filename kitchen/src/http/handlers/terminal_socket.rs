@@ -4,6 +4,7 @@
 //! framework has no WebSocket and no pty, so the upgrade is axum's and the pty is run here.
 //! Everything before the upgrade is the framework's: the session guard says who asks, and
 //! `BoxPolicy::reach` says whether they may. A refusal is plain HTTP and starts nothing.
+//! While the terminal is open, `actions::reach` asks the same again every [`RECHECK_AFTER`].
 //! No terminal content is logged.
 
 use std::os::unix::process::ExitStatusExt;
@@ -16,6 +17,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::http::header::ORIGIN;
 use axum::http::{HeaderMap, StatusCode};
 use laravel::auth::Auth;
+use laravel::auth::social::Token;
 use laravel::prelude::*;
 use laravel::task;
 use pty_process::{Pty, Size};
@@ -28,6 +30,7 @@ use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::actions::github;
+use crate::actions::reach::{self, Lost, Reach};
 use crate::actions::sc::{self, MachineState, Shell};
 use crate::models::{BoxPolicy, BoxRecord, User};
 
@@ -125,9 +128,16 @@ pub async fn show(
     // The relay is background work of the framework's, so a stopping server waits for open
     // terminals to say goodbye. axum hands the socket over once the upgrade is done.
     let (hand_over, upgraded) = oneshot::channel();
+    // The session is gone once the upgrade is answered, so the rechecks keep the token: its
+    // access half only, since GitHub accepts a refresh token once and that one is the session's.
+    let asker = Asker {
+        user_id: user.id,
+        record,
+        token: Token { refresh: None, ..token },
+    };
     task::background(async move {
         if let Ok(socket) = upgraded.await {
-            relay(socket, &shell, &record.machine, &user.login).await;
+            relay(socket, &shell, &asker, &user.login).await;
         }
 
         Ok(())
@@ -165,11 +175,21 @@ enum Ending {
     BadFrame,
     /// The Kitchen is stopping, as on a deploy.
     Restarting,
+    /// A recheck found that the person reaches the Box no more.
+    ReachLost(Lost),
+    /// GitHub could not be asked for [`GITHUB_TOLERANCE`] since the last yes.
+    GitHubUnknown,
 }
+
+/// The close code when the person reaches the Box no more. The reason says what they lost.
+const CLOSE_REACH_LOST: u16 = 4403;
+/// The close code when GitHub could not say for too long whether the person still reaches the Box.
+const CLOSE_GITHUB_UNKNOWN: u16 = 4503;
 
 impl Ending {
     /// The close frame for the browser: `1000` with the shell's status as its reason, `1001`
-    /// on a restart, `1002` for a bad frame, `1011` when the shell did not start.
+    /// on a restart, `1002` for a bad frame, `1011` when the shell did not start, and the two
+    /// codes of the recheck with a sentence the terminal page shows.
     fn close(&self) -> Option<Message> {
         let (code, reason) = match self {
             Self::ShellEnded(Some(status)) => (1000, status_words(*status)),
@@ -177,6 +197,11 @@ impl Ending {
             Self::Restarting => (1001, "The Kitchen is restarting".to_owned()),
             Self::BadFrame => (1002, String::new()),
             Self::ShellNotStarted => (1011, "The shell did not start".to_owned()),
+            Self::ReachLost(lost) => (CLOSE_REACH_LOST, lost.words().to_owned()),
+            Self::GitHubUnknown => (
+                CLOSE_GITHUB_UNKNOWN,
+                "GitHub could not confirm that you still reach this Box.".to_owned(),
+            ),
             // The browser's own close is answered where it is read.
             Self::BrowserLeft => return None,
         };
@@ -196,7 +221,43 @@ fn status_words(status: ExitStatus) -> String {
     }
 }
 
-async fn relay(mut socket: WebSocket, shell: &Shell, machine: &str, login: &str) {
+/// What a terminal asks again with: who opened it, on which Box, and their GitHub token.
+struct Asker {
+    user_id: u64,
+    record: BoxRecord,
+    token: Token,
+}
+
+/// Resolves when the terminal must end because of its person: they reach the Box no more, or
+/// GitHub could not say so for [`GITHUB_TOLERANCE`] since the last yes. The yes at the upgrade
+/// is the first.
+async fn reach_ends(asker: &Asker, pace: Pace) -> Ending {
+    let mut last_yes = Instant::now();
+    let mut unknown = false;
+
+    loop {
+        let mut next = Instant::now() + pace.recheck_after;
+        if unknown {
+            // The tolerance ends between two rechecks: ask once more exactly then.
+            next = next.min(last_yes + pace.github_tolerance);
+        }
+        sleep_until(next).await;
+
+        match reach::still(asker.user_id, &asker.record, &asker.token).await {
+            Reach::Yes => {
+                last_yes = Instant::now();
+                unknown = false;
+            }
+            Reach::No(lost) => return Ending::ReachLost(lost),
+            Reach::Unknown if last_yes.elapsed() >= pace.github_tolerance => return Ending::GitHubUnknown,
+            Reach::Unknown => unknown = true,
+        }
+    }
+}
+
+async fn relay(mut socket: WebSocket, shell: &Shell, asker: &Asker, login: &str) {
+    let machine = asker.record.machine.as_str();
+    let pace = *PACE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (pty, mut child, group) = match start(shell) {
         Ok(started) => started,
         Err(error) => {
@@ -210,14 +271,19 @@ async fn relay(mut socket: WebSocket, shell: &Shell, machine: &str, login: &str)
     tracing::info!("terminal {machine}: opened by {login}");
     let began = Instant::now();
 
-    let ending = pump(&mut socket, pty, &mut child).await;
+    let ending = pump(&mut socket, pty, &mut child, reach_ends(asker, pace)).await;
     if let Some(close) = ending.close() {
         send(&mut socket, close).await;
     }
     hang_up(&mut child, group).await;
 
+    let why = match ending {
+        Ending::ReachLost(lost) => format!(": {}", lost.words()),
+        Ending::GitHubUnknown => ": GitHub could not be asked".to_owned(),
+        _ => String::new(),
+    };
     tracing::info!(
-        "terminal {machine}: closed for {login} after {}s",
+        "terminal {machine}: closed for {login} after {}s{why}",
         began.elapsed().as_secs()
     );
 }
@@ -245,8 +311,10 @@ async fn send(socket: &mut WebSocket, message: Message) -> bool {
     matches!(timeout(SEND_LIMIT, socket.send(message)).await, Ok(Ok(())))
 }
 
-/// Carries bytes both ways until one end goes.
-async fn pump(socket: &mut WebSocket, pty: Pty, child: &mut Child) -> Ending {
+/// Carries bytes both ways until one end goes, or `reach_ends` says that the person's time is up.
+/// That future is a branch of the loop, not a call inside one: an ask of GitHub that takes long
+/// must not hold the terminal's bytes.
+async fn pump(socket: &mut WebSocket, pty: Pty, child: &mut Child, reach_ends: impl Future<Output = Ending>) -> Ending {
     let (mut from_pty, mut to_pty) = pty.into_split();
     let mut output = vec![0_u8; 64 * 1024];
     // What the browser sent and the pty has not taken yet. Writing it is one more branch of
@@ -258,6 +326,7 @@ async fn pump(socket: &mut WebSocket, pty: Pty, child: &mut Child) -> Ending {
     let mut ping_unanswered = false;
     let restarting = stop_signal();
     tokio::pin!(restarting);
+    tokio::pin!(reach_ends);
 
     loop {
         tokio::select! {
@@ -312,6 +381,7 @@ async fn pump(socket: &mut WebSocket, pty: Pty, child: &mut Child) -> Ending {
                 ping_at = Instant::now() + PING_AFTER;
             }
             () = &mut restarting => return Ending::Restarting,
+            ending = &mut reach_ends => return ending,
         }
     }
 }

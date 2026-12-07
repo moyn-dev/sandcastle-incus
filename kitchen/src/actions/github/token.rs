@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
 use laravel::auth::social::Token;
 use laravel::crypt;
 use laravel::errors::Status;
@@ -24,9 +27,23 @@ struct HeldToken {
 #[status(401)]
 pub struct GitHubTokenNeeded;
 
+/// The access token of each person's newest sign-in, by GitHub ID, in this process's memory and
+/// nowhere else. It is for work that outlives its request and has no session to read: an open
+/// terminal ([`newest_token`]). It holds no refresh token, so it renews nothing.
+static NEWEST: LazyLock<Mutex<HashMap<u64, Token>>> = LazyLock::new(Mutex::default);
+
 /// Keeps the person's token in their session, encrypted with `APP_KEY`, for at most an hour and
 /// never past GitHub's own expiry.
 pub fn remember_token(session: &Session, user: &User, token: Token) -> laravel::Result<()> {
+    let access_only = Token {
+        refresh: None,
+        ..token.clone()
+    };
+    NEWEST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(user.github_id, access_only);
+
     let mut until = Timestamp::from(laravel::now()) + 1.hour();
     if let Some(expires_at) = token.expires_at {
         until = until.min(expires_at - 1.minute());
@@ -61,5 +78,36 @@ pub fn token(session: &Session, user: &User) -> Result<Token, GitHubTokenNeeded>
             forget_token(session);
             Err(GitHubTokenNeeded)
         }
+    }
+}
+
+/// The token for work that kept `kept` from the request that started it and still runs: the one
+/// of the person's newest sign-in in any browser when that lasts longer, else `kept`. A token
+/// GitHub lets expire is not renewed here, since GitHub accepts a refresh token once and that one
+/// is the session's or a Box's. Past its expiry it fails with [`GitHubTokenNeeded`].
+pub fn newest_token(user: &User, kept: &Token) -> Result<Token, GitHubTokenNeeded> {
+    let newest = NEWEST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&user.github_id)
+        .cloned();
+    let token = match newest {
+        Some(newest) if outlasts(&newest, kept) => newest,
+        _ => kept.clone(),
+    };
+    let now = Timestamp::from(laravel::now());
+    if token.expires_at.is_some_and(|expires_at| expires_at <= now) {
+        return Err(GitHubTokenNeeded);
+    }
+
+    Ok(token)
+}
+
+/// A token without an expiry outlasts every other.
+fn outlasts(token: &Token, other: &Token) -> bool {
+    match (token.expires_at, other.expires_at) {
+        (Some(expires_at), Some(other)) => expires_at > other,
+        (None, Some(_)) => true,
+        (_, None) => false,
     }
 }

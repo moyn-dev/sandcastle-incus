@@ -111,8 +111,12 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
   the secret values, and they are not private to admins: everyone with write
   access reads them from any Box, and a person with read access still gets
   them on a Box they launch themselves, because a Launch asks for read access
-  only. A terminal that is open, and a T3 client that is paired, stay so after
-  a person loses write access. Members of the Shared Tenant reach every Box
-  over SSH whatever GitHub says.
+  only. A terminal that is open ends within a minute after its person loses
+  write access, and within six minutes after they leave the organization: the
+  Kitchen asks again every 60 seconds (#324). While GitHub cannot be asked, the
+  terminal stays open for at most five minutes after the last yes. A T3 client
+  that is paired stays paired after its person loses write access, because
+  T3 Code holds its own session on the Box. Members of the Shared Tenant reach
+  every Box over SSH whatever GitHub says.
   kitchen-setup shared a Box with every reader; the Kitchen shares it with
   writers (decision 9). What stays open is tracked in #296.

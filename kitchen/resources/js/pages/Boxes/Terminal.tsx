@@ -30,6 +30,11 @@ const FOREGROUND = '#E8E9E4';
 /** The most bytes of typing or pasting in one message. */
 const PIECE = 64 * 1024;
 
+/** The Kitchen asked again and the person reaches the Box no more. The reason says what they lost. */
+const REACH_LOST = 4403;
+/** GitHub could not say for five minutes whether the person still reaches the Box. */
+const GITHUB_UNKNOWN = 4503;
+
 /** What a close of the socket means, by the codes the Kitchen sends. */
 function whyEnded(event: CloseEvent, wasOpen: boolean): string {
     if (!wasOpen) {
@@ -40,6 +45,12 @@ function whyEnded(event: CloseEvent, wasOpen: boolean): string {
     }
     if (event.code === 1001) {
         return 'The Kitchen restarted. Reload the page for a new shell.';
+    }
+    if (event.code === REACH_LOST) {
+        return `The Kitchen closed this terminal. ${event.reason || 'You no longer reach this Box.'}`;
+    }
+    if (event.code === GITHUB_UNKNOWN) {
+        return `The Kitchen closed this terminal. ${event.reason || 'GitHub could not confirm that you still reach this Box.'} Reload the page to sign in with GitHub again and get a new shell.`;
     }
 
     return 'The connection to the Box ended. Reload the page for a new shell.';
