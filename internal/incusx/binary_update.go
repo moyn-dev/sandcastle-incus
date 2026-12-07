@@ -33,6 +33,11 @@ type ComponentVersion struct {
 	Status        string `json:"status"`           // Incus instance status
 	Architecture  string `json:"architecture"`     // download-arch token (amd64/arm64)
 	TenantManaged bool   `json:"tenantManaged"`    // sidecars: tenant updates via sc update
+	// Error is set on the row of a Kitchen whose record cannot be used. The
+	// row then names the tenant's infra project and no instance: there is
+	// nothing to update until the record is repaired, and an update reports
+	// the row as failed.
+	Error string `json:"error,omitempty"`
 }
 
 // ListBinaryVersions reads every binary-carrying component's stamp in one
@@ -46,11 +51,20 @@ func (c TenantCreator) ListBinaryVersions() ([]ComponentVersion, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list instances across projects: %w", err)
 	}
-	kitchens, err := kitchenRefs(server)
+	kitchens, unreadable, err := kitchenRefs(server)
 	if err != nil {
 		return nil, err
 	}
-	return append(classifyComponents(instances), kitchenComponents(kitchens, instances)...), nil
+	components := append(classifyComponents(instances), kitchenComponents(kitchens, instances)...)
+	for _, kitchen := range unreadable {
+		components = append(components, ComponentVersion{
+			Kind:    meta.KindKitchen,
+			Project: kitchen.InfraProject,
+			Tenant:  kitchen.Tenant,
+			Error:   kitchen.Err.Error(),
+		})
+	}
+	return components, nil
 }
 
 // kitchenComponents are the fleet rows of the Kitchens, which come last. A

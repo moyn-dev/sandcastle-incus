@@ -118,36 +118,43 @@ type kitchenProjectLister interface {
 	GetProjects() ([]api.Project, error)
 }
 
+// UnreadableKitchen is a tenant whose Kitchen record cannot be used: it is not
+// readable, or it names no project or machine. Its Kitchen cannot be found,
+// so nothing can update or inspect it until the record is repaired.
+type UnreadableKitchen struct {
+	Tenant       string
+	InfraProject string
+	Err          error
+}
+
 // kitchenRefs lists the Kitchens of this Incus remote from the tenants'
-// records, sorted by install and tenant.
-func kitchenRefs(server TenantCreateServer) ([]KitchenRef, error) {
+// records, sorted by install and tenant. A record that cannot be used is
+// answered beside the others, never instead of them: the remote may hold
+// several installs, and one bad record must not hide the Kitchens of the rest.
+func kitchenRefs(server TenantCreateServer) ([]KitchenRef, []UnreadableKitchen, error) {
 	lister, ok := server.(kitchenProjectLister)
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
 	projects, err := lister.GetProjects()
 	if err != nil {
-		return nil, fmt.Errorf("list projects: %w", err)
+		return nil, nil, fmt.Errorf("list projects: %w", err)
 	}
 	var refs []KitchenRef
+	var unreadable []UnreadableKitchen
 	for _, project := range projects {
 		if !meta.IsManaged(project.Config) || project.Config[meta.KeyKind] != meta.KindInfra {
 			continue
 		}
-		record, err := kitchenRecordFromConfig(project.Config)
+		tenantName := project.Config[meta.KeyTenant]
+		ref, err := kitchenRef(project, tenantName)
 		if err != nil {
-			return nil, fmt.Errorf("project %s: %w", project.Name, err)
-		}
-		if record == nil {
+			unreadable = append(unreadable, UnreadableKitchen{Tenant: tenantName, InfraProject: project.Name, Err: err})
 			continue
 		}
-		tenantName := project.Config[meta.KeyTenant]
-		prefix := firstNonEmpty(project.Config[keyV2Prefix], strings.TrimSuffix(project.Name, "-"+tenantName))
-		incusProject, err := naming.V2ProjectName(prefix, tenantName, record.Project)
-		if err != nil {
-			return nil, fmt.Errorf("project %s: %w", project.Name, err)
+		if ref != nil {
+			refs = append(refs, *ref)
 		}
-		refs = append(refs, KitchenRef{Prefix: prefix, Tenant: tenantName, IncusProject: incusProject, Record: *record})
 	}
 	sort.Slice(refs, func(i, j int) bool {
 		if refs[i].Prefix != refs[j].Prefix {
@@ -155,16 +162,39 @@ func kitchenRefs(server TenantCreateServer) ([]KitchenRef, error) {
 		}
 		return refs[i].Tenant < refs[j].Tenant
 	})
-	return refs, nil
+	sort.Slice(unreadable, func(i, j int) bool { return unreadable[i].InfraProject < unreadable[j].InfraProject })
+	return refs, unreadable, nil
+}
+
+// kitchenRef resolves the Kitchen of one infra project, or nil when the
+// tenant has none.
+func kitchenRef(project api.Project, tenantName string) (*KitchenRef, error) {
+	record, err := kitchenRecordFromConfig(project.Config)
+	if err != nil || record == nil {
+		return nil, err
+	}
+	prefix := firstNonEmpty(project.Config[keyV2Prefix], strings.TrimSuffix(project.Name, "-"+tenantName))
+	incusProject, err := naming.V2ProjectName(prefix, tenantName, record.Project)
+	if err != nil {
+		return nil, err
+	}
+	return &KitchenRef{Prefix: prefix, Tenant: tenantName, IncusProject: incusProject, Record: *record}, nil
 }
 
 // ListKitchens lists the Kitchens of this Incus remote. A Kitchen whose
 // Machine is gone is still listed: a destroy that stopped halfway finishes
-// from it.
+// from it. An unusable record fails the listing, as it always did.
 func (c TenantCreator) ListKitchens() ([]KitchenRef, error) {
 	server, err := c.resolveV2Server()
 	if err != nil {
 		return nil, err
 	}
-	return kitchenRefs(server)
+	refs, unreadable, err := kitchenRefs(server)
+	if err != nil {
+		return nil, err
+	}
+	if len(unreadable) > 0 {
+		return nil, fmt.Errorf("project %s: %w", unreadable[0].InfraProject, unreadable[0].Err)
+	}
+	return refs, nil
 }

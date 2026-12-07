@@ -14,6 +14,7 @@ import (
 	localtls "github.com/lxc/incus/v6/shared/tls"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 	"github.com/moyn-dev/sandcastle-incus/internal/usertrust"
 )
 
@@ -987,5 +988,78 @@ func TestShellRetryingRunsUntilTheCommandSucceedsAndGivesUpAfterItsTries(t *test
 	}
 	if !strings.Contains(kitchenMigrateScript(), "migrate --force") || !strings.Contains(kitchenMigrateScript(), "until ") {
 		t.Fatalf("the migrate script is not retried: %s", kitchenMigrateScript())
+	}
+}
+
+// Two installs share the Incus remote. The Kitchen record of the neighbour
+// install `tc2` is not readable. The fleet listing still answers, with every
+// other component and the readable Kitchen.
+func TestAnUnreadableKitchenRecordDoesNotHideTheRestOfTheFleet(t *testing.T) {
+	host := newFakeKitchenHost(kitchenTestOwnerKey)
+	host.projects["tc2-beta"] = &api.Project{Name: "tc2-beta", ProjectPut: api.ProjectPut{Config: map[string]string{
+		meta.KeyKind: meta.KindInfra, meta.KeyVersion: "2", meta.KeyTenant: "beta", keyV2Prefix: "tc2",
+		meta.KeyV2Kitchen: `{"project":`,
+	}}}
+	host.instances = []api.InstanceFull{
+		fullInstance("sc2-infra", "sc2-auth-app", meta.KindAuthApp, "", "v0.30.0", "Running"),
+		fullInstance("sc2-acme-services", "kitchen", "", "", "v0.30.0", "Running"),
+		fullInstance("tc2-infra", "tc2-auth-app", meta.KindAuthApp, "", "v0.30.0", "Running"),
+	}
+	components, err := TenantCreator{Server: host}.ListBinaryVersions()
+	if err != nil {
+		t.Fatalf("one unreadable record must not fail the listing: %v", err)
+	}
+	var rows []string
+	for _, component := range components {
+		rows = append(rows, component.Kind+" "+component.Project+"/"+component.Instance)
+	}
+	for _, want := range []string{"auth-app sc2-infra/sc2-auth-app", "auth-app tc2-infra/tc2-auth-app", "kitchen sc2-acme-services/kitchen"} {
+		if !slices.Contains(rows, want) {
+			t.Fatalf("row %q is missing: %v", want, rows)
+		}
+	}
+	// The Kitchen that cannot be found is a row of its own, which names the
+	// tenant's infra project and says why, so that nobody takes it for updated.
+	last := components[len(components)-1]
+	if last.Kind != meta.KindKitchen || last.Project != "tc2-beta" || last.Tenant != "beta" || last.Instance != "" || !strings.Contains(last.Error, "not readable") {
+		t.Fatalf("the unreadable Kitchen has no row: %+v", last)
+	}
+	if len(components) != 4 {
+		t.Fatalf("components = %+v", components)
+	}
+}
+
+// `sc login`, `sc-adm tenant create` on an existing tenant and the broker's
+// tenant provisioning all run CreateTenantV2 again, which renders the profile
+// of the tenant's default project from its plan. The plan knows the tenant's
+// own keys and the members it was asked for; the Kitchen's key and the stored
+// members are on the infra project. A Machine made in that project afterwards
+// must still authorize the Kitchen.
+func TestTenantCreateRenderKeepsTheKitchensKey(t *testing.T) {
+	for name, members := range map[string][]string{"shared tenant": {"bob"}, "plan without members": nil} {
+		t.Run(name, func(t *testing.T) {
+			host := newFakeKitchenHost(kitchenTestOwnerKey)
+			host.projects["sc2-bob"] = &api.Project{Name: "sc2-bob", ProjectPut: api.ProjectPut{Config: map[string]string{
+				meta.KeyKind: meta.KindInfra, meta.KeyVersion: "2", meta.KeyTenant: "bob", keyV2SSHKey: "ssh-ed25519 AAAABob bob@laptop", keyV2Prefix: "sc2",
+			}}}
+			deployKitchenForTest(t, host)
+			if !strings.Contains(host.machine.authorizedKeys(), sshKeyMaterial(kitchenTestSSHKey)) {
+				t.Fatal("the deploy must have rendered the Kitchen's key")
+			}
+			plan := tenant.CreatePlanV2{
+				Tenant: "acme", Prefix: "sc2", InfraProject: "sc2-acme", DefaultProject: "sc2-acme-boxes", DefaultProjectShort: "boxes",
+				DefaultProfileUser: "dev", SSHPublicKey: kitchenTestOwnerKey, Members: members,
+				DNSSuffix: "acme", DNSAddress: "10.248.7.3", PrivateCIDR: "10.248.7.0/24",
+			}
+			if err := ensureV2AppProfiles(host.UseProject(plan.DefaultProject), withTenantAuthorizedKeys(host, plan), plan.DefaultProjectShort, func(string) {}); err != nil {
+				t.Fatal(err)
+			}
+			keys := v2ProfileSSHKeys(host.machine.authorizedKeys())
+			for who, key := range map[string]string{"the tenant": "AAAAOwner", "the member bob": "AAAABob", "the Kitchen": sshKeyMaterial(kitchenTestSSHKey)} {
+				if !strings.Contains(keys, key) {
+					t.Fatalf("the key of %s is gone from the default project's profile: %q", who, keys)
+				}
+			}
+		})
 	}
 }
