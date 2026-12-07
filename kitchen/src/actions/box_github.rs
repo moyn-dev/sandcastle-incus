@@ -5,13 +5,26 @@
 //! proved that it holds it. The secret names that record, so it yields a token for that Box's
 //! repository and no other.
 //!
-//! What ends a secret, and nothing else does: the Box proving that it holds the next one (a
-//! Launch whose log reached phase 4, or the Box's first renewal with the new secret), the Box's
-//! deletion, and a Launch that finds the repository under another id at GitHub. [`handover`]
-//! has the states. So a successful Launch ends the secret before it at once, with one exception:
-//! when the Launch before it stopped after it had sent a secret and before the Box proved it,
-//! the Box may hold that secret already, so the Launch sends the same one again and it stays the
-//! Box's. The Launch after that makes a new one.
+//! What ends a secret, and nothing else does: the next one taking its place, the Box's deletion,
+//! and a Launch that finds the repository under another id at GitHub. [`handover`] has the
+//! states. The next one takes its place at the Box's first renewal with it, which is proof that
+//! the Box holds it, or when a Launch's log reaches phase 4, which is the Box's signal that it
+//! wrote its secrets and no proof ([`handover`] says what a forged signal does).
+//!
+//! A secret is pending when the last Launch that sent the Box its secrets did not reach phase 4,
+//! and no renewal has arrived with that secret since. With none pending, one successful Launch
+//! ends the secret before it. While one is pending, the Box may hold it already, so a Launch
+//! sends that same one again, and it takes two successful Launches to end a secret that was
+//! copied: the first makes the pending secret the Box's only one, the second replaces it.
+//!
+//! The pending secret is kept encrypted until it is promoted, the Box is deleted, or a Launch
+//! finds the repository under another id. A Launch that gives up for good does not clear it:
+//! the Box may have written it before the Launch failed, and without it the next Launch would
+//! have to send another one, a third beside two.
+//!
+//! The record's secrets change in three statements, and each is safe beside the others.
+//! [`proved`] is one `UPDATE` that reads nothing first. [`offer_as_read`] writes only while the
+//! record holds the whole state it decided from. [`renew`] promotes first and reads after.
 //!
 //! The Box's record keeps GitHub's id of the repository, not only its name. At every renewal the
 //! Kitchen asks GitHub again: is the launcher still a member of the organization, and what may
@@ -21,14 +34,15 @@ use std::fmt;
 use std::net::IpAddr;
 
 use laravel::auth::social::Token;
+use laravel::db::Condition;
 use laravel::model::update;
-use laravel::{crypt, str};
+use laravel::str;
 
 use crate::actions::github::{self, Repository};
 use crate::actions::github_app::{self, AppUnavailable, BoxAccess, BoxToken, BoxTokenRefused, RenewedRefused};
 use crate::actions::launch::BoxSecrets;
 use crate::actions::membership::{self, Standing};
-use crate::models::{BoxRecord, User};
+use crate::models::{BoxRecord, PendingSecret, User};
 
 pub mod handover;
 
@@ -134,84 +148,120 @@ impl ForBox {
         );
     }
 
-    /// Before the secrets go to the Box: the secret this Launch sends, which renews from now on
-    /// beside the one the Box holds. A Launch that fails after this leaves a running Box its
-    /// working secret.
-    ///
-    /// When a Launch before this one offered a secret that the Box has not proved yet, the Box
-    /// may hold it already, so this Launch sends that one again and makes no third. The Kitchen
-    /// keeps a pending secret encrypted for that, until it is proved.
-    ///
-    /// A secret is for one repository id. When GitHub knows the repository by another id than
-    /// at the last Launch, it was created again under its name, and the old secrets end here.
+    /// [`offer`], for the repository this Launch found at GitHub.
     pub async fn offer(&self, record: &BoxRecord) -> laravel::Result<RenewalSecret> {
-        let new = RenewalSecret::generate();
-        // A renewal may prove the pending secret while this runs, so the record is read now and
-        // written only if its pending secret is still the one read.
-        for _ in 0..3 {
-            let record = BoxRecord::find_or_fail(record.id).await?;
-            let repository = if record.github_repository_id == Some(self.repository_id) {
-                handover::Repository::Same
-            } else {
-                handover::Repository::Other
-            };
-            let (state, sends) = Handover::of(
-                record.github_renewal_hash.as_deref(),
-                record.github_renewal_next_hash.as_deref(),
-            )
-            .offered(new.hash(), repository);
-            if sends == Sends::Pending {
-                match record.github_renewal_next.as_deref().map(crypt::decrypt_string) {
-                    Some(Ok(pending)) => return Ok(RenewalSecret(pending)),
-                    // The pending secret cannot be read, as after a change of `APP_KEY`. A Box
-                    // that holds it loses it here and gets the new one when this Launch writes it.
-                    _ => tracing::warn!(
-                        r#box = %record.machine,
-                        "a Box's pending renewal secret could not be read and is replaced"
-                    ),
-                }
-            }
-
-            let boxes = BoxRecord::query().filter(BoxRecord::id.eq(record.id));
-            let boxes = match &record.github_renewal_next_hash {
-                Some(pending) => boxes.filter(BoxRecord::github_renewal_next_hash.eq(pending)),
-                None => boxes.filter(BoxRecord::github_renewal_next_hash.is_null()),
-            };
-            let written = update!(boxes {
-                github_renewal_hash: state.current().map(|hash| hash.as_str().to_owned()),
-                github_renewal_next_hash: new.hash().as_str().to_owned(),
-                github_renewal_next: crypt::encrypt_string(new.as_str())?,
-                github_repository_id: self.repository_id,
-            })
-            .await?;
-            if written == 1 {
-                return Ok(new);
-            }
-        }
-
-        Err(laravel::Error::msg(format!(
-            "the renewal secrets of the Box {} kept changing while a Launch offered a new one",
-            record.machine
-        )))
+        offer(record, self.repository_id).await
     }
 }
 
-/// The Box proved that it holds the secret with this hash: the launch log reached phase 4, or a
-/// renewal arrived with it. When it is the pending one, it becomes the Box's only secret and the
-/// one before it renews nothing any more. Otherwise nothing changes, so a proof that arrives
-/// twice, or late, is harmless.
-pub async fn proved(record: &BoxRecord, hash: &SecretHash) -> laravel::Result<()> {
-    let boxes = BoxRecord::query()
-        .filter(BoxRecord::id.eq(record.id))
-        .filter(BoxRecord::github_renewal_next_hash.eq(hash.as_str()));
-    update!(boxes {
-        github_renewal_hash: hash.as_str(),
-        github_renewal_next_hash: None::<String>,
-        github_renewal_next: None::<String>,
+/// How often a Launch reads a Box's secrets again when another Launch or a renewal changed them
+/// between its read and its write.
+const OFFER_TRIES: u32 = 5;
+
+/// Before the secrets go to the Box: the secret this Launch sends, which renews from now on
+/// beside the one the Box holds. A Launch that fails after this leaves a running Box its working
+/// secret.
+///
+/// When a Launch before this one offered a secret that the Box has not proved yet, the Box may
+/// hold it already, so this Launch sends that one again and makes no third. The Kitchen keeps a
+/// pending secret encrypted for that, until it is proved.
+///
+/// A secret is for one repository id. When GitHub knows the repository by `repository_id` and
+/// knew it by another at the last Launch, it was created again under its name, and the old
+/// secrets end here.
+///
+/// Another Launch of the same Box, or a renewal, may change the Box's secrets while this runs.
+/// So each try decides from one read and writes only if the record still holds what it read
+/// ([`offer_as_read`]); otherwise it reads again.
+pub async fn offer(record: &BoxRecord, repository_id: u64) -> laravel::Result<RenewalSecret> {
+    for _ in 0..OFFER_TRIES {
+        let read = BoxRecord::find_or_fail(record.id).await?;
+        if let Some(sent) = offer_as_read(&read, repository_id).await? {
+            return Ok(sent);
+        }
+    }
+
+    Err(laravel::Error::msg(format!(
+        "the renewal secrets of the Box {} kept changing while a Launch offered a new one",
+        record.machine
+    )))
+}
+
+/// One try of [`offer`], deciding from what `read` held. `None`, and nothing written, when the
+/// Box's secrets or its repository id are no longer what `read` held.
+pub async fn offer_as_read(read: &BoxRecord, repository_id: u64) -> laravel::Result<Option<RenewalSecret>> {
+    let new = RenewalSecret::generate();
+    let repository = if read.github_repository_id == Some(repository_id) {
+        handover::Repository::Same
+    } else {
+        handover::Repository::Other
+    };
+    let (state, sends) = Handover::of(
+        read.github_renewal_hash.as_deref(),
+        read.github_renewal_next_hash.as_deref(),
+    )
+    .offered(new.hash(), repository);
+    if sends == Sends::Pending {
+        match read.github_renewal_next.as_ref().map(PendingSecret::open) {
+            Some(Ok(pending)) => return Ok(Some(RenewalSecret(pending))),
+            // The pending secret cannot be read, as after a change of `APP_KEY`. A Box that
+            // holds it loses it here and gets the new one when this Launch writes it.
+            _ => tracing::warn!(
+                r#box = %read.machine,
+                "a Box's pending renewal secret could not be read and is replaced"
+            ),
+        }
+    }
+
+    let written = update!(BoxRecord::query().filter(as_read(read)) {
+        github_renewal_hash: state.current().map(|hash| hash.as_str().to_owned()),
+        github_renewal_next_hash: new.hash().as_str().to_owned(),
+        github_renewal_next: PendingSecret::seal(new.as_str())?,
+        github_repository_id: repository_id,
     })
     .await?;
 
-    Ok(())
+    Ok((written == 1).then_some(new))
+}
+
+/// Holds for the Box's record for as long as it holds the whole state `read` held: the hash of
+/// the Box's secret, the hash of the pending one, and the repository's id. A check of the
+/// pending hash alone lets a write through after another Launch's secret came and was proved in
+/// between, and that write would put back the secret the proof ended.
+fn as_read(read: &BoxRecord) -> Condition {
+    let current = match &read.github_renewal_hash {
+        Some(current) => BoxRecord::github_renewal_hash.eq(current),
+        None => BoxRecord::github_renewal_hash.is_null(),
+    };
+    let pending = match &read.github_renewal_next_hash {
+        Some(pending) => BoxRecord::github_renewal_next_hash.eq(pending),
+        None => BoxRecord::github_renewal_next_hash.is_null(),
+    };
+    let repository = match read.github_repository_id {
+        Some(id) => BoxRecord::github_repository_id.eq(id),
+        None => BoxRecord::github_repository_id.is_null(),
+    };
+
+    BoxRecord::id.eq(read.id) & current & pending & repository
+}
+
+/// The Box proved that it holds the secret with this hash: the Launch saw the Box's signal that
+/// it wrote its secrets, or a renewal arrived with the secret. When it is a pending one, it
+/// becomes its Box's only secret and the one before it renews nothing any more, and the answer
+/// is `true`. Otherwise nothing changes, so a proof that arrives twice, or late, is harmless.
+///
+/// One statement, which reads nothing first: whatever else changes the record at the same time,
+/// the promotion happens whole or not at all.
+pub async fn proved(hash: &SecretHash) -> laravel::Result<bool> {
+    let boxes = BoxRecord::query().filter(BoxRecord::github_renewal_next_hash.eq(hash.as_str()));
+    let promoted = update!(boxes {
+        github_renewal_hash: hash.as_str(),
+        github_renewal_next_hash: None::<String>,
+        github_renewal_next: None::<PendingSecret>,
+    })
+    .await?;
+
+    Ok(promoted == 1)
 }
 
 /// Why a renewal gives no token.
@@ -280,18 +330,16 @@ impl RenewalRefused {
 /// token.
 pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxToken, RenewalRefused>> {
     let hash = SecretHash::of(secret);
-    let record = match BoxRecord::first_where(BoxRecord::github_renewal_hash.eq(hash.as_str())).await? {
-        Some(record) => Some(record),
-        None => BoxRecord::first_where(BoxRecord::github_renewal_next_hash.eq(hash.as_str())).await?,
+    // The promotion first, in its one statement, and then one read by the one column. Reading
+    // first and promoting after would act on a record that a Launch or another renewal may have
+    // changed in between, and two reads, one per column, would miss a secret that was promoted
+    // between them.
+    let matched = if proved(&hash).await? {
+        Matched::Next
+    } else {
+        Matched::Current
     };
-    let matched = record.as_ref().and_then(|record| {
-        Handover::of(
-            record.github_renewal_hash.as_deref(),
-            record.github_renewal_next_hash.as_deref(),
-        )
-        .accepts(&hash)
-    });
-    let (Some(record), Some(matched)) = (record, matched) else {
+    let Some(record) = BoxRecord::first_where(BoxRecord::github_renewal_hash.eq(hash.as_str())).await? else {
         tracing::info!(
             %client,
             secret = "unknown",
@@ -300,9 +348,6 @@ pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxTo
         );
         return Ok(Err(RenewalRefused::Unknown));
     };
-    if matched == Matched::Next {
-        proved(&record, &hash).await?;
-    }
 
     let renewed = renew_for(&record).await?;
     let repository = format!("{}/{}", record.owner, record.repo);

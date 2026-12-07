@@ -120,7 +120,8 @@ only read. The Kitchen asks GitHub that at the Launch and again at every
 renewal, so the token follows the launcher's access within an hour. The Box
 renews it from the Kitchen with a renewal secret that the Kitchen made at the
 Launch and that GitHub does not know. A successful Launch ends the secret
-before it. Commits on the Box are the launcher's;
+before it, unless a secret was still pending from a Launch that broke off:
+then the Launch after it does. Commits on the Box are the launcher's;
 pushes and pull requests are the App's, so on GitHub the App is a second
 identity beside the launcher.
 _Avoid_: the launcher's token, the Box's GitHub grant.

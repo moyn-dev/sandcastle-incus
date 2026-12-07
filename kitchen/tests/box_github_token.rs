@@ -3,9 +3,10 @@
 
 mod support;
 
-use app::actions::github;
 use app::actions::github::RepositoryAccess;
+use app::actions::{box_github, github};
 use app::models::{BoxRecord, User};
+use laravel::db;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -731,6 +732,12 @@ async fn a_token_the_kitchen_hands_on_is_one_its_redaction_removes_whole(app: Ap
                 "x[secret] y",
                 "{token}"
             );
+            // What a page, a job's log and a summary show goes through a `Redactor`.
+            assert_eq!(
+                app::actions::redact::Redactor::shapes().text(&format!("x{token} y")),
+                "x[secret] y",
+                "{token}"
+            );
         } else {
             answer.assert_status(503).assert_dont_see("access_token=");
         }
@@ -788,6 +795,139 @@ async fn a_renamed_organization_is_named_as_a_reason_a_box_gets_no_token(app: Ap
         .assert_forbidden()
         .assert_see("or its organization was renamed")
         .assert_see("Launch the Box again");
+
+    Ok(())
+}
+
+/// The Box's record as it is now.
+async fn now(record: &BoxRecord) -> laravel::Result<BoxRecord> {
+    BoxRecord::find_or_fail(record.id).await
+}
+
+/// The third review's finding 1. A Launch read the record, and before it wrote, another Launch
+/// of the same Box sent a secret and the Box proved it. The first Launch's write would put the
+/// ended secret back and end the one the Box holds.
+#[laravel::test(app = simulated_app)]
+async fn a_launch_that_read_before_another_launchs_secret_was_proved_brings_no_ended_secret_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+    let read_by_the_first = now(&record).await?;
+
+    let second = box_github::offer(&record, REPOSITORY_ID).await?;
+    box_github::proved(&second.hash()).await?;
+
+    let first = box_github::offer_as_read(&read_by_the_first, REPOSITORY_ID).await?;
+    assert!(
+        first.is_none(),
+        "the record changed since the read, so nothing is written"
+    );
+    let after = now(&record).await?;
+    assert_eq!(after.github_renewal_hash, Some(hash(second.as_str())));
+    assert_eq!(after.github_renewal_next_hash, None);
+    renew_with(&app, SECRET).await.assert_forbidden();
+    renew_with(&app, second.as_str()).await.assert_ok();
+
+    // The whole offer reads again and decides from what is there now.
+    let first = box_github::offer(&record, REPOSITORY_ID).await?;
+    let after = now(&record).await?;
+    assert_eq!(after.github_renewal_hash, Some(hash(second.as_str())));
+    assert_eq!(after.github_renewal_next_hash, Some(hash(first.as_str())));
+    renew_with(&app, SECRET).await.assert_forbidden();
+
+    Ok(())
+}
+
+/// The same for a Box that had no secret at the read: its first two Launches ran together.
+#[laravel::test(app = simulated_app)]
+async fn two_first_launches_at_once_leave_the_box_the_secret_it_proved(app: Application) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+    let boxes = BoxRecord::query().filter(BoxRecord::id.eq(record.id));
+    update!(boxes {
+        github_renewal_hash: None::<String>,
+    })
+    .await?;
+    let read_by_the_first = now(&record).await?;
+
+    let second = box_github::offer(&record, REPOSITORY_ID).await?;
+    box_github::proved(&second.hash()).await?;
+
+    assert!(
+        box_github::offer_as_read(&read_by_the_first, REPOSITORY_ID)
+            .await?
+            .is_none()
+    );
+    renew_with(&app, second.as_str()).await.assert_ok();
+
+    Ok(())
+}
+
+/// A renewal races an offer. A Launch read a pending secret that it cannot read and must
+/// replace, and before it wrote, the Box renewed with that secret and so proved it. The Launch
+/// writes nothing from its read, and the Box's secret goes on renewing.
+#[laravel::test(app = simulated_app)]
+async fn a_renewal_that_proves_the_pending_secret_wins_over_a_launch_that_read_before_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+    offered(&record, NEXT).await?;
+    let read_by_the_launch = now(&record).await?;
+
+    renew_with(&app, NEXT).await.assert_ok();
+
+    assert!(
+        box_github::offer_as_read(&read_by_the_launch, REPOSITORY_ID)
+            .await?
+            .is_none()
+    );
+    renew_with(&app, NEXT).await.assert_ok();
+    renew_with(&app, SECRET).await.assert_forbidden();
+
+    // Read again, the Launch offers its own beside the one the Box proved.
+    let sent = box_github::offer(&record, REPOSITORY_ID).await?;
+    renew_with(&app, NEXT).await.assert_ok();
+    renew_with(&app, sent.as_str()).await.assert_ok();
+    renew_with(&app, NEXT).await.assert_forbidden();
+
+    Ok(())
+}
+
+/// Two Launches of one Box that run together send the Box the same secret, whichever writes
+/// first, and the Kitchen accepts no third.
+#[laravel::test(app = simulated_app)]
+async fn launches_that_offer_at_the_same_time_send_one_secret(app: Application) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+
+    let (first, second, third) = tokio::try_join!(
+        box_github::offer(&record, REPOSITORY_ID),
+        box_github::offer(&record, REPOSITORY_ID),
+        box_github::offer(&record, REPOSITORY_ID),
+    )?;
+
+    assert_eq!(first.as_str(), second.as_str());
+    assert_eq!(first.as_str(), third.as_str());
+    let after = now(&record).await?;
+    assert_eq!(after.github_renewal_hash, Some(hash(SECRET)));
+    assert_eq!(after.github_renewal_next_hash, Some(hash(first.as_str())));
+    renew_with(&app, SECRET).await.assert_ok();
+
+    Ok(())
+}
+
+/// The record's `Debug` is what an error or a log line with `{record:?}` prints.
+#[laravel::test(app = simulated_app)]
+async fn a_box_records_debug_text_has_no_pending_secret(_app: Application) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+    let sent = box_github::offer(&record, REPOSITORY_ID).await?;
+
+    let kept: String = db::query!("SELECT github_renewal_next FROM boxes WHERE id = {record.id}")
+        .scalar()
+        .await?
+        .expect("the pending secret is kept, encrypted");
+    let debug = format!("{:?}", now(&record).await?);
+
+    assert!(!debug.contains(&kept), "{debug}");
+    assert!(!debug.contains(sent.as_str()), "{debug}");
 
     Ok(())
 }

@@ -87,14 +87,17 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
     Box's record; GitHub does not know it, and it yields nothing once the
     launcher is no member of the organization or cannot read the repository.
     The Kitchen accepts the secret the Box holds and at most one other, the one
-    a Launch sent, and that only until the Box has proved that it holds the new
-    one: the launch log reached phase 4, which is after the Box wrote its
-    secrets, or a renewal arrived with the new secret. The old secret ends at
-    that moment. So a secret ends with the Box's next successful Launch, with
+    a Launch sent, and that only until it takes the Box to hold the new one. A
+    renewal that arrives with the new secret is proof of that. The line
+    `== 4. box` in the launch log, which the Launch's command prints after
+    `box.sh secrets` ended well, is a signal and no proof, because it travels
+    in the Box's own output (the third review of pull request 331; "Known and
+    accepted" says what a forged one does). The old secret ends at
+    either. So a secret ends with the Box's next successful Launch, with
     the Box's first renewal after a Launch that broke off, with the Box, and
     when a Launch finds the repository under another id. A Launch never puts a
     third secret beside two: when one is still pending it sends that one
-    again, and keeps a pending secret encrypted for that until it is proved
+    again, and keeps a pending secret encrypted for that until it is promoted
     (the second review of pull request 331; the states are in
     `src/actions/box_github/handover.rs`). The record keeps GitHub's id of
     the repository: the token is minted for that id and handed out only when
@@ -154,14 +157,26 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
   setting that leaves an App's approval out of the count. Whoever copied the
   renewal secret renews the token until that secret ends, or the launcher
   leaves the organization or loses access to the repository. A secret ends
-  when the Box proves it holds a newer one, which a successful Launch makes it
-  do at once and a Launch that broke off after the Box wrote its secrets makes
-  it do at its next renewal (the next `gh` or `git` call within ten minutes of
+  when a newer one takes its place, which a successful Launch does at once
+  and a Launch that broke off after the Box wrote its secrets does at the
+  Box's next renewal (the next `gh` or `git` call within ten minutes of
   the token's end); when the Box is deleted; and when a Launch finds the
-  repository under another id. One Launch does not replace the secret: the
-  one after a Launch that stopped between sending its secret and the Box's
-  proof. It sends that same secret again, because the Box may hold it, and the
-  Launch after it makes a new one. The secret is not bound to the Box's
+  repository under another id. A secret is pending when the last Launch that
+  sent the Box its secrets (phase 3) did not reach phase 4, and no renewal has
+  arrived with that secret since. With none pending, one successful Launch
+  ends a secret that may have been copied. While one is pending, it takes two
+  successful Launches: the first makes the pending secret the Box's only one,
+  and the second replaces it. Deleting the Box always ends it, once the delete
+  job has finished. The line `== 4. box` is a signal that can be forged:
+  whoever can write to the Box's output, with a shell on the Box or through a
+  file that an earlier setup task left and that prints at login, can print it
+  before the Box wrote its secrets. The Kitchen then ends the secret the Box
+  still holds, and the Box's renewals get `403` until the next Launch, which
+  sends a new secret. A forged signal gives nobody a secret or a token, and
+  the same person can delete the Box's secret file. Taking the exit status of
+  `box.sh secrets`, run as a step of its own, in place of the line was
+  considered and not built (`implementation-notes.md`, the third review of
+  pull request 331). The secret is not bound to the Box's
   address. Each renewal is logged with its Box, its outcome, the caller's
   address and whether the secret was the Box's current one or the one a
   Launch just sent. The address is the one the tunnel connector on loopback

@@ -1,10 +1,10 @@
 //! Which renewal secrets the Kitchen accepts for one Box, as a state machine.
 //!
 //! The Kitchen cannot see what a Box holds. A Launch sends a secret, and the Box has it once
-//! `box.sh secrets` wrote it, which the Kitchen learns only from a proof: the launch log reached
-//! phase 4, or a renewal arrived with that secret. The rule in every state: **the Kitchen
-//! accepts the secret the Box holds, and at most one other, and that only until the Box has
-//! proved it holds the new one.**
+//! `box.sh secrets` wrote it, which the Kitchen learns in two ways: a renewal arrives with that
+//! secret, or the launch log reaches phase 4. The table calls both "proof", and only the first
+//! is one (below). The rule in every state: **the Kitchen accepts the secret the Box holds, and
+//! at most one other, and that only until it takes the Box to hold the new one.**
 //!
 //! | State | The Kitchen accepts | The Box may hold |
 //! |---|---|---|
@@ -25,6 +25,16 @@
 //! A secret travels to the Box alone, on the stdin of `box.sh secrets`. So whoever renews with
 //! `n` is the Box, or has a copy made on the Box after the Box wrote it: a renewal with `n`
 //! proves that the Box holds `n`.
+//!
+//! The line `== 4. box` is a signal and no proof. The Launch's command prints it after
+//! `box.sh secrets` ended well, but it arrives in the Box's output, merged with stderr. Whoever
+//! can write to that output, with a shell on the Box or through a file an earlier setup task
+//! left that prints at login, can print it before the Box wrote. The Kitchen then promotes `n`
+//! while the Box holds `c`, and the Box's renewals are refused until the next Launch, which
+//! offers a new secret beside `n` and writes it. A forged signal yields no secret and no token,
+//! and the same actor can delete the Box's secret file. The exit status of `box.sh secrets`, run
+//! as a step of its own, would be a signal the output cannot forge; it costs every Launch one
+//! more `sc connect`, and `implementation-notes.md` records why it was not built.
 //!
 //! A pending secret is never replaced by a newer one. The Box may hold it already, and a third
 //! secret beside `c` and `n` would leave one of the three unaccepted. So a Launch that finds one

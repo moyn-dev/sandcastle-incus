@@ -63,7 +63,10 @@ sc connect <machine> -- "{ bash ~/.kitchen-setup/box/box.sh secrets && echo '== 
 ```
 
 The phase headings `== 4. box` and `== 5. pairing` are the caller's, printed by `echo` in that command, so they
-arrive in order with the Box's output. Phase 4 holds some of T3's output too: what `t3 project add` and
+arrive in order with the Box's output. The Kitchen also reads `== 4. box` as the Box's signal that it wrote the
+renewal secret this Launch sent, and ends the secret before it. It is a signal and no proof: anything that
+prints that line into the output earlier, such as a login file a setup task left, makes the Kitchen end a secret
+the Box still holds, and the Box renews nothing until it is launched again. Phase 4 holds some of T3's output too: what `t3 project add` and
 `t3 thread start` print, and the unit's status and the last 20 lines of `~/.kitchen-setup/t3.log` when T3 does
 not answer after a restart. The pairing link itself only follows `== 5. pairing`.
 
@@ -241,7 +244,7 @@ An empty answer, an error page, a value with a line break or a quote in it do no
 with a fixed number.
 
 The Kitchen refuses a renewal with `403` for what stands until a person changes something: no Box has the secret
-(the Box was deleted, or it has proved a newer secret since, as a successful Launch makes it do), the launcher is
+(the Box was deleted, or a newer secret took its place since, as a successful Launch makes one do), the launcher is
 no longer a member of the organization, the launcher can no longer read the repository, or the repository is no
 longer the one the Box was launched for. It answers `503` for what may pass by itself: GitHub did not answer the Kitchen, or the Kitchen's
 GitHub App lacks a permission a Box needs (the body names the permission and where an organisation owner accepts

@@ -210,11 +210,12 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         },
     )
     .await?;
-    // `== 4. box` follows `box.sh secrets` in the one command, so a Box that reached it has
-    // written the renewal secret: that is its proof, and the secret before it ends here. A
-    // stream that ended earlier proves nothing, and the Box's next renewal does.
+    // `== 4. box` follows `box.sh secrets` in the one command, so a Box that reached it says it
+    // has written the renewal secret, and the secret before it ends here. The line is the Box's
+    // signal and no proof: it arrives in the Box's output (`box_github::handover`). A stream
+    // that ended earlier says nothing, and the Box's next renewal proves the secret.
     if log.phase_number().is_some_and(|phase| phase >= 4) {
-        box_github::proved(&record, &renewal.hash()).await?;
+        box_github::proved(&renewal.hash()).await?;
     }
 
     let machine = sc::machines()
