@@ -1204,7 +1204,9 @@ async fn an_operator_lists_and_removes_the_rows_of_an_earlier_repository(app: Ap
     app.command("secrets:remove-leftovers moyn-dev/Kitchen")
         .await
         .assert_failed()
-        .assert_error_output_contains("refusing to remove the leftover secrets under moyn-dev/Kitchen without --yes")
+        .assert_error_output_contains(
+            "refusing to remove the leftover secrets under moyn-dev/Kitchen without --yes",
+        )
         .assert_output_missing("Removed");
     app.assert_database_count("repository_secrets", 2).await;
 
@@ -1336,108 +1338,7 @@ fn the_repository() -> Value {
 /// GitHub answering the Launch's first question about moyn-dev/kitchen, which the Box's token
 /// needs, and not the second, which the repository's secrets need.
 fn answered_once() -> client::Sequence {
-    client::sequence().push(the_repository()).when_empty(500)
-}
-
-/// GitHub answering the Launch's first question about moyn-dev/kitchen, and `then` to the ones
-/// after it, in order.
-fn answered_then(then: impl IntoIterator<Item = client::FakeHandler>) -> client::Sequence {
-    then.into_iter()
-        .fold(client::sequence().push(the_repository()), client::Sequence::push)
-}
-
-/// A Launch of moyn-dev/kitchen, whose file requires `GIT_MOYN_TOKEN`, which has a value.
-async fn launch_with_its_required_secret(app: &Application) -> laravel::Result<Job> {
-    let admin = User::factory().create().await?;
-    app::actions::repository_secrets::set(
-        &app::testing::repository("moyn-dev/Kitchen"),
-        &app::actions::launch::SecretName::parse("GIT_MOYN_TOKEN")?,
-        VALUE,
-        &admin,
-    )
-    .await?;
-
-    launch(app).await
-}
-
-/// #338: one server error of GitHub's is not an outage. The Launch asks again and goes on.
-#[laravel::test(app = live_app)]
-async fn a_launch_asks_github_again_after_one_server_error(app: Application) -> laravel::Result<()> {
-    let _http = github_answering(
-        answered_then([502.into(), the_repository().into()]),
-        &fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"),
-    );
-    let machines = Machines::default();
-    let processes = sc(&machines);
-
-    let job = launch_with_its_required_secret(&app).await?;
-
-    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
-    assert!(box_stdin(&processes).contains(&format!("GIT_MOYN_TOKEN={VALUE}\n")));
-
-    Ok(())
-}
-
-/// #338: a used-up rate limit is no outage. The Launch stops with GitHub's own words and the time
-/// GitHub takes requests again, and does not say that GitHub did not answer.
-#[laravel::test(app = live_app)]
-async fn a_launch_that_runs_into_githubs_rate_limit_says_so_and_when_it_ends(app: Application) -> laravel::Result<()> {
-    let rate_limited = client::response()
-        .status(403)
-        .header("x-ratelimit-remaining", "0")
-        .header("x-ratelimit-reset", "1796647200")
-        .json(json!({ "message": "API rate limit exceeded for user ID 6161." }));
-    let _http = github_answering(
-        answered_then([rate_limited.into()]),
-        &fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"),
-    );
-    let processes = process::fake().prevent_stray_processes();
-
-    let job = launch_with_its_required_secret(&app).await?;
-
-    processes.assert_nothing_ran();
-    assert_eq!(job.state, JobState::Failed);
-    assert_eq!(
-        job.failure.as_deref(),
-        Some(
-            "GitHub's rate limit is used up, so the Kitchen could not check the required secret GIT_MOYN_TOKEN of \
-             moyn-dev/kitchen. GitHub says: API rate limit exceeded for user ID 6161. Launch again after \
-             2026-12-07T12:40:00Z. Nothing was created or changed."
-        )
-    );
-
-    Ok(())
-}
-
-/// #338: a token GitHub no longer takes is no outage either. Launching again renews it, and the
-/// failure says so.
-#[laravel::test(app = live_app)]
-async fn a_launch_whose_token_github_no_longer_takes_asks_to_launch_again_for_a_new_one(
-    app: Application,
-) -> laravel::Result<()> {
-    let _http = github_answering(
-        answered_then([client::response()
-            .status(401)
-            .json(json!({ "message": "Bad credentials" }))
-            .into()]),
-        &fixture("tests/fixtures/kitchen-setup/kitchen-setup-demo.toml"),
-    );
-    let processes = process::fake().prevent_stray_processes();
-
-    let job = launch_with_its_required_secret(&app).await?;
-
-    processes.assert_nothing_ran();
-    assert_eq!(job.state, JobState::Failed);
-    assert_eq!(
-        job.failure.as_deref(),
-        Some(
-            "GitHub no longer takes the launcher's token, so the Kitchen could not check the required secret \
-             GIT_MOYN_TOKEN of moyn-dev/kitchen. Launch again: the Kitchen gets a new token from GitHub first. \
-             Nothing was created or changed."
-        )
-    );
-
-    Ok(())
+    client::sequence().push(the_repository()).push(500)
 }
 
 /// GitHub for a launcher who can push to `moyn-dev/kitchen`.

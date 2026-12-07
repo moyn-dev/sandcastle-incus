@@ -9,11 +9,7 @@ use laravel::db;
 use laravel::model::{create, update};
 use serde::Serialize;
 
-use std::time::Duration;
-
-use crate::actions::github::{
-    self, GitHubSource, GitHubTokenNeeded, RateLimited, Repository, RepositoryAccess, ResolvedRepository, ServerError,
-};
+use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess, ResolvedRepository};
 use crate::actions::github_app;
 use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, SecretAsk, SecretName};
 use crate::config::github::GitHub;
@@ -660,58 +656,8 @@ pub struct Withheld {
 pub enum NoWriteAccess {
     /// GitHub says the launcher cannot write to the repository.
     Denied,
-    /// GitHub gave no answer about the repository, which is never an allow.
-    Unanswered(Unanswered),
-}
-
-/// Why GitHub gave no answer about a repository. Each has another way out for the launcher, so a
-/// Launch names the one it met.
-pub enum Unanswered {
-    /// No response arrived, or GitHub answered with a server error each time it was asked.
-    Outage,
-    /// The launcher's token has used up its requests.
-    RateLimited(RateLimited),
-    /// GitHub no longer takes the launcher's token. A new Launch gets a new one.
-    TokenExpired,
-}
-
-impl Unanswered {
-    /// The failure of a question to GitHub, when it is one of these. Any other failure is
-    /// unexpected, and stays an error.
-    fn of(error: &laravel::Error) -> Option<Self> {
-        if github::is_outage(error) {
-            Some(Self::Outage)
-        } else if let Some(limit) = error.downcast_ref::<RateLimited>() {
-            Some(Self::RateLimited(limit.clone()))
-        } else if error.is::<GitHubTokenNeeded>() {
-            Some(Self::TokenExpired)
-        } else {
-            None
-        }
-    }
-}
-
-/// How often a Launch asks GitHub which repository a name means when GitHub answers with a
-/// server error, and how long it waits in between. One such answer is common and gone a moment
-/// later, and a Launch that stops is not run again by the queue.
-const RESOLVE_TRIES: u32 = 3;
-const RESOLVE_PAUSE: Duration = Duration::from_secs(1);
-
-async fn resolve_patiently(
-    token: &Token,
-    repository: &Repository,
-) -> laravel::Result<Option<(ResolvedRepository, RepositoryAccess)>> {
-    let mut tries = 1;
-    loop {
-        match github::resolve(token, repository).await {
-            Err(error) if error.is::<ServerError>() && tries < RESOLVE_TRIES => {
-                tracing::warn!(%repository, %error, tries, "GitHub failed to say which repository this is, asking again");
-                tries += 1;
-                tokio::time::sleep(RESOLVE_PAUSE).await;
-            }
-            answer => return answer,
-        }
-    }
+    /// GitHub did not answer, which is never an allow.
+    Unanswered,
 }
 
 impl ForLaunch {
@@ -725,8 +671,7 @@ impl ForLaunch {
 /// it. GitHub is asked now which repository the name means and what the launcher may do with it,
 /// and only when the Launch asks for a secret. Without GitHub's answer the Kitchen does not know
 /// whose values these would be, so the Box gets none, and the Launch stops when one is required
-/// (`launch::run`). A server error is asked about again first. Why there was no answer comes back
-/// as [`Unanswered`]; a failure that is none of its cases is an error.
+/// (`launch::run`).
 pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAsk]) -> laravel::Result<ForLaunch> {
     if asks.is_empty() {
         return Ok(ForLaunch {
@@ -743,15 +688,12 @@ pub async fn for_launch(token: &Token, repository: &Repository, asks: &[SecretAs
             why,
         }),
     };
-    let (resolved, access) = match resolve_patiently(token, repository).await {
+    let (resolved, access) = match github::resolve(token, repository).await {
         Ok(Some(answer)) => answer,
         Ok(None) => return Ok(unknown(NoWriteAccess::Denied)),
         Err(error) => {
-            let Some(why) = Unanswered::of(&error) else {
-                return Err(error);
-            };
             tracing::warn!(%repository, %error, "GitHub did not say which repository this is or whether the launcher can write, so the Box gets no repository secret");
-            return Ok(unknown(NoWriteAccess::Unanswered(why)));
+            return Ok(unknown(NoWriteAccess::Unanswered));
         }
     };
 
