@@ -26,11 +26,13 @@ use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome, User};
 
 const PAIRING: &str = "pairing";
 
-/// Why a Launch stops when a value its log must hide cannot be decrypted.
-const UNREADABLE_VALUE: &str = "The Kitchen cannot decrypt a value it keeps for this Box or its repository, so the \
-                                launch log could not hide it. That is what a changed APP_KEY leaves behind: an \
-                                operator must put the key the value was written with into APP_PREVIOUS_KEYS. No \
-                                Machine was created or changed.";
+/// Why a Launch stops when a value it needs cannot be decrypted: one its log must hide, or a
+/// secret of the App that mints the Box's token.
+pub(super) const UNREADABLE_VALUE: &str = "The Kitchen cannot decrypt a value this launch needs: one the launch log must hide \
+                                           for this Box or its repository, or a secret of the Kitchen's GitHub App. That \
+                                           is what a changed APP_KEY leaves behind: an operator must put the key the \
+                                           value was written with into APP_PREVIOUS_KEYS. No Machine was created or \
+                                           changed.";
 
 /// How often the job asks a Box that was just created or started whether it answers.
 const ANSWER_TRIES: u32 = 30;
@@ -317,7 +319,12 @@ async fn github_token(
     let Some(launcher) = User::find(record.user_id).await? else {
         return stop("The Box's launcher is gone, so there is nothing to launch.");
     };
-    match box_github::for_launch(&launcher, token, &target.repository).await? {
+    let for_box = match box_github::for_launch(&launcher, token, &target.repository).await {
+        // The App's secrets are `Encrypted` too, and they are read before any value of the Box.
+        Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
+        answered => answered?,
+    };
+    match for_box {
         Ok(for_box) => {
             log.say(format!(
                 "github: the Kitchen's GitHub App token for {}, {} access",

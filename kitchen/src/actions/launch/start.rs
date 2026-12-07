@@ -2,9 +2,10 @@ use laravel::auth::social::Token;
 use laravel::crypt;
 use laravel::model::{create, update};
 
+use super::run::UNREADABLE_VALUE;
 use super::{BoxName, InvalidBoxName, LaunchTarget, TargetKind};
 use crate::actions::jobs::{self, End, Start};
-use crate::actions::{github, github_app};
+use crate::actions::{github, github_app, redact};
 use crate::config::github::GitHub;
 use crate::jobs::LaunchBox;
 use crate::models::{BoxRecord, Job, JobKind, User};
@@ -43,6 +44,10 @@ pub enum Refusal {
         "This Kitchen has no GitHub App of its own, so it cannot give a Box a GitHub token and launches none. A Kitchen admin sets the App up at {0}."
     )]
     NoApp(String),
+    /// The stored App's secrets cannot be decrypted, so the Kitchen cannot tell whether it can
+    /// give a Box a token. A Launch that got as far as its job stops with the same words.
+    #[error("{}", UNREADABLE_VALUE)]
+    Unreadable,
     #[error(
         "The Box name {0} is taken by another Box. A Box name keeps only letters, digits and dashes, so two targets can come to the same one."
     )]
@@ -54,7 +59,11 @@ pub enum Refusal {
 /// Project's organization's, the person can read it, the issue or pull request exists, a pull
 /// request's head branch is in the repository itself, and the Box's name fits.
 pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel::Result<Result<Checked, Refusal>> {
-    if !github_app::serves_boxes().await? {
+    let serves_boxes = match github_app::serves_boxes().await {
+        Err(error) if redact::undecryptable(&error) => return Ok(Err(Refusal::Unreadable)),
+        answered => answered?,
+    };
+    if !serves_boxes {
         return Ok(Err(Refusal::NoApp(laravel::url::to("/setup/github-app"))));
     }
     let config = laravel::config();
