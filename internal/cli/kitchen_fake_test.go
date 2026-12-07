@@ -20,24 +20,27 @@ import (
 // launch consumes, and a launch whose job ends after one poll. A test of an
 // `sc box` or `sc kitchen` command adds the routes it calls with handle.
 type fakeKitchen struct {
-	routes    []fakeKitchenRoute
-	mu        sync.Mutex
-	server    *httptest.Server
-	approve   bool
-	signIns   []string // the bearer each sign-in started with
-	tokens    map[string]bool
-	grants    map[string]bool
-	boxes     map[string]bool
-	launches  []string
-	revoked   []string
-	jobPolls  int
-	failJob   bool
-	boxPath   string
-	throttle  int // poll answers 429 this many times first
-	minted    int
-	pending   map[string]string // secret -> renewal token ("" for a new one)
-	approved  map[string]bool
-	jobAfters []string
+	routes   []fakeKitchenRoute
+	mu       sync.Mutex
+	server   *httptest.Server
+	approve  bool
+	signIns  []string // the bearer each sign-in started with
+	tokens   map[string]bool
+	grants   map[string]bool
+	boxes    map[string]bool
+	launches []string
+	revoked  []string
+	jobPolls int
+	failJob  bool
+	boxPath  string
+	throttle int // poll answers 429 this many times first
+	// rateLimited is the sentence the poll answers once the approval ran into
+	// GitHub's rate limit; the sign-in is gone after it.
+	rateLimited string
+	minted      int
+	pending     map[string]string // secret -> renewal token ("" for a new one)
+	approved    map[string]bool
+	jobAfters   []string
 	// revokeOnSignIn revokes this token when a sign-in starts with it, so the
 	// Kitchen treats the sign-in as a new one.
 	revokeOnSignIn string
@@ -168,6 +171,11 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 		renew, ok := k.pending[body["secret"]]
 		if !ok {
 			answer(404, map[string]string{"error": "unknown"})
+			return
+		}
+		if k.rateLimited != "" {
+			delete(k.pending, body["secret"])
+			answer(424, map[string]string{"error": k.rateLimited})
 			return
 		}
 		if !k.approve {

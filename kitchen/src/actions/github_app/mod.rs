@@ -20,7 +20,7 @@ pub use self::manifest::{
     BOX_PERMISSIONS, BoxAccess, ConversionRefused, EVENTS, ORGANIZATION_PERMISSIONS, box_permissions, convert,
     creation_url, manifest, permissions, webhook_url,
 };
-pub use self::oauth::{Callback, redirect_url, user};
+pub use self::oauth::{Callback, CallbackFailed, redirect_url, user};
 pub use self::setup_link::{mint as mint_setup_link, redeem as redeem_setup_link};
 pub use self::status::{Status, status};
 pub use self::webhook::{Handled, handle, signed};
@@ -39,33 +39,14 @@ pub async fn serves_boxes() -> laravel::Result<bool> {
     Ok(github::is_simulated() || stored().await?.is_some())
 }
 
-/// Which OAuth client signs people in.
-pub enum SignInClient {
-    /// A client ID and secret given at deploy (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`).
-    /// They win over a stored App, and the framework's social login reads them itself.
-    Configured,
-    /// The stored App's own client.
-    Stored(Box<GitHubApp>),
-    Missing,
-}
-
-pub async fn sign_in_client() -> laravel::Result<SignInClient> {
-    if configured_client().is_some() {
-        return Ok(SignInClient::Configured);
-    }
-
-    Ok(match stored().await? {
-        Some(app) => SignInClient::Stored(Box::new(app)),
-        None => SignInClient::Missing,
-    })
-}
-
-/// The client ID and secret that GitHub's token endpoint asks for.
+/// The client ID and secret that sign people in and that GitHub's token endpoint asks for.
 pub struct OAuthClient {
     pub client_id: String,
     pub client_secret: String,
 }
 
+/// A client ID and secret given at deploy (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`) win over
+/// the stored App's.
 pub async fn oauth_client() -> laravel::Result<Option<OAuthClient>> {
     if let Some(client) = configured_client() {
         return Ok(Some(client));

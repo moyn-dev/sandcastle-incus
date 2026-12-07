@@ -20,7 +20,7 @@ use laravel::{cache, crypt, db, str};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::actions::github::{self, GitHubTokenNeeded};
+use crate::actions::github::{self, GitHubTokenNeeded, RateLimited};
 use crate::actions::launch::{self, BoxName, Checked, LaunchTarget, Refusal, Started, TargetKind};
 use crate::actions::{jobs, membership, sc};
 use crate::models::{BoxRecord, CliSignIn, CliToken, Job, JobKind, LaunchResult, SignInState, User};
@@ -104,6 +104,9 @@ pub enum Approval {
     NotMember {
         reason: String,
     },
+    /// GitHub limits the rate of the person's token, so nobody knows whether they are a member.
+    /// The sign-in is noted as stopped by it, and the next poll tells `sc`.
+    RateLimited(RateLimited),
 }
 
 /// Approves a sign-in as `user` and hands it their GitHub token, which leaves the session. A
@@ -124,7 +127,23 @@ pub async fn approve(session: &Session, user: &User, sign_in: &CliSignIn) -> lar
         }
     }
     let token = github::token(session, user)?;
-    if let Some(reason) = membership::refusal(&user.login, &token).await? {
+    let refusal = match membership::refusal(&user.login, &token).await {
+        Ok(refusal) => refusal,
+        Err(error) => {
+            let Some(limited) = error.downcast_ref::<RateLimited>().copied() else {
+                return Err(error);
+            };
+            cache::store(STORE)?
+                .put(
+                    &rate_limited_key(sign_in),
+                    limited.reset.map(Timestamp::as_second),
+                    SIGN_IN_MINUTES.minutes(),
+                )
+                .await?;
+            return Ok(Approval::RateLimited(limited));
+        }
+    };
+    if let Some(reason) = refusal {
         return Ok(Approval::NotMember { reason });
     }
     membership::confirmed(user).await;
@@ -163,6 +182,9 @@ pub enum Poll {
     Unknown,
     Pending,
     Expired,
+    /// The approval ran into GitHub's rate limit. `sc` hears it once and stops waiting: the
+    /// sign-in is withdrawn.
+    RateLimited(RateLimited),
     /// `token` is the plaintext of a newly minted token; a renewal has none.
     Approved {
         login: String,
@@ -177,7 +199,17 @@ pub async fn poll(secret: &str) -> laravel::Result<Poll> {
         return Ok(Poll::Unknown);
     };
     let user_id = match sign_in.state() {
-        SignInState::Pending => return Ok(Poll::Pending),
+        SignInState::Pending => {
+            let key = rate_limited_key(&sign_in);
+            let Some(reset) = cache::store(STORE)?.get::<Option<i64>>(&key).await? else {
+                return Ok(Poll::Pending);
+            };
+            withdraw(&sign_in).await?;
+            forget(&key).await?;
+            return Ok(Poll::RateLimited(RateLimited {
+                reset: reset.and_then(|at| Timestamp::from_second(at).ok()),
+            }));
+        }
         SignInState::Expired => {
             forget(&sign_in_key(&sign_in)).await?;
             return Ok(Poll::Expired);
@@ -554,6 +586,10 @@ async fn forget(key: &str) -> laravel::Result<()> {
 
 fn sign_in_key(sign_in: &CliSignIn) -> String {
     format!("cli-grant:sign-in:{}", sign_in.secret_hash)
+}
+
+fn rate_limited_key(sign_in: &CliSignIn) -> String {
+    format!("cli-sign-in:rate-limited:{}", sign_in.secret_hash)
 }
 
 fn token_key(token: &CliToken) -> String {

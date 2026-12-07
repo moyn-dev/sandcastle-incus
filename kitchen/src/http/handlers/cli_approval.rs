@@ -57,6 +57,7 @@ async fn approve(auth: &Auth<User>, session: &Session, user: &User, code: &str) 
         Approval::Expired => Ok(page(&sign_in, SignInState::Expired).with_status(410).into_response()),
         Approval::Foreign => Err(laravel::abort_with(403, "This sign-in renews another person's token.")),
         Approval::NotMember { reason } => github_sign_in::refused(auth, user.login.clone(), reason).await,
+        Approval::RateLimited(limited) => Ok(github_sign_in::rate_limited(&limited)),
     }
 }
 

@@ -272,6 +272,10 @@ sc kitchen github-app --json  # Kitchen admins: the GitHub App page's props plus
 - `sc kitchen sign-in` with a working token and GitHub access prints
   `Already signed in to the Kitchen as <login>.` and does nothing. To act as
   someone else, run `sc kitchen sign-out` first.
+- A sign-in or renewal that ends with
+  `GitHub's rate limit for your account is used up, so try again after <HH:MM> UTC, in <n> minutes.`
+  did nothing. Wait until that time and run the command again; see
+  `troubleshooting.md`.
 - `sc kitchen github-app` is for Kitchen admins; anyone else gets exit 1 and
   `the GitHub App status is for Kitchen admins, and you are not one`. Read
   `missing` for what an admin has to fix, and `reviews` for what a Box's

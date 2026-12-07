@@ -3,6 +3,7 @@ use laravel::http::client;
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::Value;
 
 const ORG: &str = "moyn-dev";
@@ -153,9 +154,52 @@ async fn a_pending_invitation_is_not_membership(app: Application) {
 
 #[laravel::test(app = github_app)]
 async fn a_github_outage_is_an_error_not_a_refusal(app: Application) {
-    for answer in [
-        client::response().status(502),
-        client::response().status(403).header("x-ratelimit-remaining", "0"),
+    let _http = github(client::response().status(502));
+
+    let start = app.get("/auth/github/redirect").await;
+    let response = app
+        .get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+        .with_cookies_from(&start)
+        .await;
+    response.assert_status(500).assert_guest();
+}
+
+const NOW: &str = "2026-12-07T14:00:20Z";
+
+fn rate_limited() -> client::FakeResponse {
+    client::response()
+        .status(403)
+        .json(json!({ "message": "API rate limit exceeded for user ID 4242." }))
+}
+
+#[laravel::test(app = github_app)]
+async fn a_rate_limited_sign_in_names_githubs_rate_limit_and_when_to_try_again(app: Application) {
+    app.travel_to(NOW.parse::<Timestamp>().unwrap());
+    let reset: Timestamp = "2026-12-07T14:22:40Z".parse().unwrap();
+
+    for (answer, sentence, seconds) in [
+        (
+            rate_limited()
+                .header("x-ratelimit-remaining", "0")
+                .header("x-ratelimit-reset", &reset.as_second().to_string()),
+            "GitHub's rate limit for your account is used up, so try again after 14:23 UTC, in 23 minutes.",
+            Some("1340"),
+        ),
+        (
+            rate_limited().header("retry-after", "30"),
+            "GitHub's rate limit for your account is used up, so try again after 14:01 UTC, in 1 minute.",
+            Some("30"),
+        ),
+        (
+            rate_limited().status(429).header("retry-after", "30"),
+            "GitHub's rate limit for your account is used up, so try again after 14:01 UTC, in 1 minute.",
+            Some("30"),
+        ),
+        (
+            rate_limited().header("x-ratelimit-remaining", "0"),
+            "GitHub's rate limit for your account is used up, so try again in a few minutes.",
+            None,
+        ),
     ] {
         let _http = github(answer);
 
@@ -164,8 +208,177 @@ async fn a_github_outage_is_an_error_not_a_refusal(app: Application) {
             .get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
             .with_cookies_from(&start)
             .await;
-        response.assert_status(500).assert_guest();
+
+        response.assert_status(503).assert_guest();
+        response
+            .assert_inertia()
+            .component("GitHubRateLimited")
+            .equals("message", sentence);
+        match seconds {
+            Some(seconds) => response.assert_header("retry-after", seconds),
+            None => response.assert_header_missing("retry-after"),
+        };
+        app.assert_database_count("users", 0).await;
     }
+}
+
+fn used_up() -> client::FakeResponse {
+    let reset: Timestamp = "2026-12-07T14:22:40Z".parse().unwrap();
+
+    rate_limited()
+        .header("x-ratelimit-remaining", "0")
+        .header("x-ratelimit-reset", &reset.as_second().to_string())
+}
+
+/// GitHub counts every request made with a person's token against one limit, so a limit that is
+/// used up answers the profile request first, before the membership is asked.
+#[laravel::test(app = github_app)]
+async fn a_sign_in_whose_every_github_answer_is_rate_limited_says_when_to_try_again(app: Application) {
+    app.travel_to(NOW.parse::<Timestamp>().unwrap());
+    let _http = client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with("api.github.com/user/memberships/orgs/moyn-dev", used_up())
+        .with("api.github.com/user/emails", used_up())
+        .with("api.github.com/user", used_up())
+        .prevent_stray_requests();
+
+    let start = app.get("/auth/github/redirect").await;
+    let response = app
+        .get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+        .with_cookies_from(&start)
+        .await;
+
+    response.assert_status(503).assert_guest();
+    response.assert_inertia().component("GitHubRateLimited").equals(
+        "message",
+        "GitHub's rate limit for your account is used up, so try again after 14:23 UTC, in 23 minutes.",
+    );
+    response.assert_header("retry-after", "1340");
+}
+
+#[laravel::test(app = github_app)]
+async fn a_rate_limited_token_exchange_says_when_to_try_again(app: Application) {
+    app.travel_to(NOW.parse::<Timestamp>().unwrap());
+    let _http = client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            rate_limited().status(429).header("retry-after", "30"),
+        )
+        .prevent_stray_requests();
+
+    let start = app.get("/auth/github/redirect").await;
+    let response = app
+        .get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+        .with_cookies_from(&start)
+        .await;
+
+    response.assert_status(503).assert_guest();
+    response.assert_inertia().component("GitHubRateLimited").equals(
+        "message",
+        "GitHub's rate limit for your account is used up, so try again after 14:01 UTC, in 1 minute.",
+    );
+}
+
+/// GitHub's secondary limit can come without `retry-after` and with requests left. Its body
+/// names it, and it is no answer about the membership.
+#[laravel::test(app = github_app)]
+async fn a_secondary_limit_that_only_its_body_names_is_no_refusal(app: Application) {
+    let _http = github(client::response().status(403).header("x-ratelimit-remaining", "4000").json(json!({
+        "message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+        "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits",
+    })));
+
+    let start = app.get("/auth/github/redirect").await;
+    let response = app
+        .get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+        .with_cookies_from(&start)
+        .await;
+
+    response.assert_status(503);
+    response.assert_inertia().component("GitHubRateLimited").equals(
+        "message",
+        "GitHub's rate limit for your account is used up, so try again in a few minutes.",
+    );
+    response.assert_header_missing("retry-after");
+}
+
+#[laravel::test(app = github_app)]
+async fn a_403_that_names_no_rate_limit_is_a_refusal(app: Application) {
+    let _http = github(
+        client::response()
+            .status(403)
+            .header("x-ratelimit-remaining", "4000")
+            .json(json!({ "message": "Resource not accessible by integration" })),
+    );
+
+    let start = app.get("/auth/github/redirect").await;
+    app.get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+        .with_cookies_from(&start)
+        .await
+        .assert_forbidden()
+        .assert_inertia()
+        .component("SignInRefused");
+}
+
+/// The clock time and the minutes come from one instant, so the minutes added to the clock the
+/// person reads now give the clock time in the sentence.
+#[laravel::test(app = github_app)]
+async fn the_clock_time_and_the_minutes_of_the_sentence_agree(app: Application) {
+    for (now, reset, sentence) in [
+        (
+            "2026-12-07T14:00:50Z",
+            "2026-12-07T14:22:10Z",
+            "GitHub's rate limit for your account is used up, so try again after 14:23 UTC, in 23 minutes.",
+        ),
+        (
+            "2026-12-07T14:00:50Z",
+            "2026-12-09T09:09:30Z",
+            "GitHub's rate limit for your account is used up, so try again after 2026-12-09 09:10 UTC.",
+        ),
+    ] {
+        app.travel_to(now.parse::<Timestamp>().unwrap());
+        let reset: Timestamp = reset.parse().unwrap();
+        let _http = github(
+            rate_limited()
+                .header("x-ratelimit-remaining", "0")
+                .header("x-ratelimit-reset", &reset.as_second().to_string()),
+        );
+
+        let start = app.get("/auth/github/redirect").await;
+        app.get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+            .with_cookies_from(&start)
+            .await
+            .assert_status(503)
+            .assert_inertia()
+            .component("GitHubRateLimited")
+            .equals("message", sentence);
+    }
+}
+
+/// The door of a terminal sends a person whose token is rate limited through GitHub. They come
+/// back signed in as before, to a page and not to another trip.
+#[laravel::test(app = github_app)]
+async fn a_rate_limited_trip_through_github_keeps_the_person_signed_in(app: Application) {
+    let signed_in = {
+        let _http = github(active());
+        let start = app.get("/auth/github/redirect").await;
+        app.get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+            .with_cookies_from(&start)
+            .await
+    };
+
+    let _http = github(rate_limited().header("retry-after", "60"));
+    let start = app.get("/auth/github/redirect").with_cookies_from(&signed_in).await;
+    let back = app
+        .get(format!("/auth/github/callback?code=c&state={}", state_of(&start)))
+        .with_cookies_from(&start)
+        .await;
+
+    back.assert_status(503).assert_authenticated();
+    back.assert_inertia().component("GitHubRateLimited");
 }
 
 #[laravel::test(app = github_app)]

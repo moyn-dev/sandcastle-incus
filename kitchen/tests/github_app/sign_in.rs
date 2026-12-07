@@ -117,6 +117,76 @@ async fn a_person_who_cancels_at_github_is_told_so(app: Application) -> laravel:
     Ok(())
 }
 
+fn used_up() -> client::FakeResponse {
+    client::response()
+        .status(403)
+        .header("x-ratelimit-remaining", "0")
+        .header("x-ratelimit-reset", "1796653360")
+        .json(json!({ "message": "API rate limit exceeded for user ID 4242." }))
+}
+
+const RESET_AT_14_22_40: &str =
+    "GitHub's rate limit for your account is used up, so try again after 14:23 UTC, in 23 minutes.";
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_sign_in_with_the_stored_app_whose_every_github_answer_is_rate_limited_says_when_to_try_again(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to("2026-12-07T14:00:20Z".parse::<laravel::time::Timestamp>().unwrap());
+    let _http = client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with("api.github.com/user/memberships/orgs/moyn-dev", used_up())
+        .with("api.github.com/user/emails", used_up())
+        .with("api.github.com/user", used_up())
+        .prevent_stray_requests();
+    stored_app().await?;
+    let start = app.get("/auth/github/redirect").await;
+    let state = parameter(start.header("location").unwrap(), "state");
+
+    let response = app
+        .get(format!("/auth/github/callback?code=c&state={state}"))
+        .with_cookies_from(&start)
+        .await;
+
+    response.assert_status(503).assert_guest();
+    response
+        .assert_inertia()
+        .component("GitHubRateLimited")
+        .equals("message", RESET_AT_14_22_40);
+    response.assert_header("retry-after", "1340");
+
+    Ok(())
+}
+
+#[laravel::test(app = fresh_kitchen)]
+async fn a_rate_limited_token_exchange_with_the_stored_app_says_when_to_try_again(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to("2026-12-07T14:00:20Z".parse::<laravel::time::Timestamp>().unwrap());
+    let _http = client::fake()
+        .with("github.com/login/oauth/access_token", used_up())
+        .prevent_stray_requests();
+    stored_app().await?;
+    let start = app.get("/auth/github/redirect").await;
+    let state = parameter(start.header("location").unwrap(), "state");
+
+    let response = app
+        .get(format!("/auth/github/callback?code=c&state={state}"))
+        .with_cookies_from(&start)
+        .await;
+
+    response.assert_status(503).assert_guest();
+    response
+        .assert_inertia()
+        .component("GitHubRateLimited")
+        .equals("message", RESET_AT_14_22_40);
+
+    Ok(())
+}
+
 fn kitchen_with_a_client_given_at_deploy() -> Application {
     app::testing::configure()
         .with_envs([
