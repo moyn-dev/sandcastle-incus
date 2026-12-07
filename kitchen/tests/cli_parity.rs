@@ -10,6 +10,9 @@
 //!
 //! The rows are in one file per group of endpoints under `tests/cli_parity/`.
 
+#[allow(dead_code)]
+#[path = "github_app/support.rs"]
+mod github_app;
 mod support;
 
 use std::any::Any;
@@ -37,6 +40,8 @@ mod box_sessions;
 mod boxes;
 #[path = "cli_parity/cleanup.rs"]
 mod cleanup;
+#[path = "cli_parity/github_failing.rs"]
+mod github_failing;
 #[path = "cli_parity/job_list.rs"]
 mod job_list;
 #[path = "cli_parity/jobs.rs"]

@@ -2,13 +2,17 @@
 //! it lists the Box for `sc ls` and is a small echoing shell for `sc connect`. Every call it
 //! gets is written to a file, so a test can tell that a refusal started no shell.
 
+#[allow(dead_code)]
+#[path = "github_app/support.rs"]
+mod github_app;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app::actions::{github, membership};
 use app::http::handlers::terminal_socket::{self, Pace};
-use app::models::{BoxRecord, CliToken, User};
+use app::models::{BoxRecord, CliToken, GitHubInstallation, Permissions, RepositorySelection, User};
 use futures_util::{SinkExt, StreamExt};
 use laravel::auth::social::Token;
 use laravel::http::client::{self, HttpFake, Request as Asked};
@@ -136,8 +140,15 @@ fn can_only_read() -> Value {
     json!({ "status": 200, "body": { "permissions": { "pull": true, "push": false } } })
 }
 
+/// The answer to carol's own token and to the Kitchen's App, which reads the account's id too.
 fn active_member() -> Value {
-    json!({ "status": 200, "body": { "state": "active", "role": "member" } })
+    json!({ "status": 200, "body": { "state": "active", "role": "member", "user": { "login": "carol", "id": CAROL } } })
+}
+
+/// What GitHub answers a member's own token in an organization that enforces SAML single
+/// sign-on, or that restricts OAuth apps: a `403` that is no departure.
+fn behind_single_sign_on() -> Value {
+    json!({ "status": 403, "body": { "message": "Resource protected by organization SAML enforcement." } })
 }
 
 fn unavailable() -> Value {
@@ -184,6 +195,16 @@ impl GitHubSays {
             )
             .with(
                 "api.github.com/user/memberships/orgs/moyn-dev",
+                answer(&self.membership),
+            )
+            .with(
+                "api.github.com/app/installations/77/access_tokens",
+                client::response()
+                    .status(201)
+                    .json(json!({ "token": "ghs_reads_members", "expires_at": "2099-01-01T00:00:00Z" })),
+            )
+            .with(
+                "api.github.com/orgs/moyn-dev/memberships/carol",
                 answer(&self.membership),
             )
             .with("api.github.com/user/emails", 404)
@@ -1203,6 +1224,145 @@ async fn a_person_who_left_the_organization_is_signed_out_at_the_door(app: Appli
         .assert_not_found();
 
     app.get("/boxes").with_cookies_from(&bob).await.assert_redirect_to("/");
+
+    Ok(())
+}
+
+/// The Kitchen's App, installed on the organization with leave to read its members.
+async fn app_on_the_organization() -> laravel::Result<()> {
+    github_app::stored_app().await?;
+    create!(GitHubInstallation {
+        installation_id: 77_u64,
+        account: "moyn-dev",
+        repository_selection: RepositorySelection::All,
+        permissions: (Permissions(serde_json::from_value(github_app::granted()).unwrap())),
+        suspended: false,
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// carol's own Box, in a Kitchen whose App asks GitHub about her membership.
+async fn carols_box_where_the_app_asks(app: &Application) -> laravel::Result<String> {
+    app_on_the_organization().await?;
+    let carol = cookies_of(&carol_signs_in(app).await);
+    let user = User::first_where(User::login.eq("carol"))
+        .await?
+        .expect("carol signed in");
+    box_of(&user).await?;
+
+    Ok(carol)
+}
+
+/// The membership has a stored last yes, so an outage is measured against the ceiling of
+/// `actions::membership` (24 hours), as for `sc`, and not against the terminal's five minutes.
+#[laravel::test(app = live_kitchen)]
+async fn a_github_outage_keeps_a_members_terminal_open_and_lets_them_in_inside_the_ceiling(
+    app: Application,
+) -> laravel::Result<()> {
+    let says = GitHubSays::carol_writes();
+    let _http = says.fake();
+    let carol = carols_box_where_the_app_asks(&app).await?;
+    let kitchen = serve(&app).await;
+    terminal_socket::set_pace(QUICK);
+    let mut socket = kitchen.open(&carol).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+
+    says.of_the_membership(unavailable());
+    app.travel(6.minutes());
+    tokio::time::sleep(QUICK.github_tolerance * 2).await;
+    still_open(&mut socket, &mut seen, "past the terminal's tolerance").await;
+
+    // The door answers as the open terminal does, also in the minute after a failed ask, in
+    // which GitHub is not asked again.
+    for _ in 0..2 {
+        let mut second = kitchen.open(&carol).await;
+        until(&mut second, &mut String::new(), "ready").await;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = live_kitchen)]
+async fn a_github_outage_past_the_ceiling_closes_the_terminal_at_the_next_recheck(
+    app: Application,
+) -> laravel::Result<()> {
+    let says = GitHubSays::carol_writes();
+    let _http = says.fake();
+    let carol = carols_box_where_the_app_asks(&app).await?;
+    let kitchen = serve(&app).await;
+    // A tolerance the test would not sit through: the close below does not wait for it.
+    terminal_socket::set_pace(Pace {
+        recheck_after: Duration::from_millis(100),
+        github_tolerance: Duration::from_secs(60),
+    });
+    let mut socket = kitchen.open(&carol).await;
+    until(&mut socket, &mut String::new(), "ready").await;
+
+    says.of_the_membership(unavailable());
+    app.travel(25.hours());
+
+    assert_eq!(
+        ending(&mut socket).await,
+        Some((
+            4503,
+            "GitHub could not confirm that you still reach this Box.".to_owned()
+        ))
+    );
+
+    Ok(())
+}
+
+/// A no to the person's own token is no proof that they left, so it ends the way onto the Box
+/// and nothing else: `membership::standing` revokes nothing on that path either.
+#[laravel::test(app = live_kitchen)]
+async fn a_no_to_the_persons_own_token_closes_the_terminal_and_revokes_nothing(
+    app: Application,
+) -> laravel::Result<()> {
+    let says = GitHubSays::carol_writes();
+    let _http = says.fake();
+    bobs_box_on_the_live_kitchen().await?;
+    let signed_in = carol_signs_in(&app).await;
+    let carol = cookies_of(&signed_in);
+    let user = User::first_where(User::login.eq("carol"))
+        .await?
+        .expect("carol signed in");
+    create!(CliToken {
+        user_id: user.id,
+        name: "sc on carol's laptop",
+        token_hash: "a-hash",
+        created_at: laravel::now(),
+    })
+    .await?;
+    let kitchen = serve(&app).await;
+    terminal_socket::set_pace(QUICK);
+    let mut socket = kitchen.open(&carol).await;
+    until(&mut socket, &mut String::new(), "ready").await;
+
+    says.of_the_membership(behind_single_sign_on());
+    app.travel(6.minutes());
+    assert_eq!(
+        ending(&mut socket).await,
+        Some((
+            4403,
+            "You are no longer a member of the organization on GitHub.".to_owned()
+        ))
+    );
+    let refused = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &carol).await);
+    assert_eq!(refused, (404, "No such Box.\n".to_owned()));
+
+    app.assert_database_count("cli_tokens", 1).await;
+    assert!(
+        github::newest_token(&user, &an_expired_token()).is_ok(),
+        "the token copy in memory is kept"
+    );
+
+    // The same sign-in gets in again when GitHub says yes again.
+    says.of_the_membership(active_member());
+    let mut again = kitchen.open(&carol).await;
+    until(&mut again, &mut String::new(), "ready").await;
 
     Ok(())
 }
