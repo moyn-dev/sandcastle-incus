@@ -153,6 +153,7 @@ secrets_reserved() {
   done <<'EOF'
 [secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n|GH_TOKEN is the Kitchen's own
 [setup]\nrun = "x"\n|[setup] run is gone
+[secrets]\nAPI_KEY = {\n  description = "x",\n  required = false,\n}\n|TOML 1.0 is required: line 2 has a line break inside an inline table
 EOF
   rc_of boxes
   hasnt "$out" e2e-admin-kitchen-7 "Boxes"
@@ -360,7 +361,7 @@ step secrets-1 "the secrets page; admins only" secrets_page
 step secrets-3 "a required secret without a value stops the launch before Sandcastle" secrets_required
 step secrets-5 "a launcher with read access gets a Box without the repository's secrets" secrets_reader
 step secrets-4 "a value reaches a writer's Box, and no page, log or journal" secrets_set
-step secrets-6 "reserved names and [setup] run are refused" secrets_reserved
+step secrets-6 "reserved names, [setup] run and TOML 1.1 are refused" secrets_reserved
 step secrets-8 "a new repository under the name gets no secret; a renamed one keeps its own" secrets_rename
 step secrets-9 "an operator's commands find no leftover on an install without rows from before the id" secrets_leftovers
 step secrets-7 "removing a value" secrets_remove

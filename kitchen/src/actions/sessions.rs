@@ -286,12 +286,15 @@ pub fn listing(printed: &str, known: &Redactor) -> Vec<Listed> {
     transcript::tree(sessions)
         .into_iter()
         .filter_map(|(session, subagent)| {
+            let id = session.id.parse().ok()?;
+            let session = known.session(session);
+
             Some(Listed {
-                id: session.id.parse().ok()?,
-                path: known.text(&session.path),
+                id,
+                path: session.path,
                 bytes: session.bytes,
                 modified: session.modified,
-                parent: session.parent.map(|parent| known.text(&parent)),
+                parent: session.parent,
                 subagent,
             })
         })

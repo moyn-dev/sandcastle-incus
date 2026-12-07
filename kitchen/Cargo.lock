@@ -1703,6 +1703,7 @@ dependencies = [
 name = "kitchen"
 version = "0.0.0"
 dependencies = [
+ "aho-corasick",
  "axum",
  "base64 0.22.1",
  "futures-util",
@@ -1721,6 +1722,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml",
+ "toml_parser",
  "tracing",
  "zstd",
 ]

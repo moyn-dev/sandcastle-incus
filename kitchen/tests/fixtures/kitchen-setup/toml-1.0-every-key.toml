@@ -1,0 +1,16 @@
+# expect: accepted
+# Every table and key a kitchen-setup.toml may have, in TOML 1.0.
+[features]
+nesting = "required"
+kvm = "optional"
+
+[setup]
+apt = ["incus", "libssl-dev", "g++"]
+
+[secrets.C_TOKEN]
+description = "what it is for"
+required = true
+
+[secrets.D_TOKEN]
+description = "what the other is for"
+required = false

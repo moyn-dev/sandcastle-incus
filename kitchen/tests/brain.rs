@@ -763,13 +763,11 @@ async fn a_repository_secret_that_cannot_be_read_sends_nothing(app: Application)
     assert!(http.sent().is_empty(), "something was sent: {:?}", puts(&http));
     let summary = Summary::query().first().await?.expect("a summary");
     assert_ne!(summary.state, SummaryState::Written);
-    archive_page(&app, &archive)
-        .await
-        .assert_inertia()
-        .satisfies("brain.error", |error: String| {
-            error.contains("the repository's secrets could not be read")
-        })
-        .etc();
+    let error = summary.error.unwrap_or_default();
+    assert!(error.contains("the repository's secrets could not be read"), "{error}");
+    // The archive's page lists session paths, which it cannot redact without the values, so it
+    // shows nothing either.
+    archive_page(&app, &archive).await.assert_status(500);
 
     Ok(())
 }

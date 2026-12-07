@@ -340,7 +340,39 @@ async fn a_reader_launches_a_working_box_without_the_repositorys_secrets(app: Ap
         "{log}"
     );
     assert!(!log.contains("secret API_KEY: set"), "{log}");
+    // The Box's tools print the value all the same, from a file an earlier Launch wrote. Every
+    // reader sees the job's page.
+    assert!(log.contains("setup: using [redacted]"), "{log}");
+    assert!(!log.contains(VALUE), "{log}");
     app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+/// #296: the launcher could write when the Box was first launched and reads now, and the value
+/// was replaced since. The Box still prints the value it was given, and the log does not show it.
+#[laravel::test(app = simulated_app)]
+async fn a_relaunch_by_a_reader_logs_no_value_the_box_was_given_before(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let _processes = sc(&machines);
+    let alice = sign_in(&app, "alice", "admin", ASKS).await;
+    set(&app, &alice, "API_KEY", VALUE).await.assert_redirect_to(PAGE);
+    let bob = sign_in(&app, "bob", "write", ASKS).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+    app.assert_database_count("given_secrets", 1).await;
+
+    set(&app, &alice, "API_KEY", "a-second-value-123")
+        .await
+        .assert_redirect_to(PAGE);
+    let bob = sign_in(&app, "bob", "read", ASKS).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+
+    let jobs = Job::query().get().await?;
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().all(|job| job.state == JobState::Done), "{jobs:?}");
+    let log = stored_log().await?;
+    assert_eq!(log.matches("setup: using [redacted]").count(), 2, "{log}");
+    assert!(!log.contains(VALUE), "{log}");
 
     Ok(())
 }
