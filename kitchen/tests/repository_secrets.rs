@@ -878,13 +878,23 @@ async fn an_operator_lists_and_removes_the_rows_of_an_earlier_repository(app: Ap
         .assert_output_contains("2026-06-01T10:00:00Z")
         .assert_output_missing("elsewhere")
         .assert_output_missing(VALUE);
-    app.command("secrets:remove-leftovers moyn-dev/elsewhere")
+    app.command("secrets:remove-leftovers moyn-dev/elsewhere --yes")
         .await
         .assert_successful()
         .assert_output_contains("Removed 0");
     app.assert_database_count("repository_secrets", 2).await;
 
+    // #338: the command deletes values for good, so it does nothing until it is told `--yes`.
     app.command("secrets:remove-leftovers moyn-dev/Kitchen")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(
+            "refusing to remove the leftover secrets under moyn-dev/Kitchen without --yes",
+        )
+        .assert_output_missing("Removed");
+    app.assert_database_count("repository_secrets", 2).await;
+
+    app.command("secrets:remove-leftovers moyn-dev/Kitchen --yes")
         .await
         .assert_successful()
         .assert_output_contains("Removed 1");

@@ -30,14 +30,22 @@ pub async fn leftovers(console: &mut Console) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Remove the leftover repository secrets under a name.
+/// Remove the leftover repository secrets under a name. The values are gone for good, so it does nothing without --yes.
 #[command("secrets:remove-leftovers")]
 pub async fn remove_leftovers(
     /// The name the leftovers are under, as owner/name.
     repository: String,
+    /// Confirm the removal.
+    #[arg(long)]
+    yes: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
     let repository: Repository = repository.parse()?;
+    if !yes {
+        return Err(laravel::Error::msg(format!(
+            "refusing to remove the leftover secrets under {repository} without --yes"
+        )));
+    }
     let removed = repository_secrets::remove_leftovers(&repository).await?;
     console.line(format!(
         "Removed {removed} leftover secret{} under {repository}.",

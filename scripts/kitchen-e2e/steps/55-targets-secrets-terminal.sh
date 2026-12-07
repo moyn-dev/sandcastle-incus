@@ -174,6 +174,9 @@ secrets_leftovers() {
   same "$rc" 0 "kitchen secrets:leftovers"
   hasnt "$out" API_KEY "the leftovers"
   rc_of kitchen_command "secrets:remove-leftovers $GITHUB_ORG/kitchen"
+  differs "$rc" 0 "the exit of kitchen secrets:remove-leftovers without --yes"
+  has "$out" "without --yes" "kitchen secrets:remove-leftovers without --yes"
+  rc_of kitchen_command "secrets:remove-leftovers $GITHUB_ORG/kitchen --yes"
   has "$out" "Removed 0 leftover secrets under $GITHUB_ORG/kitchen." "kitchen secrets:remove-leftovers"
   as admin admin >/dev/null
   rc_of browser "page jar-admin /$GITHUB_ORG/kitchen/secrets | jq -r '.props.asked[] | select(.name == \"API_KEY\") | .value.set_by'"
