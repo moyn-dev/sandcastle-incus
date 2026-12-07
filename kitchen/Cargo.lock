@@ -1721,6 +1721,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml",
+ "toml_parser",
  "tracing",
  "zstd",
 ]

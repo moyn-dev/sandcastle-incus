@@ -1,0 +1,5 @@
+# expect: not TOML 1.0, line 4
+# TOML 1.1 added \xHH for a character up to U+00FF.
+[secrets.C_TOKEN]
+description = "for the caf\xE9"
+required = true
