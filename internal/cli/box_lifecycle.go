@@ -1,0 +1,162 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+
+	"github.com/spf13/cobra"
+)
+
+func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	var detach bool
+	command := &cobra.Command{
+		Use:   "launch <target>",
+		Short: "Launch the Box for a Launch Target and follow the launch",
+		Long: "Launch the Box for a Launch Target, as the Kitchen's Launch button does, and follow the launch " +
+			"until the Box is ready. The target is a GitHub URL, owner/repo, owner/repo#n, or an issue number " +
+			"of the clone you are in. A Box that is ready already is not launched again. " +
+			"Unlike `sc connect <target>`, it needs no Tenant Access and opens no shell.",
+		Example: "  sc box launch moyn-dev/widgets#3\n  sc box launch 3 --detach --json",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			target := args[0]
+			if isIssueNumber(target) {
+				var err error
+				if target, err = cloneTarget(ctx, target); err != nil {
+					return err
+				}
+			}
+			kitchen, err := kitchenFor(ctx, config)
+			if err != nil {
+				return err
+			}
+			var box kitchenBox
+			if !detach {
+				// launch follows the launch job to its end, so the Box is ready.
+				var failed kitchenFollowed
+				if box, failed, err = kitchen.launch(ctx, target); err != nil {
+					return writeFollowed(config, opts, "", failed, err)
+				}
+				box.State = "ready"
+			} else {
+				_, err = kitchen.call(ctx, http.MethodPost, "/api/cli/launches", map[string]string{"target": target}, &box)
+			}
+			if err != nil {
+				return err
+			}
+			if box.State == "launching" {
+				return writeKitchenAnswer(config, opts, fmt.Sprintf("Launching Box %s: job %d. Follow it with `sc kitchen job show %d --follow`.", box.Machine, box.Job, box.Job), box)
+			}
+			return writeKitchenAnswer(config, opts, fmt.Sprintf("Box %s is ready. Connect with `sc connect %s`.", box.Machine, box.Path), box)
+		},
+	}
+	command.Flags().BoolVar(&detach, "detach", false, "print the launch job and return without following it")
+	return command
+}
+
+func newBoxStopCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	var detach bool
+	command := &cobra.Command{
+		Use:   "stop <box>",
+		Short: "Stop your Box through the Kitchen, with its work check",
+		Long: "Stop one of your Boxes, as the Kitchen's Stop button does. The Kitchen first checks whether every " +
+			"clone on the Box has its commits pushed and notes what it found, which `sc box delete` shows. " +
+			"sc follows the stop job until it ends. If the Box has an unfinished job already, sc follows that " +
+			"job instead. `sc stop <machine>` is different: it stops the Machine through Incus, with no work check.",
+		Example: "  sc box stop alice-widgets-3\n  sc box stop alice-widgets-3 --detach --json",
+		Args:    kitchenNames("Box"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return startBoxJob(cmd, config, opts, http.MethodPost, "/api/cli/boxes/"+url.PathEscape(args[0])+"/stop", detach)
+		},
+	}
+	command.Flags().BoolVar(&detach, "detach", false, "print the stop job and return without following it")
+	return command
+}
+
+// boxWorkWords is what the last stop through the Kitchen found of a Box's
+// work, in the words of the Box list's buttons.
+var boxWorkWords = map[string]string{
+	"clean":      "work all pushed",
+	"not_pushed": "work not pushed",
+}
+
+func newBoxDeleteCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	var detach, yes bool
+	command := &cobra.Command{
+		Use:   "delete <box>",
+		Short: "Delete your Box through the Kitchen, which archives its sessions first",
+		Long: "Delete one of your Boxes, as the Kitchen's Delete button does. The Kitchen archives the Box's agent " +
+			"sessions first and deletes the Machine only once the archive is verified. Commits that are not pushed " +
+			"are lost. sc asks first and shows what the last `sc box stop` found of the work. Without a terminal " +
+			"it refuses unless --yes is given. `sc delete <machine>` is different: it deletes the Machine through " +
+			"Incus, with no archive.",
+		Example: "  sc box delete alice-widgets-3\n  sc box delete alice-widgets-3 --yes --json",
+		Args:    kitchenNames("Box"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			machine := args[0]
+			path := "/api/cli/boxes/" + url.PathEscape(machine)
+			if !yes {
+				refusal := "refusing to delete Box " + machine + " without --yes"
+				// Refused before the first request, so no sign-in happens for nothing.
+				if !isTerminalInput(config) {
+					return errors.New(refusal)
+				}
+				kitchen, err := kitchenFor(cmd.Context(), config)
+				if err != nil {
+					return err
+				}
+				var box struct {
+					Work *string `json:"work"`
+				}
+				if _, err := kitchen.call(cmd.Context(), http.MethodGet, path, nil, &box); err != nil {
+					return err
+				}
+				work := "no work check since the last launch (`sc box stop` runs one)"
+				if box.Work != nil {
+					work = firstNonEmptyString(boxWorkWords[*box.Work], *box.Work)
+				}
+				prompt := fmt.Sprintf("Delete %s? Its agent sessions are archived first. Commits that are not pushed are lost. (%s)", machine, work)
+				if _, err := confirmMissingYes(config, prompt, refusal); err != nil {
+					return err
+				}
+			}
+			return startBoxJob(cmd, config, opts, http.MethodDelete, path, detach)
+		},
+	}
+	command.Flags().BoolVarP(&yes, "yes", "y", false, "delete without asking")
+	command.Flags().BoolVar(&detach, "detach", false, "print the delete job and return without following it")
+	return command
+}
+
+// startBoxJob starts a stop or delete job and follows it to its end, or
+// prints it with detach. A Box with an unfinished job already is answered
+// with that job, which sc follows instead.
+func startBoxJob(cmd *cobra.Command, config commandConfig, opts *rootOptions, method, path string, detach bool) error {
+	ctx := cmd.Context()
+	kitchen, err := kitchenFor(ctx, config)
+	if err != nil {
+		return err
+	}
+	var started kitchenJobRef
+	_, err = kitchen.call(ctx, method, path, nil, &started)
+	var refusal *kitchenError
+	if errors.As(err, &refusal) && refusal.busy != nil {
+		fmt.Fprintf(config.stderr, "%s sc follows that %s job instead.\n", refusal.message, refusal.busy.Kind)
+		started, err = *refusal.busy, nil
+	}
+	if err != nil {
+		return err
+	}
+	if detach {
+		return writeKitchenAnswer(config, opts, fmt.Sprintf("Box %s: %s job %d. Follow it with `sc kitchen job show %d --follow`.", started.Machine, started.Kind, started.Job, started.Job), started)
+	}
+	done := "The job of Box %s is done."
+	if words, known := kitchenJobWords[started.Kind]; known {
+		done = words.done
+	}
+	job, err := kitchen.follow(ctx, started)
+	return writeFollowed(config, opts, fmt.Sprintf(done, started.Machine), job, err)
+}

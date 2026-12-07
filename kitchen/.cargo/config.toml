@@ -1,0 +1,10 @@
+include = [{ path = "config.local.toml", optional = true }]
+
+[build]
+build-dir = "{cargo-cache-home}/build/laravel-rust"
+
+# Tests run one at a time. laravel-rust 0.2.0 hands a test database to the next test before the
+# test that had it has let go, and about one parallel run in twenty then fails at boot with
+# "the SQLite database is locked". The whole suite takes seconds either way.
+[env]
+RUST_TEST_THREADS = "1"

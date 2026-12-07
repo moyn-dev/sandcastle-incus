@@ -1,0 +1,42 @@
+/** One step of a Claude Code transcript, as `src/actions/transcript.rs` reads it, redacted. */
+export interface TranscriptEntry {
+    kind: 'prompt' | 'reply' | 'thinking' | 'tool' | 'result' | 'pull_request' | 'title' | 'cost';
+    at: string;
+    text: string;
+    /** A tool call's tool. */
+    name: string;
+    /** Pairs a tool call with its result. */
+    ref: string;
+    error: boolean;
+}
+
+/** A session on a Box, as the list shows it. */
+export interface ListedSession {
+    id: string;
+    path: string;
+    bytes: number;
+    /** Seconds since the epoch. */
+    modified: number;
+    parent: string | null;
+    subagent: boolean;
+}
+
+/** One read of a transcript: the entries of the whole records from `from` to `to`. */
+export interface Chunk {
+    from: number;
+    to: number;
+    /** The transcript's size when it was read. */
+    size: number;
+    entries: TranscriptEntry[];
+    /** Records too long to show that the read passed over. */
+    passed_over: number;
+}
+
+/** What Sandcastle says of a Box's Machine. Sessions are read from a running Box only. */
+export type BoxState = 'running' | 'stopped' | 'absent' | 'unknown';
+
+export const WHY_NOT_RUNNING: Record<Exclude<BoxState, 'running'>, string> = {
+    stopped: 'The Box is stopped. Its sessions are read from a running Box.',
+    absent: 'The Box is not on Sandcastle.',
+    unknown: 'Sandcastle did not answer, so the Kitchen cannot tell whether the Box runs.',
+};

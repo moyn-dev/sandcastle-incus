@@ -3,6 +3,7 @@ package incusx
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -91,9 +92,12 @@ func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []
 }
 
 // tenantV2AuthorizedKeys is THE key set a tenant's machines authorize: the
-// tenant's own keys (infra config, one per line) followed by every Tenant
-// Member's Personal Tenant keys. Members missing on this install contribute
-// nothing (and are reported by MemberSSHKeysV2 to the callers that care).
+// tenant's own keys (infra config, one per line), every Tenant Member's
+// Personal Tenant keys, and the key of the tenant's Kitchen when it has one.
+// Members missing on this install contribute nothing (and are reported by
+// MemberSSHKeysV2 to the callers that care). The Kitchen's key is kept in the
+// Kitchen record, not among the tenant's own keys: it must never be the key
+// that `tenant remove-ssh-key` counts as the tenant's last way in.
 func tenantV2AuthorizedKeys(server TenantCreateServer, installPrefix string, infraConfig map[string]string) string {
 	keys := meta.ParseSSHKeys(infraConfig[keyV2SSHKey])
 	memberKeys, _ := MemberSSHKeysV2(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
@@ -105,21 +109,25 @@ func tenantV2AuthorizedKeys(server TenantCreateServer, installPrefix string, inf
 	for _, member := range members {
 		keys = append(keys, meta.ParseSSHKeys(memberKeys[member])...)
 	}
+	if record, err := kitchenRecordFromConfig(infraConfig); err == nil && record != nil {
+		keys = append(keys, meta.ParseSSHKeys(record.SSHKey)...)
+	}
 	return meta.FormatSSHKeys(keys)
 }
 
 // withTenantAuthorizedKeys returns the plan with SSHPublicKey widened to the
-// full authorized set (own keys + members'); used wherever a profile is
-// rendered from a CreatePlanV2 that only carries the tenant's own keys.
+// tenant's full authorized set. A CreatePlanV2 carries only the tenant's own
+// keys and the members a create was asked for; the stored members and the
+// Kitchen record are on the infra project. So the set is computed from the
+// infra project's config as this create leaves it: what is stored, with the
+// plan's settings on top. A tenant that does not exist yet has only the plan.
 func withTenantAuthorizedKeys(server TenantCreateServer, plan tenant.CreatePlanV2) tenant.CreatePlanV2 {
-	if len(plan.Members) == 0 {
-		return plan
+	config := map[string]string{}
+	if infra, _, err := server.GetProject(plan.InfraProject); err == nil && infra != nil {
+		maps.Copy(config, infra.Config)
 	}
-	plan.SSHPublicKey = tenantV2AuthorizedKeys(server, plan.Prefix, map[string]string{
-		keyV2SSHKey:  plan.SSHPublicKey,
-		keyV2Members: meta.FormatMembers(plan.Members),
-		keyV2Prefix:  plan.Prefix,
-	})
+	maps.Copy(config, v2InfraMetadata(plan))
+	plan.SSHPublicKey = tenantV2AuthorizedKeys(server, plan.Prefix, config)
 	return plan
 }
 

@@ -1,0 +1,45 @@
+use laravel::Application;
+use laravel::foundation::ApplicationBuilder;
+
+/// Create a fresh application for tests, reading `.env.testing` or `.env` with the overrides below.
+pub fn create() -> Application {
+    configure().create()
+}
+
+pub fn configure() -> ApplicationBuilder {
+    environment().refresh_database()
+}
+
+/// A test application on a database of its own that commits what it writes, for the few tests
+/// that need a second connection: `refresh_database` keeps a whole test in one transaction that
+/// never commits, so no other connection can write beside it. The caller migrates the database
+/// (`app.command("migrate --force")`) and removes the file.
+pub fn committing(database_url: &str) -> ApplicationBuilder {
+    environment().with_env("DATABASE_URL", database_url)
+}
+
+fn environment() -> ApplicationBuilder {
+    crate::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs([
+        ("APP_ENV", "testing"),
+        ("APP_DEBUG", "true"),
+        ("BCRYPT_ROUNDS", "4"),
+        ("BROADCAST_CONNECTION", "discard"),
+        ("CACHE_STORE", "memory"),
+        ("DB_CONNECTION", "sqlite"),
+        // A test is one connection in one transaction, so it keeps the rollback journal and the
+        // copies `refresh_database` hands out stay single files.
+        (
+            "DATABASE_URL",
+            "sqlite://storage/app/testing.sqlite?mode=rwc&journal_mode=delete",
+        ),
+        ("FEATURE_STORE", "memory"),
+        ("INERTIA_SSR", "false"),
+        ("MAIL_MAILER", "log"),
+        ("OTEL_SDK_DISABLED", "true"),
+        ("QUEUE_CONNECTION", "sync"),
+        ("SEARCH_ENGINE", "database"),
+        ("SESSION_DRIVER", "memory"),
+        ("SMS_SENDER", "log"),
+        ("WORKFLOW_STORE", "memory"),
+    ])
+}

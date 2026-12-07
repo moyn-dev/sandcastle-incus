@@ -59,13 +59,28 @@ func newConnectCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var useVM bool
 	var homeShare bool
 	var assumeYes bool
+	var quiet bool
 	command := &cobra.Command{
 		Use:               "connect [[remote:]project:]machine [-- command...]",
 		Aliases:           []string{"c"},
 		Short:             "Connect to a Sandcastle machine",
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: pathCompletion(config, levelMachine),
+		Long: "Connects to a machine over SSH, creating it first after asking when it does not exist.\n\n" +
+			"The argument may instead be a Launch Target: a GitHub URL of a repository, issue or pull request, " +
+			"owner/repo, owner/repo#n, or a bare number inside a clone (an issue or pull request of the clone's origin). " +
+			"An argument is a Launch Target only when it cannot be a machine reference: it is a URL, holds a / or #, " +
+			"or is a number. A Sandcastle Path (starting with /, ./, ../ or ~) stays a path. sc then asks the install's " +
+			"Kitchen for the Box, signing in through the browser the first time, launches it when it does not exist, " +
+			"shows the launch, and connects to it.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if isLaunchTarget(args[0]) {
+				// The Box's Sandcastle Path is no Launch Target, so this runs
+				// the machine branch below once.
+				return connectTarget(cmd.Context(), config, args[0], func(path string) error {
+					return cmd.RunE(cmd, append([]string{path}, args[1:]...))
+				})
+			}
 			// A globbed install part narrows to one remote, and a "<remote>:"
 			// prefix (or a path) binds the command to that install BEFORE the
 			// cache path runs — otherwise `sc c moyn:default:web` asked the
@@ -103,6 +118,7 @@ func newConnectCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 					VM:            useVM,
 					HomeShare:     homeShare,
 					ConfirmCreate: confirmCreateMissingMachine(config, assumeYes),
+					Quiet:         quiet,
 				})
 			})
 		},
@@ -110,6 +126,7 @@ func newConnectCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.Flags().BoolVar(&useVM, "vm", false, "when the machine has to be created first, launch a virtual machine instead of a container")
 	command.Flags().BoolVar(&homeShare, "home-share", false, "when the machine has to be created first, mount the project's shared /home (homeshare profile)")
 	command.Flags().BoolVar(&assumeYes, "yes", false, "create the machine without asking, when it does not exist yet")
+	command.Flags().BoolVarP(&quiet, "quiet", "q", false, "write sc's own progress lines (machine created or started, waiting for cloud-init) to stderr, so stdout carries only the remote command's output")
 	return command
 }
 

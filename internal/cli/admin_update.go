@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -24,7 +26,8 @@ var componentUnits = map[string][]string{
 }
 
 // newAdminUpdateCommand is the operator-facing `sc-adm update` (#124 §4):
-// by default it updates the global components (auth-app, broker) from the
+// by default it updates the global components (auth-app, broker, and the
+// Kitchen when one is deployed) from the
 // wanted GitHub release; --check shows the fleet table from the stamps;
 // --tenants/--all-tenants force-roll tenant sidecars (operator override).
 func newAdminUpdateCommand(config commandConfig) *cobra.Command {
@@ -47,6 +50,11 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 				return err
 			}
 			scoped := filterInstallComponents(components, prefix, config.adminConfig.InfrastructureProject)
+			for _, c := range scoped {
+				if c.Error != "" {
+					fmt.Fprintf(config.stderr, "warning: the Kitchen of %s is skipped: %s\n", c.Project, c.Error)
+				}
+			}
 
 			checker := &update.Checker{Token: update.TokenFromEnv()}
 			release, releaseErr := checker.ResolveRelease(ctx, update.NormalizeTag(pin))
@@ -74,7 +82,11 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 			// must see what is running now, not just the target.
 			fmt.Fprintf(config.stdout, "Updating to %s:\n", release.TagName)
 			for _, t := range targets {
-				fmt.Fprintf(config.stdout, "  %s %s/%s  %s -> %s\n", t.Kind, t.Project, t.Instance, orUnknown(t.BinaryVersion), release.TagName)
+				if t.Error != "" {
+					fmt.Fprintf(config.stdout, "  %s %s  cannot be updated: %s\n", t.Kind, componentName(t), t.Error)
+					continue
+				}
+				fmt.Fprintf(config.stdout, "  %s %s  %s -> %s\n", t.Kind, componentName(t), orUnknown(t.BinaryVersion), release.TagName)
 			}
 			if !yes {
 				ok, err := confirmMissingYesNamed(config, "Proceed?",
@@ -105,28 +117,41 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 				return b, nil
 			}
 
-			// Per-component apply; keep going on failure and report a summary —
-			// the command is idempotent, so a re-run repairs a partial update.
-			failed := 0
-			for _, t := range targets {
-				err := func() error {
-					binary, err := fetchFor(t.Architecture)
+			kitchens := map[string][]byte{}
+			fetchKitchenFor := func(arch string) ([]byte, error) {
+				if arch == "" {
+					return nil, fmt.Errorf("instance architecture unknown — cannot pick a release asset")
+				}
+				if b, ok := kitchens[arch]; ok {
+					return b, nil
+				}
+				fmt.Fprintf(config.stdout, "Downloading %s...\n", update.KitchenAssetName(arch))
+				b, err := checker.FetchKitchenBinary(ctx, release, arch)
+				if err != nil {
+					return nil, err
+				}
+				kitchens[arch] = b
+				return b, nil
+			}
+
+			failed := applyComponentUpdates(config.stdout, targets, release.TagName, func(t incusx.ComponentVersion) error {
+				binary, err := fetchFor(t.Architecture)
+				if err != nil {
+					return err
+				}
+				if t.Kind == meta.KindSidecar {
+					_, err = creator.UpdateTenantSidecar(prefix, t.Tenant, binary, release.TagName)
+					return err
+				}
+				if t.Kind == meta.KindKitchen {
+					kitchen, err := fetchKitchenFor(t.Architecture)
 					if err != nil {
 						return err
 					}
-					if t.Kind == meta.KindSidecar {
-						_, err = creator.UpdateTenantSidecar(prefix, t.Tenant, binary, release.TagName)
-						return err
-					}
-					return creator.UpdateApplianceBinary(t.Project, t.Instance, binary, release.TagName, componentUnits[t.Kind]...)
-				}()
-				if err != nil {
-					failed++
-					fmt.Fprintf(config.stdout, "  FAIL %s %s/%s: %v\n", t.Kind, t.Project, t.Instance, err)
-					continue
+					return creator.UpdateKitchen(t.Project, t.Instance, incusx.KitchenBinaries{Kitchen: kitchen, SC: binary, Version: release.TagName})
 				}
-				fmt.Fprintf(config.stdout, "  ok   %s %s/%s → %s\n", t.Kind, t.Project, t.Instance, release.TagName)
-			}
+				return creator.UpdateApplianceBinary(t.Project, t.Instance, binary, release.TagName, componentUnits[t.Kind]...)
+			})
 			if failed > 0 {
 				return fmt.Errorf("%d of %d components failed to update — re-run to repair", failed, len(targets))
 			}
@@ -145,6 +170,39 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 	command.Flags().BoolVar(&allTenants, "all-tenants", false, "also force-roll every tenant sidecar")
 	command.Flags().BoolVar(&all, "all", false, "everything in one go: global components, every tenant sidecar, every tenant's project profiles re-rendered, then this CLI binary")
 	return command
+}
+
+// applyComponentUpdates updates each target in turn and returns how many
+// failed. It keeps going on a failure and prints one line per target: the
+// command is idempotent, so a re-run repairs a partial update. A target that
+// carries an Error (a Kitchen whose record cannot be used) is a failed row
+// and is never handed to update.
+func applyComponentUpdates(stdout io.Writer, targets []incusx.ComponentVersion, tag string, update func(incusx.ComponentVersion) error) int {
+	failed := 0
+	for _, t := range targets {
+		var err error
+		if t.Error != "" {
+			err = errors.New(t.Error)
+		} else {
+			err = update(t)
+		}
+		if err != nil {
+			failed++
+			fmt.Fprintf(stdout, "  FAIL %s %s: %v\n", t.Kind, componentName(t), err)
+			continue
+		}
+		fmt.Fprintf(stdout, "  ok   %s %s → %s\n", t.Kind, componentName(t), tag)
+	}
+	return failed
+}
+
+// componentName is how a fleet row is named in output: project/instance, or
+// the project alone for a row that found no instance.
+func componentName(c incusx.ComponentVersion) string {
+	if c.Instance == "" {
+		return c.Project
+	}
+	return c.Project + "/" + c.Instance
 }
 
 // resolveUpdatePrefix decides which install `sc-adm update` acts on. A single
@@ -259,12 +317,21 @@ func filterInstallComponents(components []incusx.ComponentVersion, prefix, infra
 			if c.Tenant != "" && c.Project == prefix+"-"+c.Tenant {
 				scoped = append(scoped, c)
 			}
+		case meta.KindKitchen:
+			// The Kitchen is a Machine in an app project of its tenant. A
+			// Kitchen whose record cannot be used has no Machine to name: its
+			// row carries the tenant's infra project.
+			infra := prefix + "-" + c.Tenant
+			if c.Tenant != "" && (strings.HasPrefix(c.Project, infra+"-") || (c.Error != "" && c.Project == infra)) {
+				scoped = append(scoped, c)
+			}
 		}
 	}
 	return scoped
 }
 
-// selectUpdateTargets picks what a run touches: all global components, plus
+// selectUpdateTargets picks what a run touches: all global components and the
+// Kitchen, plus
 // the requested sidecars (--tenants names must exist; --all-tenants takes
 // every sidecar in the install).
 func selectUpdateTargets(scoped []incusx.ComponentVersion, tenants []string, allTenants bool) ([]incusx.ComponentVersion, error) {
@@ -278,7 +345,7 @@ func selectUpdateTargets(scoped []incusx.ComponentVersion, tenants []string, all
 	found := map[string]bool{}
 	for _, c := range scoped {
 		switch c.Kind {
-		case meta.KindAuthApp, meta.KindBroker:
+		case meta.KindAuthApp, meta.KindBroker, meta.KindKitchen:
 			targets = append(targets, c)
 		case meta.KindSidecar:
 			if allTenants || wanted[c.Tenant] {
@@ -313,7 +380,7 @@ func renderFleetTable(config commandConfig, components []incusx.ComponentVersion
 		if c.Kind == meta.KindSidecar {
 			name = "sidecar (" + c.Tenant + ")"
 		}
-		fmt.Fprintf(w, "%s\t%s/%s\t%s\t%s\t%s\n", name, c.Project, c.Instance, orUnknown(c.BinaryVersion), c.Status, notes)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", name, componentName(c), orUnknown(c.BinaryVersion), c.Status, notes)
 	}
 	w.Flush()
 	if latestTag != "" {
@@ -323,6 +390,9 @@ func renderFleetTable(config commandConfig, components []incusx.ComponentVersion
 }
 
 func fleetNotes(c incusx.ComponentVersion, latestTag string) string {
+	if c.Error != "" {
+		return "not updatable: " + c.Error
+	}
 	var notes []string
 	if c.TenantManaged {
 		notes = append(notes, "tenant-managed")

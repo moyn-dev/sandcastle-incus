@@ -1,0 +1,3 @@
+# expect: refused: [setup] run is gone: the box runs the repo's mise task setup
+[setup]
+run = "scripts/setup.sh"

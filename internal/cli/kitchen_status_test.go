@@ -1,0 +1,255 @@
+package cli
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func meRoute(kitchen *fakeKitchen) {
+	kitchen.handle("GET", "/cli/me", func(call fakeKitchenCall) (int, any) {
+		github := "needed"
+		if kitchen.grants[call.Token] {
+			github = "ready"
+		}
+		return 200, map[string]any{"login": "alice", "kitchen_admin": false, "github": github, "version": "1.2.3", "org": "moyn-dev"}
+	})
+}
+
+func TestKitchenStatusSignsInOnFirstUseAndSaysWhoYouAre(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	meRoute(kitchen)
+	run := newKitchenRun(t, kitchen)
+
+	stdout, stderr, err := run.sc("kitchen", "status")
+	if err != nil {
+		t.Fatalf("status: %v\n%s", err, stderr)
+	}
+	if len(kitchen.signIns) != 1 || kitchen.signIns[0] != "" || len(run.opened) != 1 {
+		t.Fatalf("sign-ins %q, opened %q; want one new sign-in through the browser", kitchen.signIns, run.opened)
+	}
+	for _, want := range []string{"Signed in as:     alice", "GitHub access:    ready", "Kitchen admin:    no", "Organization:     moyn-dev", "Kitchen version:  1.2.3", kitchen.server.URL} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestKitchenStatusJSONIsTheKitchensAnswer(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	meRoute(kitchen)
+	run := newKitchenRun(t, kitchen)
+	token := run.signedIn()
+	delete(kitchen.grants, token)
+
+	stdout, stderr, err := run.sc("kitchen", "status", "--json")
+	if err != nil {
+		t.Fatalf("status: %v\n%s", err, stderr)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("stdout is no JSON: %v\n%s", err, stdout)
+	}
+	want := map[string]any{"login": "alice", "kitchen_admin": false, "github": "needed", "version": "1.2.3", "org": "moyn-dev"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if len(kitchen.signIns) != 0 {
+		t.Fatalf("status renewed the grant (%q); it only reports that it is needed", kitchen.signIns)
+	}
+}
+
+func TestKitchenSignInSignsInWithoutAToken(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	meRoute(kitchen)
+	run := newKitchenRun(t, kitchen)
+
+	stdout, stderr, err := run.sc("kitchen", "sign-in", "--json")
+	if err != nil {
+		t.Fatalf("sign-in: %v\n%s", err, stderr)
+	}
+	if !reflect.DeepEqual(kitchen.signIns, []string{""}) {
+		t.Fatalf("sign-ins %q, want one new sign-in", kitchen.signIns)
+	}
+	if token := readKitchenToken(kitchenTokenPath(run.config), kitchen.server.URL); token != "kct_1" {
+		t.Fatalf("sc keeps %q, want the new token kct_1", token)
+	}
+	if !strings.Contains(stdout, `"github": "ready"`) {
+		t.Fatalf("stdout:\n%s", stdout)
+	}
+}
+
+func TestKitchenSignInRenewsAGrantThatIsGone(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	meRoute(kitchen)
+	run := newKitchenRun(t, kitchen)
+	token := run.signedIn()
+	delete(kitchen.grants, token)
+
+	stdout, stderr, err := run.sc("kitchen", "sign-in")
+	if err != nil {
+		t.Fatalf("sign-in: %v\n%s", err, stderr)
+	}
+	if !reflect.DeepEqual(kitchen.signIns, []string{token}) {
+		t.Fatalf("sign-ins %q, want the renewal of %s", kitchen.signIns, token)
+	}
+	if !kitchen.grants[token] || !strings.Contains(stdout, "GitHub access:    ready") {
+		t.Fatalf("the grant is not back:\n%s", stdout)
+	}
+}
+
+func TestKitchenSignInLeavesAGoodSignInAlone(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	meRoute(kitchen)
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	_, stderr, err := run.sc("kitchen", "sign-in")
+	if err != nil {
+		t.Fatalf("sign-in: %v\n%s", err, stderr)
+	}
+	if len(kitchen.signIns) != 0 || len(run.opened) != 0 {
+		t.Fatalf("sign-ins %q, opened %q; want none", kitchen.signIns, run.opened)
+	}
+	if !strings.Contains(stderr, "Already signed in to the Kitchen as alice.") {
+		t.Fatalf("stderr:\n%s", stderr)
+	}
+}
+
+func TestKitchenSignInReplacesATokenTheKitchenForgot(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	meRoute(kitchen)
+	run := newKitchenRun(t, kitchen)
+	token := run.signedIn()
+	delete(kitchen.tokens, token)
+
+	if _, stderr, err := run.sc("kitchen", "sign-in"); err != nil {
+		t.Fatalf("sign-in: %v\n%s", err, stderr)
+	}
+	if !reflect.DeepEqual(kitchen.signIns, []string{""}) {
+		t.Fatalf("sign-ins %q, want one new sign-in", kitchen.signIns)
+	}
+	if kept := readKitchenToken(kitchenTokenPath(run.config), kitchen.server.URL); kept == token || kept == "" {
+		t.Fatalf("sc keeps %q, want a new token", kept)
+	}
+}
+
+var gitHubAppAnswer = map[string]any{
+	"sign_in": "stored",
+	"org":     "moyn-dev",
+	"app": map[string]any{
+		"name": "Kitchen moyn-dev", "slug": "kitchen-moyn-dev", "app_id": 9001, "owner": "moyn-dev",
+		"html_url": "https://github.com/apps/kitchen-moyn-dev", "client_id": "Iv23-stored",
+		"created_at": "2026-12-01T00:00:00Z", "install_url": "https://github.com/apps/kitchen-moyn-dev/installations/new",
+	},
+	"installations": []any{map[string]any{
+		"account": "moyn-dev", "repository_selection": "selected", "repositories": []any{"moyn-dev/kitchen"},
+		"repositories_not_named": 2, "suspended": false, "missing_permissions": []any{"members: read"},
+	}},
+	"missing":      []any{"The App is not installed on moyn-dev/other, which has a Box."},
+	"github_error": nil,
+	"webhook_url":  "https://kitchen.example.dev/api/github/webhook",
+	"setup_url":    "https://kitchen.example.dev/setup/github-app?replace=true",
+}
+
+func TestKitchenGitHubAppShowsThePageAndTheSetupLink(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.handleNeedingGitHub("GET", "/cli/admin/github-app", func(fakeKitchenCall) (int, any) {
+		return 200, gitHubAppAnswer
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, stderr, err := run.sc("kitchen", "github-app")
+	if err != nil {
+		t.Fatalf("github-app: %v\n%s", err, stderr)
+	}
+	for _, want := range []string{
+		"GitHub App:     Kitchen moyn-dev (kitchen-moyn-dev, app ID 9001)",
+		"Sign-in:        the App's own client",
+		"moyn-dev: 3 selected repositories: moyn-dev/kitchen (2 you cannot read are not named)",
+		"not granted: members: read",
+		"  - The App is not installed on moyn-dev/other, which has a Box.",
+		"Put a new App in its place in the browser: https://kitchen.example.dev/setup/github-app?replace=true",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+
+	stdout, _, err = run.sc("kitchen", "github-app", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("stdout is no JSON: %v\n%s", err, stdout)
+	}
+	want, _ := json.Marshal(gitHubAppAnswer)
+	var wanted map[string]any
+	_ = json.Unmarshal(want, &wanted)
+	if !reflect.DeepEqual(got, wanted) {
+		t.Fatalf("--json is not the Kitchen's answer:\n%s", stdout)
+	}
+}
+
+func TestKitchenGitHubAppWithoutAnApp(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.handle("GET", "/cli/admin/github-app", func(fakeKitchenCall) (int, any) {
+		return 200, map[string]any{
+			"sign_in": "missing", "org": "moyn-dev", "app": nil, "installations": []any{},
+			"missing":      []any{"The Kitchen has no GitHub App, so nobody can sign in."},
+			"github_error": nil, "webhook_url": "https://k/api/github/webhook", "setup_url": "https://k/setup/github-app?replace=true",
+		}
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, stderr, err := run.sc("kitchen", "github-app")
+	if err != nil {
+		t.Fatalf("github-app: %v\n%s", err, stderr)
+	}
+	for _, want := range []string{"GitHub App:     none", "Sign-in:        none, so nobody can sign in", "Set up the GitHub App in the browser: https://k/setup/github-app?replace=true"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "Installations:") {
+		t.Errorf("no App, so no installations to list:\n%s", stdout)
+	}
+}
+
+func TestKitchenGitHubAppRenewsTheGrantOn428(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.handleNeedingGitHub("GET", "/cli/admin/github-app", func(fakeKitchenCall) (int, any) {
+		return 200, gitHubAppAnswer
+	})
+	run := newKitchenRun(t, kitchen)
+	token := run.signedIn()
+	delete(kitchen.grants, token)
+
+	if _, stderr, err := run.sc("kitchen", "github-app"); err != nil {
+		t.Fatalf("github-app: %v\n%s", err, stderr)
+	}
+	if !reflect.DeepEqual(kitchen.signIns, []string{token}) {
+		t.Fatalf("sign-ins %q, want the renewal of %s", kitchen.signIns, token)
+	}
+}
+
+func TestKitchenGitHubAppRefusesSomeoneWhoIsNoAdmin(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.handle("GET", "/cli/admin/github-app", func(fakeKitchenCall) (int, any) {
+		return 403, map[string]any{"error": "You see this, and you may not do that to it."}
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, _, err := run.sc("kitchen", "github-app")
+	if err == nil || !strings.Contains(err.Error(), "for Kitchen admins") {
+		t.Fatalf("err %v, want the refusal for non-admins", err)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout %q, want nothing", stdout)
+	}
+}

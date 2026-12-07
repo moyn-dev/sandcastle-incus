@@ -1,8 +1,8 @@
 name: Release
 
-# Cutting a `v*` tag builds the cross-platform CLI, attaches the archives +
-# checksums to a GitHub release, signs/notarizes the macOS binaries, and pushes
-# the Homebrew Cask to thieso2/homebrew-tap — all driven by .goreleaser.yaml.
+# Cutting a `v*` tag builds the cross-platform CLI and the Linux Kitchen
+# binaries, attaches the archives + checksums to a GitHub release,
+# signs/notarizes the macOS binaries, and pushes the Homebrew Cask to thieso2/homebrew-tap — all driven by .goreleaser.yaml.
 #
 # A manual `workflow_dispatch` (or any non-tag ref) instead does a snapshot
 # build and uploads the artifacts, so the pipeline can be exercised without
@@ -17,8 +17,76 @@ permissions:
   contents: write # GoReleaser creates the GitHub release and uploads assets
 
 jobs:
+  # The Kitchen is a Rust service (kitchen/), built outside GoReleaser: one
+  # static Linux binary per architecture, each on a native runner, with the page
+  # assets built in. GoReleaser attaches the archives and adds them to
+  # checksums.txt (`extra_files` in .goreleaser.yaml).
+  kitchen:
+    name: Kitchen (linux-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    # It runs npm ci and the build scripts of every crate, and only uploads an
+    # artifact, so it gets a read-only token and does not keep it on disk.
+    permissions:
+      contents: read
+    strategy:
+      # One architecture failing must not cancel the other's archive.
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          # scripts/kitchen-build.sh derives the version from `git describe`.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Rust (kitchen/rust-toolchain.toml)
+        run: scripts/kitchen-toolchain.sh ${{ matrix.target }}
+
+      # libsqlite3-sys, ring and mimalloc compile C; musl-tools is the C
+      # compiler for the musl target.
+      - name: Install the musl C toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: kitchen/package-lock.json
+
+      - name: Build the Kitchen
+        run: scripts/kitchen-build.sh
+        env:
+          KITCHEN_TARGET: ${{ matrix.target }}
+          KITCHEN_ARCHIVE: kitchen-linux-${{ matrix.arch }}
+
+      - name: The binary runs alone, without Node or a source tree
+        run: scripts/kitchen-smoke.sh bin/kitchen "${GITHUB_SHA}"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: kitchen-linux-${{ matrix.arch }}
+          path: kitchen/dist/kitchen-linux-${{ matrix.arch }}.tar.gz
+          retention-days: 7
+
+  # The CLI release never waits on the Kitchen build succeeding. GoReleaser
+  # runs after the Kitchen jobs finish, whatever their result, and publishes
+  # the CLI and the cask; an archive whose build failed is simply absent from
+  # the release (the `extra_files` globs match nothing). A failed Kitchen job
+  # still ends the workflow run red, so the failure is seen.
   goreleaser:
     name: GoReleaser
+    needs: kitchen
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -33,6 +101,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      # kitchen/dist/ is gitignored, so the archives do not make the tree dirty.
+      - name: Download the Kitchen archives
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kitchen-linux-*
+          path: kitchen/dist
+          merge-multiple: true
 
       # Tag push → full release: publish the GitHub release and push the Cask.
       # macOS signing/notarization runs here on Linux via GoReleaser's built-in
@@ -74,4 +151,5 @@ jobs:
           path: |
             dist/sandcastle-*.tar.gz
             dist/checksums.txt
+            kitchen/dist/kitchen-linux-*.tar.gz
           retention-days: 7

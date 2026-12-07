@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+# herdr-add <link> [--yes]
+# herdr-add install
+#
+# Adds the machine a herdr-add:// link names to Herdr, so a web page (the service's box list) can offer a box as a
+# Herdr machine. It shows what it will do and asks first, in a dialog when no terminal runs it; --yes skips the ask
+# for a script. Then `hc machine add`, unless Herdr has a machine of that name already, and the window shows the
+# machine's space: the one it has, else a new one.
+#
+#   herdr-add://sc/<sandcastle path of a machine>[?name=<name>]   reached with `sc connect <path>`; the name
+#                                                                 defaults to the machine's. Not --temp: the window
+#                                                                 hides those
+#   herdr-add://ssh/[<user>@]<host>[:<port>][?name=<name>]       reached with ssh; the name defaults to the host
+#
+# A link is data from a web page: anything outside these shapes is refused, nothing in it reaches a shell, and
+# nothing runs before the ask. The machine gets this hc when it has none or an older one (hc machine add --install).
+#
+# `install` copies this script to ~/.local/bin/herdr-add and makes it the handler for herdr-add:// links:
+#   Linux  ~/.local/share/applications/herdr-add.desktop, the default for the scheme through xdg-mime. The dialogs
+#          are zenity's.
+#   macOS  ~/Applications/Herdr Add.app, an AppleScript applet made here with osacompile, so nothing downloaded
+#          runs as an app and Gatekeeper has nothing to stop. Its Info.plist claims the scheme; it is signed ad hoc
+#          and registered with Launch Services. It runs this script with the link; what the script writes to
+#          stderr goes to ~/Library/Logs/herdr-add.log. The dialogs are osascript's.
+# A second run installs it again. Run it again after this script changes. Needs bash 3.2 or later, so a Mac's own.
+set -euo pipefail
+
+# Herdr puts hc in ~/.local/bin, Homebrew puts sc in its prefix; an app or a desktop launcher starts with neither on
+# PATH.
+PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH
+OS=$(uname -s)
+
+# alert <text>: an error the person sees, in the terminal or a dialog.
+alert() {
+  echo "herdr-add: $1" >&2
+  [[ -t 2 ]] && return
+  if [[ $OS == Darwin ]]; then
+    osascript -e 'on run a' -e 'activate' -e 'display alert "Herdr" message (item 1 of a) as critical' -e 'end run' \
+      "$1" >/dev/null 2>&1 || true
+  elif command -v zenity >/dev/null; then
+    zenity --error --title "Herdr" --text "$1" 2>/dev/null || true
+  elif command -v notify-send >/dev/null; then
+    notify-send "Herdr" "$1" || true
+  fi
+}
+
+die() {
+  alert "$1"
+  exit 1
+}
+
+# ask <text>: yes or no in a dialog; no when the person cancels, or nothing can ask.
+ask() {
+  if [[ $OS == Darwin ]]; then
+    osascript -e 'on run a' -e 'activate' \
+      -e 'display dialog (item 1 of a) with title "Herdr" buttons {"Cancel", "Add"} default button "Add" cancel button "Cancel"' \
+      -e 'end run' "$1" >/dev/null 2>&1
+  else
+    command -v zenity >/dev/null || die "zenity is missing, so this cannot ask before it goes on."
+    zenity --question --title "Herdr" --ok-label "Add" --text "$1" 2>/dev/null
+  fi
+}
+
+# parse <link>: prints three lines, the kind (sc or ssh), the target, the name. Decides only; runs nothing.
+parse() {
+  local link=$1 rest query kind target name=""
+  [[ $link =~ ^herdr-add://(sc|ssh)/([^?#]*)(\?([^#]*))?$ ]] || return 1
+  kind=${BASH_REMATCH[1]} rest=${BASH_REMATCH[2]} query=${BASH_REMATCH[4]}
+  if [[ -n $query ]]; then
+    [[ $query =~ ^name=([a-z0-9][a-z0-9.-]{0,62})$ ]] || return 1
+    name=${BASH_REMATCH[1]}
+  fi
+  case $kind in
+    sc)
+      [[ $rest =~ ^([a-z0-9][a-z0-9-]{0,62}/){1,4}([a-z0-9][a-z0-9-]{0,62})$ ]] || return 1
+      target=/$rest
+      name=${name:-${BASH_REMATCH[2]}}
+      ;;
+    ssh)
+      [[ $rest =~ ^([a-z_][a-z0-9_-]{0,31}@)?([A-Za-z0-9][A-Za-z0-9.-]{0,252})(:[0-9]{1,5})?$ ]] || return 1
+      target=$rest
+      name=${name:-${BASH_REMATCH[2]}}
+      ;;
+  esac
+  printf '%s\n%s\n%s\n' "$kind" "$target" "$name"
+}
+
+# lookup machine|space <name>, the JSON of `hc machine ls --json` or `herdr-app ls` on stdin: True when hc has a
+# machine of that name, or the id of the window's space on that machine, else nothing. macOS has no python3 of its
+# own, only a stub that offers to install one, so there it is JavaScript for Automation.
+lookup() {
+  local json
+  json=$(cat)
+  if [[ $OS == Darwin ]]; then
+    osascript -l JavaScript -e 'function run(a) {
+  var d = JSON.parse(a[0]);
+  if (a[1] == "machine") return d.machines.some(function (m) { return m.name == a[2]; }) ? "True" : "";
+  var s = d.spaces.filter(function (s) { return s.machine == a[2]; })[0];
+  return s ? s.id : "";
+}' "$json" "$1" "$2"
+  else
+    python3 -I -c '
+import json, sys
+d = json.loads(sys.argv[1])
+if sys.argv[2] == "machine":
+    print("True" if any(m["name"] == sys.argv[3] for m in d["machines"]) else "")
+else:
+    print(next((s["id"] for s in d["spaces"] if s.get("machine") == sys.argv[3]), ""))' "$json" "$1" "$2"
+  fi
+}
+
+install_linux() {
+  local bin=$HOME/.local/bin/herdr-add apps=$HOME/.local/share/applications
+  local desktop=$apps/herdr-add.desktop
+  echo "Plan:"
+  echo "  1. copy $0 to $bin"
+  echo "  2. write $desktop: herdr-add:// links open $bin"
+  echo "  3. xdg-mime default herdr-add.desktop x-scheme-handler/herdr-add"
+  command -v xdg-mime >/dev/null || die "xdg-mime is missing: install xdg-utils."
+  command -v zenity >/dev/null || echo "Note: zenity is missing; a link cannot ask until it is installed."
+  mkdir -p "$HOME/.local/bin" "$apps"
+  install -m 0755 "$0" "$bin"
+  cat > "$desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Herdr: add machine
+Comment=Adds the machine a herdr-add:// link names to Herdr
+Exec=$bin %u
+Icon=herdr-app
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/herdr-add;
+EOF
+  xdg-mime default herdr-add.desktop x-scheme-handler/herdr-add
+  if command -v update-desktop-database >/dev/null; then
+    update-desktop-database "$apps"
+  fi
+  echo "Done: herdr-add:// links open $bin."
+}
+
+install_mac() {
+  local bin=$HOME/.local/bin/herdr-add app="$HOME/Applications/Herdr Add.app" log=$HOME/Library/Logs/herdr-add.log
+  local plist lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  plist=$app/Contents/Info.plist
+  echo "Plan:"
+  echo "  1. copy $0 to $bin"
+  echo "  2. make $app with osacompile: it runs $bin with the link, its stderr to $log"
+  echo "  3. its Info.plist claims herdr-add://, then codesign it ad hoc and register it with Launch Services"
+  mkdir -p "$HOME/.local/bin" "$HOME/Applications" "$HOME/Library/Logs"
+  install -m 0755 "$0" "$bin"
+  # Only an app this made before is replaced.
+  if [[ -e $app ]]; then
+    [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null) == dev.moyn.herdr-add ]] ||
+      die "$app is there and is not one this made: move it away first."
+    rm -rf "$app"
+  fi
+  osacompile -o "$app" \
+    -e 'on open location theURL' \
+    -e 'try' \
+    -e "do shell script quoted form of \"$bin\" & \" \" & quoted form of theURL & \" 2>>\" & quoted form of \"$log\"" \
+    -e 'end try' \
+    -e 'end open location'
+  # An applet from osacompile has no bundle identifier; the check above finds this one.
+  /usr/libexec/PlistBuddy -c 'Delete :CFBundleIdentifier' "$plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy \
+    -c 'Add :CFBundleIdentifier string dev.moyn.herdr-add' \
+    -c 'Add :CFBundleURLTypes array' \
+    -c 'Add :CFBundleURLTypes:0 dict' \
+    -c 'Add :CFBundleURLTypes:0:CFBundleURLName string dev.moyn.herdr-add' \
+    -c 'Add :CFBundleURLTypes:0:CFBundleURLSchemes array' \
+    -c 'Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string herdr-add' \
+    -c 'Add :LSUIElement bool true' \
+    "$plist"
+  # The plist changed under osacompile's signature; an applet whose seal is broken does not start.
+  codesign --force --sign - "$app"
+  "$lsregister" -f "$app"
+  echo "Done: herdr-add:// links open $app."
+}
+
+add() {
+  local link=$1 yes=$2 kind target name plan known space try answer out
+  local -a cmd
+  { read -r kind; read -r target; read -r name; } < <(parse "$link") ||
+    die "Not a link this handler takes: ${link:0:200}"
+  command -v hc >/dev/null || die "hc is missing: Herdr is not installed here."
+  if [[ $kind == sc ]]; then
+    command -v sc >/dev/null || die "sc is missing: a Sandcastle machine needs sc and a login on its install."
+    cmd=(hc machine add --via "sc connect $target --" --name "$name" --install)
+  else
+    cmd=(hc machine add "$target" --name "$name" --install)
+  fi
+  known=$(hc machine ls --json | lookup machine "$name") || die "hc machine ls failed."
+  if [[ $known == True ]]; then
+    plan="Herdr has a machine named $name already: show its space."
+  else
+    plan="Add $target to Herdr as $name, copying hc there when it has none or an older one, and show its space."
+  fi
+  if [[ $yes != yes ]]; then
+    if [[ -t 0 ]]; then
+      echo "$plan"
+      [[ $known == True ]] || echo "  ${cmd[*]}"
+      read -r -p "Go on? [y/N] " answer
+      [[ $answer == [yY]* ]] || exit 1
+    else
+      ask "$plan" || exit 1
+    fi
+  fi
+  if [[ $known != True ]]; then
+    # tail, not ${out: -1500}: that expansion is empty when the output is shorter than 1500 characters.
+    out=$("${cmd[@]}" 2>&1) || die "hc machine add $target failed:
+$(printf '%s' "$out" | tail -c 1500)"
+  fi
+  # The window shows the machine's space: the one it has, else a new one. A machine just added reaches the window a
+  # moment later, so a new space is tried for up to 15 seconds.
+  if command -v herdr-app >/dev/null; then
+    space=$(herdr-app ls 2>/dev/null | lookup space "$name") || space=""
+    if [[ -n $space ]]; then
+      herdr-app "do" space.select --id "$space" >/dev/null 2>&1 ||
+        die "$name is in Herdr, but its space did not come up: pick it in the window."
+    else
+      for try in 1 2 3 4 5 6; do
+        herdr-app "do" space.new --name "$name" --machine "$name" >/dev/null 2>&1 && break
+        ((try < 6)) || die "$name is added, but Herdr did not open a space on it: open one in the window."
+        sleep "$try"
+      done
+    fi
+  fi
+  if [[ -t 1 ]]; then echo "$name is in Herdr."; fi
+}
+
+case ${1:-} in
+  install)
+    case $OS in
+      Linux) install_linux ;;
+      Darwin) install_mac ;;
+      *) die "install knows Linux and macOS, not $OS." ;;
+    esac
+    ;;
+  herdr-add://*) add "$1" "$([[ ${2:-} == --yes ]] && echo yes || echo no)" ;;
+  *) die "usage: herdr-add <herdr-add:// link> [--yes] | herdr-add install" ;;
+esac

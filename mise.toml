@@ -47,6 +47,36 @@ run = "scripts/kitchen-setup.sh"
 description = "Copy the tracked agent skill (docs/agents/skills/sandcastle) into the embedded copy the binary ships (internal/agentskill/sandcastle)"
 run = "make skill-sync"
 
+[tasks."kitchen:build"]
+description = "Build the Kitchen release binary with the page assets built in (bin/kitchen); needs cargo and Node"
+run = "scripts/kitchen-build.sh"
+
+[tasks."kitchen:test"]
+description = "Run the Kitchen's tests (cargo test in kitchen/)"
+run = "make kitchen-test"
+
+[tasks."kitchen:check"]
+description = "Check the Kitchen's formatting, lints and frontend types (what CI runs beside the tests)"
+dir = "kitchen"
+run = [
+  "cargo fmt --check",
+  "cargo clippy --locked --all-targets -- -D warnings",
+  "npm run types:check",
+  "npm run check",
+]
+
+[tasks."kitchen:dev"]
+description = "Run the Kitchen for development with reload: server, queue worker and Vite on http://127.0.0.1:8000"
+run = "scripts/kitchen-dev.sh"
+
+[tasks."kitchen:e2e"]
+description = "Run the Kitchen's end-to-end test in a throwaway VM on this computer's Incus: install, Shared Tenant, Box image, deploy, launches against a mock GitHub (scripts/kitchen-e2e/README.md). Steps to run pass through after `--`"
+run = """
+set -euo pipefail
+scripts/kitchen-e2e.sh up
+scripts/kitchen-e2e.sh run "$@"
+"""
+
 [tasks."build:linux-amd64"]
 description = "Cross-compile the fat sandcastle binary for Linux amd64 (x86-64)"
 env = { GOOS = "linux", GOARCH = "amd64", CGO_ENABLED = "0", BIN_DIR = "bin/linux-amd64" }
@@ -173,6 +203,37 @@ set -euo pipefail
 make build
 SC=./bin/sandcastle bash scripts/build-image-in-project.sh "$@"
 """
+
+[tasks."image:box:build-in-project"]
+description = "Build the Kitchen's Box image from images/box in a machine in a Sandcastle project and save it there as kitchen-box-<UTC time> with `sc image save`. Launches keep theirs until image:box:promote"
+# Like image:dev:build-in-project, this drives the user CLI. The project is
+# --project, else SANDCASTLE_BOX_PROJECT, else the one `sc` is on; build in
+# the Launch Project. Flags pass through after `--` (--from, --keep, --dry-run).
+run = """
+set -euo pipefail
+make build
+SC=./bin/sandcastle bash scripts/box-image.sh build "$@"
+"""
+
+[tasks."image:box:promote"]
+description = "Point kitchen-box-latest, the image Launches start from, at a Box image build: the one given after --, else the newest"
+run = """
+set -euo pipefail
+make build
+SC=./bin/sandcastle bash scripts/box-image.sh promote "$@"
+"""
+
+[tasks."image:box:update"]
+description = "Move the Box's tool pins in images/box/mise.toml to their latest releases, and images/box/mise.lock with them. Commit the diff, then image:box:build-in-project"
+run = "bash scripts/box-image.sh update"
+
+[tasks."test:box"]
+description = "Lint the Box's scripts and their tests with shellcheck, then run the tests (images/boxtest)"
+run = [
+  "mise x shellcheck@0.11 -- shellcheck -x -s bash images/box/box.sh images/box/github-token.sh images/box/bin/gh scripts/box-image.sh images/boxtest/tools.sh images/boxtest/image.sh",
+  "bash images/boxtest/tools.sh",
+  "bash images/boxtest/image.sh",
+]
 
 [tasks."image:tenant:sync"]
 description = "Sync published Sandcastle image aliases into image-enabled tenant projects"

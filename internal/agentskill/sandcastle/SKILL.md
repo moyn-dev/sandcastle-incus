@@ -28,7 +28,14 @@ list`) prints the Sandcastle Path of what it lists first (the project, the
 tenant, `/`, the remote), then names only; `-l` gives the table. Parse
 `--json`, not the text.
 
-`sc info --json` and `sc ls --json` give the same facts parseably. Read the
+`sc info --json` and `sc ls --json` give the same facts parseably. Every
+machine in `sc ls --json` carries `state` (`running`/`stopped`) and
+`privateIP` by name, in both shapes: `machines[]` from the project listing
+(`sc ls --json`, `sc ls --json 'proj:*'`), where `privateIP` is `""` without
+an address, and `listings[].entries[]` from a path listing (`sc ls --json .`),
+where it is absent and `fields` holds the columns. Both shapes carry
+`publicHostnames` for a machine with public names. Read the names, not
+`fields[2]`/`fields[3]`. Read the
 result rather than assuming: an install's project prefix, DNS suffix, and remote
 name are all operator-chosen and differ per deployment.
 
@@ -124,10 +131,13 @@ sc create dev               # create a container in the active project
 sc create dev --vm          # …a VM instead
 sc create web --image mybase --home-share
 sc create build --scratch-size 300GiB      # every machine gets its own /scratch (/tmp, /var/tmp, caches; not backed up); --no-scratch opts out
+sc create box --nesting --kvm --vsock       # container that runs containers/VMs inside: security.nesting, /dev/kvm, optional vsock devices; set at creation, no restart
+                                            # --kvm needs /dev/kvm on the host; without it the create fails and removes what it made
 sc create zp:web --hostname web12.tc42.uk   # …with an explicit public hostname (repeatable; --fqdn alias)
 sc hostname add zp:web api.tc42.uk          # claim another public name later; list / remove likewise
 sc c dev                    # interactive shell as the login user
 sc c dev -- uptime          # run one command, non-interactive
+sc c -q dev -- uptime       # …with sc's own "created/started/waiting" lines on stderr: stdout is only the command's
 sc c backend:api -- uptime  # …in another project
 sc start dev / sc stop dev / sc restart dev      # aliases: up / down / reboot
 sc delete dev --yes                              # alias: del / rm
@@ -196,6 +206,22 @@ is the deliberate "create it" form. Confirm the name with `sc ls` first, or
 reach for a lifecycle verb, which refuses an unknown name. `sc fix` still
 creates silently.
 
+**`sc connect <target>` launches a Kitchen Box first.** An argument that is a
+URL, holds a `/` or `#`, or is a bare number is a Launch Target, never a
+machine: `sc c acme/web#12`, `sc c https://github.com/acme/web/issues/12`, or
+`sc c 12` inside a clone. sc asks the install's Kitchen for the Box, launches
+it when it is missing (progress on stderr), then connects. The first run, and
+each launch of a new Box, prints an approval link and code and waits for the
+person to approve in the browser; you cannot approve it yourself, so tell the
+person. A non-member of the Kitchen's Shared Tenant gets a message pointing
+at the web. While a launch is followed, a Kitchen that fails a request (no
+answer, or a `5xx`) does not end the command: sc prints `The Kitchen failed a
+request (…). Asking again for up to 2m0s.` and keeps asking; only after about
+2 minutes of failures in a row does it exit 1 with `the Kitchen kept failing`,
+and then the launch may still be running, so run the same command again to
+follow it. `sc kitchen sign-out` revokes the Kitchen token. Machine names
+(start with a letter, no `/` or `#`) behave exactly as before.
+
 **Destructive commands need `--yes` without a TTY.** `sc delete`, `sc project
 delete`, `sc route delete` (deprecated), `sc ssh-key purge` prompt interactively; with no
 terminal the missing confirmation is an error, not a default-no. Pass `--yes`
@@ -263,6 +289,9 @@ carry the semantics and gotchas `--help` does not.
 - **`reference/admin.md`** — the `sc-adm` operator plane: installing a
   sandcastle, provisioning tenants and users, image aliases, appliances, and
   fleet updates.
+- **`reference/kitchen.md`** — the Kitchen's Boxes from the shell: `sc box`
+  (list, launch, stop, delete, pair, sessions, archives) and `sc kitchen`
+  (status, jobs, Repository secrets, Cleanup). Says which commands are built.
 - **`reference/internals.md`** — naming rules, Incus project and bridge layout,
   files on disk, environment variables, and JSON output shapes.
 - **`reference/troubleshooting.md`** — symptom → diagnosis → fix for connect,

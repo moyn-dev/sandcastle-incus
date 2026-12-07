@@ -65,6 +65,17 @@ That builds the CLI for `linux`/`darwin` × `amd64`/`arm64`, publishes a GitHub 
 - macOS signing/notarization is **conditional** on the `MACOS_*` repo secrets; absent them, builds ship **unsigned** (the cask self-heals quarantine on install). The tap push needs the `HOMEBREW_TAP_TOKEN` secret (a cross-repo PAT).
 - Homebrew Casks are macOS-only; Linux users take the release tarballs.
 
+## The Kitchen (`kitchen/`)
+
+The Kitchen is a separate Rust service on `laravel-rust`, with Inertia and React pages. It is not part of the Go build: `make build`, `make test` and `go test ./...` do not touch it. **Work under `kitchen/` follows `kitchen/AGENTS.md`**, the framework's conventions and the skills in `kitchen/.agents/skills/`, not the Go conventions of this file. Vocabulary is in `kitchen/CONTEXT.md`, the architecture in `kitchen/docs/adr/`.
+
+- Test: `mise run kitchen:test` (`make kitchen-test`, `cargo test` in `kitchen/`)
+- Lint: `mise run kitchen:check` (rustfmt, clippy, frontend types and lint)
+- Build: `mise run kitchen:build` (`make kitchen-build`) builds the page assets and `bin/kitchen`, one binary with the assets built in. `scripts/kitchen-smoke.sh bin/kitchen` proves it runs without Node or a source tree
+- Develop: `mise run kitchen:dev` (server, queue worker and Vite with reload)
+- Needs cargo (Rust 1.99 or later) and Node. The framework version is pinned exactly in `kitchen/Cargo.toml`
+- Release: the tag-driven release also attaches `kitchen-linux-{amd64,arm64}.tar.gz` (static binaries) and lists them in `checksums.txt`. The Homebrew cask does not include them
+
 ## Architecture
 
 **One fat binary** built from `cmd/sandcastle`, busybox-style — the invocation name selects the role (`cmd/sandcastle/main.go` dispatches on `argv[0]`):

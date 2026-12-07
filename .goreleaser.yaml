@@ -17,6 +17,12 @@ project_name: sandcastle
 release:
   # A re-run of the same tag overwrites its artifacts instead of erroring.
   replace_existing_artifacts: true
+  # The Kitchen (kitchen/, Rust) is built by the release workflow's `kitchen`
+  # job, not by GoReleaser: kitchen-linux-{amd64,arm64}.tar.gz, each holding the
+  # one static `kitchen` binary. They are attached here and listed in
+  # checksums.txt below. They are not part of the Homebrew cask.
+  extra_files:
+    - glob: ./kitchen/dist/kitchen-linux-*.tar.gz
 
 builds:
   - id: sandcastle
@@ -44,6 +50,8 @@ archives:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  extra_files:
+    - glob: ./kitchen/dist/kitchen-linux-*.tar.gz
 
 # macOS signing + notarization. Enabled only when the signing secrets are
 # present (provisioned by #100); when they are absent — e.g. the Apple

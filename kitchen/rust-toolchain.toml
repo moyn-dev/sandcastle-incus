@@ -1,0 +1,6 @@
+# The Kitchen builds with this exact Rust in CI and the release, so a new stable release cannot turn
+# unrelated work red. Raise it on purpose, together with `rust-version` in Cargo.toml if needed.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

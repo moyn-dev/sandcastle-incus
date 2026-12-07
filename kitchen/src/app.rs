@@ -1,0 +1,60 @@
+use laravel::foundation::ApplicationBuilder;
+use laravel::http::middleware::TrimStrings;
+use laravel::{Application, inertia, model};
+
+use crate::actions::github::GitHubTokenNeeded;
+use crate::config::github::GitHub;
+use crate::http::cli_json;
+use crate::http::handlers::github_sign_in;
+use crate::http::middleware::HandleInertiaRequests;
+use crate::models::User;
+use crate::routes;
+
+laravel::db::migrations!(fn migrations = "database/migrations");
+
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_config(|config, env| {
+            if env.get::<String>("APP_NAME").is_none() {
+                config.app.name = "Kitchen".to_owned();
+            }
+        })
+        .with_migrations(migrations())
+        .with_schema(laravel::db::schema!("database/schema"))
+        .with_auth(|auth, _| {
+            auth.session::<model::Users<User>>();
+        })
+        .with_routing(|routing, config| {
+            routing
+                .web(routes::web::routes)
+                .api(routes::api::routes)
+                .routes(routes::probes::routes)
+                .health("/up");
+
+            if config.section::<GitHub>().simulate_token.is_some() {
+                routing.web(routes::web::simulated_github);
+            }
+        })
+        .with_middleware(|middleware, _| {
+            // The deployed Kitchen listens on loopback behind the tunnel connector, which says
+            // in `X-Forwarded-*` who called and that the call was HTTPS.
+            middleware.trust_proxies(["127.0.0.0/8", "::1/128"]);
+            middleware.web(|web| {
+                web.append(inertia::middleware(HandleInertiaRequests));
+            });
+            // A repository secret's value is kept as it was typed.
+            middleware.replace(TrimStrings::except(["value"]));
+        })
+        .with_errors(|errors, _| {
+            errors.render(|_: &GitHubTokenNeeded, request, _| {
+                cli_json::needs_github(request).or_else(|| github_sign_in::reauthorize(request))
+            });
+            errors.respond(cli_json::shaped);
+            // A repository secret's value never goes back to the browser, not even as old input.
+            errors.dont_flash(["value"]);
+        })
+}
+
+pub fn create() -> Application {
+    configure().create()
+}
