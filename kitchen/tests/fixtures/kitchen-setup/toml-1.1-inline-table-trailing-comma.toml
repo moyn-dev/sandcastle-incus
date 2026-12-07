@@ -1,0 +1,4 @@
+# expect: not TOML 1.0, line 4
+# TOML 1.1 allows a comma after the last pair of an inline table.
+[secrets]
+C_TOKEN = { description = "what it is for", required = true, }

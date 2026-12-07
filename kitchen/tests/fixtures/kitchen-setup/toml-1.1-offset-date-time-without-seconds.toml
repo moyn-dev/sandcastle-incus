@@ -1,0 +1,4 @@
+# expect: not TOML 1.0, line 4
+[secrets.C_TOKEN]
+required = true
+description = 1979-05-27 07:32-07:00

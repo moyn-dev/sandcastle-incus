@@ -7,6 +7,7 @@ mod run;
 mod secrets;
 mod start;
 mod target;
+mod toml_1_0;
 
 pub use self::box_files::archive as box_files_archive;
 pub use self::kitchen_setup::{Features, HostAccess, InvalidKitchenSetup, KitchenSetup, Need, SecretAsk, SecretName};

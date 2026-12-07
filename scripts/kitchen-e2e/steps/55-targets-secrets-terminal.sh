@@ -90,6 +90,27 @@ secrets_required() {
   hasnt "$out" e2e-reader-kitchen-7 "Boxes"
 }
 
+# A Launch takes read access only; the repository's secret values take write access (#296).
+secrets_reader() {
+  local value
+  value="sk-e2e-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  as admin admin >/dev/null
+  rc_of browser "post jar-admin $secrets_path -d name=API_KEY --data-urlencode value=$value"
+  matches "$out" "^30[23] $K$secrets_path\$" "setting a value"
+  as reader read >/dev/null
+  rc_of browser "post jar-reader /$GITHUB_ORG/kitchen/issues/7"
+  local job
+  job="$(job_path "$out")"
+  [ -n "$job" ] || fail "the launch did not redirect to a job page"
+  rc_of browser "job_end jar-reader $job >job-reader.json; jq -r '(.props.phases[] | select(.name == \"secrets\") | .outcome), .props.notes[], .props.phases[].lines[]' job-reader.json; echo; grep -c $value job-reader.json || true"
+  same "$(sed -n 1p <<<"$out")" "done" "phase 3"
+  has "$out" "secret API_KEY: not handed to the Box. That takes write access to $GITHUB_ORG/kitchen, which the launcher does not have." "the job's log"
+  hasnt "$out" "secret API_KEY: set" "the job's log"
+  same "$(last_line "$out")" 0 "the value on the job page"
+  rc_of box e2e-reader-kitchen-7 'grep -c "^API_KEY=" ~/.kitchen-setup/env; test -s ~/.kitchen-setup/env && echo env'
+  same "$out" $'0\nenv' "the Box's env: its other settings, no API_KEY"
+}
+
 secrets_set() {
   local value
   value="sk-e2e-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -98,7 +119,7 @@ secrets_set() {
   matches "$out" "^30[23] $K$secrets_path\$" "setting a value"
   rc_of browser "page jar-admin $secrets_path | tee secrets.json | jq -r '.props.asked[] | select(.name == \"API_KEY\") | .value.set_by'; grep -c $value secrets.json || true"
   same "$out" $'e2e-admin\n0' "who set it, and the value on the page"
-  as reader read >/dev/null
+  as reader write >/dev/null
   rc_of browser "post jar-reader /$GITHUB_ORG/kitchen/issues/7"
   local job
   job="$(job_path "$out")"
@@ -132,6 +153,7 @@ secrets_reserved() {
   done <<'EOF'
 [secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n|GH_TOKEN is the Kitchen's own
 [setup]\nrun = "x"\n|[setup] run is gone
+[secrets]\nAPI_KEY = {\n  description = "x",\n  required = false,\n}\n|TOML 1.0 is required: line 2 has a line break inside an inline table
 EOF
   rc_of boxes
   hasnt "$out" e2e-admin-kitchen-7 "Boxes"
@@ -313,8 +335,9 @@ step targets-c "redirects, pasted links, the organization rule" targets_redirect
 step targets-f "a pull request and a repository launch a Box each (simulated: to phase 4)" targets_launch
 step secrets-1 "the secrets page; admins only" secrets_page
 step secrets-3 "a required secret without a value stops the launch before Sandcastle" secrets_required
-step secrets-4 "a value reaches the Box, and no page, log or journal" secrets_set
-step secrets-6 "reserved names and [setup] run are refused" secrets_reserved
+step secrets-5 "a launcher with read access gets a Box without the repository's secrets" secrets_reader
+step secrets-4 "a value reaches a writer's Box, and no page, log or journal" secrets_set
+step secrets-6 "reserved names, [setup] run and TOML 1.1 are refused" secrets_reserved
 step secrets-7 "removing a value" secrets_remove
 step terminal-a "the terminal page; 404 for a stranger, sign-in for nobody" terminal_page
 step terminal-b "a shell on the Box over the WebSocket, with resize" terminal_shell

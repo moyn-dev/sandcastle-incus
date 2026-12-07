@@ -194,3 +194,118 @@ async fn another_persons_archive_needs_github_and_ones_own_does_not(app: Applica
 
     Ok(())
 }
+
+/// #296: the archive's session page and `sc box archive session` remove the values the Kitchen
+/// holds for the repository, whatever their shape. The download is the Box's files as they were.
+#[laravel::test(app = simulated_app)]
+async fn a_value_the_kitchen_holds_is_not_shown_whatever_its_shape(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let browser = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let lena = cli_token_approved_by(&app, &browser).await;
+    let (archive, size) = archive_of_lena(&disk).await?;
+    let [_, session, download] = paths(&archive);
+    app::actions::repository_secrets::set(
+        &"moyn-dev/kitchen".parse()?,
+        &app::actions::launch::SecretName::parse("PHRASE")?,
+        "the archive",
+        &user("lena").await?,
+    )
+    .await?;
+
+    get(&app, &lena, &session)
+        .await
+        .assert_ok()
+        .assert_dont_see("the archive")
+        .assert_json_path("entries.0.text", "Fix [secret]");
+
+    // What the Box was given is known as long as the Kitchen keeps it, also after an admin
+    // removed the value.
+    app::actions::repository_secrets::remove(&"moyn-dev/kitchen".parse()?, "PHRASE").await?;
+    get(&app, &lena, &session)
+        .await
+        .assert_ok()
+        .assert_json_path("entries.0.text", "Fix the archive");
+    app::actions::given_secrets::remember(&archive.machine, archive.launched_at, &["the archive".to_owned()]).await?;
+    app::actions::given_secrets::keep_for(&archive.machine, archive.launched_at, archive.id).await?;
+    app.get(format!("/archives/{}/sessions/{SESSION}", archive.id))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .assert_dont_see("the archive")
+        .assert_inertia()
+        .equals("entries.0.text", "Fix [secret]");
+    get(&app, &lena, &download)
+        .await
+        .assert_ok()
+        .assert_header("content-length", size.to_string().as_str());
+
+    Ok(())
+}
+
+/// A project directory is named for the directory the agent worked in. When that name is a value
+/// the Kitchen holds, the archive's list of sessions and its session page show `[secret]` for it,
+/// as a running Box's list does.
+#[laravel::test(app = simulated_app)]
+async fn a_session_path_named_for_a_value_the_kitchen_holds_is_shown_without_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let browser = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let lena = cli_token_approved_by(&app, &browser).await;
+    let (archive, _) = archive_of_lena(&disk).await?;
+    let [shown, session, _] = paths(&archive);
+    app::actions::repository_secrets::set(
+        &"moyn-dev/kitchen".parse()?,
+        &app::actions::launch::SecretName::parse("PROJECT_DIR")?,
+        "-home-lena-kitchen",
+        &user("lena").await?,
+    )
+    .await?;
+
+    get(&app, &lena, &shown)
+        .await
+        .assert_ok()
+        .assert_dont_see("-home-lena-kitchen")
+        .assert_json_path("sessions.0.path", format!("[secret]/{SESSION}.jsonl"))
+        .assert_json_path("sessions.1.path", format!("[secret]/{SESSION}/subagents/agent-1.jsonl"));
+    get(&app, &lena, &session)
+        .await
+        .assert_ok()
+        .assert_dont_see("-home-lena-kitchen")
+        .assert_json_path("session.path", format!("[secret]/{SESSION}.jsonl"));
+    app.get(format!("/archives/{}", archive.id))
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .assert_dont_see("-home-lena-kitchen");
+
+    Ok(())
+}
+
+/// After an `APP_KEY` change without `APP_PREVIOUS_KEYS` the stored values cannot be read. The
+/// session is then not shown at all, and `sc` gets a sentence to print.
+#[laravel::test(app = simulated_app)]
+async fn a_value_that_cannot_be_decrypted_fails_the_session_with_a_sentence(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let browser = sign_in(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let lena = cli_token_approved_by(&app, &browser).await;
+    let (archive, _) = archive_of_lena(&disk).await?;
+    let [_, session, _] = paths(&archive);
+    app::actions::repository_secrets::set(
+        &"moyn-dev/kitchen".parse()?,
+        &app::actions::launch::SecretName::parse("PHRASE")?,
+        "the archive",
+        &user("lena").await?,
+    )
+    .await?;
+    laravel::db::query!("UPDATE repository_secrets SET value = 'written-with-another-key'")
+        .statement()
+        .await?;
+
+    let answer = get(&app, &lena, &session).await;
+    answer.assert_status(500).assert_dont_see("Fix the archive");
+    assert_eq!(answer.json(), json!({ "error": app::http::cli_json::UNDECRYPTABLE }));
+    assert!(app::http::cli_json::UNDECRYPTABLE.contains("APP_PREVIOUS_KEYS"));
+
+    Ok(())
+}

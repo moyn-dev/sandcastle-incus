@@ -109,9 +109,11 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
   read the repository cannot. So a person with write access can act on GitHub
   as a launcher whose rights are higher than their own. Repository admins set
   the secret values, and they are not private to admins: everyone with write
-  access reads them from any Box, and a person with read access still gets
-  them on a Box they launch themselves, because a Launch asks for read access
-  only. A terminal that is open ends within a minute after its person loses
+  access reads them from any Box. A person with read access does not get them,
+  also not on a Box they launch themselves: a Launch asks for read access
+  only, and since 2026-12-07 it hands the repository's secret values over only
+  when GitHub says, at launch time, that the launcher can write (#296). Their
+  Box works without them. A terminal that is open ends within a minute after its person loses
   write access, and within six minutes after they leave the organization: the
   Kitchen asks again every 60 seconds (#324). While GitHub cannot be asked, the
   terminal stays open for at most five minutes after the last yes. A T3 client

@@ -17,7 +17,7 @@ const BOX: &str = "lena-kitchen-7";
 fn record() -> String {
     format!(
         "{}\n",
-        json!({ "type": "user", "timestamp": "2026-12-04T10:00:00.000Z", "message": { "content": "hello" } })
+        json!({ "type": "user", "timestamp": "2026-12-04T10:00:00.000Z", "message": { "content": "hello from the Box" } })
     )
 }
 
@@ -202,7 +202,7 @@ async fn a_session_is_read_from_its_end_or_from_the_offset_sc_names(app: Applica
     assert_eq!(end["chunk"]["from"], 0);
     assert_eq!(end["chunk"]["to"], size);
     assert_eq!(end["chunk"]["entries"][0]["kind"], "prompt");
-    assert_eq!(end["chunk"]["entries"][0]["text"], "hello");
+    assert_eq!(end["chunk"]["entries"][0]["text"], "hello from the Box");
     processes.assert_ran_where(|process| process.command().contains("from=-1"));
 
     let next = get(&app, &lena, &session_path(Some(42))).await.assert_ok().json();
@@ -258,6 +258,30 @@ async fn a_box_that_does_not_answer_is_said(app: Application) -> laravel::Result
     let read = get(&app, &lena, &session_path(None)).await.assert_ok().json();
     assert_eq!(read["error"], "The Box did not answer.");
     assert_eq!(read["chunk"], Value::Null);
+
+    Ok(())
+}
+
+/// #296: `sc box session show` gets what the page gets, so a value the Kitchen holds for the Box's
+/// repository is not in it, whatever its shape.
+#[laravel::test(app = simulated_app)]
+async fn a_value_the_kitchen_holds_is_not_shown_whatever_its_shape(app: Application) -> laravel::Result<()> {
+    let (_machines, project) = the_box(true);
+    let _processes = project.prevent_stray_processes();
+    let lena = lenas_box(&app).await?;
+    app::actions::repository_secrets::set(
+        &"moyn-dev/kitchen".parse()?,
+        &app::actions::launch::SecretName::parse("GREETING")?,
+        "from the Box",
+        &user("lena").await?,
+    )
+    .await?;
+
+    get(&app, &lena, &session_path(None))
+        .await
+        .assert_ok()
+        .assert_dont_see("from the Box")
+        .assert_json_path("chunk.entries.0.text", "hello [secret]");
 
     Ok(())
 }
