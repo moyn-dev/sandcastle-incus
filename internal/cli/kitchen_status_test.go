@@ -80,6 +80,28 @@ func TestKitchenSignInSignsInWithoutAToken(t *testing.T) {
 	}
 }
 
+func TestKitchenSignInSaysWhenGitHubsRateLimitEnds(t *testing.T) {
+	const sentence = "GitHub's rate limit for your account is used up, so try again after 14:23 UTC, in 23 minutes."
+	for _, args := range [][]string{{"kitchen", "sign-in"}, {"kitchen", "sign-in", "--json"}} {
+		kitchen := newFakeKitchen(t)
+		kitchen.rateLimited = sentence
+		meRoute(kitchen)
+		run := newKitchenRun(t, kitchen)
+
+		stdout, _, err := run.sc(args...)
+
+		if err == nil || err.Error() != sentence {
+			t.Errorf("%v: sc ends with %v, want the Kitchen's sentence and nothing around it", args, err)
+		}
+		if stdout != "" {
+			t.Errorf("%v: stdout has %q, want nothing: the sentence is an error", args, stdout)
+		}
+		if token := readKitchenToken(kitchenTokenPath(run.config), kitchen.server.URL); token != "" {
+			t.Errorf("%v: sc keeps the token %q of a sign-in that was not approved", args, token)
+		}
+	}
+}
+
 func TestKitchenSignInRenewsAGrantThatIsGone(t *testing.T) {
 	kitchen := newFakeKitchen(t)
 	meRoute(kitchen)

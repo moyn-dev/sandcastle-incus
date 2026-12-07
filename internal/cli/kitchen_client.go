@@ -439,6 +439,12 @@ func (c kitchenClient) signIn(ctx context.Context, renew string) (string, error)
 		if status == http.StatusGone || status == http.StatusNotFound {
 			return "", errors.New("the Kitchen sign-in expired before it was approved; run the command again")
 		}
+		// The approval ran into GitHub's rate limit and the sign-in is over.
+		// The Kitchen's sentence says when to try again, so it stands alone.
+		var refusal *kitchenError
+		if status == http.StatusFailedDependency && errors.As(err, &refusal) {
+			return "", errors.New(refusal.message)
+		}
 		if err != nil {
 			return "", err
 		}

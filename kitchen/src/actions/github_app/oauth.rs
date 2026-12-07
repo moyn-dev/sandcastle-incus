@@ -1,6 +1,7 @@
-//! GitHub's web flow with the stored App's client. The framework's social login reads its
-//! client ID and secret from the configuration once, at start, and the stored App appears
-//! while the Kitchen runs, so this path does the same steps itself: a random state and a PKCE
+//! GitHub's web flow, with the client given at deploy or the stored App's. The framework's social
+//! login reads its client ID and secret from the configuration once, at start, while the stored
+//! App appears as the Kitchen runs, and it keeps GitHub's response to itself, so a rate limit
+//! would have no reset time. So the Kitchen does the same steps itself: a random state and a PKCE
 //! challenge kept in the session, each good for one callback.
 
 use base64::Engine as _;
@@ -13,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::actions::github::{self, Person};
-use crate::models::GitHubApp;
+use super::OAuthClient;
+use crate::actions::github::{self, Person, RateLimited};
 
 const SESSION_KEY: &str = "github_app.sign_in";
 
@@ -22,6 +23,16 @@ const SESSION_KEY: &str = "github_app.sign_in";
 struct PendingSignIn {
     state: String,
     verifier: String,
+}
+
+/// Why a callback signed nobody in.
+#[derive(Debug, thiserror::Error)]
+pub enum CallbackFailed {
+    #[error(transparent)]
+    Refused(#[from] Error),
+    /// GitHub limits the rate of the person's token, or of the token exchange.
+    #[error(transparent)]
+    RateLimited(#[from] RateLimited),
 }
 
 /// What GitHub put in the callback's query.
@@ -41,7 +52,7 @@ fn web_url() -> String {
 }
 
 /// Where to send the person to authorize the App, having noted the sign-in in their session.
-pub fn redirect_url(session: &Session, app: &GitHubApp) -> String {
+pub fn redirect_url(session: &Session, client: &OAuthClient) -> String {
     let pending = PendingSignIn {
         state: laravel::str::random(40),
         verifier: laravel::str::random(64),
@@ -50,7 +61,7 @@ pub fn redirect_url(session: &Session, app: &GitHubApp) -> String {
     let url = format!(
         "{}/login/oauth/authorize?client_id={}&redirect_uri={}&response_type=code&state={}&code_challenge={challenge}&code_challenge_method=S256",
         web_url(),
-        query_encoded(&app.client_id),
+        query_encoded(&client.client_id),
         query_encoded(&callback_url()),
         pending.state,
     );
@@ -61,13 +72,17 @@ pub fn redirect_url(session: &Session, app: &GitHubApp) -> String {
 
 /// The person GitHub sent back, with their token. The callback must carry the state of a sign-in
 /// this session started, and each state works once.
-pub async fn user(session: &Session, app: &GitHubApp, callback: Callback) -> Result<(Person, Token), Error> {
+pub async fn user(
+    session: &Session,
+    client: &OAuthClient,
+    callback: Callback,
+) -> Result<(Person, Token), CallbackFailed> {
     let pending: Option<PendingSignIn> = session.pull(SESSION_KEY);
     if let Some(error) = callback.error {
         if error == "access_denied" {
-            return Err(Error::Denied);
+            return Err(Error::Denied.into());
         }
-        return Err(Error::Provider(format!("GitHub returned `{error}` to the callback")));
+        return Err(Error::Provider(format!("GitHub returned `{error}` to the callback")).into());
     }
     let pending = pending
         .filter(|pending| {
@@ -79,13 +94,13 @@ pub async fn user(session: &Session, app: &GitHubApp, callback: Callback) -> Res
         .ok_or(Error::InvalidState)?;
     let code = callback.code.ok_or(Error::InvalidState)?;
 
-    let token = exchange(app, &code, &pending.verifier).await?;
+    let token = exchange(client, &code, &pending.verifier).await?;
     let person = person(&token).await?;
 
     Ok((person, token))
 }
 
-async fn exchange(app: &GitHubApp, code: &str, verifier: &str) -> Result<Token, Error> {
+async fn exchange(oauth: &OAuthClient, code: &str, verifier: &str) -> Result<Token, CallbackFailed> {
     #[derive(Deserialize)]
     struct Grant {
         access_token: Option<String>,
@@ -99,13 +114,16 @@ async fn exchange(app: &GitHubApp, code: &str, verifier: &str) -> Result<Token, 
             ("grant_type", "authorization_code"),
             ("code", code),
             ("redirect_uri", callback_url().as_str()),
-            ("client_id", app.client_id.as_str()),
-            ("client_secret", app.client_secret.as_str()),
+            ("client_id", oauth.client_id.as_str()),
+            ("client_secret", oauth.client_secret.as_str()),
             ("code_verifier", verifier),
         ])
         .accept("application/json")
         .await
         .map_err(|error| Error::Provider(format!("couldn't reach GitHub's token endpoint: {error}")))?;
+    if let Some(limited) = RateLimited::of(&response) {
+        return Err(limited.into());
+    }
     let grant: Grant = response.json().map_err(|_| {
         Error::Provider(format!(
             "GitHub answered the token exchange with HTTP {}",
@@ -128,11 +146,12 @@ async fn exchange(app: &GitHubApp, code: &str, verifier: &str) -> Result<Token, 
         Grant { error, .. } => Err(Error::Provider(format!(
             "GitHub refused the token exchange with `{}`",
             error.unwrap_or_else(|| "no token".to_owned())
-        ))),
+        ))
+        .into()),
     }
 }
 
-async fn person(token: &Token) -> Result<Person, Error> {
+async fn person(token: &Token) -> Result<Person, CallbackFailed> {
     #[derive(Deserialize)]
     struct Profile {
         id: u64,
@@ -148,11 +167,15 @@ async fn person(token: &Token) -> Result<Person, Error> {
         .user_agent(&laravel::config().app.name)
         .await
         .map_err(|error| Error::Provider(format!("couldn't reach GitHub for the profile: {error}")))?;
+    if let Some(limited) = RateLimited::of(&response) {
+        return Err(limited.into());
+    }
     if !response.successful() {
         return Err(Error::Provider(format!(
             "GitHub answered the profile request with HTTP {}",
             response.status().as_u16()
-        )));
+        ))
+        .into());
     }
     let profile: Profile = response
         .json()
