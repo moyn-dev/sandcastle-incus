@@ -36,7 +36,8 @@ again: it removes what an earlier run of it left. Later steps stand on earlier o
 image), so a named step needs the steps before it to have passed once.
 
 The logs of a run are in `logs/kitchen-e2e/<UTC time>/`, one file per step with every command and its output,
-and `results.md`, the table. `logs/` is not committed. The table of the last full run is in `docs/e2e-sc2.md`.
+and `results.md`, the table. `logs/` is not committed. The table of the last full run, beside what ran on a real install, is in `docs/e2e-sc2.md`, section
+"Results of the Kitchen phases".
 
 An install that is there is kept, and `s2` brings its appliances (the Auth App, the broker, every tenant's
 sidecar) to the binary this checkout built: an appliance keeps the binary it was deployed with, and the steps

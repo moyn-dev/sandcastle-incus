@@ -3,6 +3,8 @@ use std::fmt;
 use serde::Serialize;
 use toml::{Table, Value};
 
+use super::toml_1_0::first_toml_1_1;
+
 /// A repository's `kitchen-setup.toml`, read in full and checked as `images/box/kitchen.py`
 /// checks it on the Box. The two readers refuse the same files with the same words:
 /// `tests/kitchen_setup.rs` runs both over `tests/fixtures/kitchen-setup/`.
@@ -124,6 +126,12 @@ impl KitchenSetup {
         }
         let file: Table =
             toml::from_str(text).map_err(|error| InvalidKitchenSetup(format!("not TOML: {}", error.message())))?;
+        if let Some(found) = first_toml_1_1(text) {
+            return refuse(format!(
+                "TOML 1.0 is required: line {} has {}, which only TOML 1.1 allows",
+                found.line, found.what
+            ));
+        }
         if file.contains_key("env") {
             return refuse(
                 "[env] is gone: the box keeps the secrets in ~/.kitchen-setup/env, outside the clone; read them from there",

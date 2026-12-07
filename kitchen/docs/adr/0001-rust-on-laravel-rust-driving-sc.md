@@ -172,9 +172,11 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
   acts on GitHub as a launcher whose rights are higher than their own. A person who can only read the repository cannot open the terminal.
   Repository admins set
   the secret values, and they are not private to admins: everyone with write
-  access reads them from any Box, and a person with read access still gets
-  them on a Box they launch themselves, because a Launch asks for read access
-  only. A terminal that is open, and a T3 client that is paired, stay so after
+  access reads them from any Box. A person with read access does not get them,
+  also not on a Box they launch themselves: a Launch asks for read access
+  only, and since 2026-12-07 it hands the repository's secret values over only
+  when GitHub says, at launch time, that the launcher can write (#296). Their
+  Box works without them. A terminal that is open, and a T3 client that is paired, stay so after
   a person loses write access. Members of the Shared Tenant reach every Box
   over SSH whatever GitHub says. A Box's token follows its launcher's access
   with a delay of one token's life: a launcher who loses write access leaves a

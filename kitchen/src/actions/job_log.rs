@@ -1,13 +1,17 @@
 //! A job's log, by phase. A phase starts with a line `== <n>. <name>`, from the job itself or
 //! from the Box's scripts, and ends when the next one starts or the job closes it.
 //!
-//! Two rules keep secrets out. Every line is stored with the job's known secrets blanked. And
+//! Two rules keep secrets out. Every line is stored with the job's known secrets blanked, by the
+//! [`Redactor`] that the session pages use, without its shape rules: a launch's log names
+//! private addresses and host names on purpose. And
 //! once the withheld phase begins (a launch's pairing, whose output holds a token), nothing a
 //! process prints is stored: it is handed back to the job in memory, and only lines known to be
 //! safe may be written afterwards.
 
 use laravel::model::{create, update};
 
+use crate::actions::redact::Redactor;
+use crate::actions::repository_secrets::MIN_LINE_CHARS;
 use crate::models::{Job, JobLine, JobPhase, PhaseOutcome};
 
 pub struct JobLog {
@@ -17,7 +21,7 @@ pub struct JobLog {
     withheld_phase: Option<&'static str>,
     /// What processes printed since the withheld phase began. `Some` from then on, for good.
     withheld: Option<Vec<String>>,
-    secrets: Vec<String>,
+    secrets: Redactor,
     /// The unfinished last line of each stream. They are apart so that a line of `sc` on stderr
     /// cannot split a heading or a secret on stdout.
     partial: [String; 2],
@@ -46,7 +50,7 @@ impl JobLog {
             phase: None,
             withheld_phase: None,
             withheld: None,
-            secrets: Vec::new(),
+            secrets: Redactor::shapes(),
             partial: [String::new(), String::new()],
         }
     }
@@ -57,21 +61,17 @@ impl JobLog {
         self
     }
 
-    /// Values that must never be stored, should a tool echo one. The log is stored by line, so
-    /// each line of a value of several lines is one too.
+    /// Values that must never be stored, should a tool echo one, added to the ones the log knows.
+    /// The log is stored by line, so each line of a value of several lines is one too, and a line
+    /// shorter than `MIN_LINE_CHARS` is left alone.
     pub fn redact<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
-        for value in values {
-            self.secrets.extend(
-                value
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| line.len() >= 8)
-                    .map(str::to_owned),
-            );
-        }
-        // A longer secret may hold a shorter one.
-        self.secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        self.secrets.dedup();
+        let known = std::mem::take(&mut self.secrets);
+        self.secrets = known.and(values.into_iter().map(str::to_owned), MIN_LINE_CHARS);
+    }
+
+    /// Also every value `known` knows. Values added before stay.
+    pub fn redact_known(&mut self, known: Redactor) {
+        self.secrets = known.merged(std::mem::take(&mut self.secrets));
     }
 
     /// Starts a phase, closing the one before.
@@ -183,16 +183,11 @@ impl JobLog {
     }
 
     async fn store(&mut self, line: &str) -> laravel::Result<()> {
-        let mut text = line.to_owned();
-        for secret in &self.secrets {
-            if text.contains(secret.as_str()) {
-                text = text.replace(secret.as_str(), "[redacted]");
-            }
-        }
+        let text = self.secrets.known_values(line, "[redacted]");
         create!(JobLine {
             job_id: self.job_id,
             job_phase_id: self.phase.as_ref().map(|phase| phase.record.id),
-            text: text,
+            text: text.as_ref(),
         })
         .await?;
 

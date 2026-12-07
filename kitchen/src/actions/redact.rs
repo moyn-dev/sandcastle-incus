@@ -1,13 +1,20 @@
 //! What must not reach a browser from a transcript, whatever the agent wrote: tokens in their
-//! known shapes and private addresses. Every page that shows a transcript, from a running Box or
-//! from an Archive, shows only what went through here.
+//! known shapes, private addresses, and the values the Kitchen holds for the Box's repository,
+//! whatever they look like. Every page and `/api/cli` answer that shows a transcript, from a
+//! running Box or from an Archive, shows only what went through a [`Redactor`].
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
+use aho_corasick::AhoCorasick;
 use regex::Regex;
 
+use crate::actions::github::Repository;
 use crate::actions::github_app::InstallationToken;
-use crate::actions::transcript::{self, Entry};
+use crate::actions::transcript::{self, Entry, Session};
+use crate::actions::{given_secrets, repository_secrets};
+use crate::config::launch::Launch;
+use crate::models::{Archive, BoxRecord};
 
 /// One shape of a secret, and what it becomes. Named groups keep what stands before the value,
 /// such as a variable's name, so a reader still sees that something was there.
@@ -173,24 +180,249 @@ pub fn redact(text: &str) -> String {
     })
 }
 
-/// What one transcript line shows, redacted. The line is redacted before it is parsed, because
-/// the parser clips a long text and a token cut in half by the clip no longer has its shape;
-/// each field is redacted again after, for a value that only takes its shape once decoded.
-pub fn entries(line: &str) -> Vec<Entry> {
-    transcript::entries(&redact(line))
-        .into_iter()
-        .map(|entry| Entry {
-            at: redact(&entry.at),
-            text: redact(&entry.text),
-            name: redact(&entry.name),
-            r#ref: redact(&entry.r#ref),
-            ..entry
-        })
-        .collect()
+/// What a reader is shown of a Box's sessions, what a job's log stores, and what a summary sends:
+/// the values the Kitchen knows, replaced wherever they stand, and after them the shape rules.
+#[derive(Clone, Default)]
+pub struct Redactor {
+    /// Every spelling of every known value, sorted and without doubles.
+    known: Vec<String>,
+    /// Finds all of `known` in one pass over a text. `None` while nothing is known.
+    finder: Option<AhoCorasick>,
 }
 
-/// [`transcript::read`], redacted: what the whole lines of `chunk` show. An Archive's pages read
-/// a transcript through this.
-pub fn read(chunk: &[u8]) -> Vec<Entry> {
-    String::from_utf8_lossy(chunk).lines().flat_map(entries).collect()
+/// Never the values.
+impl std::fmt::Debug for Redactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Redactor({} known)", self.known.len())
+    }
+}
+
+impl Redactor {
+    /// The shape rules alone.
+    pub fn shapes() -> Self {
+        Self::default()
+    }
+
+    /// The shape rules and `values`, at the floor a page uses: a value or a line of one shorter
+    /// than `MIN_LINE_CHARS` is left alone, because a secret `1` would blank the page and hide
+    /// nothing. The secrets page takes no such value.
+    pub fn knowing(values: impl IntoIterator<Item = String>) -> Self {
+        Self::shapes().and(values, repository_secrets::MIN_LINE_CHARS)
+    }
+
+    /// Also `values`. A value counts whole and by each of its lines, since a tool may print one
+    /// line of it. Each of those counts as it is, as JSON spells it, once and twice over (a raw
+    /// transcript line is JSON, and a tool's input inside it is JSON again), and as a URL spells
+    /// it ([`url_spellings`]). Base64 of a value is not among them. Nothing shorter than
+    /// `shortest` bytes counts.
+    pub fn and(mut self, values: impl IntoIterator<Item = String>, shortest: usize) -> Self {
+        for value in values {
+            let lines: Vec<String> = value.lines().map(|line| line.trim().to_owned()).collect();
+            for plain in std::iter::once(value).chain(lines) {
+                if plain.is_empty() || plain.len() < shortest {
+                    continue;
+                }
+                let once = json_escaped(&plain);
+                let twice = json_escaped(&once);
+                self.known.extend(url_spellings(&plain));
+                self.known.extend([twice, once, plain]);
+            }
+        }
+        self.found()
+    }
+
+    /// Also everything `other` knows.
+    pub fn merged(mut self, other: Self) -> Self {
+        self.known.extend(other.known);
+
+        self.found()
+    }
+
+    fn found(mut self) -> Self {
+        self.known.sort();
+        self.known.dedup();
+        self.finder = (!self.known.is_empty())
+            .then(|| AhoCorasick::new(&self.known).expect("the known values build one automaton"));
+
+        self
+    }
+
+    /// For the sessions of a running Box: what its Launches gave it, which holds a value that was
+    /// replaced or removed since, what its repository's secrets hold now, and the model proxy's
+    /// key. A value that cannot be read is an error, and the page shows nothing.
+    pub async fn of_box(record: &BoxRecord) -> laravel::Result<Self> {
+        let given = given_secrets::of_box(&record.machine, record.created_at).await?;
+
+        Self::of(Some(&record.repository()?), given).await
+    }
+
+    /// For the sessions in an archive: what the Box was given, for as long as the Kitchen keeps
+    /// that, which is until the archive's summary is done; what the repository's secrets hold
+    /// now; and the model proxy's key. After the summary, a value that was replaced or removed is
+    /// not known any more, and only its shape can still hide it.
+    pub async fn of_archive(archive: &Archive) -> laravel::Result<Self> {
+        let given = given_secrets::of_archive(archive.id).await?;
+        // An archive outlives its repository's name. A name that is none has no secrets page, so
+        // no stored value.
+        let repository = archive.repository().ok();
+
+        Self::of(repository.as_ref(), given).await
+    }
+
+    async fn of(repository: Option<&Repository>, given: Vec<String>) -> laravel::Result<Self> {
+        let stored = match repository {
+            Some(repository) => repository_secrets::stored(repository).await?,
+            None => Vec::new(),
+        };
+        let proxy_key = laravel::config().section::<Launch>().proxy_api_key.clone();
+
+        Ok(Self::knowing(
+            given
+                .into_iter()
+                .chain(stored.into_iter().map(|secret| secret.value.into_inner()))
+                .chain(proxy_key),
+        ))
+    }
+
+    /// For a Launch's log, which every reader of the Box's repository sees: [`Redactor::of_box`],
+    /// so also a value this Launch keeps back from a launcher who cannot write, and one an earlier
+    /// Launch handed over. The Box may print either from a file it still has. What the Box was
+    /// given before and cannot be read now is left out, as `given_secrets::remember` leaves it:
+    /// rows that cannot be read are no reason to refuse a Launch.
+    pub async fn of_launch(record: &BoxRecord) -> laravel::Result<Self> {
+        let given = given_secrets::of_box(&record.machine, record.created_at)
+            .await
+            .unwrap_or_default();
+
+        Self::of(Some(&record.repository()?), given).await
+    }
+
+    /// `text` with every known value, secret shape and private address replaced.
+    pub fn text(&self, text: &str) -> String {
+        redact(&self.known_values(text, "[secret]"))
+    }
+
+    /// `text` with every known value replaced by `marker`, and no shape rule applied. All places
+    /// a value stands are found first and joined where they overlap or touch, so two values that
+    /// share a piece of the text leave nothing of either.
+    pub fn known_values<'a>(&self, text: &'a str, marker: &str) -> Cow<'a, str> {
+        let Some(finder) = &self.finder else {
+            return Cow::Borrowed(text);
+        };
+        let mut found: Vec<(usize, usize)> = finder
+            .find_overlapping_iter(text)
+            .map(|found| (found.start(), found.end()))
+            .collect();
+        if found.is_empty() {
+            return Cow::Borrowed(text);
+        }
+        found.sort_unstable();
+
+        let mut replaced = String::with_capacity(text.len());
+        let (mut start, mut end) = found[0];
+        let mut copied = 0;
+        for &(next_start, next_end) in &found[1..] {
+            if next_start <= end {
+                end = end.max(next_end);
+                continue;
+            }
+            replaced.push_str(&text[copied..start]);
+            replaced.push_str(marker);
+            copied = end;
+            (start, end) = (next_start, next_end);
+        }
+        replaced.push_str(&text[copied..start]);
+        replaced.push_str(marker);
+        replaced.push_str(&text[end..]);
+
+        Cow::Owned(replaced)
+    }
+
+    /// A session as a list shows it. Its path is redacted: a project directory is named for the
+    /// directory the agent worked in.
+    pub fn session(&self, session: Session) -> Session {
+        Session {
+            path: self.text(&session.path),
+            parent: session.parent.map(|parent| self.text(&parent)),
+            ..session
+        }
+    }
+
+    /// What one transcript line shows, redacted. The line is redacted before it is parsed,
+    /// because the parser clips a long text and a value cut in half by the clip is no longer
+    /// found; each field is redacted again after, for a value that only shows once decoded.
+    pub fn entries(&self, line: &str) -> Vec<Entry> {
+        transcript::entries(&self.text(line))
+            .into_iter()
+            .map(|entry| Entry {
+                at: self.text(&entry.at),
+                text: self.text(&entry.text),
+                name: self.text(&entry.name),
+                r#ref: self.text(&entry.r#ref),
+                ..entry
+            })
+            .collect()
+    }
+}
+
+/// `text` as it stands inside a JSON string.
+fn json_escaped(text: &str) -> String {
+    let quoted = serde_json::Value::from(text).to_string();
+
+    quoted[1..quoted.len() - 1].to_owned()
+}
+
+/// `value` as a URL spells it, where that differs from the value: percent-encoded, with upper and
+/// lower case hex and a space as `%20` or `+`, keeping the characters each of these encoders
+/// keeps: RFC 3986's unreserved ones (Python `quote(safe="")`, Go), those and `/` (Python
+/// `quote`), those and `!'()*` (JavaScript `encodeURIComponent`), and `*-._` (HTML forms, Java).
+fn url_spellings(value: &str) -> Vec<String> {
+    const KEPT: [&str; 4] = ["-._~", "-._~/", "-._~!'()*", "*-._"];
+
+    let mut spellings = Vec::new();
+    for kept in KEPT {
+        for plus in [false, true] {
+            let upper = percent_encoded(value, kept, plus);
+            if upper == value {
+                continue;
+            }
+            spellings.push(lower_hex(&upper));
+            spellings.push(upper);
+        }
+    }
+
+    spellings
+}
+
+/// `value` with every byte percent-encoded that is no ASCII letter or digit and not in `kept`.
+fn percent_encoded(value: &str, kept: &str, space_as_plus: bool) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || kept.as_bytes().contains(&byte) {
+            encoded.push(char::from(byte));
+        } else if byte == b' ' && space_as_plus {
+            encoded.push('+');
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+
+    encoded
+}
+
+/// `encoded` with the hex digits of every `%XX` in lower case.
+fn lower_hex(encoded: &str) -> String {
+    let mut lowered = String::with_capacity(encoded.len());
+    let mut hex_left = 0;
+    for c in encoded.chars() {
+        if hex_left > 0 {
+            hex_left -= 1;
+            lowered.push(c.to_ascii_lowercase());
+        } else {
+            hex_left = if c == '%' { 2 } else { 0 };
+            lowered.push(c);
+        }
+    }
+
+    lowered
 }

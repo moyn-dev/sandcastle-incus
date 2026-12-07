@@ -1,0 +1,5 @@
+# expect: not TOML 1.0, line 4
+# TOML 1.1 added \e for the escape character.
+[secrets.C_TOKEN]
+description = "clears the screen \e[2J"
+required = true

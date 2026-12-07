@@ -823,6 +823,37 @@ async fn a_kitchen_setup_toml_the_kitchen_cannot_read_stops_before_the_machine(
     Ok(())
 }
 
+#[laravel::test(app = live_app)]
+async fn a_kitchen_setup_toml_in_toml_1_1_stops_before_the_machine(app: Application) -> laravel::Result<()> {
+    // The Box reads the file with Python's tomllib, which reads TOML 1.0.
+    let _http = github_with(
+        client::response()
+            .body("[secrets]\nAPI_KEY = {\n  description = \"the key of the test API\",\n  required = false,\n}\n"),
+    );
+    let processes = process::fake().prevent_stray_processes();
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    processes.assert_nothing_ran();
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(
+        job.failure.as_deref(),
+        Some(
+            "moyn-dev/kitchen's kitchen-setup.toml on the default branch is refused: TOML 1.0 is required: line 2 \
+             has a line break inside an inline table, which only TOML 1.1 allows. Nothing was created or changed."
+        )
+    );
+
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn a_launch_the_queue_gives_up_on_is_failed_and_frees_the_box(app: Application) -> laravel::Result<()> {
     // `sc` cannot be run at all: an error of the Kitchen's, not of the launch. The test queue

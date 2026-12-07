@@ -25,6 +25,8 @@ rustix = { version = "1", features = ["process"] }
 mimalloc = "0.1"
 # Redaction of transcripts (`src/actions/redact.rs`). Already in the tree through the framework.
 regex = "1"
+# The known values, found in one pass (`Redactor::known_values`). Already in the tree through regex.
+aho-corasick = "1"
 base64 = "0.22"
 # The GitHub App's JWT is RS256 and its webhooks are HMAC-SHA256. The framework's TLS already
 # builds ring.
@@ -37,6 +39,9 @@ tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "signal", "sync", "time"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+# The parser under `toml`, already in the tree through it. `launch/toml_1_0.rs` reads its events
+# to refuse TOML 1.1 syntax, which the Box cannot read.
+toml_parser = { version = "1.1", default-features = false, features = ["std"] }
 tracing = "0.1"
 zstd = "0.13"
 

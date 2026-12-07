@@ -1,0 +1,5 @@
+# expect: not TOML 1.0, line 4
+# TOML 1.1 made the seconds of a time optional.
+[secrets.C_TOKEN]
+description = 07:32
+required = true

@@ -1,6 +1,7 @@
 //! What each Box was given: the values a Launch handed over, kept until the Box's summary is
-//! done, so the summary removes a value that was replaced or removed after the Launch. Rotating
-//! a secret after a leak is exactly when the old value is in the transcripts.
+//! done, so the summary, and until then the sessions and archive pages, remove a value that was
+//! replaced or removed after the Launch. Rotating a secret after a leak is exactly when the old
+//! value is in the transcripts.
 //!
 //! No value from here goes into a prop, a log line or a failure text.
 
@@ -13,10 +14,7 @@ use crate::models::GivenSecret;
 /// adds to what is kept and never replaces it: the transcripts hold the older values too.
 pub async fn remember(machine: &str, since: Timestamp, values: &[String]) -> laravel::Result<()> {
     // Rows that cannot be read are no reason to refuse a Launch; the value is kept once more.
-    let known: Vec<String> = of_box(machine, since)
-        .await
-        .map(|rows| rows.into_iter().map(|row| row.value.into_inner()).collect())
-        .unwrap_or_default();
+    let known = of_box(machine, since).await.unwrap_or_default();
     let mut added: Vec<&String> = Vec::new();
     for value in values {
         if value.is_empty() || known.contains(value) || added.contains(&value) {
@@ -35,14 +33,18 @@ pub async fn remember(machine: &str, since: Timestamp, values: &[String]) -> lar
 }
 
 /// What the Box that exists since `since` was given. A row under its name from before that is
-/// an earlier Box's, left behind, and not this one's.
-async fn of_box(machine: &str, since: Timestamp) -> laravel::Result<Vec<GivenSecret>> {
-    GivenSecret::query()
+/// an earlier Box's, left behind, and not this one's. A value that cannot be decrypted is an
+/// error.
+pub async fn of_box(machine: &str, since: Timestamp) -> laravel::Result<Vec<String>> {
+    Ok(GivenSecret::query()
         .filter(
             GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null() & GivenSecret::created_at.ge(since),
         )
         .get()
-        .await
+        .await?
+        .into_iter()
+        .map(|row| row.value.into_inner())
+        .collect())
 }
 
 /// The Box that existed since `since` is deleted and `archive_id` holds its sessions: what it

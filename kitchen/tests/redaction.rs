@@ -1,7 +1,7 @@
 //! What a transcript must never show a browser: one case for each shape `redact` knows, and the
 //! text around it that must survive.
 
-use app::actions::redact::{self, redact};
+use app::actions::redact::{Redactor, redact};
 use app::actions::sessions::follow;
 use app::actions::transcript::EntryKind;
 
@@ -256,7 +256,7 @@ fn a_token_the_transcript_clips_is_still_redacted() {
     })
     .to_string();
 
-    let entries = redact::entries(&line);
+    let entries = Redactor::shapes().entries(&line);
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].text.contains("ghp_0123"), "{}", entries[0].text);
 }
@@ -265,7 +265,7 @@ fn a_token_the_transcript_clips_is_still_redacted() {
 fn a_token_escaped_in_json_is_redacted_once_decoded() {
     let line = r#"{"type":"assistant","timestamp":"2026-12-04T10:00:00Z","message":{"content":"set GH_TOKEN=\"abcdefghij0123\" and ghp_0123456789abcdefghijABCDEFGHIJ0123"}}"#;
 
-    let entries = redact::entries(line);
+    let entries = Redactor::shapes().entries(line);
     assert_eq!(entries[0].kind, EntryKind::Reply);
     assert_eq!(entries[0].text, r#"set GH_TOKEN="[secret]" and [secret]"#);
 }
@@ -283,11 +283,11 @@ fn a_token_split_across_two_reads_is_shown_only_whole_and_redacted() {
     );
     let cut = line.find("abcdefghij").unwrap();
 
-    let first = follow(&line.as_bytes()[..cut], 0, true, false);
+    let first = follow(&Redactor::shapes(), &line.as_bytes()[..cut], 0, true, false);
     assert!(first.entries.is_empty());
     assert_eq!(first.to, 0, "an unfinished record waits");
 
-    let second = follow(line.as_bytes(), first.to, true, false);
+    let second = follow(&Redactor::shapes(), line.as_bytes(), first.to, true, false);
     assert_eq!(second.entries.len(), 1);
     assert_eq!(second.entries[0].text, "the key is [secret]");
     assert_eq!(second.to, line.len() as u64);
@@ -299,7 +299,7 @@ fn a_read_that_starts_inside_a_record_shows_nothing_of_it() {
     let whole = r#"{"type":"user","timestamp":"t","message":{"content":"hello"}}"#;
     let bytes = format!("{half}\n{whole}\n");
 
-    let followed = follow(bytes.as_bytes(), 100, false, false);
+    let followed = follow(&Redactor::shapes(), bytes.as_bytes(), 100, false, false);
     assert_eq!(followed.entries.len(), 1);
     assert_eq!(followed.entries[0].text, "hello");
     assert_eq!(followed.to, 100 + bytes.len() as u64);
@@ -309,13 +309,13 @@ fn a_read_that_starts_inside_a_record_shows_nothing_of_it() {
 fn a_record_longer_than_a_read_is_passed_over() {
     let long = format!("{{\"type\":\"user\",\"message\":{{\"content\":\"{}", "a".repeat(100));
 
-    let first = follow(long.as_bytes(), 0, true, true);
+    let first = follow(&Redactor::shapes(), long.as_bytes(), 0, true, true);
     assert!(first.entries.is_empty());
     assert_eq!(first.passed_over, 1);
     assert_eq!(first.to, long.len() as u64, "the next read goes on past it");
 
     let rest = "aaaa\"}}\n{\"type\":\"user\",\"message\":{\"content\":\"next\"}}\n";
-    let second = follow(rest.as_bytes(), first.to, false, false);
+    let second = follow(&Redactor::shapes(), rest.as_bytes(), first.to, false, false);
     assert_eq!(second.entries.len(), 1);
     assert_eq!(second.entries[0].text, "next");
 }
@@ -331,7 +331,7 @@ fn a_tool_input_shown_as_json_is_redacted() {
     })
     .to_string();
 
-    let entries = redact::entries(&line);
+    let entries = Redactor::shapes().entries(&line);
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].text.contains("sk-ant"), "{}", entries[0].text);
     assert!(!entries[0].text.contains("100.64"), "{}", entries[0].text);
@@ -347,7 +347,7 @@ fn a_token_at_the_clip_after_a_newline_is_still_redacted() {
     })
     .to_string();
 
-    let entries = redact::entries(&line);
+    let entries = Redactor::shapes().entries(&line);
     assert!(!entries[0].text.contains("sk-pro"), "{}", entries[0].text);
 }
 
@@ -358,7 +358,7 @@ fn a_record_is_not_lost_to_redaction() {
         r#"{"type":"assistant","timestamp":"t","token":12345678,"message":{"content":"still here"}}"#,
     ];
     for line in lines {
-        assert_eq!(redact::entries(line).len(), 1, "{line}");
+        assert_eq!(Redactor::shapes().entries(line).len(), 1, "{line}");
     }
 }
 
@@ -371,7 +371,128 @@ fn a_record_after_a_passed_over_one_gets_its_own_read() {
         "b".repeat(100)
     );
 
-    let followed = follow(bytes.as_bytes(), 1000, false, true);
+    let followed = follow(&Redactor::shapes(), bytes.as_bytes(), 1000, false, true);
     assert_eq!(followed.passed_over, 0);
     assert_eq!(followed.to, 1051, "the next read starts at the next record");
+}
+
+/// #296: a value the Kitchen holds is removed whatever its shape: whole, by line, and as JSON
+/// writes it. A value too short to be a secret is left alone, and so is everything around it.
+#[test]
+fn a_known_value_is_removed_whole_by_line_and_as_json_writes_it() {
+    let key = "line one of a key\nline two of a key";
+    let known = Redactor::knowing(["quoted \"value\" here", key, "1", "short"].map(str::to_owned));
+
+    assert_eq!(known.text("issue 1 is short"), "issue 1 is short");
+    assert_eq!(
+        known.text("only line two of a key was printed"),
+        "only [secret] was printed"
+    );
+
+    // A tool's input is JSON inside the line's JSON, so the value stands there escaped twice.
+    let input =
+        serde_json::json!({ "command": format!("echo quoted \"value\" here && cat <<K\n{key}\nK") }).to_string();
+    let line = serde_json::json!({ "type": "assistant", "message": { "content": [
+        { "type": "text", "text": format!("the key is\n{key}") },
+        { "type": "tool_use", "name": "Bash", "input": { "command": input } },
+    ] } })
+    .to_string();
+    let entries = known.entries(&line);
+    let shown = serde_json::to_string(&entries).unwrap();
+
+    assert_eq!(entries[0].text, "the key is\n[secret]");
+    assert!(!shown.contains("of a key"), "{shown}");
+    assert!(!shown.contains("value"), "{shown}");
+}
+
+/// Two known values that overlap in the text are both gone: neither is found only after the
+/// other was cut out. Values that touch become one `[secret]`.
+#[test]
+fn known_values_that_overlap_in_the_text_are_both_removed() {
+    let known = Redactor::knowing(["AAAABBBBCCCC", "CCCCDDDDEEEE", "FFFFGGGG"].map(str::to_owned));
+
+    assert_eq!(known.text("x AAAABBBBCCCCDDDDEEEE y"), "x [secret] y");
+    assert_eq!(known.text("x AAAABBBBCCCCFFFFGGGG y"), "x [secret] y");
+    assert_eq!(known.text("x AAAABBBBCCCC, FFFFGGGG y"), "x [secret], [secret] y");
+}
+
+/// A known value in a URL is percent-encoded, with upper or lower case hex and a space as `%20`
+/// or `+`, by the rules of the encoders a Box is likely to run. Base64 of a value is not
+/// recognised: no test here claims it.
+#[test]
+fn a_known_value_is_removed_as_a_url_spells_it() {
+    let known = Redactor::knowing(["p@ss word/with+signs=!".to_owned()]);
+
+    for spelled in [
+        // RFC 3986 unreserved characters only (Python `quote(safe="")`, Go `PathEscape`).
+        "p%40ss%20word%2Fwith%2Bsigns%3D%21",
+        "p%40ss%20word%2fwith%2bsigns%3d%21",
+        // A query (Go `QueryEscape`, Python `quote_plus`).
+        "p%40ss+word%2Fwith%2Bsigns%3D%21",
+        // JavaScript's `encodeURIComponent` keeps `!`.
+        "p%40ss%20word%2Fwith%2Bsigns%3D!",
+        // Python's `quote` keeps `/`.
+        "p%40ss%20word/with%2Bsigns%3D%21",
+    ] {
+        assert_eq!(
+            known.text(&format!("open https://example.dev/hook/{spelled}/done")),
+            "open https://example.dev/hook/[secret]/done",
+            "{spelled}"
+        );
+    }
+}
+
+/// Not a test: the cost of redacting the most a page shows, for `implementation-notes.md`. Run
+/// with `cargo test --release --test redaction -- --ignored --nocapture the_cost`.
+#[test]
+#[ignore = "a measurement, not a test"]
+fn the_cost_of_redacting_the_longest_transcript_a_page_shows() {
+    use std::time::Instant;
+
+    let values: Vec<String> = (0..97)
+        .map(|n| format!("known-value-{n:03}-with \"quotes\" and\ta tab {}", "z".repeat(n % 13)))
+        .collect();
+    let words = "The agent read the file and ran the tests, then wrote src/actions/redact.rs again. ";
+    let mut transcript = String::new();
+    let mut n = 0;
+    while transcript.len() < 8_000_000 {
+        let mut text = words.repeat(24);
+        if n % 50 == 0 {
+            text.push_str(&values[n / 50 % values.len()]);
+        }
+        let line = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-12-04T10:00:00Z",
+            "message": { "content": [{ "type": "text", "text": text }] },
+        });
+        transcript.push_str(&line.to_string());
+        transcript.push('\n');
+        n += 1;
+    }
+
+    for round in 0..7 {
+        let started = Instant::now();
+        let known = Redactor::knowing(values.clone());
+        let built = started.elapsed();
+
+        let mut times = Vec::new();
+        for redactor in [&known, &Redactor::shapes()] {
+            let started = Instant::now();
+            let entries: Vec<_> = transcript.lines().flat_map(|line| redactor.entries(line)).collect();
+            let took = started.elapsed();
+            let secrets: usize = entries.iter().map(|entry| entry.text.matches("[secret]").count()).sum();
+            times.push((took, entries.len(), secrets));
+        }
+        println!(
+            "round {round}: {} bytes, {n} lines; build {built:?}; with 97 values {:?} ({} entries, {} [secret]); \
+             shapes alone {:?} ({} entries, {} [secret])",
+            transcript.len(),
+            times[0].0,
+            times[0].1,
+            times[0].2,
+            times[1].0,
+            times[1].1,
+            times[1].2,
+        );
+    }
 }

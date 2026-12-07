@@ -1,0 +1,27 @@
+# expect: accepted
+# TOML 1.0 that looks like what TOML 1.1 added: \e and \x41 in a comment, { in a comment,
+features = { nesting = "optional", kvm = "required" }
+# an array that spans lines and ends in a comma, inside an inline table,
+setup = { apt = [
+  "incus",  # with a comment
+  "jq",
+] }
+
+[secrets]
+# a backslash before an x or an e that is itself escaped, \u and \U escapes,
+A_TOKEN = { description = "C:\\xampp \\e caf\u00E9 \U0001F512", required = true }
+# literal strings, which have no escapes,
+B_TOKEN = { description = '\e[2J \x41 {', required = false }
+
+[secrets."C_TOKEN"]
+description = """
+a backslash that ends \
+    the line, \\x41, {
+and a comma, }"""
+required = true
+
+[secrets.D_TOKEN]
+description = '''
+\x41 \e 07:32
+'''
+required = false

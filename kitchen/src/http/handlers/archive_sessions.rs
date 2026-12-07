@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::actions::archives::{self, TRANSCRIPT_LIMIT};
 use crate::actions::boxes::Access;
 use crate::actions::github::GitHubSource;
+use crate::actions::redact::Redactor;
 use crate::http::handlers::archives::summary;
 use crate::models::{Archive, User};
 
@@ -32,12 +33,13 @@ pub async fn shown(archive: &Archive, access: Access, session_id: &str) -> larav
         .into_iter()
         .find(|session| session.id == session_id)
         .or_abort(404)?;
-    let entries = archives::transcript(archive, &found).await?;
+    let known = Redactor::of_archive(archive).await?;
+    let entries = archives::transcript(archive, &found, &known).await?;
     let clipped = found.bytes > TRANSCRIPT_LIMIT;
 
     Ok(json!({
         "archive": summary(archive, access).await?,
-        "session": found,
+        "session": known.session(found),
         "clipped": clipped,
         "entries": entries,
     }))
