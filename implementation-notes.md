@@ -9311,3 +9311,19 @@ The tests run the table's histories and every history of up to six steps (597,87
 **The not-logged-in hint names both ways out.** It was `run: sc login <auth-host>`, which a service user cannot follow. It is now `sc login <auth-host> enables the fast path; SANDCASTLE_CONNECT_CACHE=0 silences this line where no login is possible`. The prefix `sc: slow connect (`, the reason and the one-line shape stay, because the docs, `scripts/kitchen-e2e/lib.sh` and people's greps key on them. The other reasons keep their hints. The hint no longer starts with `run:`, since the second half is not a command to run in every case.
 
 **The tracked copy under `.agents/skills/sandcastle/` is not edited.** It is an installed copy that `sc skill install --scope project` writes, and it already trails the source in `docs/agents/skills/sandcastle/`.
+
+## 2026-12-07: A Launch stops when a value its log must hide cannot be read (#337)
+
+**The rule.** The launch log and the session pages fail closed alike. `launch()` builds its log's `Redactor` with `Redactor::of_box`, the same call the session pages make, and an error whose cause is a value that cannot be decrypted ends the Launch as a stop: the job fails once, the queue does not try again, and the failure names `APP_KEY` and `APP_PREVIOUS_KEYS`. This replaces "Given values that cannot be read do not stop a Launch" in the note on pull request 329 above. The maintainer chose this over reading rows one by one and skipping the unreadable one, which would leave that value unprotected.
+
+**`Redactor::of_launch` is gone.** Its only difference from `of_box` was the `unwrap_or_default`. One constructor means the two surfaces cannot drift apart again.
+
+**Stored values share the stop.** `Redactor::of_box` also reads the repository's stored values, so an unreadable stored value now ends the Launch at the same place with the same sentence. Before, it was an unexpected error: the queue ran the job again and it ended with the framework's words. The sentence therefore says "a value it keeps for this Box or its repository" and does not tell the two apart. `repository_secrets::for_launch` is unchanged (#338 and #341 change it).
+
+**Any other error stays an error.** A database that is busy is worth a second attempt, so only the decrypt cause becomes a stop. The test for that cause moved from `http::cli_json` to `actions::redact::undecryptable`, because an action must not reach into the HTTP layer, and `cli_json::shaped` calls it there. It still knows the cause by what it says.
+
+**`given_secrets::remember` no longer takes unreadable rows for no rows.** It read with `unwrap_or_default` too. In a Launch it now runs only after the same rows were read, so the `?` there changes nothing an operator sees; it removes the second place where an error was an empty list.
+
+**The stop comes after the GitHub step.** The Launch has by then asked GitHub for the Box's token, and has asked Sandcastle nothing. The sentence says "No Machine was created or changed", not "Nothing was created or changed". Moving the read to the top of `launch()` was not done: it would reorder steps that #338 and #341 are changing.
+
+**Not proven here.** No e2e step changes `APP_KEY`, so the stop was seen only in the Kitchen suite.

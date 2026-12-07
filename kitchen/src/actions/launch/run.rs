@@ -18,13 +18,19 @@ use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, End};
 use crate::actions::pairing::{self, PairingLinks};
-use crate::actions::redact::Redactor;
+use crate::actions::redact::{self, Redactor};
 use crate::actions::repository_secrets::{self, NoWriteAccess, Withheld};
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, Job, JobState, LaunchResult, PhaseOutcome, User};
 
 const PAIRING: &str = "pairing";
+
+/// Why a Launch stops when a value its log must hide cannot be decrypted.
+const UNREADABLE_VALUE: &str = "The Kitchen cannot decrypt a value it keeps for this Box or its repository, so the \
+                                launch log could not hide it. That is what a changed APP_KEY leaves behind: an \
+                                operator must put the key the value was written with into APP_PREVIOUS_KEYS. No \
+                                Machine was created or changed.";
 
 /// How often the job asks a Box that was just created or started whether it answers.
 const ANSWER_TRIES: u32 = 30;
@@ -151,8 +157,13 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         secrets.tell("GH_HOST", host);
     }
     // The job's page is for every reader of the repository, and the Box may print a value this
-    // Launch does not hand over: one kept back from a reader, or one from an earlier Launch.
-    log.redact_known(Redactor::of_launch(&record).await?);
+    // Launch does not hand over: one kept back from a reader, or one from an earlier Launch. A
+    // value the Kitchen cannot read is one it cannot hide, so the Launch ends here.
+    match Redactor::of_box(&record).await {
+        Ok(known) => log.redact_known(known),
+        Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
+        Err(error) => return Err(error.into()),
+    }
     log.redact(secrets.values());
 
     log.begin(1, "machine").await?;

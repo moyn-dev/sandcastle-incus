@@ -426,6 +426,31 @@ async fn a_relaunch_stops_when_a_value_the_box_was_given_cannot_be_read(app: App
     Ok(())
 }
 
+/// #337: the same for a stored value of the repository, which the log must hide as well. The
+/// Launch stops once, with the same sentence, and is not tried again.
+#[laravel::test(app = simulated_app)]
+async fn a_launch_stops_when_a_stored_value_cannot_be_read(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines);
+    let alice = sign_in(&app, "alice", "admin", ASKS).await;
+    set(&app, &alice, "API_KEY", VALUE).await.assert_redirect_to(PAGE);
+    laravel::db::query!("UPDATE repository_secrets SET value = 'written with another key'")
+        .update()
+        .await?;
+
+    let bob = sign_in(&app, "bob", "write", ASKS).await;
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+
+    let job = the_job().await?;
+    assert_eq!(job.state, JobState::Failed, "{job:?}");
+    let failure = job.failure.unwrap_or_default();
+    assert!(failure.contains("APP_PREVIOUS_KEYS"), "{failure}");
+    processes.assert_nothing_ran();
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
 /// #337: what a Launch is about to hand over is not kept beside rows that cannot be read, so the
 /// Launch never goes on without knowing what the Box holds.
 #[laravel::test(app = simulated_app)]
