@@ -24,6 +24,10 @@ jobs:
   kitchen:
     name: Kitchen (linux-${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    # A build takes about five minutes. A hung or stalled one ends here as a
+    # failed job, so it cannot hold the CLI release back for the six hours a
+    # job may otherwise run (#321).
+    timeout-minutes: 30
     # It runs npm ci and the build scripts of every crate, and only uploads an
     # artifact, so it gets a read-only token and does not keep it on disk.
     permissions:
