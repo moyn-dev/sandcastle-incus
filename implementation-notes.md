@@ -9712,3 +9712,21 @@ change on a held name and require remove and add. Rejected because removing
 the name releases its records and certificate. The port lives in a nullable
 column; NULL is the Machine's default port, so rows from before the column
 need no backfill.
+
+**`sc create --port` stamps only what was asked.** Without `--port` the
+instance gets no `user.sandcastle.v2.default-port` key, and readers apply
+`sidecarroute.DefaultPort` through `meta.Machine.EffectiveDefaultPort`. A
+changed install default then reaches every Machine that never chose a port.
+`sc connect`'s create-on-connect path sets no port.
+
+**Project routing rides the Project Domain claim.** The `routing` column
+(`machine`, `sidecar`, `sidecar-only`; default `machine`) is on
+`project_domain_claims`, as coordinator decision 6 says, so a Project without
+a claim has no routing to set and the API answers 409. Replacing the domain
+with `set-domain` keeps the routing; `unset-domain` drops the claim and with
+it the routing, so a later claim starts at `machine` again. `GET` on a
+Project without a claim reports `machine` with no domain. The
+`ProjectRoutingChanged` hook runs only when the value changed, so repeating a
+flip does no work. `sc project routing <arg>` with one argument reads it as a
+mode when it names one, else as a project; a project named like a mode is
+read with `sc project routing` from inside it.

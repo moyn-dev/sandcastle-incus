@@ -400,3 +400,65 @@ func TestFormatProjectDomainResult(t *testing.T) {
 		}
 	}
 }
+
+// ── sc project routing ───────────────────────────────────────────────────────
+
+func runProjectRouting(t *testing.T, stub *stubAuthProjects, args ...string) (string, error) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "")
+	var stdout, stderr bytes.Buffer
+	command := newProjectRoutingCommand(commandConfig{
+		adminConfig:  scconfig.Admin{AuthHostname: "https://idefix.example.dev", AuthToken: "tok", Tenant: "demo", Project: "zp"},
+		authProjects: stub,
+		stdout:       &stdout,
+		stderr:       &stderr,
+	}, &rootOptions{output: outputText})
+	command.SetArgs(args)
+	err := command.Execute()
+	return stdout.String(), err
+}
+
+func TestProjectRoutingPrintsAndSets(t *testing.T) {
+	stub := &stubAuthProjects{domain: "baum.hase.de"}
+	out, err := runProjectRouting(t, stub)
+	if err != nil || strings.Join(stub.calls, ",") != "get-routing zp" || out != "project zp routing: machine (project domain baum.hase.de)\n" {
+		t.Fatalf("print current: calls=%v out=%q err=%v", stub.calls, out, err)
+	}
+
+	stub.calls = nil
+	out, err = runProjectRouting(t, stub, "sidecar")
+	if err != nil || strings.Join(stub.calls, ",") != "set-routing zp sidecar" || out != "project zp routing changed from machine to sidecar\n" {
+		t.Fatalf("mode on the current project: calls=%v out=%q err=%v", stub.calls, out, err)
+	}
+
+	stub.calls = nil
+	out, err = runProjectRouting(t, stub, "web", "Sidecar-Only")
+	if err != nil || strings.Join(stub.calls, ",") != "set-routing web sidecar-only" || !strings.Contains(out, "from sidecar to sidecar-only") {
+		t.Fatalf("project and mode: calls=%v out=%q err=%v", stub.calls, out, err)
+	}
+
+	stub.calls = nil
+	out, err = runProjectRouting(t, stub, "web", "sidecar-only")
+	if err != nil || out != "project web already routes sidecar-only\n" {
+		t.Fatalf("unchanged: out=%q err=%v", out, err)
+	}
+
+	stub.calls = nil
+	if _, err := runProjectRouting(t, stub, "web"); err != nil || strings.Join(stub.calls, ",") != "get-routing web" {
+		t.Fatalf("a project name reads that project: calls=%v err=%v", stub.calls, err)
+	}
+
+	stub.calls = nil
+	if _, err := runProjectRouting(t, stub, "web", "caddy"); err == nil || len(stub.calls) != 0 {
+		t.Fatalf("unknown mode: calls=%v err=%v", stub.calls, err)
+	}
+}
+
+func TestProjectRoutingPrintsTheServerRefusalVerbatim(t *testing.T) {
+	refusal := `project "zp" has no project domain; claim one with sc project set-domain before changing its routing`
+	stub := &stubAuthProjects{fail: errors.New(refusal)}
+	if _, err := runProjectRouting(t, stub, "sidecar"); err == nil || err.Error() != refusal {
+		t.Fatalf("err = %v", err)
+	}
+}

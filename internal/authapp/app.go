@@ -903,6 +903,10 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 	if err := migrateMachineHostnames(ctx, db); err != nil {
 		return err
 	}
+	// Project routing (ADR-0037): existing claims keep today's machine routing.
+	if err := ensureColumn(ctx, db, "project_domain_claims", "routing", "TEXT NOT NULL DEFAULT 'machine'"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1099,6 +1103,9 @@ type HandlerOptions struct {
 	// the hostname and domain endpoints call it after a change so records,
 	// orders and the hostnames-file push do not wait for the 30 s ticker.
 	ZoneReconcileKick func()
+	// ProjectRoutingChanged, when set, runs after a Project's routing
+	// changes (PUT /api/projects/{name}/routing); it owns the side effects.
+	ProjectRoutingChanged func(ctx context.Context, tenant, project string)
 	// TailnetPublisher installs the opt-in per-Machine HTTPS site on the
 	// Tenant Sidecar. Its certificate issuer remains in the Auth App.
 	TailnetPublisher TailnetPublisher
@@ -1171,6 +1178,7 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		projectDomainClaims:   handlerOptions.ProjectDomainClaims,
 		projectDomains:        handlerOptions.ProjectDomains,
 		zoneReconcileKick:     handlerOptions.ZoneReconcileKick,
+		routingChanged:        handlerOptions.ProjectRoutingChanged,
 		tailnetPublisher:      handlerOptions.TailnetPublisher,
 		tailnetIssuer:         handlerOptions.TailnetIssuer,
 		cloudflareBaseURL:     handlerOptions.CloudflareBaseURL,
@@ -1329,6 +1337,7 @@ type handler struct {
 	projectDomainClaims   ProjectDomainClaimSource
 	projectDomains        TenantProjectDomainManager
 	zoneReconcileKick     func()
+	routingChanged        func(ctx context.Context, tenant, project string)
 	tailnetPublisher      TailnetPublisher
 	tailnetIssuer         certIssuer
 	cloudflareBaseURL     string
