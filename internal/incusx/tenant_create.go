@@ -38,6 +38,9 @@ type TenantResourceServer interface {
 	GetStoragePoolVolumes(pool string) ([]api.StorageVolume, error)
 	GetStorageVolumeFile(pool string, volumeType string, volumeName string, filePath string) (io.ReadCloser, *incus.InstanceFileResponse, error)
 	CreateStorageVolumeFile(pool string, volumeType string, volumeName string, filePath string, args incus.InstanceFileArgs) error
+	// ReplaceStorageVolumeFile swaps a file of a custom volume for content and
+	// reports whether a concurrent reader could have seen a part of it.
+	ReplaceStorageVolumeFile(pool string, volumeName string, filePath string, content []byte, mode int) (atomic bool, err error)
 	GetProfile(name string) (*api.Profile, string, error)
 	CreateProfile(profile api.ProfilesPost) error
 	UpdateProfile(name string, profile api.ProfilePut, ETag string) error
@@ -290,6 +293,10 @@ func (s sdkResourceServer) GetStorageVolumeFile(pool string, volumeType string, 
 
 func (s sdkResourceServer) CreateStorageVolumeFile(pool string, volumeType string, volumeName string, filePath string, args incus.InstanceFileArgs) error {
 	return createStorageVolumeFile(s.inner, s.projectName, pool, volumeType, volumeName, filePath, args)
+}
+
+func (s sdkResourceServer) ReplaceStorageVolumeFile(pool string, volumeName string, filePath string, content []byte, mode int) (bool, error) {
+	return replaceStorageVolumeFile(s.inner, s.projectName, pool, volumeName, filePath, content, mode)
 }
 
 func (s sdkResourceServer) GetInstanceNames(instanceType api.InstanceType) ([]string, error) {
