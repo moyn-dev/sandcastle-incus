@@ -142,6 +142,32 @@ func incusTokenAddresses(token string) []string {
 	return decoded.Addresses
 }
 
+// incusTokenAt returns the token with its advertised addresses replaced by
+// address. `incus remote add` dials every advertised address before it asks
+// for another one, and a host daemon listening on every interface advertises
+// each bridge address: 19 unreachable addresses cost a login 2m21s (#232). A
+// token we cannot parse is returned unchanged.
+func incusTokenAt(token string, address string) string {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(token))
+	if err != nil {
+		return token
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil || decoded["addresses"] == nil {
+		return token
+	}
+	addresses, err := json.Marshal([]string{address})
+	if err != nil {
+		return token
+	}
+	decoded["addresses"] = addresses
+	rewritten, err := json.Marshal(decoded)
+	if err != nil {
+		return token
+	}
+	return base64.StdEncoding.EncodeToString(rewritten)
+}
+
 // enrollTrustedClientRemote adds the tenant remote certificate-based, for the
 // case where the daemon already trusts this client's keypair and therefore
 // refuses to redeem the token. It tries each address the token advertises,
