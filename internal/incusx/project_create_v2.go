@@ -91,7 +91,6 @@ func (c TenantCreator) CreateProjectV2WithDomain(ctx context.Context, installPre
 		Bridge:             cfg[keyV2Bridge],
 		StoragePool:        cfg[keyV2Pool],
 		DefaultProfileUser: cfg[keyV2User],
-		SSHPublicKey:       tenantV2AuthorizedKeys(server, prefix, cfg),
 		DNSSuffix:          cfg[keyV2Suffix],
 		DNSAddress:         dnsAddress,
 		ProjectDomain:      domain,
@@ -112,7 +111,7 @@ func (c TenantCreator) CreateProjectV2WithDomain(ctx context.Context, installPre
 		return CreateProjectV2Result{}, err
 	}
 	c.log("ensure default + homeshare profiles " + incusProject)
-	if err := ensureV2AppProfiles(server.UseProject(incusProject), profilePlan, project, c.log); err != nil {
+	if err := c.renderProfilesAndPublishKeys(server, tenantName, infraProject, cfg, appProjectRender{plan: profilePlan, short: project}); err != nil {
 		return CreateProjectV2Result{}, err
 	}
 	return CreateProjectV2Result{

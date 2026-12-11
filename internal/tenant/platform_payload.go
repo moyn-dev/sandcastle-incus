@@ -16,6 +16,10 @@ const (
 	SCLocalPath    = "/.sc/local"
 )
 
+// SCKeysPath is where every Machine mounts the Tenant Authorized Keys volume.
+// It holds one key file named after the login user (ADR-0034).
+const SCKeysPath = "/.sc/keys"
+
 // PlatformPayloadFile is one file of the /.sc/platform payload. Path is
 // relative to SCPlatformPath.
 type PlatformPayloadFile struct {
@@ -195,10 +199,11 @@ func (v SCVolume) CreateConfig(shifted bool) map[string]string {
 }
 
 // V2SCVolumes is the /.sc volume set every v2 app project carries. The
-// external contract is the two paths and their writability (spec #127):
-// /.sc/platform read-only to the tenant's machines, /.sc/local read-write —
-// for containers and virtual machines alike. RO/RW is enforced where machines
-// mount the layer (the disk device), matching how /workspace is shared.
+// external contract is the paths and their writability: /.sc/platform
+// read-only to the tenant's machines and /.sc/local read-write (spec #127),
+// /.sc/keys read-only (ADR-0034) — for containers and virtual machines alike.
+// RO/RW is enforced where machines mount the layer (the disk device),
+// matching how /workspace is shared.
 func V2SCVolumes() []SCVolume {
 	return []SCVolume{
 		{
@@ -218,6 +223,16 @@ func V2SCVolumes() []SCVolume {
 			CreateArgs: SCVolumeCreateArgs{
 				Description: "Shared /.sc/local scripts (Sandcastle v2)",
 				Config:      map[string]string{"initial.uid": "2000", "initial.gid": "2000", "initial.mode": "0775"},
+			},
+		},
+		{
+			Volume: V2SCKeysVolumeName, DeviceName: "sc-keys", Path: SCKeysPath, ReadOnly: true,
+			// Root-owned and not group- or world-writable, the whole way up:
+			// sshd's StrictModes checks the key file and every parent
+			// directory (ADR-0034).
+			CreateArgs: SCVolumeCreateArgs{
+				Description: "Tenant Authorized Keys at /.sc/keys (Sandcastle v2)",
+				Config:      map[string]string{"initial.mode": "0755"},
 			},
 		},
 	}

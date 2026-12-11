@@ -90,7 +90,7 @@ func (c TenantCreator) CreateTenantV2(ctx context.Context, plan tenant.CreatePla
 		return err
 	}
 	c.log("ensure default + homeshare profiles " + plan.DefaultProject)
-	if err := ensureV2AppProfiles(server.UseProject(plan.DefaultProject), withTenantAuthorizedKeys(server, plan), plan.DefaultProjectShort, c.log); err != nil {
+	if err := c.renderProfilesAndPublishKeys(server, plan.Tenant, plan.InfraProject, v2CreateInfraConfig(server, plan), appProjectRender{plan: plan, short: plan.DefaultProjectShort}); err != nil {
 		return err
 	}
 	c.log("ensure sidecar profile")
@@ -517,11 +517,12 @@ func getOrCreateV2Volume(server TenantResourceServer, pool string, name string, 
 	})
 }
 
-// ensureV2AppProfiles installs an app project's profile pair: `homeshare`
+// ensureV2ProfilePair installs an app project's profile pair: `homeshare`
 // first, then `default`. The order matters — default no longer carries the
 // /home device, so machines that relied on it are migrated onto homeshare in
-// between, while the profile still exists to migrate from.
-func ensureV2AppProfiles(server TenantResourceServer, plan tenant.CreatePlanV2, projectShort string, log func(string)) error {
+// between, while the profile still exists to migrate from. Its only caller is
+// renderProfilesAndPublishKeys, which sets the keys the profile bakes.
+func ensureV2ProfilePair(server TenantResourceServer, plan tenant.CreatePlanV2, projectShort string, log func(string)) error {
 	if err := ensureV2HomeShareProfile(server, plan); err != nil {
 		return err
 	}

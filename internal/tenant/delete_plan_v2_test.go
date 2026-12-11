@@ -57,7 +57,7 @@ func TestPlanDeleteV2(t *testing.T) {
 		// The /.sc layers are per-app-project custom volumes like
 		// home/workspace: leaving them out makes the project delete fail with
 		// "Only empty projects can be removed".
-		if want := []string{"home", "workspace", "sc-platform", "sc-local"}; !slices.Equal(plan.DurableVolumes, want) {
+		if want := []string{"home", "workspace", "sc-platform", "sc-local", "sc-keys"}; !slices.Equal(plan.DurableVolumes, want) {
 			t.Fatalf("DurableVolumes = %v, want %v", plan.DurableVolumes, want)
 		}
 	})

@@ -3,10 +3,15 @@ package incusx
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
+	incus "github.com/lxc/incus/v6/client"
 	"github.com/lxc/incus/v6/shared/api"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
@@ -41,9 +46,20 @@ func (s *fakeDomainServer) UpdateProject(name string, put api.ProjectPut, _ stri
 	return nil
 }
 
+func (s *fakeDomainServer) CreateProject(post api.ProjectsPost) error {
+	s.projects[post.Name] = &api.Project{Name: post.Name, ProjectPut: post.ProjectPut}
+	return nil
+}
+
+func (s *fakeDomainServer) GetProjectNames() ([]string, error) {
+	return slices.Sorted(maps.Keys(s.projects)), nil
+}
+
+func (s *fakeDomainServer) SupportsIdmappedMounts() bool { return true }
+
 func (s *fakeDomainServer) UseProject(name string) TenantResourceServer {
 	if s.resources[name] == nil {
-		s.resources[name] = &fakeDomainResources{profiles: map[string]api.ProfilePut{}, instances: map[string]*api.Instance{}}
+		s.resources[name] = &fakeDomainResources{profiles: map[string]api.ProfilePut{}, instances: map[string]*api.Instance{}, storage: newFakeVolumeFiles()}
 	}
 	return s.resources[name]
 }
@@ -52,6 +68,42 @@ type fakeDomainResources struct {
 	TenantResourceServer
 	profiles  map[string]api.ProfilePut
 	instances map[string]*api.Instance
+	storage   *fakeVolumeFiles
+	// checkDiskSources makes a profile write fail when a disk device names a
+	// custom volume that does not exist, as Incus does.
+	checkDiskSources bool
+}
+
+func (r *fakeDomainResources) missingDiskSource(put api.ProfilePut) error {
+	if !r.checkDiskSources {
+		return nil
+	}
+	for name, device := range put.Devices {
+		if _, ok := r.storage.volumes[device["source"]]; device["type"] == "disk" && device["source"] != "" && !ok {
+			return fmt.Errorf("Invalid device %q: Failed loading custom volume: Storage volume not found", name)
+		}
+	}
+	return nil
+}
+
+func (r *fakeDomainResources) GetStoragePoolVolume(_ string, _ string, name string) (*api.StorageVolume, string, error) {
+	return r.storage.getVolume(name)
+}
+
+func (r *fakeDomainResources) CreateStoragePoolVolume(_ string, post api.StorageVolumesPost) error {
+	return r.storage.createVolume(post)
+}
+
+func (r *fakeDomainResources) GetStorageVolumeFile(_ string, _ string, volume string, path string) (io.ReadCloser, *incus.InstanceFileResponse, error) {
+	return r.storage.getFile(volume, path)
+}
+
+func (r *fakeDomainResources) CreateStorageVolumeFile(_ string, _ string, volume string, path string, args incus.InstanceFileArgs) error {
+	return r.storage.createFile(volume, path, args)
+}
+
+func (r *fakeDomainResources) ReplaceStorageVolumeFile(_ string, volume string, path string, content []byte, mode int) (bool, error) {
+	return r.storage.replaceFile(volume, path, content, mode)
 }
 
 func (r *fakeDomainResources) GetProfile(name string) (*api.Profile, string, error) {
@@ -63,11 +115,17 @@ func (r *fakeDomainResources) GetProfile(name string) (*api.Profile, string, err
 }
 
 func (r *fakeDomainResources) CreateProfile(profile api.ProfilesPost) error {
+	if err := r.missingDiskSource(profile.ProfilePut); err != nil {
+		return err
+	}
 	r.profiles[profile.Name] = profile.ProfilePut
 	return nil
 }
 
 func (r *fakeDomainResources) UpdateProfile(name string, put api.ProfilePut, _ string) error {
+	if err := r.missingDiskSource(put); err != nil {
+		return err
+	}
 	r.profiles[name] = put
 	return nil
 }

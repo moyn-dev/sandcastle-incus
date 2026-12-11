@@ -38,6 +38,10 @@ func TestEnsureV2SCVolumesCreateConfig(t *testing.T) {
 					Description: "Shared /.sc/local scripts (Sandcastle v2)",
 					Config:      map[string]string{"initial.uid": "2000", "initial.gid": "2000", "initial.mode": "0775"},
 				}},
+				{Name: "sc-keys", Type: "custom", StorageVolumePut: api.StorageVolumePut{
+					Description: "Tenant Authorized Keys at /.sc/keys (Sandcastle v2)",
+					Config:      map[string]string{"initial.mode": "0755"},
+				}},
 			},
 		},
 		{
@@ -51,6 +55,10 @@ func TestEnsureV2SCVolumesCreateConfig(t *testing.T) {
 				{Name: "sc-local", Type: "custom", StorageVolumePut: api.StorageVolumePut{
 					Description: "Shared /.sc/local scripts (Sandcastle v2)",
 					Config:      map[string]string{"initial.uid": "2000", "initial.gid": "2000", "initial.mode": "0775", "security.shifted": "true"},
+				}},
+				{Name: "sc-keys", Type: "custom", StorageVolumePut: api.StorageVolumePut{
+					Description: "Tenant Authorized Keys at /.sc/keys (Sandcastle v2)",
+					Config:      map[string]string{"initial.mode": "0755", "security.shifted": "true"},
 				}},
 			},
 		},
@@ -73,8 +81,12 @@ func TestEnsureV2SCVolumesKeepsExistingVolumes(t *testing.T) {
 	if err := ensureV2SCVolumes(resource, "tank", false); err != nil {
 		t.Fatalf("ensureV2SCVolumes: %v", err)
 	}
-	if len(resource.createdVolumes) != 1 || resource.createdVolumes[0].Name != "sc-local" {
-		t.Fatalf("want only sc-local created, got %+v", resource.createdVolumes)
+	var created []string
+	for _, volume := range resource.createdVolumes {
+		created = append(created, volume.Name)
+	}
+	if want := []string{"sc-local", "sc-keys"}; !slices.Equal(created, want) {
+		t.Fatalf("created %v, want %v", created, want)
 	}
 }
 
@@ -85,6 +97,7 @@ func TestV2AppProfileDevicesExact(t *testing.T) {
 		"workspace":   {"type": "disk", "pool": "default", "source": "workspace", "path": "/workspace"},
 		"sc-platform": {"type": "disk", "pool": "default", "source": "sc-platform", "path": "/.sc/platform", "readonly": "true"},
 		"sc-local":    {"type": "disk", "pool": "default", "source": "sc-local", "path": "/.sc/local"},
+		"sc-keys":     {"type": "disk", "pool": "default", "source": "sc-keys", "path": "/.sc/keys", "readonly": "true"},
 	}
 	withoutSCVolumes := devicesTestPlan()
 	withSCVolumes := devicesTestPlan()
@@ -104,8 +117,8 @@ func TestEnsureSCVolumesAndDevicesAddsMissingDevices(t *testing.T) {
 	if err := ensureSCVolumesAndDevices(resource, "tank", false); err != nil {
 		t.Fatalf("ensureSCVolumesAndDevices: %v", err)
 	}
-	if got := len(resource.createdVolumes); got != 2 {
-		t.Fatalf("created %d volumes, want 2: %+v", got, resource.createdVolumes)
+	if got := len(resource.createdVolumes); got != 3 {
+		t.Fatalf("created %d volumes, want 3: %+v", got, resource.createdVolumes)
 	}
 	if resource.updatedProfile == nil {
 		t.Fatal("default profile not updated")
@@ -114,6 +127,7 @@ func TestEnsureSCVolumesAndDevicesAddsMissingDevices(t *testing.T) {
 		"root":        {"type": "disk", "pool": "tank", "path": "/"},
 		"sc-platform": {"type": "disk", "pool": "tank", "source": "sc-platform", "path": "/.sc/platform", "readonly": "true"},
 		"sc-local":    {"type": "disk", "pool": "tank", "source": "sc-local", "path": "/.sc/local"},
+		"sc-keys":     {"type": "disk", "pool": "tank", "source": "sc-keys", "path": "/.sc/keys", "readonly": "true"},
 	}
 	if !reflect.DeepEqual(resource.updatedProfile.Devices, want) {
 		t.Fatalf("profile devices:\n got %v\nwant %v", resource.updatedProfile.Devices, want)
@@ -126,7 +140,7 @@ func TestDeleteProjectV2DeletesDurableVolumesExactly(t *testing.T) {
 	if err := (TenantDeleter{Server: server}).DeleteProjectV2(context.Background(), "sc-acme-default", "tank"); err != nil {
 		t.Fatalf("DeleteProjectV2: %v", err)
 	}
-	want := []string{"home", "workspace", "sc-platform", "sc-local"}
+	want := []string{"home", "workspace", "sc-platform", "sc-local", "sc-keys"}
 	if !reflect.DeepEqual(resource.deletedVolumes, want) {
 		t.Fatalf("deleted volumes = %v, want %v", resource.deletedVolumes, want)
 	}

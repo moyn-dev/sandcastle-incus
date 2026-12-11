@@ -91,12 +91,6 @@ func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []
 	return keys, missing
 }
 
-// tenantV2AuthorizedKeys is the newline-joined key lines of the tenant's
-// Tenant Authorized Keys, the form profile rendering bakes into cloud-init.
-func tenantV2AuthorizedKeys(server TenantCreateServer, installPrefix string, infraConfig map[string]string) string {
-	return strings.Join(tenant.DeriveAuthorizedKeys(readKeyFacts(server, installPrefix, infraConfig)).Lines(), "\n")
-}
-
 // readKeyFacts reads what the Tenant Authorized Keys are derived from: the
 // tenant's own keys (infra config), every Tenant Member's Personal Tenant
 // keys, and the key of the tenant's Kitchen when it has one. Members missing
@@ -119,20 +113,19 @@ func readKeyFacts(server TenantCreateServer, installPrefix string, infraConfig m
 	return facts
 }
 
-// withTenantAuthorizedKeys returns the plan with SSHPublicKey widened to the
-// tenant's full authorized set. A CreatePlanV2 carries only the tenant's own
-// keys and the members a create was asked for; the stored members and the
-// Kitchen record are on the infra project. So the set is computed from the
-// infra project's config as this create leaves it: what is stored, with the
-// plan's settings on top. A tenant that does not exist yet has only the plan.
-func withTenantAuthorizedKeys(server TenantCreateServer, plan tenant.CreatePlanV2) tenant.CreatePlanV2 {
+// v2CreateInfraConfig is the infra project's config as a create leaves it:
+// what is stored, with the plan's settings on top. A CreatePlanV2 carries
+// only the tenant's own keys and the members a create was asked for; the
+// stored members and the Kitchen record are on the infra project, and the
+// Tenant Authorized Keys need all of them. A tenant that does not exist yet
+// has only the plan.
+func v2CreateInfraConfig(server TenantCreateServer, plan tenant.CreatePlanV2) map[string]string {
 	config := map[string]string{}
 	if infra, _, err := server.GetProject(plan.InfraProject); err == nil && infra != nil {
 		maps.Copy(config, infra.Config)
 	}
 	maps.Copy(config, v2InfraMetadata(plan))
-	plan.SSHPublicKey = tenantV2AuthorizedKeys(server, plan.Prefix, config)
-	return plan
+	return config
 }
 
 func firstNonEmpty(values ...string) string {
@@ -147,9 +140,10 @@ func firstNonEmpty(values ...string) string {
 // renderTenantProfilesV2 re-renders the default + homeshare profiles of the
 // given app projects (short names; all of the tenant's when nil) from the
 // infra project's stored settings, so machines created from now on authorize
-// the tenant's current key set. Each project's Project Domain is read off the
-// app project itself (meta.KeyV2Domain) — a re-render must not drop the
-// public-name seed a `sc project create --domain` baked in.
+// the tenant's current key set, and publishes that set to every app project
+// of the tenant, also when only some were named. Each project's Project
+// Domain is read off the app project itself (meta.KeyV2Domain) — a re-render
+// must not drop the public-name seed a `sc project create --domain` baked in.
 func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantName string, infraProject string, config map[string]string, projects []string) error {
 	prefix := config[keyV2Prefix]
 	if prefix == "" {
@@ -168,7 +162,7 @@ func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantN
 	if err != nil {
 		return fmt.Errorf("tenant %q: %w", tenantName, err)
 	}
-	authorizedKeys := tenantV2AuthorizedKeys(server, prefix, config)
+	var renders []appProjectRender
 	for _, project := range projects {
 		project = strings.TrimSpace(project)
 		if project == "" {
@@ -193,7 +187,6 @@ func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantN
 			Bridge:             config[keyV2Bridge],
 			StoragePool:        config[keyV2Pool],
 			DefaultProfileUser: config[keyV2User],
-			SSHPublicKey:       authorizedKeys,
 			DNSSuffix:          config[keyV2Suffix],
 			DNSAddress:         dnsAddress,
 			ProjectDomain:      domain,
@@ -206,11 +199,9 @@ func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantN
 		// profile into projects created before it existed (it carries no key
 		// material of its own).
 		c.log("re-render default + homeshare profiles of " + incusProject)
-		if err := ensureV2AppProfiles(server.UseProject(incusProject), plan, project, c.log); err != nil {
-			return fmt.Errorf("update profiles of %s: %w", incusProject, err)
-		}
+		renders = append(renders, appProjectRender{plan: plan, short: project})
 	}
-	return nil
+	return c.renderProfilesAndPublishKeys(server, tenantName, infraProject, config, renders...)
 }
 
 // handBuiltDefaultProfile reports a default profile someone configured by

@@ -13,18 +13,9 @@ import (
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
-// fakeMembersServer is fakeDomainServer plus the project listing the
-// membership manager uses to find a tenant's app projects.
+// fakeMembersServer is fakeDomainServer with two Personal Tenants.
 type fakeMembersServer struct {
 	*fakeDomainServer
-}
-
-func (s *fakeMembersServer) GetProjectNames() ([]string, error) {
-	names := make([]string, 0, len(s.projects))
-	for name := range s.projects {
-		names = append(names, name)
-	}
-	return names, nil
 }
 
 func newFakeMembersServer() *fakeMembersServer {
@@ -142,7 +133,7 @@ func TestTenantSSHKeyListAddRemoveAndLastKeyGuard(t *testing.T) {
 func TestTenantV2AuthorizedKeysUnionsOwnAndMemberKeys(t *testing.T) {
 	server := newFakeMembersServer()
 	config := map[string]string{keyV2SSHKey: "ssh-ed25519 AAAA\nssh-ed25519 BBBB laptop", keyV2Members: "skorfmann,thieso2,mallory", keyV2Prefix: "sc2"}
-	got := tenantV2AuthorizedKeys(server, "sc2", config)
+	got := strings.Join(tenant.DeriveAuthorizedKeys(readKeyFacts(server, "sc2", config)).Lines(), "\n")
 	// Own keys first, then members' Personal Tenant keys in member order; a
 	// member without a Personal Tenant (mallory) contributes nothing.
 	if got != "ssh-ed25519 AAAA\nssh-ed25519 BBBB laptop\nssh-ed25519 SEB sebastian\nssh-ed25519 THIES thies" {
