@@ -103,5 +103,11 @@ shared volume can do:
 - App projects are listed by name and by project metadata, for the render
   too. A name prefix alone would publish tenant `acme`'s keys into the
   projects of tenant `acme-eu`.
+- **Update the Auth App before the clients.** A CLI with this change creates
+  `sc-keys` in a project on `sc fix`, `sc payload-sync` and `sc update`. An
+  Auth App without it does not know the volume, and its project delete then
+  fails with "Only empty projects can be removed" (measured against release
+  0.27.0). The repair is to delete the `sc-keys` volume by hand or to update
+  the Auth App.
 - A login user rename leaves the old user's file on the volume. Nothing
   reads it once the user is gone.
