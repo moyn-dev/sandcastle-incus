@@ -8,7 +8,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::actions::boxes;
+use crate::actions::boxes::{self, Audience};
 use crate::actions::github::{self, Repository};
 use crate::actions::launch::{BoxName, LaunchTarget, Siblings};
 use crate::actions::reach::{self, TokenFrom};
@@ -162,6 +162,13 @@ impl BoxRecord {
         })
     }
 
+    /// Who besides its launcher the Box is for. A Box that ever asked for a sibling repository
+    /// is its launcher's alone, also once a later Launch asks for none: its sessions may hold
+    /// what an earlier token reached.
+    pub fn audience(&self) -> Audience {
+        Audience::alone(self.github_siblings.is_some())
+    }
+
     pub fn name(&self) -> laravel::Result<BoxName> {
         Ok(self.machine.parse()?)
     }
@@ -197,7 +204,13 @@ impl BoxPolicy {
     async fn access(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<boxes::Access> {
         let repository = record.repository()?;
 
-        boxes::decide(user, record.user_id, github::repository_access(token, &repository)).await
+        boxes::decide(
+            user,
+            record.user_id,
+            record.audience(),
+            github::repository_access(token, &repository),
+        )
+        .await
     }
 }
 

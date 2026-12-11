@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::actions::boxes::Audience;
 use crate::actions::github::Repository;
 
 /// One piece of background work on a Box: a launch, a delete or a stop. Not the queue's job: that is
@@ -30,6 +31,12 @@ pub struct Job {
     /// When the queue worker began the job's latest attempt. `started_at` is the first one's.
     pub attempt_started_at: Option<Timestamp>,
     pub ended_at: Option<Timestamp>,
+    /// Whether the job and its log are for its Box's launcher alone (`Job::audience`). Set when
+    /// the job starts for such a Box, and by the Launch that reads the Box's first ask for a
+    /// sibling repository. It stays when the Box's record is gone.
+    #[default]
+    #[serde(skip)]
+    pub launcher_alone: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -61,6 +68,11 @@ impl JobState {
 }
 
 impl Job {
+    /// Who besides its Box's launcher the job and its log are for.
+    pub fn audience(&self) -> Audience {
+        Audience::alone(self.launcher_alone)
+    }
+
     pub fn repository(&self) -> laravel::Result<Repository> {
         Ok(format!("{}/{}", self.owner, self.repo).parse()?)
     }

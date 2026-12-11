@@ -11,7 +11,7 @@ use super::{Facts, Outlook, Rules, decide, mode, mode_setting, running, when};
 use crate::actions::github::GitHubSource;
 use crate::actions::sc::{self, MachineState};
 use crate::config::cleanup::Cleanup;
-use crate::models::{BoxRecord, BoxWatch, CleanupMode, CleanupNote, CleanupRun, KitchenPolicy, User};
+use crate::models::{Archive, BoxRecord, BoxWatch, CleanupMode, CleanupNote, CleanupRun, KitchenPolicy, User};
 
 /// The runs the page shows.
 const RUNS: u64 = 20;
@@ -91,16 +91,18 @@ async fn runs(readable: &mut Readable<'_>) -> laravel::Result<Vec<Value>> {
         .into_iter()
         .map(|record| record.machine)
         .collect();
+    let alone = others_alone(readable.user()).await?;
 
     let mut shown = Vec::new();
     for run in &runs {
         let mut lines = Vec::new();
         for note in notes.iter().filter(|note| note.cleanup_run_id == run.id) {
             let visible = own.contains(&note.machine)
-                || match note.repository() {
-                    Ok(repository) => readable.repository(&repository).await,
-                    Err(_) => false,
-                };
+                || !alone.contains(&note.machine)
+                    && match note.repository() {
+                        Ok(repository) => readable.repository(&repository).await,
+                        Err(_) => false,
+                    };
             if visible {
                 lines.push(json!({
                     "id": note.id,
@@ -126,6 +128,27 @@ async fn runs(readable: &mut Readable<'_>) -> laravel::Result<Vec<Value>> {
     }
 
     Ok(shown)
+}
+
+/// The Boxes of other people that are their launcher's alone, live or deleted, by Machine. A note
+/// names its Box, and a note is kept longer than its Box.
+async fn others_alone(user: &User) -> laravel::Result<Vec<String>> {
+    let mut machines: Vec<String> = BoxRecord::query()
+        .filter(BoxRecord::user_id.ne(user.id))
+        .get()
+        .await?
+        .into_iter()
+        .filter(|record| !record.audience().admits_others())
+        .map(|record| record.machine)
+        .collect();
+    machines.extend(
+        Archive::query()
+            .filter(Archive::user_id.ne(user.id) & Archive::launcher_alone.eq(true))
+            .pluck(Archive::machine)
+            .await?,
+    );
+
+    Ok(machines)
 }
 
 /// What is in store for each Box the person may see, from the same `decide` a run asks, with

@@ -165,7 +165,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     // The file before the token: it says which sibling repositories the one token is asked for.
     let kitchen_setup = kitchen_setup(token, &target, &record.branch, log).await?;
     let asked = &kitchen_setup.1.siblings;
-    let for_box = github_token(&record, &launcher, own, &target, token, asked, &mut secrets, log).await?;
+    let for_box = github_token(job, &record, &launcher, own, &target, token, asked, &mut secrets, log).await?;
     if let Some(host) = github::enterprise_host() {
         secrets.tell("GH_HOST", host);
     }
@@ -331,6 +331,7 @@ async fn own_repository(
 /// launcher's token in its place.
 #[allow(clippy::too_many_arguments)]
 async fn github_token(
+    job: &Job,
     record: &BoxRecord,
     launcher: &User,
     own: OwnRepository,
@@ -340,7 +341,11 @@ async fn github_token(
     secrets: &mut BoxSecrets,
     log: &mut JobLog,
 ) -> Result<ForBox, Failure> {
-    // Noted before a word about the siblings is in the log.
+    // Before a word about the siblings is in the log: from here on the Box, this job and its log
+    // are the launcher's alone.
+    if !asked.is_empty() {
+        jobs::keep_for_launcher(job).await?;
+    }
     box_github::note_asked(record, asked).await?;
     let for_box = match box_github::for_launch(own, token, &target.repository, asked).await {
         // The App's secrets are `Encrypted` too, and they are read before any value of the Box.

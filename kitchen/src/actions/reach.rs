@@ -89,7 +89,7 @@ async fn ask(user: &User, record: &BoxRecord, token: TokenFrom<'_>) -> laravel::
     }
 
     let repository = record.repository()?;
-    let access = boxes::decide(user, record.user_id, async {
+    let access = boxes::decide(user, record.user_id, record.audience(), async {
         github::repository_access(&token.token(user).await?, &repository).await
     })
     .await?;

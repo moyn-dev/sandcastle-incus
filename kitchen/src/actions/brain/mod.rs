@@ -114,7 +114,9 @@ pub async fn queue(archive: &Archive, since: Timestamp) -> laravel::Result<()> {
     db::transaction(async |_tx| {
         // Before the job is queued: it must find what the Box was given.
         given_secrets::keep_for(&archive.machine, since, archive.id).await?;
-        if settings().is_some() {
+        // The brain is read by more people than the launcher: what is the launcher's alone gets
+        // no page there.
+        if settings().is_some() && archive.audience().admits_others() {
             queue_once(archive).await?;
         }
         let pending = Summary::query()

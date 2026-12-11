@@ -1511,3 +1511,39 @@ async fn a_quiet_socket_gets_a_ping_and_outlives_the_request_timeout(app: Applic
 
     Ok(())
 }
+
+/// A shell on the Box reads its token, which reaches what its launcher may use in the sibling
+/// repositories. Someone who administers the Box's own repository may read none of them.
+#[laravel::test(app = kitchen)]
+async fn a_box_that_asked_for_siblings_gives_its_terminal_to_its_launcher_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    let bob = sign_in_as_bob(&app).await;
+    let record = bobs_box().await?;
+    let carol = sign_in_with(&app, "carol", "admin", "moyn-dev/kitchen").await;
+    let kitchen = serve(&app).await;
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&carol)
+        .await
+        .assert_ok();
+
+    let siblings = app::actions::launch::Siblings::of(&["studio"]).unwrap();
+    app::actions::box_github::note_asked(&record, &siblings).await?;
+
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&carol)
+        .await
+        .assert_not_found();
+    let refused = refusal(kitchen.ask(BOX, Some(KITCHEN_URL), &cookies_of(&carol)).await);
+    assert_eq!(refused, (404, "No such Box.\n".to_owned()));
+    assert_eq!(shells_started(), 0);
+
+    app.get(format!("/boxes/{BOX}/terminal"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok();
+    let mut socket = kitchen.open(&cookies_of(&bob)).await;
+    until(&mut socket, &mut String::new(), "pid ").await;
+
+    Ok(())
+}

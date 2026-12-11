@@ -1641,6 +1641,9 @@ async fn a_box_token_also_reaches_the_siblings_its_launcher_may_write_to_and_no_
         the_box().await?.siblings(),
         app::actions::launch::Siblings::of(&["studio", "docs", "ghost", "Kitchen", "moved"]).unwrap()
     );
+    // The log names the siblings, so the job is the launcher's alone, as the Box is.
+    assert!(Job::find_or_fail(job.id).await?.launcher_alone);
+    assert!(!the_box().await?.audience().admits_others());
 
     Ok(())
 }

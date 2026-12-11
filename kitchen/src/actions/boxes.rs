@@ -62,18 +62,52 @@ impl Access {
     }
 }
 
+/// Who besides its launcher a Box is for, and with it every job of it and what is kept of it.
+/// A record says which: `BoxRecord::audience`, `Job::audience`, `Archive::audience`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// Everyone GitHub lets read its repository sees it, and whoever can write there reaches it.
+    Repository,
+    /// Nobody but its launcher. The Box asked for sibling repositories, so its token reaches, or
+    /// once reached, what its launcher may use there. A shell on it reads that token, and its
+    /// log, sessions and archive may hold what the token fetched. Someone who can write to the
+    /// Box's own repository may read none of those repositories.
+    LauncherAlone,
+}
+
+impl Audience {
+    pub fn alone(launcher_alone: bool) -> Self {
+        if launcher_alone {
+            Self::LauncherAlone
+        } else {
+            Self::Repository
+        }
+    }
+
+    /// Whether anyone but the launcher is let in at all, by what GitHub says of them. A reader
+    /// that keeps an earlier yes, or has a rule of its own, asks this first.
+    pub fn admits_others(self) -> bool {
+        self == Self::Repository
+    }
+}
+
 /// The one answer to "what may this person do with this Box", for every page, list and socket.
 /// The launcher always sees and reaches their own Box, also when they cannot read its repository
 /// any more. Anyone else is what GitHub says of them and the repository now: `repository_access`
 /// is its live answer and is awaited only for them. Its error is returned as an error, never
-/// taken as an allow.
+/// taken as an allow. What is its launcher's alone does not exist to anyone else, whatever GitHub
+/// says of them, and GitHub is not asked.
 pub async fn decide(
     user: &User,
     launcher: u64,
+    audience: Audience,
     repository_access: impl Future<Output = laravel::Result<RepositoryAccess>>,
 ) -> laravel::Result<Access> {
     if user.id == launcher {
         return Ok(Access::Launcher);
+    }
+    if !audience.admits_others() {
+        return Ok(Access::None);
     }
 
     Ok(match repository_access.await? {
@@ -89,9 +123,10 @@ pub async fn access(
     source: GitHubSource<'_>,
     user: &User,
     launcher: u64,
+    audience: Audience,
     repository: &Repository,
 ) -> laravel::Result<Access> {
-    decide(user, launcher, async {
+    decide(user, launcher, audience, async {
         let token = source.token(user).await?;
         github::repository_access(&token, repository).await
     })
@@ -104,7 +139,15 @@ pub async fn launchers_box(source: GitHubSource<'_>, user: &User, machine: &str)
     let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
         .await?
         .or_abort(404)?;
-    match access(source, user, record.user_id, &record.target()?.repository).await? {
+    match access(
+        source,
+        user,
+        record.user_id,
+        record.audience(),
+        &record.target()?.repository,
+    )
+    .await?
+    {
         Access::Launcher => Ok(record),
         Access::Writer | Access::Reader => Err(laravel::abort(403)),
         Access::None => Err(laravel::abort(404)),

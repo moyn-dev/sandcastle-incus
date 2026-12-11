@@ -1664,3 +1664,55 @@ async fn an_admin_has_cleanup_ask_again_only_a_box_they_may_see(app: Application
 
     Ok(())
 }
+
+/// How many notes of the last run and how many Boxes `/cleanup` names to the person.
+async fn cleanup_names(app: &Application, person: &TestResponse, notes: usize, boxes: usize) {
+    app.get("/cleanup")
+        .with_cookies_from(person)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("runs.0.notes", notes)
+        .has_count("boxes", boxes)
+        .etc();
+}
+
+/// A note names its Box and is kept longer than the Box, so the rule holds for the note too.
+#[laravel::test(app = reporting_app)]
+async fn a_box_that_asked_for_siblings_is_named_to_its_launcher_alone(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let record = bobs_box(&app, 4 * DAY).await?;
+    let siblings = app::actions::launch::Siblings::of(&["studio"]).unwrap();
+    app::actions::box_github::note_asked(&record, &siblings).await?;
+    let project = Project::with("running", "Work: clean\n", t3_down());
+    let _processes = sc(&project);
+    run_now(&app).await?;
+
+    let carol = sign_in(&app, "carol", &[("admin", "moyn-dev/kitchen")]).await;
+    cleanup_names(&app, &carol, 0, 0).await;
+    let bob = sign_in(&app, "bob", &[("read", "moyn-dev/kitchen")]).await;
+    cleanup_names(&app, &bob, 1, 1).await;
+
+    // The Box is deleted: its archive keeps the fact, and the note about it is still there.
+    create!(Archive {
+        file: format!("{BOX}.tar.zst"),
+        machine: BOX,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        deleted_at: laravel::now(),
+        launcher_alone: true,
+    })
+    .await?;
+    record.delete().await?;
+    cleanup_names(&app, &carol, 0, 0).await;
+
+    Ok(())
+}

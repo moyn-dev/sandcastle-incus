@@ -56,6 +56,9 @@ impl<'a> Readable<'a> {
         if record.user_id == self.user.id {
             return true;
         }
+        if !record.audience().admits_others() {
+            return false;
+        }
         match record.target() {
             Ok(target) => self.repository(&target.repository).await,
             Err(_) => false,

@@ -11,7 +11,7 @@ use crate::actions::github::GitHubSource;
 use crate::actions::launch::BoxName;
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::visibility::Viewer;
-use crate::models::{Job, JobKind, JobState, User};
+use crate::models::{BoxRecord, Job, JobKind, JobState, User};
 
 /// An unfinished job is taken for lost when it was created this long ago and no attempt of it
 /// began since, so a Box cannot stay claimed for good after a crash between recording a job and
@@ -60,6 +60,10 @@ impl End {
 /// returns `Started`, and end the job if the dispatch fails.
 pub async fn start(kind: JobKind, machine: &BoxName, owner: &str, repo: &str, user: &User) -> laravel::Result<Start> {
     give_up_lost(machine).await?;
+    // A job of a Box that is its launcher's alone is too, and stays so when the Box is gone.
+    let launcher_alone = BoxRecord::first_where(BoxRecord::machine.eq(machine.as_str()))
+        .await?
+        .is_some_and(|record| !record.audience().admits_others());
 
     let created = create!(Job {
         kind: kind,
@@ -68,6 +72,7 @@ pub async fn start(kind: JobKind, machine: &BoxName, owner: &str, repo: &str, us
         owner: owner,
         repo: repo,
         state: JobState::Queued,
+        launcher_alone: launcher_alone,
     })
     .await;
     match created {
@@ -81,6 +86,15 @@ pub async fn start(kind: JobKind, machine: &BoxName, owner: &str, repo: &str, us
     }
 }
 
+/// From now on the job and its log are for its Box's launcher alone. A Launch says so before it
+/// logs a word about a sibling repository.
+pub async fn keep_for_launcher(job: &Job) -> laravel::Result<()> {
+    let jobs = Job::query().filter(Job::id.eq(job.id));
+    update!(jobs { launcher_alone: true }).await?;
+
+    Ok(())
+}
+
 /// The Box's unfinished job, if it has one.
 pub async fn unfinished(machine: &str) -> laravel::Result<Option<Job>> {
     Job::first_where(Job::machine.eq(machine) & Job::state.is_in(JobState::UNFINISHED)).await
@@ -91,7 +105,11 @@ pub async fn unfinished(machine: &str) -> laravel::Result<Option<Job>> {
 /// GitHub token.
 pub async fn visible(source: GitHubSource<'_>, user: &User, id: u64) -> laravel::Result<Job> {
     let job = Job::find(id).await?.or_abort(404)?;
-    if job.user_id != user.id && !Viewer::new(source, user).sees(job.user_id, &job.repository()?).await? {
+    if job.user_id != user.id
+        && !Viewer::new(source, user)
+            .sees(job.user_id, job.audience(), &job.repository()?)
+            .await?
+    {
         return Err(laravel::abort(404));
     }
 

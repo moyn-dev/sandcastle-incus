@@ -1366,3 +1366,45 @@ async fn a_page_tried_again_keeps_the_slug_of_its_first_attempt(app: Application
 
     Ok(())
 }
+
+/// The brain is read by more people than the Box's launcher, and the page would be written from
+/// the Box's sessions.
+#[laravel::test(app = brain_app)]
+async fn a_box_that_asked_for_siblings_is_archived_for_its_launcher_alone_and_gets_no_page(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc();
+    let http = client::fake().prevent_stray_requests();
+    let jobs = queue::fake().only::<SummarizeArchive>();
+    let _ = bob(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("bob's Box");
+    let siblings = app::actions::launch::Siblings::of(&["studio"]).unwrap();
+    app::actions::box_github::note_asked(&record, &siblings).await?;
+
+    let archive = delete_box(&app).await?;
+
+    assert!(archive.launcher_alone, "the archive holds the Box's sessions");
+    let delete = Job::query().first().await?.expect("the delete job");
+    assert!(delete.launcher_alone, "the delete's log names what the Box held");
+    jobs.assert_not_pushed::<SummarizeArchive>();
+    http.assert_sent_count(0);
+    app.assert_database_count("summaries", 0).await;
+    let carol = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "carol"),
+            ("admin", "moyn-dev/kitchen"),
+        ])
+        .await;
+    app.get(format!("/archives/{}", archive.id))
+        .with_cookies_from(&carol)
+        .await
+        .assert_not_found();
+    archive_page(&app, &archive).await.assert_ok();
+
+    Ok(())
+}

@@ -285,3 +285,28 @@ async fn a_value_the_kitchen_holds_is_not_shown_whatever_its_shape(app: Applicat
 
     Ok(())
 }
+
+/// The same through `sc`: GitHub's yes of a moment ago does not open a Box that has since asked
+/// for a sibling repository.
+#[laravel::test(app = simulated_app)]
+async fn a_box_that_asked_for_siblings_shows_its_sessions_to_its_launcher_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_machines, project) = the_box(true);
+    let processes = project.prevent_stray_processes();
+    let lena = cli_token(&app, &Person::new("lena").writes("moyn-dev/kitchen")).await;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    let rita = cli_token(&app, &Person::new("rita").reads("moyn-dev/kitchen")).await;
+    get(&app, &rita, &session_path(None)).await.assert_ok();
+    let read = box_reads(&processes);
+
+    let siblings = app::actions::launch::Siblings::of(&["studio"]).unwrap();
+    app::actions::box_github::note_asked(&record, &siblings).await?;
+
+    get(&app, &rita, &sessions_path()).await.assert_not_found();
+    get(&app, &rita, &session_path(None)).await.assert_not_found();
+    assert_eq!(box_reads(&processes), read, "the Box was not asked for anyone else");
+    get(&app, &lena, &session_path(None)).await.assert_ok();
+
+    Ok(())
+}

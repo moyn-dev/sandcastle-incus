@@ -45,7 +45,7 @@ pub async fn readable_by(user: &User, token: Option<&Token>) -> laravel::Result<
     let mut answers: Vec<(String, RepositoryAccess)> = Vec::new();
     let mut readable = Vec::new();
     for archive in deleted().await? {
-        let access = boxes::decide(user, archive.user_id, async {
+        let access = boxes::decide(user, archive.user_id, archive.audience(), async {
             let (Some(token), Ok(repository)) = (token, archive.repository()) else {
                 return Ok(RepositoryAccess::None);
             };
@@ -93,7 +93,7 @@ pub async fn readable(source: GitHubSource<'_>, user: &User, id: u64) -> laravel
         return Ok((archive, Access::Launcher));
     }
     let repository = archive.repository().map_err(|_| laravel::abort(404))?;
-    let access = boxes::access(source, user, archive.user_id, &repository).await?;
+    let access = boxes::access(source, user, archive.user_id, archive.audience(), &repository).await?;
     if !access.can_see() {
         return Err(laravel::abort(404));
     }
@@ -127,6 +127,7 @@ pub async fn record(
             bytes: bytes,
             tar_sha256: tar_sha256,
             tar_bytes: tar_bytes,
+            launcher_alone: !record.audience().admits_others(),
         })
         .await?;
         return Ok(archive);
@@ -146,6 +147,7 @@ pub async fn record(
         bytes: bytes,
         tar_sha256: tar_sha256,
         tar_bytes: tar_bytes,
+        launcher_alone: !record.audience().admits_others(),
     })
     .await
 }

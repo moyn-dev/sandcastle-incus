@@ -100,7 +100,9 @@ pub async fn listed(
         .await?;
     let mut seen = Vec::new();
     for record in records {
-        let access = viewer.lists(record.user_id, &record.target()?.repository).await?;
+        let access = viewer
+            .lists(record.user_id, record.audience(), &record.target()?.repository)
+            .await?;
         if access.can_see() {
             seen.push((record, access));
         }
@@ -126,7 +128,9 @@ pub async fn deleted(viewer: &mut Viewer<'_>) -> laravel::Result<Vec<(Archive, A
 /// they asked for. A Box they do not see is a `404`.
 pub async fn shown(viewer: &mut Viewer<'_>, machine: &str, herdr: bool) -> laravel::Result<ShownBox> {
     let record = viewer.find_box(machine).await?;
-    let access = viewer.access(record.user_id, &record.target()?.repository).await?;
+    let access = viewer
+        .access(record.user_id, record.audience(), &record.target()?.repository)
+        .await?;
     let launch_job = launch_job(&record).await?.map(|job| job.id);
     let pairing = match access.can_reach() {
         true => pairing::kept_asked(&record.machine, viewer.user.id)
