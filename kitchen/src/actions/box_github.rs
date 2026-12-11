@@ -40,7 +40,7 @@ use laravel::str;
 
 use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::actions::github_app::{
-    self, AppUnavailable, BoxAccess, BoxReach, BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused,
+    self, AppUnavailable, BoxAccess, BoxReach, BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused, SiblingsNow,
 };
 use crate::actions::launch::{BoxSecrets, Siblings};
 use crate::actions::membership::{self, Standing};
@@ -101,57 +101,30 @@ pub enum LaunchRefused {
     Token(#[from] BoxTokenRefused),
 }
 
-/// GitHub's one answer of a Launch about the Box's repository: which repository the name means
-/// now, and what the launcher may do there. Only [`own_repository`] makes one.
-#[derive(Debug)]
-pub struct OwnRepository {
-    repository: ResolvedRepository,
-    access: BoxAccess,
-}
-
-/// At a Launch, before anything else is asked: what the launcher may do on the repository, asked
-/// now with their token. A launcher who cannot read it gets no Box.
-pub async fn own_repository(
+/// At a Launch: what the launcher may do on the repository, asked now with their token, and the
+/// Box's token at that access, for that repository alone. A launcher who can only read gets a
+/// token that can only read.
+pub async fn for_launch(
     launcher: &User,
     token: &Token,
     repository: &Repository,
-) -> laravel::Result<Result<OwnRepository, LaunchRefused>> {
-    let found = github::resolve(token, repository).await?;
-
-    Ok(
-        match found.and_then(|(resolved, access)| Some((resolved, BoxAccess::of(access)?))) {
-            Some((repository, access)) => Ok(OwnRepository { repository, access }),
-            None => Err(LaunchRefused::CannotRead {
-                login: launcher.login.clone(),
-                repository: repository.clone(),
-            }),
-        },
-    )
-}
-
-/// At a Launch: the Box's token at the launcher's access to its repository. A launcher who can
-/// only read gets a token that can only read. `asked` is what the Launch's `kitchen-setup.toml`
-/// asks the token to reach besides: each sibling is asked about with the launcher's token, and
-/// joins only where the launcher has at least the token's access.
-pub async fn for_launch(
-    own: OwnRepository,
-    token: &Token,
-    repository: &Repository,
-    asked: &Siblings,
 ) -> laravel::Result<Result<ForBox, LaunchRefused>> {
-    let OwnRepository {
-        repository: resolved,
-        access,
-    } = own;
+    let found = github::resolve(token, repository).await?;
+    let Some((resolved, access)) = found.and_then(|(resolved, access)| Some((resolved, BoxAccess::of(access)?))) else {
+        return Ok(Err(LaunchRefused::CannotRead {
+            login: launcher.login.clone(),
+            repository: repository.clone(),
+        }));
+    };
+
     // The installation is found by the owner of the name the Launch was checked under. GitHub
     // follows an old name to where the repository is now, which may be another organization.
     let for_box = BoxRepository {
         id: resolved.id(),
         name: repository,
     };
-    let siblings = github_app::siblings_at_launch(token, for_box, access, asked).await?;
 
-    Ok(github_app::box_token(for_box, access, siblings)
+    Ok(github_app::box_token(for_box, access, SiblingsNow::default())
         .await?
         .map(|token| ForBox {
             token,
@@ -188,14 +161,43 @@ impl ForBox {
         );
     }
 
+    /// In the place of the token of [`for_launch`], which then reaches nobody: one more token for
+    /// the same repository at the same access, that also reaches the sibling repositories of
+    /// `asked` where the launcher has at least that access. Each is asked about now with the
+    /// launcher's token. The Box's own repository is not asked about again: it stays GitHub's
+    /// one answer of this Launch.
+    pub async fn reaching(
+        self,
+        token: &Token,
+        repository: &Repository,
+        asked: &Siblings,
+    ) -> laravel::Result<Result<Self, LaunchRefused>> {
+        let own = BoxRepository {
+            id: self.repository.id(),
+            name: repository,
+        };
+        let siblings = github_app::siblings_at_launch(token, own, self.access, asked).await?;
+
+        Ok(github_app::box_token(own, self.access, siblings)
+            .await?
+            .map(|token| Self { token, ..self })
+            .map_err(LaunchRefused::Token))
+    }
+
+    /// Puts this token where [`Self::hand_over`] put the one it replaces.
+    pub fn hand_over_instead(&self, secrets: &mut BoxSecrets) {
+        secrets.set_instead("GH_TOKEN", self.token.token.secret());
+        secrets.tell_instead("GH_TOKEN_EXPIRES_AT", self.token.expires_at.as_second().to_string());
+    }
+
     /// [`offer`], for the repository this Launch found at GitHub.
     pub async fn offer(&self, record: &BoxRecord) -> laravel::Result<RenewalSecret> {
         offer(record, self.repository.id()).await
     }
 }
 
-/// Notes on the Box's record which sibling repositories this Launch's `kitchen-setup.toml` asks
-/// the Box's token to reach, before the Launch mints or says anything about them. It notes what
+/// Notes on the Box's record which sibling repositories this Launch asks the Box's token to
+/// reach, before the Launch mints or says anything about them. It notes what
 /// was asked and grants nothing: every mint asks GitHub what the launcher may do.
 ///
 /// A record that asked once keeps a list, an empty one when this Launch asks for nothing, and

@@ -1161,9 +1161,6 @@ async fn a_box_gets_the_apps_token_for_its_repository_and_no_persons_token(app: 
 async fn a_launch_stops_when_the_apps_secrets_cannot_be_read(app: Application) -> laravel::Result<()> {
     let http = client::fake()
         .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
-        // The file is read before the token is minted: it says what the token is asked for.
-        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
-        .with("api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml", 404)
         .prevent_stray_requests();
     let processes = process::fake().prevent_stray_processes();
     let job = recorded_launch(JobState::Queued).await?;
@@ -1195,8 +1192,6 @@ async fn a_permission_the_app_lacks_stops_the_launch_with_what_to_accept(app: Ap
     let narrowed = json!({ "contents": "write", "issues": "read", "members": "read", "metadata": "read", "pull_requests": "write" });
     let http = client::fake()
         .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
-        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
-        .with("api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml", 404)
         .with(
             "api.github.com/app/installations?*",
             json!([{ "id": 77, "account": { "login": "moyn-dev" }, "repository_selection": "all", "permissions": narrowed, "suspended_at": null }]),
@@ -1563,6 +1558,27 @@ fn mints_sent(http: &client::HttpFake) -> Vec<Value> {
     http.sent().iter().filter_map(minted_ids).collect()
 }
 
+/// What `box.sh secrets` read on stdin.
+fn secrets_sent(processes: &ProcessFake) -> String {
+    processes
+        .ran()
+        .iter()
+        .filter(|process| process.command().contains("box.sh secrets"))
+        .map(|process| String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned())
+        .collect()
+}
+
+/// Nothing ran that makes or changes a Machine: at most the Launch Project was listed.
+fn assert_no_machine_was_touched(processes: &ProcessFake) {
+    let touched: Vec<String> = processes
+        .ran()
+        .iter()
+        .map(|process| process.command().to_owned())
+        .filter(|command| !command.starts_with("sc ls "))
+        .collect();
+    assert!(touched.is_empty(), "{touched:?}");
+}
+
 async fn the_box() -> laravel::Result<BoxRecord> {
     Ok(BoxRecord::first_where(BoxRecord::machine.eq(BOX))
         .await?
@@ -1606,14 +1622,22 @@ async fn a_box_token_also_reaches_the_siblings_its_launcher_may_write_to_and_no_
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
     assert_eq!(
         mints_sent(&http),
-        [json!([REPOSITORY_ID, STUDIO_ID])],
-        "one mint, by id"
+        [json!([REPOSITORY_ID]), json!([REPOSITORY_ID, STUDIO_ID])],
+        "the token of every Launch first, then the one for the Box, by id"
     );
     http.assert_sent(|request| {
         let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
         request.url().ends_with("/access_tokens") && body["permissions"] == box_write()
     });
     assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(SET_TOKEN));
+    // The first token reaches nobody, and the Box reads each name once.
+    for process in processes.ran() {
+        let input = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        assert!(!input.contains(BOX_TOKEN), "{}", process.command());
+    }
+    let sent = secrets_sent(&processes);
+    assert_eq!(sent.matches("GH_TOKEN=").count(), 1);
+    assert_eq!(sent.matches("GH_TOKEN_EXPIRES_AT=").count(), 1);
 
     let log = stored_log().await?;
     let lines: Vec<&str> = log.lines().filter(|line| line.starts_with("github: ")).collect();
@@ -1629,12 +1653,17 @@ async fn a_box_token_also_reaches_the_siblings_its_launcher_may_write_to_and_no_
         "{log}"
     );
     assert!(!log.contains("moved-on") && !log.contains("elsewhere"), "{log}");
+    // The sibling lines stand in phase 1, before the Launch Project is asked for anything.
     let machine_phase = phase(1).await?;
-    let before_the_machine = JobLine::query()
-        .filter(JobLine::text.like("github: %") & JobLine::id.lt(first_line_of(&machine_phase).await?))
+    let in_the_machine_phase = JobLine::query()
+        .filter(JobLine::text.like("github: it %") & JobLine::job_phase_id.eq(machine_phase.id))
         .count()
         .await?;
-    assert_eq!(before_the_machine, 3, "the token is settled before the Machine");
+    assert_eq!(in_the_machine_phase, 2, "{log}");
+    assert!(
+        log.find("github: it does not reach") < log.find("Machine created."),
+        "{log}"
+    );
 
     // The record keeps what was asked, the names that were left out among them.
     assert_eq!(
@@ -1646,15 +1675,6 @@ async fn a_box_token_also_reaches_the_siblings_its_launcher_may_write_to_and_no_
     assert!(!the_box().await?.audience().admits_others());
 
     Ok(())
-}
-
-async fn first_line_of(phase: &JobPhase) -> laravel::Result<u64> {
-    Ok(JobLine::query()
-        .filter(JobLine::job_phase_id.eq(phase.id))
-        .order_by(JobLine::id.asc())
-        .first()
-        .await?
-        .map_or(u64::MAX, |line| line.id))
 }
 
 /// A token raised to what the launcher may do on a sibling.
@@ -1684,7 +1704,10 @@ async fn a_reader_of_the_boxs_repository_gets_a_read_token_that_reaches_the_sibl
     .await
     .assert_succeeded();
 
-    assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID, STUDIO_ID, DOCS_ID])]);
+    assert_eq!(
+        mints_sent(&http),
+        [json!([REPOSITORY_ID]), json!([REPOSITORY_ID, STUDIO_ID, DOCS_ID])]
+    );
     http.assert_not_sent(|request| {
         let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
         request.url().ends_with("/access_tokens") && body["permissions"] != box_read()
@@ -1702,15 +1725,17 @@ async fn a_reader_of_the_boxs_repository_gets_a_read_token_that_reaches_the_sibl
     Ok(())
 }
 
-/// The additive rule: a repository that asks for no sibling sends GitHub what it sent before.
+/// The additive rule: a Launch of a repository whose `kitchen-setup.toml` has no `[github]` sends
+/// GitHub the requests it sent before sibling repositories existed, in that order, and writes
+/// the log it wrote then. Both lists are what this test printed on `origin/main` (1b3adff).
 #[laravel::test(app = live_app)]
-async fn a_launch_without_siblings_asks_github_for_one_token_for_the_one_repository(
+async fn a_launch_without_siblings_asks_github_and_logs_what_it_did_before_siblings(
     app: Application,
 ) -> laravel::Result<()> {
     let http = github_with(client::response().body("[setup]\napt = [\"jq\"]\n"));
     installed(granted()).await?;
     let machines = Machines::default();
-    let _processes = sc(&machines, box_output());
+    let processes = sc(&machines, box_output());
     let job = recorded_launch(JobState::Queued).await?;
 
     app.job(LaunchBox {
@@ -1720,18 +1745,51 @@ async fn a_launch_without_siblings_asks_github_for_one_token_for_the_one_reposit
     .await
     .assert_succeeded();
 
-    assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID])]);
-    // The repository, its branch, its file and the one mint.
-    http.assert_sent_count(4);
-    let log = stored_log().await?;
-    assert!(
-        !log.contains("it also reaches") && !log.contains("it does not reach"),
-        "{log}"
-    );
+    let requests: Vec<String> = http
+        .sent()
+        .iter()
+        .map(|request| {
+            let ids = minted_ids(request).map_or_else(String::new, |ids| format!(" {ids}"));
+            format!("{} {}{ids}", request.method(), request.url())
+        })
+        .collect();
+    assert_eq!(requests, REQUESTS_BEFORE_SIBLINGS, "{requests:#?}");
+    let phases = JobPhase::query().order_by(JobPhase::id.asc()).get().await?;
+    let mut log = Vec::new();
+    for line in JobLine::query().order_by(JobLine::id.asc()).get().await? {
+        let phase = phases
+            .iter()
+            .find(|phase| Some(phase.id) == line.job_phase_id)
+            .map_or_else(|| "-".to_owned(), |phase| phase.number.to_string());
+        log.push(format!("{phase}: {}", line.text));
+    }
+    assert_eq!(log, LOG_BEFORE_SIBLINGS, "{log:#?}");
+    assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(BOX_TOKEN));
     assert_eq!(the_box().await?.github_siblings, None);
+    assert!(!Job::find_or_fail(job.id).await?.launcher_alone);
 
     Ok(())
 }
+
+const REQUESTS_BEFORE_SIBLINGS: &[&str] = &[
+    "GET https://api.github.com/repos/moyn-dev/kitchen",
+    "POST https://api.github.com/app/installations/77/access_tokens [4711]",
+    "GET https://api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7",
+    "GET https://api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
+];
+
+const LOG_BEFORE_SIBLINGS: &[&str] = &[
+    "-: github: the Kitchen's GitHub App token for moyn-dev/kitchen, write access",
+    "1: kitchen-setup.toml: from the default branch",
+    "1: creating from kitchen-box-latest, with /dev/kvm",
+    "1: Machine created.",
+    "3: -- packages: apt",
+    "3:    already 0s",
+    "4: -- repo: clone moyn-dev/kitchen",
+    "4:    done 3s",
+    "4: Thread path: /threads/abc",
+    "5: The Box has no public hostname: the Launch Project has no Project Domain. Its links are on its private address, 10.0.0.5, on the tenant's network.",
+];
 
 /// At a Launch a sibling GitHub fails to answer about is an error, not "no access": nothing
 /// exists yet, so the Launch stops before the Machine and before a token.
@@ -1746,7 +1804,7 @@ async fn a_sibling_github_fails_to_answer_about_stops_the_launch_before_the_mach
         )
         .with("api.github.com/repos/moyn-dev/docs", 502)
         .with(MINT_PATH, mints_among(KNOWN));
-    let processes = process::fake().prevent_stray_processes();
+    let processes = sc(&Machines::default(), box_output());
     let job = recorded_launch(JobState::Queued).await?;
 
     app.job(LaunchBox {
@@ -1756,8 +1814,12 @@ async fn a_sibling_github_fails_to_answer_about_stops_the_launch_before_the_mach
     .await
     .assert_failed();
 
-    processes.assert_nothing_ran();
-    assert!(mints_sent(&http).is_empty(), "no token was asked for");
+    assert_no_machine_was_touched(&processes);
+    assert_eq!(
+        mints_sent(&http),
+        [json!([REPOSITORY_ID])],
+        "no token was asked for the siblings"
+    );
 
     Ok(())
 }
@@ -1777,7 +1839,7 @@ async fn a_launch_stops_when_github_gives_no_token_for_the_siblings_together(app
             json!([{ "id": 77, "account": { "login": "moyn-dev" }, "repository_selection": "all", "permissions": granted(), "suspended_at": null }]),
         )
         .with(MINT_PATH, mints_among(WITHOUT_STUDIO));
-    let processes = process::fake().prevent_stray_processes();
+    let processes = sc(&Machines::default(), box_output());
     let job = recorded_launch(JobState::Queued).await?;
 
     app.job(LaunchBox {
@@ -1795,7 +1857,7 @@ async fn a_launch_stops_when_github_gives_no_token_for_the_siblings_together(app
             && failure.ends_with("Nothing was created or changed."),
         "{failure}"
     );
-    processes.assert_nothing_ran();
+    assert_no_machine_was_touched(&processes);
 
     Ok(())
 }
@@ -1828,6 +1890,15 @@ async fn a_token_github_minted_for_other_repositories_than_asked_reaches_no_box(
             )
             .with(MINT_PATH, move |request: &client::Request| {
                 let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+                // The token of every Launch, for the Box's repository alone, is as asked.
+                if body["repository_ids"] == json!([REPOSITORY_ID]) {
+                    return minted_as(
+                        BOX_TOKEN,
+                        body["permissions"].clone(),
+                        REPOSITORY_ID,
+                        "moyn-dev/kitchen",
+                    );
+                }
                 client::response().status(201).json(json!({
                     "token": SET_TOKEN,
                     "expires_at": "2099-01-01T00:00:00Z",
@@ -1847,7 +1918,7 @@ async fn a_token_github_minted_for_other_repositories_than_asked_reaches_no_box(
         .assert_failed();
 
         assert_eq!(handed(&processes, "GH_TOKEN"), None);
-        processes.assert_nothing_ran();
+        assert_no_machine_was_touched(&processes);
     }
 
     Ok(())
