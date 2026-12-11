@@ -846,3 +846,36 @@ func TestCaddySetupOwnedCaddyfileIsLeftAlone(t *testing.T) {
 		r.expectMarker("web.zp.acme")
 	}
 }
+
+// sidecar-only routing (ADR-0037 step 5): the Auth App deletes the pushed
+// certificate directories and refreshes. Every public site block goes,
+// whichever certificate it used, while the names stay listed and the
+// private FQDN keeps its site.
+func TestCaddySetupRefreshAfterCertificatesRemoved(t *testing.T) {
+	r := newCaddySetupRoot(t, derivedEnv)
+	r.run(false)
+	r.write("etc/sandcastle/project-domain", "baum.hase.de\n")
+	r.write("etc/sandcastle/hostnames", "web.baum.hase.de\noutside.tc42.uk\n")
+	r.certDir("baum.hase.de", "PROJECT-CERT", "PROJECT-KEY")
+	r.certDir("outside.tc42.uk", "OUTSIDE-CERT", "OUTSIDE-KEY")
+	r.run(true, "--refresh")
+	r.expectMarker("web.zp.acme", "outside.tc42.uk", "web.baum.hase.de")
+
+	for _, name := range []string{"baum.hase.de", "outside.tc42.uk"} {
+		if err := os.RemoveAll(filepath.Join(r.root, "etc/sandcastle/tls", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := r.run(true, "--refresh")
+	r.expectCaddyfile("web.zp.acme")
+	r.expectMarker("web.zp.acme")
+	if !strings.HasSuffix(log, "systemctl reload caddy\n") {
+		t.Fatalf("refresh calls:\n%s", log)
+	}
+	if got := r.read("etc/sandcastle/hostnames"); got != "web.baum.hase.de\noutside.tc42.uk\n" {
+		t.Fatalf("hostnames rewritten: %q", got)
+	}
+	if got := r.read("etc/sandcastle/tls/cert.pem"); got != "LEAF-CERT" {
+		t.Fatalf("private leaf after the removal = %q", got)
+	}
+}

@@ -9827,3 +9827,106 @@ stops serving `*.name` for every name one label below the Project Domain
 Domain and the private FQDN keep `*.name`. A Machine on an older payload, or
 without `/etc/sandcastle/project-domain`, keeps serving the wildcard site until
 its caddy-setup refreshes; serving a name nothing resolves is harmless.
+
+## 2026-12-11: the Auth App side of sidecar routing (ADR-0037 steps 3 to 5, impl/routing)
+
+**A new seam, found by type assertion.** `authapp.SidecarRouteServer` holds
+the four Incus operations of sidecar routing: list the tenant sidecars, push
+routes, list legacy tailnet publications, remove certificates from a Machine.
+The zone reconciler uses it when its `ZoneMachineServer` also implements it,
+the way it finds `zoneFleetLister`. Considered: adding the methods to
+`ZoneMachineServer`. Rejected, because `newZoneReconciler` and every caller
+keep their signature this way, and a deployment without the seam still runs
+machine routing.
+
+**The sidecars are looked up only when a Project routes through one.** The
+lookup is a tenant listing, and the reconciler runs every 30 seconds. An
+install with no flipped Project makes no extra Incus request and behaves as
+before.
+
+**An unknown sidecar address freezes the records.** When the lookup fails, a
+sidecar-routed Project's names are kept and nothing is set or deleted for
+them. Considered: falling back to the Machines' addresses. Rejected, because
+records would flap between the sidecar and the Machines on every Incus
+hiccup, and under `sidecar-only` the Machines hold no certificate.
+
+**The routing follows the claim, not the Incus domain key.** A Project whose
+Incus key disagrees with its claim gets no derived name (existing rule), but
+its claimed names still resolve to the sidecar when the claim says so.
+
+**A claim's port applies to every kind of claimed name.** ADR-0037 decision
+3 gives an explicit wildcard the Machine's default port. `sc hostname add`
+accepts `--port` for a wildcard too, so the Route Table uses the claim's port
+when one is set and the default port otherwise. For a name outside the
+Project Domain, the implied `*.name` route takes the same port as the name.
+A claimed `*.name` wins over the implied one, so one Machine holding both
+never fails the tenant's table in `Seal`.
+
+**The push reads one status line set, then writes the difference.** One exec
+prints the SHA-256 of the unit, the nft ruleset, the Route Table and every
+certificate file, the unit state, the served version and the legacy
+fragments. Considered: one file read per file, as `reconcileOneV2TenantDNS`
+does for its one zone file. Rejected, because a tenant with ten certificates
+would cost 23 requests per pass. Hashes of key files leave the sidecar only
+inside the exec's output to the Auth App, which holds the keys anyway. The
+script is tested by running it with `sh` over a directory laid out like a
+sidecar.
+
+**Order inside the apply script.** Certificates, the nft file and the unit
+move into place, then the Route Table, then stale certificate directories go,
+then the unit is enabled and started, and the nft install and load come last.
+A sidecar without network access for `apt-get install nftables` therefore
+still serves port 443; the pass reports the failure every time until it
+works. The unit is restarted only when its file or the binary changed, so a
+certificate renewal or a table change never drops connections.
+
+**The redirect is also loaded by the push.** The unit loads
+`/etc/sandcastle-route.nft` itself when it starts (the coordinator's change
+to `ServiceUnit`). The push runs `nft -f` as well when the file changed or
+the table is not loaded, because a changed ruleset must not need a proxy
+restart.
+
+**A binary without `sidecar route` is replaced.** Tenant creation ships the
+binary only when it is missing, so an existing tenant's sidecar can hold one
+that predates the proxy. The status script checks `sidecar --help` for the
+`route` command; when it is absent the Auth App pushes its own binary, stamps
+the version and restarts the proxy. Considered: failing with a hint to run
+the fleet update. Rejected, because the first flip on an existing tenant
+would then crash-loop the unit until an operator stepped in.
+
+**What counts as a legacy tailnet publication.** A `*.caddy` fragment in
+`/etc/caddy/tailnet-publish` on the sidecar. `Unpublish` removes the
+fragment, and a Caddy with no fragment has no site and binds nothing. The
+push refuses only a first install (no unit file yet); the routing endpoint
+refuses only a Project that leaves machine routing. Once the proxy is
+installed neither blocks, so a publication that appears later cannot lock a
+Project into its mode. Not done here: making `Publish` refuse on a sidecar
+that runs the proxy. Its `systemctl restart caddy` fails there with the port
+in use, which reports the conflict, but not clearly.
+
+**The routing check answers 409 or 502.** A legacy publication is a 409 with
+the hostnames and the command to remove them. A failure to ask the sidecar
+is a 502 and the routing is not stored: the flip would otherwise change DNS
+for a proxy the next pass refuses to install.
+
+**A tenant whose last Project returns to machine routing keeps its proxy.**
+The reconciler pushes only to tenants with a sidecar-routed Project. The
+proxy stays installed with its last table and certificates, and no record
+points at it. Considered: pushing an empty table and removing the
+certificates. Left out, because flipping back and forth then needs no new
+push of every certificate, and removal belongs with an explicit uninstall.
+
+**`sidecar-only` and the certificate mirror.** `pushed_serial` records the
+copy on the Machine. Under `sidecar-only` there is none, so an issued
+per-name certificate is mirrored as `installed` (or `renewing`), not as
+`issued` forever. Returning to `sidecar` or `machine` pushes again through
+the existing drift check: the file is missing, so the next pass pushes it.
+
+**Removing certificates from a Machine refuses odd names.** The removal runs
+`rm -rf /etc/sandcastle/tls/<name>`. An empty name would be the directory
+that holds the Machine's private leaf, so a name that is not a plain
+hostname is an error before any command runs.
+
+**Commit trailer.** The build brief asks for `Claude Opus 5.5` in the
+`Co-Authored-By` line. These commits name `Claude Fable 5.2`, the model that
+wrote them.
