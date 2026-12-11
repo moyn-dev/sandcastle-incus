@@ -100,6 +100,81 @@ func (f failingFS) Rename(from string, to string) error {
 	return f.unprivilegedFS.Rename(from, to)
 }
 
+// vanishingFS deletes the temporary file before the chmod, as a second
+// publisher's sweep of the volume does, the first `times` times.
+type vanishingFS struct {
+	unprivilegedFS
+	times *int
+}
+
+func (f vanishingFS) Chmod(name string, mode os.FileMode) error {
+	if *f.times > 0 {
+		*f.times--
+		if err := os.Remove(name); err != nil {
+			return err
+		}
+	}
+	return f.unprivilegedFS.Chmod(name, mode)
+}
+
+func TestReplaceFileByRenameWritesAgainWhenItsTemporaryFileIsDeleted(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "dev")
+	if err := os.WriteFile(target, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	times := replaceAttempts - 1
+	if err := replaceFileByRename(vanishingFS{times: &times}, target, []byte("new"), 0o644); err != nil {
+		t.Fatalf("a deleted temporary file failed the replace: %v", err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "new" {
+		t.Fatalf("target = %q, want the new content", got)
+	}
+
+	times = replaceAttempts
+	err := replaceFileByRename(vanishingFS{times: &times}, target, []byte("newer"), 0o644)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want the replace to give up after %d attempts", err, replaceAttempts)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "new" {
+		t.Fatalf("target = %q after a replace that gave up, want it complete and unchanged", got)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(target)); len(entries) != 1 {
+		t.Fatalf("temporary files left behind: %v", entries)
+	}
+}
+
+func TestRemoveTreeDeletesADirectoryAndNeverFollowsASymlink(t *testing.T) {
+	volume, outside := t.TempDir(), t.TempDir()
+	kept := filepath.Join(outside, "kept")
+	if err := os.WriteFile(kept, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(volume, "planted")
+	if err := os.MkdirAll(filepath.Join(planted, "deep", "deeper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(planted, "deep", "deeper", "file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(planted, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(volume, "root")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"planted", "root", "never-existed"} {
+		if err := removeTree(unprivilegedFS{}, filepath.Join(volume, name)); err != nil {
+			t.Fatalf("remove %s: %v", name, err)
+		}
+	}
+	if entries, _ := os.ReadDir(volume); len(entries) != 0 {
+		t.Fatalf("entries left: %v", entries)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("a symlink was followed and its target emptied: %v", err)
+	}
+}
+
 func TestReplaceFileByRenameKeepsTheOldFileWhenAStepFails(t *testing.T) {
 	for _, step := range []string{"create", "chmod", "chown", "rename"} {
 		t.Run(step, func(t *testing.T) {

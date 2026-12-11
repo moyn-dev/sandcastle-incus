@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path"
@@ -68,21 +70,85 @@ func replaceStorageVolumeFile(inner incus.InstanceServer, projectName string, po
 	})
 }
 
-// replaceFS is the part of a filesystem an atomic replace needs. Rename must
-// replace an existing target in one step.
+// removeStorageVolumeEntry deletes one entry of a custom volume and whatever
+// is below it, over the same three routes as replaceStorageVolumeFile. The
+// plain file API deletes a file or an empty directory only.
+func removeStorageVolumeEntry(inner incus.InstanceServer, projectName string, pool string, volumeName string, filePath string) error {
+	if inner.HasExtension("custom_volume_sftp") {
+		client, err := inner.GetStoragePoolVolumeFileSFTP(pool, "custom", volumeName)
+		if err != nil {
+			return fmt.Errorf("open the SFTP endpoint of volume %s: %w", volumeName, err)
+		}
+		defer client.Close()
+		return removeTree(sftpReplaceFS{client}, path.Clean("/"+filePath))
+	}
+	if os.Geteuid() == 0 {
+		if target, err := localDirStorageVolumePath(projectName, pool, "custom", volumeName, filePath); err == nil {
+			return os.RemoveAll(target)
+		}
+	}
+	if err := inner.DeleteStorageVolumeFile(pool, "custom", volumeName, filePath); err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return err
+	}
+	return nil
+}
+
+// replaceFS is the part of a filesystem an atomic replace and a recursive
+// delete need. Rename must replace an existing target in one step. Remove
+// deletes a file, a symlink (not its target) or an empty directory.
 type replaceFS interface {
 	Create(name string) (io.WriteCloser, error)
 	Chmod(name string, mode os.FileMode) error
 	Chown(name string, uid int, gid int) error
 	Rename(from string, to string) error
 	Remove(name string) error
+	ReadDir(name string) ([]string, error)
 }
+
+// removeTree deletes name and everything below it. Remove comes first and a
+// directory is listed only when that failed, so a symlink is unlinked and
+// never followed.
+func removeTree(fsys replaceFS, name string) error {
+	removeErr := fsys.Remove(name)
+	if removeErr == nil || errors.Is(removeErr, fs.ErrNotExist) {
+		return nil
+	}
+	children, err := fsys.ReadDir(name)
+	if err != nil {
+		return removeErr
+	}
+	for _, child := range children {
+		if err := removeTree(fsys, name+"/"+child); err != nil {
+			return err
+		}
+	}
+	return fsys.Remove(name)
+}
+
+// replaceAttempts bounds the retries of replaceFileByRename.
+const replaceAttempts = 3
 
 // replaceFileByRename writes content to a temporary file in the target's
 // directory and renames it over the target. The temporary name is random, so
 // two publishers never write the same temporary file, and it starts with a
 // dot, which no login user name does.
-func replaceFileByRename(fs replaceFS, target string, content []byte, mode os.FileMode) (err error) {
+//
+// A publisher deletes every entry of the volume it did not write, and that
+// can be the temporary file of a second publisher at work. The second one
+// then finds its file gone at chmod, chown or rename, and writes it again.
+// The target is safe either way: a rename puts a fully written file in place
+// or fails and leaves the target as it was.
+func replaceFileByRename(fsys replaceFS, target string, content []byte, mode os.FileMode) error {
+	var err error
+	for range replaceAttempts {
+		if err = replaceFileByRenameOnce(fsys, target, content, mode); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return err
+}
+
+func replaceFileByRenameOnce(fsys replaceFS, target string, content []byte, mode os.FileMode) (err error) {
 	suffix := make([]byte, 6)
 	if _, err := rand.Read(suffix); err != nil {
 		return err
@@ -91,10 +157,10 @@ func replaceFileByRename(fs replaceFS, target string, content []byte, mode os.Fi
 	temp := dir + "." + base + "." + hex.EncodeToString(suffix) + ".tmp"
 	defer func() {
 		if err != nil {
-			_ = fs.Remove(temp)
+			_ = fsys.Remove(temp)
 		}
 	}()
-	file, err := fs.Create(temp)
+	file, err := fsys.Create(temp)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", temp, err)
 	}
@@ -107,13 +173,13 @@ func replaceFileByRename(fs replaceFS, target string, content []byte, mode os.Fi
 	}
 	// Mode and owner are set before the rename: sshd's StrictModes refuses a
 	// key file that is group- or world-writable or owned by a third user.
-	if err := fs.Chmod(temp, mode); err != nil {
+	if err := fsys.Chmod(temp, mode); err != nil {
 		return fmt.Errorf("chmod %s: %w", temp, err)
 	}
-	if err := fs.Chown(temp, 0, 0); err != nil {
+	if err := fsys.Chown(temp, 0, 0); err != nil {
 		return fmt.Errorf("chown %s: %w", temp, err)
 	}
-	if err := fs.Rename(temp, target); err != nil {
+	if err := fsys.Rename(temp, target); err != nil {
 		return fmt.Errorf("rename %s over %s: %w", temp, target, err)
 	}
 	return nil
@@ -130,6 +196,14 @@ func (f sftpReplaceFS) Chown(name string, uid int, gid int) error {
 }
 func (f sftpReplaceFS) Rename(from string, to string) error { return f.client.PosixRename(from, to) }
 func (f sftpReplaceFS) Remove(name string) error            { return f.client.Remove(name) }
+func (f sftpReplaceFS) ReadDir(name string) ([]string, error) {
+	infos, err := f.client.ReadDir(name)
+	names := make([]string, 0, len(infos))
+	for _, info := range infos {
+		names = append(names, info.Name())
+	}
+	return names, err
+}
 
 type localReplaceFS struct{}
 
@@ -140,6 +214,14 @@ func (localReplaceFS) Chmod(name string, mode os.FileMode) error { return os.Chm
 func (localReplaceFS) Chown(name string, uid int, gid int) error { return os.Chown(name, uid, gid) }
 func (localReplaceFS) Rename(from string, to string) error       { return os.Rename(from, to) }
 func (localReplaceFS) Remove(name string) error                  { return os.Remove(name) }
+func (localReplaceFS) ReadDir(name string) ([]string, error) {
+	entries, err := os.ReadDir(name)
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names, err
+}
 
 func writeLocalDirStorageVolumeFileIfAvailable(projectName string, pool string, volumeType string, volumeName string, filePath string, args incus.InstanceFileArgs) (bool, error) {
 	if os.Geteuid() != 0 {
