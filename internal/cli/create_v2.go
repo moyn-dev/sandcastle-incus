@@ -581,8 +581,21 @@ func runSSHSession(ctx context.Context, config commandConfig, dialed dialedV2Mac
 	sshCmd := exec.CommandContext(ctx, "ssh", sshArgs...)
 	sshCmd.Stdin = osStdinFor(config)
 	sshCmd.Stdout = config.stdout
-	sshCmd.Stderr = config.stderr
-	return sshCmd.Run()
+	var refusal tailBuffer
+	sshCmd.Stderr = io.MultiWriter(config.stderr, &refusal)
+	// ssh's stderr is a pipe now. A process ssh leaves behind (a
+	// ControlPersist master) can hold it open, and Run must not wait for it.
+	sshCmd.WaitDelay = time.Second
+	err := sshCmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	if err != nil && publicKeyRefused(refusal.String()) {
+		if hint := refusedLoginHint(ctx, config, dialed); hint != "" {
+			fmt.Fprintln(config.stderr, hint)
+		}
+	}
+	return err
 }
 
 // logSSHCommand prints the exact ssh command line about to run under
@@ -656,6 +669,9 @@ type dialedV2Machine struct {
 	privateIP string
 	project   string
 	machine   string
+	// incusProject is empty when the dial did not learn it; `sc connect`
+	// then cannot ask the Machine why a login was refused.
+	incusProject string
 	// bare means the machine has no sshd to dial: sshArgs, loginUser and
 	// privateIP are unset and only project/machine are populated.
 	bare bool
@@ -734,6 +750,8 @@ func dialV2Machine(ctx context.Context, config commandConfig, summary tenant.Sum
 				privateIP: ip,
 				project:   project,
 				machine:   machineName,
+
+				incusProject: summary.V2IncusProjectName(project),
 			}, nil
 		}
 	}
@@ -812,6 +830,8 @@ func dialV2Machine(ctx context.Context, config commandConfig, summary tenant.Sum
 		privateIP: ensured.PrivateIP,
 		project:   project,
 		machine:   machineName,
+
+		incusProject: summary.V2IncusProjectName(project),
 	}, nil
 }
 

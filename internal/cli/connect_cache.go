@@ -120,6 +120,8 @@ func dialV2MachineViaCache(ctx context.Context, config commandConfig, reference 
 		privateIP: cached.PrivateIP,
 		project:   project,
 		machine:   machineName,
+
+		incusProject: cachedIncusProject(summary, project),
 	}, connectCacheMiss{}, true
 }
 
