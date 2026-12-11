@@ -733,6 +733,39 @@ func TestCaddySetupProjectCertificateSelection(t *testing.T) {
 	}
 }
 
+// ADR-0036 decision 5: a name directly in the Project Domain (the derived
+// name or a flat alias) serves no `*.name`, whichever certificate it uses.
+// An explicit name outside the Project Domain keeps `*.name`, an explicit
+// `*.<machine>.<domain>` gets its own site, and the private FQDN is unchanged.
+func TestCaddySetupNoWildcardInsideProjectDomain(t *testing.T) {
+	r := newCaddySetupRoot(t, derivedEnv)
+	r.run(false)
+	r.write("etc/sandcastle/project-domain", "baum.hase.de\n")
+	r.write("etc/sandcastle/hostnames", "web.baum.hase.de\nadmin-web.baum.hase.de\n*.web.baum.hase.de\noutside.tc42.uk\n")
+	r.certDir("web.baum.hase.de", "OWN-CERT", "OWN-KEY")
+	r.certDir("admin-web.baum.hase.de", "ALIAS-CERT", "ALIAS-KEY")
+	r.certDir("*.web.baum.hase.de", "WILDCARD-CERT", "WILDCARD-KEY")
+	r.certDir("outside.tc42.uk", "OUTSIDE-CERT", "OUTSIDE-KEY")
+	r.run(true, "--refresh")
+	got := r.read("etc/caddy/Caddyfile")
+	for _, site := range []string{
+		"web.zp.acme, *.web.zp.acme {\n",
+		"\nweb.baum.hase.de {\n    tls " + r.rebased(MachineTLSHostCertPath("web.baum.hase.de")),
+		"\nadmin-web.baum.hase.de {\n",
+		"\n*.web.baum.hase.de {\n    tls " + r.rebased(MachineTLSHostCertPath("*.web.baum.hase.de")),
+		"\noutside.tc42.uk, *.outside.tc42.uk {\n",
+	} {
+		if !strings.Contains(got, site) {
+			t.Fatalf("Caddyfile lacks %q:\n%s", site, got)
+		}
+	}
+	for _, overreach := range []string{"*.admin-web.baum.hase.de", "web.baum.hase.de, *.web.baum.hase.de"} {
+		if strings.Contains(got, overreach) {
+			t.Fatalf("Caddyfile serves %q:\n%s", overreach, got)
+		}
+	}
+}
+
 // Caddy runs as the caddy user (ADR-0031): every key a site block uses is
 // handed to the caddy group, readable by owner and group only.
 func TestCaddySetupKeysReadableByCaddyGroupOnly(t *testing.T) {

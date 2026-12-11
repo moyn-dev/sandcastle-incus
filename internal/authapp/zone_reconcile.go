@@ -585,23 +585,30 @@ func libdnsZone(zone string) string {
 }
 
 // desiredZoneRecords are the A records a set of zone targets needs (§4.2):
-// base + wildcard per hostname whose Machine has a bridge address, relative
-// to the Cloudflare zone (libdns form).
-// keep lists every live target's relative name, address or not, so a stopped
-// Machine's records survive.
+// one per hostname whose Machine has a bridge address, plus `*.<hostname>`
+// for an explicit hostname outside any Project Domain. A derived
+// `<machine>.<Project Domain>` and a name inside a Project Domain get no
+// wildcard (ADR-0036 decision 5); a Machine that wants one claims
+// `*.<machine>.<domain>` explicitly. Names are relative to the Cloudflare
+// zone (libdns form).
+// keep lists every record name a live target owns, address or not, so a
+// stopped Machine's records survive and a wildcard nothing owns any more is
+// deleted.
 func desiredZoneRecords(zone string, targets []zoneTarget) (want map[string]netip.Addr, keep map[string]struct{}) {
 	want = map[string]netip.Addr{}
 	keep = map[string]struct{}{}
 	for _, t := range targets {
 		rel := libdns.RelativeName(t.hostname, zone)
-		keep[machineRelativeName(rel)] = struct{}{}
-		ip, err := netip.ParseAddr(strings.TrimSpace(t.machine.BridgeIPv4))
-		if err != nil || !ip.Is4() {
-			continue
+		names := []string{rel}
+		if !strings.HasPrefix(t.hostname, "*.") && !t.derived && t.projectDomain == "" {
+			names = append(names, relativeWildcard(rel))
 		}
-		want[rel] = ip
-		if !strings.HasPrefix(t.hostname, "*.") && (t.projectDomain == "" || t.derived) {
-			want[relativeWildcard(rel)] = ip
+		ip, err := netip.ParseAddr(strings.TrimSpace(t.machine.BridgeIPv4))
+		for _, name := range names {
+			keep[name] = struct{}{}
+			if err == nil && ip.Is4() {
+				want[name] = ip
+			}
 		}
 	}
 	return want, keep
@@ -671,7 +678,7 @@ func (r *zoneReconciler) reconcileZoneRecords(ctx context.Context, zone string, 
 		if !managed(addr.Name) {
 			continue
 		}
-		if _, live := keep[machineRelativeName(addr.Name)]; live {
+		if _, live := keep[addr.Name]; live {
 			continue // stopped Machine: records stay
 		}
 		stale = append(stale, addr)

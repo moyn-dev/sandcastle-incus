@@ -61,3 +61,24 @@ func TestAuthAppDeployRejectsIncompleteOIDCBeforeAnyWork(t *testing.T) {
 		}
 	}
 }
+
+// The appliance unit passes --default-project-domains=${VAR} with the env
+// file's 'true' or 'false' (ADR-0036); both forms must parse, and the
+// setting is off when the flag is absent.
+func TestAuthAppServeDefaultProjectDomainsFlag(t *testing.T) {
+	for args, want := range map[string]bool{
+		"":                                false,
+		"--default-project-domains":       true,
+		"--default-project-domains=true":  true,
+		"--default-project-domains=false": false,
+	} {
+		runner := &recordingAuthAppRunner{}
+		argv := append([]string{"auth-app", "serve", "--database", t.TempDir() + "/auth.db", "--github-client-id", "id"}, strings.Fields(args)...)
+		if _, err := executeAdminForTestWithConfig(t, commandConfig{name: "sc-adm", authApp: runner}, argv...); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+		if runner.plan.DefaultProjectDomains != want {
+			t.Fatalf("%q: DefaultProjectDomains = %v, want %v", args, runner.plan.DefaultProjectDomains, want)
+		}
+	}
+}

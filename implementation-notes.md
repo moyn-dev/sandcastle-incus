@@ -9764,3 +9764,66 @@ read with `sc project routing` from inside it.
 **The nft rule is rendered from the contract's constants.** `sidecarroute.NftRuleset` writes `tcp dport 1024-32767 tcp dport != { 53, 9443 }`. Port 53 is outside the range today. It stays in the rule so that a change of the range cannot capture the sidecar's DNS. A test loads the ruleset twice with `nft` in a private network namespace (`unshare -rn`) and skips where that cannot run.
 
 **The unit sets `LimitNOFILE=65536` and `RestartSec=2`.** The brief asked for `ExecStart` and `Restart=always`. The proxy holds two sockets per open connection for the whole tenant, and the default soft limit is 1024.
+## 2026-12-11: Default Project Domains and the dropped `*.<machine>` (ADR-0036 decisions 3 to 5)
+
+**Off by default, one install flag.** `auth-app serve --default-project-domains`
+(and the same flag on `sc-adm install` and `sc-adm auth-app deploy`, written to
+the appliance env as `true` or `false`). The unit always passes
+`--default-project-domains=${SANDCASTLE_AUTH_DEFAULT_PROJECT_DOMAINS}`, so the
+env file must define it; the env and the unit are written together by every
+bootstrap, and a binary-only update keeps the old unit, which lacks the flag
+and so stays off. A redeploy without the flag turns the setting off, as with
+every other appliance flag.
+
+**It needs a Public DNS Zone that covers the Auth Hostname.** The default name
+`<project>.<Tenant DNS Suffix>.<Auth Hostname>` is claimed through
+`ClaimProjectDomain` like an explicit one, so zone coverage, the install
+reservation and the conflict scan apply unchanged. Without a covering zone,
+creation and first login log and go on without a domain, and the backfill logs
+one warning and claims nothing until a zone is registered
+(`sc-adm public-dns-zone add`).
+
+**The Let's Encrypt budget.** Each default domain orders one Project
+Certificate. Every install under one registered domain shares 50 new
+certificates per week. The backfill therefore claims at most 5 Projects per
+pass (every 5 minutes, in the slow claim loop). This bounds bursts, not the
+week: a large install still spends one certificate per Project. Considered: a
+weekly budget counter. Rejected for now, because the flag is opt-in and the
+operator chooses when to turn it on.
+
+**`is_default` on the claim, and who may replace whom.** A new column
+`project_domain_claims.is_default` (default 0, added with `ensureColumn`).
+A default claim never replaces an explicit one (`ErrProjectHasExplicitDomain`),
+so a backfill racing `set-domain` cannot undo it. An explicit `set-domain`
+replaces a default like any other claim. With defaults on, `unset-domain`
+releases the explicit claim and claims the default in the same request, so the
+Incus key goes from the explicit domain straight to the default; when the
+default cannot be claimed it falls back to clearing the key. Unsetting the
+default itself is refused with 400. With defaults off, a leftover default claim
+can be unset like any other.
+
+**Projects with a domain key but no claim are left alone.** The backfill and
+the claim at creation skip a Project whose Incus project already carries
+`user.sandcastle.v2.domain`: the claim GC reports that case and the tenant
+repairs it, and overwriting it would silently move the Project's names.
+
+**The suffix comes from Incus.** The handler reads the Tenant DNS Suffix from
+the tenant listing (`tenant.ListForPrefix`), the same source the Machine's
+private name uses, not from `dns_suffix_claims`, which an admin-created tenant
+may lack.
+
+**`sc project list -l` asks the Auth App.** The list reads Incus, which does
+not know the marker. With `-l` and a login, it asks
+`GET /api/projects/<name>/domain` for each project that has a domain and marks
+the default ones `(default)`. Considered: a second Incus key. Rejected, because
+the claim row already is the record.
+
+**Dropping `*.<machine>` also deletes the old records.** The zone reconciler's
+keep set now holds the exact record names a target owns. Before, it held the
+base name, so `*.<machine>.<domain>` of a derived name was kept as long as the
+Machine existed. Now that record is deleted on the next pass. caddy-setup
+stops serving `*.name` for every name one label below the Project Domain
+(derived or alias), whichever certificate it uses; names outside the Project
+Domain and the private FQDN keep `*.name`. A Machine on an older payload, or
+without `/etc/sandcastle/project-domain`, keeps serving the wildcard site until
+its caddy-setup refreshes; serving a name nothing resolves is harmless.

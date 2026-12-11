@@ -167,12 +167,28 @@ func liveProjectDomains(summaries []tenant.Summary) (map[string][]string, map[st
 	return liveProjects, liveDomains
 }
 
+// backfillDefaultProjectDomainsOnce claims the Default Project Domain of
+// Projects that have none (ADR-0036 decision 3), at most
+// defaultDomainBackfillPerPass per pass. A listing error claims nothing.
+func (r HTTPRunner) backfillDefaultProjectDomainsOnce(ctx context.Context, defaults defaultDomainClaimer) ([]ProjectDomainClaim, error) {
+	if r.Tenants == nil {
+		return nil, nil
+	}
+	summaries, err := tenant.ListForPrefix(ctx, r.Tenants, r.Admin.IncusProjectPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("list tenants for default project domain backfill: %w", err)
+	}
+	return defaults.backfill(ctx, summaries, defaultDomainBackfillPerPass)
+}
+
 // runSuffixClaimReconcileLoop prunes orphaned DNS-suffix claims (and Project
 // Domain claims, ADR-0027 §4.6) once at startup and then every
-// suffixClaimReconcileInterval, until ctx is cancelled. Errors are logged and
-// the loop continues.
-func (r HTTPRunner) runSuffixClaimReconcileLoop(ctx context.Context, db *sql.DB, logger *svclog.Logger) {
+// suffixClaimReconcileInterval, until ctx is cancelled. With defaults set it
+// also backfills Default Project Domains and kicks the zone reconciler when
+// it claimed one. Errors are logged and the loop continues.
+func (r HTTPRunner) runSuffixClaimReconcileLoop(ctx context.Context, db *sql.DB, logger *svclog.Logger, defaults *defaultDomainClaimer, kickZones func()) {
 	gc := &projectDomainClaimGC{logged: map[string]struct{}{}}
+	noZoneLogged := false
 	run := func() {
 		pruned, err := r.reconcileSuffixClaimsOnce(ctx, db)
 		if err != nil {
@@ -195,6 +211,28 @@ func (r HTTPRunner) runSuffixClaimReconcileLoop(ctx context.Context, db *sql.DB,
 		gc.droppedHostnames = nil
 		for _, entry := range unclaimed {
 			logger.Message(ctx, "WARN", "auth-app project %s carries user.sandcastle.v2.domain without a claim; ignored (sc project set-domain claims it, unset-domain clears it)", entry)
+		}
+		if defaults == nil {
+			return
+		}
+		claimed, err := r.backfillDefaultProjectDomainsOnce(ctx, *defaults)
+		switch {
+		case errors.Is(err, errNoZoneForAuthHostname):
+			if !noZoneLogged {
+				logger.Message(ctx, "WARN", "auth-app default project domains: no Public DNS Zone covers the Auth Hostname %s; nothing claimed (sc-adm public-dns-zone add registers one)", defaults.authHostname)
+				noZoneLogged = true
+			}
+		case err != nil:
+			logger.Message(ctx, "ERROR", "auth-app default project domain backfill: %v", err)
+		}
+		if !errors.Is(err, errNoZoneForAuthHostname) {
+			noZoneLogged = false
+		}
+		for _, claim := range claimed {
+			logger.Message(ctx, "INFO", "auth-app claimed default project domain %s for %s/%s", claim.Domain, claim.Tenant, claim.Project)
+		}
+		if len(claimed) > 0 && kickZones != nil {
+			kickZones()
 		}
 	}
 	run()

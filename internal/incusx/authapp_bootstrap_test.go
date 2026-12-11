@@ -49,6 +49,21 @@ func TestAuthAppDevices_NoIngressNoHostPorts(t *testing.T) {
 	}
 }
 
+// --default-project-domains (ADR-0036) is stored on the appliance as
+// 'true' or 'false' and always handed to `auth-app serve`, so the unit never
+// passes an empty value the flag cannot parse.
+func TestAuthAppEnvAndUnitCarryDefaultProjectDomains(t *testing.T) {
+	if !strings.Contains(authAppEnv(BootstrapAuthAppRequest{DefaultProjectDomains: true}), "SANDCASTLE_AUTH_DEFAULT_PROJECT_DOMAINS='true'\n") {
+		t.Fatal("auth-app env lacks the opt-in")
+	}
+	if !strings.Contains(authAppEnv(BootstrapAuthAppRequest{}), "SANDCASTLE_AUTH_DEFAULT_PROJECT_DOMAINS='false'\n") {
+		t.Fatal("auth-app env must define SANDCASTLE_AUTH_DEFAULT_PROJECT_DOMAINS as false when off")
+	}
+	if !strings.Contains(authAppUnit(), " --default-project-domains=${SANDCASTLE_AUTH_DEFAULT_PROJECT_DOMAINS}") {
+		t.Fatalf("auth-app unit does not pass --default-project-domains:\n%s", authAppUnit())
+	}
+}
+
 // --acme-directory (ADR-0027) is stored on the appliance like --acme-email
 // and handed to `auth-app serve` by the unit.
 func TestAuthAppEnvAndUnitCarryACMEDirectory(t *testing.T) {
