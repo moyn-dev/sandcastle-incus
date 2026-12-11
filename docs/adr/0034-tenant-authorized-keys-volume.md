@@ -97,5 +97,11 @@ shared volume can do:
 - Two publications that run at the same time with different facts end with
   the file of whichever renamed last. The next publication, or `keys-sync`,
   corrects it. There is no lock.
+- A project whose default profile Sandcastle did not render is left alone,
+  as in the profile render. It is reported `missing-volume` until someone
+  onboards it with `sc payload-sync`.
+- App projects are listed by name and by project metadata, for the render
+  too. A name prefix alone would publish tenant `acme`'s keys into the
+  projects of tenant `acme-eu`.
 - A login user rename leaves the old user's file on the volume. Nothing
   reads it once the user is gone.

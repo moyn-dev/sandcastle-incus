@@ -164,9 +164,9 @@ func publishTenantKeys(server TenantCreateServer, tenantName string, infraProjec
 }
 
 // tenantKeyProjects lists the tenant's app projects by name and by metadata.
-// The name alone is not enough to publish keys by: tenant names may hold a
-// hyphen, so the infra project of tenant "acme-eu" starts with the app
-// project prefix of tenant "acme".
+// The name alone is not enough to render profiles or publish keys by: tenant
+// names may hold a hyphen, so the infra project of tenant "acme-eu" starts
+// with the app project prefix of tenant "acme".
 func tenantKeyProjects(server TenantCreateServer, tenantName string, infraProject string) ([]string, error) {
 	names, err := server.GetProjectNames()
 	if err != nil {
@@ -201,7 +201,15 @@ func publishProjectKeys(resource TenantResourceServer, incusProject string, pool
 		status.Detail = step + ": " + err.Error()
 		return status
 	}
-	if err := ensureSCVolumesAndDevices(resource, pool, shifted); err != nil {
+	// A default profile that Sandcastle did not render is never changed, as
+	// in the profile render. Its project gets the file once someone gave it
+	// the volume, and the device stays the operator's to add.
+	if handBuiltDefaultProfile(resource) {
+		if observed.status.State == tenant.ProjectKeysMissingVolume {
+			observed.status.Detail = "the default profile was not rendered by Sandcastle; the project is left alone (sc payload-sync onboards it)"
+			return observed.status
+		}
+	} else if err := ensureSCVolumesAndDevices(resource, pool, shifted); err != nil {
 		return fail("ensure the volume and its device", err)
 	}
 	write := tenant.KeyFileUnwritten

@@ -154,7 +154,9 @@ func TestV2ProfileSSHKeysReadsTheWholeList(t *testing.T) {
 
 func TestAddTenantMemberV2LeavesHandBuiltDefaultProfileUntouched(t *testing.T) {
 	server := newFakeMembersServer()
-	server.projects["sc2-acme-demos"] = &api.Project{Name: "sc2-acme-demos"}
+	server.projects["sc2-acme-demos"] = &api.Project{Name: "sc2-acme-demos", ProjectPut: api.ProjectPut{Config: map[string]string{
+		meta.KeyKind: meta.KindV2Project, meta.KeyVersion: "2", meta.KeyTenant: "acme",
+	}}}
 	handBuilt := api.ProfilePut{
 		Description: "Demo containers",
 		Config:      map[string]string{},
@@ -166,6 +168,7 @@ func TestAddTenantMemberV2LeavesHandBuiltDefaultProfileUntouched(t *testing.T) {
 	server.resources["sc2-acme-demos"] = &fakeDomainResources{
 		profiles:  map[string]api.ProfilePut{"default": handBuilt},
 		instances: map[string]*api.Instance{},
+		storage:   newFakeVolumeFiles(),
 	}
 	creator := TenantCreator{Server: server}
 
@@ -181,5 +184,26 @@ func TestAddTenantMemberV2LeavesHandBuiltDefaultProfileUntouched(t *testing.T) {
 	}
 	if _, ok := res.profiles[tenant.V2HomeShareProfileName]; ok {
 		t.Fatal("homeshare profile was added to a project whose default profile Sandcastle does not own")
+	}
+	if len(res.storage.volumes) != 0 || len(res.storage.files) != 0 {
+		t.Fatalf("the key publication created volumes %v or files %v in a project Sandcastle does not own", res.storage.volumes, res.storage.files)
+	}
+	// Once the operator gave the project the volume, the file is published
+	// there too, and the profile still is not touched.
+	res.storage.volumes["sc-keys"] = api.StorageVolumesPost{Name: "sc-keys", Type: "custom"}
+	publications, err := creator.PublishAuthorizedKeys(context.Background(), "sc2", []string{"acme"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range publications[0].Projects {
+		if project.IncusProject == "sc2-acme-demos" && project.State != tenant.ProjectKeysMissingDevice {
+			t.Fatalf("demos = %+v, want missing-device with the file written", project)
+		}
+	}
+	if _, ok := res.storage.files["sc-keys/dev"]; !ok {
+		t.Fatal("the key file was not written to the volume the operator added")
+	}
+	if got := res.profiles["default"]; !reflect.DeepEqual(got, handBuilt) {
+		t.Fatalf("hand-built default profile was changed by the publication: %+v", got)
 	}
 }
