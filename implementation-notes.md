@@ -10053,3 +10053,49 @@ returns the error, exit non-zero. A failure to write joins the routing error
 rather than replacing it. A failed claim still returns before any output: the
 brief named the routing step, and the claim's error message already says the
 Kitchen is deployed.
+## 2026-12-11: forwarder review fixes (ADR-0037, impl/forwarder-fix)
+
+**forwarder-setup without the caddy user exits 0.** The unit runs as `caddy`,
+which the Caddy package creates. Without it forwarder-setup prints why and
+installs nothing, not even ports.d. Considered: exit 1. Rejected, because the
+first-boot runcmd and `sc port open` call it, and the next `caddy-setup
+--refresh` after Caddy is installed finishes the job anyway.
+
+**caddy-setup runs forwarder-setup from an EXIT trap.** A refresh that aborted
+in the render (bad hostnames, failing validate) never reached the last-line
+call, so a Machine created before the forwarder never got it. Considered:
+moving the call before the render. Rejected, because the trap also covers a
+failing `. machine.env`, keeps forwarder-setup after the Caddy reload, and
+keeps the refresh's own exit status, so the Auth App still sees a failed
+render.
+
+**generalize removes ports.d and the forwarder's machine.env.** A clone would
+otherwise open the source's ports and expect the source's name. The unit file
+stays: without machine.env it does not start, and forwarder-setup, which runs
+after generalize on the clone's first boot, writes the clone's name and opens
+its default port.
+
+**sc-port is linked into /usr/local/bin.** `ssh machine sc-port ...` runs a
+non-login shell that never reads the payload's shell rc. Considered: a
+profile.d snippet. Rejected for that same reason. `sc-port list` now applies
+the 1-65535 check of open and close; `sc port list` from the laptop still lists
+the raw directory.
+
+**sc-port open reads the names once.** A Kitchen Box opens about 1001 ports in
+one call. Building each URL in a command substitution started about eight
+processes per port (7 s in the test). The domain and Machine name are now read
+once per call and each URL is built with shell expansions. Considered: a `-q`
+flag. Rejected, because with no per-port processes the URLs cost nothing and
+the output stays the same for every caller.
+
+**Unit sandbox.** `NoNewPrivileges=yes`, `ProtectSystem=full`,
+`ProtectHome=read-only`, `PrivateTmp=yes`. Caddy reads /etc (config, ports.d),
+writes only its StateDirectory and runs from /.sc/platform. Checked with
+systemd-analyze verify and with a transient user unit with these properties.
+Not checked: the system manager inside an unprivileged Incus container. The
+Caddy package's own unit uses ProtectSystem=full and PrivateTmp in the same
+containers.
+
+**Recorded in ADR-0037 Consequences:** NIC filtering breaks macvlan, bridged
+nested containers and non-SNAT subnet routers inside a Machine; the forwarder's
+Machine-name check prevents misrouting and is not authentication.

@@ -103,7 +103,9 @@ var forwarderCaddyfileContent = forwarderCaddyfile(sidecarroute.ForwarderPort, s
 // forwarderUnit runs the forwarder as the caddy user, which the Caddy
 // package creates. Port 61080 needs no capability. Its own state directory
 // keeps Caddy's storage apart from the Machine's Caddy. Restart=always with no
-// start limit covers a /.sc/platform mount that comes up late.
+// start limit covers a /.sc/platform mount that comes up late. The sandbox
+// leaves Caddy what it needs: /etc readable (its config and ports.d), the
+// state directory writable, /.sc/platform executable.
 const forwarderUnit = `[Unit]
 Description=Sandcastle forwarder: the tenant sidecar's requests to this Machine's open ports (ADR-0037)
 After=network-online.target
@@ -119,6 +121,10 @@ EnvironmentFile=` + ForwarderMachineEnv + `
 ExecStart=/.sc/platform/sbin/caddy run --config ` + ForwarderConfigDir + `/Caddyfile --adapter caddyfile
 Restart=always
 RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target
@@ -143,7 +149,8 @@ const LoginOwnerShellFunc = `login_owner() {
 // the default port only when it creates ports.d (so a port the user closed
 // stays closed), enables the unit only when it installs it for the first
 // time, and restarts a running forwarder only when its files changed. It
-// never starts a forwarder an operator stopped.
+// never starts a forwarder an operator stopped. Without the caddy user it
+// installs nothing and exits 0.
 //
 // The default port is the instance key user.sandcastle.v2.default-port read
 // over the guest API (/dev/incus/sock), else DefaultPortPath, else
@@ -153,7 +160,8 @@ const LoginOwnerShellFunc = `login_owner() {
 //
 // ports.d belongs to the login user (the owner of HOME in machine.env, else
 // the UID-2000 user) so sc-port needs no sudo, and is 0755 so the forwarder
-// can read it.
+// can read it. sc-port is linked into /usr/local/bin, so a non-login shell
+// finds it.
 //
 // It runs at first boot through the ForwarderSetupCommand shim and from
 // caddy-setup --refresh, which is how a Machine created before the forwarder
@@ -183,6 +191,14 @@ default_port() {
   printf '%s\n' ` + strconv.Itoa(sidecarroute.DefaultPort) + `
 }
 
+# The unit runs as the caddy user, which the Caddy package creates. Without it
+# the forwarder cannot start: install nothing, so the next caddy-setup
+# --refresh, after Caddy is installed, finishes the job.
+if ! getent passwd caddy >/dev/null 2>&1; then
+  echo "forwarder-setup: no caddy user, so the forwarder cannot run; install Caddy (sandcastle-caddy-setup) and run forwarder-setup again. Nothing installed." >&2
+  exit 0
+fi
+
 ` + LoginOwnerShellFunc + `
 
 CHANGED=0
@@ -209,6 +225,11 @@ if [ ! -d "$PORTS" ]; then
 fi
 chmod 0755 "$PORTS"
 if [ -n "$OWNER" ]; then chown "$OWNER" "$PORTS"; fi
+
+# sc-port on the PATH of non-login shells too: ssh <machine> sc-port ... does
+# not read the payload's shell rc.
+mkdir -p /usr/local/bin
+ln -sfn "$PLATFORM/` + SCPayloadSCPortPath + `" /usr/local/bin/sc-port
 
 mkdir -p "$CONF"
 put "$PLATFORM/` + SCPayloadForwarderCaddyfilePath + `" "$CONF/Caddyfile"
@@ -270,20 +291,27 @@ writable() {
   fi
 }
 
-# url PORT prints the port's URL, or fails with the reason.
-url() {
-  domain="$(tr -d ' \t\r\n' 2>/dev/null < "$DOMAIN_FILE" || true)"
-  domain="$(printf '%s' "$domain" | sed 's/\.$//')"
-  if [ -z "$domain" ]; then
-    echo "sc-port: this Machine's Project has no domain, so port $1 has no URL ($DOMAIN_FILE is missing or empty)" >&2
-    return 1
+# names reads the Project Domain and the Machine name, once per call: open
+# runs set_url for every port, and a Box opens about a thousand.
+names() {
+  DOMAIN="$(tr -d ' \t\r\n' 2>/dev/null < "$DOMAIN_FILE" || true)"
+  DOMAIN="${DOMAIN%.}"
+  MACHINE="$(uname -n)"
+  MACHINE="${MACHINE%%.*}"
+}
+
+# set_url PORT sets URL to the port's URL, or to nothing and WHY to the
+# reason. It starts no process.
+set_url() {
+  URL=""
+  label="$1-$MACHINE"
+  if [ -z "$DOMAIN" ]; then
+    WHY="this Machine's Project has no domain, so port $1 has no URL ($DOMAIN_FILE is missing or empty)"
+  elif [ "${#label}" -gt 63 ]; then
+    WHY="$label is longer than 63 characters, so port $1 has no port name"
+  else
+    URL="https://$label.$DOMAIN"
   fi
-  label="$1-$(uname -n | cut -d. -f1)"
-  if [ "$(printf '%s' "$label" | wc -c)" -gt 63 ]; then
-    echo "sc-port: $label is longer than 63 characters, so port $1 has no port name" >&2
-    return 1
-  fi
-  printf 'https://%s.%s\n' "$label" "$domain"
 }
 
 cmd="${1:-}"
@@ -292,9 +320,11 @@ case "$cmd" in
   open)
     check_ports "$@"
     writable
+    names
     for p in "$@"; do
       : > "$PORTS/$p"
-      if u="$(url "$p" 2>/dev/null)"; then echo "open $p  $u"; else echo "open $p"; fi
+      set_url "$p"
+      if [ -n "$URL" ]; then echo "open $p  $URL"; else echo "open $p"; fi
     done
     ;;
   close)
@@ -308,12 +338,18 @@ case "$cmd" in
   list)
     [ $# -eq 0 ] || usage
     [ -d "$PORTS" ] || exit 0
-    ls -A "$PORTS" | grep -E '^[1-9][0-9]{0,4}$' | sort -n || true
+    for f in "$PORTS"/*; do
+      p="${f##*/}"
+      if valid_port "$p"; then printf '%s\n' "$p"; fi
+    done | sort -n
     ;;
   url)
     [ $# -eq 1 ] || usage
     check_ports "$1"
-    url "$1"
+    names
+    set_url "$1"
+    if [ -z "$URL" ]; then echo "sc-port: $WHY" >&2; exit 1; fi
+    printf '%s\n' "$URL"
     if [ ! -e "$PORTS/$1" ]; then
       echo "sc-port: port $1 is closed; open it with: sc-port open $1" >&2
     fi

@@ -247,6 +247,18 @@ need a prototype before step 1.
   after step 5. To keep serving its own config, it listens on plain HTTP on
   its default port.
 - **Machine-to-Machine traffic by name** goes through the sidecar.
+- **NIC filtering limits networking inside a Machine** (decision 7). The
+  bridge drops frames from any MAC or IPv4 address but the Machine's own.
+  Macvlan interfaces, nested containers bridged onto the Machine's NIC, and a
+  subnet router that keeps its clients' source addresses (Tailscale's
+  `--snat-subnet-routes=false`) stop working. Nested containers behind NAT
+  and a subnet router with SNAT, Tailscale's default, keep working.
+- **The forwarder's Machine-name check is not authentication.** The 421 for
+  a foreign `X-Sandcastle-Machine` keeps a stale Route Table entry from
+  reaching the wrong Machine. Anything that reaches port 61080 over the
+  bridge can set both headers, other Machines of the tenant included, and
+  reach every open port, even one bound only to loopback. The open list and
+  the tenant boundary are the access control.
 - **Single host.** The bridge, the subnet route and the plain-HTTP last leg
   assume all Machines of a tenant run on one Incus host, as they do today.
 - **`CONTEXT.md` adds** Route Table, forwarder, open port and port name.

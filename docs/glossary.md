@@ -145,8 +145,9 @@ The canonical domain vocabulary. Architecture overview in [`topology.md`](topolo
   `sc image list` / `sc image rm`. See ADR-0019.
 - **Generalize (machine)** — The first-boot step (`sandcastle-generalize`) that
   freshens a cloned machine's identity — regenerates SSH host keys + machine-id
-  and drops the stale TLS leaf — so children of a base image don't share the
-  source machine's identity.
+  and drops the stale TLS leaf, the open list and the forwarder name — so
+  children of a base image don't share the source machine's identity or open
+  ports.
 
 ## Public DNS Zones (ADR-0027)
 

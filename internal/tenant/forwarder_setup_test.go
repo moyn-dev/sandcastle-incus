@@ -45,6 +45,10 @@ func TestForwarderShipsInThePlatformPayload(t *testing.T) {
 		"Restart=always\n",
 		"EnvironmentFile=/etc/sandcastle/forwarder/machine.env\n",
 		"WantedBy=multi-user.target\n",
+		"NoNewPrivileges=yes\n",
+		"ProtectSystem=full\n",
+		"ProtectHome=read-only\n",
+		"PrivateTmp=yes\n",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %q:\n%s", want, unit)
@@ -73,6 +77,8 @@ type forwarderSetupRoot struct {
 	root   string
 	script string
 	shell  []string
+	// out is the combined output of the last run.
+	out string
 }
 
 func newForwarderSetupRoot(t *testing.T, machineEnv string) *forwarderSetupRoot {
@@ -87,7 +93,12 @@ func newForwarderSetupRoot(t *testing.T, machineEnv string) *forwarderSetupRoot 
 	stub("systemctl", "exit 0\n")
 	stub("chown", "exit 0\n")
 	stub("uname", "echo testbox.default.acme\n")
-	stub("getent", `[ "$*" = "passwd 2000" ] && echo 'dev:x:2000:2000::/home/dev:/bin/zsh'`+"\n")
+	stub("getent", `case "$*" in
+  "passwd 2000") echo 'dev:x:2000:2000::/home/dev:/bin/zsh' ;;
+  "passwd caddy") [ ! -e "$SC_TEST_NO_CADDY" ] && echo 'caddy:x:999:999::/var/lib/caddy:/usr/sbin/nologin' ;;
+  *) exit 2 ;;
+esac
+`)
 	stub("curl", `cat "$SC_TEST_GUEST_PORT" 2>/dev/null || exit 22`+"\n")
 	r.write("etc/sandcastle/machine.env", machineEnv)
 	if err := os.MkdirAll(filepath.Join(root, "etc/systemd/system"), 0o755); err != nil {
@@ -95,7 +106,7 @@ func newForwarderSetupRoot(t *testing.T, machineEnv string) *forwarderSetupRoot 
 	}
 	r.layPayload()
 	script := forwarderSetupScript
-	for _, p := range []string{"/etc/sandcastle", "/etc/systemd", "/.sc/platform", "/dev/incus/sock", "/dev/lxd/sock"} {
+	for _, p := range []string{"/etc/sandcastle", "/etc/systemd", "/.sc/platform", "/dev/incus/sock", "/dev/lxd/sock", "/usr/local/bin"} {
 		script = strings.ReplaceAll(script, p, root+p)
 	}
 	r.script = filepath.Join(root, "forwarder-setup")
@@ -152,8 +163,10 @@ func (r *forwarderSetupRoot) run() string {
 	logPath := filepath.Join(r.root, "calls.log")
 	os.Remove(logPath)
 	cmd := exec.Command(r.shell[0], append(append([]string{}, r.shell[1:]...), r.script)...)
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"), "SC_TEST_LOG="+logPath, "SC_TEST_GUEST_PORT="+filepath.Join(r.root, "guest-port"))
-	if out, err := cmd.CombinedOutput(); err != nil {
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"), "SC_TEST_LOG="+logPath, "SC_TEST_GUEST_PORT="+filepath.Join(r.root, "guest-port"), "SC_TEST_NO_CADDY="+filepath.Join(r.root, "no-caddy-user"))
+	out, err := cmd.CombinedOutput()
+	r.out = string(out)
+	if err != nil {
 		r.t.Fatalf("forwarder-setup failed: %v\n%s", err, out)
 	}
 	calls, _ := os.ReadFile(logPath)
@@ -212,6 +225,70 @@ func TestForwarderSetupFirstRun(t *testing.T) {
 	}
 	if got, want := r.systemCalls(log), "systemctl daemon-reload\nsystemctl enable --now "+ForwarderUnitName; got != want {
 		t.Fatalf("systemctl calls:\n%s\nwant:\n%s", got, want)
+	}
+	// sc-port is on the PATH of a non-login shell (ssh machine sc-port ...),
+	// which does not read the payload's shell rc.
+	if got, err := os.Readlink(filepath.Join(r.root, "usr/local/bin/sc-port")); err != nil || got != filepath.Join(r.root, ".sc/platform", SCPayloadSCPortPath) {
+		t.Fatalf("/usr/local/bin/sc-port -> %q, %v", got, err)
+	}
+}
+
+// Without the caddy user, which the Caddy package creates, the unit cannot
+// start. forwarder-setup says so and succeeds without installing or enabling
+// anything, so the next caddy-setup --refresh can finish the job.
+func TestForwarderSetupWithoutCaddyUserDoesNothing(t *testing.T) {
+	r := newForwarderSetupRoot(t, "HOME=/nonexistent\n")
+	r.write("no-caddy-user", "")
+	log := r.run()
+	if got := r.systemCalls(log); got != "" {
+		t.Fatalf("systemctl calls without a caddy user:\n%s", got)
+	}
+	if !strings.Contains(r.out, "no caddy user") {
+		t.Fatalf("no message about the missing caddy user:\n%s", r.out)
+	}
+	for _, path := range []string{"etc/systemd/system/" + ForwarderUnitName, "etc/sandcastle/ports.d", "etc/sandcastle/forwarder"} {
+		if _, err := os.Stat(filepath.Join(r.root, path)); err == nil {
+			t.Errorf("%s installed without a caddy user", path)
+		}
+	}
+}
+
+// A Machine cloned from a saved image must not inherit the source's open
+// ports or its forwarder name. The generalize step, which runs before
+// forwarder-setup on the clone's first boot, removes both; forwarder-setup
+// then opens the clone's own default port and names it.
+func TestGeneralizeDropsTheForwarderState(t *testing.T) {
+	shell := posixShell(t)
+	root := t.TempDir()
+	write := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"ssh-keygen", "systemd-machine-id-setup", "systemctl"} {
+		write("bin/"+name, "#!/bin/sh\nexit 0\n", 0o755)
+	}
+	write("etc/sandcastle/ports.d/8123", "", 0o644)
+	write("etc/sandcastle/ports.d/3000", "", 0o644)
+	write("etc/sandcastle/forwarder/machine.env", "SANDCASTLE_MACHINE=source\n", 0o644)
+	write("etc/sandcastle/forwarder/Caddyfile", forwarderCaddyfileContent, 0o644)
+	script := strings.ReplaceAll(machineGeneralizeScript, "/etc/", root+"/etc/")
+	script = strings.ReplaceAll(script, "/var/lib/", root+"/var/lib/")
+	write("generalize", script, 0o755)
+	cmd := exec.Command(shell[0], append(append([]string{}, shell[1:]...), filepath.Join(root, "generalize"))...)
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generalize: %v\n%s", err, out)
+	}
+	for _, path := range []string{"etc/sandcastle/ports.d", "etc/sandcastle/forwarder/machine.env"} {
+		if _, err := os.Stat(filepath.Join(root, path)); err == nil {
+			t.Errorf("clone keeps the source's %s", path)
+		}
 	}
 }
 
@@ -304,7 +381,15 @@ func newSCPortRoot(t *testing.T, machine string) *scPortRoot {
 	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "bin", "uname"), []byte("#!/bin/sh\necho "+machine+".default.acme\n"), 0o755); err != nil {
+	// uname and tr log each call, so a test can count the lookups.
+	if err := os.WriteFile(filepath.Join(root, "bin", "uname"), []byte("#!/bin/sh\necho uname >> \"$SC_TEST_LOG\"\necho "+machine+".default.acme\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := exec.LookPath("tr")
+	if err != nil {
+		t.Skip("no tr")
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "tr"), []byte("#!/bin/sh\necho tr >> \"$SC_TEST_LOG\"\nexec "+tr+" \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(root, "etc/sandcastle/ports.d"), 0o755); err != nil {
@@ -320,7 +405,7 @@ func newSCPortRoot(t *testing.T, machine string) *scPortRoot {
 func (r *scPortRoot) run(args ...string) (stdout, stderr string, code int) {
 	r.t.Helper()
 	cmd := exec.Command(r.shell[0], append(append(append([]string{}, r.shell[1:]...), r.path), args...)...)
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"), "SC_TEST_LOG="+filepath.Join(r.root, "calls.log"))
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
@@ -355,9 +440,9 @@ func TestSCPortOpenListCloseURL(t *testing.T) {
 	if !r.isOpen("8123") || !r.isOpen("9000") {
 		t.Fatal("open did not create the files")
 	}
-	// Files that are not ports (a leading zero, a name) are not listed: the
-	// forwarder would never match them.
-	for _, junk := range []string{"README", "08080"} {
+	// Files that are not ports (a leading zero, a name, a number above
+	// 65535) are not listed: open and close refuse them too.
+	for _, junk := range []string{"README", "08080", "65536", "99999"} {
 		if err := os.WriteFile(filepath.Join(r.root, "etc/sandcastle/ports.d", junk), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -374,6 +459,28 @@ func TestSCPortOpenListCloseURL(t *testing.T) {
 	}
 	if out, errOut, code := r.run("url", "9000"); code != 0 || errOut != "" || out != "https://9000-testbox.default.thies.example.dev\n" {
 		t.Fatalf("url of an open port: %d %q %q", code, out, errOut)
+	}
+}
+
+// A Kitchen Box opens about a thousand ports in one call. sc-port reads the
+// Machine name and the Project Domain once per call, not once per port, and
+// still prints every port's URL.
+func TestSCPortOpenLooksUpTheNamesOnce(t *testing.T) {
+	r := newSCPortRoot(t, "testbox")
+	r.domain("default.thies.example.dev\n")
+	var args, want []string
+	for p := 8000; p <= 9000; p++ {
+		port := strconv.Itoa(p)
+		args = append(args, port)
+		want = append(want, "open "+port+"  https://"+port+"-testbox.default.thies.example.dev")
+	}
+	out, errOut, code := r.run(append([]string{"open"}, args...)...)
+	if code != 0 || out != strings.Join(want, "\n")+"\n" {
+		t.Fatalf("open of 1001 ports: %d %q", code, errOut)
+	}
+	calls, _ := os.ReadFile(filepath.Join(r.root, "calls.log"))
+	if got := string(calls); strings.Count(got, "uname\n") != 1 || strings.Count(got, "tr\n") != 1 {
+		t.Fatalf("lookups for one open:\n%s", got)
 	}
 }
 
