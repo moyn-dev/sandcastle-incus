@@ -26,8 +26,8 @@ pub struct PairingLinks {
     /// The `t3code://` link that adds the Box to the T3 desktop app.
     pub app_link: String,
     pub until: Timestamp,
-    /// The Box's own HTTPS hostname, which the links are on. Without one, or when the Box's router
-    /// does not answer, they are on its private address.
+    /// The Box's own HTTPS hostname, which the links are on. Without one they are on its private
+    /// address.
     #[serde(default)]
     pub hostname: Option<String>,
 }
@@ -162,15 +162,8 @@ pub async fn ask(mut record: BoxRecord, user: &User) -> laravel::Result<Result<P
     // Neither the output nor an error of the command leaves this function: both may hold the
     // link's token.
     let links = match sc::pair(&name)?.run().await {
-        // `box.sh pair` prints the router's line when the Box's router answers. A Box whose
-        // files are older prints none and keeps the private address, which always answers.
         Ok(result) if result.successful() => {
-            let router_ready = result.output().lines().any(|line| line == boxes::ROUTER_READY);
-            PairingLinks::find(
-                None,
-                result.output().lines(),
-                boxes::t3_origin(&listed, router_ready).as_deref(),
-            )
+            PairingLinks::find(None, result.output().lines(), boxes::t3_origin(&listed).as_deref())
         }
         _ => None,
     };

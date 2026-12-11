@@ -895,39 +895,38 @@ async fn a_persons_own_boxes_and_deleted_boxes_need_no_github_token(app: Applica
 }
 
 #[laravel::test(app = simulated_app)]
-async fn a_pairing_link_asked_for_later_is_on_the_boxs_hostname_when_its_router_answers(
+async fn a_pairing_link_asked_for_later_is_on_the_boxs_hostname_when_it_has_one(
     app: Application,
 ) -> laravel::Result<()> {
-    const ROUTER: &str = "Router: T3 at the Box's HTTPS names\n";
-    let router = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let answers = router.clone();
+    let named = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let listed = named.clone();
     let _processes = process::fake()
-        .with(
-            "sc ls --json *",
-            json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": [{
+        .with("sc ls --json *", move |_: &process::Invocation| {
+            let mut entry = json!({
                 "name": "bob-kitchen-7", "kind": "machine", "state": "running", "privateIP": "10.0.0.5",
-                "publicHostnames": ["bob-kitchen-7.boxes.example.dev"],
-            }] }] })
-            .to_string(),
-        )
-        .with("sc connect -q *box.sh pair*", move |_: &process::Invocation| {
-            let router = if answers.load(std::sync::atomic::Ordering::SeqCst) {
-                ROUTER
-            } else {
-                ""
-            };
-            process::result().output(format!(
-                "Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n{router}"
-            ))
+                "defaultPort": 3773,
+            });
+            if listed.load(std::sync::atomic::Ordering::SeqCst) {
+                entry["publicHostnames"] = json!(["bob-kitchen-7.boxes.example.dev"]);
+            }
+            process::result()
+                .output(json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": [entry] }] }).to_string())
         })
+        .with(
+            "sc connect -q *box.sh pair*",
+            format!(
+                "Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
+            )
+            .as_str(),
+        )
         .prevent_stray_processes();
     let (bob, _, _) = everyones_boxes(&app).await?;
 
-    for (router_answers, origin) in [
+    for (has_hostname, origin) in [
         (true, "https://bob-kitchen-7.boxes.example.dev"),
         (false, "http://10.0.0.5:3773"),
     ] {
-        router.store(router_answers, std::sync::atomic::Ordering::SeqCst);
+        named.store(has_hostname, std::sync::atomic::Ordering::SeqCst);
         let asked = app.post("/boxes/bob-kitchen-7/pairing").with_cookies_from(&bob).await;
         app.get("/boxes/bob-kitchen-7/pairing")
             .with_cookies_from(&asked)

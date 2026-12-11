@@ -9,7 +9,6 @@ const PROJECT: &str = "/sc/acme/boxes";
 const BOX: &str = "bob-kitchen-7";
 const HOSTNAME: &str = "bob-kitchen-7.boxes.example.dev";
 const PAIRING_TOKEN: &str = "ghu_PairingToken1234567890";
-const ROUTER: &str = "Router: T3 at the Box's HTTPS names\n";
 
 fn simulated_app() -> Application {
     app::testing::configure()
@@ -34,9 +33,10 @@ async fn sign_in_as_bob(app: &Application) -> TestResponse {
         .await
 }
 
-/// A fake Launch Project whose Box, once created, `sc ls` lists with `public_hostnames`. The Box
-/// prints `router` when its router answers.
-fn sc(public_hostnames: &'static [&'static str], router: &'static str) -> ProcessFake {
+/// A fake Launch Project whose Box, once created, `sc ls` lists with `public_hostnames` and
+/// `default_port`. The Box prints no router line: since ADR-0037 step 6 it has no router, and the
+/// Kitchen waits for none.
+fn sc(public_hostnames: &'static [&'static str], default_port: u16) -> ProcessFake {
     let created = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let listed = created.clone();
 
@@ -44,7 +44,10 @@ fn sc(public_hostnames: &'static [&'static str], router: &'static str) -> Proces
         .with("sc ls --json *", move |_: &Invocation| {
             let mut entries = Vec::new();
             if listed.load(std::sync::atomic::Ordering::SeqCst) {
-                let mut entry = json!({ "name": BOX, "kind": "machine", "state": "running", "privateIP": "10.0.0.5" });
+                let mut entry = json!({
+                    "name": BOX, "kind": "machine", "state": "running", "privateIP": "10.0.0.5",
+                    "defaultPort": default_port,
+                });
                 if !public_hostnames.is_empty() {
                     entry["publicHostnames"] = json!(public_hostnames);
                 }
@@ -61,7 +64,7 @@ fn sc(public_hostnames: &'static [&'static str], router: &'static str) -> Proces
         .with(
             "sc connect -q *box.sh secrets*",
             format!(
-                "== 4. box\n{router}Thread path: /threads/abc\n== 5. pairing\n\
+                "== 4. box\nThread path: /threads/abc\n== 5. pairing\n\
                  Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
             ),
         )
@@ -89,10 +92,7 @@ async fn stored_log() -> laravel::Result<String> {
 
 #[laravel::test(app = simulated_app)]
 async fn the_launcher_lands_on_the_boxs_own_https_hostname(app: Application) -> laravel::Result<()> {
-    let _processes = sc(
-        &["*.bob-kitchen-7.boxes.example.dev", "bob-kitchen-7.boxes.example.dev"],
-        ROUTER,
-    );
+    let _processes = sc(&["bob-kitchen-7.boxes.example.dev"], 3773);
     let (launched, job) = launch(&app).await?;
 
     app.get(format!("/jobs/{}", job.id))
@@ -112,7 +112,8 @@ async fn the_launcher_lands_on_the_boxs_own_https_hostname(app: Application) -> 
     let log = stored_log().await?;
     assert!(
         log.contains(&format!(
-            "The Box's T3 is at https://{HOSTNAME}, on the tenant's network."
+            "The Box's T3 is at https://{HOSTNAME}, and a port it opens at https://<port>-{HOSTNAME}, on the \
+             tenant's network."
         )),
         "{log}"
     );
@@ -125,7 +126,7 @@ async fn the_launcher_lands_on_the_boxs_own_https_hostname(app: Application) -> 
 async fn without_a_project_domain_the_kitchen_launches_and_says_the_box_has_no_public_hostname(
     app: Application,
 ) -> laravel::Result<()> {
-    let _processes = sc(&[], ROUTER);
+    let _processes = sc(&[], 3773);
     let (launched, job) = launch(&app).await?;
 
     app.get(format!("/jobs/{}", job.id))
@@ -151,13 +152,10 @@ async fn without_a_project_domain_the_kitchen_launches_and_says_the_box_has_no_p
 }
 
 #[laravel::test(app = simulated_app)]
-async fn a_box_whose_router_does_not_answer_keeps_its_links_on_the_private_address(
+async fn a_box_created_before_t3_was_its_default_port_keeps_its_links_on_the_private_address(
     app: Application,
 ) -> laravel::Result<()> {
-    let _processes = sc(
-        &["bob-kitchen-7.boxes.example.dev"],
-        "!! the router does not answer on port 3000\n",
-    );
+    let _processes = sc(&["bob-kitchen-7.boxes.example.dev"], 3000);
     let (launched, job) = launch(&app).await?;
 
     app.get(format!("/jobs/{}", job.id))
@@ -176,7 +174,7 @@ async fn a_box_whose_router_does_not_answer_keeps_its_links_on_the_private_addre
     let log = stored_log().await?;
     assert!(
         log.contains(&format!(
-            "The Box has the hostname {HOSTNAME}, but its router does not answer"
+            "The Box has the hostname {HOSTNAME}, but it was created before T3's port was its default port"
         )),
         "{log}"
     );

@@ -222,7 +222,7 @@ async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: A
             .collect::<Vec<_>>(),
         [
             format!("sc ls --json {PROJECT}"),
-            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --kvm"),
+            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --port 3773 --kvm"),
             format!("sc connect -q {PROJECT}/{BOX} -- true"),
         ]
     );
@@ -781,8 +781,8 @@ async fn what_the_repository_requires_decides_how_the_machine_is_created(app: Ap
     assert_eq!(
         ran(&processes, "sc create "),
         [
-            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --nesting --kvm --vsock"),
-            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --nesting --vsock"),
+            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --port 3773 --nesting --kvm --vsock"),
+            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --port 3773 --nesting --vsock"),
         ]
     );
     processes.assert_ran_where(|process| {
