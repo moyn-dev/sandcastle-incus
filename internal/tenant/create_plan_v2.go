@@ -948,11 +948,12 @@ if [ ! -e /etc/sandcastle/hostnames ]; then
   printf '%s\n' "${PUBLIC_HOSTNAMES:-}" | hostnames_normalized > /etc/sandcastle/hostnames
 fi
 
-# site_block NAME CERT KEY: one Caddy site — HTTPS with the given
+# site_block NAME CERT KEY [project]: one Caddy site — HTTPS with the given
 # certificate (auto HTTP->HTTPS redirect), everything proxied to :3000 with
 # Host preserved. The handlers are identical for every name. No file routes
 # (ADR-0031). Caddy runs as the caddy user, so the key is handed to the caddy
-# group (0640) — never to others.
+# group (0640) — never to others. A name directly in the Project Domain
+# ("project") serves no *.NAME (ADR-0036 decision 5).
 site_block() {
   if getent group caddy >/dev/null 2>&1; then
     chgrp caddy "$3"
@@ -1005,13 +1006,15 @@ if [ ! -e /etc/sandcastle/caddy.owned ]; then
     site_block "$FQDN" /etc/sandcastle/tls/cert.pem /etc/sandcastle/tls/key.pem
     for host in $HOSTS; do
       parent="${host#*.}"
-      if [ -n "$PROJECT_DOMAIN" ] && [ "$parent" = "$PROJECT_DOMAIN" ] && [ "$parent" != "$host" ] && [ "${host#\*.}" = "$host" ] && [ -s "/etc/sandcastle/tls/$parent/cert.pem" ] && [ -s "/etc/sandcastle/tls/$parent/key.pem" ]; then
+      scope=""
+      if [ -n "$PROJECT_DOMAIN" ] && [ "$parent" = "$PROJECT_DOMAIN" ] && [ "$parent" != "$host" ] && [ "${host#\*.}" = "$host" ]; then scope=project; fi
+      if [ -n "$scope" ] && [ -s "/etc/sandcastle/tls/$parent/cert.pem" ] && [ -s "/etc/sandcastle/tls/$parent/key.pem" ]; then
         printf '\n'
         site_block "$host" "/etc/sandcastle/tls/$parent/cert.pem" "/etc/sandcastle/tls/$parent/key.pem" project
         RENDERED="$RENDERED $host"
       elif [ -s "/etc/sandcastle/tls/$host/cert.pem" ] && [ -s "/etc/sandcastle/tls/$host/key.pem" ]; then
         printf '\n'
-        site_block "$host" "/etc/sandcastle/tls/$host/cert.pem" "/etc/sandcastle/tls/$host/key.pem"
+        site_block "$host" "/etc/sandcastle/tls/$host/cert.pem" "/etc/sandcastle/tls/$host/key.pem" $scope
         RENDERED="$RENDERED $host"
       fi
     done
