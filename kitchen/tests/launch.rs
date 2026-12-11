@@ -1852,3 +1852,72 @@ async fn a_token_github_minted_for_other_repositories_than_asked_reaches_no_box(
 
     Ok(())
 }
+
+/// Simulated GitHub goes the same way as the real one, so the E2E can read from the launch log
+/// and from who sees the Box what a real token would be for.
+#[laravel::test(app = simulated_app)]
+async fn with_simulated_github_a_launch_names_the_siblings_and_the_box_is_its_launchers_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let _processes = sc(&machines, box_output());
+    let bob = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "bob"),
+            ("write", "moyn-dev/kitchen,moyn-dev/studio"),
+            ("read", "moyn-dev/docs"),
+            ("issues", "moyn-dev/kitchen#7"),
+            (
+                "kitchen_setup",
+                "[github]\nrepositories = [\"studio\", \"docs\", \"ghost\"]\n",
+            ),
+        ])
+        .await;
+    let ada = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "ada"),
+            ("admin", "moyn-dev/kitchen"),
+        ])
+        .await;
+
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+
+    let job = Job::query().first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Done);
+    let log = stored_log().await?;
+    let lines: Vec<&str> = log.lines().filter(|line| line.starts_with("github: it ")).collect();
+    assert_eq!(
+        lines,
+        [
+            "github: it also reaches studio",
+            "github: it does not reach docs, ghost. For each of them, the launcher has less than write \
+             access there or none, or moyn-dev has no such repository. One token has one access for all its \
+             repositories.",
+        ],
+        "{log}"
+    );
+    assert_eq!(
+        app::actions::github::simulated_reach(&"moyn-dev/kitchen".parse()?).await?,
+        Some(vec!["studio".to_owned()])
+    );
+    app.get(format!("/jobs/{}", job.id))
+        .with_cookies_from(&ada)
+        .await
+        .assert_not_found();
+    app.get("/boxes?view=others")
+        .with_cookies_from(&ada)
+        .await
+        .assert_ok()
+        .assert_dont_see(BOX);
+    app.get(format!("/jobs/{}", job.id))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_see("github: it also reaches studio");
+
+    Ok(())
+}

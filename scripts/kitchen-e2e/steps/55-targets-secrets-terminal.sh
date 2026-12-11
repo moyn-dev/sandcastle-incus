@@ -235,6 +235,41 @@ secrets_remove() {
 
 # --- the terminal. BOX is the Box of launch-c.
 
+# --- sibling repositories (docs/e2e-sc2.md, Phase 34)
+
+SIBLING_ASKS=$'[github]\nrepositories = ["studio", "docs", "ghost"]\n'
+SIBLING_BOX=e2e-sibling-kitchen-7
+# A Box of a person of its own, so the Boxes the other steps share stay for everyone who reads the repository.
+siblings_launch() {
+  kitchen_mode simulated
+  client "sc delete boxes:$SIBLING_BOX --yes >/dev/null 2>&1 || true"
+  browser "signin jar-sibling e2e-sibling -d write=$GITHUB_ORG/kitchen,$GITHUB_ORG/studio -d read=$GITHUB_ORG/docs -d issues=$GITHUB_ORG/kitchen#7 --data-urlencode kitchen_setup=$(printf '%q' "$SIBLING_ASKS")" >/dev/null
+  rc_of browser "post jar-sibling /$GITHUB_ORG/kitchen/issues/7"
+  local job
+  job="$(job_path "$out")"
+  [ -n "$job" ] || fail "the launch did not redirect to a job page"
+  rc_of browser "job_end jar-sibling $job | jq -r '.props.phases[].lines[] | select(startswith(\"github: \"))'"
+  has "$out" "github: it also reaches studio" "the launch log: the sibling the launcher can write to"
+  has "$out" "github: it does not reach docs, ghost." "the launch log: a sibling the launcher only reads, and one that does not exist"
+  # Someone who administers the Box's own repository may read none of the siblings.
+  browser "signin jar-admin e2e-admin -d admin=$GITHUB_ORG/kitchen -d issues=$GITHUB_ORG/kitchen#7" >/dev/null
+  rc_of browser "code jar-admin $job; code jar-admin /boxes/$SIBLING_BOX/terminal; code jar-admin /boxes/$SIBLING_BOX/sessions; code jar-admin /boxes/$SIBLING_BOX/log; page jar-admin '/boxes?view=others' | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
+  same "$out" $'404\n404\n404\n404\n0' "the job, the terminal, the sessions, the log and the Box list for an admin of the repository"
+  rc_of browser "code jar-sibling $job; page jar-sibling /boxes | jq -c '[.props.boxes[] | select(.machine == \"$SIBLING_BOX\")] | length'"
+  same "$out" $'200\n1' "the job and the Box list for the launcher"
+  # A Launch without [github] takes the siblings from the next token and leaves the Box its launcher's alone.
+  browser "signin jar-sibling e2e-sibling -d write=$GITHUB_ORG/kitchen,$GITHUB_ORG/studio -d issues=$GITHUB_ORG/kitchen#7 --data-urlencode kitchen_setup=$(printf '%q' $'[features]\n')" >/dev/null
+  rc_of browser "post jar-sibling /$GITHUB_ORG/kitchen/issues/7"
+  job="$(job_path "$out")"
+  [ -n "$job" ] || fail "the second launch did not redirect to a job page"
+  rc_of browser "job_end jar-sibling $job | jq -r '.props.phases[].lines[] | select(startswith(\"github: \"))' | grep -c -e 'it also reaches' -e 'it does not reach' || true"
+  same "$out" 0 "the launch log without [github]"
+  browser "signin jar-admin e2e-admin -d admin=$GITHUB_ORG/kitchen -d issues=$GITHUB_ORG/kitchen#7" >/dev/null
+  rc_of browser "code jar-admin $job; code jar-admin /boxes/$SIBLING_BOX/terminal"
+  same "$out" $'404\n404' "the Box that asked once, for an admin of the repository"
+  client "sc delete boxes:$SIBLING_BOX --yes >/dev/null 2>&1 || true"
+}
+
 probe() { browser "kitchenterminal -url $K -box $BOX $*"; }
 socket() { browser "curl -sS -o /dev/null -w '%{http_code}\n' --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' $* $K/boxes/$BOX/terminal/socket"; }
 terminal_signin() {
@@ -405,6 +440,7 @@ step secrets-6 "reserved names, [setup] run and TOML 1.1 are refused" secrets_re
 step secrets-8 "a new repository under the name gets no secret; a renamed one keeps its own" secrets_rename
 step secrets-9 "an operator's commands find no leftover on an install without rows from before the id" secrets_leftovers
 step secrets-7 "removing a value" secrets_remove
+step siblings-a "a Box that asks for sibling repositories: the launch log names them, and the Box is its launcher's alone" siblings_launch
 step terminal-a "the terminal page; 404 for a stranger, sign-in for nobody" terminal_page
 step terminal-b "a shell on the Box over the WebSocket, with resize" terminal_shell
 step terminal-c "refused sockets start nothing" terminal_refusals
