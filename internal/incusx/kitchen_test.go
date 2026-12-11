@@ -105,7 +105,7 @@ func TestDeployKitchenConvergesAndThenChangesNothing(t *testing.T) {
 	if own := host.projects["sc2-acme"].Config[keyV2SSHKey]; own != "" {
 		t.Fatalf("the Kitchen's key must not join the tenant's own login keys: %q", own)
 	}
-	if !strings.Contains(machine.authorizedKeys(), sshKeyMaterial(kitchenTestSSHKey)) {
+	if !strings.Contains(machine.authorizedKeys(), tenant.SSHKeyMaterial(kitchenTestSSHKey)) {
 		t.Fatalf("new Machines of the tenant must authorize the Kitchen's key:\n%s", machine.authorizedKeys())
 	}
 	if got := machine.instance.Config; got[meta.KeyBinaryVersion] != "v0.30.0" || got[meta.KeyKind] != "" {
@@ -314,7 +314,7 @@ func assertKitchenDestroyed(t *testing.T, host *fakeKitchenHost, ownKeys string)
 	if host.record(t) != nil {
 		t.Error("the Kitchen record must be removed")
 	}
-	if strings.Contains(host.machine.authorizedKeys(), sshKeyMaterial(kitchenTestSSHKey)) {
+	if strings.Contains(host.machine.authorizedKeys(), tenant.SSHKeyMaterial(kitchenTestSSHKey)) {
 		t.Error("new Machines of the tenant must no longer authorize the Kitchen's key")
 	}
 	if got := host.projects["sc2-acme"].Config[keyV2SSHKey]; got != ownKeys {
@@ -1156,7 +1156,7 @@ func TestTenantCreateRenderKeepsTheKitchensKey(t *testing.T) {
 				meta.KeyKind: meta.KindInfra, meta.KeyVersion: "2", meta.KeyTenant: "bob", keyV2SSHKey: "ssh-ed25519 AAAABob bob@laptop", keyV2Prefix: "sc2",
 			}}}
 			deployKitchenForTest(t, host)
-			if !strings.Contains(host.machine.authorizedKeys(), sshKeyMaterial(kitchenTestSSHKey)) {
+			if !strings.Contains(host.machine.authorizedKeys(), tenant.SSHKeyMaterial(kitchenTestSSHKey)) {
 				t.Fatal("the deploy must have rendered the Kitchen's key")
 			}
 			plan := tenant.CreatePlanV2{
@@ -1168,7 +1168,7 @@ func TestTenantCreateRenderKeepsTheKitchensKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			keys := v2ProfileSSHKeys(host.machine.authorizedKeys())
-			for who, key := range map[string]string{"the tenant": "AAAAOwner", "the member bob": "AAAABob", "the Kitchen": sshKeyMaterial(kitchenTestSSHKey)} {
+			for who, key := range map[string]string{"the tenant": "AAAAOwner", "the member bob": "AAAABob", "the Kitchen": tenant.SSHKeyMaterial(kitchenTestSSHKey)} {
 				if !strings.Contains(keys, key) {
 					t.Fatalf("the key of %s is gone from the default project's profile: %q", who, keys)
 				}

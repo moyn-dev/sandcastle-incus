@@ -352,7 +352,7 @@ func (c TenantCreator) AddTenantSSHKeyV2(_ context.Context, installPrefix string
 // profiles; returns the resulting list. The tenant's last key cannot be
 // removed — machines with no way in are worse than machines with a stale key.
 func (c TenantCreator) RemoveTenantSSHKeyV2(_ context.Context, installPrefix string, tenantName string, sshKey string) ([]string, error) {
-	target := sshKeyMaterial(sshKey)
+	target := tenant.SSHKeyMaterial(sshKey)
 	if target == "" {
 		return nil, fmt.Errorf("ssh key is required")
 	}
@@ -366,7 +366,7 @@ func (c TenantCreator) RemoveTenantSSHKeyV2(_ context.Context, installPrefix str
 	}
 	var keys []string
 	for _, key := range meta.ParseSSHKeys(infra.Config[keyV2SSHKey]) {
-		if sshKeyMaterial(key) != target {
+		if tenant.SSHKeyMaterial(key) != target {
 			keys = append(keys, key)
 		}
 	}
@@ -377,16 +377,6 @@ func (c TenantCreator) RemoveTenantSSHKeyV2(_ context.Context, installPrefix str
 		return nil, err
 	}
 	return keys, nil
-}
-
-// sshKeyMaterial is "<type> <base64>" — the key without its comment — so
-// removal matches the same key however it was labelled when added.
-func sshKeyMaterial(key string) string {
-	fields := strings.Fields(key)
-	if len(fields) < 2 {
-		return strings.TrimSpace(key)
-	}
-	return fields[0] + " " + fields[1]
 }
 
 // SidecarTailnetIPV2 returns the tenant sidecar's tailnet IPv4 — the address a
