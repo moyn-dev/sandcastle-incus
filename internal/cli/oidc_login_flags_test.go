@@ -63,11 +63,13 @@ func TestAuthAppDeployRejectsIncompleteOIDCBeforeAnyWork(t *testing.T) {
 }
 
 // The appliance unit passes --default-project-domains=${VAR} with the env
-// file's 'true' or 'false' (ADR-0036); both forms must parse, and the
-// setting is off when the flag is absent.
+// file's 'true' or 'false' (ADR-0036); both forms must parse, the setting
+// is off when the flag is absent, and an unset variable (systemd expands it
+// to an empty value) reads as off instead of failing the unit.
 func TestAuthAppServeDefaultProjectDomainsFlag(t *testing.T) {
 	for args, want := range map[string]bool{
 		"":                                false,
+		"--default-project-domains=":      false,
 		"--default-project-domains":       true,
 		"--default-project-domains=true":  true,
 		"--default-project-domains=false": false,

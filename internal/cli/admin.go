@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	"context"
@@ -1349,6 +1350,30 @@ func newAdminAuthAppCommand(config commandConfig) *cobra.Command {
 
 const defaultProjectDomainsUsage = "give every Project without a Project Domain the Default Project Domain <project>.<tenant DNS suffix>.<auth hostname> (ADR-0036); needs a Public DNS Zone covering the Auth Hostname and spends one Let's Encrypt certificate per Project, at most 10 new defaults per 7 days across the install (the rest are claimed as the window frees up)"
 
+// emptyFalseBool is a bool flag that reads an empty value as false: the
+// appliance unit passes --default-project-domains=${VAR}, and systemd expands
+// an unset variable to nothing.
+type emptyFalseBool bool
+
+func (b *emptyFalseBool) Set(value string) error {
+	if strings.TrimSpace(value) == "" {
+		*b = false
+		return nil
+	}
+	v, err := strconv.ParseBool(value)
+	if err != nil {
+		return err
+	}
+	*b = emptyFalseBool(v)
+	return nil
+}
+
+func (b *emptyFalseBool) String() string { return strconv.FormatBool(bool(*b)) }
+
+func (b *emptyFalseBool) Type() string { return "bool" }
+
+func (b *emptyFalseBool) IsBoolFlag() bool { return true }
+
 func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 	var listen string
 	var databasePath string
@@ -1407,7 +1432,8 @@ func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 	command.Flags().StringVar(&defaultUnixUser, "default-unix-user", "", "default Unix username for newly provisioned Personal Tenant machines")
 	command.Flags().StringVar(&tailscaleAuthKey, "tailscale-auth-key", "", "Tailscale auth key returned to approved CLI device logins for unattended tenant attachment")
 	command.Flags().StringVar(&acmeDirectory, "acme-directory", "", "ACME directory URL for Machine Certificates (Public DNS Zones); default Let's Encrypt production, "+authapp.LetsEncryptStagingDirectory+" for staging")
-	command.Flags().BoolVar(&defaultProjectDomains, "default-project-domains", false, defaultProjectDomainsUsage)
+	command.Flags().Var((*emptyFalseBool)(&defaultProjectDomains), "default-project-domains", defaultProjectDomainsUsage)
+	command.Flags().Lookup("default-project-domains").NoOptDefVal = "true"
 	oidcLogin.register(command)
 	_ = command.MarkFlagRequired("database")
 	return command
