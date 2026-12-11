@@ -10021,3 +10021,93 @@ is not part of this unit: it ships with the platform payload.
 name to resolve to the sidecar, the certificate there, T3 at the default port
 and `8766-<box>.<domain>` without a wildcard name. `docs/e2e-sc2.md` Phase 27
 text is left to the docs unit.
+
+## 2026-12-11: review fixes on sidecar routing (ADR-0037 steps 3 to 5, impl/routing-fix)
+
+**A tenant's sidecar is verified per pass, and only then gets names.** The
+sidecar push now runs before the zone stage. `PushSidecarRoutes` returns the
+Route Table version the proxy reports, and a tenant is verified when the push
+succeeded and that version is the one pushed. A zone target carries the
+sidecar's address only for a verified tenant, so an unverified tenant's
+records are kept as they are: not moved to the sidecar, not moved back, not
+deleted. Considered: remembering the last verified state across passes.
+Rejected, because a sidecar can be recreated between passes and one exec per
+pass already proves it.
+
+**The verified set is per tenant, not per Project.** A Project whose Project
+Certificate is not issued yet still flips when its tenant's push is verified.
+In machine mode nothing served that name over TLS either, so the flip loses
+nothing. Not done: holding a Project's records until its own certificate is
+on the sidecar.
+
+**`sidecar-only` waits for records an earlier pass moved.** Each pass keeps
+the A records as it read them, before it wrote anything
+(`zoneReconciler.observedA`). A Machine's certificate is removed only when its
+tenant is verified in that pass and the record carrying the name already held
+the sidecar's address in that read: `*.<domain>` for the Project Certificate,
+the name itself for a claimed name outside the domain. So removal is at least
+one pass behind the flip. It does not wait out the record's TTL. Until both
+hold, the Machine keeps what it has, and nothing is pushed to it either.
+Considered: treating that state like `sidecar` and pushing certificates.
+Rejected, because one failed sidecar push would then hand the keys back to
+every Machine that had lost them.
+
+**machine to sidecar-only is refused.** `SetProjectRouting` returns a
+`*ProjectRoutingStepError` (HTTP 409) that names `sc project routing <p>
+sidecar`. The check is in the store, under the reservation lock, and the
+handler runs it before the legacy-publication check so the cheaper refusal
+wins. sidecar-only to machine stays allowed: it is the rollback, and refusing
+it would leave no single command out of a broken sidecar. A row already at
+`sidecar-only` from before this rule is handled by the reconciler gate above.
+
+**Rollback from sidecar-only is not ordered (review NIT, not done).** The
+records go back to the Machines in the zone stage and the certificates are
+pushed in the Machine stage of the same pass, seconds later. Ordering them
+needs the certificate push before the zone stage, and a rule for Machines that
+can never take a certificate (no Caddy Setup Marker), which would otherwise
+hold the records at a sidecar that no longer routes them.
+
+**A certificate read error skips the tenant's push.** The push deletes every
+certificate directory it was not handed, so an incomplete set is not pushed.
+The tenant stays unverified for that pass.
+
+**`sidecar_route_pushes` records where a table was pushed.** One row per
+tenant, written before the first push. A recorded tenant with no
+sidecar-routed Project left gets a withdrawing push (`SidecarRoutes.Withdraw`):
+an empty table and no certificates. The row is deleted once the proxy serves
+the empty table, or when the tenant has no sidecar any more. Considered:
+asking every sidecar for its install status each pass. Rejected, because it
+costs one exec per tenant per pass on installs that never used sidecar
+routing, and a stopped sidecar would fail their passes. Considered: keeping
+the set in memory. Rejected, because an Auth App restart between the rollback
+and a successful clear would leave the keys on the sidecar for good. The table
+name avoids the word tenant because `assertNoPersonalTenantProvisioningTables`
+forbids it. The proxy unit keeps running with the empty table; removing the
+unit is left to a later change.
+
+**A withdrawing push installs nothing.** On a sidecar without the proxy unit
+it returns without writing, and removes the certificate directory only when a
+half-finished first install left one. The legacy-publication refusal does not
+apply to it.
+
+**The version stamp follows the restart.** The route push restarts
+`sandcastle-tls-sign.service` in its apply step when it replaced the binary and
+the unit exists, and stamps the version after that step succeeded. When the
+apply step fails, the new binary is on disk under the old stamp. The next push
+finds the binary current and does not stamp, so the sidecar reads as outdated
+until `sc-adm update` runs. That is the conservative reading.
+
+**nftables install backoff is in memory.** After a failed apply step that
+included the nftables load, the install is not retried for 15 minutes
+(`sidecarNftInstallRetry`), keyed by the tenant's infra project. Inside that
+time the step fails with the retry time and does not run apt. The backoff
+starts on any failure of that step, not only an apt failure, because the
+script's exit code does not say which command failed. It only changes the
+install branch, which does not run when `nft` is present.
+
+**Record deletion on flip and rollback needed no code change.** Commit
+c5d6f2a7 made the reserved set of explicit rows exact and kept the rule that
+every name under a claimed Project Domain is managed. That rule deletes the
+per-Machine records on a flip and `*.<domain>` on a rollback.
+`TestSidecarRouting_FlipAndRollbackDeleteOnlyTheirOwnRecords` pins it and fails
+when the rule is dropped.
