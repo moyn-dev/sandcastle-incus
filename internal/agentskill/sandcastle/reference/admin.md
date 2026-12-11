@@ -82,11 +82,24 @@ sc-adm tenant rerender acme [project]                # re-render profiles after 
 # `tenant create` and `sc-adm update` still need the prefix (--prefix / env).
 sc-adm tenant delete acme --purge --yes              # all-or-nothing (machines, volumes, sidecar, bridge)
 sc-adm tenant payload-sync acme --check
+sc-adm tenant keys-sync acme --check                  # what each app project publishes of the Tenant Authorized Keys
+sc-adm tenant keys-sync acme                          # publish them (one file per project; no machine is touched)
+sc-adm tenant keys-sync                               # every tenant of the install
 sc-adm tenant scratch-migrate acme --check            # machines that would get a /scratch volume
 sc-adm tenant scratch-migrate acme --project default  # one app project at a time (short or full name; repeatable)
 sc-adm tenant scratch-migrate acme                    # create + attach <m>-scratch (idempotent; never moves data)
 sc-adm tenant delete acme --purge --yes
 ```
+
+`keys-sync` publishes the Tenant Authorized Keys (the tenant's own keys, every
+member's keys, the Kitchen's key) as the file `<login user>` on the `sc-keys`
+volume of every app project, which machines mount read-only at `/.sc/keys`
+(ADR-0034). Create, grant, revoke, the `*-ssh-key` commands, `rerender`,
+`sc-adm update` and every login publish on their own, so run `keys-sync` to
+check or to repair. Rows: `current`, `STALE`, `TORN`, `MISSING-FILE`,
+`MISSING-DEVICE`, `MISSING-VOLUME`, `UNKNOWN`. It exits non-zero when a project
+is not current. No machine reads `/.sc/keys` yet: logins still use
+`~/.ssh/authorized_keys`.
 
 `scratch-migrate` gives machines created before scratch volumes existed their
 own `<machine>-scratch` volume (default `100GiB`) at `/scratch`: live for a

@@ -3307,6 +3307,110 @@ version with slice 2 of #172) converges on the next `sc payload-sync` /
 public name; machines that already ran an older `caddy-setup` are recreated,
 not migrated in place.
 
+## Phase 13 — Tenant Authorized Keys on the `sc-keys` volume (ADR-0034, #232) ⚠️ 13a–13d PASS by hand 2026-12-11 on `miraculix` (Incus 7.7), one throwaway project; the tenant-wide write of 13e not yet run live
+
+Every app project carries a third `/.sc` volume, `sc-keys`, mounted read-only
+at `/.sc/keys` on every Machine. It holds one file, named after the login user,
+with the Tenant Authorized Keys. **No sshd reads it yet**: this phase checks
+the volume and its publication only, and a login still uses
+`~/.ssh/authorized_keys`. Run it on an install with at least one app project
+that has a running container and a running VM. `T` is the tenant, `P` the
+Incus name of an app project, `U` the login user.
+
+### 13a — a project made by an older release gets the volume and the device
+
+Use a project created by a release without `sc-keys` (or delete the device and
+the volume by hand). With the tenant's own certificate:
+
+```bash
+sc fix <machine> --only scratch          # any fixup that syncs the payload; or: sc payload-sync
+incus storage volume show REMOTE:POOL custom/sc-keys --project P
+incus profile device show REMOTE:default --project P
+incus exec REMOTE:<ct> --project P -- sh -c 'findmnt /.sc/keys; stat -c "%u:%g %a %n" / /.sc /.sc/keys; touch /.sc/keys/x'
+incus exec REMOTE:<vm> --project P -- sh -c 'findmnt /.sc/keys; stat -c "%u:%g %a %n" / /.sc /.sc/keys; touch /.sc/keys/x'
+```
+
+**PASS:** the volume has `initial.mode: "0755"` and `security.shifted: "true"`.
+The default profile has a `sc-keys` disk device with `path: /.sc/keys`,
+`readonly: "true"` and `source: sc-keys`. The running container and the running
+VM both show the mount without a restart, `0:0 755` for `/`, `/.sc` and
+`/.sc/keys`, and `touch` fails with `Read-only file system`. The volume is
+empty: the tenant's certificate never writes the key file.
+
+### 13b — publication, and what a Machine sees
+
+```bash
+sc-adm tenant keys-sync T --check        # exit 1: MISSING-FILE (or MISSING-VOLUME) per project
+sc-adm tenant keys-sync T                # exit 0: every project "current (written)"
+sc-adm tenant keys-sync T                # exit 0: every project "current", nothing written
+incus exec REMOTE:<machine> --project P -- sh -c 'stat -c "%u:%g %a %n" /.sc/keys/U; cat /.sc/keys/U; ls -la /.sc/keys'
+```
+
+**PASS:** the first run exits 1 and names every project that is not current.
+The second writes and the third does not. In a container and in a VM the file
+is `0:0 644`, its first line is `# sandcastle-authorized-keys 1 sha256:<hex>`
+with the hex that `keys-sync` printed for the tenant, the key lines are the
+tenant's own keys, then each member's, then the Kitchen's, and the directory
+holds no `.U.*.tmp` file. `sc-adm tenant keys-sync` without a tenant lists
+every tenant of the install.
+
+### 13c — `--check` tells the states apart
+
+Change the file by hand with the tenant's certificate, and run
+`sc-adm tenant keys-sync T --check` after each step:
+
+| Step | Row for the project |
+|---|---|
+| push a file of another set: add one key line to the body and put the sha256 of the new body into the header | `STALE published sha256:<other>` |
+| push the first 150 bytes of the file | `TORN` |
+| push the right bytes with `--mode 0666` | `STALE … the key file is 0:0 mode 0666, want 0:0 mode 0644` |
+| `incus storage volume file delete REMOTE:POOL sc-keys/U --project P` | `MISSING-FILE` |
+| `incus profile device remove REMOTE:default sc-keys --project P` | `MISSING-DEVICE` |
+
+**PASS:** each row appears as listed, every `--check` exits 1 and changes
+nothing, and one `sc-adm tenant keys-sync T` afterwards brings the project back
+to `current`, with the device attached to the running Machines again.
+
+### 13d — the write is atomic
+
+The gated tests `TestLiveKeyFilePublication` and `TestLiveKeyFileSwaps` in
+`internal/incusx` drive the real writer against one **throwaway** app project.
+Start a reader in a container and in a VM of that project, then swap two sets
+60 times:
+
+```bash
+# in each Machine: read the file in a tight loop for 60 s and compare the
+# sha256 of everything after the first line with the digest in the first line
+SANDCASTLE_KEYS_LIVE_REMOTE=<admin remote> SANDCASTLE_KEYS_LIVE_PROJECT=P \
+SANDCASTLE_KEYS_LIVE_TENANT=T SANDCASTLE_KEYS_LIVE_PREFIX=<install prefix> SANDCASTLE_KEYS_LIVE_SWAPS=60 \
+  go test ./internal/incusx -run 'TestLiveKeyFileSwaps' -count=1 -v
+go test ./internal/incusx -run 'TestLiveKeyFilePublication' -count=1 -v   # same variables; cuts the file once, so run it without the readers
+```
+
+**PASS:** both tests pass, every write reports `atomic`, and both readers
+count zero empty, zero missing and zero digest-mismatched reads while seeing
+two distinct sets. Measured 2026-12-11: 3,704,311 reads in the container and
+229,060 in the VM, none bad. The same readers do count bad reads when the
+file is written in place, which `TestLiveKeyFilePublication` does once.
+
+### 13e — every path that changes the set publishes
+
+For each of `sc-adm tenant grant T <user>`, `sc-adm tenant revoke T <user>`,
+`sc-adm tenant add-ssh-key`, `remove-ssh-key`, `set-ssh-key`, `sc-adm tenant
+rerender T <one project>`, `sc project create`, `sc-adm kitchen deploy` and
+`destroy`, and a member's `sc login`: run it, then
+`sc-adm tenant keys-sync T --check`.
+
+**PASS:** the check exits 0 after each one, in every app project of the tenant,
+also after `rerender` with one project named. The printed set digest changes
+when the set changed.
+
+### Cleanup
+
+Nothing to clean up on a real tenant. Delete the throwaway project of 13d.
+
+---
+
 ## Machine publication lifecycle: fresh nested-Incus E2E
 
 Run this phase only in a new VM with a new **supported** Incus installation:

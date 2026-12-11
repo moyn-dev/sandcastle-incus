@@ -508,6 +508,10 @@ sc c codex               # create-if-missing, then SSH, in one step</code></pre>
 sc-adm tenant status acme
 sc-adm tenant list acme       # all resources across the tenant's projects
 
+# The Tenant Authorized Keys every app project publishes at /.sc/keys
+# (ADR-0034). Every row must read "current"; run it without --check to repair.
+sc-adm tenant keys-sync acme --check
+
 # Resources in the tenant infra project (sidecars + shared volumes);
 # machines live in the per-project app projects sc-acme-&lt;project&gt;
 incus list REMOTE: --project sc-acme

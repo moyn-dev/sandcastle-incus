@@ -1,6 +1,6 @@
 # Per-Tenant `/.sc` Shared-Scripts Volume: Two Layers, Stable Shims, Central Updates
 
-> Status: **accepted** (2026-07-17). Spec: issue #127 (tickets #128–#132). Builds on ADR-0016 (v2 native-Incus topology, shared home/workspace volumes). Complements ADR-0005/0011 (secrets and signing stay in the Sidecar/Auth App — never on `/.sc`).
+> Status: **accepted** (2026-07-17). Spec: issue #127 (tickets #128–#132). Builds on ADR-0016 (v2 native-Incus topology, shared home/workspace volumes). Complements ADR-0005/0011 (secrets and signing stay in the Sidecar/Auth App — never on `/.sc`). Amended by ADR-0034 (a third volume, `sc-keys` at `/.sc/keys`, for the Tenant Authorized Keys).
 
 ## Context
 
