@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -151,7 +152,7 @@ func hostnameTarget(ctx context.Context, config commandConfig, reference string)
 
 func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var dryRun bool
-	var port int
+	var portFlag string
 	command := &cobra.Command{
 		Use:   "add [[remote:]project:]machine fqdn",
 		Short: "Claim an explicit public hostname for a machine",
@@ -166,8 +167,11 @@ func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 			if err != nil {
 				return err
 			}
-			if cmd.Flags().Changed("port") && (port < 1 || port > 65535) {
-				return fmt.Errorf("--port %d is outside 1-65535", port)
+			var port *int
+			if cmd.Flags().Changed("port") {
+				if port, err = parseHostnamePort(portFlag); err != nil {
+					return err
+				}
 			}
 			client, ok := hostnameAuthClient(config)
 			if !ok {
@@ -185,8 +189,22 @@ func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 		},
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "validate the claim (zone, conflicts) without changing anything")
-	command.Flags().IntVar(&port, "port", 0, "port the name routes to under sidecar routing (1-65535; default: the machine's default port)")
+	command.Flags().StringVar(&portFlag, "port", "", "port the name routes to under sidecar routing: 1-65535, or \"default\" for the machine's default port. Without it a new name routes to the default port and a held name keeps its port")
 	return command
+}
+
+// parseHostnamePort reads `--port`: a port number, or "default", which is
+// sent as 0 to reset the name to the Machine's default port.
+func parseHostnamePort(value string) (*int, error) {
+	value = strings.TrimSpace(value)
+	if strings.EqualFold(value, "default") {
+		return new(int), nil
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("--port %q is not a port (1-65535) or \"default\"", value)
+	}
+	return &port, nil
 }
 
 func newHostnameRemoveCommand(config commandConfig, opts *rootOptions) *cobra.Command {
@@ -266,6 +284,8 @@ func formatHostnameResult(verb string, result authapp.MachineHostnamesResult) st
 			fmt.Fprintf(&builder, " (zone %s)", result.Zone)
 		}
 		fmt.Fprintf(&builder, " — %s\n", hostnameCertificateDetail(result))
+	case verb == "add" && result.AlreadyHeld && result.PortChanged:
+		fmt.Fprintf(&builder, "machine hostname %q already held by this machine; port changed to %s\n", result.Hostname, hostnamePortLabel(result.HostnamePort()))
 	case verb == "add" && result.AlreadyHeld:
 		fmt.Fprintf(&builder, "machine hostname %q already held by this machine\n", result.Hostname)
 	case verb == "add":
@@ -285,14 +305,17 @@ func formatHostnameResult(verb string, result authapp.MachineHostnamesResult) st
 		if h.Derived {
 			kind = "derived"
 		}
-		port := "default"
-		if h.Port != 0 {
-			port = fmt.Sprint(h.Port)
-		}
-		table = append(table, []string{h.Hostname, kind, orDash(h.Zone), port})
+		table = append(table, []string{h.Hostname, kind, orDash(h.Zone), hostnamePortLabel(h.Port)})
 	}
 	fmt.Fprint(&builder, formatAlignedTable(table))
 	return strings.TrimRight(builder.String(), "\n")
+}
+
+func hostnamePortLabel(port int) string {
+	if port == 0 {
+		return "default"
+	}
+	return fmt.Sprint(port)
 }
 
 // hostnameCertificateDetail is the parenthesis of a fresh add: what the Auth

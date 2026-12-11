@@ -45,8 +45,8 @@ func (s *stubAuthHostnames) ListMachineHostnames(_ context.Context, tenantName, 
 
 func (s *stubAuthHostnames) AddMachineHostname(_ context.Context, request authapp.MachineHostnameRequest, project, machine string) (authapp.MachineHostnamesResult, error) {
 	call := "add " + request.Tenant + " " + project + ":" + machine + " " + request.Hostname + " dry=" + boolString(request.DryRun) + " before=" + boolString(request.BeforeCreate)
-	if request.Port != 0 {
-		call += fmt.Sprintf(" port=%d", request.Port)
+	if request.Port != nil {
+		call += fmt.Sprintf(" port=%d", *request.Port)
 	}
 	s.calls = append(s.calls, call)
 	if err := s.refuse[request.Hostname]; err != nil {
@@ -60,7 +60,9 @@ func (s *stubAuthHostnames) AddMachineHostname(_ context.Context, request authap
 		if s.ports == nil {
 			s.ports = map[string]int{}
 		}
-		s.ports[request.Hostname] = request.Port
+		if request.Port != nil {
+			s.ports[request.Hostname] = *request.Port
+		}
 	}
 	result := s.result(project, machine)
 	result.Hostname, result.Zone, result.DryRun = request.Hostname, "tc42.uk", request.DryRun
@@ -310,11 +312,11 @@ func TestHostnameAddPortReachesTheAuthAppAndTheListing(t *testing.T) {
 	if !strings.Contains(stdout.String(), "api.tc42.uk  explicit  tc42.uk  9000") {
 		t.Fatalf("add output = %q", stdout.String())
 	}
-	for _, port := range []string{"0", "65536", "-1"} {
+	for _, port := range []string{"0", "65536", "-1", "web"} {
 		stub.calls = nil
 		add := newHostnameCommand(config, opts)
 		add.SetArgs([]string{"add", "zp:web", "api.tc42.uk", "--port", port})
-		if err := add.Execute(); err == nil || !strings.Contains(err.Error(), "outside 1-65535") {
+		if err := add.Execute(); err == nil || err.Error() != fmt.Sprintf(`--port %q is not a port (1-65535) or "default"`, port) {
 			t.Fatalf("--port %s: err = %v", port, err)
 		}
 		if len(stub.calls) != 0 {
@@ -352,5 +354,39 @@ func TestCreatePortIsTheMachinesDefaultPort(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "outside 1-65535") {
 			t.Fatalf("--port %d: err = %v", port, err)
 		}
+	}
+}
+
+// Without --port the request carries no port, so a held name keeps its port;
+// --port default sends an explicit 0, which resets it to the default port.
+func TestHostnameAddPortAbsentOrDefault(t *testing.T) {
+	stub := &stubAuthHostnames{}
+	config, _ := hostnameTestConfig(t, stub)
+	opts := &rootOptions{output: outputText}
+	for _, args := range [][]string{
+		{"add", "zp:web", "api.tc42.uk"},
+		{"add", "zp:web", "api.tc42.uk", "--port", "default"},
+	} {
+		add := newHostnameCommand(config, opts)
+		add.SetArgs(args)
+		if err := add.Execute(); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	want := "add demo zp:web api.tc42.uk dry=false before=false,add demo zp:web api.tc42.uk dry=false before=false port=0"
+	if strings.Join(stub.calls, ",") != want {
+		t.Fatalf("calls = %v", stub.calls)
+	}
+}
+
+func TestFormatHostnameResultReportsAPortChange(t *testing.T) {
+	result := authapp.MachineHostnamesResult{Project: "zp", Machine: "web", Hostname: "api.tc42.uk", AlreadyHeld: true, PortChanged: true,
+		Hostnames: []authapp.MachineHostnameView{{Hostname: "api.tc42.uk", Zone: "tc42.uk", Port: 8080}}}
+	if got := formatHostnameResult("add", result); !strings.HasPrefix(got, `machine hostname "api.tc42.uk" already held by this machine; port changed to 8080`+"\n") {
+		t.Fatalf("output = %q", got)
+	}
+	result.Hostnames[0].Port = 0
+	if got := formatHostnameResult("add", result); !strings.HasPrefix(got, `machine hostname "api.tc42.uk" already held by this machine; port changed to default`+"\n") {
+		t.Fatalf("output = %q", got)
 	}
 }

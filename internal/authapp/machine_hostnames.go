@@ -144,7 +144,11 @@ func (e *MachineHostnameError) Error() string {
 
 // MachineHostnameAlreadyHeldError reports a same-machine identical re-claim:
 // a no-op the CLI prints with exit 0.
-type MachineHostnameAlreadyHeldError struct{ Hostname string }
+type MachineHostnameAlreadyHeldError struct {
+	Hostname string
+	// PortChanged marks a re-claim that changed the name's port.
+	PortChanged bool
+}
 
 func (e *MachineHostnameAlreadyHeldError) Error() string {
 	return fmt.Sprintf("machine hostname %q already held by this machine", e.Hostname)
@@ -206,8 +210,9 @@ type ClaimMachineHostnameRequest struct {
 	// DryRun runs validation and the conflict scan, then rolls back.
 	DryRun bool
 	// Port is the name's port under sidecar routing; 0 means the Machine's
-	// default port. A re-claim by the same machine sets it to this value.
-	Port int
+	// default port. nil keeps a held name's port (a new claim gets the
+	// default), so callers that do not deal in ports never reset one.
+	Port *int
 }
 
 // ClaimMachineHostname reserves req.Hostname for req.Tenant/req.Project/
@@ -219,7 +224,8 @@ type ClaimMachineHostnameRequest struct {
 // names, and the INSERT. Only after COMMIT should the caller touch Incus. A
 // same-machine identical re-claim returns the existing row and a
 // *MachineHostnameAlreadyHeldError (a no-op for the caller to report); it
-// still sets the row's port to req.Port.
+// still sets the row's port to req.Port when one is given, and the error's
+// PortChanged says whether that changed it.
 func ClaimMachineHostname(ctx context.Context, db *sql.DB, req ClaimMachineHostnameRequest) (MachineHostname, error) {
 	norm, err := NormalizeMachineHostname(req.Hostname)
 	if err != nil {
@@ -239,8 +245,12 @@ func ClaimMachineHostname(ctx context.Context, db *sql.DB, req ClaimMachineHostn
 	if err != nil {
 		return MachineHostname{}, err
 	}
-	if req.Port < 0 || req.Port > 65535 {
-		return MachineHostname{}, &MachineHostnameError{Hostname: norm, Kind: "port", Port: req.Port}
+	port := 0
+	if req.Port != nil {
+		port = *req.Port
+	}
+	if port < 0 || port > 65535 {
+		return MachineHostname{}, &MachineHostnameError{Hostname: norm, Kind: "port", Port: port}
 	}
 	row := MachineHostname{
 		Hostname:  norm,
@@ -250,9 +260,9 @@ func ClaimMachineHostname(ctx context.Context, db *sql.DB, req ClaimMachineHostn
 		Zone:      zone,
 		UserKey:   strings.TrimSpace(req.UserKey),
 		CreatedAt: timeNow().UTC().Format(time.RFC3339),
-		Port:      req.Port,
+		Port:      port,
 	}
-	alreadyHeld := false
+	alreadyHeld, portChanged := false, false
 	err = withReservationLock(ctx, db, "claim machine hostname", req.DryRun, func(ctx context.Context, conn *sql.Conn) error {
 		// A Machine Public Hostname also reserves its wildcard subtree.
 		// Check dedicated tunnels under the same write lock as the claim so
@@ -272,12 +282,12 @@ func ClaimMachineHostname(ctx context.Context, db *sql.DB, req ClaimMachineHostn
 		for _, existing := range reg.hostnames {
 			if existing.Hostname == norm && existing.Tenant == tenantName && existing.Project == project && existing.Machine == machine {
 				row = existing
-				row.Port = req.Port
 				alreadyHeld = true
-				if existing.Port == req.Port {
+				if req.Port == nil || existing.Port == port {
 					return nil
 				}
-				if _, err := conn.ExecContext(ctx, `UPDATE machine_hostnames SET port = ? WHERE hostname = ?`, nullablePort(req.Port), norm); err != nil {
+				row.Port, portChanged = port, true
+				if _, err := conn.ExecContext(ctx, `UPDATE machine_hostnames SET port = ? WHERE hostname = ?`, nullablePort(port), norm); err != nil {
 					return fmt.Errorf("update machine hostname port: %w", err)
 				}
 				return nil
@@ -327,7 +337,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		return MachineHostname{}, err
 	}
 	if alreadyHeld {
-		return row, &MachineHostnameAlreadyHeldError{Hostname: norm}
+		return row, &MachineHostnameAlreadyHeldError{Hostname: norm, PortChanged: portChanged}
 	}
 	return row, nil
 }

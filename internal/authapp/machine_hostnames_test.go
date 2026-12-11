@@ -550,7 +550,7 @@ func TestClaimMachineHostname_StoresAndConvergesPort(t *testing.T) {
 	db := newClaimsTestDB(t)
 	addZone(t, db, "tc42.uk")
 	claimWithPort := func(hostname string, port int) (MachineHostname, error) {
-		return ClaimMachineHostname(ctx, db, ClaimMachineHostnameRequest{Hostname: hostname, Tenant: "acme", Project: "zp", Machine: "web", Port: port})
+		return ClaimMachineHostname(ctx, db, ClaimMachineHostnameRequest{Hostname: hostname, Tenant: "acme", Project: "zp", Machine: "web", Port: &port})
 	}
 	storedPort := func(hostname string) int {
 		t.Helper()
@@ -607,7 +607,8 @@ func TestMigrateMachineHostnamesAddsThePortColumn(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Hostname != "old.tc42.uk" || rows[0].Port != 0 {
 		t.Fatalf("rows after migration = %+v, %v", rows, err)
 	}
-	if _, err := ClaimMachineHostname(ctx, db, ClaimMachineHostnameRequest{Hostname: "new.tc42.uk", Tenant: "acme", Project: "zp", Machine: "web", Port: 9000}); err != nil {
+	port := 9000
+	if _, err := ClaimMachineHostname(ctx, db, ClaimMachineHostnameRequest{Hostname: "new.tc42.uk", Tenant: "acme", Project: "zp", Machine: "web", Port: &port}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -630,5 +631,43 @@ func TestMachineHostnamesAPI_CarriesThePort(t *testing.T) {
 	}
 	if code, out := zoneRequest(t, h, acme, http.MethodPost, "/api/machines/zp/web/hostnames", `{"hostname":"3000-web.tc42.uk"}`); code != http.StatusBadRequest || out["error"] != `machine hostname "3000-web.tc42.uk": an alias may not look like a port name` {
 		t.Fatalf("port-name alias: %d %v", code, out)
+	}
+}
+
+// A re-claim without a port keeps the stored port (sc create --alias and the
+// tailnet path re-claim names without caring about ports); an explicit 0
+// resets it to the Machine's default. A port-only change reports itself and
+// kicks the zone reconciler.
+func TestMachineHostnamesAPI_ReclaimKeepsThePortUnlessGiven(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	if err := UpsertUser(ctx, db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateCLIToken(ctx, db, "acme", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	addZone(t, db, "tc42.uk")
+	kicks := 0
+	h := NewHandler(db, HandlerOptions{AuthHostname: "login.sc.hase.de", Projects: &fakeProjectCreator{}, ProjectDomains: &fakeProjectDomains{}, ZoneReconcileKick: func() { kicks++ }})
+	add := func(body string) (MachineHostnamesResult, map[string]any) {
+		t.Helper()
+		code, result, out := hostnameRequest(t, h, token, http.MethodPost, "/api/machines/zp/web/hostnames", body)
+		if code != http.StatusOK || len(result.Hostnames) != 1 {
+			t.Fatalf("%s: %d %v", body, code, out)
+		}
+		return result, out
+	}
+	add(`{"hostname":"api.tc42.uk","port":9000}`)
+	if result, out := add(`{"hostname":"api.tc42.uk"}`); result.Hostnames[0].Port != 9000 || out["portChanged"] != nil {
+		t.Fatalf("re-claim without a port changed it: %+v %v", result, out)
+	}
+	kicks = 0
+	if result, out := add(`{"hostname":"api.tc42.uk","port":8080}`); result.Hostnames[0].Port != 8080 || out["portChanged"] != true || kicks != 1 {
+		t.Fatalf("port-only change: %+v %v kicks=%d", result, out, kicks)
+	}
+	if result, out := add(`{"hostname":"api.tc42.uk","port":0}`); result.Hostnames[0].Port != 0 || out["portChanged"] != true {
+		t.Fatalf("explicit reset to the default port: %+v %v", result, out)
 	}
 }
