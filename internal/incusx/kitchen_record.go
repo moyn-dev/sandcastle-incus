@@ -11,6 +11,7 @@ import (
 
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/naming"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
 // KitchenRecord is what makes a Machine the Kitchen of a tenant. It lives in
@@ -106,7 +107,7 @@ var kitchenSSHKeyPattern = regexp.MustCompile(`^ssh-ed25519 [A-Za-z0-9+/]+={0,2}
 // the key itself with a fixed comment. The value is rendered into every
 // project profile of the tenant, so nothing else of it is carried over.
 func kitchenSSHPublicKey(reported, machine string) (string, error) {
-	material := sshKeyMaterial(strings.TrimSpace(reported))
+	material := tenant.SSHKeyMaterial(strings.TrimSpace(reported))
 	if !kitchenSSHKeyPattern.MatchString(material) {
 		return "", fmt.Errorf("the Kitchen's machine reports no ed25519 public key at %s.pub", kitchenSSHKeyPath)
 	}

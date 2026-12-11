@@ -9531,3 +9531,20 @@ their create path is separate.
 lookup in `authapp/resource_cache_api.go` probe `sc-platform`, `workspace`,
 `root` in order to find a pool. That is a preference order, not a list of
 volumes, so a new `/.sc` volume does not belong in it.
+## 2026-12-11: Tenant Authorized Keys as a value (#232, third PR)
+
+`internal/tenant/authorized_keys.go` adds the value the later PRs publish. Profiles render the same bytes as before; a golden test recorded on `main` pins the default profile's and the dev image's user-data.
+
+**The key file format.** The first line is `# sandcastle-authorized-keys 1 sha256:<hex>`. Then a notice line, then one `# origin tenant`, `# origin member <name>` or `# origin kitchen` line before each group, then the key lines, each ending in a newline. Every line that is not a key starts with `#`, so sshd reads it as a comment, and `ssh-keygen -lf` prints one fingerprint per key (tested when it is on PATH). A group with no keys left after dedup gets no origin line. There is no timestamp, so the same facts give the same bytes. An empty set still has the header and the notice, so "published, empty" differs from "never published".
+
+**What the digest covers.** The sha256 covers every byte after the header line, including the notice and the origin lines. The same string is the set's `ID()`. A cut at any byte offset or an edit of the body without a new header is `ErrKeyFileTorn`. A file that is not ours, or of another format version, gets a different error, so a reader can tell "being written" from "foreign". Rejected: a digest over the key lines only, which would let an edit of an origin line pass as current.
+
+**Dedup stays exact-line, not by key material.** The sketch dedups on key type plus base64. Today's set (`meta.FormatSSHKeys`) drops only identical trimmed lines, and a change would alter what profiles bake. The first origin in file order keeps a duplicate line. `Authorizes` compares key material, as `RemoveTenantSSHKeyV2` does.
+
+**`DeriveAuthorizedKeys` returns no error.** The sketch validates each line and returns an error. Today every non-blank line is baked, and an error would make profile rendering fail where it works now. Validation can come with the publication PR. Known limit: a stored "key" that is exactly an origin line would parse back into another group. No real key has that form.
+
+**`ParseKeyFile(loginUser, content)`.** The file's name is the login user and the content does not repeat it, so the reader passes it, as in the sketch. `File()` returns a `KeyFile` with `Name`, `Content []byte` and `Mode` (0644); the sketch had `Content string`. `[]byte` matches `ParseKeyFile` and the volume-file API.
+
+**`Lines()` and `Floor()` return `[]string`.** The sketch had `Floor() string`. Both have the same shape now, and the caller joins them for cloud-init. `LoginUser()` and `ID()` are as sketched; `Len()`, `KeyOrigin`, `KeyFacts.Tenant` and the publication types (`ProjectKeyState`, `KeyPublication`) are left for the PR that uses them.
+
+**`tenantV2AuthorizedKeys` stays a string wrapper.** It is now `readKeyFacts` plus `DeriveAuthorizedKeys(...).Lines()` joined by newlines. Its four callers set `SSHPublicKey string` on a plan, and the publication PR rewrites those sites into one funnel anyway. Returning the value now would touch every caller twice. `sshKeyMaterial` moved to `tenant.SSHKeyMaterial` and its incusx callers were switched in the same commit.
