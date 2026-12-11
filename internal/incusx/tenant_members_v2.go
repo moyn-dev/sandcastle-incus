@@ -91,28 +91,32 @@ func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []
 	return keys, missing
 }
 
-// tenantV2AuthorizedKeys is THE key set a tenant's machines authorize: the
-// tenant's own keys (infra config, one per line), every Tenant Member's
-// Personal Tenant keys, and the key of the tenant's Kitchen when it has one.
-// Members missing on this install contribute nothing (and are reported by
-// MemberSSHKeysV2 to the callers that care). The Kitchen's key is kept in the
-// Kitchen record, not among the tenant's own keys: it must never be the key
-// that `tenant remove-ssh-key` counts as the tenant's last way in.
+// tenantV2AuthorizedKeys is the newline-joined key lines of the tenant's
+// Tenant Authorized Keys, the form profile rendering bakes into cloud-init.
 func tenantV2AuthorizedKeys(server TenantCreateServer, installPrefix string, infraConfig map[string]string) string {
-	keys := meta.ParseSSHKeys(infraConfig[keyV2SSHKey])
-	memberKeys, _ := MemberSSHKeysV2(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
-	members := make([]string, 0, len(memberKeys))
-	for member := range memberKeys {
-		members = append(members, member)
+	return strings.Join(tenant.DeriveAuthorizedKeys(readKeyFacts(server, installPrefix, infraConfig)).Lines(), "\n")
+}
+
+// readKeyFacts reads what the Tenant Authorized Keys are derived from: the
+// tenant's own keys (infra config), every Tenant Member's Personal Tenant
+// keys, and the key of the tenant's Kitchen when it has one. Members missing
+// on this install contribute nothing (MemberSSHKeysV2 reports them to the
+// callers that care). The Kitchen's key is kept in the Kitchen record, not
+// among the tenant's own keys: it must never be the key that `tenant
+// remove-ssh-key` counts as the tenant's last way in.
+func readKeyFacts(server TenantCreateServer, installPrefix string, infraConfig map[string]string) tenant.KeyFacts {
+	facts := tenant.KeyFacts{
+		LoginUser:  infraConfig[keyV2User],
+		TenantKeys: meta.ParseSSHKeys(infraConfig[keyV2SSHKey]),
 	}
-	sort.Strings(members)
-	for _, member := range members {
-		keys = append(keys, meta.ParseSSHKeys(memberKeys[member])...)
+	memberKeys, _ := MemberSSHKeysV2(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
+	for member, keys := range memberKeys {
+		facts.Members = append(facts.Members, tenant.MemberKeys{Member: member, Keys: meta.ParseSSHKeys(keys)})
 	}
 	if record, err := kitchenRecordFromConfig(infraConfig); err == nil && record != nil {
-		keys = append(keys, meta.ParseSSHKeys(record.SSHKey)...)
+		facts.KitchenKey = record.SSHKey
 	}
-	return meta.FormatSSHKeys(keys)
+	return facts
 }
 
 // withTenantAuthorizedKeys returns the plan with SSHPublicKey widened to the
