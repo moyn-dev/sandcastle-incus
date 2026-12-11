@@ -183,8 +183,12 @@ type zoneReconciler struct {
 	// auth-app's Incus traffic). An entry is trusted for fileCacheTTL unless
 	// the Machine was pushed to by us or its project saw a lifecycle event,
 	// which drop the Machine's entries. TTL 0 (tests) disables the cache.
-	fileCacheMu  sync.Mutex
-	fileCache    map[string]map[string]cachedFileRead // machine key → path → read
+	fileCacheMu sync.Mutex
+	fileCache   map[string]map[string]cachedFileRead // machine key → path → read
+	// observedA is this pass's read of the A records, by hostname, as each
+	// zone held them before the pass wrote anything: the state an earlier
+	// pass left behind.
+	observedA    map[string]string
 	fileCacheTTL time.Duration
 }
 
@@ -306,8 +310,9 @@ type zoneTarget struct {
 	zone          string
 	derived       bool
 	// routing is the Project's routing; a Project without a claim routes
-	// machine. sidecarIPv4 is the tenant sidecar's bridge address when the
-	// routing is via the sidecar ("" while it is unknown).
+	// machine. sidecarIPv4 is the tenant sidecar's bridge address, set only
+	// once this pass's push to that sidecar is verified: "" means the proxy
+	// is not known to serve, and nothing may be moved to it.
 	routing     ProjectRouting
 	sidecarIPv4 string
 	// port is the claim's port, 0 for the Machine's default port.
@@ -400,18 +405,22 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	// marker cache lives one pass too.
 	r.providerByZone = map[string]zoneProvider{}
 	r.markerByMachine = map[string]markerRead{}
+	r.observedA = map[string]string{}
 
+	var pushedTenants map[string]struct{}
+	if r.sidecars != nil {
+		if pushedTenants, err = listSidecarRouteTenants(ctx, r.db); err != nil {
+			return fmt.Errorf("list sidecar route tenants for zone reconcile: %w", err)
+		}
+	}
 	var errs []error
-	sidecars, err := r.tenantSidecars(ctx, claims)
+	sidecars, err := r.tenantSidecars(ctx, claims, pushedTenants)
 	if err != nil {
 		errs = append(errs, err)
 	}
 	var fleet []machineTargets
 	for _, m := range machines {
 		mt := r.classify(m, claimByProject, explicitByMachine)
-		for i := range mt.targets {
-			mt.targets[i].sidecarIPv4 = sidecars[m.Tenant].IPv4
-		}
 		if mt.converge {
 			if err := r.convergePublicHostnames(ctx, mt); err != nil {
 				errs = append(errs, err)
@@ -421,6 +430,25 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 			}
 		}
 		fleet = append(fleet, mt)
+	}
+
+	// The sidecar comes before the records (ADR-0037 step 3 before step 4):
+	// a name moves to a sidecar only in a pass that saw its proxy serve the
+	// table just pushed.
+	verified, err := r.reconcileSidecarRoutes(ctx, fleet, claims, explicit, sidecars, pushedTenants, now)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	verifiedSidecarIPv4 := func(tenantName string) string {
+		if !verified[tenantName] {
+			return ""
+		}
+		return sidecars[tenantName].IPv4
+	}
+	for _, mt := range fleet {
+		for i := range mt.targets {
+			mt.targets[i].sidecarIPv4 = verifiedSidecarIPv4(mt.machine.Tenant)
+		}
 	}
 
 	// Public A records: one Cloudflare read per zone per pass (§4.2). Every
@@ -444,7 +472,7 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		if c.Routing.viaSidecar() {
 			// One wildcard for the whole Project Domain (ADR-0037 decision 2),
 			// with or without a running Machine under it.
-			byZone[c.Zone] = append(byZone[c.Zone], zoneTarget{hostname: "*." + c.Domain, zone: c.Zone, routing: c.Routing, sidecarIPv4: sidecars[c.Tenant].IPv4})
+			byZone[c.Zone] = append(byZone[c.Zone], zoneTarget{hostname: "*." + c.Domain, zone: c.Zone, routing: c.Routing, sidecarIPv4: verifiedSidecarIPv4(c.Tenant)})
 		}
 	}
 	zones := make([]string, 0, len(byZone))
@@ -494,9 +522,6 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		candidates = append(candidates, machineCandidates...)
 	}
 	r.scheduleOrders(ctx, candidates)
-	if err := r.reconcileSidecarRoutes(ctx, fleet, claims, explicit, sidecars, now); err != nil {
-		errs = append(errs, err)
-	}
 
 	// The row GC is the one step that is not self-healing: a never-issued or
 	// expired row dropped on a wrong empty listing takes its persisted
@@ -642,9 +667,10 @@ func libdnsZone(zone string) string {
 //
 // Under sidecar routing (ADR-0037 decision 2) every record carries the
 // tenant sidecar's address, and a name inside the Project Domain gets none:
-// the Project's one `*.<domain>` target covers it. While the sidecar's
-// address is unknown the names are only kept, so a failed lookup neither
-// deletes records nor points them back at a Machine.
+// the Project's one `*.<domain>` target covers it. Until the pass has
+// verified the sidecar (zoneTarget.sidecarIPv4) the names are only kept, so
+// a failed lookup or push neither deletes records, nor points them back at
+// a Machine, nor moves them to a proxy that does not serve.
 func desiredZoneRecords(zone string, targets []zoneTarget) (want map[string]netip.Addr, keep map[string]struct{}) {
 	want = map[string]netip.Addr{}
 	keep = map[string]struct{}{}
@@ -744,6 +770,7 @@ func (r *zoneReconciler) reconcileZoneRecords(ctx context.Context, zone string, 
 		if !ok || !addr.IP.Is4() {
 			continue
 		}
+		r.observedA[strings.TrimSuffix(libdns.AbsoluteName(addr.Name, lz), ".")] = addr.IP.String()
 		if _, wanted := want[addr.Name]; wanted {
 			present[addr.Name] = addr.IP
 			continue
@@ -969,7 +996,7 @@ func (r *zoneReconciler) reconcileTargetCertificate(ctx context.Context, t zoneT
 		}
 	}
 	if t.routing == RoutingSidecarOnly {
-		if err := r.retireMachineCertificate(ctx, t, t.hostname); err != nil {
+		if err := r.retireMachineCertificate(ctx, t, t.hostname, t.hostname); err != nil {
 			errs = append(errs, err)
 		}
 		return sidecarOnlyOutcome(t, row, r.directory, now), errors.Join(errs...)
@@ -1010,8 +1037,8 @@ func (r *zoneReconciler) reconcileTargetCertificate(ctx context.Context, t zoneT
 
 // sidecarOnlyOutcome is a per-name certificate's report when its Project
 // keeps no certificates on Machines. pushed_serial tracks the Machine copy,
-// which no longer exists, so an issued certificate reads as installed: the
-// sidecar push of the same pass delivers it.
+// which is gone or about to go, so an issued certificate reads as
+// installed: the sidecar push delivers it.
 func sidecarOnlyOutcome(t zoneTarget, row machineCertificate, directory string, now time.Time) targetOutcome {
 	state := machineCertificateState(row, directory, now)
 	if state == machineCertStateIssued {

@@ -857,6 +857,12 @@ CREATE TABLE IF NOT EXISTS project_domain_claims (
     UNIQUE (tenant, project)                      -- one domain per project
 );
 -- ── end Public DNS Zones slice 3 ───────────────────────────────────────────
+-- Tenants whose sidecar was handed a Route Table (ADR-0037). A row outlives
+-- the tenant's last sidecar-routed Project until its proxy is cleared.
+CREATE TABLE IF NOT EXISTS sidecar_route_pushes (
+    tenant     TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS logs_user_ts ON logs(user_key, ts);
 CREATE INDEX IF NOT EXISTS logs_ts ON logs(ts);
 INSERT INTO auth_app_meta (key, value, updated_at)

@@ -39,8 +39,10 @@ type fakeSidecar struct {
 	// proxyStuck keeps the served version where it is, as a proxy that
 	// crashes on start would.
 	proxyStuck bool
-	served     string
-	config     map[string]string
+	// applyErr fails the apply step.
+	applyErr error
+	served   string
+	config   map[string]string
 }
 
 func newFakeSidecar() *fakeSidecar {
@@ -84,6 +86,9 @@ func (f *fakeSidecar) ExecInstance(_ string, post api.InstanceExecPost, args *in
 		stdout = f.served + "\n"
 	default:
 		f.events = append(f.events, "exec "+script)
+		if f.applyErr != nil && strings.HasPrefix(script, "set -eu") {
+			return nil, f.applyErr
+		}
 		f.run(script)
 	}
 	if args != nil {
@@ -205,6 +210,10 @@ func newPushHarness() *pushHarness {
 		binary:   func() ([]byte, error) { h.pushed++; return []byte("BINARY"), nil },
 		version:  "v9.9.9",
 		wait:     func(time.Duration) { h.waits++ },
+		now:      time.Now,
+
+		nftInstalls: &nftInstallBackoff{until: map[string]time.Time{}},
+		nftKey:      "sc2-acme",
 	}
 	return h
 }
@@ -524,5 +533,125 @@ func TestTenantSidecarsUsesTheDNSAddress(t *testing.T) {
 	want := authapp.TenantSidecar{Tenant: "acme", InfraProject: "sc2-acme", IPv4: "10.249.7.3"}
 	if len(sidecars) != 1 || sidecars["acme"] != want {
 		t.Fatalf("sidecars = %+v", sidecars)
+	}
+}
+
+// The push after a tenant's last sidecar-routed Project clears an installed
+// proxy of its certificates, keys and routes, and installs no proxy on a
+// sidecar that has none, whatever else holds its port 443.
+func TestPushSidecarRoutes_WithdrawClearsAnInstalledProxyAndInstallsNone(t *testing.T) {
+	empty := sidecarroute.Table{}
+	if err := empty.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	withdraw := authapp.SidecarRoutes{Table: empty, Withdraw: true}
+
+	bare := newPushHarness()
+	bare.sidecar.binaryHasRoute = false
+	bare.sidecar.legacy = []string{"app.hase.de"}
+	if err := bare.push(withdraw); err != nil {
+		t.Fatalf("withdraw on a sidecar without a proxy: %v", err)
+	}
+	if got := strings.Join(bare.sidecar.events, "|"); got != "exec status" || bare.pushed != 0 {
+		t.Fatalf("withdraw touched a sidecar without a proxy: %s (binary pushes %d)", got, bare.pushed)
+	}
+
+	h := newPushHarness()
+	if err := h.push(testRoutes(t, projectCert, shopCert)); err != nil {
+		t.Fatal(err)
+	}
+	restarts := h.sidecar.restarts
+	if err := h.push(withdraw); err != nil {
+		t.Fatal(err)
+	}
+	for path := range h.sidecar.files {
+		if strings.HasPrefix(path, sidecarroute.CertDir+"/") {
+			t.Fatalf("%s is still on the sidecar", path)
+		}
+	}
+	if h.sidecar.served != empty.Version {
+		t.Fatalf("the proxy serves %q, want the empty table %q", h.sidecar.served, empty.Version)
+	}
+	if h.sidecar.restarts != restarts {
+		t.Fatal("clearing restarted the proxy")
+	}
+}
+
+// The sidecar's leaf signer runs from the binary the push replaces. The
+// apply step restarts it, so the version stamped afterwards is the version
+// every unit on the sidecar runs. A push that replaces no binary leaves the
+// signer alone.
+func TestPushSidecarRoutes_BinaryReplacementRestartsTheLeafSigner(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range h.sidecar.events {
+		if strings.Contains(event, TLSSignUnit) {
+			t.Fatalf("a push that replaced no binary touched the signer:\n%s", event)
+		}
+	}
+	h.sidecar.binaryHasRoute = false
+	h.sidecar.events = nil
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	applyOrder(t, h.sidecar,
+		"if systemctl cat "+TLSSignUnit+" >/dev/null 2>&1; then systemctl restart "+TLSSignUnit+"; fi",
+		"systemctl restart "+sidecarroute.ServiceName)
+	if h.sidecar.config[meta.KeyBinaryVersion] != "v9.9.9" {
+		t.Fatalf("version stamp = %q", h.sidecar.config[meta.KeyBinaryVersion])
+	}
+}
+
+// A binary whose apply step failed is not stamped: the stamp would name a
+// version the sidecar's units were never restarted into.
+func TestPushSidecarRoutes_FailedApplyLeavesTheVersionStampAlone(t *testing.T) {
+	h := newPushHarness()
+	h.sidecar.binaryHasRoute = false
+	h.sidecar.config[meta.KeyBinaryVersion] = "v1.0.0"
+	h.sidecar.applyErr = errors.New("exit status 1")
+	if err := h.push(testRoutes(t, projectCert)); err == nil {
+		t.Fatal("a failed apply did not fail the push")
+	}
+	if got := h.sidecar.config[meta.KeyBinaryVersion]; got != "v1.0.0" {
+		t.Fatalf("version stamp after a failed apply = %q, want the old v1.0.0", got)
+	}
+}
+
+// A sidecar whose nftables install keeps failing must not run apt-get
+// update on every pass: after a failed apply the install waits out a
+// backoff, during which the step fails without touching apt.
+func TestPushSidecarRoutes_FailedNftablesInstallBacksOff(t *testing.T) {
+	h := newPushHarness()
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	h.pusher.now = func() time.Time { return now }
+	h.sidecar.applyErr = errors.New("exit status 100")
+	routes := testRoutes(t, projectCert)
+	lastApply := func() string {
+		t.Helper()
+		h.sidecar.events = nil
+		if err := h.push(routes); err == nil {
+			t.Fatal("a failed apply did not fail the push")
+		}
+		for _, event := range h.sidecar.events {
+			if strings.HasPrefix(event, "exec set -eu") {
+				return event
+			}
+		}
+		t.Fatal("no apply step ran")
+		return ""
+	}
+	if apply := lastApply(); !strings.Contains(apply, "apt-get update") {
+		t.Fatalf("the first attempt does not install nftables:\n%s", apply)
+	}
+	now = now.Add(sidecarNftInstallRetry - time.Second)
+	if apply := lastApply(); strings.Contains(apply, "apt-get") || !strings.Contains(apply, "nft -f "+sidecarroute.NftRulesetPath) {
+		t.Fatalf("inside the backoff the apply step is:\n%s", apply)
+	}
+	now = now.Add(2 * time.Second)
+	if apply := lastApply(); !strings.Contains(apply, "apt-get update") {
+		t.Fatalf("after the backoff the install is not retried:\n%s", apply)
 	}
 }
