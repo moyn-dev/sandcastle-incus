@@ -39,6 +39,9 @@ serde_json = "1"
 sha2 = "0.11"
 subtle = "2.6"
 tar = { version = "0.4", default-features = false }
+# The sibling repositories of a Box are asked about a few at a time (`github_app/box_token.rs`).
+# Already in the tree through the framework.
+futures-util = "0.3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "signal", "sync", "time"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
@@ -50,7 +53,6 @@ zstd = "0.13"
 
 [dev-dependencies]
 kitchen = { path = ".", features = ["testing"] }
-futures-util = "0.3"
 tokio-tungstenite = "0.29"
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.

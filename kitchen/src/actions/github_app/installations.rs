@@ -488,6 +488,11 @@ pub async fn repository_reader(account: &str) -> laravel::Result<Option<Reposito
 }
 
 impl RepositoryReader {
+    /// The token it asks with, for a further question about one of the repositories.
+    pub(super) fn token(&self) -> &InstallationToken {
+        &self.token
+    }
+
     pub async fn named(&self, repository: &Repository) -> laravel::Result<Named> {
         Ok(match github::resolve_for_app(self.token.secret(), repository).await? {
             Some(resolved) => Named::Repository(resolved),

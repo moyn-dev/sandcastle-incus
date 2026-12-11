@@ -1161,6 +1161,9 @@ async fn a_box_gets_the_apps_token_for_its_repository_and_no_persons_token(app: 
 async fn a_launch_stops_when_the_apps_secrets_cannot_be_read(app: Application) -> laravel::Result<()> {
     let http = client::fake()
         .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        // The file is read before the token is minted: it says what the token is asked for.
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with("api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml", 404)
         .prevent_stray_requests();
     let processes = process::fake().prevent_stray_processes();
     let job = recorded_launch(JobState::Queued).await?;
@@ -1192,6 +1195,8 @@ async fn a_permission_the_app_lacks_stops_the_launch_with_what_to_accept(app: Ap
     let narrowed = json!({ "contents": "write", "issues": "read", "members": "read", "metadata": "read", "pull_requests": "write" });
     let http = client::fake()
         .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with("api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml", 404)
         .with(
             "api.github.com/app/installations?*",
             json!([{ "id": 77, "account": { "login": "moyn-dev" }, "repository_selection": "all", "permissions": narrowed, "suspended_at": null }]),
@@ -1531,6 +1536,316 @@ async fn the_second_attempt_of_a_launch_sends_the_secret_the_first_attempt_sent(
     // The launch log reached phase 4: the Box's proof, without a renewal.
     renew_with(&app, &first).await.assert_forbidden();
     renew_with(&app, &second).await.assert_ok();
+
+    Ok(())
+}
+
+const KNOWN: &[(u64, &str)] = &[
+    (REPOSITORY_ID, "moyn-dev/kitchen"),
+    (STUDIO_ID, "moyn-dev/studio"),
+    (DOCS_ID, "moyn-dev/docs"),
+];
+
+/// GitHub for a Launch of `moyn-dev/kitchen#7` whose `kitchen-setup.toml` asks for `siblings`.
+/// The launcher has `own` access to the repository; a test adds what GitHub says of each sibling.
+fn github_asked_for(siblings: &str, own: Value) -> client::HttpFake {
+    client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", own)
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
+            client::response().body(format!("[github]\nrepositories = [{siblings}]\n")),
+        )
+        .prevent_stray_requests()
+}
+
+fn mints_sent(http: &client::HttpFake) -> Vec<Value> {
+    http.sent().iter().filter_map(minted_ids).collect()
+}
+
+async fn the_box() -> laravel::Result<BoxRecord> {
+    Ok(BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box's record"))
+}
+
+/// A token for more than the launcher may do: a sibling they only read in a write token, a
+/// repository of another owner, a repository GitHub hides from them.
+#[laravel::test(app = live_app)]
+async fn a_box_token_also_reaches_the_siblings_its_launcher_may_write_to_and_no_other(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_asked_for(r#""studio", "docs", "ghost", "Kitchen", "moved""#, a_writer())
+        .with(
+            "api.github.com/repos/moyn-dev/studio",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/docs",
+            a_repository(DOCS_ID, "moyn-dev/docs", "read"),
+        )
+        .with("api.github.com/repos/moyn-dev/ghost", 404)
+        // GitHub follows a name to the Box's own repository, and to one that left the organization.
+        .with("api.github.com/repos/moyn-dev/Kitchen", a_writer())
+        .with(
+            "api.github.com/repos/moyn-dev/moved",
+            a_repository(5003, "elsewhere/moved-on", "write"),
+        )
+        .with(MINT_PATH, mints_among(KNOWN));
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert_eq!(
+        mints_sent(&http),
+        [json!([REPOSITORY_ID, STUDIO_ID])],
+        "one mint, by id"
+    );
+    http.assert_sent(|request| {
+        let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+        request.url().ends_with("/access_tokens") && body["permissions"] == box_write()
+    });
+    assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(SET_TOKEN));
+
+    let log = stored_log().await?;
+    let lines: Vec<&str> = log.lines().filter(|line| line.starts_with("github: ")).collect();
+    assert_eq!(
+        lines,
+        [
+            "github: the Kitchen's GitHub App token for moyn-dev/kitchen, write access",
+            "github: it also reaches studio",
+            "github: it does not reach docs, ghost, moved. For each of them, the launcher has less than write \
+             access there or none, or moyn-dev has no such repository. One token has one access for all its \
+             repositories.",
+        ],
+        "{log}"
+    );
+    assert!(!log.contains("moved-on") && !log.contains("elsewhere"), "{log}");
+    let machine_phase = phase(1).await?;
+    let before_the_machine = JobLine::query()
+        .filter(JobLine::text.like("github: %") & JobLine::id.lt(first_line_of(&machine_phase).await?))
+        .count()
+        .await?;
+    assert_eq!(before_the_machine, 3, "the token is settled before the Machine");
+
+    // The record keeps what was asked, the names that were left out among them.
+    assert_eq!(
+        the_box().await?.siblings(),
+        app::actions::launch::Siblings::of(&["studio", "docs", "ghost", "Kitchen", "moved"]).unwrap()
+    );
+
+    Ok(())
+}
+
+async fn first_line_of(phase: &JobPhase) -> laravel::Result<u64> {
+    Ok(JobLine::query()
+        .filter(JobLine::job_phase_id.eq(phase.id))
+        .order_by(JobLine::id.asc())
+        .first()
+        .await?
+        .map_or(u64::MAX, |line| line.id))
+}
+
+/// A token raised to what the launcher may do on a sibling.
+#[laravel::test(app = live_app)]
+async fn a_reader_of_the_boxs_repository_gets_a_read_token_that_reaches_the_siblings_they_can_read(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_asked_for(r#""studio", "docs", "ghost""#, a_reader())
+        .with(
+            "api.github.com/repos/moyn-dev/studio",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/docs",
+            a_repository(DOCS_ID, "moyn-dev/docs", "read"),
+        )
+        .with("api.github.com/repos/moyn-dev/ghost", 404)
+        .with(MINT_PATH, mints_among(KNOWN));
+    let machines = Machines::default();
+    let _processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID, STUDIO_ID, DOCS_ID])]);
+    http.assert_not_sent(|request| {
+        let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+        request.url().ends_with("/access_tokens") && body["permissions"] != box_read()
+    });
+    let log = stored_log().await?;
+    assert!(log.contains("github: it also reaches studio, docs\n"), "{log}");
+    assert!(
+        log.contains(
+            "github: it does not reach ghost. For each of them, the launcher has no access there, or moyn-dev has \
+             no such repository.\n"
+        ),
+        "{log}"
+    );
+
+    Ok(())
+}
+
+/// The additive rule: a repository that asks for no sibling sends GitHub what it sent before.
+#[laravel::test(app = live_app)]
+async fn a_launch_without_siblings_asks_github_for_one_token_for_the_one_repository(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_with(client::response().body("[setup]\napt = [\"jq\"]\n"));
+    installed(granted()).await?;
+    let machines = Machines::default();
+    let _processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID])]);
+    // The repository, its branch, its file and the one mint.
+    http.assert_sent_count(4);
+    let log = stored_log().await?;
+    assert!(
+        !log.contains("it also reaches") && !log.contains("it does not reach"),
+        "{log}"
+    );
+    assert_eq!(the_box().await?.github_siblings, None);
+
+    Ok(())
+}
+
+/// At a Launch a sibling GitHub fails to answer about is an error, not "no access": nothing
+/// exists yet, so the Launch stops before the Machine and before a token.
+#[laravel::test(app = live_app)]
+async fn a_sibling_github_fails_to_answer_about_stops_the_launch_before_the_machine(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_asked_for(r#""studio", "docs""#, a_writer())
+        .with(
+            "api.github.com/repos/moyn-dev/studio",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with("api.github.com/repos/moyn-dev/docs", 502)
+        .with(MINT_PATH, mints_among(KNOWN));
+    let processes = process::fake().prevent_stray_processes();
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_failed();
+
+    processes.assert_nothing_ran();
+    assert!(mints_sent(&http).is_empty(), "no token was asked for");
+
+    Ok(())
+}
+
+/// GitHub refuses a mint for several ids without saying which one it refuses.
+#[laravel::test(app = live_app)]
+async fn a_launch_stops_when_github_gives_no_token_for_the_siblings_together(app: Application) -> laravel::Result<()> {
+    // GitHub gives the installation no token for moyn-dev/studio.
+    const WITHOUT_STUDIO: &[(u64, &str)] = &[(REPOSITORY_ID, "moyn-dev/kitchen")];
+    let _http = github_asked_for(r#""studio""#, a_writer())
+        .with(
+            "api.github.com/repos/moyn-dev/studio",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{ "id": 77, "account": { "login": "moyn-dev" }, "repository_selection": "all", "permissions": granted(), "suspended_at": null }]),
+        )
+        .with(MINT_PATH, mints_among(WITHOUT_STUDIO));
+    let processes = process::fake().prevent_stray_processes();
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(
+        failure.contains("a token for moyn-dev/kitchen alone, and none for it together with the sibling repositories")
+            && failure.ends_with("Nothing was created or changed."),
+        "{failure}"
+    );
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// GitHub's answer to the mint decides what the token is for, whatever was asked. One that
+/// names a repository less, one more, another one, or a sibling under a name its launcher was
+/// not asked about, is handed to nobody.
+#[laravel::test(app = live_app)]
+async fn a_token_github_minted_for_other_repositories_than_asked_reaches_no_box(
+    app: Application,
+) -> laravel::Result<()> {
+    let own = json!({ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen" });
+    let studio = json!({ "id": STUDIO_ID, "full_name": "moyn-dev/studio" });
+    let docs = json!({ "id": DOCS_ID, "full_name": "moyn-dev/docs" });
+    let job = recorded_launch(JobState::Queued).await?;
+
+    for (attempt, named) in [
+        json!([own]),
+        json!([own, studio, docs]),
+        json!([own, docs]),
+        json!([own, { "id": STUDIO_ID, "full_name": "moyn-dev/secret-plans" }]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let _http = github_asked_for(r#""studio""#, a_writer())
+            .with(
+                "api.github.com/repos/moyn-dev/studio",
+                a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+            )
+            .with(MINT_PATH, move |request: &client::Request| {
+                let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+                client::response().status(201).json(json!({
+                    "token": SET_TOKEN,
+                    "expires_at": "2099-01-01T00:00:00Z",
+                    "permissions": body["permissions"],
+                    "repositories": named,
+                }))
+            });
+        // A Launch Project that would take the token, so that one handed on is seen.
+        let processes = sc(&Machines::default(), box_output());
+
+        app.job(LaunchBox {
+            job: job.clone(),
+            token: github_token()?,
+        })
+        .attempt(attempt as u32 + 1)
+        .await
+        .assert_failed();
+
+        assert_eq!(handed(&processes, "GH_TOKEN"), None);
+        processes.assert_nothing_ran();
+    }
 
     Ok(())
 }

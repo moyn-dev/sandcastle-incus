@@ -40,7 +40,7 @@ use laravel::str;
 
 use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::actions::github_app::{
-    self, AppUnavailable, BoxAccess, BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused,
+    self, AppUnavailable, BoxAccess, BoxReach, BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused,
 };
 use crate::actions::launch::{BoxSecrets, Siblings};
 use crate::actions::membership::{self, Standing};
@@ -101,29 +101,57 @@ pub enum LaunchRefused {
     Token(#[from] BoxTokenRefused),
 }
 
-/// At a Launch: what the launcher may do on the repository, asked now with their token, and the
-/// Box's token at that access. A launcher who can only read gets a token that can only read.
-pub async fn for_launch(
+/// GitHub's one answer of a Launch about the Box's repository: which repository the name means
+/// now, and what the launcher may do there. Only [`own_repository`] makes one.
+#[derive(Debug)]
+pub struct OwnRepository {
+    repository: ResolvedRepository,
+    access: BoxAccess,
+}
+
+/// At a Launch, before anything else is asked: what the launcher may do on the repository, asked
+/// now with their token. A launcher who cannot read it gets no Box.
+pub async fn own_repository(
     launcher: &User,
     token: &Token,
     repository: &Repository,
-) -> laravel::Result<Result<ForBox, LaunchRefused>> {
+) -> laravel::Result<Result<OwnRepository, LaunchRefused>> {
     let found = github::resolve(token, repository).await?;
-    let Some((resolved, access)) = found.and_then(|(resolved, access)| Some((resolved, BoxAccess::of(access)?))) else {
-        return Ok(Err(LaunchRefused::CannotRead {
-            login: launcher.login.clone(),
-            repository: repository.clone(),
-        }));
-    };
 
+    Ok(
+        match found.and_then(|(resolved, access)| Some((resolved, BoxAccess::of(access)?))) {
+            Some((repository, access)) => Ok(OwnRepository { repository, access }),
+            None => Err(LaunchRefused::CannotRead {
+                login: launcher.login.clone(),
+                repository: repository.clone(),
+            }),
+        },
+    )
+}
+
+/// At a Launch: the Box's token at the launcher's access to its repository. A launcher who can
+/// only read gets a token that can only read. `asked` is what the Launch's `kitchen-setup.toml`
+/// asks the token to reach besides: each sibling is asked about with the launcher's token, and
+/// joins only where the launcher has at least the token's access.
+pub async fn for_launch(
+    own: OwnRepository,
+    token: &Token,
+    repository: &Repository,
+    asked: &Siblings,
+) -> laravel::Result<Result<ForBox, LaunchRefused>> {
+    let OwnRepository {
+        repository: resolved,
+        access,
+    } = own;
     // The installation is found by the owner of the name the Launch was checked under. GitHub
     // follows an old name to where the repository is now, which may be another organization.
     let for_box = BoxRepository {
         id: resolved.id(),
         name: repository,
     };
+    let siblings = github_app::siblings_at_launch(token, for_box, access, asked).await?;
 
-    Ok(github_app::box_token(for_box, access)
+    Ok(github_app::box_token(for_box, access, siblings)
         .await?
         .map(|token| ForBox {
             token,
@@ -389,6 +417,21 @@ pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxTo
     let renewed = renew_for(&record).await?;
     let repository = format!("{}/{}", record.owner, record.repo);
     match &renewed {
+        // What became of each sibling is for the operator alone: no page shows a renewal.
+        Ok(token) if record.github_siblings.is_some() => {
+            let (reached, out, unknown) = token.siblings().operator_words();
+            tracing::info!(
+                r#box = %record.machine,
+                %repository,
+                %client,
+                secret = matched.word(),
+                outcome = "renewed",
+                siblings_reached = reached,
+                siblings_out = %out,
+                siblings_unknown = %unknown,
+                "a Box renewed its GitHub token"
+            );
+        }
         Ok(_) => tracing::info!(
             r#box = %record.machine,
             %repository,
@@ -421,8 +464,12 @@ async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxToken, Renew
     }
 
     let repository = record.repository()?;
-    let for_box = BoxRepository { id, name: &repository };
-    let refused = match github_app::renewed_box_token(for_box, &launcher).await {
+    let asked = record.siblings();
+    let reach = BoxReach {
+        own: BoxRepository { id, name: &repository },
+        siblings: &asked,
+    };
+    let refused = match github_app::renewed_box_token(reach, &launcher).await {
         Ok(Ok(token)) => return Ok(Ok(token)),
         Ok(Err(RenewedRefused::NoAccess)) => RenewalRefused::LauncherLostAccess {
             login: launcher.login,

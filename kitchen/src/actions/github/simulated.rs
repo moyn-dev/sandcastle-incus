@@ -43,12 +43,64 @@ pub async fn set_access(login: &str, repository: &Repository, access: Repository
         .await
 }
 
-/// What simulated GitHub lets the login do on the repository now.
+/// What simulated GitHub lets the login do on the repository now. An error while the repository
+/// is in trouble ([`set_trouble`]).
 pub async fn access(login: &str, repository: &Repository) -> laravel::Result<RepositoryAccess> {
+    troubled(repository).await?;
+
     Ok(cache::store(ROSTER)?
         .get(&access_key(login, repository))
         .await?
         .unwrap_or(RepositoryAccess::None))
+}
+
+/// From now on simulated GitHub answers an error to every question about the repository, as
+/// GitHub does when it fails. `false` ends that.
+pub async fn set_trouble(repository: &Repository, trouble: bool) -> laravel::Result<()> {
+    let store = cache::store(ROSTER)?;
+    if trouble {
+        store.put(&trouble_key(repository), true, (10 * 365).days()).await?;
+    } else {
+        store.forget(&trouble_key(repository)).await?;
+    }
+
+    Ok(())
+}
+
+pub(super) async fn troubled(repository: &Repository) -> laravel::Result<()> {
+    if cache::store(ROSTER)?.has(&trouble_key(repository)).await? {
+        return Err(laravel::Error::msg(format!(
+            "simulated GitHub answered HTTP 502 about {repository}"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Notes which sibling repositories the Box token that simulated GitHub just handed out for
+/// `own` would reach. The simulated token itself reaches nothing, so this is where a test and
+/// the E2E read what a real one would be for.
+pub async fn note_reach(own: &Repository, siblings: &[String]) -> laravel::Result<()> {
+    cache::store(ROSTER)?
+        .put(&reach_key(own), siblings.to_vec(), (10 * 365).days())
+        .await
+}
+
+/// The sibling repositories the last simulated Box token for `own` would reach. `None` when
+/// none was handed out.
+pub async fn reach(own: &Repository) -> laravel::Result<Option<Vec<String>>> {
+    cache::store(ROSTER)?.get(&reach_key(own)).await
+}
+
+fn trouble_key(repository: &Repository) -> String {
+    format!(
+        "simulated-github:trouble:{}",
+        repository.to_string().to_ascii_lowercase()
+    )
+}
+
+fn reach_key(own: &Repository) -> String {
+    format!("simulated-github:reach:{}", own.to_string().to_ascii_lowercase())
 }
 
 fn access_key(login: &str, repository: &Repository) -> String {

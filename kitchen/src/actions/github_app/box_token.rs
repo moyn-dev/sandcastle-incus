@@ -1,15 +1,26 @@
-//! The token a Box holds (#296): the App's installation token for the Box's one repository, at
-//! what its launcher may do there. A Launch knows the launcher's access from the launcher's own
+//! The token a Box holds (#296): the App's installation token for the Box's repository, at what
+//! its launcher may do there. A Launch knows the launcher's access from the launcher's own
 //! token. A renewal has no person's token, so the App asks GitHub itself what the launcher may
 //! do on the repository now.
+//!
+//! A repository's `kitchen-setup.toml` may ask for sibling repositories of the same owner
+//! (`[github] repositories`). The one token then also reaches each sibling where the launcher
+//! has at least the token's access ([`admits`]), asked of GitHub at this mint and at no other
+//! time. A sibling the launcher may not use is left out; the Box's own repository never depends
+//! on one.
 
+use futures_util::{StreamExt, stream};
+use laravel::auth::social::Token;
 use laravel::http::client;
 use laravel::time::{Timestamp, ToSpan};
 use serde::Deserialize;
 
-use super::installations::{self, AppUnavailable, InstallationToken, Minted, Reach, accept_url};
-use super::manifest::{BoxAccess, box_permissions};
+use super::installations::{
+    self, AppUnavailable, InstallationToken, Minted, Named, Reach, RepositoryReader, accept_url,
+};
+use super::manifest::{BoxAccess, admits, box_permissions};
 use crate::actions::github::{self, Repository, RepositoryAccess};
+use crate::actions::launch::{SiblingName, Siblings};
 use crate::models::{GitHubInstallation, User};
 
 /// What the token that asks about a person's access to a repository may do, and nothing else.
@@ -19,11 +30,205 @@ const METADATA: &[(&str, &str)] = &[("metadata", "read")];
 /// How long GitHub has to answer about the launcher. A Box waits for it.
 const ACCESS_SECONDS: i64 = 10;
 
-/// The token a Box holds: the App's, for the Box's one repository, for an hour.
+/// How far ahead a Box is told its token ends when GitHub could not say whether a sibling
+/// repository is the launcher's to use. `github-token.sh` renews within ten minutes of the end,
+/// so the Box asks again in about five and not in an hour.
+const SOON_MINUTES: i64 = 15;
+
+/// How many sibling repositories GitHub is asked about at once.
+const AT_ONCE: usize = 4;
+
+/// The token a Box holds: the App's, for the Box's repository and the sibling repositories
+/// [`BoxToken::siblings`] names as reached, for an hour.
+///
+/// Only [`Reaching::exactly`] makes one from a mint, after GitHub's answer named exactly the
+/// repositories the Kitchen asked for.
 #[derive(Debug, Clone)]
 pub struct BoxToken {
     pub token: InstallationToken,
+    /// What the Box is told: GitHub's end of the token, or sooner when a sibling's answer was an
+    /// error. Never later than GitHub's.
     pub expires_at: Timestamp,
+    siblings: SiblingsNow,
+}
+
+impl BoxToken {
+    fn handed(token: InstallationToken, ends_at: Timestamp, siblings: SiblingsNow) -> Self {
+        let soon = Timestamp::from(laravel::now()) + SOON_MINUTES.minutes();
+
+        Self {
+            token,
+            expires_at: if siblings.any_unknown() {
+                ends_at.min(soon)
+            } else {
+                ends_at
+            },
+            siblings,
+        }
+    }
+
+    /// What this mint found for each sibling repository the Box asked for.
+    pub fn siblings(&self) -> &SiblingsNow {
+        &self.siblings
+    }
+}
+
+/// A sibling repository whose launcher's access GitHub confirmed during this mint. Only the two
+/// sibling checks make one, each right after GitHub answered, so none can come from a record.
+#[derive(Debug, Clone)]
+struct Confirmed {
+    asked: SiblingName,
+    id: u64,
+    /// The name GitHub answered the check under. The mint must answer the same for the id.
+    full_name: String,
+}
+
+/// Why a sibling repository is not in the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Out {
+    /// The launcher has access there, and less than the token's.
+    Less,
+    /// Nothing there for whoever asked: no such repository, or none they may see.
+    Hidden,
+    /// The name leads to a repository of another owner now.
+    Elsewhere,
+    /// It is the Box's own repository, which the token reaches anyway.
+    Own,
+    /// GitHub answered an error. That is never an allow and never "no access": the name is left
+    /// out now and asked about again soon.
+    Unknown,
+}
+
+impl Out {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Less => "less",
+            Self::Hidden => "hidden",
+            Self::Elsewhere => "elsewhere",
+            Self::Own => "own",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// What one mint found for every sibling repository a Box asked for: reached, or why not.
+#[derive(Debug, Clone, Default)]
+pub struct SiblingsNow {
+    confirmed: Vec<Confirmed>,
+    out: Vec<(SiblingName, Out)>,
+}
+
+/// One name's answer.
+enum Verdict {
+    In { id: u64, full_name: String },
+    Out(Out),
+}
+
+impl SiblingsNow {
+    fn of(answers: Vec<(SiblingName, Verdict)>) -> Self {
+        let mut now = Self::default();
+        for (asked, verdict) in answers {
+            match verdict {
+                Verdict::In { id, full_name } => now.confirmed.push(Confirmed { asked, id, full_name }),
+                Verdict::Out(out) => now.out.push((asked, out)),
+            }
+        }
+
+        now
+    }
+
+    fn all_unknown(asked: &Siblings) -> Self {
+        Self {
+            confirmed: Vec::new(),
+            out: asked.iter().map(|name| (name.clone(), Out::Unknown)).collect(),
+        }
+    }
+
+    /// The same names after GitHub gave no token for them together: none is reached, and each
+    /// is asked about again soon.
+    fn doubted(self) -> Self {
+        let mut out = self.out;
+        out.extend(
+            self.confirmed
+                .into_iter()
+                .map(|confirmed| (confirmed.asked, Out::Unknown)),
+        );
+
+        Self {
+            confirmed: Vec::new(),
+            out,
+        }
+    }
+
+    fn any_unknown(&self) -> bool {
+        self.out.iter().any(|(_, out)| *out == Out::Unknown)
+    }
+
+    /// The names the token reaches, as the file wrote them.
+    pub fn reached(&self) -> impl Iterator<Item = &SiblingName> {
+        self.confirmed.iter().map(|confirmed| &confirmed.asked)
+    }
+
+    /// The names the token does not reach, each with why.
+    pub fn left_out(&self) -> impl Iterator<Item = (&SiblingName, Out)> {
+        self.out.iter().map(|(name, out)| (name, *out))
+    }
+
+    /// What a Launch's log says about the siblings, after its line about the Box's own
+    /// repository. It names a repository only as the file wrote it, never as GitHub answered,
+    /// and gives one reason for every name that is left out, so it says of none whether it
+    /// exists. The Box's own repository, named as a sibling, gets no word.
+    pub fn launch_lines(&self, access: BoxAccess, owner: &str) -> Vec<String> {
+        let listed = |names: Vec<&str>| names.join(", ");
+        let reached: Vec<&str> = self.reached().map(SiblingName::as_str).collect();
+        let left_out: Vec<&str> = self
+            .left_out()
+            .filter(|(_, out)| *out != Out::Own)
+            .map(|(name, _)| name.as_str())
+            .collect();
+
+        let mut lines = Vec::new();
+        if !reached.is_empty() {
+            lines.push(format!("github: it also reaches {}", listed(reached)));
+        }
+        if !left_out.is_empty() {
+            let why = match access {
+                BoxAccess::Write => format!(
+                    "the launcher has less than write access there or none, or {owner} has no such repository. One \
+                     token has one access for all its repositories."
+                ),
+                BoxAccess::Read => {
+                    format!("the launcher has no access there, or {owner} has no such repository.")
+                }
+            };
+            lines.push(format!(
+                "github: it does not reach {}. For each of them, {why}",
+                listed(left_out)
+            ));
+        }
+
+        lines
+    }
+
+    /// For the operator's log of a renewal: how many names are reached, which are left out and
+    /// why (`studio:less,ghost:hidden`), and which GitHub could not be asked about.
+    pub fn operator_words(&self) -> (usize, String, String) {
+        let named = |unknown: bool| {
+            self.left_out()
+                .filter(|(_, out)| (*out == Out::Unknown) == unknown)
+                .map(|(name, out)| {
+                    if unknown {
+                        name.to_string()
+                    } else {
+                        format!("{name}:{}", out.word())
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+
+        (self.confirmed.len(), named(false), named(true))
+    }
 }
 
 /// Why the Kitchen gives a Box no token. There is no other token to give it instead: a Box never
@@ -42,6 +247,10 @@ pub enum BoxTokenRefused {
         missing: Vec<String>,
         accept_url: String,
     },
+    #[error(
+        "GitHub gave the Kitchen's GitHub App a token for {repository} alone, and none for it together with the sibling repositories its kitchen-setup.toml names. The App's installation may not reach one of them, or one changed while the Launch asked. Launch again. If it stays, an owner gives the App's installation those repositories on GitHub, or the name leaves kitchen-setup.toml."
+    )]
+    SiblingsNotReached { repository: Repository },
 }
 
 /// Why a renewal gives a Box no token.
@@ -53,50 +262,156 @@ pub enum RenewedRefused {
 }
 
 /// The repository a Box's token is for. `id` is GitHub's, from its answer at the Launch
-/// (`github::ResolvedRepository`) or from the Box's record since, and it alone decides what the
-/// token reaches. `name` is the name the Box was launched under: its owner says which
-/// installation mints.
+/// (`github::ResolvedRepository`) or from the Box's record since, and it alone decides which
+/// repository the Box calls its own. `name` is the name the Box was launched under: its owner
+/// says which installation mints, and whose repositories the siblings are.
 #[derive(Debug, Clone, Copy)]
 pub struct BoxRepository<'a> {
     pub id: u64,
     pub name: &'a Repository,
 }
 
-/// Mints a Box's token at a Launch: for the repository alone, with [`box_permissions`] at the
-/// launcher's access, never cached, so no two Boxes share one. Simulated GitHub hands out a
-/// token of the same shape that reaches nothing.
-pub async fn box_token(
-    repository: BoxRepository<'_>,
-    access: BoxAccess,
-) -> laravel::Result<Result<BoxToken, BoxTokenRefused>> {
-    if github::is_simulated() {
-        return Ok(Ok(simulated()));
+/// What a Box's token is asked to reach at a renewal: its own repository by id, and the sibling
+/// names on its record.
+#[derive(Debug, Clone, Copy)]
+pub struct BoxReach<'a> {
+    pub own: BoxRepository<'a>,
+    pub siblings: &'a Siblings,
+}
+
+/// The repositories of one mint.
+struct Reaching<'a> {
+    own: BoxRepository<'a>,
+    siblings: &'a [Confirmed],
+}
+
+impl Reaching<'_> {
+    /// The Box's own first, then each sibling. A sibling that is the Box's own repository was
+    /// left out as [`Out::Own`], so no id is there twice.
+    fn ids(&self) -> Vec<u64> {
+        std::iter::once(self.own.id)
+            .chain(self.siblings.iter().map(|sibling| sibling.id))
+            .collect()
     }
 
-    Ok(mint(repository, &box_permissions(access))
-        .await?
-        .map(|minted| BoxToken {
-            token: minted.token,
-            expires_at: minted.expires_at,
-        }))
+    /// The only way from a mint to a [`BoxToken`]. `minted` came from [`mint`] for
+    /// [`Self::ids`], which hands out nothing unless GitHub's answer names exactly those ids.
+    /// Here each sibling must also bear the name its launcher's access was asked under: the
+    /// check went by name and the mint by id, and a repository renamed in between, with another
+    /// one taking the name, would otherwise pass for the one that was checked.
+    fn exactly(&self, minted: Minted, found: SiblingsNow) -> laravel::Result<BoxToken> {
+        for sibling in self.siblings {
+            let named = minted
+                .repositories
+                .iter()
+                .find(|repository| repository.id == sibling.id);
+            if !named.is_some_and(|repository| repository.full_name.eq_ignore_ascii_case(&sibling.full_name)) {
+                return Err(laravel::Error::msg(format!(
+                    "GitHub minted a token for the id {} that is not {}, which the launcher's access was asked \
+                     about. It was handed to nobody.",
+                    sibling.id, sibling.full_name
+                )));
+            }
+        }
+
+        Ok(BoxToken::handed(minted.token, minted.expires_at, found))
+    }
+}
+
+/// What a sibling that GitHub gives no token for does to the mint.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SiblingTrouble {
+    /// At a Launch: nothing exists yet and a person is watching, so the Launch stops.
+    Stops,
+    /// At a renewal: the Box keeps the token for its own repository, without the siblings, and
+    /// asks again soon.
+    LeavesThemOut,
+}
+
+/// At a Launch: which of the sibling repositories the file asks for the launcher may use at
+/// `access`, asked now with the launcher's own token. An error of GitHub is returned as one, so
+/// the Launch stops before a Machine exists.
+pub async fn siblings_at_launch(
+    token: &Token,
+    own: BoxRepository<'_>,
+    access: BoxAccess,
+    asked: &Siblings,
+) -> laravel::Result<SiblingsNow> {
+    let owner = own.name.owner();
+    let answers: Vec<laravel::Result<(SiblingName, Verdict)>> = stream::iter(asked.iter().cloned().collect::<Vec<_>>())
+        .map(|name| async move {
+            let sibling: Repository = format!("{owner}/{name}").parse()?;
+            let verdict = match github::resolve(token, &sibling).await? {
+                None => Verdict::Out(Out::Hidden),
+                Some((resolved, theirs)) => {
+                    verdict(owner, own.id, access, resolved.id(), resolved.repository(), theirs)
+                }
+            };
+
+            Ok((name, verdict))
+        })
+        .buffered(AT_ONCE)
+        .collect()
+        .await;
+
+    Ok(SiblingsNow::of(answers.into_iter().collect::<laravel::Result<_>>()?))
+}
+
+/// The answer for a name that leads to the repository `found`, where the launcher has `theirs`.
+fn verdict(owner: &str, own: u64, access: BoxAccess, id: u64, found: &Repository, theirs: RepositoryAccess) -> Verdict {
+    if !found.owner().eq_ignore_ascii_case(owner) {
+        Verdict::Out(Out::Elsewhere)
+    } else if id == own {
+        Verdict::Out(Out::Own)
+    } else if admits(access, theirs) {
+        Verdict::In {
+            id,
+            full_name: found.to_string(),
+        }
+    } else if theirs == RepositoryAccess::None {
+        Verdict::Out(Out::Hidden)
+    } else {
+        Verdict::Out(Out::Less)
+    }
+}
+
+/// Mints a Box's token at a Launch: for the repository and the siblings [`siblings_at_launch`]
+/// confirmed, with [`box_permissions`] at the launcher's access, never cached, so no two Boxes
+/// share one. Simulated GitHub hands out a token of the same shape that reaches nothing.
+pub async fn box_token(
+    own: BoxRepository<'_>,
+    access: BoxAccess,
+    siblings: SiblingsNow,
+) -> laravel::Result<Result<BoxToken, BoxTokenRefused>> {
+    if github::is_simulated() {
+        return Ok(Ok(simulated(own.name, siblings).await?));
+    }
+
+    token_for(own, &box_permissions(access), siblings, SiblingTrouble::Stops).await
 }
 
 /// Mints a Box's token at a renewal, at what `launcher` may do on the repository now. GitHub is
 /// asked with the App's own token for the repository's metadata; nothing a Launch found is
 /// used. An answer GitHub does not give is an error, never an access.
+///
+/// The sibling repositories on the Box's record are asked about one by one, and none of them
+/// can cost the Box the token for its own repository: a sibling the launcher may not use is
+/// left out, and one GitHub fails to answer about is left out and asked about again soon.
 pub async fn renewed_box_token(
-    repository: BoxRepository<'_>,
+    reach: BoxReach<'_>,
     launcher: &User,
 ) -> laravel::Result<Result<BoxToken, RenewedRefused>> {
+    let own = reach.own;
     if github::is_simulated() {
-        let access = github::simulated_access(&launcher.login, repository.name).await?;
-        return Ok(match BoxAccess::of(access) {
-            Some(_) => Ok(simulated()),
-            None => Err(RenewedRefused::NoAccess),
-        });
+        let Some(access) = BoxAccess::of(github::simulated_access(&launcher.login, own.name).await?) else {
+            return Ok(Err(RenewedRefused::NoAccess));
+        };
+        let siblings = simulated_siblings(own.name, access, reach.siblings, launcher).await;
+
+        return Ok(Ok(simulated(own.name, siblings).await?));
     }
 
-    let asker = match mint(repository, METADATA).await? {
+    let asker = match mint(own, &[own.id], METADATA).await? {
         Ok(asker) => asker,
         Err(refused) => return Ok(Err(RenewedRefused::Token(refused))),
     };
@@ -104,32 +419,209 @@ pub async fn renewed_box_token(
     let Some(now) = asker.repositories.first() else {
         return Err(laravel::Error::msg("GitHub named no repository for the App's token"));
     };
-    let Some(access) = BoxAccess::of(launcher_access(&asker.token, &now.full_name, launcher).await?) else {
+    let (theirs, login) = launcher_access(&asker.token, &now.full_name, launcher).await?;
+    let Some(access) = BoxAccess::of(theirs) else {
         return Ok(Err(RenewedRefused::NoAccess));
     };
+    // A Box that asked for no sibling sends GitHub nothing more than it did before siblings.
+    let siblings = if reach.siblings.is_empty() {
+        SiblingsNow::default()
+    } else {
+        siblings_at_renewal(own, access, reach.siblings, launcher.github_id, &login).await
+    };
 
-    Ok(mint(repository, &box_permissions(access))
-        .await?
-        .map(|minted| BoxToken {
-            token: minted.token,
-            expires_at: minted.expires_at,
-        })
-        .map_err(RenewedRefused::Token))
+    Ok(
+        token_for(own, &box_permissions(access), siblings, SiblingTrouble::LeavesThemOut)
+            .await?
+            .map_err(RenewedRefused::Token),
+    )
 }
 
-fn simulated() -> BoxToken {
-    BoxToken {
-        token: InstallationToken::simulated(),
-        expires_at: Timestamp::from(laravel::now()) + 1.hour(),
+/// The Box's token for its own repository and the confirmed siblings. When GitHub gives none
+/// for them together, the Box's own repository is asked for alone, and `trouble` says what the
+/// siblings' failure means.
+async fn token_for(
+    own: BoxRepository<'_>,
+    wanted: &[(&str, &str)],
+    siblings: SiblingsNow,
+    trouble: SiblingTrouble,
+) -> laravel::Result<Result<BoxToken, BoxTokenRefused>> {
+    let alone = Reaching { own, siblings: &[] };
+    if siblings.confirmed.is_empty() {
+        return Ok(match mint(own, &alone.ids(), wanted).await? {
+            Ok(minted) => Ok(alone.exactly(minted, siblings)?),
+            Err(refused) => Err(refused),
+        });
+    }
+
+    let together = Reaching {
+        own,
+        siblings: &siblings.confirmed,
+    };
+    let with_siblings = match mint(own, &together.ids(), wanted).await {
+        Ok(Ok(minted)) => together.exactly(minted, siblings.clone()).map(Ok),
+        Ok(Err(refused)) => Ok(Err(refused)),
+        Err(error) => Err(error),
+    };
+    match (with_siblings, trouble) {
+        (Ok(Ok(token)), _) => Ok(Ok(token)),
+        (Err(error), SiblingTrouble::Stops) => Err(error),
+        // GitHub's refusal of the ids does not say which one it refuses.
+        (Ok(Err(BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(_)))), SiblingTrouble::Stops) => {
+            Ok(Err(match mint(own, &alone.ids(), wanted).await? {
+                Ok(_) => BoxTokenRefused::SiblingsNotReached {
+                    repository: own.name.clone(),
+                },
+                Err(refused) => refused,
+            }))
+        }
+        (Ok(Err(refused)), SiblingTrouble::Stops) => Ok(Err(refused)),
+        (answer, SiblingTrouble::LeavesThemOut) => {
+            match answer {
+                Err(error) => {
+                    tracing::warn!(repository = %own.name, %error, "no token for a Box's repository with its siblings")
+                }
+                Ok(Err(refused)) => {
+                    tracing::warn!(repository = %own.name, %refused, "no token for a Box's repository with its siblings");
+                }
+                Ok(Ok(_)) => {}
+            }
+            Ok(match mint(own, &alone.ids(), wanted).await? {
+                Ok(minted) => Ok(alone.exactly(minted, siblings.doubted())?),
+                Err(refused) => Err(refused),
+            })
+        }
     }
 }
 
-/// A token of the App's installation on the repository's owner, for the repository with this
-/// id alone, that may do `wanted`. A permission the installation has not granted, or a token
-/// GitHub narrowed below what was asked, is refused with what to accept. A token GitHub says is
-/// for any other repository is an error and reaches nobody.
+/// At a renewal: which of the sibling repositories on the Box's record the launcher may use at
+/// `access` now. The App asks, with one token for the metadata of the owner's repositories that
+/// never leaves this function: which repository has the name, and what `login` may do there.
+/// `login` is the launcher's login of today, settled by the question about the Box's own
+/// repository.
+///
+/// It cannot fail. A name GitHub does not answer about is [`Out::Unknown`], and all of them are
+/// when the App gets no token to ask with.
+async fn siblings_at_renewal(
+    own: BoxRepository<'_>,
+    access: BoxAccess,
+    asked: &Siblings,
+    github_id: u64,
+    login: &str,
+) -> SiblingsNow {
+    let owner = own.name.owner();
+    let reader = match installations::repository_reader(owner).await {
+        Ok(Some(reader)) => reader,
+        Ok(None) => {
+            tracing::warn!(repository = %own.name, "no token to ask about a Box's sibling repositories with");
+            return SiblingsNow::all_unknown(asked);
+        }
+        Err(error) => {
+            tracing::warn!(repository = %own.name, %error, "no token to ask about a Box's sibling repositories with");
+            return SiblingsNow::all_unknown(asked);
+        }
+    };
+    let reader = &reader;
+
+    let answers = stream::iter(asked.iter().cloned().collect::<Vec<_>>())
+        .map(|name| async move {
+            let verdict = sibling_at_renewal(reader, own, access, &name, github_id, login)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(repository = %own.name, sibling = %name, %error, "GitHub could not be asked about a Box's sibling repository");
+                    Verdict::Out(Out::Unknown)
+                });
+
+            (name, verdict)
+        })
+        .buffered(AT_ONCE)
+        .collect()
+        .await;
+
+    SiblingsNow::of(answers)
+}
+
+async fn sibling_at_renewal(
+    reader: &RepositoryReader,
+    own: BoxRepository<'_>,
+    access: BoxAccess,
+    name: &SiblingName,
+    github_id: u64,
+    login: &str,
+) -> laravel::Result<Verdict> {
+    let owner = own.name.owner();
+    let sibling: Repository = format!("{owner}/{name}").parse()?;
+    let Named::Repository(resolved) = reader.named(&sibling).await? else {
+        return Ok(Verdict::Out(Out::Hidden));
+    };
+    let found = resolved.repository();
+    // Before the launcher is asked about: a repository of another owner is none of the App's.
+    if !found.owner().eq_ignore_ascii_case(owner) {
+        return Ok(Verdict::Out(Out::Elsewhere));
+    }
+    if resolved.id() == own.id {
+        return Ok(Verdict::Out(Out::Own));
+    }
+
+    Ok(
+        match asked(reader.token(), &found.to_string(), login, github_id).await? {
+            Asked::NotTheirs => Verdict::Out(Out::Hidden),
+            Asked::Access(theirs) => verdict(owner, own.id, access, resolved.id(), found, theirs),
+        },
+    )
+}
+
+/// Simulated GitHub's token for a Box, which reaches nothing, and its note of what a real one
+/// would reach (`github::simulated_reach`).
+async fn simulated(own: &Repository, siblings: SiblingsNow) -> laravel::Result<BoxToken> {
+    let reached: Vec<String> = siblings.reached().map(ToString::to_string).collect();
+    github::note_simulated_reach(own, &reached).await?;
+
+    Ok(BoxToken::handed(
+        InstallationToken::simulated(),
+        Timestamp::from(laravel::now()) + 1.hour(),
+        siblings,
+    ))
+}
+
+/// A renewal's siblings as simulated GitHub answers: from what it was told the launcher may do
+/// on each (`github::set_simulated_access`), by the rule the real answers go through.
+async fn simulated_siblings(own: &Repository, access: BoxAccess, asked: &Siblings, launcher: &User) -> SiblingsNow {
+    let mut answers = Vec::new();
+    for name in asked.iter() {
+        let verdict = simulated_sibling(own, access, name, launcher)
+            .await
+            .unwrap_or(Verdict::Out(Out::Unknown));
+        answers.push((name.clone(), verdict));
+    }
+
+    SiblingsNow::of(answers)
+}
+
+async fn simulated_sibling(
+    own: &Repository,
+    access: BoxAccess,
+    name: &SiblingName,
+    launcher: &User,
+) -> laravel::Result<Verdict> {
+    let sibling: Repository = format!("{}/{name}", own.owner()).parse()?;
+    if sibling.to_string().eq_ignore_ascii_case(&own.to_string()) {
+        return Ok(Verdict::Out(Out::Own));
+    }
+    let theirs = github::simulated_access(&launcher.login, &sibling).await?;
+
+    // Simulated GitHub has no ids: a repository is its name.
+    Ok(verdict(own.owner(), 0, access, 1, &sibling, theirs))
+}
+
+/// A token of the App's installation on the repository's owner, for exactly the repositories
+/// with these ids, that may do `wanted`. A permission the installation has not granted, or a
+/// token GitHub narrowed below what was asked, is refused with what to accept. A token GitHub
+/// says is for any other set of repositories is an error and reaches nobody
+/// (`installations::mint`).
 async fn mint(
     repository: BoxRepository<'_>,
+    ids: &[u64],
     wanted: &[(&str, &str)],
 ) -> laravel::Result<Result<Minted, BoxTokenRefused>> {
     let Some(app) = super::stored().await? else {
@@ -160,7 +652,7 @@ async fn mint(
                 if !missing.is_empty() {
                     not_granted(&found, missing)
                 } else if let Some(minted) =
-                    installations::mint(&app, found.installation_id, Reach::Ids(&[repository.id]), wanted).await?
+                    installations::mint(&app, found.installation_id, Reach::Ids(ids), wanted).await?
                 {
                     let narrowed = minted.permissions.missing(wanted);
                     if !narrowed.is_empty() {
@@ -192,26 +684,28 @@ enum Asked {
 /// every source of access: the repository, teams, the organization's base permission. It is
 /// asked by login, and the Kitchen's record of a login goes stale when the person renames their
 /// account, so a login that is unknown or another account's is looked up by the account's id
-/// before the person counts as without access.
+/// before the person counts as without access. The answer comes with the login it was given
+/// for, which is the one to ask about the launcher by from then on.
 async fn launcher_access(
     token: &InstallationToken,
     full_name: &str,
     launcher: &User,
-) -> laravel::Result<RepositoryAccess> {
+) -> laravel::Result<(RepositoryAccess, String)> {
     if let Asked::Access(access) = asked(token, full_name, &launcher.login, launcher.github_id).await? {
-        return Ok(access);
+        return Ok((access, launcher.login.clone()));
     }
     let renamed = login_of(token, launcher.github_id)
         .await?
         .filter(|current| !current.eq_ignore_ascii_case(&launcher.login));
     let Some(current) = renamed else {
-        return Ok(RepositoryAccess::None);
+        return Ok((RepositoryAccess::None, launcher.login.clone()));
     };
-
-    Ok(match asked(token, full_name, &current, launcher.github_id).await? {
+    let access = match asked(token, full_name, &current, launcher.github_id).await? {
         Asked::Access(access) => access,
         Asked::NotTheirs => RepositoryAccess::None,
-    })
+    };
+
+    Ok((access, current))
 }
 
 async fn asked(token: &InstallationToken, full_name: &str, login: &str, github_id: u64) -> laravel::Result<Asked> {

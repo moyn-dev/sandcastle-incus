@@ -9,8 +9,8 @@ use laravel::prelude::*;
 use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
-use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, SecretName, box_files_archive};
-use crate::actions::box_github::{self, ForBox};
+use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, SecretName, Siblings, box_files_archive};
+use crate::actions::box_github::{self, ForBox, OwnRepository};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
 use crate::actions::github_app::BoxAccess;
@@ -150,10 +150,10 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         }
         (None, _) => "-",
     };
-    let for_box = github_token(&record, &target, token, &mut secrets, log).await?;
-    if let Some(host) = github::enterprise_host() {
-        secrets.tell("GH_HOST", host);
-    }
+    let Some(launcher) = User::find(record.user_id).await? else {
+        return stop("The Box's launcher is gone, so there is nothing to launch.");
+    };
+    let own = own_repository(&launcher, &target, token, log).await?;
     // The job's page is for every reader of the repository, and the Box may print a value this
     // Launch does not hand over: one kept back from a reader, or one from an earlier Launch. A
     // value the Kitchen cannot read is one it cannot hide, so the Launch ends here.
@@ -162,10 +162,16 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
         Err(error) => return Err(error.into()),
     }
+    // The file before the token: it says which sibling repositories the one token is asked for.
+    let kitchen_setup = kitchen_setup(token, &target, &record.branch, log).await?;
+    let asked = &kitchen_setup.1.siblings;
+    let for_box = github_token(&record, &launcher, own, &target, token, asked, &mut secrets, log).await?;
+    if let Some(host) = github::enterprise_host() {
+        secrets.tell("GH_HOST", host);
+    }
     log.redact(secrets.values());
 
     log.begin(1, "machine").await?;
-    let kitchen_setup = kitchen_setup(token, &target, &record.branch, log).await?;
     given.extend(repository_secrets(&for_box, &target.repository, &kitchen_setup.1, &mut secrets, log).await?);
     // Before anything reaches the Box: its summary removes what it was given, also a value that
     // is replaced or removed later.
@@ -302,20 +308,41 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     }
 }
 
-/// The Box's GitHub token: the Kitchen's own installation token for the Box's repository, at
-/// what the launcher may do there. Without it the Launch stops: a Box never gets the launcher's
-/// token in its place.
-async fn github_token(
-    record: &BoxRecord,
+/// GitHub's answer about the Box's repository and its launcher, asked before the repository's
+/// `kitchen-setup.toml` is: a launcher who cannot read the repository learns nothing of its file.
+async fn own_repository(
+    launcher: &User,
     target: &LaunchTarget,
     token: &Token,
+    log: &mut JobLog,
+) -> Result<OwnRepository, Failure> {
+    match box_github::own_repository(launcher, token, &target.repository).await? {
+        Ok(own) => Ok(own),
+        Err(refused) => {
+            log.say(format!("!! {refused}")).await?;
+            stop(format!("{refused} Nothing was created or changed."))
+        }
+    }
+}
+
+/// The Box's GitHub token: the Kitchen's own installation token for the Box's repository, at
+/// what the launcher may do there, and for the sibling repositories its `kitchen-setup.toml`
+/// asks for where the launcher may use them. Without it the Launch stops: a Box never gets the
+/// launcher's token in its place.
+#[allow(clippy::too_many_arguments)]
+async fn github_token(
+    record: &BoxRecord,
+    launcher: &User,
+    own: OwnRepository,
+    target: &LaunchTarget,
+    token: &Token,
+    asked: &Siblings,
     secrets: &mut BoxSecrets,
     log: &mut JobLog,
 ) -> Result<ForBox, Failure> {
-    let Some(launcher) = User::find(record.user_id).await? else {
-        return stop("The Box's launcher is gone, so there is nothing to launch.");
-    };
-    let for_box = match box_github::for_launch(&launcher, token, &target.repository).await {
+    // Noted before a word about the siblings is in the log.
+    box_github::note_asked(record, asked).await?;
+    let for_box = match box_github::for_launch(own, token, &target.repository, asked).await {
         // The App's secrets are `Encrypted` too, and they are read before any value of the Box.
         Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
         answered => answered?,
@@ -331,7 +358,14 @@ async fn github_token(
                 }
             ))
             .await?;
-            for_box.hand_over(&launcher, secrets);
+            for line in for_box
+                .token
+                .siblings()
+                .launch_lines(for_box.access, target.repository.owner())
+            {
+                log.say(line).await?;
+            }
+            for_box.hand_over(launcher, secrets);
             Ok(for_box)
         }
         Err(refused) => {
