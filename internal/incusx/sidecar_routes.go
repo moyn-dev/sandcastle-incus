@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	incus "github.com/lxc/incus/v6/client"
@@ -34,6 +35,10 @@ const (
 	// The proxy polls the Route Table about every two seconds.
 	sidecarRouteServedAttempts = 6
 	sidecarRouteServedInterval = time.Second
+
+	// A failed apply step does not retry the nftables install, and with it
+	// apt-get update, before this long has passed.
+	sidecarNftInstallRetry = 15 * time.Minute
 )
 
 // TenantSidecars lists the sidecar of every tenant of the install with its
@@ -64,11 +69,14 @@ func (s ZoneMachineServer) TenantSidecars(ctx context.Context) (map[string]autha
 // push on a sidecar without the proxy unit installs nothing.
 func (s ZoneMachineServer) PushSidecarRoutes(ctx context.Context, sidecar authapp.TenantSidecar, routes authapp.SidecarRoutes) (string, error) {
 	pusher := sidecarRoutePusher{
-		host:     s.Server.UseProject(sidecar.InfraProject),
-		instance: naming.V2SidecarInstanceName,
-		binary:   runningBinary,
-		version:  runningBinaryVersion,
-		wait:     time.Sleep,
+		host:        s.Server.UseProject(sidecar.InfraProject),
+		instance:    naming.V2SidecarInstanceName,
+		binary:      runningBinary,
+		version:     runningBinaryVersion,
+		wait:        time.Sleep,
+		now:         time.Now,
+		nftInstalls: sidecarNftInstalls,
+		nftKey:      sidecar.InfraProject,
 	}
 	if err := pusher.push(ctx, sidecar, routes); err != nil {
 		return "", err
@@ -172,6 +180,44 @@ type sidecarRoutePusher struct {
 	binary   func() ([]byte, error)
 	version  string
 	wait     func(time.Duration)
+	now      func() time.Time
+	// nftInstalls holds back the nftables install of the sidecar nftKey.
+	nftInstalls *nftInstallBackoff
+	nftKey      string
+}
+
+// nftInstallBackoff remembers, per sidecar, until when the nftables install
+// is not retried after a failed apply step. It lives in memory: a restarted
+// Auth App tries once more.
+type nftInstallBackoff struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+var sidecarNftInstalls = &nftInstallBackoff{until: map[string]time.Time{}}
+
+func (b *nftInstallBackoff) held(key string, now time.Time) (time.Time, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	until, ok := b.until[key]
+	return until, ok && now.Before(until)
+}
+
+// failed starts a backoff unless one is running, so repeated failures
+// inside it do not push the retry further out.
+func (b *nftInstallBackoff) failed(key string, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if until, ok := b.until[key]; ok && now.Before(until) {
+		return
+	}
+	b.until[key] = now.Add(sidecarNftInstallRetry)
+}
+
+func (b *nftInstallBackoff) succeeded(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.until, key)
 }
 
 type sidecarRouteFile struct {
@@ -302,16 +348,28 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 		steps = append(steps, "systemctl enable --now "+sidecarroute.ServiceName)
 	}
 	// The URL port redirect comes last: a sidecar that cannot install
-	// nftables still serves :443, and the failure is reported every pass.
-	if changed[sidecarroute.NftRulesetPath] || !status.nftLoaded {
+	// nftables still serves :443 for the names it already has. The failure
+	// is reported every pass, and the Auth App moves no further name to it.
+	loadNft := changed[sidecarroute.NftRulesetPath] || !status.nftLoaded
+	if loadNft {
+		install := "command -v nft >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq nftables; }"
+		if until, held := p.nftInstalls.held(p.nftKey, p.now()); held {
+			install = fmt.Sprintf("command -v nft >/dev/null 2>&1 || { echo 'nftables is not installed; the install is retried after %s' >&2; exit 1; }", until.UTC().Format(time.RFC3339))
+		}
 		steps = append(steps,
 			"export DEBIAN_FRONTEND=noninteractive",
-			"command -v nft >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq nftables; }",
+			install,
 			"nft -f "+sidecarroute.NftRulesetPath)
 	}
 	if len(steps) > 0 {
 		if err := execSidecar(p.host, p.instance, "set -eu\n"+strings.Join(steps, "\n")); err != nil {
+			if loadNft {
+				p.nftInstalls.failed(p.nftKey, p.now())
+			}
 			return fmt.Errorf("apply sidecar routes: %w", err)
+		}
+		if loadNft {
+			p.nftInstalls.succeeded(p.nftKey)
 		}
 	}
 	if binaryPushed {

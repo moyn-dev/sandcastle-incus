@@ -210,6 +210,10 @@ func newPushHarness() *pushHarness {
 		binary:   func() ([]byte, error) { h.pushed++; return []byte("BINARY"), nil },
 		version:  "v9.9.9",
 		wait:     func(time.Duration) { h.waits++ },
+		now:      time.Now,
+
+		nftInstalls: &nftInstallBackoff{until: map[string]time.Time{}},
+		nftKey:      "sc2-acme",
 	}
 	return h
 }
@@ -613,5 +617,41 @@ func TestPushSidecarRoutes_FailedApplyLeavesTheVersionStampAlone(t *testing.T) {
 	}
 	if got := h.sidecar.config[meta.KeyBinaryVersion]; got != "v1.0.0" {
 		t.Fatalf("version stamp after a failed apply = %q, want the old v1.0.0", got)
+	}
+}
+
+// A sidecar whose nftables install keeps failing must not run apt-get
+// update on every pass: after a failed apply the install waits out a
+// backoff, during which the step fails without touching apt.
+func TestPushSidecarRoutes_FailedNftablesInstallBacksOff(t *testing.T) {
+	h := newPushHarness()
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	h.pusher.now = func() time.Time { return now }
+	h.sidecar.applyErr = errors.New("exit status 100")
+	routes := testRoutes(t, projectCert)
+	lastApply := func() string {
+		t.Helper()
+		h.sidecar.events = nil
+		if err := h.push(routes); err == nil {
+			t.Fatal("a failed apply did not fail the push")
+		}
+		for _, event := range h.sidecar.events {
+			if strings.HasPrefix(event, "exec set -eu") {
+				return event
+			}
+		}
+		t.Fatal("no apply step ran")
+		return ""
+	}
+	if apply := lastApply(); !strings.Contains(apply, "apt-get update") {
+		t.Fatalf("the first attempt does not install nftables:\n%s", apply)
+	}
+	now = now.Add(sidecarNftInstallRetry - time.Second)
+	if apply := lastApply(); strings.Contains(apply, "apt-get") || !strings.Contains(apply, "nft -f "+sidecarroute.NftRulesetPath) {
+		t.Fatalf("inside the backoff the apply step is:\n%s", apply)
+	}
+	now = now.Add(2 * time.Second)
+	if apply := lastApply(); !strings.Contains(apply, "apt-get update") {
+		t.Fatalf("after the backoff the install is not retried:\n%s", apply)
 	}
 }
