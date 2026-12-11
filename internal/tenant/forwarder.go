@@ -143,7 +143,8 @@ const LoginOwnerShellFunc = `login_owner() {
 // the default port only when it creates ports.d (so a port the user closed
 // stays closed), enables the unit only when it installs it for the first
 // time, and restarts a running forwarder only when its files changed. It
-// never starts a forwarder an operator stopped.
+// never starts a forwarder an operator stopped. Without the caddy user it
+// installs nothing and exits 0.
 //
 // The default port is the instance key user.sandcastle.v2.default-port read
 // over the guest API (/dev/incus/sock), else DefaultPortPath, else
@@ -182,6 +183,14 @@ default_port() {
   if valid_port "$port"; then printf '%s\n' "$port"; return 0; fi
   printf '%s\n' ` + strconv.Itoa(sidecarroute.DefaultPort) + `
 }
+
+# The unit runs as the caddy user, which the Caddy package creates. Without it
+# the forwarder cannot start: install nothing, so the next caddy-setup
+# --refresh, after Caddy is installed, finishes the job.
+if ! getent passwd caddy >/dev/null 2>&1; then
+  echo "forwarder-setup: no caddy user, so the forwarder cannot run; install Caddy (sandcastle-caddy-setup) and run forwarder-setup again. Nothing installed." >&2
+  exit 0
+fi
 
 ` + LoginOwnerShellFunc + `
 

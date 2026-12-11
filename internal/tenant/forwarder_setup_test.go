@@ -73,6 +73,8 @@ type forwarderSetupRoot struct {
 	root   string
 	script string
 	shell  []string
+	// out is the combined output of the last run.
+	out string
 }
 
 func newForwarderSetupRoot(t *testing.T, machineEnv string) *forwarderSetupRoot {
@@ -87,7 +89,12 @@ func newForwarderSetupRoot(t *testing.T, machineEnv string) *forwarderSetupRoot 
 	stub("systemctl", "exit 0\n")
 	stub("chown", "exit 0\n")
 	stub("uname", "echo testbox.default.acme\n")
-	stub("getent", `[ "$*" = "passwd 2000" ] && echo 'dev:x:2000:2000::/home/dev:/bin/zsh'`+"\n")
+	stub("getent", `case "$*" in
+  "passwd 2000") echo 'dev:x:2000:2000::/home/dev:/bin/zsh' ;;
+  "passwd caddy") [ ! -e "$SC_TEST_NO_CADDY" ] && echo 'caddy:x:999:999::/var/lib/caddy:/usr/sbin/nologin' ;;
+  *) exit 2 ;;
+esac
+`)
 	stub("curl", `cat "$SC_TEST_GUEST_PORT" 2>/dev/null || exit 22`+"\n")
 	r.write("etc/sandcastle/machine.env", machineEnv)
 	if err := os.MkdirAll(filepath.Join(root, "etc/systemd/system"), 0o755); err != nil {
@@ -152,8 +159,10 @@ func (r *forwarderSetupRoot) run() string {
 	logPath := filepath.Join(r.root, "calls.log")
 	os.Remove(logPath)
 	cmd := exec.Command(r.shell[0], append(append([]string{}, r.shell[1:]...), r.script)...)
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"), "SC_TEST_LOG="+logPath, "SC_TEST_GUEST_PORT="+filepath.Join(r.root, "guest-port"))
-	if out, err := cmd.CombinedOutput(); err != nil {
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"), "SC_TEST_LOG="+logPath, "SC_TEST_GUEST_PORT="+filepath.Join(r.root, "guest-port"), "SC_TEST_NO_CADDY="+filepath.Join(r.root, "no-caddy-user"))
+	out, err := cmd.CombinedOutput()
+	r.out = string(out)
+	if err != nil {
 		r.t.Fatalf("forwarder-setup failed: %v\n%s", err, out)
 	}
 	calls, _ := os.ReadFile(logPath)
@@ -212,6 +221,26 @@ func TestForwarderSetupFirstRun(t *testing.T) {
 	}
 	if got, want := r.systemCalls(log), "systemctl daemon-reload\nsystemctl enable --now "+ForwarderUnitName; got != want {
 		t.Fatalf("systemctl calls:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Without the caddy user, which the Caddy package creates, the unit cannot
+// start. forwarder-setup says so and succeeds without installing or enabling
+// anything, so the next caddy-setup --refresh can finish the job.
+func TestForwarderSetupWithoutCaddyUserDoesNothing(t *testing.T) {
+	r := newForwarderSetupRoot(t, "HOME=/nonexistent\n")
+	r.write("no-caddy-user", "")
+	log := r.run()
+	if got := r.systemCalls(log); got != "" {
+		t.Fatalf("systemctl calls without a caddy user:\n%s", got)
+	}
+	if !strings.Contains(r.out, "no caddy user") {
+		t.Fatalf("no message about the missing caddy user:\n%s", r.out)
+	}
+	for _, path := range []string{"etc/systemd/system/" + ForwarderUnitName, "etc/sandcastle/ports.d", "etc/sandcastle/forwarder"} {
+		if _, err := os.Stat(filepath.Join(r.root, path)); err == nil {
+			t.Errorf("%s installed without a caddy user", path)
+		}
 	}
 }
 
