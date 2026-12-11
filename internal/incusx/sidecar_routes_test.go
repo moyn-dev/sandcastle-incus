@@ -1,0 +1,528 @@
+package incusx
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	incus "github.com/lxc/incus/v6/client"
+	"github.com/lxc/incus/v6/shared/api"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
+)
+
+// fakeSidecar is a tenant sidecar as the push sees it: a file tree, the
+// proxy unit and the proxy itself, which serves the table it finds once it
+// runs. It understands the commands the push sends, nothing else.
+type fakeSidecar struct {
+	files map[string]string
+	modes map[string]int
+	// events lists every write and exec in order.
+	events []string
+
+	binaryHasRoute bool
+	unitEnabled    bool
+	unitActive     bool
+	nftLoaded      bool
+	legacy         []string
+	restarts       int
+	// proxyStuck keeps the served version where it is, as a proxy that
+	// crashes on start would.
+	proxyStuck bool
+	served     string
+	config     map[string]string
+}
+
+func newFakeSidecar() *fakeSidecar {
+	return &fakeSidecar{files: map[string]string{}, modes: map[string]int{}, binaryHasRoute: true, config: map[string]string{}}
+}
+
+func (f *fakeSidecar) GetInstance(string) (*api.Instance, string, error) {
+	return &api.Instance{InstancePut: api.InstancePut{Config: f.config}}, "etag", nil
+}
+
+func (f *fakeSidecar) UpdateInstance(_ string, put api.InstancePut, _ string) (incus.Operation, error) {
+	f.config = put.Config
+	return fakeOperation{}, nil
+}
+
+func (f *fakeSidecar) CreateInstanceFile(_ string, path string, args incus.InstanceFileArgs) error {
+	content, err := io.ReadAll(args.Content)
+	if err != nil {
+		return err
+	}
+	f.files[path] = string(content)
+	f.modes[path] = args.Mode
+	f.events = append(f.events, "write "+path)
+	return nil
+}
+
+var (
+	fakeMvRe = regexp.MustCompile(`^mv -f '([^']+)' '([^']+)'$`)
+	fakeRmRe = regexp.MustCompile(`'([^']+)'`)
+)
+
+func (f *fakeSidecar) ExecInstance(_ string, post api.InstanceExecPost, args *incus.InstanceExecArgs) (incus.Operation, error) {
+	script := post.Command[len(post.Command)-1]
+	stdout := ""
+	switch {
+	case strings.Contains(script, "sha256sum"):
+		f.events = append(f.events, "exec status")
+		stdout = f.status()
+	case strings.HasPrefix(script, "cat "+sidecarroute.ServedVersionPath):
+		f.events = append(f.events, "exec served")
+		stdout = f.served + "\n"
+	default:
+		f.events = append(f.events, "exec "+script)
+		f.run(script)
+	}
+	if args != nil {
+		if args.Stdout != nil {
+			_, _ = io.WriteString(args.Stdout, stdout)
+		}
+		if args.DataDone != nil {
+			close(args.DataDone)
+		}
+	}
+	return fakeOperation{}, nil
+}
+
+func (f *fakeSidecar) run(script string) {
+	for _, line := range strings.Split(script, "\n") {
+		switch {
+		case fakeMvRe.MatchString(line):
+			m := fakeMvRe.FindStringSubmatch(line)
+			f.files[m[2]], f.modes[m[2]] = f.files[m[1]], f.modes[m[1]]
+			delete(f.files, m[1])
+			delete(f.modes, m[1])
+			if m[2] == sidecarroute.ProxyBinaryPath {
+				f.binaryHasRoute = true
+			}
+		case strings.HasPrefix(line, "rm -rf "):
+			for _, m := range fakeRmRe.FindAllStringSubmatch(line, -1) {
+				for path := range f.files {
+					if strings.HasPrefix(path, m[1]+"/") {
+						delete(f.files, path)
+					}
+				}
+			}
+		case line == "systemctl enable "+sidecarroute.ServiceName:
+			f.unitEnabled = true
+		case line == "systemctl restart "+sidecarroute.ServiceName:
+			f.unitActive = true
+			f.restarts++
+		case line == "systemctl enable --now "+sidecarroute.ServiceName:
+			f.unitEnabled, f.unitActive = true, true
+		case line == "nft -f "+sidecarroute.NftRulesetPath:
+			f.nftLoaded = true
+		}
+	}
+	if !f.unitActive || f.proxyStuck {
+		return
+	}
+	if table, err := sidecarroute.Parse([]byte(f.files[sidecarroute.TablePath])); err == nil {
+		f.served = table.Version
+	}
+}
+
+func (f *fakeSidecar) status() string {
+	var lines []string
+	for path, content := range f.files {
+		if strings.HasSuffix(path, ".new") {
+			continue
+		}
+		lines = append(lines, "file "+sha256Hex(content)+" "+path)
+		if rest, ok := strings.CutPrefix(path, sidecarroute.CertDir+"/"); ok {
+			lines = append(lines, "certdir "+strings.SplitN(rest, "/", 2)[0])
+		}
+	}
+	for flag, set := range map[string]bool{"binary": f.binaryHasRoute, "unit-enabled": f.unitEnabled, "unit-active": f.unitActive, "nft-loaded": f.nftLoaded} {
+		if set {
+			lines = append(lines, flag)
+		}
+	}
+	if f.served != "" {
+		lines = append(lines, "served "+f.served)
+	}
+	for _, hostname := range f.legacy {
+		lines = append(lines, "legacy "+hostname)
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// applyOrder fails unless the apply script holds the steps in this order.
+func applyOrder(t *testing.T, f *fakeSidecar, steps ...string) {
+	t.Helper()
+	var apply string
+	for _, event := range f.events {
+		if strings.HasPrefix(event, "exec set -eu") {
+			apply = event
+		}
+	}
+	last := -1
+	for _, step := range steps {
+		idx := strings.Index(apply, step)
+		if idx <= last {
+			t.Fatalf("step %q is missing or out of order in:\n%s", step, apply)
+		}
+		last = idx
+	}
+}
+
+var testSidecar = authapp.TenantSidecar{Tenant: "acme", InfraProject: "sc2-acme", IPv4: "10.249.7.3"}
+
+func testRoutes(t *testing.T, certificates ...authapp.SidecarCertificate) authapp.SidecarRoutes {
+	t.Helper()
+	table := sidecarroute.Table{Routes: []sidecarroute.Route{{Name: "web.baum.hase.de", Machine: "web", Address: "10.249.7.9", Port: 3000, Derived: true}}}
+	if err := table.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	return authapp.SidecarRoutes{Table: table, Certificates: certificates}
+}
+
+type pushHarness struct {
+	sidecar *fakeSidecar
+	pusher  sidecarRoutePusher
+	waits   int
+	pushed  int
+}
+
+func newPushHarness() *pushHarness {
+	h := &pushHarness{sidecar: newFakeSidecar()}
+	h.pusher = sidecarRoutePusher{
+		host:     h.sidecar,
+		instance: "sidecar",
+		binary:   func() ([]byte, error) { h.pushed++; return []byte("BINARY"), nil },
+		version:  "v9.9.9",
+		wait:     func(time.Duration) { h.waits++ },
+	}
+	return h
+}
+
+func (h *pushHarness) push(routes authapp.SidecarRoutes) error {
+	return h.pusher.push(context.Background(), testSidecar, routes)
+}
+
+var (
+	projectCert = authapp.SidecarCertificate{Name: "baum.hase.de", CertPEM: "PROJECT CERT\n", KeyPEM: "PROJECT KEY\n"}
+	shopCert    = authapp.SidecarCertificate{Name: "shop.hase.de", CertPEM: "SHOP CERT\n", KeyPEM: "SHOP KEY\n"}
+)
+
+// A first install leaves the proxy's files in place with the contract's
+// content, moves certificates in before the table, enables the unit, and
+// loads the URL port redirect last.
+func TestPushSidecarRoutes_FirstInstall(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert, shopCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	s := h.sidecar
+	wantTable, _ := routes.Table.Marshal()
+	for path, want := range map[string]string{
+		sidecarRouteUnitPath:                            sidecarroute.ServiceUnit("10.249.7.3"),
+		sidecarroute.NftRulesetPath:                     sidecarroute.NftRuleset("10.249.7.3"),
+		sidecarroute.TablePath:                          string(wantTable),
+		sidecarroute.CertDir + "/baum.hase.de/cert.pem": "PROJECT CERT\n",
+		sidecarroute.CertDir + "/baum.hase.de/key.pem":  "PROJECT KEY\n",
+		sidecarroute.CertDir + "/shop.hase.de/cert.pem": "SHOP CERT\n",
+		sidecarroute.CertDir + "/shop.hase.de/key.pem":  "SHOP KEY\n",
+	} {
+		if s.files[path] != want {
+			t.Fatalf("%s = %q, want %q", path, s.files[path], want)
+		}
+	}
+	if mode := s.modes[sidecarroute.CertDir+"/baum.hase.de/key.pem"]; mode != 0o600 {
+		t.Fatalf("key mode = %o", mode)
+	}
+	for path := range s.files {
+		if strings.HasSuffix(path, ".new") {
+			t.Fatalf("%s was left behind", path)
+		}
+	}
+	applyOrder(t, s,
+		"mv -f '"+sidecarroute.CertDir+"/shop.hase.de/key.pem.new'",
+		"mv -f '"+sidecarroute.TablePath+".new' '"+sidecarroute.TablePath+"'",
+		"systemctl daemon-reload",
+		"systemctl enable "+sidecarroute.ServiceName,
+		"systemctl restart "+sidecarroute.ServiceName,
+		"apt-get install -y -qq nftables",
+		"nft -f "+sidecarroute.NftRulesetPath,
+	)
+	if !s.unitEnabled || !s.unitActive || !s.nftLoaded {
+		t.Fatalf("enabled %v active %v nft %v", s.unitEnabled, s.unitActive, s.nftLoaded)
+	}
+	if h.pushed != 0 {
+		t.Fatal("pushed a binary over one that has the route command")
+	}
+}
+
+// A settled sidecar costs the one status exec and no write.
+func TestPushSidecarRoutes_SecondPassWritesNothing(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert, shopCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	h.sidecar.events = nil
+	restarts := h.sidecar.restarts
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(h.sidecar.events, "; "); got != "exec status" {
+		t.Fatalf("second pass did: %s", got)
+	}
+	if h.sidecar.restarts != restarts {
+		t.Fatal("second pass restarted the proxy")
+	}
+}
+
+// A changed certificate is the only file rewritten, a certificate no longer
+// needed loses its directory, and neither restarts the proxy.
+func TestPushSidecarRoutes_CertificateChangeAndRemoval(t *testing.T) {
+	h := newPushHarness()
+	if err := h.push(testRoutes(t, projectCert, shopCert)); err != nil {
+		t.Fatal(err)
+	}
+	h.sidecar.events = nil
+	restarts := h.sidecar.restarts
+	renewed := projectCert
+	renewed.CertPEM, renewed.KeyPEM = "RENEWED CERT\n", "RENEWED KEY\n"
+	if err := h.push(testRoutes(t, renewed)); err != nil {
+		t.Fatal(err)
+	}
+	var writes []string
+	for _, event := range h.sidecar.events {
+		if path, ok := strings.CutPrefix(event, "write "); ok {
+			writes = append(writes, path)
+		}
+	}
+	want := sidecarroute.CertDir + "/baum.hase.de/cert.pem.new," + sidecarroute.CertDir + "/baum.hase.de/key.pem.new"
+	if got := strings.Join(writes, ","); got != want {
+		t.Fatalf("writes = %s, want %s", got, want)
+	}
+	if h.sidecar.files[sidecarroute.CertDir+"/baum.hase.de/key.pem"] != "RENEWED KEY\n" {
+		t.Fatal("the renewed key is not in place")
+	}
+	for path := range h.sidecar.files {
+		if strings.Contains(path, "shop.hase.de") {
+			t.Fatalf("%s survived its certificate", path)
+		}
+	}
+	if h.sidecar.restarts != restarts {
+		t.Fatal("a certificate change restarted the proxy")
+	}
+}
+
+// A proxy that does not come to serve the pushed table is an error; the
+// next pass reports it again without rewriting anything, and starts a unit
+// that is not running.
+func TestPushSidecarRoutes_ServedVersionMismatchIsRetried(t *testing.T) {
+	h := newPushHarness()
+	h.sidecar.proxyStuck = true
+	routes := testRoutes(t, projectCert)
+	err := h.push(routes)
+	if err == nil || !strings.Contains(err.Error(), `serves Route Table version "", not "`+routes.Table.Version+`"`) {
+		t.Fatalf("first push: %v", err)
+	}
+	if h.waits != sidecarRouteServedAttempts-1 {
+		t.Fatalf("waited %d times, want %d", h.waits, sidecarRouteServedAttempts-1)
+	}
+	h.sidecar.events, h.waits = nil, 0
+	if err := h.push(routes); err == nil {
+		t.Fatal("a proxy still serving nothing passed")
+	}
+	if got := strings.Join(h.sidecar.events, "; "); got != "exec status" || h.waits != 0 {
+		t.Fatalf("retry with nothing to write did: %s (waits %d)", got, h.waits)
+	}
+	// The unit died: the next pass starts it and the proxy catches up.
+	h.sidecar.unitActive, h.sidecar.proxyStuck = false, false
+	h.sidecar.events = nil
+	if err := h.push(routes); err != nil {
+		t.Fatalf("push after the proxy recovered: %v", err)
+	}
+	if got := strings.Join(h.sidecar.events, "; "); !strings.Contains(got, "systemctl enable --now "+sidecarroute.ServiceName) || strings.Contains(got, "write ") {
+		t.Fatalf("recovery did: %s", got)
+	}
+}
+
+// The legacy tailnet publication Caddy holds :443 on the sidecar: the
+// first install is refused before anything is written.
+func TestPushSidecarRoutes_RefusesLegacyTailnetPublication(t *testing.T) {
+	h := newPushHarness()
+	h.sidecar.legacy = []string{"app.hase.de"}
+	err := h.push(testRoutes(t, projectCert))
+	var legacy *authapp.LegacyTailnetPublicationError
+	if !errors.As(err, &legacy) || legacy.Tenant != "acme" || strings.Join(legacy.Hostnames, ",") != "app.hase.de" {
+		t.Fatalf("push error = %v", err)
+	}
+	if got := strings.Join(h.sidecar.events, "; "); got != "exec status" {
+		t.Fatalf("a refused install did: %s", got)
+	}
+	// An installed proxy is not torn down by a publication that appears later.
+	h.sidecar.legacy = nil
+	if err := h.push(testRoutes(t, projectCert)); err != nil {
+		t.Fatal(err)
+	}
+	h.sidecar.legacy = []string{"app.hase.de"}
+	if err := h.push(testRoutes(t, projectCert)); err != nil {
+		t.Fatalf("push to an installed proxy: %v", err)
+	}
+}
+
+// A sidecar whose binary predates `sidecar route` gets the Auth App's own
+// binary, a version stamp and a restart.
+func TestPushSidecarRoutes_ReplacesBinaryWithoutRouteCommand(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	h.sidecar.binaryHasRoute = false
+	restarts := h.sidecar.restarts
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	if h.sidecar.files[sidecarroute.ProxyBinaryPath] != "BINARY" || h.sidecar.modes[sidecarroute.ProxyBinaryPath] != 0o755 {
+		t.Fatalf("binary = %q mode %o", h.sidecar.files[sidecarroute.ProxyBinaryPath], h.sidecar.modes[sidecarroute.ProxyBinaryPath])
+	}
+	if h.sidecar.config[meta.KeyBinaryVersion] != "v9.9.9" {
+		t.Fatalf("version stamp = %q", h.sidecar.config[meta.KeyBinaryVersion])
+	}
+	if h.sidecar.restarts != restarts+1 {
+		t.Fatalf("restarts = %d, want %d", h.sidecar.restarts, restarts+1)
+	}
+}
+
+// The status script and its parser agree: run the script with sh over a
+// directory laid out like a sidecar, with systemctl and nft stubbed.
+func TestSidecarRouteStatusScriptAgainstFiles(t *testing.T) {
+	if _, err := exec.LookPath("sha256sum"); err != nil {
+		t.Skip("sha256sum not available")
+	}
+	root := t.TempDir()
+	write := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		full := root + path
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(path string) sidecarRouteStatus {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", sidecarRouteStatusScript(root))
+		cmd.Env = []string{"PATH=" + path}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("status script: %v\n%s", err, out)
+		}
+		return parseSidecarRouteStatus(string(out))
+	}
+	bin := t.TempDir()
+	for name, body := range map[string]string{"systemctl": "exit 1", "nft": "exit 1"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := bin + ":" + os.Getenv("PATH")
+
+	empty := run(path)
+	if len(empty.files) != 0 || len(empty.certDirs) != 0 || empty.binary || empty.unitEnabled || empty.unitActive || empty.nftLoaded || empty.served != "" || len(empty.legacy) != 0 {
+		t.Fatalf("status of an empty sidecar = %+v", empty)
+	}
+
+	write(sidecarRouteUnitPath, "UNIT", 0o644)
+	write(sidecarroute.NftRulesetPath, "NFT", 0o644)
+	write(sidecarroute.TablePath, "TABLE", 0o644)
+	write(sidecarroute.CertDir+"/baum.hase.de/cert.pem", "CERT", 0o644)
+	write(sidecarroute.CertDir+"/baum.hase.de/key.pem", "KEY", 0o600)
+	write(sidecarroute.CertDir+"/_.wild.hase.de/cert.pem", "WILD", 0o644)
+	write(sidecarroute.CertDir+"/baum.hase.de/cert.pem.new", "HALF", 0o644)
+	write(sidecarroute.ServedVersionPath, "abc123\n", 0o644)
+	write(sidecarLegacyPublishDir+"/app.hase.de.caddy", "site", 0o644)
+	write(sidecarroute.ProxyBinaryPath, "#!/bin/sh\necho '  route       Run the tenant HTTPS proxy'\n", 0o755)
+	for name := range map[string]bool{"systemctl": true, "nft": true} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := run(path)
+	wantFiles := map[string]string{
+		root + sidecarRouteUnitPath:                              sha256Hex("UNIT"),
+		root + sidecarroute.NftRulesetPath:                       sha256Hex("NFT"),
+		root + sidecarroute.TablePath:                            sha256Hex("TABLE"),
+		root + sidecarroute.CertDir + "/baum.hase.de/cert.pem":   sha256Hex("CERT"),
+		root + sidecarroute.CertDir + "/baum.hase.de/key.pem":    sha256Hex("KEY"),
+		root + sidecarroute.CertDir + "/_.wild.hase.de/cert.pem": sha256Hex("WILD"),
+	}
+	if len(full.files) != len(wantFiles) {
+		t.Fatalf("files = %v", full.files)
+	}
+	for file, sum := range wantFiles {
+		if full.files[file] != sum {
+			t.Fatalf("%s = %q, want %q", file, full.files[file], sum)
+		}
+	}
+	if !full.certDirs["baum.hase.de"] || !full.certDirs["_.wild.hase.de"] || len(full.certDirs) != 2 {
+		t.Fatalf("certdirs = %v", full.certDirs)
+	}
+	if !full.binary || !full.unitEnabled || !full.unitActive || !full.nftLoaded || full.served != "abc123" || strings.Join(full.legacy, ",") != "app.hase.de" {
+		t.Fatalf("status = %+v", full)
+	}
+
+	// A binary without the route command reads as missing.
+	write(sidecarroute.ProxyBinaryPath, "#!/bin/sh\necho '  tls-sign    Sign leaf certificates'\n", 0o755)
+	if run(path).binary {
+		t.Fatal("a binary without `sidecar route` passed")
+	}
+}
+
+func TestMachineCertificateRemoveScript(t *testing.T) {
+	server := &fakeCertPushServer{}
+	if err := removeMachineCertificates(server, "web", []string{"Baum.Hase.de.", "*.wild.hase.de"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "/bin/sh -c rm -rf '/etc/sandcastle/tls/baum.hase.de' '/etc/sandcastle/tls/*.wild.hase.de' && if [ -x /usr/local/sbin/sandcastle-caddy-setup ]; then /usr/local/sbin/sandcastle-caddy-setup --refresh; fi"
+	if len(server.execs) != 1 || server.execs[0] != want {
+		t.Fatalf("execs = %q\nwant    %q", server.execs, want)
+	}
+	// An empty name would name /etc/sandcastle/tls itself, the private leaf.
+	for _, bad := range []string{"", " ", ".", "..", "a/../..", "a b"} {
+		server.execs = nil
+		if err := removeMachineCertificates(server, "web", []string{bad}); err == nil || len(server.execs) != 0 {
+			t.Fatalf("%q: err %v, execs %q", bad, err, server.execs)
+		}
+	}
+	if err := removeMachineCertificates(server, "web", nil); err != nil || len(server.execs) != 0 {
+		t.Fatalf("nothing to remove: %v %q", err, server.execs)
+	}
+}
+
+func TestTenantSidecarsUsesTheDNSAddress(t *testing.T) {
+	store := tenant.MemoryStore{Projects: []tenant.IncusProject{
+		{Name: "sc2-acme", Config: map[string]string{meta.KeyKind: meta.KindInfra, meta.KeyTenant: "acme", meta.KeyVersion: "2", meta.KeyV2CIDR: "10.249.7.0/24"}},
+		{Name: "sc2-acme-default", Config: map[string]string{meta.KeyKind: meta.KindV2Project, meta.KeyTenant: "acme", meta.KeyVersion: "2"}},
+		{Name: "other-beta", Config: map[string]string{meta.KeyKind: meta.KindInfra, meta.KeyTenant: "beta", meta.KeyVersion: "2", meta.KeyV2CIDR: "10.249.8.0/24"}},
+	}}
+	sidecars, err := ZoneMachineServer{Server: nilInstanceServer{}, Store: store, Prefix: "sc2"}.TenantSidecars(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := authapp.TenantSidecar{Tenant: "acme", InfraProject: "sc2-acme", IPv4: "10.249.7.3"}
+	if len(sidecars) != 1 || sidecars["acme"] != want {
+		t.Fatalf("sidecars = %+v", sidecars)
+	}
+}
