@@ -1052,3 +1052,474 @@ async fn a_list_of_siblings_the_kitchen_cannot_read_asks_for_none(_app: Applicat
 
     Ok(())
 }
+
+const KNOWN: &[(u64, &str)] = &[
+    (REPOSITORY_ID, "moyn-dev/kitchen"),
+    (STUDIO_ID, "moyn-dev/studio"),
+    (DOCS_ID, "moyn-dev/docs"),
+];
+const STUDIO: &str = "api.github.com/repos/moyn-dev/studio";
+const STUDIO_PERMISSION: &str = "api.github.com/repos/moyn-dev/studio/collaborators/bob/permission";
+const DOCS: &str = "api.github.com/repos/moyn-dev/docs";
+const DOCS_PERMISSION: &str = "api.github.com/repos/moyn-dev/docs/collaborators/bob/permission";
+const GHOST: &str = "api.github.com/repos/moyn-dev/ghost";
+
+/// GitHub at a renewal of bob's Box: bob writes to `moyn-dev/kitchen` and `moyn-dev/studio`,
+/// reads `moyn-dev/docs`, and there is no `moyn-dev/ghost`. `instead` replaces single answers.
+fn github_with_siblings(instead: Vec<(&'static str, client::FakeHandler)>) -> client::HttpFake {
+    let usual: Vec<(&'static str, client::FakeHandler)> = vec![
+        (MINT_PATH, mints_among(KNOWN).into()),
+        (PERMISSION_PATH, may("write", "bob", BOB).into()),
+        (STUDIO, a_repository(STUDIO_ID, "moyn-dev/studio", "read").into()),
+        (STUDIO_PERMISSION, may("write", "bob", BOB).into()),
+        (DOCS, a_repository(DOCS_ID, "moyn-dev/docs", "read").into()),
+        (DOCS_PERMISSION, may("read", "bob", BOB).into()),
+        (GHOST, 404.into()),
+    ];
+    let replaced: Vec<&str> = instead.iter().map(|(path, _)| *path).collect();
+    let mut http = client::fake();
+    for (path, answer) in usual.into_iter().filter(|(path, _)| !replaced.contains(path)) {
+        http = http.with(path, answer);
+    }
+    for (path, answer) in instead {
+        http = http.with(path, answer);
+    }
+
+    http.prevent_stray_requests()
+}
+
+/// bob's Box for `moyn-dev/kitchen`, whose last Launch asked for these sibling repositories.
+async fn a_box_that_asked_for(names: &[&str]) -> laravel::Result<BoxRecord> {
+    installed(granted()).await?;
+    let record = launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+    box_github::note_asked(&record, &siblings(names)).await?;
+
+    Ok(record)
+}
+
+fn mints_sent(http: &client::HttpFake) -> Vec<serde_json::Value> {
+    http.sent().iter().filter_map(minted_ids).collect()
+}
+
+/// The token and the end of it that a renewal answered.
+fn renewed(answer: &TestResponse) -> (String, i64) {
+    let text = answer.text();
+    let (token, end) = text
+        .strip_prefix("access_token=")
+        .and_then(|rest| rest.split_once("\nexpires_at="))
+        .unwrap_or_else(|| panic!("a renewal answers two lines, not {text:?}"));
+
+    (token.to_owned(), end.trim_end().parse().expect("the end, in seconds"))
+}
+
+/// GitHub's end of every token the fakes mint: 2099-01-01.
+const GITHUBS_END: i64 = 4070908800;
+
+/// The additive rule: a Box that asked for no sibling renews with the requests it sent before.
+/// A sibling path that asks GitHub for a token of all repositories would show here.
+#[laravel::test(app = app_kitchen)]
+async fn a_box_without_siblings_renews_with_the_three_requests_it_sent_before(app: Application) -> laravel::Result<()> {
+    let http = github_where_bob_has("write");
+    installed(granted()).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (BOX_TOKEN.to_owned(), GITHUBS_END));
+    http.assert_sent_count(3);
+    assert_eq!(
+        mints_sent(&http),
+        [json!([REPOSITORY_ID]), json!([REPOSITORY_ID])],
+        "to ask with, and the Box's"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_renewal_reaches_the_siblings_the_launcher_may_use_now(app: Application) -> laravel::Result<()> {
+    let http = github_with_siblings(vec![]);
+    // The Box's own repository, named as a sibling, is in the token once.
+    a_box_that_asked_for(&["studio", "docs", "ghost", "kitchen"]).await?;
+    let own_again = "api.github.com/repos/moyn-dev/kitchen";
+    let http = http.with(own_again, a_repository(REPOSITORY_ID, "moyn-dev/kitchen", "read"));
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    // bob writes to the Box's repository, so the token writes: studio joins, docs, which bob
+    // only reads, does not. Being left out is no error, so the token lasts GitHub's hour.
+    assert_eq!(renewed(&answer), (SET_TOKEN.to_owned(), GITHUBS_END));
+    assert_eq!(
+        mints_sent(&http).last(),
+        Some(&json!([REPOSITORY_ID, STUDIO_ID])),
+        "the Box's token, by id"
+    );
+    http.assert_sent(|request| {
+        let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+        request.url().ends_with("/access_tokens")
+            && body["repository_ids"] == json!([REPOSITORY_ID, STUDIO_ID])
+            && body["permissions"] == box_write()
+    });
+    // The siblings are asked about with the App's token for metadata, and nothing else is.
+    http.assert_sent(|request| {
+        request.url().ends_with("/studio/collaborators/bob/permission")
+            && request.header("authorization") == Some(&format!("Bearer {ALL_TOKEN}"))
+    });
+    http.assert_sent(|request| {
+        let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+        request.url().ends_with("/access_tokens")
+            && body.get("repository_ids").is_none()
+            && body["permissions"] == json!({ "metadata": "read" })
+    });
+
+    Ok(())
+}
+
+/// A sibling must never cost a Box the token for its own repository, and an error is neither
+/// "the launcher may" nor "the launcher may not" for an hour.
+#[laravel::test(app = app_kitchen)]
+async fn a_sibling_github_fails_to_answer_about_is_left_out_and_asked_about_again_soon(
+    app: Application,
+) -> laravel::Result<()> {
+    a_box_that_asked_for(&["studio", "docs"]).await?;
+    app.freeze_time();
+    let soon = laravel::now().timestamp().as_second() + 15 * 60;
+
+    let failures: [(&str, client::FakeHandler); 5] = [
+        (STUDIO_PERMISSION, 502.into()),
+        (
+            STUDIO_PERMISSION,
+            client::response().status(403).header("retry-after", "60").into(),
+        ),
+        (STUDIO_PERMISSION, client::failed_connection()),
+        (STUDIO_PERMISSION, may("owner", "bob", BOB).into()),
+        (STUDIO, 500.into()),
+    ];
+    for (path, failure) in failures {
+        let http = github_with_siblings(vec![
+            (path, failure),
+            (DOCS_PERMISSION, may("admin", "bob", BOB).into()),
+        ]);
+
+        let answer = renew(&app).await;
+
+        answer.assert_ok();
+        assert_eq!(renewed(&answer), (SET_TOKEN.to_owned(), soon), "{path}");
+        assert_eq!(
+            mints_sent(&http).last(),
+            Some(&json!([REPOSITORY_ID, DOCS_ID])),
+            "{path}: without the sibling GitHub failed on, with the other"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_renewal_that_gets_no_token_to_ask_about_siblings_with_still_renews_the_boxs_own(
+    app: Application,
+) -> laravel::Result<()> {
+    a_box_that_asked_for(&["studio"]).await?;
+    app.freeze_time();
+    let soon = laravel::now().timestamp().as_second() + 15 * 60;
+    let http = github_with_siblings(vec![(
+        MINT_PATH,
+        (|request: &client::Request| {
+            if minted_ids(request).is_none() {
+                return client::response().status(500);
+            }
+            mints_among(KNOWN)(request)
+        })
+        .into(),
+    )]);
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (BOX_TOKEN.to_owned(), soon));
+    http.assert_not_sent(|request| request.url().contains("/repos/moyn-dev/studio"));
+
+    Ok(())
+}
+
+/// GitHub refuses a mint for several ids as a whole, as when a sibling vanished since it was
+/// asked about. The Box's own repository is then asked for alone.
+#[laravel::test(app = app_kitchen)]
+async fn a_renewal_github_gives_no_token_for_with_the_siblings_renews_the_boxs_own(
+    app: Application,
+) -> laravel::Result<()> {
+    const WITHOUT_STUDIO: &[(u64, &str)] = &[(REPOSITORY_ID, "moyn-dev/kitchen")];
+    a_box_that_asked_for(&["studio"]).await?;
+    app.freeze_time();
+    let soon = laravel::now().timestamp().as_second() + 15 * 60;
+    let http = github_with_siblings(vec![(MINT_PATH, mints_among(WITHOUT_STUDIO).into())]);
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (BOX_TOKEN.to_owned(), soon));
+    assert_eq!(
+        mints_sent(&http),
+        [
+            json!([REPOSITORY_ID]),
+            json!([REPOSITORY_ID, STUDIO_ID]),
+            json!([REPOSITORY_ID])
+        ]
+    );
+
+    Ok(())
+}
+
+/// GitHub's answer to the mint decides what a token is for. One for the Box's repository and
+/// its siblings that names a repository less, one more, or a sibling under a name the launcher
+/// was not asked about, is handed to nobody: the Box gets the token for its own repository.
+#[laravel::test(app = app_kitchen)]
+async fn a_token_for_siblings_that_github_minted_for_other_repositories_reaches_no_box(
+    app: Application,
+) -> laravel::Result<()> {
+    a_box_that_asked_for(&["studio"]).await?;
+    app.freeze_time();
+    let soon = laravel::now().timestamp().as_second() + 15 * 60;
+    let own = json!({ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen" });
+    let studio = json!({ "id": STUDIO_ID, "full_name": "moyn-dev/studio" });
+    let docs = json!({ "id": DOCS_ID, "full_name": "moyn-dev/docs" });
+
+    for named in [
+        json!([own]),
+        json!([own, studio, docs]),
+        json!([own, docs]),
+        json!([own, { "id": STUDIO_ID, "full_name": "moyn-dev/secret-plans" }]),
+    ] {
+        let wrong = named.clone();
+        let _http = github_with_siblings(vec![(
+            MINT_PATH,
+            (move |request: &client::Request| {
+                if minted_ids(request).is_some_and(|ids| ids.as_array().is_some_and(|ids| ids.len() > 1)) {
+                    let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+                    return client::response().status(201).json(json!({
+                        "token": SET_TOKEN,
+                        "expires_at": "2099-01-01T00:00:00Z",
+                        "permissions": body["permissions"],
+                        "repositories": wrong,
+                    }));
+                }
+                mints_among(KNOWN)(request)
+            })
+            .into(),
+        )]);
+
+        let answer = renew(&app).await;
+
+        answer.assert_ok().assert_dont_see(SET_TOKEN);
+        assert_eq!(renewed(&answer), (BOX_TOKEN.to_owned(), soon), "GitHub named {named}");
+    }
+
+    Ok(())
+}
+
+/// Siblings the launcher may still use must not keep a Box alive whose launcher lost its own
+/// repository, and nothing is asked about them before that refusal.
+#[laravel::test(app = app_kitchen)]
+async fn a_launcher_who_lost_the_boxs_own_repository_gets_no_token_whatever_the_siblings(
+    app: Application,
+) -> laravel::Result<()> {
+    a_box_that_asked_for(&["studio"]).await?;
+    let http = github_with_siblings(vec![(PERMISSION_PATH, may("none", "bob", BOB).into())]);
+
+    renew(&app)
+        .await
+        .assert_forbidden()
+        .assert_see("bob can no longer read moyn-dev/kitchen")
+        .assert_dont_see("ghs_");
+
+    assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID])], "the token to ask with");
+    http.assert_sent_count(2);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_sibling_name_that_leads_to_another_owner_is_left_out(app: Application) -> laravel::Result<()> {
+    a_box_that_asked_for(&["studio"]).await?;
+    // GitHub follows the name to where the repository went.
+    let http = github_with_siblings(vec![(
+        STUDIO,
+        a_repository(STUDIO_ID, "elsewhere/studio", "read").into(),
+    )]);
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (BOX_TOKEN.to_owned(), GITHUBS_END));
+    http.assert_not_sent(|request| request.url().contains("/collaborators/") && request.url().contains("studio"));
+
+    Ok(())
+}
+
+/// A login is reused: the answer about a sibling must be about the launcher's account.
+#[laravel::test(app = app_kitchen)]
+async fn a_sibling_answer_about_another_account_is_no_access(app: Application) -> laravel::Result<()> {
+    a_box_that_asked_for(&["studio"]).await?;
+    let _http = github_with_siblings(vec![(STUDIO_PERMISSION, may("admin", "bob", 2002).into())]);
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (BOX_TOKEN.to_owned(), GITHUBS_END));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_launcher_who_renamed_their_account_is_asked_about_on_siblings_by_their_new_login(
+    app: Application,
+) -> laravel::Result<()> {
+    a_box_that_asked_for(&["studio", "docs"]).await?;
+    let http = github_with_siblings(vec![
+        // The login bob is another account's now, with access of its own.
+        (PERMISSION_PATH, may("none", "bob", 2002).into()),
+        (STUDIO_PERMISSION, may("admin", "bob", 2002).into()),
+    ])
+    .with("api.github.com/user/1001", json!({ "login": "robert", "id": BOB }))
+    .with(
+        "api.github.com/repos/moyn-dev/kitchen/collaborators/robert/permission",
+        may("write", "robert", BOB),
+    )
+    .with(
+        "api.github.com/repos/moyn-dev/studio/collaborators/robert/permission",
+        may("write", "robert", BOB),
+    )
+    .with(
+        "api.github.com/repos/moyn-dev/docs/collaborators/robert/permission",
+        may("write", "robert", BOB),
+    );
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (SET_TOKEN.to_owned(), GITHUBS_END));
+    assert_eq!(
+        mints_sent(&http).last(),
+        Some(&json!([REPOSITORY_ID, STUDIO_ID, DOCS_ID]))
+    );
+    let lookups = http
+        .sent()
+        .iter()
+        .filter(|request| request.url().ends_with("/user/1001"))
+        .count();
+    assert_eq!(lookups, 1, "the login of today is found once, not once per sibling");
+    http.assert_not_sent(|request| request.url().ends_with("/studio/collaborators/bob/permission"));
+
+    Ok(())
+}
+
+/// The most a file may ask for: two questions per name, and one token to ask with.
+#[laravel::test(app = app_kitchen)]
+async fn a_renewal_with_sixteen_siblings_asks_github_thirty_six_times(app: Application) -> laravel::Result<()> {
+    let names: Vec<String> = (0..16).map(|n| format!("r{n}")).collect();
+    a_box_that_asked_for(&names.iter().map(String::as_str).collect::<Vec<_>>()).await?;
+    let mut http = client::fake()
+        .with(MINT_PATH, |request: &client::Request| {
+            let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            let named: Vec<serde_json::Value> = body["repository_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|id| match id.as_u64() {
+                    Some(REPOSITORY_ID) => json!({ "id": id, "full_name": "moyn-dev/kitchen" }),
+                    Some(id) => json!({ "id": id, "full_name": format!("moyn-dev/r{}", id - 6000) }),
+                    None => json!(null),
+                })
+                .collect();
+            client::response().status(201).json(json!({
+                "token": if named.len() == 17 { SET_TOKEN } else { BOX_TOKEN },
+                "expires_at": "2099-01-01T00:00:00Z",
+                "permissions": body["permissions"],
+                "repository_selection": "all",
+                "repositories": if named.is_empty() { json!(null) } else { json!(named) },
+            }))
+        })
+        .with(PERMISSION_PATH, may("write", "bob", BOB));
+    for n in 0..16_u64 {
+        http = http
+            .with(
+                format!("api.github.com/repos/moyn-dev/r{n}").as_str(),
+                a_repository(6000 + n, &format!("moyn-dev/r{n}"), "read"),
+            )
+            .with(
+                format!("api.github.com/repos/moyn-dev/r{n}/collaborators/bob/permission").as_str(),
+                may("write", "bob", BOB),
+            );
+    }
+    let http = http.prevent_stray_requests();
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (SET_TOKEN.to_owned(), GITHUBS_END));
+    http.assert_sent_count(36);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_box_whose_list_of_siblings_cannot_be_read_renews_for_its_own_repository(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_where_bob_has("write");
+    let record = a_box_that_asked_for(&["studio"]).await?;
+    db::query!("UPDATE boxes SET github_siblings = 'not json' WHERE id = {record.id}")
+        .update()
+        .await?;
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (BOX_TOKEN.to_owned(), GITHUBS_END));
+    http.assert_sent_count(3);
+
+    Ok(())
+}
+
+/// The record keeps what was asked and no answer, so access the launcher gains after the Launch
+/// arrives at the next renewal, and access they lose leaves with it.
+#[laravel::test(app = simulated_app)]
+async fn simulated_github_is_asked_at_every_renewal_which_siblings_the_launcher_may_use(
+    app: Application,
+) -> laravel::Result<()> {
+    let own = "moyn-dev/kitchen".parse()?;
+    let record = simulated_box(SECRET).await?;
+    box_github::note_asked(&record, &siblings(&["studio", "docs", "ghost"])).await?;
+    github::set_simulated_access("bob", &"moyn-dev/studio".parse()?, RepositoryAccess::Admin).await?;
+    github::set_simulated_access("bob", &"moyn-dev/docs".parse()?, RepositoryAccess::Read).await?;
+    app.freeze_time();
+    let now = laravel::now().timestamp().as_second();
+
+    let answer = renew(&app).await;
+    assert_eq!(renewed(&answer).1, now + 3600);
+    assert_eq!(github::simulated_reach(&own).await?, Some(vec!["studio".to_owned()]));
+
+    github::set_simulated_access("bob", &"moyn-dev/ghost".parse()?, RepositoryAccess::Write).await?;
+    github::set_simulated_access("bob", &"moyn-dev/studio".parse()?, RepositoryAccess::None).await?;
+    renew(&app).await.assert_ok();
+    assert_eq!(github::simulated_reach(&own).await?, Some(vec!["ghost".to_owned()]));
+
+    // bob only reads the Box's repository now: the token reads, and reaches what bob can read.
+    github::set_simulated_access("bob", &own, RepositoryAccess::Read).await?;
+    renew(&app).await.assert_ok();
+    assert_eq!(
+        github::simulated_reach(&own).await?,
+        Some(vec!["docs".to_owned(), "ghost".to_owned()])
+    );
+
+    // GitHub fails about one sibling: it is left out, and the Box asks again soon.
+    github::set_simulated_trouble(&"moyn-dev/docs".parse()?, true).await?;
+    let answer = renew(&app).await;
+    answer.assert_ok();
+    assert_eq!(renewed(&answer).1, now + 15 * 60);
+    assert_eq!(github::simulated_reach(&own).await?, Some(vec!["ghost".to_owned()]));
+
+    Ok(())
+}
