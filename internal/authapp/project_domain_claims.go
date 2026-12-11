@@ -35,6 +35,8 @@ type ProjectDomainClaim struct {
 	Zone      string `json:"zone"`
 	UserKey   string `json:"userKey,omitempty"`
 	CreatedAt string `json:"createdAt,omitempty"`
+	// Routing is how the Project's public names reach its Machines.
+	Routing ProjectRouting `json:"routing,omitempty"`
 }
 
 // Ref converts a claim to the registry's lighter reference type.
@@ -195,6 +197,7 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		Zone:      zone,
 		UserKey:   strings.TrimSpace(req.UserKey),
 		CreatedAt: timeNow().UTC().Format(time.RFC3339),
+		Routing:   RoutingMachine,
 	}
 	// The scan + insert run under SQLite's write lock (withReservationLock,
 	// shared with Machine Public Hostname claims) so two concurrent claimers
@@ -225,11 +228,13 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 			if _, err := conn.ExecContext(ctx, `DELETE FROM project_domain_claims WHERE tenant = ? AND project = ?`, tenantName, project); err != nil {
 				return fmt.Errorf("replace project domain claim: %w", err)
 			}
+			// Replacing the domain keeps the Project's routing.
+			claim.Routing = previous.Routing
 		}
 		if _, err := conn.ExecContext(ctx, `
-INSERT INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
-`, claim.Domain, claim.Tenant, claim.Project, claim.Zone, claim.UserKey, claim.CreatedAt); err != nil {
+INSERT INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at, routing)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+`, claim.Domain, claim.Tenant, claim.Project, claim.Zone, claim.UserKey, claim.CreatedAt, string(claim.Routing)); err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY KEY") {
 				// The scan ran under the write lock, so this can only be a claim
 				// that slipped in between two connections — report it flat.
@@ -332,7 +337,7 @@ type sqlQuerier interface {
 
 func listProjectDomainClaims(ctx context.Context, q sqlQuerier) ([]ProjectDomainClaim, error) {
 	rows, err := q.QueryContext(ctx, `
-SELECT domain, tenant, project, zone, user_key, created_at
+SELECT domain, tenant, project, zone, user_key, created_at, routing
 FROM project_domain_claims ORDER BY domain`)
 	if err != nil {
 		return nil, fmt.Errorf("list project domain claims: %w", err)
@@ -341,9 +346,11 @@ FROM project_domain_claims ORDER BY domain`)
 	var claims []ProjectDomainClaim
 	for rows.Next() {
 		var c ProjectDomainClaim
-		if err := rows.Scan(&c.Domain, &c.Tenant, &c.Project, &c.Zone, &c.UserKey, &c.CreatedAt); err != nil {
+		var routing string
+		if err := rows.Scan(&c.Domain, &c.Tenant, &c.Project, &c.Zone, &c.UserKey, &c.CreatedAt, &routing); err != nil {
 			return nil, fmt.Errorf("scan project domain claim: %w", err)
 		}
+		c.Routing = projectRoutingFromColumn(routing)
 		claims = append(claims, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -394,10 +401,12 @@ func ListProjectDomainClaims(ctx context.Context, db *sql.DB) ([]ProjectDomainCl
 // GetProjectDomainClaim returns the claim held by tenant/project, if any.
 func GetProjectDomainClaim(ctx context.Context, db *sql.DB, tenantName, project string) (ProjectDomainClaim, bool, error) {
 	var c ProjectDomainClaim
+	var routing string
 	err := db.QueryRowContext(ctx, `
-SELECT domain, tenant, project, zone, user_key, created_at
+SELECT domain, tenant, project, zone, user_key, created_at, routing
 FROM project_domain_claims WHERE tenant = ? AND project = ?
-`, strings.TrimSpace(tenantName), strings.TrimSpace(project)).Scan(&c.Domain, &c.Tenant, &c.Project, &c.Zone, &c.UserKey, &c.CreatedAt)
+`, strings.TrimSpace(tenantName), strings.TrimSpace(project)).Scan(&c.Domain, &c.Tenant, &c.Project, &c.Zone, &c.UserKey, &c.CreatedAt, &routing)
+	c.Routing = projectRoutingFromColumn(routing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ProjectDomainClaim{}, false, nil
 	}
@@ -425,9 +434,9 @@ func ReleaseProjectDomainClaim(ctx context.Context, db *sql.DB, tenantName, proj
 // in between is reported, not retried.
 func restoreProjectDomainClaim(ctx context.Context, db *sql.DB, claim ProjectDomainClaim) error {
 	_, err := db.ExecContext(ctx, `
-INSERT OR IGNORE INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
-`, claim.Domain, claim.Tenant, claim.Project, claim.Zone, claim.UserKey, claim.CreatedAt)
+INSERT OR IGNORE INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at, routing)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+`, claim.Domain, claim.Tenant, claim.Project, claim.Zone, claim.UserKey, claim.CreatedAt, string(projectRoutingFromColumn(string(claim.Routing))))
 	if err != nil {
 		return fmt.Errorf("restore project domain claim: %w", err)
 	}

@@ -153,7 +153,7 @@ func TestLogsWebPageScopesByViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliceReq := httptest.NewRequest(http.MethodGet, "/logs", nil)
-	aliceReq.AddCookie(&http.Cookie{Name: "sandcastle_session", Value: aliceSession})
+	aliceReq.AddCookie(&http.Cookie{Name: sessionCookie.plainName, Value: aliceSession})
 	aliceResp := httptest.NewRecorder()
 	handler.ServeHTTP(aliceResp, aliceReq)
 	if aliceResp.Code != http.StatusOK {

@@ -204,6 +204,8 @@ type authProjectClient interface {
 	GetProjectDomain(context.Context, string) (authapp.ProjectDomainResult, error)
 	SetProjectDomain(ctx context.Context, project, domain string, dryRun bool) (authapp.ProjectDomainResult, error)
 	UnsetProjectDomain(ctx context.Context, project string, dryRun bool) (authapp.ProjectDomainResult, error)
+	GetProjectRouting(ctx context.Context, project string) (authapp.ProjectRoutingResult, error)
+	SetProjectRouting(ctx context.Context, project string, routing authapp.ProjectRouting) (authapp.ProjectRoutingResult, error)
 	DeleteProject(ctx context.Context, project string, dryRun bool) (authapp.ProjectDomainResult, error)
 	SetProjectImage(ctx context.Context, project, image string) (authapp.ProjectImageResult, error)
 	RerenderProjectProfiles(ctx context.Context, project string) (authapp.ProjectProfileResult, error)

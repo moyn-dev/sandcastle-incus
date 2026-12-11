@@ -119,7 +119,7 @@ func TestGitHubOAuthCallbackCreatesSessionForAllowlistedUser(t *testing.T) {
 	if response.Header().Get("Location") != "/" {
 		t.Fatalf("callback location = %q", response.Header().Get("Location"))
 	}
-	if len(response.Result().Cookies()) != 1 || response.Result().Cookies()[0].Name != "sandcastle_session" {
+	if len(response.Result().Cookies()) != 1 || response.Result().Cookies()[0].Name != sessionCookie.plainName {
 		t.Fatalf("cookies = %#v", response.Result().Cookies())
 	}
 	onboardingRequest := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -256,7 +256,7 @@ func TestOnboardingPageShowsRemovedAllowlistStatusWithoutLoginCommand(t *testing
 	}
 	handler := NewHandler(db, HandlerOptions{AuthHostname: "auth.example.com"})
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
-	request.AddCookie(&http.Cookie{Name: "sandcastle_session", Value: sessionID})
+	request.AddCookie(&http.Cookie{Name: sessionCookie.plainName, Value: sessionID})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -342,7 +342,7 @@ func TestAllowlistRejectsNonAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodGet, "/admin/allowlist", nil)
-	request.AddCookie(&http.Cookie{Name: "sandcastle_session", Value: sessionID})
+	request.AddCookie(&http.Cookie{Name: sessionCookie.plainName, Value: sessionID})
 	response := httptest.NewRecorder()
 
 	NewHandler(db, HandlerOptions{}).ServeHTTP(response, request)
@@ -419,7 +419,7 @@ func TestTenantAccessAdminRequiresSandcastleAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodGet, "/admin/access", nil)
-	request.AddCookie(&http.Cookie{Name: "sandcastle_session", Value: sessionID})
+	request.AddCookie(&http.Cookie{Name: sessionCookie.plainName, Value: sessionID})
 	response := httptest.NewRecorder()
 
 	NewHandler(db, HandlerOptions{}).ServeHTTP(response, request)
@@ -901,7 +901,7 @@ func adminSessionCookieForTest(t *testing.T, db *sql.DB) *http.Cookie {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &http.Cookie{Name: "sandcastle_session", Value: sessionID}
+	return &http.Cookie{Name: sessionCookie.plainName, Value: sessionID}
 }
 
 type fakeRestrictedRevoker struct {

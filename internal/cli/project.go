@@ -26,6 +26,7 @@ func newProjectCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.AddCommand(newProjectStatusCommand(config, opts))
 	command.AddCommand(newProjectSetDomainCommand(config, opts))
 	command.AddCommand(newProjectUnsetDomainCommand(config, opts))
+	command.AddCommand(newProjectRoutingCommand(config, opts))
 	command.AddCommand(newProjectSetCloudIdentityCommand(config, opts))
 	command.AddCommand(newProjectUnsetCloudIdentityCommand(config, opts))
 	command.AddCommand(newProjectSetDockerAutostartCommand(config, opts))
@@ -390,6 +391,83 @@ Private Hostname stay.`,
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "check the release (machines) without changing anything")
 	return command
+}
+
+func newProjectRoutingCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "routing [project] [machine|sidecar|sidecar-only]",
+		Short: "Show or set how a project's public names reach its machines",
+		Long: `Show or set a project's routing (ADR-0037). machine points DNS at each machine,
+which serves its own certificates. sidecar points DNS at the tenant sidecar,
+which ends TLS and routes by name and port; machines keep their certificates,
+so switching back is immediate. sidecar-only is sidecar without certificates on
+the machines. Setting a routing needs a Project Domain. Without a mode the
+command prints the current one. A single argument that names a mode sets it on
+the current project.`,
+		Args: cobra.MaximumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var project, mode string
+			switch {
+			case len(args) == 2:
+				project, mode = args[0], args[1]
+			case len(args) == 1:
+				if _, err := authapp.ParseProjectRouting(args[0]); err == nil {
+					mode = args[0]
+				} else {
+					project = args[0]
+				}
+			}
+			if strings.TrimSpace(project) == "" {
+				project = strings.TrimSpace(config.adminConfig.Project)
+				if project == "" {
+					summary, err := currentTenantSummary(cmd.Context(), config)
+					if err != nil {
+						return err
+					}
+					project = summary.DefaultProject
+				}
+			}
+			project = strings.TrimSpace(project)
+			if err := naming.ValidateProjectName(project); err != nil {
+				return err
+			}
+			var routing authapp.ProjectRouting
+			if mode != "" {
+				parsed, err := authapp.ParseProjectRouting(mode)
+				if err != nil {
+					return err
+				}
+				routing = parsed
+			}
+			if !projectAuthAppAvailable(config, "") {
+				return fmt.Errorf("project routing is not available on this install (log in to an Auth App with sc login)")
+			}
+			client := projectAuthClient(config)
+			var result authapp.ProjectRoutingResult
+			var err error
+			if routing == "" {
+				result, err = client.GetProjectRouting(cmd.Context(), project)
+			} else {
+				result, err = client.SetProjectRouting(cmd.Context(), project, routing)
+			}
+			if err != nil {
+				return err
+			}
+			return writeOutput(config.stdout, opts.output, formatProjectRoutingResult(routing != "", result), result)
+		},
+	}
+}
+
+func formatProjectRoutingResult(set bool, result authapp.ProjectRoutingResult) string {
+	switch {
+	case set && result.Changed:
+		return fmt.Sprintf("project %s routing changed from %s to %s", result.Project, result.Previous, result.Routing)
+	case set:
+		return fmt.Sprintf("project %s already routes %s", result.Project, result.Routing)
+	case result.Domain == "":
+		return fmt.Sprintf("project %s routing: %s (no project domain)", result.Project, result.Routing)
+	}
+	return fmt.Sprintf("project %s routing: %s (project domain %s)", result.Project, result.Routing, result.Domain)
 }
 
 // formatProjectDomainResult renders the domain verbs' outcome. The

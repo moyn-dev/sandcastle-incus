@@ -427,7 +427,10 @@ func syncMachineSSHConfig(ctx context.Context, config commandConfig, summary ten
 	if loginUser == "" {
 		loginUser = defaultLocalUnixUsername()
 	}
-	names := v2MachineNames(summary, project, machine, found.PublicHostnames)
+	// Public names resolve to the tenant sidecar once a Project routes
+	// through it (ADR-0038 decision 3), so the block lists only names that
+	// reach the Machine itself.
+	names := v2MachineNames(summary, project, machine, nil)
 	tag := sshConfigBlockTag(config.adminConfig.Remote, project, machine)
 	block := renderSSHConfigBlock(tag, names, found.PrivateIP, loginUser, tildePath(strings.TrimSuffix(key.PublicKeyPath, ".pub")))
 	status, err := syncLocalSSHConfig(defaultSSHConfigPath(), tag, block, checkOnly)

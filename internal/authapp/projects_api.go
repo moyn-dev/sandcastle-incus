@@ -21,6 +21,8 @@ import (
 //	GET    /api/projects/{name}/domain      → {tenant, project, domain, zone}
 //	PUT    /api/projects/{name}/domain      {domain, dryRun?}
 //	DELETE /api/projects/{name}/domain      ?dryRun=1
+//	GET    /api/projects/{name}/routing     → {tenant, project, domain, routing}
+//	PUT    /api/projects/{name}/routing     {routing}
 //	DELETE /api/projects/{name}             ?dryRun=1
 //
 // The order inside every mutation is DB first, Incus second: the claim row is
@@ -242,6 +244,10 @@ func (h handler) projectAPI(w http.ResponseWriter, r *http.Request) {
 		h.projectDomainSet(w, r, user, project)
 	case action == "domain" && r.Method == http.MethodDelete:
 		h.projectDomainUnset(w, r, user, project, dryRun)
+	case action == "routing" && r.Method == http.MethodGet:
+		h.projectRoutingGet(w, r, user, project)
+	case action == "routing" && r.Method == http.MethodPut:
+		h.projectRoutingSet(w, r, user, project)
 	case action == "image" && (r.Method == http.MethodPut || r.Method == http.MethodDelete):
 		h.projectImageSet(w, r, user, project)
 	case action == "profile" && r.Method == http.MethodPost:

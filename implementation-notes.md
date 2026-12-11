@@ -9691,3 +9691,57 @@ ADR-0035 has the decisions of record. These are the ones that were not in the br
 **The SSH key is found without being created.** `prepareLoginSSHKey` generates `~/.ssh/sandcastle_ed25519` when no key exists. `findLoginSSHKey` is the same search without that step, and `prepareLoginSSHKey` now calls it. When no key exists, `sc host` prints the path the next login creates.
 
 **`sc port` resolves through the same lookup as `sc host`.** The cache tells it whether the Machine is running, so a stopped Machine is refused before any exec, with the `sc start` command. Each verb is one `incus exec` of a short `sh -ceu` script with the ports as arguments, and each prints the open list it leaves. The open script makes the file owned like the directory (`chown --reference`), so the login user can close it with `sc-port`. Who owns the directory is the forwarder unit's job; `sc port open` creates it as root when it is missing.
+## 2026-12-11: Claim-level changes for ADR-0036, ADR-0037 and ADR-0038 (impl/claims)
+
+**The Auth App cookies keep their old names on plain HTTP.** ADR-0036 gives
+`sandcastle_session` and `sc_login_next` the `__Host-` prefix. The prefix
+requires `Secure`, and a browser drops a `Secure` cookie over plain HTTP
+(except on localhost). The Auth App is served to browsers over plain HTTP in
+one setup: `--ingress none` with an edge without TLS, as in the e2e protocol
+(`sc login http://<auth-host>`). The Auth App listens on plain HTTP in every
+mode, so it decides per request. The acme and cloudflare fronts only serve
+browsers over HTTPS, so those modes always use the prefix; the cloudflare
+front's Caddy sees the tunnel's plain HTTP and sets `X-Forwarded-Proto: http`,
+so the header can't decide there. In `--ingress none` the Auth App trusts the
+edge's `X-Forwarded-Proto: https`; without it, the cookies keep the old names
+and no `Secure`. Over HTTPS the old names are never read, so a cookie a Machine
+plants under the old name is ignored. Alternative: a flag naming the browser
+scheme. Rejected because an operator would have to set it, and a wrong value
+breaks login.
+
+**An alias's first label may not read as a port name; every label stays
+within 63 characters.** `ClaimMachineHostname` refuses a name whose first
+label (after a leading `*.`) matches `^[0-9]+-`, because under sidecar routing
+`<port>-<machine>.<domain>` is a port name (ADR-0037). It applies to every
+explicit name, not only `--alias`, since an explicit name inside the Project
+Domain reads the same to the sidecar. Labels deeper than the first are not
+checked: a port name is always the first label. The 63-character check covers
+every label, since no label over 63 is a valid DNS name; nothing refused them
+before. `sc create --alias` runs the same check before it claims anything.
+
+**A re-claim of a held name sets its port.** `sc hostname add m x --port N` on
+a name `m` already holds stores N and reports "already held", and a re-claim
+without `--port` returns the name to the Machine's default port. The command
+then states the desired port and converges to it. Alternative: refuse a port
+change on a held name and require remove and add. Rejected because removing
+the name releases its records and certificate. The port lives in a nullable
+column; NULL is the Machine's default port, so rows from before the column
+need no backfill.
+
+**`sc create --port` stamps only what was asked.** Without `--port` the
+instance gets no `user.sandcastle.v2.default-port` key, and readers apply
+`sidecarroute.DefaultPort` through `meta.Machine.EffectiveDefaultPort`. A
+changed install default then reaches every Machine that never chose a port.
+`sc connect`'s create-on-connect path sets no port.
+
+**Project routing rides the Project Domain claim.** The `routing` column
+(`machine`, `sidecar`, `sidecar-only`; default `machine`) is on
+`project_domain_claims`, as coordinator decision 6 says, so a Project without
+a claim has no routing to set and the API answers 409. Replacing the domain
+with `set-domain` keeps the routing; `unset-domain` drops the claim and with
+it the routing, so a later claim starts at `machine` again. `GET` on a
+Project without a claim reports `machine` with no domain. The
+`ProjectRoutingChanged` hook runs only when the value changed, so repeating a
+flip does no work. `sc project routing <arg>` with one argument reads it as a
+mode when it names one, else as a project; a project named like a mode is
+read with `sc project routing` from inside it.

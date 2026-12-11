@@ -39,11 +39,13 @@ CREATE INDEX IF NOT EXISTS machine_hostnames_machine ON machine_hostnames(tenant
 `
 
 // migrateMachineHostnames creates the machine_hostnames table (ADR-0028).
+// The port column is the alias's port under sidecar routing (ADR-0037); NULL
+// means the Machine's default port.
 func migrateMachineHostnames(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, machineHostnamesSchema); err != nil {
 		return fmt.Errorf("migrate machine_hostnames: %w", err)
 	}
-	return nil
+	return ensureColumn(ctx, db, "machine_hostnames", "port", "INTEGER")
 }
 
 // MachineHostname is one row of machine_hostnames.
@@ -55,6 +57,9 @@ type MachineHostname struct {
 	Zone      string `json:"zone"`
 	UserKey   string `json:"userKey,omitempty"`
 	CreatedAt string `json:"createdAt,omitempty"`
+	// Port is where the sidecar routes the name (ADR-0037); 0 means the
+	// Machine's default port.
+	Port int `json:"port,omitempty"`
 }
 
 // MachineRef is "project:machine", the CLI's own reference form.
@@ -103,11 +108,13 @@ func (e *HostnameClaimError) Error() string {
 // claimable as given. Handlers map it to 400.
 type MachineHostnameError struct {
 	Hostname string
-	// Kind is one of: "no-zone", "apex", "too-long".
+	// Kind is one of: "no-zone", "apex", "too-long", "label-too-long",
+	// "port-name", "port".
 	Kind      string
 	Zone      string
 	Zones     []string
 	AdminView bool
+	Port      int
 }
 
 func (e *MachineHostnameError) Error() string {
@@ -125,6 +132,12 @@ func (e *MachineHostnameError) Error() string {
 		return fmt.Sprintf("machine hostname %q is a zone apex; use at least one label below %s", e.Hostname, e.Zone)
 	case "too-long":
 		return fmt.Sprintf("machine hostname %q is too long: \"*.<hostname>\" must fit in 253 characters", e.Hostname)
+	case "label-too-long":
+		return fmt.Sprintf("machine hostname %q has a label longer than 63 characters", e.Hostname)
+	case "port-name":
+		return fmt.Sprintf("machine hostname %q: an alias may not look like a port name", e.Hostname)
+	case "port":
+		return fmt.Sprintf("machine hostname %q: port %d is outside 1-65535", e.Hostname, e.Port)
 	}
 	return fmt.Sprintf("machine hostname %q: %s", e.Hostname, e.Kind)
 }
@@ -192,6 +205,9 @@ type ClaimMachineHostnameRequest struct {
 	AdminView bool
 	// DryRun runs validation and the conflict scan, then rolls back.
 	DryRun bool
+	// Port is the name's port under sidecar routing; 0 means the Machine's
+	// default port. A re-claim by the same machine sets it to this value.
+	Port int
 }
 
 // ClaimMachineHostname reserves req.Hostname for req.Tenant/req.Project/
@@ -202,7 +218,8 @@ type ClaimMachineHostnameRequest struct {
 // conflict scan against domains, hostnames, routes and the install's own
 // names, and the INSERT. Only after COMMIT should the caller touch Incus. A
 // same-machine identical re-claim returns the existing row and a
-// *MachineHostnameAlreadyHeldError (a no-op for the caller to report).
+// *MachineHostnameAlreadyHeldError (a no-op for the caller to report); it
+// still sets the row's port to req.Port.
 func ClaimMachineHostname(ctx context.Context, db *sql.DB, req ClaimMachineHostnameRequest) (MachineHostname, error) {
 	norm, err := NormalizeMachineHostname(req.Hostname)
 	if err != nil {
@@ -222,6 +239,9 @@ func ClaimMachineHostname(ctx context.Context, db *sql.DB, req ClaimMachineHostn
 	if err != nil {
 		return MachineHostname{}, err
 	}
+	if req.Port < 0 || req.Port > 65535 {
+		return MachineHostname{}, &MachineHostnameError{Hostname: norm, Kind: "port", Port: req.Port}
+	}
 	row := MachineHostname{
 		Hostname:  norm,
 		Tenant:    tenantName,
@@ -230,7 +250,9 @@ func ClaimMachineHostname(ctx context.Context, db *sql.DB, req ClaimMachineHostn
 		Zone:      zone,
 		UserKey:   strings.TrimSpace(req.UserKey),
 		CreatedAt: timeNow().UTC().Format(time.RFC3339),
+		Port:      req.Port,
 	}
+	alreadyHeld := false
 	err = withReservationLock(ctx, db, "claim machine hostname", req.DryRun, func(ctx context.Context, conn *sql.Conn) error {
 		// A Machine Public Hostname also reserves its wildcard subtree.
 		// Check dedicated tunnels under the same write lock as the claim so
@@ -250,7 +272,15 @@ func ClaimMachineHostname(ctx context.Context, db *sql.DB, req ClaimMachineHostn
 		for _, existing := range reg.hostnames {
 			if existing.Hostname == norm && existing.Tenant == tenantName && existing.Project == project && existing.Machine == machine {
 				row = existing
-				return &MachineHostnameAlreadyHeldError{Hostname: norm}
+				row.Port = req.Port
+				alreadyHeld = true
+				if existing.Port == req.Port {
+					return nil
+				}
+				if _, err := conn.ExecContext(ctx, `UPDATE machine_hostnames SET port = ? WHERE hostname = ?`, nullablePort(req.Port), norm); err != nil {
+					return fmt.Errorf("update machine hostname port: %w", err)
+				}
+				return nil
 			}
 		}
 		claims := reg.claims[:0]
@@ -283,9 +313,9 @@ func ClaimMachineHostname(ctx context.Context, db *sql.DB, req ClaimMachineHostn
 			return nil
 		}
 		if _, err := conn.ExecContext(ctx, `
-INSERT INTO machine_hostnames (hostname, tenant, project, machine, zone, user_key, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
-`, row.Hostname, row.Tenant, row.Project, row.Machine, row.Zone, row.UserKey, row.CreatedAt); err != nil {
+INSERT INTO machine_hostnames (hostname, tenant, project, machine, zone, user_key, created_at, port)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`, row.Hostname, row.Tenant, row.Project, row.Machine, row.Zone, row.UserKey, row.CreatedAt, nullablePort(row.Port)); err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY KEY") {
 				return &HostnameClaimError{Hostname: norm, Class: HostnameClaimConflictExact}
 			}
@@ -294,11 +324,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?)
 		return nil
 	})
 	if err != nil {
-		var already *MachineHostnameAlreadyHeldError
-		if errors.As(err, &already) {
-			return row, err
-		}
 		return MachineHostname{}, err
+	}
+	if alreadyHeld {
+		return row, &MachineHostnameAlreadyHeldError{Hostname: norm}
 	}
 	return row, nil
 }
@@ -323,8 +352,55 @@ func validateMachineHostname(norm string, zones []string, adminView bool) (strin
 	if len(norm) > machineHostnameMaxLength {
 		return "", &MachineHostnameError{Hostname: norm, Kind: "too-long"}
 	}
+	if err := CheckMachineHostnameLabels(norm); err != nil {
+		return "", err
+	}
 	return zone, nil
 }
+
+// CheckMachineHostnameLabels refuses a normalized hostname with a label over
+// 63 characters, or whose first label reads as a port name: under sidecar
+// routing `<port>-<machine>.<domain>` routes to that port (ADR-0037), so an
+// alias like `3000-api` would be ambiguous. The CLI runs it before claiming.
+func CheckMachineHostnameLabels(norm string) error {
+	labels := strings.Split(strings.TrimPrefix(norm, "*."), ".")
+	for _, label := range labels {
+		if len(label) > 63 {
+			return &MachineHostnameError{Hostname: norm, Kind: "label-too-long"}
+		}
+	}
+	if looksLikePortName(labels[0]) {
+		return &MachineHostnameError{Hostname: norm, Kind: "port-name"}
+	}
+	return nil
+}
+
+// looksLikePortName matches ^[0-9]+- without a regexp.
+func looksLikePortName(label string) bool {
+	digits := len(label) - len(strings.TrimLeft(label, "0123456789"))
+	return digits > 0 && digits < len(label) && label[digits] == '-'
+}
+
+// nullablePort stores the Machine's default port (0) as NULL.
+func nullablePort(port int) any {
+	if port == 0 {
+		return nil
+	}
+	return port
+}
+
+// scanMachineHostname reads one row selected with machineHostnameColumns.
+func scanMachineHostname(rows *sql.Rows) (MachineHostname, error) {
+	var h MachineHostname
+	var port sql.NullInt64
+	if err := rows.Scan(&h.Hostname, &h.Tenant, &h.Project, &h.Machine, &h.Zone, &h.UserKey, &h.CreatedAt, &port); err != nil {
+		return MachineHostname{}, err
+	}
+	h.Port = int(port.Int64)
+	return h, nil
+}
+
+const machineHostnameColumns = `hostname, tenant, project, machine, zone, user_key, created_at, port`
 
 // scanMachineHostnameConflicts classifies h against the install's
 // reservations (spec machine-hostnames §1.3): install names and Public Route
@@ -411,17 +487,15 @@ func RouteHostnameInsideMachineHostname(ctx context.Context, db *sql.DB, hostnam
 }
 
 func listMachineHostnames(ctx context.Context, q sqlQuerier) ([]MachineHostname, error) {
-	rows, err := q.QueryContext(ctx, `
-SELECT hostname, tenant, project, machine, zone, user_key, created_at
-FROM machine_hostnames ORDER BY hostname`)
+	rows, err := q.QueryContext(ctx, `SELECT `+machineHostnameColumns+` FROM machine_hostnames ORDER BY hostname`)
 	if err != nil {
 		return nil, fmt.Errorf("list machine hostnames: %w", err)
 	}
 	defer rows.Close()
 	var out []MachineHostname
 	for rows.Next() {
-		var h MachineHostname
-		if err := rows.Scan(&h.Hostname, &h.Tenant, &h.Project, &h.Machine, &h.Zone, &h.UserKey, &h.CreatedAt); err != nil {
+		h, err := scanMachineHostname(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan machine hostname: %w", err)
 		}
 		out = append(out, h)
@@ -441,9 +515,7 @@ func ListMachineHostnames(ctx context.Context, db *sql.DB) ([]MachineHostname, e
 // MachineHostnamesOf returns the explicit hostnames held by one machine,
 // sorted.
 func MachineHostnamesOf(ctx context.Context, db *sql.DB, tenantName, project, machine string) ([]MachineHostname, error) {
-	rows, err := db.QueryContext(ctx, `
-SELECT hostname, tenant, project, machine, zone, user_key, created_at
-FROM machine_hostnames WHERE tenant = ? AND project = ? AND machine = ? ORDER BY hostname`,
+	rows, err := db.QueryContext(ctx, `SELECT `+machineHostnameColumns+` FROM machine_hostnames WHERE tenant = ? AND project = ? AND machine = ? ORDER BY hostname`,
 		strings.TrimSpace(tenantName), strings.TrimSpace(project), strings.TrimSpace(machine))
 	if err != nil {
 		return nil, fmt.Errorf("list hostnames of %s/%s:%s: %w", tenantName, project, machine, err)
@@ -451,8 +523,8 @@ FROM machine_hostnames WHERE tenant = ? AND project = ? AND machine = ? ORDER BY
 	defer rows.Close()
 	var out []MachineHostname
 	for rows.Next() {
-		var h MachineHostname
-		if err := rows.Scan(&h.Hostname, &h.Tenant, &h.Project, &h.Machine, &h.Zone, &h.UserKey, &h.CreatedAt); err != nil {
+		h, err := scanMachineHostname(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, h)
