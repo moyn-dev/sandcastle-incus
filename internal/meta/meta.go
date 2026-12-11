@@ -114,6 +114,10 @@ const (
 	// Project Domain re-derives the derived name). Absent ⇒ no public names
 	// (and, during the transition, fall back to KeyV2PublicHostname).
 	KeyV2PublicHostnames = Prefix + "v2.public-hostnames"
+	// KeyV2DefaultPort is the port on the Machine that its public names reach
+	// under sidecar routing when the request names no port (ADR-0037), set by
+	// `sc create --port N`. Absent ⇒ sidecarroute.DefaultPort.
+	KeyV2DefaultPort = Prefix + "v2.default-port"
 	// KeyV2CertState mirrors the Machine Certificate state of EVERY Machine
 	// Public Hostname of the instance into instance config, so the ADR-0023
 	// cache path and the live Incus path render the same CERT column without
@@ -310,6 +314,9 @@ type Machine struct {
 	MachineTunnelHostnames        []string          `json:"machineTunnelHostnames,omitempty"`
 	MachineTunnelPendingHostnames []string          `json:"machineTunnelPendingHostnames,omitempty"`
 	TailnetPublications           []string          `json:"tailnetPublications,omitempty"`
+	// DefaultPort mirrors KeyV2DefaultPort; 0 when the key is absent or
+	// not a port.
+	DefaultPort int `json:"defaultPort,omitempty"`
 }
 
 // PublicNames returns the machine's public-name set, tolerating a payload
@@ -417,6 +424,10 @@ func DecodeMachine(config map[string]string, machine Machine) Machine {
 		machine.MachineTunnelHostname = machine.MachineTunnelHostnames[0]
 	}
 	machine.TailnetPublications = ParsePublicHostnames(config[KeyV2TailnetPublications])
+	machine.DefaultPort = 0
+	if port, err := strconv.Atoi(strings.TrimSpace(config[KeyV2DefaultPort])); err == nil && port >= 1 && port <= 65535 {
+		machine.DefaultPort = port
+	}
 	if len(machine.PublicHostnames) == 0 {
 		machine.CertState = ""
 		machine.CertStates = nil

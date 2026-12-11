@@ -300,3 +300,15 @@ func TestCertStatesPerHostname(t *testing.T) {
 		t.Fatalf("private machine decoded states: %+v", p)
 	}
 }
+
+// The default port reaches the CLI only through DecodeMachine, for the cache
+// and the live listing alike; a malformed or out-of-range value must read as
+// unset rather than send traffic to port 0 or 70000.
+func TestDecodeMachineDefaultPort(t *testing.T) {
+	for value, want := range map[string]int{"": 0, "8123": 8123, " 3773 ": 3773, "0": 0, "70000": 0, "web": 0} {
+		got := DecodeMachine(map[string]string{KeyV2DefaultPort: value}, Machine{DefaultPort: 99})
+		if got.DefaultPort != want {
+			t.Errorf("DefaultPort for %q = %d, want %d", value, got.DefaultPort, want)
+		}
+	}
+}
