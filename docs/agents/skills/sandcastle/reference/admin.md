@@ -72,10 +72,11 @@ sc-adm tenant create acme --ssh-key "$(cat ~/.ssh/id_ed25519.pub)" [--tailscale-
                                    # install; no --dns-suffix (deprecated: the suffix is the tenant name)
 sc-adm tenant create moyn-dev --member thieso2 --member skorfmann   # Shared Tenant: members must have logged in
 sc-adm tenant grant acme alice     # Tenant Access: every project + membership + the member's key on machines
-sc-adm tenant revoke acme alice
+sc-adm tenant revoke acme alice    # also strips alice's key from every running machine (rerun completes a failed strip)
 sc-adm tenant users acme
 sc-adm tenant set-ssh-key acme "ssh-ed25519 …"      # replace the key list
 sc-adm tenant add-ssh-key acme "ssh-ed25519 …"      # append / remove-ssh-key drops one (never the last)
+                                                     # and strips it from every running machine
 sc-adm tenant rerender acme [project]                # re-render profiles after a release (new machines only)
 # On a host with several installs, the tenant commands find the tenant's install
 # by themselves when SANDCASTLE_INCUS_PROJECT_PREFIX is unset (ambiguous → error);
@@ -85,8 +86,8 @@ sc-adm tenant payload-sync acme --check
 sc-adm tenant keys-sync acme --check                  # what each app project publishes of the Tenant Authorized Keys
 sc-adm tenant keys-sync acme                          # publish them (one file per project; no machine is touched)
 sc-adm tenant keys-sync                               # every tenant of the install
-sc-adm tenant keys-migrate acme --check               # does sshd on each running machine read /.sc/keys? (changes nothing)
-sc-adm tenant keys-migrate acme                       # publish, then set up sshd on machines created before (no key is touched)
+sc-adm tenant keys-migrate acme --check               # sshd state + revoked keys left per running machine (changes nothing)
+sc-adm tenant keys-migrate acme                       # publish, set up sshd on machines created before, strip revoked keys
 sc-adm tenant keys-migrate                            # every tenant of the install
 sc-adm tenant scratch-migrate acme --check            # machines that would get a /scratch volume
 sc-adm tenant scratch-migrate acme --project default  # one app project at a time (short or full name; repeatable)
@@ -107,13 +108,47 @@ check or to repair. Rows: `current`, `STALE`, `TORN`, `EXTRA-ENTRIES`,
 did (ADR-0035); new machines are set up by cloud-init. It publishes like
 `keys-sync`, then checks every running machine through the Incus API and
 installs an sshd drop-in for the login user plus a bounded wait for the
-`/.sc/keys` mount. It never touches `~/.ssh/authorized_keys`, and those keys
-keep working. One row per machine: `effective`, `MOUNT-MISSING`,
+`/.sc/keys` mount. It writes no key. One row per machine: `effective`, `MOUNT-MISSING`,
 `NOT-INSTALLED`, `INSTALLED-NOT-EFFECTIVE`, `FILE-MISSING`, `FILE-REFUSED`,
 `UNKNOWN`, and `stopped` or `bare`, which do not fail the run. It exits
 non-zero when a project is not current or a machine is in any other state than
 `effective`, `stopped` or `bare`. It has no project filter: a write run covers
 the whole tenant.
+
+Revoked keys (ADR-0039). A member revoke, a Login Allowlist removal,
+`sc-adm kitchen destroy` and `tenant remove-ssh-key` record the key as
+removed, publish without it, then strip its lines from `~/.ssh/authorized_keys`
+and `~/.ssh/authorized_keys2` of the login user on every running machine.
+`sc-adm` does it before it returns and prints one row per machine; the Auth App
+does it in the background and logs each machine in the activity log. A key is
+stripped only when it was recorded as removed and nothing grants it today. A
+granted key is never stripped. When the tenant's keys cannot be read nothing is
+stripped and the command says so.
+
+- Each `keys-migrate` row gains `; revoked keys: N removed, none present` (or
+  `N STILL PRESENT`, and `N unmanaged line(s)`), then one line per key:
+  `- removed`, `! revoked`, `? unmanaged`, named by fingerprint.
+- `keys-migrate` is the catch-up for machines a revoke missed: stopped,
+  restored from a snapshot, made from an image that carried the key.
+  `--check` removes nothing and exits non-zero while a revoked key is present.
+- Unmanaged lines (neither granted nor recorded as removed: hand-added keys,
+  keys revoked before this) are reported, never removed.
+- A login that replaces a key, `set-ssh-key` and a Kitchen redeploy record
+  nothing; the old key stays in `~/.ssh/authorized_keys`.
+- Allowlist removal suspends the user in every Shared Tenant that lists them;
+  the allowlist row goes last ("the user is still allowlisted; repeat the
+  removal" on failure). Membership stays: allowlisting again, or the user's
+  next login, restores the keys. The user's own Personal Tenant keeps the key.
+- At most 128 removed keys per tenant; the oldest is dropped with a
+  `WARNING` and from then on shows as unmanaged.
+- The strip runs as the login user. `REVOKED KEYS NOT CHECKED` means a file
+  could not be read or rewritten, or the tenant's keys could not be read. A
+  revoked key that `/.sc/keys` still holds is kept and counted as present:
+  run `keys-sync`, then repeat.
+- Limits: a key the member replaced by a later login is not recorded and
+  shows as unmanaged, so read the unmanaged lines after a revoke; a `sudo`
+  member could have planted another key; open SSH sessions survive; a
+  snapshot restore brings the key back until the next `keys-migrate`.
 
 Order on an existing install: update the Auth App, `keys-sync`,
 `keys-migrate`, then `keys-migrate --check` until it exits 0. A stopped
@@ -128,7 +163,9 @@ authorized-keys`.
   Kitchen record does not parse. Nothing was written for that tenant and the
   published files are unchanged. Fix the cause the row names, then rerun.
 - A publication that fails after `grant`, `revoke` or a `*-ssh-key` command
-  prints `WARNING: ...` on stderr and the command still succeeds. Run
+  prints `WARNING: ...` on stderr and the command still succeeds. A strip
+  that fails after a revoke exits non-zero and names
+  `sc-adm tenant keys-migrate <tenant>`. Run
   `keys-sync <tenant>` to repair. The Auth App logs the same line to its
   journal.
 - Only `sc-adm` and the Auth App create `sc-keys`. Update the Auth App before

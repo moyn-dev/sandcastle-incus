@@ -1218,8 +1218,8 @@ created with `--home-share`.
 > runs over the Incus API (works when SSH is locked out) and never removes or
 > replaces a line of the login user's `authorized_keys`: a hand-added key and an
 > older CLI key both survive; the current CLI key is appended only when missing,
-> inside the `# sandcastle user ssh key begin/end` block so an allowlist revoke
-> can still strip every Sandcastle-managed key. **PASS:** add a foreign line
+> inside the `# sandcastle user ssh key begin/end` block. A revoke removes a
+> key by its material, inside the block or not (Phase 13R). **PASS:** add a foreign line
 > `ssh-ed25519 AAAA… foreign` to `authorized_keys` on a machine, run
 > `sc fix <m> --only ssh-key` twice: the foreign line and every pre-existing key
 > are still there, the current key appears exactly once, the output prints
@@ -3500,15 +3500,16 @@ incus storage volume delete REMOTE:POOL sc-keys --project P
 Phase 13 put the key file on the `sc-keys` volume. This phase checks that sshd
 reads it: on a Machine created by this release, on a Machine created before,
 across a VM restart, and when the volume is gone or its file is wrong. Nothing
-here may change `~/.ssh/authorized_keys` on any Machine.
+here may change `~/.ssh/authorized_keys` on any Machine. Run it on a tenant
+that has recorded no removed key, so `keys-migrate` has nothing to remove;
+Phase 13R covers removal.
 
 Run it in a **throwaway app project** `P` of tenant `T` (short name `p`), after
 Phase 13b left `P` `current`. `U` is the login user. Use `images:ubuntu/26.04/cloud`
 for a container and a VM and `images:debian/13/cloud` for a second container.
 `KEYC` is a throwaway key pair whose public key is on the volume and in no
-`~/.ssh/authorized_keys`. Until the strip of the follow-up change exists, put
-it there by hand with the tenant's certificate (the next publication removes
-it again):
+`~/.ssh/authorized_keys`. Put it there by hand with the tenant's certificate
+(the next publication removes it again):
 
 ```bash
 ssh-keygen -q -t ed25519 -N '' -C keyC -f keyC
@@ -3649,10 +3650,11 @@ sc-adm tenant keys-migrate T --check; echo $?
 ```
 
 **PASS:** it prints the publication rows of Phase 13 and then one row per
-Machine, `<incus project>/<machine> (<type>): <state>`. It exits 1 and names
+Machine, `<incus project>/<machine> (<type>): <state>`, and on each running
+Machine `; revoked keys: 0 removed, none present`. It exits 1 and names
 the number of Machines that are not effective when any running Machine is in
 another state, and exits 0 when every row reads `effective`, `stopped` or
-`bare`. It installs nothing and publishes nothing: the state of every Machine
+`bare`. It installs nothing, publishes nothing and removes nothing: the state of every Machine
 and `sc-adm tenant keys-sync T --check` read the same before and after.
 
 On a **throwaway tenant** with one Machine that lacks the setup, one stopped
@@ -3670,7 +3672,8 @@ that lacked the setup reads `effective (was not-installed)`, the stopped one
 exits 0. Without a tenant, every tenant of the install is listed. No
 `~/.ssh/authorized_keys` changed. A write run on a tenant with real projects
 is not part of this phase: `keys-migrate` has no project filter. For one
-project, the gated `TestLiveMachineKeys` drives the same code:
+project, the gated `TestLiveMachineKeys` drives the same code (Phase 13R
+has `TestLiveRevokedKeys` for the removal):
 
 ```bash
 SANDCASTLE_KEYS_LIVE_REMOTE=REMOTE SANDCASTLE_KEYS_LIVE_PROJECT=P SANDCASTLE_KEYS_LIVE_USER=U \
@@ -3698,6 +3701,159 @@ as well, it prints the state `not-installed` and
 
 Delete the Machines and the throwaway project as in Phase 13, and remove the
 `keyC` line from the volume by publishing: `sc-adm tenant keys-sync T`.
+
+---
+
+## Phase 13R — a revoke removes the key from every Machine (ADR-0039, #232) ⚠️ 13R-b to 13R-e PASS by hand 2026-12-11 on `miraculix` (Incus 7.7), one throwaway project with an Ubuntu 26.04 container and VM and a Debian 13 container, the strip driven by the gated `TestLiveRevokedKeys` with a key file playing the removed keys, not by a real tenant revoke; 13R-a and the command forms on a hermetic install not yet run
+
+A key removal records the key as removed on the tenant's infra project
+(`user.sandcastle.v2.removed-keys`), publishes the Tenant Authorized Keys
+without it, and removes its lines from `~/.ssh/authorized_keys` and
+`~/.ssh/authorized_keys2` of the login user on every running Machine. The
+removals are `sc-adm tenant revoke`, a revoke on `/admin/access`, a Login
+Allowlist removal, `sc-adm kitchen destroy` and `sc-adm tenant
+remove-ssh-key`. A key is removed only when it was recorded as removed and
+nothing grants it today.
+
+Run it on a **hermetic install** (`--simulate-github-token`, Phase 9 logins)
+with a Shared Tenant `T` whose members are `$OWNER` and `$MEMBER` and a third
+user `$OTHER`, each with a key of their own (Phase 13 of the Shared Tenants,
+13a to 13d). `P` is an app project of `T` (short name `p`) with a running
+container `ct`, a running VM `vm` and a container `off`. `U` is the login
+user. Add one line by hand to `ct`, with a throwaway key that is granted
+nowhere (`keyH`), so that the unmanaged count has something to find.
+
+### 13R-a — a member revoke reaches every running Machine
+
+```bash
+incus stop REMOTE:off --project P
+sc-adm tenant revoke T $MEMBER; echo $?
+for m in ct vm; do
+  ssh -i member_key -o IdentitiesOnly=yes U@<$m ip> true; echo "member $m $?"
+  ssh -i owner_key  -o IdentitiesOnly=yes U@<$m ip> true; echo "owner $m $?"
+  ssh -i other_key  -o IdentitiesOnly=yes U@<$m ip> true; echo "other $m $?"
+done
+incus project get REMOTE:<infra project of T> user.sandcastle.v2.removed-keys
+```
+
+**PASS:** the revoke exits 0 and prints `Revoked keys on the Machines of
+tenant T:` with one row per Machine in the format of `keys-migrate`:
+`<P>/ct (container): <state>; revoked keys: 1 removed, none present, 1
+unmanaged line(s)` followed by `- removed SHA256:… (<comment>) from
+~/.ssh/authorized_keys`, a row for `vm`, and `<P>/off (container): stopped:
+stopped`. The member's login is refused on `ct` and `vm`. The owner and
+`$OTHER` still log in. The removed-keys record holds the member's key with
+`member $MEMBER` and a time. `sc-adm tenant keys-sync T --check` exits 0.
+
+### 13R-b — a key that is granted again stays
+
+Push a line with the member's key into `~/.ssh/authorized_keys` of `ct`, then
+grant the key again as one of the tenant's own:
+
+```bash
+sc-adm tenant add-ssh-key T "$(cat member_key.pub)"
+sc-adm tenant keys-migrate T; echo $?
+ssh -i member_key -o IdentitiesOnly=yes U@<ct ip> true; echo $?
+incus project get REMOTE:<infra project of T> user.sandcastle.v2.removed-keys
+```
+
+**PASS:** `keys-migrate` reports `0 removed` on `ct` and the pushed line is
+still there. The login with the key succeeds, and the removed-keys record no
+longer holds it. Remove it again with `sc-adm tenant remove-ssh-key T
+"$(cat member_key.pub)"`: that run removes it from every running Machine and
+the login is refused.
+
+### 13R-c — a stopped Machine is cleaned by `keys-migrate`
+
+```bash
+incus start REMOTE:off --project P
+ssh -i member_key -o IdentitiesOnly=yes U@<off ip> true; echo $?
+sc-adm tenant keys-migrate T; echo $?
+ssh -i member_key -o IdentitiesOnly=yes U@<off ip> true; echo $?
+```
+
+**PASS:** the first login succeeds: the Machine was stopped during the
+revoke. `keys-migrate` exits 0 and its row for `off` reads `1 removed`. The
+second login is refused.
+
+### 13R-d — `--check` counts and removes nothing
+
+Push a line with the member's key into `~/.ssh/authorized_keys` of `ct` again,
+then:
+
+```bash
+incus exec REMOTE:ct --project P -- sha256sum /home/U/.ssh/authorized_keys     # before
+sc-adm tenant keys-migrate T --check; echo $?
+incus exec REMOTE:ct --project P -- sha256sum /home/U/.ssh/authorized_keys     # after
+```
+
+**PASS:** the row for `ct` reads `revoked keys: 0 removed, 1 STILL PRESENT, 1
+unmanaged line(s)` with `! revoked SHA256:… (<comment>) in
+~/.ssh/authorized_keys` and `? unmanaged SHA256:… (ED25519) in
+~/.ssh/authorized_keys` for `keyH`. The command exits 1. The two `sha256sum`
+lines are equal. A `keys-migrate` without `--check` removes the member's line
+and keeps the `keyH` line.
+
+### 13R-e — a repeat is a no-op
+
+```bash
+sc-adm tenant keys-migrate T; echo $?
+sc-adm tenant revoke T $MEMBER; echo $?
+```
+
+**PASS:** every running row reads `0 removed, none present`, and both exit 0.
+The repeated revoke works although `$MEMBER` is no member any more: it is how
+a revoke whose strip failed is completed. Owner, mode and link count of every
+`authorized_keys` file are what they were before 13R-a.
+
+### The gated live test
+
+`TestLiveRevokedKeys` in `internal/incusx` runs the same strip against the
+running Machines of one **throwaway** app project. The keys in the
+`SANDCASTLE_KEYS_LIVE_REVOKED` file play the tenant's removed keys; nothing is
+stored on any tenant. The keys in the `SANDCASTLE_KEYS_LIVE_GRANTED` file are
+held by the set, so a key in both files must stay. Bake the keys into the
+Machines with cloud-init first and add one line by hand.
+
+```bash
+SANDCASTLE_KEYS_LIVE_REMOTE=<admin remote> SANDCASTLE_KEYS_LIVE_PROJECT=<throwaway Incus project> \
+SANDCASTLE_KEYS_LIVE_USER=<login user> SANDCASTLE_KEYS_LIVE_GRANTED=<file> SANDCASTLE_KEYS_LIVE_REVOKED=<file> \
+  go test ./internal/incusx -run TestLiveRevokedKeys -count=1 -v
+# count only, removes nothing:
+SANDCASTLE_KEYS_LIVE_CHECK=1 SANDCASTLE_KEYS_LIVE_REMOTE=… SANDCASTLE_KEYS_LIVE_PROJECT=… SANDCASTLE_KEYS_LIVE_USER=… \
+SANDCASTLE_KEYS_LIVE_GRANTED=<file> SANDCASTLE_KEYS_LIVE_REVOKED=<file> \
+  go test ./internal/incusx -run TestLiveRevokedKeys -count=1 -v
+```
+
+**PASS:** two counts in a row print the same rows. After the strip no running
+Machine holds a revoked key, and a second strip removes nothing. With
+`SANDCASTLE_KEYS_LIVE_CHECK` set the test stops after the counts.
+
+Measured 2026-12-11 with three baked throwaway keys (one removed, one
+granted, one removed and granted) and a fourth added by hand. Before the
+strip all four logged in on every Machine. After it the removed key was
+refused on every running Machine and the other three logged in. Owner, mode
+and link count of the files were unchanged. The key was also removed from an
+`authorized_keys2` line with `command="…"` options and from inside an old
+marker block. A fourth Machine was stopped during the strip; after its start
+the removed key logged in, and the next strip removed it. The check named the
+hand-added key as unmanaged by fingerprint and removed nothing. A Machine
+created without `ssh_authorized_keys` in its cloud-init ended with `status:
+done` and no errors.
+
+Three more cases were measured the same day. The strip does its file work as
+the login user (`runuser`) on all three images. With the removed key still in
+the published file of the project, the strip kept its line and the row read
+`0 removed, 1 STILL PRESENT` with `… is still in the published key file and
+was kept; publish with: sc-adm tenant keys-sync`; after a publication without
+the key the next strip removed it. With `~/.ssh/authorized_keys2` a symlink
+to a file only root can read, the row read `REVOKED KEYS NOT CHECKED`, the
+test failed as it must, and the target was unchanged.
+
+### Cleanup
+
+Delete the throwaway project. On the hermetic install, tear the install down
+as in Phase 0.
 
 
 ## Machine publication lifecycle: fresh nested-Incus E2E
@@ -3860,6 +4016,11 @@ SANDCASTLE_E2E_ADMIN_EXEC="incus exec big:sc-shared-e2e --" SANDCASTLE_E2E_PREFI
 | **13h** new device | as `$MEMBER` with a fresh `HOME` (a new device): `sc login <auth> --simulate-token … --as $MEMBER --ssh-public-key …` mints a certificate that already carries every project of `moyn-dev` (infra, `default`, `api`); `sc tenant switch moyn-dev` then `sc incus list` on the shared default project and on `api` both succeed (before the fix: `User does not have permission for project`). Requires `SANDCASTLE_E2E_AUTH_HOST` and `SANDCASTLE_E2E_SIMULATE_TOKEN` |
 | **13i** hand-built project | give the tenant an extra project whose `default` profile was configured by hand (no `user.sandcastle.kind`, an `eth0` on a custom managed network, `restricted.devices.nic=managed`); `sc-adm tenant grant moyn-dev <user>` succeeds, logs `skip <prefix>-moyn-dev-<project>: its default profile was not rendered by Sandcastle`, renders the member's key into every Sandcastle-owned project, and leaves the hand-built profile byte-for-byte unchanged (before the fix: `update profiles of …: Only managed network devices are allowed`, aborting the remaining projects) |
 | **13g** revoke | `sc-adm tenant revoke moyn-dev $MEMBER` prints `members: $OWNER`; `$MEMBER`'s `sc tenant list` no longer lists it and `sc tenant switch moyn-dev` is refused with `not accessible`; the profile no longer carries the member's key |
+
+Since ADR-0039 a revoke also removes the member's key from every running
+Machine of the tenant, and the member's `ssh` to `web` is refused while the
+owner's still logs in. That criterion was not part of the runs below;
+Phase 13R-a has it.
 
 Live run 2026-09-21 (`big:sc-shared-e2e`, Incus 7.4, install prefix `sh`,
 Auth Hostname `https://sh-shared.tc42.uk`, client `big:e2e-pdz-client`):

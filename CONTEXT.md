@@ -24,7 +24,7 @@ A User granted Tenant Access to a Shared Tenant without owning it. Prerequisite:
 _Avoid_: Collaborator, guest user
 
 **Tenant Authorized Keys**:
-The union of the Tenant's own and every Tenant Member's User SSH Public Key, plus the key of the Tenant's Kitchen, published centrally for all of the Tenant's Machines. Derived from Tenant Metadata (`tenant.DeriveAuthorizedKeys`); its content identity is the sha256 of its key file. Published as one key file per app project (ADR-0034). A Machine reads the published file once its sshd is set up for it (ADR-0035): new Machines at first boot, existing ones through `sc fix --only authorized-keys` or `sc-adm tenant keys-migrate`. `~/.ssh/authorized_keys` still comes first, profiles still bake the set into cloud-init and the per-Machine key script still runs (issue #232).
+The union of the Tenant's own and every Tenant Member's User SSH Public Key, plus the key of the Tenant's Kitchen, published centrally for all of the Tenant's Machines. Derived from Tenant Metadata (`tenant.DeriveAuthorizedKeys`); its content identity is the sha256 of its key file. Published as one key file per app project (ADR-0034). A Machine reads the published file once its sshd is set up for it (ADR-0035): new Machines at first boot, existing ones through `sc fix --only authorized-keys` or `sc-adm tenant keys-migrate`. `~/.ssh/authorized_keys` still comes first, profiles still bake the set into cloud-init and the per-Machine key script still runs (issue #232). A key removal therefore also removes the key's lines from `~/.ssh/authorized_keys` of every running Machine (ADR-0039).
 _Avoid_: SSH key volume, shared SSH folder, per-machine key push
 
 **Machine Key State**:
@@ -34,6 +34,14 @@ _Avoid_: Bootstrap receipt, key marker
 **Key Publication**:
 The act of making every app project of a Tenant hold the Tenant Authorized Keys as the key file `<login user>` on its `sc-keys` volume, which every Machine mounts read-only at `/.sc/keys`. It always covers all app projects of the Tenant, and only the admin CLI or the Auth App create the volume and write it. The publisher owns the whole volume: it deletes every entry but the key file. It reports each project as `current`, `stale`, `torn`, `extra-entries`, `missing-file`, `missing-device`, `missing-volume`, `unknown` or `facts-unreadable` (`sc-adm tenant keys-sync`). A fact that cannot be read aborts the publication for the Tenant and leaves every published file as it is.
 _Avoid_: Key sync daemon, key push, key reconcile
+
+**Removed Key**:
+A key that a removal took out of the Tenant Authorized Keys, recorded on the Tenant's infra project (`user.sandcastle.v2.removed-keys`, `tenant.RemovedKeys`) with what it was granted as and when (ADR-0039). A member revoke, a Login Allowlist removal, a Kitchen destroy and `sc-adm tenant remove-ssh-key` record one; a login that replaces a key, `set-ssh-key` and a Kitchen redeploy record none. A Removed Key is stripped from a Machine's `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` only while nothing grants it; a grant forgets the record. A Tenant records at most 128, and the oldest is dropped with a warning.
+_Avoid_: Blacklist, revocation list
+
+**Unmanaged Key Line**:
+A line in a Machine's `~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2` whose key is neither in the Tenant Authorized Keys nor a Removed Key: a key added by hand, or one revoked before Removed Keys were recorded. `sc-adm tenant keys-migrate` counts it and names it by fingerprint, and never removes it.
+_Avoid_: Foreign key, stray key
 
 **Tenant DNS Suffix**:
 The tenant-chosen final label(s) of Sandcastle private hostnames; defaults to the tenant name.
@@ -529,6 +537,10 @@ _Avoid_: Projectless mode
 - Adding a GitHub account to the **Login Allowlist** does not immediately create a **Personal Tenant**.
 - Removing a GitHub account from the **Login Allowlist** blocks new **GitHub OAuth Login** and **CLI Device Login**.
 - Removing a GitHub account from the **Login Allowlist** revokes that User's active **Tenant Access** and restricted Incus certificate grants by default.
+- Removing a GitHub account from the **Login Allowlist** marks the User suspended on their **Personal Tenant** (`user.sandcastle.v2.suspended`). Every **Shared Tenant** that lists the User leaves the User's keys out of its **Tenant Authorized Keys**, records them as **Removed Keys** and strips them from its running Machines. The membership stays.
+- The allowlist row is deleted last; a removal that fails leaves the User allowlisted, and the admin repeats it.
+- Allowlisting the User again, or the User's next login, clears the suspension and restores the User's keys in every **Shared Tenant** that still lists the User.
+- Removing a GitHub account from the **Login Allowlist** does not remove the User's key from the Machines of the User's own **Personal Tenant**.
 - Removing a GitHub account from the **Login Allowlist** does not delete the User's **Personal Tenant** or Machines.
 - The Auth App creates a **Personal Tenant** lazily during the user's first successful **CLI Device Login**.
 - Browser-only **GitHub OAuth Login** creates a web session but does not create a **Personal Tenant**.
@@ -590,7 +602,7 @@ _Avoid_: Projectless mode
 - A **User** receives **Tenant Access** to their **Personal Tenant** when it is created.
 - **Tenant Access** grants access to every **Project** and **Machine** in that **Tenant**.
 - **Tenant Access** grants management rights over **Projects** and **Machines** in that **Tenant**.
-- Revoking **Tenant Access** revokes **Machine SSH Access** by removing that User's **User SSH Public Key** from Machines in that **Tenant**.
+- Revoking **Tenant Access** revokes **Machine SSH Access**: the User's **User SSH Public Key** becomes a **Removed Key**, leaves the **Tenant Authorized Keys** and is removed from every running Machine in that **Tenant**, unless something else still grants it. A Machine that was stopped, restored from a snapshot or made from an image that carried the key keeps it until `sc-adm tenant keys-migrate` runs.
 - User CLI commands operate in exactly one **Current Tenant**.
 - Switching the **Current Tenant** should validate **Tenant Access** when online validation is available.
 - A local-only **Current Tenant** switch is an explicit escape hatch from online **Tenant Access** validation.
