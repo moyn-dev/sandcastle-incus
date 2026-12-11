@@ -1722,6 +1722,22 @@ async fn a_kitchen_setup_toml_with_tables_and_keys_this_kitchen_does_not_know_la
 }
 
 #[laravel::test(app = simulated_app)]
+async fn the_secrets_page_names_what_the_kitchen_leaves_out_of_the_file(app: Application) -> laravel::Result<()> {
+    let alice = sign_in(&app, "alice", "admin", &format!("cache = true\n{ASKS}[network]\n")).await;
+
+    app.get(PAGE)
+        .with_cookies_from(&alice)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("file", json!({ "state": "read", "left_out": ["cache", "[network]"] }))
+        .equals("asked.0.name", "API_KEY")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
 async fn a_value_is_kept_as_typed_and_must_be_one_the_log_can_hide(app: Application) -> laravel::Result<()> {
     let long_name = "A_VERY_LONG_NAME_THAT_IS_LONGER_THAN_SIXTY_FOUR_CHARACTERS_FOR_SURE_1234";
     let alice = sign_in(&app, "alice", "admin", ASKS).await;

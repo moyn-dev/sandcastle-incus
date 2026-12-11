@@ -79,6 +79,34 @@ func TestKitchenSecretListPrintsNamesAndWhoSetThem(t *testing.T) {
 	if kitchen.calls[0] != "GET /api/cli/repositories/moyn-dev/kitchen/secrets" {
 		t.Fatalf("asked %v", kitchen.calls)
 	}
+	if strings.Contains(stdout, "does not know") {
+		t.Fatalf("a file without unknown tables or keys is listed with a warning:\n%s", stdout)
+	}
+}
+
+func TestKitchenSecretListNamesWhatTheKitchenLeavesOut(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.handleNeedingGitHub("GET", "/cli/repositories/{owner}/{repo}/secrets", func(call fakeKitchenCall) (int, any) {
+		return 200, map[string]any{
+			"repository": "moyn-dev/kitchen",
+			"file":       map[string]any{"state": "read", "left_out": []any{"[network]", "[features] gpu"}},
+			"asked":      []any{},
+			"others":     []any{},
+		}
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, _, err := run.sc("kitchen", "secret", "list", "--repo", "moyn-dev/kitchen")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "The kitchen-setup.toml of moyn-dev/kitchen has what this Kitchen does not know, and a Launch leaves it out: [network], [features] gpu\n" +
+		"Secrets of moyn-dev/kitchen:\nIts kitchen-setup.toml asks for none, and none has a value."
+	if stdout != want && stdout != want+"\n" {
+		t.Fatalf("got:\n%s", stdout)
+	}
 }
 
 func TestKitchenSecretListJSONIsTheKitchensAnswer(t *testing.T) {
