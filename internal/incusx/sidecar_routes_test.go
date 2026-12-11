@@ -39,8 +39,10 @@ type fakeSidecar struct {
 	// proxyStuck keeps the served version where it is, as a proxy that
 	// crashes on start would.
 	proxyStuck bool
-	served     string
-	config     map[string]string
+	// applyErr fails the apply step.
+	applyErr error
+	served   string
+	config   map[string]string
 }
 
 func newFakeSidecar() *fakeSidecar {
@@ -84,6 +86,9 @@ func (f *fakeSidecar) ExecInstance(_ string, post api.InstanceExecPost, args *in
 		stdout = f.served + "\n"
 	default:
 		f.events = append(f.events, "exec "+script)
+		if f.applyErr != nil && strings.HasPrefix(script, "set -eu") {
+			return nil, f.applyErr
+		}
 		f.run(script)
 	}
 	if args != nil {
@@ -565,5 +570,48 @@ func TestPushSidecarRoutes_WithdrawClearsAnInstalledProxyAndInstallsNone(t *test
 	}
 	if h.sidecar.restarts != restarts {
 		t.Fatal("clearing restarted the proxy")
+	}
+}
+
+// The sidecar's leaf signer runs from the binary the push replaces. The
+// apply step restarts it, so the version stamped afterwards is the version
+// every unit on the sidecar runs. A push that replaces no binary leaves the
+// signer alone.
+func TestPushSidecarRoutes_BinaryReplacementRestartsTheLeafSigner(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range h.sidecar.events {
+		if strings.Contains(event, TLSSignUnit) {
+			t.Fatalf("a push that replaced no binary touched the signer:\n%s", event)
+		}
+	}
+	h.sidecar.binaryHasRoute = false
+	h.sidecar.events = nil
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	applyOrder(t, h.sidecar,
+		"if systemctl cat "+TLSSignUnit+" >/dev/null 2>&1; then systemctl restart "+TLSSignUnit+"; fi",
+		"systemctl restart "+sidecarroute.ServiceName)
+	if h.sidecar.config[meta.KeyBinaryVersion] != "v9.9.9" {
+		t.Fatalf("version stamp = %q", h.sidecar.config[meta.KeyBinaryVersion])
+	}
+}
+
+// A binary whose apply step failed is not stamped: the stamp would name a
+// version the sidecar's units were never restarted into.
+func TestPushSidecarRoutes_FailedApplyLeavesTheVersionStampAlone(t *testing.T) {
+	h := newPushHarness()
+	h.sidecar.binaryHasRoute = false
+	h.sidecar.config[meta.KeyBinaryVersion] = "v1.0.0"
+	h.sidecar.applyErr = errors.New("exit status 1")
+	if err := h.push(testRoutes(t, projectCert)); err == nil {
+		t.Fatal("a failed apply did not fail the push")
+	}
+	if got := h.sidecar.config[meta.KeyBinaryVersion]; got != "v1.0.0" {
+		t.Fatalf("version stamp after a failed apply = %q, want the old v1.0.0", got)
 	}
 }

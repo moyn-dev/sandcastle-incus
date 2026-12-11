@@ -253,9 +253,6 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 		if err := writeApplianceFile(p.host, p.instance, applianceFile{sidecarroute.ProxyBinaryPath, data, 0o755}); err != nil {
 			return fmt.Errorf("push binary into sidecar: %w", err)
 		}
-		if err := stampBinaryVersion(p.host, p.instance, p.version); err != nil {
-			return err
-		}
 		binaryPushed = true
 	}
 
@@ -293,6 +290,11 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 	if unitChanged {
 		steps = append(steps, "systemctl daemon-reload")
 	}
+	if binaryPushed {
+		// The leaf signer runs from the same file and would keep the old
+		// binary in memory under the new version stamp.
+		steps = append(steps, fmt.Sprintf("if systemctl cat %[1]s >/dev/null 2>&1; then systemctl restart %[1]s; fi", TLSSignUnit))
+	}
 	switch {
 	case unitChanged || binaryPushed:
 		steps = append(steps, "systemctl enable "+sidecarroute.ServiceName, "systemctl restart "+sidecarroute.ServiceName)
@@ -310,6 +312,12 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 	if len(steps) > 0 {
 		if err := execSidecar(p.host, p.instance, "set -eu\n"+strings.Join(steps, "\n")); err != nil {
 			return fmt.Errorf("apply sidecar routes: %w", err)
+		}
+	}
+	if binaryPushed {
+		// Stamped only after the apply step restarted every unit into it.
+		if err := stampBinaryVersion(p.host, p.instance, p.version); err != nil {
+			return err
 		}
 	}
 
