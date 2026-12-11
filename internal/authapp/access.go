@@ -89,17 +89,6 @@ func (h handler) adminTenantAccessMutation(w http.ResponseWriter, r *http.Reques
 	http.Redirect(w, r, "/admin/access", http.StatusSeeOther)
 }
 
-func (h handler) revokeMachineSSHAccess(r *http.Request, tenantName string, userKey string) error {
-	if h.machineSSHAccess == nil {
-		return nil
-	}
-	summary, err := h.findTenantSummary(r, tenantName)
-	if err != nil {
-		return err
-	}
-	return h.machineSSHAccess.RevokeUserSSHKey(r.Context(), summary, NormalizeGitHubUsername(userKey))
-}
-
 func (h handler) findTenantSummary(r *http.Request, tenantName string) (tenant.Summary, error) {
 	if h.tenants == nil {
 		return tenant.Summary{}, fmt.Errorf("tenant store is not configured")

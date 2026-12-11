@@ -372,20 +372,22 @@ func TestAllowlistRemoveBlocksLoginAndRevokesRestrictedCertificate(t *testing.T)
 		t.Fatal(err)
 	}
 	revoker := &fakeRestrictedRevoker{}
-	sshAccess := &fakeMachineSSHKeyReconciler{}
-	request := httptest.NewRequest(http.MethodPost, "/admin/allowlist/remove", strings.NewReader("github_username=alice"))
+	strips := &keyStripRuns{}
+	members := &fakeTenantMembershipManager{sharedTenants: []string{"acme", "moyn-dev"}}
+	// The allowlist row goes after the suspension: while the keys are
+	// suspended the user is still listed, so a failure leaves a removal the
+	// admin can repeat. A login in that window ends the suspension, so the
+	// user is suspended once more when no login can resume them.
+	var listedAtSuspend []bool
+	members.onSuspend = func(userKey string) {
+		listedAtSuspend = append(listedAtSuspend, findUserForTest(t, db, userKey).Allowlisted)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/admin/allowlist/remove", strings.NewReader("github_username=Alice"))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.AddCookie(adminSessionCookieForTest(t, db))
 	response := httptest.NewRecorder()
 
-	NewHandler(db, HandlerOptions{
-		RestrictedUsers: revoker,
-		Tenants: tenant.MemoryStore{Projects: v2TenantProjectsForAuthTest(
-			authTestTenant{Tenant: "alice", CIDR: "10.248.1.0/24"},
-			authTestTenant{Tenant: "acme", CIDR: "10.248.2.0/24"},
-		)},
-		MachineSSHAccess: sshAccess,
-	}).ServeHTTP(response, request)
+	NewHandler(db, HandlerOptions{RestrictedUsers: revoker, TenantMembers: members, keyStrips: strips}).ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther {
 		t.Fatalf("allowlist remove = %d %q", response.Code, response.Body.String())
 	}
@@ -396,11 +398,87 @@ func TestAllowlistRemoveBlocksLoginAndRevokesRestrictedCertificate(t *testing.T)
 	if len(revoker.deleted) != 1 || revoker.deleted[0] != "alice" {
 		t.Fatalf("deleted users = %#v", revoker.deleted)
 	}
-	if len(sshAccess.revokes) != 2 || sshAccess.revokes[0].user != "alice" || sshAccess.revokes[1].user != "alice" {
-		t.Fatalf("ssh access revokes = %#v", sshAccess.revokes)
+	if !slices.Equal(members.suspended, []string{"alice", "alice"}) || !slices.Equal(listedAtSuspend, []bool{true, false}) {
+		t.Fatalf("suspended = %v, allowlisted at those points: %v", members.suspended, listedAtSuspend)
+	}
+	// Only the Shared Tenants that list the user are stripped. The user's
+	// own Personal Tenant and every other tenant are not entered.
+	strips.wait()
+	if got := members.strips(); !slices.Equal(got, []string{"acme", "moyn-dev"}) {
+		t.Fatalf("stripped tenants = %v", got)
 	}
 	if _, err := FindLoginUser(context.Background(), db, "alice"); err == nil {
 		t.Fatal("expected removed user to be blocked from login")
+	}
+}
+
+func TestAllowlistRemoveThatFailsLeavesTheUserListedAndCanBeRepeated(t *testing.T) {
+	for name, breakStep := range map[string]func(*fakeTenantMembershipManager, *fakeRestrictedRevoker){
+		"the keys cannot be suspended everywhere": func(m *fakeTenantMembershipManager, _ *fakeRestrictedRevoker) {
+			m.suspendErr = errors.New("suspend alice in tenant moyn-dev: etag mismatch")
+		},
+		"the certificate cannot be deleted": func(_ *fakeTenantMembershipManager, r *fakeRestrictedRevoker) {
+			r.err = errors.New("incus is restarting")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := authDBForTest(t)
+			if _, err := AllowlistGitHubUser(context.Background(), db, GitHubProfile{Login: "alice", ID: "123"}); err != nil {
+				t.Fatal(err)
+			}
+			revoker := &fakeRestrictedRevoker{}
+			strips := &keyStripRuns{}
+			members := &fakeTenantMembershipManager{sharedTenants: []string{"acme", "moyn-dev"}}
+			handler := NewHandler(db, HandlerOptions{RestrictedUsers: revoker, TenantMembers: members, keyStrips: strips})
+			remove := func() *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodPost, "/admin/allowlist/remove", strings.NewReader("github_username=alice"))
+				request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				request.AddCookie(adminSessionCookieForTest(t, db))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				return response
+			}
+			breakStep(members, revoker)
+			if response := remove(); response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), "still allowlisted") {
+				t.Fatalf("a failed removal = %d %q", response.Code, response.Body.String())
+			}
+			if !findUserForTest(t, db, "alice").Allowlisted {
+				t.Fatal("the user left the allowlist although the removal failed")
+			}
+			// Where a key was tombstoned it is stripped, whatever failed later.
+			strips.wait()
+			if got := members.strips(); !slices.Equal(got, []string{"acme", "moyn-dev"}) {
+				t.Fatalf("stripped tenants after the failure = %v", got)
+			}
+			members.suspendErr, revoker.err = nil, nil
+			if response := remove(); response.Code != http.StatusSeeOther {
+				t.Fatalf("the repeated removal = %d %q", response.Code, response.Body.String())
+			}
+			if findUserForTest(t, db, "alice").Allowlisted {
+				t.Fatal("the user is still allowlisted after the repeated removal")
+			}
+			// A removal of a user who is already off the list works as well.
+			if response := remove(); response.Code != http.StatusSeeOther {
+				t.Fatalf("a third removal = %d %q", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestAllowlistingAUserAgainResumesTheirKeys(t *testing.T) {
+	db := authDBForTest(t)
+	members := &fakeTenantMembershipManager{}
+	handler := NewHandler(db, HandlerOptions{
+		GitHub:        fakeGitHubClient{verified: GitHubProfile{Login: "Alice", ID: "42"}},
+		TenantMembers: members,
+	})
+	request := httptest.NewRequest(http.MethodPost, "/admin/allowlist", strings.NewReader("github_username=Alice"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(adminSessionCookieForTest(t, db))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther || !slices.Equal(members.resumed, []string{"alice"}) {
+		t.Fatalf("allowlist add = %d, resumed = %v", response.Code, members.resumed)
 	}
 }
 
@@ -474,12 +552,14 @@ func TestTenantAccessAPIRequiresCLIToken(t *testing.T) {
 func TestTenantAccessAdminRevokesPersonalTenantAccess(t *testing.T) {
 	db := authDBForTest(t)
 	access := &fakeTenantAccessManager{}
-	sshAccess := &fakeMachineSSHKeyReconciler{}
+	members := &fakeTenantMembershipManager{}
+	strips := &keyStripRuns{}
 	handler := NewHandler(db, HandlerOptions{
-		Admin:            testAuthAdminConfig(),
-		Tenants:          tenant.MemoryStore{Projects: v2TenantProjectsForAuthTest(authTestTenant{Tenant: "1octocat", CIDR: "10.248.1.0/24"})},
-		TenantAccess:     access,
-		MachineSSHAccess: sshAccess,
+		Admin:         testAuthAdminConfig(),
+		Tenants:       tenant.MemoryStore{Projects: v2TenantProjectsForAuthTest(authTestTenant{Tenant: "1octocat", CIDR: "10.248.1.0/24"})},
+		TenantAccess:  access,
+		TenantMembers: members,
+		keyStrips:     strips,
 	})
 
 	request := httptest.NewRequest(http.MethodPost, "/admin/access/revoke", strings.NewReader("tenant=1octocat&user=1octocat&personal=1"))
@@ -493,8 +573,9 @@ func TestTenantAccessAdminRevokesPersonalTenantAccess(t *testing.T) {
 	if len(access.revokes) != 1 || access.revokes[0].User != "1octocat" || !slices.Equal(access.revokes[0].Projects, []string{"sc-1octocat", "sc-1octocat-default"}) {
 		t.Fatalf("revokes = %#v", access.revokes)
 	}
-	if len(sshAccess.revokes) != 1 || sshAccess.revokes[0].tenant != "1octocat" || sshAccess.revokes[0].user != "1octocat" {
-		t.Fatalf("ssh access revokes = %#v", sshAccess.revokes)
+	strips.wait()
+	if got := members.strips(); !slices.Equal(members.removed, []string{"1octocat:1octocat"}) || !slices.Equal(got, []string{"1octocat"}) {
+		t.Fatalf("removed = %v, stripped tenants = %v", members.removed, got)
 	}
 }
 
@@ -545,12 +626,14 @@ func TestDevicePollProvisionsPersonalTenantOnceAfterApproval(t *testing.T) {
 	provisioner := &fakePersonalTenantProvisioner{}
 	reconciler := &fakeMachineSSHKeyReconciler{}
 	tenantSSHKeys := &fakeTenantSSHKeyUpdater{}
+	members := &fakeTenantMembershipManager{}
 	handler := NewHandler(db, HandlerOptions{
 		AuthHostname:   "auth.example.com",
 		Tenants:        tenant.MemoryStore{Projects: v2TenantProjectsForAuthTest(authTestTenant{Tenant: "admin", CIDR: "10.248.1.0/24"})},
 		Provisioner:    provisioner,
 		MachineSSHKeys: reconciler,
 		TenantSSHKeys:  tenantSSHKeys,
+		TenantMembers:  members,
 	})
 
 	login, err := CreateDeviceLogin(context.Background(), db, "auth.example.com", time.Now())
@@ -575,6 +658,24 @@ func TestDevicePollProvisionsPersonalTenantOnceAfterApproval(t *testing.T) {
 	approved = pollDeviceForTest(t, handler, login.DeviceCode)
 	if provisioner.calls != 1 {
 		t.Fatalf("provisioner calls = %d, want 1", provisioner.calls)
+	}
+	// Whoever logs in while allowlisted is not suspended: a suspension that
+	// outlived the allowlist change ends here.
+	if !slices.Equal(members.resumed, []string{"admin"}) {
+		t.Fatalf("resumed = %v", members.resumed)
+	}
+
+	// An approved login outlives an allowlist removal. Its holder can make
+	// the Auth App provision again, and that must not end the suspension.
+	if _, err := RemoveAllowlistedUser(context.Background(), db, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE device_logins SET provisioned_at = '' WHERE device_code = ?", login.DeviceCode); err != nil {
+		t.Fatal(err)
+	}
+	pollDeviceForTest(t, handler, login.DeviceCode)
+	if provisioner.calls != 2 || !slices.Equal(members.resumed, []string{"admin"}) {
+		t.Fatalf("provisioner calls = %d, resumed = %v: a removed user ended their suspension", provisioner.calls, members.resumed)
 	}
 }
 
@@ -906,9 +1007,13 @@ func adminSessionCookieForTest(t *testing.T, db *sql.DB) *http.Cookie {
 
 type fakeRestrictedRevoker struct {
 	deleted []string
+	err     error
 }
 
 func (r *fakeRestrictedRevoker) Delete(ctx context.Context, plan usertrust.UserPlan) error {
+	if r.err != nil {
+		return r.err
+	}
 	r.deleted = append(r.deleted, plan.User)
 	return nil
 }
@@ -939,10 +1044,6 @@ type fakeMachineSSHKeyReconciler struct {
 		user   string
 		key    string
 	}
-	revokes []struct {
-		tenant string
-		user   string
-	}
 	reconcileErr error
 }
 
@@ -953,14 +1054,6 @@ func (r *fakeMachineSSHKeyReconciler) ReconcileUserSSHKey(ctx context.Context, s
 		key    string
 	}{tenant: summary.Tenant, user: userKey, key: publicKey})
 	return r.reconcileErr
-}
-
-func (r *fakeMachineSSHKeyReconciler) RevokeUserSSHKey(ctx context.Context, summary tenant.Summary, userKey string) error {
-	r.revokes = append(r.revokes, struct {
-		tenant string
-		user   string
-	}{tenant: summary.Tenant, user: userKey})
-	return nil
 }
 
 type fakeTenantSSHKeyUpdater struct {

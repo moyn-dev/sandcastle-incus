@@ -68,26 +68,49 @@ func kitchenRecordFromConfig(config map[string]string) (*KitchenRecord, error) {
 // the new record first, and the record is stored only once that worked: a run
 // that fails in between leaves the old record, and the next run does both
 // again.
+//
+// Removing the record tombstones the Kitchen's key with the same write, so
+// StripRevokedKeys takes it out of the tenant's Machines.
 func (c TenantCreator) storeKitchenRecord(server TenantCreateServer, prefix, tenantName string, record *KitchenRecord, render bool) error {
+	apply := func(stored map[string]string) (map[string]string, error) {
+		config := map[string]string{}
+		for key, value := range stored {
+			config[key] = value
+		}
+		if record != nil {
+			encoded, err := json.Marshal(record)
+			if err != nil {
+				return nil, err
+			}
+			config[meta.KeyV2Kitchen] = string(encoded)
+			return config, nil
+		}
+		delete(config, meta.KeyV2Kitchen)
+		if existing, err := kitchenRecordFromConfig(stored); err == nil && existing != nil {
+			if err := c.recordRemovedKeys(tenantName, config, removedKeys{origin: tenant.RemovedKeyOriginKitchen, keys: []string{existing.SSHKey}}); err != nil {
+				return nil, err
+			}
+		}
+		return config, nil
+	}
 	infraProject, infra, etag, err := tenantV2Infra(server, prefix, tenantName)
 	if err != nil {
 		return err
 	}
-	config := map[string]string{}
-	for key, value := range infra.Config {
-		config[key] = value
-	}
-	if record == nil {
-		delete(config, meta.KeyV2Kitchen)
-	} else {
-		encoded, err := json.Marshal(record)
-		if err != nil {
-			return err
-		}
-		config[meta.KeyV2Kitchen] = string(encoded)
+	config, err := apply(infra.Config)
+	if err != nil {
+		return err
 	}
 	if render {
 		if err := c.renderTenantProfilesV2(server, tenantName, infraProject, config, nil); err != nil {
+			return err
+		}
+		// The render may have written the infra project itself, to forget a
+		// tombstone, so the record goes onto what is stored now.
+		if infraProject, infra, etag, err = tenantV2Infra(server, prefix, tenantName); err != nil {
+			return err
+		}
+		if config, err = apply(infra.Config); err != nil {
 			return err
 		}
 	}

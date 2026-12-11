@@ -14,20 +14,6 @@ import (
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
-// MachineKeyStatus is one Machine's row of a key migration: whether its sshd
-// reads the Tenant Authorized Keys from the sc-keys volume.
-type MachineKeyStatus struct {
-	Tenant       string `json:"tenant"`
-	IncusProject string `json:"incusProject"`
-	Machine      string `json:"machine"`
-	Type         string `json:"type"`
-	// State is read from the Machine after any apply, never assumed.
-	State tenant.MachineKeyState `json:"state"`
-	// Before is the state the apply found; empty when nothing was applied.
-	Before tenant.MachineKeyState `json:"before,omitempty"`
-	Detail string                 `json:"detail,omitempty"`
-}
-
 // machineKeyExecTimeout bounds one script run in one Machine, so a Machine
 // whose agent hangs does not hold up the rest of the fleet.
 const machineKeyExecTimeout = 2 * time.Minute
@@ -90,26 +76,56 @@ func convergeMachineKeys(ctx context.Context, server machineKeyExecServer, machi
 	return applied, check.State
 }
 
+// machineKeyPass is what one walk over a tenant's Machines does in each
+// running one.
+type machineKeyPass struct {
+	loginUser string
+	// installSSHD: install the sshd setup where the check says it is missing.
+	// Without it the sshd state is only read.
+	installSSHD bool
+	// strip is nil when the tenant's strip list could not be built; no
+	// Machine is then asked about revoked keys.
+	strip *tenant.KeyStrip
+	// remove: take the revoked keys out. Without it they are counted.
+	remove bool
+}
+
 // MigrateMachineKeys makes sshd on the Machines of the named tenants, or of
 // every tenant of the install when none is named, read the Tenant Authorized
-// Keys from the sc-keys volume. It publishes the keys first, because the
-// setup is only installed where the volume is mounted, then checks every
-// running Machine of every app project and installs the sshd setup where it
-// is missing. It writes no key into a Machine and removes none. With
-// checkOnly nothing is published or installed. Stopped and bare Machines are
-// listed and never fail the run; any other Machine that is not effective
-// afterwards does, after every Machine was tried.
-func (c TenantCreator) MigrateMachineKeys(ctx context.Context, installPrefix string, tenants []string, checkOnly bool) ([]tenant.KeyPublication, []MachineKeyStatus, error) {
+// Keys from the sc-keys volume, and removes the tenants' revoked keys from
+// the Machines. It publishes the keys first, because the setup is only
+// installed where the volume is mounted, then checks every running Machine of
+// every app project, installs the sshd setup where it is missing and strips
+// the keys on the tenant's strip list. It writes no key into a Machine. With
+// checkOnly nothing is published, installed or removed, and the revoked keys
+// are counted. Stopped and bare Machines are listed and never fail the run;
+// any other Machine that is not settled afterwards does, after every Machine
+// was tried.
+//
+// A tenant whose facts or tombstones cannot be read is still set up, and none
+// of its Machines loses a key.
+func (c TenantCreator) MigrateMachineKeys(ctx context.Context, installPrefix string, tenants []string, checkOnly bool) ([]tenant.KeyPublication, []tenant.MachineKeyStatus, error) {
 	server, err := c.resolveV2Server()
 	if err != nil {
 		return nil, nil, err
 	}
 	publications, publishErr := c.PublishAuthorizedKeys(ctx, installPrefix, tenants, checkOnly)
-	statuses := []MachineKeyStatus{}
+	statuses := []tenant.MachineKeyStatus{}
 	failed := []error{publishErr}
 	for _, publication := range publications {
+		pass := machineKeyPass{loginUser: publication.LoginUser, installSSHD: !checkOnly, remove: !checkOnly}
+		_, infra, _, err := tenantV2Infra(server, installPrefix, publication.Tenant)
+		if err == nil {
+			var strip tenant.KeyStrip
+			if _, strip, err = tenantKeyStrip(server, installPrefix, publication.Tenant, infra.Config); err == nil {
+				pass.strip = &strip
+			}
+		}
+		if err != nil {
+			failed = append(failed, err)
+		}
 		for _, project := range publication.Projects {
-			rows, err := migrateProjectMachineKeys(ctx, server.UseProject(project.IncusProject), publication.Tenant, project.IncusProject, publication.LoginUser, checkOnly)
+			rows, err := migrateProjectMachineKeys(ctx, server.UseProject(project.IncusProject), publication.Tenant, project.IncusProject, pass)
 			if err != nil {
 				failed = append(failed, err)
 			}
@@ -125,22 +141,23 @@ func (c TenantCreator) MigrateMachineKeys(ctx context.Context, installPrefix str
 	if unsettled > 0 {
 		failed = append(failed, fmt.Errorf("%d Machine(s) do not read the Tenant Authorized Keys from %s", unsettled, tenant.SCKeysPath))
 	}
+	failed = append(failed, revokedKeysErr(statuses))
 	return publications, statuses, errors.Join(failed...)
 }
 
 // migrateProjectMachineKeys reports every Machine of one app project. One
 // failing Machine does not stop the others.
-func migrateProjectMachineKeys(ctx context.Context, resource TenantResourceServer, tenantName string, incusProject string, loginUser string, checkOnly bool) ([]MachineKeyStatus, error) {
+func migrateProjectMachineKeys(ctx context.Context, resource TenantResourceServer, tenantName string, incusProject string, pass machineKeyPass) ([]tenant.MachineKeyStatus, error) {
 	instances, err := resource.GetInstances(api.InstanceTypeAny)
 	if err != nil {
 		return nil, fmt.Errorf("list Machines in %s: %w", incusProject, err)
 	}
-	var statuses []MachineKeyStatus
+	var statuses []tenant.MachineKeyStatus
 	for _, instance := range instances {
 		if !isScratchMigrationCandidate(instance) {
 			continue
 		}
-		status := MachineKeyStatus{Tenant: tenantName, IncusProject: incusProject, Machine: instance.Name, Type: instance.Type}
+		status := tenant.MachineKeyStatus{Tenant: tenantName, IncusProject: incusProject, Machine: instance.Name, Type: instance.Type}
 		switch {
 		case instanceIsBareV2(instance.Config):
 			status.State = tenant.MachineKeysBare
@@ -148,8 +165,15 @@ func migrateProjectMachineKeys(ctx context.Context, resource TenantResourceServe
 			status.State, status.Detail = tenant.MachineKeysStopped, strings.ToLower(instance.Status)
 		default:
 			var check tenant.MachineKeyCheck
-			check, status.Before = convergeMachineKeys(ctx, resource, instance.Name, loginUser, checkOnly)
+			check, status.Before = convergeMachineKeys(ctx, resource, instance.Name, pass.loginUser, !pass.installSSHD)
 			status.State, status.Detail = check.State, check.Detail
+			if pass.strip != nil {
+				if report, err := runKeyStripScript(ctx, resource, instance.Name, *pass.strip, pass.remove); err != nil {
+					status.RevokedKeysError = err.Error()
+				} else {
+					status.RevokedKeys = &report
+				}
+			}
 		}
 		statuses = append(statuses, status)
 	}

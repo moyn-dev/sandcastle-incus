@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -23,9 +24,62 @@ type fakeKeyFleet struct {
 	instances map[string][]api.Instance
 	state     map[string]tenant.MachineKeyState
 	execErr   map[string]error
-	// events lists every exec as "<check|apply> <project>/<machine> as
+	// events lists every sshd exec as "<check|apply> <project>/<machine> as
 	// <login user>, key file <published|absent>".
 	events []string
+	// authorized is the key lines of each Machine's ~/.ssh/authorized_keys.
+	// A Machine without an entry has an empty file.
+	authorized map[string][]string
+	stripErr   map[string]error
+	// stripExit is the exit code of a Machine's strip script, 0 when unset.
+	stripExit map[string]int
+	// strips lists every strip exec as "<count|remove> <project>/<machine>:
+	// <the keys on its strip list, by comment-free material>".
+	strips []string
+}
+
+// strip plays tenant.KeyStrip's scripts on one Machine's key lines: a line
+// stays when its key is on the keep side of the input, is revoked when on the
+// strip side, and is unmanaged otherwise.
+func (f *fakeKeyFleet) strip(id string, script string, input string) (string, bool) {
+	remove := strings.Contains(script, "MODE=remove")
+	if !strings.Contains(script, tenant.RevokedKeysName+":") || (!remove && !strings.Contains(script, "MODE=check")) {
+		return "", false
+	}
+	keep, strip := map[string]bool{}, map[string]bool{}
+	var listed []string
+	for _, line := range strings.Split(input, "\n") {
+		switch fields := strings.Fields(line); {
+		case len(fields) == 3 && fields[0] == "keep":
+			keep[fields[1]+" "+fields[2]] = true
+		case len(fields) == 4 && fields[0] == "strip":
+			strip[fields[2]+" "+fields[3]] = true
+			listed = append(listed, fields[3])
+		}
+	}
+	kind := "count"
+	if remove {
+		kind = "remove"
+	}
+	f.strips = append(f.strips, kind+" "+id+": "+strings.Join(listed, ","))
+	var left []string
+	present, removed, unmanaged := 0, 0, 0
+	for _, line := range f.authorized[id] {
+		material := tenant.SSHKeyMaterial(line)
+		switch {
+		case keep[material]:
+		case strip[material] && remove:
+			removed++
+			continue
+		case strip[material]:
+			present++
+		default:
+			unmanaged++
+		}
+		left = append(left, line)
+	}
+	f.authorized[id] = left
+	return fmt.Sprintf("%s: present=%d removed=%d unmanaged=%d", tenant.RevokedKeysName, present, removed, unmanaged), true
 }
 
 func (f *fakeKeyFleet) UseProject(name string) TenantResourceServer {
@@ -46,6 +100,17 @@ func (p *fakeKeyFleetProject) ExecInstance(name string, post api.InstanceExecPos
 	id := p.project + "/" + name
 	if err := p.fleet.execErr[id]; err != nil {
 		return nil, err
+	}
+	if args.Stdin != nil {
+		input, _ := io.ReadAll(args.Stdin)
+		if report, ok := p.fleet.strip(id, post.Command[len(post.Command)-1], string(input)); ok {
+			if err := p.fleet.stripErr[id]; err != nil {
+				return nil, err
+			}
+			fmt.Fprintln(args.Stdout, report)
+			close(args.DataDone)
+			return exitedOperation{code: p.fleet.stripExit[id]}, nil
+		}
 	}
 	kind, user := "", ""
 	for _, candidate := range []string{"dev", "eu"} {
@@ -104,11 +169,14 @@ func newFakeKeyFleet() *fakeKeyFleet {
 			"sc2-acme-web/new":  tenant.MachineKeysEffective,
 			"sc2-acme-web/half": tenant.MachineKeysNotEffective,
 		},
-		execErr: map[string]error{"sc2-acme-zp/broken": errors.New("agent not running")},
+		execErr:    map[string]error{"sc2-acme-zp/broken": errors.New("agent not running")},
+		authorized: map[string][]string{},
+		stripErr:   map[string]error{},
+		stripExit:  map[string]int{},
 	}
 }
 
-func keyRows(statuses []MachineKeyStatus) []string {
+func keyRows(statuses []tenant.MachineKeyStatus) []string {
 	var rows []string
 	for _, status := range statuses {
 		row := status.IncusProject + "/" + status.Machine + " " + string(status.State)

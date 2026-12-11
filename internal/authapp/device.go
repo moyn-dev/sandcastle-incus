@@ -505,6 +505,12 @@ func (h handler) provisionPersonalTenant(ctx context.Context, login DeviceLogin,
 		login.Message = message
 		return login, err
 	}
+	// A user who is allowlisted is not suspended, whichever way they got back
+	// on the list. An approved login outlives an allowlist removal, so the
+	// row is read: a removed user must not end their own suspension.
+	if user.Allowlisted {
+		h.resumeUserKeys(ctx, user.UserKey)
+	}
 	message := result.normalizedMessage()
 	_, err = h.db.ExecContext(ctx, "UPDATE device_logins SET message = ?, provisioned_at = ? WHERE device_code = ?", message, timeNow().UTC().Format(time.RFC3339), login.DeviceCode)
 	if err != nil {

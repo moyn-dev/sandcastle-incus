@@ -75,7 +75,18 @@ func tenantV2AppProjects(server TenantCreateServer, tenantName string, infraProj
 // say whether it exists. Such a member is in err and in neither result, and
 // the other members are still read.
 func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []string) (keys map[string]string, missing []string, err error) {
+	read, missing, err := readMemberKeys(server, installPrefix, members)
 	keys = map[string]string{}
+	for _, member := range read {
+		keys[member.Member] = meta.FormatSSHKeys(member.Keys)
+	}
+	return keys, missing, err
+}
+
+// readMemberKeys is MemberSSHKeysV2 with what the Tenant Authorized Keys need
+// besides the keys: whether the member is suspended. A suspended member's
+// keys are still returned, because a revoke has to tombstone them.
+func readMemberKeys(server TenantCreateServer, installPrefix string, members []string) (keys []tenant.MemberKeys, missing []string, err error) {
 	prefix := normalizeInstallPrefix(installPrefix)
 	var unread []error
 	for _, member := range meta.ParseMembers(strings.Join(members, ",")) {
@@ -93,7 +104,11 @@ func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []
 			missing = append(missing, member)
 			continue
 		}
-		keys[member] = meta.FormatSSHKeys(meta.ParseSSHKeys(infra.Config[keyV2SSHKey]))
+		keys = append(keys, tenant.MemberKeys{
+			Member:    member,
+			Keys:      meta.ParseSSHKeys(infra.Config[keyV2SSHKey]),
+			Suspended: strings.TrimSpace(infra.Config[meta.KeyV2Suspended]) != "",
+		})
 	}
 	return keys, missing, errors.Join(unread...)
 }
@@ -114,10 +129,8 @@ func readKeyFacts(server TenantCreateServer, installPrefix string, infraConfig m
 		LoginUser:  infraConfig[keyV2User],
 		TenantKeys: meta.ParseSSHKeys(infraConfig[keyV2SSHKey]),
 	}
-	memberKeys, _, membersErr := MemberSSHKeysV2(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
-	for member, keys := range memberKeys {
-		facts.Members = append(facts.Members, tenant.MemberKeys{Member: member, Keys: meta.ParseSSHKeys(keys)})
-	}
+	var membersErr error
+	facts.Members, _, membersErr = readMemberKeys(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
 	record, kitchenErr := kitchenRecordFromConfig(infraConfig)
 	if kitchenErr == nil && record != nil {
 		facts.KitchenKey = record.SSHKey
@@ -230,8 +243,10 @@ func handBuiltDefaultProfile(server TenantResourceServer) bool {
 }
 
 // updateTenantInfraV2 rewrites one infra-project config key (deleting it for
-// an empty value) and re-renders every app project's profiles from the result.
-func (c TenantCreator) updateTenantInfraV2(server TenantCreateServer, tenantName string, infraProject string, infra *api.Project, etag string, key string, value string) (map[string]string, error) {
+// an empty value), records a tombstone for every key in removed, and
+// re-renders every app project's profiles from the result. The fact and its
+// tombstones are one write: a removal is never stored without them.
+func (c TenantCreator) updateTenantInfraV2(server TenantCreateServer, tenantName string, infraProject string, infra *api.Project, etag string, key string, value string, removed ...removedKeys) (map[string]string, error) {
 	config := map[string]string{}
 	for k, v := range infra.Config {
 		config[k] = v
@@ -240,6 +255,11 @@ func (c TenantCreator) updateTenantInfraV2(server TenantCreateServer, tenantName
 		delete(config, key)
 	} else {
 		config[key] = value
+	}
+	for _, removal := range removed {
+		if err := c.recordRemovedKeys(tenantName, config, removal); err != nil {
+			return nil, err
+		}
 	}
 	c.log("update " + key + " on " + infraProject)
 	if err := server.UpdateProject(infraProject, api.ProjectPut{Config: config, Description: infra.Description}, etag); err != nil {
@@ -277,7 +297,28 @@ func (c TenantCreator) SetTenantMembersV2(_ context.Context, installPrefix strin
 			return fmt.Errorf("user %s owns tenant %s; a Personal Tenant needs no member entry for its owner", member, tenantName)
 		}
 	}
-	_, err = c.updateTenantInfraV2(server, tenantName, infraProject, infra, etag, keyV2Members, meta.FormatMembers(members))
+	// A member that leaves takes their keys along. The keys are read before
+	// anything is stored: a member whose keys cannot be read cannot be
+	// tombstoned, and their key would stay on every Machine unnoticed.
+	staying := map[string]bool{}
+	for _, member := range meta.ParseMembers(strings.Join(members, ",")) {
+		staying[member] = true
+	}
+	var leaving []string
+	for _, member := range meta.ParseMembers(infra.Config[keyV2Members]) {
+		if !staying[member] {
+			leaving = append(leaving, member)
+		}
+	}
+	left, _, err := readMemberKeys(server, firstNonEmpty(infra.Config[keyV2Prefix], installPrefix), leaving)
+	if err != nil {
+		return fmt.Errorf("tenant %s: nothing was changed, the keys of a member to remove could not be read: %w", tenantName, err)
+	}
+	var removed []removedKeys
+	for _, member := range left {
+		removed = append(removed, removedKeys{origin: tenant.RemovedKeyOriginMember(member.Member), keys: member.Keys})
+	}
+	_, err = c.updateTenantInfraV2(server, tenantName, infraProject, infra, etag, keyV2Members, meta.FormatMembers(members), removed...)
 	return err
 }
 
@@ -313,7 +354,9 @@ func (c TenantCreator) AddTenantMemberV2(ctx context.Context, installPrefix stri
 }
 
 // RemoveTenantMemberV2 revokes userKey's Tenant Membership (idempotent) and
-// returns the resulting member list.
+// returns the resulting member list. The member's keys are tombstoned with
+// the same write and are gone from the published key file when it returns;
+// StripRevokedKeys then takes them out of the Machines.
 func (c TenantCreator) RemoveTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string) ([]string, error) {
 	userKey = strings.ToLower(strings.TrimSpace(userKey))
 	server, err := c.resolveV2Server()
@@ -359,8 +402,8 @@ func (c TenantCreator) AddTenantSSHKeyV2(_ context.Context, installPrefix string
 }
 
 // RemoveTenantSSHKeyV2 drops an authorized key from the tenant's own key list
-// (matched on the key material, ignoring the comment) and re-renders the
-// profiles; returns the resulting list. The tenant's last key cannot be
+// (matched on the key material, ignoring the comment), tombstones it and
+// re-renders the profiles; returns the resulting list. The tenant's last key cannot be
 // removed — machines with no way in are worse than machines with a stale key.
 func (c TenantCreator) RemoveTenantSSHKeyV2(_ context.Context, installPrefix string, tenantName string, sshKey string) ([]string, error) {
 	target := tenant.SSHKeyMaterial(sshKey)
@@ -384,7 +427,7 @@ func (c TenantCreator) RemoveTenantSSHKeyV2(_ context.Context, installPrefix str
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("refusing to remove the last SSH key of tenant %s; set a replacement first (sc-adm tenant set-ssh-key)", tenantName)
 	}
-	if _, err := c.updateTenantInfraV2(server, tenantName, infraProject, infra, etag, keyV2SSHKey, meta.FormatSSHKeys(keys)); err != nil {
+	if _, err := c.updateTenantInfraV2(server, tenantName, infraProject, infra, etag, keyV2SSHKey, meta.FormatSSHKeys(keys), removedKeys{origin: tenant.RemovedKeyOriginTenant, keys: []string{sshKey}}); err != nil {
 		return nil, err
 	}
 	return keys, nil

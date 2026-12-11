@@ -38,6 +38,7 @@ type kitchenManager interface {
 	InstallKitchenTunnel(ctx context.Context, project, instance, hostname, runToken string) error
 	KitchenStatus(ctx context.Context, installPrefix, tenant string) (incusx.KitchenStatus, error)
 	DestroyKitchen(ctx context.Context, installPrefix, tenant string) error
+	revokedKeyStripper
 	ListKitchens() ([]incusx.KitchenRef, error)
 }
 
@@ -693,8 +694,9 @@ func newAdminKitchenDestroyCommand(config commandConfig) *cobra.Command {
 		Use:   "destroy",
 		Short: "Remove the Kitchen's Machine and its credential; the Launch Project and its Boxes stay",
 		Long: "Removes the Kitchen's certificate from the trust store, deletes its Machine with the Kitchen's " +
-			"database, and removes the tenant's Kitchen record, with which its SSH key leaves the tenant's " +
-			"Machines. The Launch Project, its Boxes and the services project stay. A Kitchen that still " +
+			"database, and removes the tenant's Kitchen record. Its SSH key leaves the published key file " +
+			"and is then removed from ~/.ssh/authorized_keys on every running Machine of the tenant, which " +
+			"are listed; `sc-adm tenant keys-migrate` cleans a Machine that was stopped. The Launch Project, its Boxes and the services project stay. A Kitchen that still " +
 			"publishes a Machine Tunnel is refused, and the refusal names the `sc tunnel unpublish` command " +
 			"to run first. A destroy that stopped midway is finished by running it again.",
 		Args: cobra.NoArgs,
@@ -730,7 +732,7 @@ func newAdminKitchenDestroyCommand(config commandConfig) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(config.stdout, "Kitchen %s destroyed. Its Launch Project and Boxes were left in place.\n", name)
-			return nil
+			return stripRevokedKeys(cmd.Context(), config, manager, kitchen.Prefix, kitchen.Tenant)
 		},
 	}
 	command.Flags().StringVar(&tenantName, "tenant", "", "Shared Tenant whose Kitchen to remove")

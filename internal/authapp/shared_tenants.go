@@ -104,7 +104,9 @@ func (h handler) grantTenantMembership(r *http.Request, summary tenant.Summary, 
 }
 
 // revokeTenantMembership reverses grantTenantMembership: certificate scope,
-// membership metadata, and the member's key on running machines.
+// then membership metadata, which tombstones the member's keys and publishes
+// the key file without them. The keys are then removed from the tenant's
+// running Machines in the background.
 func (h handler) revokeTenantMembership(r *http.Request, summary tenant.Summary, userKey string) error {
 	ctx := r.Context()
 	userKey = NormalizeGitHubUsername(userKey)
@@ -115,12 +117,14 @@ func (h handler) revokeTenantMembership(r *http.Request, summary tenant.Summary,
 	if err := usertrust.RevokeMember(ctx, h.tenantAccess, h.admin, plan, userKey); err != nil {
 		return err
 	}
-	if h.tenantMembers != nil {
-		if _, err := h.tenantMembers.RemoveTenantMemberV2(ctx, h.admin.IncusProjectPrefix, summary.Tenant, userKey); err != nil {
-			return err
-		}
+	if h.tenantMembers == nil {
+		return nil
 	}
-	return h.revokeMachineSSHAccess(r, summary.Tenant, userKey)
+	if _, err := h.tenantMembers.RemoveTenantMemberV2(ctx, h.admin.IncusProjectPrefix, summary.Tenant, userKey); err != nil {
+		return err
+	}
+	h.stripRevokedKeys(r, summary.Tenant)
+	return nil
 }
 
 // reconcileMemberKeyOnMachines enrols the member's recorded login key on the

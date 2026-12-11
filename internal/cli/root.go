@@ -186,6 +186,7 @@ type tenantMembershipManager interface {
 	RemoveTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string) ([]string, error)
 	AddTenantSSHKeyV2(ctx context.Context, installPrefix string, tenantName string, sshKey string) ([]string, error)
 	RemoveTenantSSHKeyV2(ctx context.Context, installPrefix string, tenantName string, sshKey string) ([]string, error)
+	revokedKeyStripper
 }
 
 // authResourceClient is the t2 cache-backed GET /api/resources caller `sc ls`

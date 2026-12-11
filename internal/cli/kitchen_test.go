@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
 type fakeKitchenManager struct {
@@ -21,6 +23,8 @@ type fakeKitchenManager struct {
 	published []string
 	tunnels   []string
 	destroyed []string
+	stripped  []string
+	stripErr  error
 	kitchens  []incusx.KitchenRef
 	simulated bool
 	// noGitHubApp makes a deploy report a Kitchen that has no GitHub App of its own.
@@ -74,6 +78,15 @@ func (f *fakeKitchenManager) KitchenStatus(_ context.Context, prefix, tenant str
 func (f *fakeKitchenManager) DestroyKitchen(_ context.Context, prefix, tenant string) error {
 	f.destroyed = append(f.destroyed, prefix+"/"+tenant)
 	return nil
+}
+
+func (f *fakeKitchenManager) StripRevokedKeys(_ context.Context, prefix, tenantName string) ([]tenant.MachineKeyStatus, error) {
+	f.stripped = append(f.stripped, prefix+"/"+tenantName)
+	return []tenant.MachineKeyStatus{
+		{IncusProject: prefix + "-" + tenantName + "-zp", Machine: "web", Type: "container", State: tenant.MachineKeysEffective,
+			RevokedKeys: &tenant.RevokedKeysReport{Removed: 1, Lines: []string{"- removed SHA256:abc (kitchen@kitchen) from ~/.ssh/authorized_keys"}}},
+		{IncusProject: prefix + "-" + tenantName + "-zp", Machine: "off", Type: "container", State: tenant.MachineKeysStopped, Detail: "stopped"},
+	}, f.stripErr
 }
 
 func (f *fakeKitchenManager) ListKitchens() ([]incusx.KitchenRef, error) {
@@ -466,6 +479,34 @@ func TestKitchenDestroyNeedsConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(manager.destroyed) != 1 || manager.destroyed[0] != "sc2/acme" || !strings.Contains(out, "Kitchen sc2-acme-services/kitchen destroyed") || !strings.Contains(out, "Boxes were left in place") {
+		t.Fatalf("destroyed = %v, out = %q", manager.destroyed, out)
+	}
+	// The Kitchen's key then leaves the Machines of that install's tenant,
+	// and each Machine is reported, the stopped one included.
+	if len(manager.stripped) != 1 || manager.stripped[0] != "sc2/acme" {
+		t.Fatalf("stripped = %v", manager.stripped)
+	}
+	for _, want := range []string{
+		"Revoked keys on the Machines of tenant acme:\n",
+		"sc2-acme-zp/web (container): effective; revoked keys: 1 removed, none present\n    - removed SHA256:abc (kitchen@kitchen) from ~/.ssh/authorized_keys\n",
+		"sc2-acme-zp/off (container): stopped: stopped\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// By the time the strip runs the Kitchen is gone and its key is no longer
+// published. A Machine the strip could not clean fails the command and names
+// the catch-up, not a second destroy.
+func TestKitchenDestroyNamesTheCatchUpWhenAMachineKeepsTheKey(t *testing.T) {
+	manager := &fakeKitchenManager{kitchens: kitchenRefs()[:1], stripErr: errors.New("1 Machine(s) still hold a revoked key in ~/.ssh or could not be asked")}
+	out, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager, stdin: strings.NewReader("")}, "kitchen", "destroy", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "1 Machine(s) still hold a revoked key") || !strings.Contains(err.Error(), "sc-adm tenant keys-migrate acme") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(manager.destroyed) != 1 || !strings.Contains(out, "sc2-acme-zp/web (container)") {
 		t.Fatalf("destroyed = %v, out = %q", manager.destroyed, out)
 	}
 }

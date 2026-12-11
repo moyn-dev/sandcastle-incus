@@ -76,6 +76,7 @@ func (c TenantCreator) renderProfilesAndPublishKeys(server TenantCreateServer, t
 			break
 		}
 	}
+	c.forgetRegrantedKeys(server, infraProject)
 	publication, err := publishTenantKeys(server, tenantName, infraProject, infraConfig[keyV2Pool], keys, factsErr, false)
 	if err == nil {
 		err = publication.Err()
