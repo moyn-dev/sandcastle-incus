@@ -80,7 +80,8 @@ shared volume can do:
    reports each project as `current`, `stale`, `torn`, `extra-entries`,
    `missing-file`, `missing-device`, `missing-volume`, `unknown` or
    `facts-unreadable`.
-7. **Nothing reads the volume yet.** This ADR covers the volume and its
+7. **Nothing reads the volume yet.** (Amended by ADR-0035: sshd now reads
+   it, after `~/.ssh/authorized_keys`.) This ADR covers the volume and its
    publication. sshd still reads only `~/.ssh/authorized_keys`, profiles bake
    the same keys as before, and `MachineSSHKeyReconciler` still runs. A
    publication failure does not fail the command that caused it. It is a
@@ -120,6 +121,7 @@ shared volume can do:
   each login, grant and revoke publishes. Running Machines see the mount at
   once.
 - Until sshd reads the file, a revoke still depends on the per-Machine script.
+  (ADR-0035 adds the sshd drop-in. The revoke still depends on the script.)
   Two follow-up changes are planned: an sshd drop-in with
   `AuthorizedKeysFile .ssh/authorized_keys /.sc/keys/%u`, then profiles that
   bake only the tenant's own keys and the removal of the per-Machine script.

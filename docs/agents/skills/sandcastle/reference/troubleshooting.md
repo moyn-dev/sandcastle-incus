@@ -63,6 +63,35 @@ ping -c1 <machine-ip>
   for a service user that cannot log in. The connect itself still works over
   the Incus API.
 
+## `Permission denied (publickey)` on a machine
+
+The machine accepted none of the offered keys. A key logs in when it is in the
+machine's `~/.ssh/authorized_keys`, or in the Tenant Authorized Keys file at
+`/.sc/keys/<login user>` once the machine's sshd reads it. `sc connect` prints
+the machine's state and the repair after a refused key. To ask yourself:
+
+```bash
+sc fix <project>:<machine> --only authorized-keys --check   # over SSH: needs a key that still works
+sc-adm tenant keys-migrate <tenant> --check                 # admin, over the Incus API, every machine
+```
+
+The last line is `authorized-keys: <state>`. A machine is in the first state
+that applies:
+
+| State | Meaning | Repair |
+|---|---|---|
+| `mount-missing` | nothing is mounted at `/.sc/keys` | admin: `sc-adm tenant keys-sync <tenant>`; restart a VM that still lacks the mount; then the fixup |
+| `not-installed` | the sshd drop-in or the mount wait is absent | `sc fix <m> --only authorized-keys` |
+| `installed-not-effective` | sshd or systemd does not use the files; the reason is in brackets | `sc fix <m> --only authorized-keys`; if it stays, another `AuthorizedKeysFile` in the image wins |
+| `file-missing` | the volume has no key file for the login user | admin: `sc-adm tenant keys-sync <tenant>` |
+| `file-refused` | sshd StrictModes refuses the file's owner or modes (`65534:65534` on a host without idmapped mounts) | admin: `sc-adm tenant keys-sync <tenant>`; on such a host only `~/.ssh/authorized_keys` works |
+| `effective` | sshd reads the file, so the offered key is not published | `sc login` publishes your key |
+
+- `sc fix <m> --only ssh-key` enrols the CLI's key on that one machine over
+  the Incus API. It works when SSH is locked out, in every state.
+- The `authorized-keys` fixup writes no key and removes none. It cannot
+  publish: `mount-missing`, `file-missing` and `file-refused` need the admin.
+
 ## `REMOTE HOST IDENTIFICATION HAS CHANGED`
 
 The machine was rebuilt and its host key changed. `sc c` is authoritative here —

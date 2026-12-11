@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lxc/incus/v6/shared/api"
+
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
@@ -70,6 +72,7 @@ func TestV2DevUserDataFollowsTheProfileIdentity(t *testing.T) {
 		firstSubmatch(v2ProfileUserPattern, userData),
 		v2ProfileSSHKeys(userData),
 		firstSubmatch(v2ProfileFQDNPattern, userData),
+		true,
 	)
 	for _, want := range []string{
 		"fqdn: {{ v1.local_hostname }}.backend.acme.example",
@@ -196,6 +199,30 @@ func TestShortProjectName(t *testing.T) {
 	} {
 		if got := shortProjectName(tc.in); got != tc.want {
 			t.Fatalf("shortProjectName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// A Dev Image Machine renders its own user-data from the project's profile.
+// It carries the sshd setup exactly when the profile does: a profile from an
+// older release belongs to a project that may have no sc-keys device.
+func TestDevImageCarriesTheSSHDKeysSetupOnlyWhenItsProfileDoes(t *testing.T) {
+	server := newFakeDomainServer()
+	resource := server.UseProject("sc2-acme-zp").(*fakeDomainResources)
+	current := tenant.V2DefaultProfileUserData("dev", "ssh-ed25519 AAAA", "zp", "acme", "http://10.249.7.3:9443")
+	older := strings.ReplaceAll(current, tenant.SSHDKeysDropInPath, "/etc/ssh/sshd_config.d/other.conf")
+	for name, c := range map[string]struct {
+		profile string
+		want    bool
+	}{"current profile": {current, true}, "profile of an older release": {older, false}} {
+		resource.profiles["default"] = api.ProfilePut{Config: map[string]string{"cloud-init.user-data": c.profile}}
+		dev, err := v2DevInstanceConfig(resource, "sc2-acme-zp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		userData := dev["cloud-init.user-data"]
+		if got := strings.Contains(userData, tenant.SSHDKeysDropInPath) && strings.Contains(userData, tenant.SSHDKeysWaitPath); got != c.want {
+			t.Fatalf("%s: Dev Image carries the sshd setup = %v, want %v", name, got, c.want)
 		}
 	}
 }

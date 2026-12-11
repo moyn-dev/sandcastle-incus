@@ -1,6 +1,7 @@
 package incusx
 
 import (
+	"context"
 	"os"
 	"strconv"
 	"strings"
@@ -167,4 +168,41 @@ func TestLiveKeyFileSwaps(t *testing.T) {
 	}
 	last := live.publish(live.desired, false)
 	live.expect("end on the desired set after "+strconv.Itoa(swaps)+" swaps", last, tenant.ProjectKeysCurrent, last.Write)
+}
+
+// TestLiveMachineKeys runs the fleet step's per-project half against the
+// Machines of the one throwaway project: a check that changes nothing, the
+// apply, and a second apply that finds nothing to do. Every running Machine
+// must end effective, so publish to the project first
+// (TestLiveKeyFilePublication). `sc-adm tenant keys-migrate` in write mode
+// covers a whole tenant, which no live run on a shared install may do.
+func TestLiveMachineKeys(t *testing.T) {
+	live := newLiveKeyProject(t)
+	user := live.desired.LoginUser()
+	run := func(step string, checkOnly bool) []MachineKeyStatus {
+		statuses, err := migrateProjectMachineKeys(context.Background(), live.resource, "live", live.project, user, checkOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, status := range statuses {
+			t.Logf("%s: %s (%s) %s, was %q %s", step, status.Machine, status.Type, status.State, status.Before, status.Detail)
+		}
+		return statuses
+	}
+	before := run("check", true)
+	for i, status := range run("check again", true) {
+		if status != before[i] {
+			t.Fatalf("a check changed %s: %+v, then %+v", status.Machine, before[i], status)
+		}
+	}
+	for _, status := range run("apply", false) {
+		if !status.State.Settled() {
+			t.Fatalf("%s is %s after the apply (%s)", status.Machine, status.State, status.Detail)
+		}
+	}
+	for _, status := range run("apply again", false) {
+		if !status.State.Settled() || status.Before != "" {
+			t.Fatalf("a second apply was not a no-op for %s: %+v", status.Machine, status)
+		}
+	}
 }

@@ -3333,9 +3333,8 @@ not migrated in place.
 
 Every app project carries a third `/.sc` volume, `sc-keys`, mounted read-only
 at `/.sc/keys` on every Machine. It holds one file, named after the login user,
-with the Tenant Authorized Keys. **No sshd reads it yet**: this phase checks
-the volume and its publication only, and a login still uses
-`~/.ssh/authorized_keys`. Run it on an install with at least one app project
+with the Tenant Authorized Keys. This phase checks the volume and its
+publication only. Phase 13S checks that sshd reads the file. Run it on an install with at least one app project
 that has a running container and a running VM. `T` is the tenant, `P` the
 Incus name of an app project, `U` the login user.
 
@@ -3495,6 +3494,211 @@ incus storage volume delete REMOTE:POOL sc-keys --project P
 ```
 
 ---
+
+## Phase 13S — sshd reads the Tenant Authorized Keys (ADR-0035, #232) ⚠️ 13S-a–13S-e, 13S-g and the `--check` half of 13S-f PASS by hand 2026-12-11 on `miraculix` (Incus 7.7), one throwaway project: the new Machines of 13S-a launched with `incus launch` and this release's profile user-data as instance config, because the installed Auth App predates the change; the write half of 13S-f driven for that one project by the gated `TestLiveMachineKeys`; `keys-migrate` in write mode, a Dev Image Machine and a host without idmapped mounts not yet run live
+
+Phase 13 put the key file on the `sc-keys` volume. This phase checks that sshd
+reads it: on a Machine created by this release, on a Machine created before,
+across a VM restart, and when the volume is gone or its file is wrong. Nothing
+here may change `~/.ssh/authorized_keys` on any Machine.
+
+Run it in a **throwaway app project** `P` of tenant `T` (short name `p`), after
+Phase 13b left `P` `current`. `U` is the login user. Use `images:ubuntu/26.04/cloud`
+for a container and a VM and `images:debian/13/cloud` for a second container.
+`KEYC` is a throwaway key pair whose public key is on the volume and in no
+`~/.ssh/authorized_keys`. Until the strip of the follow-up change exists, put
+it there by hand with the tenant's certificate (the next publication removes
+it again):
+
+```bash
+ssh-keygen -q -t ed25519 -N '' -C keyC -f keyC
+incus storage volume file pull REMOTE:<pool> sc-keys/U published --project P
+cat published keyC.pub > with-keyc
+incus storage volume file push --uid 0 --gid 0 --mode 0644 with-keyc REMOTE:<pool> sc-keys/U --project P
+```
+
+The check that every step uses, in two forms. Both print one line
+`authorized-keys: <state>`, with the reason in brackets when there is one:
+
+```bash
+sc fix p:<machine> --only authorized-keys --check          # over SSH, as the tenant
+sc-adm tenant keys-migrate T --check                       # over the Incus API, every Machine of T
+```
+
+### 13S-a — a new Machine is effective after first boot
+
+The project's default profile must have been rendered by this release
+(`sc-adm update`, or `sc-adm tenant rerender T p`): cloud-init comes from the
+profile, not from the CLI that runs `sc create`.
+
+```bash
+sc create p:nct
+sc create --vm p:nvm
+sc create --image images:debian/13/cloud p:ndeb
+# for each, once cloud-init is done:
+incus exec REMOTE:<machine> --project P -- cloud-init status --long
+sc fix p:<machine> --only authorized-keys --check
+ssh -i keyC -o IdentitiesOnly=yes U@<machine ip> true; echo $?
+incus exec REMOTE:<machine> --project P -- sshd -T -C user=U,host=x,addr=127.0.0.1 | grep -i authorizedkeysfile
+incus exec REMOTE:<machine> --project P -- sshd -T -C user=root,host=x,addr=127.0.0.1 | grep -i authorizedkeysfile
+```
+
+**PASS:** on all three, `cloud-init status` is `done` and not degraded, the
+check prints `authorized-keys: effective`, and the login with `keyC` exits 0
+although `grep -c keyC ~/.ssh/authorized_keys` is 0. `sshd -T` shows
+`authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2 /.sc/keys/%u`
+for `U` and `authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2` for
+`root`. A `sc create --bare` Machine has neither
+`/etc/ssh/sshd_config.d/50-sandcastle-keys.conf` nor
+`/etc/systemd/system/ssh.service.d/50-sc-keys-wait.conf`.
+
+### 13S-b — an existing Machine goes from not-installed to effective
+
+Use Machines created by a release without the sshd setup, or remove both files
+from a Machine and reload sshd.
+
+```bash
+incus exec REMOTE:<machine> --project P -- sha256sum /home/U/.ssh/authorized_keys     # before
+sc fix p:<machine> --only authorized-keys --check
+sc fix p:<machine> --only authorized-keys
+sc fix p:<machine> --only authorized-keys
+incus exec REMOTE:<machine> --project P -- sha256sum /home/U/.ssh/authorized_keys     # after
+ssh -i keyC -o IdentitiesOnly=yes U@<machine ip> true; echo $?
+```
+
+**PASS:** the check prints `authorized-keys: not-installed (…)` and
+`repair: sc fix p:<machine> --only authorized-keys`, and changes nothing. The
+first fix prints `+ wrote /etc/ssh/sshd_config.d/50-sandcastle-keys.conf and
+/etc/systemd/system/ssh.service.d/50-sc-keys-wait.conf` and
+`authorized-keys: effective`. The second prints `= the sshd setup is already
+in effect` and `authorized-keys: effective`. Both exit 0. The two `sha256sum`
+lines are equal. The login with `keyC` exits 0. A login with a key that is in
+neither place is refused. Same result on the container, the VM and Debian 13.
+
+### 13S-c — a VM restart refuses no login
+
+The window is about 1.5 s wide and closes before the VM's network is
+reachable from outside, so the probe runs in the guest. Install a unit with
+`DefaultDependencies=no` and `WantedBy=sysinit.target` that waits for
+`/dev/tcp/127.0.0.1/22`, then logs in with `ssh -i keyC U@127.0.0.1` in a
+loop and logs `/proc/uptime` with each result. Restart the VM three times:
+
+```bash
+incus restart REMOTE:<vm> --project P
+incus exec REMOTE:<vm> --project P -- sh -c 'cat /root/probe/log.*; journalctl -b --no-pager | grep -ci penalt'
+```
+
+**PASS:** in every run the first login after port 22 opened succeeds, no
+attempt ends with `Permission denied`, and the journal of that boot has no
+`penalty` line. `systemctl show ssh -p ExecStartPre` lists the
+`mountpoint -q /.sc/keys` wait.
+
+Measured on 2026-12-11 (Ubuntu 26.04 VM, four restarts): port 22 opened at
+7.1 s to 7.3 s, the first login succeeded every time, no penalty. The service
+became active at 8.0 s to 8.1 s with the wait and at 7.7 s to 7.8 s in three
+control restarts without it. Those control restarts refused no login either,
+so that run shows that sshd waits for the mount and does not by itself show a
+refusal without the wait. The refusals were measured earlier on another VM of
+the same image (ADR-0035, fact 3).
+
+### 13S-d — without the volume sshd still starts, and the check says so
+
+Mask the profile's device on one Machine and restart it:
+
+```bash
+incus config device add REMOTE:<machine> sc-keys none --project P
+incus restart REMOTE:<machine> --project P
+incus exec REMOTE:<machine> --project P -- journalctl -b -u ssh --no-pager | grep sc-keys
+sc connect p:<machine> -- true; echo $?
+sc fix p:<machine> --only authorized-keys --check
+incus config device remove REMOTE:<machine> sc-keys --project P
+```
+
+**PASS:** sshd starts about 30 s later than usual, and the journal has
+`sc-keys: /.sc/keys not mounted after 30s, starting sshd anyway`. `sc connect`
+with the baked key exits 0. The check prints `authorized-keys: mount-missing
+(nothing is mounted at /.sc/keys; the sshd drop-in is installed)` and a
+`repair:` line that names `sc-adm tenant keys-sync T`. On a Machine that never
+had the setup, `sc fix p:<machine> --only authorized-keys` in this state
+prints `- nothing installed: …`, writes neither file and exits 0. After the
+device is back the check prints `effective` again.
+
+### 13S-e — the check names a missing and a refused key file
+
+```bash
+incus storage volume file delete REMOTE:<pool> sc-keys/U --project P
+sc fix p:<machine> --only authorized-keys --check
+incus storage volume file push --uid 0 --gid 0 --mode 0666 with-keyc REMOTE:<pool> sc-keys/U --project P
+sc fix p:<machine> --only authorized-keys --check
+ssh -i keyC -o IdentitiesOnly=yes U@<machine ip> true; echo $?
+sc connect p:<machine> -- true; echo $?
+```
+
+**PASS:** the first check prints `authorized-keys: file-missing (…)`, the
+second `authorized-keys: file-refused (/.sc/keys/U has mode 666, sshd
+StrictModes refuses group or world write)`. Both carry
+`repair: the operator runs: sc-adm tenant keys-sync T`. The login with `keyC`
+is refused and `sc connect` with the baked key exits 0. On a host without
+idmapped mounts the state is `file-refused` with `belongs to 65534:65534` in
+the reason; nothing else breaks there.
+
+### 13S-f — the fleet step
+
+```bash
+sc-adm tenant keys-migrate T --check; echo $?
+```
+
+**PASS:** it prints the publication rows of Phase 13 and then one row per
+Machine, `<incus project>/<machine> (<type>): <state>`. It exits 1 and names
+the number of Machines that are not effective when any running Machine is in
+another state, and exits 0 when every row reads `effective`, `stopped` or
+`bare`. It installs nothing and publishes nothing: the state of every Machine
+and `sc-adm tenant keys-sync T --check` read the same before and after.
+
+On a **throwaway tenant** with one Machine that lacks the setup, one stopped
+Machine and one `--bare` Machine:
+
+```bash
+sc-adm tenant keys-migrate T; echo $?
+sc-adm tenant keys-migrate T; echo $?
+sc-adm tenant keys-migrate; echo $?
+```
+
+**PASS:** the first run exits 0, every project reads `current`, the Machine
+that lacked the setup reads `effective (was not-installed)`, the stopped one
+`stopped` and the bare one `bare`. The second run prints no `(was …)` and
+exits 0. Without a tenant, every tenant of the install is listed. No
+`~/.ssh/authorized_keys` changed. A write run on a tenant with real projects
+is not part of this phase: `keys-migrate` has no project filter. For one
+project, the gated `TestLiveMachineKeys` drives the same code:
+
+```bash
+SANDCASTLE_KEYS_LIVE_REMOTE=REMOTE SANDCASTLE_KEYS_LIVE_PROJECT=P SANDCASTLE_KEYS_LIVE_USER=U \
+  go test ./internal/incusx -run 'TestLiveMachineKeys$' -count=1 -v
+```
+
+### 13S-g — `sc connect` names the cause of a refused key
+
+Make the CLI's key unknown to one Machine: move its
+`~/.ssh/authorized_keys` aside, with a volume file that does not hold the
+CLI's key.
+
+```bash
+sc connect p:<machine> -- true
+```
+
+**PASS:** after ssh's `Permission denied (publickey…)`, `sc connect` prints
+that the Machine reads the Tenant Authorized Keys and refused the key this CLI
+offers, with `publish it: sc login` and
+`sc fix p:<machine> --only ssh-key`. With the drop-in removed from the Machine
+as well, it prints the state `not-installed` and
+`repair: sc fix p:<machine> --only authorized-keys`. Restore the file.
+
+### Cleanup
+
+Delete the Machines and the throwaway project as in Phase 13, and remove the
+`keyC` line from the volume by publishing: `sc-adm tenant keys-sync T`.
+
 
 ## Machine publication lifecycle: fresh nested-Incus E2E
 

@@ -564,7 +564,7 @@ func v2DevInstanceConfig(project TenantResourceServer, incusProject string) (api
 		user = tenant.DefaultV2UnixUser
 	}
 	return api.ConfigMap{
-		"cloud-init.user-data": tenant.V2DevUserData(user, sshKey, domain),
+		"cloud-init.user-data": tenant.V2DevUserData(user, sshKey, domain, strings.Contains(userData, tenant.SSHDKeysDropInPath)),
 	}, nil
 }
 

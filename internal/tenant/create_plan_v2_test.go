@@ -350,7 +350,7 @@ func TestV2BareUserDataBakesBootShims(t *testing.T) {
 // environment reached over SSH — but (also unlike the default profile) has no
 // HTTPS ingress at all.
 func TestV2DevUserDataKeepsLoginDropsCaddy(t *testing.T) {
-	data := V2DevUserData("dev", "ssh-ed25519 AAAA", "default.acme")
+	data := V2DevUserData("dev", "ssh-ed25519 AAAA", "default.acme", true)
 
 	// The login promise --bare withholds: a real user, its key, and sshd.
 	for _, want := range []string{
@@ -388,7 +388,7 @@ func TestV2DevUserDataKeepsLoginDropsCaddy(t *testing.T) {
 // A Dev Image machine bakes the same stable /.sc boot shims as every other
 // machine, so a platform payload update reaches it too (ADR-0022).
 func TestV2DevUserDataBakesSCShims(t *testing.T) {
-	data := V2DevUserData("dev", "ssh-ed25519 AAAA", "default.acme")
+	data := V2DevUserData("dev", "ssh-ed25519 AAAA", "default.acme", true)
 
 	for _, want := range []string{
 		"path: /etc/ssh/sshrc",
@@ -863,7 +863,7 @@ func TestV2UserDataEnablesUnprivilegedPing(t *testing.T) {
 	for name, data := range map[string]string{
 		"caddy":     V2DefaultProfileUserData("dev", "ssh-ed25519 AAAA", "default", "acme", "http://10.0.0.3:9443"),
 		"no-signer": V2DefaultProfileUserData("dev", "ssh-ed25519 AAAA", "", "", ""),
-		"dev-image": V2DevUserData("dev", "ssh-ed25519 AAAA", "default.acme"),
+		"dev-image": V2DevUserData("dev", "ssh-ed25519 AAAA", "default.acme", true),
 	} {
 		rendered := strings.ReplaceAll(data, "{{ v1.local_hostname }}", "machine")
 		var doc struct {

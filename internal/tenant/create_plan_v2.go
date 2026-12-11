@@ -86,6 +86,7 @@ func V2ProfileUserData(user string, sshKey string, project string, suffix string
 	projectDomain = strings.TrimSpace(projectDomain)
 	signerURL = strings.TrimRight(strings.TrimSpace(signerURL), "/")
 	jinja := project != "" && suffix != ""
+	sshdKeysWriteFiles, sshdKeysRuncmd := sshdKeysCloudInit(user)
 	if jinja {
 		header = "## template: jinja\n#cloud-config\n"
 		identity = fmt.Sprintf("fqdn: {{ v1.local_hostname }}.%s.%s\nprefer_fqdn_over_hostname: true\n", project, suffix)
@@ -118,7 +119,7 @@ packages:
 	if jinja && signerURL != "" {
 		script := base64.StdEncoding.EncodeToString([]byte(SCCaddySetupShim))
 		generalize := base64.StdEncoding.EncodeToString([]byte(SCGeneralizeShim))
-		body += "write_files:\n" + scShimWriteFiles + pingWriteFiles + scScratchWriteFiles + fmt.Sprintf(`  - path: /etc/sandcastle/machine.env
+		body += "write_files:\n" + scShimWriteFiles + pingWriteFiles + scScratchWriteFiles + sshdKeysWriteFiles + fmt.Sprintf(`  - path: /etc/sandcastle/machine.env
     permissions: '0644'
     content: |
       FQDN={{ v1.local_hostname }}.%s.%s
@@ -136,13 +137,13 @@ packages:
 runcmd:
 `+pingRuncmd+`  - [/usr/local/sbin/sandcastle-generalize]
   - [systemctl, enable, --now, ssh]
-  - [/usr/local/sbin/sandcastle-caddy-setup]
+`+sshdKeysRuncmd+`  - [/usr/local/sbin/sandcastle-caddy-setup]
 `+scScratchRuncmd, project, suffix, PublicHostnamesEnvLine(projectDomain), signerURL, user, generalize, script)
 		return header + identity + body
 	}
 
-	return header + identity + body + "write_files:\n" + scShimWriteFiles + pingWriteFiles + scScratchWriteFiles + "runcmd:\n" + pingRuncmd + `  - [systemctl, enable, --now, ssh]
-` + scScratchRuncmd
+	return header + identity + body + "write_files:\n" + scShimWriteFiles + pingWriteFiles + scScratchWriteFiles + sshdKeysWriteFiles + "runcmd:\n" + pingRuncmd + `  - [systemctl, enable, --now, ssh]
+` + sshdKeysRuncmd + scScratchRuncmd
 }
 
 // PublicHostnamesEnvKey is the machine.env variable caddy-setup seeds
@@ -283,7 +284,17 @@ write_files:
 // is read back off that same profile (domain, the already-joined
 // "<project>.<suffix>") so a Dev Image machine can never disagree with its
 // project about who it is.
-func V2DevUserData(user string, sshKey string, domain string) string {
+//
+// sshdKeys says whether the project's default profile carries the sshd setup
+// for the Tenant Authorized Keys volume (ADR-0034). A Dev Image machine gets
+// it exactly when its siblings do: a profile rendered by an older release
+// belongs to a project that may have no sc-keys device, and sshd would then
+// wait for the mount at every start.
+func V2DevUserData(user string, sshKey string, domain string, sshdKeys bool) string {
+	sshdKeysWriteFiles, sshdKeysRuncmd := "", ""
+	if sshdKeys {
+		sshdKeysWriteFiles, sshdKeysRuncmd = sshdKeysCloudInit(user)
+	}
 	body := fmt.Sprintf(`## template: jinja
 #cloud-config
 fqdn: {{ v1.local_hostname }}.%s
@@ -301,8 +312,8 @@ packages:
   - zsh
 write_files:
 `, domain, user, sshAuthorizedKeysYAML(sshKey))
-	return body + scShimWriteFiles + pingWriteFiles + scScratchWriteFiles + "runcmd:\n" + pingRuncmd + `  - [systemctl, enable, --now, ssh]
-` + scScratchRuncmd
+	return body + scShimWriteFiles + pingWriteFiles + scScratchWriteFiles + sshdKeysWriteFiles + "runcmd:\n" + pingRuncmd + `  - [systemctl, enable, --now, ssh]
+` + sshdKeysRuncmd + scScratchRuncmd
 }
 
 // The forwarded-agent indirection. Two guards must be exactly this way — the

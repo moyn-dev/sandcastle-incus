@@ -21,7 +21,7 @@ func TestEveryUserDataVariantBakesTheScratchFilesAndRunsThemLast(t *testing.T) {
 	for name, data := range map[string]string{
 		"caddy":     V2DefaultProfileUserData("dev", "ssh-ed25519 AAAA", "default", "acme", "http://10.0.0.3:9443"),
 		"no-signer": V2DefaultProfileUserData("dev", "ssh-ed25519 AAAA", "", "", ""),
-		"dev-image": V2DevUserData("dev", "ssh-ed25519 AAAA", "default.acme"),
+		"dev-image": V2DevUserData("dev", "ssh-ed25519 AAAA", "default.acme", true),
 		"bare":      V2BareUserData("default.acme", "http://10.0.0.3:9443"),
 	} {
 		rendered := strings.ReplaceAll(data, "{{ v1.local_hostname }}", "machine")

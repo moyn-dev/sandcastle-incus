@@ -85,6 +85,9 @@ sc-adm tenant payload-sync acme --check
 sc-adm tenant keys-sync acme --check                  # what each app project publishes of the Tenant Authorized Keys
 sc-adm tenant keys-sync acme                          # publish them (one file per project; no machine is touched)
 sc-adm tenant keys-sync                               # every tenant of the install
+sc-adm tenant keys-migrate acme --check               # does sshd on each running machine read /.sc/keys? (changes nothing)
+sc-adm tenant keys-migrate acme                       # publish, then set up sshd on machines created before (no key is touched)
+sc-adm tenant keys-migrate                            # every tenant of the install
 sc-adm tenant scratch-migrate acme --check            # machines that would get a /scratch volume
 sc-adm tenant scratch-migrate acme --project default  # one app project at a time (short or full name; repeatable)
 sc-adm tenant scratch-migrate acme                    # create + attach <m>-scratch (idempotent; never moves data)
@@ -98,8 +101,24 @@ volume of every app project, which machines mount read-only at `/.sc/keys`
 `sc-adm update` and every login publish on their own, so run `keys-sync` to
 check or to repair. Rows: `current`, `STALE`, `TORN`, `EXTRA-ENTRIES`,
 `MISSING-FILE`, `MISSING-DEVICE`, `MISSING-VOLUME`, `UNKNOWN`,
-`FACTS-UNREADABLE`. It exits non-zero when a project is not current. No machine
-reads `/.sc/keys` yet: logins still use `~/.ssh/authorized_keys`.
+`FACTS-UNREADABLE`. It exits non-zero when a project is not current.
+
+`keys-migrate` makes sshd read that file on the machines created before sshd
+did (ADR-0035); new machines are set up by cloud-init. It publishes like
+`keys-sync`, then checks every running machine through the Incus API and
+installs an sshd drop-in for the login user plus a bounded wait for the
+`/.sc/keys` mount. It never touches `~/.ssh/authorized_keys`, and those keys
+keep working. One row per machine: `effective`, `MOUNT-MISSING`,
+`NOT-INSTALLED`, `INSTALLED-NOT-EFFECTIVE`, `FILE-MISSING`, `FILE-REFUSED`,
+`UNKNOWN`, and `stopped` or `bare`, which do not fail the run. It exits
+non-zero when a project is not current or a machine is in any other state than
+`effective`, `stopped` or `bare`. It has no project filter: a write run covers
+the whole tenant.
+
+Order on an existing install: update the Auth App, `keys-sync`,
+`keys-migrate`, then `keys-migrate --check` until it exits 0. A stopped
+machine is set up by a later run or by `sc fix <machine> --only
+authorized-keys`.
 
 - The publisher owns the whole volume. A publication deletes every entry
   except the login user's key file, and replaces a `sc-keys` profile device

@@ -28,7 +28,7 @@ func TestV2ProfileUserDataRendersEveryAuthorizedKey(t *testing.T) {
 	if !strings.Contains(userData, want) {
 		t.Fatalf("profile lacks the key list:\n%s", userData)
 	}
-	dev := V2DevUserData("dev", "ssh-ed25519 AAAA thies\nssh-ed25519 BBBB sebastian", "default.moyn-dev")
+	dev := V2DevUserData("dev", "ssh-ed25519 AAAA thies\nssh-ed25519 BBBB sebastian", "default.moyn-dev", true)
 	if !strings.Contains(dev, "      - ssh-ed25519 AAAA thies\n      - ssh-ed25519 BBBB sebastian\n") {
 		t.Fatalf("dev user-data lacks the key list:\n%s", dev)
 	}

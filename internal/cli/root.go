@@ -124,8 +124,11 @@ type commandConfig struct {
 	loginTailnetPrecheck func(context.Context) error
 	loginRoutingCheck    func(context.Context, io.Writer, string) error
 	incusRunner          incusRunner
-	incusExec            incusExecRunner
-	gcloudRunner         gcloudRunner
+	// machineKeyCheck asks a Machine, over the tenant's Incus API, whether
+	// its sshd reads the Tenant Authorized Keys. nil uses the real one.
+	machineKeyCheck func(ctx context.Context, incusProject string, machine string, loginUser string) (tenant.MachineKeyCheck, error)
+	incusExec       incusExecRunner
+	gcloudRunner    gcloudRunner
 	// skillEnv overrides where `sc skill` and the `sc update` skill refresh
 	// resolve agent skill directories (tests point it at a temp home so the
 	// real ~/.claude and ~/.codex stay untouched). nil = the real environment.
