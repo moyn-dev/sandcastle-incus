@@ -485,6 +485,8 @@ func NewRootCommand(config commandConfig) *cobra.Command {
 	root.AddCommand(newMachineLifecycleCommand(config, opts, "delete", machine.ActionDelete, true))
 	root.AddCommand(newProjectCommand(config, opts))
 	root.AddCommand(newHostnameCommand(config, opts))
+	root.AddCommand(newHostCommand(config, opts))
+	root.AddCommand(newPortCommand(config, opts))
 	root.AddCommand(newDNSCommand(config, opts))
 	root.AddCommand(newDNSProxyCommand(config, opts))
 	root.AddCommand(newTailscaleCommand(config, opts))
