@@ -407,19 +407,19 @@ case "$2 $3" in
     esac ;;
   "--no-pager status") echo "the status of $4" ;;
 esac'
-  # T3 answers, or fails for the number of asks that $HOME/t3-down holds. The router answers 204, or nothing: for
-  # the number of asks in $HOME/router-late, or always with $HOME/router-down.
+  # T3 answers, or fails for the number of asks that $HOME/t3-down holds.
   stub curl 'echo "curl $*" >> "$HOME/calls"
 case "$*" in
-  *.kitchen-router*) n=$(cat "$HOME/router-late" 2>/dev/null || echo 0)
-    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$HOME/router-late"; elif [ ! -e "$HOME/router-down" ]; then printf 204; fi ;;
   *127.0.0.1:3773) n=$(cat "$HOME/t3-down" 2>/dev/null || echo 0)
     [ "$n" -le 0 ] || { echo $((n - 1)) > "$HOME/t3-down"; exit 7; } ;;
 esac'
   # No test waits a second for a unit: each sleep is a line.
   stub sleep 'echo sleep >> "$HOME/sleeps"'
   for c in claude codex msb jq make; do stub "$c" 'exit 0'; done
-  stub caddy 'echo "caddy $*" >> "$HOME/calls"'
+  # sc-port notes the ports it opens on one line, or fails with $HOME/sc-port-fails.
+  stub sc-port '[ ! -e "$HOME/sc-port-fails" ] || { echo "sc-port: cannot write" >&2; exit 1; }
+echo "sc-port $*" >> "$HOME/calls"
+printf "%s\n" "${@:2}"'
   stub gh 'case "$1 $2" in
   # What GitHub answers an installation token, which is all a box holds.
   "api user") echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
@@ -458,7 +458,7 @@ launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/
 }
 first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
-check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- router -- project -- thread" echo "$steps"
+check "a Launch runs its steps in order" "-- packages -- kvm -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- t3 -- ports -- project -- thread" echo "$steps"
 check "every step has a closing line" "16 16" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
 check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
@@ -471,11 +471,10 @@ check "the proxy goes to Claude Code" "ANTHROPIC_BASE_URL=https://proxy.test" ca
 check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.codex/config.toml"
 check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.kitchen-setup/box/box.sh serve 3773 $lb/foo" cat "$lb/.config/systemd/user/kitchen-t3.service"
 check "the unit is enabled and starts at boot" "systemctl --user -q enable kitchen-t3.service" cat "$lb/calls"
-check "the router runs as a user unit with the platform's caddy" "ExecStart=$lb/stub/caddy run --adapter caddyfile --config $lb/.kitchen-setup/router.caddyfile" cat "$lb/.config/systemd/user/kitchen-router.service"
-check "the router is enabled and started" "$(printf 'systemctl --user -q enable kitchen-router.service\nsystemctl --user restart kitchen-router.service')" cat "$lb/calls"
-check "the router listens where Sandcastle's Caddy sends a Box's HTTPS names" "$(printf 'http://:3000 {\n\tbind 127.0.0.1')" cat "$lb/.kitchen-setup/router.caddyfile"
-check "the router sends every other name to T3" "reverse_proxy 127.0.0.1:3773" cat "$lb/.kitchen-setup/router.caddyfile"
-check "the router sends <port>.<name> to that port, 8000 to 8999 only" "$(printf '@published header_regexp published Host ^(8[0-9]{3})\\.\n\thandle @published {\n\t\treverse_proxy 127.0.0.1:{re.published.1}')" cat "$lb/.kitchen-setup/router.caddyfile"
+check "a Launch opens T3's port and 8000 to 8999 with sc-port" "sc-port open 3773 8000 8001 " cat "$lb/calls"
+exact "in one call that names 1001 ports" "1003" sh -c "grep -m1 '^sc-port open' '$lb/calls' | wc -w"
+check "the last port it opens is 8999" "8998 8999" grep -m1 "^sc-port open" "$lb/calls"
+exact "a Launch writes no router" "0" sh -c "ls '$lb/.config/systemd/user/' '$lb/.kitchen-setup/' | grep -c router"
 # shellcheck disable=SC2016 # the line as ~/.bashrc holds it
 check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
 dropin=$lb/root/etc/ssh/sshd_config.d/10-kitchen-box.conf
@@ -499,15 +498,17 @@ check "a second Launch keeps the thread it started" "thread #12 exists" echo "$a
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
-check "a second Launch leaves a router that answers alone" "$(printf -- "%s\n%s\n   already" "-- router: T3 and ports 8000 to 8999 behind the Box's HTTPS names, on port 3000" "Router: T3 at the Box's HTTPS names")" echo "$again"
-exact "a second Launch does not restart the router" "1" grep -c "restart kitchen-router.service" "$lb/calls"
-check "a Launch whose router answers says so for the Kitchen" "Router: T3 at the Box's HTTPS names" echo "$again"
-touch "$lb/router-down"
+printf '[Service]\nExecStart=caddy run\n' > "$lb/.config/systemd/user/kitchen-router.service"
+echo "http://:3000 {}" > "$lb/.kitchen-setup/router.caddyfile"
+old=$(launch https://proxy.test)
+check "a Launch on a Box with the old router stops and disables it" "systemctl --user -q disable --now kitchen-router.service" cat "$lb/calls"
+exact "and removes its unit and its Caddyfile" "gone" sh -c "test -e '$lb/.config/systemd/user/kitchen-router.service' || test -e '$lb/.kitchen-setup/router.caddyfile' || echo gone"
+check "and still opens the ports" "rc=0" echo "$old"
+touch "$lb/sc-port-fails"
 down=$(launch https://proxy.test)
-rm "$lb/router-down"
-check "a router that does not answer fails its step and the Launch goes on" "$(printf -- "%s\n   failed" "!! the router does not answer on port 3000: T3 is not reachable at the Box's HTTPS names")" echo "$down"
-exact "a router that does not answer is not announced" "0" grep -c "^Router: " <<<"$down"
-check "a Launch with a failed router still ends well" "rc=0" echo "$down"
+rm "$lb/sc-port-fails"
+check "ports sc-port cannot open fail the step and the Launch goes on" "$(printf -- "%s\n   failed" "!! sc-port could not open the Box's ports")" echo "$down"
+check "a Launch whose ports failed still ends well" "rc=0" echo "$down"
 # T3 after a restart (box.sh, unit_answers). slow <asks that fail> [unit]: a Launch, with what it slept.
 slow() {
   echo "$1" > "$lb/t3-down"
@@ -533,16 +534,14 @@ check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.
 silent=$(slow 1000)
 check "a T3 that runs and never answers stops the Launch after three minutes of tries" "$(printf "!! kitchen-t3.service runs and did not answer in 180 tries, ")" echo "$silent"
 check "and the Launch shows the unit's status and the log's tail" "$(printf " s\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=180")" echo "$silent"
-echo 12 > "$lb/router-late"
-: > "$lb/sleeps"
-late=$(launch https://proxy.test)
-rm "$lb/router-late"
-check "a router that answers after 11 s is waited for" "$(printf -- "Router: T3 at the Box's HTTPS names\n   done ")" echo "$late"
-exact "the Launch slept 11 times for the router" "11" grep -c . "$lb/sleeps"
-mv "$lb/stub/caddy" "$lb/caddy.off"
-nocaddy=$(launch https://proxy.test)
-mv "$lb/caddy.off" "$lb/stub/caddy"
-check "a Box without caddy skips the router with a warning" "$(printf -- "%s\n   skipped" "!! no caddy on this box: its HTTPS names do not reach T3")" echo "$nocaddy"
+mv "$lb/stub/sc-port" "$lb/sc-port.off"
+noscport=$(launch https://proxy.test)
+mv "$lb/sc-port.off" "$lb/stub/sc-port"
+if [ -e /.sc/platform/bin/sc-port ] || [ -w /etc/sandcastle/ports.d ]; then
+  skip "a Box without sc-port" "this computer has sc-port or a writable /etc/sandcastle/ports.d"
+else
+  check "a Box without sc-port and without a writable open list fails the step with a warning" "$(printf -- "%s\n   failed" "!! no sc-port and no writable /etc/sandcastle/ports.d on this box: its HTTPS names reach none of its ports")" echo "$noscport"
+fi
 enterprise=$(printf 'PROXY_API_KEY=pk\nGH_TOKEN=gho_ENT\nGH_HOST=github.example.test\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
   on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 https://proxy.test 3773 2>&1; echo "rc=$?")
 exact "a Launch for a GitHub Enterprise host exits 0" "rc=0" tail -1 <<<"$enterprise"
@@ -562,10 +561,7 @@ exact "a Launch for the repo starts no thread" "0" grep -c '^-- thread' <<<"$rep
 check "a Launch for the repo ends after the project" "rc=0" echo "$repo"
 check "the pairing prints T3's links" "$(printf 'Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x')" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
 check "the pairing is labelled for the Kitchen" 't3 pair --ttl 15m --label Kitchen launch' cat "$lb/calls"
-check "a pairing asked for later says that the router answers" "Router: T3 at the Box's HTTPS names" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
-touch "$lb/router-down"
-exact "a pairing does not announce a router that does not answer" "0" grep -c "^Router: " <<<"$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair)"
-rm "$lb/router-down"
+exact "a pairing prints no router line" "0" grep -c "^Router: " <<<"$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair)"
 paired=$(on_lb env T3_PAIR_FAILS=1 bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 check "a failed pairing says so on a line of its own and exits with T3's code" "$(printf '!! t3 pair failed (exit 7)\nrc=7')" echo "$paired"
 # The contract in images/box/README.md names the same commands the build and the test run.
