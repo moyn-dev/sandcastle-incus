@@ -154,7 +154,8 @@ const LoginOwnerShellFunc = `login_owner() {
 //
 // ports.d belongs to the login user (the owner of HOME in machine.env, else
 // the UID-2000 user) so sc-port needs no sudo, and is 0755 so the forwarder
-// can read it.
+// can read it. sc-port is linked into /usr/local/bin, so a non-login shell
+// finds it.
 //
 // It runs at first boot through the ForwarderSetupCommand shim and from
 // caddy-setup --refresh, which is how a Machine created before the forwarder
@@ -218,6 +219,11 @@ if [ ! -d "$PORTS" ]; then
 fi
 chmod 0755 "$PORTS"
 if [ -n "$OWNER" ]; then chown "$OWNER" "$PORTS"; fi
+
+# sc-port on the PATH of non-login shells too: ssh <machine> sc-port ... does
+# not read the payload's shell rc.
+mkdir -p /usr/local/bin
+ln -sfn "$PLATFORM/` + SCPayloadSCPortPath + `" /usr/local/bin/sc-port
 
 mkdir -p "$CONF"
 put "$PLATFORM/` + SCPayloadForwarderCaddyfilePath + `" "$CONF/Caddyfile"
@@ -317,7 +323,10 @@ case "$cmd" in
   list)
     [ $# -eq 0 ] || usage
     [ -d "$PORTS" ] || exit 0
-    ls -A "$PORTS" | grep -E '^[1-9][0-9]{0,4}$' | sort -n || true
+    for f in "$PORTS"/*; do
+      p="${f##*/}"
+      if valid_port "$p"; then printf '%s\n' "$p"; fi
+    done | sort -n
     ;;
   url)
     [ $# -eq 1 ] || usage

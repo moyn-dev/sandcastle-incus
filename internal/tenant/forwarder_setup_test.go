@@ -102,7 +102,7 @@ esac
 	}
 	r.layPayload()
 	script := forwarderSetupScript
-	for _, p := range []string{"/etc/sandcastle", "/etc/systemd", "/.sc/platform", "/dev/incus/sock", "/dev/lxd/sock"} {
+	for _, p := range []string{"/etc/sandcastle", "/etc/systemd", "/.sc/platform", "/dev/incus/sock", "/dev/lxd/sock", "/usr/local/bin"} {
 		script = strings.ReplaceAll(script, p, root+p)
 	}
 	r.script = filepath.Join(root, "forwarder-setup")
@@ -221,6 +221,11 @@ func TestForwarderSetupFirstRun(t *testing.T) {
 	}
 	if got, want := r.systemCalls(log), "systemctl daemon-reload\nsystemctl enable --now "+ForwarderUnitName; got != want {
 		t.Fatalf("systemctl calls:\n%s\nwant:\n%s", got, want)
+	}
+	// sc-port is on the PATH of a non-login shell (ssh machine sc-port ...),
+	// which does not read the payload's shell rc.
+	if got, err := os.Readlink(filepath.Join(r.root, "usr/local/bin/sc-port")); err != nil || got != filepath.Join(r.root, ".sc/platform", SCPayloadSCPortPath) {
+		t.Fatalf("/usr/local/bin/sc-port -> %q, %v", got, err)
 	}
 }
 
@@ -423,9 +428,9 @@ func TestSCPortOpenListCloseURL(t *testing.T) {
 	if !r.isOpen("8123") || !r.isOpen("9000") {
 		t.Fatal("open did not create the files")
 	}
-	// Files that are not ports (a leading zero, a name) are not listed: the
-	// forwarder would never match them.
-	for _, junk := range []string{"README", "08080"} {
+	// Files that are not ports (a leading zero, a name, a number above
+	// 65535) are not listed: open and close refuse them too.
+	for _, junk := range []string{"README", "08080", "65536", "99999"} {
 		if err := os.WriteFile(filepath.Join(r.root, "etc/sandcastle/ports.d", junk), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
