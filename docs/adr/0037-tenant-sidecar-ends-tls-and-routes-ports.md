@@ -1,0 +1,294 @@
+# ADR-0037: The tenant sidecar ends TLS and routes names and ports to Machines
+
+Date: 2026-12-11. Status: accepted, not implemented. Decided by Thies.
+Reviewed adversarially by three models on 2026-12-11; this version
+incorporates that review.
+**Builds on** ADR-0036. **Amends** ADR-0028 decision 4 (certificates are
+installed in the Machine), ADR-0031 decision 1 (every Machine's Caddy
+proxies to `localhost:3000`) and ADR-0013 (no per-tenant HTTPS proxy).
+
+## Context
+
+TLS for public names ends inside each Machine today. The Auth App pushes the
+Project Certificate and its key into every Machine of the Project
+(`/etc/sandcastle/tls/<project domain>/`). Each Machine's Caddy serves
+`:443` and sends every name to `localhost:3000` (ADR-0031). This has four
+effects:
+
+- Root on any Machine of a Project can read a key that is valid for every
+  name in the Project. In a Shared Tenant (ADR-0029) that includes the
+  Machines of other members.
+- Every public name needs its own A record, because each points at a
+  different Machine address.
+- Only port 3000 is reachable over HTTPS. The Kitchen works around this with
+  a second Caddy in the Box image (`images/box/box.sh`) that reads
+  `<port>.<box>.<domain>` and serves ports 8000 to 8999.
+- An agent on a Machine has no way to publish a port.
+
+The tenant sidecar is already on the data path. It is the Tailscale subnet
+router for the tenant network, so every request from the tailnet to a
+Machine passes through it. It has a fixed bridge address, the tenant's DNS
+address (`.3`, `DNSHostOctet`). It runs in the tenant's infra project, which
+the tenant's restricted Incus certificate cannot list (`RestrictedProjects`
+in `internal/tenant/create_plan_v2.go`). It already runs the Sandcastle
+binary for the certificate signer (`sandcastle-admin sidecar tls-sign` on
+`9443`). It has no Caddy unless the deprecated sidecar tailnet publication
+installed one (`internal/incusx/tailnet_publications.go`).
+
+All Machines of a tenant, across Projects and Shared Tenant members, share
+one bridge on one host. No Machine NIC sets Incus' `security.ipv4_filtering`
+or `security.mac_filtering`, and the login user has passwordless sudo, so
+today a Machine can claim another Machine's address on the bridge.
+
+## Decision
+
+1. **TLS ends on the tenant sidecar, in a Sandcastle proxy.** The sidecar
+   runs `sandcastle-admin sidecar route`, a subcommand of the same binary
+   that runs the signer. It holds every certificate of the tenant: one
+   Project Certificate per Project, and any per-name certificate. It picks
+   a certificate per connection from its certificate directory, so a new or
+   renewed certificate needs no restart. The Auth App pushes certificates
+   and keys to the sidecar only. The sidecar does not use Caddy.
+
+2. **DNS points at the sidecar's bridge address, never at a Machine.** Each
+   Project Domain gets one wildcard A record, `*.<domain>`, with the
+   sidecar's bridge address. An explicit name outside a Project Domain gets
+   one A record with the same address. The proxy listens only on that
+   address. Clients reach it through the subnet route, as they reach
+   Machines today. Machines reach it directly on the bridge.
+
+3. **The sidecar routes from a Route Table it reads, not from config.** The
+   Auth App writes the **Route Table** to the sidecar as one file, replaced
+   atomically. The proxy re-reads it when it changes and keeps existing
+   connections open. Each entry maps a name to a Machine, its current
+   address and a port:
+   - A Machine's derived name, and an explicit wildcard name such as
+     `*.testbox.<domain>`, map to the Machine's **default port**.
+   - An alias maps to the port it was claimed with
+     (`sc hostname add … --port 9000`).
+
+   Two forms are read from the request and never stored:
+   - A **port name** `<port>-<machine>.<domain>` maps to that Machine and
+     port. It applies to Machine names only, not to aliases. Alias labels
+     that match `^[0-9]+-` are refused at claim time, so a port name can
+     never be shadowed. A port name longer than 63 characters is refused.
+   - A **URL port** `https://<name>:<port>` maps to the Machine of `<name>`
+     and to `<port>`. The proxy listens on `:443`, and an nft rule on the
+     sidecar redirects ports 1024 to 32767 on the bridge address to it,
+     except the ports the sidecar uses itself (`53`, `9443`). The proxy
+     reads the port from the `Host` header.
+
+   An unknown name gets a 404 from the proxy. Plain HTTP on `:80` redirects
+   to HTTPS.
+
+4. **A forwarder on each Machine passes traffic to its loopback.** The
+   **forwarder** is a second site in the Machine's existing Caddy, on a
+   fixed plain-HTTP port on the Machine's bridge address. The sidecar
+   proxy sends each request there with two headers, which it always
+   overwrites: the target port and the intended Machine name. The
+   forwarder:
+   - refuses a request whose Machine name is not its own (421), so a stale
+     Route Table entry never reaches the wrong Machine;
+   - checks that the port is open (decision 5);
+   - removes both headers and passes the request to `localhost:<port>`,
+     trying IPv4 and IPv6, because dev servers often bind only `::1`.
+
+   The two hops together carry HTTP/1.1 with Upgrade (websockets), stream
+   responses without buffering (server-sent events), set no body size
+   limit, keep `Host`, and set `X-Forwarded-For`, `X-Forwarded-Proto` and
+   `X-Forwarded-Host`. HTTP/2 to the service and gRPC are out of scope for
+   the first release.
+
+5. **Ports are closed until opened, and the Machine alone decides.** The
+   forwarder passes a request only to an **open port**: a port with a file
+   in `/etc/sandcastle/ports.d/` (for example `ports.d/8123`). One file per
+   port makes opening and closing atomic. The forwarder checks the file on
+   every request, so opening a port needs no reload. Nothing else grants a
+   port: the headers carry no permission, and the Auth App holds none.
+   - `sc create` opens the default port. `sc hostname add --port N` opens
+     `N`.
+   - `sc port open|close|list <machine> [<port>]` changes the directory
+     from a laptop. It writes through Incus with the user's restricted
+     certificate, the way `sc tunnel publish` installs its connector.
+   - `sc-port open|close|list [<port>]` changes it on the Machine and needs
+     no credentials. The directory is writable by the Machine's login user.
+
+   A closed port gets a 404 that names the command to open it and carries
+   the header `X-Sandcastle: port-closed`, so it cannot be mistaken for the
+   service's own 404.
+
+6. **The boundary is the Tenant Tailnet, and there is no login.** The proxy
+   does not authenticate requests, and access control is the service's own
+   job. The forwarder accepts requests only from the sidecar's address, but
+   that is not a security boundary: the subnet router translates every
+   tailnet peer's address to the sidecar's. The open list is the control.
+
+7. **Machines cannot impersonate each other on the bridge.** Machine NICs
+   get `security.ipv4_filtering` and `security.mac_filtering`, so a Machine
+   can no longer claim the sidecar's or another Machine's address. That
+   protects the plain-HTTP last leg, which now crosses the bridge between
+   the sidecar and the Machine. It is a precondition for decision 4.
+
+8. **Machine Tunnels stay separate.** A Machine Tunnel connects Cloudflare
+   to `localhost:<port>` from inside the Machine. It bypasses the sidecar
+   and the open list on purpose: publishing a tunnel is itself the explicit
+   step that exposes that port.
+
+9. **The Machine Private Hostname keeps its own path until it is removed.**
+   The Machine's Caddy keeps serving the private name on `:443` with the
+   Tenant-CA leaf, as ADR-0036 promises for the deprecated stack. It stops
+   serving public names.
+
+10. **An agent on a Machine can publish a port.** The platform payload
+    ships `sc-port`, which also prints URLs (`sc-port url 8123` prints
+    `https://8123-<machine>.<domain>`), and a short agent skill. The
+    in-machine agent setup (`bin/install-agentic.sh`) and the Box setup
+    (`images/box/box.sh`) install it. The skill tells an agent to:
+    - open the port with `sc-port open <port>`;
+    - allow the hostname in its dev server (Vite `allowedHosts`, Rails
+      `config.hosts`, Django `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`),
+      and trust `X-Forwarded-Proto`;
+    - use host-only cookies;
+    - give the user the URL from `sc-port url <port>`, and say that it
+      works only on the tailnet and has no login.
+
+## Samples
+
+The Project Domain is `default.thies.gutemine.moyn.dev`, shortened to `D`.
+The Machine `testbox` runs an app on 3000 and an admin service on 9000. The
+alias `admin-testbox` was claimed with `--port 9000`. Port 8123 is open.
+
+| URL | Route | Result |
+| --- | --- | --- |
+| `https://testbox.D` | `testbox`, default port 3000 | forwarded |
+| `https://admin-testbox.D` | `testbox`, alias port 9000 | forwarded |
+| `https://8123-testbox.D` | `testbox`, port name 8123 | forwarded, 8123 is open |
+| `https://testbox.D:8123` | `testbox`, URL port 8123 | forwarded, same as above |
+| `https://5432-testbox.D` | `testbox`, port name 5432 | 404 `port-closed` from the forwarder |
+| `https://ghost.D` | none | 404 from the sidecar |
+| `https://admin.testbox.D` | none | resolves through `*.D`, then fails the TLS handshake: no certificate covers two labels (ADR-0036) |
+| `sc hostname add default:box 8123-testbox.D` | none | refused at claim: an alias may not look like a port name |
+
+## The order of the move
+
+The move is per Project. The proxy, the forwarder and the open list reach
+every Machine through the platform payload first, while the old path keeps
+working.
+
+1. Turn on NIC filtering (decision 7) and verify it with DHCP on the tenant
+   bridge. This is the first step because it protects every later one.
+2. Ship the forwarder site, `ports.d` and `sc-port`. Each Machine's default
+   port and alias ports are written to `ports.d`. Nothing routes through it
+   yet.
+3. Ship the sidecar proxy. The Auth App pushes certificates and the Route
+   Table to the sidecar, and still pushes certificates to the Machines.
+4. Flip a Project: the Auth App replaces its per-Machine A records and
+   `*.<machine>` records with `*.<domain>`, in one reconcile pass. Rolling
+   back is flipping the records back, because the Machines still hold valid
+   certificates.
+5. Retire the old path for that Project: the Auth App stops pushing
+   certificates to its Machines, deletes the pushed keys from
+   `/etc/sandcastle/tls/`, and the Machine's Caddy drops its public site
+   blocks. **This is the point of no return.** After it, rolling back means
+   pushing certificates to the Machines again.
+6. Update the Kitchen: the Box sets its default port to 3773, opens the
+   ports it publishes today (8000 to 8999) in `ports.d`, drops its router,
+   and installs the agent skill. The Kitchen stops waiting for the router's
+   readiness line (`ROUTER_READY` in `kitchen/src/actions/boxes.rs`) and
+   takes the T3 origin from the Box's derived name. Box links change from
+   `<port>.<box>.<domain>` to `<port>-<box>.<domain>`.
+7. Retire the deprecated sidecar tailnet publication, which would otherwise
+   install its own Caddy on the sidecar.
+
+If the sidecar is recreated, the Auth App pushes the Route Table and every
+certificate again from its own state. The proxy reports the version of the
+table it serves, and the Auth App pushes again when it differs.
+
+## What is not on `main`
+
+All of it, in the order above. Two parts have never been tried:
+`security.ipv4_filtering` on a DHCP-addressed Machine on the tenant bridge,
+and checking a `ports.d` file per request from the Machine's Caddy. Both
+need a prototype before step 1.
+
+## Consequences
+
+- **Keys leave the Machines** after step 5. Root on a Machine can no longer
+  read a key that serves another Machine's name.
+- **New names need no DNS change.** Creating a Machine, adding an alias and
+  opening a port do not call the Cloudflare API, and they work without
+  waiting for DNS to propagate.
+- **Changes do not drop connections.** The Route Table and certificates are
+  data the proxy reads, so a Machine starting in a Shared Tenant does not
+  reset other members' websockets.
+- **Only HTTP and HTTPS follow a name.** Every name resolves to the sidecar,
+  so `ssh testbox.D` and a database client pointed at `testbox.D:5432`
+  reach the sidecar and fail the TLS handshake. ADR-0038 covers SSH. Other
+  TCP services use the Machine's address or `ssh -L`.
+- **The managed SSH config block breaks for public names.** It lists them
+  and relies on DNS. ADR-0038 removes them from the block before step 4.
+- **The sidecar carries all HTTPS of the tenant.** It already carries all
+  tailnet traffic of the tenant. A failed proxy stops HTTPS while
+  `sc connect` keeps working.
+- **Services see the real client.** The proxy ends the connection on the
+  sidecar, so `X-Forwarded-For` carries the tailnet client's address.
+- **Cookies are shared more widely than names suggest.** Browsers ignore
+  the port, so `testbox.D:3000` and `testbox.D:8123` share host cookies.
+  Every service under `D` can also set a `Domain=D` cookie that all its
+  siblings receive, across Machines and, in a Shared Tenant, across members.
+  The skill asks for host-only cookies. ADR-0036 covers the Auth App's own
+  cookies.
+- **A Machine that owns its Caddy** (ADR-0031) stops receiving certificates
+  after step 5. To keep serving its own config, it listens on plain HTTP on
+  its default port.
+- **Machine-to-Machine traffic by name** goes through the sidecar.
+- **Single host.** The bridge, the subnet route and the plain-HTTP last leg
+  assume all Machines of a tenant run on one Incus host, as they do today.
+- **`CONTEXT.md` adds** Route Table, forwarder, open port and port name.
+
+## Rejected alternatives
+
+- **Keep the certificate in every Machine** (today). Every Machine holds a
+  key for every name of its Project, every name needs an A record, and port
+  routing lives in each Machine's Caddy and the Box router.
+- **Caddy on the sidecar.** Rendering the Route Table into Caddy config
+  means a reload for every Machine start, stop and renewal in the tenant,
+  and a reload closes upgraded connections such as websockets and T3
+  sessions. Caddy is also not installed on most sidecars, and the
+  deprecated tailnet publication rewrites its config wholesale.
+- **The sidecar forwards encrypted traffic by TLS server name** to each
+  Machine's `:443`. The wildcard record works, but the key stays in every
+  Machine and routing is split between the sidecar and the Machines.
+- **The sidecar forwards straight to `<machine address>:<port>`.** No
+  forwarder is needed, but every service has to listen on the tenant
+  network, and dev servers bind to loopback by default.
+- **Redirect to loopback with nft on the Machine** (`route_localnet` and
+  DNAT of sidecar traffic). It needs no headers, but it cannot refuse a
+  request meant for another Machine, and it relies on a kernel setting most
+  hosts leave off for good reason.
+- **A new forwarder binary.** The platform payload already ships Caddy to
+  every Machine, and a second static site there does the job.
+- **Every port open by default.** Every loopback service becomes reachable
+  from the tenant network, including databases and debuggers that bind to
+  loopback to stay private.
+- **Open a port when a service first listens on it.** A listening socket
+  does not say whether the developer wants it reachable. Explicit opening
+  costs one command, for a person or an agent.
+- **Keep the open list in the Auth App.** An agent on the Machine would
+  need credentials to change it, and the forwarder would need a second
+  source of truth.
+- **A login in front of every name.** The tenant tailnet is the boundary.
+  An app that needs a login has its own.
+- **Drop URL ports.** Port names already reach every port. URL ports stay
+  because they are what people type, and the nft redirect makes them cheap.
+- **ADR-0013's objection to a per-tenant HTTPS proxy** was that each
+  sidecar would run its own DNS-01 issuance. That no longer applies: the
+  Auth App orders certificates centrally and pushes them.
+
+## Left open
+
+- A deny list for ports that are rarely meant for a browser (22, 2375,
+  5432, 6379) that `sc-port open` refuses without `--force`.
+- Isolating Machines from each other on the bridge
+  (`security.port_isolation`). It would block direct Machine-to-Machine
+  traffic that some users rely on.

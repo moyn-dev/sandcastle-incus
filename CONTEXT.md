@@ -44,16 +44,20 @@ The Tenant DNS Suffix initially derived from the allowlisted GitHub Username for
 _Avoid_: Numeric GitHub account ID suffix, auto-updated GitHub username
 
 **Machine Private Hostname**:
-The canonical private DNS name of a Machine: `<machine>.<project>.<Tenant DNS Suffix>`, for every project including default.
+The canonical private DNS name of a Machine: `<machine>.<project>.<Tenant DNS Suffix>`, for every project including default. Deprecated by ADR-0036: it keeps working and gets fixes, but new features use public names.
 _Avoid_: Short hostname, machine FQDN
 
 **Default Project Short Hostname**:
-The alias `<machine>.<Tenant DNS Suffix>` that resolves to the default project's machine of that name; machines in other projects have no short form.
+The alias `<machine>.<Tenant DNS Suffix>` that resolves to the default project's machine of that name; machines in other projects have no short form. Deprecated by ADR-0036.
 _Avoid_: Unique-name short alias, first-wins short name
 
 **Public DNS Zone**:
 A public DNS domain (e.g. `hase.de`) an admin registers with the Sandcastle install, together with the credential that lets the Auth App manage records in it. Cloudflare-hosted for now.
 _Avoid_: Tenant zone, install zone, DNS provider account
+
+**Default Project Domain**:
+The Project Domain a Project has when it claims none: `<project>.<Tenant DNS Suffix>.<Auth Hostname>`, for example `default.thies.gutemine.moyn.dev`. An explicit Project Domain replaces it. Decided in ADR-0036, not yet implemented.
+_Avoid_: Tenant domain, install domain, implicit domain
 
 **Project Domain**:
 The public DNS name a Project claims under a Public DNS Zone (e.g. `baum.hase.de`). Optional; a Project without one gives its Machines no derived public name (they keep their Machine Private Hostname and may still carry explicit Machine Public Hostnames). Reserved install-wide, first come, including everything below it.
@@ -275,6 +279,22 @@ proxies the host's Incus API onto the Tenant Tailnet so the Tenant can reach it
 without the host being on any tailnet.
 _Avoid_: Project sidecar
 
+**Route Table**:
+The file the Auth App writes to a Tenant's Sidecar that maps each public name to a Machine, its current address and a port: a derived name to the Machine's default port, an alias to the port it was claimed with. The Sidecar's proxy re-reads it without dropping connections. Port Names and URL ports are read from the request, not stored. It routes; it grants nothing (see Open Port). Decided in ADR-0037, not yet implemented.
+_Avoid_: Proxy config, routes file, Public Route
+
+**Forwarder**:
+A plain-HTTP site in each Machine's Caddy that receives requests from the Sidecar, refuses any meant for another Machine, and passes each to `localhost:<port>` when that port is an Open Port. Decided in ADR-0037, not yet implemented.
+_Avoid_: Machine proxy, Box router
+
+**Open Port**:
+A port inside a Machine that the Forwarder passes requests to: a port with a file in the Machine's `/etc/sandcastle/ports.d/`. `sc create` opens the default port, `sc hostname add --port` opens an alias's port, and `sc port` or the in-machine `sc-port` open and close others. Every other port is closed. Decided in ADR-0037, not yet implemented.
+_Avoid_: Exposed port, published port
+
+**Port Name**:
+A public name of the form `<port>-<machine>.<Project Domain>` that reaches that port on that Machine. It applies to Machine names only, is never claimed or stored, and the Sidecar reads it from the label. Alias labels that look like one are refused. Decided in ADR-0037, not yet implemented.
+_Avoid_: Port subdomain, `<port>.<machine>` name
+
 **Incus Reach**:
 How a Tenant reaches the host's Incus API. The host is on no tailnet; the Tenant's
 Sidecar forwards its own tailnet address to the host's Incus, so a client on the
@@ -285,7 +305,7 @@ reachability.
 _Avoid_: public Incus endpoint, host-on-tailnet
 
 **Tenant CA**:
-The certificate authority used for private machine TLS hostnames in a tenant.
+The certificate authority used for private machine TLS hostnames in a tenant. Deprecated by ADR-0036.
 _Avoid_: Project CA
 
 **Tenant Storage**:
