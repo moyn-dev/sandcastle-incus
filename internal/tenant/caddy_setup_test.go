@@ -241,6 +241,17 @@ func (r *caddySetupRoot) command(args ...string) *exec.Cmd {
 // is reset per run). active makes the systemctl stub report Caddy active.
 func (r *caddySetupRoot) run(active bool, args ...string) string {
 	r.t.Helper()
+	log, out, err := r.tryRun(active, args...)
+	if err != nil {
+		r.t.Fatalf("caddy-setup %v failed: %v\n%s", args, err, out)
+	}
+	return log
+}
+
+// tryRun is run for a script that may fail: it returns the calls, the
+// combined output and the exit error.
+func (r *caddySetupRoot) tryRun(active bool, args ...string) (log, out string, err error) {
+	r.t.Helper()
 	logPath := filepath.Join(r.root, "calls.log")
 	os.Remove(logPath)
 	activePath := filepath.Join(r.root, "caddy.active")
@@ -252,12 +263,10 @@ func (r *caddySetupRoot) run(active bool, args ...string) string {
 	}
 	cmd := r.command(args...)
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"), "SC_TEST_LOG="+logPath, "SC_TEST_ACTIVE="+activePath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		r.t.Fatalf("caddy-setup %v failed: %v\n%s", args, err, out)
-	}
+	combined, err := cmd.CombinedOutput()
 	calls, _ := os.ReadFile(logPath)
 	r.log = string(calls)
-	return r.log
+	return r.log, string(combined), err
 }
 
 func (r *caddySetupRoot) read(path string) string {
@@ -870,6 +879,22 @@ func TestCaddySetupRefreshRunsForwarderSetup(t *testing.T) {
 	}
 	r.write(".sc/platform/sbin/forwarder-setup", "exit 1\n")
 	r.run(false, "--refresh")
+}
+
+// A refresh whose render aborts still runs forwarder-setup, and still fails:
+// the forwarder does not depend on the Machine's Caddyfile.
+func TestCaddySetupRefreshRunsForwarderSetupWhenTheRenderFails(t *testing.T) {
+	r := newCaddySetupRoot(t, privateEnv)
+	r.run(false)
+	r.write(".sc/platform/sbin/forwarder-setup", "echo forwarder-setup >> \"$SC_TEST_LOG\"\n")
+	r.write("bin/caddy", "#!/bin/sh\necho \"caddy $*\" >> \"$SC_TEST_LOG\"\n[ \"$1\" = validate ] && exit 1\nexit 0\n")
+	log, out, err := r.tryRun(true, "--refresh")
+	if err == nil {
+		t.Fatalf("refresh with a failing validate succeeded:\n%s", out)
+	}
+	if !strings.HasSuffix(log, "forwarder-setup\n") {
+		t.Fatalf("aborted refresh did not run forwarder-setup:\n%s", log)
+	}
 }
 
 // sidecar-only routing (ADR-0037 step 5): the Auth App deletes the pushed

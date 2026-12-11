@@ -929,9 +929,21 @@ const caddyIngressSetupScript = `#!/bin/sh
 # POSIX sh only: the /usr/local/sbin/sandcastle-caddy-setup boot shim sources
 # this body with /bin/sh (dash on Debian) — no bash syntax anywhere in here.
 set -eu
-. /etc/sandcastle/machine.env
 REFRESH=0
 if [ "${1:-}" = --refresh ]; then REFRESH=1; fi
+# A Machine created before the forwarder gets it here (ADR-0037), on every
+# exit of a refresh: a render that aborts must not keep the forwarder away.
+# First boot runs forwarder-setup from its own runcmd entry. A failing
+# forwarder-setup does not change the refresh's exit status.
+forwarder_setup() {
+  rc=$?
+  if [ "$REFRESH" = 1 ] && [ -r /.sc/platform/sbin/forwarder-setup ]; then
+    sh /.sc/platform/sbin/forwarder-setup || echo "caddy-setup: forwarder-setup failed" >&2
+  fi
+  exit "$rc"
+}
+trap forwarder_setup EXIT
+. /etc/sandcastle/machine.env
 export DEBIAN_FRONTEND=noninteractive
 install -d -m 0755 /etc/sandcastle/tls /usr/local/share/ca-certificates /etc/caddy /etc/systemd/system/caddy.service.d
 # The shared launcher is present on current Machines. Keep the package command
@@ -1074,11 +1086,6 @@ elif systemctl is-active --quiet caddy; then
   else
     systemctl reload caddy || systemctl restart caddy
   fi
-fi
-# A Machine created before the forwarder gets it here (ADR-0037). First boot
-# runs forwarder-setup from its own runcmd entry.
-if [ "$REFRESH" = 1 ] && [ -r /.sc/platform/sbin/forwarder-setup ]; then
-  sh /.sc/platform/sbin/forwarder-setup || echo "caddy-setup: forwarder-setup failed" >&2
 fi
 `
 
