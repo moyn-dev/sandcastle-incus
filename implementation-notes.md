@@ -9785,11 +9785,17 @@ one warning and claims nothing until a zone is registered
 
 **The Let's Encrypt budget.** Each default domain orders one Project
 Certificate. Every install under one registered domain shares 50 new
-certificates per week. The backfill therefore claims at most 5 Projects per
-pass (every 5 minutes, in the slow claim loop). This bounds bursts, not the
-week: a large install still spends one certificate per Project. Considered: a
-weekly budget counter. Rejected for now, because the flag is opt-in and the
-operator chooses when to turn it on.
+certificates per week. The install makes at most 10 new default claims in
+any 7 days (`defaultDomainWeeklyBudget`), counted from the claim rows
+(`is_default = 1 AND created_at` inside the window) across project creation,
+first login, unset-domain and the backfill. Past the budget, creation and
+first login succeed without a default (an INFO line in the request log), the
+backfill logs one WARN per pass, and it claims the rest as older claims leave
+the window. Re-stamping a held default orders nothing and is never blocked.
+The count misses a default whose row was deleted (a deleted Project), and two
+claimers racing the last slot can both pass; 10 sits far enough below 50 to
+absorb both. This replaces the first cut's 5 claims per backfill pass, which
+bounded bursts but not the week.
 
 **`is_default` on the claim, and who may replace whom.** A new column
 `project_domain_claims.is_default` (default 0, added with `ensureColumn`).

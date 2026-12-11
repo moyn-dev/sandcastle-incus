@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/config"
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
@@ -197,12 +199,12 @@ func backfillFixture(t *testing.T, projects int) (*sql.DB, fakeReconcileStore) {
 	return db, store
 }
 
-// The backfill claims at most defaultDomainBackfillPerPass defaults per pass,
-// claims nothing more once converged, and skips a Project that carries an
-// Incus domain key or already holds a claim.
-func TestDefaultProjectDomainBackfill_CappedAndIdempotent(t *testing.T) {
+// The backfill claims every Project without a domain up to the weekly
+// budget, claims nothing more once converged, and skips a Project that
+// carries an Incus domain key or already holds an explicit claim.
+func TestDefaultProjectDomainBackfill_Idempotent(t *testing.T) {
 	ctx := context.Background()
-	db, store := backfillFixture(t, defaultDomainBackfillPerPass+2)
+	db, store := backfillFixture(t, 3)
 	addZone(t, db, "hase.de")
 	store.projects = append(store.projects,
 		tenant.IncusProject{Name: "sc2-acme-keyed", Config: map[string]string{meta.KeyKind: meta.KindV2Project, meta.KeyVersion: "2", meta.KeyTenant: "acme", meta.KeyV2Suffix: "castle", meta.KeyV2Domain: "keyed.hase.de"}},
@@ -213,21 +215,17 @@ func TestDefaultProjectDomainBackfill_CappedAndIdempotent(t *testing.T) {
 	runner := HTTPRunner{Tenants: store, Admin: config.Admin{IncusProjectPrefix: "sc2"}}
 	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de", routeBaseDomain: "login.sc.hase.de"}
 
-	first, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
-	if err != nil || len(first) != defaultDomainBackfillPerPass {
-		t.Fatalf("first pass: %d claims, %v", len(first), err)
-	}
-	second, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
-	if err != nil || len(second) != 2 {
-		t.Fatalf("second pass: %+v, %v", second, err)
+	first, blocked, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
+	if err != nil || blocked || len(first) != 3 {
+		t.Fatalf("first pass: %d claims, blocked %v, %v", len(first), blocked, err)
 	}
 	calls := len(domains.calls)
-	third, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
-	if err != nil || len(third) != 0 || len(domains.calls) != calls {
-		t.Fatalf("converged pass claimed %+v (calls %v), %v", third, domains.calls[calls:], err)
+	second, blocked, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
+	if err != nil || blocked || len(second) != 0 || len(domains.calls) != calls {
+		t.Fatalf("converged pass claimed %+v (calls %v), blocked %v, %v", second, domains.calls[calls:], blocked, err)
 	}
 	claims, _ := ListProjectDomainClaims(ctx, db)
-	if len(claims) != defaultDomainBackfillPerPass+3 {
+	if len(claims) != 4 {
 		t.Fatalf("claims = %+v", claims)
 	}
 	for _, c := range claims {
@@ -246,6 +244,75 @@ func TestDefaultProjectDomainBackfill_CappedAndIdempotent(t *testing.T) {
 	}
 }
 
+// The install makes at most defaultDomainWeeklyBudget new default claims in
+// any 7 days, counted across creation, first login and the backfill. Past
+// the budget a new Project gets no default (and no error), the backfill
+// reports itself blocked, a held default still heals, and once the oldest
+// claims age out of the window the backfill picks the rest up.
+func TestDefaultProjectDomains_WeeklyBudget(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	oldNow := timeNow
+	timeNow = func() time.Time { return now }
+	t.Cleanup(func() { timeNow = oldNow })
+
+	db, store := backfillFixture(t, defaultDomainWeeklyBudget+2)
+	addZone(t, db, "hase.de")
+	domains := &keyedProjectDomains{fakeProjectDomains: &fakeProjectDomains{}, store: store}
+	runner := HTTPRunner{Tenants: store, Admin: config.Admin{IncusProjectPrefix: "sc2"}}
+	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de"}
+
+	// One claim eight days ago is outside the window and does not count.
+	now = now.Add(-8 * 24 * time.Hour)
+	if _, created, err := defaults.claim(ctx, "acme", "pa", "castle", ""); err != nil || !created {
+		t.Fatalf("old claim: %v %v", created, err)
+	}
+	now = now.Add(8 * 24 * time.Hour)
+
+	made, blocked, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
+	if err != nil || !blocked || len(made) != defaultDomainWeeklyBudget {
+		t.Fatalf("backfill: %d claims, blocked %v, %v", len(made), blocked, err)
+	}
+	last := "sc2-acme-p" + string(rune('a'+defaultDomainWeeklyBudget+1))
+	if c, found, _ := GetProjectDomainClaim(ctx, db, "acme", strings.TrimPrefix(last, "sc2-acme-")); found {
+		t.Fatalf("claim past the budget: %+v", c)
+	}
+
+	if _, _, err := defaults.claim(ctx, "acme", "fresh", "castle", ""); !errors.Is(err, errDefaultDomainBudget) {
+		t.Fatalf("new claim past the budget: %v", err)
+	}
+	if _, created, err := defaults.claim(ctx, "acme", "pb", "castle", ""); err != nil || created {
+		t.Fatalf("held default must still heal past the budget: %v %v", created, err)
+	}
+
+	now = now.Add(7*24*time.Hour + time.Second)
+	made, blocked, err = runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
+	if err != nil || blocked || len(made) != 1 || made[0].Domain != strings.TrimPrefix(last, "sc2-acme-")+".castle.login.sc.hase.de" {
+		t.Fatalf("backfill after the window: %+v, blocked %v, %v", made, blocked, err)
+	}
+}
+
+// Project creation past the budget succeeds without a default and says
+// nothing to the user; the backfill claims it later.
+func TestDefaultProjectDomains_CreationPastBudgetSkipsSilently(t *testing.T) {
+	ctx := context.Background()
+	domains := &fakeProjectDomains{}
+	h, db, token := defaultDomainsHandler(t, true, domains)
+	for i := 0; i < defaultDomainWeeklyBudget; i++ {
+		if _, err := db.ExecContext(ctx, `INSERT INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at, routing, is_default) VALUES (?, 'other', ?, 'hase.de', '', ?, 'machine', 1)`,
+			fmt.Sprintf("p%d.other.login.sc.hase.de", i), fmt.Sprintf("p%d", i), timeNow().UTC().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out := zoneRequest(t, h, token, http.MethodPost, "/api/projects", `{"project":"web"}`)
+	if code != http.StatusOK || out["domain"] != nil || out["error"] != nil {
+		t.Fatalf("create past the budget: %d %v", code, out)
+	}
+	if _, found, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); found || len(domains.calls) != 0 {
+		t.Fatalf("claimed past the budget (calls %v)", domains.calls)
+	}
+}
+
 // Without a Public DNS Zone covering the Auth Hostname the backfill claims
 // nothing and says why; the loop logs it instead of failing.
 func TestDefaultProjectDomainBackfill_NoZoneForAuthHostname(t *testing.T) {
@@ -255,7 +322,7 @@ func TestDefaultProjectDomainBackfill_NoZoneForAuthHostname(t *testing.T) {
 	domains := &fakeProjectDomains{}
 	runner := HTTPRunner{Tenants: store, Admin: config.Admin{IncusProjectPrefix: "sc2"}}
 	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de"}
-	claimed, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
+	claimed, _, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
 	if !errors.Is(err, errNoZoneForAuthHostname) || len(claimed) != 0 || len(domains.calls) != 0 {
 		t.Fatalf("claimed %+v, calls %v, err %v", claimed, domains.calls, err)
 	}
@@ -390,7 +457,7 @@ func TestDefaultProjectDomains_HealsMissingIncusKey(t *testing.T) {
 	domains.calls = nil
 	store.projects[0].Config[meta.KeyV2Domain] = "pa.castle.login.sc.hase.de"
 	runner := HTTPRunner{Tenants: store, Admin: config.Admin{IncusProjectPrefix: "sc2"}}
-	if _, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults); err != nil {
+	if _, _, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults); err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
 	if strings.Join(domains.calls, ",") != "set acme/pb pb.castle.login.sc.hase.de" {

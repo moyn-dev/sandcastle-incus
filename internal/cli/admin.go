@@ -1347,7 +1347,7 @@ func newAdminAuthAppCommand(config commandConfig) *cobra.Command {
 	return auth
 }
 
-const defaultProjectDomainsUsage = "give every Project without a Project Domain the Default Project Domain <project>.<tenant DNS suffix>.<auth hostname> (ADR-0036); needs a Public DNS Zone covering the Auth Hostname and spends one Let's Encrypt certificate per Project"
+const defaultProjectDomainsUsage = "give every Project without a Project Domain the Default Project Domain <project>.<tenant DNS suffix>.<auth hostname> (ADR-0036); needs a Public DNS Zone covering the Auth Hostname and spends one Let's Encrypt certificate per Project, at most 10 new defaults per 7 days across the install (the rest are claimed as the window frees up)"
 
 func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 	var listen string

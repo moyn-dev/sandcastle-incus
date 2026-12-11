@@ -168,17 +168,17 @@ func liveProjectDomains(summaries []tenant.Summary) (map[string][]string, map[st
 }
 
 // backfillDefaultProjectDomainsOnce claims the Default Project Domain of
-// Projects that have none (ADR-0036 decision 3), at most
-// defaultDomainBackfillPerPass per pass. A listing error claims nothing.
-func (r HTTPRunner) backfillDefaultProjectDomainsOnce(ctx context.Context, defaults defaultDomainClaimer) ([]ProjectDomainClaim, error) {
+// Projects that have none (ADR-0036 decision 3), within the install's
+// weekly budget. A listing error claims nothing.
+func (r HTTPRunner) backfillDefaultProjectDomainsOnce(ctx context.Context, defaults defaultDomainClaimer) ([]ProjectDomainClaim, bool, error) {
 	if r.Tenants == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	summaries, err := tenant.ListForPrefix(ctx, r.Tenants, r.Admin.IncusProjectPrefix)
 	if err != nil {
-		return nil, fmt.Errorf("list tenants for default project domain backfill: %w", err)
+		return nil, false, fmt.Errorf("list tenants for default project domain backfill: %w", err)
 	}
-	return defaults.backfill(ctx, summaries, defaultDomainBackfillPerPass)
+	return defaults.backfill(ctx, summaries)
 }
 
 // runSuffixClaimReconcileLoop prunes orphaned DNS-suffix claims (and Project
@@ -215,7 +215,10 @@ func (r HTTPRunner) runSuffixClaimReconcileLoop(ctx context.Context, db *sql.DB,
 		if defaults == nil {
 			return
 		}
-		claimed, err := r.backfillDefaultProjectDomainsOnce(ctx, *defaults)
+		claimed, blocked, err := r.backfillDefaultProjectDomainsOnce(ctx, *defaults)
+		if blocked {
+			logger.Message(ctx, "WARN", "auth-app default project domains: %v; Projects without a domain wait for a later pass", errDefaultDomainBudget)
+		}
 		switch {
 		case errors.Is(err, errNoZoneForAuthHostname):
 			if !noZoneLogged {

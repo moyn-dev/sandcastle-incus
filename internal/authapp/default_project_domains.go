@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/domain"
 	"github.com/moyn-dev/sandcastle-incus/internal/svclog"
@@ -18,10 +19,17 @@ import (
 // `<project>.<Tenant DNS Suffix>.<Auth Hostname>` through the same claim and
 // Incus write as set-domain.
 
-// defaultDomainBackfillPerPass caps the claims one backfill pass makes. Each
+// defaultDomainWeeklyBudget caps the new default claims the install makes in
+// any 7 days, across project creation, first login and the backfill. Each
 // new claim orders one Project Certificate, and every install under the same
 // registered domain shares Let's Encrypt's 50 new certificates per week.
-const defaultDomainBackfillPerPass = 5
+const defaultDomainWeeklyBudget = 10
+
+const defaultDomainBudgetWindow = 7 * 24 * time.Hour
+
+// errDefaultDomainBudget reports that the weekly budget is spent; the
+// backfill claims the Project once older claims leave the window.
+var errDefaultDomainBudget = fmt.Errorf("the weekly budget of %d new default project domains is spent", defaultDomainWeeklyBudget)
 
 // errNoDefaultProjectDomain reports that a Project has no derivable Default
 // Project Domain (an invalid label, or a name over the DNS length limit).
@@ -87,6 +95,9 @@ func (c defaultDomainClaimer) reserve(ctx context.Context, tenantName, project, 
 	if !ok {
 		return ProjectDomainClaim{}, nil, false, errNoDefaultProjectDomain
 	}
+	if err := c.checkBudget(ctx, tenantName, project, name); err != nil {
+		return ProjectDomainClaim{}, nil, false, err
+	}
 	claim, previous, err = ClaimProjectDomain(ctx, c.db, ClaimProjectDomainRequest{
 		Domain:          name,
 		Tenant:          tenantName,
@@ -105,6 +116,29 @@ func (c defaultDomainClaimer) reserve(ctx context.Context, tenantName, project, 
 		return ProjectDomainClaim{}, nil, false, err
 	}
 	return claim, previous, true, nil
+}
+
+// checkBudget refuses a new default claim once defaultDomainWeeklyBudget of
+// them were created in the window. A project already holding name orders
+// nothing and passes. Two claimers racing the last slot can both pass; the
+// budget sits far enough below Let's Encrypt's limit to absorb that.
+func (c defaultDomainClaimer) checkBudget(ctx context.Context, tenantName, project, name string) error {
+	since := timeNow().UTC().Add(-defaultDomainBudgetWindow).Format(time.RFC3339)
+	var recent int
+	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_domain_claims WHERE is_default = 1 AND created_at > ?`, since).Scan(&recent); err != nil {
+		return fmt.Errorf("count recent default project domains: %w", err)
+	}
+	if recent < defaultDomainWeeklyBudget {
+		return nil
+	}
+	held, found, err := GetProjectDomainClaim(ctx, c.db, tenantName, project)
+	if err != nil {
+		return err
+	}
+	if found && held.Default && held.Domain == name {
+		return nil
+	}
+	return errDefaultDomainBudget
 }
 
 // errDefaultDomainSuperseded reports that a set-domain replaced the default
@@ -156,22 +190,23 @@ func releaseDefaultProjectDomainClaim(ctx context.Context, db *sql.DB, claim Pro
 	return n > 0, err
 }
 
-// backfill claims the Default Project Domain of up to limit live Projects
-// that carry no Incus domain key and hold no claim, or hold a default claim
-// whose key went missing. It is idempotent: a pass over a converged install
-// claims nothing. Without a Public DNS Zone covering
-// the Auth Hostname it claims nothing and returns errNoZoneForAuthHostname.
-func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.Summary, limit int) ([]ProjectDomainClaim, error) {
+// backfill claims the Default Project Domain of live Projects that carry no
+// Incus domain key and hold no claim, or hold a default claim whose key went
+// missing. It is idempotent: a pass over a converged install claims nothing.
+// blocked reports that the weekly budget stopped it. Without a Public DNS
+// Zone covering the Auth Hostname it claims nothing and returns
+// errNoZoneForAuthHostname.
+func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.Summary) (made []ProjectDomainClaim, blocked bool, err error) {
 	zones, err := listPublicDNSZoneNames(ctx, c.db)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !zoneCovers(zones, c.authHostname) {
-		return nil, errNoZoneForAuthHostname
+		return nil, false, errNoZoneForAuthHostname
 	}
 	claims, err := listProjectDomainClaims(ctx, c.db)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	explicit := make(map[string]struct{}, len(claims))
 	for _, claim := range claims {
@@ -179,14 +214,10 @@ func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.S
 			explicit[claim.Tenant+"/"+claim.Project] = struct{}{}
 		}
 	}
-	var made []ProjectDomainClaim
 	var errs []error
 	for _, s := range summaries {
 		tenantName := strings.TrimSpace(s.Tenant)
 		for _, p := range s.Projects {
-			if len(made) >= limit {
-				return made, errors.Join(errs...)
-			}
 			project := strings.TrimSpace(p.Name)
 			if tenantName == "" || project == "" || strings.TrimSpace(p.Domain) != "" {
 				continue
@@ -195,6 +226,10 @@ func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.S
 				continue
 			}
 			claim, created, err := c.claim(ctx, tenantName, project, s.DNSSuffix, "")
+			if errors.Is(err, errDefaultDomainBudget) {
+				blocked = true
+				continue
+			}
 			if err != nil {
 				if !errors.Is(err, errNoDefaultProjectDomain) && !errors.Is(err, errDefaultDomainSuperseded) {
 					errs = append(errs, fmt.Errorf("%s/%s: %w", tenantName, project, err))
@@ -206,7 +241,7 @@ func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.S
 			}
 		}
 	}
-	return made, errors.Join(errs...)
+	return made, blocked, errors.Join(errs...)
 }
 
 var errNoZoneForAuthHostname = errors.New("no Public DNS Zone covers the Auth Hostname")
@@ -274,6 +309,10 @@ func (h handler) claimDefaultProjectDomain(ctx context.Context, tenantName, proj
 			h.kickZoneReconcile()
 			return claim, true
 		}
+	}
+	if errors.Is(err, errDefaultDomainBudget) {
+		svclog.Logf(ctx, "default project domain for %s/%s deferred: %v; the backfill claims it later", tenantName, project, err)
+		return ProjectDomainClaim{}, false
 	}
 	svclog.Logf(ctx, "default project domain for %s/%s not claimed: %v", tenantName, project, err)
 	return ProjectDomainClaim{}, false
