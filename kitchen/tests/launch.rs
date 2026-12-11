@@ -2128,3 +2128,235 @@ async fn a_box_that_is_its_launchers_alone_is_launched_again_with_its_siblings(
 
     Ok(())
 }
+
+/// GitHub for a Launch of `moyn-dev/kitchen#7` whose branch `issues/7` exists. Its
+/// `kitchen-setup.toml` is `on_branch` there and `on_default` on the default branch, where
+/// `None` is no file.
+fn github_with_a_branch(on_branch: &'static str, on_default: Option<&'static str>) -> client::HttpFake {
+    client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7",
+            json!({ "ref": "refs/heads/issues/7" }),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml*",
+            move |request: &client::Request| match (request.url().contains("ref=issues"), on_default) {
+                (true, _) => client::response().body(on_branch),
+                (false, Some(text)) => client::response().body(text),
+                (false, None) => client::response().status(404),
+            },
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/studio",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/docs",
+            a_repository(DOCS_ID, "moyn-dev/docs", "write"),
+        )
+        .with(MINT_PATH, mints_among(KNOWN))
+        .prevent_stray_requests()
+}
+
+/// The reads of `kitchen-setup.toml` a Launch sent: `branch` for one of a named branch,
+/// `default` for one of the default branch.
+fn file_reads(http: &client::HttpFake) -> Vec<&'static str> {
+    http.sent()
+        .iter()
+        .filter(|request| request.url().contains("/contents/kitchen-setup.toml"))
+        .map(|request| {
+            if request.url().contains("ref=") {
+                "branch"
+            } else {
+                "default"
+            }
+        })
+        .collect()
+}
+
+/// Anyone who can push a branch chooses that branch's `kitchen-setup.toml`, and the branch's
+/// setup code runs on the Box with the Box's token. So a branch alone must not decide what a
+/// launcher's token reaches: a sibling counts only when the default branch names it too.
+#[laravel::test(app = live_app)]
+async fn a_sibling_only_the_launched_branch_names_is_not_asked_for(app: Application) -> laravel::Result<()> {
+    let http = github_with_a_branch(
+        "[github]\nrepositories = [\"studio\", \"docs\"]\n",
+        Some("[github]\nrepositories = [\"Studio\"]\n"),
+    );
+    let processes = sc(&Machines::default(), box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert_eq!(file_reads(&http), ["branch", "default"]);
+    assert_eq!(
+        mints_sent(&http),
+        [json!([REPOSITORY_ID]), json!([REPOSITORY_ID, STUDIO_ID])]
+    );
+    http.assert_not_sent(|request| request.url().ends_with("/repos/moyn-dev/docs"));
+    assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(SET_TOKEN));
+    let log = stored_log().await?;
+    let lines: Vec<&str> = log.lines().filter(|line| line.starts_with("github: ")).collect();
+    assert_eq!(
+        lines,
+        [
+            "github: the Kitchen's GitHub App token for moyn-dev/kitchen, write access",
+            "github: the token is not asked to reach docs. kitchen-setup.toml on the default branch does not name \
+             it, and a sibling repository counts only when the default branch's file names it too.",
+            "github: it also reaches studio",
+        ],
+        "{log}"
+    );
+    // What counts is what is stored, and what a renewal asks about.
+    assert_eq!(
+        the_box().await?.siblings(),
+        app::actions::launch::Siblings::of(&["studio"]).unwrap()
+    );
+
+    Ok(())
+}
+
+/// With no sibling that both files name, the Launch is one without siblings: the Box stays
+/// shared and its token is the one for its own repository.
+#[laravel::test(app = live_app)]
+async fn siblings_the_default_branch_does_not_name_leave_the_box_shared(app: Application) -> laravel::Result<()> {
+    for on_default in [None, Some("[setup]\napt = [\"jq\"]\n"), Some("[github\n")] {
+        let http = github_with_a_branch("[github]\nrepositories = [\"studio\", \"docs\"]\n", on_default);
+        let processes = sc(&Machines::default(), box_output());
+        let job = recorded_launch(JobState::Queued).await?;
+
+        app.job(LaunchBox {
+            job: job.clone(),
+            token: github_token()?,
+        })
+        .await
+        .assert_succeeded();
+
+        let job = Job::find_or_fail(job.id).await?;
+        assert_eq!(job.state, JobState::Done, "{on_default:?}");
+        assert!(!job.launcher_alone, "{on_default:?}");
+        assert_eq!(file_reads(&http), ["branch", "default"], "{on_default:?}");
+        assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID])], "{on_default:?}");
+        http.assert_not_sent(|request| request.url().ends_with("/repos/moyn-dev/studio"));
+        assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(BOX_TOKEN));
+        let record = the_box().await?;
+        assert_eq!(record.github_siblings, None, "{on_default:?}");
+        assert!(record.audience().admits_others(), "{on_default:?}");
+        let log = stored_log().await?;
+        assert!(
+            log.contains(
+                "github: the token is not asked to reach studio, docs. kitchen-setup.toml on the default branch \
+                 does not name them, and a sibling repository counts only when the default branch's file names it \
+                 too.\n"
+            ),
+            "{log}"
+        );
+        JobLine::query().delete().await?;
+        JobPhase::query().delete().await?;
+        Job::query().delete().await?;
+        BoxRecord::query().delete().await?;
+    }
+
+    Ok(())
+}
+
+/// The additive rule for the second read: a branch whose file names no sibling sends GitHub
+/// one read of the file, as before.
+#[laravel::test(app = live_app)]
+async fn a_branch_whose_file_names_no_sibling_reads_no_second_file(app: Application) -> laravel::Result<()> {
+    let http = github_with_a_branch(
+        "[setup]\napt = [\"jq\"]\n",
+        Some("[github]\nrepositories = [\"studio\"]\n"),
+    );
+    let _processes = sc(&Machines::default(), box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert_eq!(file_reads(&http), ["branch"]);
+    assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID])]);
+    assert_eq!(the_box().await?.github_siblings, None);
+
+    Ok(())
+}
+
+/// A repository's Box is launched on the default branch, so its one file is the default
+/// branch's and is not read twice.
+#[laravel::test(app = live_app)]
+async fn a_launch_of_the_default_branch_reads_the_file_once(app: Application) -> laravel::Result<()> {
+    let http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/git/ref/heads/main",
+            json!({ "ref": "refs/heads/main" }),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml*",
+            client::response().body("[github]\nrepositories = [\"studio\"]\n"),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/studio",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with(MINT_PATH, mints_among(KNOWN))
+        .prevent_stray_requests();
+    // The Launch Project makes no Machine, so the Launch ends there.
+    let _processes = process::fake()
+        .with(
+            "sc ls --json *",
+            process::result().output(listing(&Machines::default())),
+        )
+        .with("sc create *", process::result().exit_code(1))
+        .prevent_stray_processes();
+    installed(granted()).await?;
+    let user = User::factory().create().await?;
+    let target = LaunchTarget::from_words("moyn-dev/kitchen".parse()?, "repo", None)?;
+    let name = BoxName::of("bob", &target)?;
+    create!(BoxRecord {
+        machine: name.as_str(),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "repo",
+        branch: "main",
+        launched_at: laravel::now(),
+    })
+    .await?;
+    let job = create!(Job {
+        kind: JobKind::Launch,
+        machine: name.as_str(),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Queued,
+    })
+    .await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await;
+
+    assert_eq!(file_reads(&http), ["branch"]);
+    assert_eq!(
+        mints_sent(&http),
+        [json!([REPOSITORY_ID]), json!([REPOSITORY_ID, STUDIO_ID])],
+        "the default branch's own file is enough for a sibling"
+    );
+
+    Ok(())
+}

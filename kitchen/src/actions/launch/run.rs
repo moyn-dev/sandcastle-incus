@@ -9,7 +9,9 @@ use laravel::prelude::*;
 use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
-use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, SecretName, box_files_archive};
+use super::{
+    BoxName, BoxSecrets, KitchenSetup, LaunchTarget, SecretName, SiblingName, Siblings, TargetKind, box_files_archive,
+};
 use crate::actions::box_github::{self, ForBox};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
@@ -360,11 +362,22 @@ const AUDIENCE_IS_FIXED: &str = "its kitchen-setup.toml asks for a GitHub token 
     renewal secret, and they may not be allowed to use the sibling repositories. Delete the Box and \
     launch again: the new Box is its launcher's alone from the start. Nothing was created or changed.";
 
+/// Which branch a Launch's `kitchen-setup.toml` came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadFrom {
+    DefaultBranch,
+    /// A branch that anyone who can push to the repository may have made.
+    AnotherBranch,
+}
+
 /// The Box's token when the Launch asks for sibling repositories: one more token of the App,
 /// which also reaches the siblings the launcher may use, in the place of the one `github_token`
 /// minted. A Launch that asks for none gets back the token it has and nothing else happens.
 ///
 /// It runs in phase 1 before anything of the Box is touched, because it can stop the Launch.
+/// The sibling names that count are those the launched branch's file and the default branch's
+/// file both name: a branch alone must not decide what a launcher's token reaches. They are what
+/// the Box's record keeps, and what makes the Box its launcher's alone.
 ///
 /// A Box's audience is fixed when the Box is made. A Box that exists and is not its launcher's
 /// alone gets no sibling token: who can write to its repository could reach it, and may hold an
@@ -379,13 +392,31 @@ async fn with_siblings(
     for_box: ForBox,
     target: &LaunchTarget,
     token: &Token,
-    read: &(Option<String>, KitchenSetup),
+    read: &(Option<String>, KitchenSetup, ReadFrom),
     secrets: &mut BoxSecrets,
     log: &mut JobLog,
 ) -> Result<ForBox, Failure> {
-    let (_, setup) = read;
+    let (_, setup, from) = read;
     let repository = &target.repository;
-    let asked = setup.siblings.clone();
+    let asked = if setup.siblings.is_empty() || *from == ReadFrom::DefaultBranch {
+        setup.siblings.clone()
+    } else {
+        let (asked, alone) = setup
+            .siblings
+            .also_in(&siblings_on_the_default_branch(token, repository).await?);
+        if !alone.is_empty() {
+            let names: Vec<&str> = alone.iter().map(SiblingName::as_str).collect();
+            log.say(format!(
+                "github: the token is not asked to reach {}. kitchen-setup.toml on the default branch does \
+                 not name {}, and a sibling repository counts only when the default branch's file names it \
+                 too.",
+                names.join(", "),
+                if names.len() == 1 { "it" } else { "them" },
+            ))
+            .await?;
+        }
+        asked
+    };
     if asked.is_empty() {
         // A Box that asked once keeps a list, an empty one now, and stays its launcher's alone.
         if record.github_siblings.is_some() {
@@ -427,6 +458,17 @@ async fn with_siblings(
     }
 }
 
+/// The sibling repositories `kitchen-setup.toml` on the default branch names. A file that is not
+/// there, or that is refused, names none.
+async fn siblings_on_the_default_branch(token: &Token, repository: &Repository) -> laravel::Result<Siblings> {
+    let text = github::file(token, repository, "kitchen-setup.toml", None).await?;
+
+    Ok(text
+        .and_then(|text| KitchenSetup::parse(&text).ok())
+        .map(|setup| setup.siblings)
+        .unwrap_or_default())
+}
+
 async fn has_a_machine(name: &BoxName) -> laravel::Result<bool> {
     Ok(sc::machines()
         .await?
@@ -435,13 +477,13 @@ async fn has_a_machine(name: &BoxName) -> laravel::Result<bool> {
 }
 
 /// The repository's `kitchen-setup.toml` on the Launch's branch, else on the default branch: its
-/// text, to send to the Box, and what the Kitchen reads of it.
+/// text, to send to the Box, what the Kitchen reads of it, and which of the two it came from.
 async fn kitchen_setup(
     token: &Token,
     target: &LaunchTarget,
     branch: &str,
     log: &mut JobLog,
-) -> Result<(Option<String>, KitchenSetup), Failure> {
+) -> Result<(Option<String>, KitchenSetup, ReadFrom), Failure> {
     let repository = &target.repository;
     let branch = if github::branch_exists(token, repository, branch).await? {
         Some(branch)
@@ -454,12 +496,20 @@ async fn kitchen_setup(
     );
     let Some(text) = github::file(token, repository, "kitchen-setup.toml", branch).await? else {
         log.say(format!("kitchen-setup.toml: none on {on}")).await?;
-        return Ok((None, KitchenSetup::default()));
+        return Ok((None, KitchenSetup::default(), ReadFrom::DefaultBranch));
     };
     log.say(format!("kitchen-setup.toml: from {on}")).await?;
 
     match KitchenSetup::parse(&text) {
-        Ok(setup) => Ok((Some(text), setup)),
+        Ok(setup) => Ok((
+            Some(text),
+            setup,
+            match (branch, target.kind) {
+                // A repository's Box is launched on the default branch `launch::check` found.
+                (None, _) | (_, TargetKind::Repository) => ReadFrom::DefaultBranch,
+                (Some(_), _) => ReadFrom::AnotherBranch,
+            },
+        )),
         Err(error) => {
             log.say(error.to_string()).await?;
             stop(format!(

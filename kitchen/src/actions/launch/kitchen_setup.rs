@@ -114,6 +114,19 @@ impl Siblings {
     pub fn iter(&self) -> impl Iterator<Item = &SiblingName> {
         self.0.iter()
     }
+
+    /// These names split by whether `other` names them too, in ASCII lower case: the ones it
+    /// names, as this list wrote them and in its order, and the ones it does not.
+    pub fn also_in(&self, other: &Self) -> (Self, Vec<SiblingName>) {
+        let theirs: HashSet<String> = other.iter().map(|name| name.0.to_ascii_lowercase()).collect();
+        let (both, alone) = self
+            .0
+            .iter()
+            .cloned()
+            .partition(|name| theirs.contains(&name.0.to_ascii_lowercase()));
+
+        (Self(both), alone)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
