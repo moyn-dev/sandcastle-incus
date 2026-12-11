@@ -28,14 +28,17 @@ func (f *fakeZoneFleet) TenantSidecars(context.Context) (map[string]TenantSideca
 	return f.sidecars, f.sidecarListErr
 }
 
-func (f *fakeZoneFleet) PushSidecarRoutes(_ context.Context, sidecar TenantSidecar, routes SidecarRoutes) error {
+func (f *fakeZoneFleet) PushSidecarRoutes(_ context.Context, sidecar TenantSidecar, routes SidecarRoutes) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.sidecarPushErr != nil {
-		return f.sidecarPushErr
+		return "", f.sidecarPushErr
 	}
 	f.sidecarPushes = append(f.sidecarPushes, fakeSidecarPush{Sidecar: sidecar, Routes: routes})
-	return nil
+	if f.sidecarServed != "" {
+		return f.sidecarServed, nil
+	}
+	return routes.Table.Version, nil
 }
 
 func (f *fakeZoneFleet) LegacyTailnetPublications(_ context.Context, sidecar TenantSidecar) ([]string, error) {
@@ -397,5 +400,34 @@ func TestProjectRoutingRefusedWithLegacyTailnetPublications(t *testing.T) {
 	fleet.legacy = map[string][]string{"acme": {"app.hase.de"}}
 	if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusOK {
 		t.Fatalf("sidecar-only to sidecar: %d %v", code, out)
+	}
+}
+
+// A sidecar that does not take the push must not receive the Project's
+// names: the records stay on the Machines until a later pass is verified.
+func TestSidecarRouting_FailedPushKeepsRecordsOnMachines(t *testing.T) {
+	h := sidecarHarness(t)
+	before := h.aRecords()
+	h.setRouting(RoutingSidecar)
+	h.fleet.sidecarPushErr = errors.New("apply sidecar routes: exit status 1")
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "push sidecar routes") {
+		t.Fatalf("pass error = %v", err)
+	}
+	if got := h.aRecords(); got != before {
+		t.Fatalf("records moved to a sidecar that failed its push: %s, before %s", got, before)
+	}
+
+	h.fleet.sidecarPushErr, h.fleet.sidecarServed = nil, "an-older-version"
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), `serves Route Table version "an-older-version"`) {
+		t.Fatalf("pass error = %v", err)
+	}
+	if got := h.aRecords(); got != before {
+		t.Fatalf("records moved to a sidecar serving another table: %s, before %s", got, before)
+	}
+
+	h.fleet.sidecarServed = ""
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records after a verified push = %s, want %s", got, want)
 	}
 }

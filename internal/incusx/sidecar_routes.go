@@ -61,7 +61,7 @@ func (s ZoneMachineServer) TenantSidecars(ctx context.Context) (map[string]autha
 // PushSidecarRoutes converges the proxy on one tenant's sidecar (ADR-0037
 // step 3). One exec reads what the sidecar holds; only what differs is
 // written, so a settled sidecar costs that one exec per pass.
-func (s ZoneMachineServer) PushSidecarRoutes(ctx context.Context, sidecar authapp.TenantSidecar, routes authapp.SidecarRoutes) error {
+func (s ZoneMachineServer) PushSidecarRoutes(ctx context.Context, sidecar authapp.TenantSidecar, routes authapp.SidecarRoutes) (string, error) {
 	pusher := sidecarRoutePusher{
 		host:     s.Server.UseProject(sidecar.InfraProject),
 		instance: naming.V2SidecarInstanceName,
@@ -69,7 +69,11 @@ func (s ZoneMachineServer) PushSidecarRoutes(ctx context.Context, sidecar authap
 		version:  runningBinaryVersion,
 		wait:     time.Sleep,
 	}
-	return pusher.push(ctx, sidecar, routes)
+	if err := pusher.push(ctx, sidecar, routes); err != nil {
+		return "", err
+	}
+	// push fails unless the proxy came to serve this version.
+	return routes.Table.Version, nil
 }
 
 // LegacyTailnetPublications lists the hostnames the deprecated sidecar

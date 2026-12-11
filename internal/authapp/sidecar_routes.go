@@ -50,11 +50,11 @@ type SidecarRouteServer interface {
 	TenantSidecars(ctx context.Context) (map[string]TenantSidecar, error)
 	// PushSidecarRoutes converges the proxy on one sidecar: the URL port
 	// redirect, the unit, the certificates, then the Route Table. It writes
-	// only what differs, and fails when the proxy does not come to serve the
-	// table's version. Before the first install it returns a
+	// only what differs and returns the Route Table version the proxy reports
+	// serving afterwards. Before the first install it returns a
 	// *LegacyTailnetPublicationError when the legacy publication Caddy holds
 	// the sidecar's :443.
-	PushSidecarRoutes(ctx context.Context, sidecar TenantSidecar, routes SidecarRoutes) error
+	PushSidecarRoutes(ctx context.Context, sidecar TenantSidecar, routes SidecarRoutes) (served string, err error)
 	// LegacyTailnetPublications lists the hostnames the deprecated sidecar
 	// tailnet publication still serves on this sidecar.
 	LegacyTailnetPublications(ctx context.Context, sidecar TenantSidecar) ([]string, error)
@@ -161,9 +161,14 @@ func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDom
 // sidecar of every tenant with a sidecar-routed Project, once per tenant.
 // A tenant whose last Project went back to machine routing is left alone:
 // its proxy keeps the last table, and no name resolves to it any more.
-func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []machineTargets, claims []ProjectDomainClaim, explicit []MachineHostname, sidecars map[string]TenantSidecar, now time.Time) error {
+//
+// It returns the verified tenants: those whose proxy reported serving the
+// version pushed in this pass. Only they may receive records or lose
+// Machine certificates.
+func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []machineTargets, claims []ProjectDomainClaim, explicit []MachineHostname, sidecars map[string]TenantSidecar, now time.Time) (map[string]bool, error) {
+	verified := map[string]bool{}
 	if r.sidecars == nil || sidecars == nil {
-		return nil
+		return verified, nil
 	}
 	routed := map[string]ProjectDomainClaim{}
 	tenants := map[string]struct{}{}
@@ -200,11 +205,17 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 		if err != nil {
 			errs = append(errs, fmt.Errorf("tenant %s: sidecar certificates: %w", tenantName, err))
 		}
-		if err := r.sidecars.PushSidecarRoutes(ctx, sidecar, SidecarRoutes{Table: table, Certificates: certificates}); err != nil {
+		served, err := r.sidecars.PushSidecarRoutes(ctx, sidecar, SidecarRoutes{Table: table, Certificates: certificates})
+		switch {
+		case err != nil:
 			errs = append(errs, fmt.Errorf("tenant %s: push sidecar routes: %w", tenantName, err))
+		case served != table.Version:
+			errs = append(errs, fmt.Errorf("tenant %s: push sidecar routes: the proxy serves Route Table version %q, not %q", tenantName, served, table.Version))
+		default:
+			verified[tenantName] = true
 		}
 	}
-	return errors.Join(errs...)
+	return verified, errors.Join(errs...)
 }
 
 // sidecarCertificates collects what the tenant's proxy serves: the Project

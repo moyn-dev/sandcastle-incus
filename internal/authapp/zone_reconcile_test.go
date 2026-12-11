@@ -48,9 +48,12 @@ type fakeZoneFleet struct {
 	sidecars       map[string]TenantSidecar
 	sidecarListErr error
 	sidecarPushErr error
-	sidecarPushes  []fakeSidecarPush
-	legacy         map[string][]string
-	removals       []fakeRemoval
+	// sidecarServed, when set, is the version the proxy reports instead of
+	// the pushed one.
+	sidecarServed string
+	sidecarPushes []fakeSidecarPush
+	legacy        map[string][]string
+	removals      []fakeRemoval
 }
 
 type fakePush struct {
