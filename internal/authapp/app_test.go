@@ -19,6 +19,7 @@ import (
 	"github.com/moyn-dev/sandcastle-incus/internal/config"
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/naming"
+	"github.com/moyn-dev/sandcastle-incus/internal/svclog"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 	"github.com/moyn-dev/sandcastle-incus/internal/usertrust"
 	"golang.org/x/crypto/ssh"
@@ -578,39 +579,33 @@ func TestDevicePollProvisionsPersonalTenantOnceAfterApproval(t *testing.T) {
 }
 
 func TestDevicePollSSHKeyReconcileFailureWarnsButApproves(t *testing.T) {
-	db := authDBForTest(t)
-	cookie := adminSessionCookieForTest(t, db)
-	provisioner := &fakePersonalTenantProvisioner{}
 	reconciler := &fakeMachineSSHKeyReconciler{reconcileErr: errors.New("reconcile User SSH Public Key on machine test2: script exited 1")}
-	handler := NewHandler(db, HandlerOptions{
-		AuthHostname:   "auth.example.com",
-		Tenants:        tenant.MemoryStore{Projects: v2TenantProjectsForAuthTest(authTestTenant{Tenant: "admin", CIDR: "10.248.1.0/24"})},
-		Provisioner:    provisioner,
-		MachineSSHKeys: reconciler,
-	})
-
-	login, err := CreateDeviceLogin(context.Background(), db, "auth.example.com", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	approveRequest := httptest.NewRequest(http.MethodPost, "/device", strings.NewReader("user_code="+login.UserCode+"&action=approve"))
-	approveRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	approveRequest.AddCookie(cookie)
-	handler.ServeHTTP(httptest.NewRecorder(), approveRequest)
+	f := newLoginKeyFixture(t, HandlerOptions{Provisioner: &fakePersonalTenantProvisioner{}, MachineSSHKeys: reconciler})
+	sink := &entrySink{}
+	f.handler = svclog.New("auth-app", nil, sink).HTTP(f.handler)
+	deviceCode := f.approvedDeviceCode(t)
+	key := validAuthAuthorizedKeyForTest(t)
 
 	// One pre-existing machine that cannot take the key (e.g. built from a
 	// non-Sandcastle image) must not block enrolling this device: the poll
-	// still approves with the enrollment token, and the failure is surfaced
-	// as a warning instead.
-	approved := pollDeviceWithSSHKeyForTest(t, handler, login.DeviceCode, validAuthAuthorizedKeyForTest(t))
-	if approved.Status != DeviceStatusApproved || approved.Token != "token-admin" {
+	// approves with the enrollment token before any key is distributed, so
+	// this response cannot carry the failure.
+	approved := f.poll(t, context.Background(), nil, deviceCode, key)
+	if approved.Status != DeviceStatusApproved || approved.Token != "token-admin" || approved.CLIAuthToken == "" {
 		t.Fatalf("approved = %#v", approved)
 	}
+	if approved.Warning != "" {
+		t.Fatalf("the first approved response carries a warning before the run finished: %q", approved.Warning)
+	}
+	f.awaitRun(t, deviceCode)
 	if len(reconciler.calls) != 1 {
 		t.Fatalf("reconciler calls = %#v", reconciler.calls)
 	}
-	if !strings.Contains(approved.Warning, "script exited 1") || !strings.Contains(approved.Warning, "SSH key was saved") {
-		t.Fatalf("warning = %q", approved.Warning)
+
+	assertKeyDistributionFailureLogged(t, sink.all(), "admin", "Personal Tenant admin", "script exited 1")
+	later := f.poll(t, context.Background(), nil, deviceCode, key)
+	if !strings.Contains(later.Warning, "script exited 1") || !strings.Contains(later.Warning, "SSH key was saved but not written to every existing machine") {
+		t.Fatalf("warning of a later poll = %q", later.Warning)
 	}
 }
 

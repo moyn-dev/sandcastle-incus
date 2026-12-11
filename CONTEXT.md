@@ -568,7 +568,7 @@ _Avoid_: Projectless mode
 - During **CLI Device Login**, the CLI uploads a **User SSH Public Key** and keeps the matching private key local.
 - **CLI Device Login** prefers the user's existing `id_ed25519.pub`, can use an explicit SSH public key path, and otherwise creates a local **Sandcastle SSH Key**.
 - Each successful **CLI Device Login** replaces the **User SSH Public Key** when the uploaded key differs from the stored key.
-- **CLI Device Login** reconciles the current **User SSH Public Key** onto existing **Machines** in the User's **Personal Tenant** before reaching **Login Readiness**.
+- **CLI Device Login** stores the current **User SSH Public Key** and returns the CLI's credentials before the key is written to any existing **Machine**. The Auth App then reconciles the key onto the existing **Machines** of the User's **Personal Tenant** and of every **Shared Tenant** the User is a **Tenant Member** of. **Login Readiness** does not wait for it, and a failure is logged by the Auth App, not returned with the login.
 - Users start **CLI Device Login** with `sandcastle login <auth-host>`.
 - **CLI Device Login** shows Personal Tenant provisioning progress in the terminal.
 - **CLI Device Login** reports provisioning progress through polling status messages in v1.

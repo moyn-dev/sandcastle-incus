@@ -9505,6 +9505,41 @@ Six decisions of the fix round. Where one of them disagrees with the entry above
 
 **Known and left as they are.** Cleanup's notes of a launcher-alone Box that left neither record nor archive show its machine name again. The two `kitchen-setup.toml` readers word a refusal differently for lists that hold floats, tables, dates or non-ASCII control characters; they accept and refuse the same files. A Launch whose file names only the Box's own repository still makes the Box its launcher's alone, because the names that count are decided before GitHub is asked which repository a name leads to.
 
+## 2026-12-11: The device poll returns the CLI token before key distribution (#232)
+
+The first of six changes for #232. It moves the login's key work off the request and leaves what the key work does as it was. Later changes replace the key work itself.
+
+**The state holder is a new `loginKeyRuns` on the handler, not a reuse of the provisioning structures.** Provisioning beside it uses two package maps: `deviceProvisioningLocks` (a mutex per device code, taken with `TryLock`) and `deviceProvisionResults`. They fit a job that is keyed by device code only and that a poll waits for. The key run needs two things they cannot hold: one run in flight per user across device codes, and a result that several device codes read. So `loginKeyRuns` has two maps under one mutex. `byCode` answers "did this device code start a run, and how did it end". `byUser` holds the run in flight and at most one run that waits. It lives on the handler and not in package variables, so two handlers in one test process do not share runs, and a test can hold the handler's runs through an unexported option. Rejected: adding a per-user lock next to the provisioning maps, which gives three maps and two booleans that must agree.
+
+**The run starts after the response is written.** Starting it before `writeJSON` would let its first call race the response, and the contract is "no key distribution before the response". `SetUserSSHKey` stays in the request with its HTTP 400.
+
+**The limit of one run is 8 minutes (`loginKeyRunTimeout`).** The walk measured in the issue took more than 100 s for a few dozen Machines, so the limit must be several times that. Provisioning beside it uses 8 minutes, and a login that waits behind a run should not wait longer than a provisioning does. Each run gets its own limit when it starts, not when it is queued. Known limit: `ExecInstance` takes no context, so the limit stops the walk between two Machines and not inside a hung exec.
+
+**One run in flight per user, one waiting, and the newest key wins.** A login whose key is the key in flight joins that run and starts nothing. This is the user who runs `sc login` again because the first try seemed stuck. A login with another key waits as the next run. A third login replaces the waiting run's key, because a user has one User SSH Public Key and the replaced one is no longer stored. Every device code that joined a run reads that run's result. Rejected: a queue of every key, which distributes keys the user no longer has; cancelling the run in flight for the newer key, which the exec cannot honour.
+
+**A run starts once per device code, and its result is kept for 10 minutes after it ends.** Before, every approved poll ran the key work again, also the 5 s polls of a CLI that waits for a tailnet join. Now a repeat poll finds the run in `byCode`. A finished entry is forgotten 10 minutes (`deviceLoginTTL`) after the run ended, at the next start, so the map does not grow. A device code polled after that starts a new run, which is safe because the distribution is idempotent. Consequence: a failed run is not retried by the same device code inside that time. The next `sc login` retries it.
+
+**Warning timing and wording.** The response with the token is written before the run, so it cannot carry the result. A later poll of the same device code returns it in `Warning`. The CLI polls again only while it waits for an interactive tailnet join, so on a plain login the user no longer sees the `Warning:` line; the failure is in the Auth App log. That follows from the decision in #232 that the token comes first. A warning at the user's next login (the issue names it as an option) is not built here.
+The run is one span, `login.ssh_key_distribution`, so the log has its duration, and an `ERROR` line with both failures when it fails. Before, the Personal Tenant failure and the Shared Tenant failure were two `INFO` messages. The Shared Tenant failure is now in the `Warning` too; before it was logged only. The text keeps the sentence `SSH key was saved but not written to every existing machine: ` and joins the two failures with `; `.
+
+**Found on the way, not changed:** `TestProjectCertificateStatusAndUnset` fails on `origin/main` since 2026-12-11 10:00 UTC. The zone test harness issues a certificate at a fixed 2026-09-12 with 90 days of life, and the status reads the real clock.
+## 2026-12-11: Tenant Authorized Keys as a value (#232, third PR)
+
+`internal/tenant/authorized_keys.go` adds the value the later PRs publish. Profiles render the same bytes as before; a golden test recorded on `main` pins the default profile's and the dev image's user-data.
+
+**The key file format.** The first line is `# sandcastle-authorized-keys 1 sha256:<hex>`. Then a notice line, then one `# origin tenant`, `# origin member <name>` or `# origin kitchen` line before each group, then the key lines, each ending in a newline. Every line that is not a key starts with `#`, so sshd reads it as a comment, and `ssh-keygen -lf` prints one fingerprint per key (tested when it is on PATH). A group with no keys left after dedup gets no origin line. There is no timestamp, so the same facts give the same bytes. An empty set still has the header and the notice, so "published, empty" differs from "never published".
+
+**What the digest covers.** The sha256 covers every byte after the header line, including the notice and the origin lines. The same string is the set's `ID()`. A cut at any byte offset or an edit of the body without a new header is `ErrKeyFileTorn`. A file that is not ours, or of another format version, gets a different error, so a reader can tell "being written" from "foreign". Rejected: a digest over the key lines only, which would let an edit of an origin line pass as current.
+
+**Dedup stays exact-line, not by key material.** The sketch dedups on key type plus base64. Today's set (`meta.FormatSSHKeys`) drops only identical trimmed lines, and a change would alter what profiles bake. The first origin in file order keeps a duplicate line. `Authorizes` compares key material, as `RemoveTenantSSHKeyV2` does.
+
+**`DeriveAuthorizedKeys` returns no error.** The sketch validates each line and returns an error. Today every non-blank line is baked, and an error would make profile rendering fail where it works now. Validation can come with the publication PR. Known limit: a stored "key" that is exactly an origin line would parse back into another group. No real key has that form.
+
+**`ParseKeyFile(loginUser, content)`.** The file's name is the login user and the content does not repeat it, so the reader passes it, as in the sketch. `File()` returns a `KeyFile` with `Name`, `Content []byte` and `Mode` (0644); the sketch had `Content string`. `[]byte` matches `ParseKeyFile` and the volume-file API.
+
+**`Lines()` and `Floor()` return `[]string`.** The sketch had `Floor() string`. Both have the same shape now, and the caller joins them for cloud-init. `LoginUser()` and `ID()` are as sketched; `Len()`, `KeyOrigin`, `KeyFacts.Tenant` and the publication types (`ProjectKeyState`, `KeyPublication`) are left for the PR that uses them.
+
+**`tenantV2AuthorizedKeys` stays a string wrapper.** It is now `readKeyFacts` plus `DeriveAuthorizedKeys(...).Lines()` joined by newlines. Its four callers set `SSHPublicKey string` on a plan, and the publication PR rewrites those sites into one funnel anyway. Returning the value now would touch every caller twice. `sshKeyMaterial` moved to `tenant.SSHKeyMaterial` and its incusx callers were switched in the same commit.
 ## 2026-12-11: One /.sc volume list for create, devices and delete (#232)
 
 **The create config lives on `SCVolume`.** Each `tenant.V2SCVolumes()` entry
@@ -9531,13 +9566,19 @@ their create path is separate.
 lookup in `authapp/resource_cache_api.go` probe `sc-platform`, `workspace`,
 `root` in order to find a pool. That is a preference order, not a list of
 volumes, so a new `/.sc` volume does not belong in it.
-## 2026-12-11: Tenant Authorized Keys as a value (#232, third PR)
 
-`internal/tenant/authorized_keys.go` adds the value the later PRs publish. Profiles render the same bytes as before; a golden test recorded on `main` pins the default profile's and the dev image's user-data.
+## 2026-12-11: Login enrollment hands `incus remote add` one address
 
-**The key file format.** The first line is `# sandcastle-authorized-keys 1 sha256:<hex>`. Then a notice line, then one `# origin tenant`, `# origin member <name>` or `# origin kitchen` line before each group, then the key lines, each ending in a newline. Every line that is not a key starts with `#`, so sshd reads it as a comment, and `ssh-keygen -lf` prints one fingerprint per key (tested when it is on PATH). A group with no keys left after dedup gets no origin line. There is no timestamp, so the same facts give the same bytes. An empty set still has the header and the notice, so "published, empty" differs from "never published".
+`sc login` against gutemine spent 2m21s in "enroll Incus remote". The
+certificate add token advertises every address of the host daemon, 19 on
+de01, none reachable from a client. `incus remote add` dials each one before
+it asks for another address, and only then did `sc` answer with the tenant
+sidecar's tailnet address.
 
-**What the digest covers.** The sha256 covers every byte after the header line, including the notice and the origin lines. The same string is the set's `ID()`. A cut at any byte offset or an edit of the body without a new header is `ErrKeyFileTorn`. A file that is not ours, or of another format version, gets a different error, so a reader can tell "being written" from "foreign". Rejected: a digest over the key lines only, which would let an edit of an origin line pass as current.
+When the login result names the sidecar's tailnet address, `sc` now rewrites
+the token's `addresses` to that one address before it calls `incus remote
+add`. The secret and the fingerprint are unchanged. A token that cannot be
+parsed is passed on as it is, and the answer on stdin stays as the fallback.
 
 **Dedup stays exact-line, not by key material.** The sketch dedups on key type plus base64. Today's set (`meta.FormatSSHKeys`) drops only identical trimmed lines, and a change would alter what profiles bake. The first origin in file order keeps a duplicate line. `Authorizes` compares key material, as `RemoveTenantSSHKeyV2` does.
 
@@ -9576,3 +9617,8 @@ The contract is ADR-0034. These are the decisions it does not carry, and the pla
 **The live tests are gated, in `internal/incusx`.** `TestLiveKeyFilePublication` and `TestLiveKeyFileSwaps` need package-internal access to `publishProjectKeys`, so they sit next to it and skip without `SANDCASTLE_KEYS_LIVE_REMOTE` and `SANDCASTLE_KEYS_LIVE_PROJECT`. They write one project only, because `keys-sync` has no project filter by design.
 
 **An older Auth App cannot delete a project that a newer CLI onboarded.** Measured on 2026-12-11 against an Auth App at release 0.27.0: `sc fix` from this branch created `sc-keys` in a throwaway project, and `sc project delete` then failed with "Only empty projects can be removed", because the old delete list has no `sc-keys`. The same would have happened when `sc-local` was added. The order "Auth App first, then clients" is in ADR-0034. No code guards it.
+Alternatives: have the Auth App rewrite the token (does not help a new CLI
+against an older Auth App), or pass the address and `--token` separately
+(the token path of `incus remote add` takes the address only from the
+token). Measured with a one-address token against the gutemine sidecar: the
+command returns in 0.15 s.

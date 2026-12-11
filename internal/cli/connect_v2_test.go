@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,5 +150,31 @@ func TestAdminTenantStatusIsScopedToTheInstallPrefix(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "sc2-e2edns-default") {
 		t.Fatalf("admin status did not resolve this install's tenant:\n%s", stdout)
+	}
+}
+
+func TestIncusTokenAtKeepsTheSecretAndAdvertisesOneAddress(t *testing.T) {
+	original := `{"client_name":"sandcastle-acme","fingerprint":"abc","addresses":["176.9.116.89:443","10.131.0.1:443"],"secret":"s3cret","expires_at":"0001-01-01T00:00:00Z"}`
+	token := incusTokenAt(base64.StdEncoding.EncodeToString([]byte(original)), "100.84.82.88:8443")
+	if got := incusTokenAddresses(token); len(got) != 1 || got[0] != "100.84.82.88:8443" {
+		t.Fatalf("addresses = %#v", got)
+	}
+	raw, err := base64.StdEncoding.DecodeString(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"client_name": "sandcastle-acme", "fingerprint": "abc", "secret": "s3cret", "expires_at": "0001-01-01T00:00:00Z"} {
+		if decoded[key] != want {
+			t.Fatalf("%s = %v, want %s", key, decoded[key], want)
+		}
+	}
+	for _, unreadable := range []string{"not base64!", base64.StdEncoding.EncodeToString([]byte("not json")), base64.StdEncoding.EncodeToString([]byte(`{"secret":"x"}`))} {
+		if got := incusTokenAt(unreadable, "100.84.82.88:8443"); got != unreadable {
+			t.Fatalf("incusTokenAt(%q) = %q, want it unchanged", unreadable, got)
+		}
 	}
 }
