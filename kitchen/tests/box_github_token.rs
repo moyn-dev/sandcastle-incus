@@ -1523,3 +1523,22 @@ async fn simulated_github_is_asked_at_every_renewal_which_siblings_the_launcher_
 
     Ok(())
 }
+
+/// Two names on the record that lead to one repository, as after a rename, must not cost the
+/// Box its siblings at every renewal: the mint asks for each id once.
+#[laravel::test(app = app_kitchen)]
+async fn a_renewal_asks_once_for_a_sibling_that_two_names_lead_to(app: Application) -> laravel::Result<()> {
+    a_box_that_asked_for(&["studio-old", "studio"]).await?;
+    let http = github_with_siblings(vec![(
+        "api.github.com/repos/moyn-dev/studio-old",
+        a_repository(STUDIO_ID, "moyn-dev/studio", "read").into(),
+    )]);
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (SET_TOKEN.to_owned(), GITHUBS_END));
+    assert_eq!(mints_sent(&http).last(), Some(&json!([REPOSITORY_ID, STUDIO_ID])));
+
+    Ok(())
+}

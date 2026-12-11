@@ -2360,3 +2360,55 @@ async fn a_launch_of_the_default_branch_reads_the_file_once(app: Application) ->
 
     Ok(())
 }
+
+/// After a rename GitHub follows the old name to the repository, so two names of the file lead
+/// to one id. The mint named that id twice, GitHub's answer named it once, and the Kitchen
+/// refused the token as one for another set, at every Launch.
+#[laravel::test(app = live_app)]
+async fn two_names_for_one_sibling_put_it_into_the_token_once(app: Application) -> laravel::Result<()> {
+    let http = github_asked_for(r#""studio-old", "studio", "docs""#, a_writer())
+        .with(
+            "api.github.com/repos/moyn-dev/studio-old",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/studio",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/docs",
+            a_repository(DOCS_ID, "moyn-dev/docs", "read"),
+        )
+        .with(MINT_PATH, mints_among(KNOWN));
+    let processes = sc(&Machines::default(), box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert_eq!(
+        mints_sent(&http),
+        [json!([REPOSITORY_ID]), json!([REPOSITORY_ID, STUDIO_ID])]
+    );
+    assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(SET_TOKEN));
+    let log = stored_log().await?;
+    let lines: Vec<&str> = log.lines().filter(|line| line.starts_with("github: ")).collect();
+    assert_eq!(
+        lines,
+        [
+            "github: the Kitchen's GitHub App token for moyn-dev/kitchen, write access",
+            "github: it also reaches studio-old",
+            "github: studio is the repository that studio-old names too, so the token reaches it once, as studio-old",
+            "github: it does not reach docs. For each of them, the launcher has less than write access there or \
+             none, or moyn-dev has no such repository. One token has one access for all its repositories.",
+        ],
+        "{log}"
+    );
+
+    Ok(())
+}

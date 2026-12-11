@@ -94,6 +94,9 @@ pub enum Out {
     Elsewhere,
     /// It is the Box's own repository, which the token reaches anyway.
     Own,
+    /// The name leads to a repository an earlier name of the list leads to. The token reaches
+    /// it under that name, and a mint names each repository once.
+    Same,
     /// GitHub answered an error. That is never an allow and never "no access": the name is left
     /// out now and asked about again soon.
     Unknown,
@@ -106,6 +109,7 @@ impl Out {
             Self::Hidden => "hidden",
             Self::Elsewhere => "elsewhere",
             Self::Own => "own",
+            Self::Same => "same",
             Self::Unknown => "unknown",
         }
     }
@@ -116,6 +120,8 @@ impl Out {
 pub struct SiblingsNow {
     confirmed: Vec<Confirmed>,
     out: Vec<(SiblingName, Out)>,
+    /// Each name left out as [`Out::Same`], with the earlier name that leads to its repository.
+    same: Vec<(SiblingName, SiblingName)>,
 }
 
 /// One name's answer.
@@ -129,7 +135,14 @@ impl SiblingsNow {
         let mut now = Self::default();
         for (asked, verdict) in answers {
             match verdict {
-                Verdict::In { id, full_name } => now.confirmed.push(Confirmed { asked, id, full_name }),
+                // By id, never by name: after a rename two names lead to one repository.
+                Verdict::In { id, full_name } => match now.confirmed.iter().find(|earlier| earlier.id == id) {
+                    Some(earlier) => {
+                        now.same.push((asked.clone(), earlier.asked.clone()));
+                        now.out.push((asked, Out::Same));
+                    }
+                    None => now.confirmed.push(Confirmed { asked, id, full_name }),
+                },
                 Verdict::Out(out) => now.out.push((asked, out)),
             }
         }
@@ -139,8 +152,8 @@ impl SiblingsNow {
 
     fn all_unknown(asked: &Siblings) -> Self {
         Self {
-            confirmed: Vec::new(),
             out: asked.iter().map(|name| (name.clone(), Out::Unknown)).collect(),
+            ..Self::default()
         }
     }
 
@@ -157,6 +170,7 @@ impl SiblingsNow {
         Self {
             confirmed: Vec::new(),
             out,
+            same: self.same,
         }
     }
 
@@ -177,19 +191,25 @@ impl SiblingsNow {
     /// What a Launch's log says about the siblings, after its line about the Box's own
     /// repository. It names a repository only as the file wrote it, never as GitHub answered,
     /// and gives one reason for every name that is left out, so it says of none whether it
-    /// exists. The Box's own repository, named as a sibling, gets no word.
+    /// exists. The Box's own repository, named as a sibling, gets no word. A second name for a
+    /// repository the token reaches gets a sentence of its own.
     pub fn launch_lines(&self, access: BoxAccess, owner: &str) -> Vec<String> {
         let listed = |names: Vec<&str>| names.join(", ");
         let reached: Vec<&str> = self.reached().map(SiblingName::as_str).collect();
         let left_out: Vec<&str> = self
             .left_out()
-            .filter(|(_, out)| *out != Out::Own)
+            .filter(|(_, out)| !matches!(out, Out::Own | Out::Same))
             .map(|(name, _)| name.as_str())
             .collect();
 
         let mut lines = Vec::new();
         if !reached.is_empty() {
             lines.push(format!("github: it also reaches {}", listed(reached)));
+        }
+        for (name, earlier) in &self.same {
+            lines.push(format!(
+                "github: {name} is the repository that {earlier} names too, so the token reaches it once, as {earlier}"
+            ));
         }
         if !left_out.is_empty() {
             let why = match access {
@@ -287,7 +307,8 @@ struct Reaching<'a> {
 
 impl Reaching<'_> {
     /// The Box's own first, then each sibling. A sibling that is the Box's own repository was
-    /// left out as [`Out::Own`], so no id is there twice.
+    /// left out as [`Out::Own`] and a second name for one sibling as [`Out::Same`], so no id is
+    /// there twice.
     fn ids(&self) -> Vec<u64> {
         std::iter::once(self.own.id)
             .chain(self.siblings.iter().map(|sibling| sibling.id))
@@ -588,8 +609,8 @@ async fn simulated(own: &Repository, siblings: SiblingsNow) -> laravel::Result<B
 /// on each (`github::set_simulated_access`), by the rule the real answers go through.
 async fn simulated_siblings(own: &Repository, access: BoxAccess, asked: &Siblings, launcher: &User) -> SiblingsNow {
     let mut answers = Vec::new();
-    for name in asked.iter() {
-        let verdict = simulated_sibling(own, access, name, launcher)
+    for (place, name) in asked.iter().enumerate() {
+        let verdict = simulated_sibling(own, access, name, place as u64 + 1, launcher)
             .await
             .unwrap_or(Verdict::Out(Out::Unknown));
         answers.push((name.clone(), verdict));
@@ -602,6 +623,7 @@ async fn simulated_sibling(
     own: &Repository,
     access: BoxAccess,
     name: &SiblingName,
+    id: u64,
     launcher: &User,
 ) -> laravel::Result<Verdict> {
     let sibling: Repository = format!("{}/{name}", own.owner()).parse()?;
@@ -610,8 +632,9 @@ async fn simulated_sibling(
     }
     let theirs = github::simulated_access(&launcher.login, &sibling).await?;
 
-    // Simulated GitHub has no ids: a repository is its name.
-    Ok(verdict(own.owner(), 0, access, 1, &sibling, theirs))
+    // Simulated GitHub has no ids here: a repository is its name, and no two names of a list
+    // are one name.
+    Ok(verdict(own.owner(), 0, access, id, &sibling, theirs))
 }
 
 /// A token of the App's installation on the repository's owner, for exactly the repositories
