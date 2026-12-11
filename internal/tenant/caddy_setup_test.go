@@ -144,10 +144,13 @@ func assertPOSIXSh(t *testing.T, name, script string) {
 // as such, and `.` inherits that interpreter for the body.
 func TestPayloadScriptsArePOSIXSh(t *testing.T) {
 	for name, script := range map[string]string{
-		"caddy-setup":      caddyIngressSetupScript,
-		"generalize":       machineGeneralizeScript,
-		"caddy-setup shim": SCCaddySetupShim,
-		"generalize shim":  SCGeneralizeShim,
+		"caddy-setup":          caddyIngressSetupScript,
+		"generalize":           machineGeneralizeScript,
+		"caddy-setup shim":     SCCaddySetupShim,
+		"generalize shim":      SCGeneralizeShim,
+		"forwarder-setup":      forwarderSetupScript,
+		"forwarder-setup shim": SCForwarderSetupShim,
+		"sc-port":              scPortScript,
 	} {
 		assertPOSIXSh(t, name, script)
 	}
@@ -219,6 +222,7 @@ esac
 		t.Fatalf("caddy-setup script no longer contains %q; update the test harness", platformCaddyProbe)
 	}
 	script = strings.ReplaceAll(script, platformCaddyProbe, "[ -x "+root+"/.sc/platform/sbin/caddy ]")
+	script = strings.ReplaceAll(script, "/.sc/platform/sbin/forwarder-setup", root+"/.sc/platform/sbin/forwarder-setup")
 	scriptPath := filepath.Join(root, "caddy-setup")
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -812,4 +816,25 @@ func TestCaddySetupOwnedCaddyfileIsLeftAlone(t *testing.T) {
 		r.absent("etc/systemd/system/caddy.service.d/override.conf")
 		r.expectMarker("web.zp.acme")
 	}
+}
+
+// caddy-setup --refresh is how a Machine created before the forwarder gets
+// it, whether or not the Machine owns its Caddy. First boot leaves it to the
+// forwarder's own runcmd entry, and a failing forwarder-setup does not fail
+// the certificate refresh.
+func TestCaddySetupRefreshRunsForwarderSetup(t *testing.T) {
+	r := newCaddySetupRoot(t, privateEnv)
+	r.write(".sc/platform/sbin/forwarder-setup", "echo forwarder-setup >> \"$SC_TEST_LOG\"\n")
+	if log := r.run(false); strings.Contains(log, "forwarder-setup") {
+		t.Fatalf("first boot ran forwarder-setup:\n%s", log)
+	}
+	if log := r.run(true, "--refresh"); !strings.HasSuffix(log, "forwarder-setup\n") {
+		t.Fatalf("refresh did not run forwarder-setup last:\n%s", log)
+	}
+	r.write(strings.TrimPrefix(CaddyOwnedMarkerPath, "/"), "")
+	if log := r.run(false, "--refresh"); log != "forwarder-setup\n" {
+		t.Fatalf("owned refresh calls:\n%s", log)
+	}
+	r.write(".sc/platform/sbin/forwarder-setup", "exit 1\n")
+	r.run(false, "--refresh")
 }

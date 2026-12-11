@@ -108,11 +108,11 @@ func TestForwarderCaddyfileServesOpenPortsOnly(t *testing.T) {
 	}
 	listen := freePort(t)
 	config := filepath.Join(dir, "Caddyfile")
-	if err := os.WriteFile(config, []byte(forwarderCaddyfile(listen, portsDir, machine)), 0o644); err != nil {
+	if err := os.WriteFile(config, []byte(forwarderCaddyfile(listen, portsDir)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(caddy, "run", "--config", config, "--adapter", "caddyfile")
-	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+dir, "XDG_CONFIG_HOME="+dir)
+	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+dir, "XDG_CONFIG_HOME="+dir, "SANDCASTLE_MACHINE="+machine)
 	logs := &strings.Builder{}
 	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {

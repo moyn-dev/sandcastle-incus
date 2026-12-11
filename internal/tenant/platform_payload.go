@@ -77,6 +77,11 @@ func PlatformPayload() ([]PlatformPayloadFile, string) {
 		{Path: SCPayloadCloudflaredPath, Mode: 0o755, Content: cloudflaredPlatformLauncher},
 		{Path: SCPayloadInstallAgenticPath, Mode: 0o755, Content: installAgenticScript},
 		{Path: SCPayloadHerdrConfigPath, Mode: 0o644, Content: herdrConfigTOML},
+		{Path: SCPayloadForwarderSetupPath, Mode: 0o755, Content: forwarderSetupScript},
+		{Path: SCPayloadForwarderCaddyfilePath, Mode: 0o644, Content: forwarderCaddyfileContent},
+		{Path: SCPayloadForwarderUnitPath, Mode: 0o644, Content: forwarderUnit},
+		{Path: SCPayloadSCPortPath, Mode: 0o755, Content: scPortScript},
+		{Path: SCPayloadPublishPortSkillPath, Mode: 0o644, Content: publishPortSkill},
 	}
 	version := platformPayloadVersion(files)
 	files = append(files, PlatformPayloadFile{Path: PlatformPayloadVersionFile, Mode: 0o644, Content: version + "\n"})

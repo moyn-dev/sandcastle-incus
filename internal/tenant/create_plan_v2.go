@@ -119,6 +119,7 @@ packages:
 	if jinja && signerURL != "" {
 		script := base64.StdEncoding.EncodeToString([]byte(SCCaddySetupShim))
 		generalize := base64.StdEncoding.EncodeToString([]byte(SCGeneralizeShim))
+		forwarder := base64.StdEncoding.EncodeToString([]byte(SCForwarderSetupShim))
 		body += "write_files:\n" + scShimWriteFiles + pingWriteFiles + scScratchWriteFiles + sshdKeysWriteFiles + fmt.Sprintf(`  - path: /etc/sandcastle/machine.env
     permissions: '0644'
     content: |
@@ -134,11 +135,16 @@ packages:
     permissions: '0755'
     encoding: b64
     content: %s
+  - path: `+ForwarderSetupCommand+`
+    permissions: '0755'
+    encoding: b64
+    content: %s
 runcmd:
 `+pingRuncmd+`  - [/usr/local/sbin/sandcastle-generalize]
   - [systemctl, enable, --now, ssh]
 `+sshdKeysRuncmd+`  - [/usr/local/sbin/sandcastle-caddy-setup]
-`+scScratchRuncmd, project, suffix, PublicHostnamesEnvLine(projectDomain), signerURL, user, generalize, script)
+  - [`+ForwarderSetupCommand+`]
+`+scScratchRuncmd, project, suffix, PublicHostnamesEnvLine(projectDomain), signerURL, user, generalize, script, forwarder)
 		return header + identity + body
 	}
 
@@ -230,6 +236,7 @@ func V2BareUserData(domain string, signerURL string) string {
 func V2BareUserDataWithPublicHostnames(domain string, signerURL string, publicHostnamesEnvLine string) string {
 	generalize := base64.StdEncoding.EncodeToString([]byte(SCGeneralizeShim))
 	caddy := base64.StdEncoding.EncodeToString([]byte(SCCaddySetupShim))
+	forwarder := base64.StdEncoding.EncodeToString([]byte(SCForwarderSetupShim))
 	if strings.TrimSpace(publicHostnamesEnvLine) == "" {
 		publicHostnamesEnvLine = PublicHostnamesEnvLine("")
 	}
@@ -258,13 +265,18 @@ write_files:
     permissions: '0755'
     encoding: b64
     content: %s
+  - path: `+ForwarderSetupCommand+`
+    permissions: '0755'
+    encoding: b64
+    content: %s
 %sruncmd:
   - [/usr/local/sbin/sandcastle-generalize]
   # Belt and braces: nothing here installs sshd, but an image that ships one
   # enabled would quietly make "no ssh" untrue.
   - [sh, -c, "systemctl disable --now ssh 2>/dev/null || true"]
   - [/usr/local/sbin/sandcastle-caddy-setup]
-%s`, domain, domain, publicHostnamesEnvLine, signerURL, BareMachineHome, generalize, caddy, scScratchWriteFiles, scScratchRuncmd)
+  - [`+ForwarderSetupCommand+`]
+%s`, domain, domain, publicHostnamesEnvLine, signerURL, BareMachineHome, generalize, caddy, forwarder, scScratchWriteFiles, scScratchRuncmd)
 }
 
 // V2DevUserData renders the cloud-init user-data of a Dev Image machine: one
@@ -1048,6 +1060,11 @@ elif systemctl is-active --quiet caddy; then
   else
     systemctl reload caddy || systemctl restart caddy
   fi
+fi
+# A Machine created before the forwarder gets it here (ADR-0037). First boot
+# runs forwarder-setup from its own runcmd entry.
+if [ "$REFRESH" = 1 ] && [ -r /.sc/platform/sbin/forwarder-setup ]; then
+  sh /.sc/platform/sbin/forwarder-setup || echo "caddy-setup: forwarder-setup failed" >&2
 fi
 `
 
