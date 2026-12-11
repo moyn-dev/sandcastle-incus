@@ -481,25 +481,16 @@ func ensureV2ProjectVolumes(server TenantResourceServer, pool string, tenantName
 	return ensureV2SharedVolume(server, pool, v2HomeVolumeName, "Shared /home for Sandcastle v2 tenant "+tenantName, homeConfig)
 }
 
-// ensureV2SCVolumes creates the /.sc layer volumes (spec #127) if missing:
-// local is tenant-writable from machines (like /workspace, owned by the
-// UID-2000 login user); platform keeps root-owned 0755 — machines additionally
-// mount it read-only at the device level. Shared by tenant/project creation
-// and the payload-sync legacy onboarding.
+// ensureV2SCVolumes creates the /.sc layer volumes (spec #127) that are
+// missing, each with the create config its tenant.V2SCVolumes entry names.
+// Shared by tenant/project creation and the payload-sync legacy onboarding.
 func ensureV2SCVolumes(server TenantResourceServer, pool string, shifted bool) error {
-	// Incus's default custom-volume root is 0711 (traversable, not
-	// listable): `ls /.sc/platform` failed for the login user while sourcing
-	// and PATH lookups worked. Make it a plain 0755 tree.
-	scPlatformConfig := map[string]string{"initial.mode": "0755"}
-	scLocalConfig := map[string]string{"initial.uid": "2000", "initial.gid": "2000", "initial.mode": "0775"}
-	if shifted {
-		scPlatformConfig["security.shifted"] = "true"
-		scLocalConfig["security.shifted"] = "true"
+	for _, v := range tenant.V2SCVolumes() {
+		if err := ensureV2SharedVolume(server, pool, v.Volume, v.CreateArgs.Description, v.CreateConfig(shifted)); err != nil {
+			return err
+		}
 	}
-	if err := ensureV2SharedVolume(server, pool, tenant.V2SCPlatformVolumeName, "Shared /.sc/platform scripts (Sandcastle v2)", scPlatformConfig); err != nil {
-		return err
-	}
-	return ensureV2SharedVolume(server, pool, tenant.V2SCLocalVolumeName, "Shared /.sc/local scripts (Sandcastle v2)", scLocalConfig)
+	return nil
 }
 
 func ensureV2SharedVolume(server TenantResourceServer, pool string, name string, description string, config map[string]string) error {

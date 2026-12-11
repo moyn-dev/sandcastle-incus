@@ -9522,3 +9522,29 @@ Six decisions of the fix round. Where one of them disagrees with the entry above
 **`Lines()` and `Floor()` return `[]string`.** The sketch had `Floor() string`. Both have the same shape now, and the caller joins them for cloud-init. `LoginUser()` and `ID()` are as sketched; `Len()`, `KeyOrigin`, `KeyFacts.Tenant` and the publication types (`ProjectKeyState`, `KeyPublication`) are left for the PR that uses them.
 
 **`tenantV2AuthorizedKeys` stays a string wrapper.** It is now `readKeyFacts` plus `DeriveAuthorizedKeys(...).Lines()` joined by newlines. Its four callers set `SSHPublicKey string` on a plan, and the publication PR rewrites those sites into one funnel anyway. Returning the value now would touch every caller twice. `sshKeyMaterial` moved to `tenant.SSHKeyMaterial` and its incusx callers were switched in the same commit.
+## 2026-12-11: One /.sc volume list for create, devices and delete (#232)
+
+**The create config lives on `SCVolume`.** Each `tenant.V2SCVolumes()` entry
+carries `CreateArgs` (`SCVolumeCreateArgs`: the description and the
+host-independent `initial.*` config), and `ensureV2SCVolumes` loops the list
+with no per-volume branch. Considered: a separate map from volume name to
+config in `incusx`. Rejected, because that is a second hand-kept list, which is
+what this change removes. `CreateArgs` is tagged `json:"-"`: plans carry
+`SCVolumes` as JSON, nothing reads the create config back off a plan, and the
+plan JSON stays byte-identical.
+
+**`security.shifted` stays a parameter.** It depends on the host
+(`SupportsIdmappedMounts()`), not on the volume, so `SCVolume.CreateConfig(shifted)`
+adds it to a copy of the stored config. Storing it would make the list wrong
+on half the hosts.
+
+**The delete lists derive from one function.** `tenant.V2DurableVolumes()`
+returns `home`, `workspace`, then every `/.sc` volume in list order, the order
+both lists had. `DeletePlanV2.DurableVolumes` and `DeleteProjectV2` call it.
+`home` and `workspace` stay named by hand: they are not `/.sc` volumes and
+their create path is separate.
+
+**Left by hand on purpose.** `v2ProfileStoragePool` and the payload pool
+lookup in `authapp/resource_cache_api.go` probe `sc-platform`, `workspace`,
+`root` in order to find a pool. That is a preference order, not a list of
+volumes, so a new `/.sc` volume does not belong in it.
