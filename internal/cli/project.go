@@ -432,7 +432,9 @@ func newProjectRoutingCommand(config commandConfig, opts *rootOptions) *cobra.Co
 which serves its own certificates. sidecar points DNS at the tenant sidecar,
 which ends TLS and routes by name and port; machines keep their certificates,
 so switching back is immediate. sidecar-only is sidecar without certificates on
-the machines. Setting a routing needs a Project Domain. Without a mode the
+the machines; a project moves to it from sidecar, not straight from machine,
+and the certificates leave the machines once the sidecar serves the project's
+names. Setting a routing needs a Project Domain. Without a mode the
 command prints the current one. A single argument that names a mode sets it on
 the current project.`,
 		Args: cobra.MaximumNArgs(2),

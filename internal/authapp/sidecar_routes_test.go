@@ -317,6 +317,8 @@ func TestSidecarRouting_PushesTableAndCertificates(t *testing.T) {
 // again on the next pass.
 func TestSidecarRouting_SidecarOnlyRemovesMachineCertificates(t *testing.T) {
 	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
 	h.setRouting(RoutingSidecarOnly)
 	pushes := h.fleet.pushCount()
 	h.passes(1)
@@ -392,14 +394,14 @@ func TestProjectRoutingRefusedWithLegacyTailnetPublications(t *testing.T) {
 		t.Fatalf("machine routing needs no check: %d %v", code, out)
 	}
 	fleet.legacy = nil
-	if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar-only"}`); code != http.StatusOK || out["routing"] != "sidecar-only" {
+	if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusOK || out["routing"] != "sidecar" {
 		t.Fatalf("flip without legacy publications: %d %v", code, out)
 	}
 	// The proxy is installed by now: a publication that appears later does
 	// not lock the Project into its mode.
 	fleet.legacy = map[string][]string{"acme": {"app.hase.de"}}
-	if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusOK {
-		t.Fatalf("sidecar-only to sidecar: %d %v", code, out)
+	if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar-only"}`); code != http.StatusOK {
+		t.Fatalf("sidecar to sidecar-only: %d %v", code, out)
 	}
 }
 
@@ -429,5 +431,87 @@ func TestSidecarRouting_FailedPushKeepsRecordsOnMachines(t *testing.T) {
 	h.passes(1)
 	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
 		t.Fatalf("records after a verified push = %s, want %s", got, want)
+	}
+}
+
+// sidecar-only removes a Machine's keys only behind a sidecar verified in
+// the same pass, and only once an earlier pass has left the Project's
+// records at that sidecar. Until then the Machine is what serves the name.
+func TestSidecarRouting_SidecarOnlyHoldsKeysUntilSidecarServesTheNames(t *testing.T) {
+	h := sidecarHarness(t)
+	if _, err := h.db.ExecContext(h.ctx, `UPDATE project_domain_claims SET routing = ? WHERE tenant = 'acme' AND project = 'zp'`, string(RoutingSidecarOnly)); err != nil {
+		t.Fatal(err)
+	}
+	keysOnMachine := func(when string) {
+		t.Helper()
+		if h.fleet.removalCount() != 0 {
+			t.Fatalf("%s: certificates were removed: %+v", when, h.fleet.removals)
+		}
+		for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+			if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(name)); !ok {
+				t.Fatalf("%s: the key of %s left the machine", when, name)
+			}
+		}
+	}
+
+	h.fleet.sidecarPushErr = errors.New("apply sidecar routes: exit status 1")
+	if err := h.pass(); err == nil {
+		t.Fatal("a failed push did not fail the pass")
+	}
+	keysOnMachine("push failed")
+
+	// This pass moves the records; no earlier pass saw them at the sidecar.
+	h.fleet.sidecarPushErr = nil
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	keysOnMachine("records moved in this pass")
+
+	h.fleet.sidecarPushErr = errors.New("apply sidecar routes: exit status 1")
+	if err := h.pass(); err == nil {
+		t.Fatal("a failed push did not fail the pass")
+	}
+	keysOnMachine("records at the sidecar, push failed")
+
+	h.fleet.sidecarPushErr = nil
+	h.passes(1)
+	if h.fleet.removalCount() != 2 {
+		t.Fatalf("removals behind a verified sidecar = %+v, want both certificates", h.fleet.removals)
+	}
+}
+
+// The API moves a Project to sidecar-only from sidecar, never straight from
+// machine: the Machines' keys may only go once the sidecar serves the names.
+func TestProjectRoutingRefusesMachineToSidecarOnly(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	if err := UpsertUser(ctx, db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateCLIToken(ctx, db, "acme", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	addZone(t, db, "hase.de")
+	claim(t, db, "baum.hase.de", "acme", "zp")
+	changed := 0
+	h := NewHandler(db, HandlerOptions{
+		AuthHostname:          "login.sc.hase.de",
+		Projects:              &fakeProjectCreator{},
+		ProjectDomains:        &fakeProjectDomains{},
+		ProjectRoutingChanged: func(context.Context, string, string) { changed++ },
+	})
+	code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar-only"}`)
+	if code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "sc project routing zp sidecar") {
+		t.Fatalf("machine to sidecar-only: %d %v", code, out)
+	}
+	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "zp"); c.Routing != RoutingMachine || changed != 0 {
+		t.Fatalf("a refused move was stored: routing %q, hook calls %d", c.Routing, changed)
+	}
+	for _, routing := range []string{"sidecar", "sidecar-only", "machine"} {
+		if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"`+routing+`"}`); code != http.StatusOK || out["routing"] != routing {
+			t.Fatalf("move to %s: %d %v", routing, code, out)
+		}
 	}
 }

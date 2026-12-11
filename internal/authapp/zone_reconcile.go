@@ -183,8 +183,12 @@ type zoneReconciler struct {
 	// auth-app's Incus traffic). An entry is trusted for fileCacheTTL unless
 	// the Machine was pushed to by us or its project saw a lifecycle event,
 	// which drop the Machine's entries. TTL 0 (tests) disables the cache.
-	fileCacheMu  sync.Mutex
-	fileCache    map[string]map[string]cachedFileRead // machine key → path → read
+	fileCacheMu sync.Mutex
+	fileCache   map[string]map[string]cachedFileRead // machine key → path → read
+	// observedA is this pass's read of the A records, by hostname, as each
+	// zone held them before the pass wrote anything: the state an earlier
+	// pass left behind.
+	observedA    map[string]string
 	fileCacheTTL time.Duration
 }
 
@@ -401,6 +405,7 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	// marker cache lives one pass too.
 	r.providerByZone = map[string]zoneProvider{}
 	r.markerByMachine = map[string]markerRead{}
+	r.observedA = map[string]string{}
 
 	var errs []error
 	sidecars, err := r.tenantSidecars(ctx, claims)
@@ -759,6 +764,7 @@ func (r *zoneReconciler) reconcileZoneRecords(ctx context.Context, zone string, 
 		if !ok || !addr.IP.Is4() {
 			continue
 		}
+		r.observedA[strings.TrimSuffix(libdns.AbsoluteName(addr.Name, lz), ".")] = addr.IP.String()
 		if _, wanted := want[addr.Name]; wanted {
 			present[addr.Name] = addr.IP
 			continue
@@ -984,7 +990,7 @@ func (r *zoneReconciler) reconcileTargetCertificate(ctx context.Context, t zoneT
 		}
 	}
 	if t.routing == RoutingSidecarOnly {
-		if err := r.retireMachineCertificate(ctx, t, t.hostname); err != nil {
+		if err := r.retireMachineCertificate(ctx, t, t.hostname, t.hostname); err != nil {
 			errs = append(errs, err)
 		}
 		return sidecarOnlyOutcome(t, row, r.directory, now), errors.Join(errs...)
@@ -1025,8 +1031,8 @@ func (r *zoneReconciler) reconcileTargetCertificate(ctx context.Context, t zoneT
 
 // sidecarOnlyOutcome is a per-name certificate's report when its Project
 // keeps no certificates on Machines. pushed_serial tracks the Machine copy,
-// which no longer exists, so an issued certificate reads as installed: the
-// sidecar push of the same pass delivers it.
+// which is gone or about to go, so an issued certificate reads as
+// installed: the sidecar push delivers it.
 func sidecarOnlyOutcome(t zoneTarget, row machineCertificate, directory string, now time.Time) targetOutcome {
 	state := machineCertificateState(row, directory, now)
 	if state == machineCertStateIssued {

@@ -57,8 +57,26 @@ func (e *ProjectRoutingNoDomainError) Error() string {
 	return fmt.Sprintf("project %q has no project domain; claim one with sc project set-domain before changing its routing", e.Project)
 }
 
+// ProjectRoutingStepError refuses a move from machine straight to
+// sidecar-only. Handlers map it to 409.
+type ProjectRoutingStepError struct{ Project string }
+
+func (e *ProjectRoutingStepError) Error() string {
+	return fmt.Sprintf("project %q routes machine and cannot move straight to sidecar-only, which removes the certificates from its machines; run `sc project routing %s sidecar` first and move to sidecar-only once its names are served through the sidecar", e.Project, e.Project)
+}
+
+// checkProjectRoutingStep allows every move except machine to sidecar-only
+// (ADR-0037 steps 4 and 5 are separate moves).
+func checkProjectRoutingStep(project string, from, to ProjectRouting) error {
+	if from == RoutingMachine && to == RoutingSidecarOnly {
+		return &ProjectRoutingStepError{Project: project}
+	}
+	return nil
+}
+
 // SetProjectRouting stores routing on the Project Domain claim of
-// tenant/project and returns the value it replaced.
+// tenant/project and returns the value it replaced. It refuses a move from
+// machine straight to sidecar-only with a *ProjectRoutingStepError.
 func SetProjectRouting(ctx context.Context, db *sql.DB, tenantName, project string, routing ProjectRouting) (ProjectRouting, error) {
 	if _, err := ParseProjectRouting(string(routing)); err != nil {
 		return "", err
@@ -74,6 +92,9 @@ func SetProjectRouting(ctx context.Context, db *sql.DB, tenantName, project stri
 			return fmt.Errorf("look up project routing: %w", err)
 		}
 		previous = projectRoutingFromColumn(stored)
+		if err := checkProjectRoutingStep(strings.TrimSpace(project), previous, routing); err != nil {
+			return err
+		}
 		if _, err := conn.ExecContext(ctx, `UPDATE project_domain_claims SET routing = ? WHERE tenant = ? AND project = ?`, string(routing), strings.TrimSpace(tenantName), strings.TrimSpace(project)); err != nil {
 			return fmt.Errorf("set project routing: %w", err)
 		}
@@ -140,7 +161,8 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 	if err := h.checkProjectRouting(r.Context(), tenantName, project, routing); err != nil {
 		var noDomain *ProjectRoutingNoDomainError
 		var legacy *LegacyTailnetPublicationError
-		if errors.As(err, &noDomain) || errors.As(err, &legacy) {
+		var step *ProjectRoutingStepError
+		if errors.As(err, &noDomain) || errors.As(err, &legacy) || errors.As(err, &step) {
 			writeAPIError(w, http.StatusConflict, err)
 			return
 		}
@@ -150,7 +172,8 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 	previous, err := SetProjectRouting(r.Context(), h.db, tenantName, project, routing)
 	if err != nil {
 		var noDomain *ProjectRoutingNoDomainError
-		if errors.As(err, &noDomain) {
+		var step *ProjectRoutingStepError
+		if errors.As(err, &noDomain) || errors.As(err, &step) {
 			writeAPIError(w, http.StatusConflict, err)
 			return
 		}
@@ -185,6 +208,9 @@ func (h handler) checkProjectRouting(ctx context.Context, tenantName, project st
 	}
 	if claim.Routing.viaSidecar() {
 		return nil
+	}
+	if err := checkProjectRoutingStep(project, claim.Routing, routing); err != nil {
+		return err
 	}
 	return h.routingCheck(ctx, tenantName, project, routing)
 }
