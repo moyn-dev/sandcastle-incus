@@ -95,6 +95,26 @@ func TestKitchenDeployReportsARoutingTheAuthAppRefuses(t *testing.T) {
 	}
 }
 
+func TestKitchenDeployRefusedRoutingStillWritesWhatChanged(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	projects := &stubAuthProjects{routingFail: errString("tenant acme has legacy sidecar tailnet publications")}
+	out, err := kitchenDeployOutput(t, commandConfig{kitchen: &fakeKitchenManager{}, authProjects: projects},
+		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish", "--launch-domain", "boxes.example.com", "--output", "json")...)
+	if err == nil || !strings.Contains(err.Error(), "sc project routing boxes sidecar") {
+		t.Fatalf("err = %v", err)
+	}
+	var result struct {
+		LaunchProject string   `json:"launchProject"`
+		Changed       []string `json:"changed"`
+	}
+	if jsonErr := json.Unmarshal([]byte(out), &result); jsonErr != nil {
+		t.Fatalf("a deploy whose routing failed must still write its result as JSON: %v\n%q", jsonErr, out)
+	}
+	if result.LaunchProject != "boxes" || !strings.Contains(strings.Join(result.Changed, "|"), "project domain boxes.example.com") {
+		t.Fatalf("the JSON must name what the deploy changed before the routing failed: %+v", result)
+	}
+}
+
 func TestKitchenDeployWithoutALaunchDomainLeavesTheProjectDomainAlone(t *testing.T) {
 	kitchen, sc, _ := kitchenTestFiles(t)
 	projects := &stubAuthProjects{}

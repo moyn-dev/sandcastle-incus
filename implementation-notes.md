@@ -10045,3 +10045,11 @@ Project to `sidecar`, also one an operator set by hand. It now prints
 stderr when it flipped, and nothing when it did not. stderr, so `--output
 json` stays valid JSON. Considered: a flag to keep `machine`. Not added: no
 case needs a Launch Project without Box links.
+
+**A refused routing still writes the deploy's result.** When the flip to
+`sidecar` fails, the Kitchen is deployed and the domain claimed, so the
+command writes its result (text, or JSON with `changed`) on stdout and then
+returns the error, exit non-zero. A failure to write joins the routing error
+rather than replacing it. A failed claim still returns before any output: the
+brief named the routing step, and the claim's error message already says the
+Kitchen is deployed.
