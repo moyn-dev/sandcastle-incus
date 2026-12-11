@@ -3,6 +3,7 @@ package incusx
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/lxc/incus/v6/shared/api"
@@ -128,5 +129,42 @@ func TestDeleteProjectV2DeletesDurableVolumesExactly(t *testing.T) {
 	want := []string{"home", "workspace", "sc-platform", "sc-local"}
 	if !reflect.DeepEqual(resource.deletedVolumes, want) {
 		t.Fatalf("deleted volumes = %v, want %v", resource.deletedVolumes, want)
+	}
+}
+
+// Adding a volume to tenant.V2SCVolumes must be the whole change: every
+// consumer creates, attaches and deletes it without a second hand-kept list.
+func TestEverySCVolumeIsCreatedAttachedAndDeleted(t *testing.T) {
+	created := newFakeScratchResource("tank")
+	if err := ensureV2SCVolumes(created, "tank", false); err != nil {
+		t.Fatalf("ensureV2SCVolumes: %v", err)
+	}
+	onboarded := &scProfileResource{fakeScratchResource: newFakeScratchResource("tank")}
+	onboarded.profile.Devices = map[string]map[string]string{}
+	if err := ensureSCVolumesAndDevices(onboarded, "tank", false); err != nil {
+		t.Fatalf("ensureSCVolumesAndDevices: %v", err)
+	}
+	devices := v2AppProfileDevices(devicesTestPlan())
+	deleted := &fakeDeleteResourceServer{instances: map[string]*api.Instance{}}
+	if err := (TenantDeleter{Server: &fakeDeleteServer{resourceServer: deleted}}).DeleteProjectV2(context.Background(), "sc-acme-default", "tank"); err != nil {
+		t.Fatalf("DeleteProjectV2: %v", err)
+	}
+
+	for _, v := range tenant.V2SCVolumes() {
+		post, ok := created.volumes[v.Volume]
+		if !ok {
+			t.Errorf("%s: ensureV2SCVolumes did not create it", v.Volume)
+		} else if post.Description == "" {
+			t.Errorf("%s: created without a description", v.Volume)
+		}
+		if devices[v.DeviceName]["source"] != v.Volume {
+			t.Errorf("%s: default profile device %q = %v", v.Volume, v.DeviceName, devices[v.DeviceName])
+		}
+		if onboarded.updatedProfile == nil || onboarded.updatedProfile.Devices[v.DeviceName]["source"] != v.Volume {
+			t.Errorf("%s: ensureSCVolumesAndDevices did not attach device %q", v.Volume, v.DeviceName)
+		}
+		if !slices.Contains(deleted.deletedVolumes, v.Volume) {
+			t.Errorf("%s: DeleteProjectV2 did not delete it (deleted %v)", v.Volume, deleted.deletedVolumes)
+		}
 	}
 }

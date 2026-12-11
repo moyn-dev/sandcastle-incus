@@ -114,3 +114,22 @@ func TestPlanDeleteV2CarriesTrustEntry(t *testing.T) {
 		t.Fatalf("TrustEntry = %q, want sandcastle-id-acme (prefixed install)", plan.TrustEntry)
 	}
 }
+
+// Every /.sc volume rides in the tenant delete plan: a missing one blocks the
+// app project delete.
+func TestPlanDeleteV2CoversEverySCVolume(t *testing.T) {
+	store := MemoryStore{Projects: []IncusProject{{Name: "sc2-acme-default", Config: map[string]string{
+		meta.KeyKind:    meta.KindV2Project,
+		meta.KeyVersion: "2",
+		meta.KeyTenant:  "acme",
+	}}}}
+	plan, _, err := PlanDeleteV2(context.Background(), config.Admin{}, store, "acme", true)
+	if err != nil {
+		t.Fatalf("PlanDeleteV2: %v", err)
+	}
+	for _, v := range V2SCVolumes() {
+		if !slices.Contains(plan.DurableVolumes, v.Volume) {
+			t.Errorf("DurableVolumes = %v, missing %s", plan.DurableVolumes, v.Volume)
+		}
+	}
+}
