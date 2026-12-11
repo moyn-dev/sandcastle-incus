@@ -244,6 +244,45 @@ func TestForwarderSetupWithoutCaddyUserDoesNothing(t *testing.T) {
 	}
 }
 
+// A Machine cloned from a saved image must not inherit the source's open
+// ports or its forwarder name. The generalize step, which runs before
+// forwarder-setup on the clone's first boot, removes both; forwarder-setup
+// then opens the clone's own default port and names it.
+func TestGeneralizeDropsTheForwarderState(t *testing.T) {
+	shell := posixShell(t)
+	root := t.TempDir()
+	write := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"ssh-keygen", "systemd-machine-id-setup", "systemctl"} {
+		write("bin/"+name, "#!/bin/sh\nexit 0\n", 0o755)
+	}
+	write("etc/sandcastle/ports.d/8123", "", 0o644)
+	write("etc/sandcastle/ports.d/3000", "", 0o644)
+	write("etc/sandcastle/forwarder/machine.env", "SANDCASTLE_MACHINE=source\n", 0o644)
+	write("etc/sandcastle/forwarder/Caddyfile", forwarderCaddyfileContent, 0o644)
+	script := strings.ReplaceAll(machineGeneralizeScript, "/etc/", root+"/etc/")
+	script = strings.ReplaceAll(script, "/var/lib/", root+"/var/lib/")
+	write("generalize", script, 0o755)
+	cmd := exec.Command(shell[0], append(append([]string{}, shell[1:]...), filepath.Join(root, "generalize"))...)
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generalize: %v\n%s", err, out)
+	}
+	for _, path := range []string{"etc/sandcastle/ports.d", "etc/sandcastle/forwarder/machine.env"} {
+		if _, err := os.Stat(filepath.Join(root, path)); err == nil {
+			t.Errorf("clone keeps the source's %s", path)
+		}
+	}
+}
+
 // The default port falls back from the instance key to the Machine's own
 // file to 3000; a key that is not a port is ignored.
 func TestForwarderSetupDefaultPortFallbacks(t *testing.T) {

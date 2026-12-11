@@ -870,6 +870,10 @@ set -u
 # fresh from machine.env and pushed by the Auth App — never inherited).
 rm -f /etc/ssh/ssh_host_* /etc/sandcastle/tls/cert.pem /etc/sandcastle/tls/key.pem /etc/sandcastle/hostnames /etc/sandcastle/project-domain
 find /etc/sandcastle/tls -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
+# Drop the source machine's open ports and forwarder name (ADR-0037). Without
+# machine.env the inherited forwarder unit does not start; forwarder-setup,
+# which runs after this, opens this machine's default port and names it.
+rm -rf /etc/sandcastle/ports.d /etc/sandcastle/ports.d.new /etc/sandcastle/forwarder/machine.env
 ssh-keygen -A >/dev/null 2>&1 || true
 # Remove (not truncate) machine-id so systemd-machine-id-setup mints a fresh one;
 # a leftover empty read-only file is not reliably regenerated in a container.

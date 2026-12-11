@@ -2318,8 +2318,13 @@ sc image rm <name>                      # delete the base
 ```
 
 Children are generalized on first boot (`sandcastle-generalize`, before sshd):
-fresh SSH host keys + machine-id, stale TLS leaf dropped; the caddy-setup then
-re-fetches a leaf and rewrites `machine.env`/Caddyfile for the new FQDN.
+fresh SSH host keys + machine-id, stale TLS leaf dropped, and the source's
+open list (`/etc/sandcastle/ports.d`) and forwarder name
+(`/etc/sandcastle/forwarder/machine.env`) removed; the caddy-setup then
+re-fetches a leaf and rewrites `machine.env`/Caddyfile for the new FQDN, and
+forwarder-setup opens the child's own default port and names it (ADR-0037).
+**PASS:** a child of a machine with `sc-port open 8123` lists only its default
+port, and its `/etc/sandcastle/forwarder/machine.env` names the child.
 Both `/usr/local/sbin/sandcastle-generalize` and `…/sandcastle-caddy-setup` are
 stable `/.sc` **boot shims** (ADR-0022): the script bodies live in the platform
 payload (`/.sc/platform/sbin/machine-generalize`, `…/sbin/caddy-setup`) and
