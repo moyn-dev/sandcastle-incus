@@ -4,6 +4,7 @@
 mod support;
 
 use app::actions::github::RepositoryAccess;
+use app::actions::launch::Siblings;
 use app::actions::{box_github, github};
 use app::models::{BoxRecord, User};
 use laravel::db;
@@ -981,6 +982,73 @@ async fn a_box_records_debug_text_has_no_pending_secret(_app: Application) -> la
 
     assert!(!debug.contains(&kept), "{debug}");
     assert!(!debug.contains(sent.as_str()), "{debug}");
+
+    Ok(())
+}
+
+fn siblings(names: &[&str]) -> Siblings {
+    Siblings::of(names).expect("sibling names")
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_boxs_record_keeps_the_sibling_repositories_its_last_launch_asked_for(
+    _app: Application,
+) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+    assert_eq!(record.siblings(), Siblings::default());
+
+    box_github::note_asked(&record, &siblings(&["7os", "Studio.next"])).await?;
+    assert_eq!(now(&record).await?.siblings(), siblings(&["7os", "Studio.next"]));
+
+    box_github::note_asked(&record, &siblings(&["studio"])).await?;
+    assert_eq!(now(&record).await?.siblings(), siblings(&["studio"]));
+
+    Ok(())
+}
+
+/// A Box whose earlier token reached sibling repositories may hold their content in its
+/// sessions, so its record must go on saying that it once asked.
+#[laravel::test(app = simulated_app)]
+async fn a_launch_that_asks_for_no_sibling_empties_the_list_and_does_not_forget_there_was_one(
+    _app: Application,
+) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+
+    box_github::note_asked(&record, &Siblings::default()).await?;
+    assert_eq!(
+        now(&record).await?.github_siblings,
+        None,
+        "a Box that never asked for one"
+    );
+
+    box_github::note_asked(&record, &siblings(&["studio"])).await?;
+    box_github::note_asked(&record, &Siblings::default()).await?;
+    let record = now(&record).await?;
+    assert_eq!(record.siblings(), Siblings::default());
+    assert!(record.github_siblings.is_some(), "it asked once");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_list_of_siblings_the_kitchen_cannot_read_asks_for_none(_app: Application) -> laravel::Result<()> {
+    let record = simulated_box(SECRET).await?;
+    let seventeen = serde_json::to_string(&(0..17).map(|n| format!("r{n}")).collect::<Vec<_>>())?;
+
+    for stored in [
+        "not json",
+        r#"{"repositories": ["studio"]}"#,
+        r#"["moyn-dev/studio"]"#,
+        r#"["studio", ".."]"#,
+        r#"["studio", "STUDIO"]"#,
+        seventeen.as_str(),
+    ] {
+        db::query!("UPDATE boxes SET github_siblings = {stored} WHERE id = {record.id}")
+            .update()
+            .await?;
+
+        assert_eq!(now(&record).await?.siblings(), Siblings::default(), "{stored}");
+    }
 
     Ok(())
 }

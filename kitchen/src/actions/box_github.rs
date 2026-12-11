@@ -42,9 +42,9 @@ use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::actions::github_app::{
     self, AppUnavailable, BoxAccess, BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused,
 };
-use crate::actions::launch::BoxSecrets;
+use crate::actions::launch::{BoxSecrets, Siblings};
 use crate::actions::membership::{self, Standing};
-use crate::models::{BoxRecord, PendingSecret, User};
+use crate::models::{BoxRecord, PendingSecret, StoredSiblings, User};
 
 pub mod handover;
 
@@ -164,6 +164,28 @@ impl ForBox {
     pub async fn offer(&self, record: &BoxRecord) -> laravel::Result<RenewalSecret> {
         offer(record, self.repository.id()).await
     }
+}
+
+/// Notes on the Box's record which sibling repositories this Launch's `kitchen-setup.toml` asks
+/// the Box's token to reach, before the Launch mints or says anything about them. It notes what
+/// was asked and grants nothing: every mint asks GitHub what the launcher may do.
+///
+/// A record that asked once keeps a list, an empty one when this Launch asks for nothing, and
+/// never goes back to none: the Box's sessions may hold what an earlier token reached, so it
+/// stays its launcher's alone (`BoxRecord::audience`).
+pub async fn note_asked(record: &BoxRecord, asked: &Siblings) -> laravel::Result<()> {
+    let stored = StoredSiblings::of(asked)?;
+    let boxes = if asked.is_empty() {
+        BoxRecord::query().filter(BoxRecord::id.eq(record.id) & BoxRecord::github_siblings.is_not_null())
+    } else {
+        BoxRecord::query().filter(BoxRecord::id.eq(record.id))
+    };
+    update!(boxes {
+        github_siblings: stored
+    })
+    .await?;
+
+    Ok(())
 }
 
 /// How often a Launch reads a Box's secrets again when another Launch or a renewal changed them
