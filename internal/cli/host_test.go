@@ -208,6 +208,32 @@ func TestHostIPRefusesAStoppedMachine(t *testing.T) {
 	}
 }
 
+// A stopped machine whose cached address is stale (the cache still holds the
+// last lease) has no address either: --ip refuses it and the output leaves
+// the address blank, so nothing dials an address another Machine may hold.
+func TestHostStoppedMachineWithAStaleAddress(t *testing.T) {
+	config, fake, stdout, _ := hostCacheConfig(t)
+	fake.result.Machines[0].Running = false
+	command := newHostCommand(config, &rootOptions{output: outputText})
+	command.SetArgs([]string{"default:web", "--ip"})
+	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "no address") {
+		t.Fatalf("--ip on a stopped machine: err = %v, stdout %q", err, stdout.String())
+	}
+	stdout.Reset()
+	command = newHostCommand(config, &rootOptions{output: outputJSON})
+	command.SetArgs([]string{"default:web"})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["state"] != "stopped" || got["address"] != nil || got["ssh"] != nil {
+		t.Fatalf("stopped machine: state %v address %v ssh %v", got["state"], got["address"], got["ssh"])
+	}
+}
+
 // A bare name held by two other projects is a question, not a guess.
 func TestHostBareNameInTwoProjectsIsAmbiguous(t *testing.T) {
 	config, fake, _, _ := hostCacheConfig(t)

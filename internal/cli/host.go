@@ -342,7 +342,7 @@ func buildHostInfo(target hostTarget, ref hostReference, keyPath string, remoteP
 		Name:        machine.Name,
 		State:       "stopped",
 		Bare:        machine.Bare,
-		Address:     strings.TrimSpace(machine.PrivateIP),
+		Address:     hostAddress(machine),
 		Connect:     "sc connect " + remotePrefix + qualified,
 		DefaultPort: firstPositive(machine.DefaultPort, sidecarroute.DefaultPort),
 		HTTPS:       []hostHTTPS{},
@@ -379,6 +379,16 @@ func buildHostInfo(target hostTarget, ref hostReference, keyPath string, remoteP
 		}
 	}
 	return info
+}
+
+// hostAddress is the Machine's bridge address while it runs. A stopped
+// Machine has none: a cached address is its last lease, which another
+// Machine may hold by now.
+func hostAddress(machine meta.Machine) string {
+	if !machine.Running {
+		return ""
+	}
+	return strings.TrimSpace(machine.PrivateIP)
 }
 
 func firstPositive(values ...int) int {
@@ -468,10 +478,11 @@ sc hostname add|list|remove.`,
 				return err
 			}
 			if ipOnly {
-				if strings.TrimSpace(target.machine.PrivateIP) == "" {
+				address := hostAddress(target.machine)
+				if address == "" {
 					return fmt.Errorf("machine %s:%s has no address (it is not running)", machineProject(target.machine), target.machine.Name)
 				}
-				_, err := fmt.Fprintln(bound.stdout, strings.TrimSpace(target.machine.PrivateIP))
+				_, err := fmt.Fprintln(bound.stdout, address)
 				return err
 			}
 			key, _, _ := findLoginSSHKey()
