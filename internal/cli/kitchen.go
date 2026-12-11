@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -237,8 +238,10 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			if err := claimKitchenLaunchDomain(ctx, domainClient, &result, launchDomain); err != nil {
 				return fmt.Errorf("the Kitchen is deployed and answers /healthz, but its Launch Project did not claim %s: %w", launchDomain, err)
 			}
-			if err := routeKitchenLaunchProjectViaSidecar(ctx, domainClient, &result, launchDomain); err != nil {
-				return fmt.Errorf("the Kitchen is deployed and its Launch Project holds %s, but it does not route through the tenant sidecar, so Box links do not resolve (retry with `sc project routing %s sidecar`): %w", launchDomain, result.LaunchProject, err)
+			if err := routeKitchenLaunchProjectViaSidecar(ctx, domainClient, config.stderr, &result, launchDomain); err != nil {
+				// The deploy and the claim went through: what they changed is written before the error.
+				written := writeOutput(config.stdout, opts.output, formatKitchenDeploy(result, published, noPublish), result)
+				return errors.Join(fmt.Errorf("the Kitchen is deployed and its Launch Project holds %s, but it does not route through the tenant sidecar, so Box links do not resolve (retry with `sc project routing %s sidecar`): %w", launchDomain, result.LaunchProject, err), written)
 			}
 			return writeOutput(config.stdout, opts.output, formatKitchenDeploy(result, published, noPublish)+formatKitchenLaunchDomain(launchDomain), result)
 		},

@@ -4422,7 +4422,7 @@ certificates are not browser-trusted; the checks read the issuer, not trust.
 | **27d** DNS | the script | the name resolves at a public resolver to the Box's `privateIP` |
 | **27e** certificate | the script | the Box's Caddy serves a staging certificate with `DNS:*.kb-$RUN.$ZONE` for the name |
 | **27f** T3 | the script, `KITCHEN_E2E_T3=1`; then the runner reads the job page | The script: `https://<box>.kb-$RUN.$ZONE/` answers `200` from T3. The runner, not the script: the launcher's `page $K/jobs/<id>` has `links.pairing_url` starting `https://<box>.kb-$RUN.$ZONE/pair#` and `links.hostname` the name, and phase 4 holds `Router: T3 at the Box's HTTPS names` |
-| **27g** a port | the script, `KITCHEN_E2E_T3=1` | after `sc hostname add $P:<box> '*.<box>.kb-$RUN.$ZONE'` and its certificate is `installed`, `https://8766.<box>.kb-$RUN.$ZONE/` answers `200` from a server on the Box's port 8766, and `https://22.<box>.kb-$RUN.$ZONE/` answers `404` from the router. The script removes the name again |
+| **27g** a port | the script, `KITCHEN_E2E_T3=1` | the script starts a server on the Box bound to `127.0.0.1:8766`, the loopback address the forwarder proxies to (ADR-0037). `https://8766-<box>.kb-$RUN.$ZONE/`, a port in the range the Box opened, answers `200` from it, and `https://9766-<box>.kb-$RUN.$ZONE/`, a port the Box did not open, does not answer `200`. The script stops the server again |
 
 ## Phase 28 — Kitchen: `sc connect <target>` from a terminal (#268) ✅ runner PASS 2026-12-05 on `6f72170`, 28g and 28l in part; ⚠️ not run on an install
 

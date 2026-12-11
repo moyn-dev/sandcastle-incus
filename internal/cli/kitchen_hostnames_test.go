@@ -45,6 +45,33 @@ func TestKitchenDeployClaimsTheLaunchDomainOnce(t *testing.T) {
 	}
 }
 
+func TestKitchenDeploySaysWhenItRoutesTheLaunchProjectThroughTheSidecar(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	projects := &stubAuthProjects{}
+	config := commandConfig{kitchen: &fakeKitchenManager{}, authProjects: projects}
+	args := kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish", "--launch-domain", "boxes.example.com", "--output", "json")
+	const flip = "routing boxes through the tenant sidecar (ADR-0037); set it back with `sc project routing boxes machine`"
+
+	out, stderr, err := executeAdminForTestWithConfigAndStderr(t, config, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, flip) {
+		t.Fatalf("a deploy that moves the Launch Project off machine routing must say so on stderr:\n%s", stderr)
+	}
+	if strings.Contains(out, flip) {
+		t.Fatalf("the line must stay out of the JSON on stdout:\n%s", out)
+	}
+
+	_, stderr, err = executeAdminForTestWithConfigAndStderr(t, config, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stderr, "through the tenant sidecar") {
+		t.Fatalf("a deploy that changes no routing must not say it does:\n%s", stderr)
+	}
+}
+
 func TestKitchenDeployKeepsASidecarOnlyLaunchProject(t *testing.T) {
 	kitchen, sc, _ := kitchenTestFiles(t)
 	projects := &stubAuthProjects{routing: authapp.RoutingSidecarOnly}
@@ -65,6 +92,26 @@ func TestKitchenDeployReportsARoutingTheAuthAppRefuses(t *testing.T) {
 		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish", "--launch-domain", "boxes.example.com")...)
 	if err == nil || !strings.Contains(err.Error(), "sc project routing boxes sidecar") || !strings.Contains(err.Error(), "legacy sidecar tailnet publications") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestKitchenDeployRefusedRoutingStillWritesWhatChanged(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	projects := &stubAuthProjects{routingFail: errString("tenant acme has legacy sidecar tailnet publications")}
+	out, err := kitchenDeployOutput(t, commandConfig{kitchen: &fakeKitchenManager{}, authProjects: projects},
+		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish", "--launch-domain", "boxes.example.com", "--output", "json")...)
+	if err == nil || !strings.Contains(err.Error(), "sc project routing boxes sidecar") {
+		t.Fatalf("err = %v", err)
+	}
+	var result struct {
+		LaunchProject string   `json:"launchProject"`
+		Changed       []string `json:"changed"`
+	}
+	if jsonErr := json.Unmarshal([]byte(out), &result); jsonErr != nil {
+		t.Fatalf("a deploy whose routing failed must still write its result as JSON: %v\n%q", jsonErr, out)
+	}
+	if result.LaunchProject != "boxes" || !strings.Contains(strings.Join(result.Changed, "|"), "project domain boxes.example.com") {
+		t.Fatalf("the JSON must name what the deploy changed before the routing failed: %+v", result)
 	}
 }
 
