@@ -13,7 +13,7 @@ delete table ip sandcastle-route
 table ip sandcastle-route {
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
-		ip daddr 10.124.0.3 tcp dport 1024-32767 tcp dport != { 53, 9443 } redirect to :443
+		ip daddr 10.124.0.3 tcp dport 1024-32767 tcp dport != { 53, 9443 } dnat to 10.124.0.3:443
 	}
 }
 `
@@ -47,9 +47,12 @@ func TestNftRulesetLoads(t *testing.T) {
 func TestServiceUnit(t *testing.T) {
 	want := `[Unit]
 Description=Sandcastle tenant HTTPS proxy
+Wants=sandcastle-sidecar-network.service
 After=sandcastle-sidecar-network.service
+StartLimitIntervalSec=0
 
 [Service]
+ExecStartPre=-/usr/sbin/nft -f /etc/sandcastle-route.nft
 ExecStart=/usr/local/bin/sandcastle-admin sidecar route --listen 10.124.0.3:443 --http-listen 10.124.0.3:80
 Restart=always
 RestartSec=2

@@ -1,6 +1,9 @@
 package sidecarroute
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDecide(t *testing.T) {
 	web := Route{Name: "web.d.example", Machine: "web", Address: "10.0.0.10", Port: 3000, Derived: true}
@@ -28,6 +31,7 @@ func TestDecide(t *testing.T) {
 		{name: "port name at the top of the port range", host: "65535-web.d.example", want: toWeb(65535)},
 		{name: "port name above the port range", host: "65536-web.d.example", reason: ReasonBadPortName},
 		{name: "port name zero", host: "0-web.d.example", reason: ReasonBadPortName},
+		{name: "port name with a leading zero", host: "08123-web.d.example", reason: ReasonBadPortName},
 		{name: "port name with six digits is an unknown name", host: "123456-web.d.example", reason: ReasonUnknownName},
 		{name: "port name on an alias is refused", host: "8123-admin-web.d.example", reason: ReasonUnknownName},
 		{name: "port name on an explicit name is refused", host: "8123-box.other.example", reason: ReasonUnknownName},
@@ -79,5 +83,16 @@ func TestDecide(t *testing.T) {
 func TestDecideOnAnEmptyTable(t *testing.T) {
 	if _, reason := (Routes{}).Decide("web.d.example"); reason != ReasonUnknownName {
 		t.Fatalf("reason = %q, want %q", reason, ReasonUnknownName)
+	}
+}
+
+func TestDecideRefusesAPortNameLongerThanALabel(t *testing.T) {
+	machine := strings.Repeat("m", 58)
+	routes := NewRoutes(Table{Routes: []Route{{Name: machine + ".d.example", Machine: machine, Address: "10.0.0.10", Port: 3000, Derived: true}}})
+	if d, reason := routes.Decide("8123-" + machine + ".d.example"); reason != "" || d.Port != 8123 {
+		t.Fatalf("63-character port name: %+v %q", d, reason)
+	}
+	if _, reason := routes.Decide("12345-" + machine + ".d.example"); reason != ReasonBadPortName {
+		t.Fatalf("64-character port name: reason %q, want %q", reason, ReasonBadPortName)
 	}
 }

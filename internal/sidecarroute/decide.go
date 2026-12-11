@@ -83,7 +83,7 @@ func (rs Routes) match(name string) (route Route, portName int, reason Reason) {
 	if m := portNameLabel.FindStringSubmatch(label); m != nil {
 		if r, ok := rs.byName[m[2]+"."+parent]; ok && r.Derived {
 			port, _ := strconv.Atoi(m[1])
-			if port < 1 || port > 65535 {
+			if port < 1 || port > 65535 || len(label) > 63 || strings.HasPrefix(m[1], "0") {
 				return Route{}, 0, ReasonBadPortName
 			}
 			return r, port, ""

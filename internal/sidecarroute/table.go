@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 )
@@ -120,10 +121,15 @@ func Parse(data []byte) (Table, error) {
 	if err := json.Unmarshal(data, &t); err != nil {
 		return Table{}, fmt.Errorf("route table: %w", err)
 	}
+	seen := make(map[string]bool, len(t.Routes))
 	for _, r := range t.Routes {
 		if err := r.validate(); err != nil {
 			return Table{}, err
 		}
+		if seen[r.Name] {
+			return Table{}, fmt.Errorf("route table: duplicate name %q", r.Name)
+		}
+		seen[r.Name] = true
 	}
 	return t, nil
 }
@@ -140,6 +146,9 @@ func (r Route) validate() error {
 	}
 	if r.Machine == "" || r.Address == "" {
 		return fmt.Errorf("route table: route %q needs a machine and an address", r.Name)
+	}
+	if ip := net.ParseIP(r.Address); ip == nil || ip.To4() == nil {
+		return fmt.Errorf("route table: route %q has address %q, want an IPv4 address", r.Name, r.Address)
 	}
 	if r.Port < 1 || r.Port > 65535 {
 		return fmt.Errorf("route table: route %q has invalid port %d", r.Name, r.Port)

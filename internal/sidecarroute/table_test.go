@@ -49,6 +49,8 @@ func TestSealRefusesInvalidRoutes(t *testing.T) {
 		"derived wildcard": {Name: "*.web.d.example", Machine: "web", Address: "10.0.0.10", Port: 3000, Derived: true},
 		"no address":       {Name: "web.d.example", Machine: "web", Port: 3000},
 		"port zero":        {Name: "web.d.example", Machine: "web", Address: "10.0.0.10"},
+		"not an address":   {Name: "web.d.example", Machine: "web", Address: "web.internal", Port: 3000},
+		"ipv6 address":     {Name: "web.d.example", Machine: "web", Address: "fd00::10", Port: 3000},
 	} {
 		tab := Table{Routes: []Route{r}}
 		if err := tab.Seal(); err == nil {
@@ -61,5 +63,12 @@ func TestSealRefusesInvalidRoutes(t *testing.T) {
 	}}
 	if err := dup.Seal(); err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("duplicate names: err = %v", err)
+	}
+}
+
+func TestParseRefusesDuplicateNames(t *testing.T) {
+	_, err := Parse([]byte(`{"version":"x","routes":[{"name":"web.d.example","machine":"web","address":"10.0.0.10","port":3000},{"name":"web.d.example","machine":"other","address":"10.0.0.11","port":3000}]}`))
+	if err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("duplicate names parsed: err = %v", err)
 	}
 }
