@@ -7,8 +7,9 @@ use toml::{Table, Value};
 use super::toml_1_0::first_toml_1_1;
 
 /// A repository's `kitchen-setup.toml`, read in full and checked as `images/box/kitchen.py`
-/// checks it on the Box. The two readers refuse the same files with the same words:
-/// `tests/kitchen_setup.rs` runs both over `tests/fixtures/kitchen-setup/`.
+/// checks it on the Box. The two readers refuse the same files with the same words, and leave out
+/// the same unknown tables and keys with the same warnings: `tests/kitchen_setup.rs` runs both
+/// over `tests/fixtures/kitchen-setup/`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KitchenSetup {
     pub features: Features,
@@ -227,11 +228,54 @@ impl InvalidKitchenSetup {
     }
 }
 
+/// A `kitchen-setup.toml` the reader accepts: what it read, and what it left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadSetup {
+    pub setup: KitchenSetup,
+    /// The tables and keys this version does not know, in the file's order. A file written for a
+    /// newer Kitchen still launches on an older one, without them.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A table or key the reader does not know and left out, by name only: the file is the
+/// repository's text, so a warning carries none of its values. A name that is not a bare TOML key
+/// is shown quoted, with every character outside printable ASCII escaped, so a warning is one
+/// line in both readers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut(String);
+
+/// The warning a Launch logs: `kitchen-setup.toml: ` and [`LeftOut::words`].
+impl fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "kitchen-setup.toml: {}", self.words())
+    }
+}
+
+impl LeftOut {
+    /// `[name]` for a table at the top, `name` for another key there, `[table] name` inside one.
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// The warning without its `kitchen-setup.toml: `, as `kitchen.py` words it after its own name.
+    pub fn words(&self) -> String {
+        format!("{} is unknown to this version and left out", self.0)
+    }
+
+    fn top(key: &str, value: &Value) -> Self {
+        Self(if value.is_table() {
+            format!("[{}]", key_shown(key))
+        } else {
+            key_shown(key)
+        })
+    }
+}
+
 const TOP: &[&str] = &["features", "setup", "secrets", "github"];
 const FEATURES: &[&str] = &["nesting", "kvm"];
 
 impl KitchenSetup {
-    pub fn parse(text: &str) -> Result<Self, InvalidKitchenSetup> {
+    pub fn parse(text: &str) -> Result<ReadSetup, InvalidKitchenSetup> {
         // Python's tomllib refuses a byte order mark, and the Box reads the file with it.
         if text.starts_with('\u{feff}') {
             return refuse("not TOML: the file starts with a byte order mark");
@@ -249,25 +293,38 @@ impl KitchenSetup {
                 "[env] is gone: the box keeps the secrets in ~/.kitchen-setup/env, outside the clone; read them from there",
             );
         }
-        only(&file, TOP, "kitchen-setup.toml")?;
+        let (features, in_features) = features(file.get("features"))?;
+        let (apt, in_setup) = apt(file.get("setup"))?;
+        let (secrets, in_secrets) = secrets(file.get("secrets"))?;
+        let (siblings, in_github) = siblings(file.get("github"))?;
+        let mut within = [in_features, in_setup, in_secrets, in_github];
+        let left_out = file
+            .iter()
+            .flat_map(|(key, value)| match TOP.iter().position(|known| known == key) {
+                Some(at) => std::mem::take(&mut within[at]),
+                None => vec![LeftOut::top(key, value)],
+            })
+            .collect();
 
-        Ok(Self {
-            features: features(file.get("features"))?,
-            apt: apt(file.get("setup"))?,
-            secrets: secrets(file.get("secrets"))?,
-            siblings: siblings(file.get("github"))?,
+        Ok(ReadSetup {
+            setup: Self {
+                features,
+                apt,
+                secrets,
+                siblings,
+            },
+            left_out,
         })
     }
 }
 
-fn features(table: Option<&Value>) -> Result<Features, InvalidKitchenSetup> {
+fn features(table: Option<&Value>) -> Result<(Features, Vec<LeftOut>), InvalidKitchenSetup> {
     let mut features = Features::default();
     let Some(table) = table else {
-        return Ok(features);
+        return Ok((features, Vec::new()));
     };
     let table = table_of(table, "[features]")?;
-    only(table, FEATURES, "[features]")?;
-    for (name, need) in table {
+    for (name, need) in table.iter().filter(|(name, _)| FEATURES.contains(&name.as_str())) {
         let need = match need.as_str() {
             Some("required") => Need::Required,
             Some("optional") => Need::Optional,
@@ -284,12 +341,12 @@ fn features(table: Option<&Value>) -> Result<Features, InvalidKitchenSetup> {
         }
     }
 
-    Ok(features)
+    Ok((features, unknown(table, FEATURES, "[features]")))
 }
 
-fn apt(setup: Option<&Value>) -> Result<Vec<String>, InvalidKitchenSetup> {
+fn apt(setup: Option<&Value>) -> Result<(Vec<String>, Vec<LeftOut>), InvalidKitchenSetup> {
     let Some(setup) = setup else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let setup = table_of(setup, "[setup]")?;
     if setup.contains_key("run") {
@@ -297,12 +354,12 @@ fn apt(setup: Option<&Value>) -> Result<Vec<String>, InvalidKitchenSetup> {
             "[setup] run is gone: the box runs the repo's mise task setup after mise install, so name the script there",
         );
     }
-    only(setup, &["apt"], "[setup]")?;
+    let left_out = unknown(setup, &["apt"], "[setup]");
     let Some(packages) = setup.get("apt") else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), left_out));
     };
 
-    packages
+    let packages = packages
         .as_array()
         .and_then(|list| {
             list.iter()
@@ -314,14 +371,17 @@ fn apt(setup: Option<&Value>) -> Result<Vec<String>, InvalidKitchenSetup> {
                 "[setup] apt must be a list of Debian package names, got {}",
                 shown(packages)
             ))
-        })
+        })?;
+
+    Ok((packages, left_out))
 }
 
-fn secrets(table: Option<&Value>) -> Result<Vec<SecretAsk>, InvalidKitchenSetup> {
+fn secrets(table: Option<&Value>) -> Result<(Vec<SecretAsk>, Vec<LeftOut>), InvalidKitchenSetup> {
     let Some(table) = table else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let mut secrets = Vec::new();
+    let mut left_out = Vec::new();
     for (name, ask) in table_of(table, "[secrets]")? {
         let name = SecretName::parse(name)?;
         let Some(ask) = ask.as_table() else {
@@ -329,7 +389,7 @@ fn secrets(table: Option<&Value>) -> Result<Vec<SecretAsk>, InvalidKitchenSetup>
                 "[secrets.{name}] must be a table with description and required"
             ));
         };
-        only(ask, &["description", "required"], &format!("[secrets.{name}]"))?;
+        left_out.extend(unknown(ask, &["description", "required"], &format!("[secrets.{name}]")));
         let Some(description) = ask
             .get("description")
             .and_then(Value::as_str)
@@ -347,17 +407,20 @@ fn secrets(table: Option<&Value>) -> Result<Vec<SecretAsk>, InvalidKitchenSetup>
         });
     }
 
-    Ok(secrets)
+    // The secrets page and the launch log list them by name.
+    secrets.sort_by(|one, other| one.name.cmp(&other.name));
+
+    Ok((secrets, left_out))
 }
 
-fn siblings(github: Option<&Value>) -> Result<Siblings, InvalidKitchenSetup> {
+fn siblings(github: Option<&Value>) -> Result<(Siblings, Vec<LeftOut>), InvalidKitchenSetup> {
     let Some(github) = github else {
-        return Ok(Siblings::default());
+        return Ok((Siblings::default(), Vec::new()));
     };
     let github = table_of(github, "[github]")?;
-    only(github, &["repositories"], "[github]")?;
+    let left_out = unknown(github, &["repositories"], "[github]");
     let Some(listed) = github.get("repositories") else {
-        return Ok(Siblings::default());
+        return Ok((Siblings::default(), left_out));
     };
     let no_names = || {
         InvalidKitchenSetup(format!(
@@ -371,35 +434,52 @@ fn siblings(github: Option<&Value>) -> Result<Siblings, InvalidKitchenSetup> {
         .and_then(|list| list.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
         .ok_or_else(no_names)?;
 
-    Siblings::of(&names).map_err(|invalid| match invalid {
+    let siblings = Siblings::of(&names).map_err(|invalid| match invalid {
         InvalidSiblings::NotAName => no_names(),
         InvalidSiblings::Twice(name) => InvalidKitchenSetup(format!("[github] repositories names {name} twice")),
         InvalidSiblings::TooMany(count) => InvalidKitchenSetup(format!(
             "[github] repositories has {count} names; at most {MAX_SIBLINGS} are allowed"
         )),
-    })
+    })?;
+
+    Ok((siblings, left_out))
 }
 
 fn refuse<T>(reason: impl Into<String>) -> Result<T, InvalidKitchenSetup> {
     Err(InvalidKitchenSetup(reason.into()))
 }
 
-fn only(table: &Table, known: &[&str], place: &str) -> Result<(), InvalidKitchenSetup> {
-    let mut extra: Vec<&str> = table
+/// The keys of `table` outside `known`, in the file's order.
+fn unknown(table: &Table, known: &[&str], place: &str) -> Vec<LeftOut> {
+    table
         .keys()
-        .map(String::as_str)
-        .filter(|key| !known.contains(key))
-        .collect();
-    if extra.is_empty() {
-        return Ok(());
-    }
-    extra.sort_unstable();
+        .filter(|key| !known.contains(&key.as_str()))
+        .map(|key| LeftOut(format!("{place} {}", key_shown(key))))
+        .collect()
+}
 
-    refuse(format!(
-        "{place} has {}; it knows only {}",
-        extra.join(", "),
-        known.join(", ")
-    ))
+/// A key as a warning names it: bare when TOML would take it bare, else quoted as a TOML basic
+/// string with `\"`, `\\` and every character outside printable ASCII escaped as `\uXXXX` or
+/// `\UXXXXXXXX`.
+fn key_shown(key: &str) -> String {
+    if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
+        return key.to_owned();
+    }
+    let mut shown = String::from('"');
+    for c in key.chars() {
+        match c {
+            '"' | '\\' => {
+                shown.push('\\');
+                shown.push(c);
+            }
+            ' '..='~' => shown.push(c),
+            c if u32::from(c) <= 0xffff => shown.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => shown.push_str(&format!("\\U{:08X}", u32::from(c))),
+        }
+    }
+    shown.push('"');
+
+    shown
 }
 
 fn table_of<'a>(value: &'a Value, place: &str) -> Result<&'a Table, InvalidKitchenSetup> {

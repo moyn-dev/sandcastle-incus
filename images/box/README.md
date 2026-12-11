@@ -9,7 +9,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `box.sh` | Sets a Box up for a Launch Target. Every step skips what is there already, so a second Launch repairs a Box |
 | `github-token.sh` | Hands out the Box's GitHub token and renews it shortly before it expires |
 | `bin/gh` | `gh` with the token of the moment. First on `PATH` on the Box, and git's credential helper |
-| `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box |
+| `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, `gh`, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 
 ## The image
@@ -242,7 +242,8 @@ only when the default branch's `kitchen-setup.toml` lists it too: the branch a B
 decide alone what the token reaches. The Kitchen then
 mints the one token for the Box's repository and for each sibling where the launcher has at least the token's
 access, and decides that again at every renewal. The Box does nothing for it: `gh` and `git` use the same token
-for every repository on the GitHub host. `kitchen.py` checks the table with the Kitchen's words and
+for every repository on the GitHub host. `kitchen.py` checks the table with the Kitchen's words (another key in `[github]` is left out with a warning, and
+`repositories` is still checked) and
 `kitchen.py plan` prints the names (`github     the box's token also reaches, where its launcher may: ...`). It
 cannot tell which of them the token reaches; the launch log does. A sibling the token does not reach answers
 `git clone` with GitHub's "Repository not found". A Box that asked for siblings is open to its launcher only in

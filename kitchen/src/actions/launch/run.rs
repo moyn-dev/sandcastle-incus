@@ -459,13 +459,14 @@ async fn with_siblings(
 }
 
 /// The sibling repositories `kitchen-setup.toml` on the default branch names. A file that is not
-/// there, or that is refused, names none.
+/// there, or that is refused, names none. What it leaves out is not logged: this read only checks
+/// names, and the log already warns of what the file the Launch reads leaves out.
 async fn siblings_on_the_default_branch(token: &Token, repository: &Repository) -> laravel::Result<Siblings> {
     let text = github::file(token, repository, "kitchen-setup.toml", None).await?;
 
     Ok(text
         .and_then(|text| KitchenSetup::parse(&text).ok())
-        .map(|setup| setup.siblings)
+        .map(|read| read.setup.siblings)
         .unwrap_or_default())
 }
 
@@ -501,15 +502,20 @@ async fn kitchen_setup(
     log.say(format!("kitchen-setup.toml: from {on}")).await?;
 
     match KitchenSetup::parse(&text) {
-        Ok(setup) => Ok((
-            Some(text),
-            setup,
-            match (branch, target.kind) {
-                // A repository's Box is launched on the default branch `launch::check` found.
-                (None, _) | (_, TargetKind::Repository) => ReadFrom::DefaultBranch,
-                (Some(_), _) => ReadFrom::AnotherBranch,
-            },
-        )),
+        Ok(read) => {
+            for left_out in &read.left_out {
+                log.say(left_out.to_string()).await?;
+            }
+            Ok((
+                Some(text),
+                read.setup,
+                match (branch, target.kind) {
+                    // A repository's Box is launched on the default branch `launch::check` found.
+                    (None, _) | (_, TargetKind::Repository) => ReadFrom::DefaultBranch,
+                    (Some(_), _) => ReadFrom::AnotherBranch,
+                },
+            ))
+        }
         Err(error) => {
             log.say(error.to_string()).await?;
             stop(format!(

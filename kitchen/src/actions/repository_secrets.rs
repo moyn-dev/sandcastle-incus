@@ -723,7 +723,7 @@ pub async fn asked(token: &Token, repository: &Repository) -> laravel::Result<As
     };
 
     Ok(match KitchenSetup::parse(&text) {
-        Ok(setup) => Asked::Secrets(setup.secrets),
+        Ok(read) => Asked::Secrets(read.setup.secrets),
         Err(invalid) => Asked::Invalid(invalid),
     })
 }
