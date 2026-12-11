@@ -23,6 +23,10 @@ _Avoid_: Team tenant, group tenant, org tenant
 A User granted Tenant Access to a Shared Tenant without owning it. Prerequisite: the User has completed CLI Device Login on the install (their Personal Tenant carries the login SSH key the shared Machines authorize) and sits on the tenant's tailnet.
 _Avoid_: Collaborator, guest user
 
+**Tenant Authorized Keys**:
+The union of the Tenant's own and every Tenant Member's User SSH Public Key, plus the key of the Tenant's Kitchen, published centrally for all of the Tenant's Machines. Derived from Tenant Metadata (`tenant.DeriveAuthorizedKeys`); its content identity is the sha256 of its key file. Not yet published: today the set is baked into new Machines' cloud-init only (issue #232).
+_Avoid_: SSH key volume, shared SSH folder, per-machine key push
+
 **Tenant DNS Suffix**:
 The tenant-chosen final label(s) of Sandcastle private hostnames; defaults to the tenant name.
 _Avoid_: Tenant TLD, tenant domain

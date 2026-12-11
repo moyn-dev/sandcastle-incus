@@ -79,7 +79,7 @@ func PlanDeleteV2(ctx context.Context, admin config.Admin, store IncusTenantStor
 			// with "Only empty projects can be removed". The /.sc layers are
 			// per-app-project custom volumes too and block the project delete
 			// the same way.
-			DurableVolumes: []string{V2HomeVolumeName, V2WorkspaceVolumeName, V2SCPlatformVolumeName, V2SCLocalVolumeName},
+			DurableVolumes: V2DurableVolumes(),
 		}, true, nil
 	}
 	return DeletePlanV2{}, false, nil

@@ -1,0 +1,119 @@
+## template: jinja
+#cloud-config
+fqdn: {{ v1.local_hostname }}.zp.acme
+prefer_fqdn_over_hostname: true
+users:
+  - name: dev
+    uid: 2000
+    groups: [sudo]
+    shell: /bin/zsh
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - ssh-ed25519 OWNER1 owner@laptop
+      - ssh-ed25519 OWNER2 owner@desk
+      - ssh-ed25519 CAROL1 carol@laptop
+      - ssh-ed25519 KITCHEN kitchen@kitchen
+packages:
+  - openssh-server
+  - zsh
+write_files:
+  - path: /etc/ssh/sshrc
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      # Sandcastle /.sc shim (stable) — the logic lives on the /.sc volume (ADR-0022).
+      [ -r /.sc/platform/ssh/sshrc ] && . /.sc/platform/ssh/sshrc
+      [ -r /.sc/local/ssh/sshrc ] && . /.sc/local/ssh/sshrc
+      true
+  - path: /etc/zsh/zshrc
+    append: true
+    content: |
+      # Sandcastle /.sc shim (stable) — shell setup lives on the /.sc volume (ADR-0022).
+      [ -r /.sc/platform/shell/rc.sh ] && . /.sc/platform/shell/rc.sh
+      [ -r /.sc/local/shell/rc.sh ] && . /.sc/local/shell/rc.sh
+      true
+  - path: /etc/bash.bashrc
+    append: true
+    content: |
+      # Sandcastle /.sc shim (stable) — shell setup lives on the /.sc volume (ADR-0022).
+      [ -r /.sc/platform/shell/rc.sh ] && . /.sc/platform/shell/rc.sh
+      [ -r /.sc/local/shell/rc.sh ] && . /.sc/local/shell/rc.sh
+      true
+  - path: /etc/sysctl.d/99-sandcastle-ping.conf
+    permissions: '0644'
+    content: |
+      net.ipv4.ping_group_range = 0 65535
+  - path: /usr/local/sbin/sc-scratch-setup
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -u
+      S="${SC_SCRATCH_ROOT:-/scratch}"
+      if ! mountpoint -q "$S"; then
+        systemd-detect-virt --vm --quiet 2>/dev/null || exit 0
+        mkdir -p "$S" && mount -t virtiofs incus_scratch "$S" 2>/dev/null || exit 0
+      fi
+      mkdir -p "$S/tmp" "$S/var-tmp" "$S/cache" && chmod 1777 "$S/tmp" "$S/var-tmp" "$S/cache" || exit 1
+      rc=0
+      bound=0
+      for pair in "tmp:${SC_SCRATCH_TMP:-/tmp}" "var-tmp:${SC_SCRATCH_VAR_TMP:-/var/tmp}"; do
+        name="${pair%%:*}"; src="$S/$name"; dst="${pair#*:}"
+        [ "$(stat -L -c %d:%i "$src")" = "$(stat -L -c %d:%i "$dst" 2>/dev/null)" ] && continue
+        if [ "$name" = var-tmp ] && [ -z "$(ls -A "$src")" ] && [ -n "$(ls -A "$dst" 2>/dev/null)" ]; then
+          if ! cp -a "$dst/." "$src/"; then
+            rc=1
+            continue
+          fi
+          echo "sc-scratch: copied the content of $dst onto $src"
+        fi
+        if mount --bind "$src" "$dst"; then
+          echo "sc-scratch: $dst is now $src"
+          bound=1
+        else
+          rc=1
+        fi
+      done
+      if [ "$bound" = 1 ] && [ "${1:-}" = --restart-private-tmp ]; then
+        systemctl list-units --type=service --state=active --no-legend --plain | while read -r unit _; do
+          [ "$(systemctl show -p PrivateTmp --value "$unit")" = yes ] || continue
+          echo "sc-scratch: restarting $unit (PrivateTmp)"
+          systemctl try-restart "$unit"
+        done
+      fi
+      exit $rc
+  - path: /etc/systemd/system/sc-scratch.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Sandcastle scratch: /tmp and /var/tmp on the machine's /scratch volume
+      DefaultDependencies=no
+      After=local-fs.target tmp.mount var-tmp.mount
+      Before=sysinit.target systemd-tmpfiles-setup.service shutdown.target
+      Conflicts=shutdown.target
+      ConditionPathExists=/usr/local/sbin/sc-scratch-setup
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/sc-scratch-setup
+      TimeoutStartSec=30
+
+      [Install]
+      WantedBy=sysinit.target
+  - path: /etc/profile.d/sc-scratch.sh
+    permissions: '0644'
+    content: |
+      # Sandcastle scratch: keep the XDG cache (Go build cache, uv, pip,
+      # huggingface) on the machine's scratch volume, never snapshotted or backed up.
+      if [ -z "${XDG_CACHE_HOME:-}" ] && [ -d /scratch/cache ]; then
+        __sc_cache="/scratch/cache/${USER:-$(id -un 2>/dev/null)}"
+        if mkdir -p -m 700 "$__sc_cache" 2>/dev/null && [ -O "$__sc_cache" ] && chmod 700 "$__sc_cache" 2>/dev/null; then
+          export XDG_CACHE_HOME="$__sc_cache"
+        fi
+        unset __sc_cache
+      fi
+runcmd:
+  - [sh, -c, "echo '0 65535' > /proc/sys/net/ipv4/ping_group_range || true"]
+  - [systemctl, enable, --now, ssh]
+  - [systemctl, enable, sc-scratch.service]
+  - [/usr/local/sbin/sc-scratch-setup, --restart-private-tmp]
