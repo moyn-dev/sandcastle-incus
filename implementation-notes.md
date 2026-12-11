@@ -9462,3 +9462,29 @@ The tests run the table's histories and every history of up to six steps (597,87
 **A job that times out does not stop the release.** GitHub cancels the job, and GoReleaser runs under `if: !cancelled()`, which is false only when the whole run is cancelled. Run 48552541140 showed this with a one minute limit: both Kitchen jobs were cancelled after a minute, GoReleaser ran and succeeded, and the run ended as cancelled, not as failed. So a release whose Kitchen build timed out publishes the CLI without Kitchen archives and its run is not green.
 
 **Not done here.** The other two items of #321 stay open: a dry run of a real tag publish with `extra_files`, and the `kitchen-changes` path filter of `ci.yml` treating a GitHub API error as "changed".
+
+## 2026-12-11: Sibling repositories for a Box, and a Box that is its launcher's alone
+
+The contract was an architecture sketch with three grafts. These are the decisions it did not make, or made differently.
+
+**Launcher-alone is the fact "this Box ever asked", not "it asks now".** The sketch had the visibility follow a non-empty list, and a Launch without `[github]` set the column back to `NULL`. The Box's sessions and archive may hold what an earlier token fetched, so opening the Box again to everyone who writes to its repository would hand them that. `box_github::note_asked` writes `[]` and never `NULL` once a list was stored, and `BoxRecord::audience()` is `github_siblings IS NOT NULL`. The token of such a Box is for its own repository alone again. The only way back to a shared Box is to delete it and launch a new one. Rejected: a setting to share it again, which nothing asked for.
+
+**The ask is stored before the mint and before a sibling is logged.** `run.rs` calls `jobs::keep_for_launcher` and `note_asked` first in `github_token`. A Launch that then stops (the App does not reach a sibling, GitHub does not answer) leaves a Box that is its launcher's alone and has the new list, although it got no token for it. The other order would log sibling names to a job page that readers of the repository still see.
+
+**`box_jobs.launcher_alone` and `archives.launcher_alone` exist, although the synthesis rejected a column on `box_jobs`.** That rejection was of `github_reach`, an answer kept on the job. These two are the audience, one boolean each, because a job and an archive outlive the Box's record and `decide` needs the fact for them. `jobs::start` copies it from the record, `archives::record` copies it to the archive. Existing rows are `false`, so nothing that was visible is hidden.
+
+**Three readers ask the audience themselves, before their own rule.** `sessions::viewable` keeps GitHub's yes for a minute and would let a reader in on it after the Box asked; Cleanup's page has its own reader (`cleanup::Readable`) and shows notes by repository; `brain::queue` writes a page that more people read than the launcher. Each calls `Audience::admits_others()`, the same method `decide` calls. A launcher-alone archive gets no page in the brain at all. Rejected: a page with the sessions left out, which would still name what the Box did.
+
+**A Launch stops when GitHub mints for the Box's repository alone and not for it with the siblings** (`BoxTokenRefused::SiblingsNotReached`). The usual cause is an App installed on selected repositories that lack a sibling. The Kitchen cannot tell which sibling, because GitHub's refusal does not name it. Rejected: launching with the smaller token and a warning, which gives a Box whose setup then fails on a clone for no visible reason.
+
+**At a renewal every failure of the set mint falls back to the Box's own repository.** A refusal, an error, an answer for other repositories and a sibling whose name changed since it was asked about all give the own-only token, every confirmed sibling counted as unknown, and the early end of 15 minutes. The contract named only "an error". The Box's own token must not depend on a sibling, whatever went wrong.
+
+**The owner of a sibling is the owner of the name the Launch was checked under.** A sibling that now leads to a repository of another owner (a transfer) is left out and not followed.
+
+**`shown()` in `kitchen_setup.rs` now prints a string as Python's `repr` does.** The refusal for a bad sibling name quotes the value, and the two readers must print the same words. A name with a newline or a quote came out differently in Rust. This changes the words of older refusals only for values with such characters.
+
+**The operator's renewal log line has the sibling fields only for a Box that asked.** A Box without `[github]` logs the line it logged before.
+
+**`futures-util` is a normal dependency now.** `siblings_at_launch` asks about four siblings at a time with `buffered`. It was a dev-dependency.
+
+**The E2E for a real mint is written as steps and not scripted.** kitchen-mock answers a mint for several `repository_ids` already, but its built-in seed has no sibling and no `[github]` table, and adding the table to the seed would make the Box of the `mock-*` steps its launcher's alone and break `mock-pair`. `siblings-a` runs with simulated GitHub instead. Phase 34 of `docs/e2e-sc2.md` marks every step as not yet run.

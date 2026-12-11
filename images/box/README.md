@@ -226,8 +226,25 @@ log, except the `!! t3 pair failed` line.
 The token is the Kitchen's GitHub App installation token for the Box's repository alone (#296). It may push,
 open pull requests and comment on issues there when the launcher can write to the repository, and only read when
 the launcher can only read. The Kitchen asks GitHub that again at every renewal, so the token a renewal brings may
-do more or less than the one before it. It reaches no other repository. Commits keep the launcher as author; pushes, pull
+do more or less than the one before it. It reaches no other repository, unless the repository's
+`kitchen-setup.toml` names siblings (below). Commits keep the launcher as author; pushes, pull
 requests and comments are the App's (`<app>[bot]` on GitHub).
+
+A repository names sibling repositories in `kitchen-setup.toml`:
+
+```toml
+[github]
+repositories = ["7os-core", "7os-docs"]
+```
+
+Each is a repository of the same organization, named without the owner; at most 16, none twice. The Kitchen then
+mints the one token for the Box's repository and for each sibling where the launcher has at least the token's
+access, and decides that again at every renewal. The Box does nothing for it: `gh` and `git` use the same token
+for every repository on the GitHub host. `kitchen.py` checks the table with the Kitchen's words and
+`kitchen.py plan` prints the names (`github     the box's token also reaches, where its launcher may: ...`). It
+cannot tell which of them the token reaches; the launch log does. A sibling the token does not reach answers
+`git clone` with GitHub's "Repository not found". A Box that asked for siblings is open to its launcher only in
+the Kitchen (`docs/usage.html`, "Sibling repositories").
 
 `git` and `gh` on the Box ask `bin/gh`, which asks `github-token.sh get`. With a renewal secret, `get` renews 10
 minutes before `GH_TOKEN_EXPIRES_AT`: it POSTs `secret=<secret>` (form-encoded) to `GH_RENEWAL_URL`. The Kitchen
