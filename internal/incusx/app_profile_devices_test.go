@@ -1,6 +1,7 @@
 package incusx
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
@@ -82,5 +83,22 @@ func TestV2MachineProfiles(t *testing.T) {
 	got := v2MachineProfiles(true)
 	if len(got) != 2 || got[0] != "default" || got[1] != tenant.V2HomeShareProfileName {
 		t.Fatalf("with --home-share = %v", got)
+	}
+}
+
+// Machines cannot claim another address on the shared bridge (ADR-0037
+// decision 7); the sidecar, which routes for the tailnet, is not filtered.
+func TestV2MachineNICIsFilteredAndSidecarNICIsNot(t *testing.T) {
+	eth0 := v2AppProfileDevices(devicesTestPlan())["eth0"]
+	if eth0["security.ipv4_filtering"] != "true" || eth0["security.mac_filtering"] != "true" {
+		t.Fatalf("machine NIC is not filtered: %v", eth0)
+	}
+	if eth0["nictype"] != "bridged" || eth0["parent"] != "sc2-acme" || eth0["ipv4.address"] != "" {
+		t.Fatalf("machine NIC must stay a DHCP NIC on the tenant bridge: %v", eth0)
+	}
+	for name, value := range v2SidecarProfileDevices(devicesTestPlan())["eth0"] {
+		if strings.HasPrefix(name, "security.") {
+			t.Fatalf("sidecar NIC carries %s=%s; it must route for the tailnet unfiltered", name, value)
+		}
 	}
 }
