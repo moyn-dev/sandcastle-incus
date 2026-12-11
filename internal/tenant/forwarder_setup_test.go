@@ -45,6 +45,10 @@ func TestForwarderShipsInThePlatformPayload(t *testing.T) {
 		"Restart=always\n",
 		"EnvironmentFile=/etc/sandcastle/forwarder/machine.env\n",
 		"WantedBy=multi-user.target\n",
+		"NoNewPrivileges=yes\n",
+		"ProtectSystem=full\n",
+		"ProtectHome=read-only\n",
+		"PrivateTmp=yes\n",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %q:\n%s", want, unit)

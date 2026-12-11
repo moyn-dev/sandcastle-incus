@@ -103,7 +103,9 @@ var forwarderCaddyfileContent = forwarderCaddyfile(sidecarroute.ForwarderPort, s
 // forwarderUnit runs the forwarder as the caddy user, which the Caddy
 // package creates. Port 61080 needs no capability. Its own state directory
 // keeps Caddy's storage apart from the Machine's Caddy. Restart=always with no
-// start limit covers a /.sc/platform mount that comes up late.
+// start limit covers a /.sc/platform mount that comes up late. The sandbox
+// leaves Caddy what it needs: /etc readable (its config and ports.d), the
+// state directory writable, /.sc/platform executable.
 const forwarderUnit = `[Unit]
 Description=Sandcastle forwarder: the tenant sidecar's requests to this Machine's open ports (ADR-0037)
 After=network-online.target
@@ -119,6 +121,10 @@ EnvironmentFile=` + ForwarderMachineEnv + `
 ExecStart=/.sc/platform/sbin/caddy run --config ` + ForwarderConfigDir + `/Caddyfile --adapter caddyfile
 Restart=always
 RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target
