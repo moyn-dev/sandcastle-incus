@@ -11,6 +11,7 @@ import (
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/naming"
 	"github.com/moyn-dev/sandcastle-incus/internal/projectbroker"
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 	"github.com/moyn-dev/sandcastle-incus/internal/update"
 )
 
@@ -196,6 +197,14 @@ func (c TenantCreator) UpdateTenantSidecar(prefix, tenantName string, binary []b
 	c.log("restart " + TLSSignUnit)
 	if err := execSidecar(psrv, instance, restartUnitScript(TLSSignUnit)); err != nil {
 		return ComponentVersion{}, fmt.Errorf("restart %s on sidecar of %s: %w", TLSSignUnit, tenantName, err)
+	}
+	// The proxy runs the same binary (ADR-0037). A sidecar without its unit
+	// has no sidecar-routed Project and gets no proxy from an update.
+	if sidecarFileExists(psrv, instance, sidecarRouteUnitPath) {
+		c.log("restart " + sidecarroute.ServiceName)
+		if err := execSidecar(psrv, instance, restartUnitScript(sidecarroute.ServiceName)); err != nil {
+			return ComponentVersion{}, fmt.Errorf("restart %s on sidecar of %s: %w", sidecarroute.ServiceName, tenantName, err)
+		}
 	}
 	c.log("ensure Incus Reach on sidecar " + infraProject + "/" + instance)
 	if err := execSidecar(psrv, instance, incusReachCommand(gateway, hostIncusPort(server))); err != nil {

@@ -137,6 +137,16 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 		writeAPIError(w, http.StatusBadRequest, err)
 		return
 	}
+	if err := h.checkProjectRouting(r.Context(), tenantName, project, routing); err != nil {
+		var noDomain *ProjectRoutingNoDomainError
+		var legacy *LegacyTailnetPublicationError
+		if errors.As(err, &noDomain) || errors.As(err, &legacy) {
+			writeAPIError(w, http.StatusConflict, err)
+			return
+		}
+		writeAPIError(w, http.StatusBadGateway, err)
+		return
+	}
 	previous, err := SetProjectRouting(r.Context(), h.db, tenantName, project, routing)
 	if err != nil {
 		var noDomain *ProjectRoutingNoDomainError
@@ -157,4 +167,24 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 		h.routingChanged(r.Context(), tenantName, project)
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// checkProjectRouting runs the deployment's pre-check when a Project leaves
+// machine routing. A Project already routed through the sidecar has passed
+// it, so moving between sidecar and sidecar-only asks nothing.
+func (h handler) checkProjectRouting(ctx context.Context, tenantName, project string, routing ProjectRouting) error {
+	if h.routingCheck == nil || !routing.viaSidecar() {
+		return nil
+	}
+	claim, found, err := GetProjectDomainClaim(ctx, h.db, tenantName, project)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return &ProjectRoutingNoDomainError{Project: project}
+	}
+	if claim.Routing.viaSidecar() {
+		return nil
+	}
+	return h.routingCheck(ctx, tenantName, project, routing)
 }

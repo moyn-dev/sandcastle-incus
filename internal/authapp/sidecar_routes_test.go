@@ -1,0 +1,401 @@
+package authapp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
+)
+
+type fakeSidecarPush struct {
+	Sidecar TenantSidecar
+	Routes  SidecarRoutes
+}
+
+type fakeRemoval struct {
+	Instance  string
+	Hostnames []string
+}
+
+func (f *fakeZoneFleet) TenantSidecars(context.Context) (map[string]TenantSidecar, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sidecars, f.sidecarListErr
+}
+
+func (f *fakeZoneFleet) PushSidecarRoutes(_ context.Context, sidecar TenantSidecar, routes SidecarRoutes) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sidecarPushErr != nil {
+		return f.sidecarPushErr
+	}
+	f.sidecarPushes = append(f.sidecarPushes, fakeSidecarPush{Sidecar: sidecar, Routes: routes})
+	return nil
+}
+
+func (f *fakeZoneFleet) LegacyTailnetPublications(_ context.Context, sidecar TenantSidecar) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.legacy[sidecar.Tenant], nil
+}
+
+func (f *fakeZoneFleet) RemoveMachineCertificates(_ context.Context, incusProject, name string, hostnames []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removals = append(f.removals, fakeRemoval{Instance: f.key(incusProject, name), Hostnames: append([]string(nil), hostnames...)})
+	for _, hostname := range hostnames {
+		delete(f.files, f.key(incusProject, name)+":"+tenant.MachineTLSHostCertPath(hostname))
+		delete(f.files, f.key(incusProject, name)+":"+tenant.MachineTLSHostKeyPath(hostname))
+	}
+	return nil
+}
+
+func (f *fakeZoneFleet) lastSidecarPush(t *testing.T) fakeSidecarPush {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sidecarPushes) == 0 {
+		t.Fatal("nothing was pushed to a sidecar")
+	}
+	return f.sidecarPushes[len(f.sidecarPushes)-1]
+}
+
+func (f *fakeZoneFleet) sidecarPushCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.sidecarPushes)
+}
+
+func (f *fakeZoneFleet) removalCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.removals)
+}
+
+func routeLines(table sidecarroute.Table) []string {
+	var out []string
+	for _, r := range table.Routes {
+		line := fmt.Sprintf("%s>%s@%s:%d", r.Name, r.Machine, r.Address, r.Port)
+		if r.Derived {
+			line += " derived"
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func certificateNames(routes SidecarRoutes) string {
+	var names []string
+	for _, c := range routes.Certificates {
+		names = append(names, c.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+func (h *zoneHarness) setRouting(routing ProjectRouting) {
+	h.t.Helper()
+	if _, err := SetProjectRouting(h.ctx, h.db, "acme", "zp", routing); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *zoneHarness) aRecords() string {
+	return strings.Join(recordNames(h.dns.list("hase.de."), "A"), ",")
+}
+
+// The Route Table of one tenant: which names enter it, at which port, and
+// which do not.
+func TestBuildRouteTable(t *testing.T) {
+	const domain = "baum.hase.de"
+	machine := func(name, ip string, port int) ZoneMachine {
+		return ZoneMachine{Tenant: "acme", Project: "zp", Name: name, BridgeIPv4: ip, DefaultPort: port}
+	}
+	web, box := machine("web", "10.249.7.9", 0), machine("box", "10.249.7.10", 3773)
+	target := func(m ZoneMachine, hostname string, mutate func(*zoneTarget)) zoneTarget {
+		t := zoneTarget{machine: m, hostname: hostname, routing: RoutingSidecar}
+		if mutate != nil {
+			mutate(&t)
+		}
+		return t
+	}
+	derived := func(t *zoneTarget) { t.derived, t.projectDomain = true, domain }
+	inDomain := func(port int) func(*zoneTarget) {
+		return func(t *zoneTarget) { t.projectDomain, t.port = domain, port }
+	}
+	port := func(port int) func(*zoneTarget) { return func(t *zoneTarget) { t.port = port } }
+	fleet := []machineTargets{
+		{machine: web, targets: []zoneTarget{
+			target(web, "web.baum.hase.de", derived),
+			target(web, "admin-web.baum.hase.de", inDomain(9000)),
+			target(web, "docs.baum.hase.de", inDomain(0)),
+			target(web, "shop.hase.de", port(8080)),
+			target(web, "*.web.baum.hase.de", nil),
+			target(web, "api.hase.de", nil),
+			target(web, "*.api.hase.de", port(7000)),
+		}},
+		{machine: box, targets: []zoneTarget{
+			target(box, "box.baum.hase.de", derived),
+			target(box, "*.wild.hase.de", port(4000)),
+		}},
+		{machine: machine("stopped", "", 0), targets: []zoneTarget{target(machine("stopped", "", 0), "stopped.baum.hase.de", derived)}},
+		{machine: machine("v6", "fd00::9", 0), targets: []zoneTarget{target(machine("v6", "fd00::9", 0), "v6.baum.hase.de", derived)}},
+		{machine: machine("old", "10.249.7.11", 0), targets: []zoneTarget{
+			target(machine("old", "10.249.7.11", 0), "old.eiche.hase.de", func(t *zoneTarget) { t.derived, t.routing = true, RoutingMachine }),
+		}},
+	}
+	table, err := buildRouteTable(fleet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"*.api.hase.de>web@10.249.7.9:7000",
+		"*.shop.hase.de>web@10.249.7.9:8080",
+		"*.web.baum.hase.de>web@10.249.7.9:3000",
+		"*.wild.hase.de>box@10.249.7.10:4000",
+		"admin-web.baum.hase.de>web@10.249.7.9:9000",
+		"api.hase.de>web@10.249.7.9:3000",
+		"box.baum.hase.de>box@10.249.7.10:3773 derived",
+		"docs.baum.hase.de>web@10.249.7.9:3000",
+		"shop.hase.de>web@10.249.7.9:8080",
+		"web.baum.hase.de>web@10.249.7.9:3000 derived",
+	}
+	if got := routeLines(table); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("routes =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if table.Version == "" {
+		t.Fatal("the table is not sealed")
+	}
+	again, err := buildRouteTable(fleet)
+	if err != nil || again.Version != table.Version {
+		t.Fatalf("an equal fleet built version %q, first %q (%v)", again.Version, table.Version, err)
+	}
+	data, err := table.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sidecarroute.Parse(data); err != nil {
+		t.Fatalf("the proxy refuses the table: %v", err)
+	}
+}
+
+// sidecarHarness is a settled acme/zp with web running, its Project
+// Certificate installed, and one claimed name outside the Project Domain.
+func sidecarHarness(t *testing.T) *zoneHarness {
+	t.Helper()
+	web := zoneMachine("web", "10.249.7.9", true)
+	web.PublicHostnames = []string{"shop.hase.de", "web.baum.hase.de"}
+	h := newZoneHarness(t, web)
+	h.ready("sc2-acme-zp", "web", "shop.hase.de", "web.baum.hase.de")
+	h.requestExplicit(h.claimHostname("shop.hase.de", "zp", "web"))
+	h.fleet.sidecars = map[string]TenantSidecar{"acme": {Tenant: "acme", InfraProject: "sc2-acme", IPv4: "10.249.7.3"}}
+	h.passes(3)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("machine-routed records = %s, want %s", got, want)
+	}
+	if got := strings.Join(h.fleet.pushedHostnames(), ","); got != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("certificates on the machine = %s", got)
+	}
+	return h
+}
+
+// Flipping a Project to the sidecar replaces its per-Machine records with
+// one wildcard at the sidecar's address in one pass, and flipping back
+// restores them: the rollback of ADR-0037 step 4.
+func TestSidecarRouting_RecordsFlipAndRollBack(t *testing.T) {
+	h := sidecarHarness(t)
+	if h.fleet.sidecarPushCount() != 0 {
+		t.Fatalf("a machine-routed project pushed to the sidecar: %+v", h.fleet.sidecarPushes)
+	}
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("sidecar-routed records = %s, want %s", got, want)
+	}
+	// The wildcard stays when no Machine runs, or exists, under the domain.
+	h.fleet.mu.Lock()
+	h.fleet.machines[0].Running, h.fleet.machines[0].BridgeIPv4 = false, ""
+	h.fleet.mu.Unlock()
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records with the machine stopped = %s, want %s", got, want)
+	}
+	h.fleet.mu.Lock()
+	h.fleet.machines[0].Running, h.fleet.machines[0].BridgeIPv4 = true, "10.249.7.9"
+	h.fleet.mu.Unlock()
+
+	h.setRouting(RoutingMachine)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after the rollback = %s, want %s", got, want)
+	}
+}
+
+// A failed sidecar lookup must neither delete a flipped Project's records
+// nor point them back at a Machine.
+func TestSidecarRouting_UnknownSidecarAddressKeepsRecords(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	before := h.aRecords()
+	h.fleet.sidecarListErr = errors.New("incus is down")
+	pushes := h.fleet.sidecarPushCount()
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "incus is down") {
+		t.Fatalf("pass error = %v", err)
+	}
+	if got := h.aRecords(); got != before {
+		t.Fatalf("records changed without a sidecar address: %s, before %s", got, before)
+	}
+	if h.fleet.sidecarPushCount() != pushes {
+		t.Fatal("pushed to a sidecar that was not found")
+	}
+}
+
+// The sidecar gets the tenant's Route Table and the certificates behind it
+// once per pass, and a failed push is retried by the next pass.
+func TestSidecarRouting_PushesTableAndCertificates(t *testing.T) {
+	h := sidecarHarness(t)
+	claim(t, h.db, "eiche.hase.de", "beta", "zp")
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, ZoneMachine{Tenant: "beta", Project: "zp", IncusProject: "sc2-beta-zp", Name: "db",
+		ProjectDomain: "eiche.hase.de", PublicHostnames: []string{"db.eiche.hase.de"}, BridgeIPv4: "10.249.8.9", Running: true})
+	h.fleet.sidecars["beta"] = TenantSidecar{Tenant: "beta", InfraProject: "sc2-beta", IPv4: "10.249.8.3"}
+	h.fleet.mu.Unlock()
+	h.passes(2)
+	h.setRouting(RoutingSidecar)
+
+	h.fleet.sidecarPushErr = errors.New("the proxy serves Route Table version \"\", not \"abc\"")
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "tenant acme: push sidecar routes") {
+		t.Fatalf("pass error = %v", err)
+	}
+	h.fleet.sidecarPushErr = nil
+	h.passes(1)
+	if h.fleet.sidecarPushCount() != 1 {
+		t.Fatalf("sidecar pushes = %d, want the one retry", h.fleet.sidecarPushCount())
+	}
+	push := h.fleet.lastSidecarPush(t)
+	if push.Sidecar.Tenant != "acme" || push.Sidecar.InfraProject != "sc2-acme" || push.Sidecar.IPv4 != "10.249.7.3" {
+		t.Fatalf("pushed to %+v", push.Sidecar)
+	}
+	want := []string{
+		"*.shop.hase.de>web@10.249.7.9:3000",
+		"shop.hase.de>web@10.249.7.9:3000",
+		"web.baum.hase.de>web@10.249.7.9:3000 derived",
+	}
+	if got := routeLines(push.Routes.Table); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("routes =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := certificateNames(push.Routes); got != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("certificates = %s", got)
+	}
+	for _, c := range push.Routes.Certificates {
+		row := h.row(c.Name)
+		key, err := machineCertificateKeyPEM(h.ctx, h.db, row)
+		if err != nil || c.CertPEM != row.CertPEM || c.KeyPEM != key {
+			t.Fatalf("certificate %s differs from its row (%v)", c.Name, err)
+		}
+	}
+	// beta routes machine: its records and its sidecar are untouched.
+	if got := h.aRecords(); !strings.Contains(got, "db.eiche=10.249.8.9") || strings.Contains(got, "*.eiche") {
+		t.Fatalf("beta's records = %s", got)
+	}
+	// Under plain sidecar routing the Machines keep their certificates.
+	if h.fleet.removalCount() != 0 {
+		t.Fatalf("sidecar routing removed certificates: %+v", h.fleet.removals)
+	}
+}
+
+// sidecar-only retires the old path (ADR-0037 step 5): pushed keys leave
+// the Machine and are not pushed again; leaving sidecar-only pushes them
+// again on the next pass.
+func TestSidecarRouting_SidecarOnlyRemovesMachineCertificates(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecarOnly)
+	pushes := h.fleet.pushCount()
+	h.passes(1)
+	var removed []string
+	for _, removal := range h.fleet.removals {
+		if removal.Instance != "sc2-acme-zp/web" {
+			t.Fatalf("removed from %s", removal.Instance)
+		}
+		removed = append(removed, removal.Hostnames...)
+	}
+	if got := strings.Join(removed, ","); got != "shop.hase.de,baum.hase.de" && got != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("removed certificates = %s", got)
+	}
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(name)); ok {
+			t.Fatalf("the key of %s is still on the machine", name)
+		}
+	}
+	removals := h.fleet.removalCount()
+	h.passes(3)
+	if h.fleet.pushCount() != pushes || h.fleet.removalCount() != removals {
+		t.Fatalf("a settled sidecar-only project kept writing: pushes %d→%d removals %d→%d", pushes, h.fleet.pushCount(), removals, h.fleet.removalCount())
+	}
+	if got := certificateNames(h.fleet.lastSidecarPush(t).Routes); got != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("sidecar certificates under sidecar-only = %s", got)
+	}
+	if m := h.fleet.machine("sc2-acme-zp", "web"); m.CertState != "shop.hase.de=installed,web.baum.hase.de=project" {
+		t.Fatalf("mirror under sidecar-only = %q", m.CertState)
+	}
+
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(name)); !ok {
+			t.Fatalf("the key of %s was not pushed again", name)
+		}
+	}
+}
+
+// A Project is not moved to the sidecar while the tenant's sidecar still
+// serves legacy tailnet publications, which hold its port 443.
+func TestProjectRoutingRefusedWithLegacyTailnetPublications(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	if err := UpsertUser(ctx, db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateCLIToken(ctx, db, "acme", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	addZone(t, db, "hase.de")
+	claim(t, db, "baum.hase.de", "acme", "zp")
+	fleet := newFakeZoneFleet()
+	fleet.sidecars = map[string]TenantSidecar{"acme": {Tenant: "acme", InfraProject: "sc2-acme", IPv4: "10.249.7.3"}}
+	fleet.legacy = map[string][]string{"acme": {"app.hase.de"}}
+	changed := 0
+	h := NewHandler(db, HandlerOptions{
+		AuthHostname:          "login.sc.hase.de",
+		Projects:              &fakeProjectCreator{},
+		ProjectDomains:        &fakeProjectDomains{},
+		ProjectRoutingChanged: func(context.Context, string, string) { changed++ },
+		ProjectRoutingCheck:   projectRoutingCheck(fleet),
+	})
+	code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`)
+	if code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "legacy sidecar tailnet publications (app.hase.de)") {
+		t.Fatalf("flip with a legacy publication: %d %v", code, out)
+	}
+	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "zp"); c.Routing != RoutingMachine || changed != 0 {
+		t.Fatalf("a refused flip was stored: routing %q, hook calls %d", c.Routing, changed)
+	}
+	if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"machine"}`); code != http.StatusOK {
+		t.Fatalf("machine routing needs no check: %d %v", code, out)
+	}
+	fleet.legacy = nil
+	if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar-only"}`); code != http.StatusOK || out["routing"] != "sidecar-only" {
+		t.Fatalf("flip without legacy publications: %d %v", code, out)
+	}
+	// The proxy is installed by now: a publication that appears later does
+	// not lock the Project into its mode.
+	fleet.legacy = map[string][]string{"acme": {"app.hase.de"}}
+	if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusOK {
+		t.Fatalf("sidecar-only to sidecar: %d %v", code, out)
+	}
+}

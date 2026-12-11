@@ -1,0 +1,409 @@
+package incusx
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/netip"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	incus "github.com/lxc/incus/v6/client"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
+	"github.com/moyn-dev/sandcastle-incus/internal/cidr"
+	"github.com/moyn-dev/sandcastle-incus/internal/naming"
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
+)
+
+var _ authapp.SidecarRouteServer = ZoneMachineServer{}
+
+const (
+	sidecarRouteUnitPath = "/etc/systemd/system/" + sidecarroute.ServiceName
+	// sidecarLegacyPublishDir holds one Caddy fragment per legacy sidecar
+	// tailnet publication (tailnet_publications.go). While a fragment exists
+	// that Caddy binds :443 on every address of the sidecar.
+	sidecarLegacyPublishDir = "/etc/caddy/tailnet-publish"
+	// sidecarRouteNftTable is the table sidecarroute.NftRuleset declares.
+	sidecarRouteNftTable = "sandcastle-route"
+
+	// The proxy polls the Route Table about every two seconds.
+	sidecarRouteServedAttempts = 6
+	sidecarRouteServedInterval = time.Second
+)
+
+// TenantSidecars lists the sidecar of every tenant of the install with its
+// fixed bridge address, the tenant's DNS address.
+func (s ZoneMachineServer) TenantSidecars(ctx context.Context) (map[string]authapp.TenantSidecar, error) {
+	summaries, err := tenant.ListForPrefix(ctx, s.Store, s.Prefix)
+	if err != nil {
+		return nil, fmt.Errorf("list tenants: %w", err)
+	}
+	sidecars := make(map[string]authapp.TenantSidecar, len(summaries))
+	for _, summary := range summaries {
+		prefix, err := netip.ParsePrefix(summary.PrivateCIDR)
+		if err != nil {
+			continue
+		}
+		address, err := cidr.RoleAddress(prefix, cidr.DNSHostOctet)
+		if err != nil {
+			continue
+		}
+		sidecars[summary.Tenant] = authapp.TenantSidecar{Tenant: summary.Tenant, InfraProject: summary.InfraProject, IPv4: address.String()}
+	}
+	return sidecars, nil
+}
+
+// PushSidecarRoutes converges the proxy on one tenant's sidecar (ADR-0037
+// step 3). One exec reads what the sidecar holds; only what differs is
+// written, so a settled sidecar costs that one exec per pass.
+func (s ZoneMachineServer) PushSidecarRoutes(ctx context.Context, sidecar authapp.TenantSidecar, routes authapp.SidecarRoutes) error {
+	pusher := sidecarRoutePusher{
+		host:     s.Server.UseProject(sidecar.InfraProject),
+		instance: naming.V2SidecarInstanceName,
+		binary:   runningBinary,
+		version:  runningBinaryVersion,
+		wait:     time.Sleep,
+	}
+	return pusher.push(ctx, sidecar, routes)
+}
+
+// LegacyTailnetPublications lists the hostnames the deprecated sidecar
+// tailnet publication still serves on the sidecar.
+func (s ZoneMachineServer) LegacyTailnetPublications(_ context.Context, sidecar authapp.TenantSidecar) ([]string, error) {
+	out, err := execSidecarCapture(s.Server.UseProject(sidecar.InfraProject), naming.V2SidecarInstanceName, sidecarLegacyPublicationsScript(""))
+	if err != nil {
+		return nil, err
+	}
+	return parseSidecarRouteStatus(out).legacy, nil
+}
+
+// RemoveMachineCertificates deletes the pushed certificate directories of
+// hostnames from a Machine and refreshes its Caddy (ADR-0037 step 5).
+func (s ZoneMachineServer) RemoveMachineCertificates(_ context.Context, incusProject, name string, hostnames []string) error {
+	return removeMachineCertificates(s.Server.UseProject(incusProject), name, hostnames)
+}
+
+func removeMachineCertificates(server machineCertificatePushServer, name string, hostnames []string) error {
+	script, err := machineCertificateRemoveScript(hostnames)
+	if err != nil || script == "" {
+		return err
+	}
+	return execInstanceScript(server, name, script, "remove certificates")
+}
+
+// machineCertificateRemoveScript deletes each hostname's directory under
+// /etc/sandcastle/tls and refreshes Caddy. A name that is not a plain
+// hostname is refused: an empty one would resolve to the directory itself,
+// which holds the Machine's private leaf.
+func machineCertificateRemoveScript(hostnames []string) (string, error) {
+	var dirs []string
+	for _, hostname := range hostnames {
+		normalized := tenant.NormalizePublicHostname(hostname)
+		if !plainCertificateName(normalized) {
+			return "", fmt.Errorf("remove certificate: invalid hostname %q", hostname)
+		}
+		dirs = append(dirs, certificateShellPath(tenant.MachineTLSHostDir(normalized)))
+	}
+	if len(dirs) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("rm -rf %s && if [ -x %[2]s ]; then %[2]s %[3]s; fi",
+		strings.Join(dirs, " "), tenant.CaddySetupCommand, tenant.CaddySetupRefreshFlag), nil
+}
+
+// plainCertificateName accepts a normalized hostname, with an optional
+// wildcard label, that is safe as one path element.
+func plainCertificateName(name string) bool {
+	rest := strings.TrimPrefix(name, "*.")
+	if rest == "" || strings.HasPrefix(rest, ".") || strings.Contains(rest, "..") {
+		return false
+	}
+	for _, c := range rest {
+		if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// sidecarCertDirName is a certificate's directory under CertDir. The proxy
+// reads names from the certificates, so the directory name only has to be
+// stable and free of glob characters.
+func sidecarCertDirName(name string) (string, error) {
+	normalized := tenant.NormalizePublicHostname(name)
+	if !plainCertificateName(normalized) {
+		return "", fmt.Errorf("sidecar certificate: invalid name %q", name)
+	}
+	return strings.ReplaceAll(normalized, "*", "_"), nil
+}
+
+func runningBinary() ([]byte, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("locate running binary: %w", err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		return nil, fmt.Errorf("read running binary: %w", err)
+	}
+	return data, nil
+}
+
+// sidecarRouteHost is what the push needs from the sidecar's project.
+type sidecarRouteHost interface {
+	applianceFileServer
+	instanceConfigServer
+}
+
+type sidecarRoutePusher struct {
+	host     sidecarRouteHost
+	instance string
+	binary   func() ([]byte, error)
+	version  string
+	wait     func(time.Duration)
+}
+
+type sidecarRouteFile struct {
+	path    string
+	content string
+	mode    int
+}
+
+func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSidecar, routes authapp.SidecarRoutes) error {
+	if _, err := netip.ParseAddr(sidecar.IPv4); err != nil {
+		return fmt.Errorf("sidecar address %q: %w", sidecar.IPv4, err)
+	}
+	table := routes.Table
+	tableBytes, err := table.Marshal()
+	if err != nil {
+		return err
+	}
+	out, err := execSidecarCapture(p.host, p.instance, sidecarRouteStatusScript(""))
+	if err != nil {
+		return fmt.Errorf("read sidecar route status: %w", err)
+	}
+	status := parseSidecarRouteStatus(out)
+	if _, installed := status.files[sidecarRouteUnitPath]; !installed && len(status.legacy) > 0 {
+		return &authapp.LegacyTailnetPublicationError{Tenant: sidecar.Tenant, Hostnames: status.legacy}
+	}
+
+	var certFiles []sidecarRouteFile
+	certDirs := map[string]bool{}
+	for _, certificate := range routes.Certificates {
+		dirName, err := sidecarCertDirName(certificate.Name)
+		if err != nil {
+			return err
+		}
+		certDirs[dirName] = true
+		dir := sidecarroute.CertDir + "/" + dirName
+		certFiles = append(certFiles,
+			sidecarRouteFile{dir + "/cert.pem", certificate.CertPEM, 0o644},
+			sidecarRouteFile{dir + "/key.pem", certificate.KeyPEM, 0o600})
+	}
+	// Certificates first and the table last: the proxy never reads a table
+	// that names a certificate it cannot load yet.
+	wanted := append(certFiles,
+		sidecarRouteFile{sidecarroute.NftRulesetPath, sidecarroute.NftRuleset(sidecar.IPv4), 0o644},
+		sidecarRouteFile{sidecarRouteUnitPath, sidecarroute.ServiceUnit(sidecar.IPv4), 0o644},
+		sidecarRouteFile{sidecarroute.TablePath, string(tableBytes), 0o644})
+	changed := map[string]bool{}
+	var writes []sidecarRouteFile
+	for _, file := range wanted {
+		if status.files[file.path] != sha256Hex(file.content) {
+			changed[file.path] = true
+			writes = append(writes, file)
+		}
+	}
+	var stale []string
+	for dirName := range status.certDirs {
+		if !certDirs[dirName] {
+			stale = append(stale, certificateShellPath(sidecarroute.CertDir+"/"+dirName))
+		}
+	}
+	sort.Strings(stale)
+
+	binaryPushed := false
+	if !status.binary {
+		data, err := p.binary()
+		if err != nil {
+			return err
+		}
+		if err := writeApplianceFile(p.host, p.instance, applianceFile{sidecarroute.ProxyBinaryPath, data, 0o755}); err != nil {
+			return fmt.Errorf("push binary into sidecar: %w", err)
+		}
+		if err := stampBinaryVersion(p.host, p.instance, p.version); err != nil {
+			return err
+		}
+		binaryPushed = true
+	}
+
+	if len(writes) > 0 {
+		dirs := []string{certificateShellPath(sidecarroute.CertDir)}
+		for dirName := range certDirs {
+			dirs = append(dirs, certificateShellPath(sidecarroute.CertDir+"/"+dirName))
+		}
+		sort.Strings(dirs)
+		if err := execSidecar(p.host, p.instance, "mkdir -p "+strings.Join(dirs, " ")); err != nil {
+			return fmt.Errorf("create sidecar route directories: %w", err)
+		}
+		for _, file := range writes {
+			if err := p.host.CreateInstanceFile(p.instance, file.path+".new", incus.InstanceFileArgs{
+				Content:   strings.NewReader(file.content),
+				Type:      "file",
+				Mode:      file.mode,
+				UID:       0,
+				GID:       0,
+				WriteMode: "overwrite",
+			}); err != nil {
+				return fmt.Errorf("write %s to sidecar: %w", file.path, err)
+			}
+		}
+	}
+
+	var steps []string
+	for _, file := range writes {
+		steps = append(steps, fmt.Sprintf("mv -f %s %s", certificateShellPath(file.path+".new"), certificateShellPath(file.path)))
+	}
+	if len(stale) > 0 {
+		steps = append(steps, "rm -rf "+strings.Join(stale, " "))
+	}
+	unitChanged := changed[sidecarRouteUnitPath]
+	if unitChanged {
+		steps = append(steps, "systemctl daemon-reload")
+	}
+	switch {
+	case unitChanged || binaryPushed:
+		steps = append(steps, "systemctl enable "+sidecarroute.ServiceName, "systemctl restart "+sidecarroute.ServiceName)
+	case !status.unitEnabled || !status.unitActive:
+		steps = append(steps, "systemctl enable --now "+sidecarroute.ServiceName)
+	}
+	// The URL port redirect comes last: a sidecar that cannot install
+	// nftables still serves :443, and the failure is reported every pass.
+	if changed[sidecarroute.NftRulesetPath] || !status.nftLoaded {
+		steps = append(steps,
+			"export DEBIAN_FRONTEND=noninteractive",
+			"command -v nft >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq nftables; }",
+			"nft -f "+sidecarroute.NftRulesetPath)
+	}
+	if len(steps) > 0 {
+		if err := execSidecar(p.host, p.instance, "set -eu\n"+strings.Join(steps, "\n")); err != nil {
+			return fmt.Errorf("apply sidecar routes: %w", err)
+		}
+	}
+
+	served := status.served
+	if len(steps) > 0 || binaryPushed {
+		for attempt := 0; attempt < sidecarRouteServedAttempts; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if attempt > 0 {
+				p.wait(sidecarRouteServedInterval)
+			}
+			out, err := execSidecarCapture(p.host, p.instance, "cat "+sidecarroute.ServedVersionPath+" 2>/dev/null || true")
+			if err != nil {
+				return fmt.Errorf("read served Route Table version: %w", err)
+			}
+			if served = strings.TrimSpace(out); served == table.Version {
+				return nil
+			}
+		}
+	}
+	if served != table.Version {
+		return fmt.Errorf("the proxy serves Route Table version %q, not %q", served, table.Version)
+	}
+	return nil
+}
+
+func sha256Hex(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// sidecarRouteStatus is what the sidecar holds, as the status script
+// printed it.
+type sidecarRouteStatus struct {
+	// files maps a path to the SHA-256 of its content.
+	files    map[string]string
+	certDirs map[string]bool
+	// binary reports a Sandcastle binary that has the `sidecar route` command.
+	binary      bool
+	unitEnabled bool
+	unitActive  bool
+	nftLoaded   bool
+	served      string
+	legacy      []string
+}
+
+// sidecarRouteStatusScript prints one line per fact about the proxy's
+// install, read back by parseSidecarRouteStatus. root is "" on a sidecar; a
+// test points it at a directory.
+func sidecarRouteStatusScript(root string) string {
+	q := func(path string) string { return certificateShellPath(root + path) }
+	certs := q(sidecarroute.CertDir)
+	binary := q(sidecarroute.ProxyBinaryPath)
+	return strings.Join([]string{
+		"for f in " + q(sidecarRouteUnitPath) + " " + q(sidecarroute.NftRulesetPath) + " " + q(sidecarroute.TablePath) + " " + certs + "/*/cert.pem " + certs + "/*/key.pem; do",
+		`  if [ -f "$f" ]; then echo "file $(sha256sum "$f" | cut -d' ' -f1) $f"; fi`,
+		"done",
+		"for d in " + certs + "/*/; do",
+		`  if [ -d "$d" ]; then echo "certdir $(basename "$d")"; fi`,
+		"done",
+		"if [ -x " + binary + " ] && " + binary + " sidecar --help 2>/dev/null | grep -qw route; then echo binary; fi",
+		"if systemctl is-enabled --quiet " + sidecarroute.ServiceName + " 2>/dev/null; then echo unit-enabled; fi",
+		"if systemctl is-active --quiet " + sidecarroute.ServiceName + " 2>/dev/null; then echo unit-active; fi",
+		"if nft list table ip " + sidecarRouteNftTable + " >/dev/null 2>&1; then echo nft-loaded; fi",
+		"if [ -f " + q(sidecarroute.ServedVersionPath) + " ]; then echo \"served $(cat " + q(sidecarroute.ServedVersionPath) + ")\"; fi",
+		sidecarLegacyPublicationsScript(root),
+	}, "\n")
+}
+
+func sidecarLegacyPublicationsScript(root string) string {
+	return "for f in " + certificateShellPath(root+sidecarLegacyPublishDir) + "/*.caddy; do\n" +
+		`  if [ -f "$f" ]; then echo "legacy $(basename "$f" .caddy)"; fi` + "\ndone"
+}
+
+// parseSidecarRouteStatus reads the status script's output. root-relative
+// paths are reported as the script printed them.
+func parseSidecarRouteStatus(out string) sidecarRouteStatus {
+	status := sidecarRouteStatus{files: map[string]string{}, certDirs: map[string]bool{}}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "file":
+			if len(fields) == 3 {
+				status.files[fields[2]] = fields[1]
+			}
+		case "certdir":
+			if len(fields) == 2 {
+				status.certDirs[fields[1]] = true
+			}
+		case "binary":
+			status.binary = true
+		case "unit-enabled":
+			status.unitEnabled = true
+		case "unit-active":
+			status.unitActive = true
+		case "nft-loaded":
+			status.nftLoaded = true
+		case "served":
+			if len(fields) == 2 {
+				status.served = fields[1]
+			}
+		case "legacy":
+			if len(fields) == 2 {
+				status.legacy = append(status.legacy, fields[1])
+			}
+		}
+	}
+	sort.Strings(status.legacy)
+	return status
+}
