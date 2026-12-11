@@ -528,7 +528,8 @@ echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
 
 # The tenant sidecar ends HTTPS for the Box's names (ADR-0037): <box>.<domain> goes to the Box's default port, T3's,
 # which the Kitchen's sc create sets, and <port>-<box>.<domain> to a port on the Box's open list. The Box opens T3's
-# port and 8000 to 8999 there. A Box set up before had a router on port 3000 for its names; it goes.
+# port at every Launch, and 8000 to 8999 once: a port the user closed stays closed, and ports-opened marks the range
+# as opened. A Box set up before had a router on port 3000 for its names; it goes.
 step "ports: T3's port $port and 8000 to 8999 open behind the Box's HTTPS names"
 wrote=''
 router=kitchen-router.service
@@ -539,8 +540,13 @@ if [ -e "$HOME/.config/systemd/user/$router" ]; then
   wrote=1
 fi
 ports_dir=/etc/sandcastle/ports.d
-mapfile -t closed < <(for p in "$port" $(seq 8000 8999); do [ -e "$ports_dir/$p" ] || echo "$p"; done)
+ports_opened=$home/ports-opened
 sc_port=$(command -v sc-port || echo /.sc/platform/bin/sc-port)
+open_ports() { if [ -x "$sc_port" ]; then "$sc_port" list; else ls -A "$ports_dir" 2>/dev/null; fi; }
+range=''
+[ -e "$ports_opened" ] || range=$(seq 8000 8999)
+# shellcheck disable=SC2086 # the range is meant to split
+mapfile -t closed < <(printf '%s\n' "$port" $range | sort -nu | grep -vxF -f <(open_ports || true))
 if [ "${#closed[@]}" = 0 ]; then
   [ -n "$wrote" ] || already
 elif [ -x "$sc_port" ]; then
@@ -551,6 +557,7 @@ else
   echo "!! no sc-port and no writable $ports_dir on this box: its HTTPS names reach none of its ports"
   outcome=failed
 fi
+[ "$outcome" = failed ] || [ -z "$range" ] || : > "$ports_opened"
 
 step "project: $work"
 cd "$work"

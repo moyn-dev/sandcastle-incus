@@ -141,9 +141,11 @@ default port.
 | `<port>-<box>.<domain>`, any other port | refused: the port is closed |
 
 The step `ports` opens T3's port and ports 8000 to 8999 with `sc-port open`, which writes one file per port to
-`/etc/sandcastle/ports.d/`. A Box whose platform has no `sc-port` writes the files itself when it may; else the
-step fails with a warning and the Launch goes on, T3 then reached only at its private address. Every port open
-already makes the step `already`. A Box set up before this step had a router, the user unit
+`/etc/sandcastle/ports.d/`. It opens the range once per Box and then writes `~/.kitchen-setup/ports-opened`; a
+later Launch opens only T3's port, if it is closed. A port the user closed with `sc-port close` stays closed. A
+Box whose platform has no `sc-port` writes the files itself when it may; else the step fails with a warning, the
+Launch goes on, T3 is then reached only at its private address, and the next Launch tries the range again. No
+port to open makes the step `already`. A Box set up before this step had a router, the user unit
 `kitchen-router.service` on port 3000; the step stops and removes it.
 
 This needs the Launch Project to route through the sidecar: `sc-adm kitchen deploy --launch-domain <domain>`
@@ -284,7 +286,7 @@ new one, even in the last 10 minutes the old token is still valid. kitchen-setup
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-renewal`,
 `agent.env` (the proxy's variables for Claude Code; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
-started) and `github-token.lock`. Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
+started), `github-token.lock` and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
 `~/.codex/config.toml` with a proxy, the global git config, the user unit
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`.

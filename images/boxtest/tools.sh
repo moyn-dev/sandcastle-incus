@@ -416,10 +416,16 @@ esac'
   # No test waits a second for a unit: each sleep is a line.
   stub sleep 'echo sleep >> "$HOME/sleeps"'
   for c in claude codex msb jq make; do stub "$c" 'exit 0'; done
-  # sc-port notes the ports it opens on one line, or fails with $HOME/sc-port-fails.
-  stub sc-port '[ ! -e "$HOME/sc-port-fails" ] || { echo "sc-port: cannot write" >&2; exit 1; }
-echo "sc-port $*" >> "$HOME/calls"
-printf "%s\n" "${@:2}"'
+  # sc-port keeps its open list in $HOME/ports.d and notes each open on one line in calls. With
+  # $HOME/sc-port-fails, opening fails.
+  stub sc-port 'case $1 in
+  open) [ ! -e "$HOME/sc-port-fails" ] || { echo "sc-port: cannot write" >&2; exit 1; }
+    echo "sc-port $*" >> "$HOME/calls"
+    mkdir -p "$HOME/ports.d"
+    for p in "${@:2}"; do : > "$HOME/ports.d/$p"; echo "$p"; done ;;
+  close) for p in "${@:2}"; do rm -f "$HOME/ports.d/$p"; done ;;
+  list) ls -A "$HOME/ports.d" 2>/dev/null | sort -n ;;
+esac'
   stub gh 'case "$1 $2" in
   # What GitHub answers an installation token, which is all a box holds.
   "api user") echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
@@ -498,17 +504,31 @@ check "a second Launch keeps the thread it started" "thread #12 exists" echo "$a
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
+check "a second Launch finds the Box's ports open" "$(printf -- "-- ports: T3's port 3773 and 8000 to 8999 open behind the Box's HTTPS names\n   already")" echo "$again"
+exact "a second Launch opens no port" "1" grep -c "^sc-port open" "$lb/calls"
+# The forwarder's contract: a port the user closed stays closed. The range is opened once per Box, T3's port at
+# every Launch.
+on_lb sc-port close 8123 3773
+closed=$(launch https://proxy.test)
+exact "a port the user closed after the first Launch stays closed" "0" sh -c "HOME='$lb' '$lb/stub/sc-port' list | grep -cx 8123"
+exact "a Launch opens T3's port again when it is closed, and only that port" "sc-portopen3773" sh -c "grep '^sc-port open' '$lb/calls' | tail -1"
+exact "in one more call" "2" grep -c "^sc-port open" "$lb/calls"
+check "and the Launch ends well" "rc=0" echo "$closed"
 printf '[Service]\nExecStart=caddy run\n' > "$lb/.config/systemd/user/kitchen-router.service"
 echo "http://:3000 {}" > "$lb/.kitchen-setup/router.caddyfile"
 old=$(launch https://proxy.test)
 check "a Launch on a Box with the old router stops and disables it" "systemctl --user -q disable --now kitchen-router.service" cat "$lb/calls"
 exact "and removes its unit and its Caddyfile" "gone" sh -c "test -e '$lb/.config/systemd/user/kitchen-router.service' || test -e '$lb/.kitchen-setup/router.caddyfile' || echo gone"
 check "and still opens the ports" "rc=0" echo "$old"
+# A Box whose first Launch could not open the range.
+rm -rf "$lb/ports.d" "$lb/.kitchen-setup/ports-opened"
 touch "$lb/sc-port-fails"
 down=$(launch https://proxy.test)
 rm "$lb/sc-port-fails"
 check "ports sc-port cannot open fail the step and the Launch goes on" "$(printf -- "%s\n   failed" "!! sc-port could not open the Box's ports")" echo "$down"
 check "a Launch whose ports failed still ends well" "rc=0" echo "$down"
+launch https://proxy.test >/dev/null
+exact "the Launch after a failed one opens the range" "1003" sh -c "grep '^sc-port open' '$lb/calls' | tail -1 | wc -w"
 # T3 after a restart (box.sh, unit_answers). slow <asks that fail> [unit]: a Launch, with what it slept.
 slow() {
   echo "$1" > "$lb/t3-down"
