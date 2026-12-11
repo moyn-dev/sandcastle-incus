@@ -205,7 +205,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `Router: T3 at the Box's HTTPS names` | The step `router` left a router that answers. `box.sh pair` prints it too when the router answers then |
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
-`dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `t3`,
+`dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `skill`, `t3`,
 `router`, `project`, `thread`. `box.sh tools` prints the first six. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 

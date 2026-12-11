@@ -478,6 +478,19 @@ if ! grep -qxF "$line" "$HOME/.bashrc"; then
 fi
 [ -n "$wrote" ] || already
 
+# The platform payload's skill that tells an agent how to publish a port (ADR-0037). A box outside Sandcastle has
+# no payload.
+step "skill: publish-port for Claude Code, from the platform payload"
+skill=/.sc/platform/share/skills/publish-port/SKILL.md
+if [ ! -r "$skill" ]; then
+  skipped
+else
+  wrote=''
+  mkdir -p "$HOME/.claude/skills/publish-port"
+  copy "$skill" "$HOME/.claude/skills/publish-port/SKILL.md"
+  [ -n "$wrote" ] || already
+fi
+
 # A user unit, so T3 comes back when the box starts again, stopped by the cleanup or by hand. Linger starts the
 # user's systemd at boot, without a login. A T3 that answers is left running, also one an older box.sh started
 # without the unit: the unit then takes over at the next boot.

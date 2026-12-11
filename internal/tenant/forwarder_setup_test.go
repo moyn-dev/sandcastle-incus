@@ -433,3 +433,49 @@ func TestSCPortNamesTheFixWhenItCannotWrite(t *testing.T) {
 		t.Fatalf("open on a read-only ports.d: %d %q", code, errOut)
 	}
 }
+
+// install-agentic.sh puts the payload's skill where Claude Code reads it,
+// and only when claude is among the tools.
+func TestInstallAgenticInstallsThePublishPortSkill(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	dir := t.TempDir()
+	home, bin, skill := dir+"/home", dir+"/bin", dir+"/skill"
+	for _, d := range []string{home, bin, skill} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(skill+"/SKILL.md", []byte(publishPortSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mise", "herdr"} {
+		if err := os.WriteFile(bin+"/"+name, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(bin+"/id", []byte("#!/bin/sh\necho 1000\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(tools string) {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", installAgenticScript)
+		cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "SC_HERDR_CONFIG=" + dir + "/none", "SC_PUBLISH_PORT_SKILL=" + skill, "SC_AGENTIC_TOOLS=" + tools}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("install-agentic.sh: %v\n%s", err, out)
+		}
+	}
+	installed := home + "/.claude/skills/publish-port/SKILL.md"
+	run("codex")
+	if _, err := os.Stat(installed); err == nil {
+		t.Fatal("skill installed without claude")
+	}
+	run("claude")
+	if got, err := os.ReadFile(installed); err != nil || string(got) != publishPortSkill {
+		t.Fatalf("skill not installed for Claude Code: %v", err)
+	}
+	if !strings.Contains(installAgenticScript, SCPlatformPath+"/"+SCPayloadPublishPortSkillDir) {
+		t.Fatal("install-agentic.sh does not read the payload's skill")
+	}
+}

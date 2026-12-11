@@ -420,10 +420,12 @@ const installAgenticScript = `#!/bin/sh
 #   herdr, claude (Claude Code), codex (OpenAI Codex) -> managed by mise
 #   ~/.config/herdr/config.toml -> seeded from the Sandcastle default if absent
 #   herdr claude/codex integrations -> agent state shown in herdr
+#   the publish-port skill -> ~/.claude/skills/publish-port (with claude)
 # Re-run any time to upgrade. Sourced PATH comes from /.sc/platform/shell/rc.sh.
 set -eu
 TOOLS="${SC_AGENTIC_TOOLS:-herdr claude codex}"
 SC_HERDR_CONFIG="${SC_HERDR_CONFIG:-` + SCPlatformPath + "/" + SCPayloadHerdrConfigPath + `}"
+SC_PUBLISH_PORT_SKILL="${SC_PUBLISH_PORT_SKILL:-` + SCPlatformPath + "/" + SCPayloadPublishPortSkillDir + `}"
 if [ "$(id -u)" = "0" ]; then
   echo "install-agentic.sh: run as your login user, not root (tools install per user)" >&2
   exit 2
@@ -457,6 +459,15 @@ case " $TOOLS " in *" herdr "*)
       ;;
     esac
   done
+  ;;
+esac
+case " $TOOLS " in *" claude "*)
+  # The platform's skill, replaced on every run like the tools.
+  if [ -r "$SC_PUBLISH_PORT_SKILL/SKILL.md" ]; then
+    mkdir -p "$HOME/.claude/skills/publish-port"
+    cp "$SC_PUBLISH_PORT_SKILL/SKILL.md" "$HOME/.claude/skills/publish-port/SKILL.md"
+    echo "== skill publish-port -> $HOME/.claude/skills/publish-port"
+  fi
   ;;
 esac
 echo
