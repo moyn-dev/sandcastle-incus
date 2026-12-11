@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
@@ -47,21 +49,14 @@ a file written from part of the facts would drop a key that is still granted.
 A member whose Personal Tenant does not exist is not such a failure; that
 member has no keys.
 
-No Machine reads /.sc/keys yet: logins still use ~/.ssh/authorized_keys.`,
+A Machine reads the file once its sshd is set up for it: new Machines are, and
+"sc-adm tenant keys-migrate" sets up the ones created before. Keys in
+~/.ssh/authorized_keys keep working either way.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var tenants []string
-			for _, arg := range args {
-				if name := strings.ToLower(strings.TrimSpace(arg)); name != "" {
-					tenants = append(tenants, name)
-				}
-			}
-			if len(tenants) == 1 {
-				detected, err := detectAdminPrefix(cmd.Context(), config, tenants[0])
-				if err != nil {
-					return err
-				}
-				config = detected
+			config, tenants, err := adminKeyTenants(cmd.Context(), config, args)
+			if err != nil {
+				return err
 			}
 			publications, err := config.tenantCreator.PublishAuthorizedKeys(cmd.Context(), config.adminConfig.IncusProjectPrefix, tenants, checkOnly)
 			if len(publications) > 0 || err == nil {
@@ -78,6 +73,115 @@ No Machine reads /.sc/keys yet: logins still use ~/.ssh/authorized_keys.`,
 	}
 	command.Flags().BoolVar(&checkOnly, "check", false, "report what each app project publishes without changing anything")
 	return command
+}
+
+// adminKeyTenants normalizes the tenant arguments of a key command. One
+// tenant also selects its install; none means every tenant of the current
+// install.
+func adminKeyTenants(ctx context.Context, config commandConfig, args []string) (commandConfig, []string, error) {
+	var tenants []string
+	for _, arg := range args {
+		if name := strings.ToLower(strings.TrimSpace(arg)); name != "" {
+			tenants = append(tenants, name)
+		}
+	}
+	if len(tenants) == 1 {
+		detected, err := detectAdminPrefix(ctx, config, tenants[0])
+		if err != nil {
+			return config, nil, err
+		}
+		config = detected
+	}
+	return config, tenants, nil
+}
+
+type keysMigratePayload struct {
+	Check    bool                      `json:"check"`
+	Tenants  []tenant.KeyPublication   `json:"tenants"`
+	Machines []incusx.MachineKeyStatus `json:"machines"`
+}
+
+// sc-adm tenant keys-migrate: make sshd on the Machines created before the
+// sc-keys volume read the Tenant Authorized Keys from it (ADR-0034).
+func newAdminTenantKeysMigrateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	var checkOnly bool
+	command := &cobra.Command{
+		Use:   "keys-migrate [tenant...]",
+		Short: "Make sshd on every running Machine read the Tenant Authorized Keys from /.sc/keys",
+		Long: `Publish the Tenant Authorized Keys of each named tenant (every tenant of the
+install when none is named), exactly as "keys-sync" does, and then set up sshd
+on every running Machine of every app project to read the published file.
+Machines created by this release are set up at first boot; this command is for
+the ones created before.
+
+On a Machine it installs two files through the Incus API and reloads sshd:
+/etc/ssh/sshd_config.d/50-sandcastle-keys.conf makes sshd read
+.ssh/authorized_keys, .ssh/authorized_keys2 and then /.sc/keys/<login user>,
+for the login user only; a drop-in of the ssh service makes sshd wait for the
+/.sc/keys mount at start, for 30 seconds at most. It writes no key into a
+Machine and removes none: every key in ~/.ssh/authorized_keys still logs in.
+A second run changes nothing, and a run that was interrupted is completed by
+the next one.
+
+Each Machine is reported in one state, read from the Machine itself:
+  effective                a key in the published file logs in
+  mount-missing            nothing is mounted at /.sc/keys; nothing is installed
+  not-installed            the sshd setup is missing
+  installed-not-effective  sshd does not use it (the detail says why)
+  file-missing             the volume holds no key file for the login user
+  file-refused             sshd refuses the file's owner or modes
+  stopped, bare            not checked; these do not fail the run
+  unknown                  the check could not run
+
+With --check nothing is published or installed. The command exits non-zero
+when a project is not current or a Machine is in any state but effective,
+stopped or bare. One failing Machine does not stop the others. A stopped
+Machine is set up by the next run after it is started, or by
+"sc fix <machine> --only authorized-keys".`,
+		Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			config, tenants, err := adminKeyTenants(cmd.Context(), config, args)
+			if err != nil {
+				return err
+			}
+			publications, machines, err := config.tenantCreator.MigrateMachineKeys(cmd.Context(), config.adminConfig.IncusProjectPrefix, tenants, checkOnly)
+			if len(publications) > 0 || err == nil {
+				text := formatKeyPublications(publications) + "\n" + formatMachineKeyStatuses(machines)
+				if writeErr := writeOutput(config.stdout, opts.output, text, keysMigratePayload{Check: checkOnly, Tenants: publications, Machines: machines}); writeErr != nil {
+					return writeErr
+				}
+			}
+			failed := []error{err}
+			for _, publication := range publications {
+				failed = append(failed, publication.Err())
+			}
+			return errors.Join(failed...)
+		},
+	}
+	command.Flags().BoolVar(&checkOnly, "check", false, "report each project and Machine without publishing or installing anything")
+	return command
+}
+
+func formatMachineKeyStatuses(statuses []incusx.MachineKeyStatus) string {
+	if len(statuses) == 0 {
+		return "no Machines"
+	}
+	lines := make([]string, 0, len(statuses))
+	for _, status := range statuses {
+		state := string(status.State)
+		if !status.State.Settled() {
+			state = strings.ToUpper(state)
+		}
+		line := status.IncusProject + "/" + status.Machine + " (" + status.Type + "): " + state
+		if status.Before != "" {
+			line += " (was " + string(status.Before) + ")"
+		}
+		if status.Detail != "" {
+			line += ": " + status.Detail
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func formatKeyPublications(publications []tenant.KeyPublication) string {
