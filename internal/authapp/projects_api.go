@@ -418,7 +418,7 @@ func (h handler) projectDomainUnset(w http.ResponseWriter, r *http.Request, user
 		suffix, _, err := h.tenantDNSSuffix(r.Context(), tenantName, project)
 		if err == nil {
 			var def ProjectDomainClaim
-			if def, err = defaults.claim(r.Context(), tenantName, project, suffix, user.UserKey); err == nil {
+			if def, _, err = defaults.claim(r.Context(), tenantName, project, suffix, user.UserKey); err == nil {
 				result.Domain, result.Zone, result.Default = def.Domain, def.Zone, true
 				h.kickZoneReconcile()
 				writeJSON(w, http.StatusOK, result)

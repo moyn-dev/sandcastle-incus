@@ -61,14 +61,20 @@ type defaultDomainClaimer struct {
 
 // claim reserves tenant/project's Default Project Domain and stamps it on the
 // Incus project, like set-domain: DB first, Incus second. A project that
-// already holds its default is a success; one with an explicit domain is
-// refused with ErrProjectHasExplicitDomain.
-func (c defaultDomainClaimer) claim(ctx context.Context, tenantName, project, suffix, userKey string) (ProjectDomainClaim, error) {
+// already holds its default has the key re-stamped, which heals a key lost
+// to a failed write; one with an explicit domain is refused with
+// ErrProjectHasExplicitDomain. Callers reach it only for a project whose
+// Incus key does not already name a domain.
+// created reports a new claim (one more Project Certificate to order).
+func (c defaultDomainClaimer) claim(ctx context.Context, tenantName, project, suffix, userKey string) (claim ProjectDomainClaim, created bool, err error) {
 	claim, previous, created, err := c.reserve(ctx, tenantName, project, suffix, userKey)
-	if err != nil || !created {
-		return claim, err
+	if err != nil {
+		return ProjectDomainClaim{}, false, err
 	}
-	return claim, c.stamp(ctx, claim, previous)
+	if !created {
+		return claim, false, c.projects.SetProjectDomain(ctx, tenantName, project, claim.Domain)
+	}
+	return claim, true, c.stamp(ctx, claim, previous)
 }
 
 // reserve writes the default claim row. created is false when the project
@@ -151,8 +157,9 @@ func releaseDefaultProjectDomainClaim(ctx context.Context, db *sql.DB, claim Pro
 }
 
 // backfill claims the Default Project Domain of up to limit live Projects
-// that hold no claim and carry no Incus domain key. It is idempotent: a pass
-// over a converged install claims nothing. Without a Public DNS Zone covering
+// that carry no Incus domain key and hold no claim, or hold a default claim
+// whose key went missing. It is idempotent: a pass over a converged install
+// claims nothing. Without a Public DNS Zone covering
 // the Auth Hostname it claims nothing and returns errNoZoneForAuthHostname.
 func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.Summary, limit int) ([]ProjectDomainClaim, error) {
 	zones, err := listPublicDNSZoneNames(ctx, c.db)
@@ -166,9 +173,11 @@ func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.S
 	if err != nil {
 		return nil, err
 	}
-	claimed := make(map[string]struct{}, len(claims))
+	explicit := make(map[string]struct{}, len(claims))
 	for _, claim := range claims {
-		claimed[claim.Tenant+"/"+claim.Project] = struct{}{}
+		if !claim.Default {
+			explicit[claim.Tenant+"/"+claim.Project] = struct{}{}
+		}
 	}
 	var made []ProjectDomainClaim
 	var errs []error
@@ -182,17 +191,19 @@ func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.S
 			if tenantName == "" || project == "" || strings.TrimSpace(p.Domain) != "" {
 				continue
 			}
-			if _, ok := claimed[tenantName+"/"+project]; ok {
+			if _, ok := explicit[tenantName+"/"+project]; ok {
 				continue
 			}
-			claim, err := c.claim(ctx, tenantName, project, s.DNSSuffix, "")
+			claim, created, err := c.claim(ctx, tenantName, project, s.DNSSuffix, "")
 			if err != nil {
 				if !errors.Is(err, errNoDefaultProjectDomain) && !errors.Is(err, errDefaultDomainSuperseded) {
 					errs = append(errs, fmt.Errorf("%s/%s: %w", tenantName, project, err))
 				}
 				continue
 			}
-			made = append(made, claim)
+			if created {
+				made = append(made, claim)
+			}
 		}
 	}
 	return made, errors.Join(errs...)
@@ -259,7 +270,7 @@ func (h handler) claimDefaultProjectDomain(ctx context.Context, tenantName, proj
 	}
 	if err == nil {
 		var claim ProjectDomainClaim
-		if claim, err = claimer.claim(ctx, tenantName, project, suffix, userKey); err == nil {
+		if claim, _, err = claimer.claim(ctx, tenantName, project, suffix, userKey); err == nil {
 			h.kickZoneReconcile()
 			return claim, true
 		}

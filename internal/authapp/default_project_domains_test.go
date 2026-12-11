@@ -209,7 +209,7 @@ func TestDefaultProjectDomainBackfill_CappedAndIdempotent(t *testing.T) {
 		tenant.IncusProject{Name: "sc2-acme-explicit", Config: map[string]string{meta.KeyKind: meta.KindV2Project, meta.KeyVersion: "2", meta.KeyTenant: "acme", meta.KeyV2Suffix: "castle"}},
 	)
 	claim(t, db, "explicit.hase.de", "acme", "explicit")
-	domains := &fakeProjectDomains{}
+	domains := &keyedProjectDomains{fakeProjectDomains: &fakeProjectDomains{}, store: store}
 	runner := HTTPRunner{Tenants: store, Admin: config.Admin{IncusProjectPrefix: "sc2"}}
 	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de", routeBaseDomain: "login.sc.hase.de"}
 
@@ -330,7 +330,7 @@ func TestDefaultProjectDomains_RollbackKeepsConcurrentExplicitClaim(t *testing.T
 		}
 	}
 	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de"}
-	if _, err := defaults.claim(ctx, "acme", "web", "castle", ""); err == nil {
+	if _, _, err := defaults.claim(ctx, "acme", "web", "castle", ""); err == nil {
 		t.Fatal("claim must report the failed Incus write")
 	}
 	if c, found, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); !found || c.Domain != "baum.hase.de" || c.Default {
@@ -363,4 +363,56 @@ func TestDefaultProjectDomains_StampSkipsSupersededDefault(t *testing.T) {
 	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); c.Domain != "baum.hase.de" || c.Default {
 		t.Fatalf("explicit claim = %+v", c)
 	}
+}
+
+// A default claim whose Incus key went missing (a failed or lost write) is
+// healed: claiming the held default re-stamps the key, and the backfill
+// picks up a default row whose Incus project carries no key.
+func TestDefaultProjectDomains_HealsMissingIncusKey(t *testing.T) {
+	ctx := context.Background()
+	db, store := backfillFixture(t, 2)
+	addZone(t, db, "hase.de")
+	domains := &fakeProjectDomains{}
+	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de"}
+	for _, project := range []string{"pa", "pb"} {
+		if _, _, created, err := defaults.reserve(ctx, "acme", project, "castle", ""); err != nil || !created {
+			t.Fatalf("reserve %s: %v %v", project, created, err)
+		}
+	}
+
+	if _, created, err := defaults.claim(ctx, "acme", "pa", "castle", ""); err != nil || created {
+		t.Fatalf("claim held default: created=%v %v", created, err)
+	}
+	if strings.Join(domains.calls, ",") != "set acme/pa pa.castle.login.sc.hase.de" {
+		t.Fatalf("held default not re-stamped: %v", domains.calls)
+	}
+
+	domains.calls = nil
+	store.projects[0].Config[meta.KeyV2Domain] = "pa.castle.login.sc.hase.de"
+	runner := HTTPRunner{Tenants: store, Admin: config.Admin{IncusProjectPrefix: "sc2"}}
+	if _, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	if strings.Join(domains.calls, ",") != "set acme/pb pb.castle.login.sc.hase.de" {
+		t.Fatalf("backfill calls = %v, want only the keyless default re-stamped", domains.calls)
+	}
+}
+
+// keyedProjectDomains also writes the domain key into the fake tenant
+// listing, as the real Incus write does.
+type keyedProjectDomains struct {
+	*fakeProjectDomains
+	store fakeReconcileStore
+}
+
+func (f *keyedProjectDomains) SetProjectDomain(ctx context.Context, tenant, project, domain string) error {
+	if err := f.fakeProjectDomains.SetProjectDomain(ctx, tenant, project, domain); err != nil {
+		return err
+	}
+	for _, p := range f.store.projects {
+		if p.Name == "sc2-"+tenant+"-"+project {
+			p.Config[meta.KeyV2Domain] = domain
+		}
+	}
+	return nil
 }
