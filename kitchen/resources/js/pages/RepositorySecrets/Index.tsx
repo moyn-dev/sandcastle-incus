@@ -88,6 +88,18 @@ export default function Index({ repository, file, asked, others, waiting }: Prop
                     The default branch&rsquo;s <code>kitchen-setup.toml</code> is refused: {file.reason}
                 </p>
             )}
+            {file.state === 'read' && file.left_out && file.left_out.length > 0 && (
+                <p role="status">
+                    The default branch&rsquo;s <code>kitchen-setup.toml</code> has what this Kitchen does not know, and
+                    a Launch leaves it out:{' '}
+                    {file.left_out.map((name, at) => (
+                        <span key={name}>
+                            {at > 0 && ', '}
+                            <code>{name}</code>
+                        </span>
+                    ))}
+                </p>
+            )}
             {asked.length > 0 && (
                 <section>
                     <h2>Asked for by kitchen-setup.toml</h2>

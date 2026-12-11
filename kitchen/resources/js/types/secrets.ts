@@ -17,4 +17,8 @@ export interface OtherSecret {
     value: SecretValue;
 }
 
-export type KitchenSetupFile = { state: 'none' } | { state: 'read' } | { state: 'invalid'; reason: string };
+/** `left_out` names the tables and keys this Kitchen does not know and leaves out, in the file's order. */
+export type KitchenSetupFile =
+    | { state: 'none' }
+    | { state: 'read'; left_out?: string[] }
+    | { state: 'invalid'; reason: string };
