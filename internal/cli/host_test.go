@@ -305,3 +305,23 @@ func TestHostDispatchesHostnameVerbsAndLooksUpEverythingElse(t *testing.T) {
 		t.Fatalf("lookup: calls=%v stdout=%q", stub.calls, stdout.String())
 	}
 }
+
+// A machine named like a hostname verb is shadowed by the verb, so the help
+// says to qualify it as project:name, and the qualified form is a lookup.
+func TestHostHelpNamesTheVerbShadowing(t *testing.T) {
+	stub := &stubAuthHostnames{}
+	config, _ := hostnameTestConfig(t, stub)
+	command := newHostCommand(config, &rootOptions{output: outputText})
+	for _, want := range []string{"add, list, remove, rm or ls", "project:name"} {
+		if !strings.Contains(command.Long, want) {
+			t.Fatalf("help lacks %q:\n%s", want, command.Long)
+		}
+	}
+	config.authResources = &fakeResourceClient{err: errors.New("unavailable")}
+	command = newHostCommand(config, &rootOptions{output: outputText})
+	command.SetArgs([]string{"zp:ls"})
+	_ = command.Execute()
+	if len(stub.calls) != 0 {
+		t.Fatalf("zp:ls reached the hostname verbs: %v", stub.calls)
+	}
+}

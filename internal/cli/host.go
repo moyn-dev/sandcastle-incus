@@ -451,7 +451,9 @@ Sandcastle Path), any private or public name of the machine, a port name
 changed. --ports reads the machine's open ports from the machine itself.
 
 The hostname verbs are also available here: sc host add|list|remove is
-sc hostname add|list|remove.`,
+sc hostname add|list|remove. A machine named add, list, remove, rm or ls
+is therefore read as the verb: write it as project:name (sc host
+default:add).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref, err := parseHostReference(args[0])
