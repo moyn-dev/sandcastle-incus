@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"math/rand"
@@ -241,26 +242,16 @@ func (h handler) devicePoll(w http.ResponseWriter, r *http.Request) {
 	}
 	sshFingerprint := ""
 	warning := ""
+	keyToDistribute := ""
 	if login.Status == DeviceStatusApproved && strings.TrimSpace(request.SSHPublicKey) != "" {
 		stored, _, err := SetUserSSHKey(r.Context(), h.db, login.UserKey, request.SSHPublicKey)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		// Best-effort: the key is stored and lands on machines created from now
-		// on; failing to rewrite authorized_keys on some EXISTING machine (e.g.
-		// one built from a non-Sandcastle image with no tenant Unix user) must
-		// not block enrolling this device — the user is locked out of that one
-		// machine either way. Surface it as a warning instead of failing login.
-		if err := h.reconcilePersonalTenantSSHKey(r.Context(), login.UserKey, stored.PublicKey); err != nil {
-			warning = fmt.Sprintf("SSH key was saved but not written to every existing machine: %v", err)
-			svclog.Logf(r.Context(), "device poll: %s", warning)
-		}
-		// Shared Tenants the user is a member of authorize this key too.
-		if err := h.reconcileMemberSSHKeys(r.Context(), login.UserKey, stored.PublicKey); err != nil {
-			svclog.Logf(r.Context(), "shared tenant key reconcile for %s: %v", login.UserKey, err)
-		}
 		sshFingerprint = stored.Fingerprint
+		keyToDistribute = stored.PublicKey
+		warning = h.loginKeys.warning(request.DeviceCode)
 	} else if login.Status == DeviceStatusApproved && login.UserKey != "" {
 		if stored, err := GetUserSSHKey(r.Context(), h.db, login.UserKey); err == nil {
 			sshFingerprint = stored.Fingerprint
@@ -303,6 +294,38 @@ func (h handler) devicePoll(w http.ResponseWriter, r *http.Request) {
 		ExpiresIn:          expiresIn,
 		Warning:            warning,
 	})
+	if keyToDistribute != "" {
+		// Only after the response: writing the key to existing Machines took
+		// more than 100 s on an install with a few dozen of them, and a proxy
+		// that cut the request (Cloudflare 524) left the CLI without its token.
+		svclog.SetUser(r.Context(), login.UserKey)
+		logCtx := svclog.WithRecord(r.Context(), context.Background())
+		userKey := login.UserKey
+		h.loginKeys.start(request.DeviceCode, NormalizeGitHubUsername(userKey), keyToDistribute, func() string {
+			return h.distributeLoginSSHKey(logCtx, userKey, keyToDistribute)
+		})
+	}
+}
+
+// distributeLoginSSHKey writes a login's key to the existing Machines of the
+// user's Personal Tenant and of every Shared Tenant the user is a member of.
+// It is best effort: the key is stored and reaches every Machine created from
+// now on, and a Machine that cannot take it (one built from a non-Sandcastle
+// image, with no tenant Unix user) locks the user out of that Machine only.
+// The returned text is the Warning of a later poll, "" when nothing failed.
+func (h handler) distributeLoginSSHKey(logCtx context.Context, userKey string, publicKey string) string {
+	ctx, cancel := context.WithTimeout(logCtx, loginKeyRunTimeout)
+	defer cancel()
+	err := svclog.Span(ctx, "login.ssh_key_distribution", func() error {
+		return errors.Join(
+			h.reconcilePersonalTenantSSHKey(ctx, userKey, publicKey),
+			h.reconcileMemberSSHKeys(ctx, userKey, publicKey),
+		)
+	})
+	if err == nil {
+		return ""
+	}
+	return fmt.Sprintf("SSH key was saved but not written to every existing machine: %s", strings.ReplaceAll(err.Error(), "\n", "; "))
 }
 
 // cliFlagOrBrowserForm resolves a first-login provisioning input supplied by two

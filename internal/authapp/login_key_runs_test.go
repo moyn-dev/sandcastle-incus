@@ -204,11 +204,15 @@ func decodePollForTest(t *testing.T, recorder *httptest.ResponseRecorder) device
 	return payload
 }
 
+func (f loginKeyFixture) runOf(deviceCode string) *loginKeyRun {
+	f.runs.mu.Lock()
+	defer f.runs.mu.Unlock()
+	return f.runs.byCode[deviceCode]
+}
+
 func (f loginKeyFixture) awaitRun(t *testing.T, deviceCode string) {
 	t.Helper()
-	f.runs.mu.Lock()
-	run := f.runs.byCode[deviceCode]
-	f.runs.mu.Unlock()
+	run := f.runOf(deviceCode)
 	if run == nil {
 		t.Fatalf("no key distribution run was started for device code %s", deviceCode)
 	}
@@ -299,15 +303,15 @@ func TestDevicePollRunsKeyDistributionOncePerDeviceCode(t *testing.T) {
 
 	f.poll(t, context.Background(), nil, deviceCode, key)
 	f.awaitRun(t, deviceCode)
+	first := f.runOf(deviceCode)
 	f.poll(t, context.Background(), nil, deviceCode, key)
 	f.poll(t, context.Background(), nil, deviceCode, key)
 
-	f.runs.mu.Lock()
-	inFlight := len(f.runs.byUser)
-	f.runs.mu.Unlock()
-	calls, _, _, _ := reconciler.snapshot()
-	if inFlight != 0 || len(calls) != 1 {
-		t.Fatalf("repeat polls started key distribution again: in flight = %d, calls = %v", inFlight, calls)
+	if f.runOf(deviceCode) != first {
+		t.Fatal("a repeat poll started key distribution again for the same device code")
+	}
+	if calls, _, _, _ := reconciler.snapshot(); len(calls) != 1 {
+		t.Fatalf("calls = %v, want one", calls)
 	}
 }
 
@@ -440,4 +444,79 @@ func assertKeyDistributionFailureLogged(t *testing.T, entries []svclog.Entry, us
 		}
 	}
 	t.Fatalf("no ERROR log entry for %s with %q in: %#v", userKey, details, entries)
+}
+
+func TestLoginKeyRunsNewerLoginReplacesTheWaitingKey(t *testing.T) {
+	runs := newLoginKeyRuns()
+	release := make(chan struct{})
+	var distributed []string
+	distribute := func(key string) func() string {
+		return func() string {
+			distributed = append(distributed, key)
+			<-release
+			return "could not write " + key
+		}
+	}
+
+	runs.start("code-1", "admin", "key-1", distribute("key-1"))
+	runs.start("code-1-again", "admin", "key-1", distribute("key-1"))
+	runs.start("code-2", "admin", "key-2", distribute("key-2"))
+	runs.start("code-3", "admin", "key-3", distribute("key-3"))
+	close(release)
+	for _, code := range []string{"code-1", "code-1-again", "code-2", "code-3"} {
+		runs.mu.Lock()
+		done := runs.byCode[code].done
+		runs.mu.Unlock()
+		receiveForTest(t, done, "the run of "+code)
+	}
+
+	if !slices.Equal(distributed, []string{"key-1", "key-3"}) {
+		t.Fatalf("distributed = %v, want the key in flight and then only the newest", distributed)
+	}
+	want := map[string]string{"code-1": "could not write key-1", "code-1-again": "could not write key-1", "code-2": "could not write key-3", "code-3": "could not write key-3"}
+	for code, warning := range want {
+		if got := runs.warning(code); got != warning {
+			t.Fatalf("warning(%s) = %q, want %q", code, got, warning)
+		}
+	}
+	runs.mu.Lock()
+	defer runs.mu.Unlock()
+	if len(runs.byUser) != 0 {
+		t.Fatalf("a user with no run left is still held: %v", runs.byUser)
+	}
+}
+
+func TestLoginKeyRunsForgetFinishedRuns(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	previous := timeNow
+	timeNow = func() time.Time { return now }
+	t.Cleanup(func() { timeNow = previous })
+	runs := newLoginKeyRuns()
+	await := func(code string) {
+		runs.mu.Lock()
+		done := runs.byCode[code].done
+		runs.mu.Unlock()
+		receiveForTest(t, done, "the run of "+code)
+	}
+
+	runs.start("old", "admin", "key", func() string { return "failed" })
+	await("old")
+	now = now.Add(loginKeyResultTTL)
+	runs.start("recent", "admin", "key", func() string { return "" })
+	await("recent")
+	if got := runs.warning("old"); got != "failed" {
+		t.Fatalf("a result inside its lifetime was forgotten: warning = %q", got)
+	}
+
+	now = now.Add(time.Second)
+	runs.start("new", "admin", "key", func() string { return "" })
+	await("new")
+	runs.mu.Lock()
+	defer runs.mu.Unlock()
+	if _, held := runs.byCode["old"]; held {
+		t.Fatal("a result past its lifetime is still held")
+	}
+	if _, held := runs.byCode["recent"]; !held {
+		t.Fatal("a result inside its lifetime was forgotten")
+	}
 }
