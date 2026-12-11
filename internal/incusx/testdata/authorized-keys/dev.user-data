@@ -112,8 +112,22 @@ write_files:
         fi
         unset __sc_cache
       fi
+  - path: /etc/ssh/sshd_config.d/50-sandcastle-keys.conf
+    permissions: '0644'
+    content: |
+      # Sandcastle: sshd also reads the Tenant Authorized Keys (ADR-0034).
+      # Written by cloud-init and by `sc fix --only authorized-keys`; edits are overwritten.
+      Match User dev
+          AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 /.sc/keys/%u
+  - path: /etc/systemd/system/ssh.service.d/50-sc-keys-wait.conf
+    permissions: '0644'
+    content: |
+      # Sandcastle: sshd starts once the Tenant Authorized Keys volume is mounted (ADR-0034).
+      [Service]
+      ExecStartPre=-/bin/sh -c 'command -v mountpoint >/dev/null || exit 0; i=0; while ! mountpoint -q /.sc/keys && [ $$i -lt 300 ]; do i=$$((i+1)); sleep 0.1; done; mountpoint -q /.sc/keys || echo "sc-keys: /.sc/keys not mounted after 30s, starting sshd anyway"'
 runcmd:
   - [sh, -c, "echo '0 65535' > /proc/sys/net/ipv4/ping_group_range || true"]
   - [systemctl, enable, --now, ssh]
+  - [sh, -c, "systemctl daemon-reload; if sshd -t; then systemctl try-reload-or-restart ssh; else rm -f /etc/ssh/sshd_config.d/50-sandcastle-keys.conf; echo 'sandcastle: sshd refused the Tenant Authorized Keys drop-in, removed it' >&2; fi"]
   - [systemctl, enable, sc-scratch.service]
   - [/usr/local/sbin/sc-scratch-setup, --restart-private-tmp]
