@@ -149,7 +149,10 @@ port to open makes the step `already`. A Box set up before this step had a route
 `kitchen-router.service` on port 3000; the step stops and removes it.
 
 This needs the Launch Project to route through the sidecar: `sc-adm kitchen deploy --launch-domain <domain>`
-claims the Project Domain and sets `sc project routing <launch project> sidecar`. Under `machine` routing the
+claims the Project Domain and sets `sc project routing <launch project> sidecar`. The Launch Project is meant to
+hold only Boxes, so every such deploy routes it through the sidecar, also after an operator set `machine`, and then
+prints `routing <project> through the tenant sidecar (ADR-0037); set it back with
+`sc project routing <project> machine`` on stderr. Under `machine` routing the
 derived name reaches the Machine's own Caddy, which proxies to port 3000, where nothing listens on a Box any
 more, and `<port>-<box>.<domain>` does not resolve. The names reach only the tenant's network, as every Machine
 Public Hostname. A Box with no Project Domain is reached only at its private address. A Box created before the

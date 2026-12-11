@@ -10021,3 +10021,27 @@ is not part of this unit: it ships with the platform payload.
 name to resolve to the sidecar, the certificate there, T3 at the default port
 and `8766-<box>.<domain>` without a wildcard name. `docs/e2e-sc2.md` Phase 27
 text is left to the docs unit.
+
+## 2026-12-11: Kitchen review fixes (ADR-0037 step 6, impl/kitchen-fix)
+
+**The Box opens 8000 to 8999 once.** The forwarder's contract is that a port
+the user closed stays closed, and `box.sh` reopened every closed port of the
+range at every Launch. The step now writes `~/.kitchen-setup/ports-opened`
+after the range is open and later Launches open only T3's port, which a Box
+needs for its default name. The marker is written only when the step did not
+fail, so a Box whose first Launch could not open the range tries again. The
+step reads the open list with `sc-port list` when it has `sc-port`, else the
+directory, so the test's `sc-port` stub can keep the state. Considered: a
+marker per port, or comparing against the last opened set. One file is enough:
+the range is fixed. A Box set up before this change has no marker, so its next
+Launch opens the range once more.
+
+**The deploy keeps flipping the Launch Project to `sidecar`, and says so.**
+The Launch Project is meant to hold only Boxes, and a Box's port links exist
+only under sidecar routing, so the deploy still moves a `machine` Launch
+Project to `sidecar`, also one an operator set by hand. It now prints
+`routing <project> through the tenant sidecar (ADR-0037); set it back with
+`sc project routing <project> machine`, which a later deploy flips again` on
+stderr when it flipped, and nothing when it did not. stderr, so `--output
+json` stays valid JSON. Considered: a flag to keep `machine`. Not added: no
+case needs a Launch Project without Box links.

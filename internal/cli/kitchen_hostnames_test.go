@@ -45,6 +45,33 @@ func TestKitchenDeployClaimsTheLaunchDomainOnce(t *testing.T) {
 	}
 }
 
+func TestKitchenDeploySaysWhenItRoutesTheLaunchProjectThroughTheSidecar(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	projects := &stubAuthProjects{}
+	config := commandConfig{kitchen: &fakeKitchenManager{}, authProjects: projects}
+	args := kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish", "--launch-domain", "boxes.example.com", "--output", "json")
+	const flip = "routing boxes through the tenant sidecar (ADR-0037); set it back with `sc project routing boxes machine`"
+
+	out, stderr, err := executeAdminForTestWithConfigAndStderr(t, config, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, flip) {
+		t.Fatalf("a deploy that moves the Launch Project off machine routing must say so on stderr:\n%s", stderr)
+	}
+	if strings.Contains(out, flip) {
+		t.Fatalf("the line must stay out of the JSON on stdout:\n%s", out)
+	}
+
+	_, stderr, err = executeAdminForTestWithConfigAndStderr(t, config, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stderr, "through the tenant sidecar") {
+		t.Fatalf("a deploy that changes no routing must not say it does:\n%s", stderr)
+	}
+}
+
 func TestKitchenDeployKeepsASidecarOnlyLaunchProject(t *testing.T) {
 	kitchen, sc, _ := kitchenTestFiles(t)
 	projects := &stubAuthProjects{routing: authapp.RoutingSidecarOnly}
