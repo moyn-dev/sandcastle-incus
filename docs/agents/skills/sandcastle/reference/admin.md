@@ -96,10 +96,28 @@ member's keys, the Kitchen's key) as the file `<login user>` on the `sc-keys`
 volume of every app project, which machines mount read-only at `/.sc/keys`
 (ADR-0034). Create, grant, revoke, the `*-ssh-key` commands, `rerender`,
 `sc-adm update` and every login publish on their own, so run `keys-sync` to
-check or to repair. Rows: `current`, `STALE`, `TORN`, `MISSING-FILE`,
-`MISSING-DEVICE`, `MISSING-VOLUME`, `UNKNOWN`. It exits non-zero when a project
-is not current. No machine reads `/.sc/keys` yet: logins still use
-`~/.ssh/authorized_keys`.
+check or to repair. Rows: `current`, `STALE`, `TORN`, `EXTRA-ENTRIES`,
+`MISSING-FILE`, `MISSING-DEVICE`, `MISSING-VOLUME`, `UNKNOWN`,
+`FACTS-UNREADABLE`. It exits non-zero when a project is not current. No machine
+reads `/.sc/keys` yet: logins still use `~/.ssh/authorized_keys`.
+
+- The publisher owns the whole volume. A publication deletes every entry
+  except the login user's key file, and replaces a `sc-keys` profile device
+  that differs. `EXTRA-ENTRIES` names what `--check` found; `--check` deletes
+  nothing.
+- `FACTS-UNREADABLE`: a member's Personal Tenant could not be read, or the
+  Kitchen record does not parse. Nothing was written for that tenant and the
+  published files are unchanged. Fix the cause the row names, then rerun.
+- A publication that fails after `grant`, `revoke` or a `*-ssh-key` command
+  prints `WARNING: ...` on stderr and the command still succeeds. Run
+  `keys-sync <tenant>` to repair. The Auth App logs the same line to its
+  journal.
+- Only `sc-adm` and the Auth App create `sc-keys`. Update the Auth App before
+  the admin CLI: an older Auth App cannot delete a project that holds the
+  volume ("Only empty projects can be removed"). Repair by hand:
+  `incus profile device remove REMOTE:default sc-keys --project P`, then
+  `incus storage volume delete REMOTE:POOL sc-keys --project P`, then delete
+  the project again.
 
 `scratch-migrate` gives machines created before scratch volumes existed their
 own `<machine>-scratch` volume (default `100GiB`) at `/scratch`: live for a

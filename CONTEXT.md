@@ -28,7 +28,7 @@ The union of the Tenant's own and every Tenant Member's User SSH Public Key, plu
 _Avoid_: SSH key volume, shared SSH folder, per-machine key push
 
 **Key Publication**:
-The act of making every app project of a Tenant hold the Tenant Authorized Keys as the key file `<login user>` on its `sc-keys` volume, which every Machine mounts read-only at `/.sc/keys`. It always covers all app projects of the Tenant, is written only by the admin CLI or the Auth App, and reports each project as `current`, `stale`, `torn`, `missing-file`, `missing-device`, `missing-volume` or `unknown` (`sc-adm tenant keys-sync`).
+The act of making every app project of a Tenant hold the Tenant Authorized Keys as the key file `<login user>` on its `sc-keys` volume, which every Machine mounts read-only at `/.sc/keys`. It always covers all app projects of the Tenant, and only the admin CLI or the Auth App create the volume and write it. The publisher owns the whole volume: it deletes every entry but the key file. It reports each project as `current`, `stale`, `torn`, `extra-entries`, `missing-file`, `missing-device`, `missing-volume`, `unknown` or `facts-unreadable` (`sc-adm tenant keys-sync`). A fact that cannot be read aborts the publication for the Tenant and leaves every published file as it is.
 _Avoid_: Key sync daemon, key push, key reconcile
 
 **Tenant DNS Suffix**:

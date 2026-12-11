@@ -347,10 +347,12 @@ safe.
 
 A third volume, `/.sc/keys` (read-only), is not part of the payload. It holds
 the Tenant Authorized Keys as one file named after the login user (ADR-0034).
-`sc payload-sync`, `sc update` and `sc fix` create the volume and attach it to
-a project that lacks it. Only an admin (`sc-adm tenant keys-sync`) or the Auth
-App writes the file. No machine reads it yet: logins still use
-`~/.ssh/authorized_keys`.
+Only an admin (`sc-adm tenant keys-sync`, `sc-adm update`) or the Auth App
+creates the volume, attaches it and writes the file. `sc payload-sync`,
+`sc update` and `sc fix` leave it alone, so a project can lack `/.sc/keys`
+until the next login, grant or admin update. Anything else written to the
+volume is deleted by the next publication. No machine reads it yet: logins
+still use `~/.ssh/authorized_keys`.
 
 ```bash
 sc payload-sync --check   # report each project's payload version vs this binary's
