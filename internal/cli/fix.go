@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/naming"
@@ -391,6 +392,25 @@ func reconcileMachineSudoFix(ctx context.Context, config commandConfig, summary 
 	return nil
 }
 
+// sshBlockPublicNames are the public names the managed SSH block may list.
+// Once a Project routes through the tenant sidecar its public names resolve
+// to the sidecar, not the Machine (ADR-0038 decision 3), so they are left
+// out; a machine-routed Project, or one whose routing cannot be read, keeps
+// them.
+func sshBlockPublicNames(ctx context.Context, config commandConfig, project string, public []string) []string {
+	if len(public) == 0 || !projectAuthAppAvailable(config, "") {
+		return public
+	}
+	routing, err := projectAuthClient(config).GetProjectRouting(ctx, project)
+	if err != nil || routing.Domain == "" {
+		return public
+	}
+	if routing.Routing == authapp.RoutingSidecar || routing.Routing == authapp.RoutingSidecarOnly {
+		return nil
+	}
+	return public
+}
+
 // syncMachineSSHConfig maintains the machine's managed Host block in the local
 // ~/.ssh/config (see fix_ssh_config.go) and returns its status line. The
 // machine's names, private IP and login user come from the tenant's machine
@@ -427,10 +447,7 @@ func syncMachineSSHConfig(ctx context.Context, config commandConfig, summary ten
 	if loginUser == "" {
 		loginUser = defaultLocalUnixUsername()
 	}
-	// Public names resolve to the tenant sidecar once a Project routes
-	// through it (ADR-0038 decision 3), so the block lists only names that
-	// reach the Machine itself.
-	names := v2MachineNames(summary, project, machine, nil)
+	names := v2MachineNames(summary, project, machine, sshBlockPublicNames(ctx, config, project, found.PublicHostnames))
 	tag := sshConfigBlockTag(config.adminConfig.Remote, project, machine)
 	block := renderSSHConfigBlock(tag, names, found.PrivateIP, loginUser, tildePath(strings.TrimSuffix(key.PublicKeyPath, ".pub")))
 	status, err := syncLocalSSHConfig(defaultSSHConfigPath(), tag, block, checkOnly)
