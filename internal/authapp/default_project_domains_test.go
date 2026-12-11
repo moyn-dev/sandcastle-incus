@@ -1,0 +1,300 @@
+package authapp
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/config"
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
+)
+
+func TestDefaultProjectDomain(t *testing.T) {
+	long63 := strings.Repeat("a", 63)
+	for _, tc := range []struct {
+		project, suffix, auth string
+		want                  string
+	}{
+		{"default", "thies", "gutemine.moyn.dev", "default.thies.gutemine.moyn.dev"},
+		{"API", "Team", "Gutemine.Moyn.Dev.", "api.team.gutemine.moyn.dev"},
+		{"boxes", "team.eu", "sc.example.com", "boxes.team.eu.sc.example.com"},
+		{"", "thies", "gutemine.moyn.dev", ""},
+		{"default", "", "gutemine.moyn.dev", ""},
+		{"default", "thies", "", ""},
+		{"bad_label", "thies", "gutemine.moyn.dev", ""},
+		{"-dash", "thies", "gutemine.moyn.dev", ""},
+		{long63 + "a", "thies", "gutemine.moyn.dev", ""},
+		{long63, long63, long63 + "." + long63 + "." + strings.Repeat("b", 60), ""},
+		{long63, long63, long63 + "." + strings.Repeat("b", 61), long63 + "." + long63 + "." + long63 + "." + strings.Repeat("b", 61)},
+	} {
+		got, ok := DefaultProjectDomain(tc.project, tc.suffix, tc.auth)
+		if got != tc.want || ok != (tc.want != "") {
+			t.Errorf("DefaultProjectDomain(%q, %q, %q) = %q, %v; want %q", tc.project, tc.suffix, tc.auth, got, ok, tc.want)
+		}
+	}
+}
+
+// defaultDomainsStore is the tenant listing the handler reads the Tenant DNS
+// Suffix and the Incus domain key from: tenant acme, suffix castle, projects
+// web and api (api already carrying a domain key).
+func defaultDomainsStore() fakeReconcileStore {
+	app := func(name string, extra map[string]string) tenant.IncusProject {
+		cfg := map[string]string{meta.KeyKind: meta.KindV2Project, meta.KeyVersion: "2", meta.KeyTenant: "acme", meta.KeyV2Suffix: "castle"}
+		for k, v := range extra {
+			cfg[k] = v
+		}
+		return tenant.IncusProject{Name: name, Config: cfg}
+	}
+	return fakeReconcileStore{projects: []tenant.IncusProject{
+		app("sc2-acme-web", nil),
+		app("sc2-acme-api", map[string]string{meta.KeyV2Domain: "api.hase.de"}),
+	}}
+}
+
+func defaultDomainsHandler(t *testing.T, on bool, domains *fakeProjectDomains) (http.Handler, *sql.DB, string) {
+	t.Helper()
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	if err := UpsertUser(ctx, db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateCLIToken(ctx, db, "acme", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	addZone(t, db, "hase.de")
+	h := NewHandler(db, HandlerOptions{
+		AuthHostname:          "login.sc.hase.de",
+		RouteBaseDomain:       "routes.hase.de",
+		Projects:              &fakeProjectCreator{},
+		ProjectDomains:        domains,
+		Tenants:               defaultDomainsStore(),
+		Admin:                 config.Admin{IncusProjectPrefix: "sc2"},
+		DefaultProjectDomains: on,
+	})
+	return h, db, token
+}
+
+const webDefault = "web.castle.login.sc.hase.de"
+
+// Off (the default): a new Project claims nothing and Incus sees no domain
+// write; unset-domain on a domainless Project only clears the key.
+func TestDefaultProjectDomains_OffLeavesBehaviourUnchanged(t *testing.T) {
+	domains := &fakeProjectDomains{}
+	h, db, token := defaultDomainsHandler(t, false, domains)
+	code, out := zoneRequest(t, h, token, http.MethodPost, "/api/projects", `{"project":"web"}`)
+	if code != http.StatusOK || out["domain"] != nil {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	if claims, _ := ListProjectDomainClaims(context.Background(), db); len(claims) != 0 || len(domains.calls) != 0 {
+		t.Fatalf("defaults off claimed: %+v %v", claims, domains.calls)
+	}
+	code, out = zoneRequest(t, h, token, http.MethodDelete, "/api/projects/web/domain", "")
+	if code != http.StatusOK || out["domain"] != nil || strings.Join(domains.calls, ",") != "set acme/web " {
+		t.Fatalf("unset: %d %v %v", code, out, domains.calls)
+	}
+}
+
+// On: a new Project claims its default through the set-domain path, GET
+// reports it as default, set-domain replaces it with an explicit domain,
+// unset-domain returns to the default, and unsetting the default is refused.
+func TestDefaultProjectDomains_Lifecycle(t *testing.T) {
+	ctx := context.Background()
+	domains := &fakeProjectDomains{}
+	h, db, token := defaultDomainsHandler(t, true, domains)
+
+	code, out := zoneRequest(t, h, token, http.MethodPost, "/api/projects", `{"project":"web"}`)
+	if code != http.StatusOK || out["domain"] != webDefault || out["zone"] != "hase.de" {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	if strings.Join(domains.calls, ",") != "set acme/web "+webDefault {
+		t.Fatalf("create calls = %v", domains.calls)
+	}
+	if c, found, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); !found || !c.Default || c.Domain != webDefault {
+		t.Fatalf("claim = %+v %v", c, found)
+	}
+	if code, out := zoneRequest(t, h, token, http.MethodGet, "/api/projects/web/domain", ""); code != http.StatusOK || out["default"] != true || out["domain"] != webDefault {
+		t.Fatalf("get: %d %v", code, out)
+	}
+
+	code, out = zoneRequest(t, h, token, http.MethodDelete, "/api/projects/web/domain", "")
+	if code != http.StatusBadRequest || out["error"] != "project web uses its default project domain "+webDefault+"; unset-domain only releases a domain set with set-domain" {
+		t.Fatalf("unset default: %d %v", code, out)
+	}
+	if _, found, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); !found {
+		t.Fatal("refused unset released the default")
+	}
+
+	domains.calls = nil
+	if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/web/domain", `{"domain":"baum.hase.de"}`); code != http.StatusOK || out["domain"] != "baum.hase.de" || out["default"] != nil {
+		t.Fatalf("set explicit: %d %v", code, out)
+	}
+	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); c.Domain != "baum.hase.de" || c.Default {
+		t.Fatalf("claim after set = %+v", c)
+	}
+	if code, out := zoneRequest(t, h, token, http.MethodGet, "/api/projects/web/domain", ""); code != http.StatusOK || out["default"] != nil {
+		t.Fatalf("get explicit: %d %v", code, out)
+	}
+
+	if code, out := zoneRequest(t, h, token, http.MethodDelete, "/api/projects/web/domain?dryRun=1", ""); code != http.StatusOK || out["released"] != "baum.hase.de" || out["domain"] != webDefault || out["default"] != true {
+		t.Fatalf("unset dry run: %d %v", code, out)
+	}
+	domains.calls = nil
+	code, out = zoneRequest(t, h, token, http.MethodDelete, "/api/projects/web/domain", "")
+	if code != http.StatusOK || out["released"] != "baum.hase.de" || out["domain"] != webDefault || out["default"] != true {
+		t.Fatalf("unset explicit: %d %v", code, out)
+	}
+	if strings.Join(domains.calls, ",") != "set acme/web "+webDefault {
+		t.Fatalf("unset calls = %v (the default replaces the key; it is never cleared in between)", domains.calls)
+	}
+	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); c.Domain != webDefault || !c.Default {
+		t.Fatalf("claim after unset = %+v", c)
+	}
+}
+
+// A Default claim never replaces an explicit one, so a backfill racing a
+// set-domain cannot undo it.
+func TestClaimProjectDomain_DefaultNeverReplacesExplicit(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	addZone(t, db, "hase.de")
+	claim(t, db, "baum.hase.de", "acme", "web")
+	_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: webDefault, Tenant: "acme", Project: "web", Default: true})
+	if !errors.Is(err, ErrProjectHasExplicitDomain) {
+		t.Fatalf("err = %v", err)
+	}
+	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); c.Domain != "baum.hase.de" || c.Default {
+		t.Fatalf("explicit claim lost: %+v", c)
+	}
+}
+
+// The Incus write fails: the default claim does not outlive it.
+func TestDefaultProjectDomains_IncusFailureReleasesClaim(t *testing.T) {
+	domains := &fakeProjectDomains{fail: errors.New("incus exploded")}
+	h, db, token := defaultDomainsHandler(t, true, domains)
+	if code, out := zoneRequest(t, h, token, http.MethodPost, "/api/projects", `{"project":"web"}`); code != http.StatusOK || out["domain"] != nil {
+		t.Fatalf("create must succeed without its default: %d %v", code, out)
+	}
+	if claims, _ := ListProjectDomainClaims(context.Background(), db); len(claims) != 0 {
+		t.Fatalf("claim survived the failed Incus write: %+v", claims)
+	}
+}
+
+func backfillFixture(t *testing.T, projects int) (*sql.DB, fakeReconcileStore) {
+	t.Helper()
+	db := newClaimsTestDB(t)
+	var store fakeReconcileStore
+	for i := 0; i < projects; i++ {
+		store.projects = append(store.projects, tenant.IncusProject{
+			Name:   "sc2-acme-p" + string(rune('a'+i)),
+			Config: map[string]string{meta.KeyKind: meta.KindV2Project, meta.KeyVersion: "2", meta.KeyTenant: "acme", meta.KeyV2Suffix: "castle"},
+		})
+	}
+	return db, store
+}
+
+// The backfill claims at most defaultDomainBackfillPerPass defaults per pass,
+// claims nothing more once converged, and skips a Project that carries an
+// Incus domain key or already holds a claim.
+func TestDefaultProjectDomainBackfill_CappedAndIdempotent(t *testing.T) {
+	ctx := context.Background()
+	db, store := backfillFixture(t, defaultDomainBackfillPerPass+2)
+	addZone(t, db, "hase.de")
+	store.projects = append(store.projects,
+		tenant.IncusProject{Name: "sc2-acme-keyed", Config: map[string]string{meta.KeyKind: meta.KindV2Project, meta.KeyVersion: "2", meta.KeyTenant: "acme", meta.KeyV2Suffix: "castle", meta.KeyV2Domain: "keyed.hase.de"}},
+		tenant.IncusProject{Name: "sc2-acme-explicit", Config: map[string]string{meta.KeyKind: meta.KindV2Project, meta.KeyVersion: "2", meta.KeyTenant: "acme", meta.KeyV2Suffix: "castle"}},
+	)
+	claim(t, db, "explicit.hase.de", "acme", "explicit")
+	domains := &fakeProjectDomains{}
+	runner := HTTPRunner{Tenants: store, Admin: config.Admin{IncusProjectPrefix: "sc2"}}
+	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de", routeBaseDomain: "login.sc.hase.de"}
+
+	first, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
+	if err != nil || len(first) != defaultDomainBackfillPerPass {
+		t.Fatalf("first pass: %d claims, %v", len(first), err)
+	}
+	second, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
+	if err != nil || len(second) != 2 {
+		t.Fatalf("second pass: %+v, %v", second, err)
+	}
+	calls := len(domains.calls)
+	third, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
+	if err != nil || len(third) != 0 || len(domains.calls) != calls {
+		t.Fatalf("converged pass claimed %+v (calls %v), %v", third, domains.calls[calls:], err)
+	}
+	claims, _ := ListProjectDomainClaims(ctx, db)
+	if len(claims) != defaultDomainBackfillPerPass+3 {
+		t.Fatalf("claims = %+v", claims)
+	}
+	for _, c := range claims {
+		switch c.Project {
+		case "keyed":
+			t.Fatalf("project with an Incus domain key was claimed: %+v", c)
+		case "explicit":
+			if c.Default || c.Domain != "explicit.hase.de" {
+				t.Fatalf("explicit claim touched: %+v", c)
+			}
+		default:
+			if !c.Default || c.Domain != c.Project+".castle.login.sc.hase.de" {
+				t.Fatalf("backfilled claim = %+v", c)
+			}
+		}
+	}
+}
+
+// Without a Public DNS Zone covering the Auth Hostname the backfill claims
+// nothing and says why; the loop logs it instead of failing.
+func TestDefaultProjectDomainBackfill_NoZoneForAuthHostname(t *testing.T) {
+	ctx := context.Background()
+	db, store := backfillFixture(t, 1)
+	addZone(t, db, "igel.de")
+	domains := &fakeProjectDomains{}
+	runner := HTTPRunner{Tenants: store, Admin: config.Admin{IncusProjectPrefix: "sc2"}}
+	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de"}
+	claimed, err := runner.backfillDefaultProjectDomainsOnce(ctx, defaults)
+	if !errors.Is(err, errNoZoneForAuthHostname) || len(claimed) != 0 || len(domains.calls) != 0 {
+		t.Fatalf("claimed %+v, calls %v, err %v", claimed, domains.calls, err)
+	}
+}
+
+type initialProjectProvisioner struct{}
+
+func (initialProjectProvisioner) EnsurePersonalTenant(_ context.Context, user User, _ ProvisionOptions) (PersonalTenantResult, error) {
+	return PersonalTenantResult{UserKey: user.UserKey, Tenant: "acme", CurrentProject: "web", Token: "t"}, nil
+}
+
+// First login provisions the initial Project; with defaults on it claims the
+// Project's Default Project Domain, and a re-login claims nothing new.
+func TestDefaultProjectDomains_InitialProjectAtFirstLogin(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	addZone(t, db, "hase.de")
+	if err := UpsertUser(ctx, db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	domains := &fakeProjectDomains{}
+	h := handler{
+		db: db, provisioner: initialProjectProvisioner{}, projectDomains: domains, tenants: defaultDomainsStore(),
+		admin: config.Admin{IncusProjectPrefix: "sc2"}, authHostname: "login.sc.hase.de", defaultProjectDomains: true,
+	}
+	for range 2 {
+		login, err := CreateDeviceLogin(ctx, db, "login.sc.hase.de", timeNow())
+		if err != nil {
+			t.Fatal(err)
+		}
+		login.UserKey = "acme"
+		if _, err := h.provisionPersonalTenant(ctx, login, "", "", "", "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c, found, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); !found || !c.Default || c.Domain != webDefault {
+		t.Fatalf("claim = %+v %v", c, found)
+	}
+	if strings.Join(domains.calls, ",") != "set acme/web "+webDefault {
+		t.Fatalf("calls = %v", domains.calls)
+	}
+}

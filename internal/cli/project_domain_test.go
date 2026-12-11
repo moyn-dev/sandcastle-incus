@@ -391,6 +391,7 @@ func TestFormatProjectDomainResult(t *testing.T) {
 		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", Zone: "hase.de", DryRun: true}, "[dry-run] would have: claimed project domain baum.hase.de (zone hase.de) for project zp — one project certificate for baum.hase.de, *.baum.hase.de"},
 		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", AlreadyClaimed: true}, `project domain "baum.hase.de" already claimed by this project`},
 		{"unset-domain", authapp.ProjectDomainResult{Project: "zp", Released: "baum.hase.de"}, "released project domain baum.hase.de from project zp — drop project certificate"},
+		{"unset-domain", authapp.ProjectDomainResult{Project: "zp", Released: "baum.hase.de", Domain: "zp.acme.sc.hase.de", Default: true}, "released project domain baum.hase.de from project zp — drop project certificate; back to the default project domain zp.acme.sc.hase.de"},
 		{"delete", authapp.ProjectDomainResult{Project: "zp"}, "deleted project zp"},
 		{"delete", authapp.ProjectDomainResult{Project: "zp", Released: "baum.hase.de", DryRun: true}, "[dry-run] would have: deleted project zp and released project domain baum.hase.de"},
 	}
@@ -398,5 +399,42 @@ func TestFormatProjectDomainResult(t *testing.T) {
 		if got := formatProjectDomainResult(tc.verb, tc.result); got != tc.want {
 			t.Fatalf("%s %+v: %q, want %q", tc.verb, tc.result, got, tc.want)
 		}
+	}
+}
+
+// ADR-0036: a Default Project Domain is marked "(default)" in `sc project
+// status` (text and JSON) and `sc project list -l`; an explicit one is not.
+func TestProjectStatusAndListMarkDefaultProjectDomain(t *testing.T) {
+	projects := v2TenantProjects("acme", "10.248.0.0/24", "default", "zp")
+	projects[2].Config[meta.KeyV2Domain] = "zp.acme.sc.hase.de"
+	stub := &stubAuthProjects{domain: "zp.acme.sc.hase.de", zone: "hase.de", defaultDomain: true}
+	config := commandConfig{
+		name:         "sandcastle",
+		authProjects: stub,
+		adminConfig:  scconfig.Admin{Remote: "sc-acme", StoragePool: "default", AuthHostname: "https://idefix.example.dev", AuthToken: "tok", Tenant: "acme"},
+		tenantStore:  tenant.MemoryStore{Projects: projects},
+		machineStore: fakeMachineStatusStore{},
+	}
+	stdout, err := executeForTestWithConfig(t, config, "project", "status", "zp")
+	if err != nil || !strings.Contains(stdout, "Domain: zp.acme.sc.hase.de (default)   (zone hase.de)") {
+		t.Fatalf("status: %v\n%s", err, stdout)
+	}
+	stdout, err = executeForTestWithConfig(t, config, "--output", "json", "project", "status", "zp")
+	if err != nil || !strings.Contains(stdout, `"domainDefault": true`) {
+		t.Fatalf("status json: %v\n%s", err, stdout)
+	}
+	stdout, err = executeForTestWithConfig(t, config, "project", "list", "-l")
+	if err != nil || !strings.Contains(stdout, "zp.acme.sc.hase.de (default)") {
+		t.Fatalf("list -l: %v\n%s", err, stdout)
+	}
+
+	stub.defaultDomain = false
+	stdout, err = executeForTestWithConfig(t, config, "project", "list", "-l")
+	if err != nil || !strings.Contains(stdout, "zp.acme.sc.hase.de") || strings.Contains(stdout, "(default)") {
+		t.Fatalf("explicit list -l: %v\n%s", err, stdout)
+	}
+	stdout, err = executeForTestWithConfig(t, config, "project", "status", "zp")
+	if err != nil || strings.Contains(stdout, "(default)") {
+		t.Fatalf("explicit status: %v\n%s", err, stdout)
 	}
 }

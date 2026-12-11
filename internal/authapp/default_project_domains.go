@@ -1,0 +1,227 @@
+package authapp
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/domain"
+	"github.com/moyn-dev/sandcastle-incus/internal/svclog"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
+)
+
+// Default Project Domains (ADR-0036 decisions 3 and 4) are an install-level
+// opt-in (`auth-app serve --default-project-domains`). When on, a Project
+// without an explicit Project Domain claims
+// `<project>.<Tenant DNS Suffix>.<Auth Hostname>` through the same claim and
+// Incus write as set-domain.
+
+// defaultDomainBackfillPerPass caps the claims one backfill pass makes. Each
+// new claim orders one Project Certificate, and every install under the same
+// registered domain shares Let's Encrypt's 50 new certificates per week.
+const defaultDomainBackfillPerPass = 5
+
+// errNoDefaultProjectDomain reports that a Project has no derivable Default
+// Project Domain (an invalid label, or a name over the DNS length limit).
+var errNoDefaultProjectDomain = errors.New("no default project domain can be derived")
+
+// DefaultProjectDomain derives `<project>.<suffix>.<authHostname>`, lower
+// case. It reports false when any label is invalid or the name exceeds 253
+// characters.
+func DefaultProjectDomain(project, suffix, authHostname string) (string, bool) {
+	parts := []string{project, suffix, authHostname}
+	for i, part := range parts {
+		parts[i] = strings.Trim(strings.ToLower(strings.TrimSpace(part)), ".")
+		if parts[i] == "" {
+			return "", false
+		}
+	}
+	name, err := domain.NormalizeProjectDomain(strings.Join(parts, "."))
+	if err != nil || len(name) > 253 {
+		return "", false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if len(label) > 63 {
+			return "", false
+		}
+	}
+	return name, true
+}
+
+// defaultDomainClaimer claims Default Project Domains for the handler (project
+// creation, first login, unset-domain) and for the backfill in the slow loop.
+type defaultDomainClaimer struct {
+	db              *sql.DB
+	projects        TenantProjectDomainManager
+	authHostname    string
+	routeBaseDomain string
+}
+
+// claim reserves tenant/project's Default Project Domain and stamps it on the
+// Incus project, like set-domain: DB first, Incus second, the claim released
+// (and a replaced default restored) when Incus fails. A project that already
+// holds its default is a success; one with an explicit domain is refused with
+// ErrProjectHasExplicitDomain.
+func (c defaultDomainClaimer) claim(ctx context.Context, tenantName, project, suffix, userKey string) (ProjectDomainClaim, error) {
+	if c.db == nil || c.projects == nil {
+		return ProjectDomainClaim{}, errors.New(projectDomainsUnavailableMessage)
+	}
+	name, ok := DefaultProjectDomain(project, suffix, c.authHostname)
+	if !ok {
+		return ProjectDomainClaim{}, errNoDefaultProjectDomain
+	}
+	claim, previous, err := ClaimProjectDomain(ctx, c.db, ClaimProjectDomainRequest{
+		Domain:          name,
+		Tenant:          tenantName,
+		Project:         project,
+		UserKey:         userKey,
+		AuthHostname:    c.authHostname,
+		RouteBaseDomain: c.routeBaseDomain,
+		AdminView:       true,
+		Default:         true,
+	})
+	var already *ProjectDomainAlreadyClaimedError
+	if errors.As(err, &already) {
+		return claim, nil
+	}
+	if err != nil {
+		return ProjectDomainClaim{}, err
+	}
+	if err := c.projects.SetProjectDomain(ctx, tenantName, project, claim.Domain); err != nil {
+		if _, _, releaseErr := ReleaseProjectDomainClaim(ctx, c.db, tenantName, project); releaseErr != nil {
+			return ProjectDomainClaim{}, fmt.Errorf("%w (and could not release the default project domain claim: %v)", err, releaseErr)
+		}
+		if previous != nil {
+			if restoreErr := restoreProjectDomainClaim(ctx, c.db, *previous); restoreErr != nil {
+				return ProjectDomainClaim{}, fmt.Errorf("%w (and could not restore the previous claim %s: %v)", err, previous.Domain, restoreErr)
+			}
+		}
+		return ProjectDomainClaim{}, err
+	}
+	if previous != nil && previous.Domain != claim.Domain {
+		if err := onProjectDomainReleased(ctx, c.db, *previous); err != nil {
+			svclog.Logf(ctx, "default project domain %s replaced %s with cleanup errors: %v", claim.Domain, previous.Domain, err)
+		}
+	}
+	return claim, nil
+}
+
+// backfill claims the Default Project Domain of up to limit live Projects
+// that hold no claim and carry no Incus domain key. It is idempotent: a pass
+// over a converged install claims nothing. Without a Public DNS Zone covering
+// the Auth Hostname it claims nothing and returns errNoZoneForAuthHostname.
+func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.Summary, limit int) ([]ProjectDomainClaim, error) {
+	zones, err := listPublicDNSZoneNames(ctx, c.db)
+	if err != nil {
+		return nil, err
+	}
+	if !zoneCovers(zones, c.authHostname) {
+		return nil, errNoZoneForAuthHostname
+	}
+	claims, err := listProjectDomainClaims(ctx, c.db)
+	if err != nil {
+		return nil, err
+	}
+	claimed := make(map[string]struct{}, len(claims))
+	for _, claim := range claims {
+		claimed[claim.Tenant+"/"+claim.Project] = struct{}{}
+	}
+	var made []ProjectDomainClaim
+	var errs []error
+	for _, s := range summaries {
+		tenantName := strings.TrimSpace(s.Tenant)
+		for _, p := range s.Projects {
+			if len(made) >= limit {
+				return made, errors.Join(errs...)
+			}
+			project := strings.TrimSpace(p.Name)
+			if tenantName == "" || project == "" || strings.TrimSpace(p.Domain) != "" {
+				continue
+			}
+			if _, ok := claimed[tenantName+"/"+project]; ok {
+				continue
+			}
+			claim, err := c.claim(ctx, tenantName, project, s.DNSSuffix, "")
+			if err != nil {
+				if !errors.Is(err, errNoDefaultProjectDomain) {
+					errs = append(errs, fmt.Errorf("%s/%s: %w", tenantName, project, err))
+				}
+				continue
+			}
+			made = append(made, claim)
+		}
+	}
+	return made, errors.Join(errs...)
+}
+
+var errNoZoneForAuthHostname = errors.New("no Public DNS Zone covers the Auth Hostname")
+
+func zoneCovers(zones []string, name string) bool {
+	name = strings.Trim(strings.ToLower(strings.TrimSpace(name)), ".")
+	for _, zone := range zones {
+		if name != "" && (name == zone || strings.HasSuffix(name, "."+zone)) {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultDomains returns the handler's claimer, or false when the install has
+// Default Project Domains off or no Incus seam for them.
+func (h handler) defaultDomains() (defaultDomainClaimer, bool) {
+	if !h.defaultProjectDomains || h.projectDomains == nil {
+		return defaultDomainClaimer{}, false
+	}
+	return defaultDomainClaimer{db: h.db, projects: h.projectDomains, authHostname: h.authHostname, routeBaseDomain: h.routeBase()}, true
+}
+
+// tenantDNSSuffix reads the tenant's Tenant DNS Suffix from Incus, the source
+// every Machine's private name is built from, and the Incus domain key of
+// project ("" when it carries none).
+func (h handler) tenantDNSSuffix(ctx context.Context, tenantName, project string) (suffix string, incusDomain string, err error) {
+	if h.tenants == nil {
+		return "", "", errors.New("tenant listing is not available on this deployment")
+	}
+	summaries, err := tenant.ListForPrefix(ctx, h.tenants, h.admin.IncusProjectPrefix)
+	if err != nil {
+		return "", "", err
+	}
+	for _, s := range summaries {
+		if s.Tenant != tenantName {
+			continue
+		}
+		for _, p := range s.Projects {
+			if p.Name == project {
+				incusDomain = strings.TrimSpace(p.Domain)
+			}
+		}
+		return s.DNSSuffix, incusDomain, nil
+	}
+	return "", "", fmt.Errorf("tenant %q not found", tenantName)
+}
+
+// claimDefaultProjectDomain claims the Default Project Domain of a Project
+// that holds no domain, when the install has them on. A Project whose Incus
+// key already names a domain is left alone. A failure is logged, never
+// returned: the backfill retries on its next pass.
+func (h handler) claimDefaultProjectDomain(ctx context.Context, tenantName, project, userKey string) (ProjectDomainClaim, bool) {
+	claimer, ok := h.defaultDomains()
+	if !ok {
+		return ProjectDomainClaim{}, false
+	}
+	suffix, incusDomain, err := h.tenantDNSSuffix(ctx, tenantName, project)
+	if err == nil && incusDomain != "" {
+		return ProjectDomainClaim{}, false
+	}
+	if err == nil {
+		var claim ProjectDomainClaim
+		if claim, err = claimer.claim(ctx, tenantName, project, suffix, userKey); err == nil {
+			h.kickZoneReconcile()
+			return claim, true
+		}
+	}
+	svclog.Logf(ctx, "default project domain for %s/%s not claimed: %v", tenantName, project, err)
+	return ProjectDomainClaim{}, false
+}

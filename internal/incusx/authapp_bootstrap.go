@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,6 +74,9 @@ type BootstrapAuthAppRequest struct {
 	// Certificates (ADR-0027; Let's Encrypt production or staging), stored on
 	// the appliance beside ACMEEmail, which doubles as the account contact.
 	ACMEDirectory string
+	// DefaultProjectDomains passes --default-project-domains to auth-app
+	// serve (ADR-0036 decision 3).
+	DefaultProjectDomains bool
 
 	// Public Route ingress (Spec #111 coexistence): when "acme", the appliance
 	// also binds host :80/:443 for native-ACME Public Route sites, independent of
@@ -458,6 +462,7 @@ func authAppEnv(req BootstrapAuthAppRequest) string {
 		// Machine Certificates (ADR-0027): the ACME directory the Auth App
 		// orders from. Empty = Let's Encrypt production (auth-app serve default).
 		"SANDCASTLE_AUTH_ACME_DIRECTORY=" + q(strings.TrimSpace(req.ACMEDirectory)),
+		"SANDCASTLE_AUTH_DEFAULT_PROJECT_DOMAINS=" + q(strconv.FormatBool(req.DefaultProjectDomains)),
 		"SANDCASTLE_ROUTE_INGRESS=" + q(strings.TrimSpace(req.RouteIngress)),
 		"SANDCASTLE_ROUTE_BASE_DOMAIN=" + q(strings.TrimSpace(req.RouteBaseDomain)),
 		"SANDCASTLE_ROUTE_CNAME_TARGET=" + q(strings.TrimSpace(req.RouteCNAMETarget)),
@@ -506,6 +511,7 @@ func authAppUnit() string {
 		" --default-unix-user ${SANDCASTLE_AUTH_DEFAULT_UNIX_USER}" +
 		" --tailscale-auth-key ${SANDCASTLE_AUTH_TAILSCALE_AUTHKEY}" +
 		" --acme-directory ${SANDCASTLE_AUTH_ACME_DIRECTORY}" +
+		" --default-project-domains=${SANDCASTLE_AUTH_DEFAULT_PROJECT_DOMAINS}" +
 		" --oidc-issuer ${SANDCASTLE_AUTH_OIDC_ISSUER}" +
 		" --oidc-client-id ${SANDCASTLE_AUTH_OIDC_CLIENT_ID}" +
 		" --oidc-client-secret ${SANDCASTLE_AUTH_OIDC_CLIENT_SECRET}" +

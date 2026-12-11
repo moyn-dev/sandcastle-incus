@@ -9675,3 +9675,67 @@ ADR-0035 has the decisions of record. These are the ones that were not in the br
 **No project filter on `keys-migrate`.** It follows `keys-sync`, whose publication always covers every app project of a tenant. So the write mode could not be run on the tenant at hand, which holds real projects. The live run was `keys-migrate --check` with the real binary plus the gated `TestLiveMachineKeys`, which drives `migrateProjectMachineKeys` for one project.
 
 **Verified live, and not.** On 2026-12-11 on install `miraculix` (Incus 7.7), in one throwaway project with six Machines (container and VM on `images:ubuntu/26.04/cloud`, container on `images:debian/13/cloud`, three created before the change and three with this release's user-data): the Match scope on both images, `sc fix --only authorized-keys` from `not-installed` to `effective` with `~/.ssh/authorized_keys` byte-identical, a login with a key that is only on the volume on all six, `effective` after first boot on the three new ones, four VM restarts without a refused login, the masked device (sshd active after 38.7 s, the journal line, a baked key logs in, `mount-missing`), `file-missing`, `file-refused` for mode 0666, `sc-adm tenant keys-migrate thies --check` with the real binary, and both `sc connect` hints. Not verified live: `keys-migrate` in write mode, because it covers a whole tenant and the only tenant at hand holds real projects (the gated `TestLiveMachineKeys` drove the same per-project code); `sc create` from a profile that carries the setup, because the installed Auth App predates the change and renders the profile (the new Machines were launched with `incus launch` and the document this release renders for that project, which differs from the installed profile by the added entries only); a Dev Image Machine; a host without idmapped mounts (`file-refused` for owner `65534` ran against a stub only); an image whose unit is `sshd.service` (stub only). The three control restarts without the wait refused no login on this VM either, so the live run shows the wait holding sshd until the mount (active at 8.0 s instead of 7.7 s) and not the refusal it prevents; that was measured in the prototype's second round.
+
+## 2026-12-11: Default Project Domains and the dropped `*.<machine>` (ADR-0036 decisions 3 to 5)
+
+**Off by default, one install flag.** `auth-app serve --default-project-domains`
+(and the same flag on `sc-adm install` and `sc-adm auth-app deploy`, written to
+the appliance env as `true` or `false`). The unit always passes
+`--default-project-domains=${SANDCASTLE_AUTH_DEFAULT_PROJECT_DOMAINS}`, so the
+env file must define it; the env and the unit are written together by every
+bootstrap, and a binary-only update keeps the old unit, which lacks the flag
+and so stays off. A redeploy without the flag turns the setting off, as with
+every other appliance flag.
+
+**It needs a Public DNS Zone that covers the Auth Hostname.** The default name
+`<project>.<Tenant DNS Suffix>.<Auth Hostname>` is claimed through
+`ClaimProjectDomain` like an explicit one, so zone coverage, the install
+reservation and the conflict scan apply unchanged. Without a covering zone,
+creation and first login log and go on without a domain, and the backfill logs
+one warning and claims nothing until a zone is registered
+(`sc-adm public-dns-zone add`).
+
+**The Let's Encrypt budget.** Each default domain orders one Project
+Certificate. Every install under one registered domain shares 50 new
+certificates per week. The backfill therefore claims at most 5 Projects per
+pass (every 5 minutes, in the slow claim loop). This bounds bursts, not the
+week: a large install still spends one certificate per Project. Considered: a
+weekly budget counter. Rejected for now, because the flag is opt-in and the
+operator chooses when to turn it on.
+
+**`is_default` on the claim, and who may replace whom.** A new column
+`project_domain_claims.is_default` (default 0, added with `ensureColumn`).
+A default claim never replaces an explicit one (`ErrProjectHasExplicitDomain`),
+so a backfill racing `set-domain` cannot undo it. An explicit `set-domain`
+replaces a default like any other claim. With defaults on, `unset-domain`
+releases the explicit claim and claims the default in the same request, so the
+Incus key goes from the explicit domain straight to the default; when the
+default cannot be claimed it falls back to clearing the key. Unsetting the
+default itself is refused with 400. With defaults off, a leftover default claim
+can be unset like any other.
+
+**Projects with a domain key but no claim are left alone.** The backfill and
+the claim at creation skip a Project whose Incus project already carries
+`user.sandcastle.v2.domain`: the claim GC reports that case and the tenant
+repairs it, and overwriting it would silently move the Project's names.
+
+**The suffix comes from Incus.** The handler reads the Tenant DNS Suffix from
+the tenant listing (`tenant.ListForPrefix`), the same source the Machine's
+private name uses, not from `dns_suffix_claims`, which an admin-created tenant
+may lack.
+
+**`sc project list -l` asks the Auth App.** The list reads Incus, which does
+not know the marker. With `-l` and a login, it asks
+`GET /api/projects/<name>/domain` for each project that has a domain and marks
+the default ones `(default)`. Considered: a second Incus key. Rejected, because
+the claim row already is the record.
+
+**Dropping `*.<machine>` also deletes the old records.** The zone reconciler's
+keep set now holds the exact record names a target owns. Before, it held the
+base name, so `*.<machine>.<domain>` of a derived name was kept as long as the
+Machine existed. Now that record is deleted on the next pass. caddy-setup
+stops serving `*.name` for every name one label below the Project Domain
+(derived or alias), whichever certificate it uses; names outside the Project
+Domain and the private FQDN keep `*.name`. A Machine on an older payload, or
+without `/etc/sandcastle/project-domain`, keeps serving the wildcard site until
+its caddy-setup refreshes; serving a name nothing resolves is harmless.

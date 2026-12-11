@@ -505,6 +505,11 @@ func (h handler) provisionPersonalTenant(ctx context.Context, login DeviceLogin,
 		login.Message = message
 		return login, err
 	}
+	if result.Tenant != "" && result.CurrentProject != "" {
+		if _, found, err := GetProjectDomainClaim(ctx, h.db, result.Tenant, result.CurrentProject); err == nil && !found {
+			h.claimDefaultProjectDomain(ctx, result.Tenant, result.CurrentProject, user.UserKey)
+		}
+	}
 	message := result.normalizedMessage()
 	_, err = h.db.ExecContext(ctx, "UPDATE device_logins SET message = ?, provisioned_at = ? WHERE device_code = ?", message, timeNow().UTC().Format(time.RFC3339), login.DeviceCode)
 	if err != nil {

@@ -234,6 +234,9 @@ type stubAuthProjects struct {
 	zone            string
 	released        string
 	alreadyClaimed  bool
+	// defaultDomain marks the domain GetProjectDomain and UnsetProjectDomain
+	// report as the Default Project Domain (ADR-0036).
+	defaultDomain bool
 }
 
 func (s *stubAuthProjects) CreateProject(_ context.Context, request authapp.ProjectCreateRequest) (projectbroker.ProjectResult, error) {
@@ -255,7 +258,7 @@ func (s *stubAuthProjects) GetProjectDomain(_ context.Context, project string) (
 	if s.fail != nil {
 		return authapp.ProjectDomainResult{}, s.fail
 	}
-	return authapp.ProjectDomainResult{Tenant: "demo", Project: project, Domain: s.domain, Zone: s.zone}, nil
+	return authapp.ProjectDomainResult{Tenant: "demo", Project: project, Domain: s.domain, Zone: s.zone, Default: s.defaultDomain}, nil
 }
 
 func (s *stubAuthProjects) SetProjectDomain(_ context.Context, project, domain string, dryRun bool) (authapp.ProjectDomainResult, error) {
@@ -271,7 +274,11 @@ func (s *stubAuthProjects) UnsetProjectDomain(_ context.Context, project string,
 	if s.fail != nil {
 		return authapp.ProjectDomainResult{}, s.fail
 	}
-	return authapp.ProjectDomainResult{Tenant: "demo", Project: project, Released: s.released, DryRun: dryRun}, nil
+	result := authapp.ProjectDomainResult{Tenant: "demo", Project: project, Released: s.released, DryRun: dryRun}
+	if s.defaultDomain {
+		result.Domain, result.Default = s.domain, true
+	}
+	return result, nil
 }
 
 func (s *stubAuthProjects) SetProjectImage(_ context.Context, project, image string) (authapp.ProjectImageResult, error) {

@@ -74,6 +74,8 @@ type ProjectDomainResult struct {
 	// Domain is the claimed Project Domain ("" after unset-domain).
 	Domain string `json:"domain,omitempty"`
 	Zone   string `json:"zone,omitempty"`
+	// Default marks Domain as the Project's Default Project Domain (ADR-0036).
+	Default bool `json:"default,omitempty"`
 	// Released is the domain an unset/delete released.
 	Released string `json:"released,omitempty"`
 	// AlreadyClaimed marks the same-project identical re-claim no-op.
@@ -266,7 +268,7 @@ func (h handler) projectDomainGet(w http.ResponseWriter, r *http.Request, user U
 	}
 	result := ProjectDomainResult{Tenant: tenantName, Project: project}
 	if found {
-		result.Domain, result.Zone = claim.Domain, claim.Zone
+		result.Domain, result.Zone, result.Default = claim.Domain, claim.Zone, claim.Default
 		h.projectCertificateStatus(r.Context(), &result)
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -369,14 +371,24 @@ func (h handler) projectDomainUnset(w http.ResponseWriter, r *http.Request, user
 		return
 	}
 	result := ProjectDomainResult{Tenant: tenantName, Project: project, DryRun: dryRun}
+	defaults, defaultsOn := h.defaultDomains()
+	current, found, err := GetProjectDomainClaim(r.Context(), h.db, tenantName, project)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if defaultsOn && found && current.Default {
+		writeAPIError(w, http.StatusBadRequest, fmt.Errorf("project %s uses its default project domain %s; unset-domain only releases a domain set with set-domain", project, current.Domain))
+		return
+	}
 	if dryRun {
-		claim, found, err := GetProjectDomainClaim(r.Context(), h.db, tenantName, project)
-		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, err)
-			return
-		}
 		if found {
-			result.Released = claim.Domain
+			result.Released = current.Domain
+		}
+		if defaultsOn {
+			if suffix, _, err := h.tenantDNSSuffix(r.Context(), tenantName, project); err == nil {
+				result.Domain, result.Default = DefaultProjectDomain(project, suffix, h.authHostname)
+			}
 		}
 		writeJSON(w, http.StatusOK, result)
 		return
@@ -391,6 +403,23 @@ func (h handler) projectDomainUnset(w http.ResponseWriter, r *http.Request, user
 		if err := onProjectDomainReleased(r.Context(), h.db, claim); err != nil {
 			svclog.Logf(r.Context(), "project domain %s released with cleanup errors: %v", claim.Domain, err)
 		}
+	}
+	if defaultsOn {
+		// ADR-0036 decision 4: the Project returns to its Default Project
+		// Domain. Its claim also rewrites the Incus key; when it cannot be
+		// claimed the Project is left without a domain, as with defaults off,
+		// and the backfill retries.
+		suffix, _, err := h.tenantDNSSuffix(r.Context(), tenantName, project)
+		if err == nil {
+			var def ProjectDomainClaim
+			if def, err = defaults.claim(r.Context(), tenantName, project, suffix, user.UserKey); err == nil {
+				result.Domain, result.Zone, result.Default = def.Domain, def.Zone, true
+				h.kickZoneReconcile()
+				writeJSON(w, http.StatusOK, result)
+				return
+			}
+		}
+		svclog.Logf(r.Context(), "default project domain for %s/%s not claimed after unset-domain: %v", tenantName, project, err)
 	}
 	// Unset the Incus key even without a row: this is how an "Incus key
 	// without row" project (logged by the GC) is repaired by its tenant.

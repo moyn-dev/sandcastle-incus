@@ -35,6 +35,8 @@ type ProjectDomainClaim struct {
 	Zone      string `json:"zone"`
 	UserKey   string `json:"userKey,omitempty"`
 	CreatedAt string `json:"createdAt,omitempty"`
+	// Default marks a Default Project Domain (ADR-0036 decision 3).
+	Default bool `json:"default,omitempty"`
 }
 
 // Ref converts a claim to the registry's lighter reference type.
@@ -158,7 +160,15 @@ type ClaimProjectDomainRequest struct {
 	AdminView bool
 	// DryRun runs validation and the conflict scan, then rolls back.
 	DryRun bool
+	// Default claims a Default Project Domain: it never replaces an explicit
+	// claim (ErrProjectHasExplicitDomain), so a backfill racing a set-domain
+	// cannot undo it.
+	Default bool
 }
+
+// ErrProjectHasExplicitDomain refuses a Default Project Domain claim for a
+// project that already holds an explicit one.
+var ErrProjectHasExplicitDomain = errors.New("project already holds an explicit project domain")
 
 // ClaimProjectDomain reserves req.Domain for req.Tenant/req.Project.
 //
@@ -195,6 +205,7 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		Zone:      zone,
 		UserKey:   strings.TrimSpace(req.UserKey),
 		CreatedAt: timeNow().UTC().Format(time.RFC3339),
+		Default:   req.Default,
 	}
 	// The scan + insert run under SQLite's write lock (withReservationLock,
 	// shared with Machine Public Hostname claims) so two concurrent claimers
@@ -215,6 +226,9 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 			claim = *previous
 			return &ProjectDomainAlreadyClaimedError{Domain: norm}
 		}
+		if req.Default && previous != nil && !previous.Default {
+			return ErrProjectHasExplicitDomain
+		}
 		if err := scanProjectDomainConflicts(norm, tenantName, project, reg); err != nil {
 			return err
 		}
@@ -227,9 +241,9 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 			}
 		}
 		if _, err := conn.ExecContext(ctx, `
-INSERT INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
-`, claim.Domain, claim.Tenant, claim.Project, claim.Zone, claim.UserKey, claim.CreatedAt); err != nil {
+INSERT INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at, is_default)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+`, claim.Domain, claim.Tenant, claim.Project, claim.Zone, claim.UserKey, claim.CreatedAt, claim.Default); err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY KEY") {
 				// The scan ran under the write lock, so this can only be a claim
 				// that slipped in between two connections — report it flat.
@@ -332,7 +346,7 @@ type sqlQuerier interface {
 
 func listProjectDomainClaims(ctx context.Context, q sqlQuerier) ([]ProjectDomainClaim, error) {
 	rows, err := q.QueryContext(ctx, `
-SELECT domain, tenant, project, zone, user_key, created_at
+SELECT domain, tenant, project, zone, user_key, created_at, is_default
 FROM project_domain_claims ORDER BY domain`)
 	if err != nil {
 		return nil, fmt.Errorf("list project domain claims: %w", err)
@@ -341,7 +355,7 @@ FROM project_domain_claims ORDER BY domain`)
 	var claims []ProjectDomainClaim
 	for rows.Next() {
 		var c ProjectDomainClaim
-		if err := rows.Scan(&c.Domain, &c.Tenant, &c.Project, &c.Zone, &c.UserKey, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.Domain, &c.Tenant, &c.Project, &c.Zone, &c.UserKey, &c.CreatedAt, &c.Default); err != nil {
 			return nil, fmt.Errorf("scan project domain claim: %w", err)
 		}
 		claims = append(claims, c)
@@ -395,9 +409,9 @@ func ListProjectDomainClaims(ctx context.Context, db *sql.DB) ([]ProjectDomainCl
 func GetProjectDomainClaim(ctx context.Context, db *sql.DB, tenantName, project string) (ProjectDomainClaim, bool, error) {
 	var c ProjectDomainClaim
 	err := db.QueryRowContext(ctx, `
-SELECT domain, tenant, project, zone, user_key, created_at
+SELECT domain, tenant, project, zone, user_key, created_at, is_default
 FROM project_domain_claims WHERE tenant = ? AND project = ?
-`, strings.TrimSpace(tenantName), strings.TrimSpace(project)).Scan(&c.Domain, &c.Tenant, &c.Project, &c.Zone, &c.UserKey, &c.CreatedAt)
+`, strings.TrimSpace(tenantName), strings.TrimSpace(project)).Scan(&c.Domain, &c.Tenant, &c.Project, &c.Zone, &c.UserKey, &c.CreatedAt, &c.Default)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ProjectDomainClaim{}, false, nil
 	}
@@ -425,9 +439,9 @@ func ReleaseProjectDomainClaim(ctx context.Context, db *sql.DB, tenantName, proj
 // in between is reported, not retried.
 func restoreProjectDomainClaim(ctx context.Context, db *sql.DB, claim ProjectDomainClaim) error {
 	_, err := db.ExecContext(ctx, `
-INSERT OR IGNORE INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
-`, claim.Domain, claim.Tenant, claim.Project, claim.Zone, claim.UserKey, claim.CreatedAt)
+INSERT OR IGNORE INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at, is_default)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+`, claim.Domain, claim.Tenant, claim.Project, claim.Zone, claim.UserKey, claim.CreatedAt, claim.Default)
 	if err != nil {
 		return fmt.Errorf("restore project domain claim: %w", err)
 	}

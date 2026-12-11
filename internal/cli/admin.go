@@ -1347,6 +1347,8 @@ func newAdminAuthAppCommand(config commandConfig) *cobra.Command {
 	return auth
 }
 
+const defaultProjectDomainsUsage = "give every Project without a Project Domain the Default Project Domain <project>.<tenant DNS suffix>.<auth hostname> (ADR-0036); needs a Public DNS Zone covering the Auth Hostname and spends one Let's Encrypt certificate per Project"
+
 func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 	var listen string
 	var databasePath string
@@ -1359,6 +1361,7 @@ func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 	var defaultUnixUser string
 	var tailscaleAuthKey string
 	var acmeDirectory string
+	var defaultProjectDomains bool
 	var oidcLogin oidcLoginFlags
 	command := &cobra.Command{
 		Use:   "serve",
@@ -1366,22 +1369,23 @@ func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			plan, err := authapp.PlanServe(authapp.ServeRequest{
-				Address:             listen,
-				DatabasePath:        databasePath,
-				AuthHostname:        authHostname,
-				GitHubClientID:      githubClientID,
-				GitHubClientSecret:  githubClientSecret,
-				BootstrapAdminUsers: strings.Split(adminGitHubUsers, ","),
-				DebugDeviceUser:     debugDeviceUser,
-				SimulateGitHubToken: simulateGitHubToken,
-				DefaultUnixUser:     defaultUnixUser,
-				TailscaleAuthKey:    tailscaleAuthKey,
-				ACMEDirectory:       acmeDirectory,
-				OIDCIssuer:          oidcLogin.issuer,
-				OIDCClientID:        oidcLogin.clientID,
-				OIDCClientSecret:    oidcLogin.clientSecret,
-				OIDCDisplayName:     oidcLogin.displayName,
-				BootstrapOIDCAdmins: oidcLogin.admins(),
+				Address:               listen,
+				DatabasePath:          databasePath,
+				AuthHostname:          authHostname,
+				GitHubClientID:        githubClientID,
+				GitHubClientSecret:    githubClientSecret,
+				BootstrapAdminUsers:   strings.Split(adminGitHubUsers, ","),
+				DebugDeviceUser:       debugDeviceUser,
+				SimulateGitHubToken:   simulateGitHubToken,
+				DefaultUnixUser:       defaultUnixUser,
+				TailscaleAuthKey:      tailscaleAuthKey,
+				ACMEDirectory:         acmeDirectory,
+				DefaultProjectDomains: defaultProjectDomains,
+				OIDCIssuer:            oidcLogin.issuer,
+				OIDCClientID:          oidcLogin.clientID,
+				OIDCClientSecret:      oidcLogin.clientSecret,
+				OIDCDisplayName:       oidcLogin.displayName,
+				BootstrapOIDCAdmins:   oidcLogin.admins(),
 			})
 			if err != nil {
 				return err
@@ -1403,6 +1407,7 @@ func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 	command.Flags().StringVar(&defaultUnixUser, "default-unix-user", "", "default Unix username for newly provisioned Personal Tenant machines")
 	command.Flags().StringVar(&tailscaleAuthKey, "tailscale-auth-key", "", "Tailscale auth key returned to approved CLI device logins for unattended tenant attachment")
 	command.Flags().StringVar(&acmeDirectory, "acme-directory", "", "ACME directory URL for Machine Certificates (Public DNS Zones); default Let's Encrypt production, "+authapp.LetsEncryptStagingDirectory+" for staging")
+	command.Flags().BoolVar(&defaultProjectDomains, "default-project-domains", false, defaultProjectDomainsUsage)
 	oidcLogin.register(command)
 	_ = command.MarkFlagRequired("database")
 	return command
