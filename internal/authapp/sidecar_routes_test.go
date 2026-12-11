@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/libdns/libdns"
+
 	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
@@ -573,5 +575,37 @@ func TestSidecarRouting_LastProjectLeavingClearsTheSidecar(t *testing.T) {
 	h.passes(3)
 	if h.fleet.sidecarPushCount() != pushes+1 {
 		t.Fatalf("a cleared sidecar was pushed again: %d pushes, want %d", h.fleet.sidecarPushCount(), pushes+1)
+	}
+}
+
+// A flip deletes the per-Machine records it replaces, of running and
+// stopped Machines alike, and a rollback deletes the wildcard, while
+// records beside the reconciler's own names survive both: the apex, a name
+// next to a wildcard row, and a record beside the Project Domain.
+func TestSidecarRouting_FlipAndRollbackDeleteOnlyTheirOwnRecords(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, zoneMachine("old", "", false))
+	h.fleet.mu.Unlock()
+	h.requestExplicit(h.claimHostname("*.wild.hase.de", "zp", "web"))
+	for name, ip := range map[string]string{"@": "192.0.2.1", "wild": "192.0.2.2", "baum": "192.0.2.3", "other": "192.0.2.4", "old.baum": "10.249.7.5"} {
+		h.dns.add("hase.de.", libdns.RR{Name: name, Type: "A", Data: ip})
+	}
+	const apexAndBase, other = "@=192.0.2.1,baum=192.0.2.3,", "other=192.0.2.4,"
+	h.passes(2)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,*.wild=10.249.7.9,"+apexAndBase+"old.baum=10.249.7.5,"+other+"shop=10.249.7.9,web.baum=10.249.7.9,wild=192.0.2.2"; got != want {
+		t.Fatalf("machine-routed records =\n%s, want\n%s", got, want)
+	}
+
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,*.wild=10.249.7.3,"+apexAndBase+other+"shop=10.249.7.3,wild=192.0.2.2"; got != want {
+		t.Fatalf("records after the flip =\n%s, want\n%s", got, want)
+	}
+
+	h.setRouting(RoutingMachine)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,*.wild=10.249.7.9,"+apexAndBase+other+"shop=10.249.7.9,web.baum=10.249.7.9,wild=192.0.2.2"; got != want {
+		t.Fatalf("records after the rollback =\n%s, want\n%s", got, want)
 	}
 }
