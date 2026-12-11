@@ -235,6 +235,8 @@ type stubAuthProjects struct {
 	released        string
 	alreadyClaimed  bool
 	routing         authapp.ProjectRouting
+	// routingFail fails SetProjectRouting alone.
+	routingFail error
 	// defaultDomain marks the domain GetProjectDomain and UnsetProjectDomain
 	// report as the Default Project Domain (ADR-0036).
 	defaultDomain bool
@@ -294,6 +296,9 @@ func (s *stubAuthProjects) SetProjectRouting(_ context.Context, project string, 
 	s.calls = append(s.calls, "set-routing "+project+" "+string(routing))
 	if s.fail != nil {
 		return authapp.ProjectRoutingResult{}, s.fail
+	}
+	if s.routingFail != nil {
+		return authapp.ProjectRoutingResult{}, s.routingFail
 	}
 	previous := s.routingOrDefault()
 	s.routing = routing

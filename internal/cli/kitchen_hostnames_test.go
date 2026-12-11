@@ -22,22 +22,49 @@ func TestKitchenDeployClaimsTheLaunchDomainOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(projects.calls, "|") != "set-domain boxes boxes.example.com false" {
+	if strings.Join(projects.calls, "|") != "set-domain boxes boxes.example.com false|get-routing boxes|set-routing boxes sidecar" {
 		t.Fatalf("Auth App calls = %v", projects.calls)
 	}
-	for _, want := range []string{"project domain boxes.example.com", "Box hostnames: https://<box>.boxes.example.com"} {
+	for _, want := range []string{"project domain boxes.example.com", "project routing sidecar", "Box hostnames: https://<box>.boxes.example.com", "https://<port>-<box>.boxes.example.com"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output lacks %q:\n%s", want, out)
 		}
 	}
 
 	projects.alreadyClaimed = true
+	projects.calls = nil
 	out, err = kitchenDeployOutput(t, config, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Join(projects.calls, "|") != "set-domain boxes boxes.example.com false|get-routing boxes" {
+		t.Fatalf("a second deploy must not set the routing again: calls = %v", projects.calls)
+	}
 	if !strings.Contains(out, "Nothing changed.") || !strings.Contains(out, "Box hostnames: https://<box>.boxes.example.com") {
 		t.Fatalf("a second deploy with the domain claimed:\n%s", out)
+	}
+}
+
+func TestKitchenDeployKeepsASidecarOnlyLaunchProject(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	projects := &stubAuthProjects{routing: authapp.RoutingSidecarOnly}
+	_, err := kitchenDeployOutput(t, commandConfig{kitchen: &fakeKitchenManager{}, authProjects: projects},
+		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish", "--launch-domain", "boxes.example.com")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projects.routing != authapp.RoutingSidecarOnly || strings.Contains(strings.Join(projects.calls, "|"), "set-routing") {
+		t.Fatalf("a sidecar-only Launch Project must not be moved back to sidecar: calls = %v", projects.calls)
+	}
+}
+
+func TestKitchenDeployReportsARoutingTheAuthAppRefuses(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	projects := &stubAuthProjects{routingFail: errString("tenant acme has legacy sidecar tailnet publications")}
+	_, err := kitchenDeployOutput(t, commandConfig{kitchen: &fakeKitchenManager{}, authProjects: projects},
+		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--no-publish", "--launch-domain", "boxes.example.com")...)
+	if err == nil || !strings.Contains(err.Error(), "sc project routing boxes sidecar") || !strings.Contains(err.Error(), "legacy sidecar tailnet publications") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -93,7 +120,7 @@ func TestListJSONNamesPublicHostnamesInThePathListing(t *testing.T) {
 			Project: "boxes",
 			Machines: []meta.Machine{
 				{Tenant: "acme", Project: "boxes", Name: "web", Type: "container", Running: true, PrivateIP: "10.0.0.5",
-					PublicHostnames: []string{"*.web.boxes.example.com", "web.boxes.example.com"}},
+					PublicHostnames: []string{"*.web.boxes.example.com", "web.boxes.example.com"}, DefaultPort: 3773},
 				{Tenant: "acme", Project: "boxes", Name: "db", Type: "container", PublicHostname: "db.boxes.example.com"},
 				{Tenant: "acme", Project: "boxes", Name: "plain", Type: "container"},
 			},
@@ -121,6 +148,9 @@ func TestListJSONNamesPublicHostnamesInThePathListing(t *testing.T) {
 	}
 	if names, _ := json.Marshal(got["db"]["publicHostnames"]); string(names) != `["db.boxes.example.com"]` {
 		t.Fatalf("a machine with only the single legacy key: publicHostnames = %s", names)
+	}
+	if got["web"]["defaultPort"] != float64(3773) || got["db"]["defaultPort"] != float64(3000) {
+		t.Fatalf("defaultPort: web %v (stamped 3773), db %v (unstamped, so 3000)", got["web"]["defaultPort"], got["db"]["defaultPort"])
 	}
 	if _, ok := got["plain"]["publicHostnames"]; ok {
 		t.Fatalf("a machine without a public name must carry no publicHostnames key: %v", got["plain"])
