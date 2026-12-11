@@ -220,6 +220,9 @@ func TestWildcardAndApexDNSLifecycle(t *testing.T) {
 
 func TestProjectCertificateStatusAndUnset(t *testing.T) {
 	h := newZoneHarness(t)
+	realNow := timeNow
+	timeNow = func() time.Time { return h.now }
+	t.Cleanup(func() { timeNow = realNow })
 	h.passes(1)
 	view := ProjectDomainResult{Tenant: "acme", Project: "zp", Domain: "baum.hase.de"}
 	(handler{db: h.db, acmeDirectory: LetsEncryptStagingDirectory}).projectCertificateStatus(h.ctx, &view)
