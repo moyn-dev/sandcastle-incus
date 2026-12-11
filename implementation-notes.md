@@ -9566,3 +9566,22 @@ their create path is separate.
 lookup in `authapp/resource_cache_api.go` probe `sc-platform`, `workspace`,
 `root` in order to find a pool. That is a preference order, not a list of
 volumes, so a new `/.sc` volume does not belong in it.
+
+## 2026-12-11: Login enrollment hands `incus remote add` one address
+
+`sc login` against gutemine spent 2m21s in "enroll Incus remote". The
+certificate add token advertises every address of the host daemon, 19 on
+de01, none reachable from a client. `incus remote add` dials each one before
+it asks for another address, and only then did `sc` answer with the tenant
+sidecar's tailnet address.
+
+When the login result names the sidecar's tailnet address, `sc` now rewrites
+the token's `addresses` to that one address before it calls `incus remote
+add`. The secret and the fingerprint are unchanged. A token that cannot be
+parsed is passed on as it is, and the answer on stdin stays as the fallback.
+
+Alternatives: have the Auth App rewrite the token (does not help a new CLI
+against an older Auth App), or pass the address and `--token` separately
+(the token path of `incus remote add` takes the address only from the
+token). Measured with a one-address token against the gutemine sidecar: the
+command returns in 0.15 s.

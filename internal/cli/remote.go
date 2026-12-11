@@ -425,7 +425,11 @@ func addIncusRemoteWithToken(ctx context.Context, ioConfig remoteAddIO, name str
 		_ = dropCmd.Run()
 		backupName = ""
 	}
-	addCmd := exec.CommandContext(ctx, "incus", "remote", "add", name, joinToken)
+	addToken := joinToken
+	if addr := strings.TrimSpace(incusAddress); addr != "" {
+		addToken = incusTokenAt(joinToken, net.JoinHostPort(addr, "8443"))
+	}
+	addCmd := exec.CommandContext(ctx, "incus", "remote", "add", name, addToken)
 	addCmd.Env = env
 	// The join token embeds the sidecar Incus's own https address, which is on the
 	// tenant's PRIVATE CIDR — a client that hasn't accepted the tenant subnet route
