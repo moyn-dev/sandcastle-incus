@@ -83,7 +83,12 @@ today a Machine can claim another Machine's address on the bridge.
 
 4. **A forwarder on each Machine passes traffic to its loopback.** The
    **forwarder** is a second site in the Machine's existing Caddy, on a
-   fixed plain-HTTP port on the Machine's bridge address. The sidecar
+   fixed plain-HTTP port on the Machine's bridge address.
+   *Amended during implementation:* the forwarder is its own systemd unit,
+   `sandcastle-forwarder.service`, running the platform Caddy with its own
+   config (`/etc/sandcastle/forwarder/Caddyfile`, `admin off`), independent
+   of caddy-setup and the Caddy Owned Marker. See `implementation-notes.md`
+   (2026-12-11). The sidecar
    proxy sends each request there with two headers, which it always
    overwrites: the target port and the intended Machine name. The
    forwarder:

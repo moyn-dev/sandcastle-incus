@@ -139,11 +139,16 @@ write_files:
     permissions: '0755'
     encoding: b64
     content: IyEvYmluL3NoCiMgU2FuZGNhc3RsZSAvLnNjIHNoaW0gKHN0YWJsZSkg4oCUIHRoZSBsb2dpYyBsaXZlcyBvbiB0aGUgLy5zYyB2b2x1bWUgKEFEUi0wMDIyKS4KIyBCb290LXRpbWUgY29uc3VtZXI6IHdhaXQgYnJpZWZseSBmb3IgdGhlIHZvbHVtZSBtb3VudCwgdGhlbiBmYWlsIHNhZmUuCmk9MAp3aGlsZSBbICEgLXIgLy5zYy9wbGF0Zm9ybS9zYmluL2NhZGR5LXNldHVwIF0gJiYgWyAiJGkiIC1sdCAzMCBdOyBkbyBpPSQoKGkrMSkpOyBzbGVlcCAxOyBkb25lClsgLXIgLy5zYy9wbGF0Zm9ybS9zYmluL2NhZGR5LXNldHVwIF0gJiYgLiAvLnNjL3BsYXRmb3JtL3NiaW4vY2FkZHktc2V0dXAKdHJ1ZQo=
+  - path: /usr/local/sbin/sandcastle-forwarder-setup
+    permissions: '0755'
+    encoding: b64
+    content: IyEvYmluL3NoCiMgU2FuZGNhc3RsZSAvLnNjIHNoaW0gKHN0YWJsZSkg4oCUIHRoZSBsb2dpYyBsaXZlcyBvbiB0aGUgLy5zYyB2b2x1bWUgKEFEUi0wMDIyKS4KIyBCb290LXRpbWUgY29uc3VtZXI6IHdhaXQgYnJpZWZseSBmb3IgdGhlIHZvbHVtZSBtb3VudCwgdGhlbiBmYWlsIHNhZmUuCmk9MAp3aGlsZSBbICEgLXIgLy5zYy9wbGF0Zm9ybS9zYmluL2ZvcndhcmRlci1zZXR1cCBdICYmIFsgIiRpIiAtbHQgMzAgXTsgZG8gaT0kKChpKzEpKTsgc2xlZXAgMTsgZG9uZQpbIC1yIC8uc2MvcGxhdGZvcm0vc2Jpbi9mb3J3YXJkZXItc2V0dXAgXSAmJiAuIC8uc2MvcGxhdGZvcm0vc2Jpbi9mb3J3YXJkZXItc2V0dXAKdHJ1ZQo=
 runcmd:
   - [sh, -c, "echo '0 65535' > /proc/sys/net/ipv4/ping_group_range || true"]
   - [/usr/local/sbin/sandcastle-generalize]
   - [systemctl, enable, --now, ssh]
   - [sh, -c, "systemctl daemon-reload; if sshd -t; then systemctl try-reload-or-restart ssh; else rm -f /etc/ssh/sshd_config.d/50-sandcastle-keys.conf; echo 'sandcastle: sshd refused the Tenant Authorized Keys drop-in, removed it' >&2; fi"]
   - [/usr/local/sbin/sandcastle-caddy-setup]
+  - [/usr/local/sbin/sandcastle-forwarder-setup]
   - [systemctl, enable, sc-scratch.service]
   - [/usr/local/sbin/sc-scratch-setup, --restart-private-tmp]

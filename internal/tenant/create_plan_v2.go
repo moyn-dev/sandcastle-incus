@@ -119,6 +119,7 @@ packages:
 	if jinja && signerURL != "" {
 		script := base64.StdEncoding.EncodeToString([]byte(SCCaddySetupShim))
 		generalize := base64.StdEncoding.EncodeToString([]byte(SCGeneralizeShim))
+		forwarder := base64.StdEncoding.EncodeToString([]byte(SCForwarderSetupShim))
 		body += "write_files:\n" + scShimWriteFiles + pingWriteFiles + scScratchWriteFiles + sshdKeysWriteFiles + fmt.Sprintf(`  - path: /etc/sandcastle/machine.env
     permissions: '0644'
     content: |
@@ -134,11 +135,16 @@ packages:
     permissions: '0755'
     encoding: b64
     content: %s
+  - path: `+ForwarderSetupCommand+`
+    permissions: '0755'
+    encoding: b64
+    content: %s
 runcmd:
 `+pingRuncmd+`  - [/usr/local/sbin/sandcastle-generalize]
   - [systemctl, enable, --now, ssh]
 `+sshdKeysRuncmd+`  - [/usr/local/sbin/sandcastle-caddy-setup]
-`+scScratchRuncmd, project, suffix, PublicHostnamesEnvLine(projectDomain), signerURL, user, generalize, script)
+  - [`+ForwarderSetupCommand+`]
+`+scScratchRuncmd, project, suffix, PublicHostnamesEnvLine(projectDomain), signerURL, user, generalize, script, forwarder)
 		return header + identity + body
 	}
 
@@ -230,6 +236,7 @@ func V2BareUserData(domain string, signerURL string) string {
 func V2BareUserDataWithPublicHostnames(domain string, signerURL string, publicHostnamesEnvLine string) string {
 	generalize := base64.StdEncoding.EncodeToString([]byte(SCGeneralizeShim))
 	caddy := base64.StdEncoding.EncodeToString([]byte(SCCaddySetupShim))
+	forwarder := base64.StdEncoding.EncodeToString([]byte(SCForwarderSetupShim))
 	if strings.TrimSpace(publicHostnamesEnvLine) == "" {
 		publicHostnamesEnvLine = PublicHostnamesEnvLine("")
 	}
@@ -258,13 +265,18 @@ write_files:
     permissions: '0755'
     encoding: b64
     content: %s
+  - path: `+ForwarderSetupCommand+`
+    permissions: '0755'
+    encoding: b64
+    content: %s
 %sruncmd:
   - [/usr/local/sbin/sandcastle-generalize]
   # Belt and braces: nothing here installs sshd, but an image that ships one
   # enabled would quietly make "no ssh" untrue.
   - [sh, -c, "systemctl disable --now ssh 2>/dev/null || true"]
   - [/usr/local/sbin/sandcastle-caddy-setup]
-%s`, domain, domain, publicHostnamesEnvLine, signerURL, BareMachineHome, generalize, caddy, scScratchWriteFiles, scScratchRuncmd)
+  - [`+ForwarderSetupCommand+`]
+%s`, domain, domain, publicHostnamesEnvLine, signerURL, BareMachineHome, generalize, caddy, forwarder, scScratchWriteFiles, scScratchRuncmd)
 }
 
 // V2DevUserData renders the cloud-init user-data of a Dev Image machine: one
@@ -408,10 +420,12 @@ const installAgenticScript = `#!/bin/sh
 #   herdr, claude (Claude Code), codex (OpenAI Codex) -> managed by mise
 #   ~/.config/herdr/config.toml -> seeded from the Sandcastle default if absent
 #   herdr claude/codex integrations -> agent state shown in herdr
+#   the publish-port skill -> ~/.claude/skills/publish-port (with claude)
 # Re-run any time to upgrade. Sourced PATH comes from /.sc/platform/shell/rc.sh.
 set -eu
 TOOLS="${SC_AGENTIC_TOOLS:-herdr claude codex}"
 SC_HERDR_CONFIG="${SC_HERDR_CONFIG:-` + SCPlatformPath + "/" + SCPayloadHerdrConfigPath + `}"
+SC_PUBLISH_PORT_SKILL="${SC_PUBLISH_PORT_SKILL:-` + SCPlatformPath + "/" + SCPayloadPublishPortSkillDir + `}"
 if [ "$(id -u)" = "0" ]; then
   echo "install-agentic.sh: run as your login user, not root (tools install per user)" >&2
   exit 2
@@ -445,6 +459,15 @@ case " $TOOLS " in *" herdr "*)
       ;;
     esac
   done
+  ;;
+esac
+case " $TOOLS " in *" claude "*)
+  # The platform's skill, replaced on every run like the tools.
+  if [ -r "$SC_PUBLISH_PORT_SKILL/SKILL.md" ]; then
+    mkdir -p "$HOME/.claude/skills/publish-port"
+    cp "$SC_PUBLISH_PORT_SKILL/SKILL.md" "$HOME/.claude/skills/publish-port/SKILL.md"
+    echo "== skill publish-port -> $HOME/.claude/skills/publish-port"
+  fi
   ;;
 esac
 echo
@@ -1051,6 +1074,11 @@ elif systemctl is-active --quiet caddy; then
   else
     systemctl reload caddy || systemctl restart caddy
   fi
+fi
+# A Machine created before the forwarder gets it here (ADR-0037). First boot
+# runs forwarder-setup from its own runcmd entry.
+if [ "$REFRESH" = 1 ] && [ -r /.sc/platform/sbin/forwarder-setup ]; then
+  sh /.sc/platform/sbin/forwarder-setup || echo "caddy-setup: forwarder-setup failed" >&2
 fi
 `
 
