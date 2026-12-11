@@ -9745,3 +9745,22 @@ Project without a claim reports `machine` with no domain. The
 flip does no work. `sc project routing <arg>` with one argument reads it as a
 mode when it names one, else as a project; a project named like a mode is
 read with `sc project routing` from inside it.
+## 2026-12-11: the tenant sidecar's HTTPS proxy (`sandcastle-admin sidecar route`, ADR-0037 decisions 1 and 3)
+
+**The Route Table is read every poll and compared by content.** The proxy reads `table.json` every two seconds and parses it only when the bytes differ from the last read. Considered: compare modification times, as the certificates do. The table is a small file, and two writes inside one timestamp with the same size would be missed. Certificates are compared by modification time and size of `cert.pem` and `key.pem`, because parsing every key every two seconds is wasted work.
+
+**A certificate directory that fails to load keeps its previous certificate.** A renewal is two files, and the poll can land between them. The proxy logs the failure once, keeps serving the certificate it has for that directory, and reads the directory again when either file changes. When two directories cover the same name, the certificate that expires later wins.
+
+**The served version is written only for a table with a Version.** `Parse` does not check that `Version` matches the routes. The proxy writes what the file says, so the Auth App's read-back compares like with like. A table that does not parse leaves `served-version` at the table still served.
+
+**A port name on a derived name wins over a wildcard, and an exact name wins over both.** `8123-app.box.x` under an explicit `*.box.x` follows the wildcard, because `app.box.x` is not a derived name. A port name whose number is 0 or above 65535 is refused and does not fall through to a wildcard. A port name may name any port from 1 to 65535. The URL port range and the sidecar's own ports limit URL ports only, because only those arrive through the nft redirect.
+
+**A Host header with port 443 names no URL port.** A URL port outside 1024 to 32767, including 80, gets a 404. An IP literal as Host gets a 404.
+
+**HTTP/2 is on for clients.** `net/http` offers it on the TLS listener by default. The hop to the forwarder is HTTP/1.1. Websockets work because browsers open them over HTTP/1.1 unless the server announces extended CONNECT, which this server does not.
+
+**No read or write timeout on the TLS listener.** Only reading the request headers (10 s) and idle keep-alive connections (2 min) are bounded, so websockets and event streams stay open. Dialing the forwarder is bounded at 5 s and a failed dial is a 502.
+
+**The nft rule is rendered from the contract's constants.** `sidecarroute.NftRuleset` writes `tcp dport 1024-32767 tcp dport != { 53, 9443 }`. Port 53 is outside the range today. It stays in the rule so that a change of the range cannot capture the sidecar's DNS. A test loads the ruleset twice with `nft` in a private network namespace (`unshare -rn`) and skips where that cannot run.
+
+**The unit sets `LimitNOFILE=65536` and `RestartSec=2`.** The brief asked for `ExecStart` and `Restart=always`. The proxy holds two sockets per open connection for the whole tenant, and the default soft limit is 1024.
