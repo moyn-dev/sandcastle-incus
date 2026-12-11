@@ -1017,3 +1017,57 @@ async fn the_launcher_opens_their_archive_whose_repository_is_no_name_any_more(
 
     Ok(())
 }
+
+/// The archive of a Box may hold what the Box's token fetched from sibling repositories, and
+/// it outlives the Box's record. So the delete itself must copy who the Box was for.
+#[laravel::test(app = simulated_app)]
+async fn deleting_a_box_that_is_its_launchers_alone_leaves_an_archive_that_is_too(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let project = Project::with("stopped");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, carol, _) = people(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("bob's Box");
+    let asked = app::actions::launch::Siblings::of(&["studio"]).unwrap();
+    app::actions::box_github::note_asked(&record, &asked).await?;
+
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    let archive = Archive::query().first().await?.expect("an archive");
+    assert!(archive.deleted_at.is_some(), "{}", stored_log().await?);
+    assert!(archive.launcher_alone);
+    assert!(!archive.audience().admits_others());
+    app.get(format!("/archives/{}", archive.id))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok();
+    app.get(format!("/archives/{}", archive.id))
+        .with_cookies_from(&carol)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+/// The other half: the archive of a Box that never asked stays for the repository's readers.
+#[laravel::test(app = simulated_app)]
+async fn deleting_a_shared_box_leaves_an_archive_for_the_repositorys_readers(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let project = Project::with("stopped");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, carol, _) = people(&app).await?;
+
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    let archive = Archive::query().first().await?.expect("an archive");
+    assert!(!archive.launcher_alone);
+    app.get(format!("/archives/{}", archive.id))
+        .with_cookies_from(&carol)
+        .await
+        .assert_ok();
+
+    Ok(())
+}

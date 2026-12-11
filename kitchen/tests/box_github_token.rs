@@ -1542,3 +1542,26 @@ async fn a_renewal_asks_once_for_a_sibling_that_two_names_lead_to(app: Applicati
 
     Ok(())
 }
+
+/// GitHub's names ignore case, so `Kitchen` on the record of a Box of `moyn-dev/kitchen` is the
+/// Box's own repository. It is decided by id, and the mint names the repository once.
+#[laravel::test(app = app_kitchen)]
+async fn a_renewal_asks_once_for_the_boxs_own_repository_named_as_a_sibling_in_another_case(
+    app: Application,
+) -> laravel::Result<()> {
+    a_box_that_asked_for(&["Kitchen", "studio"]).await?;
+    let http = github_with_siblings(vec![(
+        "api.github.com/repos/moyn-dev/Kitchen",
+        a_repository(REPOSITORY_ID, "moyn-dev/kitchen", "read").into(),
+    )]);
+
+    let answer = renew(&app).await;
+
+    answer.assert_ok();
+    assert_eq!(renewed(&answer), (SET_TOKEN.to_owned(), GITHUBS_END));
+    assert_eq!(mints_sent(&http).last(), Some(&json!([REPOSITORY_ID, STUDIO_ID])));
+    // Nobody is asked what the launcher may do on the Box's own repository as a sibling.
+    http.assert_not_sent(|request| request.url().contains("/repos/moyn-dev/Kitchen/collaborators/"));
+
+    Ok(())
+}

@@ -2412,3 +2412,90 @@ async fn two_names_for_one_sibling_put_it_into_the_token_once(app: Application) 
 
     Ok(())
 }
+
+/// The launcher's access is asked about by name and the token is minted by id. A sibling that
+/// is renamed in between, with another repository taking its name, would pass for the one that
+/// was asked about: GitHub's answer to the mint names the id under another name, and that
+/// token reaches no Box.
+#[laravel::test(app = live_app)]
+async fn a_sibling_renamed_between_the_check_and_the_mint_stops_the_launch(app: Application) -> laravel::Result<()> {
+    let _http = github_asked_for(r#""studio""#, a_writer())
+        .with(
+            "api.github.com/repos/moyn-dev/studio",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with(MINT_PATH, |request: &client::Request| {
+            let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            if body["repository_ids"] != json!([REPOSITORY_ID, STUDIO_ID]) {
+                return mints_among(KNOWN)(request);
+            }
+            client::response().status(201).json(json!({
+                "token": SET_TOKEN,
+                "expires_at": "2099-01-01T00:00:00Z",
+                "permissions": body["permissions"],
+                "repository_selection": "selected",
+                "repositories": [
+                    { "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen" },
+                    { "id": STUDIO_ID, "full_name": "moyn-dev/secret-plans" },
+                ],
+            }))
+        });
+    let processes = sc(&Machines::default(), box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    let attempt = app
+        .job(LaunchBox {
+            job: job.clone(),
+            token: github_token()?,
+        })
+        .await;
+
+    attempt.assert_failed();
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Running);
+    assert_eq!(handed(&processes, "GH_TOKEN"), None);
+    assert_no_machine_was_touched(&processes);
+    let log = stored_log().await?;
+    assert!(
+        log.contains("GitHub minted a token for the id 5001 that is not moyn-dev/studio"),
+        "{log}"
+    );
+    assert!(!log.contains("secret-plans"), "{log}");
+
+    Ok(())
+}
+
+/// GitHub's names ignore case, so `Kitchen` in the file of `moyn-dev/kitchen` is the Box's own
+/// repository. It is decided by id: the mint names the repository once, and the log says
+/// nothing of it.
+#[laravel::test(app = live_app)]
+async fn the_boxs_own_repository_named_as_a_sibling_in_another_case_is_in_the_token_once(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_asked_for(r#""Kitchen""#, a_writer())
+        .with("api.github.com/repos/moyn-dev/Kitchen", a_writer())
+        .with(MINT_PATH, mints_among(KNOWN));
+    let processes = sc(&Machines::default(), box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert_eq!(
+        mints_sent(&http),
+        [json!([REPOSITORY_ID]), json!([REPOSITORY_ID])],
+        "each for the one repository"
+    );
+    assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(BOX_TOKEN));
+    let log = stored_log().await?;
+    assert!(
+        !log.contains("it also reaches") && !log.contains("it does not reach"),
+        "{log}"
+    );
+
+    Ok(())
+}
