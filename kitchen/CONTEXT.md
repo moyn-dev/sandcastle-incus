@@ -136,10 +136,13 @@ _Avoid_: the launcher's token, the Box's GitHub grant.
 
 A repository of the same organization that a Box's repository names in the
 `[github]` table of its `kitchen-setup.toml`, so that its Boxes can clone it.
-The Box token reaches a sibling only where the launcher has at least the access
-the token has, asked of GitHub at the Launch and at every renewal. The Kitchen
+A name counts only when the launched branch's file and the default branch's
+file both list it. The Box token reaches a sibling only where the launcher has
+at least the access the token has, asked of GitHub at the Launch and at every
+renewal. The Kitchen
 keeps the names that were asked for and never an answer about them. A Box that
-ever asked for one is its launcher's alone.
+ever asked for one is its launcher's alone, and only a new Box can begin to ask:
+who a Box is for is fixed when the Box is made.
 _Avoid_: extra repository, dependency, linked repository.
 
 ## Kitchen's GitHub App

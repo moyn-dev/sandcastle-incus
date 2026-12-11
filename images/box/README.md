@@ -237,14 +237,17 @@ A repository names sibling repositories in `kitchen-setup.toml`:
 repositories = ["7os-core", "7os-docs"]
 ```
 
-Each is a repository of the same organization, named without the owner; at most 16, none twice. The Kitchen then
+Each is a repository of the same organization, named without the owner; at most 16, none twice. A name counts
+only when the default branch's `kitchen-setup.toml` lists it too: the branch a Box is launched from does not
+decide alone what the token reaches. The Kitchen then
 mints the one token for the Box's repository and for each sibling where the launcher has at least the token's
 access, and decides that again at every renewal. The Box does nothing for it: `gh` and `git` use the same token
 for every repository on the GitHub host. `kitchen.py` checks the table with the Kitchen's words and
 `kitchen.py plan` prints the names (`github     the box's token also reaches, where its launcher may: ...`). It
 cannot tell which of them the token reaches; the launch log does. A sibling the token does not reach answers
 `git clone` with GitHub's "Repository not found". A Box that asked for siblings is open to its launcher only in
-the Kitchen (`docs/usage.html`, "Sibling repositories").
+the Kitchen, and that is fixed when the Box is made: a Box that was made without siblings gets no token for
+them, and its next Launch says to delete it and launch again (`docs/usage.html`, "Sibling repositories").
 
 `git` and `gh` on the Box ask `bin/gh`, which asks `github-token.sh get`. With a renewal secret, `get` renews 10
 minutes before `GH_TOKEN_EXPIRES_AT`: it POSTs `secret=<secret>` (form-encoded) to `GH_RENEWAL_URL`. The Kitchen
