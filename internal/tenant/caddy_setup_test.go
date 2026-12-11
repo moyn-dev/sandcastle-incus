@@ -112,9 +112,10 @@ var bashisms = []string{"<(", ">(", "[[", "pipefail", "declare ", "local -a", "l
 var bashismWordStart = regexp.MustCompile(`(^|[\s=(])\$'`)
 
 // bashismAllowed lists the `${` forms that are POSIX (the only ${…}
-// expansions the scripts use); everything else under `${` is suspect
-// (`${x//…}`, `${x^^}`, `${arr[@]}`, `${x:1:2}`).
-var bashismAllowed = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*|#[^}]*)?\}|\$\{[0-9]+(:-[^}]*|#[^}]*)?\}`)
+// expansions the scripts use: default, prefix and suffix removal, length);
+// everything else under `${` is suspect (`${x//…}`, `${x^^}`, `${arr[@]}`,
+// `${x:1:2}`).
+var bashismAllowed = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*|#[^}]*|%[^}]*)?\}|\$\{[0-9]+(:-[^}]*|#[^}]*)?\}|\$\{#[A-Za-z_][A-Za-z0-9_]*\}`)
 
 func assertPOSIXSh(t *testing.T, name, script string) {
 	t.Helper()

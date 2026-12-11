@@ -377,7 +377,15 @@ func newSCPortRoot(t *testing.T, machine string) *scPortRoot {
 	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "bin", "uname"), []byte("#!/bin/sh\necho "+machine+".default.acme\n"), 0o755); err != nil {
+	// uname and tr log each call, so a test can count the lookups.
+	if err := os.WriteFile(filepath.Join(root, "bin", "uname"), []byte("#!/bin/sh\necho uname >> \"$SC_TEST_LOG\"\necho "+machine+".default.acme\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := exec.LookPath("tr")
+	if err != nil {
+		t.Skip("no tr")
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "tr"), []byte("#!/bin/sh\necho tr >> \"$SC_TEST_LOG\"\nexec "+tr+" \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(root, "etc/sandcastle/ports.d"), 0o755); err != nil {
@@ -393,7 +401,7 @@ func newSCPortRoot(t *testing.T, machine string) *scPortRoot {
 func (r *scPortRoot) run(args ...string) (stdout, stderr string, code int) {
 	r.t.Helper()
 	cmd := exec.Command(r.shell[0], append(append(append([]string{}, r.shell[1:]...), r.path), args...)...)
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"), "SC_TEST_LOG="+filepath.Join(r.root, "calls.log"))
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
@@ -447,6 +455,28 @@ func TestSCPortOpenListCloseURL(t *testing.T) {
 	}
 	if out, errOut, code := r.run("url", "9000"); code != 0 || errOut != "" || out != "https://9000-testbox.default.thies.example.dev\n" {
 		t.Fatalf("url of an open port: %d %q %q", code, out, errOut)
+	}
+}
+
+// A Kitchen Box opens about a thousand ports in one call. sc-port reads the
+// Machine name and the Project Domain once per call, not once per port, and
+// still prints every port's URL.
+func TestSCPortOpenLooksUpTheNamesOnce(t *testing.T) {
+	r := newSCPortRoot(t, "testbox")
+	r.domain("default.thies.example.dev\n")
+	var args, want []string
+	for p := 8000; p <= 9000; p++ {
+		port := strconv.Itoa(p)
+		args = append(args, port)
+		want = append(want, "open "+port+"  https://"+port+"-testbox.default.thies.example.dev")
+	}
+	out, errOut, code := r.run(append([]string{"open"}, args...)...)
+	if code != 0 || out != strings.Join(want, "\n")+"\n" {
+		t.Fatalf("open of 1001 ports: %d %q", code, errOut)
+	}
+	calls, _ := os.ReadFile(filepath.Join(r.root, "calls.log"))
+	if got := string(calls); strings.Count(got, "uname\n") != 1 || strings.Count(got, "tr\n") != 1 {
+		t.Fatalf("lookups for one open:\n%s", got)
 	}
 }
 

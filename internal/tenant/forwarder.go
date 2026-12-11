@@ -285,20 +285,27 @@ writable() {
   fi
 }
 
-# url PORT prints the port's URL, or fails with the reason.
-url() {
-  domain="$(tr -d ' \t\r\n' 2>/dev/null < "$DOMAIN_FILE" || true)"
-  domain="$(printf '%s' "$domain" | sed 's/\.$//')"
-  if [ -z "$domain" ]; then
-    echo "sc-port: this Machine's Project has no domain, so port $1 has no URL ($DOMAIN_FILE is missing or empty)" >&2
-    return 1
+# names reads the Project Domain and the Machine name, once per call: open
+# runs set_url for every port, and a Box opens about a thousand.
+names() {
+  DOMAIN="$(tr -d ' \t\r\n' 2>/dev/null < "$DOMAIN_FILE" || true)"
+  DOMAIN="${DOMAIN%.}"
+  MACHINE="$(uname -n)"
+  MACHINE="${MACHINE%%.*}"
+}
+
+# set_url PORT sets URL to the port's URL, or to nothing and WHY to the
+# reason. It starts no process.
+set_url() {
+  URL=""
+  label="$1-$MACHINE"
+  if [ -z "$DOMAIN" ]; then
+    WHY="this Machine's Project has no domain, so port $1 has no URL ($DOMAIN_FILE is missing or empty)"
+  elif [ "${#label}" -gt 63 ]; then
+    WHY="$label is longer than 63 characters, so port $1 has no port name"
+  else
+    URL="https://$label.$DOMAIN"
   fi
-  label="$1-$(uname -n | cut -d. -f1)"
-  if [ "$(printf '%s' "$label" | wc -c)" -gt 63 ]; then
-    echo "sc-port: $label is longer than 63 characters, so port $1 has no port name" >&2
-    return 1
-  fi
-  printf 'https://%s.%s\n' "$label" "$domain"
 }
 
 cmd="${1:-}"
@@ -307,9 +314,11 @@ case "$cmd" in
   open)
     check_ports "$@"
     writable
+    names
     for p in "$@"; do
       : > "$PORTS/$p"
-      if u="$(url "$p" 2>/dev/null)"; then echo "open $p  $u"; else echo "open $p"; fi
+      set_url "$p"
+      if [ -n "$URL" ]; then echo "open $p  $URL"; else echo "open $p"; fi
     done
     ;;
   close)
@@ -331,7 +340,10 @@ case "$cmd" in
   url)
     [ $# -eq 1 ] || usage
     check_ports "$1"
-    url "$1"
+    names
+    set_url "$1"
+    if [ -z "$URL" ]; then echo "sc-port: $WHY" >&2; exit 1; fi
+    printf '%s\n' "$URL"
     if [ ! -e "$PORTS/$1" ]; then
       echo "sc-port: port $1 is closed; open it with: sc-port open $1" >&2
     fi
