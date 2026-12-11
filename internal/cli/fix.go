@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 
@@ -22,6 +24,11 @@ type machineFixup struct {
 	summary string
 	apply   func() string
 	check   func() string
+	// scripts replaces apply and check for a fixup whose scripts depend on
+	// the Machine's login user.
+	scripts func(loginUser string) (apply string, check string, err error)
+	// advise turns the output of a run into a closing line, "" for none.
+	advise func(output string, tenantName string, machine string) string
 	// central runs through the Machine's restricted Incus API rather than SSH.
 	// It is used for bootstrap repairs that must work when SSH is the failure.
 	central func(context.Context, commandConfig, tenant.Summary, string, bool) error
@@ -29,6 +36,22 @@ type machineFixup struct {
 	// payload, so `sc fix` converges it (via the Incus API, once per project)
 	// before the per-machine script runs.
 	requiresPayload bool
+}
+
+func (f machineFixup) script(loginUser string, checkOnly bool) (string, error) {
+	apply, check := "", ""
+	if f.scripts != nil {
+		var err error
+		if apply, check, err = f.scripts(loginUser); err != nil {
+			return "", err
+		}
+	} else {
+		apply, check = f.apply(), f.check()
+	}
+	if checkOnly {
+		return check, nil
+	}
+	return apply, nil
 }
 
 func anyFixupRequiresPayload(fixups []machineFixup) bool {
@@ -93,6 +116,31 @@ var machineFixups = []machineFixup{
 		// XDG_CACHE_HOME from the payload's shell/rc.sh.
 		requiresPayload: true,
 	},
+	{
+		name:    tenant.MachineKeysFixupName,
+		summary: "sshd also reads the Tenant Authorized Keys from /.sc/keys (installs the sshd drop-in and the mount wait; writes no key and removes none)",
+		scripts: machineKeyFixScripts,
+		advise:  machineKeyFixAdvice,
+	},
+}
+
+func machineKeyFixScripts(loginUser string) (string, string, error) {
+	setup, err := tenant.NewSSHDKeysSetup(loginUser)
+	if err != nil {
+		return "", "", err
+	}
+	return setup.ApplyScript(), setup.CheckScript(), nil
+}
+
+func machineKeyFixAdvice(output string, tenantName string, machine string) string {
+	check, err := tenant.ParseMachineKeyCheck(output)
+	if err != nil {
+		return ""
+	}
+	if repair := check.State.Repair(tenantName, machine); repair != "" {
+		return "  repair: " + repair
+	}
+	return ""
 }
 
 func newFixCommand(config commandConfig, opts *rootOptions) *cobra.Command {
@@ -115,7 +163,14 @@ Fixups:
   caddy-publications   refresh Caddy readiness for Tailnet/public certificates
   cloudflared          restore an already-installed Cloudflare connector
   ping                 let every user ping without sudo
-  scratch              install the unit that puts /tmp, /var/tmp on /scratch`,
+  scratch              install the unit that puts /tmp, /var/tmp on /scratch
+  authorized-keys      sshd also reads the Tenant Authorized Keys from /.sc/keys
+
+authorized-keys reports one state per machine: mount-missing, not-installed,
+installed-not-effective, file-missing, file-refused or effective. It installs
+an sshd drop-in for the login user and a wait for the /.sc/keys mount, and
+never touches ~/.ssh/authorized_keys. It installs nothing while /.sc/keys is
+not mounted; the operator publishes the keys with "sc-adm tenant keys-sync".`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			selected, err := selectFixups(only)
@@ -218,11 +273,13 @@ func runFixV2(ctx context.Context, config commandConfig, summary tenant.Summary,
 		}
 	}
 	for _, f := range sshFixups {
-		script := f.apply()
-		if checkOnly {
-			script = f.check()
-		}
 		fmt.Fprintf(config.stdout, "\n[%s] %s\n", f.name, f.summary)
+		script, err := f.script(dialed.loginUser, checkOnly)
+		if err != nil {
+			failed = append(failed, f.name)
+			fmt.Fprintln(config.stderr, err)
+			continue
+		}
 		// The login user has sudo NOPASSWD; `sh -s` reads the script from stdin,
 		// so there is nothing to shell-quote. Command mode allocates no PTY, so
 		// stdin pipes cleanly.
@@ -230,10 +287,16 @@ func runFixV2(ctx context.Context, config commandConfig, summary tenant.Summary,
 		logSSHCommand(config, sshArgs)
 		sshCmd := exec.CommandContext(ctx, "ssh", sshArgs...)
 		sshCmd.Stdin = strings.NewReader(script)
-		sshCmd.Stdout = config.stdout
+		var output bytes.Buffer
+		sshCmd.Stdout = io.MultiWriter(config.stdout, &output)
 		sshCmd.Stderr = config.stderr
 		if err := sshCmd.Run(); err != nil {
 			failed = append(failed, f.name)
+		}
+		if f.advise != nil {
+			if advice := f.advise(output.String(), summary.Tenant, reference); advice != "" {
+				fmt.Fprintln(config.stdout, advice)
+			}
 		}
 	}
 	if len(failed) > 0 {

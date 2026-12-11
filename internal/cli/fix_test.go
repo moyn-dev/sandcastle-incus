@@ -1,6 +1,11 @@
 package cli
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
+)
 
 func TestSelectFixupsDefaultsToAll(t *testing.T) {
 	got, err := selectFixups(nil)
@@ -38,11 +43,43 @@ func TestMachineFixupsAreComplete(t *testing.T) {
 		if f.central != nil {
 			continue
 		}
-		if f.apply == nil || f.check == nil {
+		if f.scripts == nil && (f.apply == nil || f.check == nil) {
 			t.Fatalf("fixup %q missing apply/check script", f.name)
 		}
-		if f.apply() == "" || f.check() == "" {
-			t.Fatalf("fixup %q produced an empty script", f.name)
+		for _, checkOnly := range []bool{false, true} {
+			if script, err := f.script("dev", checkOnly); err != nil || script == "" {
+				t.Fatalf("fixup %q produced no script (check %v): %v", f.name, checkOnly, err)
+			}
+		}
+	}
+}
+
+// The authorized-keys scripts are rendered for the login user the dial
+// resolved: the sshd Match block and the key file both carry that name.
+func TestAuthorizedKeysFixupRendersTheScriptsOfTheLoginUser(t *testing.T) {
+	selected, err := selectFixups([]string{"authorized-keys"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup, _ := tenant.NewSSHDKeysSetup("thies")
+	if got, err := selected[0].script("thies", true); err != nil || got != setup.CheckScript() {
+		t.Fatalf("--check does not run the check script of thies: %v", err)
+	}
+	if got, err := selected[0].script("thies", false); err != nil || got != setup.ApplyScript() {
+		t.Fatalf("the fixup does not run the apply script of thies: %v", err)
+	}
+	if _, err := selected[0].script("thies*", false); err == nil {
+		t.Fatal("a login user no Match block can carry got a script")
+	}
+}
+
+func TestAuthorizedKeysFixupAdvisesTheRepairOfTheReportedState(t *testing.T) {
+	if got := machineKeyFixAdvice("authorized-keys: mount-missing (x)\n", "acme", "web:api"); !strings.Contains(got, "sc-adm tenant keys-sync acme") {
+		t.Fatalf("advice = %q", got)
+	}
+	for _, output := range []string{"authorized-keys: effective\n", "sudo: a password is required\n"} {
+		if got := machineKeyFixAdvice(output, "acme", "web:api"); got != "" {
+			t.Fatalf("advice for %q = %q", output, got)
 		}
 	}
 }
