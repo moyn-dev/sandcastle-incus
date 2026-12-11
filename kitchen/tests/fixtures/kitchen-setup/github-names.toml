@@ -1,0 +1,6 @@
+# expect: accepted
+[setup]
+apt = ["jq"]
+
+[github]
+repositories = ["7os", "studio.next", "Laravel_Moyn", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]

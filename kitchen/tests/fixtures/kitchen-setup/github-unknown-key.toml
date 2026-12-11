@@ -1,0 +1,3 @@
+# expect: refused: [github] has repos; it knows only repositories
+[github]
+repos = ["studio"]

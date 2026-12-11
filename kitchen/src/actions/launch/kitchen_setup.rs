@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use super::toml_1_0::first_toml_1_1;
@@ -15,6 +16,104 @@ pub struct KitchenSetup {
     pub apt: Vec<String>,
     /// `[secrets.NAME]`, by name.
     pub secrets: Vec<SecretAsk>,
+    /// `[github] repositories`: what the Box's token is asked to reach besides its own repository.
+    pub siblings: Siblings,
+}
+
+/// The most sibling repositories one file may name. A renewal asks GitHub twice per name.
+pub const MAX_SIBLINGS: usize = 16;
+
+/// A repository name without its owner: `[A-Za-z0-9._-]{1,100}`, not `.` or `..`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SiblingName(String);
+
+impl SiblingName {
+    fn parse(name: &str) -> Option<Self> {
+        let valid = (1..=100).contains(&name.len())
+            && name != "."
+            && name != ".."
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+
+        valid.then(|| Self(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SiblingName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<SiblingName> for String {
+    fn from(name: SiblingName) -> Self {
+        name.0
+    }
+}
+
+impl TryFrom<String> for SiblingName {
+    type Error = InvalidSiblings;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::parse(&name).ok_or(InvalidSiblings::NotAName)
+    }
+}
+
+/// The sibling repositories a `kitchen-setup.toml` asks a Box's token to reach, by name, in the
+/// file's order: at most `MAX_SIBLINGS`, no two equal in ASCII lower case.
+///
+/// It is what a file asks for and never what anyone may do. Who gets which of them is asked of
+/// GitHub at every mint.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Siblings(Vec<SiblingName>);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidSiblings {
+    #[error("not a repository name without its owner")]
+    NotAName,
+    #[error("{0} is named twice")]
+    Twice(String),
+    #[error("{0} names; at most {MAX_SIBLINGS} are allowed")]
+    TooMany(usize),
+}
+
+impl Siblings {
+    /// The one way to a `Siblings`, for a file's list and for a Box's record alike.
+    pub fn of<Name: AsRef<str>>(names: &[Name]) -> Result<Self, InvalidSiblings> {
+        let names = names
+            .iter()
+            .map(|name| SiblingName::parse(name.as_ref()))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(InvalidSiblings::NotAName)?;
+        let mut seen = HashSet::new();
+        if let Some(again) = names.iter().find(|name| !seen.insert(name.0.to_ascii_lowercase())) {
+            return Err(InvalidSiblings::Twice(again.0.clone()));
+        }
+        if names.len() > MAX_SIBLINGS {
+            return Err(InvalidSiblings::TooMany(names.len()));
+        }
+
+        Ok(Self(names))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &SiblingName> {
+        self.0.iter()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -115,7 +214,7 @@ impl InvalidKitchenSetup {
     }
 }
 
-const TOP: &[&str] = &["features", "setup", "secrets"];
+const TOP: &[&str] = &["features", "setup", "secrets", "github"];
 const FEATURES: &[&str] = &["nesting", "kvm"];
 
 impl KitchenSetup {
@@ -143,6 +242,7 @@ impl KitchenSetup {
             features: features(file.get("features"))?,
             apt: apt(file.get("setup"))?,
             secrets: secrets(file.get("secrets"))?,
+            siblings: siblings(file.get("github"))?,
         })
     }
 }
@@ -237,6 +337,36 @@ fn secrets(table: Option<&Value>) -> Result<Vec<SecretAsk>, InvalidKitchenSetup>
     Ok(secrets)
 }
 
+fn siblings(github: Option<&Value>) -> Result<Siblings, InvalidKitchenSetup> {
+    let Some(github) = github else {
+        return Ok(Siblings::default());
+    };
+    let github = table_of(github, "[github]")?;
+    only(github, &["repositories"], "[github]")?;
+    let Some(listed) = github.get("repositories") else {
+        return Ok(Siblings::default());
+    };
+    let no_names = || {
+        InvalidKitchenSetup(format!(
+            "[github] repositories must be a list of repository names in the Kitchen's organization, without the \
+             owner, got {}",
+            shown(listed)
+        ))
+    };
+    let names = listed
+        .as_array()
+        .and_then(|list| list.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+        .ok_or_else(no_names)?;
+
+    Siblings::of(&names).map_err(|invalid| match invalid {
+        InvalidSiblings::NotAName => no_names(),
+        InvalidSiblings::Twice(name) => InvalidKitchenSetup(format!("[github] repositories names {name} twice")),
+        InvalidSiblings::TooMany(count) => InvalidKitchenSetup(format!(
+            "[github] repositories has {count} names; at most {MAX_SIBLINGS} are allowed"
+        )),
+    })
+}
+
 fn refuse<T>(reason: impl Into<String>) -> Result<T, InvalidKitchenSetup> {
     Err(InvalidKitchenSetup(reason.into()))
 }
@@ -268,7 +398,7 @@ fn table_of<'a>(value: &'a Value, place: &str) -> Result<&'a Table, InvalidKitch
 /// A value as `kitchen.py` names it in a refusal, close to Python's `repr`.
 fn shown(value: &Value) -> String {
     match value {
-        Value::String(text) => format!("'{text}'"),
+        Value::String(text) => python_repr(text),
         Value::Integer(number) => number.to_string(),
         Value::Float(number) => number.to_string(),
         Value::Boolean(true) => "True".to_owned(),
@@ -277,6 +407,34 @@ fn shown(value: &Value) -> String {
         Value::Array(list) => format!("[{}]", list.iter().map(shown).collect::<Vec<_>>().join(", ")),
         Value::Table(_) => "a table".to_owned(),
     }
+}
+
+/// A string as Python's `repr` writes it, for ASCII: the quote Python picks, and its escapes for a
+/// backslash and control characters. A refusal that names a value is one line in both readers.
+fn python_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut repr = String::from(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => repr.push_str("\\\\"),
+            '\n' => repr.push_str("\\n"),
+            '\r' => repr.push_str("\\r"),
+            '\t' => repr.push_str("\\t"),
+            c if c == quote => {
+                repr.push('\\');
+                repr.push(c);
+            }
+            c if c.is_ascii_control() => repr.push_str(&format!("\\x{:02x}", u32::from(c))),
+            c => repr.push(c),
+        }
+    }
+    repr.push(quote);
+
+    repr
 }
 
 /// `[a-z0-9][a-z0-9.+-]*`, as `kitchen.py` checks a package name.

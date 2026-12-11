@@ -19,6 +19,8 @@ kitchen-setup.toml, in the repo; it names what the repo needs, never a value or 
   [secrets.TAILSCALE_AUTH_KEY]
   description = "reusable, pre-authorized"
   required = true
+  [github]                        # other repositories of the same owner that the box's token is asked to reach
+  repositories = ["studio"]       # names without the owner, at most 16; each only where the launcher may use it
 
 A secret names no value and no store. The Kitchen keeps the values a repo admin entered and sends them to the Box at
 a Launch, which keeps them in ~/.kitchen-setup/env, outside the clone.
@@ -35,6 +37,8 @@ except ImportError:
 
 NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]*$")
+SIBLING = re.compile(r"[A-Za-z0-9._-]{1,100}")
+MAX_SIBLINGS = 16
 FEATURES = ("nesting", "kvm")
 # What a Launch hands every box itself; a repo may not ask for these. The Kitchen refuses them too
 # (kitchen/src/actions/launch/kitchen_setup.rs).
@@ -77,7 +81,7 @@ def kitchen(path: str) -> dict:
     k = load(path, "kitchen-setup.toml")
     if "env" in k:
         die("[env] is gone: the box keeps the secrets in ~/.kitchen-setup/env, outside the clone; read them from there")
-    only(k, ("features", "setup", "secrets"), "kitchen-setup.toml")
+    only(k, ("features", "setup", "secrets", "github"), "kitchen-setup.toml")
     features = table(k, "features", "[features]")
     only(features, FEATURES, "[features]")
     for name, need in features.items():
@@ -103,7 +107,21 @@ def kitchen(path: str) -> dict:
             die(f'[secrets.{name}] needs description = "…"')
         if not isinstance(hint.get("required"), bool):
             die(f"[secrets.{name}] needs required = true or false")
-    return {"features": features, "apt": apt, "secrets": secrets}
+    github = table(k, "github", "[github]")
+    only(github, ("repositories",), "[github]")
+    siblings = github.get("repositories", [])
+    if not isinstance(siblings, list) or not all(
+            isinstance(name, str) and SIBLING.fullmatch(name) and name not in (".", "..") for name in siblings):
+        die("[github] repositories must be a list of repository names in the Kitchen's organization, without the "
+            f"owner, got {siblings!r}")
+    seen = set()
+    for name in siblings:
+        if name.lower() in seen:
+            die(f"[github] repositories names {name} twice")
+        seen.add(name.lower())
+    if len(siblings) > MAX_SIBLINGS:
+        die(f"[github] repositories has {len(siblings)} names; at most {MAX_SIBLINGS} are allowed")
+    return {"features": features, "apt": apt, "secrets": secrets, "siblings": siblings}
 
 
 
@@ -116,6 +134,8 @@ def plan(k: dict) -> None:
         }[name])
     if k["apt"]:
         print(f"    setup      in step 4, after mise install: apt {' '.join(k['apt'])}")
+    if k["siblings"]:
+        print(f"    github     the box's token also reaches, where its launcher may: {', '.join(k['siblings'])}")
 
 
 def secrets(k: dict) -> None:

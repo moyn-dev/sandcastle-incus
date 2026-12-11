@@ -1,0 +1,2 @@
+# expect: refused: [github] must be a table
+github = "studio"
