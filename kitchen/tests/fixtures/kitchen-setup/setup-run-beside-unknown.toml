@@ -1,0 +1,4 @@
+# expect: refused: [setup] run is gone: the box runs the repo's mise task setup after mise install, so name the script there
+[setup]
+mirror = "https://deb.example.dev"
+run = "scripts/setup.sh"

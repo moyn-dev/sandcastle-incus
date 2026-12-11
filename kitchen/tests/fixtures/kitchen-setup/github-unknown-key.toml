@@ -1,3 +1,5 @@
-# expect: refused: [github] has repos; it knows only repositories
+# expect: accepted
+# warns: [github] repos is unknown to this version and left out
 [github]
-repos = ["studio"]
+repos = ["moyn-dev/elsewhere"]
+repositories = ["studio"]

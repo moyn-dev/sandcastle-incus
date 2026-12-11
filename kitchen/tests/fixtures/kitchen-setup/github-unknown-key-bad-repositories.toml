@@ -1,0 +1,4 @@
+# expect: refused: [github] repositories must be a list of repository names in the Kitchen's organization, without the owner, got 'moyn-dev/studio'
+[github]
+repos = ["studio"]
+repositories = "moyn-dev/studio"

@@ -1668,10 +1668,6 @@ async fn a_kitchen_setup_toml_with_keys_that_are_gone_is_refused_with_the_hint(
             "[env]\nfile = \".env.e2e\"\n",
             "[env] is gone: the box keeps the secrets in ~/.kitchen-setup/env, outside the clone; read them from there",
         ),
-        (
-            "[network]\n",
-            "kitchen-setup.toml has network; it knows only features, setup, secrets",
-        ),
     ] {
         let _http = github_with(file);
         let job = launch(&app).await?;
@@ -1686,6 +1682,41 @@ async fn a_kitchen_setup_toml_with_keys_that_are_gone_is_refused_with_the_hint(
         BoxRecord::query().delete().await?;
     }
     processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+/// A file written for a newer Kitchen: what this one does not know is left out with a warning in
+/// the log, named but never its value, and the rest launches as before.
+#[laravel::test(app = live_app)]
+async fn a_kitchen_setup_toml_with_tables_and_keys_this_kitchen_does_not_know_launches_with_warnings(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = github_with(
+        "[network]\nmode = \"bridged-secretvalue\"\n[secrets.MIRROR_TOKEN]\ndescription = \"a token for the mirror\"\n\
+         required = false\n[secrets.MIRROR_TOKEN.rotate]\nevery = \"30d\"\n",
+    );
+    let machines = Machines::default();
+    let processes = sc(&machines);
+
+    let job = launch(&app).await?;
+
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    assert_eq!(ran(&processes, "sc create "), 1);
+    let log = stored_log().await?;
+    assert!(
+        log.contains(
+            "kitchen-setup.toml: from the default branch\n\
+             kitchen-setup.toml: [network] is unknown to this version and left out\n\
+             kitchen-setup.toml: [secrets.MIRROR_TOKEN] rotate is unknown to this version and left out\n"
+        ),
+        "{log}"
+    );
+    assert!(!log.contains("bridged-secretvalue"), "{log}");
+    assert!(
+        log.contains("secret MIRROR_TOKEN: optional, and it has no value, so the Box goes without it"),
+        "{log}"
+    );
 
     Ok(())
 }

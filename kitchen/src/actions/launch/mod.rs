@@ -11,8 +11,8 @@ mod toml_1_0;
 
 pub use self::box_files::archive as box_files_archive;
 pub use self::kitchen_setup::{
-    Features, HostAccess, InvalidKitchenSetup, InvalidSiblings, KitchenSetup, MAX_SIBLINGS, Need, SecretAsk,
-    SecretName, SiblingName, Siblings,
+    Features, HostAccess, InvalidKitchenSetup, InvalidSiblings, KitchenSetup, LeftOut, MAX_SIBLINGS, Need, ReadSetup,
+    SecretAsk, SecretName, SiblingName, Siblings,
 };
 pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};

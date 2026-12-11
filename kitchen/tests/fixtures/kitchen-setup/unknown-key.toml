@@ -1,0 +1,5 @@
+# expect: accepted
+# warns: network is unknown to this version and left out
+network = "bridged"
+[setup]
+apt = ["incus"]
