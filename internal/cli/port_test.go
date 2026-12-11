@@ -3,12 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
@@ -155,4 +157,75 @@ func TestPortScriptsAgainstARealDirectory(t *testing.T) {
 	if got := run(portListScript); got != "8123\n" {
 		t.Fatalf("list = %q", got)
 	}
+}
+
+// `sc port open` on a Machine without ports.d: forwarder-setup creates it
+// when the payload has it; otherwise the script creates it like
+// forwarder-setup does, 0755 and owned by the owner of HOME from
+// machine.env, so sc-port as the login user can still close ports.
+func TestPortOpenCreatesPortsDirForTheLoginUser(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	setupPath := "/.sc/platform/sbin/forwarder-setup"
+	if !strings.Contains(portOpenScript, setupPath) || !strings.Contains(portOpenScript, "/etc/sandcastle/machine.env") {
+		t.Fatalf("portOpenScript must use %s and machine.env", setupPath)
+	}
+	run := func(t *testing.T, withSetup bool) (string, string, string) {
+		t.Helper()
+		root := t.TempDir()
+		dir := filepath.Join(root, "ports.d")
+		home := filepath.Join(root, "home")
+		bin := filepath.Join(root, "bin")
+		for _, d := range []string{home, bin} {
+			if err := os.Mkdir(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(root, "machine.env"), []byte("FQDN=web.zp.thies\nHOME="+home+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		log := filepath.Join(root, "chown.log")
+		if err := os.WriteFile(filepath.Join(bin, "chown"), []byte("#!/bin/sh\necho \"$*\" >> "+log+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if withSetup {
+			if err := os.WriteFile(filepath.Join(root, "forwarder-setup"), []byte("#!/bin/sh\nmkdir -m 0755 "+dir+"\n: > "+dir+"/3000\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := strings.NewReplacer(
+			sidecarroute.PortsDir, dir,
+			setupPath, filepath.Join(root, "forwarder-setup"),
+			"/etc/sandcastle/machine.env", filepath.Join(root, "machine.env"),
+		).Replace(portOpenScript)
+		cmd := exec.Command("sh", "-ceu", script, "sh", "8123")
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("open failed: %v\n%s", err, out)
+		}
+		info, err := os.Stat(dir)
+		if err != nil || info.Mode().Perm() != 0o755 {
+			t.Fatalf("ports.d = %v, %v", info, err)
+		}
+		chowns, _ := os.ReadFile(log)
+		var st syscall.Stat_t
+		if err := syscall.Stat(home, &st); err != nil {
+			t.Fatal(err)
+		}
+		return string(out), string(chowns), fmt.Sprintf("%d:%d %s", st.Uid, st.Gid, dir)
+	}
+	t.Run("inline", func(t *testing.T) {
+		out, chowns, want := run(t, false)
+		if out != "8123\n" || !strings.Contains(chowns, want+"\n") {
+			t.Fatalf("out %q, chown calls %q, want %q", out, chowns, want)
+		}
+	})
+	t.Run("forwarder-setup", func(t *testing.T) {
+		out, _, _ := run(t, true)
+		if out != "3000\n8123\n" {
+			t.Fatalf("out %q: forwarder-setup did not create ports.d", out)
+		}
+	})
 }

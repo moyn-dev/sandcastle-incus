@@ -124,6 +124,20 @@ RestartSec=5
 WantedBy=multi-user.target
 `
 
+// LoginOwnerShellFunc defines login_owner, which prints the uid:gid that owns
+// ports.d: the owner of HOME from machine.env, or the UID-2000 user when that
+// owner is root (a bare Machine's /srv). POSIX sh, shared by forwarder-setup
+// and `sc port open`.
+const LoginOwnerShellFunc = `login_owner() {
+  home="$(sed -n 's/^HOME=//p' /etc/sandcastle/machine.env 2>/dev/null | tail -n 1)"
+  if [ -n "$home" ] && [ -d "$home" ]; then
+    owner="$(stat -c %u:%g "$home")"
+    case "$owner" in 0:*) ;; *) printf '%s\n' "$owner"; return 0 ;; esac
+  fi
+  getent passwd 2000 | cut -d: -f3,4 || true
+}
+`
+
 // forwarderSetupScript installs the forwarder from the platform payload and
 // creates the open list. Idempotent: it rewrites only what differs, opens
 // the default port only when it creates ports.d (so a port the user closed
@@ -169,14 +183,7 @@ default_port() {
   printf '%s\n' ` + strconv.Itoa(sidecarroute.DefaultPort) + `
 }
 
-login_owner() {
-  home="$(sed -n 's/^HOME=//p' /etc/sandcastle/machine.env 2>/dev/null | tail -n 1)"
-  if [ -n "$home" ] && [ -d "$home" ]; then
-    owner="$(stat -c %u:%g "$home")"
-    case "$owner" in 0:*) ;; *) printf '%s\n' "$owner"; return 0 ;; esac
-  fi
-  getent passwd 2000 | cut -d: -f3,4 || true
-}
+` + LoginOwnerShellFunc + `
 
 CHANGED=0
 # put SRC DST: replace DST with SRC (stdin when SRC is -) unless equal. Never

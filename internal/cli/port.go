@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
 // `sc port` changes a Machine's open list from a laptop (ADR-0037 decision 5):
@@ -25,9 +26,20 @@ const portListScript = `dir=` + sidecarroute.PortsDir + `
 ls -1 "$dir"`
 
 // portOpenScript creates one file per port argument, owned like the directory
-// so the Machine's login user can close it with sc-port.
+// so the Machine's login user can close it with sc-port. A missing ports.d is
+// made by forwarder-setup when the platform payload has it, else the way
+// forwarder-setup makes it: 0755 and owned by the login user.
 const portOpenScript = `dir=` + sidecarroute.PortsDir + `
-mkdir -p "$dir"
+setup=` + tenant.SCPlatformPath + "/" + tenant.SCPayloadForwarderSetupPath + `
+` + tenant.LoginOwnerShellFunc + `
+if [ ! -d "$dir" ] && [ -r "$setup" ]; then
+  sh "$setup" >&2 || echo "forwarder-setup failed; creating $dir directly" >&2
+fi
+if [ ! -d "$dir" ]; then
+  mkdir -m 0755 "$dir"
+  owner="$(login_owner)"
+  if [ -n "$owner" ]; then chown "$owner" "$dir"; fi
+fi
 for port in "$@"; do
   [ -e "$dir/$port" ] && continue
   : > "$dir/$port"
