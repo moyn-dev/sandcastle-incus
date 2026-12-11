@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 )
 
 // DecodeMachine is the one place the ADR-0027 instance keys are read. An
@@ -298,5 +300,18 @@ func TestCertStatesPerHostname(t *testing.T) {
 	// A private machine never carries states, whatever the config says.
 	if p := DecodeMachine(map[string]string{KeyV2CertState: "x=installed"}, Machine{}); p.CertStates != nil || p.CertState != "" {
 		t.Fatalf("private machine decoded states: %+v", p)
+	}
+}
+
+func TestDecodeMachineReadsTheDefaultPort(t *testing.T) {
+	stamped := DecodeMachine(map[string]string{KeyV2DefaultPort: " 3773 "}, Machine{Name: "box"})
+	if stamped.DefaultPort != 3773 || stamped.EffectiveDefaultPort() != 3773 {
+		t.Fatalf("stamped: %d, effective %d", stamped.DefaultPort, stamped.EffectiveDefaultPort())
+	}
+	for _, value := range []string{"", "web", "0", "65536", "-1"} {
+		machine := DecodeMachine(map[string]string{KeyV2DefaultPort: value}, Machine{Name: "web"})
+		if machine.DefaultPort != 0 || machine.EffectiveDefaultPort() != sidecarroute.DefaultPort {
+			t.Fatalf("%q: default port %d, effective %d", value, machine.DefaultPort, machine.EffectiveDefaultPort())
+		}
 	}
 }

@@ -335,3 +335,22 @@ func TestCreateAliasRefusesPortNamesBeforeClaiming(t *testing.T) {
 		t.Fatalf("a port-name alias reached the server: %v", stub.calls)
 	}
 }
+
+func TestCreatePortIsTheMachinesDefaultPort(t *testing.T) {
+	stub := &stubAuthHostnames{}
+	config, stdout := hostnameTestConfig(t, stub)
+	summary := tenant.Summary{Tenant: "demo", Projects: []meta.Project{{Name: "zp"}}}
+	err := runCreateMachineV2(context.Background(), config, &rootOptions{output: outputJSON}, summary, "zp:new", createV2Options{DryRun: true, Port: 9000, PortSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), `"defaultPort": 9000`) {
+		t.Fatalf("plan = %s", stdout.String())
+	}
+	for _, port := range []int{0, 65536} {
+		err := runCreateMachineV2(context.Background(), config, &rootOptions{output: outputJSON}, summary, "zp:new", createV2Options{DryRun: true, Port: port, PortSet: true})
+		if err == nil || !strings.Contains(err.Error(), "outside 1-65535") {
+			t.Fatalf("--port %d: err = %v", port, err)
+		}
+	}
+}

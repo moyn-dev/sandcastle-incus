@@ -412,6 +412,10 @@ type createV2Options struct {
 	NoScratch   bool
 	ScratchSize string
 	HostAccess  incusx.MachineHostAccess
+	// Port is the machine's default port (meta.KeyV2DefaultPort); PortSet
+	// tells an explicit --port 0 from no flag.
+	Port    int
+	PortSet bool
 }
 
 func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOptions, summary tenant.Summary, reference string, options createV2Options) error {
@@ -422,6 +426,9 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 	scratchSize, err := tenant.ParseScratchSize(options.ScratchSize)
 	if err != nil {
 		return err
+	}
+	if options.PortSet && (options.Port < 1 || options.Port > 65535) {
+		return fmt.Errorf("--port %d is outside 1-65535", options.Port)
 	}
 	if options.NoScratch && strings.TrimSpace(options.ScratchSize) != "" {
 		return fmt.Errorf("--scratch-size and --no-scratch cannot be combined")
@@ -493,6 +500,7 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 		NoScratch:       options.NoScratch,
 		ScratchSize:     scratchSize,
 		HostAccess:      options.HostAccess,
+		DefaultPort:     options.Port,
 	}
 	outcomes := map[string]machineCertificateOutcome{}
 	if derived != "" {
@@ -510,7 +518,7 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 				outcomes[name.Hostname] = name.Outcome
 			}
 		}
-		payload := incusx.CreateMachineV2Result{Name: machine, Type: machineTypeLabel(options.VM), Project: request.IncusProject, Image: image, HomeShare: options.HomeShare, Bare: options.Bare, DevImage: request.DevImage && !options.Bare, PublicHostnames: publicHostnames}
+		payload := incusx.CreateMachineV2Result{Name: machine, Type: machineTypeLabel(options.VM), Project: request.IncusProject, Image: image, HomeShare: options.HomeShare, Bare: options.Bare, DevImage: request.DevImage && !options.Bare, PublicHostnames: publicHostnames, DefaultPort: options.Port}
 		if len(publicHostnames) > 0 {
 			payload.PublicHostname = publicHostnames[0]
 		}
