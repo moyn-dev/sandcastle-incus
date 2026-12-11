@@ -666,9 +666,12 @@ func TestDevicePollProvisionsPersonalTenantOnceAfterApproval(t *testing.T) {
 	}
 
 	// An approved login outlives an allowlist removal. Its holder can make
-	// the Auth App provision again, and that must not end the suspension.
-	if _, err := RemoveAllowlistedUser(context.Background(), db, "admin"); err != nil {
-		t.Fatal(err)
+	// the Auth App provision again, and that must not end the suspension,
+	// also when the removal happens while the provisioning runs.
+	provisioner.during = func() {
+		if _, err := RemoveAllowlistedUser(context.Background(), db, "admin"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := db.Exec("UPDATE device_logins SET provisioned_at = '' WHERE device_code = ?", login.DeviceCode); err != nil {
 		t.Fatal(err)
@@ -1140,11 +1143,16 @@ type fakePersonalTenantProvisioner struct {
 	failures    int
 	terminalErr error
 	users       []User
+	// during runs inside EnsurePersonalTenant.
+	during func()
 }
 
 func (p *fakePersonalTenantProvisioner) EnsurePersonalTenant(ctx context.Context, user User, options ProvisionOptions) (PersonalTenantResult, error) {
 	p.calls++
 	p.users = append(p.users, user)
+	if p.during != nil {
+		p.during()
+	}
 	if p.terminalErr != nil {
 		return PersonalTenantResult{}, p.terminalErr
 	}

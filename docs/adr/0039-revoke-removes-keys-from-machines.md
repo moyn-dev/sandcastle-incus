@@ -45,6 +45,9 @@ wrong set would lock people out. This design does not need that proof.
    The set and the script read a key out of a line by the same rule
    (`tenant.SSHKeyMaterial`): options before the key are skipped as sshd
    skips them, so a key stored with options still protects its plain line.
+   A line whose parsed key is not in the set and that holds the data of a
+   listed key as any word counts as holding that key, so a line this parser
+   reads differently from sshd cannot hide a revoked key.
 
 4. **Facts unreadable means no strip.** When a fact or the tombstone record
    cannot be read, no strip list is built and no Machine loses a line. The
@@ -112,7 +115,7 @@ wrong set would lock people out. This design does not need that proof.
     repeats the removal. A login ends a suspension, and until the row is
     deleted the user can log in. So the user is suspended once more after the
     row is gone. The fact is cleared when the user is allowlisted again, and
-    at a login of a user who is allowlisted. The membership itself stays, so
+    at a login of a user who is allowlisted when the provisioning ends. The membership itself stays, so
     a return restores what was there.
 
 13. **Empty key list.** Cloud-init leaves `ssh_authorized_keys` out when the
@@ -163,7 +166,10 @@ Measured on 2026-12-11 on Incus 7.7, in one throwaway project with an Ubuntu
 throwaway keys were baked by cloud-init. One was tombstoned, one stayed
 granted, one was tombstoned and granted. A fourth was added by hand.
 
-- The strip ran as the login user on all three images.
+- The strip ran as the login user on all three images. Two later changes to
+  the awk parser (only `\"` is an escape; a listed key is also found by its
+  data) were made after the throwaway project was deleted and ran only in
+  the unit tests, with gawk.
 - Before the strip all four keys logged in on every Machine.
 - After the strip the tombstoned key was refused on every running Machine.
   The other three logged in. Owner, mode and link count of the files were

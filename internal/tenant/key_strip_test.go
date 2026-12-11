@@ -266,15 +266,16 @@ func TestScriptAndSetAgreeOnTheKeyOfALine(t *testing.T) {
 	material := SSHKeyMaterial(key)
 	other := SSHKeyMaterial(testKey("other"))
 	for name, line := range map[string]string{
-		"plain":                    key,
-		"no comment":               material,
-		"leading blanks and a tab": " \t" + strings.Replace(key, " ", "\t", 1),
-		"carriage return":          key + "\r",
-		"options":                  `no-pty,from="10.0.0.0/8" ` + key,
-		"quoted blanks":            `command="echo forced login",no-pty ` + key,
-		"escaped quote":            `command="echo \"a b\" c" ` + key,
-		"another key in an option": `command="echo ` + other + `" ` + key,
-		"AAAA in an option":        `from="x AAAAC3NzaC1lZDI1NTE5" ` + key,
+		"plain":                               key,
+		"no comment":                          material,
+		"leading blanks and a tab":            " \t" + strings.Replace(key, " ", "\t", 1),
+		"carriage return":                     key + "\r",
+		"options":                             `no-pty,from="10.0.0.0/8" ` + key,
+		"quoted blanks":                       `command="echo forced login",no-pty ` + key,
+		"escaped quote":                       `command="echo \"a b\" c" ` + key,
+		"another key in an option":            `command="echo ` + other + `" ` + key,
+		"AAAA in an option":                   `from="x AAAAC3NzaC1lZDI1NTE5" ` + key,
+		"a backslash before an escaped quote": `command="a\\" ` + other + ` z" ` + key,
 	} {
 		if got := SSHKeyMaterial(line); got != material {
 			t.Errorf("%s: the set reads %q out of %q", name, got, line)
@@ -295,6 +296,19 @@ func TestScriptAndSetAgreeOnTheKeyOfALine(t *testing.T) {
 		if code != 0 || counts(report) != "present=0 removed=1 unmanaged=0" || h.read("authorized_keys") != "" {
 			t.Errorf("%s: the script does not remove the revoked line: exit %d, %s:\n%s", name, code, counts(report), out)
 		}
+	}
+}
+
+// A line sshd accepts although this parser finds no key in it, a signature
+// name in place of the key type for example, still holds the revoked key.
+func TestKeyStripFindsARevokedKeyByItsDataInALineItCannotParse(t *testing.T) {
+	h := newStripHost(t)
+	owner, alice := testKey("owner"), testKey("alice")
+	data := strings.Fields(alice)[1]
+	h.write("authorized_keys", 0o600, owner, "rsa-sha2-256 "+data+" planted", owner+" "+data)
+	report, code, out := h.run(h.strip([]string{owner}, alice), true)
+	if code != 0 || counts(report) != "present=0 removed=1 unmanaged=0" || h.read("authorized_keys") != owner+"\n"+owner+" "+data+"\n" {
+		t.Fatalf("exit %d, %s, file %q:\n%s", code, counts(report), h.read("authorized_keys"), out)
 	}
 }
 

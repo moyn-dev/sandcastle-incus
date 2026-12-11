@@ -252,7 +252,7 @@ func parseKeyOrigin(value string) (keyOrigin, error) {
 // SSHKeyMaterial is "<type> <base64>", the key without its options and its
 // comment, so the same key matches however it was written. A line is read as
 // sshd reads it: when the first word is no key type, it is the options, which
-// end at the first blank outside double quotes.
+// end at the first blank outside double quotes. Only \" is an escape.
 func SSHKeyMaterial(key string) string {
 	fields := strings.Fields(key)
 	if len(fields) >= 2 && !isSSHKeyType(fields[0]) {
@@ -276,7 +276,7 @@ func afterSSHKeyOptions(line string) string {
 	quoted := false
 	for i := 0; i < len(line); i++ {
 		switch c := line[i]; {
-		case quoted && c == '\\':
+		case c == '\\' && i+1 < len(line) && line[i+1] == '"':
 			i++
 		case c == '"':
 			quoted = !quoted

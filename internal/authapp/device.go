@@ -508,7 +508,8 @@ func (h handler) provisionPersonalTenant(ctx context.Context, login DeviceLogin,
 	// A user who is allowlisted is not suspended, whichever way they got back
 	// on the list. An approved login outlives an allowlist removal, so the
 	// row is read: a removed user must not end their own suspension.
-	if user.Allowlisted {
+	// Provisioning takes long, so the row is read again here.
+	if current, err := FindUser(ctx, h.db, user.UserKey); err == nil && current.Allowlisted {
 		h.resumeUserKeys(ctx, user.UserKey)
 	}
 	message := result.normalizedMessage()

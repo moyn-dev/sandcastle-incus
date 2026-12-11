@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,8 +122,12 @@ func (h handler) adminAllowlistRemove(w http.ResponseWriter, r *http.Request) {
 		if h.tenantMembers == nil {
 			return nil
 		}
-		var err error
-		suspendedIn, err = h.tenantMembers.SuspendUserV2(r.Context(), h.admin.IncusProjectPrefix, user.UserKey)
+		tenants, err := h.tenantMembers.SuspendUserV2(r.Context(), h.admin.IncusProjectPrefix, user.UserKey)
+		for _, tenantName := range tenants {
+			if !slices.Contains(suspendedIn, tenantName) {
+				suspendedIn = append(suspendedIn, tenantName)
+			}
+		}
 		return err
 	}
 	if err := suspend(); err != nil {
@@ -133,6 +138,7 @@ func (h handler) adminAllowlistRemove(w http.ResponseWriter, r *http.Request) {
 	if h.restricted != nil {
 		plan, err := usertrust.PlanDeleteUser(user.UserKey)
 		if err != nil {
+			h.stripRevokedKeys(r, suspendedIn...)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

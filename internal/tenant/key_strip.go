@@ -157,7 +157,7 @@ function parse(line,   n, i, c, q, f) {
     q = 0
     for (i = 1; i <= length(line); i++) {
       c = substr(line, i, 1)
-      if (q && c == "\\") { i++; continue }
+      if (c == "\\" && substr(line, i + 1, 1) == "\"") { i++; continue }
       if (c == "\"") q = !q
       else if (!q && (c == " " || c == "\t")) break
     }
@@ -173,13 +173,20 @@ BEGIN {
   while ((getline line < list) > 0) {
     n = split(line, f, " ")
     if (f[1] == "keep" && n == 3) keep[f[2] " " f[3]] = 1
-    if (f[1] == "strip" && n == 4) strip[f[3] " " f[4]] = f[2]
+    if (f[1] == "strip" && n == 4) { strip[f[3] " " f[4]] = f[2]; data[f[4]] = f[3] " " f[4] }
   }
   while ((getline line < published) > 0) { parse(line); if (K != "") pub[K] = 1 }
 }
 {
   parse($0)
-  if (K == "" || (K in keep)) { print; next }
+  if (K != "" && (K in keep)) { print; next }
+  # A line this parser reads differently from sshd must not hide a revoked
+  # key: any word that is the data of one makes the line hold it.
+  if (!(K in strip)) {
+    n = split($0, w, /[ \t\r]+/)
+    for (i = 1; i <= n; i++) if (w[i] in data) { K = data[w[i]]; C = "found by its data"; break }
+  }
+  if (K == "") { print; next }
   if (K in strip) {
     if (K in pub) {
       held++
