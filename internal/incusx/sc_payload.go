@@ -232,7 +232,7 @@ func v2ProfileStoragePool(profile *api.Profile) string {
 }
 
 // ensureSCVolumesAndDevices onboards a (possibly pre-/.sc) app project: it
-// creates the two layer volumes if missing and additively merges their disk
+// creates the layer volumes if missing and additively merges their disk
 // devices into the project's default profile. Running containers pick a
 // profile device change up live; VMs on their next restart. The rest of the
 // profile is untouched — full re-renders stay with the provisioning paths.

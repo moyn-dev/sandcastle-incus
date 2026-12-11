@@ -9504,3 +9504,30 @@ Six decisions of the fix round. Where one of them disagrees with the entry above
 **Tests added for what the review found untested.** A sibling renamed between the check and the mint at a Launch: the existing loop over wrong answers passes with the `full_name` check removed, since its later attempts end for another reason, so the case has a test of its own. The own repository in another letter case, at a Launch and a renewal. A real delete of a launcher-alone Box, whose archive must carry the fact.
 
 **Known and left as they are.** Cleanup's notes of a launcher-alone Box that left neither record nor archive show its machine name again. The two `kitchen-setup.toml` readers word a refusal differently for lists that hold floats, tables, dates or non-ASCII control characters; they accept and refuse the same files. A Launch whose file names only the Box's own repository still makes the Box its launcher's alone, because the names that count are decided before GitHub is asked which repository a name leads to.
+
+## 2026-12-11: One /.sc volume list for create, devices and delete (#232)
+
+**The create config lives on `SCVolume`.** Each `tenant.V2SCVolumes()` entry
+carries `CreateArgs` (`SCVolumeCreateArgs`: the description and the
+host-independent `initial.*` config), and `ensureV2SCVolumes` loops the list
+with no per-volume branch. Considered: a separate map from volume name to
+config in `incusx`. Rejected, because that is a second hand-kept list, which is
+what this change removes. `CreateArgs` is tagged `json:"-"`: plans carry
+`SCVolumes` as JSON, nothing reads the create config back off a plan, and the
+plan JSON stays byte-identical.
+
+**`security.shifted` stays a parameter.** It depends on the host
+(`SupportsIdmappedMounts()`), not on the volume, so `SCVolume.CreateConfig(shifted)`
+adds it to a copy of the stored config. Storing it would make the list wrong
+on half the hosts.
+
+**The delete lists derive from one function.** `tenant.V2DurableVolumes()`
+returns `home`, `workspace`, then every `/.sc` volume in list order, the order
+both lists had. `DeletePlanV2.DurableVolumes` and `DeleteProjectV2` call it.
+`home` and `workspace` stay named by hand: they are not `/.sc` volumes and
+their create path is separate.
+
+**Left by hand on purpose.** `v2ProfileStoragePool` and the payload pool
+lookup in `authapp/resource_cache_api.go` probe `sc-platform`, `workspace`,
+`root` in order to find a pool. That is a preference order, not a list of
+volumes, so a new `/.sc` volume does not belong in it.
