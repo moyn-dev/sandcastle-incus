@@ -41,10 +41,18 @@ pub fn permissions() -> Vec<(&'static str, &'static str)> {
 
 /// What a Box's GitHub token may do on its repository: what its launcher can do there, never
 /// more than [`BOX_PERMISSIONS`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BoxAccess {
     Read,
     Write,
+}
+
+/// Whether a Box's token at `token` access may also reach a repository where its launcher has
+/// `theirs`. One token has one access for all its repositories, so a repository joins only when
+/// the launcher has at least the token's access there: the token never gives more than the
+/// launcher has anywhere it reaches.
+pub fn admits(token: BoxAccess, theirs: RepositoryAccess) -> bool {
+    BoxAccess::of(theirs).is_some_and(|theirs| theirs >= token)
 }
 
 impl BoxAccess {
@@ -201,4 +209,32 @@ pub async fn convert(code: &str) -> laravel::Result<Result<GitHubApp, Conversion
     setup_link::forget().await?;
 
     Ok(Ok(app))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_reaches_a_repository_only_where_its_launcher_has_at_least_the_tokens_access() {
+        use BoxAccess::{Read, Write};
+        let table = [
+            (Read, RepositoryAccess::None, false),
+            (Read, RepositoryAccess::Read, true),
+            (Read, RepositoryAccess::Write, true),
+            (Read, RepositoryAccess::Admin, true),
+            (Write, RepositoryAccess::None, false),
+            (Write, RepositoryAccess::Read, false),
+            (Write, RepositoryAccess::Write, true),
+            (Write, RepositoryAccess::Admin, true),
+        ];
+
+        for (token, theirs, admitted) in table {
+            assert_eq!(
+                admits(token, theirs),
+                admitted,
+                "a {token:?} token and a launcher with {theirs:?}"
+            );
+        }
+    }
 }

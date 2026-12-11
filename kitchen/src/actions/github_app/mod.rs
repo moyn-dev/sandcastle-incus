@@ -17,7 +17,7 @@ pub use self::installations::{
     installation_token, members_reader, repository_reader, sync, target_status,
 };
 pub use self::manifest::{
-    BOX_PERMISSIONS, BoxAccess, ConversionRefused, EVENTS, ORGANIZATION_PERMISSIONS, box_permissions, convert,
+    BOX_PERMISSIONS, BoxAccess, ConversionRefused, EVENTS, ORGANIZATION_PERMISSIONS, admits, box_permissions, convert,
     creation_url, manifest, permissions, webhook_url,
 };
 pub use self::oauth::{Callback, CallbackFailed, redirect_url, user};

@@ -160,17 +160,11 @@ async fn mint(
                 if !missing.is_empty() {
                     not_granted(&found, missing)
                 } else if let Some(minted) =
-                    installations::mint(&app, found.installation_id, Reach::Id(repository.id), wanted).await?
+                    installations::mint(&app, found.installation_id, Reach::Ids(&[repository.id]), wanted).await?
                 {
                     let narrowed = minted.permissions.missing(wanted);
                     if !narrowed.is_empty() {
                         return Ok(Err(not_granted(&found, narrowed)));
-                    }
-                    if !matches!(minted.repositories.as_slice(), [only] if only.id == repository.id) {
-                        return Err(laravel::Error::msg(format!(
-                            "GitHub minted a token that is not for {} (id {}) alone. It was handed to nobody.",
-                            repository.name, repository.id
-                        )));
                     }
 
                     return Ok(Ok(minted));
