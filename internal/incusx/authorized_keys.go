@@ -22,9 +22,13 @@ import (
 // a tenant carries the same key file on its sc-keys volume, and every Machine
 // mounts that volume read-only at /.sc/keys. The file is a function of the
 // tenant's facts on the infra project, so only a holder of those facts writes
-// it: the admin CLI and the Auth App. The tenant's restricted certificate
-// cannot read the infra project; its commands create the volume and attach
-// the device, and never write the file.
+// it: the admin CLI and the Auth App. They also create the volume and attach
+// its device (tenant.SCVolumeFactHolder). The tenant's restricted certificate
+// cannot read the infra project, and its commands do none of the three.
+//
+// That certificate can still write the volume through the Incus API, so the
+// publisher owns the whole volume: every entry but the login user's key file
+// is deleted.
 //
 // Nothing is remembered between runs. A publication reads each project's
 // volume, writes what differs, and reads it back, so a run after a partial
@@ -46,10 +50,16 @@ type appProjectRender struct {
 // projects were rendered: a changed fact changes the set of all of them. It
 // runs after a failed render too, so one project with a broken profile does
 // not keep a revoked key published in the others. Its own failures are
-// logged, not returned: no Machine reads the volume yet, and `sc-adm tenant
-// keys-sync` reports and repairs them.
+// warned about, not returned: no Machine reads the volume yet, and `sc-adm
+// tenant keys-sync` reports and repairs them.
+//
+// A fact that cannot be read does not stop the render: the profiles bake the
+// keys that could be read, as they did before the volume existed. It does
+// stop the publication, because a file written from part of the facts would
+// drop keys that are still granted.
 func (c TenantCreator) renderProfilesAndPublishKeys(server TenantCreateServer, tenantName string, infraProject string, infraConfig map[string]string, renders ...appProjectRender) error {
-	keys := tenant.DeriveAuthorizedKeys(readKeyFacts(server, infraConfig[keyV2Prefix], infraConfig))
+	facts, factsErr := readKeyFacts(server, infraConfig[keyV2Prefix], infraConfig)
+	keys := tenant.DeriveAuthorizedKeys(facts)
 	shifted := server.SupportsIdmappedMounts()
 	var renderErr error
 	for _, render := range renders {
@@ -57,7 +67,7 @@ func (c TenantCreator) renderProfilesAndPublishKeys(server TenantCreateServer, t
 		resource := server.UseProject(render.plan.DefaultProject)
 		// The default profile names every /.sc volume as a disk source, and a
 		// project made by an older release lacks the newer ones.
-		if err := ensureV2SCVolumes(resource, render.plan.StoragePool, shifted); err != nil {
+		if err := ensureV2SCVolumes(resource, render.plan.StoragePool, shifted, tenant.V2SCVolumesFor(tenant.SCVolumeFactHolder)); err != nil {
 			renderErr = fmt.Errorf("ensure /.sc volumes of %s: %w", render.plan.DefaultProject, err)
 			break
 		}
@@ -66,11 +76,14 @@ func (c TenantCreator) renderProfilesAndPublishKeys(server TenantCreateServer, t
 			break
 		}
 	}
-	publication, err := publishTenantKeys(server, tenantName, infraProject, infraConfig[keyV2Pool], keys, false)
+	publication, err := publishTenantKeys(server, tenantName, infraProject, infraConfig[keyV2Pool], keys, factsErr, false)
+	if err == nil {
+		err = publication.Err()
+	} else {
+		err = fmt.Errorf("tenant %s: Tenant Authorized Keys not published: %w", tenantName, err)
+	}
 	if err != nil {
-		c.log("WARNING: Tenant Authorized Keys of " + tenantName + " not published: " + err.Error() + " (repair: sc-adm tenant keys-sync " + tenantName + ")")
-	} else if err := publication.Err(); err != nil {
-		c.log("WARNING: " + err.Error() + " (repair: sc-adm tenant keys-sync " + tenantName + ")")
+		c.warn(err.Error() + " (repair: sc-adm tenant keys-sync " + tenantName + ")")
 	}
 	return renderErr
 }
@@ -98,8 +111,8 @@ func (c TenantCreator) PublishAuthorizedKeys(_ context.Context, installPrefix st
 			failed = append(failed, err)
 			continue
 		}
-		keys := tenant.DeriveAuthorizedKeys(readKeyFacts(server, installPrefix, infra.Config))
-		publication, err := publishTenantKeys(server, tenantName, infraProject, infra.Config[keyV2Pool], keys, checkOnly)
+		facts, factsErr := readKeyFacts(server, installPrefix, infra.Config)
+		publication, err := publishTenantKeys(server, tenantName, infraProject, infra.Config[keyV2Pool], tenant.DeriveAuthorizedKeys(facts), factsErr, checkOnly)
 		if err != nil {
 			failed = append(failed, fmt.Errorf("tenant %s: %w", tenantName, err))
 			continue
@@ -141,13 +154,18 @@ func installTenants(server TenantCreateServer, installPrefix string) ([]string, 
 // publishTenantKeys brings every app project of the tenant to the derived
 // set and reports each. One failing project does not stop the others. The
 // error is for the project listing alone.
-func publishTenantKeys(server TenantCreateServer, tenantName string, infraProject string, pool string, keys tenant.AuthorizedKeys, checkOnly bool) (tenant.KeyPublication, error) {
+//
+// With factsErr the facts were not all read and keys is not the tenant's
+// set. Every project is then reported facts-unreadable and no volume is
+// touched: a failed read must never shrink a published file.
+func publishTenantKeys(server TenantCreateServer, tenantName string, infraProject string, pool string, keys tenant.AuthorizedKeys, factsErr error, checkOnly bool) (tenant.KeyPublication, error) {
 	publication := tenant.KeyPublication{
 		Tenant:    tenantName,
 		LoginUser: keys.LoginUser(),
-		Desired:   keys.ID(),
-		Keys:      len(keys.Lines()),
 		Projects:  []tenant.ProjectKeyStatus{},
+	}
+	if factsErr == nil {
+		publication.Desired, publication.Keys = keys.ID(), len(keys.Lines())
 	}
 	if strings.TrimSpace(pool) == "" {
 		pool = "default"
@@ -158,6 +176,14 @@ func publishTenantKeys(server TenantCreateServer, tenantName string, infraProjec
 	}
 	shifted := server.SupportsIdmappedMounts()
 	for _, incusProject := range projects {
+		if factsErr != nil {
+			publication.Projects = append(publication.Projects, tenant.ProjectKeyStatus{
+				IncusProject: incusProject,
+				State:        tenant.ProjectKeysFactsUnreadable,
+				Detail:       "the published file was left as it is: " + factsErr.Error(),
+			})
+			continue
+		}
 		publication.Projects = append(publication.Projects, publishProjectKeys(server.UseProject(incusProject), incusProject, pool, shifted, keys, checkOnly))
 	}
 	return publication, nil
@@ -206,11 +232,16 @@ func publishProjectKeys(resource TenantResourceServer, incusProject string, pool
 	// the volume, and the device stays the operator's to add.
 	if handBuiltDefaultProfile(resource) {
 		if observed.status.State == tenant.ProjectKeysMissingVolume {
-			observed.status.Detail = "the default profile was not rendered by Sandcastle; the project is left alone (sc payload-sync onboards it)"
+			observed.status.Detail = "the default profile was not rendered by Sandcastle; the project is left alone"
 			return observed.status
 		}
-	} else if err := ensureSCVolumesAndDevices(resource, pool, shifted); err != nil {
+	} else if err := ensureKeysVolumeAndDevice(resource, pool, shifted); err != nil {
 		return fail("ensure the volume and its device", err)
+	}
+	// Only the entries seen above are deleted. A temporary file another
+	// publisher created since then is not among them.
+	if err := removeKeyVolumeEntries(resource, pool, observed.foreign); err != nil {
+		return fail("delete the entries the publisher did not write", err)
 	}
 	write := tenant.KeyFileUnwritten
 	if !observed.fileCurrent {
@@ -222,6 +253,34 @@ func publishProjectKeys(resource TenantResourceServer, incusProject string, pool
 	status := observeProjectKeys(resource, incusProject, pool, keys).status
 	status.Write = write
 	return status
+}
+
+// ensureKeysVolumeAndDevice creates the sc-keys volume when it is missing
+// and makes the default profile's device the one Sandcastle renders. A
+// device that exists under the name with another config is replaced: one
+// without readonly would let a Machine write the key file.
+func ensureKeysVolumeAndDevice(resource TenantResourceServer, pool string, shifted bool) error {
+	volume := keysVolume()
+	if err := ensureV2SCVolumes(resource, pool, shifted, []tenant.SCVolume{volume}); err != nil {
+		return err
+	}
+	profile, etag, err := resource.GetProfile("default")
+	if err != nil {
+		return fmt.Errorf("get default profile: %w", err)
+	}
+	device := volume.Device(pool)
+	if maps.Equal(profile.Devices[volume.DeviceName], device) {
+		return nil
+	}
+	put := profile.Writable()
+	if put.Devices == nil {
+		put.Devices = map[string]map[string]string{}
+	}
+	put.Devices[volume.DeviceName] = device
+	if err := resource.UpdateProfile("default", put, etag); err != nil {
+		return fmt.Errorf("set the %s device of the default profile: %w", volume.DeviceName, err)
+	}
+	return nil
 }
 
 // writeKeyFile is the only writer of the sc-keys volume.
@@ -236,15 +295,32 @@ func writeKeyFile(resource TenantResourceServer, pool string, file tenant.KeyFil
 	return tenant.KeyFileWrittenAtomic, nil
 }
 
+// removeKeyVolumeEntries is the only path that deletes from the sc-keys
+// volume.
+func removeKeyVolumeEntries(resource TenantResourceServer, pool string, names []string) error {
+	var failed []error
+	for _, name := range names {
+		if err := resource.RemoveStorageVolumeEntry(pool, tenant.V2SCKeysVolumeName, "/"+name); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return errors.Join(failed...)
+}
+
 type observedProjectKeys struct {
 	status tenant.ProjectKeyStatus
 	// fileCurrent: the key file holds the derived bytes with the mode and
 	// owner it is published with, whatever the volume's device says.
 	fileCurrent bool
+	// foreign: what a publication deletes. Every entry of the volume's root
+	// but the key file, and the key file's own name when the entry under it
+	// is not a regular file.
+	foreign []string
 }
 
 // observeProjectKeys reads what one app project publishes: the volume, its
-// device on the default profile, and the key file.
+// device on the default profile, the key file, and what else the volume
+// holds.
 func observeProjectKeys(resource TenantResourceServer, incusProject string, pool string, keys tenant.AuthorizedKeys) observedProjectKeys {
 	observed := observedProjectKeys{status: tenant.ProjectKeyStatus{IncusProject: incusProject}}
 	unknown := func(what string, err error) observedProjectKeys {
@@ -259,19 +335,33 @@ func observeProjectKeys(resource TenantResourceServer, incusProject string, pool
 		}
 		return unknown("get volume "+tenant.V2SCKeysVolumeName, err)
 	}
-	fileState, detail, err := observeKeyFile(resource, pool, keys, &observed.status)
+	extra, err := keyVolumeExtraEntries(resource, pool, keys.LoginUser())
+	if err != nil {
+		return unknown("list volume "+tenant.V2SCKeysVolumeName, err)
+	}
+	fileState, detail, regular, err := observeKeyFile(resource, pool, keys, &observed.status)
 	if err != nil {
 		return unknown("read the key file", err)
 	}
 	observed.fileCurrent = fileState == tenant.ProjectKeysCurrent
+	observed.foreign = extra
+	if !regular {
+		observed.foreign = append(observed.foreign, keys.LoginUser())
+	}
+	if len(extra) > 0 {
+		if fileState == tenant.ProjectKeysCurrent {
+			fileState = tenant.ProjectKeysExtraEntries
+		}
+		detail = strings.TrimPrefix(detail+"; entries the publisher did not write: "+strings.Join(extra, ", "), "; ")
+	}
 	profile, _, err := resource.GetProfile("default")
 	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
 		return unknown("get the default profile", err)
 	}
-	if device := keysVolumeDevice(pool); profile == nil || !maps.Equal(profile.Devices[device.name], device.config) {
+	if device := keysVolume(); profile == nil || !maps.Equal(profile.Devices[device.DeviceName], device.Device(pool)) {
 		observed.status.State = tenant.ProjectKeysMissingDevice
-		if profile != nil && profile.Devices[device.name] != nil {
-			observed.status.Detail = fmt.Sprintf("the default profile's %s device is %v, want %v", device.name, profile.Devices[device.name], device.config)
+		if profile != nil && profile.Devices[device.DeviceName] != nil {
+			observed.status.Detail = fmt.Sprintf("the default profile's %s device is %v, want %v", device.DeviceName, profile.Devices[device.DeviceName], device.Device(pool))
 		}
 		return observed
 	}
@@ -279,40 +369,65 @@ func observeProjectKeys(resource TenantResourceServer, incusProject string, pool
 	return observed
 }
 
+// keyVolumeExtraEntries lists the root of the sc-keys volume without the key
+// file, sorted.
+func keyVolumeExtraEntries(resource TenantResourceServer, pool string, keyFile string) ([]string, error) {
+	reader, info, err := resource.GetStorageVolumeFile(pool, "custom", tenant.V2SCKeysVolumeName, "/")
+	if err != nil {
+		return nil, err
+	}
+	if reader != nil {
+		_ = reader.Close()
+	}
+	if info == nil || info.Type != "directory" {
+		return nil, errors.New("the volume's root is not a directory")
+	}
+	var extra []string
+	for _, entry := range info.Entries {
+		if entry != keyFile {
+			extra = append(extra, entry)
+		}
+	}
+	sort.Strings(extra)
+	return extra, nil
+}
+
 // observeKeyFile classifies the key file alone and records its content
-// identity on status.
-func observeKeyFile(resource TenantResourceServer, pool string, keys tenant.AuthorizedKeys, status *tenant.ProjectKeyStatus) (tenant.ProjectKeyState, string, error) {
+// identity on status. regular is false when the entry under the key file's
+// name is a directory or a symlink: nothing a publisher writes, and a
+// directory is nothing a rename can replace.
+func observeKeyFile(resource TenantResourceServer, pool string, keys tenant.AuthorizedKeys, status *tenant.ProjectKeyStatus) (state tenant.ProjectKeyState, detail string, regular bool, err error) {
 	reader, info, err := resource.GetStorageVolumeFile(pool, "custom", tenant.V2SCKeysVolumeName, "/"+keys.LoginUser())
 	if err != nil {
 		// The local-directory read fallback answers a missing file with the
 		// filesystem's error, not the API's 404.
 		if api.StatusErrorCheck(err, http.StatusNotFound) || errors.Is(err, fs.ErrNotExist) {
-			return tenant.ProjectKeysMissingFile, "", nil
+			return tenant.ProjectKeysMissingFile, "", true, nil
 		}
-		return "", "", err
+		return "", "", true, err
 	}
-	defer reader.Close()
+	if reader != nil {
+		defer reader.Close()
+	}
+	if info != nil && info.Type != "" && info.Type != "file" {
+		return tenant.ProjectKeysTorn, "the key file's name holds a " + info.Type, false, nil
+	}
 	content, err := io.ReadAll(reader)
 	if err != nil {
-		return "", "", err
+		return "", "", true, err
 	}
 	state, published := keys.PublishedState(content)
 	status.Published = published
 	if state == tenant.ProjectKeysCurrent && info != nil && (info.Mode != tenant.KeyFileMode || info.UID != 0 || info.GID != 0) {
-		return tenant.ProjectKeysStale, fmt.Sprintf("the key file is %d:%d mode %04o, want 0:0 mode %04o", info.UID, info.GID, info.Mode, tenant.KeyFileMode), nil
+		return tenant.ProjectKeysStale, fmt.Sprintf("the key file is %d:%d mode %04o, want 0:0 mode %04o", info.UID, info.GID, info.Mode, tenant.KeyFileMode), true, nil
 	}
-	return state, "", nil
+	return state, "", true, nil
 }
 
-type profileDevice struct {
-	name   string
-	config map[string]string
-}
-
-func keysVolumeDevice(pool string) profileDevice {
+func keysVolume() tenant.SCVolume {
 	for _, v := range tenant.V2SCVolumes() {
 		if v.Volume == tenant.V2SCKeysVolumeName {
-			return profileDevice{name: v.DeviceName, config: v.Device(pool)}
+			return v
 		}
 	}
 	panic("tenant.V2SCVolumes has no " + tenant.V2SCKeysVolumeName + " entry")

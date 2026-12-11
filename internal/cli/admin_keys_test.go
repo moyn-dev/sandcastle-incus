@@ -12,6 +12,7 @@ import (
 	"github.com/lxc/incus/v6/shared/api"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
@@ -22,16 +23,19 @@ type keysSyncServer struct {
 	scratchMigrateServer
 	published map[string]bool
 	writes    *int
+	extra     map[string][]string
 }
 
 func (s keysSyncServer) UseProject(name string) incusx.TenantResourceServer {
-	return keysSyncResource{published: s.published[name], writes: s.writes}
+	return keysSyncResource{published: s.published[name], writes: s.writes, extra: s.extra[name]}
 }
 
 type keysSyncResource struct {
 	incusx.TenantResourceServer
 	published bool
 	writes    *int
+	// extra is what the volume holds next to the key file.
+	extra []string
 }
 
 func (r keysSyncResource) GetStoragePoolVolume(string, string, string) (*api.StorageVolume, string, error) {
@@ -47,8 +51,11 @@ func (r keysSyncResource) GetProfile(string) (*api.Profile, string, error) {
 	}}}, "", nil
 }
 
-func (r keysSyncResource) GetStorageVolumeFile(string, string, string, string) (io.ReadCloser, *incus.InstanceFileResponse, error) {
+func (r keysSyncResource) GetStorageVolumeFile(_ string, _ string, _ string, path string) (io.ReadCloser, *incus.InstanceFileResponse, error) {
 	file := tenant.DeriveAuthorizedKeys(tenant.KeyFacts{}).File()
+	if path == "/" {
+		return nil, &incus.InstanceFileResponse{Type: "directory", Entries: append([]string{file.Name}, r.extra...)}, nil
+	}
 	return io.NopCloser(bytes.NewReader(file.Content)), &incus.InstanceFileResponse{Mode: file.Mode}, nil
 }
 
@@ -99,6 +106,42 @@ func TestKeysSyncCheckExitsNonZeroAndNamesTheProjectThatIsNotCurrent(t *testing.
 	}
 }
 
+func TestKeysSyncCheckExitsNonZeroAndNamesTheEntriesThePublisherDidNotWrite(t *testing.T) {
+	writes := 0
+	config := keysSyncConfig(map[string]bool{"obelix-thieso2-default": true, "obelix-thieso2-web": true}, &writes)
+	server := config.tenantCreator.Server.(keysSyncServer)
+	server.extra = map[string][]string{"obelix-thieso2-web": {"root"}}
+	config.tenantCreator.Server = server
+	stdout, _, err := executeAdminForTestWithConfigAndStderr(t, config, "tenant", "keys-sync", "thieso2", "--check")
+	if err == nil || !strings.Contains(err.Error(), "obelix-thieso2-web extra-entries (entries the publisher did not write: root)") {
+		t.Fatalf("err = %v, want it to name the project and the entry\n%s", err, stdout)
+	}
+	if !strings.Contains(stdout, "  obelix-thieso2-web: EXTRA-ENTRIES: entries the publisher did not write: root\n") {
+		t.Fatalf("output:\n%s", stdout)
+	}
+}
+
+func TestKeysSyncExitsNonZeroAndNamesTheFactItCouldNotRead(t *testing.T) {
+	writes := 0
+	config := keysSyncConfig(map[string]bool{"obelix-thieso2-default": true, "obelix-thieso2-web": true}, &writes)
+	server := config.tenantCreator.Server.(keysSyncServer)
+	infra, _, err := server.GetProject("obelix-thieso2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	infra.Config[meta.KeyV2Kitchen] = "{not json"
+	stdout, _, err := executeAdminForTestWithConfigAndStderr(t, config, "tenant", "keys-sync", "thieso2")
+	if err == nil || !strings.Contains(err.Error(), "facts-unreadable") || !strings.Contains(err.Error(), "Kitchen record") {
+		t.Fatalf("err = %v, want facts-unreadable and the cause\n%s", err, stdout)
+	}
+	if !strings.Contains(stdout, "  obelix-thieso2-web: FACTS-UNREADABLE: the published file was left as it is: ") {
+		t.Fatalf("output:\n%s", stdout)
+	}
+	if writes != 0 {
+		t.Fatalf("a publication without facts created %d volumes", writes)
+	}
+}
+
 func TestKeysSyncJSONCarriesEveryProjectState(t *testing.T) {
 	writes := 0
 	config := keysSyncConfig(map[string]bool{"obelix-thieso2-default": true}, &writes)
@@ -127,8 +170,10 @@ func TestFormatProjectKeyStatus(t *testing.T) {
 		"STALE published sha256:bb": {State: tenant.ProjectKeysStale, Published: "sha256:bb"},
 		"TORN":                      {State: tenant.ProjectKeysTorn},
 		"MISSING-FILE: write the key file: pool full": {State: tenant.ProjectKeysMissingFile, Detail: "write the key file: pool full"},
+		"MISSING-DEVICE": {State: tenant.ProjectKeysMissingDevice, Published: "sha256:aa"},
+		"EXTRA-ENTRIES: entries the publisher did not write: root": {State: tenant.ProjectKeysExtraEntries, Published: "sha256:aa", Detail: "entries the publisher did not write: root"},
 	} {
-		if got := formatProjectKeyStatus(status); got != want {
+		if got := formatProjectKeyStatus(status, "sha256:aa"); got != want {
 			t.Errorf("formatProjectKeyStatus(%+v) = %q, want %q", status, got, want)
 		}
 	}

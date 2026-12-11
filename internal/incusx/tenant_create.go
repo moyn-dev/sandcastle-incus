@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 
 	incus "github.com/lxc/incus/v6/client"
@@ -41,6 +42,9 @@ type TenantResourceServer interface {
 	// ReplaceStorageVolumeFile swaps a file of a custom volume for content and
 	// reports whether a concurrent reader could have seen a part of it.
 	ReplaceStorageVolumeFile(pool string, volumeName string, filePath string, content []byte, mode int) (atomic bool, err error)
+	// RemoveStorageVolumeEntry deletes one entry of a custom volume, a
+	// directory with everything in it. A missing entry is not an error.
+	RemoveStorageVolumeEntry(pool string, volumeName string, filePath string) error
 	GetProfile(name string) (*api.Profile, string, error)
 	CreateProfile(profile api.ProfilesPost) error
 	UpdateProfile(name string, profile api.ProfilePut, ETag string) error
@@ -72,6 +76,9 @@ type TenantCreator struct {
 	ConfigPath string
 	Server     TenantCreateServer
 	Log        func(string)
+	// Warnings receives what the operator must see although the command went
+	// on; nil is os.Stderr. Log is the verbose trace and is off by default.
+	Warnings io.Writer
 }
 
 func NewTenantCreator(remote string) TenantCreator {
@@ -93,6 +100,14 @@ func (c TenantCreator) log(msg string) {
 	if c.Log != nil {
 		c.Log(msg)
 	}
+}
+
+func (c TenantCreator) warn(msg string) {
+	w := c.Warnings
+	if w == nil {
+		w = os.Stderr
+	}
+	fmt.Fprintln(w, "WARNING: "+msg)
 }
 
 // EnsureAuxProjects creates the infra/native Incus projects and their sidecar instances for
@@ -297,6 +312,10 @@ func (s sdkResourceServer) CreateStorageVolumeFile(pool string, volumeType strin
 
 func (s sdkResourceServer) ReplaceStorageVolumeFile(pool string, volumeName string, filePath string, content []byte, mode int) (bool, error) {
 	return replaceStorageVolumeFile(s.inner, s.projectName, pool, volumeName, filePath, content, mode)
+}
+
+func (s sdkResourceServer) RemoveStorageVolumeEntry(pool string, volumeName string, filePath string) error {
+	return removeStorageVolumeEntry(s.inner, s.projectName, pool, volumeName, filePath)
 }
 
 func (s sdkResourceServer) GetInstanceNames(instanceType api.InstanceType) ([]string, error) {

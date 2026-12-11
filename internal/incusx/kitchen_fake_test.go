@@ -77,6 +77,10 @@ func (m *fakeKitchenMachine) ReplaceStorageVolumeFile(_ string, volume string, p
 	return m.storage.replaceFile(volume, path, content, mode)
 }
 
+func (m *fakeKitchenMachine) RemoveStorageVolumeEntry(_ string, volume string, path string) error {
+	return m.storage.removeEntry(volume, path)
+}
+
 func (m *fakeKitchenMachine) GetInstance(string) (*api.Instance, string, error) {
 	if m.instance == nil {
 		return nil, "", api.StatusErrorf(404, "Instance not found")

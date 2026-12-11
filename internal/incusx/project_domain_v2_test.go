@@ -26,9 +26,14 @@ type fakeDomainServer struct {
 	projects  map[string]*api.Project
 	resources map[string]*fakeDomainResources
 	updates   []string
+	// projectErr fails the read of the named projects.
+	projectErr map[string]error
 }
 
 func (s *fakeDomainServer) GetProject(name string) (*api.Project, string, error) {
+	if err := s.projectErr[name]; err != nil {
+		return nil, "", err
+	}
 	project, ok := s.projects[name]
 	if !ok {
 		return nil, "", api.StatusErrorf(http.StatusNotFound, "Project not found")
@@ -104,6 +109,10 @@ func (r *fakeDomainResources) CreateStorageVolumeFile(_ string, _ string, volume
 
 func (r *fakeDomainResources) ReplaceStorageVolumeFile(_ string, volume string, path string, content []byte, mode int) (bool, error) {
 	return r.storage.replaceFile(volume, path, content, mode)
+}
+
+func (r *fakeDomainResources) RemoveStorageVolumeEntry(_ string, volume string, path string) error {
+	return r.storage.removeEntry(volume, path)
 }
 
 func (r *fakeDomainResources) GetProfile(name string) (*api.Profile, string, error) {

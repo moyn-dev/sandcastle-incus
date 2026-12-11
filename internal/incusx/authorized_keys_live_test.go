@@ -60,7 +60,9 @@ func newLiveKeyProject(t *testing.T) liveKeyProject {
 		if err != nil {
 			t.Fatal(err)
 		}
-		facts = readKeyFacts(server, os.Getenv("SANDCASTLE_KEYS_LIVE_PREFIX"), infra.Config)
+		if facts, err = readKeyFacts(server, os.Getenv("SANDCASTLE_KEYS_LIVE_PREFIX"), infra.Config); err != nil {
+			t.Fatal(err)
+		}
 	}
 	live.desired = tenant.DeriveAuthorizedKeys(facts)
 	facts.KitchenKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAliveTestSwapKeyThatIsNotARealKeyxxxxxxxxx kitchen@live-test"
@@ -102,6 +104,35 @@ func TestLiveKeyFilePublication(t *testing.T) {
 	}
 	live.expect("check a file cut in half", live.publish(live.desired, true), tenant.ProjectKeysTorn, tenant.KeyFileUnwritten)
 	live.expect("repair it", live.publish(live.desired, false), tenant.ProjectKeysCurrent, tenant.KeyFileWrittenAtomic)
+
+	// What the tenant's certificate could plant: a key file for another unix
+	// user, a directory with content, and a dead publisher's temporary file.
+	temp := "." + file.Name + ".0a0a0a0a0a0a.tmp"
+	for _, planted := range []struct {
+		path string
+		args incus.InstanceFileArgs
+	}{
+		{"/root", incus.InstanceFileArgs{Content: strings.NewReader("ssh-ed25519 INTRUDER x\n"), Type: "file", Mode: 0o644}},
+		{"/planted", incus.InstanceFileArgs{Type: "directory", Mode: 0o755}},
+		{"/planted/inner", incus.InstanceFileArgs{Content: strings.NewReader("x"), Type: "file", Mode: 0o644}},
+		{"/" + temp, incus.InstanceFileArgs{Content: strings.NewReader("half"), Type: "file", Mode: 0o600}},
+	} {
+		if err := live.resource.CreateStorageVolumeFile(live.pool, "custom", tenant.V2SCKeysVolumeName, planted.path, planted.args); err != nil {
+			t.Fatalf("plant %s: %v", planted.path, err)
+		}
+	}
+	extra := live.publish(live.desired, true)
+	live.expect("check a volume with planted entries", extra, tenant.ProjectKeysExtraEntries, tenant.KeyFileUnwritten)
+	for _, name := range []string{"root", "planted", temp} {
+		if !strings.Contains(extra.Detail, name) {
+			t.Fatalf("the check does not name %s: %s", name, extra.Detail)
+		}
+	}
+	live.expect("check it again: a check deletes nothing", live.publish(live.desired, true), tenant.ProjectKeysExtraEntries, tenant.KeyFileUnwritten)
+	live.expect("publish deletes them and does not rewrite the file", live.publish(live.desired, false), tenant.ProjectKeysCurrent, tenant.KeyFileUnwritten)
+	if rest, err := keyVolumeExtraEntries(live.resource, live.pool, file.Name); err != nil || len(rest) != 0 {
+		t.Fatalf("entries left on the volume: %v (%v)", rest, err)
+	}
 	_, info, err := live.resource.GetStorageVolumeFile(live.pool, "custom", tenant.V2SCKeysVolumeName, "/"+file.Name)
 	if err != nil {
 		t.Fatal(err)

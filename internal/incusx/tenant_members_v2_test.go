@@ -2,6 +2,8 @@ package incusx
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -133,15 +135,45 @@ func TestTenantSSHKeyListAddRemoveAndLastKeyGuard(t *testing.T) {
 func TestTenantV2AuthorizedKeysUnionsOwnAndMemberKeys(t *testing.T) {
 	server := newFakeMembersServer()
 	config := map[string]string{keyV2SSHKey: "ssh-ed25519 AAAA\nssh-ed25519 BBBB laptop", keyV2Members: "skorfmann,thieso2,mallory", keyV2Prefix: "sc2"}
-	got := strings.Join(tenant.DeriveAuthorizedKeys(readKeyFacts(server, "sc2", config)).Lines(), "\n")
+	facts, err := readKeyFacts(server, "sc2", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(tenant.DeriveAuthorizedKeys(facts).Lines(), "\n")
 	// Own keys first, then members' Personal Tenant keys in member order; a
 	// member without a Personal Tenant (mallory) contributes nothing.
 	if got != "ssh-ed25519 AAAA\nssh-ed25519 BBBB laptop\nssh-ed25519 SEB sebastian\nssh-ed25519 THIES thies" {
 		t.Fatalf("authorized keys = %q", got)
 	}
-	_, missing := MemberSSHKeysV2(server, "sc2", []string{"thieso2", "mallory"})
+	_, missing, err := MemberSSHKeysV2(server, "sc2", []string{"thieso2", "mallory"})
+	if err != nil || !slices.Equal(missing, []string{"mallory"}) {
+		t.Fatalf("missing = %v, err = %v", missing, err)
+	}
+}
+
+// "Incus did not answer" is not "the member has no Personal Tenant": the
+// first must not make a member's keys disappear from a published file.
+func TestMemberSSHKeysV2SeparatesAMissingPersonalTenantFromAFailedRead(t *testing.T) {
+	server := newFakeMembersServer()
+	server.projectErr = map[string]error{"sc2-skorfmann": errors.New("database is locked")}
+	keys, missing, err := MemberSSHKeysV2(server, "sc2", []string{"skorfmann", "thieso2", "mallory"})
+	if err == nil || !strings.Contains(err.Error(), "skorfmann") || !strings.Contains(err.Error(), "database is locked") {
+		t.Fatalf("err = %v, want it to name the member and the cause", err)
+	}
 	if !slices.Equal(missing, []string{"mallory"}) {
-		t.Fatalf("missing = %v", missing)
+		t.Fatalf("missing = %v, want only the member without a Personal Tenant", missing)
+	}
+	if !maps.Equal(keys, map[string]string{"thieso2": "ssh-ed25519 THIES thies"}) {
+		t.Fatalf("keys = %v, want the members that could be read", keys)
+	}
+}
+
+func TestAddTenantMemberV2ReportsAFailedReadAsSuch(t *testing.T) {
+	server := newFakeMembersServer()
+	server.projectErr = map[string]error{"sc2-thieso2": errors.New("database is locked")}
+	_, err := (TenantCreator{Server: server}).AddTenantMemberV2(context.Background(), "sc2", "acme", "thieso2")
+	if err == nil || !strings.Contains(err.Error(), "database is locked") || strings.Contains(err.Error(), "sc login") {
+		t.Fatalf("err = %v, want the read failure and not the advice to log in", err)
 	}
 }
 
@@ -188,6 +220,8 @@ func TestAddTenantMemberV2LeavesHandBuiltDefaultProfileUntouched(t *testing.T) {
 	if len(res.storage.volumes) != 0 || len(res.storage.files) != 0 {
 		t.Fatalf("the key publication created volumes %v or files %v in a project Sandcastle does not own", res.storage.volumes, res.storage.files)
 	}
+	// Nor when the hand-built profile has a device of that name.
+	handBuilt.Devices["sc-keys"] = map[string]string{"type": "disk", "pool": "default", "source": "sc-keys", "path": "/mnt/keys"}
 	// Once the operator gave the project the volume, the file is published
 	// there too, and the profile still is not touched.
 	res.storage.volumes["sc-keys"] = api.StorageVolumesPost{Name: "sc-keys", Type: "custom"}
@@ -205,5 +239,8 @@ func TestAddTenantMemberV2LeavesHandBuiltDefaultProfileUntouched(t *testing.T) {
 	}
 	if got := res.profiles["default"]; !reflect.DeepEqual(got, handBuilt) {
 		t.Fatalf("hand-built default profile was changed by the publication: %+v", got)
+	}
+	if got := res.profiles["default"].Devices["sc-keys"]["path"]; got != "/mnt/keys" {
+		t.Fatalf("the hand-built profile's own sc-keys device was replaced: path %q", got)
 	}
 }

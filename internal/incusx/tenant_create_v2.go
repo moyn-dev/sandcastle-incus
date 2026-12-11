@@ -475,17 +475,17 @@ func ensureV2ProjectVolumes(server TenantResourceServer, pool string, tenantName
 	if err := ensureV2SharedVolume(server, pool, v2WorkspaceVolumeName, "Shared /workspace for Sandcastle v2 tenant "+tenantName, workspaceConfig); err != nil {
 		return err
 	}
-	if err := ensureV2SCVolumes(server, pool, shifted); err != nil {
+	if err := ensureV2SCVolumes(server, pool, shifted, tenant.V2SCVolumesFor(tenant.SCVolumeFactHolder)); err != nil {
 		return err
 	}
 	return ensureV2SharedVolume(server, pool, v2HomeVolumeName, "Shared /home for Sandcastle v2 tenant "+tenantName, homeConfig)
 }
 
-// ensureV2SCVolumes creates the /.sc layer volumes (spec #127) that are
-// missing, each with the create config its tenant.V2SCVolumes entry names.
-// Shared by tenant/project creation and the payload-sync legacy onboarding.
-func ensureV2SCVolumes(server TenantResourceServer, pool string, shifted bool) error {
-	for _, v := range tenant.V2SCVolumes() {
+// ensureV2SCVolumes creates those of the given /.sc layer volumes (spec #127)
+// that are missing, each with the create config its entry names. The caller
+// picks the volumes it may create with tenant.V2SCVolumesFor.
+func ensureV2SCVolumes(server TenantResourceServer, pool string, shifted bool, volumes []tenant.SCVolume) error {
+	for _, v := range volumes {
 		if err := ensureV2SharedVolume(server, pool, v.Volume, v.CreateArgs.Description, v.CreateConfig(shifted)); err != nil {
 			return err
 		}

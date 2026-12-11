@@ -7,8 +7,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -55,7 +57,11 @@ func keyStorage(server *fakeMembersServer, project string) *fakeVolumeFiles {
 
 // derivedKeys is the set the stored facts of tenant acme derive to.
 func derivedKeys(server *fakeMembersServer) tenant.AuthorizedKeys {
-	return tenant.DeriveAuthorizedKeys(readKeyFacts(server, "sc2", server.projects["sc2-acme"].Config))
+	facts, err := readKeyFacts(server, "sc2", server.projects["sc2-acme"].Config)
+	if err != nil {
+		panic(err)
+	}
+	return tenant.DeriveAuthorizedKeys(facts)
 }
 
 func assertKeysPublished(t *testing.T, server *fakeMembersServer, projects ...string) {
@@ -252,6 +258,8 @@ func TestCheckReportsEachProjectStateAndChangesNothing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		arrange func(*fakeDomainResources, tenant.KeyFile)
 		want    tenant.ProjectKeyState
+		// wantDetail is what the check must say next to the state.
+		wantDetail string
 	}{
 		"missing volume": {
 			arrange: func(r *fakeDomainResources, _ tenant.KeyFile) { delete(r.storage.volumes, "sc-keys") },
@@ -303,6 +311,28 @@ func TestCheckReportsEachProjectStateAndChangesNothing(t *testing.T) {
 			},
 			want: tenant.ProjectKeysStale,
 		},
+		"a directory under the key file's name": {
+			arrange: func(r *fakeDomainResources, file tenant.KeyFile) {
+				r.storage.files["sc-keys/"+file.Name] = fakeStoredFile{kind: "directory", mode: 0o755}
+			},
+			want: tenant.ProjectKeysTorn,
+		},
+		"a key file for another unix user": {
+			arrange: func(r *fakeDomainResources, _ tenant.KeyFile) {
+				r.storage.files["sc-keys/root"] = fakeStoredFile{content: []byte("ssh-ed25519 INTRUDER x\n"), mode: 0o644}
+			},
+			want:       tenant.ProjectKeysExtraEntries,
+			wantDetail: "entries the publisher did not write: root",
+		},
+		"a dead publisher's temporary file next to a stale set": {
+			arrange: func(r *fakeDomainResources, file tenant.KeyFile) {
+				other := tenant.DeriveAuthorizedKeys(tenant.KeyFacts{LoginUser: file.Name, TenantKeys: []string{"ssh-ed25519 OLD old"}}).File()
+				r.storage.files["sc-keys/"+file.Name] = fakeStoredFile{content: other.Content, mode: 0o644}
+				r.storage.files["sc-keys/.dev.0a0a0a0a0a0a.tmp"] = fakeStoredFile{content: []byte("half"), mode: 0o600}
+			},
+			want:       tenant.ProjectKeysStale,
+			wantDetail: "entries the publisher did not write: .dev.0a0a0a0a0a0a.tmp",
+		},
 		"current": {
 			arrange: func(*fakeDomainResources, tenant.KeyFile) {},
 			want:    tenant.ProjectKeysCurrent,
@@ -324,34 +354,35 @@ func TestCheckReportsEachProjectStateAndChangesNothing(t *testing.T) {
 			if states["sc2-acme-web"] != tc.want {
 				t.Fatalf("web = %s, want %s: %+v", states["sc2-acme-web"], tc.want, check.Projects)
 			}
+			if err := check.Err(); tc.wantDetail != "" && (err == nil || !strings.Contains(err.Error(), tc.wantDetail)) {
+				t.Fatalf("the check does not say %q: %v", tc.wantDetail, err)
+			}
 			if states["sc2-acme-zp"] != tenant.ProjectKeysCurrent {
 				t.Fatalf("zp = %s, want current", states["sc2-acme-zp"])
 			}
 			if check.Current() != (tc.want == tenant.ProjectKeysCurrent) || (check.Err() == nil) != (tc.want == tenant.ProjectKeysCurrent) {
 				t.Fatalf("Current() = %v, Err() = %v for state %s", check.Current(), check.Err(), tc.want)
 			}
-			if !reflect.DeepEqual(web.storage.volumes, volumes) || !reflect.DeepEqual(web.storage.files, files) || len(web.storage.replaced) != writes || !reflect.DeepEqual(web.profiles["default"].Devices, devices) {
+			if !reflect.DeepEqual(web.storage.volumes, volumes) || !reflect.DeepEqual(web.storage.files, files) || len(web.storage.replaced) != writes || len(web.storage.removed) != 0 || !reflect.DeepEqual(web.profiles["default"].Devices, devices) {
 				t.Fatal("--check changed the project")
 			}
 
-			// A device that exists under the name but differs is left to
-			// the operator; everything else a publication repairs.
 			repaired := projectStates(publishAcme(t, server, false))["sc2-acme-web"]
-			// Only the device was gone: the file already held the derived
-			// bytes and must not be written again.
-			if name == "missing device" && len(web.storage.replaced) != writes {
+			// The file already held the derived bytes and must not be
+			// written again.
+			if fileWasCurrent := slices.Contains([]tenant.ProjectKeyState{tenant.ProjectKeysMissingDevice, tenant.ProjectKeysExtraEntries}, tc.want); fileWasCurrent && len(web.storage.replaced) != writes {
 				t.Fatalf("the key file was rewritten although it was current: %v", web.storage.replaced)
-			}
-			if name == "device that mounts the volume writable" {
-				if repaired != tenant.ProjectKeysMissingDevice {
-					t.Fatalf("a foreign sc-keys device was reported %s after a publication", repaired)
-				}
-				return
 			}
 			if repaired != tenant.ProjectKeysCurrent {
 				t.Fatalf("a publication left web %s", repaired)
 			}
 			assertKeysPublished(t, server, "sc2-acme-web")
+			if !maps.Equal(web.profiles["default"].Devices["sc-keys"], keysDevice) {
+				t.Fatalf("sc-keys device after a publication = %v, want %v", web.profiles["default"].Devices["sc-keys"], keysDevice)
+			}
+			if entries := slices.Sorted(maps.Keys(web.storage.files)); !slices.Equal(entries, []string{"sc-keys/dev"}) {
+				t.Fatalf("the volume holds %v after a publication, want the key file alone", entries)
+			}
 		})
 	}
 }
@@ -426,16 +457,179 @@ func TestPublishReportsAnUnknownTenantAndStillPublishesTheOthers(t *testing.T) {
 	}
 }
 
+// A fact that cannot be read is not a fact that is gone. A publication that
+// wrote the rest would drop a granted key from every project, so it must
+// write nothing, say why, and leave the bytes on the volume as they are. The
+// profile render goes on with the keys that could be read, as it did before
+// the volume existed.
+func TestAFailedFactReadLeavesThePublishedBytesUntouched(t *testing.T) {
+	ctx := context.Background()
+	for name, breakFact := range map[string]func(*fakeMembersServer) (cause string){
+		"a member's Personal Tenant cannot be read": func(s *fakeMembersServer) string {
+			s.projectErr = map[string]error{"sc2-thieso2": errors.New("database is locked")}
+			return "database is locked"
+		},
+		"the Kitchen record cannot be parsed": func(s *fakeMembersServer) string {
+			s.projects["sc2-acme"].Config[meta.KeyV2Kitchen] = "{not json"
+			return "Kitchen record"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := newFakeKeysServer()
+			var warnings bytes.Buffer
+			creator := TenantCreator{Server: server, Warnings: &warnings}
+			if _, err := creator.AddTenantMemberV2(ctx, "sc2", "acme", "thieso2"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := creator.AddTenantMemberV2(ctx, "sc2", "acme", "skorfmann"); err != nil {
+				t.Fatal(err)
+			}
+			if err := creator.storeKitchenRecord(server, "sc2", "acme", &KitchenRecord{Project: "zp", Machine: "kitchen", SSHKey: "ssh-ed25519 KITCHEN kitchen@kitchen"}, true); err != nil {
+				t.Fatal(err)
+			}
+			published := derivedKeys(server).File()
+			for _, key := range []string{"THIES", "SEB", "KITCHEN"} {
+				if !bytes.Contains(published.Content, []byte(key)) {
+					t.Fatalf("fixture: the published set lacks %s:\n%s", key, published.Content)
+				}
+			}
+			if warnings.Len() != 0 {
+				t.Fatalf("fixture: warnings before the read fails: %s", warnings.String())
+			}
+			cause := breakFact(server)
+			untouched := func(step string) {
+				t.Helper()
+				for _, project := range []string{"sc2-acme-zp", "sc2-acme-web"} {
+					storage := keyStorage(server, project)
+					if got := storage.files["sc-keys/dev"].content; !bytes.Equal(got, published.Content) {
+						t.Fatalf("%s: %s now publishes\n%s\nwant the bytes from before the failed read\n%s", step, project, got, published.Content)
+					}
+					if len(storage.removed) != 0 {
+						t.Fatalf("%s: deleted %v from %s", step, storage.removed, project)
+					}
+				}
+			}
+
+			for _, checkOnly := range []bool{true, false} {
+				publications, err := creator.PublishAuthorizedKeys(ctx, "sc2", []string{"acme"}, checkOnly)
+				if err != nil || len(publications) != 1 {
+					t.Fatalf("publications = %+v, err = %v", publications, err)
+				}
+				publication := publications[0]
+				if publication.Desired != "" || publication.Keys != 0 {
+					t.Fatalf("the publication names a derived set (%s, %d keys) although the facts were not read", publication.Desired, publication.Keys)
+				}
+				for _, project := range publication.Projects {
+					if project.State != tenant.ProjectKeysFactsUnreadable {
+						t.Fatalf("%s = %s, want facts-unreadable", project.IncusProject, project.State)
+					}
+				}
+				if err := publication.Err(); err == nil || !strings.Contains(err.Error(), cause) {
+					t.Fatalf("Err() = %v, want it to name %q", err, cause)
+				}
+				untouched("keys-sync")
+			}
+
+			// A revoke of another member renders and publishes. The render
+			// goes on; the publication is aborted and the operator is told.
+			if _, err := creator.RemoveTenantMemberV2(ctx, "sc2", "acme", "skorfmann"); err != nil {
+				t.Fatalf("the revoke failed with the fact read: %v", err)
+			}
+			untouched("revoke")
+			if got := warnings.String(); !strings.Contains(got, "WARNING: ") || !strings.Contains(got, cause) || !strings.Contains(got, "sc-adm tenant keys-sync acme") {
+				t.Fatalf("the operator was not told why nothing was published:\n%s", got)
+			}
+			if got := profileKeys(t, server, "sc2-acme-zp"); strings.Contains(got, "SEB") || !strings.Contains(got, "AAAA") {
+				t.Fatalf("the profile was not rendered from the facts that could be read: %q", got)
+			}
+		})
+	}
+}
+
+// A publication that fails is a warning the operator sees without --verbose
+// and that the Auth App writes to its journal: stderr, unless redirected.
+func TestAFailedPublicationWarnsWithoutVerbose(t *testing.T) {
+	server := newFakeKeysServer()
+	keyStorage(server, "sc2-acme-web").replaceErr = errors.New("the pool is full")
+	var warnings bytes.Buffer
+	if _, err := (TenantCreator{Server: server, Warnings: &warnings}).AddTenantSSHKeyV2(context.Background(), "sc2", "acme", "ssh-ed25519 BBBB desk"); err != nil {
+		t.Fatalf("a failed publication failed the key command: %v", err)
+	}
+	for _, want := range []string{"WARNING: ", "sc2-acme-web", "the pool is full", "sc-adm tenant keys-sync acme"} {
+		if !strings.Contains(warnings.String(), want) {
+			t.Fatalf("warning lacks %q:\n%s", want, warnings.String())
+		}
+	}
+
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = write
+	_, err = (TenantCreator{Server: server}).AddTenantSSHKeyV2(context.Background(), "sc2", "acme", "ssh-ed25519 CCCC lap")
+	os.Stderr = stderr
+	write.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := io.ReadAll(read); !strings.Contains(string(got), "WARNING: ") || !strings.Contains(string(got), "the pool is full") {
+		t.Fatalf("a TenantCreator without Warnings did not warn on stderr:\n%s", got)
+	}
+}
+
+func TestAPublicationThatSucceedsWarnsNothing(t *testing.T) {
+	server := newFakeKeysServer()
+	var warnings bytes.Buffer
+	if _, err := (TenantCreator{Server: server, Warnings: &warnings}).AddTenantSSHKeyV2(context.Background(), "sc2", "acme", "ssh-ed25519 BBBB desk"); err != nil {
+		t.Fatal(err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("warned although every project is current:\n%s", warnings.String())
+	}
+}
+
+// An entry that cannot be deleted leaves the project not current and the
+// result names the entry and the cause.
+func TestPublishReportsAnEntryItCouldNotDelete(t *testing.T) {
+	server := newFakeKeysServer()
+	publishAcme(t, server, false)
+	web := keyStorage(server, "sc2-acme-web")
+	web.files["sc-keys/root"] = fakeStoredFile{content: []byte("ssh-ed25519 INTRUDER x\n"), mode: 0o644}
+	web.removeErr = errors.New("permission denied")
+	publication := publishAcme(t, server, false)
+	if state := projectStates(publication)["sc2-acme-web"]; state != tenant.ProjectKeysExtraEntries {
+		t.Fatalf("web = %s, want extra-entries", state)
+	}
+	if err := publication.Err(); err == nil || !strings.Contains(err.Error(), "root: permission denied") {
+		t.Fatalf("Err() = %v, want it to name the entry and the cause", err)
+	}
+}
+
+func TestCheckReportsAVolumeItCannotListAsUnknown(t *testing.T) {
+	server := newFakeKeysServer()
+	publishAcme(t, server, false)
+	keyStorage(server, "sc2-acme-web").listErr = errors.New("connection reset")
+	check := publishAcme(t, server, true)
+	if state := projectStates(check)["sc2-acme-web"]; state != tenant.ProjectKeysUnknown {
+		t.Fatalf("web = %s, want unknown: a volume that was not listed may hold anything", state)
+	}
+}
+
 // The sc-keys volume has one writer, and a profile is rendered only by the
 // path that publishes afterwards. A second caller of any of these would be a
 // way to change who may log in without the publication knowing.
 func TestKeyVolumeAndProfilePairHaveOneCaller(t *testing.T) {
 	onlyCaller := map[string]string{
-		"ReplaceStorageVolumeFile": "writeKeyFile",
-		"replaceStorageVolumeFile": "ReplaceStorageVolumeFile",
-		"writeKeyFile":             "publishProjectKeys",
-		"publishProjectKeys":       "publishTenantKeys",
-		"ensureV2ProfilePair":      "renderProfilesAndPublishKeys",
+		"ReplaceStorageVolumeFile":  "writeKeyFile",
+		"replaceStorageVolumeFile":  "ReplaceStorageVolumeFile",
+		"writeKeyFile":              "publishProjectKeys",
+		"RemoveStorageVolumeEntry":  "removeKeyVolumeEntries",
+		"removeStorageVolumeEntry":  "RemoveStorageVolumeEntry",
+		"removeKeyVolumeEntries":    "publishProjectKeys",
+		"ensureKeysVolumeAndDevice": "publishProjectKeys",
+		"publishProjectKeys":        "publishTenantKeys",
+		"ensureV2ProfilePair":       "renderProfilesAndPublishKeys",
 	}
 	volumeNameFiles := map[string]bool{
 		filepath.Join("tenant", "create_plan.go"):      true,

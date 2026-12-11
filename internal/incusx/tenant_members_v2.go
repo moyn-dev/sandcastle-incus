@@ -2,8 +2,10 @@ package incusx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"strings"
 
 	"github.com/lxc/incus/v6/shared/api"
@@ -68,9 +70,14 @@ func tenantV2AppProjects(server TenantCreateServer, tenantName string, infraProj
 // rather than failing the whole read: a Shared Tenant's prerequisite is that
 // every member has logged in here, and callers turn a missing member into the
 // "run sc login first" refusal or a warning as suits them.
-func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []string) (keys map[string]string, missing []string) {
+//
+// A member whose Personal Tenant could not be read is neither: Incus did not
+// say whether it exists. Such a member is in err and in neither result, and
+// the other members are still read.
+func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []string) (keys map[string]string, missing []string, err error) {
 	keys = map[string]string{}
 	prefix := normalizeInstallPrefix(installPrefix)
+	var unread []error
 	for _, member := range meta.ParseMembers(strings.Join(members, ",")) {
 		infraProject, err := naming.V2TenantInfraProjectName(prefix, member)
 		if err != nil {
@@ -78,13 +85,17 @@ func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []
 			continue
 		}
 		infra, _, err := server.GetProject(infraProject)
+		if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+			unread = append(unread, fmt.Errorf("read the Personal Tenant %s of member %s: %w", infraProject, member, err))
+			continue
+		}
 		if err != nil || !meta.IsManaged(infra.Config) || infra.Config[meta.KeyKind] != meta.KindInfra {
 			missing = append(missing, member)
 			continue
 		}
 		keys[member] = meta.FormatSSHKeys(meta.ParseSSHKeys(infra.Config[keyV2SSHKey]))
 	}
-	return keys, missing
+	return keys, missing, errors.Join(unread...)
 }
 
 // readKeyFacts reads what the Tenant Authorized Keys are derived from: the
@@ -94,19 +105,24 @@ func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []
 // callers that care). The Kitchen's key is kept in the Kitchen record, not
 // among the tenant's own keys: it must never be the key that `tenant
 // remove-ssh-key` counts as the tenant's last way in.
-func readKeyFacts(server TenantCreateServer, installPrefix string, infraConfig map[string]string) tenant.KeyFacts {
+//
+// With an error the facts are what could be read, short of a member's keys
+// or the Kitchen's key. A profile may still be rendered from them. A key
+// file must not be: it would drop a key that is still granted.
+func readKeyFacts(server TenantCreateServer, installPrefix string, infraConfig map[string]string) (tenant.KeyFacts, error) {
 	facts := tenant.KeyFacts{
 		LoginUser:  infraConfig[keyV2User],
 		TenantKeys: meta.ParseSSHKeys(infraConfig[keyV2SSHKey]),
 	}
-	memberKeys, _ := MemberSSHKeysV2(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
+	memberKeys, _, membersErr := MemberSSHKeysV2(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
 	for member, keys := range memberKeys {
 		facts.Members = append(facts.Members, tenant.MemberKeys{Member: member, Keys: meta.ParseSSHKeys(keys)})
 	}
-	if record, err := kitchenRecordFromConfig(infraConfig); err == nil && record != nil {
+	record, kitchenErr := kitchenRecordFromConfig(infraConfig)
+	if kitchenErr == nil && record != nil {
 		facts.KitchenKey = record.SSHKey
 	}
-	return facts
+	return facts, errors.Join(membersErr, kitchenErr)
 }
 
 // v2CreateInfraConfig is the infra project's config as a create leaves it:
@@ -282,7 +298,11 @@ func (c TenantCreator) AddTenantMemberV2(ctx context.Context, installPrefix stri
 	if err != nil {
 		return nil, err
 	}
-	if _, missing := MemberSSHKeysV2(server, firstNonEmpty(infra.Config[keyV2Prefix], installPrefix), []string{userKey}); len(missing) > 0 {
+	_, missing, err := MemberSSHKeysV2(server, firstNonEmpty(infra.Config[keyV2Prefix], installPrefix), []string{userKey})
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
 		return nil, fmt.Errorf("user %s has no Personal Tenant on this install (no login SSH key to enrol); they must run `sc login` here before being added to %s", userKey, tenantName)
 	}
 	members := append(meta.ParseMembers(infra.Config[keyV2Members]), userKey)
