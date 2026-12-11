@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"sort"
 	"strings"
 
 	"github.com/lxc/incus/v6/shared/api"
@@ -51,18 +50,15 @@ func tenantV2Infra(server TenantCreateServer, installPrefix string, tenantName s
 
 // tenantV2AppProjects lists the short names of a tenant's app projects
 // (<infra>-<short>), sorted.
-func tenantV2AppProjects(server TenantCreateServer, infraProject string) ([]string, error) {
-	names, err := server.GetProjectNames()
+func tenantV2AppProjects(server TenantCreateServer, tenantName string, infraProject string) ([]string, error) {
+	names, err := tenantKeyProjects(server, tenantName, infraProject)
 	if err != nil {
-		return nil, fmt.Errorf("list projects: %w", err)
+		return nil, err
 	}
-	var projects []string
+	projects := make([]string, 0, len(names))
 	for _, name := range names {
-		if short, ok := strings.CutPrefix(name, infraProject+"-"); ok && short != "" {
-			projects = append(projects, short)
-		}
+		projects = append(projects, strings.TrimPrefix(name, infraProject+"-"))
 	}
-	sort.Strings(projects)
 	return projects, nil
 }
 
@@ -151,7 +147,7 @@ func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantN
 	}
 	if len(projects) == 0 {
 		var err error
-		if projects, err = tenantV2AppProjects(server, infraProject); err != nil {
+		if projects, err = tenantV2AppProjects(server, tenantName, infraProject); err != nil {
 			return err
 		}
 	}

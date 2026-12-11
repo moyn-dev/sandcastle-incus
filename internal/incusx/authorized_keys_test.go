@@ -154,8 +154,15 @@ func TestEveryKeyFactWriterLeavesKeysPublished(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertKeysPublished(t, server, "sc2-acme-zp", "sc2-acme-web")
-			if files := keyStorage(server, "sc2-acme-eu-default").files; len(files) != 0 {
-				t.Fatalf("tenant acme-eu got files of tenant acme: %v", slices.Collect(maps.Keys(files)))
+			eu := server.UseProject("sc2-acme-eu-default").(*fakeDomainResources)
+			if len(eu.storage.files) != 0 || len(eu.storage.volumes) != 4 {
+				t.Fatalf("tenant acme-eu got files %v or volumes of tenant acme", slices.Collect(maps.Keys(eu.storage.files)))
+			}
+			if !reflect.DeepEqual(eu.profiles, map[string]api.ProfilePut{"default": {Config: map[string]string{meta.KeyKind: "profile"}, Devices: map[string]map[string]string{}}}) {
+				t.Fatalf("a profile of tenant acme-eu was rendered with tenant acme's settings: %+v", eu.profiles)
+			}
+			if infra := server.resources["sc2-acme-eu"]; infra != nil && (len(infra.profiles) != 0 || len(infra.storage.volumes) != 0) {
+				t.Fatalf("the infra project of tenant acme-eu was rendered into: %+v", infra)
 			}
 		})
 	}
