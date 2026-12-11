@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,11 +57,8 @@ func TestPlanDeleteV2(t *testing.T) {
 		// The /.sc layers are per-app-project custom volumes like
 		// home/workspace: leaving them out makes the project delete fail with
 		// "Only empty projects can be removed".
-		durable := strings.Join(plan.DurableVolumes, ",")
-		for _, volume := range []string{V2HomeVolumeName, V2WorkspaceVolumeName, V2SCPlatformVolumeName, V2SCLocalVolumeName} {
-			if !strings.Contains(","+durable+",", ","+volume+",") {
-				t.Fatalf("DurableVolumes = %v, missing %s", plan.DurableVolumes, volume)
-			}
+		if want := []string{"home", "workspace", "sc-platform", "sc-local"}; !slices.Equal(plan.DurableVolumes, want) {
+			t.Fatalf("DurableVolumes = %v, want %v", plan.DurableVolumes, want)
 		}
 	})
 
