@@ -351,8 +351,11 @@ Only an admin (`sc-adm tenant keys-sync`, `sc-adm update`) or the Auth App
 creates the volume, attaches it and writes the file. `sc payload-sync`,
 `sc update` and `sc fix` leave it alone, so a project can lack `/.sc/keys`
 until the next login, grant or admin update. Anything else written to the
-volume is deleted by the next publication. No machine reads it yet: logins
-still use `~/.ssh/authorized_keys`.
+volume is deleted by the next publication. sshd reads the file after
+`~/.ssh/authorized_keys`, for the login user only (ADR-0035). A machine
+created before that gets the sshd setup from `sc fix <m> --only
+authorized-keys`, which installs nothing while `/.sc/keys` is not mounted and
+never changes `~/.ssh/authorized_keys`.
 
 ```bash
 sc payload-sync --check   # report each project's payload version vs this binary's

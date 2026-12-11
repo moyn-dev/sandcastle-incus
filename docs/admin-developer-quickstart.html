@@ -512,6 +512,15 @@ sc-adm tenant list acme       # all resources across the tenant's projects
 # (ADR-0034). Every row must read "current"; run it without --check to repair.
 sc-adm tenant keys-sync acme --check
 
+# Whether sshd on every running machine reads that file (ADR-0035). Every
+# row must read "effective", "stopped" or "bare". On an install that predates
+# it, in this order: update the Auth App, then
+#   sc-adm tenant keys-sync      (publish)
+#   sc-adm tenant keys-migrate   (set up sshd on the existing machines)
+# and repeat --check until it exits 0. A stopped machine is picked up by a
+# later run or by: sc fix &lt;machine&gt; --only authorized-keys
+sc-adm tenant keys-migrate acme --check
+
 # Resources in the tenant infra project (sidecars + shared volumes);
 # machines live in the per-project app projects sc-acme-&lt;project&gt;
 incus list REMOTE: --project sc-acme

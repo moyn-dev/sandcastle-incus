@@ -24,8 +24,12 @@ A User granted Tenant Access to a Shared Tenant without owning it. Prerequisite:
 _Avoid_: Collaborator, guest user
 
 **Tenant Authorized Keys**:
-The union of the Tenant's own and every Tenant Member's User SSH Public Key, plus the key of the Tenant's Kitchen, published centrally for all of the Tenant's Machines. Derived from Tenant Metadata (`tenant.DeriveAuthorizedKeys`); its content identity is the sha256 of its key file. Published as one key file per app project (ADR-0034). No Machine reads the published file yet: the set still reaches a Machine through cloud-init and the per-Machine key script (issue #232).
+The union of the Tenant's own and every Tenant Member's User SSH Public Key, plus the key of the Tenant's Kitchen, published centrally for all of the Tenant's Machines. Derived from Tenant Metadata (`tenant.DeriveAuthorizedKeys`); its content identity is the sha256 of its key file. Published as one key file per app project (ADR-0034). A Machine reads the published file once its sshd is set up for it (ADR-0035): new Machines at first boot, existing ones through `sc fix --only authorized-keys` or `sc-adm tenant keys-migrate`. `~/.ssh/authorized_keys` still comes first, profiles still bake the set into cloud-init and the per-Machine key script still runs (issue #232).
 _Avoid_: SSH key volume, shared SSH folder, per-machine key push
+
+**Machine Key State**:
+Whether one Machine's sshd reads the Tenant Authorized Keys from `/.sc/keys` (ADR-0035). A Machine is in the first state that applies: `mount-missing`, `not-installed`, `installed-not-effective`, `file-missing`, `file-refused` or `effective`. A Machine that was not asked is `stopped`, `bare` or `unknown`. It is derived from the Machine on every check and stored nowhere. `sc fix --only authorized-keys`, `sc-adm tenant keys-migrate` and `sc connect` after a refused login report it.
+_Avoid_: Bootstrap receipt, key marker
 
 **Key Publication**:
 The act of making every app project of a Tenant hold the Tenant Authorized Keys as the key file `<login user>` on its `sc-keys` volume, which every Machine mounts read-only at `/.sc/keys`. It always covers all app projects of the Tenant, and only the admin CLI or the Auth App create the volume and write it. The publisher owns the whole volume: it deletes every entry but the key file. It reports each project as `current`, `stale`, `torn`, `extra-entries`, `missing-file`, `missing-device`, `missing-volume`, `unknown` or `facts-unreadable` (`sc-adm tenant keys-sync`). A fact that cannot be read aborts the publication for the Tenant and leaves every published file as it is.
