@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	tenant "github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
 func TestUpsertSSHConfigBlockPrependsAndPreservesForeignContent(t *testing.T) {
@@ -74,5 +79,36 @@ func TestSyncLocalSSHConfigCreatesCheckReportsAndIsIdempotent(t *testing.T) {
 	}
 	if status, err := syncLocalSSHConfig(path, tag, block, true); err != nil || status != "current" {
 		t.Fatalf("check after apply = %q, %v", status, err)
+	}
+}
+
+func TestSyncMachineSSHConfigListsNoPublicNames(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	summary := tenant.Summary{Tenant: "demo", InfraProject: "sc2-demo", DNSSuffix: "demo.internal"}
+	store := fakeInstallMachineStore{byInfraProject: map[string][]meta.Machine{"sc2-demo": {{
+		Tenant:          "demo",
+		Project:         "zp",
+		Name:            "web",
+		PrivateIP:       "10.20.0.7",
+		LinuxUser:       "dev",
+		PublicHostnames: []string{"web.zp.example.dev", "shop.tc42.uk"},
+	}}}}
+	config := commandConfig{machineStore: store, adminConfig: scconfig.Admin{Remote: "r"}}
+	key := loginSSHKeyResult{PublicKeyPath: filepath.Join(home, ".ssh", "sandcastle_ed25519.pub")}
+	if _, err := syncMachineSSHConfig(context.Background(), config, summary, "zp", "web", key, false); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(filepath.Join(home, ".ssh", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), "Host web.zp.demo.internal 10.20.0.7\n") {
+		t.Fatalf("block must list the private hostname and the address:\n%s", written)
+	}
+	for _, public := range []string{"web.zp.example.dev", "shop.tc42.uk"} {
+		if strings.Contains(string(written), public) {
+			t.Fatalf("block lists public name %s, which resolves to the sidecar:\n%s", public, written)
+		}
 	}
 }
