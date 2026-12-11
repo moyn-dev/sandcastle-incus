@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 )
 
 // The per-tenant /.sc shared-scripts volume (spec #127) presents two layers to
@@ -166,6 +167,31 @@ type SCVolume struct {
 	DeviceName string `json:"deviceName"`
 	Path       string `json:"path"`
 	ReadOnly   bool   `json:"readOnly"`
+	// CreateArgs is what Incus is told when the volume is first created. It
+	// stays out of plan JSON: nothing reads it back off a plan.
+	CreateArgs SCVolumeCreateArgs `json:"-"`
+}
+
+// SCVolumeCreateArgs is the description and the host-independent config a
+// /.sc volume is created with. Incus applies initial.* only at creation, so an
+// existing volume keeps whatever it was created with.
+type SCVolumeCreateArgs struct {
+	Description string
+	Config      map[string]string
+}
+
+// CreateConfig is the volume's create config on a host. security.shifted is
+// a fact of the host (kernel idmapped-mount support), not of the volume, so
+// the caller passes it.
+func (v SCVolume) CreateConfig(shifted bool) map[string]string {
+	config := maps.Clone(v.CreateArgs.Config)
+	if config == nil {
+		config = map[string]string{}
+	}
+	if shifted {
+		config["security.shifted"] = "true"
+	}
+	return config
 }
 
 // V2SCVolumes is the /.sc volume set every v2 app project carries. The
@@ -175,9 +201,37 @@ type SCVolume struct {
 // mount the layer (the disk device), matching how /workspace is shared.
 func V2SCVolumes() []SCVolume {
 	return []SCVolume{
-		{Volume: V2SCPlatformVolumeName, DeviceName: "sc-platform", Path: SCPlatformPath, ReadOnly: true},
-		{Volume: V2SCLocalVolumeName, DeviceName: "sc-local", Path: SCLocalPath, ReadOnly: false},
+		{
+			Volume: V2SCPlatformVolumeName, DeviceName: "sc-platform", Path: SCPlatformPath, ReadOnly: true,
+			// Incus's default custom-volume root is 0711 (traversable, not
+			// listable): `ls /.sc/platform` failed for the login user while
+			// sourcing and PATH lookups worked. Make it a plain 0755 tree.
+			CreateArgs: SCVolumeCreateArgs{
+				Description: "Shared /.sc/platform scripts (Sandcastle v2)",
+				Config:      map[string]string{"initial.mode": "0755"},
+			},
+		},
+		{
+			Volume: V2SCLocalVolumeName, DeviceName: "sc-local", Path: SCLocalPath, ReadOnly: false,
+			// Tenant-writable from machines, like /workspace: owned by the
+			// UID-2000 login user.
+			CreateArgs: SCVolumeCreateArgs{
+				Description: "Shared /.sc/local scripts (Sandcastle v2)",
+				Config:      map[string]string{"initial.uid": "2000", "initial.gid": "2000", "initial.mode": "0775"},
+			},
+		},
 	}
+}
+
+// V2DurableVolumes is every custom volume an app project carries for its
+// lifetime: /home, /workspace and the /.sc layers. A project delete must
+// remove each one, or Incus refuses with "Only empty projects can be removed".
+func V2DurableVolumes() []string {
+	names := []string{V2HomeVolumeName, V2WorkspaceVolumeName}
+	for _, v := range V2SCVolumes() {
+		names = append(names, v.Volume)
+	}
+	return names
 }
 
 // Device renders the layer's Incus disk-device descriptor for a storage pool —
