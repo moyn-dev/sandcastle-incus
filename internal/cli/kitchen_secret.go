@@ -26,6 +26,9 @@ type kitchenSecretList struct {
 	File       struct {
 		State  string `json:"state"`
 		Reason string `json:"reason,omitempty"`
+		// LeftOut names the tables and keys of a read file that the Kitchen does not know and a
+		// Launch leaves out. The Kitchen escapes each name to printable ASCII.
+		LeftOut []string `json:"left_out,omitempty"`
 	} `json:"file"`
 	Asked  []kitchenAskedSecret `json:"asked"`
 	Others []kitchenOtherSecret `json:"others"`
@@ -120,6 +123,10 @@ func secretListText(listed kitchenSecretList) string {
 	case "invalid":
 		fmt.Fprintf(&text, "The kitchen-setup.toml of %s is not valid, so no Box launches: %s\n", listed.Repository, listed.File.Reason)
 	default:
+		if len(listed.File.LeftOut) > 0 {
+			fmt.Fprintf(&text, "The kitchen-setup.toml of %s has what this Kitchen does not know, and a Launch leaves it out: %s\n",
+				listed.Repository, strings.Join(listed.File.LeftOut, ", "))
+		}
 		fmt.Fprintf(&text, "Secrets of %s:\n", listed.Repository)
 	}
 	if len(listed.Asked) == 0 && len(listed.Others) == 0 {
