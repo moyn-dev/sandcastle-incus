@@ -1258,7 +1258,7 @@ func TestZoneReconcile_LastMachineInZoneDeletedGCsRecords(t *testing.T) {
 	if err := h.pass(); err != nil {
 		t.Fatalf("pass: %v", err)
 	}
-	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 1 {
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "web.baum=10.249.7.9" {
 		t.Fatalf("hase.de A records after first pass = %v", got)
 	}
 	// sc delete web: the tenant's only machine in hase.de is gone, api stays.
@@ -1289,7 +1289,7 @@ func TestZoneReconcile_StaleRecordsAlreadyGoneIsNotAnError(t *testing.T) {
 	if err := h.pass(); err != nil {
 		t.Fatalf("pass: %v", err)
 	}
-	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 1 {
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "web.baum=10.249.7.9" {
 		t.Fatalf("A records after first pass = %v", got)
 	}
 	h.fleet.mu.Lock()
@@ -1706,7 +1706,7 @@ func TestZoneReconcile_MachineDeletedGCsAllNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.passes(2)
-	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 3 {
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9" {
 		t.Fatalf("A records = %v", got)
 	}
 	// incus delete web
@@ -1859,7 +1859,7 @@ func TestZoneReconcile_ListKeyConvergenceAndLegacyMachine(t *testing.T) {
 		t.Fatalf("after convergence: %+v", m)
 	}
 	// The legacy machine: records yes, file push no, row no.
-	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 2 {
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "old.baum=10.249.7.8,web.baum=10.249.7.9" {
 		t.Fatalf("A records = %v", got)
 	}
 	for _, p := range h.fleet.hostnamePushes {
@@ -1911,4 +1911,34 @@ func newPerNameZoneHarness(t *testing.T, machines ...ZoneMachine) *zoneHarness {
 		}
 	}
 	return h
+}
+
+// A Machine holding only the explicit wildcard `*.shop.hase.de` manages
+// exactly that record: an out-of-band `shop` A record (the name the
+// reconciler never writes for it) survives every pass, and so does the apex
+// next to a `*.<zone>` claim.
+func TestZoneReconcile_WildcardClaimDoesNotManageItsBase(t *testing.T) {
+	web := zoneMachine("web", "10.249.7.9", true)
+	web.PublicHostnames = []string{"*.shop.hase.de", "web.baum.hase.de"}
+	h := newZoneHarness(t, web)
+	h.ready("sc2-acme-zp", "web", "*.shop.hase.de", "web.baum.hase.de")
+	h.claimHostname("*.shop.hase.de", "zp", "web")
+	h.dns.add("hase.de.", libdns.RR{Name: "shop", Type: "A", Data: "203.0.113.7", TTL: zoneRecordTTL})
+	h.passes(2)
+	got := recordNames(h.dns.list("hase.de."), "A")
+	want := []string{"*.shop=10.249.7.9", "shop=203.0.113.7", "web.baum=10.249.7.9"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("A records = %v, want %v", got, want)
+	}
+
+	h.dns.add("hase.de.", libdns.RR{Name: "@", Type: "A", Data: "203.0.113.8", TTL: zoneRecordTTL})
+	explicit := []MachineHostname{{Hostname: "*.hase.de", Tenant: "acme", Project: "zp", Machine: "gone", Zone: "hase.de"}}
+	if err := h.rec.reconcileZoneRecords(h.ctx, "hase.de", nil, nil, explicit); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got = recordNames(h.dns.list("hase.de."), "A")
+	want = []string{"*.shop=10.249.7.9", "@=203.0.113.8", "shop=203.0.113.7", "web.baum=10.249.7.9"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("A records after *.<zone> pass = %v, want %v", got, want)
+	}
 }

@@ -614,21 +614,41 @@ func desiredZoneRecords(zone string, targets []zoneTarget) (want map[string]neti
 	return want, keep
 }
 
-// machineRelativeName strips a leading wildcard label so both records of a
-// hostname map onto its relative name.
-func machineRelativeName(name string) string {
-	if name == "*" {
-		return "@"
+// reservedZoneRecordNames are the exact record names the explicit hostname
+// rows of a zone let the reconciler write: a wildcard row its own name only,
+// any other row its name plus `*.<name>` when that name lies outside its
+// Project's Domain (as desiredZoneRecords writes it). A record next to a
+// reserved name (`shop` beside a `*.shop` row, the apex beside `*.<zone>`)
+// is someone else's and never read as stale.
+func reservedZoneRecordNames(lz, zone string, claims []ProjectDomainClaim, explicit []MachineHostname) map[string]struct{} {
+	domainByProject := map[string]string{}
+	for _, c := range claims {
+		domainByProject[c.Tenant+"/"+c.Project] = c.Domain
 	}
-	return strings.TrimPrefix(name, "*.")
+	reserved := map[string]struct{}{}
+	for _, h := range explicit {
+		if h.Zone != zone {
+			continue
+		}
+		rel := libdns.RelativeName(h.Hostname, lz)
+		reserved[rel] = struct{}{}
+		if strings.HasPrefix(h.Hostname, "*.") {
+			continue
+		}
+		if d, ok := domainByProject[h.Tenant+"/"+h.Project]; ok && domain.CoveredByProjectCertificate(h.Hostname, d) {
+			continue
+		}
+		reserved[relativeWildcard(rel)] = struct{}{}
+	}
+	return reserved
 }
 
 // reconcileZoneRecords converges the A records of a zone: missing/changed →
 // SetRecords; managed records with no live target → DeleteRecords (covers
 // deleted and out-of-band removed Machines, for every name they carried).
-// Managed means under a claimed Project Domain, or exactly an explicit
-// hostname (base or wildcard) reserved in the zone; anything else in the
-// zone is never read as stale. Exactly one GetRecords per zone per pass.
+// Managed means under a claimed Project Domain, or exactly a record name an
+// explicit hostname row lets this reconciler write (reservedZoneRecordNames);
+// anything else in the zone is never read as stale. Exactly one GetRecords per zone per pass.
 // Every record name is relative to the Cloudflare zone containing the
 // Public DNS Zone.
 func (r *zoneReconciler) reconcileZoneRecords(ctx context.Context, zone string, targets []zoneTarget, claims []ProjectDomainClaim, explicit []MachineHostname) error {
@@ -648,19 +668,14 @@ func (r *zoneReconciler) reconcileZoneRecords(ctx context.Context, zone string, 
 			domainSuffixes = append(domainSuffixes, "."+libdns.RelativeName(c.Domain, lz))
 		}
 	}
-	reserved := map[string]struct{}{}
-	for _, h := range explicit {
-		if h.Zone == zone {
-			reserved[machineRelativeName(libdns.RelativeName(h.Hostname, lz))] = struct{}{}
-		}
-	}
+	reserved := reservedZoneRecordNames(lz, zone, claims, explicit)
 	managed := func(name string) bool {
 		for _, suffix := range domainSuffixes {
 			if strings.HasSuffix(name, suffix) {
 				return true
 			}
 		}
-		_, ok := reserved[machineRelativeName(name)]
+		_, ok := reserved[name]
 		return ok
 	}
 
