@@ -10,7 +10,7 @@ import (
 // Keys, compared with the set derived from the tenant's facts. The constants
 // are in the order a publication builds a project up, and a project is in the
 // first state that applies: the volume, its device on the default profile,
-// the key file, and then what the file holds.
+// the key file, what the file holds, and then what else the volume holds.
 type ProjectKeyState string
 
 const (
@@ -22,10 +22,19 @@ const (
 	ProjectKeysTorn ProjectKeyState = "torn"
 	// ProjectKeysStale is an intact file that is not the derived one: another
 	// set, or the right set with a mode or owner sshd's StrictModes refuses.
-	ProjectKeysStale   ProjectKeyState = "stale"
-	ProjectKeysCurrent ProjectKeyState = "current"
+	ProjectKeysStale ProjectKeyState = "stale"
+	// ProjectKeysExtraEntries is the derived file next to entries the
+	// publisher did not write; Detail names them. The publisher owns the whole
+	// volume, because the tenant's certificate can write it: a file named
+	// after another unix user would be that user's key file.
+	ProjectKeysExtraEntries ProjectKeyState = "extra-entries"
+	ProjectKeysCurrent      ProjectKeyState = "current"
 	// ProjectKeysUnknown means Incus did not answer; Detail has the error.
 	ProjectKeysUnknown ProjectKeyState = "unknown"
+	// ProjectKeysFactsUnreadable means a fact of the tenant could not be
+	// read, so there is no derived set: the volume was neither compared nor
+	// written, and its file is what it was. Detail has the cause.
+	ProjectKeysFactsUnreadable ProjectKeyState = "facts-unreadable"
 )
 
 // KeyFileWrite says how a publication wrote a project's key file.

@@ -43,7 +43,7 @@ func TestKeyPublicationIsCurrentOnlyWhenEveryProjectIs(t *testing.T) {
 	if !publication.Current() || publication.Err() != nil {
 		t.Fatalf("Current() = %v, Err() = %v for an all-current publication", publication.Current(), publication.Err())
 	}
-	for _, state := range []ProjectKeyState{ProjectKeysMissingVolume, ProjectKeysMissingDevice, ProjectKeysMissingFile, ProjectKeysTorn, ProjectKeysStale, ProjectKeysUnknown} {
+	for _, state := range []ProjectKeyState{ProjectKeysMissingVolume, ProjectKeysMissingDevice, ProjectKeysMissingFile, ProjectKeysTorn, ProjectKeysStale, ProjectKeysExtraEntries, ProjectKeysUnknown, ProjectKeysFactsUnreadable} {
 		publication.Projects[1] = ProjectKeyStatus{IncusProject: "sc2-acme-web", State: state, Detail: "why"}
 		err := publication.Err()
 		if publication.Current() || err == nil {
