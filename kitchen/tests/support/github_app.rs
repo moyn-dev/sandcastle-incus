@@ -162,3 +162,73 @@ pub fn a_writer() -> Value {
 pub fn a_reader() -> Value {
     json!({ "id": REPOSITORY_ID, "full_name": "moyn-dev/kitchen", "created_at": "2020-01-01T00:00:00Z", "permissions": { "admin": false, "maintain": false, "push": false, "pull": true } })
 }
+
+/// The token GitHub mints for `moyn-dev/kitchen` together with other repositories.
+pub const SET_TOKEN: &str = "ghs_SetToken1234567890abcdefghijklmnopqr";
+
+/// The App's token for the metadata of every repository of the installation.
+pub const ALL_TOKEN: &str = "ghs_AllToken1234567890abcdefghijklmnopqr";
+
+/// GitHub's ids of `moyn-dev/studio` and `moyn-dev/docs`.
+pub const STUDIO_ID: u64 = 5001;
+pub const DOCS_ID: u64 = 5002;
+
+/// GitHub minting for the repositories it knows, by id: [`BOX_TOKEN`] for `moyn-dev/kitchen`
+/// alone, [`SET_TOKEN`] for it with others, and [`ALL_TOKEN`] for a request that names no
+/// repository. A request that names an id it does not know gets GitHub's `422`.
+pub fn mints_among(
+    known: &'static [(u64, &'static str)],
+) -> impl Fn(&client::Request) -> client::FakeResponse + Send + Sync {
+    move |request| {
+        let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+        let Some(ids) = body["repository_ids"].as_array() else {
+            return client::response().status(201).json(json!({
+                "token": ALL_TOKEN,
+                "expires_at": "2099-01-01T00:00:00Z",
+                "permissions": body["permissions"],
+                "repository_selection": "all",
+            }));
+        };
+        let named: Option<Vec<Value>> = ids
+            .iter()
+            .map(|id| {
+                known
+                    .iter()
+                    .find(|(known, _)| Some(*known) == id.as_u64())
+                    .map(|(id, full_name)| json!({ "id": id, "full_name": full_name }))
+            })
+            .collect();
+        let Some(named) = named else {
+            return client::response()
+                .status(422)
+                .json(json!({ "message": "Validation Failed" }));
+        };
+
+        client::response().status(201).json(json!({
+            "token": if ids.len() == 1 { BOX_TOKEN } else { SET_TOKEN },
+            "expires_at": "2099-01-01T00:00:00Z",
+            "permissions": body["permissions"],
+            "repository_selection": "selected",
+            "repositories": named,
+        }))
+    }
+}
+
+/// GitHub's answer about a repository of `moyn-dev` to someone with `access` there: `admin`,
+/// `write` or `read`.
+pub fn a_repository(id: u64, full_name: &str, access: &str) -> Value {
+    json!({
+        "id": id,
+        "full_name": full_name,
+        "created_at": "2020-01-01T00:00:00Z",
+        "permissions": { "admin": access == "admin", "maintain": false, "push": access != "read", "pull": true },
+    })
+}
+
+/// The ids a mint asked for, when the request is one.
+pub fn minted_ids(request: &client::Request) -> Option<Value> {
+    let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+
+    (request.url().ends_with("/access_tokens") && body.get("repository_ids").is_some())
+        .then(|| body["repository_ids"].clone())
+}

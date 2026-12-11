@@ -86,10 +86,11 @@ pub async fn viewable(source: GitHubSource<'_>, user: &User, machine: &str) -> l
         .await?
         .or_abort(404)?;
     let now = Timestamp::from(laravel::now()).as_second();
-    if view_holds(source, user, &record, now) {
+    // An earlier yes counts for nothing once the Box is its launcher's alone.
+    if record.audience().admits_others() && view_holds(source, user, &record, now) {
         return Ok(record);
     }
-    if !boxes::access(source, user, record.user_id, &record.repository()?)
+    if !boxes::access(source, user, record.user_id, record.audience(), &record.repository()?)
         .await?
         .can_see()
     {

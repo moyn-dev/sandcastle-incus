@@ -1,0 +1,3 @@
+# expect: refused: [github] repositories names 7OS twice
+[github]
+repositories = ["7os", "studio", "7OS"]

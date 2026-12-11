@@ -561,3 +561,32 @@ async fn what_a_poll_pays_to_know_the_values_again(app: Application) {
         );
     }
 }
+
+/// A reader who was let in a moment ago is not let in on that yes once the Box asked for a
+/// sibling repository: its sessions are its launcher's alone from then on.
+#[laravel::test(app = kitchen)]
+async fn a_box_that_asked_for_siblings_shows_its_sessions_to_its_launcher_alone(app: Application) {
+    let bob = sign_in(&app, "bob", "moyn-dev/kitchen").await;
+    let record = bobs_box().await;
+    append(&format!("-home-dev-kitchen/{SESSION}.jsonl"), &said("user", "fetched"));
+    let carol = sign_in(&app, "carol", "moyn-dev/kitchen").await;
+    app.get(session_path(None)).with_cookies_from(&carol).await.assert_ok();
+    let asked_before = box_calls();
+
+    let siblings = app::actions::launch::Siblings::of(&["studio"]).unwrap();
+    app::actions::box_github::note_asked(&record, &siblings).await.unwrap();
+
+    for path in [
+        format!("/boxes/{BOX}/sessions"),
+        session_path(None),
+        session_path(Some(0)),
+    ] {
+        app.get(&path)
+            .with_cookies_from(&carol)
+            .await
+            .assert_status(404)
+            .assert_dont_see("fetched");
+    }
+    assert_eq!(box_calls(), asked_before, "the Box was not asked for anyone else");
+    app.get(session_path(None)).with_cookies_from(&bob).await.assert_ok();
+}

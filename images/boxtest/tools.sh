@@ -58,6 +58,13 @@ printf '[secrets.lower]\ndescription = "x"\nrequired = true\n' > "$kt/bad.toml"
 check "a secret that is no variable name is refused" "[secrets] lower is not a variable name" kp secrets "$kt/bad.toml"
 printf '[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n' > "$kt/bad.toml"
 check "a secret the Kitchen hands every box itself is refused" "[secrets] GH_TOKEN is the Kitchen's own" kp secrets "$kt/bad.toml"
+printf '[github]\nrepositories = ["studio", "7os"]\n' > "$kt/siblings.toml"
+check "the plan names the sibling repositories the box's token is asked to reach" "github     the box's token also reaches, where its launcher may: studio, 7os" kp plan "$kt/siblings.toml"
+exact "a file without [github] has no github line in its plan" "0" sh -c "python3 images/box/kitchen.py plan '$kt/kitchen-setup.toml' | grep -c github"
+printf '[github]\nrepositories = ["moyn-dev/studio"]\n' > "$kt/bad.toml"
+check "a sibling repository named with its owner is refused" "[github] repositories must be a list of repository names in the Kitchen's organization, without the owner, got ['moyn-dev/studio']" kp plan "$kt/bad.toml"
+printf '[github]\nrepositories = ["studio", "Studio"]\n' > "$kt/bad.toml"
+check "a sibling repository named twice is refused, whatever its case" "[github] repositories names Studio twice" kp plan "$kt/bad.toml"
 
 exact "the box makes nothing group-writable, for msb: box.sh and its shells set umask 022" "2" grep -c "^umask 022" images/box/box.sh
 check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh

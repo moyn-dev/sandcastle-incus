@@ -209,6 +209,19 @@ fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
                     setup.apt,
                     "{shown}: packages"
                 );
+
+                let (_, plan, _) = kitchen_py("plan", &file);
+                let siblings: Vec<&str> = plan
+                    .lines()
+                    .find_map(|line| line.trim_start().strip_prefix("github "))
+                    .and_then(|line| line.split_once(": "))
+                    .map(|(_, names)| names.split(", ").collect())
+                    .unwrap_or_default();
+                assert_eq!(
+                    siblings,
+                    setup.siblings.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
+                    "{shown}: sibling repositories"
+                );
             }
         }
     }

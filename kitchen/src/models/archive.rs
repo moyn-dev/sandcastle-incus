@@ -1,6 +1,7 @@
 use laravel::model::model;
 use laravel::time::Timestamp;
 
+use crate::actions::boxes::Audience;
 use crate::actions::github::Repository;
 use crate::actions::launch::LaunchTarget;
 
@@ -31,11 +32,21 @@ pub struct Archive {
     pub tar_sha256: String,
     pub tar_bytes: u64,
     pub deleted_at: Option<Timestamp>,
+    /// Whether the archive is for the Box's launcher alone, as the Box was when it was archived
+    /// (`BoxRecord::audience`): the Box's record is gone, and its sessions are in here.
+    #[default]
+    #[serde(skip)]
+    pub launcher_alone: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
 
 impl Archive {
+    /// Who besides the Box's launcher the archive is for.
+    pub fn audience(&self) -> Audience {
+        Audience::alone(self.launcher_alone)
+    }
+
     /// Where the file is in the Kitchen's storage.
     pub fn path(&self) -> String {
         Self::path_of(&self.file)

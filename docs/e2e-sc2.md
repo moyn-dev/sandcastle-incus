@@ -3572,6 +3572,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 31 | the Box list carries the terminal, stop, delete and archives | #261 with #262, #265 | none of its own; `delete-e` reads the Deleted view | no |
 | 32 | what the slices share after integration | #252 | none; the Kitchen's feature tests | no |
 | 33 | `sc` commands for the web pages | #302 | `cli-list-*`, `cli-pair-*`, `cli-sess-*`, `cli-arch-*`, `cli-job-*`, `cli-secret-*`, `cli-status-*`, `cli-token-*` (#314), `cli-cleanup-*`, `cli-life-*`, each present once its slice is merged | no |
+| 34 | sibling repositories for a Box | none yet | `siblings-a` (written, not yet run) | no |
 
 ### Results of the Kitchen phases
 
@@ -4585,6 +4586,43 @@ revoking one's own other token, the admin's cut-off with the browser sessions
 it ends, and who may), the contract and body-limit tests of `cli_parity`, and
 `go test ./internal/cli -run 'KitchenToken|KitchenSignOut'`.
 
+## Phase 34 — Kitchen: sibling repositories for a Box ⚠️ written, not yet run: no runner run and no install has these steps
+
+A repository names sibling repositories in the `[github]` table of its
+`kitchen-setup.toml`. The Box's one token is then for its repository and for
+each sibling where the launcher has at least the token's access, and the Box is
+its launcher's alone. `docs/usage.html`, "Sibling repositories", has the rules.
+
+34a to 34d run with simulated GitHub, whose token reaches nothing: they prove
+what the Kitchen decides and who it lets in. 34e and 34f need a GitHub that
+mints, so a real organization or kitchen-mock with a seed that has the
+siblings and the table. kitchen-mock's built-in seed has neither, and a seed
+with the table makes `alice-widgets-1` her Box alone, which the `mock-pair`
+steps do not expect: use a seed of its own for these two. **PASS:** every row.
+Until a row has a record it counts as not run.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **34a** the launch log names the siblings (`siblings-a`, not yet run) | sign in as `e2e-sibling` with `write=$ORG/kitchen,$ORG/studio`, `read=$ORG/docs`, `issues=$ORG/kitchen#7` and `kitchen_setup` of `[github]` with `repositories = ["studio", "docs", "ghost"]`, and launch `$ORG/kitchen#7`. The job's log has `github: it also reaches studio` and a line that starts `github: it does not reach docs, ghost.` |
+| **34b** the Box is its launcher's alone (`siblings-a`, not yet run) | as `e2e-admin`, signed in with `admin=$ORG/kitchen`: the job's page, `/boxes/e2e-sibling-kitchen-7/terminal`, `/sessions` and `/log` answer `404`, and `page $K/boxes?view=others` has no row for the Box. The launcher gets `200` on the job's page and the Box in `page $K/boxes` |
+| **34c** asking for none later leaves the Box alone (`siblings-a`, not yet run) | sign `e2e-sibling` in again with a `kitchen_setup` of `[features]` only and launch again. The job's log has neither `it also reaches` nor `it does not reach`. `e2e-admin` still gets `404` on the new job's page and on the terminal |
+| **34g** a shared Box gets no token for siblings (not scripted, not yet run) | launch `$ORG/kitchen#8` as `e2e-sibling` with a `kitchen_setup` of `[features]` only and wait for the job to end as done. Sign `e2e-sibling` in again with the `[github]` table of 34a and launch `$ORG/kitchen#8` again. The job fails in phase 1, its failure holds `this Box was made without one` and `Delete the Box and launch again`, and its log has no line `github: it also reaches`. `e2e-admin` still gets `200` on `/boxes/e2e-sibling-kitchen-8/terminal` and on the failed job's page. After `sc box delete e2e-sibling-kitchen-8 --yes` the same launch ends as done and `e2e-admin` gets `404` on the new Box's terminal |
+| **34h** a sibling only the launched branch names is left out (not scripted, not yet run; needs a GitHub with branches, simulated GitHub has none) | on kitchen-mock or a real organization: the default branch's `kitchen-setup.toml` names `studio`, and a pull request's head branch names `studio` and `docs`. Launch the pull request as a person who can write to all three. The job's log has `github: the token is not asked to reach docs. kitchen-setup.toml on the default branch does not name it` and `github: it also reaches studio`, and the mint the GitHub recorded last for the launch names the ids of the Box's repository and of `studio` only. A pull request whose branch names no sibling sends one read of `kitchen-setup.toml` |
+| **34d** a file that breaks a rule stops the launch (not scripted, not yet run) | launch with `repositories = ["moyn-dev/studio"]`. The job fails before a Machine is created, and its failure holds `[github] repositories must be a list of repository names in the Kitchen's organization, without the owner`. `sc ls --json $P` lists no new Machine |
+| **34e** the Box clones a sibling (not scripted, not yet run; needs a GitHub that mints) | with the App installed on the Box's repository and on a sibling the launcher can write to: after the launch, `sc connect -q $P/$B -- 'gh api repos/$ORG/<sibling> --jq .full_name && git clone -q https://<GitHub host>/$ORG/<sibling> /tmp/s && echo cloned'` prints the name and `cloned`. For a sibling the launcher only reads, on a Box whose token writes, `gh api repos/$ORG/<other>` exits 1 with `Not Found`. The launch sends two mints: the first names the Box's repository alone, as for every Box, and the second, whose token the Box gets, names `repository_ids` of the Box's repository and the first sibling only |
+| **34f** a renewal follows the launcher's access to a sibling (not scripted, not yet run; needs a GitHub that mints) | take the launcher's write access to the sibling away and run `bash ~/.kitchen-setup/box/github-token.sh renew` on the Box: it exits 0, `gh api repos/$ORG/kitchen` still answers and `gh api repos/$ORG/<sibling>` exits 1. Give the access back and renew: the sibling answers again. No launch runs in between. The Kitchen's journal has one line `a Box renewed its GitHub token` for each, with `siblings_reached=` and `siblings_out=` |
+
+Feature coverage (`mise run kitchen:test`): `tests/kitchen_setup.rs` (both
+readers over every refusal), `tests/launch.rs` (the mint by ids, the log, a
+GitHub that answers for another set of repositories, the requests and the log
+of a Launch without `[github]` against what they were before siblings, a shared
+Box that is refused siblings, the default branch's file, two names for one
+repository), `tests/box_github_token.rs`
+and `tests/renewal_log_siblings.rs` (renewals, a sibling GitHub fails on),
+`tests/launcher_alone.rs` with one test each in `tests/terminal.rs`,
+`tests/sessions.rs`, `tests/cli_box_sessions.rs`, `tests/cleanup.rs` and
+`tests/brain.rs` (who is let in).
+
 ---
 
 ## The Kitchen's runner: `scripts/kitchen-e2e.sh`
@@ -4627,6 +4665,7 @@ A step's id names the phase it runs:
 | `web-edge`, `launch-*` | launch a Box for an issue, simulated GitHub |
 | `pages-*` | the Box list, jobs and launch log |
 | `targets-*`, `secrets-*`, `terminal-*`, `sessions-*` | pull request and repository targets, repository secrets, the terminal, live sessions |
+| `siblings-*` | Phase 34, a Box that asks for sibling repositories (written, not yet run) |
 | `delete-*` | stop and delete a Box and keep its archive |
 | `cleanup-*` | Cleanup of idle Boxes |
 | `mock-*` | the same launch to its end against `kitchen-mock`: GitHub's web flow, `git push`, token renewal, pull request and repository Boxes, the brain summary |

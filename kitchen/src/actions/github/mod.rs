@@ -17,8 +17,9 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 pub use self::simulated::{
-    SimulatedPerson, access as simulated_access, left as simulated_left, set_access as set_simulated_access,
-    set_member as set_simulated_member,
+    SimulatedPerson, access as simulated_access, left as simulated_left, note_reach as note_simulated_reach,
+    reach as simulated_reach, set_access as set_simulated_access, set_member as set_simulated_member,
+    set_trouble as set_simulated_trouble,
 };
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;
@@ -238,6 +239,7 @@ pub async fn resolve(
 ) -> laravel::Result<Option<(ResolvedRepository, RepositoryAccess)>> {
     let api = match Source::of(token)? {
         Source::Simulated(person) => {
+            simulated::troubled(repository).await?;
             let resolved = person.resolve(repository);
             // Simulated GitHub's only state is the token. A Box's renewal has no token, so what
             // this one says is noted for it.

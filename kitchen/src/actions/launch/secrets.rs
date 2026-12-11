@@ -20,6 +20,26 @@ impl BoxSecrets {
         self.lines.push((name.to_owned(), value));
     }
 
+    /// Another value for a name that has one, in the place of the earlier line, so the Box reads
+    /// the name once. The earlier value stays on the redaction list: it reaches no Box, and a
+    /// log that never shows it loses nothing.
+    pub fn set_instead(&mut self, name: &str, value: impl Into<String>) {
+        let at = self.lines.iter().position(|(known, _)| known == name);
+        self.set(name, value);
+        if let Some(at) = at {
+            self.lines.swap_remove(at);
+        }
+    }
+
+    /// [`Self::set_instead`] for a setting that is no secret.
+    pub fn tell_instead(&mut self, name: &str, value: impl Into<String>) {
+        let value = value.into();
+        match self.lines.iter_mut().find(|(known, _)| known == name) {
+            Some(line) => line.1 = value,
+            None => self.tell(name, value),
+        }
+    }
+
     /// A setting that travels with the secrets and is none itself, so the log may show it.
     pub fn tell(&mut self, name: &str, value: impl Into<String>) {
         self.lines.push((name.to_owned(), value.into()));

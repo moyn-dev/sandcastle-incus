@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use laravel::auth::social::Token;
 use laravel::prelude::*;
 
-use crate::actions::boxes::{self, Access};
+use crate::actions::boxes::{self, Access, Audience};
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, Repository, RepositoryAccess};
 use crate::models::{BoxRecord, User};
 
@@ -37,12 +37,17 @@ impl<'a> Viewer<'a> {
     /// [`Self::github_error`] says so, where `access` would fail the whole page. The repository
     /// is not asked about again in this request. A missing token is still [`GitHubTokenNeeded`],
     /// and an error is never an allow.
-    pub async fn lists(&mut self, launcher: u64, repository: &Repository) -> laravel::Result<Access> {
+    pub async fn lists(
+        &mut self,
+        launcher: u64,
+        audience: Audience,
+        repository: &Repository,
+    ) -> laravel::Result<Access> {
         let key = repository.to_string().to_ascii_lowercase();
         if launcher != self.user.id && self.unanswered.contains(&key) {
             return Ok(Access::None);
         }
-        match self.access(launcher, repository).await {
+        match self.access(launcher, audience, repository).await {
             Err(error) if !error.is::<GitHubTokenNeeded>() => {
                 self.unanswered.push(key);
                 Ok(Access::None)
@@ -57,16 +62,22 @@ impl<'a> Viewer<'a> {
             .then_some("GitHub did not answer, so what other people launched in some repositories is not shown.")
     }
 
-    /// What the person may do with what `launcher` launched or started in `repository`.
-    pub async fn access(&mut self, launcher: u64, repository: &Repository) -> laravel::Result<Access> {
+    /// What the person may do with what `launcher` launched or started in `repository`, which
+    /// is for `audience`.
+    pub async fn access(
+        &mut self,
+        launcher: u64,
+        audience: Audience,
+        repository: &Repository,
+    ) -> laravel::Result<Access> {
         let user = self.user;
 
-        boxes::decide(user, launcher, self.repository_access(repository)).await
+        boxes::decide(user, launcher, audience, self.repository_access(repository)).await
     }
 
     /// Whether the person sees what `launcher` launched or started in `repository`.
-    pub async fn sees(&mut self, launcher: u64, repository: &Repository) -> laravel::Result<bool> {
-        Ok(self.access(launcher, repository).await?.can_see())
+    pub async fn sees(&mut self, launcher: u64, audience: Audience, repository: &Repository) -> laravel::Result<bool> {
+        Ok(self.access(launcher, audience, repository).await?.can_see())
     }
 
     /// The record of a Box the person sees. A Box they do not see is no Box: a `404`. A way onto
@@ -75,7 +86,10 @@ impl<'a> Viewer<'a> {
         let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
             .await?
             .or_abort(404)?;
-        if !self.sees(record.user_id, &record.target()?.repository).await? {
+        if !self
+            .sees(record.user_id, record.audience(), &record.target()?.repository)
+            .await?
+        {
             return Err(laravel::abort(404));
         }
 

@@ -102,7 +102,10 @@ another person's Box takes write access to the repository. A Box holds its Box
 token and the repository's secrets, and a shell on it reads both, so a person
 with write access who opens another person's Box can act on that one repository
 as the Kitchen's App, which they could do with their own access already, and on
-no other. A launcher does not need to be a Sandcastle user.
+no other. A Box that asked for a sibling repository is the exception: it is its
+launcher's alone, and nobody else sees or reaches it, its jobs, its sessions or
+its archive, whatever GitHub says of them. A launcher does not need to be a
+Sandcastle user.
 One who is, and is a member of the Shared Tenant, also reaches every Box with
 their own SSH key, whatever GitHub says: that is Sandcastle's Tenant Access, and
 the Kitchen's rule does not narrow it.
@@ -116,7 +119,8 @@ without one is reached at its private address.
 ## Box token
 
 The token a Box acts on GitHub with: an installation token of the Kitchen's
-GitHub App, for the Box's repository alone, living an hour. It may write when
+GitHub App, for the Box's repository, and for the sibling repositories the
+repository asks for where the launcher may use them, living an hour. It may write when
 the launcher can write to the repository, and only read when the launcher can
 only read. The Kitchen asks GitHub that at the Launch and again at every
 renewal, so the token follows the launcher's access within an hour. The Box
@@ -127,6 +131,19 @@ then the Launch after it does. Commits on the Box are the launcher's;
 pushes and pull requests are the App's, so on GitHub the App is a second
 identity beside the launcher.
 _Avoid_: the launcher's token, the Box's GitHub grant.
+
+## Sibling repository
+
+A repository of the same organization that a Box's repository names in the
+`[github]` table of its `kitchen-setup.toml`, so that its Boxes can clone it.
+A name counts only when the launched branch's file and the default branch's
+file both list it. The Box token reaches a sibling only where the launcher has
+at least the access the token has, asked of GitHub at the Launch and at every
+renewal. The Kitchen
+keeps the names that were asked for and never an answer about them. A Box that
+ever asked for one is its launcher's alone, and only a new Box can begin to ask:
+who a Box is for is fixed when the Box is made.
+_Avoid_: extra repository, dependency, linked repository.
 
 ## Kitchen's GitHub App
 

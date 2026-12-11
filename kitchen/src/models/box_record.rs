@@ -8,9 +8,9 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::actions::boxes;
+use crate::actions::boxes::{self, Audience};
 use crate::actions::github::{self, Repository};
-use crate::actions::launch::{BoxName, LaunchTarget};
+use crate::actions::launch::{BoxName, LaunchTarget, Siblings};
 use crate::actions::reach::{self, TokenFrom};
 use crate::models::User;
 
@@ -61,6 +61,11 @@ pub struct BoxRecord {
     /// GitHub's id of the repository the Box was launched for. A renewal mints for this id: a
     /// renamed repository keeps it, and one created again under the same name has another.
     pub github_repository_id: Option<u64>,
+    /// The sibling repositories the last Launch's `kitchen-setup.toml` asked the Box's token to
+    /// reach. What was asked, never what anyone may do: every mint asks GitHub again. `None`
+    /// for a Box that never asked for one. Written by `actions::box_github::note_asked` alone.
+    #[serde(skip)]
+    pub github_siblings: Option<StoredSiblings>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -88,6 +93,23 @@ impl PendingSecret {
 impl fmt::Debug for PendingSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PendingSecret([encrypted])")
+    }
+}
+
+/// [`Siblings`] as a Box's record keeps them: the names as a JSON list.
+#[derive(Clone, Debug, PartialEq, Eq, Newtype)]
+pub struct StoredSiblings(String);
+
+impl StoredSiblings {
+    pub fn of(asked: &Siblings) -> laravel::Result<Self> {
+        Ok(Self(serde_json::to_string(asked)?))
+    }
+
+    /// Checked by the rules a file's list is checked by.
+    fn read(&self) -> Option<Siblings> {
+        let names: Vec<String> = serde_json::from_str(&self.0).ok()?;
+
+        Siblings::of(&names).ok()
     }
 }
 
@@ -128,6 +150,25 @@ impl BoxRecord {
             .filter(|_| self.work_checked_at.is_some_and(|at| at >= self.launched_at))
     }
 
+    /// The sibling repositories the Box's token is asked to reach. None for a column that
+    /// cannot be read: that must not cost the Box the token for its own repository.
+    pub fn siblings(&self) -> Siblings {
+        let Some(stored) = &self.github_siblings else {
+            return Siblings::default();
+        };
+        stored.read().unwrap_or_else(|| {
+            tracing::warn!(r#box = %self.machine, "a Box's sibling repositories could not be read and are left out");
+            Siblings::default()
+        })
+    }
+
+    /// Who besides its launcher the Box is for. A Box that ever asked for a sibling repository
+    /// is its launcher's alone, also once a later Launch asks for none: its sessions may hold
+    /// what an earlier token reached.
+    pub fn audience(&self) -> Audience {
+        Audience::alone(self.github_siblings.is_some())
+    }
+
     pub fn name(&self) -> laravel::Result<BoxName> {
         Ok(self.machine.parse()?)
     }
@@ -163,7 +204,13 @@ impl BoxPolicy {
     async fn access(user: &User, record: &BoxRecord, token: &Token) -> laravel::Result<boxes::Access> {
         let repository = record.repository()?;
 
-        boxes::decide(user, record.user_id, github::repository_access(token, &repository)).await
+        boxes::decide(
+            user,
+            record.user_id,
+            record.audience(),
+            github::repository_access(token, &repository),
+        )
+        .await
     }
 }
 

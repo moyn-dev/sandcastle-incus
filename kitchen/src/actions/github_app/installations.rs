@@ -4,7 +4,7 @@
 //! which is why this token has a type of its own and no function that takes a person's token
 //! accepts it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -283,9 +283,18 @@ pub(super) struct MintedRepository {
 pub(super) enum Reach<'a> {
     All,
     Named(&'a Repository),
-    /// GitHub's id of the repository, which stays when the repository is renamed and is
-    /// another one for a repository created again under the same name.
-    Id(u64),
+    /// GitHub's ids of the repositories. An id stays when its repository is renamed and is
+    /// another one for a repository created again under the same name. [`mint`] hands out a
+    /// token for ids only when GitHub's answer names exactly these.
+    Ids(&'a [u64]),
+}
+
+/// Whether GitHub's answer names exactly the repositories that were asked for, in any order.
+fn names_exactly(answered: &[MintedRepository], asked: &[u64]) -> bool {
+    let answered: BTreeSet<u64> = answered.iter().map(|repository| repository.id).collect();
+    let wanted: BTreeSet<u64> = asked.iter().copied().collect();
+
+    answered.len() == asked.len() && answered == wanted
 }
 
 /// Asks GitHub for a token of the installation that may do `permissions`, for one repository or
@@ -313,7 +322,7 @@ pub(super) async fn mint(
     match reach {
         Reach::All => {}
         Reach::Named(repository) => body["repositories"] = json!([repository.name()]),
-        Reach::Id(id) => body["repository_ids"] = json!([id]),
+        Reach::Ids(ids) => body["repository_ids"] = json!(ids),
     }
     let response = client::post(format!(
         "{}/app/installations/{installation_id}/access_tokens",
@@ -341,11 +350,22 @@ pub(super) async fn mint(
         ));
     };
 
+    let repositories = answer.repositories.unwrap_or_default();
+    // Here and not in a caller, so that no caller can hand on a token for ids without it.
+    if let Reach::Ids(asked) = reach
+        && !names_exactly(&repositories, asked)
+    {
+        return Err(laravel::Error::msg(format!(
+            "GitHub minted a token that is not for exactly the repositories with the ids {asked:?}. It was handed \
+             to nobody."
+        )));
+    }
+
     Ok(Some(Minted {
         token,
         expires_at: answer.expires_at,
         permissions: Permissions(answer.permissions),
-        repositories: answer.repositories.unwrap_or_default(),
+        repositories,
         repository_selection: answer.repository_selection,
     }))
 }
@@ -468,6 +488,11 @@ pub async fn repository_reader(account: &str) -> laravel::Result<Option<Reposito
 }
 
 impl RepositoryReader {
+    /// The token it asks with, for a further question about one of the repositories.
+    pub(super) fn token(&self) -> &InstallationToken {
+        &self.token
+    }
+
     pub async fn named(&self, repository: &Repository) -> laravel::Result<Named> {
         Ok(match github::resolve_for_app(self.token.secret(), repository).await? {
             Some(resolved) => Named::Repository(resolved),
@@ -693,5 +718,45 @@ pub(super) fn target_state(state: &str, merged: bool) -> TargetState {
         "open" => TargetState::Open,
         _ if merged => TargetState::Merged,
         _ => TargetState::Closed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answered(ids: &[u64]) -> Vec<MintedRepository> {
+        ids.iter()
+            .map(|&id| MintedRepository {
+                id,
+                full_name: format!("moyn-dev/r{id}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_answer_counts_only_when_it_names_exactly_the_ids_asked_for() {
+        let table: [(&[u64], &[u64], bool); 9] = [
+            (&[1], &[1], true),
+            (&[1, 2, 3], &[1, 2, 3], true),
+            (&[3, 1, 2], &[1, 2, 3], true),
+            // One is missing: a Box would go without a repository and nobody would know.
+            (&[1, 2], &[1, 2, 3], false),
+            // One more: a Box would reach a repository nobody checked.
+            (&[1, 2, 3, 4], &[1, 2, 3], false),
+            // As many, and another one among them.
+            (&[1, 2, 4], &[1, 2, 3], false),
+            (&[1, 1, 2], &[1, 2, 3], false),
+            (&[], &[1], false),
+            (&[2], &[1], false),
+        ];
+
+        for (named, asked, exact) in table {
+            assert_eq!(
+                names_exactly(&answered(named), asked),
+                exact,
+                "GitHub names {named:?} for {asked:?}"
+            );
+        }
     }
 }
