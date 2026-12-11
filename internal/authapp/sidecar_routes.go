@@ -39,6 +39,10 @@ type SidecarCertificate struct {
 type SidecarRoutes struct {
 	Table        sidecarroute.Table
 	Certificates []SidecarCertificate
+	// Withdraw marks the push that follows a tenant's last sidecar-routed
+	// Project, with an empty table and no certificates: it clears a proxy
+	// that is installed and installs nothing on a sidecar without one.
+	Withdraw bool
 }
 
 // SidecarRouteServer is the Incus seam of sidecar routing (ADR-0037 steps
@@ -137,10 +141,40 @@ func buildRouteTable(fleet []machineTargets) (sidecarroute.Table, error) {
 	return table, nil
 }
 
+// listSidecarRouteTenants lists the tenants whose sidecar was handed a
+// Route Table and has not been cleared since.
+func listSidecarRouteTenants(ctx context.Context, db *sql.DB) (map[string]struct{}, error) {
+	rows, err := db.QueryContext(ctx, `SELECT tenant FROM sidecar_route_pushes`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tenants := map[string]struct{}{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		tenants[name] = struct{}{}
+	}
+	return tenants, rows.Err()
+}
+
+func markSidecarRouteTenant(ctx context.Context, db *sql.DB, tenantName string, now time.Time) error {
+	_, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO sidecar_route_pushes (tenant, created_at) VALUES (?, ?)`, tenantName, now.UTC().Format(time.RFC3339))
+	return err
+}
+
+func forgetSidecarRouteTenant(ctx context.Context, db *sql.DB, tenantName string) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM sidecar_route_pushes WHERE tenant = ?`, tenantName)
+	return err
+}
+
 // tenantSidecars looks the sidecars up when at least one Project routes
-// through one. An install with no such Project never asks.
-func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDomainClaim) (map[string]TenantSidecar, error) {
-	flipped := false
+// through one, or a sidecar still holds a table to clear. An install that
+// never routed a Project through a sidecar never asks.
+func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDomainClaim, pushedTenants map[string]struct{}) (map[string]TenantSidecar, error) {
+	flipped := len(pushedTenants) > 0
 	for _, c := range claims {
 		flipped = flipped || c.Routing.viaSidecar()
 	}
@@ -159,13 +193,16 @@ func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDom
 
 // reconcileSidecarRoutes pushes the Route Table and the certificates to the
 // sidecar of every tenant with a sidecar-routed Project, once per tenant.
-// A tenant whose last Project went back to machine routing is left alone:
-// its proxy keeps the last table, and no name resolves to it any more.
+// pushedTenants are the tenants a table was pushed to before. One of them
+// without a sidecar-routed Project left gets an empty table and no
+// certificates, so its proxy does not keep routes, certificates and keys no
+// name resolves to any more; once that push is verified the tenant is
+// forgotten.
 //
 // It returns the verified tenants: those whose proxy reported serving the
 // version pushed in this pass. Only they may receive records or lose
 // Machine certificates.
-func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []machineTargets, claims []ProjectDomainClaim, explicit []MachineHostname, sidecars map[string]TenantSidecar, now time.Time) (map[string]bool, error) {
+func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []machineTargets, claims []ProjectDomainClaim, explicit []MachineHostname, sidecars map[string]TenantSidecar, pushedTenants map[string]struct{}, now time.Time) (map[string]bool, error) {
 	verified := map[string]bool{}
 	if r.sidecars == nil || sidecars == nil {
 		return verified, nil
@@ -208,6 +245,14 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 			errs = append(errs, fmt.Errorf("tenant %s: sidecar certificates: %w", tenantName, err))
 			continue
 		}
+		if _, marked := pushedTenants[tenantName]; !marked {
+			// Recorded before the push: a push that fails half-way has
+			// already left files to clear.
+			if err := markSidecarRouteTenant(ctx, r.db, tenantName, now); err != nil {
+				errs = append(errs, fmt.Errorf("tenant %s: record sidecar push: %w", tenantName, err))
+				continue
+			}
+		}
 		served, err := r.sidecars.PushSidecarRoutes(ctx, sidecar, SidecarRoutes{Table: table, Certificates: certificates})
 		switch {
 		case err != nil:
@@ -218,7 +263,41 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 			verified[tenantName] = true
 		}
 	}
+
+	var left []string
+	for name := range pushedTenants {
+		if _, routed := tenants[name]; !routed {
+			left = append(left, name)
+		}
+	}
+	sort.Strings(left)
+	for _, tenantName := range left {
+		if err := r.clearSidecarRoutes(ctx, tenantName, sidecars); err != nil {
+			errs = append(errs, fmt.Errorf("tenant %s: clear sidecar routes: %w", tenantName, err))
+		}
+	}
 	return verified, errors.Join(errs...)
+}
+
+// clearSidecarRoutes empties the proxy of a tenant with no sidecar-routed
+// Project left and forgets the tenant once the proxy serves the empty
+// table. A tenant that no longer has a sidecar has nothing to clear.
+func (r *zoneReconciler) clearSidecarRoutes(ctx context.Context, tenantName string, sidecars map[string]TenantSidecar) error {
+	if sidecar, ok := sidecars[tenantName]; ok {
+		table := sidecarroute.Table{}
+		if err := table.Seal(); err != nil {
+			return err
+		}
+		served, err := r.sidecars.PushSidecarRoutes(ctx, sidecar, SidecarRoutes{Table: table, Withdraw: true})
+		if err != nil {
+			return err
+		}
+		if served != table.Version {
+			return fmt.Errorf("the proxy serves Route Table version %q, not the empty %q", served, table.Version)
+		}
+		r.logf("INFO", "zone reconcile: tenant %s: no project routes through the sidecar any more; its Route Table and certificates were cleared", tenantName)
+	}
+	return forgetSidecarRouteTenant(ctx, r.db, tenantName)
 }
 
 // sidecarCertificates collects what the tenant's proxy serves: the Project

@@ -526,3 +526,44 @@ func TestTenantSidecarsUsesTheDNSAddress(t *testing.T) {
 		t.Fatalf("sidecars = %+v", sidecars)
 	}
 }
+
+// The push after a tenant's last sidecar-routed Project clears an installed
+// proxy of its certificates, keys and routes, and installs no proxy on a
+// sidecar that has none, whatever else holds its port 443.
+func TestPushSidecarRoutes_WithdrawClearsAnInstalledProxyAndInstallsNone(t *testing.T) {
+	empty := sidecarroute.Table{}
+	if err := empty.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	withdraw := authapp.SidecarRoutes{Table: empty, Withdraw: true}
+
+	bare := newPushHarness()
+	bare.sidecar.binaryHasRoute = false
+	bare.sidecar.legacy = []string{"app.hase.de"}
+	if err := bare.push(withdraw); err != nil {
+		t.Fatalf("withdraw on a sidecar without a proxy: %v", err)
+	}
+	if got := strings.Join(bare.sidecar.events, "|"); got != "exec status" || bare.pushed != 0 {
+		t.Fatalf("withdraw touched a sidecar without a proxy: %s (binary pushes %d)", got, bare.pushed)
+	}
+
+	h := newPushHarness()
+	if err := h.push(testRoutes(t, projectCert, shopCert)); err != nil {
+		t.Fatal(err)
+	}
+	restarts := h.sidecar.restarts
+	if err := h.push(withdraw); err != nil {
+		t.Fatal(err)
+	}
+	for path := range h.sidecar.files {
+		if strings.HasPrefix(path, sidecarroute.CertDir+"/") {
+			t.Fatalf("%s is still on the sidecar", path)
+		}
+	}
+	if h.sidecar.served != empty.Version {
+		t.Fatalf("the proxy serves %q, want the empty table %q", h.sidecar.served, empty.Version)
+	}
+	if h.sidecar.restarts != restarts {
+		t.Fatal("clearing restarted the proxy")
+	}
+}

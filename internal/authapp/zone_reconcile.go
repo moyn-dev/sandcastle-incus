@@ -407,8 +407,14 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	r.markerByMachine = map[string]markerRead{}
 	r.observedA = map[string]string{}
 
+	var pushedTenants map[string]struct{}
+	if r.sidecars != nil {
+		if pushedTenants, err = listSidecarRouteTenants(ctx, r.db); err != nil {
+			return fmt.Errorf("list sidecar route tenants for zone reconcile: %w", err)
+		}
+	}
 	var errs []error
-	sidecars, err := r.tenantSidecars(ctx, claims)
+	sidecars, err := r.tenantSidecars(ctx, claims, pushedTenants)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -429,7 +435,7 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	// The sidecar comes before the records (ADR-0037 step 3 before step 4):
 	// a name moves to a sidecar only in a pass that saw its proxy serve the
 	// table just pushed.
-	verified, err := r.reconcileSidecarRoutes(ctx, fleet, claims, explicit, sidecars, now)
+	verified, err := r.reconcileSidecarRoutes(ctx, fleet, claims, explicit, sidecars, pushedTenants, now)
 	if err != nil {
 		errs = append(errs, err)
 	}

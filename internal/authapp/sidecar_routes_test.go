@@ -540,3 +540,38 @@ func TestSidecarRouting_CertificateReadErrorSkipsThePush(t *testing.T) {
 		t.Fatalf("records changed behind an unverified sidecar: %s, before %s", got, records)
 	}
 }
+
+// When a tenant's last Project leaves the sidecar, its proxy must not keep
+// the last table, certificates and private keys: one empty push clears it,
+// is retried until it lands, and is not repeated afterwards.
+func TestSidecarRouting_LastProjectLeavingClearsTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if got := certificateNames(h.fleet.lastSidecarPush(t).Routes); got != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("certificates on the sidecar = %s", got)
+	}
+	h.setRouting(RoutingMachine)
+
+	h.fleet.sidecarPushErr = errors.New("sidecar is stopped")
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "tenant acme: clear sidecar routes") {
+		t.Fatalf("pass error = %v", err)
+	}
+	h.fleet.sidecarPushErr = nil
+	pushes := h.fleet.sidecarPushCount()
+	h.passes(1)
+	if h.fleet.sidecarPushCount() != pushes+1 {
+		t.Fatalf("pushes after the last project left = %d, want %d", h.fleet.sidecarPushCount(), pushes+1)
+	}
+	push := h.fleet.lastSidecarPush(t)
+	if push.Sidecar.Tenant != "acme" || !push.Routes.Withdraw || len(push.Routes.Table.Routes) != 0 || len(push.Routes.Certificates) != 0 {
+		t.Fatalf("clearing push = %+v", push)
+	}
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after the rollback = %s, want %s", got, want)
+	}
+	h.passes(3)
+	if h.fleet.sidecarPushCount() != pushes+1 {
+		t.Fatalf("a cleared sidecar was pushed again: %d pushes, want %d", h.fleet.sidecarPushCount(), pushes+1)
+	}
+}

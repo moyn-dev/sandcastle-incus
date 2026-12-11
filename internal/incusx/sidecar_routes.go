@@ -60,7 +60,8 @@ func (s ZoneMachineServer) TenantSidecars(ctx context.Context) (map[string]autha
 
 // PushSidecarRoutes converges the proxy on one tenant's sidecar (ADR-0037
 // step 3). One exec reads what the sidecar holds; only what differs is
-// written, so a settled sidecar costs that one exec per pass.
+// written, so a settled sidecar costs that one exec per pass. A withdrawing
+// push on a sidecar without the proxy unit installs nothing.
 func (s ZoneMachineServer) PushSidecarRoutes(ctx context.Context, sidecar authapp.TenantSidecar, routes authapp.SidecarRoutes) (string, error) {
 	pusher := sidecarRoutePusher{
 		host:     s.Server.UseProject(sidecar.InfraProject),
@@ -72,7 +73,8 @@ func (s ZoneMachineServer) PushSidecarRoutes(ctx context.Context, sidecar authap
 	if err := pusher.push(ctx, sidecar, routes); err != nil {
 		return "", err
 	}
-	// push fails unless the proxy came to serve this version.
+	// push fails unless the proxy came to serve this version, or the push
+	// was withdrawing and the sidecar has no proxy to serve anything.
 	return routes.Table.Version, nil
 }
 
@@ -192,7 +194,18 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 		return fmt.Errorf("read sidecar route status: %w", err)
 	}
 	status := parseSidecarRouteStatus(out)
-	if _, installed := status.files[sidecarRouteUnitPath]; !installed && len(status.legacy) > 0 {
+	_, installed := status.files[sidecarRouteUnitPath]
+	if routes.Withdraw && !installed {
+		// Only a first install that failed half-way leaves anything here.
+		if len(status.certDirs) == 0 {
+			return nil
+		}
+		if err := execSidecar(p.host, p.instance, "rm -rf "+certificateShellPath(sidecarroute.CertDir)); err != nil {
+			return fmt.Errorf("remove sidecar certificates: %w", err)
+		}
+		return nil
+	}
+	if !installed && len(status.legacy) > 0 {
 		return &authapp.LegacyTailnetPublicationError{Tenant: sidecar.Tenant, Hostnames: status.legacy}
 	}
 
