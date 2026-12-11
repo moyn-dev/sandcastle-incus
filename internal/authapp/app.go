@@ -1108,6 +1108,8 @@ type HandlerOptions struct {
 	// OIDCLogin, when set, adds browser login through an external OIDC
 	// Identity Provider next to GitHub.
 	OIDCLogin *OIDCLogin
+	// loginKeys lets a test hold the handler's key distribution runs.
+	loginKeys *loginKeyRuns
 }
 
 // TenantProjectCreator creates an app project for a tenant and extends the
@@ -1173,6 +1175,10 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		tailnetPublisher:      handlerOptions.TailnetPublisher,
 		tailnetIssuer:         handlerOptions.TailnetIssuer,
 		cloudflareBaseURL:     handlerOptions.CloudflareBaseURL,
+		loginKeys:             handlerOptions.loginKeys,
+	}
+	if app.loginKeys == nil {
+		app.loginKeys = newLoginKeyRuns()
 	}
 	if app.projectDomainResolver == nil && app.db != nil {
 		// Slice 3 landed the claims table: it is the production resolver.
@@ -1279,6 +1285,7 @@ func normalizeHandlerOptions(value any) HandlerOptions {
 
 type handler struct {
 	db                    *sql.DB
+	loginKeys             *loginKeyRuns
 	authHostname          string
 	githubClient          GitHubClient
 	githubOAuth           GitHubOAuth
