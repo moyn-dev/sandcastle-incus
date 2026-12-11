@@ -29,6 +29,10 @@ type KeyFacts struct {
 type MemberKeys struct {
 	Member string
 	Keys   []string
+	// Suspended: the member was taken off the Login Allowlist
+	// (meta.KeyV2Suspended on the Personal Tenant). The membership stays, the
+	// keys grant nothing until the user is allowlisted again.
+	Suspended bool
 }
 
 // KeySetID is the content identity of a set: "sha256:<hex>" over the body of
@@ -88,8 +92,8 @@ type AuthorizedKeys struct {
 }
 
 // DeriveAuthorizedKeys is the single definition of the set: the tenant's own
-// keys, then every member's keys with members sorted by name, then the
-// Kitchen's key. Lines are trimmed, blank lines dropped, and an exact
+// keys, then every member's keys with members sorted by name and suspended
+// members left out, then the Kitchen's key. Lines are trimmed, blank lines dropped, and an exact
 // duplicate line keeps its first place, as meta.FormatSSHKeys does.
 func DeriveAuthorizedKeys(facts KeyFacts) AuthorizedKeys {
 	loginUser := strings.TrimSpace(facts.LoginUser)
@@ -110,6 +114,9 @@ func DeriveAuthorizedKeys(facts KeyFacts) AuthorizedKeys {
 	members := append([]MemberKeys(nil), facts.Members...)
 	sort.SliceStable(members, func(i, j int) bool { return members[i].Member < members[j].Member })
 	for _, member := range members {
+		if member.Suspended {
+			continue
+		}
 		add(keyOrigin{member: member.Member}, member.Keys...)
 	}
 	add(keyOrigin{kitchen: true}, facts.KitchenKey)
@@ -242,12 +249,40 @@ func parseKeyOrigin(value string) (keyOrigin, error) {
 	return keyOrigin{}, fmt.Errorf("tenant authorized keys file: unknown origin %q", value)
 }
 
-// SSHKeyMaterial is "<type> <base64>", the key without its comment, so the
-// same key matches however it was labelled.
+// SSHKeyMaterial is "<type> <base64>", the key without its options and its
+// comment, so the same key matches however it was written. A line is read as
+// sshd reads it: when the first word is no key type, it is the options, which
+// end at the first blank outside double quotes.
 func SSHKeyMaterial(key string) string {
 	fields := strings.Fields(key)
+	if len(fields) >= 2 && !isSSHKeyType(fields[0]) {
+		if rest := strings.Fields(afterSSHKeyOptions(strings.TrimSpace(key))); len(rest) >= 2 && isSSHKeyType(rest[0]) {
+			fields = rest
+		}
+	}
 	if len(fields) < 2 {
 		return strings.TrimSpace(key)
 	}
 	return fields[0] + " " + fields[1]
+}
+
+// isSSHKeyType tells a key type from an option: every OpenSSH public key
+// type, certificates included, starts with one of these, and no option does.
+func isSSHKeyType(word string) bool {
+	return strings.HasPrefix(word, "ssh-") || strings.HasPrefix(word, "ecdsa-") || strings.HasPrefix(word, "sk-")
+}
+
+func afterSSHKeyOptions(line string) string {
+	quoted := false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case !quoted && (c == ' ' || c == '\t'):
+			return line[i+1:]
+		}
+	}
+	return ""
 }
