@@ -69,6 +69,9 @@ type ZoneMachine struct {
 	// KeyV2CertNotAfter values, compared before mirroring.
 	CertState    string
 	CertNotAfter string
+	// DefaultPort is the instance's stamped KeyV2DefaultPort, 0 when it has
+	// none (ADR-0037).
+	DefaultPort int
 }
 
 // key identifies the instance in per-pass caches and log dedupe.
@@ -140,8 +143,10 @@ var certOrderBackoff = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.M
 // zoneReconciler runs the zone stage. Passes are serialized; orders run in
 // goroutines that outlive the pass and hold a per-hostname lock.
 type zoneReconciler struct {
-	db        *sql.DB
-	machines  ZoneMachineServer
+	db       *sql.DB
+	machines ZoneMachineServer
+	// sidecars is machines when it also implements sidecar routing, else nil.
+	sidecars  SidecarRouteServer
 	issuer    certIssuer
 	directory string
 	providers func(token string) zoneDNSProvider
@@ -250,9 +255,11 @@ func newZoneReconciler(db *sql.DB, machines ZoneMachineServer, issuer certIssuer
 	if logf == nil {
 		logf = func(string, string, ...any) {}
 	}
+	sidecars, _ := machines.(SidecarRouteServer)
 	return &zoneReconciler{
 		db:              db,
 		machines:        machines,
+		sidecars:        sidecars,
 		issuer:          issuer,
 		directory:       directory,
 		providers:       func(token string) zoneDNSProvider { return newZoneDNSProvider(token) },
@@ -298,6 +305,20 @@ type zoneTarget struct {
 	hostname      string
 	zone          string
 	derived       bool
+	// routing is the Project's routing; a Project without a claim routes
+	// machine. sidecarIPv4 is the tenant sidecar's bridge address when the
+	// routing is via the sidecar ("" while it is unknown).
+	routing     ProjectRouting
+	sidecarIPv4 string
+	// port is the claim's port, 0 for the Machine's default port.
+	port int
+}
+
+// impliesWildcard reports whether the name also owns `*.<name>`: a claimed
+// name outside any Project Domain (ADR-0036 decision 5, coordinator
+// decision 4).
+func (t zoneTarget) impliesWildcard() bool {
+	return !strings.HasPrefix(t.hostname, "*.") && !t.derived && t.projectDomain == ""
 }
 
 // machineTargets is one Machine with every public name it must serve, in
@@ -381,9 +402,16 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	r.markerByMachine = map[string]markerRead{}
 
 	var errs []error
+	sidecars, err := r.tenantSidecars(ctx, claims)
+	if err != nil {
+		errs = append(errs, err)
+	}
 	var fleet []machineTargets
 	for _, m := range machines {
 		mt := r.classify(m, claimByProject, explicitByMachine)
+		for i := range mt.targets {
+			mt.targets[i].sidecarIPv4 = sidecars[m.Tenant].IPv4
+		}
 		if mt.converge {
 			if err := r.convergePublicHostnames(ctx, mt); err != nil {
 				errs = append(errs, err)
@@ -410,6 +438,13 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	for _, mt := range fleet {
 		for _, t := range mt.targets {
 			byZone[t.zone] = append(byZone[t.zone], t)
+		}
+	}
+	for _, c := range claims {
+		if c.Routing.viaSidecar() {
+			// One wildcard for the whole Project Domain (ADR-0037 decision 2),
+			// with or without a running Machine under it.
+			byZone[c.Zone] = append(byZone[c.Zone], zoneTarget{hostname: "*." + c.Domain, zone: c.Zone, routing: c.Routing, sidecarIPv4: sidecars[c.Tenant].IPv4})
 		}
 	}
 	zones := make([]string, 0, len(byZone))
@@ -459,6 +494,9 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		candidates = append(candidates, machineCandidates...)
 	}
 	r.scheduleOrders(ctx, candidates)
+	if err := r.reconcileSidecarRoutes(ctx, fleet, claims, explicit, sidecars, now); err != nil {
+		errs = append(errs, err)
+	}
 
 	// The row GC is the one step that is not self-healing: a never-issued or
 	// expired row dropped on a wrong empty listing takes its persisted
@@ -498,13 +536,20 @@ func (r *zoneReconciler) classify(m ZoneMachine, claimByProject map[string]Proje
 		// may still be repaired by its tenant.
 		mt.converge = false
 	}
+	// The routing follows the claim even while the Incus key disagrees with
+	// it: records must not flap between the Machine and the sidecar.
+	routing := RoutingMachine
+	if stored, ok := claimByProject[m.Tenant+"/"+m.Project]; ok && stored.Routing.viaSidecar() {
+		routing = stored.Routing
+	}
 	if claimed {
 		mt.targets = append(mt.targets, zoneTarget{machine: m, hostname: strings.ToLower(m.Name) + "." + claim.Domain, zone: claim.Zone, derived: true})
 	}
 	for _, h := range explicitByMachine[m.Tenant+"/"+m.Project+"/"+m.Name] {
-		mt.targets = append(mt.targets, zoneTarget{machine: m, hostname: h.Hostname, zone: h.Zone})
+		mt.targets = append(mt.targets, zoneTarget{machine: m, hostname: h.Hostname, zone: h.Zone, port: h.Port})
 	}
 	for i := range mt.targets {
+		mt.targets[i].routing = routing
 		if claimed && domain.CoveredByProjectCertificate(mt.targets[i].hostname, claim.Domain) {
 			mt.targets[i].projectDomain = claim.Domain
 		}
@@ -594,16 +639,29 @@ func libdnsZone(zone string) string {
 // keep lists every record name a live target owns, address or not, so a
 // stopped Machine's records survive and a wildcard nothing owns any more is
 // deleted.
+//
+// Under sidecar routing (ADR-0037 decision 2) every record carries the
+// tenant sidecar's address, and a name inside the Project Domain gets none:
+// the Project's one `*.<domain>` target covers it. While the sidecar's
+// address is unknown the names are only kept, so a failed lookup neither
+// deletes records nor points them back at a Machine.
 func desiredZoneRecords(zone string, targets []zoneTarget) (want map[string]netip.Addr, keep map[string]struct{}) {
 	want = map[string]netip.Addr{}
 	keep = map[string]struct{}{}
 	for _, t := range targets {
+		address := t.machine.BridgeIPv4
+		if t.routing.viaSidecar() {
+			if t.projectDomain != "" && t.sidecarIPv4 != "" {
+				continue
+			}
+			address = t.sidecarIPv4
+		}
 		rel := libdns.RelativeName(t.hostname, zone)
 		names := []string{rel}
-		if !strings.HasPrefix(t.hostname, "*.") && !t.derived && t.projectDomain == "" {
+		if t.impliesWildcard() {
 			names = append(names, relativeWildcard(rel))
 		}
-		ip, err := netip.ParseAddr(strings.TrimSpace(t.machine.BridgeIPv4))
+		ip, err := netip.ParseAddr(strings.TrimSpace(address))
 		for _, name := range names {
 			keep[name] = struct{}{}
 			if err == nil && ip.Is4() {
@@ -895,6 +953,12 @@ func (r *zoneReconciler) reconcileTargetCertificate(ctx context.Context, t zoneT
 			row = updated
 		}
 	}
+	if t.routing == RoutingSidecarOnly {
+		if err := r.retireMachineCertificate(ctx, t, t.hostname); err != nil {
+			errs = append(errs, err)
+		}
+		return sidecarOnlyOutcome(t, row, r.directory, now), errors.Join(errs...)
+	}
 	if m.Running && row.hasCertificate() && row.Serial != "" && row.PushedSerial == row.Serial {
 		drifted, err := r.driftCheck(ctx, t, row)
 		if err != nil {
@@ -927,6 +991,28 @@ func (r *zoneReconciler) reconcileTargetCertificate(ctx context.Context, t zoneT
 		outcome.candidate = &orderCandidate{target: t, due: due}
 	}
 	return outcome, errors.Join(errs...)
+}
+
+// sidecarOnlyOutcome is a per-name certificate's report when its Project
+// keeps no certificates on Machines. pushed_serial tracks the Machine copy,
+// which no longer exists, so an issued certificate reads as installed: the
+// sidecar push of the same pass delivers it.
+func sidecarOnlyOutcome(t zoneTarget, row machineCertificate, directory string, now time.Time) targetOutcome {
+	state := machineCertificateState(row, directory, now)
+	if state == machineCertStateIssued {
+		state = machineCertStateInstalled
+		if !row.RenewAfter.IsZero() && !now.Before(row.RenewAfter) {
+			state = machineCertStateRenewing
+		}
+	}
+	outcome := targetOutcome{state: state}
+	if row.usable(directory, now) {
+		outcome.notAfter = row.NotAfter
+	}
+	if due, ok := orderDue(row, state, now); ok {
+		outcome.candidate = &orderCandidate{target: t, due: due}
+	}
+	return outcome
 }
 
 // orderDue decides whether the row needs an order now (§4.3): pending or

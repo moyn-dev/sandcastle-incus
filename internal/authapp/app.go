@@ -371,6 +371,10 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			logger.Message(ctx, level, "auth-app "+format, args...)
 		})
 	}
+	var routingCheck func(ctx context.Context, tenant, project string, routing ProjectRouting) error
+	if r.ZoneMachines != nil {
+		routingCheck = projectRoutingCheck(r.ZoneMachines)
+	}
 	server := &http.Server{
 		Addr: plan.Address,
 		Handler: logger.HTTP(NewHandler(db, HandlerOptions{
@@ -415,6 +419,8 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			ResourceCacheMachineRenderer: r.ResourceCacheMachineRenderer,
 			PayloadVersions:              r.PayloadVersions,
 			ZoneReconcileKick:            zones.RequestPass,
+			ProjectRoutingChanged:        func(context.Context, string, string) { zones.RequestPass() },
+			ProjectRoutingCheck:          routingCheck,
 			TailnetPublisher:             r.TailnetPublisher,
 			TailnetIssuer:                issuer,
 		})),
@@ -1123,6 +1129,10 @@ type HandlerOptions struct {
 	// ProjectRoutingChanged, when set, runs after a Project's routing
 	// changes (PUT /api/projects/{name}/routing); it owns the side effects.
 	ProjectRoutingChanged func(ctx context.Context, tenant, project string)
+	// ProjectRoutingCheck, when set, runs before a Project leaves machine
+	// routing; an error refuses the change (a
+	// *LegacyTailnetPublicationError answers 409).
+	ProjectRoutingCheck func(ctx context.Context, tenant, project string, routing ProjectRouting) error
 	// TailnetPublisher installs the opt-in per-Machine HTTPS site on the
 	// Tenant Sidecar. Its certificate issuer remains in the Auth App.
 	TailnetPublisher TailnetPublisher
@@ -1197,6 +1207,7 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		projectDomains:        handlerOptions.ProjectDomains,
 		zoneReconcileKick:     handlerOptions.ZoneReconcileKick,
 		routingChanged:        handlerOptions.ProjectRoutingChanged,
+		routingCheck:          handlerOptions.ProjectRoutingCheck,
 		tailnetPublisher:      handlerOptions.TailnetPublisher,
 		tailnetIssuer:         handlerOptions.TailnetIssuer,
 		cloudflareBaseURL:     handlerOptions.CloudflareBaseURL,
@@ -1357,6 +1368,7 @@ type handler struct {
 	projectDomains        TenantProjectDomainManager
 	zoneReconcileKick     func()
 	routingChanged        func(ctx context.Context, tenant, project string)
+	routingCheck          func(ctx context.Context, tenant, project string, routing ProjectRouting) error
 	tailnetPublisher      TailnetPublisher
 	tailnetIssuer         certIssuer
 	cloudflareBaseURL     string

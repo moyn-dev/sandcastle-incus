@@ -42,6 +42,15 @@ type fakeZoneFleet struct {
 	pushErr        error
 	// unreachable makes ReadInstanceFile fail with a non-404 error.
 	unreachable map[string]bool
+
+	// Sidecar routing (ADR-0037): the tenant sidecars the fleet knows, what
+	// was pushed to them, and the certificates removed from Machines.
+	sidecars       map[string]TenantSidecar
+	sidecarListErr error
+	sidecarPushErr error
+	sidecarPushes  []fakeSidecarPush
+	legacy         map[string][]string
+	removals       []fakeRemoval
 }
 
 type fakePush struct {
