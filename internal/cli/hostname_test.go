@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ type stubAuthHostnames struct {
 	calls   []string
 	refuse  map[string]error
 	held    map[string][]string // "project:machine" → explicit names
+	ports   map[string]int      // explicit name → port
 	derived string
 }
 
@@ -28,7 +30,7 @@ func (s *stubAuthHostnames) result(project, machine string) authapp.MachineHostn
 		result.Hostnames = append(result.Hostnames, authapp.MachineHostnameView{Hostname: machine + "." + s.derived, Derived: true, Zone: "hase.de"})
 	}
 	for _, name := range s.held[project+":"+machine] {
-		result.Hostnames = append(result.Hostnames, authapp.MachineHostnameView{Hostname: name, Zone: "tc42.uk"})
+		result.Hostnames = append(result.Hostnames, authapp.MachineHostnameView{Hostname: name, Zone: "tc42.uk", Port: s.ports[name]})
 	}
 	return result
 }
@@ -42,7 +44,11 @@ func (s *stubAuthHostnames) ListMachineHostnames(_ context.Context, tenantName, 
 }
 
 func (s *stubAuthHostnames) AddMachineHostname(_ context.Context, request authapp.MachineHostnameRequest, project, machine string) (authapp.MachineHostnamesResult, error) {
-	s.calls = append(s.calls, "add "+request.Tenant+" "+project+":"+machine+" "+request.Hostname+" dry="+boolString(request.DryRun)+" before="+boolString(request.BeforeCreate))
+	call := "add " + request.Tenant + " " + project + ":" + machine + " " + request.Hostname + " dry=" + boolString(request.DryRun) + " before=" + boolString(request.BeforeCreate)
+	if request.Port != 0 {
+		call += fmt.Sprintf(" port=%d", request.Port)
+	}
+	s.calls = append(s.calls, call)
 	if err := s.refuse[request.Hostname]; err != nil {
 		return authapp.MachineHostnamesResult{}, err
 	}
@@ -51,6 +57,10 @@ func (s *stubAuthHostnames) AddMachineHostname(_ context.Context, request authap
 			s.held = map[string][]string{}
 		}
 		s.held[project+":"+machine] = append(s.held[project+":"+machine], request.Hostname)
+		if s.ports == nil {
+			s.ports = map[string]int{}
+		}
+		s.ports[request.Hostname] = request.Port
 	}
 	result := s.result(project, machine)
 	result.Hostname, result.Zone, result.DryRun = request.Hostname, "tc42.uk", request.DryRun
@@ -111,9 +121,9 @@ func TestHostnameAddRemoveListRideTheAuthApp(t *testing.T) {
 		t.Fatalf("calls = %v", stub.calls)
 	}
 	want := "Public name: web12.tc42.uk (certificate pending)\n" +
-		"PUBLIC NAME       KIND      ZONE\n" +
-		"web.baum.hase.de  derived   hase.de\n" +
-		"web12.tc42.uk     explicit  tc42.uk\n"
+		"PUBLIC NAME       KIND      ZONE     PORT\n" +
+		"web.baum.hase.de  derived   hase.de  default\n" +
+		"web12.tc42.uk     explicit  tc42.uk  default\n"
 	if stdout.String() != want {
 		t.Fatalf("add output:\n%s\nwant:\n%s", stdout.String(), want)
 	}
@@ -125,7 +135,7 @@ func TestHostnameAddRemoveListRideTheAuthApp(t *testing.T) {
 	if err := list.Execute(); err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if strings.Join(stub.calls, ",") != "list demo zp:web" || !strings.Contains(stdout.String(), "web12.tc42.uk     explicit  tc42.uk") {
+	if strings.Join(stub.calls, ",") != "list demo zp:web" || !strings.Contains(stdout.String(), "web12.tc42.uk     explicit  tc42.uk  default") {
 		t.Fatalf("list: calls=%v stdout=%q", stub.calls, stdout.String())
 	}
 
@@ -146,8 +156,8 @@ func TestHostnameAddRemoveListRideTheAuthApp(t *testing.T) {
 		t.Fatalf("remove: %v", err)
 	}
 	want = "Released web12.tc42.uk from machine zp:web.\n" +
-		"PUBLIC NAME       KIND     ZONE\n" +
-		"web.baum.hase.de  derived  hase.de\n"
+		"PUBLIC NAME       KIND     ZONE     PORT\n" +
+		"web.baum.hase.de  derived  hase.de  default\n"
 	if stdout.String() != want {
 		t.Fatalf("remove output:\n%s\nwant:\n%s", stdout.String(), want)
 	}
@@ -282,5 +292,46 @@ func TestCreateAliasesDryRunAndValidation(t *testing.T) {
 	summary.Projects[0].Domain = ""
 	if err := runCreateMachineV2(context.Background(), config, opts, summary, "zp:new", createV2Options{DryRun: true, Aliases: []string{"admin"}}); err == nil {
 		t.Fatal("alias without domain accepted")
+	}
+}
+
+func TestHostnameAddPortReachesTheAuthAppAndTheListing(t *testing.T) {
+	stub := &stubAuthHostnames{}
+	config, stdout := hostnameTestConfig(t, stub)
+	opts := &rootOptions{output: outputText}
+	add := newHostnameCommand(config, opts)
+	add.SetArgs([]string{"add", "zp:web", "api.tc42.uk", "--port", "9000"})
+	if err := add.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(stub.calls, ",") != "add demo zp:web api.tc42.uk dry=false before=false port=9000" {
+		t.Fatalf("calls = %v", stub.calls)
+	}
+	if !strings.Contains(stdout.String(), "api.tc42.uk  explicit  tc42.uk  9000") {
+		t.Fatalf("add output = %q", stdout.String())
+	}
+	for _, port := range []string{"0", "65536", "-1"} {
+		stub.calls = nil
+		add := newHostnameCommand(config, opts)
+		add.SetArgs([]string{"add", "zp:web", "api.tc42.uk", "--port", port})
+		if err := add.Execute(); err == nil || !strings.Contains(err.Error(), "outside 1-65535") {
+			t.Fatalf("--port %s: err = %v", port, err)
+		}
+		if len(stub.calls) != 0 {
+			t.Fatalf("--port %s reached the server: %v", port, stub.calls)
+		}
+	}
+}
+
+func TestCreateAliasRefusesPortNamesBeforeClaiming(t *testing.T) {
+	stub := &stubAuthHostnames{}
+	config, _ := hostnameTestConfig(t, stub)
+	summary := tenant.Summary{Tenant: "demo", Projects: []meta.Project{{Name: "zp", Domain: "baum.hase.de"}}}
+	err := runCreateMachineV2(context.Background(), config, &rootOptions{output: outputText}, summary, "zp:new", createV2Options{DryRun: true, Aliases: []string{"3000-api"}})
+	if err == nil || err.Error() != `machine hostname "3000-api.baum.hase.de": an alias may not look like a port name` {
+		t.Fatalf("err = %v", err)
+	}
+	if len(stub.calls) != 0 {
+		t.Fatalf("a port-name alias reached the server: %v", stub.calls)
 	}
 }

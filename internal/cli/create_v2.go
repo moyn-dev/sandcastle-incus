@@ -457,7 +457,11 @@ func runCreateMachineV2(ctx context.Context, config commandConfig, opts *rootOpt
 		if strings.ContainsAny(label, ".*") || strings.TrimSpace(label) == "" {
 			return fmt.Errorf("alias %q must be one DNS label", label)
 		}
-		options.Hostnames = append(options.Hostnames, label+"."+strings.SplitN(derived, ".", 2)[1])
+		name := strings.ToLower(strings.TrimSpace(label)) + "." + strings.SplitN(derived, ".", 2)[1]
+		if err := authapp.CheckMachineHostnameLabels(name); err != nil {
+			return err
+		}
+		options.Hostnames = append(options.Hostnames, name)
 	}
 	explicit, err := normalizeHostnameFlags(options.Hostnames)
 	if err != nil {

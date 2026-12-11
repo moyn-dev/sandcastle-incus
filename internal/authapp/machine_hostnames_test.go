@@ -311,6 +311,9 @@ func hostnameRequest(t *testing.T, h http.Handler, token, method, path, body str
 			view := MachineHostnameView{Hostname: m["hostname"].(string)}
 			view.Derived, _ = m["derived"].(bool)
 			view.Zone, _ = m["zone"].(string)
+			if port, ok := m["port"].(float64); ok {
+				view.Port = int(port)
+			}
 			result.Hostnames = append(result.Hostnames, view)
 		}
 	}
@@ -508,5 +511,124 @@ func TestZoneReconcile_ListKeyMachines(t *testing.T) {
 		if _, err := getMachineCertificate(h.ctx, h.db, hostname); err != nil {
 			t.Fatalf("explicit row %s: %v", hostname, err)
 		}
+	}
+}
+
+// ── alias labels and ports (ADR-0037) ────────────────────────────────────────
+
+func TestClaimMachineHostname_RefusesPortNamesAndLongLabels(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	addZone(t, db, "tc42.uk")
+	long := strings.Repeat("a", 64)
+	refused := map[string]string{
+		"3000-api.tc42.uk":   `machine hostname "3000-api.tc42.uk": an alias may not look like a port name`,
+		"*.8080-web.tc42.uk": `machine hostname "*.8080-web.tc42.uk": an alias may not look like a port name`,
+		"1-x.tc42.uk":        `machine hostname "1-x.tc42.uk": an alias may not look like a port name`,
+		long + ".tc42.uk":    `machine hostname "` + long + `.tc42.uk" has a label longer than 63 characters`,
+	}
+	for hostname, want := range refused {
+		_, err := ClaimMachineHostname(ctx, db, ClaimMachineHostnameRequest{Hostname: hostname, Tenant: "acme", Project: "zp", Machine: "web"})
+		var validation *MachineHostnameError
+		if err == nil || err.Error() != want || !errors.As(err, &validation) {
+			t.Fatalf("%s: err = %v, want %q", hostname, err, want)
+		}
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM machine_hostnames").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("a refused name was stored: count=%d err=%v", count, err)
+	}
+	// Digits alone, digits later in the label, and a port name deeper than
+	// the first label are not port names.
+	for _, hostname := range []string{"3000.tc42.uk", "api-3000.tc42.uk", "a3000-x.tc42.uk", "shop.3000-x.tc42.uk", strings.Repeat("b", 63) + ".tc42.uk"} {
+		claimHostname(t, db, hostname, "acme", "zp", "web")
+	}
+}
+
+func TestClaimMachineHostname_StoresAndConvergesPort(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	addZone(t, db, "tc42.uk")
+	claimWithPort := func(hostname string, port int) (MachineHostname, error) {
+		return ClaimMachineHostname(ctx, db, ClaimMachineHostnameRequest{Hostname: hostname, Tenant: "acme", Project: "zp", Machine: "web", Port: port})
+	}
+	storedPort := func(hostname string) int {
+		t.Helper()
+		rows, err := MachineHostnamesOf(ctx, db, "acme", "zp", "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.Hostname == hostname {
+				return row.Port
+			}
+		}
+		t.Fatalf("%s not stored", hostname)
+		return 0
+	}
+	if row, err := claimWithPort("api.tc42.uk", 9000); err != nil || row.Port != 9000 || storedPort("api.tc42.uk") != 9000 {
+		t.Fatalf("claim with port: %+v, %v", row, err)
+	}
+	if row, err := claimWithPort("www.tc42.uk", 0); err != nil || row.Port != 0 || storedPort("www.tc42.uk") != 0 {
+		t.Fatalf("claim at the default port: %+v, %v", row, err)
+	}
+	var null bool
+	if err := db.QueryRowContext(ctx, "SELECT port IS NULL FROM machine_hostnames WHERE hostname = 'www.tc42.uk'").Scan(&null); err != nil || !null {
+		t.Fatalf("the default port must be stored as NULL: null=%v err=%v", null, err)
+	}
+	// A re-claim by the same machine converges the port and stays a no-op claim.
+	var already *MachineHostnameAlreadyHeldError
+	if row, err := claimWithPort("api.tc42.uk", 8080); !errors.As(err, &already) || row.Port != 8080 || storedPort("api.tc42.uk") != 8080 {
+		t.Fatalf("re-claim with a new port: %+v, %v", row, err)
+	}
+	if row, err := claimWithPort("api.tc42.uk", 0); !errors.As(err, &already) || row.Port != 0 || storedPort("api.tc42.uk") != 0 {
+		t.Fatalf("re-claim at the default port: %+v, %v", row, err)
+	}
+	for _, port := range []int{-1, 65536} {
+		_, err := claimWithPort("bad.tc42.uk", port)
+		if err == nil || err.Error() != fmt.Sprintf(`machine hostname "bad.tc42.uk": port %d is outside 1-65535`, port) {
+			t.Fatalf("port %d: err = %v", port, err)
+		}
+	}
+}
+
+func TestMigrateMachineHostnamesAddsThePortColumn(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	addZone(t, db, "tc42.uk")
+	claimHostname(t, db, "old.tc42.uk", "acme", "zp", "web")
+	if _, err := db.ExecContext(ctx, "ALTER TABLE machine_hostnames DROP COLUMN port"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ListMachineHostnames(ctx, db)
+	if err != nil || len(rows) != 1 || rows[0].Hostname != "old.tc42.uk" || rows[0].Port != 0 {
+		t.Fatalf("rows after migration = %+v, %v", rows, err)
+	}
+	if _, err := ClaimMachineHostname(ctx, db, ClaimMachineHostnameRequest{Hostname: "new.tc42.uk", Tenant: "acme", Project: "zp", Machine: "web", Port: 9000}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMachineHostnamesAPI_CarriesThePort(t *testing.T) {
+	domains := &fakeProjectDomains{}
+	h, db, acme, _ := projectDomainTestHandler(t, domains)
+	addZone(t, db, "tc42.uk")
+	code, result, _ := hostnameRequest(t, h, acme, http.MethodPost, "/api/machines/zp/web/hostnames", `{"hostname":"api.tc42.uk","port":9000}`)
+	if code != http.StatusOK || len(result.Hostnames) != 1 || result.Hostnames[0].Port != 9000 {
+		t.Fatalf("add with port: %d %+v", code, result)
+	}
+	code, result, _ = hostnameRequest(t, h, acme, http.MethodPost, "/api/machines/zp/web/hostnames", `{"hostname":"api.tc42.uk","port":8080,"dryRun":true}`)
+	if code != http.StatusOK || !result.AlreadyHeld || len(result.Hostnames) != 1 || result.Hostnames[0].Port != 8080 {
+		t.Fatalf("dry-run port change: %d %+v", code, result)
+	}
+	code, result, _ = hostnameRequest(t, h, acme, http.MethodGet, "/api/machines/zp/web/hostnames", "")
+	if code != http.StatusOK || len(result.Hostnames) != 1 || result.Hostnames[0].Port != 9000 {
+		t.Fatalf("list after the dry run: %d %+v", code, result)
+	}
+	if code, out := zoneRequest(t, h, acme, http.MethodPost, "/api/machines/zp/web/hostnames", `{"hostname":"3000-web.tc42.uk"}`); code != http.StatusBadRequest || out["error"] != `machine hostname "3000-web.tc42.uk": an alias may not look like a port name` {
+		t.Fatalf("port-name alias: %d %v", code, out)
 	}
 }

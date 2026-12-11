@@ -9693,3 +9693,22 @@ and no `Secure`. Over HTTPS the old names are never read, so a cookie a Machine
 plants under the old name is ignored. Alternative: a flag naming the browser
 scheme. Rejected because an operator would have to set it, and a wrong value
 breaks login.
+
+**An alias's first label may not read as a port name; every label stays
+within 63 characters.** `ClaimMachineHostname` refuses a name whose first
+label (after a leading `*.`) matches `^[0-9]+-`, because under sidecar routing
+`<port>-<machine>.<domain>` is a port name (ADR-0037). It applies to every
+explicit name, not only `--alias`, since an explicit name inside the Project
+Domain reads the same to the sidecar. Labels deeper than the first are not
+checked: a port name is always the first label. The 63-character check covers
+every label, since no label over 63 is a valid DNS name; nothing refused them
+before. `sc create --alias` runs the same check before it claims anything.
+
+**A re-claim of a held name sets its port.** `sc hostname add m x --port N` on
+a name `m` already holds stores N and reports "already held", and a re-claim
+without `--port` returns the name to the Machine's default port. The command
+then states the desired port and converges to it. Alternative: refuse a port
+change on a held name and require remove and add. Rejected because removing
+the name releases its records and certificate. The port lives in a nullable
+column; NULL is the Machine's default port, so rows from before the column
+need no backfill.

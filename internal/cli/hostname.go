@@ -152,6 +152,7 @@ func hostnameTarget(ctx context.Context, config commandConfig, reference string)
 
 func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var dryRun bool
+	var port int
 	command := &cobra.Command{
 		Use:   "add [[remote:]project:]machine fqdn",
 		Short: "Claim an explicit public hostname for a machine",
@@ -166,6 +167,9 @@ func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 			if err != nil {
 				return err
 			}
+			if cmd.Flags().Changed("port") && (port < 1 || port > 65535) {
+				return fmt.Errorf("--port %d is outside 1-65535", port)
+			}
 			client, ok := hostnameAuthClient(config)
 			if !ok {
 				return errors.New(hostnameVerbsUnavailable)
@@ -174,7 +178,7 @@ func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 			if err != nil {
 				return err
 			}
-			result, err := client.AddMachineHostname(cmd.Context(), authapp.MachineHostnameRequest{Tenant: summary.Tenant, Hostname: hostname, DryRun: dryRun}, project, machine)
+			result, err := client.AddMachineHostname(cmd.Context(), authapp.MachineHostnameRequest{Tenant: summary.Tenant, Hostname: hostname, DryRun: dryRun, Port: port}, project, machine)
 			if err != nil {
 				return err
 			}
@@ -182,6 +186,7 @@ func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 		},
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "validate the claim (zone, conflicts) without changing anything")
+	command.Flags().IntVar(&port, "port", 0, "port the name routes to under sidecar routing (1-65535; default: the machine's default port)")
 	return command
 }
 
@@ -275,13 +280,17 @@ func formatHostnameResult(verb string, result authapp.MachineHostnamesResult) st
 		fmt.Fprintf(&builder, "Machine %s has no public name.", ref)
 		return builder.String()
 	}
-	table := [][]string{{"PUBLIC NAME", "KIND", "ZONE"}}
+	table := [][]string{{"PUBLIC NAME", "KIND", "ZONE", "PORT"}}
 	for _, h := range result.Hostnames {
 		kind := "explicit"
 		if h.Derived {
 			kind = "derived"
 		}
-		table = append(table, []string{h.Hostname, kind, orDash(h.Zone)})
+		port := "default"
+		if h.Port != 0 {
+			port = fmt.Sprint(h.Port)
+		}
+		table = append(table, []string{h.Hostname, kind, orDash(h.Zone), port})
 	}
 	fmt.Fprint(&builder, formatAlignedTable(table))
 	return strings.TrimRight(builder.String(), "\n")
