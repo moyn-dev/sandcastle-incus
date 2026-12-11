@@ -60,19 +60,28 @@ type defaultDomainClaimer struct {
 }
 
 // claim reserves tenant/project's Default Project Domain and stamps it on the
-// Incus project, like set-domain: DB first, Incus second, the claim released
-// (and a replaced default restored) when Incus fails. A project that already
-// holds its default is a success; one with an explicit domain is refused with
-// ErrProjectHasExplicitDomain.
+// Incus project, like set-domain: DB first, Incus second. A project that
+// already holds its default is a success; one with an explicit domain is
+// refused with ErrProjectHasExplicitDomain.
 func (c defaultDomainClaimer) claim(ctx context.Context, tenantName, project, suffix, userKey string) (ProjectDomainClaim, error) {
+	claim, previous, created, err := c.reserve(ctx, tenantName, project, suffix, userKey)
+	if err != nil || !created {
+		return claim, err
+	}
+	return claim, c.stamp(ctx, claim, previous)
+}
+
+// reserve writes the default claim row. created is false when the project
+// already held it.
+func (c defaultDomainClaimer) reserve(ctx context.Context, tenantName, project, suffix, userKey string) (claim ProjectDomainClaim, previous *ProjectDomainClaim, created bool, err error) {
 	if c.db == nil || c.projects == nil {
-		return ProjectDomainClaim{}, errors.New(projectDomainsUnavailableMessage)
+		return ProjectDomainClaim{}, nil, false, errors.New(projectDomainsUnavailableMessage)
 	}
 	name, ok := DefaultProjectDomain(project, suffix, c.authHostname)
 	if !ok {
-		return ProjectDomainClaim{}, errNoDefaultProjectDomain
+		return ProjectDomainClaim{}, nil, false, errNoDefaultProjectDomain
 	}
-	claim, previous, err := ClaimProjectDomain(ctx, c.db, ClaimProjectDomainRequest{
+	claim, previous, err = ClaimProjectDomain(ctx, c.db, ClaimProjectDomainRequest{
 		Domain:          name,
 		Tenant:          tenantName,
 		Project:         project,
@@ -84,28 +93,61 @@ func (c defaultDomainClaimer) claim(ctx context.Context, tenantName, project, su
 	})
 	var already *ProjectDomainAlreadyClaimedError
 	if errors.As(err, &already) {
-		return claim, nil
+		return claim, nil, false, nil
 	}
 	if err != nil {
-		return ProjectDomainClaim{}, err
+		return ProjectDomainClaim{}, nil, false, err
 	}
-	if err := c.projects.SetProjectDomain(ctx, tenantName, project, claim.Domain); err != nil {
-		if _, _, releaseErr := ReleaseProjectDomainClaim(ctx, c.db, tenantName, project); releaseErr != nil {
-			return ProjectDomainClaim{}, fmt.Errorf("%w (and could not release the default project domain claim: %v)", err, releaseErr)
+	return claim, previous, true, nil
+}
+
+// errDefaultDomainSuperseded reports that a set-domain replaced the default
+// claim between its reservation and its Incus write; the explicit domain wins.
+var errDefaultDomainSuperseded = errors.New("default project domain claim was superseded by set-domain")
+
+// stamp writes a freshly reserved default claim to the Incus project. It
+// re-reads the claim first, so a set-domain that landed after the
+// reservation is never overwritten in Incus, and on an Incus failure it
+// releases the claim only while it is still this default (restoring a
+// replaced default then).
+func (c defaultDomainClaimer) stamp(ctx context.Context, claim ProjectDomainClaim, previous *ProjectDomainClaim) error {
+	current, found, err := GetProjectDomainClaim(ctx, c.db, claim.Tenant, claim.Project)
+	if err != nil {
+		return err
+	}
+	if !found || current.Domain != claim.Domain || !current.Default {
+		return errDefaultDomainSuperseded
+	}
+	if err := c.projects.SetProjectDomain(ctx, claim.Tenant, claim.Project, claim.Domain); err != nil {
+		released, releaseErr := releaseDefaultProjectDomainClaim(ctx, c.db, claim)
+		if releaseErr != nil {
+			return fmt.Errorf("%w (and could not release the default project domain claim: %v)", err, releaseErr)
 		}
-		if previous != nil {
+		if released && previous != nil {
 			if restoreErr := restoreProjectDomainClaim(ctx, c.db, *previous); restoreErr != nil {
-				return ProjectDomainClaim{}, fmt.Errorf("%w (and could not restore the previous claim %s: %v)", err, previous.Domain, restoreErr)
+				return fmt.Errorf("%w (and could not restore the previous claim %s: %v)", err, previous.Domain, restoreErr)
 			}
 		}
-		return ProjectDomainClaim{}, err
+		return err
 	}
 	if previous != nil && previous.Domain != claim.Domain {
 		if err := onProjectDomainReleased(ctx, c.db, *previous); err != nil {
 			svclog.Logf(ctx, "default project domain %s replaced %s with cleanup errors: %v", claim.Domain, previous.Domain, err)
 		}
 	}
-	return claim, nil
+	return nil
+}
+
+// releaseDefaultProjectDomainClaim deletes claim's row only while the project
+// still holds exactly that default, so a concurrent set-domain survives a
+// default's rollback.
+func releaseDefaultProjectDomainClaim(ctx context.Context, db *sql.DB, claim ProjectDomainClaim) (bool, error) {
+	result, err := db.ExecContext(ctx, `DELETE FROM project_domain_claims WHERE tenant = ? AND project = ? AND domain = ? AND is_default = 1`, claim.Tenant, claim.Project, claim.Domain)
+	if err != nil {
+		return false, fmt.Errorf("release default project domain claim: %w", err)
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 // backfill claims the Default Project Domain of up to limit live Projects
@@ -145,7 +187,7 @@ func (c defaultDomainClaimer) backfill(ctx context.Context, summaries []tenant.S
 			}
 			claim, err := c.claim(ctx, tenantName, project, s.DNSSuffix, "")
 			if err != nil {
-				if !errors.Is(err, errNoDefaultProjectDomain) {
+				if !errors.Is(err, errNoDefaultProjectDomain) && !errors.Is(err, errDefaultDomainSuperseded) {
 					errs = append(errs, fmt.Errorf("%s/%s: %w", tenantName, project, err))
 				}
 				continue

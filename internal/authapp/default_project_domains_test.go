@@ -298,3 +298,69 @@ func TestDefaultProjectDomains_InitialProjectAtFirstLogin(t *testing.T) {
 		t.Fatalf("calls = %v", domains.calls)
 	}
 }
+
+// interleavingProjectDomains runs during before the first Incus write it sees,
+// standing in for a set-domain that lands between a default's reservation and
+// its Incus write.
+type interleavingProjectDomains struct {
+	*fakeProjectDomains
+	during func()
+}
+
+func (f *interleavingProjectDomains) SetProjectDomain(ctx context.Context, tenant, project, domain string) error {
+	if f.during != nil {
+		during := f.during
+		f.during = nil
+		during()
+	}
+	return f.fakeProjectDomains.SetProjectDomain(ctx, tenant, project, domain)
+}
+
+// A set-domain commits while the default's Incus write is in flight, and that
+// write fails: the rollback releases only the default, never the explicit
+// claim that replaced it.
+func TestDefaultProjectDomains_RollbackKeepsConcurrentExplicitClaim(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	addZone(t, db, "hase.de")
+	domains := &interleavingProjectDomains{fakeProjectDomains: &fakeProjectDomains{fail: errors.New("incus exploded")}}
+	domains.during = func() {
+		if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "web"}); err != nil {
+			t.Fatalf("concurrent set-domain: %v", err)
+		}
+	}
+	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de"}
+	if _, err := defaults.claim(ctx, "acme", "web", "castle", ""); err == nil {
+		t.Fatal("claim must report the failed Incus write")
+	}
+	if c, found, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); !found || c.Domain != "baum.hase.de" || c.Default {
+		t.Fatalf("explicit claim lost in the default's rollback: %+v %v", c, found)
+	}
+}
+
+// A set-domain lands between the default's reservation and its Incus write:
+// the default is not written to Incus, so it cannot overwrite the explicit
+// domain the set-domain stamped.
+func TestDefaultProjectDomains_StampSkipsSupersededDefault(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	addZone(t, db, "hase.de")
+	domains := &fakeProjectDomains{}
+	defaults := defaultDomainClaimer{db: db, projects: domains, authHostname: "login.sc.hase.de"}
+	claim, previous, created, err := defaults.reserve(ctx, "acme", "web", "castle", "")
+	if err != nil || !created {
+		t.Fatalf("reserve: %v %v", created, err)
+	}
+	if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "web"}); err != nil {
+		t.Fatalf("set-domain: %v", err)
+	}
+	if err := defaults.stamp(ctx, claim, previous); !errors.Is(err, errDefaultDomainSuperseded) {
+		t.Fatalf("stamp err = %v", err)
+	}
+	if len(domains.calls) != 0 {
+		t.Fatalf("superseded default written to Incus: %v", domains.calls)
+	}
+	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "web"); c.Domain != "baum.hase.de" || c.Default {
+		t.Fatalf("explicit claim = %+v", c)
+	}
+}
