@@ -9675,3 +9675,21 @@ ADR-0035 has the decisions of record. These are the ones that were not in the br
 **No project filter on `keys-migrate`.** It follows `keys-sync`, whose publication always covers every app project of a tenant. So the write mode could not be run on the tenant at hand, which holds real projects. The live run was `keys-migrate --check` with the real binary plus the gated `TestLiveMachineKeys`, which drives `migrateProjectMachineKeys` for one project.
 
 **Verified live, and not.** On 2026-12-11 on install `miraculix` (Incus 7.7), in one throwaway project with six Machines (container and VM on `images:ubuntu/26.04/cloud`, container on `images:debian/13/cloud`, three created before the change and three with this release's user-data): the Match scope on both images, `sc fix --only authorized-keys` from `not-installed` to `effective` with `~/.ssh/authorized_keys` byte-identical, a login with a key that is only on the volume on all six, `effective` after first boot on the three new ones, four VM restarts without a refused login, the masked device (sshd active after 38.7 s, the journal line, a baked key logs in, `mount-missing`), `file-missing`, `file-refused` for mode 0666, `sc-adm tenant keys-migrate thies --check` with the real binary, and both `sc connect` hints. Not verified live: `keys-migrate` in write mode, because it covers a whole tenant and the only tenant at hand holds real projects (the gated `TestLiveMachineKeys` drove the same per-project code); `sc create` from a profile that carries the setup, because the installed Auth App predates the change and renders the profile (the new Machines were launched with `incus launch` and the document this release renders for that project, which differs from the installed profile by the added entries only); a Dev Image Machine; a host without idmapped mounts (`file-refused` for owner `65534` ran against a stub only); an image whose unit is `sshd.service` (stub only). The three control restarts without the wait refused no login on this VM either, so the live run shows the wait holding sshd until the mount (active at 8.0 s instead of 7.7 s) and not the refusal it prevents; that was measured in the prototype's second round.
+
+## 2026-12-11: Claim-level changes for ADR-0036, ADR-0037 and ADR-0038 (impl/claims)
+
+**The Auth App cookies keep their old names on plain HTTP.** ADR-0036 gives
+`sandcastle_session` and `sc_login_next` the `__Host-` prefix. The prefix
+requires `Secure`, and a browser drops a `Secure` cookie over plain HTTP
+(except on localhost). The Auth App is served to browsers over plain HTTP in
+one setup: `--ingress none` with an edge without TLS, as in the e2e protocol
+(`sc login http://<auth-host>`). The Auth App listens on plain HTTP in every
+mode, so it decides per request. The acme and cloudflare fronts only serve
+browsers over HTTPS, so those modes always use the prefix; the cloudflare
+front's Caddy sees the tunnel's plain HTTP and sets `X-Forwarded-Proto: http`,
+so the header can't decide there. In `--ingress none` the Auth App trusts the
+edge's `X-Forwarded-Proto: https`; without it, the cookies keep the old names
+and no `Secure`. Over HTTPS the old names are never read, so a cookie a Machine
+plants under the old name is ignored. Alternative: a flag naming the browser
+scheme. Rejected because an operator would have to set it, and a wrong value
+breaks login.

@@ -649,7 +649,7 @@ func (h handler) debugDeviceApprove(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) requireAllowlistedSession(r *http.Request) (User, error) {
-	cookie, err := r.Cookie(h.sessionCookie)
+	cookie, err := h.readCookie(r, sessionCookie)
 	if err != nil {
 		return User{}, fmt.Errorf("web session is required")
 	}

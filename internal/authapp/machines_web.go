@@ -25,7 +25,7 @@ func (h handler) machinesWeb(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	cookie, err := r.Cookie(h.sessionCookie)
+	cookie, err := h.readCookie(r, sessionCookie)
 	if err != nil {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return

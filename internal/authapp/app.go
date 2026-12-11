@@ -1148,7 +1148,6 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		debugDeviceUser:       NormalizeGitHubUsername(handlerOptions.DebugDeviceUser),
 		simulateToken:         strings.TrimSpace(handlerOptions.SimulateGitHubToken),
 		tailscaleAuthKey:      strings.TrimSpace(handlerOptions.TailscaleAuthKey),
-		sessionCookie:         "sandcastle_session",
 		routes:                handlerOptions.Routes,
 		routeCaddy:            handlerOptions.RouteCaddy,
 		acmeEmail:             strings.TrimSpace(handlerOptions.ACMEEmail),
@@ -1307,7 +1306,6 @@ type handler struct {
 	debugDeviceUser       string
 	simulateToken         string
 	tailscaleAuthKey      string
-	sessionCookie         string
 	routes                RouteBackend
 	routeCaddy            CaddyController
 	acmeEmail             string
@@ -1471,7 +1469,7 @@ func (h handler) status(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "auth database unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if cookie, err := r.Cookie(h.sessionCookie); err == nil {
+	if cookie, err := h.readCookie(r, sessionCookie); err == nil {
 		if user, err := UserForSession(r.Context(), h.db, cookie.Value, timeNow()); err == nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			routesEnabled := false

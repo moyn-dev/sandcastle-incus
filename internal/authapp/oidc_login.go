@@ -332,7 +332,7 @@ func (h handler) oidcLoginStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	setLoginNextCookie(w, r.URL.Query().Get("next"))
+	h.setLoginNextCookie(w, r, r.URL.Query().Get("next"))
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
