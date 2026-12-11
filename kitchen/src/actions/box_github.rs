@@ -196,6 +196,12 @@ impl ForBox {
     }
 }
 
+/// Whether a Box of this record ever held a renewal secret, proved or pending: then a Launch
+/// reached its phase 3, and the secret may have been read by everyone who could reach the Box.
+pub fn held_a_secret(record: &BoxRecord) -> bool {
+    record.github_renewal_hash.is_some() || record.github_renewal_next_hash.is_some()
+}
+
 /// Notes on the Box's record which sibling repositories this Launch asks the Box's token to
 /// reach, before the Launch mints or says anything about them. It notes what
 /// was asked and grants nothing: every mint asks GitHub what the launcher may do.

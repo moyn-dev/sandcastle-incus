@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use app::actions::{github, membership};
 use app::http::handlers::terminal_socket::{self, Pace};
-use app::models::{BoxRecord, CliToken, GitHubInstallation, Permissions, RepositorySelection, User};
+use app::models::{BoxRecord, CliToken, GitHubInstallation, Job, JobState, Permissions, RepositorySelection, User};
 use futures_util::{SinkExt, StreamExt};
 use laravel::auth::social::Token;
 use laravel::http::client::{self, HttpFake, Request as Asked};
@@ -1544,6 +1544,66 @@ async fn a_box_that_asked_for_siblings_gives_its_terminal_to_its_launcher_alone(
         .assert_ok();
     let mut socket = kitchen.open(&cookies_of(&bob)).await;
     until(&mut socket, &mut String::new(), "pid ").await;
+
+    Ok(())
+}
+
+/// A Box's audience is fixed when the Box is made. A shared Box whose repository begins to ask
+/// for sibling repositories is not made its launcher's alone under a writer's open terminal:
+/// the Launch is refused, so nothing about the Box changes and the terminal goes on.
+#[laravel::test(app = kitchen)]
+async fn a_launch_that_asks_a_shared_box_for_siblings_is_refused_and_a_writers_terminal_stays(
+    app: Application,
+) -> laravel::Result<()> {
+    let bob = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "bob"),
+            ("write", "moyn-dev/kitchen,moyn-dev/studio"),
+            ("issues", "moyn-dev/kitchen#7"),
+            ("kitchen_setup", "[github]\nrepositories = [\"studio\"]\n"),
+        ])
+        .await;
+    bob.assert_redirect();
+    bobs_box().await?;
+    let carol = cookies_of(&sign_in_with(&app, "carol", "write", "moyn-dev/kitchen").await);
+    let kitchen = serve(&app).await;
+    terminal_socket::set_pace(QUICK);
+    let mut socket = kitchen.open(&carol).await;
+    let mut seen = String::new();
+    until(&mut socket, &mut seen, "ready").await;
+    let pid = pid_of(&seen);
+
+    app.post("/moyn-dev/kitchen/issues/7").with_cookies_from(&bob).await;
+
+    let job = Job::query().first().await?.expect("the Launch's job");
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.clone().unwrap_or_default();
+    assert!(
+        failure.contains("this Box was made without one") && failure.contains("Delete the Box and launch again"),
+        "{failure}"
+    );
+    assert!(job.audience().admits_others());
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    assert_eq!(record.github_siblings, None);
+    assert!(record.audience().admits_others());
+    assert_eq!(
+        app::actions::github::simulated_reach(&"moyn-dev/kitchen".parse()?).await?,
+        Some(Vec::new())
+    );
+
+    for line in ["one", "two", "three"] {
+        tokio::time::sleep(QUICK.recheck_after * 3).await;
+        still_open(&mut socket, &mut seen, line).await;
+    }
+    assert!(alive(pid), "the same shell still runs");
+    assert_eq!(shells_started(), 1, "the Launch reached no Box");
+    // The door still lets a writer in, as before the Launch.
+    let mut second = kitchen.open(&carol).await;
+    until(&mut second, &mut String::new(), "ready").await;
 
     Ok(())
 }

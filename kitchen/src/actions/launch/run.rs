@@ -166,7 +166,18 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
 
     log.begin(1, "machine").await?;
     let kitchen_setup = kitchen_setup(token, &target, &record.branch, log).await?;
-    let for_box = with_siblings(job, &record, for_box, &target, token, &kitchen_setup, &mut secrets, log).await?;
+    let for_box = with_siblings(
+        job,
+        &record,
+        &name,
+        for_box,
+        &target,
+        token,
+        &kitchen_setup,
+        &mut secrets,
+        log,
+    )
+    .await?;
     given.extend(repository_secrets(&for_box, &target.repository, &kitchen_setup.1, &mut secrets, log).await?);
     // Before anything reaches the Box: its summary removes what it was given, also a value that
     // is replaced or removed later.
@@ -342,15 +353,29 @@ async fn github_token(
     }
 }
 
+/// The audience of a Box is fixed when the Box is made (`with_siblings`).
+const AUDIENCE_IS_FIXED: &str = "its kitchen-setup.toml asks for a GitHub token that also reaches sibling repositories, and this Box \
+    was made without one. A Box with such a token is its launcher's alone, and everyone who can write to \
+    the Box's repository could already reach this Box: they may keep an open terminal or a copy of its \
+    renewal secret, and they may not be allowed to use the sibling repositories. Delete the Box and \
+    launch again: the new Box is its launcher's alone from the start. Nothing was created or changed.";
+
 /// The Box's token when the Launch asks for sibling repositories: one more token of the App,
 /// which also reaches the siblings the launcher may use, in the place of the one `github_token`
 /// minted. A Launch that asks for none gets back the token it has and nothing else happens.
 ///
 /// It runs in phase 1 before anything of the Box is touched, because it can stop the Launch.
+///
+/// A Box's audience is fixed when the Box is made. A Box that exists and is not its launcher's
+/// alone gets no sibling token: who can write to its repository could reach it, and may hold an
+/// open terminal or a copied renewal secret. It exists when its record ever held a renewal
+/// secret or a Machine of its name is in the Launch Project. A record alone, as after a Launch
+/// that stopped before the Machine, is a Box nobody but its launcher could reach.
 #[allow(clippy::too_many_arguments)]
 async fn with_siblings(
     job: &Job,
     record: &BoxRecord,
+    name: &BoxName,
     for_box: ForBox,
     target: &LaunchTarget,
     token: &Token,
@@ -369,6 +394,11 @@ async fn with_siblings(
         return Ok(for_box);
     }
 
+    if record.audience().admits_others() && (box_github::held_a_secret(record) || has_a_machine(name).await?) {
+        let refused = format!("{name} is a Box of {repository}: {AUDIENCE_IS_FIXED}");
+        log.say(format!("!! {refused}")).await?;
+        return stop(refused);
+    }
     // Before a word about the siblings is in the log: from here on the Box, this job and its log
     // are the launcher's alone.
     jobs::keep_for_launcher(job).await?;
@@ -395,6 +425,13 @@ async fn with_siblings(
             stop(format!("{refused} Nothing was created or changed."))
         }
     }
+}
+
+async fn has_a_machine(name: &BoxName) -> laravel::Result<bool> {
+    Ok(sc::machines()
+        .await?
+        .iter()
+        .any(|machine| machine.name == name.as_str()))
 }
 
 /// The repository's `kitchen-setup.toml` on the Launch's branch, else on the default branch: its

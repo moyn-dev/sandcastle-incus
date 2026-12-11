@@ -8,7 +8,7 @@ use app::jobs::LaunchBox;
 use app::models::{BoxRecord, Job, JobKind, JobLine, JobPhase, JobState, LaunchResult, PhaseOutcome, User};
 use laravel::auth::social::Token;
 use laravel::http::client;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -1989,6 +1989,142 @@ async fn with_simulated_github_a_launch_names_the_siblings_and_the_box_is_its_la
         .await
         .assert_ok()
         .assert_see("github: it also reaches studio");
+
+    Ok(())
+}
+
+const AUDIENCE_IS_FIXED: &str = "bob-kitchen-7 is a Box of moyn-dev/kitchen: its kitchen-setup.toml asks for a GitHub \
+    token that also reaches sibling repositories, and this Box was made without one. A Box with such a token is its \
+    launcher's alone, and everyone who can write to the Box's repository could already reach this Box: they may \
+    keep an open terminal or a copy of its renewal secret, and they may not be allowed to use the sibling \
+    repositories. Delete the Box and launch again: the new Box is its launcher's alone from the start. Nothing was \
+    created or changed.";
+
+/// GitHub for a Launch that asks for `studio`, which the launcher may write to.
+fn github_asked_for_studio() -> client::HttpFake {
+    github_asked_for(r#""studio""#, a_writer())
+        .with(
+            "api.github.com/repos/moyn-dev/studio",
+            a_repository(STUDIO_ID, "moyn-dev/studio", "write"),
+        )
+        .with(MINT_PATH, mints_among(KNOWN))
+}
+
+/// A Box's audience is fixed when the Box is made. A shared Box that began to ask for siblings
+/// became its launcher's alone while a writer still held an open terminal or a copy of its
+/// renewal secret, and the Machine with whatever they left on it was used again.
+#[laravel::test(app = live_app)]
+async fn a_shared_box_that_has_a_machine_gets_no_token_for_siblings(app: Application) -> laravel::Result<()> {
+    let http = github_asked_for_studio();
+    let machines = Machines::new(Mutex::new(vec![BOX]));
+    let processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(job.failure.as_deref(), Some(AUDIENCE_IS_FIXED));
+    // Nothing changed: the Box and the job are still for the repository, no list is stored, and
+    // the one token that was minted reached nobody.
+    assert!(!job.launcher_alone);
+    let record = the_box().await?;
+    assert_eq!(record.github_siblings, None);
+    assert!(record.audience().admits_others());
+    assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID])]);
+    http.assert_not_sent(|request| request.url().ends_with("/repos/moyn-dev/studio"));
+    assert_no_machine_was_touched(&processes);
+    let log = stored_log().await?;
+    assert!(!log.contains("it also reaches"), "{log}");
+
+    Ok(())
+}
+
+/// The Machine may be gone while a copy of the renewal secret is not: it renews by the record.
+#[laravel::test(app = live_app)]
+async fn a_shared_box_that_ever_held_a_renewal_secret_gets_no_token_for_siblings(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_asked_for_studio();
+    let processes = sc(&Machines::default(), box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+    for held in ["github_renewal_hash", "github_renewal_next_hash"] {
+        let mut record = the_box().await?;
+        let hash = Some("a".repeat(64));
+        match held {
+            "github_renewal_hash" => {
+                update!(record {
+                    github_renewal_hash: hash,
+                    github_renewal_next_hash: None
+                })
+                .await?
+            }
+            _ => {
+                update!(record {
+                    github_renewal_hash: None,
+                    github_renewal_next_hash: hash
+                })
+                .await?
+            }
+        };
+
+        app.job(LaunchBox {
+            job: job.clone(),
+            token: github_token()?,
+        })
+        .await
+        .assert_succeeded();
+
+        let mut job = Job::find_or_fail(job.id).await?;
+        assert_eq!(job.failure.as_deref(), Some(AUDIENCE_IS_FIXED), "{held}");
+        assert!(!job.launcher_alone, "{held}");
+        assert_eq!(the_box().await?.github_siblings, None, "{held}");
+        assert_no_machine_was_touched(&processes);
+        update!(job {
+            state: JobState::Queued,
+            failure: None
+        })
+        .await?;
+    }
+    assert_eq!(mints_sent(&http), [json!([REPOSITORY_ID]), json!([REPOSITORY_ID])]);
+
+    Ok(())
+}
+
+/// A Box that is its launcher's alone already was never anyone else's to reach, so its Machine
+/// is no reason to refuse: launching it again is how a Box is repaired.
+#[laravel::test(app = live_app)]
+async fn a_box_that_is_its_launchers_alone_is_launched_again_with_its_siblings(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = github_asked_for_studio();
+    let machines = Machines::new(Mutex::new(vec![BOX]));
+    let processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+    // Its first Launch asked for a sibling, and a later one for none.
+    let earlier = app::actions::launch::Siblings::of(&["docs"]).unwrap();
+    app::actions::box_github::note_asked(&the_box().await?, &earlier).await?;
+    app::actions::box_github::note_asked(&the_box().await?, &Default::default()).await?;
+    assert!(!the_box().await?.audience().admits_others());
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(SET_TOKEN));
+    assert_eq!(
+        the_box().await?.siblings(),
+        app::actions::launch::Siblings::of(&["studio"]).unwrap()
+    );
 
     Ok(())
 }
