@@ -96,7 +96,6 @@ func (c TenantCreator) SetProjectDomainV2(_ context.Context, installPrefix strin
 		Bridge:             cfg[keyV2Bridge],
 		StoragePool:        cfg[keyV2Pool],
 		DefaultProfileUser: cfg[keyV2User],
-		SSHPublicKey:       tenantV2AuthorizedKeys(server, cfg[keyV2Prefix], cfg),
 		DNSSuffix:          cfg[keyV2Suffix],
 		DNSAddress:         dnsAddress,
 		ProjectDomain:      domain,
@@ -105,10 +104,11 @@ func (c TenantCreator) SetProjectDomainV2(_ context.Context, installPrefix strin
 		plan.DefaultProfileUser = tenant.DefaultV2UnixUser
 	}
 	c.log("re-render default + homeshare profiles of " + incusProject + " (project domain: " + orNone(domain) + ")")
-	if err := ensureV2AppProfiles(server.UseProject(incusProject), plan, project, c.log); err != nil {
-		return fmt.Errorf("update profiles of %s: %w", incusProject, err)
+	infraProject, err := naming.V2TenantInfraProjectName(naming.NormalizeV2Prefix(installPrefix), tenantName)
+	if err != nil {
+		return err
 	}
-	return nil
+	return c.renderProfilesAndPublishKeys(server, tenantName, infraProject, cfg, appProjectRender{plan: plan, short: project})
 }
 
 // SetMachinePublicHostnamesV2 rewrites a machine's KeyV2PublicHostnames list

@@ -16,6 +16,10 @@ const (
 	SCLocalPath    = "/.sc/local"
 )
 
+// SCKeysPath is where every Machine mounts the Tenant Authorized Keys volume.
+// It holds one key file named after the login user (ADR-0034).
+const SCKeysPath = "/.sc/keys"
+
 // PlatformPayloadFile is one file of the /.sc/platform payload. Path is
 // relative to SCPlatformPath.
 type PlatformPayloadFile struct {
@@ -170,6 +174,39 @@ type SCVolume struct {
 	// CreateArgs is what Incus is told when the volume is first created. It
 	// stays out of plan JSON: nothing reads it back off a plan.
 	CreateArgs SCVolumeCreateArgs `json:"-"`
+	// Creator is who may create the volume when it is missing and attach its
+	// device.
+	Creator SCVolumeCreator `json:"-"`
+}
+
+// SCVolumeCreator names who creates a missing /.sc volume and attaches its
+// device. A project delete removes the volumes its own release knows, and
+// Incus refuses to delete a project that still holds one. A tenant's CLI can
+// be newer than the Auth App that deletes its projects, so a volume that is
+// newer than some Auth App in use must not be created from that CLI.
+type SCVolumeCreator string
+
+const (
+	// SCVolumeAnyCertificate: every path that reaches the app project, the
+	// tenant's restricted certificate included (`sc fix`, `sc payload-sync`,
+	// `sc update`).
+	SCVolumeAnyCertificate SCVolumeCreator = "any-certificate"
+	// SCVolumeFactHolder: only the admin CLI and the Auth App, in the profile
+	// render and the key publication. Both delete the volume, and the Auth
+	// App that creates it is the one that later deletes the project.
+	SCVolumeFactHolder SCVolumeCreator = "fact-holder"
+)
+
+// V2SCVolumesFor is the part of V2SCVolumes the creator may create and
+// attach. A fact holder gets every volume.
+func V2SCVolumesFor(creator SCVolumeCreator) []SCVolume {
+	var volumes []SCVolume
+	for _, v := range V2SCVolumes() {
+		if creator == SCVolumeFactHolder || v.Creator == creator {
+			volumes = append(volumes, v)
+		}
+	}
+	return volumes
 }
 
 // SCVolumeCreateArgs is the description and the host-independent config a
@@ -195,14 +232,16 @@ func (v SCVolume) CreateConfig(shifted bool) map[string]string {
 }
 
 // V2SCVolumes is the /.sc volume set every v2 app project carries. The
-// external contract is the two paths and their writability (spec #127):
-// /.sc/platform read-only to the tenant's machines, /.sc/local read-write —
-// for containers and virtual machines alike. RO/RW is enforced where machines
-// mount the layer (the disk device), matching how /workspace is shared.
+// external contract is the paths and their writability: /.sc/platform
+// read-only to the tenant's machines and /.sc/local read-write (spec #127),
+// /.sc/keys read-only (ADR-0034) — for containers and virtual machines alike.
+// RO/RW is enforced where machines mount the layer (the disk device),
+// matching how /workspace is shared.
 func V2SCVolumes() []SCVolume {
 	return []SCVolume{
 		{
 			Volume: V2SCPlatformVolumeName, DeviceName: "sc-platform", Path: SCPlatformPath, ReadOnly: true,
+			Creator: SCVolumeAnyCertificate,
 			// Incus's default custom-volume root is 0711 (traversable, not
 			// listable): `ls /.sc/platform` failed for the login user while
 			// sourcing and PATH lookups worked. Make it a plain 0755 tree.
@@ -213,11 +252,23 @@ func V2SCVolumes() []SCVolume {
 		},
 		{
 			Volume: V2SCLocalVolumeName, DeviceName: "sc-local", Path: SCLocalPath, ReadOnly: false,
+			Creator: SCVolumeAnyCertificate,
 			// Tenant-writable from machines, like /workspace: owned by the
 			// UID-2000 login user.
 			CreateArgs: SCVolumeCreateArgs{
 				Description: "Shared /.sc/local scripts (Sandcastle v2)",
 				Config:      map[string]string{"initial.uid": "2000", "initial.gid": "2000", "initial.mode": "0775"},
+			},
+		},
+		{
+			Volume: V2SCKeysVolumeName, DeviceName: "sc-keys", Path: SCKeysPath, ReadOnly: true,
+			Creator: SCVolumeFactHolder,
+			// Root-owned and not group- or world-writable, the whole way up:
+			// sshd's StrictModes checks the key file and every parent
+			// directory (ADR-0034).
+			CreateArgs: SCVolumeCreateArgs{
+				Description: "Tenant Authorized Keys at /.sc/keys (Sandcastle v2)",
+				Config:      map[string]string{"initial.mode": "0755"},
 			},
 		},
 	}

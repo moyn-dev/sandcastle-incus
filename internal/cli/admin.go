@@ -70,6 +70,7 @@ func newAdminTenantCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 	command.AddCommand(newAdminTenantRemoveSSHKeyCommand(config))
 	command.AddCommand(newAdminTenantPayloadSyncCommand(config, opts))
 	command.AddCommand(newAdminTenantScratchMigrateCommand(config, opts))
+	command.AddCommand(newAdminTenantKeysSyncCommand(config, opts))
 	return command
 }
 

@@ -2,6 +2,7 @@ package incusx
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -38,6 +39,10 @@ func TestEnsureV2SCVolumesCreateConfig(t *testing.T) {
 					Description: "Shared /.sc/local scripts (Sandcastle v2)",
 					Config:      map[string]string{"initial.uid": "2000", "initial.gid": "2000", "initial.mode": "0775"},
 				}},
+				{Name: "sc-keys", Type: "custom", StorageVolumePut: api.StorageVolumePut{
+					Description: "Tenant Authorized Keys at /.sc/keys (Sandcastle v2)",
+					Config:      map[string]string{"initial.mode": "0755"},
+				}},
 			},
 		},
 		{
@@ -52,12 +57,16 @@ func TestEnsureV2SCVolumesCreateConfig(t *testing.T) {
 					Description: "Shared /.sc/local scripts (Sandcastle v2)",
 					Config:      map[string]string{"initial.uid": "2000", "initial.gid": "2000", "initial.mode": "0775", "security.shifted": "true"},
 				}},
+				{Name: "sc-keys", Type: "custom", StorageVolumePut: api.StorageVolumePut{
+					Description: "Tenant Authorized Keys at /.sc/keys (Sandcastle v2)",
+					Config:      map[string]string{"initial.mode": "0755", "security.shifted": "true"},
+				}},
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resource := newFakeScratchResource("tank")
-			if err := ensureV2SCVolumes(resource, "tank", tc.shifted); err != nil {
+			if err := ensureV2SCVolumes(resource, "tank", tc.shifted, tenant.V2SCVolumesFor(tenant.SCVolumeFactHolder)); err != nil {
 				t.Fatalf("ensureV2SCVolumes: %v", err)
 			}
 			if !reflect.DeepEqual(resource.createdVolumes, tc.want) {
@@ -70,11 +79,15 @@ func TestEnsureV2SCVolumesCreateConfig(t *testing.T) {
 func TestEnsureV2SCVolumesKeepsExistingVolumes(t *testing.T) {
 	resource := newFakeScratchResource("tank")
 	resource.volumes["sc-platform"] = &api.StorageVolume{Name: "sc-platform", Type: "custom"}
-	if err := ensureV2SCVolumes(resource, "tank", false); err != nil {
+	if err := ensureV2SCVolumes(resource, "tank", false, tenant.V2SCVolumesFor(tenant.SCVolumeFactHolder)); err != nil {
 		t.Fatalf("ensureV2SCVolumes: %v", err)
 	}
-	if len(resource.createdVolumes) != 1 || resource.createdVolumes[0].Name != "sc-local" {
-		t.Fatalf("want only sc-local created, got %+v", resource.createdVolumes)
+	var created []string
+	for _, volume := range resource.createdVolumes {
+		created = append(created, volume.Name)
+	}
+	if want := []string{"sc-local", "sc-keys"}; !slices.Equal(created, want) {
+		t.Fatalf("created %v, want %v", created, want)
 	}
 }
 
@@ -85,6 +98,7 @@ func TestV2AppProfileDevicesExact(t *testing.T) {
 		"workspace":   {"type": "disk", "pool": "default", "source": "workspace", "path": "/workspace"},
 		"sc-platform": {"type": "disk", "pool": "default", "source": "sc-platform", "path": "/.sc/platform", "readonly": "true"},
 		"sc-local":    {"type": "disk", "pool": "default", "source": "sc-local", "path": "/.sc/local"},
+		"sc-keys":     {"type": "disk", "pool": "default", "source": "sc-keys", "path": "/.sc/keys", "readonly": "true"},
 	}
 	withoutSCVolumes := devicesTestPlan()
 	withSCVolumes := devicesTestPlan()
@@ -96,7 +110,11 @@ func TestV2AppProfileDevicesExact(t *testing.T) {
 	}
 }
 
-func TestEnsureSCVolumesAndDevicesAddsMissingDevices(t *testing.T) {
+// The payload onboarding runs under the tenant's restricted certificate
+// (`sc fix`, `sc payload-sync`, `sc update`), from a CLI that can be newer
+// than the Auth App. It must not create sc-keys: an Auth App that does not
+// know the volume could no longer delete the project.
+func TestPayloadOnboardingCreatesNoKeysVolumeAndNoKeysDevice(t *testing.T) {
 	resource := &scProfileResource{fakeScratchResource: newFakeScratchResource("tank")}
 	resource.profile.Devices = map[string]map[string]string{
 		"root": {"type": "disk", "pool": "tank", "path": "/"},
@@ -104,8 +122,12 @@ func TestEnsureSCVolumesAndDevicesAddsMissingDevices(t *testing.T) {
 	if err := ensureSCVolumesAndDevices(resource, "tank", false); err != nil {
 		t.Fatalf("ensureSCVolumesAndDevices: %v", err)
 	}
-	if got := len(resource.createdVolumes); got != 2 {
-		t.Fatalf("created %d volumes, want 2: %+v", got, resource.createdVolumes)
+	var created []string
+	for _, volume := range resource.createdVolumes {
+		created = append(created, volume.Name)
+	}
+	if want := []string{"sc-platform", "sc-local"}; !slices.Equal(created, want) {
+		t.Fatalf("created volumes %v, want %v", created, want)
 	}
 	if resource.updatedProfile == nil {
 		t.Fatal("default profile not updated")
@@ -120,13 +142,27 @@ func TestEnsureSCVolumesAndDevicesAddsMissingDevices(t *testing.T) {
 	}
 }
 
+// A project a fact holder already gave the volume keeps its device through
+// a payload onboarding.
+func TestPayloadOnboardingKeepsAnExistingKeysDevice(t *testing.T) {
+	resource := &scProfileResource{fakeScratchResource: newFakeScratchResource("tank")}
+	keysDevice := map[string]string{"type": "disk", "pool": "tank", "source": "sc-keys", "path": "/.sc/keys", "readonly": "true"}
+	resource.profile.Devices = map[string]map[string]string{"sc-keys": keysDevice}
+	if err := ensureSCVolumesAndDevices(resource, "tank", false); err != nil {
+		t.Fatalf("ensureSCVolumesAndDevices: %v", err)
+	}
+	if resource.updatedProfile == nil || !maps.Equal(resource.updatedProfile.Devices["sc-keys"], keysDevice) {
+		t.Fatalf("the sc-keys device did not survive the onboarding: %+v", resource.updatedProfile)
+	}
+}
+
 func TestDeleteProjectV2DeletesDurableVolumesExactly(t *testing.T) {
 	resource := &fakeDeleteResourceServer{instances: map[string]*api.Instance{}}
 	server := &fakeDeleteServer{resourceServer: resource}
 	if err := (TenantDeleter{Server: server}).DeleteProjectV2(context.Background(), "sc-acme-default", "tank"); err != nil {
 		t.Fatalf("DeleteProjectV2: %v", err)
 	}
-	want := []string{"home", "workspace", "sc-platform", "sc-local"}
+	want := []string{"home", "workspace", "sc-platform", "sc-local", "sc-keys"}
 	if !reflect.DeepEqual(resource.deletedVolumes, want) {
 		t.Fatalf("deleted volumes = %v, want %v", resource.deletedVolumes, want)
 	}
@@ -134,9 +170,10 @@ func TestDeleteProjectV2DeletesDurableVolumesExactly(t *testing.T) {
 
 // Adding a volume to tenant.V2SCVolumes must be the whole change: every
 // consumer creates, attaches and deletes it without a second hand-kept list.
+// Its Creator decides whether the payload onboarding attaches it too.
 func TestEverySCVolumeIsCreatedAttachedAndDeleted(t *testing.T) {
 	created := newFakeScratchResource("tank")
-	if err := ensureV2SCVolumes(created, "tank", false); err != nil {
+	if err := ensureV2SCVolumes(created, "tank", false, tenant.V2SCVolumesFor(tenant.SCVolumeFactHolder)); err != nil {
 		t.Fatalf("ensureV2SCVolumes: %v", err)
 	}
 	onboarded := &scProfileResource{fakeScratchResource: newFakeScratchResource("tank")}
@@ -160,8 +197,19 @@ func TestEverySCVolumeIsCreatedAttachedAndDeleted(t *testing.T) {
 		if devices[v.DeviceName]["source"] != v.Volume {
 			t.Errorf("%s: default profile device %q = %v", v.Volume, v.DeviceName, devices[v.DeviceName])
 		}
-		if onboarded.updatedProfile == nil || onboarded.updatedProfile.Devices[v.DeviceName]["source"] != v.Volume {
-			t.Errorf("%s: ensureSCVolumesAndDevices did not attach device %q", v.Volume, v.DeviceName)
+		_, attached := onboarded.updatedProfile.Devices[v.DeviceName]
+		_, onboardedVolume := onboarded.volumes[v.Volume]
+		switch v.Creator {
+		case tenant.SCVolumeAnyCertificate:
+			if !attached || !onboardedVolume {
+				t.Errorf("%s: the payload onboarding did not create and attach it", v.Volume)
+			}
+		case tenant.SCVolumeFactHolder:
+			if attached || onboardedVolume {
+				t.Errorf("%s: the payload onboarding created or attached a fact holder's volume", v.Volume)
+			}
+		default:
+			t.Errorf("%s: Creator %q is not one of the two", v.Volume, v.Creator)
 		}
 		if !slices.Contains(deleted.deletedVolumes, v.Volume) {
 			t.Errorf("%s: DeleteProjectV2 did not delete it (deleted %v)", v.Volume, deleted.deletedVolumes)

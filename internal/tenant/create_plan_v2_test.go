@@ -3,6 +3,7 @@ package tenant
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"strings"
@@ -189,8 +190,21 @@ func TestPlanCreateV2SCVolumes(t *testing.T) {
 	if local.ReadOnly || local.Volume != V2SCLocalVolumeName {
 		t.Fatalf("local layer must be read-write volume %q: %+v", V2SCLocalVolumeName, local)
 	}
-	if len(plan.SCVolumes) != 2 {
-		t.Fatalf("SCVolumes = %+v, want exactly the two layers", plan.SCVolumes)
+	keys, ok := byPath[SCKeysPath]
+	if !ok {
+		t.Fatalf("plan has no /.sc keys volume: %+v", plan.SCVolumes)
+	}
+	if !keys.ReadOnly || keys.Volume != V2SCKeysVolumeName {
+		t.Fatalf("keys volume must be read-only volume %q: %+v", V2SCKeysVolumeName, keys)
+	}
+	// sshd's StrictModes refuses a key file under a directory that anyone
+	// but root can write, so the volume root must be created 0755 and
+	// root-owned (no initial.uid/gid).
+	if want := map[string]string{"initial.mode": "0755"}; !maps.Equal(keys.CreateArgs.Config, want) {
+		t.Fatalf("keys volume create config = %v, want %v", keys.CreateArgs.Config, want)
+	}
+	if len(plan.SCVolumes) != 3 {
+		t.Fatalf("SCVolumes = %+v, want exactly the three volumes", plan.SCVolumes)
 	}
 }
 

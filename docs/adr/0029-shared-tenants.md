@@ -1,6 +1,7 @@
 # ADR-0029: Shared Tenants — membership in Tenant Metadata
 
-Date: 2026-09-21. Status: accepted.
+Date: 2026-09-21. Status: accepted. Amended by ADR-0034 (the key set is also
+published on the `sc-keys` volume of every app project).
 
 ## Context
 

@@ -345,6 +345,15 @@ shims baked into the machine (`/etc/ssh/sshrc`, blocks in `/etc/zsh/zshrc` and
 `/etc/bash.bashrc`) source the payload, each guarded so a missing payload fails
 safe.
 
+A third volume, `/.sc/keys` (read-only), is not part of the payload. It holds
+the Tenant Authorized Keys as one file named after the login user (ADR-0034).
+Only an admin (`sc-adm tenant keys-sync`, `sc-adm update`) or the Auth App
+creates the volume, attaches it and writes the file. `sc payload-sync`,
+`sc update` and `sc fix` leave it alone, so a project can lack `/.sc/keys`
+until the next login, grant or admin update. Anything else written to the
+volume is deleted by the next publication. No machine reads it yet: logins
+still use `~/.ssh/authorized_keys`.
+
 ```bash
 sc payload-sync --check   # report each project's payload version vs this binary's
 sc payload-sync           # converge every app project of the tenant

@@ -2,9 +2,10 @@ package incusx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
-	"sort"
+	"net/http"
 	"strings"
 
 	"github.com/lxc/incus/v6/shared/api"
@@ -51,18 +52,15 @@ func tenantV2Infra(server TenantCreateServer, installPrefix string, tenantName s
 
 // tenantV2AppProjects lists the short names of a tenant's app projects
 // (<infra>-<short>), sorted.
-func tenantV2AppProjects(server TenantCreateServer, infraProject string) ([]string, error) {
-	names, err := server.GetProjectNames()
+func tenantV2AppProjects(server TenantCreateServer, tenantName string, infraProject string) ([]string, error) {
+	names, err := tenantKeyProjects(server, tenantName, infraProject)
 	if err != nil {
-		return nil, fmt.Errorf("list projects: %w", err)
+		return nil, err
 	}
-	var projects []string
+	projects := make([]string, 0, len(names))
 	for _, name := range names {
-		if short, ok := strings.CutPrefix(name, infraProject+"-"); ok && short != "" {
-			projects = append(projects, short)
-		}
+		projects = append(projects, strings.TrimPrefix(name, infraProject+"-"))
 	}
-	sort.Strings(projects)
 	return projects, nil
 }
 
@@ -72,9 +70,14 @@ func tenantV2AppProjects(server TenantCreateServer, infraProject string) ([]stri
 // rather than failing the whole read: a Shared Tenant's prerequisite is that
 // every member has logged in here, and callers turn a missing member into the
 // "run sc login first" refusal or a warning as suits them.
-func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []string) (keys map[string]string, missing []string) {
+//
+// A member whose Personal Tenant could not be read is neither: Incus did not
+// say whether it exists. Such a member is in err and in neither result, and
+// the other members are still read.
+func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []string) (keys map[string]string, missing []string, err error) {
 	keys = map[string]string{}
 	prefix := normalizeInstallPrefix(installPrefix)
+	var unread []error
 	for _, member := range meta.ParseMembers(strings.Join(members, ",")) {
 		infraProject, err := naming.V2TenantInfraProjectName(prefix, member)
 		if err != nil {
@@ -82,19 +85,17 @@ func MemberSSHKeysV2(server TenantCreateServer, installPrefix string, members []
 			continue
 		}
 		infra, _, err := server.GetProject(infraProject)
+		if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+			unread = append(unread, fmt.Errorf("read the Personal Tenant %s of member %s: %w", infraProject, member, err))
+			continue
+		}
 		if err != nil || !meta.IsManaged(infra.Config) || infra.Config[meta.KeyKind] != meta.KindInfra {
 			missing = append(missing, member)
 			continue
 		}
 		keys[member] = meta.FormatSSHKeys(meta.ParseSSHKeys(infra.Config[keyV2SSHKey]))
 	}
-	return keys, missing
-}
-
-// tenantV2AuthorizedKeys is the newline-joined key lines of the tenant's
-// Tenant Authorized Keys, the form profile rendering bakes into cloud-init.
-func tenantV2AuthorizedKeys(server TenantCreateServer, installPrefix string, infraConfig map[string]string) string {
-	return strings.Join(tenant.DeriveAuthorizedKeys(readKeyFacts(server, installPrefix, infraConfig)).Lines(), "\n")
+	return keys, missing, errors.Join(unread...)
 }
 
 // readKeyFacts reads what the Tenant Authorized Keys are derived from: the
@@ -104,35 +105,39 @@ func tenantV2AuthorizedKeys(server TenantCreateServer, installPrefix string, inf
 // callers that care). The Kitchen's key is kept in the Kitchen record, not
 // among the tenant's own keys: it must never be the key that `tenant
 // remove-ssh-key` counts as the tenant's last way in.
-func readKeyFacts(server TenantCreateServer, installPrefix string, infraConfig map[string]string) tenant.KeyFacts {
+//
+// With an error the facts are what could be read, short of a member's keys
+// or the Kitchen's key. A profile may still be rendered from them. A key
+// file must not be: it would drop a key that is still granted.
+func readKeyFacts(server TenantCreateServer, installPrefix string, infraConfig map[string]string) (tenant.KeyFacts, error) {
 	facts := tenant.KeyFacts{
 		LoginUser:  infraConfig[keyV2User],
 		TenantKeys: meta.ParseSSHKeys(infraConfig[keyV2SSHKey]),
 	}
-	memberKeys, _ := MemberSSHKeysV2(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
+	memberKeys, _, membersErr := MemberSSHKeysV2(server, firstNonEmpty(infraConfig[keyV2Prefix], installPrefix), meta.ParseMembers(infraConfig[keyV2Members]))
 	for member, keys := range memberKeys {
 		facts.Members = append(facts.Members, tenant.MemberKeys{Member: member, Keys: meta.ParseSSHKeys(keys)})
 	}
-	if record, err := kitchenRecordFromConfig(infraConfig); err == nil && record != nil {
+	record, kitchenErr := kitchenRecordFromConfig(infraConfig)
+	if kitchenErr == nil && record != nil {
 		facts.KitchenKey = record.SSHKey
 	}
-	return facts
+	return facts, errors.Join(membersErr, kitchenErr)
 }
 
-// withTenantAuthorizedKeys returns the plan with SSHPublicKey widened to the
-// tenant's full authorized set. A CreatePlanV2 carries only the tenant's own
-// keys and the members a create was asked for; the stored members and the
-// Kitchen record are on the infra project. So the set is computed from the
-// infra project's config as this create leaves it: what is stored, with the
-// plan's settings on top. A tenant that does not exist yet has only the plan.
-func withTenantAuthorizedKeys(server TenantCreateServer, plan tenant.CreatePlanV2) tenant.CreatePlanV2 {
+// v2CreateInfraConfig is the infra project's config as a create leaves it:
+// what is stored, with the plan's settings on top. A CreatePlanV2 carries
+// only the tenant's own keys and the members a create was asked for; the
+// stored members and the Kitchen record are on the infra project, and the
+// Tenant Authorized Keys need all of them. A tenant that does not exist yet
+// has only the plan.
+func v2CreateInfraConfig(server TenantCreateServer, plan tenant.CreatePlanV2) map[string]string {
 	config := map[string]string{}
 	if infra, _, err := server.GetProject(plan.InfraProject); err == nil && infra != nil {
 		maps.Copy(config, infra.Config)
 	}
 	maps.Copy(config, v2InfraMetadata(plan))
-	plan.SSHPublicKey = tenantV2AuthorizedKeys(server, plan.Prefix, config)
-	return plan
+	return config
 }
 
 func firstNonEmpty(values ...string) string {
@@ -147,9 +152,10 @@ func firstNonEmpty(values ...string) string {
 // renderTenantProfilesV2 re-renders the default + homeshare profiles of the
 // given app projects (short names; all of the tenant's when nil) from the
 // infra project's stored settings, so machines created from now on authorize
-// the tenant's current key set. Each project's Project Domain is read off the
-// app project itself (meta.KeyV2Domain) — a re-render must not drop the
-// public-name seed a `sc project create --domain` baked in.
+// the tenant's current key set, and publishes that set to every app project
+// of the tenant, also when only some were named. Each project's Project
+// Domain is read off the app project itself (meta.KeyV2Domain) — a re-render
+// must not drop the public-name seed a `sc project create --domain` baked in.
 func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantName string, infraProject string, config map[string]string, projects []string) error {
 	prefix := config[keyV2Prefix]
 	if prefix == "" {
@@ -157,7 +163,7 @@ func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantN
 	}
 	if len(projects) == 0 {
 		var err error
-		if projects, err = tenantV2AppProjects(server, infraProject); err != nil {
+		if projects, err = tenantV2AppProjects(server, tenantName, infraProject); err != nil {
 			return err
 		}
 	}
@@ -168,7 +174,7 @@ func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantN
 	if err != nil {
 		return fmt.Errorf("tenant %q: %w", tenantName, err)
 	}
-	authorizedKeys := tenantV2AuthorizedKeys(server, prefix, config)
+	var renders []appProjectRender
 	for _, project := range projects {
 		project = strings.TrimSpace(project)
 		if project == "" {
@@ -193,7 +199,6 @@ func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantN
 			Bridge:             config[keyV2Bridge],
 			StoragePool:        config[keyV2Pool],
 			DefaultProfileUser: config[keyV2User],
-			SSHPublicKey:       authorizedKeys,
 			DNSSuffix:          config[keyV2Suffix],
 			DNSAddress:         dnsAddress,
 			ProjectDomain:      domain,
@@ -206,11 +211,9 @@ func (c TenantCreator) renderTenantProfilesV2(server TenantCreateServer, tenantN
 		// profile into projects created before it existed (it carries no key
 		// material of its own).
 		c.log("re-render default + homeshare profiles of " + incusProject)
-		if err := ensureV2AppProfiles(server.UseProject(incusProject), plan, project, c.log); err != nil {
-			return fmt.Errorf("update profiles of %s: %w", incusProject, err)
-		}
+		renders = append(renders, appProjectRender{plan: plan, short: project})
 	}
-	return nil
+	return c.renderProfilesAndPublishKeys(server, tenantName, infraProject, config, renders...)
 }
 
 // handBuiltDefaultProfile reports a default profile someone configured by
@@ -295,7 +298,11 @@ func (c TenantCreator) AddTenantMemberV2(ctx context.Context, installPrefix stri
 	if err != nil {
 		return nil, err
 	}
-	if _, missing := MemberSSHKeysV2(server, firstNonEmpty(infra.Config[keyV2Prefix], installPrefix), []string{userKey}); len(missing) > 0 {
+	_, missing, err := MemberSSHKeysV2(server, firstNonEmpty(infra.Config[keyV2Prefix], installPrefix), []string{userKey})
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
 		return nil, fmt.Errorf("user %s has no Personal Tenant on this install (no login SSH key to enrol); they must run `sc login` here before being added to %s", userKey, tenantName)
 	}
 	members := append(meta.ParseMembers(infra.Config[keyV2Members]), userKey)

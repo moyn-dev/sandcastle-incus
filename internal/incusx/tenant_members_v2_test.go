@@ -2,6 +2,8 @@ package incusx
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,18 +15,9 @@ import (
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
-// fakeMembersServer is fakeDomainServer plus the project listing the
-// membership manager uses to find a tenant's app projects.
+// fakeMembersServer is fakeDomainServer with two Personal Tenants.
 type fakeMembersServer struct {
 	*fakeDomainServer
-}
-
-func (s *fakeMembersServer) GetProjectNames() ([]string, error) {
-	names := make([]string, 0, len(s.projects))
-	for name := range s.projects {
-		names = append(names, name)
-	}
-	return names, nil
 }
 
 func newFakeMembersServer() *fakeMembersServer {
@@ -142,15 +135,45 @@ func TestTenantSSHKeyListAddRemoveAndLastKeyGuard(t *testing.T) {
 func TestTenantV2AuthorizedKeysUnionsOwnAndMemberKeys(t *testing.T) {
 	server := newFakeMembersServer()
 	config := map[string]string{keyV2SSHKey: "ssh-ed25519 AAAA\nssh-ed25519 BBBB laptop", keyV2Members: "skorfmann,thieso2,mallory", keyV2Prefix: "sc2"}
-	got := tenantV2AuthorizedKeys(server, "sc2", config)
+	facts, err := readKeyFacts(server, "sc2", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(tenant.DeriveAuthorizedKeys(facts).Lines(), "\n")
 	// Own keys first, then members' Personal Tenant keys in member order; a
 	// member without a Personal Tenant (mallory) contributes nothing.
 	if got != "ssh-ed25519 AAAA\nssh-ed25519 BBBB laptop\nssh-ed25519 SEB sebastian\nssh-ed25519 THIES thies" {
 		t.Fatalf("authorized keys = %q", got)
 	}
-	_, missing := MemberSSHKeysV2(server, "sc2", []string{"thieso2", "mallory"})
+	_, missing, err := MemberSSHKeysV2(server, "sc2", []string{"thieso2", "mallory"})
+	if err != nil || !slices.Equal(missing, []string{"mallory"}) {
+		t.Fatalf("missing = %v, err = %v", missing, err)
+	}
+}
+
+// "Incus did not answer" is not "the member has no Personal Tenant": the
+// first must not make a member's keys disappear from a published file.
+func TestMemberSSHKeysV2SeparatesAMissingPersonalTenantFromAFailedRead(t *testing.T) {
+	server := newFakeMembersServer()
+	server.projectErr = map[string]error{"sc2-skorfmann": errors.New("database is locked")}
+	keys, missing, err := MemberSSHKeysV2(server, "sc2", []string{"skorfmann", "thieso2", "mallory"})
+	if err == nil || !strings.Contains(err.Error(), "skorfmann") || !strings.Contains(err.Error(), "database is locked") {
+		t.Fatalf("err = %v, want it to name the member and the cause", err)
+	}
 	if !slices.Equal(missing, []string{"mallory"}) {
-		t.Fatalf("missing = %v", missing)
+		t.Fatalf("missing = %v, want only the member without a Personal Tenant", missing)
+	}
+	if !maps.Equal(keys, map[string]string{"thieso2": "ssh-ed25519 THIES thies"}) {
+		t.Fatalf("keys = %v, want the members that could be read", keys)
+	}
+}
+
+func TestAddTenantMemberV2ReportsAFailedReadAsSuch(t *testing.T) {
+	server := newFakeMembersServer()
+	server.projectErr = map[string]error{"sc2-thieso2": errors.New("database is locked")}
+	_, err := (TenantCreator{Server: server}).AddTenantMemberV2(context.Background(), "sc2", "acme", "thieso2")
+	if err == nil || !strings.Contains(err.Error(), "database is locked") || strings.Contains(err.Error(), "sc login") {
+		t.Fatalf("err = %v, want the read failure and not the advice to log in", err)
 	}
 }
 
@@ -163,7 +186,9 @@ func TestV2ProfileSSHKeysReadsTheWholeList(t *testing.T) {
 
 func TestAddTenantMemberV2LeavesHandBuiltDefaultProfileUntouched(t *testing.T) {
 	server := newFakeMembersServer()
-	server.projects["sc2-acme-demos"] = &api.Project{Name: "sc2-acme-demos"}
+	server.projects["sc2-acme-demos"] = &api.Project{Name: "sc2-acme-demos", ProjectPut: api.ProjectPut{Config: map[string]string{
+		meta.KeyKind: meta.KindV2Project, meta.KeyVersion: "2", meta.KeyTenant: "acme",
+	}}}
 	handBuilt := api.ProfilePut{
 		Description: "Demo containers",
 		Config:      map[string]string{},
@@ -175,6 +200,7 @@ func TestAddTenantMemberV2LeavesHandBuiltDefaultProfileUntouched(t *testing.T) {
 	server.resources["sc2-acme-demos"] = &fakeDomainResources{
 		profiles:  map[string]api.ProfilePut{"default": handBuilt},
 		instances: map[string]*api.Instance{},
+		storage:   newFakeVolumeFiles(),
 	}
 	creator := TenantCreator{Server: server}
 
@@ -190,5 +216,31 @@ func TestAddTenantMemberV2LeavesHandBuiltDefaultProfileUntouched(t *testing.T) {
 	}
 	if _, ok := res.profiles[tenant.V2HomeShareProfileName]; ok {
 		t.Fatal("homeshare profile was added to a project whose default profile Sandcastle does not own")
+	}
+	if len(res.storage.volumes) != 0 || len(res.storage.files) != 0 {
+		t.Fatalf("the key publication created volumes %v or files %v in a project Sandcastle does not own", res.storage.volumes, res.storage.files)
+	}
+	// Nor when the hand-built profile has a device of that name.
+	handBuilt.Devices["sc-keys"] = map[string]string{"type": "disk", "pool": "default", "source": "sc-keys", "path": "/mnt/keys"}
+	// Once the operator gave the project the volume, the file is published
+	// there too, and the profile still is not touched.
+	res.storage.volumes["sc-keys"] = api.StorageVolumesPost{Name: "sc-keys", Type: "custom"}
+	publications, err := creator.PublishAuthorizedKeys(context.Background(), "sc2", []string{"acme"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range publications[0].Projects {
+		if project.IncusProject == "sc2-acme-demos" && project.State != tenant.ProjectKeysMissingDevice {
+			t.Fatalf("demos = %+v, want missing-device with the file written", project)
+		}
+	}
+	if _, ok := res.storage.files["sc-keys/dev"]; !ok {
+		t.Fatal("the key file was not written to the volume the operator added")
+	}
+	if got := res.profiles["default"]; !reflect.DeepEqual(got, handBuilt) {
+		t.Fatalf("hand-built default profile was changed by the publication: %+v", got)
+	}
+	if got := res.profiles["default"].Devices["sc-keys"]["path"]; got != "/mnt/keys" {
+		t.Fatalf("the hand-built profile's own sc-keys device was replaced: path %q", got)
 	}
 }

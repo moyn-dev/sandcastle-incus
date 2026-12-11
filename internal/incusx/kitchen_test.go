@@ -1164,7 +1164,7 @@ func TestTenantCreateRenderKeepsTheKitchensKey(t *testing.T) {
 				DefaultProfileUser: "dev", SSHPublicKey: kitchenTestOwnerKey, Members: members,
 				DNSSuffix: "acme", DNSAddress: "10.248.7.3", PrivateCIDR: "10.248.7.0/24",
 			}
-			if err := ensureV2AppProfiles(host.UseProject(plan.DefaultProject), withTenantAuthorizedKeys(host, plan), plan.DefaultProjectShort, func(string) {}); err != nil {
+			if err := (TenantCreator{Server: host}).renderProfilesAndPublishKeys(host, plan.Tenant, plan.InfraProject, v2CreateInfraConfig(host, plan), appProjectRender{plan: plan, short: plan.DefaultProjectShort}); err != nil {
 				t.Fatal(err)
 			}
 			keys := v2ProfileSSHKeys(host.machine.authorizedKeys())

@@ -41,6 +41,7 @@ type fakeKitchenMachine struct {
 	files    map[string]string
 	modes    map[string]int
 	profiles map[string]api.ProfilePut
+	storage  *fakeVolumeFiles
 	writes   []string
 	scripts  []string
 	keys     int
@@ -54,6 +55,30 @@ type fakeKitchenMachine struct {
 	failOnce string
 	// failDelete makes the next DeleteInstance fail.
 	failDelete bool
+}
+
+func (m *fakeKitchenMachine) GetStoragePoolVolume(_ string, _ string, name string) (*api.StorageVolume, string, error) {
+	return m.storage.getVolume(name)
+}
+
+func (m *fakeKitchenMachine) CreateStoragePoolVolume(_ string, post api.StorageVolumesPost) error {
+	return m.storage.createVolume(post)
+}
+
+func (m *fakeKitchenMachine) GetStorageVolumeFile(_ string, _ string, volume string, path string) (io.ReadCloser, *incus.InstanceFileResponse, error) {
+	return m.storage.getFile(volume, path)
+}
+
+func (m *fakeKitchenMachine) CreateStorageVolumeFile(_ string, _ string, volume string, path string, args incus.InstanceFileArgs) error {
+	return m.storage.createFile(volume, path, args)
+}
+
+func (m *fakeKitchenMachine) ReplaceStorageVolumeFile(_ string, volume string, path string, content []byte, mode int) (bool, error) {
+	return m.storage.replaceFile(volume, path, content, mode)
+}
+
+func (m *fakeKitchenMachine) RemoveStorageVolumeEntry(_ string, volume string, path string) error {
+	return m.storage.removeEntry(volume, path)
 }
 
 func (m *fakeKitchenMachine) GetInstance(string) (*api.Instance, string, error) {
@@ -274,6 +299,8 @@ func (h *fakeKitchenHost) GetInstancesFullAllProjects(api.InstanceType) ([]api.I
 
 func (h *fakeKitchenHost) UseProject(string) TenantResourceServer { return h.machine }
 
+func (h *fakeKitchenHost) SupportsIdmappedMounts() bool { return true }
+
 func (h *fakeKitchenHost) GetServer() (*api.Server, string, error) {
 	server := &api.Server{}
 	server.Config = map[string]string{"core.https_address": ":8443"}
@@ -353,7 +380,7 @@ func newFakeKitchenHost(ownKeys ...string) *fakeKitchenHost {
 			"sc2-acme-boxes":    managed("sc2-acme-boxes", meta.KindV2Project, nil),
 			"sc2-acme-services": managed("sc2-acme-services", meta.KindV2Project, nil),
 		},
-		machine: &fakeKitchenMachine{instance: instance, files: map[string]string{}, modes: map[string]int{}, profiles: map[string]api.ProfilePut{}},
+		machine: &fakeKitchenMachine{instance: instance, files: map[string]string{}, modes: map[string]int{}, profiles: map[string]api.ProfilePut{}, storage: newFakeVolumeFiles()},
 	}
 }
 

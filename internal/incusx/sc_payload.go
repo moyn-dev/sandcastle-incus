@@ -236,8 +236,13 @@ func v2ProfileStoragePool(profile *api.Profile) string {
 // devices into the project's default profile. Running containers pick a
 // profile device change up live; VMs on their next restart. The rest of the
 // profile is untouched — full re-renders stay with the provisioning paths.
+//
+// It runs under the tenant's restricted certificate too, so it handles the
+// tenant.SCVolumeAnyCertificate volumes only; sc-keys comes with the key
+// publication and the profile render.
 func ensureSCVolumesAndDevices(resource TenantResourceServer, pool string, shifted bool) error {
-	if err := ensureV2SCVolumes(resource, pool, shifted); err != nil {
+	volumes := tenant.V2SCVolumesFor(tenant.SCVolumeAnyCertificate)
+	if err := ensureV2SCVolumes(resource, pool, shifted, volumes); err != nil {
 		return err
 	}
 	profile, etag, err := resource.GetProfile("default")
@@ -246,7 +251,7 @@ func ensureSCVolumesAndDevices(resource TenantResourceServer, pool string, shift
 	}
 	put := profile.Writable()
 	changed := false
-	for _, v := range tenant.V2SCVolumes() {
+	for _, v := range volumes {
 		if _, ok := put.Devices[v.DeviceName]; ok {
 			continue
 		}

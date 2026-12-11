@@ -27,6 +27,9 @@ const (
 	// local is tenant-writable from any machine, like /workspace.
 	V2SCPlatformVolumeName = "sc-platform"
 	V2SCLocalVolumeName    = "sc-local"
+	// V2SCKeysVolumeName holds the Tenant Authorized Keys (ADR-0034). Machines
+	// mount it read-only; only the key publication writes it.
+	V2SCKeysVolumeName = "sc-keys"
 
 	// V2HomeShareProfileName is the opt-in profile that attaches the project's
 	// shared /home volume. The default profile shares /workspace only; a
