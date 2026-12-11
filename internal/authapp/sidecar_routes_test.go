@@ -515,3 +515,28 @@ func TestProjectRoutingRefusesMachineToSidecarOnly(t *testing.T) {
 		}
 	}
 }
+
+// A certificate that cannot be read must not reach the sidecar as a
+// certificate that is gone: the push removes every directory it was not
+// handed, so a tenant with a collection error is not pushed at all.
+func TestSidecarRouting_CertificateReadErrorSkipsThePush(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if got := certificateNames(h.fleet.lastSidecarPush(t).Routes); got != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("certificates on the sidecar = %s", got)
+	}
+	records, pushes := h.aRecords(), h.fleet.sidecarPushCount()
+	if _, err := h.db.ExecContext(h.ctx, `UPDATE machine_certificates SET key_pem = 'not a sealed key' WHERE hostname = 'shop.hase.de'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "tenant acme: sidecar certificates: shop.hase.de") {
+		t.Fatalf("pass error = %v", err)
+	}
+	if h.fleet.sidecarPushCount() != pushes {
+		t.Fatalf("pushed without shop.hase.de, which removes it from the sidecar: %s", certificateNames(h.fleet.lastSidecarPush(t).Routes))
+	}
+	if got := h.aRecords(); got != records {
+		t.Fatalf("records changed behind an unverified sidecar: %s, before %s", got, records)
+	}
+}

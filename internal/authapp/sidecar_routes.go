@@ -203,7 +203,10 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 		}
 		certificates, err := r.sidecarCertificates(ctx, tenantName, routed, explicit, now)
 		if err != nil {
+			// The push deletes every certificate directory it was not handed,
+			// so an incomplete set must not be pushed.
 			errs = append(errs, fmt.Errorf("tenant %s: sidecar certificates: %w", tenantName, err))
+			continue
 		}
 		served, err := r.sidecars.PushSidecarRoutes(ctx, sidecar, SidecarRoutes{Table: table, Certificates: certificates})
 		switch {
