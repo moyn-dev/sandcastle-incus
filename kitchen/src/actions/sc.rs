@@ -12,6 +12,7 @@ use laravel::prelude::*;
 use laravel::process::Process;
 use serde::Deserialize;
 
+use crate::actions::boxes::T3_PORT;
 use crate::actions::launch::{BoxName, HostAccess};
 use crate::config::launch::Launch;
 
@@ -24,6 +25,9 @@ pub struct Machine {
     pub private_ip: Option<String>,
     /// Its Machine Public Hostnames, none when the Launch Project has no Project Domain.
     pub public_hostnames: Vec<String>,
+    /// The port the tenant sidecar sends its derived hostname to. A Box created before the
+    /// Kitchen passed `--port` has Sandcastle's default, not T3's.
+    pub default_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +64,8 @@ pub async fn machines() -> laravel::Result<Vec<Machine>> {
         private_ip: Option<String>,
         #[serde(rename = "publicHostnames", default)]
         public_hostnames: Vec<String>,
+        #[serde(rename = "defaultPort", default)]
+        default_port: Option<u16>,
     }
 
     let project = project()?;
@@ -90,14 +96,23 @@ pub async fn machines() -> laravel::Result<Vec<Machine>> {
             },
             private_ip: entry.private_ip.filter(|ip| !ip.is_empty()),
             public_hostnames: entry.public_hostnames,
+            default_port: entry.default_port,
         })
         .collect())
 }
 
-/// `sc create`: a new Machine from an image, with what it gets from its host. A create with host
+/// `sc create`: a new Machine from an image, with what it gets from its host. Its default port
+/// is T3's, which the tenant sidecar serves at the Box's own hostname. A create with host
 /// access that cannot start removes what it made, so it may be tried again with less.
 pub fn create(name: &BoxName, image: &str, access: HostAccess) -> laravel::Result<Process> {
-    let mut arguments = vec!["create".to_owned(), path(name)?, "--image".to_owned(), image.to_owned()];
+    let mut arguments = vec![
+        "create".to_owned(),
+        path(name)?,
+        "--image".to_owned(),
+        image.to_owned(),
+        "--port".to_owned(),
+        T3_PORT.to_string(),
+    ];
     for (given, flag) in [
         (access.nesting, "--nesting"),
         (access.kvm, "--kvm"),

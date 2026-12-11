@@ -9827,3 +9827,53 @@ stops serving `*.name` for every name one label below the Project Domain
 Domain and the private FQDN keep `*.name`. A Machine on an older payload, or
 without `/etc/sandcastle/project-domain`, keeps serving the wildcard site until
 its caddy-setup refreshes; serving a name nothing resolves is harmless.
+
+## 2026-12-11: Kitchen Boxes move to sidecar routing (ADR-0037 step 6, impl/kitchen)
+
+**The Box opens its ports, the Kitchen opens none.** `box.sh` replaces the step
+`router` with a step `ports`: it opens T3's port and 8000 to 8999 with
+`sc-port open`, in one call, and only the ports whose file is missing from
+`/etc/sandcastle/ports.d`, so a rerun with every port open closes `already`.
+Without `sc-port` (on PATH or at `/.sc/platform/bin/sc-port`) it writes the
+files itself when the directory is writable, else it warns and closes
+`failed`; the Launch goes on, because T3 still answers on the private address.
+Considered: the Kitchen running `sc port open` from outside. Rejected, because
+the Kitchen has no restricted certificate of its own for that and the Box
+already runs as the login user, who may write the open list.
+
+**The old router is removed, not left behind.** A Box set up earlier has
+`kitchen-router.service` on port 3000. The step stops, disables and deletes it
+and its Caddyfile, so a relaunched Box does not keep a second Caddy that
+nothing reaches any more.
+
+**`t3_origin` waits for no line, but checks the default port.** The brief said
+the T3 origin becomes the Box's hostname unconditionally. A Box created before
+the Kitchen passed `--port 3773` has no `user.sandcastle.v2.default-port`, so
+the sidecar sends its hostname to port 3000, where nothing listens. To keep
+those links working, `sc ls --json` now lists each machine's `defaultPort`
+(`meta.Machine.EffectiveDefaultPort`, additive), and the Kitchen puts the links
+on the hostname only when it is 3773, else on the private address with a log
+line that says why. Considered: a command to stamp the default port on an
+existing Machine. Out of scope here; deleting and launching the Box again is
+the documented fix.
+
+**`kitchen deploy --launch-domain` flips the Launch Project to `sidecar`.**
+After claiming the domain it reads the routing and sets `sidecar` only when it
+is `machine`, so `sidecar-only` is never moved back and a rerun calls nothing.
+It runs only with `--launch-domain`: routing needs a Project Domain, and a
+deploy without the flag leaves the project as it is. A refused flip (the
+tenant still has legacy sidecar tailnet publications) fails the deploy with the
+`sc project routing <project> sidecar` command to retry.
+
+**Consequence, authorized by ADR-0036 decision 5.** Existing Boxes in a Launch
+Project still on `machine` routing lose their port links after the upgrade:
+`<port>.<box>.<domain>` no longer has a DNS record or a Caddy site, and
+`<port>-<box>.<domain>` is served only by the sidecar. They get them back when
+the project flips (rerun `kitchen deploy --launch-domain` or
+`sc project routing <project> sidecar`). The agent skill install named in step 6
+is not part of this unit: it ships with the platform payload.
+
+**e2e Phase 27 script.** `scripts/e2e-kitchen-hostnames.sh` now expects the
+name to resolve to the sidecar, the certificate there, T3 at the default port
+and `8766-<box>.<domain>` without a wildcard name. `docs/e2e-sc2.md` Phase 27
+text is left to the docs unit.

@@ -1610,7 +1610,7 @@ async fn this_repositorys_own_kitchen_setup_toml_launches_unchanged(app: Applica
     assert_eq!(
         ran(
             &processes,
-            &format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --nesting --kvm --vsock")
+            &format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --port 3773 --nesting --kvm --vsock")
         ),
         1
     );
