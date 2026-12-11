@@ -104,11 +104,12 @@ code="$(https_code "$HOST")"
 pass "T3 answers at https://$HOST"
 
 step "27g a port the Box opened"
+# On loopback: the forwarder passes a request to 127.0.0.1 or ::1, never to the Box's network address.
 cleanup() {
   sc connect -q "$PROJECT:$BOX" -- 'pkill -f "http.server 8766" || true' >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-sc connect -q "$PROJECT:$BOX" -- 'cd /tmp && nohup python3 -m http.server 8766 --bind 0.0.0.0 >/dev/null 2>&1 &' >/dev/null ||
+sc connect -q "$PROJECT:$BOX" -- 'cd /tmp && nohup python3 -m http.server 8766 --bind 127.0.0.1 >/dev/null 2>&1 &' >/dev/null ||
   fail "could not start a server on port 8766 of $BOX"
 port_answers() { [[ "$(https_code "8766-$HOST")" == 200 ]]; }
 wait_for 60 "https://8766-$HOST to answer" port_answers
