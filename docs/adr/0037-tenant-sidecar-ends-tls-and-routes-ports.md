@@ -1,6 +1,7 @@
 # ADR-0037: The tenant sidecar ends TLS and routes names and ports to Machines
 
-Date: 2026-12-11. Status: accepted, not implemented. Decided by Thies.
+Date: 2026-12-11. Status: accepted, implemented on the branch
+`adr/public-names-sidecar-ingress` (see Implementation notes). Decided by Thies.
 Reviewed adversarially by three models on 2026-12-11; this version
 incorporates that review.
 **Builds on** ADR-0036. **Amends** ADR-0028 decision 4 (certificates are
@@ -309,3 +310,47 @@ need a prototype before step 1.
 - Isolating Machines from each other on the bridge
   (`security.port_isolation`). It would block direct Machine-to-Machine
   traffic that some users rely on.
+
+## Implementation notes
+
+Decisions taken while building this ADR that differ from or add to the text
+above. `implementation-notes.md` (2026-12-11) has the reasons.
+
+- **The forwarder is its own unit.** `sandcastle-forwarder.service` runs the
+  platform Caddy (`/.sc/platform/sbin/caddy`) with
+  `/etc/sandcastle/forwarder/Caddyfile` and `admin off`, on port 61080. It is
+  independent of caddy-setup and of the Caddy Owned Marker, so a Machine that
+  owns its Caddy still forwards (amends decision 4).
+- **The proxy is installed lazily.** The Auth App installs
+  `sandcastle-route.service` on a tenant's sidecar when the tenant's first
+  Project leaves `machine` routing. While the sidecar holds a legacy tailnet
+  publication, which binds `:443` and `:80`, that flip is refused with the
+  hostnames and the `sc tailnet unpublish` command.
+- **Routing is a column on the Project Domain claim.** It takes `machine`
+  (the default for every claim, so nothing changes until a Project flips),
+  `sidecar` (step 4: DNS at the sidecar, Machines keep their certificates)
+  or `sidecar-only` (step 5: no certificates on Machines). The tenant sets it
+  with `sc project routing [<project>] [machine|sidecar|sidecar-only]`.
+  `machine` to `sidecar-only` in one step is refused. Flipping back pushes the
+  certificates to the Machines again. A tenant whose last Project leaves the
+  sidecar gets an empty Route Table and no certificates.
+- **The order is enforced per pass.** DNS moves to the sidecar only after the
+  push succeeded and the proxy reports the pushed Route Table version. Under
+  `sidecar-only` a Machine's certificate is removed only after its name
+  already resolved to a verified sidecar.
+- **The served version is read over Incus.** The Auth App has no network path
+  to the tenant bridge, so it reads `/etc/sandcastle/route/served-version`
+  back through the Incus API of the sidecar instance.
+- **Explicit outside names keep `*.name`.** An explicit name outside a
+  Project Domain keeps its wildcard record and subtree reservation. Under
+  sidecar routing both the name and `*.name` point at the sidecar, and the
+  Route Table maps both to the claim's port, else the default port.
+- **The default port is an instance key.** `sc create --port N` sets
+  `user.sandcastle.v2.default-port`. Without it the default port is 3000; the
+  Kitchen creates Boxes with 3773. `machine` routing still proxies to 3000.
+- **What opens a port.** The forwarder's setup opens the default port once,
+  when it creates `ports.d`. `sc hostname add --port N` stores the port the
+  name routes to and does not open it (decision 5 says it opens `N`).
+- **NIC filtering is on the default profile's `eth0`.** It is applied to
+  running Machines by the profile re-render. It was not prototyped live before
+  step 1, as "What is not on `main`" asked; see the 2026-12-11 note.

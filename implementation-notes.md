@@ -10188,3 +10188,24 @@ every name under a claimed Project Domain is managed. That rule deletes the
 per-Machine records on a flip and `*.<domain>` on a rollback.
 `TestSidecarRouting_FlipAndRollbackDeleteOnlyTheirOwnRecords` pins it and fails
 when the rule is dropped.
+
+## 2026-12-11: docs for sidecar ingress (impl/docs)
+
+**The docs describe `impl/routing-fix`, not only this base.** At `b3c32af4`
+the zone pass writes `*.<domain>` before the sidecar push and `sidecar-only`
+retires Machine certificates in its first pass. `impl/routing-fix`
+(68e6d2d0, 29d34d3c, 74d35e1f) gates DNS on a verified push, retires
+certificates only behind a sidecar the name already resolves to, refuses
+`machine` to `sidecar-only`, and clears a sidecar whose tenant has no routed
+Project left. The usage page, the quickstart, e2e Phase 35 and the ADR notes
+state that behaviour, because the docs land after that branch. Considered:
+documenting the base and amending later. Rejected, because the e2e phase is
+the expected behaviour, and the base's order is the bug the fix removed.
+
+**`sc hostname add --port` does not open the port.** ADR-0037 decision 5 says
+it opens `N`; the code stores the route port only. The docs say what the code
+does and the ADR-0037 notes record the difference.
+
+**The new e2e phase is Phase 35**, placed before the Kitchen block because
+it is not a Kitchen phase; its script is `scripts/e2e-sidecar-ingress.sh`,
+written by another unit.
