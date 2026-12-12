@@ -321,6 +321,11 @@ nothing listens.`,
 			if err != nil {
 				return err
 			}
+			if !reset && have != 0 && have != want {
+				if _, err := runMachinePortScript(cmd.Context(), bound, target, portDefaultFileScript, []string{"-"}); err != nil {
+					return err
+				}
+			}
 			switch {
 			case reset && strings.TrimSpace(stored.String()) != "":
 				err = runMachineIncus(cmd.Context(), bound, target, []string{"config", "unset", machine.Name, meta.KeyV2DefaultPort}, io.Discard)

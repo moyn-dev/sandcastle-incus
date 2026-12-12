@@ -217,3 +217,29 @@ func TestPortDefaultScriptAgainstARealDirectory(t *testing.T) {
 		t.Fatalf("reset left %s: %v", file, err)
 	}
 }
+
+// Moving an existing default removes the file before the key changes, so a
+// failure in between never leaves the file naming the old port.
+func TestPortDefaultChangingThePortRemovesTheOldFileFirst(t *testing.T) {
+	config, _, calls, key, _ := portDefaultConfig(t, "3773", "3000\n3773\n")
+	if err := runPortCommand(config, outputText, "default", "default:web", "3000"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(callVerbs(*calls), []string{"config get", "exec web", "exec web", "config set", "exec web"}) || *key != "3000" {
+		t.Fatalf("calls = %v, key = %q", callVerbs(*calls), *key)
+	}
+	if got := (*calls)[2].args[5:]; !slices.Equal(got, []string{portDefaultFileScript, "sh", "-"}) {
+		t.Fatalf("before the key: %q, want the old file removed", got)
+	}
+}
+
+// A stored value that is not a port is still unset by a reset.
+func TestPortDefaultResetUnsetsAValueThatIsNotAPort(t *testing.T) {
+	config, _, calls, key, _ := portDefaultConfig(t, "junk", "3000\n")
+	if err := runPortCommand(config, outputText, "default", "default:web", "default"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(callVerbs(*calls), "config unset") || *key != "" {
+		t.Fatalf("calls = %v, key = %q", callVerbs(*calls), *key)
+	}
+}
