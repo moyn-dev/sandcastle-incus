@@ -408,8 +408,10 @@ case "$2 $3" in
   "--no-pager status") echo "the status of $4" ;;
 esac'
   # T3 answers, or fails for the number of asks that $HOME/t3-down holds.
+  # The guest API answers the Box's default port from $HOME/default-port, or fails without it.
   stub curl 'echo "curl $*" >> "$HOME/calls"
 case "$*" in
+  *user.sandcastle.v2.default-port*) cat "$HOME/default-port" 2>/dev/null || exit 22 ;;
   *127.0.0.1:3773) n=$(cat "$HOME/t3-down" 2>/dev/null || echo 0)
     [ "$n" -le 0 ] || { echo $((n - 1)) > "$HOME/t3-down"; exit 7; } ;;
 esac'
@@ -516,8 +518,17 @@ exact "in one more call" "2" grep -c "^sc-port open" "$lb/calls"
 check "and the Launch ends well" "rc=0" echo "$closed"
 printf '[Service]\nExecStart=caddy run\n' > "$lb/.config/systemd/user/kitchen-router.service"
 echo "http://:3000 {}" > "$lb/.kitchen-setup/router.caddyfile"
+# The old router served the Box's names on its default port 3000. It goes only once the default port is T3's.
+for default_port in none 3000; do
+  if [ "$default_port" = none ]; then rm -f "$lb/default-port"; else echo "$default_port" > "$lb/default-port"; fi
+  kept=$(launch https://proxy.test)
+  exact "a Launch on an old Box whose default port is $default_port keeps the router" "kept" sh -c "test -e '$lb/.config/systemd/user/kitchen-router.service' && test -e '$lb/.kitchen-setup/router.caddyfile' && echo kept"
+  exact "and does not stop it" "0" grep -c "disable --now kitchen-router.service" "$lb/calls"
+  check "and still ends well" "rc=0" echo "$kept"
+done
+echo 3773 > "$lb/default-port"
 old=$(launch https://proxy.test)
-check "a Launch on a Box with the old router stops and disables it" "systemctl --user -q disable --now kitchen-router.service" cat "$lb/calls"
+check "a Launch on a Box with the old router and default port 3773 stops and disables it" "systemctl --user -q disable --now kitchen-router.service" cat "$lb/calls"
 exact "and removes its unit and its Caddyfile" "gone" sh -c "test -e '$lb/.config/systemd/user/kitchen-router.service' || test -e '$lb/.kitchen-setup/router.caddyfile' || echo gone"
 check "and still opens the ports" "rc=0" echo "$old"
 # A Box whose first Launch could not open the range.

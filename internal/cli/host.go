@@ -91,7 +91,9 @@ func parsePortNumber(raw string) (int, error) {
 	return port, nil
 }
 
-var portNamePattern = regexp.MustCompile(`^([0-9]+)-(.+)$`)
+// portNameLabel is sidecarroute's rule for the first label of a port name;
+// matchHostName adds the same checks (decide.go, Routes.match).
+var portNameLabel = regexp.MustCompile(`^([0-9]{1,5})-(.+)$`)
 
 // hostMatch is the Machine a name resolved to.
 type hostMatch struct {
@@ -113,8 +115,12 @@ func matchHostName(summary tenant.Summary, machines []meta.Machine, name string)
 			}
 		}
 	}
-	parts := portNamePattern.FindStringSubmatch(name)
-	if parts == nil {
+	label, parent, ok := strings.Cut(name, ".")
+	if !ok {
+		return hostMatch{}, false
+	}
+	parts := portNameLabel.FindStringSubmatch(label)
+	if parts == nil || len(label) > 63 || strings.HasPrefix(parts[1], "0") {
 		return hostMatch{}, false
 	}
 	port, err := parsePortNumber(parts[1])
@@ -122,7 +128,7 @@ func matchHostName(summary tenant.Summary, machines []meta.Machine, name string)
 		return hostMatch{}, false
 	}
 	for _, machine := range machines {
-		if derived := zoneModePublicHostname(summary, machineProject(machine), machine.Name); derived != "" && derived == parts[2] {
+		if derived := zoneModePublicHostname(summary, machineProject(machine), machine.Name); derived != "" && derived == parts[2]+"."+parent {
 			return hostMatch{machine: machine, name: name, port: port}, true
 		}
 	}

@@ -94,43 +94,91 @@ func startLoopbackService(t *testing.T, network, addr, family string) *loopbackS
 	return s
 }
 
-// The forwarder's Caddyfile, run by a real Caddy against a temporary open
-// list. This is the ADR-0037 prototype: it shows the per-request ports.d
-// check needs no reload, and that loopback services bound to either family
-// are reached.
-func TestForwarderCaddyfileServesOpenPortsOnly(t *testing.T) {
+// startForwarder runs the forwarder's Caddyfile in a real Caddy against
+// portsDir, with SANDCASTLE_MACHINE=machine and SANDCASTLE_SIDECAR=sidecar,
+// and returns its port and log.
+func startForwarder(t *testing.T, portsDir, machine, sidecar string) (int, *strings.Builder) {
+	t.Helper()
 	caddy := testCaddy(t)
-	const machine = "testbox"
 	dir := t.TempDir()
-	portsDir := filepath.Join(dir, "ports.d")
-	if err := os.Mkdir(portsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	listen := freePort(t)
 	config := filepath.Join(dir, "Caddyfile")
 	if err := os.WriteFile(config, []byte(forwarderCaddyfile(listen, portsDir)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(caddy, "run", "--config", config, "--adapter", "caddyfile")
-	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+dir, "XDG_CONFIG_HOME="+dir, "SANDCASTLE_MACHINE="+machine)
+	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+dir, "XDG_CONFIG_HOME="+dir, "SANDCASTLE_MACHINE="+machine, "SANDCASTLE_SIDECAR="+sidecar)
 	logs := &strings.Builder{}
 	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	base := "http://127.0.0.1:" + strconv.Itoa(listen)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if c, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(listen)); err == nil {
 			c.Close()
-			break
+			return listen, logs
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("caddy did not listen:\n%s", logs)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func openPortsDir(t *testing.T) string {
+	t.Helper()
+	portsDir := filepath.Join(t.TempDir(), "ports.d")
+	if err := os.Mkdir(portsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return portsDir
+}
+
+// ADR-0037 decision 6: the forwarder answers the tenant sidecar only. A
+// request from any other address, here 127.0.0.1 while the sidecar is
+// 10.131.0.3, gets 403 before its headers are looked at, even for an open
+// port and the right Machine.
+func TestForwarderRefusesAnyPeerButTheSidecar(t *testing.T) {
+	const machine = "testbox"
+	portsDir := openPortsDir(t)
+	v4 := startLoopbackService(t, "tcp4", "127.0.0.1:0", "v4")
+	if err := os.WriteFile(filepath.Join(portsDir, strconv.Itoa(v4.port)), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listen, logs := startForwarder(t, portsDir, machine, "10.131.0.3")
+	req, err := http.NewRequest("GET", "http://127.0.0.1:"+strconv.Itoa(listen)+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(sidecarroute.HeaderMachine, machine)
+	req.Header.Set(sidecarroute.HeaderPort, strconv.Itoa(v4.port))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("a request from 127.0.0.1 got %d, want 403\n%s", resp.StatusCode, logs)
+	}
+	select {
+	case <-v4.received:
+		t.Fatal("a request from a peer that is not the sidecar reached the service")
+	default:
+	}
+}
+
+// The forwarder's Caddyfile, run by a real Caddy against a temporary open
+// list. This is the ADR-0037 prototype: it shows the per-request ports.d
+// check needs no reload, and that loopback services bound to either family
+// are reached. The test client plays the sidecar, so SANDCASTLE_SIDECAR is
+// 127.0.0.1.
+func TestForwarderCaddyfileServesOpenPortsOnly(t *testing.T) {
+	const machine = "testbox"
+	portsDir := openPortsDir(t)
+	listen, logs := startForwarder(t, portsDir, machine, "127.0.0.1")
+	base := "http://127.0.0.1:" + strconv.Itoa(listen)
 
 	v4 := startLoopbackService(t, "tcp4", "127.0.0.1:0", "v4")
 	v6 := startLoopbackService(t, "tcp6", "[::1]:0", "v6")
@@ -226,8 +274,14 @@ func TestForwarderCaddyfileServesOpenPortsOnly(t *testing.T) {
 		t.Errorf("X-Forwarded-Proto/Host = %q/%q", got.Header.Get("X-Forwarded-Proto"), got.Header.Get("X-Forwarded-Host"))
 	}
 
-	// A large body survives the retry from the IPv4 to the IPv6 upstream.
-	// Round robin alternates, so one of two requests takes the retry.
+	// An open port with nothing on either family is a 502, not a loop.
+	dead := freePort(t)
+	open(dead)
+	if code, _, _ := status(machine, strconv.Itoa(dead)); code != http.StatusBadGateway {
+		t.Fatalf("open port with no service: %d, want 502", code)
+	}
+
+	// A large body survives the second try, from IPv4 to IPv6.
 	const size = 8 << 20
 	for i := 0; i < 2; i++ {
 		resp := send("POST", "/", machine, p6, strings.NewReader(strings.Repeat("x", size)), nil)
@@ -282,5 +336,64 @@ func TestForwarderCaddyfileServesOpenPortsOnly(t *testing.T) {
 		}
 		conn.Close()
 		cancel()
+	}
+}
+
+// A service bound to one loopback family is reached on every request, also
+// when requests run in parallel. Round robin shares its counter between
+// requests, so a request's retry could land on the family it just failed.
+func TestForwarderReachesEitherFamilyUnderParallelRequests(t *testing.T) {
+	const machine = "testbox"
+	portsDir := openPortsDir(t)
+	listen, logs := startForwarder(t, portsDir, machine, "127.0.0.1")
+	v4 := startLoopbackService(t, "tcp4", "127.0.0.1:0", "v4")
+	v6 := startLoopbackService(t, "tcp6", "[::1]:0", "v6")
+	for _, s := range []*loopbackService{v4, v6} {
+		if err := os.WriteFile(filepath.Join(portsDir, strconv.Itoa(s.port)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		go func(s *loopbackService) {
+			for range s.received {
+			}
+		}(s)
+	}
+	const perService = 20
+	type result struct {
+		family string
+		code   int
+		body   string
+		err    error
+	}
+	results := make(chan result, 2*perService)
+	start := make(chan struct{})
+	for i := 0; i < perService; i++ {
+		for _, s := range []*loopbackService{v4, v6} {
+			go func(s *loopbackService) {
+				<-start
+				req, _ := http.NewRequest("GET", "http://127.0.0.1:"+strconv.Itoa(listen)+"/", nil)
+				req.Header.Set(sidecarroute.HeaderMachine, machine)
+				req.Header.Set(sidecarroute.HeaderPort, strconv.Itoa(s.port))
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					results <- result{family: s.family, err: err}
+					return
+				}
+				b, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				results <- result{family: s.family, code: resp.StatusCode, body: string(b)}
+			}(s)
+		}
+	}
+	close(start)
+	failed := 0
+	for i := 0; i < 2*perService; i++ {
+		r := <-results
+		if r.err != nil || r.code != http.StatusOK || !strings.HasPrefix(r.body, r.family+" ") {
+			failed++
+			t.Errorf("%s: %v %d %q", r.family, r.err, r.code, r.body)
+		}
+	}
+	if failed > 0 {
+		t.Logf("%d of %d parallel requests failed\n%s", failed, 2*perService, logs)
 	}
 }

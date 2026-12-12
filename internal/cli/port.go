@@ -26,19 +26,27 @@ const portListScript = `dir=` + sidecarroute.PortsDir + `
 ls -1 "$dir"`
 
 // portOpenScript creates one file per port argument, owned like the directory
-// so the Machine's login user can close it with sc-port. A missing ports.d is
+// so the Machine's login user can close it with sc-port. It runs as root in a
+// directory that user owns, so it follows no link there: it refuses a
+// symbolic link at ports.d/<port>, and makes each file under a fresh name
+// that it renames into place, so a link made meanwhile is replaced, not
+// followed. A missing ports.d is
 // made by forwarder-setup when the platform payload has it, else the way
 // forwarder-setup makes it: 0755 and owned by the login user. It links the
 // payload's sc-port onto the non-login PATH as forwarder-setup does, for a
-// Machine whose ports.d predates that link.
+// Machine whose ports.d predates that link. It runs forwarder-setup also when
+// the forwarder's unit is missing, and fails when it is still missing after:
+// forwarder-setup installs nothing without the caddy user, and an open list
+// with no forwarder reaches nothing.
 const portOpenScript = `dir=` + sidecarroute.PortsDir + `
 setup=` + tenant.SCPlatformPath + "/" + tenant.SCPayloadForwarderSetupPath + `
 scport=` + tenant.SCPlatformPath + "/" + tenant.SCPayloadSCPortPath + `
+unit=/etc/systemd/system/` + tenant.ForwarderUnitName + `
 ` + tenant.LoginOwnerShellFunc + `
 if [ -r "$scport" ] && [ ! -L /usr/local/bin/sc-port ]; then
   mkdir -p /usr/local/bin && ln -sfn "$scport" /usr/local/bin/sc-port || echo "could not link /usr/local/bin/sc-port" >&2
 fi
-if [ ! -d "$dir" ] && [ -r "$setup" ]; then
+if { [ ! -d "$dir" ] || [ ! -e "$unit" ]; } && [ -r "$setup" ]; then
   sh "$setup" >&2 || echo "forwarder-setup failed; creating $dir directly" >&2
 fi
 if [ ! -d "$dir" ]; then
@@ -47,11 +55,21 @@ if [ ! -d "$dir" ]; then
   if [ -n "$owner" ]; then chown "$owner" "$dir"; fi
 fi
 for port in "$@"; do
+  if [ -L "$dir/$port" ]; then
+    echo "$dir/$port is a symbolic link, not an open port; remove it and open the port again" >&2
+    exit 1
+  fi
   [ -e "$dir/$port" ] && continue
-  : > "$dir/$port"
-  chown --reference="$dir" "$dir/$port"
+  new="$(mktemp "$dir/.open.XXXXXX")"
+  chmod 0644 "$new"
+  chown -h --reference="$dir" "$new"
+  mv -fT "$new" "$dir/$port"
 done
-ls -1 "$dir"`
+ls -1 "$dir"
+if [ ! -e "$unit" ]; then
+  echo "the forwarder is not installed on this Machine, so no request reaches an open port; install Caddy with sudo ` + tenant.CaddySetupCommand + " " + tenant.CaddySetupRefreshFlag + ` and open the port again" >&2
+  exit 1
+fi`
 
 const portCloseScript = `dir=` + sidecarroute.PortsDir + `
 [ -d "$dir" ] || exit 0

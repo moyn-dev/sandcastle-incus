@@ -10627,3 +10627,64 @@ Left for the owner of `internal/cli`: `sc project routing` prints every hold
 under "N names have not returned to their machine", which is the wrong
 heading for a name that has not moved to the sidecar. The line under it is
 right ("the record stays at the Machine: ...").
+## 2026-12-12: the forwarder answers the sidecar only (ADR-0037 decision 6, impl/final-forwarder)
+
+The forwarder trusted every private range and served any bridge peer. Its
+Caddyfile now answers 403 to every remote address but `SANDCASTLE_SIDECAR`
+and trusts `X-Forwarded-*` from that address alone. forwarder-setup writes
+`SANDCASTLE_SIDECAR` into the forwarder's `machine.env` from the host of
+`SIGNER` in `/etc/sandcastle/machine.env`. The tenant profile writes
+`SIGNER=http://<DNSAddress>:<port>`, and `DNSAddress` is the sidecar's eth0
+address, so this is the platform's own value, not a guess at `.3`. Considered:
+the DHCP DNS option, which is the same address today but belongs to the
+deprecated sidecar CoreDNS, and computing `.3` from the Machine's own prefix,
+which repeats `cidr.DNSHostOctet` on the Machine. Without an IPv4 in `SIGNER`
+forwarder-setup installs nothing and exits 0, as without the caddy user,
+and an empty variable fails Caddy's config, so a forwarder that does not know
+the sidecar serves nobody. A Machine whose `SIGNER` someday stops naming the
+sidecar loses its forwarder on the next refresh: whoever removes `SIGNER`
+must give forwarder-setup the address another way.
+
+## 2026-12-12: the forwarder tries IPv4, then IPv6 on a refused connection (impl/final-forwarder)
+
+`round_robin` with `lb_retries 1` over `127.0.0.1` and `[::1]` returned 502
+for a service bound to one family when requests ran in parallel. The
+counter is shared, so another request's pick between a request's two picks
+sends its retry to the family that just refused. The real-Caddy test with
+20 parallel requests to a v4-only and 20 to a v6-only service failed 8 to
+13 of 40 on three runs. The brief suggested `lb_policy first` with
+`lb_retries 1`. Caddy 2.11.9's `first` picks the first available upstream,
+and without passive health checks an upstream never stops being available,
+so the retry picks IPv4 again and a v6-only service never answers.
+Passive health checks are out for the reason the 2026-12-11 entry gives.
+The Caddyfile now sends to `127.0.0.1` alone and falls back to `[::1]` in
+`handle_errors 502`, only when `{http.error.message}` contains
+`connection refused`. Caddy wraps the request body so a failed dial leaves
+it unread, and the 8 MiB POST, the websocket upgrade and the stream to the
+v6-only service pass through the fallback. A request IPv4 accepted is not
+sent again. Considered: more retries with `round_robin`, which only makes
+the failure rarer.
+
+## 2026-12-12: one port-name rule for `sc host` and the proxy (impl/final-forwarder)
+
+`matchHostName` accepted `08123-web.D` and a first label over 63 characters,
+which the proxy refuses. It now applies decide.go's rule to the first label:
+1 to 5 digits, no leading zero, 1 to 65535, the label at most 63
+characters. The rule is mirrored, not shared, because `internal/sidecarroute`
+is another agent's this round. `TestPortNameRuleMatchesTheProxy` runs each
+row through both, so a drift fails. The brief asked to refuse Machine names
+matching `^[0-9]+-` at create time. `ValidateMachineName` already refused
+every name that starts with a digit (`^[a-z][a-z0-9-]{1,62}$`), so no
+Machine can have such a name. That case now gets an error that says why.
+
+## 2026-12-12: sc-port prints no routing caveat (impl/final-forwarder)
+
+`sc-port url` and `sc-port open` print `https://<port>-<machine>.<domain>`,
+which works only once the Project routes through the sidecar. The brief
+asked for a note when the platform knows the routing, and none when it does
+not. Nothing on the Machine says how its Project routes: the Auth App keeps
+the routing in its database, and the files it writes on a Machine
+(`project-domain`, `hostnames`, certificates) and the instance keys the guest
+API serves do not carry it. So sc-port prints no caveat. Giving it one needs
+the Auth App or `incusx` to write the routing to the Machine, which is
+outside this round's files.

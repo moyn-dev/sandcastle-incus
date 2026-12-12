@@ -24,7 +24,8 @@ const (
 	ForwarderSetupCommand = "/usr/local/sbin/sandcastle-forwarder-setup"
 	ForwarderConfigDir    = "/etc/sandcastle/forwarder"
 	// ForwarderMachineEnv holds SANDCASTLE_MACHINE, the name the forwarder
-	// expects in HeaderMachine.
+	// expects in HeaderMachine, and SANDCASTLE_SIDECAR, the tenant sidecar's
+	// bridge IPv4, the only peer it answers.
 	ForwarderMachineEnv = ForwarderConfigDir + "/machine.env"
 	// DefaultPortPath is an optional Machine-local default port, read by
 	// forwarder-setup when the instance key does not reach the Machine.
@@ -43,12 +44,22 @@ var SCForwarderSetupShim = scBootShim(SCPayloadForwarderSetupPath)
 // Caddy loads the file. {system.hostname} would be wrong: cloud-init sets
 // prefer_fqdn_over_hostname, so the hostname is the Machine's FQDN.
 //
-// Upstreams are two literal loopback addresses with round_robin and one
-// retry, not "localhost": that reaches a service bound only to ::1 or only to
-// 127.0.0.1 whatever /etc/hosts says. lb_policy first with fail_duration is
-// wrong here: Caddy keys the failure count on the unreplaced upstream, so one
-// dead port marks IPv4 down for every port (implementation-notes.md,
-// 2026-12-11).
+// It answers only SANDCASTLE_SIDECAR, the tenant sidecar's bridge address
+// (ADR-0037 decision 6), and trusts X-Forwarded-* from it alone. NIC
+// filtering (decision 7) keeps another Machine from sending from that
+// address. An empty SANDCASTLE_SIDECAR fails the config, so a forwarder that
+// does not know the sidecar serves nobody.
+//
+// A request goes to 127.0.0.1 first and, when that connection is refused, to
+// [::1] from handle_errors, not to "localhost": that reaches a service bound
+// only to ::1 or only to 127.0.0.1 whatever /etc/hosts says. Caddy's own load
+// balancing cannot do this per request. round_robin shares its counter
+// between requests, so under parallel requests a retry can land on the
+// family that just refused. lb_policy first never moves on without passive
+// health checks, and with fail_duration Caddy keys the failure count on the
+// unreplaced upstream, so one dead port marks IPv4 down for every port
+// (implementation-notes.md, 2026-12-11 and 2026-12-12). Only a refused
+// connection falls back, so a request IPv4 received is never sent twice.
 func forwarderCaddyfile(listen int, portsDir string) string {
 	r := strings.NewReplacer(
 		"{LISTEN}", strconv.Itoa(listen),
@@ -63,12 +74,15 @@ func forwarderCaddyfile(listen int, portsDir string) string {
 	auto_https off
 	persist_config off
 	servers {
-		trusted_proxies static private_ranges
+		trusted_proxies static {$SANDCASTLE_SIDECAR}
 	}
 }
 
 :{LISTEN} {
 	route {
+		@not_sidecar not remote_ip {$SANDCASTLE_SIDECAR}
+		respond @not_sidecar "Only the tenant sidecar may use this port." 403
+
 		@other_machine not header {HEADER_MACHINE} {$SANDCASTLE_MACHINE}
 		respond @other_machine "This request is for another Machine." 421
 
@@ -86,10 +100,15 @@ func forwarderCaddyfile(listen int, portsDir string) string {
 
 			BODY 404
 
-		reverse_proxy {
-			to 127.0.0.1:{http.request.header.{HEADER_PORT}} [::1]:{http.request.header.{HEADER_PORT}}
-			lb_policy round_robin
-			lb_retries 1
+		reverse_proxy 127.0.0.1:{http.request.header.{HEADER_PORT}} {
+			header_up -{HEADER_PORT}
+			header_up -{HEADER_MACHINE}
+		}
+	}
+
+	handle_errors 502 {
+		@refused expression {http.error.message}.contains("connection refused")
+		reverse_proxy @refused [::1]:{http.request.header.{HEADER_PORT}} {
 			header_up -{HEADER_PORT}
 			header_up -{HEADER_MACHINE}
 		}
@@ -160,7 +179,12 @@ const LoginOwnerShellFunc = `login_owner() {
 //
 // ports.d belongs to the login user (the owner of HOME in machine.env, else
 // the UID-2000 user) so sc-port needs no sudo, and is 0755 so the forwarder
-// can read it. sc-port is linked into /usr/local/bin, so a non-login shell
+// can read it.
+//
+// The sidecar's address is the host of SIGNER in /etc/sandcastle/machine.env,
+// http://<sidecar bridge IPv4>:<port>, which the tenant profile writes at
+// first boot. Without an IPv4 there it installs nothing and exits 0, as
+// without the caddy user. sc-port is linked into /usr/local/bin, so a non-login shell
 // finds it; the link is made also without the caddy user.
 //
 // It runs at first boot through the ForwarderSetupCommand shim and from
@@ -204,6 +228,17 @@ if ! getent passwd caddy >/dev/null 2>&1; then
   exit 0
 fi
 
+# The forwarder answers only the tenant sidecar (ADR-0037 decision 6). The
+# profile's SIGNER, http://<sidecar bridge IPv4>:<port>, names its address.
+SIDECAR="$(sed -n 's/^SIGNER=//p' /etc/sandcastle/machine.env 2>/dev/null | tail -n 1)"
+SIDECAR="${SIDECAR#*://}"
+SIDECAR="${SIDECAR%%/*}"
+SIDECAR="${SIDECAR%:*}"
+if ! printf '%s\n' "$SIDECAR" | grep -Eqx '([0-9]{1,3}[.]){3}[0-9]{1,3}'; then
+  echo "forwarder-setup: SIGNER in /etc/sandcastle/machine.env names no tenant sidecar IPv4, so the forwarder would not know whom to answer. The forwarder is not installed." >&2
+  exit 0
+fi
+
 ` + LoginOwnerShellFunc + `
 
 CHANGED=0
@@ -236,6 +271,7 @@ put "$PLATFORM/` + SCPayloadForwarderCaddyfilePath + `" "$CONF/Caddyfile"
 MACHINE="$(uname -n | cut -d. -f1)"
 put - "$CONF/machine.env" <<EOF
 SANDCASTLE_MACHINE=$MACHINE
+SANDCASTLE_SIDECAR=$SIDECAR
 EOF
 FIRST=0
 if [ ! -e "$UNIT" ]; then FIRST=1; fi
@@ -251,7 +287,9 @@ fi
 
 // scPortScript is sc-port, the in-Machine command for the open list
 // (ADR-0037 decisions 5 and 10). It runs as the login user, who owns
-// ports.d; opening is creating an empty file, so it is atomic.
+// ports.d; opening is creating an empty file, so it is atomic. Run with sudo,
+// it refuses a symbolic link at ports.d/<port> rather than truncate its
+// target.
 var scPortScript = `#!/bin/sh
 # sc-port (ADR-0037): open, close and list this Machine's open ports, and print their URLs.
 set -eu
@@ -322,6 +360,10 @@ case "$cmd" in
     writable
     names
     for p in "$@"; do
+      if [ -L "$PORTS/$p" ]; then
+        echo "sc-port: $PORTS/$p is a symbolic link, not an open port; remove it and open the port again" >&2
+        exit 1
+      fi
       : > "$PORTS/$p"
       set_url "$p"
       if [ -n "$URL" ]; then echo "open $p  $URL"; else echo "open $p"; fi

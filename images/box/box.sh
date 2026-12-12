@@ -529,11 +529,16 @@ echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
 # The tenant sidecar ends HTTPS for the Box's names (ADR-0037): <box>.<domain> goes to the Box's default port, T3's,
 # which the Kitchen's sc create sets, and <port>-<box>.<domain> to a port on the Box's open list. The Box opens T3's
 # port at every Launch, and 8000 to 8999 once: a port the user closed stays closed, and ports-opened marks the range
-# as opened. A Box set up before had a router on port 3000 for its names; it goes.
+# as opened. A Box set up before had a router on its default port 3000 for its names. It goes once the default port,
+# which the guest API reads, is T3's, and stays while that port is another or cannot be read.
 step "ports: T3's port $port and 8000 to 8999 open behind the Box's HTTPS names"
 wrote=''
 router=kitchen-router.service
-if [ -e "$HOME/.config/systemd/user/$router" ]; then
+default_port=$(curl -fsS -m 5 --unix-socket /dev/incus/sock http://guest/1.0/config/user.sandcastle.v2.default-port 2>/dev/null ||
+  cat /etc/sandcastle/default-port 2>/dev/null || true)
+if [ -e "$HOME/.config/systemd/user/$router" ] && [ "$default_port" != "$port" ]; then
+  echo "   the Box's names go to its default port ${default_port:-unknown}, not T3's $port: the router stays"
+elif [ -e "$HOME/.config/systemd/user/$router" ]; then
   systemctl --user -q disable --now "$router" || true
   rm -f "$HOME/.config/systemd/user/$router" "$home/router.caddyfile"
   systemctl --user daemon-reload

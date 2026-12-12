@@ -79,8 +79,11 @@ eq() { [ "$1" = "$2" ]; }
 
 machine_ip() { srv "incus list --project $MPROJ -f csv -c 4 '^$MACHINE\$' | tr ' ' '\n' | grep -m1 -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\$'"; }
 sidecar_ip() { srv "incus list --project $INFRA -f csv -c 4 '^sidecar\$' | tr ' ' '\n' | grep -m1 -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.3\$'"; }
-# fwd <ip> <machine header> <port header>: one request to the forwarder from the server VM, as "<code> <marker>".
-fwd() { srv "curl -s -m 10 -D /tmp/e2e-h -o /tmp/e2e-b -w '%{http_code}' -H 'X-Sandcastle-Machine: $2' -H 'X-Sandcastle-Port: $3' http://$1:61080/; echo \" \$(head -c 200 /tmp/e2e-b | tr '\\n' ' ') \$(grep -i '^x-sandcastle:' /tmp/e2e-h | tr -d '\\r')\""; }
+# fwd <ip> <machine header> <port header>: one request to the forwarder from the tenant sidecar, the only peer it
+# answers (ADR-0037 decision 6), as "<code> <marker>". fwd_from_srv sends it from the server VM.
+fwd_via() { local via=$1; shift; "$via" "curl -s -m 10 -D /tmp/e2e-h -o /tmp/e2e-b -w '%{http_code}' -H 'X-Sandcastle-Machine: $2' -H 'X-Sandcastle-Port: $3' http://$1:61080/; echo \" \$(head -c 200 /tmp/e2e-b | tr '\\n' ' ') \$(grep -i '^x-sandcastle:' /tmp/e2e-h | tr -d '\\r')\""; }
+fwd() { fwd_via side "$@"; }
+fwd_from_srv() { fwd_via srv "$@"; }
 
 phase0() {
   echo "== phase 0: the binary under test on both VMs"
@@ -229,7 +232,9 @@ phase4() {
     n=0; until ss -ltnH 'sport = :8123' | grep -q 127.0.0.1; do n=\$((n+1)); [ \$n -lt 20 ] || exit 1; sleep 0.5; done; ss -ltnH 'sport = :8123'"
   want 4a "a test server listens on 127.0.0.1:8123 only" "$out" has "$out" "127.0.0.1:8123"
   run fwd "$MIP" "$MACHINE" 8123
-  want 4b "header-addressed request to $MIP:61080 reaches 127.0.0.1:8123" "$out" has "$out" "200 e2e-marker-8123"
+  want 4b "header-addressed request from the sidecar to $MIP:61080 reaches 127.0.0.1:8123" "$out" has "$out" "200 e2e-marker-8123"
+  run fwd_from_srv "$MIP" "$MACHINE" 8123
+  want 4b2 "the same request from the server VM, not the sidecar, gets 403" "$out" has "$out" "403 "
   run fwd "$MIP" "$MACHINE" 8125
   want 4c "a closed port gives 404 with X-Sandcastle: port-closed" "$out" has "$out" "port-closed"
   want 4c2 "the closed-port 404 names sc-port open" "$out" has "$out" "sc-port open 8125"
