@@ -104,7 +104,9 @@ func (h handler) grantTenantMembership(r *http.Request, summary tenant.Summary, 
 }
 
 // revokeTenantMembership reverses grantTenantMembership: certificate scope,
-// membership metadata, and the member's key on running machines.
+// then membership metadata, which tombstones the member's keys and publishes
+// the key file without them. The keys are then removed from the tenant's
+// running Machines in the background.
 func (h handler) revokeTenantMembership(r *http.Request, summary tenant.Summary, userKey string) error {
 	ctx := r.Context()
 	userKey = NormalizeGitHubUsername(userKey)
@@ -115,12 +117,94 @@ func (h handler) revokeTenantMembership(r *http.Request, summary tenant.Summary,
 	if err := usertrust.RevokeMember(ctx, h.tenantAccess, h.admin, plan, userKey); err != nil {
 		return err
 	}
-	if h.tenantMembers != nil {
-		if _, err := h.tenantMembers.RemoveTenantMemberV2(ctx, h.admin.IncusProjectPrefix, summary.Tenant, userKey); err != nil {
-			return err
+	if h.tenantMembers == nil {
+		return nil
+	}
+	if _, err := h.tenantMembers.RemoveTenantMemberV2(ctx, h.admin.IncusProjectPrefix, summary.Tenant, userKey, h.userLoginKeys(ctx, userKey)...); err != nil {
+		return err
+	}
+	h.stripRevokedKeys(ctx, summary.Tenant)
+	return nil
+}
+
+// userLoginKeys is the user's key in the users table, the one the
+// per-Machine key write puts on Machines. A removal tombstones it beside the
+// keys of the user's Personal Tenant.
+func (h handler) userLoginKeys(ctx context.Context, userKey string) []string {
+	if h.db == nil {
+		return nil
+	}
+	key, err := GetUserSSHKey(ctx, h.db, userKey)
+	if err != nil || strings.TrimSpace(key.PublicKey) == "" {
+		return nil
+	}
+	return []string{key.PublicKey}
+}
+
+// memberKeyGranted reports whether the per-Machine key write may put the
+// user's key on the Machines of a Shared Tenant now. That write is older than
+// the Tenant Authorized Keys and asks nobody whether a key is granted, so
+// without this it writes the key of a user who was taken off the Login
+// Allowlist, or revoked from the tenant, back into ~/.ssh behind the strip.
+// The user must be on the Login Allowlist (a user without a Personal Tenant
+// has no suspension to read), not suspended, and a member of the tenant in a
+// fresh read. An answer that cannot be read counts as not granted and comes
+// back as the error: a key written by mistake is access, one left out is a
+// warning.
+func (h handler) memberKeyGranted(ctx context.Context, tenantName string, userKey string) (bool, error) {
+	unread := func(what string, err error) (bool, error) {
+		return false, fmt.Errorf("the key of %s was not written to Shared Tenant %s, because %s could not be read: %w", userKey, tenantName, what, err)
+	}
+	if h.db != nil {
+		user, err := FindUser(ctx, h.db, userKey)
+		if err != nil {
+			return unread("their Login Allowlist entry", err)
+		}
+		if !user.Allowlisted {
+			return false, nil
 		}
 	}
-	return h.revokeMachineSSHAccess(r, summary.Tenant, userKey)
+	if h.tenantMembers != nil {
+		suspended, err := h.tenantMembers.UserSuspendedV2(ctx, h.admin.IncusProjectPrefix, userKey)
+		if err != nil {
+			return unread("their suspension", err)
+		}
+		if suspended {
+			return false, nil
+		}
+	}
+	if h.tenants == nil {
+		return true, nil
+	}
+	summaries, err := tenant.ListForPrefix(ctx, h.tenants, h.admin.IncusProjectPrefix)
+	if err != nil {
+		return unread("its members", err)
+	}
+	for _, summary := range summaries {
+		if summary.Tenant == tenantName {
+			return summary.IsMember(userKey), nil
+		}
+	}
+	return false, nil
+}
+
+// stripKeysWithdrawnMeanwhile runs after a per-Machine key write. A removal
+// or revoke that landed while the write ran has stripped Machines the write
+// reached afterwards, and nothing strips them again. It asks once more for
+// each tenant written to and starts a strip of those that no longer grant
+// the key.
+func (h handler) stripKeysWithdrawnMeanwhile(ctx context.Context, userKey string, written []string) {
+	var withdrawn []string
+	for _, tenantName := range written {
+		if granted, _ := h.memberKeyGranted(ctx, tenantName, userKey); !granted {
+			withdrawn = append(withdrawn, tenantName)
+		}
+	}
+	if len(withdrawn) == 0 {
+		return
+	}
+	svclog.Logf(ctx, "the keys of %s were withdrawn while their key was written to %s; the revoked keys are removed there again", userKey, strings.Join(withdrawn, ", "))
+	h.stripRevokedKeys(ctx, withdrawn...)
 }
 
 // reconcileMemberKeyOnMachines enrols the member's recorded login key on the
@@ -134,7 +218,15 @@ func (h handler) reconcileMemberKeyOnMachines(ctx context.Context, summary tenan
 	if err != nil || strings.TrimSpace(key.PublicKey) == "" {
 		return nil
 	}
-	if err := h.machineSSHKeys.ReconcileUserSSHKey(ctx, summary, userKey, key.PublicKey); err != nil {
+	if granted, err := h.memberKeyGranted(ctx, summary.Tenant, userKey); !granted {
+		if err == nil {
+			svclog.Logf(ctx, "the key of %s is written to no Machine of %s: the user is off the Login Allowlist, suspended or not a member", userKey, summary.Tenant)
+		}
+		return err
+	}
+	err = h.machineSSHKeys.ReconcileUserSSHKey(ctx, summary, userKey, key.PublicKey)
+	h.stripKeysWithdrawnMeanwhile(ctx, userKey, []string{summary.Tenant})
+	if err != nil {
 		return fmt.Errorf("reconcile User SSH Public Key of %s on tenant %s: %w", userKey, summary.Tenant, err)
 	}
 	return nil
@@ -145,6 +237,9 @@ func (h handler) reconcileMemberKeyOnMachines(ctx context.Context, summary tenan
 // (the member's Personal Tenant now carries the rotated key) and enrols the
 // key on its running machines. Best effort per tenant; the first failure is
 // returned after the others were attempted.
+//
+// The walk took more than 100 s on a real install, so whether the key is
+// still granted is asked before every tenant and once more at the end.
 func (h handler) reconcileMemberSSHKeys(ctx context.Context, userKey string, publicKey string) error {
 	if h.tenants == nil || strings.TrimSpace(publicKey) == "" {
 		return nil
@@ -155,10 +250,18 @@ func (h handler) reconcileMemberSSHKeys(ctx context.Context, userKey string, pub
 	}
 	userKey = NormalizeGitHubUsername(userKey)
 	var firstErr error
+	var written []string
 	for _, summary := range summaries {
 		if summary.Tenant == userKey || !summary.IsMember(userKey) {
 			continue
 		}
+		if granted, err := h.memberKeyGranted(ctx, summary.Tenant, userKey); !granted {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		written = append(written, summary.Tenant)
 		if h.tenantMembers != nil {
 			if err := h.tenantMembers.RenderTenantProfilesV2(ctx, h.admin.IncusProjectPrefix, summary.Tenant); err != nil && firstErr == nil {
 				firstErr = fmt.Errorf("re-render profiles of shared tenant %s: %w", summary.Tenant, err)
@@ -170,6 +273,7 @@ func (h handler) reconcileMemberSSHKeys(ctx context.Context, userKey string, pub
 			}
 		}
 	}
+	h.stripKeysWithdrawnMeanwhile(ctx, userKey, written)
 	return firstErr
 }
 

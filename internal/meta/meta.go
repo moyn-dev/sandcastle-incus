@@ -163,6 +163,19 @@ const (
 	// cannot edit a project, so no Tenant Member can.
 	KeyV2Kitchen = Prefix + "v2.kitchen"
 
+	// KeyV2RemovedKeys holds the tombstones of the keys that were removed
+	// from a tenant, as JSON (tenant.RemovedKeys), on the kind=infra project.
+	// Every removal writes it: a member revoke, an allowlist removal, a
+	// Kitchen destroy and `sc-adm tenant remove-ssh-key`. A strip removes a
+	// key from a Machine only when it is listed here and no fact grants it.
+	KeyV2RemovedKeys = Prefix + "v2.removed-keys"
+	// KeyV2Suspended, on the kind=infra project of a Personal Tenant, holds
+	// the time its user was taken off the Login Allowlist. While it is set,
+	// the user's keys grant nothing in the Shared Tenants that list the user
+	// as a member. Allowlisting the user again and the user's next login
+	// provisioning delete it.
+	KeyV2Suspended = Prefix + "v2.suspended"
+
 	KeyAppPort   = Prefix + "app_port"
 	KeyLinuxUser = Prefix + "linux_user"
 	KeyCreatedBy = Prefix + "created_by"

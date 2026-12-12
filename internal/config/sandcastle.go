@@ -55,6 +55,10 @@ type SandcastleConfig struct {
 	// not installed / outdated" hint (`sc config set skill-reminder off`).
 	// "" or "on" keeps the hint; "off" silences it.
 	SkillReminder string `yaml:"skill_reminder,omitempty"`
+	// SSHConfig is the opt-out for the SSH Config File (`sc config set
+	// ssh-config off`). "" or "on" lets `sc connect` store each Machine's ssh
+	// entry; "off" stops it.
+	SSHConfig string `yaml:"ssh_config,omitempty"`
 	// IncusNativeMirror turns the Native Incus Mirror off when false. Unset
 	// means on. SANDCASTLE_INCUS_NATIVE_MIRROR overrides it.
 	IncusNativeMirror *bool `yaml:"incus_native_mirror,omitempty"`
@@ -64,6 +68,12 @@ type SandcastleConfig struct {
 // shown: everything but an explicit "off" (case-insensitive) counts as on.
 func (c SandcastleConfig) SkillReminderEnabled() bool {
 	return !strings.EqualFold(strings.TrimSpace(c.SkillReminder), "off")
+}
+
+// SSHConfigEnabled reports whether `sc connect` maintains the SSH Config
+// File: everything but an explicit "off" (case-insensitive) counts as on.
+func (c SandcastleConfig) SSHConfigEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(c.SSHConfig), "off")
 }
 
 // TenantForRemote returns the tenant recorded for an enrolled remote, or ""

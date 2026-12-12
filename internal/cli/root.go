@@ -183,9 +183,10 @@ type authTenantClient interface {
 // tenantMembershipManager is the admin-plane seam for Shared Tenants.
 type tenantMembershipManager interface {
 	AddTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string) ([]string, error)
-	RemoveTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string) ([]string, error)
+	RemoveTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string, loginKeys ...string) ([]string, error)
 	AddTenantSSHKeyV2(ctx context.Context, installPrefix string, tenantName string, sshKey string) ([]string, error)
 	RemoveTenantSSHKeyV2(ctx context.Context, installPrefix string, tenantName string, sshKey string) ([]string, error)
+	revokedKeyStripper
 }
 
 // authResourceClient is the t2 cache-backed GET /api/resources caller `sc ls`
@@ -506,6 +507,7 @@ func NewRootCommand(config commandConfig) *cobra.Command {
 	root.AddCommand(newTunnelCommand(config, opts))
 	root.AddCommand(newTailnetCommand(config, opts))
 	root.AddCommand(newSSHKeyCommand(config, opts))
+	root.AddCommand(newSSHConfigCommand(config, opts))
 	rejectUnknownSubcommands(root)
 
 	return root

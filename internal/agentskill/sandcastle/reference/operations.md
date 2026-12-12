@@ -403,6 +403,30 @@ tenant's own CIDR (recycled DHCP leases). Other hosts, `@cert-authority`,
 `@revoked`, and comments are untouched. The first destructive write of the day
 leaves a `~/.ssh/known_hosts.sc-backup-<date>`.
 
+## Plain ssh, scp and rsync (SSH Config File)
+
+On by default. Every `sc c` to a Machine with sshd stores a Host entry in
+`~/.config/sandcastle/ssh_config`, and its one stderr line names the alias
+(`Connecting to …: ssh <alias>`). Without a stored entry the line shows
+`ssh <user>@<ip>`. The
+first one adds `Include ~/.config/sandcastle/ssh_config` at the top of
+`~/.ssh/config`, once. `sc config set ssh-config off` opts out and writes
+nothing; `sc config unset ssh-config` returns to on.
+
+```bash
+sc c web -- true              # stderr: Connecting to …/boxes/web: ssh web.boxes
+ssh web.boxes true            # plain ssh: CLI key, login user, host-key pin
+scp web.boxes:/etc/hostname .
+sc ssh-config web             # print the entry; changes nothing
+sc ssh-config web --write     # store just this entry
+```
+
+The alias is `<machine>.<project>`. A Machine of another install or tenant
+with the same name and project gets `<machine>.<project>.<tenant>`, then
+`.<install>`; an alias once given never changes. `sc delete` drops the entry;
+`sc ssh-key purge` drops entries of gone Machines and refreshes private IPs.
+Bare Machines get no entry.
+
 ## The `/.sc` platform payload
 
 Every machine mounts a shared `/.sc` volume: `/.sc/platform` (read-only,
@@ -504,7 +528,8 @@ sc-adm tenant create moyn-dev --member thieso2 --member skorfmann \
                                                   # key it prints the tailnet login URL — re-run once after joining)
 sc-adm tenant grant moyn-dev alice                # admin: add a member later (cert scope over every
                                                   # project, membership metadata, profiles, running machines)
-sc-adm tenant revoke moyn-dev alice
+sc-adm tenant revoke moyn-dev alice               # also strips alice's key from every running machine;
+                                                  # stopped ones: sc-adm tenant keys-migrate moyn-dev after start
 sc-adm tenant users moyn-dev
 sc-adm tenant add-ssh-key moyn-dev "ssh-ed25519 …"     # extra keys; set-ssh-key replaces the list,
 sc-adm tenant remove-ssh-key moyn-dev "ssh-ed25519 …"  # remove-ssh-key refuses to drop the last key

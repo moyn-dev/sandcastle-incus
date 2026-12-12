@@ -12,8 +12,6 @@ import (
 
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
-	"github.com/moyn-dev/sandcastle-incus/internal/meta"
-	"github.com/moyn-dev/sandcastle-incus/internal/naming"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
@@ -411,28 +409,16 @@ func sshBlockPublicNames(ctx context.Context, config commandConfig, project stri
 	return public
 }
 
-// syncMachineSSHConfig maintains the machine's managed Host block in the local
-// ~/.ssh/config (see fix_ssh_config.go) and returns its status line. The
-// machine's names, private IP and login user come from the tenant's machine
-// store, the same source `sc connect` dials from.
+// syncMachineSSHConfig keeps the local ssh client able to reach the machine
+// and returns its status line. Once ~/.ssh/config includes the SSH Config
+// File (ssh_config_file.go), the machine's entry goes there; until then the
+// managed Host block in ~/.ssh/config is kept as before (fix_ssh_config.go).
+// The machine's names, private IP and login user come from the tenant's
+// machine store, the same source `sc connect` dials from.
 func syncMachineSSHConfig(ctx context.Context, config commandConfig, summary tenant.Summary, project, machine string, key loginSSHKeyResult, checkOnly bool) (string, error) {
-	if config.machineStore == nil {
-		return "", fmt.Errorf("machine store is not configured")
-	}
-	machines, err := config.machineStore.ListMachines(ctx, summary)
+	found, err := findStoredMachine(ctx, config, summary, project, machine)
 	if err != nil {
 		return "", err
-	}
-	var found *meta.Machine
-	for i := range machines {
-		name := strings.TrimSpace(machines[i].Project)
-		if name == "" {
-			name = naming.DefaultProjectName
-		}
-		if name == project && machines[i].Name == machine {
-			found = &machines[i]
-			break
-		}
 	}
 	if found == nil {
 		return "skipped (machine not found)", nil
@@ -440,14 +426,11 @@ func syncMachineSSHConfig(ctx context.Context, config commandConfig, summary ten
 	if found.Bare {
 		return "skipped (bare machine has no sshd)", nil
 	}
-	loginUser := strings.TrimSpace(found.LinuxUser)
-	if loginUser == "" {
-		loginUser = strings.TrimSpace(summary.UnixUser)
-	}
-	if loginUser == "" {
-		loginUser = defaultLocalUnixUsername()
-	}
+	loginUser := storedMachineLoginUser(summary, *found)
 	names := v2MachineNames(summary, project, machine, sshBlockPublicNames(ctx, config, project, found.PublicHostnames))
+	if store := defaultSSHConfigStore(); len(names) > 0 && store.Included() {
+		return syncSSHConfigFileEntry(store, newSSHConfigEntry(config.adminConfig.Remote, summary.Tenant, project, machine, found.PrivateIP, loginUser, key.PublicKeyPath, names[0]), checkOnly)
+	}
 	tag := sshConfigBlockTag(config.adminConfig.Remote, project, machine)
 	block := renderSSHConfigBlock(tag, names, found.PrivateIP, loginUser, tildePath(strings.TrimSuffix(key.PublicKeyPath, ".pub")))
 	status, err := syncLocalSSHConfig(defaultSSHConfigPath(), tag, block, checkOnly)
@@ -456,4 +439,33 @@ func syncMachineSSHConfig(ctx context.Context, config commandConfig, summary ten
 	}
 	patterns := append(append([]string{}, names...), found.PrivateIP)
 	return fmt.Sprintf("%s (Host %s -> %s@ with the CLI key)", status, strings.Join(patterns, " "), loginUser), nil
+}
+
+// syncSSHConfigFileEntry is the ssh-key fixup's write into the SSH Config
+// File: "current" when the stored entry already matches, else "updated", or
+// "NEEDS FIX" under checkOnly.
+func syncSSHConfigFileEntry(store sshConfigStore, entry sshConfigEntry, checkOnly bool) (string, error) {
+	entries, err := loadSSHConfigEntries(store.FilePath)
+	if err != nil {
+		return "", err
+	}
+	_, preview, err := upsertSSHConfigEntry(entries, entry)
+	if err != nil {
+		return "", err
+	}
+	status := "updated"
+	for _, existing := range entries {
+		if existing == preview {
+			status = "current"
+		}
+	}
+	if status != "current" && checkOnly {
+		status = "NEEDS FIX"
+	}
+	if status == "updated" {
+		if _, err := store.Store(entry); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("%s (Host %s in %s)", status, preview.Alias, tildePath(store.FilePath)), nil
 }

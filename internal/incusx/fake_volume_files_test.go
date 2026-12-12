@@ -29,6 +29,8 @@ type fakeVolumeFiles struct {
 	// inPlace makes a replace report that it could not rename.
 	inPlace    bool
 	replaceErr error
+	// onReplace runs after a file was replaced.
+	onReplace func()
 	// removed lists every RemoveStorageVolumeEntry target, in order.
 	removed   []string
 	removeErr error
@@ -110,5 +112,8 @@ func (f *fakeVolumeFiles) replaceFile(volume string, path string, content []byte
 	}
 	f.replaced = append(f.replaced, volume+path)
 	f.files[volume+path] = fakeStoredFile{content: bytes.Clone(content), mode: mode}
+	if f.onReplace != nil {
+		f.onReplace()
+	}
 	return !f.inPlace, nil
 }

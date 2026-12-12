@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
@@ -98,30 +98,33 @@ func adminKeyTenants(ctx context.Context, config commandConfig, args []string) (
 type keysMigratePayload struct {
 	Check    bool                      `json:"check"`
 	Tenants  []tenant.KeyPublication   `json:"tenants"`
-	Machines []incusx.MachineKeyStatus `json:"machines"`
+	Machines []tenant.MachineKeyStatus `json:"machines"`
 }
 
 // sc-adm tenant keys-migrate: make sshd on the Machines created before the
-// sc-keys volume read the Tenant Authorized Keys from it (ADR-0034).
+// sc-keys volume read the Tenant Authorized Keys from it (ADR-0034), and
+// remove the tenant's revoked keys from every running Machine (ADR-0039).
 func newAdminTenantKeysMigrateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var checkOnly bool
 	command := &cobra.Command{
 		Use:   "keys-migrate [tenant...]",
-		Short: "Make sshd on every running Machine read the Tenant Authorized Keys from /.sc/keys",
+		Short: "Make sshd on every running Machine read the Tenant Authorized Keys from /.sc/keys, and remove revoked keys",
 		Long: `Publish the Tenant Authorized Keys of each named tenant (every tenant of the
-install when none is named), exactly as "keys-sync" does, and then set up sshd
-on every running Machine of every app project to read the published file.
+install when none is named), exactly as "keys-sync" does, then set up sshd on
+every running Machine of every app project to read the published file, and
+remove the tenant's revoked keys from the Machine.
 Machines created by this release are set up at first boot; this command is for
-the ones created before.
+the ones created before, and it is the catch-up for every Machine a revoke did
+not reach: one that was stopped, restored from a snapshot or made from an
+image that carried the key.
 
 On a Machine it installs two files through the Incus API and reloads sshd:
 /etc/ssh/sshd_config.d/50-sandcastle-keys.conf makes sshd read
 .ssh/authorized_keys, .ssh/authorized_keys2 and then /.sc/keys/<login user>,
 for the login user only; a drop-in of the ssh service makes sshd wait for the
 /.sc/keys mount at start, for 30 seconds at most. It writes no key into a
-Machine and removes none: every key in ~/.ssh/authorized_keys still logs in.
-A second run changes nothing, and a run that was interrupted is completed by
-the next one.
+Machine. A second run changes nothing, and a run that was interrupted is
+completed by the next one.
 
 Each Machine is reported in one state, read from the Machine itself:
   effective                a key in the published file logs in
@@ -133,11 +136,29 @@ Each Machine is reported in one state, read from the Machine itself:
   stopped, bare            not checked; these do not fail the run
   unknown                  the check could not run
 
-With --check nothing is published or installed. The command exits non-zero
-when a project is not current or a Machine is in any state but effective,
-stopped or bare. One failing Machine does not stop the others. A stopped
-Machine is set up by the next run after it is started, or by
-"sc fix <machine> --only authorized-keys".`,
+Beside the state, each running Machine reports its revoked keys. A key is
+revoked when a removal recorded it (a member revoke, an allowlist removal, a
+Kitchen destroy, "tenant remove-ssh-key") and nothing grants it today. Lines
+with such a key are removed from the login user's ~/.ssh/authorized_keys and
+~/.ssh/authorized_keys2, whatever options they carry; every other line stays
+as it is. A key that is granted is never removed, and when the tenant's keys
+cannot be read no Machine loses a line. Each removed key is named by
+fingerprint and comment.
+
+Lines that hold a key which is neither granted nor recorded as removed are
+counted as unmanaged and named by fingerprint: keys someone added by hand, and
+keys revoked before removals were recorded. They are never removed; delete
+them in the Machine if they should not log in, or record the key with
+"tenant remove-ssh-key", which removes it from every Machine. While the tenant
+has no removed key, a Machine that cannot run the count says "unmanaged lines
+not counted" and does not fail the run.
+
+With --check nothing is published, installed or removed, and revoked keys are
+counted as still present. The command exits non-zero when a project is not
+current, a Machine is in any state but effective, stopped or bare, or a
+Machine still holds a revoked key. One failing Machine does not stop the
+others. A stopped Machine is handled by the next run after it is started; its
+sshd setup alone also by "sc fix <machine> --only authorized-keys".`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			config, tenants, err := adminKeyTenants(cmd.Context(), config, args)
@@ -158,30 +179,49 @@ Machine is set up by the next run after it is started, or by
 			return errors.Join(failed...)
 		},
 	}
-	command.Flags().BoolVar(&checkOnly, "check", false, "report each project and Machine without publishing or installing anything")
+	command.Flags().BoolVar(&checkOnly, "check", false, "report each project and Machine without publishing, installing or removing anything")
 	return command
 }
 
-func formatMachineKeyStatuses(statuses []incusx.MachineKeyStatus) string {
+func formatMachineKeyStatuses(statuses []tenant.MachineKeyStatus) string {
 	if len(statuses) == 0 {
 		return "no Machines"
 	}
 	lines := make([]string, 0, len(statuses))
 	for _, status := range statuses {
-		state := string(status.State)
-		if !status.State.Settled() {
-			state = strings.ToUpper(state)
-		}
-		line := status.IncusProject + "/" + status.Machine + " (" + status.Type + "): " + state
-		if status.Before != "" {
-			line += " (was " + string(status.Before) + ")"
-		}
-		if status.Detail != "" {
-			line += ": " + status.Detail
-		}
-		lines = append(lines, line)
+		lines = append(lines, status.Text())
 	}
 	return strings.Join(lines, "\n")
+}
+
+// revokedKeyStripper is the last step of every revoke
+// (incusx.TenantCreator in production).
+type revokedKeyStripper interface {
+	StripRevokedKeys(ctx context.Context, installPrefix string, tenantName string) ([]tenant.MachineKeyStatus, error)
+}
+
+// stripRevokedKeys removes a tenant's revoked keys from its running Machines
+// and prints each Machine. By now the key is out of the tenant's facts and
+// out of the published key file, so a failure here leaves Machines to clean,
+// not a revoke to repeat.
+func stripRevokedKeys(ctx context.Context, config commandConfig, opts *rootOptions, stripper revokedKeyStripper, installPrefix string, tenantName string) error {
+	statuses, err := stripper.StripRevokedKeys(ctx, installPrefix, tenantName)
+	if statuses != nil {
+		fmt.Fprintf(progressWriter(config, opts), "Revoked keys on the Machines of tenant %s:\n%s\n", tenantName, formatMachineKeyStatuses(statuses))
+	}
+	if err != nil {
+		return fmt.Errorf("%w\nthe key is revoked and no longer published; clean the remaining Machines with: sc-adm tenant keys-migrate %s", err, tenantName)
+	}
+	return nil
+}
+
+// progressWriter is where a command writes the text that goes beside its
+// result. With JSON output that is stderr, so stdout stays one JSON value.
+func progressWriter(config commandConfig, opts *rootOptions) io.Writer {
+	if opts != nil && opts.output == outputJSON && config.stderr != nil {
+		return config.stderr
+	}
+	return config.stdout
 }
 
 func formatKeyPublications(publications []tenant.KeyPublication) string {

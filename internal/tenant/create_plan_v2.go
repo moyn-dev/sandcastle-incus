@@ -33,21 +33,24 @@ func V2DefaultProfileUserData(user string, sshKey string, project string, suffix
 }
 
 // sshAuthorizedKeysYAML renders the tenant's authorized keys (one per line,
-// meta.KeyV2SSHKey) as the cloud-init `ssh_authorized_keys` list items. Every
-// key the tenant holds — its own login key plus every Tenant Member's — lands
-// on every machine, which is what makes a Shared Tenant shared at the SSH
-// layer. An empty key set renders an empty list item so the document stays
-// valid YAML (the machine then has no key, as before).
+// meta.KeyV2SSHKey) as the login user's cloud-init `ssh_authorized_keys`
+// entry, the line break after it included. Every key the tenant holds, its
+// own login key plus every Tenant Member's, lands on every machine, which is
+// what makes a Shared Tenant shared at the SSH layer.
+//
+// An empty key set renders nothing. An empty list item is a null to
+// cloud-init: it fails schema validation and ends "degraded done" (measured
+// on Ubuntu 26.04), and the Machine has no baked key either way.
 func sshAuthorizedKeysYAML(sshKeys string) string {
 	keys := meta.ParseSSHKeys(sshKeys)
 	if len(keys) == 0 {
-		return "      - "
+		return ""
 	}
-	lines := make([]string, 0, len(keys))
+	entry := "    ssh_authorized_keys:\n"
 	for _, key := range keys {
-		lines = append(lines, "      - "+key)
+		entry += "      - " + key + "\n"
 	}
-	return strings.Join(lines, "\n")
+	return entry
 }
 
 // MergeTenantSSHKeys combines a (re)provision request's key with the tenant's
@@ -97,9 +100,7 @@ func V2ProfileUserData(user string, sshKey string, project string, suffix string
     groups: [sudo]
     shell: /bin/bash
     sudo: ALL=(ALL) NOPASSWD:ALL
-    ssh_authorized_keys:
-%s
-packages:
+%spackages:
   - openssh-server
 `, user, sshAuthorizedKeysYAML(sshKey))
 
@@ -317,9 +318,7 @@ users:
     groups: [sudo]
     shell: /bin/zsh
     sudo: ALL=(ALL) NOPASSWD:ALL
-    ssh_authorized_keys:
-%s
-packages:
+%spackages:
   - openssh-server
   - zsh
 write_files:

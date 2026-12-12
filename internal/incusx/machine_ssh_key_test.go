@@ -302,37 +302,6 @@ func TestMachineSSHKeyReconcilerV2ContinuesPastBrokenProject(t *testing.T) {
 	}
 }
 
-// Same continue-past-failure contract for revocation: an unrevokable project
-// must not leave the key standing in every project ordered after it.
-func TestMachineSSHKeyReconcilerRevokeContinuesPastBrokenProject(t *testing.T) {
-	resource := &fakeMachineSSHKeyResource{
-		exitCode: func(instanceName string) int {
-			if instanceName == "no-user" {
-				return 1
-			}
-			return 0
-		},
-	}
-	reconciler := MachineSSHKeyReconciler{
-		Store: fakeMachineSSHKeyStore{machines: []meta.Machine{
-			{Tenant: "alice", Project: "herdr", Name: "no-user", Running: true},
-			{Tenant: "alice", Project: "wordpress", Name: "dev", Running: true},
-		}},
-		Server: &fakeMachineSSHKeyServer{resource: resource},
-	}
-	err := reconciler.RevokeUserSSHKey(context.Background(), v2Summary(), "alice")
-	if err == nil || !strings.Contains(err.Error(), "no-user") {
-		t.Fatalf("error = %v, want the broken project's failure surfaced", err)
-	}
-	if len(resource.execs) != 2 || resource.execs[1].instance != "dev" {
-		t.Fatalf("execs = %#v, want the later project still revoked", resource.execs)
-	}
-}
-
-// incus exec reports a non-zero SCRIPT exit in the operation metadata, not from
-// op.Wait(). Without reading it, a write that failed inside the machine (e.g.
-// the target Unix user does not exist) looked exactly like success — which is
-// how the broken v2 path went unnoticed.
 func TestMachineSSHKeyReconcilerSurfacesNonZeroScriptExit(t *testing.T) {
 	resource := &fakeMachineSSHKeyResource{exitCode: func(string) int { return 1 }}
 	reconciler := MachineSSHKeyReconciler{
@@ -354,37 +323,5 @@ func v2Summary() tenant.Summary {
 		InfraProject: "sc2-alice",
 		IncusName:    "sc2-alice-default",
 		UnixUser:     "sc",
-	}
-}
-
-// Revoking a user's SSH access must reach v2 machines: bare instance names,
-// per-project Incus projects, one write per project (machines share /home).
-func TestMachineSSHKeyReconcilerRevokeUsesV2NamesAndWritesOncePerProject(t *testing.T) {
-	resource := &fakeMachineSSHKeyResource{}
-	server := &fakeMachineSSHKeyServer{resource: resource}
-	reconciler := MachineSSHKeyReconciler{
-		Store: fakeMachineSSHKeyStore{machines: []meta.Machine{
-			{Tenant: "alice", Project: "default", Name: "stopped", Running: false},
-			{Tenant: "alice", Project: "default", Name: "web", Running: true},
-			{Tenant: "alice", Project: "backend", Name: "api", Running: true},
-		}},
-		Server: server,
-	}
-	if err := reconciler.RevokeUserSSHKey(context.Background(), v2Summary(), "alice"); err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(server.resources, ","); got != "sc2-alice-default,sc2-alice-backend" {
-		t.Fatalf("incus projects = %q", got)
-	}
-	if len(resource.execs) != 2 || resource.execs[0].instance != "web" || resource.execs[1].instance != "api" {
-		t.Fatalf("execs = %#v (bare v2 names, stopped machine skipped)", resource.execs)
-	}
-	for _, exec := range resource.execs {
-		if exec.environment["SANDCASTLE_USER"] != "sc" {
-			t.Fatalf("SANDCASTLE_USER = %q, want the tenant Unix user", exec.environment["SANDCASTLE_USER"])
-		}
-		if strings.Contains(strings.Join(exec.command, " "), "SANDCASTLE_SSH_PUBLIC_KEY") {
-			t.Fatal("revoke must not write a key")
-		}
 	}
 }

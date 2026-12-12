@@ -5,6 +5,53 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-12 — the SSH Config File: what the issue left open (#366)
+
+**Entry identity is (install, tenant, project, machine), with the install as
+its Sandcastle Path name.** The identity rides in a `# sc-machine` comment above
+each Host block, so the file parses back to the same list and `sc delete` and
+`sc ssh-key purge` find their entries. Considered: keying on the Incus remote,
+which never changes. Rejected because the issue names the install in the
+longest alias. Cost: the install name grows to its full Install Label when a
+second install with the same first label is added; entries written before keep
+the short name and no longer match their Machine, so the next `sc connect`
+writes a new entry with a longer alias, and `purge` cannot clean the old one.
+
+**An entry is written only when the dial pinned the host key.** Without a
+HostKeyAlias plain ssh would prompt, which is the failure this feature exists to
+remove. Such a dial (no tenant DNS suffix, or an unreadable host key) prints a
+`VERBOSE=1` line and writes nothing.
+
+**The entry is stored before the ssh session starts, not after it ends.** A
+session can run for hours and its exit status is the remote command's, not the
+connection's. The dial already proved sshd answers with the pinned key.
+
+**`sc delete` and `sc ssh-key purge` act on the file whether ssh-config is on
+or off, and never create it.** Turning the key off must not leave entries of
+deleted Machines pointing at recycled IPs.
+
+**`purge` reconciles only entries already in the file.** It drops entries of
+gone Machines and refreshes the private IP of running ones. It does not add
+entries for Machines never connected to: the file holds what the user reached.
+A stopped Machine (no IP) keeps its entry. One confirmation covers both
+known_hosts and the SSH Config File.
+
+**`sc config set ssh-config off` leaves the file and the Include.** Removing a
+line from the user's own `~/.ssh/config` on a config change is a surprise; an
+Include of an unused file costs nothing.
+
+**`sc fix --only ssh-key` moves to the new file only when the Include is
+there,** as the issue says. It does not remove its old marker block from
+`~/.ssh/config`: that is the user's file and the block is harmless beside the
+new entry (different Host patterns).
+
+**Concurrent writers.** Two `sc connect` runs at once read, change and rename
+the file; one entry can be lost. The next connect to that Machine writes it
+again, so no lock was added.
+
+**`~/.ssh/config` behind a symlink** (dotfile managers) is written through the
+link, not replaced by a plain file.
+
 ## 2026-12-04 — the Kitchen's Box image: what moved, what changed (#255)
 
 **Moved byte for byte, then adapted.** `images/box` is kitchen-setup's `box/`
@@ -10755,3 +10802,117 @@ first. Alternatives considered: rolling the file back on failure (a second
 failure path to get right), or making `box.sh` ignore the file (it is the
 fallback when the guest API does not answer). The rule "the file never names
 a port the key does not" keeps every partial run safe.
+## 2026-12-11: a revoke removes the key from every Machine (#232, sixth PR)
+
+ADR-0039 has the decision. These are the choices the brief left open and the places where the code differs from it.
+
+**A revoked-keys count beside the Machine Key State, not a new state.** The brief asked to fit the catch-up into the state model without parallel booleans. Whether sshd reads `/.sc/keys` and whether a revoked key is left vary independently, so a state per combination would double the enum. `tenant.MachineKeyStatus` carries the state and a `*RevokedKeysReport`; `Settled()` is the one reader of both. A nil report means the Machine was not asked (stopped, bare, or no strip list).
+
+**`MachineKeyStatus` moved from `incusx` to `tenant`.** The Auth App logs the rows of a strip, and `authapp` cannot import `incusx`, which imports `authapp`.
+
+**A grant deletes the tombstone, in the render funnel.** The strip never removes a granted key whatever the tombstones say. The tombstone still has to go: a key that is revoked, granted again and later replaced by a login would be stripped at the rotation, and a rotation is meant to remove nothing. A member's key comes back through the member's Personal Tenant without a write to the Shared Tenant, so the prune runs in `renderProfilesAndPublishKeys`, with its own read and ETag. A failed prune is logged and retried by the next render; until then the tombstone is inert.
+
+**The script keeps a listed key that the mounted key file holds, and counts it as present.** This is a third guard, beyond the brief. The strip list is built before the exec. A key granted in between is already published when the script runs, and the script reads `/.sc/keys/<user>`. The first version kept such a key silently. The review showed that this hides a failed publication: the key stays published, sshd accepts it, and the row said "none present". Now the row names the key and points to `keys-sync`, and `StripRevokedKeys` publishes before it enters a Machine.
+
+**The file work runs as the login user.** The first version ran the whole script as root. `~/.ssh` belongs to the login user, so that user could swap root's temporary file for a symlink and have root write and chown any file (shown by the reviewer in a race won on the second run). Today's login user has `NOPASSWD` sudo, so nothing was gained by it, but a Machine with a login user without sudo would have been a root escalation. `KeyStrip.Command` wraps the script in `runuser -u <user>`; the script accessors are gone, so no caller can run it as root. A file the user cannot read or rewrite makes the script exit non-zero, and `runKeyStripScript` turns a non-zero exit into `REVOKED KEYS NOT CHECKED`.
+
+**`SSHKeyMaterial` skips options.** It took the first two words of a line. A key stored with options (`from="…" ssh-ed25519 AAAA…`) then had the material `from="…" ssh-ed25519`, did not match its own plain line, and the script, which does understand options, would have stripped a granted key. Go and awk now use one rule: the first word is the key type when it starts with `ssh-`, `ecdsa-` or `sk-`, otherwise the options end at the first blank outside quotes. `TestScriptAndSetAgreeOnTheKeyOfALine` runs both on the same lines. This changes PR 3's function for lines with options only.
+
+**The tombstone prune derives its own set.** `forgetRegrantedKeys` first used the set the render had derived at its start. A revoke stored during the render then lost its tombstone. It now derives the set from the project it reads for the update, and returns before any other read when the tenant has no tombstone, which is the common case.
+
+**A second suspension after the allowlist row is cleared.** The brief orders the row last so a failed removal can be repeated. A login ends a suspension, and until the row is cleared the user may log in, so a user polling an approved device login could end their own suspension inside that window. The removal suspends once more after the row is gone, and a login resumes only a user who is allowlisted. The cost is a second render of the user's Shared Tenants per removal.
+
+**Known gaps left as they are.** A key a member rotated out before the revoke is not tombstoned (ADR-0039, Limits; the design excludes rotation tombstones and several keys per user). `sc-adm tenant revoke --output json` prints text after the JSON; it already printed the `Tenant … members:` line there before this change. A device login that was approved before an allowlist removal can still trigger Personal Tenant provisioning; that predates this change and is not touched here.
+
+**The lists travel on stdin.** A full record of 128 RSA-4096 keys plus the current set is longer than the kernel's 128 kB limit for one argument. Measured in a unit test with a list past that size.
+
+**Bound of 128, oldest dropped.** Considered: refuse the removal at the bound. A revoke that fails because of bookkeeping is worse than a tombstone that ages out. The dropped key is named in a warning, and `keys-migrate --check` reports it as unmanaged where it is still present.
+
+**`sc-adm tenant set-ssh-key` and a Kitchen redeploy write no tombstone.** The brief names four removal paths. These two replace a key, as a login rotation does. An operator who wants the old key gone runs `remove-ssh-key` first.
+
+**A member revoke fails before any write when the member's keys cannot be read.** Without the keys there is nothing to tombstone, and the key would stay on every Machine with no record. The error says nothing was changed.
+
+**A revoke also reads the sshd state of each Machine.** `StripRevokedKeys` reuses the walk of `keys-migrate` with `installSSHD` off, so its rows have the same shape. The cost is one more read-only exec per Machine.
+
+**`sc-adm tenant revoke` strips even when the user is no longer a member.** A revoke whose strip failed is then completed by running the same command again.
+
+**Allowlist removal no longer walks every tenant.** The old code deleted marker blocks in every tenant of the install, the user's Personal Tenant included. The new code suspends the user and strips in the Shared Tenants that list the user. The Machines of the Personal Tenant keep the key, which the brief asked to state in the docs.
+
+**`ResumeUserV2` runs at every login.** It costs one project read when the user is not suspended. It makes a partly failed resume heal at the next login, and it covers a user who returns to the allowlist by a path that does not call it.
+
+**The per-Machine key write takes the same lock.** `sc connect`'s key write and a strip both rewrite `~/.ssh/authorized_keys`. Both now hold `flock` on `~/.ssh`.
+
+**Tests run the real script.** `KeyStrip.root` prefixes every path, as `SSHDKeysSetup.root` does. The tests run `/bin/sh` against a temporary tree with stubs for `id` and `getent`. Local `awk` is gawk; the live Machines ran mawk.
+
+**Verified live, and not.** On 2026-12-11 on install `miraculix` (Incus 7.7), in one throwaway project with an Ubuntu 26.04 container and VM and a Debian 13 container, through `TestLiveKeyFilePublication`, `TestLiveMachineKeys` and `TestLiveRevokedKeys`: the results are in ADR-0039. Not run live: a real `sc-adm tenant revoke`, an allowlist removal and a Kitchen destroy, because the only tenant at hand holds real members. Those paths are covered by unit tests against the fake Incus server. `sc-adm tenant keys-migrate thies --check` ran against the real tenant and changed nothing.
+
+## 2026-12-12: revoke fix round after the three-reviewer verdict (#232, sixth PR)
+
+ADR-0039 has the decisions (points 3, 5, 7, 8, 9, 12, 13 and 14 changed or are new). These are the choices this round made.
+
+**The per-Machine key write skips a suspended member; it does not consult the derived set.** The verdict offered both. The derived set of a Shared Tenant needs every other member's Personal Tenant to be readable, so one unreadable project would stop every member's key write, and a rotated key enters the set only once the login has stored it on the Personal Tenant, which would order two detached steps. The suspended fact is one read of the user's own project and the first thing a removal writes. A fact that cannot be read counts as suspended: a key written by mistake is access, a key left out is a warning. The device poll also asks the allowlist row before it starts any key write, which covers a user without a Personal Tenant.
+
+**What the check does not close.** (Superseded by the next entry.) The check and the write are two steps, so a write that read "allowlisted, not suspended" a moment before a removal can still land after the strip. The removal's second suspend strips again and `keys-migrate` removes the rest. A plain member revoke sets no fact, so a login key write already running for that member is not stopped by it either. Both are in the ADR's limits.
+
+**The users-table key travels as an argument.** `sc-adm` has no Auth App database, so `incusx` cannot read the key itself. `RemoveTenantMemberV2` and `SuspendUserV2` take `loginKeys ...string`; the Auth App passes `GetUserSSHKey`, the CLI passes nothing and relies on the Personal Tenant and the published key file. The login key is tombstoned always, not only when the Personal Tenant is gone: it is what the per-Machine write put on the Machines, and a tombstone for a key that is granted is inert.
+
+**`SuspendUserV2` returns a `tenant.Suspension`.** The allowlist removal has to tell "tombstones not stored" (the user stays listed) from "stored, then the render failed" (reported, the removal goes on). An error value cannot carry both for several tenants, so the tenants and the render failures are fields and the error is the store failures alone. The page answers 200 with the text instead of the redirect when a tenant did not render; there is no flash message in the Auth App to carry it across a redirect.
+
+**The resume reads the allowlist row again, inside `resumeUserKeys`.** The three callers (login provisioning, the two allowlist adds) all had the window, so the second read sits in the one function they share. It suspends and strips when the user is off the list.
+
+**The strip list is rebuilt for every Machine.** The verdict offered "rebuild after publishing" or "abort when the facts changed". Rebuilding per Machine costs one read of the infra project and one per member for each Machine, which is small beside the exec, needs no comparison of versions, and never aborts a revoke half way. The publication is checked the same way: derive again after publishing, publish again when the set changed, three rounds at most.
+
+**A strip does not read the sshd state; its rows say `running`.** The earlier note here said the opposite ("A revoke also reads the sshd state of each Machine"). That exec doubled the time per Machine and two hung Machines used half the run's budget. `tenant.MachineKeysRunning` is a new state that counts as settled, so `MachineKeyStatus.Settled` still reads one field for the sshd half.
+
+**Empty strip list.** A revoke enters no Machine. `keys-migrate` still runs the counting script, because design point 8 wants the unmanaged lines of tenants that have no tombstone yet, but never the removing one, and a failure goes to a new `RevokedKeysNote` that fails nothing. The verdict's sentence "a strip failure with an empty list does not fail keys-migrate" is read as allowing that exec.
+
+**One tombstone per key and origin (reviewer C3).** This replaces "a grant deletes the tombstone" from the first round with "a grant to the same origin deletes it". The cost: when two origins hold the same key and one is revoked, the other's later login rotation removes the old key from the Machines, where a rotation otherwise removes nothing. That is the revoke taking effect late, which is what the reviewer asked for.
+
+**`remove-ssh-key` of a key the tenant never held warns and still records it.** The verdict offered refuse or warn. Refusing would take away the only command that removes a key found as an unmanaged line from every Machine, which the new "no key of the member was revoked" warning points to.
+
+**A damaged removed-keys record is salvaged on write, refused on strip.** A removal keeps the entries that are keys, warns about the rest and stores the repaired record. A strip still refuses a record it cannot read, as before.
+
+**A dangling symlink is no file.** The first round failed the strip on it, for ever. sshd reads `authorized_keys` as the login user, as the strip does, so a link neither can follow holds no key for either. The same holds for a link into a directory the user cannot enter, which the first round reported as `REVOKED KEYS NOT CHECKED`; such a link now reads as no file.
+
+**Not changed.** Leftover temporary files in a symlink target's directory, `chown` as a user whose group differs, a corrupt Kitchen record deleted without a tombstone, and the untested `flock` of the per-Machine key write stay as they are: reviewer nits outside the verdict's lists.
+
+**What ran live in this round.** Only the strip script changed inside a
+Machine, so only it was run on real Machines: a Debian 13 and an Ubuntu 26.04
+container in a throwaway project, driven by the gated `TestLiveRevokedKeys`
+(ADR-0039, Verification). The second symlink case planned (a link into a
+directory the login user cannot enter) was not run. It needs the link
+replaced inside the Machine and the unit test
+`TestKeyStripTakesADanglingSymlinkForNoFile` is its only evidence. The
+changes to the add path, the leaving member, the publish re-check and the
+time limit run nowhere but in the Auth App and the CLI, and have unit tests
+only.
+
+## 2026-12-12: the per-Machine key write asks per tenant, and strips after itself (#232, sixth PR)
+
+A second review of the revoke fix round found three gaps. ADR-0039 point 13 and its limits changed.
+
+**One question, `memberKeyGranted`, for the login and the grant.** It replaces `memberKeysSuspended`. It reads the allowlist row, the suspended fact and the tenant's members, in that order, and an answer that cannot be read counts as not granted. The allowlist row is in it because `UserSuspendedV2` answers false for a user without a Personal Tenant, so a grant to such a user who was off the list wrote their users-table key to Machines.
+
+**The login asks before every Shared Tenant.** It read the suspension once, before the first tenant, and the walk took more than 100 s on a real install. The fresh member read is one project listing per tenant, which is small beside the execs of the write. The alternative was to cancel a running write from the removal; that needs a registry of running writes keyed by user and tenant, and does not cover a second Auth App process.
+
+**Both writes strip after themselves when the key was withdrawn meanwhile.** Asking before the write leaves the write itself as the window. The removal's strip may pass a Machine before the write reaches it, so `stripKeysWithdrawnMeanwhile` asks again for each tenant written to and starts `stripRevokedKeys` for those that no longer grant the key. A read that fails there, also one whose context ran out, starts the strip: a strip with nothing to remove enters no Machine. This also closes the old limit that a member revoke did not stop a running login key write. The grant got the same check after its write although the review named only the login, because it is the same window and the same two lines.
+
+**A resume that cannot read the allowlist row suspends again.** It skipped the second suspend when `FindUser` failed. An allowlisted user suspended by a database error is resumed by their next login (`ResumeUserV2` runs at every login); keys restored to a removed user stay.
+
+**Not changed, tracked as follow-ups:** `keys-migrate` publishing from one read, the fallback for a weak published section, the request context not reaching `publishStoredKeys` and `storedKeyStrip`, and exec cancel.
+
+## 2026-12-12: the SSH Config File is on by default (#366 follow-up)
+
+The user asked on 2026-12-12 for `ssh-config` to be opt-out. #367 shipped it opt-in, matching the repo's "additive unless the user authorizes a change" rule; this is that authorization.
+
+**Unset means on.** `SSHConfigEnabled` now treats everything but an explicit `off` as on, the same shape as `skill-reminder`. `sc config unset ssh-config` returns to on, and `sc config show` prints the effective value. Existing configs that set `off` keep it; configs that set `on` see no change.
+
+**Effect on a user who never touched the key.** Their next `sc connect` to an sshd Machine writes `~/.config/sandcastle/ssh_config` and adds one `Include` line at the top of `~/.ssh/config`. The alternative was a one-time prompt before the first write; it was rejected because `sc connect` runs non-interactively in scripts and agents, and the change is reversible (`sc config set ssh-config off` stops new entries; the Include line and file can be deleted by hand). The `sc connect` help now states the write and the opt-out.
+
+**Not changed.** `sc fix --only ssh-key` and `sc ssh-key purge` never read the key, so their behaviour is the same.
+
+## 2026-12-12: `sc connect` prints one line naming the ssh command (#366 follow-up)
+
+With an entry stored, `sc connect` printed `ssh: ssh <alias>` and then `Connecting to <path>: ssh <user>@<ip>`. The user asked for one line. `storeConnectedSSHConfigEntry` now returns the stored alias, or "" when nothing was stored, and prints nothing on success. `runSSHSession` prints `Connecting to <path>: ssh <alias>` when an alias came back and the old `ssh <user>@<ip>` form otherwise (ssh-config off, no pinned host key, store failure). A store failure still prints its own warning line.
+
+The printed line is what the user can rerun, not the argv sc runs: sc still runs ssh with the pinned arguments (`-i`, `HostKeyAlias`, the user@ip target), and `VERBOSE=1` still prints that exact argv. The alternative, running `ssh <alias>` through the Include, was rejected because it would make the session depend on the user's `~/.ssh/config` and on ssh-config being on.

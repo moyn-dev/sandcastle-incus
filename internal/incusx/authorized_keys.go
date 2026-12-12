@@ -76,6 +76,7 @@ func (c TenantCreator) renderProfilesAndPublishKeys(server TenantCreateServer, t
 			break
 		}
 	}
+	c.forgetRegrantedKeys(server, infraProject)
 	publication, err := publishTenantKeys(server, tenantName, infraProject, infraConfig[keyV2Pool], keys, factsErr, false)
 	if err == nil {
 		err = publication.Err()
@@ -422,6 +423,33 @@ func observeKeyFile(resource TenantResourceServer, pool string, keys tenant.Auth
 		return tenant.ProjectKeysStale, fmt.Sprintf("the key file is %d:%d mode %04o, want 0:0 mode %04o", info.UID, info.GID, info.Mode, tenant.KeyFileMode), true, nil
 	}
 	return state, "", true, nil
+}
+
+// publishedMemberKeys reads the member's keys from the key file of every app
+// project. A file that cannot be read contributes nothing.
+func publishedMemberKeys(server TenantCreateServer, tenantName string, infraProject string, infraConfig map[string]string, member string) []string {
+	projects, err := tenantKeyProjects(server, tenantName, infraProject)
+	if err != nil {
+		return nil
+	}
+	loginUser := firstNonEmpty(infraConfig[keyV2User], tenant.DefaultV2UnixUser)
+	pool := firstNonEmpty(infraConfig[keyV2Pool], "default")
+	var keys []string
+	for _, incusProject := range projects {
+		reader, _, err := server.UseProject(incusProject).GetStorageVolumeFile(pool, "custom", tenant.V2SCKeysVolumeName, "/"+loginUser)
+		if err != nil || reader == nil {
+			continue
+		}
+		content, err := io.ReadAll(reader)
+		reader.Close()
+		if err != nil {
+			continue
+		}
+		if published, err := tenant.ParseKeyFile(loginUser, content); err == nil {
+			keys = append(keys, published.MemberKeys(member)...)
+		}
+	}
+	return keys
 }
 
 func keysVolume() tenant.SCVolume {

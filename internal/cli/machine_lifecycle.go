@@ -309,6 +309,9 @@ func runMachineAction(ctx context.Context, config commandConfig, fanout remoteFa
 			applied[index].Path = machinePath(remote, summary.Tenant, applied[index].Project, applied[index].Machine)
 			applied[index].RemotePath = remoteMachinePath(remote, summary.Tenant, applied[index].Project, applied[index].Machine)
 		}
+		if action == machine.ActionDelete {
+			dropDeletedSSHConfigEntries(config, remote, summary.Tenant, applied)
+		}
 		results = append(results, applied...)
 		return nil
 	})

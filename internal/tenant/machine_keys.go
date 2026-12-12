@@ -43,6 +43,10 @@ const (
 
 	// MachineKeysStopped: the Machine is not running and was not checked.
 	MachineKeysStopped MachineKeyState = "stopped"
+	// MachineKeysRunning: the Machine runs and its sshd setup was not read.
+	// A revoke's strip reports it: the strip only removes keys, and a check
+	// of sshd would cost every Machine a second exec.
+	MachineKeysRunning MachineKeyState = "running"
 	// MachineKeysBare: a --bare Machine has no login user and no sshd.
 	MachineKeysBare MachineKeyState = "bare"
 	// MachineKeysUnknown: the check could not run or its answer could not be
@@ -53,7 +57,7 @@ const (
 // Settled reports whether a fleet run has nothing left to do for a Machine
 // in this state.
 func (s MachineKeyState) Settled() bool {
-	return s == MachineKeysEffective || s == MachineKeysStopped || s == MachineKeysBare
+	return s == MachineKeysEffective || s == MachineKeysStopped || s == MachineKeysBare || s == MachineKeysRunning
 }
 
 // Repair names the command that moves a Machine out of this state, "" when
@@ -82,6 +86,97 @@ const MachineKeysFixupName = "authorized-keys"
 type MachineKeyCheck struct {
 	State  MachineKeyState `json:"state"`
 	Detail string          `json:"detail,omitempty"`
+}
+
+// MachineKeyStatus is one Machine's row of a key migration or a revoke.
+//
+// It answers two questions that do not depend on each other. State says
+// whether sshd reads the published key file. RevokedKeys counts what the
+// login user's own authorized_keys files still hold of the tenant's removed
+// keys. A Machine in any state can hold any number of them, and the operator
+// needs the number, so the count stands beside the state and is no state of
+// its own. Settled is the one place that reads both.
+type MachineKeyStatus struct {
+	Tenant       string `json:"tenant"`
+	IncusProject string `json:"incusProject"`
+	Machine      string `json:"machine"`
+	Type         string `json:"type"`
+	// State is read from the Machine after any apply, never assumed.
+	State MachineKeyState `json:"state"`
+	// Before is the state the apply found; empty when nothing was applied.
+	Before MachineKeyState `json:"before,omitempty"`
+	Detail string          `json:"detail,omitempty"`
+	// RevokedKeys is nil when the Machine gave no report: it is stopped or
+	// bare, the tenant's strip list could not be built, or the list is empty
+	// and a revoke had nothing to remove.
+	RevokedKeys *RevokedKeysReport `json:"revokedKeys,omitempty"`
+	// RevokedKeysError is why a running Machine gave no report, or one that
+	// does not cover every file.
+	RevokedKeysError string `json:"revokedKeysError,omitempty"`
+	// RevokedKeysNote is why the unmanaged lines of a Machine were not
+	// counted while the tenant has no revoked key. Nothing was to be removed,
+	// so it fails no run.
+	RevokedKeysNote string `json:"revokedKeysNote,omitempty"`
+}
+
+// Suspension is what taking a user's keys out of the Shared Tenants did.
+type Suspension struct {
+	// Tenants are the Shared Tenants that list the user. Their keys were,
+	// or may have been, tombstoned, so each of them is to be stripped.
+	Tenants []string
+	// Unrendered is set when a tenant stored the tombstones and then failed
+	// to render its profiles. The suspension holds; the tenant needs
+	// `sc-adm tenant rerender`.
+	Unrendered error
+}
+
+// Settled reports whether a fleet run has nothing left to do for the
+// Machine: sshd reads the key file and no revoked key is left.
+func (s MachineKeyStatus) Settled() bool {
+	return s.State.Settled() && s.RevokedKeysSettled()
+}
+
+// RevokedKeysSettled reports whether the Machine was asked, where it could
+// be, and holds no revoked key.
+func (s MachineKeyStatus) RevokedKeysSettled() bool {
+	return s.RevokedKeysError == "" && (s.RevokedKeys == nil || s.RevokedKeys.Present == 0)
+}
+
+// Text is the row as the CLI prints it and the Auth App logs it: one line,
+// then one indented line per revoked or unmanaged key.
+func (s MachineKeyStatus) Text() string {
+	state := string(s.State)
+	if !s.State.Settled() {
+		state = strings.ToUpper(state)
+	}
+	line := s.IncusProject + "/" + s.Machine + " (" + s.Type + "): " + state
+	if s.Before != "" {
+		line += " (was " + string(s.Before) + ")"
+	}
+	if s.Detail != "" {
+		line += ": " + s.Detail
+	}
+	if s.RevokedKeysError != "" {
+		line += "; REVOKED KEYS NOT CHECKED: " + s.RevokedKeysError
+	}
+	if s.RevokedKeysNote != "" {
+		line += "; unmanaged lines not counted: " + s.RevokedKeysNote
+	}
+	if report := s.RevokedKeys; report != nil {
+		line += fmt.Sprintf("; revoked keys: %d removed, ", report.Removed)
+		if report.Present > 0 {
+			line += fmt.Sprintf("%d STILL PRESENT", report.Present)
+		} else {
+			line += "none present"
+		}
+		if report.Unmanaged > 0 {
+			line += fmt.Sprintf(", %d unmanaged line(s)", report.Unmanaged)
+		}
+		for _, detail := range report.Lines {
+			line += "\n    " + detail
+		}
+	}
+	return line
 }
 
 var machineKeyStateLine = regexp.MustCompile(`^` + MachineKeysFixupName + `: ([a-z-]+)(?: \((.*)\))?$`)

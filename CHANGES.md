@@ -48,7 +48,7 @@ Auth App cookie rename, which signs every web user out once.
 | `sc hostname add`, `sc create --alias` | A name whose first label looks like a port name (`<digits>-...`) is refused, because `8123-web` must always mean port 8123 of `web`. Machine names already start with a letter. |
 | `sc ls --json` | Each Machine has a `defaultPort` field. |
 | `sc-adm install`, `sc-adm deploy`, `sc-adm auth-app serve` | New flag `--default-project-domains`. Off by default. |
-| `sc fix --only ssh-key` | Under `sidecar` and `sidecar-only` routing, the managed SSH block leaves out a Machine's public names, because they now point at the sidecar. `sc connect` is the documented way in. Under `machine` routing, the block is unchanged. |
+| `sc fix --only ssh-key` | Under `sidecar` and `sidecar-only` routing, the managed SSH block leaves out a Machine's public names, because they now point at the sidecar. `sc connect` is the documented way in. Under `machine` routing, the block is unchanged. | The SSH Config File that `sc connect` writes (from `main`, on by default) has only the private address and needs no change.
 
 ## Behaviour changes
 

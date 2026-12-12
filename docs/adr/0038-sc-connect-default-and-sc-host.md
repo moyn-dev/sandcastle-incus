@@ -81,7 +81,11 @@ had no Machines. A lookup with Machines has not been timed.
 
 ## Not decided here
 
-The SSH config mapping. The two candidates:
+The SSH config mapping. Since decided on `main` (PRs #367 and #368): `sc connect`
+writes one entry per Machine to the SSH Config File, with a `HostName` line
+holding the private address and no public names, on by default. That is the
+first candidate below, and it keeps working under sidecar routing because it
+names no public hostname. The two candidates were:
 
 - **A `HostName` line per Machine**, reconciled by `sc fix` and
   `sc connect`. It needs `sc` only when it reconciles, but the address can
