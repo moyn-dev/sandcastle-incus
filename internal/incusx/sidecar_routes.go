@@ -106,6 +106,32 @@ func (s ZoneMachineServer) RemoveMachineCertificates(_ context.Context, incusPro
 	return removeMachineCertificates(s.Server.UseProject(incusProject), name, hostnames)
 }
 
+// MachineForwarder reports whether the forwarder is active on a Machine, and
+// with setup runs forwarder-setup first on one where it is not.
+func (s ZoneMachineServer) MachineForwarder(_ context.Context, incusProject, name string, setup bool) (bool, error) {
+	out, err := execSidecarCapture(s.Server.UseProject(incusProject), name, machineForwarderScript("", setup))
+	if err != nil {
+		return false, fmt.Errorf("%s/%s: read forwarder state: %w", incusProject, name, err)
+	}
+	return strings.TrimSpace(out) == "active", nil
+}
+
+// machineForwarderScript prints "active" or "inactive" for the forwarder
+// unit. With setup, a Machine without an active forwarder runs the platform
+// payload's forwarder-setup, the way caddy-setup --refresh does, before the
+// unit is asked again. root is "" on a Machine; a test points it at a
+// directory.
+func machineForwarderScript(root string, setup bool) string {
+	active := "systemctl is-active --quiet " + tenant.ForwarderUnitName
+	lines := []string{"if " + active + "; then echo active; exit 0; fi"}
+	if setup {
+		path := certificateShellPath(root + tenant.SCPlatformPath + "/" + tenant.SCPayloadForwarderSetupPath)
+		lines = append(lines, "if [ -r "+path+" ]; then sh "+path+" >&2 || echo 'forwarder-setup failed' >&2; fi")
+	}
+	lines = append(lines, "if "+active+"; then echo active; else echo inactive; fi")
+	return strings.Join(lines, "\n")
+}
+
 func removeMachineCertificates(server machineCertificatePushServer, name string, hostnames []string) error {
 	script, err := machineCertificateRemoveScript(hostnames)
 	if err != nil || script == "" {

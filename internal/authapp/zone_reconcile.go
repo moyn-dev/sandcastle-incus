@@ -194,6 +194,16 @@ type zoneReconciler struct {
 	zoneReads    map[string]zoneRead
 	fileCacheTTL time.Duration
 
+	// forwarders remembers, across passes, what was learned about each
+	// Machine's forwarder (ADR-0037 decision 4). A lifecycle event of the
+	// Project forgets its Machines. Guarded by fileCacheMu, as is
+	// forwarderEvents, which counts those events so that an answer read
+	// across one is not kept.
+	forwarders      map[string]forwarderSeen
+	forwarderEvents int
+	// forwarderByMachine is this pass's one answer per Machine.
+	forwarderByMachine map[string]forwarderRead
+
 	// holds are the names the last pass held back from their Machines, by
 	// "<tenant>/<project>", for the routing status (RoutingHolds).
 	holdsMu sync.Mutex
@@ -312,6 +322,12 @@ func (r *zoneReconciler) markProjectDirty(incusProject string) {
 			delete(r.fileCache, key)
 		}
 	}
+	for key := range r.forwarders {
+		if strings.HasPrefix(key, incusProject+"/") {
+			delete(r.forwarders, key)
+		}
+	}
+	r.forwarderEvents++
 }
 
 // forgetMachineFiles drops a Machine's cached reads (we pushed to it).
@@ -379,6 +395,7 @@ func newZoneReconciler(db *sql.DB, machines ZoneMachineServer, issuer certIssuer
 		providerByZone:  map[string]zoneProvider{},
 		markerByMachine: map[string]markerRead{},
 		namedBefore:     map[string]struct{}{},
+		forwarders:      map[string]forwarderSeen{},
 	}
 }
 
@@ -426,6 +443,12 @@ type zoneTarget struct {
 	// machine again, the record still pointed at the sidecar before this pass,
 	// and the Machine was not read holding the certificate for the name.
 	awaitsCertificate bool
+	// awaitsForwarder holds the record at the Machine: the Project routes
+	// through the sidecar, the name's own record still pointed elsewhere
+	// before this pass, and the Machine's forwarder was not seen active.
+	// Until then the target gets records and certificates as under machine
+	// routing.
+	awaitsForwarder bool
 	// port is the claim's port, 0 for the Machine's default port.
 	port int
 }
@@ -447,9 +470,10 @@ func (t zoneTarget) recordNames() []string {
 // target's certificate is on its way out (ADR-0037 step 5): the Project is
 // sidecar-only and no record that carries the name is known to point away
 // from the sidecar. While one points elsewhere the Machine serves the name,
-// and it gets certificates like any other.
+// and it gets certificates like any other. So does a Machine whose own
+// record waits for its forwarder.
 func (t zoneTarget) retiresMachineCertificate() bool {
-	return t.routing == RoutingSidecarOnly && (t.record == recordAtSidecar || t.record == recordUnknown)
+	return t.routing == RoutingSidecarOnly && !t.awaitsForwarder && (t.record == recordAtSidecar || t.record == recordUnknown)
 }
 
 // impliesWildcard reports whether the name also owns `*.<name>`: a claimed
@@ -540,6 +564,7 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	r.markerByMachine = map[string]markerRead{}
 	r.observedA = map[string]string{}
 	r.zoneReads = map[string]zoneRead{}
+	r.forwarderByMachine = map[string]forwarderRead{}
 
 	// Public A records: one Cloudflare read per zone per pass (§4.2), taken
 	// first, because where a record points decides what may leave the sidecar
@@ -610,9 +635,12 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		for i := range mt.targets {
 			t := &mt.targets[i]
 			t.sidecarIPv4 = verifiedSidecarIPv4(mt.machine.Tenant)
-			if hold := r.awaitsMachineCertificate(ctx, *t, pushedTenants, now); hold != nil {
+			key := mt.machine.Tenant + "/" + mt.machine.Project
+			if hold := r.awaitsMachineForwarder(ctx, *t); hold != nil {
+				t.awaitsForwarder = true
+				holds[key] = append(holds[key], *hold)
+			} else if hold := r.awaitsMachineCertificate(ctx, *t, pushedTenants, now); hold != nil {
 				t.awaitsCertificate = true
-				key := mt.machine.Tenant + "/" + mt.machine.Project
 				holds[key] = append(holds[key], *hold)
 			}
 		}
@@ -828,12 +856,16 @@ func libdnsZone(zone string) string {
 // The way back follows the same order. A target that awaitsCertificate is
 // only kept, together with the record that carries it, so its name stays at
 // the sidecar until its Machine holds the certificate.
+//
+// The way there has its own order. A target that awaitsForwarder gets the
+// records of machine routing, so its name stays at its Machine, next to the
+// Project's wildcard at the sidecar, until the forwarder was seen active.
 func desiredZoneRecords(zone string, targets []zoneTarget) (want map[string]netip.Addr, keep map[string]struct{}) {
 	want = map[string]netip.Addr{}
 	keep = map[string]struct{}{}
 	for _, t := range targets {
 		address := t.machine.BridgeIPv4
-		if t.routing.viaSidecar() {
+		if t.routing.viaSidecar() && !t.awaitsForwarder {
 			if t.projectDomain != "" && t.sidecarIPv4 != "" {
 				continue
 			}
@@ -1395,6 +1427,82 @@ func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTar
 		hold.Reason, hold.Detail = RoutingHoldNotInstalled, fmt.Sprintf("%s does not hold certificate %s yet", m.key(), certificateName)
 	}
 	r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate/"+t.hostname+"/"+hold.Place+"/"+hold.Reason, level,
+		"zone reconcile: %s: %s: %s", t.hostname, hold.placeText(), hold.Detail)
+	return hold
+}
+
+// forwarderSeen is what earlier passes learned about a Machine's forwarder.
+type forwarderSeen struct {
+	// active: a pass saw it active. It is not asked about again.
+	active bool
+	// setupRun: a pass ran forwarder-setup on the Machine. It runs once.
+	setupRun bool
+}
+
+// forwarderRead is one pass's answer about a Machine's forwarder.
+type forwarderRead struct {
+	active bool
+	err    error
+}
+
+// forwarderActive reports whether the Machine's forwarder was seen active,
+// asking the Machine once per pass until it was. The first ask runs the
+// platform payload's forwarder-setup on a Machine without one: a Machine
+// created before the forwarder shipped has it only after its next
+// caddy-setup refresh.
+func (r *zoneReconciler) forwarderActive(ctx context.Context, m ZoneMachine) (bool, error) {
+	if read, hit := r.forwarderByMachine[m.key()]; hit {
+		return read.active, read.err
+	}
+	r.fileCacheMu.Lock()
+	seen, events := r.forwarders[m.key()], r.forwarderEvents
+	r.fileCacheMu.Unlock()
+	read := forwarderRead{active: seen.active}
+	if !seen.active {
+		read.active, read.err = r.sidecars.MachineForwarder(ctx, m.IncusProject, m.Name, !seen.setupRun)
+		if read.err == nil {
+			r.fileCacheMu.Lock()
+			if r.forwarderEvents == events {
+				r.forwarders[m.key()] = forwarderSeen{active: read.active, setupRun: true}
+			}
+			r.fileCacheMu.Unlock()
+		}
+	}
+	r.forwarderByMachine[m.key()] = read
+	return read.active, read.err
+}
+
+// awaitsMachineForwarder reports whether a sidecar-routed target's record
+// must wait at its Machine (zoneTarget.awaitsForwarder): a name's own record
+// moves to the sidecar only after a pass saw the forwarder active on the
+// Machine, because the proxy reaches the Machine through it. A stopped
+// Machine serves nothing and holds nothing back.
+//
+// Only a record that still points elsewhere waits. A name that already
+// resolves to the sidecar, or has no record of its own, has nothing to keep:
+// its Machine is asked all the same, so that forwarder-setup runs on it, and
+// a forwarder that stays missing is logged.
+func (r *zoneReconciler) awaitsMachineForwarder(ctx context.Context, t zoneTarget) *ProjectRoutingHold {
+	m := t.machine
+	if r.sidecars == nil || !t.routing.viaSidecar() || t.sidecarIPv4 == "" || !m.Running {
+		return nil
+	}
+	active, err := r.forwarderActive(ctx, m)
+	if active {
+		return nil
+	}
+	hold := &ProjectRoutingHold{Name: t.hostname, Machine: m.Name, Place: RoutingHoldAtMachine,
+		Reason: RoutingHoldForwarderMissing,
+		Detail: fmt.Sprintf("the forwarder (%s) is not active on %s", tenant.ForwarderUnitName, m.key())}
+	if err != nil {
+		hold.Reason, hold.Detail = RoutingHoldUnreadable, fmt.Sprintf("%s cannot be asked whether its forwarder (%s) is active", m.key(), tenant.ForwarderUnitName)
+	}
+	if at, hasRecord := r.observedA[t.hostname]; !hasRecord || at == t.sidecarIPv4 {
+		r.logOnce(r.skippedLogged, m.key()+"/forwarder/"+hold.Reason, "WARN",
+			"zone reconcile: %s: its names resolve to the sidecar, which cannot reach it: %s", m.key(), hold.Detail)
+		return nil
+	}
+	r.logOnce(r.skippedLogged, m.key()+"/awaits-forwarder/"+t.hostname+"/"+hold.Reason, "WARN",
 		"zone reconcile: %s: %s: %s", t.hostname, hold.placeText(), hold.Detail)
 	return hold
 }

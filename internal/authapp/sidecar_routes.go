@@ -71,6 +71,10 @@ type SidecarRouteServer interface {
 	// hostnames from a Machine and refreshes its Caddy, which then drops
 	// their site blocks.
 	RemoveMachineCertificates(ctx context.Context, incusProject, name string, hostnames []string) error
+	// MachineForwarder reports whether the forwarder unit is active on a
+	// running Machine. With setup, a Machine whose forwarder is not active
+	// first runs the platform payload's forwarder-setup, when it has one.
+	MachineForwarder(ctx context.Context, incusProject, name string, setup bool) (active bool, err error)
 }
 
 // LegacyTailnetPublicationError refuses sidecar routing on a tenant whose

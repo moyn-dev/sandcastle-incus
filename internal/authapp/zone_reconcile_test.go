@@ -54,6 +54,12 @@ type fakeZoneFleet struct {
 	sidecarPushes []fakeSidecarPush
 	legacy        map[string][]string
 	removals      []fakeRemoval
+	// forwarderDown lists the Machines whose forwarder is not active; every
+	// other Machine's is. forwarderSetupWorks makes forwarder-setup start it.
+	forwarderDown       map[string]bool
+	forwarderSetupWorks bool
+	forwarderChecks     []string
+	forwarderSetups     []string
 }
 
 type fakePush struct {

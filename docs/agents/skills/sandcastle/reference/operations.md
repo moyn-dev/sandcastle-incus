@@ -213,6 +213,14 @@ sc hostname add zp:web admin-web.baum.hase.de --port 9000   # name's port; --por
   `certificate-not-installed` and `machine-unreadable` end by themselves.
   `no-setup-marker` does not: that machine never takes certificates, so its
   names stay at the sidecar until it is replaced or deleted.
+- The way there: a name's own record moves to the sidecar only after a pass
+  saw `sandcastle-forwarder.service` active on its machine. The pass runs
+  `/.sc/platform/sbin/forwarder-setup` once on a running machine without it.
+  Until then the machine keeps its records and certificates, and the same
+  `held` list names it with `place` `machine` and `reason` `forwarder-missing`
+  (the text output prints it under the "have not returned" heading). Check
+  with `systemctl status sandcastle-forwarder` on the machine. A stopped
+  machine is not asked and its names move.
 - Under sidecar routing: derived name → default port; claimed name → its
   `--port`, else default; `<port>-<machine>.<domain>` (derived names only) and
   `https://<name>:<port>` (1024-32767, nft redirect) → that port. Closed port:
