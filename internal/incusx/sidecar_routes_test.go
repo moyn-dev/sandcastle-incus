@@ -251,6 +251,7 @@ func TestPushSidecarRoutes_FirstInstall(t *testing.T) {
 	wantTable, _ := routes.Table.Marshal()
 	for path, want := range map[string]string{
 		sidecarRouteUnitPath:                            sidecarroute.ServiceUnit("10.249.7.3"),
+		sidecarroute.ServiceDropInPath:                  sidecarroute.ServiceDropIn(),
 		sidecarroute.NftRulesetPath:                     sidecarroute.NftRuleset("10.249.7.3"),
 		sidecarroute.TablePath:                          string(wantTable),
 		sidecarroute.CertDir + "/baum.hase.de/cert.pem": "PROJECT CERT\n",
@@ -284,6 +285,33 @@ func TestPushSidecarRoutes_FirstInstall(t *testing.T) {
 	}
 	if h.pushed != 0 {
 		t.Fatal("pushed a binary over one that has the route command")
+	}
+}
+
+// A sidecar installed before the drop-in existed gets it, and the proxy is
+// restarted under it.
+func TestPushSidecarRoutes_AnInstalledProxyGetsTheDropIn(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert, shopCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	delete(h.sidecar.files, sidecarroute.ServiceDropInPath)
+	h.sidecar.events = nil
+	restarts := h.sidecar.restarts
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := h.sidecar.files[sidecarroute.ServiceDropInPath], "[Service]\nNoNewPrivileges=yes\n"; !strings.HasSuffix(got, want) {
+		t.Fatalf("drop-in = %q, want it to end in %q", got, want)
+	}
+	applyOrder(t, h.sidecar,
+		"mv -f '"+sidecarroute.ServiceDropInPath+".new' '"+sidecarroute.ServiceDropInPath+"'",
+		"systemctl daemon-reload",
+		"systemctl restart "+sidecarroute.ServiceName,
+	)
+	if h.sidecar.restarts != restarts+1 {
+		t.Fatalf("restarts = %d, want %d", h.sidecar.restarts, restarts+1)
 	}
 }
 
@@ -540,6 +568,7 @@ func TestSidecarRouteStatusScriptAgainstFiles(t *testing.T) {
 	}
 
 	write(sidecarRouteUnitPath, "UNIT", 0o644)
+	write(sidecarroute.ServiceDropInPath, "DROPIN", 0o644)
 	write(sidecarroute.NftRulesetPath, "NFT", 0o644)
 	write(sidecarroute.TablePath, "TABLE", 0o644)
 	write(sidecarroute.CertDir+"/baum.hase.de/cert.pem", "CERT", 0o644)
@@ -557,6 +586,7 @@ func TestSidecarRouteStatusScriptAgainstFiles(t *testing.T) {
 	full := run(path)
 	wantFiles := map[string]string{
 		root + sidecarRouteUnitPath:                              sha256Hex("UNIT"),
+		root + sidecarroute.ServiceDropInPath:                    sha256Hex("DROPIN"),
 		root + sidecarroute.NftRulesetPath:                       sha256Hex("NFT"),
 		root + sidecarroute.TablePath:                            sha256Hex("TABLE"),
 		root + sidecarroute.CertDir + "/baum.hase.de/cert.pem":   sha256Hex("CERT"),

@@ -13,6 +13,11 @@ const (
 	NftTable = "sandcastle-route"
 	// ServiceName is the proxy's systemd unit on the sidecar.
 	ServiceName = "sandcastle-route.service"
+	// ServiceDropInPath is the proxy unit's drop-in on the sidecar
+	// (ServiceDropIn). systemd applies the drop-ins of a unit in the order of
+	// their file names, whichever directory holds them, so this name must
+	// sort after the LXC generator's zzz-lxc-service.conf.
+	ServiceDropInPath = "/etc/systemd/system/" + ServiceName + ".d/zzzz-sandcastle-route.conf"
 	// ProxyBinaryPath is the Sandcastle binary on the sidecar.
 	ProxyBinaryPath = "/usr/local/bin/sandcastle-admin"
 )
@@ -74,4 +79,16 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 [Install]
 WantedBy=multi-user.target
 `, NftRulesetPath, ProxyBinaryPath, sidecarIP, NftTable, Dir)
+}
+
+// ServiceDropIn renders the proxy unit's drop-in. In an LXC container the
+// image's generator writes /run/systemd/system/service.d/zzz-lxc-service.conf,
+// which sets NoNewPrivileges=no for every service, after the unit's own
+// setting. This drop-in is read after that one and sets it again.
+//
+// It does not set ProtectProc, ProtectControlGroups or ProtectKernelTunables,
+// which the generator resets too: they need mounts that an unprivileged
+// container may not make, and the unit never set them.
+func ServiceDropIn() string {
+	return "# Read after the LXC generator's service.d/zzz-lxc-service.conf, which sets NoNewPrivileges=no.\n[Service]\nNoNewPrivileges=yes\n"
 }
