@@ -591,7 +591,7 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		for i := range mt.targets {
 			t := &mt.targets[i]
 			t.sidecarIPv4 = verifiedSidecarIPv4(mt.machine.Tenant)
-			t.awaitsCertificate = r.awaitsMachineCertificate(ctx, *t, now)
+			t.awaitsCertificate = r.awaitsMachineCertificate(ctx, *t, pushedTenants, now)
 		}
 	}
 
@@ -1308,6 +1308,10 @@ func (r *zoneReconciler) markerReady(ctx context.Context, t zoneTarget) (bool, e
 //
 // A record that still pointed at the sidecar stays there until then. A
 // Machine that cannot be read holds it, and the Machine stage reports why.
+// A record whose place is unknown, because the sidecar lookup failed or the
+// zone was not read, is treated the same when the tenant's sidecar was
+// handed the name (sidecarRoutePush.mayServe). A tenant that never pushed
+// to a sidecar has no name there.
 //
 // A name without a record gets none until then either. This is the Machine
 // that was stopped while its Project kept no certificates on Machines: the
@@ -1316,7 +1320,7 @@ func (r *zoneReconciler) markerReady(ctx context.Context, t zoneTarget) (bool, e
 // the Machine takes pushes. Without either the record is written at once, as
 // for a Project's first Machine and for a Machine without a per-name Caddy
 // Setup Marker, which gets an A record only.
-func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTarget, now time.Time) bool {
+func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTarget, pushedTenants map[string]sidecarRoutePush, now time.Time) bool {
 	m := t.machine
 	if t.routing.viaSidecar() || !m.Running {
 		return false
@@ -1335,6 +1339,11 @@ func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTar
 	if t.record.reachesSidecar() {
 		r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate/"+t.hostname, "INFO",
 			"zone reconcile: %s: the record stays at the sidecar until %s holds certificate %s", t.hostname, m.key(), certificateName)
+		return true
+	}
+	if pushed, wasPushed := pushedTenants[m.Tenant]; t.record == recordUnknown && wasPushed && pushed.mayServe(certificateName) {
+		r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate-unknown/"+t.hostname, "INFO",
+			"zone reconcile: %s: where the record points is not known and the sidecar was handed the name; it is not moved until %s holds certificate %s", t.hostname, m.key(), certificateName)
 		return true
 	}
 	if _, hasRecord := r.observedA[t.hostname]; hasRecord || !issued {

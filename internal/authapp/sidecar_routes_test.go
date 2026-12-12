@@ -1070,3 +1070,51 @@ func TestZoneReconcile_AMachineWithoutAMarkerGetsItsRecordAtOnce(t *testing.T) {
 		t.Fatalf("records = %s, want %s", got, want)
 	}
 }
+
+// A failed sidecar lookup leaves the place of every record unknown. The
+// names the tenant's sidecar was handed may still be there, so they stay
+// until their Machine holds the certificate.
+func TestSidecarRouting_FailedSidecarLookupHoldsTheNamesTheSidecarWasHanded(t *testing.T) {
+	h := retiredAndRolledBack(t, nil)
+	const atSidecar, atMachine = "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3", "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"
+	h.fleet.sidecarListErr = errors.New("incus is down")
+	h.fleet.pushErr = errors.New("the machine does not take the certificate")
+	for i := 0; i < 2; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "incus is down") {
+			t.Fatalf("pass error = %v", err)
+		}
+		if got := h.aRecords(); got != atSidecar {
+			t.Fatalf("records moved to a machine without certificates while the sidecar lookup failed: %s, want %s", got, atSidecar)
+		}
+	}
+
+	h.fleet.pushErr = nil
+	_ = h.pass()
+	_ = h.pass()
+	if got := h.aRecords(); got != atMachine {
+		t.Fatalf("records after the machine held its certificates = %s, want %s", got, atMachine)
+	}
+}
+
+// The lookup fails for every tenant at once. A tenant whose sidecar was
+// never handed a table has no name there, so its records are converged as
+// before, also for a Machine that lacks its certificate.
+func TestSidecarRouting_FailedSidecarLookupDoesNotHoldATenantThatNeverPushed(t *testing.T) {
+	h := sidecarHarness(t)
+	claim(t, h.db, "wald.hase.de", "beta", "p")
+	if _, err := SetProjectRouting(h.ctx, h.db, "beta", "p", RoutingSidecar); err != nil {
+		t.Fatal(err)
+	}
+	h.fleet.sidecarListErr = errors.New("incus is down")
+	h.fleet.pushErr = errors.New("the machine does not take the certificate")
+	h.fleet.mu.Lock()
+	h.fleet.machines[0].BridgeIPv4 = "10.249.7.19"
+	delete(h.fleet.files, "sc2-acme-zp/web:"+tenant.MachineTLSHostCertPath("baum.hase.de"))
+	h.fleet.mu.Unlock()
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "incus is down") {
+		t.Fatalf("pass error = %v", err)
+	}
+	if got, want := h.aRecords(), "*.shop=10.249.7.19,shop=10.249.7.19,web.baum=10.249.7.19"; got != want {
+		t.Fatalf("records of a tenant that never used the sidecar = %s, want %s", got, want)
+	}
+}

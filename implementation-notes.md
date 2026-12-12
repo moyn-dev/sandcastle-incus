@@ -10404,3 +10404,18 @@ because a Machine created under sidecar-only never had a certificate and
 would not be in that list. The pass that pushes a held certificate asks for
 another pass, once per certificate, so the record follows within seconds and
 not at the next five-minute tick.
+
+**An unknown place holds the names the sidecar was handed.** A failed sidecar
+lookup left the place of every record unknown, and unknown held nothing, so a
+rolled-back Project's records went to Machines without certificates while
+Incus did not answer. A target whose place is unknown is now held like one
+read at the sidecar when its tenant has a `sidecar_route_pushes` row that
+lists its certificate name (`sidecarRoutePush.mayServe`). This closes the
+"not done" of the previous round. Asked for was "hold when the lookup errored
+or the tenant has a row". The row alone is used. A name's records move to a
+sidecar only after a push that listed it, so a tenant without a row has no
+name there, and the lookup fails for every tenant at once. Holding on the
+error alone would stop new records for tenants that never pushed, and for a
+Machine without a marker it would stop them for as long as the lookup fails.
+An install that never used a sidecar does not look sidecars up and has no
+rows, so nothing changes for it.
