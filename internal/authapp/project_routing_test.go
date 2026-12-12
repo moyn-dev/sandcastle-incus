@@ -3,9 +3,12 @@ package authapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
 func TestParseProjectRouting(t *testing.T) {
@@ -143,32 +146,31 @@ func TestProjectRoutingAPI(t *testing.T) {
 	}
 }
 
-// A Project whose profiles were rendered by an older release has Machine
-// NICs without the filters and a cloud-init without the forwarder. Moving it
-// to the sidecar must bring its profiles to this release first (ADR-0037
-// decision 7 is a precondition of the plain-HTTP leg).
-func TestMovingAProjectToTheSidecarRendersItsProfilesFirst(t *testing.T) {
+// routingTestHandler is a handler with one tenant, acme, whose Project zp
+// has a Project Domain and machine routing.
+func routingTestHandler(t *testing.T, members *fakeTenantMembershipManager, check func(context.Context, string, string, ProjectRouting) error) (h http.Handler, token string, routing func() ProjectRouting) {
+	t.Helper()
 	ctx := context.Background()
 	db := newClaimsTestDB(t)
 	if err := UpsertUser(ctx, db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
 		t.Fatal(err)
 	}
-	acme, err := CreateCLIToken(ctx, db, "acme", timeNow())
+	token, err := CreateCLIToken(ctx, db, "acme", timeNow())
 	if err != nil {
 		t.Fatal(err)
 	}
 	addZone(t, db, "hase.de")
-	members := &fakeTenantMembershipManager{}
-	h := NewHandler(db, HandlerOptions{
-		AuthHostname:   "login.sc.hase.de",
-		Projects:       &fakeProjectCreator{},
-		ProjectDomains: &fakeProjectDomains{},
-		TenantMembers:  members,
+	h = NewHandler(db, HandlerOptions{
+		AuthHostname:        "login.sc.hase.de",
+		Projects:            &fakeProjectCreator{},
+		ProjectDomains:      &fakeProjectDomains{},
+		TenantMembers:       members,
+		ProjectRoutingCheck: check,
 	})
-	if code, _ := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/domain", `{"domain":"baum.hase.de"}`); code != http.StatusOK {
+	if code, _ := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/domain", `{"domain":"baum.hase.de"}`); code != http.StatusOK {
 		t.Fatalf("set-domain: %d", code)
 	}
-	routing := func() ProjectRouting {
+	return h, token, func() ProjectRouting {
 		t.Helper()
 		claim, _, err := GetProjectDomainClaim(ctx, db, "acme", "zp")
 		if err != nil {
@@ -176,29 +178,92 @@ func TestMovingAProjectToTheSidecarRendersItsProfilesFirst(t *testing.T) {
 		}
 		return claim.Routing
 	}
+}
 
-	members.renderProjectErr = errors.New("incus is away")
-	if code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusBadGateway {
-		t.Fatalf("flip with a failing render: %d %v, want 502", code, out)
+// Every Project of a tenant shares one bridge, so an unfiltered Machine NIC
+// in any of them can read the plain-HTTP leg of a sidecar-routed Project
+// (ADR-0037 decision 7). Each request that ends in sidecar routing must
+// ensure the filters for the whole tenant, so that an operator can repair a
+// tenant by setting the routing again.
+func TestSidecarRoutingEnsuresTheTenantsMachineNICFilters(t *testing.T) {
+	members := &fakeTenantMembershipManager{}
+	h, acme, routing := routingTestHandler(t, members, nil)
+	put := func(next string) (int, map[string]any) {
+		t.Helper()
+		return zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"`+next+`"}`)
+	}
+
+	members.nicFiltersErr = errors.New("incus is away")
+	if code, out := put("sidecar"); code != http.StatusBadGateway {
+		t.Fatalf("flip with a failing ensure: %d %v, want 502", code, out)
 	}
 	if got := routing(); got != RoutingMachine {
-		t.Fatalf("routing after a failed render = %q, want machine", got)
+		t.Fatalf("routing after a failed ensure = %q, want machine", got)
 	}
 
-	members.renderProjectErr = nil
-	if code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusOK {
+	members.nicFiltersErr = nil
+	members.nicFilters = tenant.MachineNICFilters{Tenant: "acme", Rendered: []string{"web", "zp"}}
+	code, out := put("sidecar")
+	if code != http.StatusOK {
 		t.Fatalf("flip: %d %v", code, out)
 	}
-	if got := strings.Join(members.renderedProjects, ","); got != "acme/zp" {
-		t.Fatalf("renders after the flip = %q, want acme/zp", got)
+	if got := fmt.Sprint(out["rendered_projects"]); got != "[web zp]" {
+		t.Fatalf("rendered_projects = %s, want the sibling project too", got)
 	}
 
-	for _, next := range []string{"sidecar-only", "sidecar", "machine"} {
-		if code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"`+next+`"}`); code != http.StatusOK {
+	members.nicFilters = tenant.MachineNICFilters{Tenant: "acme"}
+	members.ensured = nil
+	for _, next := range []string{"sidecar", "sidecar-only", "sidecar-only", "sidecar"} {
+		if code, out := put(next); code != http.StatusOK {
 			t.Fatalf("move to %s: %d %v", next, code, out)
 		}
 	}
-	if got := strings.Join(members.renderedProjects, ","); got != "acme/zp" {
-		t.Fatalf("renders after moves that do not leave machine routing = %q, want acme/zp", got)
+	if got := strings.Join(members.ensured, ","); got != "acme,acme,acme,acme" {
+		t.Fatalf("ensures over a repeat and moves between sidecar modes = %q, want one each", got)
+	}
+	members.ensured = nil
+	if code, out := put("machine"); code != http.StatusOK {
+		t.Fatalf("move to machine: %d %v", code, out)
+	}
+	if len(members.ensured) != 0 {
+		t.Fatalf("a move to machine routing ensured the filters: %v", members.ensured)
+	}
+}
+
+// A NIC the render does not reach, such as one on a hand-built default
+// profile, must refuse the routing and say what to change.
+func TestSidecarRoutingIsRefusedWhileAMachineNICIsUnfiltered(t *testing.T) {
+	members := &fakeTenantMembershipManager{nicFilters: tenant.MachineNICFilters{
+		Tenant:     "acme",
+		Unfiltered: []tenant.UnfilteredNIC{{Project: "demos", IncusProject: "sc2-acme-demos", Device: "eth0"}},
+	}}
+	h, acme, routing := routingTestHandler(t, members, nil)
+	code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`)
+	if code != http.StatusConflict {
+		t.Fatalf("flip with an unfiltered NIC: %d %v, want 409", code, out)
+	}
+	message := fmt.Sprint(out["error"])
+	for _, want := range []string{"profile default in project demos (sc2-acme-demos)", "incus profile device set default eth0 security.ipv4_filtering=true security.mac_filtering=true --project sc2-acme-demos"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("refusal %q does not contain %q", message, want)
+		}
+	}
+	if got := routing(); got != RoutingMachine {
+		t.Fatalf("routing after the refusal = %q, want machine", got)
+	}
+}
+
+// A request the deployment's pre-check refuses must not change any profile.
+func TestARefusedSidecarMoveDoesNotEnsureTheFilters(t *testing.T) {
+	members := &fakeTenantMembershipManager{}
+	refuse := func(context.Context, string, string, ProjectRouting) error {
+		return &LegacyTailnetPublicationError{Tenant: "acme", Hostnames: []string{"old.acme.ts.net"}}
+	}
+	h, acme, _ := routingTestHandler(t, members, refuse)
+	if code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusConflict {
+		t.Fatalf("flip with a failing pre-check: %d %v, want 409", code, out)
+	}
+	if len(members.ensured) != 0 {
+		t.Fatalf("a refused move ensured the filters: %v", members.ensured)
 	}
 }
