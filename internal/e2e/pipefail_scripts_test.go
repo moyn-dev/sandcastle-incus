@@ -14,7 +14,7 @@ import (
 // although the reader found what it wanted (#373). A writer that is echo or
 // printf writes its one string before the reader starts, so it is allowed.
 var (
-	earlyGrep = regexp.MustCompile(`^grep\s+(-[a-zA-Z]*[qm]|--quiet|--silent|--max-count)`)
+	earlyGrep = regexp.MustCompile(`^grep(\s+-[a-zA-Z0-9]+)*?\s+(-[a-zA-Z]*[qm]|--quiet|--silent|--max-count)`)
 	earlyHead = regexp.MustCompile(`^head(\s+-n\s*\d+|\s+-\d+)?\s*(['")]|$|;|\|)`)
 	earlyAwk  = regexp.MustCompile(`^awk\b.*\bexit\b`)
 	oneWrite  = regexp.MustCompile(`(^|&&|;|\(|\bif\s|\belif\s|\buntil\s|\bwhile\s|!)\s*(echo|printf)\b[^;&(]*$`)
