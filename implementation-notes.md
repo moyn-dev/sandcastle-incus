@@ -10475,3 +10475,47 @@ list now serves no name. Not done: keying the stamp-only memory
 (`unstampedBinaries`) by a hash of the binary as well. The Auth App's side
 would hash its own executable on every retry, which says nothing about the
 file on the sidecar, and hashing that file costs one more exec per push.
+
+## 2026-12-12: the Auth App refuses a cross-origin POST signed in by cookie (ADR-0036)
+
+Default Project Domains put every Machine name under the Auth Hostname, so a
+page on a Machine is same-site with the Auth App. `SameSite=Lax` sends the
+session cookie with a same-site POST, and the browser-facing handlers
+(device approval, the allowlist and access pages, cloud identities) trust the
+cookie alone. One middleware (`withCrossOriginGuard`) now refuses an unsafe
+request that carries a session cookie when `Sec-Fetch-Site` is present and
+not `same-origin`, or when `Origin` is present and names another host. A
+request without a session cookie, as from the CLI with a bearer token, or
+without either header, as from curl, passes. The Origin check compares the
+host and not the scheme, because a BYO edge need not report the browser's
+scheme. Considered: a CSRF token in every form. Rejected for now, because
+every template and handler would change, while the fetch metadata headers
+are sent by every browser that supports the `__Host-` prefix.
+
+## 2026-12-12: the default-domain budget counts an append-only log (ADR-0036)
+
+The weekly budget of new Default Project Domains counted live claim rows.
+Deleting a Project deletes its row, so a create/delete loop freed the slot
+each time and ordered a certificate on every turn. The budget now counts
+`default_domain_claim_log`, one row per new default claim, written after the
+claim's Incus write succeeds; nothing deletes from it. A claim rolled back
+after a failed Incus write is not logged, because it orders no certificate,
+and an Incus outage would otherwise spend the week's budget on retries. A
+database from before the log seeds it once from the default claims it holds.
+Rows outside the window are kept: at most ten a week, they cost nothing.
+Considered: writing the log row in the claim's transaction. Rejected, because
+the row would then count rolled-back claims; the cost is that a crash
+between the Incus write and the insert leaves one claim uncounted.
+
+## 2026-12-12: the old unprefixed cookies are expired over HTTPS (ADR-0036)
+
+Moving HTTPS browsers to the `__Host-` names signs every web user out once,
+because the old `sandcastle_session` is never read there again. The old
+cookie stayed in the browser until it expired. A middleware now sends
+`Max-Age=0` for `sandcastle_session` and `sc_login_next` on any HTTPS
+request that carries them, with `Path=/` as they were set. Considered:
+reading the old cookie once and reissuing it under the new name. Rejected,
+because over HTTPS the unprefixed name is exactly what a Machine under a
+Default Project Domain can plant, so honouring it once would let a planted
+session through. The upgrade notes in `docs/usage.html` and
+`docs/admin-developer-quickstart.html` tell users to sign in again once.

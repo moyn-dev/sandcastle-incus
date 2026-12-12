@@ -126,3 +126,34 @@ func TestSessionCookieBehindTheAuthAppsOwnHTTPSFrontsCarriesHostPrefix(t *testin
 		}
 	}
 }
+
+// An upgrade moves HTTPS browsers to the __Host- names. The old unprefixed
+// cookies are never read there again, so the Auth App expires them.
+func TestUnprefixedCookiesExpireOverHTTPS(t *testing.T) {
+	db := authDBForTest(t)
+	handler := NewHandler(db, HandlerOptions{AuthHostname: "auth.example.com"})
+	for _, https := range []bool{true, false} {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		if https {
+			request.Header.Set("X-Forwarded-Proto", "https")
+		}
+		request.AddCookie(&http.Cookie{Name: "sandcastle_session", Value: "old"})
+		request.AddCookie(&http.Cookie{Name: "sc_login_next", Value: "/device"})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		var expired []string
+		for _, raw := range response.Header().Values("Set-Cookie") {
+			if strings.Contains(raw, "Max-Age=0") && strings.Contains(raw, "Path=/") {
+				name, _, _ := strings.Cut(raw, "=")
+				expired = append(expired, name)
+			}
+		}
+		want := ""
+		if https {
+			want = "sandcastle_session,sc_login_next"
+		}
+		if got := strings.Join(expired, ","); got != want {
+			t.Fatalf("https=%v: expired %q, want %q (Set-Cookie %q)", https, got, want, response.Header().Values("Set-Cookie"))
+		}
+	}
+}

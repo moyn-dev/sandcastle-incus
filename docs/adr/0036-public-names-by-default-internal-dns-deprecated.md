@@ -185,12 +185,21 @@ Hostname, so without the prefix any service on a Machine could set a
   it. When off, behaviour is unchanged. The reason is the certificate budget:
   one Let's Encrypt order per Project against 50 per week shared under
   `moyn.dev`. The install makes at most 10 new default claims in any 7 days.
+  The count comes from an append-only log of default claims, so deleting a
+  Project does not free its slot.
 - **Explicit outside names keep `*.name`.** Decision 5 drops the wildcard of
   the derived name only. An explicit name outside a Project Domain keeps its
   wildcard record and subtree reservation.
 - **Cookies.** The Auth App uses the `__Host-` names whenever it is served
   over HTTPS. Over plain HTTP (`--ingress none` without TLS at the edge) it
   keeps the old names, because a browser drops a `Secure` cookie there.
+  Over HTTPS it expires an old unprefixed cookie the browser still sends, so
+  each web user signs in once after the upgrade.
 - **Alias labels.** An explicit name whose first label starts with digits and
   a dash is refused, because ADR-0037 reads it as a port name. Every label is
   at most 63 characters.
+- **Cross-origin POSTs.** A Machine under a Default Project Domain is
+  same-site with the Auth App, so `SameSite=Lax` does not keep its pages from
+  posting with the session cookie. The Auth App refuses an unsafe request
+  that carries a session cookie and whose `Sec-Fetch-Site` or `Origin` header
+  names another origin. Token requests carry no cookie and are not affected.

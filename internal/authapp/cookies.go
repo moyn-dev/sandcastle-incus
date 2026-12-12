@@ -57,3 +57,20 @@ func (h handler) writeCookie(w http.ResponseWriter, r *http.Request, c authCooki
 	cookie.Secure = h.browserOverHTTPS(r)
 	http.SetCookie(w, &cookie)
 }
+
+// withUnprefixedCookieExpiry expires the unprefixed cookies a browser still
+// sends over HTTPS. Before the __Host- names an HTTPS browser held them; they
+// are never read there again, so the user signs in once more and the old
+// session cookie does not linger.
+func withUnprefixedCookieExpiry(next http.Handler, h handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.browserOverHTTPS(r) {
+			for _, c := range []authCookie{sessionCookie, loginNextCookie} {
+				if _, err := r.Cookie(c.plainName); err == nil {
+					http.SetCookie(w, &http.Cookie{Name: c.plainName, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true})
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}

@@ -82,7 +82,43 @@ func (c defaultDomainClaimer) claim(ctx context.Context, tenantName, project, su
 	if !created {
 		return claim, false, c.projects.SetProjectDomain(ctx, tenantName, project, claim.Domain)
 	}
-	return claim, true, c.stamp(ctx, claim, previous)
+	if err := c.stamp(ctx, claim, previous); err != nil {
+		return claim, true, err
+	}
+	return claim, true, logDefaultDomainClaim(ctx, c.db, claim)
+}
+
+// migrateDefaultDomainClaimLog creates the append-only record of default
+// claims the weekly budget counts. A Project's claim row goes with the
+// Project, but the certificate it ordered stays ordered. A database from
+// before the log seeds it from the default claims it holds.
+func migrateDefaultDomainClaimLog(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS default_domain_claim_log (
+    tenant     TEXT NOT NULL,
+    project    TEXT NOT NULL,
+    domain     TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS default_domain_claim_log_created_at ON default_domain_claim_log(created_at);
+INSERT INTO default_domain_claim_log (tenant, project, domain, created_at)
+SELECT tenant, project, domain, created_at FROM project_domain_claims
+WHERE is_default = 1 AND NOT EXISTS (SELECT 1 FROM default_domain_claim_log);
+`); err != nil {
+		return fmt.Errorf("migrate default domain claim log: %w", err)
+	}
+	return nil
+}
+
+// logDefaultDomainClaim records a new default claim once its Incus write
+// succeeded, the point from which its certificate is ordered. A claim
+// rolled back after a failed write orders nothing and is not counted.
+func logDefaultDomainClaim(ctx context.Context, db *sql.DB, claim ProjectDomainClaim) error {
+	if _, err := db.ExecContext(ctx, `INSERT INTO default_domain_claim_log (tenant, project, domain, created_at) VALUES (?, ?, ?, ?)`,
+		claim.Tenant, claim.Project, claim.Domain, timeNow().UTC().Format(time.RFC3339)); err != nil {
+		return fmt.Errorf("log default project domain claim: %w", err)
+	}
+	return nil
 }
 
 // reserve writes the default claim row. created is false when the project
@@ -119,13 +155,13 @@ func (c defaultDomainClaimer) reserve(ctx context.Context, tenantName, project, 
 }
 
 // checkBudget refuses a new default claim once defaultDomainWeeklyBudget of
-// them were created in the window. A project already holding name orders
-// nothing and passes. Two claimers racing the last slot can both pass; the
+// them were logged in the window, released ones included. A project already
+// holding name orders nothing and passes. Two claimers racing the last slot can both pass; the
 // budget sits far enough below Let's Encrypt's limit to absorb that.
 func (c defaultDomainClaimer) checkBudget(ctx context.Context, tenantName, project, name string) error {
 	since := timeNow().UTC().Add(-defaultDomainBudgetWindow).Format(time.RFC3339)
 	var recent int
-	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_domain_claims WHERE is_default = 1 AND created_at > ?`, since).Scan(&recent); err != nil {
+	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM default_domain_claim_log WHERE created_at > ?`, since).Scan(&recent); err != nil {
 		return fmt.Errorf("count recent default project domains: %w", err)
 	}
 	if recent < defaultDomainWeeklyBudget {
