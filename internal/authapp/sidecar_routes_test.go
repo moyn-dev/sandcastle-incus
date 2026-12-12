@@ -1608,3 +1608,34 @@ func TestSidecarRouting_SidecarOnlyKeepsTheKeyUntilAHeldNamesOwnRecordExpired(t 
 		t.Fatal("the key of baum.hase.de is still on the Machine after the wait")
 	}
 }
+
+// A pass that stops at a database error read no record, so it says nothing
+// about where one points: the waits that run are not started again.
+func TestSidecarRouting_AnAbortedPassKeepsTheWaitsRunning(t *testing.T) {
+	h := sidecarHarness(t)
+	h.rec.wake = func(time.Duration) {}
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.settle()
+	h.setRouting(RoutingMachine)
+	h.passes(2)
+	h.now = h.now.Add(zoneRecordSettle - time.Second)
+
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := h.db.ExecContext(h.ctx, "ALTER TABLE "+from+" RENAME TO "+to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("sidecar_route_pushes", "sidecar_route_pushes_away")
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "list sidecar route tenants") {
+		t.Fatalf("pass error = %v, want the listing error", err)
+	}
+	rename("sidecar_route_pushes_away", "sidecar_route_pushes")
+
+	h.now = h.now.Add(time.Second)
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the push after the wait carries %d routes, want the clearing push: the aborted pass started the wait again", len(push.Table.Routes))
+	}
+}

@@ -377,8 +377,8 @@ func (r *zoneReconciler) settlesAt(at time.Time) {
 }
 
 // wakeForSettling asks for the pass that ends this pass's earliest waiting
-// move, once per such time, and forgets the places no pass asks about any
-// more.
+// move, once per such time, and forgets the places this pass did not ask
+// about. It runs at the end of a pass that was not cut short.
 func (r *zoneReconciler) wakeForSettling() {
 	for key := range r.places {
 		if _, read := r.placeRead[key]; !read {
@@ -730,7 +730,6 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	r.forwarderByMachine = map[string]forwarderRead{}
 	r.forgetChangedForwarders(machines)
 	r.passNow, r.settleDue, r.placeRead = now, time.Time{}, map[string]struct{}{}
-	defer r.wakeForSettling()
 
 	// Public A records: one Cloudflare read per zone per pass (§4.2), taken
 	// first, because where a record points decides what may leave the sidecar
@@ -881,6 +880,9 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 			errs = append(errs, err)
 		}
 	}
+	// Only a pass that came this far asked about every place. One that
+	// stopped early returns above and leaves the clocks as they were.
+	r.wakeForSettling()
 	return errors.Join(errs...)
 }
 
