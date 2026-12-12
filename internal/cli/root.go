@@ -503,6 +503,7 @@ func NewRootCommand(config commandConfig) *cobra.Command {
 	root.AddCommand(newTunnelCommand(config, opts))
 	root.AddCommand(newTailnetCommand(config, opts))
 	root.AddCommand(newSSHKeyCommand(config, opts))
+	root.AddCommand(newSSHConfigCommand(config, opts))
 	rejectUnknownSubcommands(root)
 
 	return root

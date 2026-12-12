@@ -5,6 +5,53 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-12 — the SSH Config File: what the issue left open (#366)
+
+**Entry identity is (install, tenant, project, machine), with the install as
+its Sandcastle Path name.** The identity rides in a `# sc-machine` comment above
+each Host block, so the file parses back to the same list and `sc delete` and
+`sc ssh-key purge` find their entries. Considered: keying on the Incus remote,
+which never changes. Rejected because the issue names the install in the
+longest alias. Cost: the install name grows to its full Install Label when a
+second install with the same first label is added; entries written before keep
+the short name and no longer match their Machine, so the next `sc connect`
+writes a new entry with a longer alias, and `purge` cannot clean the old one.
+
+**An entry is written only when the dial pinned the host key.** Without a
+HostKeyAlias plain ssh would prompt, which is the failure this feature exists to
+remove. Such a dial (no tenant DNS suffix, or an unreadable host key) prints a
+`VERBOSE=1` line and writes nothing.
+
+**The entry is stored before the ssh session starts, not after it ends.** A
+session can run for hours and its exit status is the remote command's, not the
+connection's. The dial already proved sshd answers with the pinned key.
+
+**`sc delete` and `sc ssh-key purge` act on the file whether ssh-config is on
+or off, and never create it.** Turning the key off must not leave entries of
+deleted Machines pointing at recycled IPs.
+
+**`purge` reconciles only entries already in the file.** It drops entries of
+gone Machines and refreshes the private IP of running ones. It does not add
+entries for Machines never connected to: the file holds what the user reached.
+A stopped Machine (no IP) keeps its entry. One confirmation covers both
+known_hosts and the SSH Config File.
+
+**`sc config set ssh-config off` leaves the file and the Include.** Removing a
+line from the user's own `~/.ssh/config` on a config change is a surprise; an
+Include of an unused file costs nothing.
+
+**`sc fix --only ssh-key` moves to the new file only when the Include is
+there,** as the issue says. It does not remove its old marker block from
+`~/.ssh/config`: that is the user's file and the block is harmless beside the
+new entry (different Host patterns).
+
+**Concurrent writers.** Two `sc connect` runs at once read, change and rename
+the file; one entry can be lost. The next connect to that Machine writes it
+again, so no lock was added.
+
+**`~/.ssh/config` behind a symlink** (dotfile managers) is written through the
+link, not replaced by a plain file.
+
 ## 2026-12-04 — the Kitchen's Box image: what moved, what changed (#255)
 
 **Moved byte for byte, then adapted.** `images/box` is kitchen-setup's `box/`

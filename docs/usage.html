@@ -615,6 +615,7 @@ remote: sc-alice</code></pre>
     <pre><code><span class="cmd">sc config set</span> <span class="arg">project website</span>
 <span class="cmd">sc config unset</span> <span class="arg">project</span>
 <span class="cmd">sc config set</span> <span class="arg">skill-reminder off</span>   <span class="comment"># silence the daily agent-skill hint (on / unset re-enables)</span>
+<span class="cmd">sc config set</span> <span class="arg">ssh-config on</span>        <span class="comment"># sc connect writes each Machine's ssh entry (default off), see Plain ssh</span>
 <span class="cmd">sc config show</span></code></pre>
     <p><code>sc login</code> now records the tenant's project into <code>project:</code> for you, so you rarely set it by hand — see <a href="#login-project">Initial &amp; current project</a>.</p>
     <p><code>sc info</code> prints the active context (tenant, project, remote, auth hostname) and the projects available in the current tenant, marking the current one with <code>*</code>. It fetches the project list live but degrades to the local config (with a note) when the tenant can't be reached, and it never fails on a connectivity error. Use it to discover valid project names for <code>[[project:]machine]</code> references.</p>
@@ -798,6 +799,28 @@ tubu.default.acme,tubu.acme ssh-ed25519 AAAA... <span class="comment"># sandcast
 <span class="cmd">sandcastle ssh-key purge</span> <span class="flag">--all --yes</span> <span class="comment"># every v2 tenant, no confirmation</span></code></pre>
     <div class="note"><strong>What purge will and will not delete.</strong> It removes only lines Sandcastle wrote (marked <code># sandcastle:&lt;remote&gt;/&lt;tenant&gt;</code>) plus untagged <em>literal IP addresses inside the tenant's own private CIDR</em> — recycled DHCP leases with no lasting owner. Your own entries, <code>@cert-authority</code>/<code>@revoked</code> lines, and other hosts are never touched; a wildcard of yours that would shadow a machine name is reported, not removed. The first destructive change each day snapshots the file to <code>~/.ssh/known_hosts.sc-backup-&lt;date&gt;</code>, and every removal is printed.</div>
     <div class="note"><strong>Virtual machines.</strong> Reading a VM's host key needs <code>incus-agent</code> running inside the guest. When it is not, <code>connect</code> falls back to <code>ssh-keyscan</code>, warns, and marks the entry <code>tofu</code> (trust on first use). Any later connect that <em>can</em> read the machine rewrites the entry and drops the marker. See <code>docs/adr/0020-authoritative-ssh-host-keys.md</code>.</div>
+  </div>
+
+  <div class="step" id="ssh-config">
+    <h3>Plain ssh, scp and rsync: the SSH Config File (opt-in)</h3>
+    <p><code>sc connect</code> reaches a Machine with its own key, login user and host-key pin. Plain <code>ssh</code>, <code>scp</code>, <code>rsync</code>, git and editor remotes (VS Code Remote-SSH) know none of that. Turn on the SSH Config File and they do:</p>
+    <pre><code><span class="cmd">sc config set</span> <span class="arg">ssh-config on</span>       <span class="comment"># off by default; off writes nothing</span>
+<span class="cmd">sc c</span> <span class="arg">web</span>                          <span class="comment"># stderr: ssh: ssh web.boxes</span>
+<span class="cmd">ssh</span> <span class="arg">web.boxes</span>                    <span class="comment"># no password, no host-key prompt</span>
+<span class="cmd">scp</span> <span class="arg">web.boxes:/etc/hostname .</span>
+<span class="cmd">sc ssh-config</span> <span class="arg">web</span>                 <span class="comment"># print the entry; changes nothing</span>
+<span class="cmd">sc ssh-config</span> <span class="arg">web</span> <span class="flag">--write</span>         <span class="comment"># store this one entry without turning the key on</span></code></pre>
+    <p>With the key on, every <code>sc connect</code> to a Machine with sshd stores that Machine's entry in <code>~/.config/sandcastle/ssh_config</code>, a file sc owns and rewrites whole (atomically, mode 0600). <code>~/.ssh/config</code> gets one line at its top, once: <code>Include ~/.config/sandcastle/ssh_config</code>. It goes first because ssh keeps the first value it reads for an option. A bare Machine gets no entry: it has no sshd.</p>
+    <pre><code><span class="comment"># sc-machine install=miraculix tenant=thies project=boxes machine=web</span>
+Host web.boxes
+    HostName 10.125.0.151
+    User thies
+    IdentityFile ~/.ssh/sandcastle_ed25519
+    IdentitiesOnly yes
+    HostKeyAlias web.boxes.thies
+    CheckHostIP no</code></pre>
+    <p><strong>Alias.</strong> The Host name is <code>&lt;machine&gt;.&lt;project&gt;</code>, without the tenant DNS suffix, so it never depends on the tenant resolver. When a Machine of another install or tenant already holds that alias, the newcomer gets <code>&lt;machine&gt;.&lt;project&gt;.&lt;tenant&gt;</code>, then <code>&lt;machine&gt;.&lt;project&gt;.&lt;tenant&gt;.&lt;install&gt;</code>. An alias once given is never renamed. <code>HostKeyAlias</code> is the Machine Private Hostname, so the <code>known_hosts</code> pin <code>sc connect</code> writes is the one plain ssh checks.</p>
+    <p><strong>Lifecycle.</strong> <code>sc delete</code> drops the Machine's entry. <code>sc ssh-key purge</code> also reconciles the file against the tenant's live Machines: it drops entries of Machines that no longer exist and updates the private IP of running ones (<code>--dry-run</code> reports, as for <code>known_hosts</code>). Neither creates the file. <code>sc fix --only ssh-key</code> writes the Machine's entry into this file once <code>~/.ssh/config</code> includes it; until then it keeps the managed block in <code>~/.ssh/config</code> as before. <code>sc config set ssh-config off</code> stops new entries and leaves the file and the Include in place.</p>
   </div>
 
   <div class="step">
@@ -1960,7 +1983,8 @@ git commit -am "chore(kitchen): the Box's tools to their latest releases"
         <tr><td>sandcastle project set-docker-autostart &lt;project&gt; on|off</td><td>Control Docker daemon autostart for new machines in a project</td></tr>
         <tr><td>sandcastle project set-image / unset-image &lt;project&gt; [image]</td><td>Default image for new machines in a project (images: ref or saved alias)</td></tr>
         <tr><td>sandcastle share create/list/status/offers/accept/decline/revoke/delete/reconcile</td><td>Create, accept, revoke, delete, and reconcile Tenant Storage Shares &mdash; <strong>not yet supported on v2</strong> (gated off pending <a href="https://github.com/moyn-dev/sandcastle-incus/issues/70">#70</a>)</td></tr>
-        <tr><td>sandcastle ssh-key purge [--all] [--yes] [--dry-run]</td><td>Reconcile ~/.ssh/known_hosts against live machines; drop stale Sandcastle entries and recycled private-IP entries</td></tr>
+        <tr><td>sandcastle ssh-key purge [--all] [--yes] [--dry-run]</td><td>Reconcile ~/.ssh/known_hosts against live machines; drop stale Sandcastle entries and recycled private-IP entries. Also drops SSH Config File entries of deleted machines and refreshes their private IPs</td></tr>
+        <tr><td>sandcastle ssh-config &lt;ref&gt; [--write]</td><td>Print the machine's ssh Host entry (alias <code>&lt;machine&gt;.&lt;project&gt;</code>); <code>--write</code> stores it in ~/.config/sandcastle/ssh_config and adds the Include to ~/.ssh/config. See <a href="#ssh-config">Plain ssh</a></td></tr>
         <tr><td>sandcastle cloud-identity gcp setup</td><td>Configure tenant-scoped GCP Workload Identity Federation</td></tr>
         <tr><td>sandcastle trust install [tenant]</td><td>Trust tenant CA locally</td></tr>
         <tr><td>sandcastle trust uninstall [tenant]</td><td>Remove tenant CA trust</td></tr>

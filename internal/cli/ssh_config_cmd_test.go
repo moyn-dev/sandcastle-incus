@@ -1,0 +1,113 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
+)
+
+func sshConfigTestHome(t *testing.T, optIn string) (commandConfig, *bytes.Buffer, string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if optIn != "" {
+		if err := scconfig.SaveSandcastleConfig(scconfig.DefaultConfigPath(), scconfig.SandcastleConfig{SSHConfig: optIn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stderr bytes.Buffer
+	config := commandConfig{stderr: &stderr}
+	config.adminConfig.Remote = "de01"
+	config.adminConfig.Tenant = "thies"
+	return config, &stderr, home
+}
+
+func connectedWeb() dialedV2Machine {
+	return dialedV2Machine{
+		project:      "boxes",
+		machine:      "web",
+		loginUser:    "thies",
+		privateIP:    "10.131.0.5",
+		identityFile: "/k/sandcastle_ed25519.pub",
+		hostKeyAlias: "web.boxes.thies.sc",
+	}
+}
+
+func TestConnectWritesNoSSHConfigUnlessOptedIn(t *testing.T) {
+	for _, optIn := range []string{"", "off"} {
+		config, stderr, home := sshConfigTestHome(t, optIn)
+		storeConnectedSSHConfigEntry(config, connectedWeb())
+		for _, path := range []string{sshConfigFilePath(), filepath.Join(home, ".ssh", "config")} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("ssh-config %q: %s was written", optIn, path)
+			}
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("ssh-config %q printed %q", optIn, stderr.String())
+		}
+	}
+}
+
+func TestConnectStoresEntryAndIncludeWhenOptedIn(t *testing.T) {
+	config, stderr, home := sshConfigTestHome(t, "on")
+	storeConnectedSSHConfigEntry(config, connectedWeb())
+	if got := stderr.String(); got != "ssh: ssh web.boxes\n" {
+		t.Fatalf("stderr = %q", got)
+	}
+	entries, err := loadSSHConfigEntries(sshConfigFilePath())
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries %+v %v", entries, err)
+	}
+	if e := entries[0]; e.HostName != "10.131.0.5" || e.User != "thies" || e.IdentityFile != "/k/sandcastle_ed25519" || e.HostKeyAlias != "web.boxes.thies.sc" || e.Tenant != "thies" {
+		t.Fatalf("entry %+v", e)
+	}
+	user, err := os.ReadFile(filepath.Join(home, ".ssh", "config"))
+	if err != nil || string(user) != "Include ~/.config/sandcastle/ssh_config\n" {
+		t.Fatalf("~/.ssh/config = %q %v", user, err)
+	}
+
+	bare := connectedWeb()
+	bare.machine, bare.bare = "raw", true
+	storeConnectedSSHConfigEntry(config, bare)
+	if entries, _ := loadSSHConfigEntries(sshConfigFilePath()); len(entries) != 1 {
+		t.Fatalf("a bare Machine got an entry: %+v", entries)
+	}
+
+	dropDeletedSSHConfigEntries(config, "de01", "thies", []machineActionResult{{Project: "boxes", Machine: "web", Error: "busy"}})
+	if entries, _ := loadSSHConfigEntries(sshConfigFilePath()); len(entries) != 1 {
+		t.Fatal("a failed delete dropped the entry")
+	}
+	dropDeletedSSHConfigEntries(config, "de01", "thies", []machineActionResult{{Project: "boxes", Machine: "web"}})
+	if entries, _ := loadSSHConfigEntries(sshConfigFilePath()); len(entries) != 0 {
+		t.Fatalf("delete left %+v", entries)
+	}
+}
+
+func TestFixSSHKeyWritesSSHConfigFileEntry(t *testing.T) {
+	dir := t.TempDir()
+	store := sshConfigStore{FilePath: filepath.Join(dir, "ssh_config"), UserSSHPath: filepath.Join(dir, "config"), IncludePath: "~/x"}
+	entry := testSSHEntry("miraculix", "thies", "boxes", "web", "10.0.0.2")
+
+	status, err := syncSSHConfigFileEntry(store, entry, true)
+	if err != nil || !strings.HasPrefix(status, "NEEDS FIX") {
+		t.Fatalf("check-only status %q %v", status, err)
+	}
+	if _, err := os.Stat(store.FilePath); !os.IsNotExist(err) {
+		t.Fatal("check-only wrote the file")
+	}
+	if status, err := syncSSHConfigFileEntry(store, entry, false); err != nil || !strings.HasPrefix(status, "updated (Host web.boxes") {
+		t.Fatalf("fix status %q %v", status, err)
+	}
+	if status, err := syncSSHConfigFileEntry(store, entry, true); err != nil || !strings.HasPrefix(status, "current") {
+		t.Fatalf("re-check status %q %v", status, err)
+	}
+	entry.HostName = "10.0.0.9"
+	if status, _ := syncSSHConfigFileEntry(store, entry, true); !strings.HasPrefix(status, "NEEDS FIX") {
+		t.Fatalf("a moved IP checks as %q", status)
+	}
+}

@@ -1610,6 +1610,49 @@ sc ssh-key purge --yes                         # drops tagged orphans + recycled
 - `sc ssh-key purge --dry-run` does not modify the file (compare `shasum` before/after);
   without a TTY and without `--yes` it refuses.
 
+### Phase 7g — plain ssh through the SSH Config File (#366) ⚠️ 7g-a, 7g-c, 7g-d, 7g-f PASS by hand 2026-12-12 on `miraculix` (tenant `thies`, project `default`) from a scratch home; 7g-b (a second install) and 7g-e not yet run live
+`sc config set ssh-config on` makes `sc c` store each sshd Machine's Host entry in
+`~/.config/sandcastle/ssh_config` and include that file from the top of
+`~/.ssh/config`. Off by default.
+
+```bash
+M=sshcfg1
+sc config unset ssh-config
+sc c --yes $M -- true                               # 7g-e: off writes nothing
+test ! -e ~/.config/sandcastle/ssh_config
+sc config set ssh-config on
+sc c $M -- true                                     # stderr: ssh: ssh $M.default
+head -1 ~/.ssh/config                               # Include ~/.config/sandcastle/ssh_config
+ssh -o BatchMode=yes $M.default true                # 7g-a
+scp -o BatchMode=yes $M.default:/etc/hostname .
+ssh -G $M.default | grep -E '^(hostname|user|identityfile|hostkeyalias|checkhostip) '
+sc ssh-config $M                                    # 7g-c: prints, file unchanged
+sc ssh-key purge --dry-run                          # 7g-d: an entry of a gone Machine is reported
+sc delete --yes $M                                  # 7g-f: entry gone
+grep -c '^Host ' ~/.config/sandcastle/ssh_config    # 0
+```
+**PASS:**
+- 7g-a: `ssh`, `scp` (and `rsync` where the image has it) reach `<m>.<project>` with
+  `BatchMode=yes`: no password, no host-key prompt. `ssh -G` shows the private IP, the
+  login user, the CLI key, `hostkeyalias <m>.<project>.<suffix>` and `checkhostip no`.
+  The file is mode 0600; `~/.ssh/config` holds the Include once, on its first line.
+- 7g-b: the same tenant and project name on a second install gives the second Machine
+  `<m>.<project>.<tenant>`; the first alias still works.
+- 7g-c: `sc ssh-config <m>` prints the entry and leaves the file byte-identical;
+  `--write` stores it.
+- 7g-d: `sc ssh-key purge` lists `ssh_config: drop Host … (… no longer exists)` for an
+  entry whose Machine is gone and removes it with `--yes`.
+- 7g-e: with `ssh-config` unset, `sc c` writes neither `~/.config/sandcastle/ssh_config`
+  nor `~/.ssh/config`.
+- 7g-f: `sc delete` removes the Machine's entry. A bare Machine never gets one.
+
+Result 2026-12-12 (miraculix): `ssh sc366.default true` exit 0, `scp` copied
+`/etc/hostname` (`sc366.default.thies`), `ssh -G` showed `hostname 10.125.0.151`,
+`user thies`, `hostkeyalias sc366.default.thies`, `checkhostip no`; a hand-added
+`ghost.default` entry was reported by `purge --dry-run` and removed by `--yes`;
+`sc delete` left no Host. Run from a scratch home bound over `$HOME` with `bwrap`,
+`ssh -F` on the scratch `~/.ssh/config`. The image had no `rsync`.
+
 ### Phase 7d — second project via broker self-service
 
 > Since 2026-09-22 a project created through the Auth App gets a default
