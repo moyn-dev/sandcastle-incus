@@ -964,7 +964,7 @@ func newProjectRerenderCommand(config commandConfig, opts *rootOptions) *cobra.C
 			if err != nil {
 				return err
 			}
-			return writeOutput(config.stdout, opts.output, fmt.Sprintf("Profiles of %s re-rendered; machines created from now on use the current document (existing machines are unchanged).", scopePath(config.adminConfig.Remote, result.Tenant, result.Project)), result)
+			return writeOutput(config.stdout, opts.output, fmt.Sprintf("Profiles of %s re-rendered; machines created from now on use the current document (existing machines keep their cloud-init, but profile devices such as the NIC filters apply to them now).", scopePath(config.adminConfig.Remote, result.Tenant, result.Project)), result)
 		},
 	}
 }

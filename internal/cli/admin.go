@@ -1614,7 +1614,7 @@ func newAdminTenantRerenderCommand(config commandConfig) *cobra.Command {
 			if err := renderer.RenderTenantProfilesV2(cmd.Context(), config.adminConfig.IncusProjectPrefix, args[0]); err != nil {
 				return err
 			}
-			fmt.Fprintf(config.stdout, "Profiles of every project of %s re-rendered (new machines use the current document; existing machines are unchanged).\n", args[0])
+			fmt.Fprintf(config.stdout, "Profiles of every project of %s re-rendered (new machines use the current document; existing machines keep their cloud-init, but profile devices such as the NIC filters apply to them now).\n", args[0])
 			return nil
 		},
 	}
