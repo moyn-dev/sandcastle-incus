@@ -1834,3 +1834,48 @@ func TestSidecarRouting_AProjectBornSidecarOnlyPushesNoCertificateToMachines(t *
 		t.Fatal("the project key is on the machine")
 	}
 }
+
+// A Project that already serves explicit hostnames from its Machines gets
+// its first claim on sidecar, not sidecar-only: a sidecar-only claim would
+// take the certificates of those names off the Machines, the move
+// checkProjectRoutingStep forbids. The note names the follow-up.
+func TestSidecarRouting_AFreshClaimOverExplicitHostnamesKeepsMachineCertificates(t *testing.T) {
+	web := zoneMachine("web", "10.249.7.9", true)
+	web.ProjectDomain, web.PublicHostnames = "", []string{"shop.hase.de"}
+	h := newZoneHarness(t, web)
+	if _, err := h.db.ExecContext(h.ctx, `DELETE FROM project_domain_claims`); err != nil {
+		t.Fatal(err)
+	}
+	h.ready("sc2-acme-zp", "web", "shop.hase.de")
+	h.requestExplicit(h.claimHostname("shop.hase.de", "zp", "web"))
+	h.fleet.sidecars = map[string]TenantSidecar{"acme": {Tenant: "acme", InfraProject: "sc2-acme", IPv4: "10.249.7.3"}}
+	h.passes(3)
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("shop.hase.de")); !ok {
+		t.Fatal("the machine never got the certificate of shop.hase.de")
+	}
+
+	claims := newClaimRouting{routing: RoutingSidecarOnly, gate: sidecarRoutingGate{db: h.db, check: projectRoutingCheck(h.fleet), members: &fakeTenantMembershipManager{}}}
+	c, _, note, err := claims.claim(h.ctx, h.db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "zp", UserKey: "acme"})
+	if err != nil || c.Routing != RoutingSidecar {
+		t.Fatalf("claim = %+v, %v; want sidecar routing", c, err)
+	}
+	if !strings.Contains(note, "shop.hase.de") || !strings.Contains(note, "`sc project routing zp sidecar-only`") {
+		t.Fatalf("note = %q", note)
+	}
+	h.fleet.mu.Lock()
+	h.fleet.machines[0].ProjectDomain = "baum.hase.de"
+	h.fleet.mu.Unlock()
+	h.ready("sc2-acme-zp", "web", "shop.hase.de", "web.baum.hase.de")
+	h.passes(2)
+	h.settle()
+	h.passes(2)
+	if got := h.aRecords(); !strings.Contains(got, "shop=10.249.7.3") {
+		t.Fatalf("shop.hase.de did not move to the sidecar: %s", got)
+	}
+	if h.fleet.removalCount() != 0 {
+		t.Fatalf("certificates removed from the machine: %+v", h.fleet.removals)
+	}
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("shop.hase.de")); !ok {
+		t.Fatal("the key of shop.hase.de left the machine")
+	}
+}

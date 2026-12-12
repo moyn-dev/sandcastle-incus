@@ -462,7 +462,22 @@ func (n newClaimRouting) claim(ctx context.Context, db *sql.DB, req ClaimProject
 		}
 	}
 	claim, previous, err = ClaimProjectDomain(ctx, db, req)
+	if err == nil && previous == nil && claim.Routing != req.Routing {
+		note = n.hostnamesNote(ctx, db, claim)
+	}
 	return claim, previous, note, err
+}
+
+// hostnamesNote explains a fresh claim ClaimProjectDomain stored on sidecar
+// instead of sidecar-only.
+func (n newClaimRouting) hostnamesNote(ctx context.Context, db *sql.DB, claim ProjectDomainClaim) string {
+	var names []string
+	if hostnames, err := listMachineHostnames(ctx, db); err == nil {
+		names = machineServedHostnames(hostnames, claim.Tenant, claim.Project)
+	}
+	note := fmt.Sprintf("project %s starts on %s routing instead of %s: its machines hold the certificates of its hostnames (%s); once those are served through the sidecar, run `sc project routing %s sidecar-only`", claim.Project, claim.Routing, n.routing, strings.Join(names, ", "), claim.Project)
+	n.log("INFO", "auth-app: %s/%s: %s", claim.Tenant, claim.Project, note)
+	return note
 }
 
 // pick returns the routing for a fresh claim of tenant/project and a note

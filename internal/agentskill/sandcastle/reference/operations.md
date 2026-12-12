@@ -207,8 +207,11 @@ sc hostname add zp:web admin-web.baum.hase.de --port 9000   # name's port; --por
   tailnet publication, unfilterable NIC, no sidecar) the claim starts on
   `machine` and a `note:` line names why and the `sc project routing`
   commands to move it later. When the sidecar cannot be asked, the claim
-  fails (502) and nothing is stored: run it again. Claims made before keep
-  their routing; a replaced domain keeps the Project's routing.
+  fails (502) and nothing is stored: run it again. A Project that already
+  has `sc hostname add` names starts on `sidecar` (its machines hold those
+  certificates); the note names the later `sc project routing <p>
+  sidecar-only`. Claims made before keep their routing; a replaced domain
+  keeps the Project's routing.
 - Routing needs a Project Domain (409 otherwise). The Auth App installs the
   proxy (`sandcastle-route.service`) on the sidecar at the first flip or new
   sidecar claim, pushes

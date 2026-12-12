@@ -167,9 +167,23 @@ type ClaimProjectDomainRequest struct {
 	// cannot undo it.
 	Default bool
 	// Routing is the routing of a fresh claim (#376), required outside a
-	// dry run; a replaced domain keeps the Project's routing. Handlers get
-	// it from newClaimRouting.claim.
+	// dry run; a replaced domain keeps the Project's routing. A fresh
+	// sidecar-only claim of a Project with explicit hostnames is stored as
+	// sidecar. Handlers get it from newClaimRouting.claim.
 	Routing ProjectRouting
+}
+
+// machineServedHostnames lists the explicit hostnames of tenant/project.
+// Without a Project Domain claim they route machine, so their Machines hold
+// their certificates.
+func machineServedHostnames(hostnames []MachineHostname, tenantName, project string) []string {
+	var names []string
+	for _, h := range hostnames {
+		if h.Tenant == tenantName && h.Project == project {
+			names = append(names, h.Hostname)
+		}
+	}
+	return names
 }
 
 // errNewClaimWithoutRouting is a caller's bug: a fresh claim names its
@@ -253,6 +267,13 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		}
 		if previous == nil && req.Routing == "" {
 			return errNewClaimWithoutRouting
+		}
+		if previous == nil && claim.Routing == RoutingSidecarOnly && len(machineServedHostnames(reg.hostnames, tenantName, project)) > 0 {
+			// The Project's Machines hold certificates for its explicit
+			// hostnames. sidecar-only would take them off before the
+			// sidecar serves the names, the move checkProjectRoutingStep
+			// forbids; sidecar gets there first.
+			claim.Routing = RoutingSidecar
 		}
 		if previous != nil {
 			if _, err := conn.ExecContext(ctx, `DELETE FROM project_domain_claims WHERE tenant = ? AND project = ?`, tenantName, project); err != nil {
