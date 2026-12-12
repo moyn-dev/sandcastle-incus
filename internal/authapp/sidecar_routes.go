@@ -411,7 +411,7 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 					unreadZone = c.Zone
 				}
 				continue
-			case recordElsewhere:
+			case recordElsewhere, recordAbsent:
 				continue
 			}
 		}
@@ -431,7 +431,7 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 					unreadZone = h.Zone
 				}
 				continue
-			case recordElsewhere:
+			case recordElsewhere, recordAbsent:
 				continue
 			}
 		}

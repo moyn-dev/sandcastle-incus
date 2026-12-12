@@ -253,8 +253,8 @@ type zoneRead struct {
 
 // recordPlace is where the A records that carry a name pointed before this
 // pass wrote anything. Every move of a name follows it: a name leaves the
-// sidecar's Route Table only from recordElsewhere, and a Machine's
-// certificate only from recordAtSidecar. Both are reported only after the
+// sidecar's Route Table only from recordElsewhere or recordAbsent, and a
+// Machine's certificate only from recordAtSidecar. Both are reported only after the
 // records were read in their place for zoneRecordSettle: until then a
 // resolver may still give the answer from before the move.
 type recordPlace int
@@ -271,8 +271,13 @@ const (
 	// name inside the Project Domain whose own record waits at its Machine
 	// beside the Project's wildcard at the sidecar (targetPlace).
 	recordPartlyAtSidecar
-	// recordElsewhere: every record of the name is at a Machine, or absent.
+	// recordElsewhere: every record of the name is at a Machine.
 	recordElsewhere
+	// recordAbsent: the zone was read and holds no record of the name,
+	// neither its own nor one that carries it. Nothing resolves the name,
+	// so no Machine serves it: a Project whose claim was born sidecar-only
+	// (#376) before its sidecar first served the names.
+	recordAbsent
 	// recordArrivingAtSidecar: every record of the name is at the sidecar,
 	// for less than zoneRecordSettle. The Machine may still be asked.
 	recordArrivingAtSidecar
@@ -280,6 +285,9 @@ const (
 	// than zoneRecordSettle, and the sidecar was handed the name. The
 	// sidecar may still be asked.
 	recordLeavingSidecar
+	// recordAbsentLeavingSidecar is recordLeavingSidecar for a name that has
+	// no record at all: the sidecar may still be asked, no Machine is.
+	recordAbsentLeavingSidecar
 )
 
 // reachesSidecar reports whether at least one record of the name was read
@@ -291,7 +299,7 @@ func (p recordPlace) reachesSidecar() bool {
 // sidecarAsked reports whether a client may still reach the sidecar for the
 // name: a record points there, or one did less than zoneRecordSettle ago.
 func (p recordPlace) sidecarAsked() bool {
-	return p.reachesSidecar() || p == recordLeavingSidecar
+	return p.reachesSidecar() || p == recordLeavingSidecar || p == recordAbsentLeavingSidecar
 }
 
 // placeSeen is since when a set of records was read all in one place.
@@ -303,7 +311,7 @@ type placeSeen struct {
 // recordPlace reports where the A records names of zone pointed, for a
 // tenant whose sidecar has the address sidecarIPv4. handed says whether the
 // sidecar was handed the name: a name it never held has nothing to leave
-// there, and is recordElsewhere from the first read.
+// there, and is recordElsewhere or recordAbsent from the first read.
 func (r *zoneReconciler) recordPlace(names []string, zone, sidecarIPv4 string, handed bool) recordPlace {
 	return r.placeOf(strings.Join(names, " "), names, zone, sidecarIPv4, handed)
 }
@@ -327,20 +335,6 @@ func (r *zoneReconciler) targetPlace(t zoneTarget, sidecarIPv4 string, handed bo
 	return r.placeOf(key, names, t.zone, sidecarIPv4, handed)
 }
 
-// unrecorded reports whether the target's zone was read and holds no A
-// record of the name or of a record that carries it (zoneTarget.unrecorded).
-func (r *zoneReconciler) unrecorded(t zoneTarget) bool {
-	if read, ok := r.zoneReads[t.zone]; !ok || read.err != nil {
-		return false
-	}
-	for _, name := range append(t.recordNames(), t.hostname) {
-		if _, found := r.observedA[name]; found {
-			return false
-		}
-	}
-	return true
-}
-
 // placeOf is recordPlace with the clock kept under key.
 func (r *zoneReconciler) placeOf(key string, names []string, zone, sidecarIPv4 string, handed bool) recordPlace {
 	if r.placeRead != nil {
@@ -349,9 +343,13 @@ func (r *zoneReconciler) placeOf(key string, names []string, zone, sidecarIPv4 s
 	if read, ok := r.zoneReads[zone]; sidecarIPv4 == "" || !ok || read.err != nil {
 		return recordUnknown
 	}
-	atSidecar := 0
+	atSidecar, recorded := 0, 0
 	for _, name := range names {
-		if r.observedA[name] == sidecarIPv4 {
+		at, found := r.observedA[name]
+		if found {
+			recorded++
+		}
+		if at == sidecarIPv4 {
 			atSidecar++
 		}
 	}
@@ -375,10 +373,16 @@ func (r *zoneReconciler) placeOf(key string, names []string, zone, sidecarIPv4 s
 		return recordArrivingAtSidecar
 	case handed:
 		r.settlesAt(settled)
+		if recorded == 0 {
+			return recordAbsentLeavingSidecar
+		}
 		return recordLeavingSidecar
 	}
 	if seen.atSidecar {
 		return recordAtSidecar
+	}
+	if recorded == 0 {
+		return recordAbsent
 	}
 	return recordElsewhere
 }
@@ -602,12 +606,6 @@ type zoneTarget struct {
 	// record is where the records that carry the name pointed before this
 	// pass (targetPlace).
 	record recordPlace
-	// unrecorded: the zone was read and holds no A record for the name,
-	// its own or one that carries it. Nothing resolves the name to its
-	// Machine, so a sidecar-only Project keeps no certificate there: this is
-	// the Project whose claim was born sidecar-only (#376) before its
-	// sidecar first served the names.
-	unrecorded bool
 	// awaitsCertificate holds the record at the sidecar: the Project routes
 	// machine again, the record still pointed at the sidecar before this pass,
 	// and the Machine was not read holding the certificate for the name.
@@ -649,20 +647,14 @@ func (t zoneTarget) certificateName() string {
 // sidecar-only and no record that carries the name is known to point away
 // from the sidecar. While one points elsewhere the Machine serves the name,
 // and it gets certificates like any other. So does a Machine whose own
-// record waits for its forwarder. A name with no record at all is not
-// served by its Machine either, and gets no certificate there. The
-// certificate is removed only from recordAtSidecar
+// record waits for its forwarder. A name without any record
+// (recordAbsent) is not served by its Machine either, and gets no
+// certificate there. The certificate is removed only from recordAtSidecar
 // (retireMachineCertificate).
 func (t zoneTarget) retiresMachineCertificate() bool {
-	if t.routing != RoutingSidecarOnly {
-		return false
-	}
-	if t.unrecorded {
-		return true
-	}
 	switch t.record {
-	case recordAtSidecar, recordArrivingAtSidecar, recordUnknown:
-		return !t.awaitsForwarder
+	case recordAtSidecar, recordArrivingAtSidecar, recordUnknown, recordAbsent, recordAbsentLeavingSidecar:
+		return t.routing == RoutingSidecarOnly && !t.awaitsForwarder
 	}
 	return false
 }
@@ -807,7 +799,6 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 			t := &mt.targets[i]
 			pushed, wasPushed := pushedTenants[m.Tenant]
 			t.record = r.targetPlace(*t, sidecars[m.Tenant].IPv4, wasPushed && pushed.mayServe(t.certificateName()))
-			t.unrecorded = r.unrecorded(*t)
 		}
 		fleet = append(fleet, mt)
 	}

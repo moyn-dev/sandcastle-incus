@@ -1005,7 +1005,7 @@ func TestRecordPlaceOfAZoneThatWasNotRead(t *testing.T) {
 		want       recordPlace
 	}{
 		{"shop.hase.de", "hase.de", recordAtSidecar},
-		{"blog.hase.de", "hase.de", recordElsewhere},
+		{"blog.hase.de", "hase.de", recordAbsent},
 		{"shop.down.de", "down.de", recordUnknown},
 		{"shop.other.de", "other.de", recordUnknown},
 	} {
