@@ -391,11 +391,13 @@ func (r *zoneReconciler) sidecarCertificates(ctx context.Context, hostnames []st
 
 // retireMachineCertificate deletes a pushed certificate and key from a
 // Machine of a sidecar-only Project (ADR-0037 step 5), the point of no
-// return. It does so only when the tenant's sidecar was verified in this
-// pass and the record that carries the name was at the sidecar before this
-// pass wrote anything. Until both hold the Machine keeps what
-// it has: nothing is removed, and nothing is pushed either, so a transient
-// sidecar failure does not hand keys back to Machines that had lost them.
+// return, for a target that retiresMachineCertificate. It does so only when
+// the tenant's sidecar was verified in this pass and the record that
+// carries the name was at the sidecar before this pass wrote anything.
+// With the record at the sidecar and the sidecar unverified, or the record's
+// place unknown, the Machine keeps what it has: nothing is removed, and
+// nothing is pushed either, so a transient sidecar or zone failure does not
+// hand keys back to Machines that had lost them.
 //
 // It reads before it writes, so a Machine that holds nothing costs two
 // cached reads.

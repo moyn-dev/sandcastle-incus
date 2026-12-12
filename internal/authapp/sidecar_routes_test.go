@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/libdns/libdns"
 
@@ -480,6 +481,40 @@ func TestSidecarRouting_SidecarOnlyHoldsKeysUntilSidecarServesTheNames(t *testin
 	h.passes(1)
 	if h.fleet.removalCount() != 2 {
 		t.Fatalf("removals behind a verified sidecar = %+v, want both certificates", h.fleet.removals)
+	}
+}
+
+// A sidecar-only Project whose records still point at its Machines is
+// served by those Machines, so they keep receiving renewed certificates:
+// here the sidecar never takes its push, and the records never move.
+func TestSidecarRouting_SidecarOnlyRenewsOnMachinesWhileRecordsPointAtThem(t *testing.T) {
+	h := sidecarHarness(t)
+	if _, err := h.db.ExecContext(h.ctx, `UPDATE project_domain_claims SET routing = ? WHERE tenant = 'acme' AND project = 'zp'`, string(RoutingSidecarOnly)); err != nil {
+		t.Fatal(err)
+	}
+	h.fleet.sidecarPushErr = errors.New("apply sidecar routes: exit status 1")
+	before := map[string]string{}
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		before[name] = h.row(name).Serial
+	}
+	h.now = h.row("baum.hase.de").RenewAfter.Add(time.Second)
+	h.issuer.now = h.now
+	for i := 0; i < 3; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "push sidecar routes") {
+			t.Fatalf("pass error = %v", err)
+		}
+	}
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records = %s, want them on the machine: %s", got, want)
+	}
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		row := h.row(name)
+		if row.Serial == before[name] {
+			t.Fatalf("%s was not renewed", name)
+		}
+		if cert, _ := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostCertPath(name)); cert != row.CertPEM {
+			t.Fatalf("the machine that serves %s did not receive its renewed certificate", name)
+		}
 	}
 }
 

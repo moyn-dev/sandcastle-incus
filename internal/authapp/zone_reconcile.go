@@ -389,6 +389,15 @@ func (t zoneTarget) recordName() string {
 	return t.hostname
 }
 
+// retiresMachineCertificate reports whether the Machine's copy of the
+// target's certificate is on its way out (ADR-0037 step 5): the Project is
+// sidecar-only and the record that carries the name is not known to point
+// away from the sidecar. While the record points elsewhere the Machine is
+// what serves the name, and it gets certificates like any other.
+func (t zoneTarget) retiresMachineCertificate() bool {
+	return t.routing == RoutingSidecarOnly && t.record != recordElsewhere
+}
+
 // impliesWildcard reports whether the name also owns `*.<name>`: a claimed
 // name outside any Project Domain (ADR-0036 decision 5, coordinator
 // decision 4).
@@ -1075,7 +1084,7 @@ func (r *zoneReconciler) reconcileTargetCertificate(ctx context.Context, t zoneT
 			row = updated
 		}
 	}
-	if t.routing == RoutingSidecarOnly {
+	if t.retiresMachineCertificate() {
 		if err := r.retireMachineCertificate(ctx, t, t.hostname); err != nil {
 			errs = append(errs, err)
 		}
