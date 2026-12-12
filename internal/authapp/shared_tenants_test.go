@@ -607,3 +607,223 @@ func TestEveryTenantOfAStripRunHasItsOwnTime(t *testing.T) {
 		t.Fatalf("stripped = %v; moyn-dev started with context error %v", members.strips(), members.stripCtx[1])
 	}
 }
+
+// changingTenantStore is a tenant store whose projects a test replaces while
+// a walk runs.
+type changingTenantStore struct {
+	mu       sync.Mutex
+	projects []tenant.IncusProject
+}
+
+func (s *changingTenantStore) ListProjects(context.Context) ([]tenant.IncusProject, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.projects, nil
+}
+
+func (s *changingTenantStore) set(tenants ...authTestTenant) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.projects = v2TenantProjectsForAuthTest(tenants...)
+}
+
+func reconciledTenants(reconciler *gatedSSHKeyReconciler) []string {
+	calls, _, _, _ := reconciler.snapshot()
+	var tenants []string
+	for _, call := range calls {
+		tenants = append(tenants, call.tenant)
+	}
+	return tenants
+}
+
+// The key write of a login walks the user's Shared Tenants one after the
+// other and took more than 100 s on a real install. Keys withdrawn while it
+// is between two tenants reach no tenant after that, and the tenant written
+// to meanwhile is stripped again, because the removal's strip may have
+// passed it already.
+func TestKeysWithdrawnBetweenTwoSharedTenantsStopTheLoginKeyWrite(t *testing.T) {
+	personal := authTestTenant{Tenant: "admin", CIDR: "10.248.1.0/24"}
+	for name, withdraw := range map[string]func(t *testing.T, db *sql.DB, store *changingTenantStore){
+		"an allowlist removal": func(t *testing.T, db *sql.DB, _ *changingTenantStore) {
+			if _, err := RemoveAllowlistedUser(context.Background(), db, "admin"); err != nil {
+				t.Error(err)
+			}
+		},
+		"a member revoke": func(_ *testing.T, _ *sql.DB, store *changingTenantStore) {
+			store.set(personal, authTestTenant{Tenant: "acme", CIDR: "10.248.2.0/24"}, authTestTenant{Tenant: "moyn-dev", CIDR: "10.248.3.0/24"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &changingTenantStore{}
+			store.set(personal,
+				authTestTenant{Tenant: "acme", CIDR: "10.248.2.0/24", Members: []string{"admin"}},
+				authTestTenant{Tenant: "moyn-dev", CIDR: "10.248.3.0/24", Members: []string{"admin"}},
+			)
+			members := &fakeTenantMembershipManager{}
+			strips := &keyStripRuns{}
+			reconciler := &gatedSSHKeyReconciler{}
+			f := newLoginKeyFixture(t, HandlerOptions{
+				Admin:          testAuthAdminConfig(),
+				TenantAccess:   &fakeTenantAccessManager{},
+				MachineSSHKeys: reconciler,
+				TenantMembers:  members,
+				Tenants:        store,
+				keyStrips:      strips,
+			})
+			reconciler.errFor = func(tenantName string) error {
+				if tenantName == "acme" {
+					withdraw(t, f.db, store)
+				}
+				return nil
+			}
+			deviceCode := f.approvedDeviceCode(t)
+			f.poll(t, context.Background(), nil, deviceCode, validAuthAuthorizedKeyForTest(t))
+			f.awaitRun(t, deviceCode)
+			strips.wait()
+			if got := reconciledTenants(reconciler); !slices.Equal(got, []string{"admin", "acme"}) {
+				t.Fatalf("the key was written to %v; want the Personal Tenant and acme, where the write ran when the keys were withdrawn", got)
+			}
+			if !slices.Equal(members.rendered, []string{"acme"}) {
+				t.Fatalf("rendered = %v; want acme alone", members.rendered)
+			}
+			if got := members.strips(); !slices.Equal(got, []string{"acme"}) {
+				t.Fatalf("stripped = %v; want acme, which was written to while the keys were withdrawn", got)
+			}
+		})
+	}
+}
+
+// A login whose keys nobody withdrew writes every Shared Tenant and strips
+// none.
+func TestALoginKeyWriteOfAGrantedMemberStripsNothing(t *testing.T) {
+	members := &fakeTenantMembershipManager{}
+	strips := &keyStripRuns{}
+	reconciler := &gatedSSHKeyReconciler{}
+	f := newLoginKeyFixture(t, HandlerOptions{
+		Admin:          testAuthAdminConfig(),
+		TenantAccess:   &fakeTenantAccessManager{},
+		MachineSSHKeys: reconciler,
+		TenantMembers:  members,
+		keyStrips:      strips,
+		Tenants: tenant.MemoryStore{Projects: v2TenantProjectsForAuthTest(
+			authTestTenant{Tenant: "admin", CIDR: "10.248.1.0/24"},
+			authTestTenant{Tenant: "acme", CIDR: "10.248.2.0/24", Members: []string{"admin"}},
+			authTestTenant{Tenant: "moyn-dev", CIDR: "10.248.3.0/24", Members: []string{"admin"}},
+		)},
+	})
+	deviceCode := f.approvedDeviceCode(t)
+	f.poll(t, context.Background(), nil, deviceCode, validAuthAuthorizedKeyForTest(t))
+	f.awaitRun(t, deviceCode)
+	strips.wait()
+	if got := reconciledTenants(reconciler); !slices.Equal(got, []string{"admin", "acme", "moyn-dev"}) || len(members.strips()) != 0 {
+		t.Fatalf("written = %v, stripped = %v", got, members.strips())
+	}
+}
+
+// grantWithKeyFixture is the Shared Tenant moyn-dev and a user who has a key
+// in the users table and no Personal Tenant, so there is no suspension to
+// read for them.
+func grantWithKeyFixture(t *testing.T, user string, allowlisted bool) (grant func() *httptest.ResponseRecorder, db *sql.DB, reconciler *gatedSSHKeyReconciler, members *fakeTenantMembershipManager, strips *keyStripRuns) {
+	t.Helper()
+	db = authDBForTest(t)
+	if err := UpsertUser(context.Background(), db, User{UserKey: user, GitHubUsername: user, Allowlisted: allowlisted}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SetUserSSHKey(context.Background(), db, user, validAuthAuthorizedKeyForTest(t)); err != nil {
+		t.Fatal(err)
+	}
+	reconciler, members, strips = &gatedSSHKeyReconciler{}, &fakeTenantMembershipManager{}, &keyStripRuns{}
+	handler := NewHandler(db, HandlerOptions{
+		Admin: testAuthAdminConfig(),
+		Tenants: tenant.MemoryStore{Projects: v2TenantProjectsForAuthTest(
+			authTestTenant{Tenant: "moyn-dev", CIDR: "10.248.3.0/24", Members: []string{user}},
+		)},
+		TenantAccess:   &fakeTenantAccessManager{},
+		TenantMembers:  members,
+		MachineSSHKeys: reconciler,
+		keyStrips:      strips,
+	})
+	cookie := adminSessionCookieForTest(t, db)
+	grant = func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/admin/access/grant", strings.NewReader("tenant=moyn-dev&user="+user))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(cookie)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if len(members.added) == 0 {
+			t.Fatalf("fixture: the grant did not reach the membership: %d %s", res.Code, res.Body.String())
+		}
+		return res
+	}
+	return grant, db, reconciler, members, strips
+}
+
+// A user without a Personal Tenant is never read as suspended. A grant to
+// one who is off the Login Allowlist must not write the key the users table
+// still holds for them.
+func TestAGrantWritesNoKeyOfAUserWhoIsOffTheLoginAllowlist(t *testing.T) {
+	grant, _, reconciler, _, _ := grantWithKeyFixture(t, "bob", false)
+	grant()
+	if got := reconciledTenants(reconciler); len(got) != 0 {
+		t.Fatalf("the grant wrote the key of a user who is off the Login Allowlist to %v", got)
+	}
+
+	grant, _, reconciler, members, strips := grantWithKeyFixture(t, "carol", true)
+	grant()
+	strips.wait()
+	if got := reconciledTenants(reconciler); !slices.Equal(got, []string{"moyn-dev"}) || len(members.strips()) != 0 {
+		t.Fatalf("the grant to an allowlisted user wrote to %v and stripped %v", got, members.strips())
+	}
+}
+
+// An allowlist removal that lands while a grant writes the key has stripped
+// before the write was done, so the grant strips again.
+func TestAGrantOvertakenByAnAllowlistRemovalStripsAgain(t *testing.T) {
+	grant, db, reconciler, members, strips := grantWithKeyFixture(t, "carol", true)
+	reconciler.errFor = func(string) error {
+		if _, err := RemoveAllowlistedUser(context.Background(), db, "carol"); err != nil {
+			t.Error(err)
+		}
+		return nil
+	}
+	grant()
+	strips.wait()
+	if got := members.strips(); !slices.Equal(got, []string{"moyn-dev"}) {
+		t.Fatalf("stripped = %v; want moyn-dev", got)
+	}
+}
+
+// A resume that cannot read the allowlist row afterwards does not know
+// whether a removal overtook it. It suspends again; the user's next login
+// resumes them if they are on the list.
+func TestAResumeThatCannotReadTheAllowlistRowSuspendsAgain(t *testing.T) {
+	db := authDBForTest(t)
+	strips := &keyStripRuns{}
+	members := &fakeTenantMembershipManager{sharedTenants: []string{"acme", "moyn-dev"}}
+	members.onResume = func(string) {
+		if _, err := db.Exec(`ALTER TABLE users RENAME TO users_unreadable`); err != nil {
+			t.Error(err)
+		}
+	}
+	sink := &entrySink{}
+	handler := svclog.New("auth-app", nil, sink).HTTP(NewHandler(db, HandlerOptions{
+		GitHub:        fakeGitHubClient{verified: GitHubProfile{Login: "Alice", ID: "42"}},
+		TenantMembers: members,
+		keyStrips:     strips,
+	}))
+	request := httptest.NewRequest(http.MethodPost, "/admin/allowlist", strings.NewReader("github_username=Alice"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(adminSessionCookieForTest(t, db))
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	strips.wait()
+	if !slices.Equal(members.suspended, []string{"alice"}) || !slices.Equal(members.strips(), []string{"acme", "moyn-dev"}) {
+		t.Fatalf("suspended = %v, stripped = %v; want alice suspended and both tenants stripped", members.suspended, members.strips())
+	}
+	var logged []string
+	for _, entry := range sink.all() {
+		logged = append(logged, entry.Detail)
+	}
+	if log := strings.Join(logged, "\n"); !strings.Contains(log, "alice has a Login Allowlist entry that could not be read") {
+		t.Fatalf("the activity log does not say why alice was suspended again:\n%s", log)
+	}
+}
