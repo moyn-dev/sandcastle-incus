@@ -130,10 +130,15 @@ func TestPortScriptsAgainstARealDirectory(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
-	dir := filepath.Join(t.TempDir(), "ports.d")
+	root := t.TempDir()
+	dir := filepath.Join(root, "ports.d")
+	unit := filepath.Join(root, tenant.ForwarderUnitName)
+	if err := os.WriteFile(unit, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	run := func(script string, ports ...string) string {
 		t.Helper()
-		script = strings.ReplaceAll(script, sidecarroute.PortsDir, dir)
+		script = strings.NewReplacer(sidecarroute.PortsDir, dir, forwarderUnitPath, unit).Replace(script)
 		out, err := exec.Command("sh", append([]string{"-ceu", script, "sh"}, ports...)...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("script failed: %v\n%s", err, out)
@@ -195,10 +200,14 @@ func TestPortOpenCreatesPortsDirForTheLoginUser(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if err := os.WriteFile(filepath.Join(root, "unit"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
 		script := strings.NewReplacer(
 			sidecarroute.PortsDir, dir,
 			setupPath, filepath.Join(root, "forwarder-setup"),
 			"/etc/sandcastle/machine.env", filepath.Join(root, "machine.env"),
+			forwarderUnitPath, filepath.Join(root, "unit"),
 		).Replace(portOpenScript)
 		cmd := exec.Command("sh", "-ceu", script, "sh", "8123")
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
@@ -249,8 +258,14 @@ func TestPortOpenLinksSCPortOntoTheNonLoginPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := portOpenScript
-	for _, p := range []string{sidecarroute.PortsDir, tenant.SCPlatformPath, "/usr/local/bin"} {
+	for _, p := range []string{sidecarroute.PortsDir, tenant.SCPlatformPath, "/usr/local/bin", forwarderUnitPath} {
 		script = strings.ReplaceAll(script, p, root+p)
+	}
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(forwarderUnitPath)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+forwarderUnitPath, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	for range 2 {
 		if out, err := exec.Command("sh", "-ceu", script, "sh", "8123").CombinedOutput(); err != nil {
@@ -308,5 +323,31 @@ func TestPortOpenRefusesASymlinkAtThePort(t *testing.T) {
 		if chowns, _ := os.ReadFile(log); strings.Contains(string(chowns), "8123") {
 			t.Errorf("existing target %v: chown touched the link: %q", existing, chowns)
 		}
+	}
+}
+
+const forwarderUnitPath = "/etc/systemd/system/" + tenant.ForwarderUnitName
+
+// forwarder-setup exits 0 and installs nothing on a Machine without the caddy
+// user. sc port open then must not report the port as reachable: it says the
+// forwarder is not installed and fails, and the open file may stay.
+func TestPortOpenFailsWhenTheForwarderIsNotInstalled(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "ports.d")
+	setup := filepath.Join(root, "forwarder-setup")
+	if err := os.WriteFile(setup, []byte("#!/bin/sh\nmkdir -m 0755 "+dir+"\necho 'forwarder-setup: no caddy user. The forwarder is not installed.' >&2\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer(
+		sidecarroute.PortsDir, dir,
+		"/.sc/platform/sbin/forwarder-setup", setup,
+		forwarderUnitPath, filepath.Join(root, "unit"),
+	).Replace(portOpenScript)
+	out, err := exec.Command("sh", "-ceu", script, "sh", "8123").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "the forwarder is not installed") {
+		t.Fatalf("err %v, out %q: want a failure that says the forwarder is not installed", err, out)
 	}
 }

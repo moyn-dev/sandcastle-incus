@@ -193,7 +193,7 @@ sc project routing zp                 # machine | sidecar | sidecar-only
 sc project routing zp sidecar         # DNS: one *.<domain> at the tenant sidecar; machines keep certs
 sc project routing zp sidecar-only    # then: keys deleted from machines (refused straight from machine)
 sc project routing zp machine         # roll back (refused straight from sidecar-only; go through sidecar)
-sc port open zp:web 8123 [9000]       # over Incus, machine must run; prints the open list
+sc port open zp:web 8123 [9000]       # over Incus, machine must run; prints the open list; fails on a machine with no forwarder (no Caddy)
 sc port close zp:web 8123 / sc port list zp:web [--json]
 sc host zp:web [--ip|--ports|--json]  # also a public name, port name or URL
 sc hostname add zp:web admin-web.baum.hase.de --port 9000   # name's port; --port default resets

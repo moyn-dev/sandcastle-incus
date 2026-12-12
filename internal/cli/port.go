@@ -34,15 +34,19 @@ ls -1 "$dir"`
 // made by forwarder-setup when the platform payload has it, else the way
 // forwarder-setup makes it: 0755 and owned by the login user. It links the
 // payload's sc-port onto the non-login PATH as forwarder-setup does, for a
-// Machine whose ports.d predates that link.
+// Machine whose ports.d predates that link. It runs forwarder-setup also when
+// the forwarder's unit is missing, and fails when it is still missing after:
+// forwarder-setup installs nothing without the caddy user, and an open list
+// with no forwarder reaches nothing.
 const portOpenScript = `dir=` + sidecarroute.PortsDir + `
 setup=` + tenant.SCPlatformPath + "/" + tenant.SCPayloadForwarderSetupPath + `
 scport=` + tenant.SCPlatformPath + "/" + tenant.SCPayloadSCPortPath + `
+unit=/etc/systemd/system/` + tenant.ForwarderUnitName + `
 ` + tenant.LoginOwnerShellFunc + `
 if [ -r "$scport" ] && [ ! -L /usr/local/bin/sc-port ]; then
   mkdir -p /usr/local/bin && ln -sfn "$scport" /usr/local/bin/sc-port || echo "could not link /usr/local/bin/sc-port" >&2
 fi
-if [ ! -d "$dir" ] && [ -r "$setup" ]; then
+if { [ ! -d "$dir" ] || [ ! -e "$unit" ]; } && [ -r "$setup" ]; then
   sh "$setup" >&2 || echo "forwarder-setup failed; creating $dir directly" >&2
 fi
 if [ ! -d "$dir" ]; then
@@ -61,7 +65,11 @@ for port in "$@"; do
   chown -h --reference="$dir" "$new"
   mv -fT "$new" "$dir/$port"
 done
-ls -1 "$dir"`
+ls -1 "$dir"
+if [ ! -e "$unit" ]; then
+  echo "the forwarder is not installed on this Machine, so no request reaches an open port; install Caddy with sudo ` + tenant.CaddySetupCommand + " " + tenant.CaddySetupRefreshFlag + ` and open the port again" >&2
+  exit 1
+fi`
 
 const portCloseScript = `dir=` + sidecarroute.PortsDir + `
 [ -d "$dir" ] || exit 0
