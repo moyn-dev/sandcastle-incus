@@ -12,7 +12,7 @@ cli_token='~/.config/sandcastle/*/kitchen-token.json'
 # The client ran `sc login --skip-setup`, so it has no tenant DNS and no Tenant CA. `sc` reaches the Kitchen by
 # its URL, so the client gets the two things a login's setup would have given it for that one name.
 cli_setup() {
-  vmsh "sc --help 2>&1 | grep -q kitchen || sc kitchen --help >/dev/null 2>&1" || fail "this checkout's sc has no Kitchen commands (the connect-target slice)"
+  vmsh "sc --help 2>&1 | grep -c kitchen >/dev/null || sc kitchen --help >/dev/null 2>&1" || fail "this checkout's sc has no Kitchen commands (the connect-target slice)"
   local ip
   ip="$(vmsh "incus list --project $KT_SERVICES kitchen -f csv -c 4 | cut -d' ' -f1")"
   vmsh "incus exec --project $KT_SERVICES kitchen -- cat /usr/local/share/ca-certificates/sandcastle-tenant.crt | incus exec client -- tee /usr/local/share/ca-certificates/sandcastle-tenant-$TENANT.crt >/dev/null

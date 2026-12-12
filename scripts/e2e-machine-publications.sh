@@ -58,8 +58,8 @@ trap cleanup EXIT
 
 wait_for() { local seconds="$1" what="$2"; shift 2; local start; start=$(date +%s); until "$@"; do (( $(date +%s) - start < seconds )) || fail "timed out waiting for $what"; echo "Waiting for $what ($(( $(date +%s) - start ))s elapsed)"; sleep 5; done; }
 dig_a() { dig +short A "$1" "@$RESOLVER" | grep -E '^[0-9.]+$' || true; }
-dig_cname() { dig +short CNAME "$1" "@$RESOLVER" | sed 's/\.$//' | head -1; }
-public_edge_ip() { dig_a "$1" | head -1; }
+dig_cname() { dig +short CNAME "$1" "@$RESOLVER" | sed -n 's/\.$//; 1p'; }
+public_edge_ip() { dig_a "$1" | sed -n 1p; }
 cf_get() {
   curl --fail --silent --show-error --max-time 30 --config <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN") "https://api.cloudflare.com/client/v4/$1" | jq -e 'if .success then .result else error("Cloudflare request failed") end'
 }
@@ -74,7 +74,7 @@ public_tunnel_responds() {
   # CNAME was created. Resolve at the configured public resolver and pin the
   # resulting edge for this transport assertion; this proves both the public
   # DNS publication and the connector without depending on local DNS caches.
-  curl --fail --silent --show-error --connect-timeout 10 --max-time 20 --resolve "$host:443:$edge" "https://$host" | grep -q machine-publications
+  curl --fail --silent --show-error --connect-timeout 10 --max-time 20 --resolve "$host:443:$edge" "https://$host" | grep -c machine-publications >/dev/null
 }
 machine_ip() { sc ls "$REF" --json | jq -r --arg m "$MACHINE" '.machines[] | select(.name==$m) | .privateIP // empty'; }
 tailnet_records_at_machine() { [[ "$(dig_a "$TAILNET")" == "$PRIVATE_IP" && "$(dig_a "x.$TAILNET")" == "$PRIVATE_IP" ]]; }
@@ -102,9 +102,9 @@ assert_machine_platform_launchers() {
   incus_project="$(sc ls "$REF" --json | jq -r --arg p "$PROJECT" '.tenant.incusName | sub("-default$"; "-" + $p)')"
   sc incus --project "$incus_project" exec "$MACHINE" -- sh -ceu 'test -x /.sc/platform/sbin/cloudflared; test -x /.sc/platform/sbin/caddy' \
     || fail "Machine lacks platform connector launchers"
-  sc incus --project "$incus_project" exec "$MACHINE" -- systemctl cat "sandcastle-cloudflared-$(printf %s "$TUNNEL" | tr . -).service" | grep -Fq 'ExecStart=/.sc/platform/sbin/cloudflared' \
+  sc incus --project "$incus_project" exec "$MACHINE" -- systemctl cat "sandcastle-cloudflared-$(printf %s "$TUNNEL" | tr . -).service" | grep -Fc 'ExecStart=/.sc/platform/sbin/cloudflared' >/dev/null \
     || fail "Machine Tunnel unit does not start the platform cloudflared launcher"
-  sc incus --project "$incus_project" exec "$MACHINE" -- systemctl cat caddy | grep -Fq '/.sc/platform/sbin/caddy run' \
+  sc incus --project "$incus_project" exec "$MACHINE" -- systemctl cat caddy | grep -Fc '/.sc/platform/sbin/caddy run' >/dev/null \
     || fail "Machine Caddy unit does not start the platform Caddy launcher"
 }
 
@@ -155,7 +155,7 @@ assert_no_sidecar_tailnet_artifact
 # The fresh test install uses Let's Encrypt staging, so curl must not use the
 # host trust store for this transport assertion; openssl-level certificate
 # assertions belong in the certificate lifecycle phase.
-curl -k --fail --connect-timeout 10 --resolve "$TAILNET:443:$PRIVATE_IP" "https://$TAILNET" | grep -q machine-publications || fail "Tailnet HTTPS did not reach Machine Caddy"
+curl -k --fail --connect-timeout 10 --resolve "$TAILNET:443:$PRIVATE_IP" "https://$TAILNET" | grep -c machine-publications >/dev/null || fail "Tailnet HTTPS did not reach Machine Caddy"
 sc tailnet publish "$REF" --hostname "$TAILNET" >/dev/null
 [[ "$(dig_a "$TAILNET")" == "$PRIVATE_IP" ]] || fail "idempotent Tailnet publish changed direct Machine target"
 sc ls -l "$REF" | grep -F "$TAILNET" >/dev/null || fail "sc ls does not render TAILNET hostname"

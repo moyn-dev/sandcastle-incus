@@ -136,7 +136,7 @@ else
   die "no sha256sum or shasum on PATH — cannot verify the download"
 fi
 
-want="$(fetch_out "$base/checksums.txt" | awk -v a="$asset" '$2 == a || $2 == "*" a {print $1}' | head -n1)"
+want="$(fetch_out "$base/checksums.txt" | awk -v a="$asset" '$2 == a || $2 == "*" a {print $1}' | sed -n 1p)"
 [ -n "$want" ] || die "checksums.txt for $VERSION has no entry for $asset"
 got="$(sha256_of "$tmp/$asset")"
 [ "$got" = "$want" ] || die "checksum mismatch for $asset

@@ -181,7 +181,7 @@ mock_renewal_access() {
   [ "$out" -ge 1 ] || fail "the Kitchen did not ask the mock what the launcher may do on the repository"
   # shellcheck disable=SC2059
   browser "$(printf "$access" none)"
-  rc_of box "$MOCK_BOX" 'bash ~/.kitchen-setup/box/github-token.sh renew 2>&1 | head -n 3'
+  rc_of box "$MOCK_BOX" 'bash ~/.kitchen-setup/box/github-token.sh renew 2>&1 | sed -n 1,3p'
   has "$out" "alice can no longer read $MOCK_REPO" "a launcher removed from the repository: the renewal is refused"
   # shellcheck disable=SC2059
   browser "$(printf "$access" admin)"
@@ -213,7 +213,7 @@ mock_pull() {
 mock_repository() {
   kitchen_mode mock
   mock_target "/$MOCK_REPO" alice-widgets main
-  rc_of box alice-widgets 't3 thread list 2>&1 | head -n 5'
+  rc_of box alice-widgets 't3 thread list 2>&1 | sed -n 1,5p'
   echo "   t3 thread list on a repository's Box: $out"
 }
 
@@ -244,7 +244,7 @@ brain_state() { browser "page $1 /archives/$2 | jq -c '.props.brain // .props.ar
 
 mock_brain() {
   kitchen_mode mock
-  vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --brain-url" || fail "this checkout's sc-adm has no --brain-url (the brain slice)"
+  vmsh "sc-adm kitchen deploy --help 2>&1 | grep -c -- --brain-url >/dev/null" || fail "this checkout's sc-adm has no --brain-url (the brain slice)"
   rc_of vmsh "sc-adm kitchen status; sc-adm kitchen status --output json"
   hasnt "$out" e2e-brain-token "sc-adm kitchen status"
   hasnt "$out" e2e-model-key "sc-adm kitchen status"

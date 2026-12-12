@@ -7,7 +7,7 @@ app_deploy() { vmsh "sc-adm kitchen deploy $(deploy_flags) --admins alice --no-p
 app_link() { jq -r '.githubAppSetupUrl // empty' <<<"$(sed -n '/^{/,$p' <<<"$1")"; }
 
 app_setup_link() {
-  vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --own-github-app" || fail "this checkout's sc-adm has no --own-github-app (the GitHub App slice)"
+  vmsh "sc-adm kitchen deploy --help 2>&1 | grep -c -- --own-github-app >/dev/null" || fail "this checkout's sc-adm has no --own-github-app (the GitHub App slice)"
   browser "mockctl reset -X POST" >/dev/null
   rc_of app_deploy
   same "$rc" 0 "the deploy without a client and without a simulate token"

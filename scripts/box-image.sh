@@ -84,7 +84,7 @@ fi
 
 case $command in build | promote) ;; *) die "$usage" ;; esac
 if [ -z "$project" ]; then
-  project=$("$SC" project list 2>/dev/null | awk '/^\*/ { print $2; exit }') || true
+  project=$("$SC" project list 2>/dev/null | awk '/^\*/ && !n++ { print $2 }') || true
   [ -n "$project" ] || die "no project: pass --project <name>, set SANDCASTLE_BOX_PROJECT, or select one with sc project switch"
 fi
 export SANDCASTLE_PROJECT=$project

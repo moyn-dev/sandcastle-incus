@@ -8,7 +8,7 @@ deploy_flags() {
   printf '%s ' --tenant "$TENANT" --hostname "$KITCHEN_HOST" --launch-project boxes --github-org "$GITHUB_ORG" \
     --auth-hostname "$AUTH_HOST" --kitchen-binary "$SRC/bin/kitchen"
   # A checkout without the pages slice has no such flag.
-  ! vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --herdr-links" 9>/dev/null || printf '%s ' --herdr-links
+  ! vmsh "sc-adm kitchen deploy --help 2>&1 | grep -c -- --herdr-links >/dev/null" 9>/dev/null || printf '%s ' --herdr-links
 }
 deploy() { # <admins> [extra flags…]
   local admins="$1"
@@ -32,7 +32,7 @@ kitchen_mode() {
       printf '%s\n' 'KITCHEN_PROXY_URL=http://$MOCK_HOST:3000' 'KITCHEN_PROXY_API_KEY=e2e-proxy-key' >/root/kitchen-e2e.env"
     # The brain and the summary model are the mock too, where the checkout has the brain slice.
     local brain=""
-    if vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --brain-url" 9>/dev/null; then
+    if vmsh "sc-adm kitchen deploy --help 2>&1 | grep -c -- --brain-url >/dev/null" 9>/dev/null; then
       vmsh "umask 077; printf '%s' e2e-brain-token >/root/kitchen-e2e-brain-token; printf '%s' e2e-model-key >/root/kitchen-e2e-model-key"
       brain="--brain-url http://$MOCK_HOST:3000 --brain-token-file /root/kitchen-e2e-brain-token --summary-model-url http://$MOCK_HOST:3000 --summary-model-key-file /root/kitchen-e2e-model-key --brain-page-url 'http://$MOCK_HOST:3000/_mock/pages?slug='"
     fi
@@ -48,7 +48,7 @@ kitchen_mode() {
 
 web_started() { kitchen "systemctl show -p ActiveEnterTimestamp --value kitchen-web"; }
 key_sums() { kitchen "sha256sum /etc/kitchen/app.key /var/lib/kitchen/.config/sandcastle/incus/client.crt | cut -d' ' -f1 | tr '\n' ' '"; }
-fingerprint_of() { sed -n 's/^Credential: certificate \([0-9a-f]\{12\}\).*/\1/p' <<<"$1" | head -1; }
+fingerprint_of() { sed -n 's/^Credential: certificate \([0-9a-f]\{12\}\).*/\1/p' <<<"$1" | sed -n 1p; }
 healthz() { kitchen "curl -s -o /dev/null -w '%{http_code}' ${1:+-H 'Host: $1'} http://127.0.0.1:8080/healthz"; }
 
 k18a() {

@@ -61,7 +61,7 @@ EOF
 tar -C "$tmpdir" --zstd -cf "$tmpdir/metadata.tar.zst" metadata.yaml
 
 image_fingerprint() {
-  incus image info "$1" 2>/dev/null | awk '/^Fingerprint:/ { print $2; exit }'
+  incus image info "$1" 2>/dev/null | awk '/^Fingerprint:/ && !n++ { print $2 }'
 }
 
 activate_remote_alias() {
@@ -115,7 +115,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-old_fingerprint="$(incus image info "local:$alias_name" 2>/dev/null | awk '/^Fingerprint:/ { print $2; exit }' || true)"
+old_fingerprint="$(incus image info "local:$alias_name" 2>/dev/null | awk '/^Fingerprint:/ && !n++ { print $2 }' || true)"
 incus image import "$remote_tmp/metadata.tar.zst" "$remote_tmp/rootfs.tar.zst" --alias "$temp_alias"
 if [ -n "$old_fingerprint" ]; then
   incus image alias delete "local:$alias_name"

@@ -199,7 +199,7 @@ pass "public-dns-zone list counts the claim"
 expect_fail "is a zone apex" -- sc project create "apex-$ID" --domain "$ZONE" --dry-run
 expect_fail "no Public DNS Zone covers" -- sc project create "nz-$ID" --domain "e2e-$ID.nosuch.example" --dry-run
 expect_fail "overlaps \"$PD\" claimed by project \"$PROJECT\"" -- sc project create "ov-$ID" --domain "a.$PD" --dry-run
-sc project set-domain "$PROJECT" "$PD" | grep -q "already claimed by this project" \
+sc project set-domain "$PROJECT" "$PD" | grep -c "already claimed by this project" >/dev/null \
   || fail "set-domain with the same domain must be a no-op"
 pass "set-domain with the same domain is a no-op"
 
@@ -230,7 +230,7 @@ pass "both A records answer $IP"
 cert_ok() { cert_installed "$MACHINE" "$FQDN"; }
 wait_for "$CERT_TIMEOUT" "CERT installed on $FQDN" cert_ok
 pass "cert-state installed"
-sc ls -l "$REF" | awk -v m="$MACHINE" '$2==m' | grep -qw ok || fail "sc ls CERT column is not ok: $(sc ls -l "$REF")"
+sc ls -l "$REF" | awk -v m="$MACHINE" '$2==m' | grep -cw ok >/dev/null || fail "sc ls CERT column is not ok: $(sc ls -l "$REF")"
 pass "sc ls CERT = ok"
 STATUS="$(sc project status "$PROJECT" --json)"
 echo "$STATUS" | jq -e --arg d "$PD" '.certState=="installed" and (.certNotAfter|length>0) and ((.sans|sort)==([$d, "*."+$d]|sort))' >/dev/null \
@@ -260,7 +260,7 @@ echo "$OUT"
 pass "sc create --hostname prints the DNS: line and one Public name line per name (explicit + derived)"
 [[ "$(machine_json "$MACHINE2" | jq -c '.publicHostnames')" == "$(jq -nc --arg a "$HOST2" --arg b "$FQDN2" '[$a,$b]|sort')" ]] \
   || fail "sc ls --json publicHostnames is not exactly {$HOST2, $FQDN2}: $(machine_json "$MACHINE2")"
-sc ls -l "$REF2" | grep -q "$HOST2 (+1)" || fail "sc ls FQDN column does not read '$HOST2 (+1)': $(sc ls -l "$REF2")"
+sc ls -l "$REF2" | grep -c "$HOST2 (+1)" >/dev/null || fail "sc ls FQDN column does not read '$HOST2 (+1)': $(sc ls -l "$REF2")"
 pass "sc ls shows the public name set ($HOST2 (+1); --json lists both)"
 LISTING="$(sc hostname list "$REF2")"; echo "$LISTING"
 echo "$LISTING" | grep -q "^$HOST2 *explicit *$ZONE" || fail "sc hostname list lacks the explicit row for $HOST2"
@@ -276,7 +276,7 @@ wait_for "$DNS_TIMEOUT" "A records of $HOST2 and $FQDN2 (base + wildcard) → $I
 pass "A records for the apex-level $HOST2 and the derived $FQDN2 answer $IP2"
 cert2_ok() { cert_installed "$MACHINE2" "$HOST2" && cert_installed "$MACHINE2" "$FQDN2"; }
 wait_for "$CERT_TIMEOUT" "CERT installed on $HOST2 and $FQDN2" cert2_ok
-sc ls -l "$REF2" | awk -v m="$MACHINE2" '$2==m' | grep -qw ok || fail "sc ls CERT column is not ok: $(sc ls -l "$REF2")"
+sc ls -l "$REF2" | awk -v m="$MACHINE2" '$2==m' | grep -cw ok >/dev/null || fail "sc ls CERT column is not ok: $(sc ls -l "$REF2")"
 pass "cert-state installed for both names; sc ls CERT = ok"
 assert_staging_cert "$IP2" "$HOST2"
 SERIAL_HOST2="$(cert_serial "$IP2" "$HOST2")"
@@ -370,7 +370,7 @@ step "12f guards"
 # ADR-0028 slice 3 retired the "has machines with a public name" refusal of
 # unset-domain: with machines present it is allowed (dry-run here — a real
 # unset would release web's and api's derived names).
-sc project unset-domain "$PROJECT" --dry-run | grep -q "\[dry-run\]" \
+sc project unset-domain "$PROJECT" --dry-run | grep -c "\[dry-run\]" >/dev/null \
   || fail "sc project unset-domain --dry-run with machines must be allowed (ADR-0028)"
 pass "unset-domain is allowed with machines (dry-run)"
 expect_fail "still has claimed project domains" -- sc_adm public-dns-zone remove "$ZONE"

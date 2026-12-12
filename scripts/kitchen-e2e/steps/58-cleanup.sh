@@ -30,7 +30,7 @@ unpushed_work() { box "$BOX" 'git init -q ~/e2e-work && git -C ~/e2e-work -c use
 archive_count() { browser "page admin.jar '/boxes?view=deleted' | jq '[.props.archives[] | select(.machine == \"$BOX\")] | length'"; }
 
 cleanup_deploy() {
-  vmsh "sc-adm kitchen deploy --help 2>&1 | grep -q -- --cleanup-idle-days" || fail "this checkout's sc-adm has no --cleanup flags (the cleanup slice)"
+  vmsh "sc-adm kitchen deploy --help 2>&1 | grep -c -- --cleanup-idle-days >/dev/null" || fail "this checkout's sc-adm has no --cleanup flags (the cleanup slice)"
   rc_of deploy "$OPERATOR" --no-publish "$CLEANUP_FAST"
   same "$rc" 0 "the deploy with Cleanup's waits as seconds"
   rc_of kitchen "grep '^KITCHEN_CLEANUP' /etc/kitchen/env | sort | tr '\n' ' '"

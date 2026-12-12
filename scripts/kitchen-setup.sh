@@ -76,9 +76,9 @@ log "incus $(incus version | sed -n 's/^Server version: //p') answers as $USER"
 
 # Incus runs VMs only with /dev/kvm and /dev/vsock; kitchen-setup.toml's kvm asks the launch for both. Ask Incus
 # (root) rather than test the devices as $USER: /dev/kvm is root:kvm 0660 and $USER is not in kvm.
-if incus info | grep -q '^  driver: .*qemu'; then
+if incus info | grep -c '^  driver: .*qemu' >/dev/null; then
   log "incus has the qemu driver: incus launch --vm can run"
 else
   log "incus lacks the qemu driver (no /dev/kvm or /dev/vsock when it started): containers only"
 fi
-log "tailscale $(tailscale version | head -1) is installed, not joined; TAILSCALE_AUTH_KEY is in ~/.kitchen-setup/env when the vault grants it"
+log "tailscale $(tailscale version | sed -n 1p) is installed, not joined; TAILSCALE_AUTH_KEY is in ~/.kitchen-setup/env when the vault grants it"

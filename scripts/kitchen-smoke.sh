@@ -151,9 +151,9 @@ code="$(curl -sS -o /dev/null -w '%{http_code}' -d secret=kitchen_box_NotThisBox
 [ "$code" = 403 ] || fail "a renewal secret no Box has got HTTP $code, not 403"
 # The launch log reached phase 4, so the Box proved its secret and it is the current one. The log names the
 # caller and which secret it was, and holds no secret.
-grep 'a Box renewed its GitHub token' server.log | grep -q -e 'box=smoke-user-kitchen-7.*client=127\.0\.0\.1.*secret="current"' ||
+grep 'a Box renewed its GitHub token' server.log | grep -c -e 'box=smoke-user-kitchen-7.*client=127\.0\.0\.1.*secret="current"' >/dev/null ||
   fail "the renewal is not in the log with its Box, the caller's address and secret=\"current\""
-grep "GitHub token renewal was refused" server.log | grep -q 'secret="unknown"' ||
+grep "GitHub token renewal was refused" server.log | grep -c 'secret="unknown"' >/dev/null ||
   fail "the refused renewal is not in the log with secret=\"unknown\""
 ! grep -q kitchen_box_ server.log worker.log || fail "a renewal secret is in a log file"
 echo "launched the Box smoke-user-kitchen-7 through the queue worker, $(wc -l <sc-box-files) Box files sent"
@@ -187,7 +187,7 @@ echo "launched the Box smoke-user-kitchen-pr8 for a pull request"
 curl -fsS -c jar -o /dev/null -d token=smoke-simulate-token -d login=smoke-user \
   -d read=smoke-org/kitchen "$base/auth/simulate"
 terminal="$base/boxes/smoke-user-kitchen-7/terminal"
-curl -fsS -b jar "$terminal" | sed 's/&quot;/"/g; s|\\/|/|g' | grep -q '"component":"Boxes/Terminal"' || fail "the terminal page did not render"
+curl -fsS -b jar "$terminal" | sed 's/&quot;/"/g; s|\\/|/|g' | grep -c '"component":"Boxes/Terminal"' >/dev/null || fail "the terminal page did not render"
 upgrade=(-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13'
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
 status="$(curl -sS -b jar -o /dev/null -w '%{http_code}' "${upgrade[@]}" -H 'Origin: https://elsewhere.example' "$terminal/socket")"

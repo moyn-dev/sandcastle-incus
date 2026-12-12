@@ -83,7 +83,7 @@ pass "tenant $TENANT created; members $OWNER, $MEMBER recorded"
 
 step "13c — the member sees, switches to, and reaches the shared tenant"
 as_user "$MEMBER"
-LIST="$(sc tenant list -l)"; grep -E "^[* ] *$TENANT\s" <<<"$LIST" | grep -q member || fail "sc tenant list does not show $TENANT as a membership: $LIST"
+LIST="$(sc tenant list -l)"; grep -E "^[* ] *$TENANT\s" <<<"$LIST" | grep -c member >/dev/null || fail "sc tenant list does not show $TENANT as a membership: $LIST"
 OUT="$(sc tenant switch "$TENANT" 2>&1)" || fail "switch: $OUT"
 [[ "$OUT" == *"points at shared tenant $TENANT"* ]] || fail "switch did not enrol the shared remote: $OUT"
 client_sh "grep -qE '^remote: $SUFFIX\$' \$HOME/.config/sandcastle/config.yml" || fail "config remote is not $SUFFIX"
@@ -111,7 +111,7 @@ sc ls --json | jq -e '.machines | map(.name) | index("web") != null' >/dev/null 
 has_machine api svc || sc create api:svc
 wait_for 180 "svc's address" has_ip api svc
 pass "$OWNER created api:svc inside the project $MEMBER made"
-sc status "$TENANT" | grep -qi "shares:reconcile: ok\|shares" || true
+sc status "$TENANT" | grep -ci "shares:reconcile: ok\|shares" >/dev/null || true
 
 step "13f — Auth App tenant plane acts on the Current Tenant"
 if sc hostname list web >/dev/null 2>&1; then pass "hostname list answers for the shared tenant"; else echo "NOTE: hostname list unavailable (no Public DNS Zone) — skipped"; fi

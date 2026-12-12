@@ -81,7 +81,7 @@ wait_for_vm() {
 }
 
 image_fingerprint() {
-  incus image info "local:$1" | awk '/^Fingerprint:/ {print $2; exit}'
+  incus image info "local:$1" | awk '/^Fingerprint:/ && !n++ {print $2}'
 }
 
 seed_image_alias() {
