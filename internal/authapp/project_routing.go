@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
 // ProjectRouting is how a Project's public names reach its Machines
@@ -131,6 +134,9 @@ type ProjectRoutingResult struct {
 	// Previous is the routing a PUT replaced.
 	Previous ProjectRouting `json:"previous,omitempty"`
 	Changed  bool           `json:"changed,omitempty"`
+	// RenderedProjects lists the Projects of the tenant whose profiles a
+	// PUT re-rendered to filter their Machine NICs.
+	RenderedProjects []string `json:"rendered_projects,omitempty"`
 	// Held lists the names whose records the last reconcile pass left where
 	// they were: at the sidecar under machine routing, at their Machine
 	// under sidecar routing. Only GET reports it: a PUT answers before a
@@ -234,16 +240,21 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 		writeAPIError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := h.checkProjectRouting(r.Context(), tenantName, project, routing); err != nil {
+	rendered, err := h.checkProjectRouting(r.Context(), tenantName, project, routing)
+	if err != nil {
 		var noDomain *ProjectRoutingNoDomainError
 		var legacy *LegacyTailnetPublicationError
 		var step *ProjectRoutingStepError
-		if errors.As(err, &noDomain) || errors.As(err, &legacy) || errors.As(err, &step) {
+		var unfiltered *tenant.UnfilteredMachineNICsError
+		if errors.As(err, &noDomain) || errors.As(err, &legacy) || errors.As(err, &step) || errors.As(err, &unfiltered) {
 			writeAPIError(w, http.StatusConflict, err)
 			return
 		}
 		writeAPIError(w, http.StatusBadGateway, err)
 		return
+	}
+	if len(rendered) > 0 {
+		log.Printf("auth-app: %s routing of project %s/%s re-rendered the profiles of %s to filter their Machine NICs", routing, tenantName, project, strings.Join(rendered, ", "))
 	}
 	previous, err := SetProjectRouting(r.Context(), h.db, tenantName, project, routing)
 	if err != nil {
@@ -261,46 +272,48 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 		writeAPIError(w, http.StatusInternalServerError, err)
 		return
 	}
-	result := ProjectRoutingResult{Tenant: tenantName, Project: project, Domain: claim.Domain, Routing: routing, Previous: previous, Changed: previous != routing}
+	result := ProjectRoutingResult{Tenant: tenantName, Project: project, Domain: claim.Domain, Routing: routing, Previous: previous, Changed: previous != routing, RenderedProjects: rendered}
 	if result.Changed && h.routingChanged != nil {
 		h.routingChanged(r.Context(), tenantName, project)
 	}
 	writeJSON(w, http.StatusOK, result)
 }
 
-// checkProjectRouting prepares a Project that leaves machine routing: it
-// runs the deployment's pre-check and then brings the Project's profiles to
-// this release. A Project made by an older release has Machine NICs without
-// the filters, and those are the precondition of the plain-HTTP leg from the
-// sidecar to the Machine (ADR-0037 decision 7). A Project already routed
-// through the sidecar has passed both, so moving between sidecar and
-// sidecar-only asks nothing.
-func (h handler) checkProjectRouting(ctx context.Context, tenantName, project string, routing ProjectRouting) error {
+// checkProjectRouting runs what sidecar routing needs before it is stored.
+// A Project that leaves machine routing first passes the deployment's
+// pre-check. Then every request that ends in sidecar or sidecar-only, a
+// repeat of the current mode included, makes sure that each Machine NIC on
+// the tenant's bridge carries the filters (ADR-0037 decision 7). The bridge
+// is shared by every Project of the tenant, so the plain-HTTP leg from the
+// sidecar to a Machine is only as safe as the least filtered of them. It
+// returns the Projects whose profiles it re-rendered.
+func (h handler) checkProjectRouting(ctx context.Context, tenantName, project string, routing ProjectRouting) ([]string, error) {
 	if (h.routingCheck == nil && h.tenantMembers == nil) || !routing.viaSidecar() {
-		return nil
+		return nil, nil
 	}
 	claim, found, err := GetProjectDomainClaim(ctx, h.db, tenantName, project)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !found {
-		return &ProjectRoutingNoDomainError{Project: project}
+		return nil, &ProjectRoutingNoDomainError{Project: project}
 	}
-	if claim.Routing.viaSidecar() {
-		return nil
-	}
-	if err := checkProjectRoutingStep(project, claim.Routing, routing); err != nil {
-		return err
-	}
-	if h.routingCheck != nil {
-		if err := h.routingCheck(ctx, tenantName, project, routing); err != nil {
-			return err
+	if !claim.Routing.viaSidecar() {
+		if err := checkProjectRoutingStep(project, claim.Routing, routing); err != nil {
+			return nil, err
+		}
+		if h.routingCheck != nil {
+			if err := h.routingCheck(ctx, tenantName, project, routing); err != nil {
+				return nil, err
+			}
 		}
 	}
-	if h.tenantMembers != nil {
-		if err := h.tenantMembers.RenderProjectProfilesV2(ctx, h.admin.IncusProjectPrefix, tenantName, project); err != nil {
-			return fmt.Errorf("render the profiles of project %q before it moves to the sidecar: %w", project, err)
-		}
+	if h.tenantMembers == nil {
+		return nil, nil
 	}
-	return nil
+	filters, err := h.tenantMembers.EnsureMachineNICFiltersV2(ctx, h.admin.IncusProjectPrefix, tenantName)
+	if err != nil {
+		return nil, fmt.Errorf("filter the Machine NICs of tenant %s before project %q routes through the sidecar: %w", tenantName, project, err)
+	}
+	return filters.Rendered, filters.Err()
 }

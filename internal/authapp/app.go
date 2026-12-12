@@ -103,10 +103,12 @@ type TenantMembershipManager interface {
 	// RenderTenantProfilesV2 re-renders every app project's profiles from the
 	// tenant's current key set (a member rotated their login key).
 	RenderTenantProfilesV2(ctx context.Context, installPrefix string, tenantName string) error
-	// RenderProjectProfilesV2 re-renders one app project's profiles. Moving
-	// a Project to the sidecar runs it, so that a Project made by an older
-	// release gets the Machine NIC filters before its plain-HTTP leg exists.
-	RenderProjectProfilesV2(ctx context.Context, installPrefix string, tenantName string, project string) error
+	// EnsureMachineNICFiltersV2 brings every Machine NIC on the tenant's
+	// bridge to ADR-0037 decision 7, re-rendering the projects that need
+	// it. Every request for sidecar routing runs it: one unfiltered NIC in
+	// any project of the tenant can read the plain-HTTP leg of all of them.
+	// NICs it could not filter are in the result, not in the error.
+	EnsureMachineNICFiltersV2(ctx context.Context, installPrefix string, tenantName string) (tenant.MachineNICFilters, error)
 	// StripRevokedKeys removes the tenant's tombstoned keys from every
 	// running Machine and reports each Machine.
 	StripRevokedKeys(ctx context.Context, installPrefix string, tenantName string) ([]tenant.MachineKeyStatus, error)

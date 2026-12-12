@@ -454,6 +454,26 @@ phase9() {
   want 9b "sc project routing $PROJECT sidecar flips the Project" "$out (rc $rc)" eq "$rc" 0
   run cli "sc project routing $PROJECT"
   want 9c "sc project routing reads sidecar with the domain" "$out" has "$out" "routing: sidecar (project domain $D)"
+  # The tenant's Projects share one bridge, so sidecar routing needs the NIC filters on all of them (ADR-0037
+  # decision 7). $SIB stands for a Project that an older release left unfiltered, then for a hand-built profile.
+  local SIB=nicsib SIBP="$INFRA-nicsib" unfilter filters
+  unfilter="incus profile device unset default eth0 security.ipv4_filtering --project $SIBP && incus profile device unset default eth0 security.mac_filtering --project $SIBP"
+  filters="incus profile show default --project $SIBP | grep -c '_filtering: \"true\"'"
+  cli "sc project list | grep -qw $SIB || sc project create $SIB" >/dev/null
+  run srv "$unfilter; $filters"
+  want 9c1 "[hand] Project $SIB of the same tenant has an unfiltered Machine NIC, as an older release left it" "$out" eq "$(last "$out")" 0
+  run cli "sc project routing $PROJECT sidecar"
+  want 9c2 "setting sidecar again re-renders the sibling Project" "$out (rc $rc)" has "$out" "re-rendered the profiles of $SIB"
+  run srv "$filters"
+  want 9c3 "the sibling's Machine profile has both NIC filters" "$out" eq "$out" 2
+  run srv "incus profile unset default user.sandcastle.kind --project $SIBP && $unfilter"
+  run cli "sc project routing $PROJECT sidecar"
+  want 9c4 "[hand] with a hand-built unfiltered profile in the sibling, sidecar routing is refused and names the fix" "$out (rc $rc)" has "$out" "incus profile device set default eth0 security.ipv4_filtering=true security.mac_filtering=true --project $SIBP"
+  run srv "incus profile device set default eth0 security.ipv4_filtering=true security.mac_filtering=true --project $SIBP"
+  run cli "sc project routing $PROJECT sidecar"
+  want 9c5 "after the named fix, sidecar routing is accepted and renders nothing" "$out (rc $rc)" eq "$rc $(has "$out" re-rendered && echo rendered)" "0 "
+  srv "incus profile set default user.sandcastle.kind=profile --project $SIBP" >/dev/null
+  cli "sc project delete $SIB --yes" >/dev/null
   # Another Project of the tenant may be on the sidecar already, so a table is not enough: wait for this one's.
   run side "n=0; until systemctl is-active -q sandcastle-route.service && grep -qs '\"$MACHINE.$D\"' /etc/sandcastle/route/table.json && grep -qs \"\\\"\$(cat /etc/sandcastle/route/served-version)\\\"\" /etc/sandcastle/route/table.json; do n=\$((n+1)); [ \$n -lt 90 ] || { systemctl status sandcastle-route.service --no-pager | tail -n 5; exit 1; }; sleep 2; done
     echo unit=\$(systemctl is-active sandcastle-route.service) served=\$(cat /etc/sandcastle/route/served-version) table=\$(grep -o '\"version\": *\"[^\"]*\"' /etc/sandcastle/route/table.json)"

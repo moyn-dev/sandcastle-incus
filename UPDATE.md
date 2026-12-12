@@ -158,9 +158,13 @@ A plain `sc-adm update`, `sc update` and `payload-sync` do not. After a
 release that changes the profile, a tenant that was not re-rendered creates
 Machines from the old document. PR #364 is such a release: the NIC filters and
 the forwarder's cloud-init step are in the profile. The Auth App re-renders
-one project's profiles on its own in a single case, when the project moves
-from `machine` to `sidecar` routing, because the filters are a precondition
-of that move (ADR-0037 decision 7).
+profiles on its own in a single case: a request for `sidecar` or
+`sidecar-only` routing re-renders every project of that tenant whose Machine
+NICs lack the filters, because the tenant's projects share one bridge and the
+filters are a precondition of sidecar routing (ADR-0037 decision 7). It
+refuses the request with `409` while a NIC it cannot re-render stays
+unfiltered, and names the `incus` command that filters it. Setting the same
+routing again is the repair for a project already on the sidecar.
 
 Sidecars are **tenant-managed**: a plain `sc-adm update` does *not* touch them
 (they update via `sc update`). `--tenants`/`--all-tenants` is the admin

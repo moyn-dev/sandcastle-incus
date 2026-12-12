@@ -118,8 +118,19 @@ sidecar's NIC is not filtered, because it routes the tailnet.
 
 A tenant made before this PR gets the filters when its profiles are
 re-rendered: by `sc-adm update --all`, by `sc-adm tenant rerender <tenant>`,
-or for one project when it moves to `sidecar` routing. Incus applies them to
-running Machines without a restart.
+or when one of its projects is set to `sidecar` or `sidecar-only` routing.
+Incus applies them to running Machines without a restart.
+
+All projects of a tenant share one bridge, and the filters limit what the
+sending NIC may claim. So every `sc project routing <project> sidecar` or
+`sidecar-only`, a repeat included, checks the `default` profile and the
+Machines of every project of the tenant and re-renders each project that has
+an unfiltered NIC. A filtered tenant costs the reads only. The answer and the
+Auth App log name the re-rendered projects. A NIC that the re-render does not
+reach refuses the request with `409`: the `default` profile of a project
+Sandcastle did not render (the re-render skips it), or a NIC a Machine has
+outside its profile. The message names each NIC and the `incus` command that
+filters it. NICs on other networks are not checked.
 
 ### Auth App
 
@@ -216,9 +227,13 @@ Deleting the Box and launching a new one gives the same result.
    moves to sidecar routing or someone runs `sc port open`.
 3. Tell web users they will be signed out once.
 4. Move projects one at a time with `sc project routing <project> sidecar`.
-   The move re-renders that project's Machine profile first, so a project
-   that step 1 missed still gets the NIC filters before its plain-HTTP leg
-   exists. If the re-render fails, the move is refused with `502`.
+   The request first re-renders every project of the tenant that still has
+   an unfiltered Machine NIC, so a tenant that step 1 missed gets the NIC
+   filters before the plain-HTTP leg exists. If the re-render fails, the
+   request is refused with `502`. If a NIC stays unfiltered, it is refused
+   with `409` and names the NIC and the command to filter it. Run the same
+   command again afterwards: it is also the repair for a project that is on
+   `sidecar` already.
    Check `sc project routing <project>` until no names are held, then test the
    project's URLs. Move back with `sc project routing <project> machine`.
 5. Only after a project has worked under `sidecar` for a while, move it to
@@ -230,8 +245,15 @@ Deleting the Box and launching a new one gives the same result.
   instead of the sidecar instance. This is older than this PR; see
   [issue #370](https://github.com/moyn-dev/sandcastle-incus/issues/370).
 - Nothing re-renders a tenant's profiles on its own after a plain
-  `sc-adm update`. A project that never moves to `sidecar` keeps unfiltered
+  `sc-adm update`. A tenant with no project on `sidecar` keeps unfiltered
   NICs until the operator runs the re-render of upgrade step 1.
+- The filters are checked when a routing request arrives and not afterwards.
+  One unfiltered NIC on the tenant bridge, in any project, can pose as the
+  sidecar or as a Machine of every sidecar-routed project of that tenant. A
+  NIC that loses its filters later, or a project with a hand-built profile
+  added later, is not noticed until the next `sc project routing <project>
+  sidecar`. A refused request does not move a project that is on `sidecar`
+  already back to `machine`.
 - Network filtering on Machines that were already running at upgrade time was
   checked live on three Boxes: the filters appear on the NIC and the address
   stays. On one of them a spoofed address got no answer. It was not checked

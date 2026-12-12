@@ -498,11 +498,15 @@ forwarder. A single argument that names a mode sets it on the current project.`,
 }
 
 func formatProjectRoutingResult(set bool, result authapp.ProjectRoutingResult) string {
+	rendered := ""
+	if len(result.RenderedProjects) > 0 {
+		rendered = "\nre-rendered the profiles of " + strings.Join(result.RenderedProjects, ", ") + " to filter their machine NICs"
+	}
 	switch {
 	case set && result.Changed:
-		return fmt.Sprintf("project %s routing changed from %s to %s", result.Project, result.Previous, result.Routing)
+		return fmt.Sprintf("project %s routing changed from %s to %s", result.Project, result.Previous, result.Routing) + rendered
 	case set:
-		return fmt.Sprintf("project %s already routes %s", result.Project, result.Routing)
+		return fmt.Sprintf("project %s already routes %s", result.Project, result.Routing) + rendered
 	case result.Domain == "":
 		return fmt.Sprintf("project %s routing: %s (no project domain)", result.Project, result.Routing)
 	}

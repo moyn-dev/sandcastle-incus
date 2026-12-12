@@ -234,7 +234,10 @@ a tenant with legacy sidecar tailnet publications cannot leave `machine`.
   the current cloud-init to NEW machines. A change of the profile's devices
   (the NIC filters of sidecar routing) reaches running machines at once.
   After a release the operator re-renders every tenant with
-  `sc-adm update --all`; a move to `sidecar` routing re-renders that project.
+  `sc-adm update --all`. `sc project routing <p> sidecar` (or `sidecar-only`,
+  also when repeated) re-renders every project of the tenant that has an
+  unfiltered machine NIC, and is refused with the `incus` command to run
+  when a hand-built profile or a machine's own NIC stays unfiltered.
 - **Login user `dev`**: new tenants log in as the tenant name;
   `--unix-user` overrides. Existing tenants keep their stored user.
 - **`sc update` twice after a CLI upgrade**: no longer needed; one run
