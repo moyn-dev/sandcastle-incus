@@ -261,3 +261,52 @@ func TestPortOpenLinksSCPortOntoTheNonLoginPath(t *testing.T) {
 		t.Fatalf("/usr/local/bin/sc-port -> %q, %v", got, err)
 	}
 }
+
+// `sc port open` runs as root in a directory the login user owns. A symbolic
+// link the user put at ports.d/<port> must not make root create or chown its
+// target, whether the target exists or not.
+func TestPortOpenRefusesASymlinkAtThePort(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	for _, existing := range []bool{false, true} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "ports.d")
+		bin := filepath.Join(root, "bin")
+		for _, d := range []string{dir, bin} {
+			if err := os.Mkdir(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		log := filepath.Join(root, "chown.log")
+		if err := os.WriteFile(filepath.Join(bin, "chown"), []byte("#!/bin/sh\necho \"$*\" >> "+log+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(root, "sudoers")
+		if existing {
+			if err := os.WriteFile(target, []byte("keep\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(target, filepath.Join(dir, "8123")); err != nil {
+			t.Fatal(err)
+		}
+		script := strings.ReplaceAll(portOpenScript, sidecarroute.PortsDir, dir)
+		cmd := exec.Command("sh", "-ceu", script, "sh", "8123")
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "symbolic link") {
+			t.Errorf("existing target %v: err %v, out %q; want a refusal that names the link", existing, err, out)
+		}
+		data, readErr := os.ReadFile(target)
+		if existing && string(data) != "keep\n" {
+			t.Errorf("the link's target was changed: %q", data)
+		}
+		if !existing && readErr == nil {
+			t.Errorf("root created the link's target")
+		}
+		if chowns, _ := os.ReadFile(log); strings.Contains(string(chowns), "8123") {
+			t.Errorf("existing target %v: chown touched the link: %q", existing, chowns)
+		}
+	}
+}

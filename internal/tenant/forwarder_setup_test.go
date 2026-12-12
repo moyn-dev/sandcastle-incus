@@ -613,3 +613,23 @@ func TestInstallAgenticInstallsThePublishPortSkill(t *testing.T) {
 		t.Fatal("install-agentic.sh does not read the payload's skill")
 	}
 }
+
+// sc-port suggests sudo when it cannot write. Run so, it must not create or
+// truncate the target of a symbolic link at ports.d/<port>.
+func TestSCPortOpenRefusesASymlinkAtThePort(t *testing.T) {
+	r := newSCPortRoot(t, "testbox")
+	target := filepath.Join(r.root, "passwd")
+	if err := os.WriteFile(target, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(r.root, "etc/sandcastle/ports.d/8123")); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := r.run("open", "8123")
+	if code == 0 || !strings.Contains(errOut, "symbolic link") {
+		t.Fatalf("open over a link: %d %q", code, errOut)
+	}
+	if data, _ := os.ReadFile(target); string(data) != "keep\n" {
+		t.Fatalf("the link's target was truncated: %q", data)
+	}
+}

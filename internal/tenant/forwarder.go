@@ -278,7 +278,9 @@ fi
 
 // scPortScript is sc-port, the in-Machine command for the open list
 // (ADR-0037 decisions 5 and 10). It runs as the login user, who owns
-// ports.d; opening is creating an empty file, so it is atomic.
+// ports.d; opening is creating an empty file, so it is atomic. Run with sudo,
+// it refuses a symbolic link at ports.d/<port> rather than truncate its
+// target.
 var scPortScript = `#!/bin/sh
 # sc-port (ADR-0037): open, close and list this Machine's open ports, and print their URLs.
 set -eu
@@ -349,6 +351,10 @@ case "$cmd" in
     writable
     names
     for p in "$@"; do
+      if [ -L "$PORTS/$p" ]; then
+        echo "sc-port: $PORTS/$p is a symbolic link, not an open port; remove it and open the port again" >&2
+        exit 1
+      fi
       : > "$PORTS/$p"
       set_url "$p"
       if [ -n "$URL" ]; then echo "open $p  $URL"; else echo "open $p"; fi
