@@ -357,3 +357,20 @@ func TestProjectCreatePrefersAuthApp(t *testing.T) {
 		t.Fatalf("expected incus project in output, got %q", stdout.String())
 	}
 }
+
+// A request for sidecar routing can rewrite the profiles of other projects
+// of the tenant. The command must name them, whether the routing changed or
+// was set already.
+func TestProjectRoutingNamesTheReRenderedProjects(t *testing.T) {
+	const want = "\nre-rendered the profiles of services, web to filter their machine NICs"
+	for _, changed := range []bool{true, false} {
+		result := authapp.ProjectRoutingResult{Project: "boxes", Routing: authapp.RoutingSidecar, Previous: authapp.RoutingMachine, Changed: changed, RenderedProjects: []string{"services", "web"}}
+		if got := formatProjectRoutingResult(true, result); !strings.HasSuffix(got, want) {
+			t.Fatalf("changed=%v: %q does not end in %q", changed, got, want)
+		}
+		result.RenderedProjects = nil
+		if got := formatProjectRoutingResult(true, result); strings.Contains(got, "re-rendered") {
+			t.Fatalf("changed=%v: %q names a re-render that did not happen", changed, got)
+		}
+	}
+}

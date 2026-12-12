@@ -1,9 +1,11 @@
 package authapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"testing"
@@ -265,5 +267,82 @@ func TestARefusedSidecarMoveDoesNotEnsureTheFilters(t *testing.T) {
 	}
 	if len(members.ensured) != 0 {
 		t.Fatalf("a refused move ensured the filters: %v", members.ensured)
+	}
+}
+
+// A request that is refused after the filter pass has re-rendered profiles
+// already. The answer and the Auth App log must name those projects, because
+// a render replaces what a tenant changed in a profile.
+func TestARefusedSidecarRoutingNamesTheProfilesItReRendered(t *testing.T) {
+	members := &fakeTenantMembershipManager{}
+	h, acme, _ := routingTestHandler(t, members, nil)
+	var logged bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	for name, test := range map[string]struct {
+		filters tenant.MachineNICFilters
+		err     error
+		status  int
+	}{
+		"a NIC stays unfiltered": {tenant.MachineNICFilters{
+			Tenant: "acme", Rendered: []string{"web", "zp"},
+			Unfiltered: []tenant.UnfilteredNIC{{Project: "demos", IncusProject: "sc2-acme-demos", Device: "eth0"}},
+		}, nil, http.StatusConflict},
+		"the render fails part way": {tenant.MachineNICFilters{Tenant: "acme", Rendered: []string{"web", "zp"}}, errors.New("incus is away"), http.StatusBadGateway},
+	} {
+		logged.Reset()
+		members.nicFilters, members.nicFiltersErr = test.filters, test.err
+		code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`)
+		if code != test.status {
+			t.Fatalf("%s: %d %v, want %d", name, code, out, test.status)
+		}
+		if got := fmt.Sprint(out["rendered_projects"]); got != "[web zp]" {
+			t.Fatalf("%s: rendered_projects = %s, want [web zp]", name, got)
+		}
+		for where, text := range map[string]string{"refusal": fmt.Sprint(out["error"]), "log": logged.String()} {
+			if !strings.Contains(text, "the profiles of web, zp") {
+				t.Fatalf("%s: the %s does not name the re-rendered projects: %q", name, where, text)
+			}
+		}
+	}
+}
+
+// A refusal stores nothing, so a Project that routes through the sidecar
+// already keeps doing so. The refusal must say that it stays exposed, and
+// must not say so for a Project that is still on machine routing.
+func TestTheRefusalNamesTheProjectsStillOnTheSidecar(t *testing.T) {
+	members := &fakeTenantMembershipManager{}
+	h, acme, routing := routingTestHandler(t, members, nil)
+	put := func() string {
+		t.Helper()
+		code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`)
+		if code != http.StatusConflict {
+			t.Fatalf("routing with an unfiltered NIC: %d %v, want 409", code, out)
+		}
+		return fmt.Sprint(out["error"])
+	}
+	unfiltered := tenant.MachineNICFilters{
+		Tenant:     "acme",
+		Unfiltered: []tenant.UnfilteredNIC{{Project: "demos", IncusProject: "sc2-acme-demos", Device: "eth0"}},
+	}
+	const exposed = "still route through the sidecar and stay exposed to these NICs until they are filtered: zp"
+
+	members.nicFilters = unfiltered
+	if message := put(); strings.Contains(message, "exposed") {
+		t.Fatalf("refusal for a Project on machine routing says it is exposed: %q", message)
+	}
+
+	members.nicFilters = tenant.MachineNICFilters{Tenant: "acme"}
+	if code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusOK {
+		t.Fatalf("move to sidecar: %d %v", code, out)
+	}
+	members.nicFilters = unfiltered
+	if message := put(); !strings.Contains(message, exposed) {
+		t.Fatalf("refusal %q does not say %q", message, exposed)
+	}
+	if got := routing(); got != RoutingSidecar {
+		t.Fatalf("routing after the refusal = %q, want sidecar", got)
 	}
 }

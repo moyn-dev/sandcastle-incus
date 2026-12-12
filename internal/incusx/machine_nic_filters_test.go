@@ -2,6 +2,7 @@ package incusx
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -31,6 +32,10 @@ func addAppProject(server *fakeDomainServer, project string, kind string, nic ma
 	}
 	server.resources[name] = resources
 	return resources
+}
+
+func filteredTenantNIC() map[string]string {
+	return map[string]string{"type": "nic", "nictype": "bridged", "parent": "sc2-acme", "security.ipv4_filtering": "true", "security.mac_filtering": "true"}
 }
 
 func unfilteredTenantNIC() map[string]string {
@@ -97,8 +102,8 @@ func TestEnsureMachineNICFiltersReportsWhatTheRenderDoesNotReach(t *testing.T) {
 	if !reflect.DeepEqual(filters.Unfiltered, want) {
 		t.Fatalf("unfiltered = %+v, want %+v", filters.Unfiltered, want)
 	}
-	if !slices.Equal(filters.Rendered, []string{"web", "zp"}) {
-		t.Fatalf("rendered = %v, want web and zp", filters.Rendered)
+	if !slices.Equal(filters.Rendered, []string{"zp"}) {
+		t.Fatalf("rendered = %v, want zp alone: the profile of web is filtered, and a render does not reach a Machine's own NIC", filters.Rendered)
 	}
 	if got := handBuilt.profiles["default"]; !reflect.DeepEqual(got, before) {
 		t.Fatalf("the hand-built profile was rewritten: %+v", got)
@@ -124,5 +129,116 @@ func TestEnsureMachineNICFiltersStopsWhenTheRequestIsGone(t *testing.T) {
 	}
 	if zp.profileWrites != 0 {
 		t.Fatalf("a cancelled request wrote %d profiles", zp.profileWrites)
+	}
+}
+
+// A Machine's own unfiltered NIC is not something a render changes. A repeat
+// of the request must report it and must not write the filtered profile
+// again, because a render replaces what a tenant changed in it.
+func TestEnsureMachineNICFiltersLeavesAFilteredProfileAlone(t *testing.T) {
+	server := newFakeDomainServer()
+	web := addAppProject(server, "web", "profile", filteredTenantNIC())
+	web.instances["box"] = &api.Instance{
+		InstancePut:     api.InstancePut{Devices: map[string]map[string]string{"eth1": unfilteredTenantNIC()}},
+		ExpandedDevices: map[string]map[string]string{"eth0": filteredTenantNIC(), "eth1": unfilteredTenantNIC()},
+	}
+	for pass := 1; pass <= 2; pass++ {
+		filters, err := (TenantCreator{Server: server}).EnsureMachineNICFiltersV2(context.Background(), "sc2", "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []tenant.UnfilteredNIC{{Project: "web", IncusProject: "sc2-acme-web", Machine: "box", Local: true, Device: "eth1"}}
+		if !reflect.DeepEqual(filters.Unfiltered, want) || len(filters.Rendered) != 0 {
+			t.Fatalf("pass %d: filters = %+v, want box reported and nothing rendered", pass, filters)
+		}
+		if web.profileWrites != 0 {
+			t.Fatalf("pass %d wrote the filtered profile %d times", pass, web.profileWrites)
+		}
+	}
+}
+
+// One filter is not enough, and Incus names the bridge of a NIC by parent
+// or by network. Each of these profiles must be rendered.
+func TestEnsureMachineNICFiltersNeedsBothFiltersOnEitherAttachment(t *testing.T) {
+	for name, nic := range map[string]map[string]string{
+		"ipv4 filter only": {"type": "nic", "nictype": "bridged", "parent": "sc2-acme", "security.ipv4_filtering": "true"},
+		"mac filter only":  {"type": "nic", "nictype": "bridged", "parent": "sc2-acme", "security.mac_filtering": "true"},
+		"network key":      {"type": "nic", "network": "sc2-acme"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := newFakeDomainServer()
+			zp := addAppProject(server, "zp", "profile", nic)
+			filters, err := (TenantCreator{Server: server}).EnsureMachineNICFiltersV2(context.Background(), "sc2", "acme")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(filters.Rendered, []string{"zp"}) || filters.Err() != nil {
+				t.Fatalf("filters = %+v, want zp rendered and nothing unfiltered", filters)
+			}
+			got := zp.profiles["default"].Devices["eth0"]
+			if got["security.ipv4_filtering"] != "true" || got["security.mac_filtering"] != "true" {
+				t.Fatalf("NIC after the pass = %v, want both filters", got)
+			}
+		})
+	}
+}
+
+// A Machine that sets a NIC of its own under the name its profile uses does
+// not take the profile's NIC, so filtering the profile does not filter it.
+// It must be named beside the profile, with the command for a Machine NIC.
+func TestEnsureMachineNICFiltersReportsAMachineOverrideOfAnUnfilteredProfileNIC(t *testing.T) {
+	server := newFakeDomainServer()
+	demos := addAppProject(server, "demos", "", unfilteredTenantNIC())
+	demos.instances["box"] = &api.Instance{
+		InstancePut:     api.InstancePut{Devices: map[string]map[string]string{"eth0": unfilteredTenantNIC()}},
+		ExpandedDevices: map[string]map[string]string{"eth0": unfilteredTenantNIC()},
+	}
+	demos.instances["plain"] = &api.Instance{ExpandedDevices: map[string]map[string]string{"eth0": unfilteredTenantNIC()}}
+
+	filters, err := (TenantCreator{Server: server}).EnsureMachineNICFiltersV2(context.Background(), "sc2", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []tenant.UnfilteredNIC{
+		{Project: "demos", IncusProject: "sc2-acme-demos", Device: "eth0"},
+		{Project: "demos", IncusProject: "sc2-acme-demos", Machine: "box", Local: true, Device: "eth0"},
+	}
+	if !reflect.DeepEqual(filters.Unfiltered, want) {
+		t.Fatalf("unfiltered = %+v, want the profile and the Machine that overrides it, not the Machine that inherits it", filters.Unfiltered)
+	}
+	if fix := "incus config device set box eth0 security.ipv4_filtering=true security.mac_filtering=true --project sc2-acme-demos"; !strings.Contains(filters.Err().Error(), fix) {
+		t.Fatalf("refusal %q does not name the fix %q", filters.Err(), fix)
+	}
+}
+
+// The request can end while the NICs are read. Nothing may be rendered for
+// a request that is gone by then.
+func TestEnsureMachineNICFiltersDoesNotRenderForARequestThatEndedDuringTheReads(t *testing.T) {
+	server := newFakeDomainServer()
+	zp := addAppProject(server, "zp", "profile", unfilteredTenantNIC())
+	ctx, cancel := context.WithCancel(context.Background())
+	zp.onGetInstances = cancel
+	filters, err := (TenantCreator{Server: server}).EnsureMachineNICFiltersV2(ctx, "sc2", "acme")
+	if err == nil {
+		t.Fatal("a request that ended during the reads was served")
+	}
+	if zp.profileWrites != 0 || len(filters.Rendered) != 0 {
+		t.Fatalf("a request that ended during the reads wrote %d profiles and reports %v rendered", zp.profileWrites, filters.Rendered)
+	}
+}
+
+// A render that fails may have written some profiles already. The result
+// must still name the projects it was started for.
+func TestEnsureMachineNICFiltersNamesTheProjectsOfAFailedRender(t *testing.T) {
+	server := newFakeDomainServer()
+	addAppProject(server, "web", "profile", unfilteredTenantNIC())
+	zp := addAppProject(server, "zp", "profile", unfilteredTenantNIC())
+	zp.profileWriteErr = errors.New("incus is away")
+	filters, err := (TenantCreator{Server: server}).EnsureMachineNICFiltersV2(context.Background(), "sc2", "acme")
+	if err == nil {
+		t.Fatal("a failed render was reported as done")
+	}
+	if !slices.Equal(filters.Rendered, []string{"web", "zp"}) {
+		t.Fatalf("rendered after a failed render = %v, want web and zp", filters.Rendered)
 	}
 }
