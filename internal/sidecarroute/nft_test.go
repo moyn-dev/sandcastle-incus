@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,16 +53,54 @@ After=sandcastle-sidecar-network.service
 StartLimitIntervalSec=0
 
 [Service]
-ExecStartPre=-/usr/sbin/nft -f /etc/sandcastle-route.nft
+ExecStartPre=-+/usr/sbin/nft -f /etc/sandcastle-route.nft
 ExecStart=/usr/local/bin/sandcastle-admin sidecar route --listen 10.124.0.3:443 --http-listen 10.124.0.3:80
+ExecStopPost=-+/usr/sbin/nft delete table ip sandcastle-route
 Restart=always
 RestartSec=2
 LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/sandcastle/route
+PrivateTmp=yes
+ProtectHome=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
 WantedBy=multi-user.target
 `
 	if got := ServiceUnit("10.124.0.3"); got != want {
 		t.Fatalf("unit:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// systemd parses the unit, so a directive it does not know, or a value it
+// refuses, is caught here.
+func TestServiceUnitVerifies(t *testing.T) {
+	if _, err := exec.LookPath("systemd-analyze"); err != nil {
+		t.Skip("systemd-analyze is not installed")
+	}
+	// The paths of the sidecar do not exist here; true stands in for both
+	// executables so that only the unit's own content is judged.
+	stand, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("true is not installed")
+	}
+	unit := ServiceUnit("10.124.0.3")
+	for _, path := range []string{"/usr/sbin/nft", ProxyBinaryPath} {
+		unit = strings.ReplaceAll(unit, path+" ", stand+" ")
+	}
+	unit = strings.ReplaceAll(unit, "ReadWritePaths="+Dir, "ReadWritePaths="+t.TempDir())
+	path := filepath.Join(t.TempDir(), ServiceName)
+	if err := os.WriteFile(path, []byte(unit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("systemd-analyze", "verify", "--recursive-errors=no", path).CombinedOutput()
+	if strings.Contains(string(out), ServiceName) {
+		t.Fatalf("systemd-analyze verify: %v\n%s", err, out)
+	}
+	if err != nil {
+		t.Skipf("systemd-analyze cannot verify a unit here: %v\n%s", err, out)
 	}
 }

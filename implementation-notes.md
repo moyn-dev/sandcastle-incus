@@ -10505,3 +10505,27 @@ step moved the new ones in can write the old version after the removal. The
 window is the time between two statements of one poll. Closing it needs the
 file to name the content it proves, a digest over the loaded pairs, which was
 not built.
+
+**The proxy unit is sandboxed, and its nft lines are not.** The unit now sets
+`NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths` for
+`/etc/sandcastle/route`, `PrivateTmp=yes`, `ProtectHome=yes`,
+`CapabilityBoundingSet=CAP_NET_BIND_SERVICE` and
+`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`. `CAP_DAC_OVERRIDE` is not
+needed: the push writes every file as root, so the proxy reads the 0600 keys
+as their owner. Measured on the laptop: the built binary, run in a private
+user, mount and network namespace with a bounding set of that one capability
+and no-new-privs (`CapEff` and `CapBnd` 0x400), loaded a 0600 key, bound 443
+and 80, and answered on both. `ReadWritePaths` has no `-` prefix on purpose.
+With it, a unit started before the directory exists would run with a
+read-only view for good and never write the served version. Without it the
+start fails and `Restart=always` picks the directory up. The two `nft` lines
+carry the `+` prefix, which runs them with full privileges and outside the
+sandbox. Considered: adding `CAP_NET_ADMIN` and `AF_NETLINK` to the unit for
+them. Rejected, because the proxy would hold both for its whole life to
+serve two one-shot commands. `ExecStopPost` deletes the `sandcastle-route`
+table, so a stopped proxy leaves no URL port pointing at a closed 443; the
+push loads the table again when it finds it gone. `systemd-analyze verify`
+accepts the rendered unit (systemd 262, also a test). Not verified: the unit
+running under systemd inside an Incus container. The mount namespace of
+`ProtectSystem` and `PrivateTmp` in an unprivileged container, and the `+`
+lines there, need the E2E.

@@ -358,6 +358,12 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
 - **The served version is read over Incus.** The Auth App has no network path
   to the tenant bridge, so it reads `/etc/sandcastle/route/served-version`
   back through the Incus API of the sidecar instance.
+- **The proxy unit is sandboxed.** `sandcastle-route.service` runs the proxy
+  as root with `CAP_NET_BIND_SERVICE` only, `NoNewPrivileges`,
+  `ProtectSystem=strict` with `/etc/sandcastle/route` writable,
+  `PrivateTmp`, `ProtectHome` and the address families `AF_INET`, `AF_INET6`
+  and `AF_UNIX`. The two `nft` lines run outside the sandbox (`+`). The unit
+  deletes the URL port redirect when the proxy stops.
 - **The served version is proof of a live proxy.** The file exists only while
   the proxy has bound both listeners, serves a Route Table and has loaded
   every certificate directory present. The proxy removes it when it starts,

@@ -32,7 +32,7 @@ const (
 	// that Caddy binds :443 on every address of the sidecar.
 	sidecarLegacyPublishDir = "/etc/caddy/tailnet-publish"
 	// sidecarRouteNftTable is the table sidecarroute.NftRuleset declares.
-	sidecarRouteNftTable = "sandcastle-route"
+	sidecarRouteNftTable = sidecarroute.NftTable
 
 	// The proxy polls the Route Table about every two seconds.
 	sidecarRouteServedAttempts = 6
