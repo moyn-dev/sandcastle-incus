@@ -88,9 +88,12 @@ EDGE="$(dig +short A "$HOST" "@$RESOLVER" | tail -1)"
 pass "the Launch Project routes $routing; $HOST resolves to the sidecar, $EDGE"
 
 step "27e the Launch Project's certificate"
-project_cert() { served_cert "$HOST" "$EDGE" | grep -q "DNS:\*\.$DOMAIN"; }
+# The certificate is read whole before matching: a grep -q that exits early kills the writer with SIGPIPE,
+# and pipefail would count that as a failed match (#373).
+project_cert() { local cert; cert=$(served_cert "$HOST" "$EDGE"); grep -q "DNS:\*\.$DOMAIN" <<<"$cert"; }
 wait_for "$CERT_TIMEOUT" "the certificate for *.$DOMAIN on $HOST" project_cert
-served_cert "$HOST" "$EDGE" | grep -q STAGING || fail "the certificate for $HOST is not from Let's Encrypt staging"
+cert=$(served_cert "$HOST" "$EDGE")
+grep -q STAGING <<<"$cert" || fail "the certificate for $HOST is not from Let's Encrypt staging"
 pass "$HOST is served with the staging certificate for *.$DOMAIN"
 
 if [[ "${KITCHEN_E2E_T3:-}" != "1" ]]; then
