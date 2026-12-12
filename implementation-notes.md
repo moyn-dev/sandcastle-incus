@@ -10295,3 +10295,32 @@ The proxy keeps serving the old certificate, expired or from the other
 directory, until the replacement is issued. Considered: an empty
 `SidecarCertificate` as the marker. Rejected, because the push would have to
 tell an empty PEM from a real one.
+
+## 2026-12-12: the way back is make-before-break too (ADR-0037 steps 4 and 5, impl/routing-fix4)
+
+A third review found four gaps in the rule of the previous round. A name is
+added to DNS at a place only after that place can serve it, and it leaves a
+place only after a pass has read its records pointing elsewhere.
+
+**A record returns only to a Machine that holds the certificate.** A Project
+that went from sidecar-only through sidecar to machine before a pass ran had
+Machines without keys, and the record stage wrote their A records before the
+Machine stage pushed the certificates. A failed push left the name served by
+nobody. Now a machine-routed target whose record still pointed at the sidecar
+is held (`zoneTarget.awaitsCertificate`) until the pass has read the usable
+certificate and its key on the Machine (`certificateInstalled`). A held target
+writes no record and keeps the record that carries it, so `*.<domain>` stays
+while one running Machine of the Project is held. The sidecar keeps the routes
+and certificates under the existing rule, because the record is still read
+there. Considered: running the Machine stage before the record stage, so the
+record moves in the pass that pushes. Rejected, because a read of the files in
+a later pass confirms more than a push that returned, and the order of the
+stages stays as it was. Cost: such a rollback takes one pass more. A rollback
+from sidecar, where the Machines kept their certificates, still moves in one
+pass. Consequences: a stopped Machine holds nothing back, so a Project Domain
+wildcard goes once every running Machine has its record. A Machine that never
+receives certificates (no per-name Caddy Setup Marker) keeps its names at the
+sidecar after a move to machine, and the pass logs that once per name. Not
+done: a failed sidecar lookup leaves the record's place unknown, and an
+unknown place does not hold the record, because an install that never used a
+sidecar reads every place as unknown.

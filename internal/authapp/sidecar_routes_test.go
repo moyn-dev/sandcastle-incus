@@ -776,3 +776,60 @@ func TestSidecarRouting_FlipAndRollbackDeleteOnlyTheirOwnRecords(t *testing.T) {
 		t.Fatalf("records after the rollback =\n%s, want\n%s", got, want)
 	}
 }
+
+// A Project that moves from sidecar-only through sidecar to machine before
+// a pass ran has Machines without certificates. Its records stay at the
+// sidecar, which keeps the routes, until a pass has read the certificates
+// on the Machine. Only then do the records return, and the routes leave the
+// sidecar one pass later.
+func TestSidecarRouting_RecordsReturnOnlyToAMachineThatHoldsItsCertificates(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	h.setRouting(RoutingSidecarOnly)
+	h.passes(1)
+	if h.fleet.removalCount() != 2 {
+		t.Fatalf("removals under sidecar-only = %+v, want both certificates", h.fleet.removals)
+	}
+	h.setRouting(RoutingSidecar)
+	h.setRouting(RoutingMachine)
+
+	const atSidecar, atMachine = "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3", "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"
+	sidecarServes := func(when string) {
+		t.Helper()
+		push := h.fleet.lastSidecarPush(t).Routes
+		routes := strings.Join(routeLines(push.Table), "\n")
+		if push.Withdraw || !strings.Contains(routes, "web.baum.hase.de>web") || !strings.Contains(routes, "shop.hase.de>web") || certificateNames(push) != "baum.hase.de,shop.hase.de" {
+			t.Fatalf("%s: the sidecar lost the project: routes\n%s\ncertificates %s", when, routes, certificateNames(push))
+		}
+	}
+
+	h.fleet.pushErr = errors.New("the machine does not take the certificate")
+	for i := 0; i < 2; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "push certificate to sc2-acme-zp/web") {
+			t.Fatalf("pass error = %v", err)
+		}
+		if got := h.aRecords(); got != atSidecar {
+			t.Fatalf("records moved to a machine without certificates: %s, want %s", got, atSidecar)
+		}
+		sidecarServes("certificate push failing")
+	}
+
+	h.fleet.pushErr = nil
+	h.passes(1)
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(name)); !ok {
+			t.Fatalf("the key of %s was not pushed again", name)
+		}
+	}
+	h.passes(1)
+	if got := h.aRecords(); got != atMachine {
+		t.Fatalf("records after the machine held its certificates = %s, want %s", got, atMachine)
+	}
+	sidecarServes("the pass that moves the records back")
+
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the sidecar kept the project after its records were read on the machine: %+v", push)
+	}
+}

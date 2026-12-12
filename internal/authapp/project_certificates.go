@@ -5,11 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/domain"
-	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
 // Project certificates share encrypted storage and ARI/backoff with machine
@@ -71,28 +69,13 @@ func (r *zoneReconciler) serveProjectCertificate(ctx context.Context, t zoneTarg
 	if err != nil || !row.usable(r.directory, now) || !t.machine.Running {
 		return out, err
 	}
-	// Check each machine independently; a global pushed serial cannot describe
-	// delivery to an entire project (including machines copied or restarted).
-	target := t
-	target.hostname = t.projectDomain
-	drift, err := r.driftCheck(ctx, target, row)
-	if err != nil {
+	installed, err := r.certificateInstalled(ctx, t.machine, row)
+	if err != nil || installed {
 		return out, err
 	}
-	if !drift {
-		installedKey, readErr := r.readFile(ctx, t.machine.IncusProject, t.machine.Name, tenant.MachineTLSHostKeyPath(t.projectDomain))
-		if readErr != nil && !errors.Is(readErr, ErrInstanceFileNotFound) {
-			return out, readErr
-		}
-		key, keyErr := machineCertificateKeyPEM(ctx, r.db, row)
-		if keyErr != nil {
-			return out, keyErr
-		}
-		drift = readErr != nil || strings.TrimSpace(installedKey) != strings.TrimSpace(key)
-	}
-	if drift {
-		_, err = r.push(ctx, target, row, now)
-	}
+	target := t
+	target.hostname = t.projectDomain
+	_, err = r.push(ctx, target, row, now)
 	return out, err
 }
 

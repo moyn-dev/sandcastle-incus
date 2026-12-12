@@ -375,6 +375,10 @@ type zoneTarget struct {
 	// record is where the record that carries the name pointed before this
 	// pass (recordName).
 	record recordPlace
+	// awaitsCertificate holds the record at the sidecar: the Project routes
+	// machine again, the record still pointed at the sidecar before this pass,
+	// and the Machine was not read holding the certificate for the name.
+	awaitsCertificate bool
 	// port is the claim's port, 0 for the Machine's default port.
 	port int
 }
@@ -553,7 +557,9 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	}
 	for _, mt := range fleet {
 		for i := range mt.targets {
-			mt.targets[i].sidecarIPv4 = verifiedSidecarIPv4(mt.machine.Tenant)
+			t := &mt.targets[i]
+			t.sidecarIPv4 = verifiedSidecarIPv4(mt.machine.Tenant)
+			t.awaitsCertificate = r.awaitsMachineCertificate(ctx, *t, now)
 		}
 	}
 
@@ -760,6 +766,10 @@ func libdnsZone(zone string) string {
 // verified the sidecar (zoneTarget.sidecarIPv4) the names are only kept, so
 // a failed lookup or push neither deletes records, nor points them back at
 // a Machine, nor moves them to a proxy that does not serve.
+//
+// The way back follows the same order. A target that awaitsCertificate is
+// only kept, together with the record that carries it, so its name stays at
+// the sidecar until its Machine holds the certificate.
 func desiredZoneRecords(zone string, targets []zoneTarget) (want map[string]netip.Addr, keep map[string]struct{}) {
 	want = map[string]netip.Addr{}
 	keep = map[string]struct{}{}
@@ -775,6 +785,10 @@ func desiredZoneRecords(zone string, targets []zoneTarget) (want map[string]neti
 		names := []string{rel}
 		if t.impliesWildcard() {
 			names = append(names, relativeWildcard(rel))
+		}
+		if t.awaitsCertificate {
+			address = ""
+			names = append(names, libdns.RelativeName(t.recordName(), zone))
 		}
 		ip, err := netip.ParseAddr(strings.TrimSpace(address))
 		for _, name := range names {
@@ -1251,6 +1265,55 @@ func (r *zoneReconciler) markerReady(ctx context.Context, t zoneTarget) (bool, e
 		return false, nil
 	}
 	return true, nil
+}
+
+// awaitsMachineCertificate reports whether a target's record must stay at
+// the sidecar for this pass (zoneTarget.awaitsCertificate). The Project
+// routes machine again and the record still pointed at the sidecar, so the
+// record may return only to a Machine that was read holding the certificate.
+// A stopped Machine serves nothing and holds nothing back. A Machine that
+// cannot be read holds the record, and the Machine stage reports why.
+func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTarget, now time.Time) bool {
+	m := t.machine
+	if t.routing.viaSidecar() || t.record != recordAtSidecar || !m.Running {
+		return false
+	}
+	certificateName := t.hostname
+	if t.projectDomain != "" {
+		certificateName = t.projectDomain
+	}
+	row, err := getMachineCertificate(ctx, r.db, certificateName)
+	if err == nil && row.usable(r.directory, now) {
+		if installed, err := r.certificateInstalled(ctx, m, row); err == nil && installed {
+			return false
+		}
+	}
+	r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate/"+t.hostname, "INFO",
+		"zone reconcile: %s: the record stays at the sidecar until %s holds certificate %s", t.hostname, m.key(), certificateName)
+	return true
+}
+
+// certificateInstalled reports whether the Machine holds exactly the row's
+// certificate and key. Each Machine is read on its own: one pushed serial
+// cannot describe delivery to a whole Project, whose Machines are copied
+// and restarted.
+func (r *zoneReconciler) certificateInstalled(ctx context.Context, m ZoneMachine, row machineCertificate) (bool, error) {
+	drifted, err := r.driftCheck(ctx, zoneTarget{machine: m, hostname: row.Hostname}, row)
+	if err != nil || drifted {
+		return false, err
+	}
+	installedKey, err := r.readFile(ctx, m.IncusProject, m.Name, tenant.MachineTLSHostKeyPath(row.Hostname))
+	if errors.Is(err, ErrInstanceFileNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	key, err := machineCertificateKeyPEM(ctx, r.db, row)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(installedKey) == strings.TrimSpace(key), nil
 }
 
 // driftCheck compares the certificate on the Machine with the row (§4.5).
