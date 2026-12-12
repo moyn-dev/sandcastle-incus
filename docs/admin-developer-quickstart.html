@@ -485,6 +485,7 @@ sc connect codex         # SSH into it (alias: sc c codex)
 sc c codex               # create-if-missing, then SSH, in one step</code></pre>
       <p>Machines launch from <code>images:debian/13/cloud</code> by default. Override the image with <code>--image &lt;ref&gt;</code>, or pass <code>--vm</code> to launch a virtual machine instead of a container. <code>sc create</code> no longer attaches automatically (the old <code>--detach</code>/<code>--background</code> flags are deprecated no-ops); use <code>sc connect</code> to open a shell.</p>
       <p>Connect refreshes Sandcastle's per-remote, per-tenant known-hosts file at <code>~/.config/sandcastle/&lt;remote&gt;/known_hosts/&lt;tenant&gt;</code> before connecting, so reused names and addresses get the current SSH host key without sharing entries through the global <code>~/.ssh/known_hosts</code>. Connect starts a stopped managed machine before keyscan and SSH, then uses the machine private IP. The tenant Tailscale sidecar advertises the tenant CIDR instead of giving each container its own Tailscale IP.</p>
+      <p>Connect also stores the machine's ssh entry in <code>~/.config/sandcastle/ssh_config</code>, so plain <code>ssh codex.&lt;project&gt;</code>, <code>scp</code> and <code>rsync</code> reach it. The first connect adds one line at the top of <code>~/.ssh/config</code>: <code>Include ~/.config/sandcastle/ssh_config</code>. To opt out, run <code>sc config set ssh-config off</code> before that first connect.</p>
     </section>
 
     <section id="verify">

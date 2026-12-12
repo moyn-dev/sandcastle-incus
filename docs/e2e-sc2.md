@@ -1611,16 +1611,18 @@ sc ssh-key purge --yes                         # drops tagged orphans + recycled
   without a TTY and without `--yes` it refuses.
 
 ### Phase 7g — plain ssh through the SSH Config File (#366) ⚠️ 7g-a, 7g-c, 7g-d, 7g-f PASS by hand 2026-12-12 on `miraculix` (tenant `thies`, project `default`) from a scratch home; 7g-b (a second install) and 7g-e not yet run live
-`sc config set ssh-config on` makes `sc c` store each sshd Machine's Host entry in
-`~/.config/sandcastle/ssh_config` and include that file from the top of
-`~/.ssh/config`. Off by default.
+`sc c` stores each sshd Machine's Host entry in
+`~/.config/sandcastle/ssh_config` and includes that file from the top of
+`~/.ssh/config`. On by default since 2026-12-12; `sc config set ssh-config off`
+opts out.
 
 ```bash
 M=sshcfg1
-sc config unset ssh-config
+sc config set ssh-config off
 sc c --yes $M -- true                               # 7g-e: off writes nothing
 test ! -e ~/.config/sandcastle/ssh_config
-sc config set ssh-config on
+sc config unset ssh-config                          # 7g-g: back to the default (on)
+sc config show | grep ssh-config                    # ssh-config:   on
 sc c $M -- true                                     # stderr: ssh: ssh $M.default
 head -1 ~/.ssh/config                               # Include ~/.config/sandcastle/ssh_config
 ssh -o BatchMode=yes $M.default true                # 7g-a
@@ -1642,8 +1644,10 @@ grep -c '^Host ' ~/.config/sandcastle/ssh_config    # 0
   `--write` stores it.
 - 7g-d: `sc ssh-key purge` lists `ssh_config: drop Host … (… no longer exists)` for an
   entry whose Machine is gone and removes it with `--yes`.
-- 7g-e: with `ssh-config` unset, `sc c` writes neither `~/.config/sandcastle/ssh_config`
+- 7g-e: with `ssh-config off`, `sc c` writes neither `~/.config/sandcastle/ssh_config`
   nor `~/.ssh/config`.
+- 7g-g: with `ssh-config` unset, `sc config show` prints `ssh-config:   on` and the
+  next `sc c` stores the entry and adds the Include line.
 - 7g-f: `sc delete` removes the Machine's entry. A bare Machine never gets one.
 
 Result 2026-12-12 (miraculix): `ssh sc366.default true` exit 0, `scp` copied

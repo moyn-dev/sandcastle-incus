@@ -38,18 +38,31 @@ func connectedWeb() dialedV2Machine {
 	}
 }
 
-func TestConnectWritesNoSSHConfigUnlessOptedIn(t *testing.T) {
-	for _, optIn := range []string{"", "off"} {
-		config, stderr, home := sshConfigTestHome(t, optIn)
-		storeConnectedSSHConfigEntry(config, connectedWeb())
-		for _, path := range []string{sshConfigFilePath(), filepath.Join(home, ".ssh", "config")} {
-			if _, err := os.Stat(path); !os.IsNotExist(err) {
-				t.Fatalf("ssh-config %q: %s was written", optIn, path)
-			}
+func TestConnectWritesNoSSHConfigWhenOptedOut(t *testing.T) {
+	config, stderr, home := sshConfigTestHome(t, "off")
+	storeConnectedSSHConfigEntry(config, connectedWeb())
+	for _, path := range []string{sshConfigFilePath(), filepath.Join(home, ".ssh", "config")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("ssh-config off: %s was written", path)
 		}
-		if stderr.Len() != 0 {
-			t.Fatalf("ssh-config %q printed %q", optIn, stderr.String())
-		}
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("ssh-config off printed %q", stderr.String())
+	}
+}
+
+func TestConnectStoresEntryAndIncludeByDefault(t *testing.T) {
+	config, stderr, home := sshConfigTestHome(t, "")
+	storeConnectedSSHConfigEntry(config, connectedWeb())
+	if got := stderr.String(); got != "ssh: ssh web.boxes\n" {
+		t.Fatalf("stderr = %q", got)
+	}
+	if entries, err := loadSSHConfigEntries(sshConfigFilePath()); err != nil || len(entries) != 1 || entries[0].HostName != "10.131.0.5" {
+		t.Fatalf("entries %+v %v", entries, err)
+	}
+	user, err := os.ReadFile(filepath.Join(home, ".ssh", "config"))
+	if err != nil || string(user) != "Include ~/.config/sandcastle/ssh_config\n" {
+		t.Fatalf("~/.ssh/config = %q %v", user, err)
 	}
 }
 
@@ -109,5 +122,23 @@ func TestFixSSHKeyWritesSSHConfigFileEntry(t *testing.T) {
 	entry.HostName = "10.0.0.9"
 	if status, _ := syncSSHConfigFileEntry(store, entry, true); !strings.HasPrefix(status, "NEEDS FIX") {
 		t.Fatalf("a moved IP checks as %q", status)
+	}
+}
+
+func TestSSHConfigKeySetAndUnset(t *testing.T) {
+	var cfg scconfig.SandcastleConfig
+	for _, step := range []struct {
+		value string
+		on    bool
+	}{{"off", false}, {"on", true}, {"OFF", false}, {"", true}} {
+		if err := setConfigValue(&cfg, "ssh-config", step.value); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SSHConfigEnabled() != step.on {
+			t.Fatalf("after set %q: enabled = %v", step.value, !step.on)
+		}
+	}
+	if err := setConfigValue(&cfg, "ssh-config", "yes"); err == nil {
+		t.Fatal("ssh-config accepted yes")
 	}
 }
