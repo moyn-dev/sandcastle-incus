@@ -235,9 +235,15 @@ a tenant with legacy sidecar tailnet publications cannot leave `machine`.
   (the NIC filters of sidecar routing) reaches running machines at once.
   After a release the operator re-renders every tenant with
   `sc-adm update --all`. `sc project routing <p> sidecar` (or `sidecar-only`,
-  also when repeated) re-renders every project of the tenant that has an
-  unfiltered machine NIC, and is refused with the `incus` command to run
-  when a hand-built profile or a machine's own NIC stays unfiltered.
+  also when repeated) can be run by any tenant member and re-renders the
+  `default` and `homeshare` profiles of every project of the tenant whose
+  `default` profile NIC is unfiltered, not only of `<p>`. The filters reach
+  running machines at once and cut off a machine that bridges nested VMs or
+  containers onto `eth0`, uses extra IPs, or changes its MAC. The command is
+  refused with the `incus` command to run when a hand-built profile or a
+  machine's own NIC stays unfiltered. Such a NIC causes no re-render, and
+  the refusal names the projects re-rendered before it and says when a
+  project stays on the sidecar and exposed.
 - **Login user `dev`**: new tenants log in as the tenant name;
   `--unix-user` overrides. Existing tenants keep their stored user.
 - **`sc update` twice after a CLI upgrade**: no longer needed; one run

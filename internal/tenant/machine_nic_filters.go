@@ -48,7 +48,9 @@ func (n UnfilteredNIC) Fix() string {
 type MachineNICFilters struct {
 	Tenant string `json:"tenant"`
 	// Rendered lists the projects whose profiles were re-rendered, by short
-	// name. It is empty when every NIC was filtered already.
+	// name: those whose default profile had an unfiltered NIC. It is empty
+	// when no profile needed a render. It is set when the pass fails too,
+	// and then names every project the render was started for.
 	Rendered []string `json:"rendered,omitempty"`
 	// Unfiltered lists the NICs the pass could not filter: a default
 	// profile Sandcastle did not render, or a NIC a Machine does not take
@@ -69,6 +71,11 @@ func (f MachineNICFilters) Err() error {
 type UnfilteredMachineNICsError struct {
 	Tenant string
 	NICs   []UnfilteredNIC
+	// Exposed lists the projects of the tenant that route through the
+	// sidecar although the NICs are unfiltered. The refusal changes no
+	// routing, so they stay that way. The caller that knows the routing
+	// sets it.
+	Exposed []string
 }
 
 func (e *UnfilteredMachineNICsError) Error() string {
@@ -77,6 +84,10 @@ func (e *UnfilteredMachineNICsError) Error() string {
 		nics = append(nics, nic.String())
 		fixes = append(fixes, "`"+nic.Fix()+"`")
 	}
-	return fmt.Sprintf("tenant %s has NICs on its bridge without security.ipv4_filtering and security.mac_filtering, and such a NIC can pose as the sidecar or as another Machine and read sidecar-routed traffic: %s. Sandcastle does not render these, so filter them by hand (%s) and set the routing again",
+	message := fmt.Sprintf("tenant %s has NICs on its bridge without security.ipv4_filtering and security.mac_filtering, and such a NIC can pose as the sidecar or as another Machine and read sidecar-routed traffic: %s. Sandcastle does not render these, so filter them by hand (%s) and set the routing again",
 		e.Tenant, strings.Join(nics, "; "), strings.Join(fixes, ", "))
+	if len(e.Exposed) > 0 {
+		message += ". This refusal changes no routing, so these projects still route through the sidecar and stay exposed to these NICs until they are filtered: " + strings.Join(e.Exposed, ", ")
+	}
+	return message
 }

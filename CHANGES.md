@@ -124,13 +124,33 @@ Incus applies them to running Machines without a restart.
 All projects of a tenant share one bridge, and the filters limit what the
 sending NIC may claim. So every `sc project routing <project> sidecar` or
 `sidecar-only`, a repeat included, checks the `default` profile and the
-Machines of every project of the tenant and re-renders each project that has
-an unfiltered NIC. A filtered tenant costs the reads only. The answer and the
-Auth App log name the re-rendered projects. A NIC that the re-render does not
-reach refuses the request with `409`: the `default` profile of a project
-Sandcastle did not render (the re-render skips it), or a NIC a Machine has
-outside its profile. The message names each NIC and the `incus` command that
-filters it. NICs on other networks are not checked.
+Machines of every project of the tenant and re-renders each project whose
+`default` profile has an unfiltered NIC. A tenant whose profiles are filtered
+costs the reads only. A NIC that the re-render does not reach refuses the
+request with `409`: the `default` profile of a project Sandcastle did not
+render (the re-render skips it), or a NIC a Machine has outside its profile.
+Such a NIC does not cause a re-render. The message names each NIC and the
+`incus` command that filters it. If a project of the tenant is on the sidecar
+already, the message says that it stays there and stays exposed until the NIC
+is filtered. NICs on other networks are not checked.
+
+The answer and the Auth App log name the re-rendered projects, also when the
+request is then refused with `409` or fails with `502`
+(`rendered_projects`).
+
+**A request by one tenant member changes other projects of the tenant.** Any
+member of the tenant can ask for sidecar routing of a project. The request
+re-renders the `default` and `homeshare` profiles of every app project of the
+tenant whose `default` profile NIC is unfiltered, not only of the project
+named. A re-render replaces the profile, so changes made to it by hand are
+lost.
+
+**Turning the filters on can cut off running Machines.** Incus applies the
+filters to running Machines at once. A Machine loses network traffic that
+does not come from its own MAC address and its one DHCP address. That affects
+a Machine that bridges nested VMs or containers onto `eth0`, uses extra IP
+addresses, or changes its MAC address. Nested containers behind NAT keep
+working.
 
 ### Auth App
 
@@ -227,13 +247,19 @@ Deleting the Box and launching a new one gives the same result.
    moves to sidecar routing or someone runs `sc port open`.
 3. Tell web users they will be signed out once.
 4. Move projects one at a time with `sc project routing <project> sidecar`.
-   The request first re-renders every project of the tenant that still has
-   an unfiltered Machine NIC, so a tenant that step 1 missed gets the NIC
-   filters before the plain-HTTP leg exists. If the re-render fails, the
-   request is refused with `502`. If a NIC stays unfiltered, it is refused
-   with `409` and names the NIC and the command to filter it. Run the same
-   command again afterwards: it is also the repair for a project that is on
-   `sidecar` already.
+   The request first re-renders the `default` and `homeshare` profiles of
+   every app project of the tenant whose `default` profile NIC is still
+   unfiltered, so a tenant that step 1 missed gets the NIC filters before the
+   plain-HTTP leg exists. Any member of the tenant can send this request, and
+   it reaches projects other than the one named. Before the first request for
+   a tenant, check its running Machines: the filters cut off a Machine that
+   bridges nested VMs or containers onto `eth0`, uses extra IP addresses, or
+   changes its MAC address. If the re-render fails, the request is refused
+   with `502`. If a NIC stays unfiltered, it is refused with `409` and names
+   the NIC and the command to filter it. Both answers name the projects that
+   were re-rendered before the refusal. Run the same command again
+   afterwards: it is also the repair for a project that is on `sidecar`
+   already, which stays on `sidecar` and exposed until then.
    Check `sc project routing <project>` until no names are held, then test the
    project's URLs. Move back with `sc project routing <project> machine`.
 5. Only after a project has worked under `sidecar` for a while, move it to

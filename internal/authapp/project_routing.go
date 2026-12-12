@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
@@ -241,20 +242,28 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 		return
 	}
 	rendered, err := h.checkProjectRouting(r.Context(), tenantName, project, routing)
+	if len(rendered) > 0 {
+		outcome := ""
+		if err != nil {
+			outcome = " and then refused the request: " + err.Error()
+		}
+		log.Printf("auth-app: %s routing of project %s/%s re-rendered the profiles of %s to filter their Machine NICs%s", routing, tenantName, project, strings.Join(rendered, ", "), outcome)
+	}
 	if err != nil {
 		var noDomain *ProjectRoutingNoDomainError
 		var legacy *LegacyTailnetPublicationError
 		var step *ProjectRoutingStepError
 		var unfiltered *tenant.UnfilteredMachineNICsError
+		status, note := http.StatusBadGateway, "the request started to re-render the profiles of %s before it failed, so some of them are rewritten"
 		if errors.As(err, &noDomain) || errors.As(err, &legacy) || errors.As(err, &step) || errors.As(err, &unfiltered) {
-			writeAPIError(w, http.StatusConflict, err)
-			return
+			status, note = http.StatusConflict, "the request re-rendered the profiles of %s before it was refused"
 		}
-		writeAPIError(w, http.StatusBadGateway, err)
+		refusal := projectRoutingRefusal{Error: err.Error(), RenderedProjects: rendered}
+		if len(rendered) > 0 {
+			refusal.Error += ". Note: " + fmt.Sprintf(note, strings.Join(rendered, ", "))
+		}
+		writeJSON(w, status, refusal)
 		return
-	}
-	if len(rendered) > 0 {
-		log.Printf("auth-app: %s routing of project %s/%s re-rendered the profiles of %s to filter their Machine NICs", routing, tenantName, project, strings.Join(rendered, ", "))
 	}
 	previous, err := SetProjectRouting(r.Context(), h.db, tenantName, project, routing)
 	if err != nil {
@@ -286,7 +295,7 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 // the tenant's bridge carries the filters (ADR-0037 decision 7). The bridge
 // is shared by every Project of the tenant, so the plain-HTTP leg from the
 // sidecar to a Machine is only as safe as the least filtered of them. It
-// returns the Projects whose profiles it re-rendered.
+// returns the Projects whose profiles it re-rendered, also beside an error.
 func (h handler) checkProjectRouting(ctx context.Context, tenantName, project string, routing ProjectRouting) ([]string, error) {
 	if (h.routingCheck == nil && h.tenantMembers == nil) || !routing.viaSidecar() {
 		return nil, nil
@@ -313,7 +322,29 @@ func (h handler) checkProjectRouting(ctx context.Context, tenantName, project st
 	}
 	filters, err := h.tenantMembers.EnsureMachineNICFiltersV2(ctx, h.admin.IncusProjectPrefix, tenantName)
 	if err != nil {
-		return nil, fmt.Errorf("filter the Machine NICs of tenant %s before project %q routes through the sidecar: %w", tenantName, project, err)
+		return filters.Rendered, fmt.Errorf("filter the Machine NICs of tenant %s before project %q routes through the sidecar: %w", tenantName, project, err)
 	}
-	return filters.Rendered, filters.Err()
+	var unfiltered *tenant.UnfilteredMachineNICsError
+	if !errors.As(filters.Err(), &unfiltered) {
+		return filters.Rendered, nil
+	}
+	claims, err := ListProjectDomainClaims(ctx, h.db)
+	if err != nil {
+		return filters.Rendered, errors.Join(unfiltered, fmt.Errorf("read which projects of tenant %s route through the sidecar: %w", tenantName, err))
+	}
+	for _, claim := range claims {
+		if claim.Tenant == tenantName && claim.Routing.viaSidecar() {
+			unfiltered.Exposed = append(unfiltered.Exposed, claim.Project)
+		}
+	}
+	slices.Sort(unfiltered.Exposed)
+	return filters.Rendered, unfiltered
+}
+
+// projectRoutingRefusal is the body of a refused PUT. RenderedProjects
+// lists the Projects whose profiles the request re-rendered before it was
+// refused.
+type projectRoutingRefusal struct {
+	Error            string   `json:"error"`
+	RenderedProjects []string `json:"rendered_projects,omitempty"`
 }

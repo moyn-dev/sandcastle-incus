@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 
 	"github.com/lxc/incus/v6/shared/api"
@@ -14,10 +15,13 @@ import (
 
 // EnsureMachineNICFiltersV2 makes every Machine NIC on the tenant's bridge
 // carry the filters of ADR-0037 decision 7. It reads the default profile and
-// the Machines of every app project, re-renders the projects that have an
-// unfiltered NIC, and reads those again. A tenant that is filtered already
-// costs the reads only. NICs the render does not reach are returned in
-// Unfiltered: the caller decides, and a nil error does not mean filtered.
+// the Machines of every app project, re-renders the projects whose default
+// profile has an unfiltered NIC and was rendered by Sandcastle, and reads
+// those again. A render replaces the profile, so a project whose profile is
+// filtered is never rendered: a tenant that is filtered already, or whose
+// only unfiltered NICs are ones a render does not reach, costs the reads
+// only. Those NICs are returned in Unfiltered: the caller decides, and a nil
+// error does not mean filtered. Rendered is set on an error too.
 func (c TenantCreator) EnsureMachineNICFiltersV2(ctx context.Context, installPrefix string, tenantName string) (tenant.MachineNICFilters, error) {
 	result := tenant.MachineNICFilters{Tenant: tenantName}
 	server, err := c.resolveV2Server()
@@ -52,36 +56,35 @@ func (c TenantCreator) EnsureMachineNICFiltersV2(ctx context.Context, installPre
 		}
 		return nics, nil
 	}
-	var stale []string
+	unfiltered := map[string][]tenant.UnfilteredNIC{}
 	for _, project := range projects {
 		nics, err := read(project)
 		if err != nil {
 			return result, err
 		}
-		if len(nics) == 0 {
-			continue
-		}
-		stale = append(stale, project)
-		if !handBuiltDefaultProfile(server.UseProject(infraProject + "-" + project)) {
+		unfiltered[project] = nics
+		onProfile := slices.ContainsFunc(nics, func(nic tenant.UnfilteredNIC) bool { return nic.Machine == "" })
+		if onProfile && !handBuiltDefaultProfile(server.UseProject(infraProject+"-"+project)) {
 			result.Rendered = append(result.Rendered, project)
 		}
 	}
-	if len(stale) == 0 {
-		return result, nil
-	}
-	if err := ctx.Err(); err != nil {
-		result.Rendered = nil
-		return result, fmt.Errorf("render the profiles of tenant %s: %w", tenantName, err)
-	}
-	if err := c.renderTenantProfilesV2(server, tenantName, infraProject, infra.Config, stale); err != nil {
-		return result, err
-	}
-	for _, project := range stale {
-		nics, err := read(project)
-		if err != nil {
+	if len(result.Rendered) > 0 {
+		stale := result.Rendered
+		if err := ctx.Err(); err != nil {
+			result.Rendered = nil
+			return result, fmt.Errorf("render the profiles of tenant %s: %w", tenantName, err)
+		}
+		if err := c.renderTenantProfilesV2(server, tenantName, infraProject, infra.Config, stale); err != nil {
 			return result, err
 		}
-		result.Unfiltered = append(result.Unfiltered, nics...)
+		for _, project := range stale {
+			if unfiltered[project], err = read(project); err != nil {
+				return result, err
+			}
+		}
+	}
+	for _, project := range projects {
+		result.Unfiltered = append(result.Unfiltered, unfiltered[project]...)
 	}
 	return result, nil
 }
