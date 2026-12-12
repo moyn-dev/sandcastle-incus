@@ -39,6 +39,11 @@ type SidecarCertificate struct {
 type SidecarRoutes struct {
 	Table        sidecarroute.Table
 	Certificates []SidecarCertificate
+	// Retain names certificates the proxy needs and the Auth App cannot hand
+	// over now: the row is expired, was reset for another ACME directory, or
+	// is gone. The push leaves what the sidecar holds for them in place
+	// until a usable certificate replaces it.
+	Retain []string
 	// Withdraw marks the push that follows a tenant's last sidecar-routed
 	// Project, with an empty table and no certificates: it clears a proxy
 	// that is installed and installs nothing on a sidecar without one.
@@ -262,10 +267,11 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 			errs = append(errs, fmt.Errorf("tenant %s: %w", tenantName, err))
 			continue
 		}
-		certificates, err := r.sidecarCertificates(ctx, hostnames, now)
+		certificates, retain, err := r.sidecarCertificates(ctx, hostnames, now)
 		if err != nil {
-			// The push deletes every certificate directory it was not handed,
-			// so an incomplete set must not be pushed.
+			// The push deletes every certificate directory it was neither
+			// handed nor told to retain, so an incomplete set must not be
+			// pushed.
 			errs = append(errs, fmt.Errorf("tenant %s: sidecar certificates: %w", tenantName, err))
 			continue
 		}
@@ -277,7 +283,7 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 				continue
 			}
 		}
-		served, err := r.sidecars.PushSidecarRoutes(ctx, sidecar, SidecarRoutes{Table: table, Certificates: certificates})
+		served, err := r.sidecars.PushSidecarRoutes(ctx, sidecar, SidecarRoutes{Table: table, Certificates: certificates, Retain: retain})
 		switch {
 		case err != nil:
 			errs = append(errs, fmt.Errorf("tenant %s: push sidecar routes: %w", tenantName, err))
@@ -362,14 +368,16 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 	return hostnames, ""
 }
 
-// sidecarCertificates reads the certificates of hostnames. A certificate
-// not issued yet is left out; the pass after its order finishes pushes it.
-func (r *zoneReconciler) sidecarCertificates(ctx context.Context, hostnames []string, now time.Time) ([]SidecarCertificate, error) {
-	var certificates []SidecarCertificate
+// sidecarCertificates reads the certificates of hostnames. A name without
+// a usable certificate (not issued yet, expired, reset for another ACME
+// directory) is returned in retain: the sidecar keeps what it holds for the
+// name, and the pass after its order finishes pushes the replacement.
+func (r *zoneReconciler) sidecarCertificates(ctx context.Context, hostnames []string, now time.Time) (certificates []SidecarCertificate, retain []string, err error) {
 	var errs []error
 	for _, hostname := range hostnames {
 		row, err := getMachineCertificate(ctx, r.db, hostname)
 		if errors.Is(err, sql.ErrNoRows) {
+			retain = append(retain, hostname)
 			continue
 		}
 		if err != nil {
@@ -377,6 +385,7 @@ func (r *zoneReconciler) sidecarCertificates(ctx context.Context, hostnames []st
 			continue
 		}
 		if !row.usable(r.directory, now) {
+			retain = append(retain, hostname)
 			continue
 		}
 		keyPEM, err := machineCertificateKeyPEM(ctx, r.db, row)
@@ -386,7 +395,7 @@ func (r *zoneReconciler) sidecarCertificates(ctx context.Context, hostnames []st
 		}
 		certificates = append(certificates, SidecarCertificate{Name: hostname, CertPEM: row.CertPEM, KeyPEM: keyPEM})
 	}
-	return certificates, errors.Join(errs...)
+	return certificates, retain, errors.Join(errs...)
 }
 
 // retireMachineCertificate deletes a pushed certificate and key from a

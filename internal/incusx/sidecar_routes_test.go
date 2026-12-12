@@ -335,6 +335,35 @@ func TestPushSidecarRoutes_CertificateChangeAndRemoval(t *testing.T) {
 	}
 }
 
+// A retained certificate keeps its directory, with the files the sidecar
+// holds, while a certificate the push neither carries nor retains loses it.
+func TestPushSidecarRoutes_RetainedCertificateKeepsItsDirectory(t *testing.T) {
+	h := newPushHarness()
+	wildcard := authapp.SidecarCertificate{Name: "*.wild.hase.de", CertPEM: "WILD CERT\n", KeyPEM: "WILD KEY\n"}
+	if err := h.push(testRoutes(t, projectCert, shopCert, wildcard)); err != nil {
+		t.Fatal(err)
+	}
+	h.sidecar.events = nil
+	routes := testRoutes(t, projectCert)
+	routes.Retain = []string{"*.wild.hase.de"}
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.sidecar.files[sidecarroute.CertDir+"/_.wild.hase.de/key.pem"]; got != "WILD KEY\n" {
+		t.Fatalf("the retained key = %q, want it untouched", got)
+	}
+	for path := range h.sidecar.files {
+		if strings.Contains(path, "shop.hase.de") {
+			t.Fatalf("%s survived its certificate", path)
+		}
+	}
+	for _, event := range h.sidecar.events {
+		if strings.HasPrefix(event, "write ") {
+			t.Fatalf("retaining a certificate wrote %s", event)
+		}
+	}
+}
+
 // A proxy that does not come to serve the pushed table is an error; the
 // next pass reports it again without rewriting anything, and starts a unit
 // that is not running.

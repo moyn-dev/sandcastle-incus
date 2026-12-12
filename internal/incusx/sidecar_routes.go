@@ -285,9 +285,17 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 			writes = append(writes, file)
 		}
 	}
+	retained := map[string]bool{}
+	for _, name := range routes.Retain {
+		dirName, err := sidecarCertDirName(name)
+		if err != nil {
+			return err
+		}
+		retained[dirName] = true
+	}
 	var stale []string
 	for dirName := range status.certDirs {
-		if !certDirs[dirName] {
+		if !certDirs[dirName] && !retained[dirName] {
 			stale = append(stale, certificateShellPath(sidecarroute.CertDir+"/"+dirName))
 		}
 	}

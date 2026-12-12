@@ -595,6 +595,37 @@ func TestSidecarRouting_CertificateReadErrorSkipsThePush(t *testing.T) {
 	}
 }
 
+// A certificate the Auth App can no longer hand over, here because the
+// ACME directory changed and the CA is down, is named as retained instead
+// of dropped from the push, which would delete it from the sidecar. Once a
+// replacement is issued it is pushed as a certificate again.
+func TestSidecarRouting_UnusableCertificateIsRetainedOnTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; certificateNames(push) != "baum.hase.de,shop.hase.de" || len(push.Retain) != 0 {
+		t.Fatalf("settled push: certificates %s, retained %v", certificateNames(push), push.Retain)
+	}
+
+	h.rec.directory = LetsEncryptProductionDirectory
+	h.issuer.err = errors.New("acme is down")
+	_ = h.pass()
+	push := h.fleet.lastSidecarPush(t).Routes
+	if got := strings.Join(push.Retain, ","); got != "baum.hase.de,shop.hase.de" || len(push.Certificates) != 0 {
+		t.Fatalf("push without a usable certificate: retained %q, certificates %s", got, certificateNames(push))
+	}
+
+	h.issuer.err = nil
+	h.now = h.now.Add(7 * time.Hour)
+	h.issuer.now = h.now
+	for i := 0; i < 3; i++ {
+		_ = h.pass()
+	}
+	if push := h.fleet.lastSidecarPush(t).Routes; certificateNames(push) != "baum.hase.de,shop.hase.de" || len(push.Retain) != 0 {
+		t.Fatalf("push after the re-issue: certificates %s, retained %v", certificateNames(push), push.Retain)
+	}
+}
+
 // When a tenant's last Project leaves the sidecar, the pass that moves its
 // records back still pushes its routes and certificates: resolvers hold the
 // sidecar's address until they see the new records. The pass after it,
