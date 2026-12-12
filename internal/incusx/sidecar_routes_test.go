@@ -121,6 +121,8 @@ func (f *fakeSidecar) run(script string) {
 			if m[2] == sidecarroute.ProxyBinaryPath {
 				f.binaryHasRoute = true
 			}
+		case line == "rm -f '"+sidecarroute.ServedVersionPath+"'":
+			f.served = ""
 		case strings.HasPrefix(line, "rm -rf "):
 			for _, m := range fakeRmRe.FindAllStringSubmatch(line, -1) {
 				for path := range f.files {
@@ -389,7 +391,7 @@ func TestPushSidecarRoutes_ServedVersionMismatchIsRetried(t *testing.T) {
 	h.sidecar.proxyStuck = true
 	routes := testRoutes(t, projectCert)
 	err := h.push(routes)
-	if err == nil || !strings.Contains(err.Error(), `serves Route Table version "", not "`+routes.Table.Version+`"`) {
+	if err == nil || !strings.Contains(err.Error(), `reports no served Route Table version, want "`+routes.Table.Version+`"`) {
 		t.Fatalf("first push: %v", err)
 	}
 	if h.waits != sidecarRouteServedAttempts-1 {
@@ -411,6 +413,42 @@ func TestPushSidecarRoutes_ServedVersionMismatchIsRetried(t *testing.T) {
 	if got := strings.Join(h.sidecar.events, "; "); !strings.Contains(got, "systemctl enable --now "+sidecarroute.ServiceName) || strings.Contains(got, "write ") {
 		t.Fatalf("recovery did: %s", got)
 	}
+}
+
+// A served version left by an earlier run proves nothing about a proxy the
+// push is about to start: the apply step removes it first, so only the
+// started proxy can report the version.
+func TestPushSidecarRoutes_StaleServedVersionDoesNotVerifyAStartedProxy(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	// The unit crash-loops; the file of its last good run still matches.
+	h.sidecar.unitActive, h.sidecar.proxyStuck = false, true
+	err := h.push(routes)
+	if err == nil || !strings.Contains(err.Error(), "reports no served Route Table version") {
+		t.Fatalf("push onto a crash-looping proxy: %v", err)
+	}
+	applyOrder(t, h.sidecar, "rm -f '"+sidecarroute.ServedVersionPath+"'", "systemctl enable --now "+sidecarroute.ServiceName)
+}
+
+// A certificate that changes under an unchanged Route Table is verified by
+// a served version the proxy wrote after the change.
+func TestPushSidecarRoutes_CertificateChangeRemovesTheServedVersion(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	renewed := projectCert
+	renewed.CertPEM = "RENEWED CERT\n"
+	// The proxy cannot load the renewed pair, so it reports no version.
+	h.sidecar.proxyStuck = true
+	if err := h.push(testRoutes(t, renewed)); err == nil {
+		t.Fatal("a certificate the proxy did not load was verified by the earlier served version")
+	}
+	applyOrder(t, h.sidecar, "mv -f '"+sidecarroute.CertDir+"/baum.hase.de/cert.pem.new'", "rm -f '"+sidecarroute.ServedVersionPath+"'")
 }
 
 // The legacy tailnet publication Caddy holds :443 on the sidecar: the
@@ -779,5 +817,73 @@ func TestPushSidecarRoutes_FailedStampIsRetriedWithoutTheBinary(t *testing.T) {
 	}
 	if h.pushed != 1 || h.sidecar.restarts != 1 || h.sidecar.config[meta.KeyBinaryVersion] != "v9.9.9" {
 		t.Fatalf("after the stamp went through: %d binary pushes, %d proxy restarts, stamp %q", h.pushed, h.sidecar.restarts, h.sidecar.config[meta.KeyBinaryVersion])
+	}
+}
+
+// The forwarder script, run by a real shell against a stand-in systemctl:
+// an active unit is reported without touching the Machine, a missing one
+// runs forwarder-setup once when asked to, and never without.
+func TestMachineForwarderScript(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh is not installed")
+	}
+	cases := []struct {
+		name string
+		// unit is the forwarder's state before the script runs.
+		unit        string
+		payload     bool
+		setup       bool
+		setupFails  bool
+		want        string
+		wantSetupOn bool
+	}{
+		{name: "active", unit: "active", payload: true, setup: true, want: "active"},
+		{name: "missing, setup starts it", payload: true, setup: true, want: "active", wantSetupOn: true},
+		{name: "missing, setup fails", payload: true, setup: true, setupFails: true, want: "inactive", wantSetupOn: true},
+		{name: "missing, no payload", setup: true, want: "inactive"},
+		{name: "missing, asked without setup", payload: true, want: "inactive"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			bin := filepath.Join(root, "bin")
+			state := filepath.Join(root, "unit-state")
+			ran := filepath.Join(root, "setup-ran")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(state, []byte(tc.unit), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			systemctl := "#!/bin/sh\n[ \"$1 $2 $3\" = \"is-active --quiet " + tenant.ForwarderUnitName + "\" ] && [ \"$(cat " + state + ")\" = active ]\n"
+			if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(systemctl), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.payload {
+				setup := filepath.Join(root, tenant.SCPlatformPath, tenant.SCPayloadForwarderSetupPath)
+				if err := os.MkdirAll(filepath.Dir(setup), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				body := "echo ran >> " + ran + "\nprintf active > " + state + "\n"
+				if tc.setupFails {
+					body = "echo ran >> " + ran + "\nexit 1\n"
+				}
+				if err := os.WriteFile(setup, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("sh", "-c", machineForwarderScript(root, tc.setup))
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("script failed: %v", err)
+			}
+			if got := strings.TrimSpace(string(out)); got != tc.want {
+				t.Fatalf("script printed %q, want %q", got, tc.want)
+			}
+			if _, err := os.Stat(ran); (err == nil) != tc.wantSetupOn {
+				t.Fatalf("forwarder-setup ran: %v, want %v", err == nil, tc.wantSetupOn)
+			}
+		})
 	}
 }

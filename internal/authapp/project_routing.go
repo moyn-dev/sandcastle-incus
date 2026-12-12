@@ -147,6 +147,9 @@ const (
 	RoutingHoldUnknown = "unknown"
 	// RoutingHoldNoRecord: the name has no record yet.
 	RoutingHoldNoRecord = "none"
+	// RoutingHoldAtMachine: the record still points at the Machine, which
+	// serves the name, under a Project that routes through the sidecar.
+	RoutingHoldAtMachine = "machine"
 )
 
 // Why a name is held (ProjectRoutingHold.Reason).
@@ -157,11 +160,15 @@ const (
 	// RoutingHoldNoMarker does not end by itself: a Machine without a
 	// per-name Caddy Setup Marker is never pushed a certificate.
 	RoutingHoldNoMarker = "no-setup-marker"
+	// RoutingHoldForwarderMissing: the Machine's forwarder was not seen
+	// active, so the sidecar's proxy could not reach the Machine.
+	RoutingHoldForwarderMissing = "forwarder-missing"
 )
 
-// ProjectRoutingHold is one public name of a machine-routed Project whose
-// record waits until its Machine holds the certificate for it (ADR-0037,
-// the way back).
+// ProjectRoutingHold is one public name whose record waits where it is
+// (ADR-0037): under machine routing until its Machine holds the certificate
+// for it, the way back, and under sidecar routing until its Machine's
+// forwarder was seen active.
 type ProjectRoutingHold struct {
 	Name    string `json:"name"`
 	Machine string `json:"machine"`
@@ -178,6 +185,8 @@ func (h ProjectRoutingHold) placeText() string {
 		return "the record stays at the sidecar"
 	case RoutingHoldUnknown:
 		return "the record is not moved, where it points is not known"
+	case RoutingHoldAtMachine:
+		return "the record stays at the Machine"
 	}
 	return "no record is written yet"
 }

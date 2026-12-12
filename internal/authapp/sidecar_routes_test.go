@@ -61,6 +61,46 @@ func (f *fakeZoneFleet) RemoveMachineCertificates(_ context.Context, incusProjec
 	return nil
 }
 
+func (f *fakeZoneFleet) MachineForwarder(_ context.Context, incusProject, name string, setup bool) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := f.key(incusProject, name)
+	if f.unreachable[key] {
+		return false, errors.New("instance agent not reachable")
+	}
+	f.forwarderChecks = append(f.forwarderChecks, key)
+	if !f.forwarderDown[key] {
+		return true, nil
+	}
+	if setup {
+		f.forwarderSetups = append(f.forwarderSetups, key)
+		if f.forwarderSetupWorks {
+			delete(f.forwarderDown, key)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeZoneFleet) setForwarderDown(key string, down bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.forwarderDown == nil {
+		f.forwarderDown = map[string]bool{}
+	}
+	if down {
+		f.forwarderDown[key] = true
+	} else {
+		delete(f.forwarderDown, key)
+	}
+}
+
+func (f *fakeZoneFleet) forwarderLog() (checks, setups string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.forwarderChecks, ","), strings.Join(f.forwarderSetups, ",")
+}
+
 func (f *fakeZoneFleet) lastSidecarPush(t *testing.T) fakeSidecarPush {
 	t.Helper()
 	f.mu.Lock()
@@ -1204,5 +1244,128 @@ func TestSidecarRoutePushLegacyRowIsASentinel(t *testing.T) {
 	}
 	if listed := (sidecarRoutePush{names: "baum.hase.de\nshop.hase.de"}); !listed.mayServe("shop.hase.de") || listed.mayServe("wald.hase.de") {
 		t.Fatal("a list serves exactly its names")
+	}
+}
+
+// A Machine created before the forwarder shipped has none until its next
+// caddy-setup refresh. Its records stay with it when the Project moves to
+// the sidecar, it keeps its certificates, and the routing status names it.
+// The records move in the pass that sees the forwarder active.
+func TestSidecarRouting_RecordsStayAtAMachineWithoutTheForwarder(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, zoneMachine("new", "10.249.7.11", true))
+	h.fleet.mu.Unlock()
+	h.ready("sc2-acme-zp", "new", "new.baum.hase.de")
+	h.passes(3)
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+
+	h.setRouting(RoutingSidecar)
+	h.passes(3)
+	const held = "*.baum=10.249.7.3,*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"
+	if got := h.aRecords(); got != held {
+		t.Fatalf("records with web's forwarder missing = %s, want %s", got, held)
+	}
+	if _, setups := h.fleet.forwarderLog(); setups != "sc2-acme-zp/web" {
+		t.Fatalf("forwarder-setup ran on %q, want once on web", setups)
+	}
+	// The sidecar is ready for the name before its record moves.
+	if got := strings.Join(routeLines(h.fleet.lastSidecarPush(t).Routes.Table), " "); !strings.Contains(got, "web.baum.hase.de>web@10.249.7.9:3000 derived") {
+		t.Fatalf("the Route Table lacks the held Machine: %s", got)
+	}
+	holds := h.rec.RoutingHolds("acme", "zp")
+	var lines []string
+	for _, hold := range holds {
+		lines = append(lines, hold.Name+" "+hold.Machine+" "+hold.Place+" "+hold.Reason)
+	}
+	if got, want := strings.Join(lines, "; "), "shop.hase.de web machine forwarder-missing; web.baum.hase.de web machine forwarder-missing"; got != want {
+		t.Fatalf("holds = %s, want %s", got, want)
+	}
+	if got, want := holds[1].String(), "web.baum.hase.de: the record stays at the Machine: the forwarder ("+tenant.ForwarderUnitName+") is not active on sc2-acme-zp/web"; got != want {
+		t.Fatalf("hold line = %q, want %q", got, want)
+	}
+
+	// The Machine serves its names itself, so it keeps their certificates.
+	h.setRouting(RoutingSidecarOnly)
+	h.passes(3)
+	if got := h.aRecords(); got != held {
+		t.Fatalf("records under sidecar-only = %s, want %s", got, held)
+	}
+	for _, removal := range h.fleet.removals {
+		if removal.Instance == "sc2-acme-zp/web" {
+			t.Fatalf("a certificate left the Machine that still serves its names: %+v", removal)
+		}
+	}
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(name)); !ok {
+			t.Fatalf("the key of %s left the Machine that still serves it", name)
+		}
+	}
+
+	h.fleet.setForwarderDown("sc2-acme-zp/web", false)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records once the forwarder is active = %s, want %s", got, want)
+	}
+	if holds := h.rec.RoutingHolds("acme", "zp"); len(holds) != 0 {
+		t.Fatalf("holds after the move: %+v", holds)
+	}
+	h.passes(2)
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("baum.hase.de")); ok {
+		t.Fatal("sidecar-only left the key on the Machine after its names moved")
+	}
+}
+
+// forwarder-setup from the platform payload is all an older Machine needs:
+// the pass runs it, and the records move in the same pass.
+func TestSidecarRouting_ForwarderSetupLetsTheRecordsMove(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	h.fleet.forwarderSetupWorks = true
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	if _, setups := h.fleet.forwarderLog(); setups != "sc2-acme-zp/web" {
+		t.Fatalf("forwarder-setup ran on %q", setups)
+	}
+	// A forwarder seen active is not asked about again.
+	checks, _ := h.fleet.forwarderLog()
+	h.passes(3)
+	if after, _ := h.fleet.forwarderLog(); after != checks {
+		t.Fatalf("a settled Project kept checking the forwarder: %s, before %s", after, checks)
+	}
+}
+
+// A Machine that cannot be asked keeps its records too.
+func TestSidecarRouting_RecordsStayAtAMachineThatCannotBeAskedForItsForwarder(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.fleet.mu.Lock()
+	h.fleet.unreachable["sc2-acme-zp/web"] = true
+	h.fleet.mu.Unlock()
+	_ = h.pass()
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	holds := h.rec.RoutingHolds("acme", "zp")
+	if len(holds) != 2 || holds[0].Place != RoutingHoldAtMachine || holds[0].Reason != RoutingHoldUnreadable {
+		t.Fatalf("holds = %+v", holds)
+	}
+}
+
+// A stopped Machine serves nothing and is asked nothing: its names move.
+func TestSidecarRouting_AStoppedMachineIsNotAskedForItsForwarder(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	h.setWebRunning(false)
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	if checks, _ := h.fleet.forwarderLog(); checks != "" {
+		t.Fatalf("a stopped Machine was asked for its forwarder: %s", checks)
 	}
 }

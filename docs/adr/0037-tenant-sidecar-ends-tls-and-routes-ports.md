@@ -349,6 +349,15 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   failed or the zone was not read, is held when the tenant's sidecar was
   handed its name. A Project's first Machine and a Machine without a per-name
   Caddy Setup Marker get their record at once, as under ADR-0028.
+- **The way there waits for the forwarder.** Under `sidecar` and
+  `sidecar-only` a name's own record moves to the sidecar only after a pass
+  saw `sandcastle-forwarder.service` active on its Machine. A Machine created
+  before the forwarder shipped has none until its next caddy-setup refresh,
+  so the pass runs the platform payload's `forwarder-setup` on it once. Until
+  the forwarder is seen, the Machine keeps its records next to the Project's
+  wildcard and keeps its certificates, also under `sidecar-only`, and the
+  routing status lists its names with the place `machine` and the reason
+  `forwarder-missing`. A stopped Machine is not asked.
 - **Held names are reported.** `GET /api/projects/{name}/routing` and
   `sc project routing <project>` list the names the last pass kept from their
   Machines, with the place of the record and the reason. A Machine without a
@@ -358,6 +367,18 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
 - **The served version is read over Incus.** The Auth App has no network path
   to the tenant bridge, so it reads `/etc/sandcastle/route/served-version`
   back through the Incus API of the sidecar instance.
+- **The proxy unit is sandboxed.** `sandcastle-route.service` runs the proxy
+  as root with `CAP_NET_BIND_SERVICE` only, `NoNewPrivileges`,
+  `ProtectSystem=strict` with `/etc/sandcastle/route` writable,
+  `PrivateTmp`, `ProtectHome` and the address families `AF_INET`, `AF_INET6`
+  and `AF_UNIX`. The two `nft` lines run outside the sandbox (`+`). The unit
+  deletes the URL port redirect when the proxy stops.
+- **The served version is proof of a live proxy.** The file exists only while
+  the proxy has bound both listeners, serves a Route Table and has loaded
+  every certificate directory present. The proxy removes it when it starts,
+  when it stops and while a directory fails to load. A push that changes a
+  file or starts the unit removes it and waits for the proxy to write it
+  again.
 - **Explicit outside names keep `*.name`.** An explicit name outside a
   Project Domain keeps its wildcard record and subtree reservation. Under
   sidecar routing both the name and `*.name` point at the sidecar, and the

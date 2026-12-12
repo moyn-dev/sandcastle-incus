@@ -32,7 +32,7 @@ const (
 	// that Caddy binds :443 on every address of the sidecar.
 	sidecarLegacyPublishDir = "/etc/caddy/tailnet-publish"
 	// sidecarRouteNftTable is the table sidecarroute.NftRuleset declares.
-	sidecarRouteNftTable = "sandcastle-route"
+	sidecarRouteNftTable = sidecarroute.NftTable
 
 	// The proxy polls the Route Table about every two seconds.
 	sidecarRouteServedAttempts = 6
@@ -104,6 +104,32 @@ func (s ZoneMachineServer) LegacyTailnetPublications(_ context.Context, sidecar 
 // hostnames from a Machine and refreshes its Caddy (ADR-0037 step 5).
 func (s ZoneMachineServer) RemoveMachineCertificates(_ context.Context, incusProject, name string, hostnames []string) error {
 	return removeMachineCertificates(s.Server.UseProject(incusProject), name, hostnames)
+}
+
+// MachineForwarder reports whether the forwarder is active on a Machine, and
+// with setup runs forwarder-setup first on one where it is not.
+func (s ZoneMachineServer) MachineForwarder(_ context.Context, incusProject, name string, setup bool) (bool, error) {
+	out, err := execSidecarCapture(s.Server.UseProject(incusProject), name, machineForwarderScript("", setup))
+	if err != nil {
+		return false, fmt.Errorf("%s/%s: read forwarder state: %w", incusProject, name, err)
+	}
+	return strings.TrimSpace(out) == "active", nil
+}
+
+// machineForwarderScript prints "active" or "inactive" for the forwarder
+// unit. With setup, a Machine without an active forwarder runs the platform
+// payload's forwarder-setup, the way caddy-setup --refresh does, before the
+// unit is asked again. root is "" on a Machine; a test points it at a
+// directory.
+func machineForwarderScript(root string, setup bool) string {
+	active := "systemctl is-active --quiet " + tenant.ForwarderUnitName
+	lines := []string{"if " + active + "; then echo active; exit 0; fi"}
+	if setup {
+		path := certificateShellPath(root + tenant.SCPlatformPath + "/" + tenant.SCPayloadForwarderSetupPath)
+		lines = append(lines, "if [ -r "+path+" ]; then sh "+path+" >&2 || echo 'forwarder-setup failed' >&2; fi")
+	}
+	lines = append(lines, "if "+active+"; then echo active; else echo inactive; fi")
+	return strings.Join(lines, "\n")
 }
 
 func removeMachineCertificates(server machineCertificatePushServer, name string, hostnames []string) error {
@@ -390,6 +416,13 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 		steps = append(steps, "rm -rf "+strings.Join(stale, " "))
 	}
 	unitChanged := changed[sidecarRouteUnitPath]
+	starts := unitChanged || binaryPushed || !status.unitEnabled || !status.unitActive
+	if len(steps) > 0 || starts {
+		// The proxy writes the served version again once it has read what
+		// this step left. Removed after the files moved and before a
+		// restart, the file cannot speak for what the proxy held before.
+		steps = append(steps, "rm -f "+certificateShellPath(sidecarroute.ServedVersionPath))
+	}
 	if unitChanged {
 		steps = append(steps, "systemctl daemon-reload")
 	}
@@ -456,6 +489,9 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 				return nil
 			}
 		}
+	}
+	if served == "" {
+		return fmt.Errorf("the proxy reports no served Route Table version, want %q: it is not listening, has no Route Table, or a certificate directory did not load (journalctl -u %s on the sidecar)", table.Version, sidecarroute.ServiceName)
 	}
 	if served != table.Version {
 		return fmt.Errorf("the proxy serves Route Table version %q, not %q", served, table.Version)

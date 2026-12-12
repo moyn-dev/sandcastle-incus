@@ -9,6 +9,8 @@ import (
 const (
 	// NftRulesetPath is where the URL port redirect is installed on the sidecar.
 	NftRulesetPath = "/etc/sandcastle-route.nft"
+	// NftTable is the nftables table the URL port redirect lives in.
+	NftTable = "sandcastle-route"
 	// ServiceName is the proxy's systemd unit on the sidecar.
 	ServiceName = "sandcastle-route.service"
 	// ProxyBinaryPath is the Sandcastle binary on the sidecar.
@@ -27,19 +29,26 @@ func NftRuleset(sidecarIP string) string {
 	for i, port := range SidecarOwnPorts {
 		own[i] = strconv.Itoa(port)
 	}
-	return fmt.Sprintf(`table ip sandcastle-route
-delete table ip sandcastle-route
-table ip sandcastle-route {
+	return fmt.Sprintf(`table ip %[1]s
+delete table ip %[1]s
+table ip %[1]s {
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
-		ip daddr %s tcp dport %d-%d tcp dport != { %s } dnat to %s:443
+		ip daddr %[2]s tcp dport %[3]d-%[4]d tcp dport != { %[5]s } dnat to %[2]s:443
 	}
 }
-`, sidecarIP, URLPortMin, URLPortMax, strings.Join(own, ", "), sidecarIP)
+`, NftTable, sidecarIP, URLPortMin, URLPortMax, strings.Join(own, ", "))
 }
 
 // ServiceUnit renders sandcastle-route.service for a sidecar with the given
 // bridge address. The proxy listens only on that address.
+//
+// The proxy runs as root with one capability, the one that binds 443 and
+// 80. It reads its keys as their owner, and writes only under Dir, where it
+// records the served version. The two nft lines carry "+", which runs them
+// outside the sandbox: nft needs CAP_NET_ADMIN and a netlink socket. The URL
+// port redirect is removed when the proxy stops, so a stopped proxy does not
+// leave ports pointing at a closed 443.
 func ServiceUnit(sidecarIP string) string {
 	return fmt.Sprintf(`[Unit]
 Description=Sandcastle tenant HTTPS proxy
@@ -48,13 +57,21 @@ After=sandcastle-sidecar-network.service
 StartLimitIntervalSec=0
 
 [Service]
-ExecStartPre=-/usr/sbin/nft -f %s
-ExecStart=%s sidecar route --listen %s:443 --http-listen %s:80
+ExecStartPre=-+/usr/sbin/nft -f %[1]s
+ExecStart=%[2]s sidecar route --listen %[3]s:443 --http-listen %[3]s:80
+ExecStopPost=-+/usr/sbin/nft delete table ip %[4]s
 Restart=always
 RestartSec=2
 LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=%[5]s
+PrivateTmp=yes
+ProtectHome=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
 WantedBy=multi-user.target
-`, NftRulesetPath, ProxyBinaryPath, sidecarIP, sidecarIP)
+`, NftRulesetPath, ProxyBinaryPath, sidecarIP, NftTable, Dir)
 }

@@ -10519,3 +10519,111 @@ because over HTTPS the unprefixed name is exactly what a Machine under a
 Default Project Domain can plant, so honouring it once would let a planted
 session through. The upgrade notes in `docs/usage.html` and
 `docs/admin-developer-quickstart.html` tell users to sign in again once.
+## 2026-12-12: what the whole-branch review found in the proxy (ADR-0037, impl/final-proxy)
+
+**The served version says what the bound proxy serves now.** The proxy wrote
+`served-version` in its first reload, before it bound its listeners, and
+wrote it again only when the Route Table's version changed. A unit that
+failed to bind and restarted under `Restart=always` therefore left a file
+that still matched, and a certificate pair that failed to load did not change
+the version either. The file now exists only while three things hold: both
+listeners are bound, a Route Table is loaded, and every directory under the
+certificate directory serves the pair its files hold. The proxy removes the
+file when it starts and when it stops, removes it while a directory fails
+(the directory keeps serving its previous certificate), and writes it again
+when it finds the file gone or different. Considered: writing the version
+with a list of the failed directories. Rejected, because the Auth App acts on
+one bit, and the proxy's journal already names the directory.
+
+**The push removes the served version before it reads it.** A push that
+changes a file or starts the unit could read the file an earlier run left and
+take it as proof. Under an unchanged Route Table a renewed certificate has
+the same version as before, so the old file verified a pair the proxy had not
+read. The apply step now removes the file after the files moved and before
+any restart, and the wait loop reads what the proxy wrote after that. A
+settled sidecar is not touched: the status exec reads the file as before. Two
+costs. A push that changes a file waits for the proxy's next poll, up to two
+seconds. One window is left: a poll that read the old files just before the
+step moved the new ones in can write the old version after the removal. The
+window is the time between two statements of one poll. Closing it needs the
+file to name the content it proves, a digest over the loaded pairs, which was
+not built.
+
+**The proxy unit is sandboxed, and its nft lines are not.** The unit now sets
+`NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths` for
+`/etc/sandcastle/route`, `PrivateTmp=yes`, `ProtectHome=yes`,
+`CapabilityBoundingSet=CAP_NET_BIND_SERVICE` and
+`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`. `CAP_DAC_OVERRIDE` is not
+needed: the push writes every file as root, so the proxy reads the 0600 keys
+as their owner. Measured on the laptop: the built binary, run in a private
+user, mount and network namespace with a bounding set of that one capability
+and no-new-privs (`CapEff` and `CapBnd` 0x400), loaded a 0600 key, bound 443
+and 80, and answered on both. `ReadWritePaths` has no `-` prefix on purpose.
+With it, a unit started before the directory exists would run with a
+read-only view for good and never write the served version. Without it the
+start fails and `Restart=always` picks the directory up. The two `nft` lines
+carry the `+` prefix, which runs them with full privileges and outside the
+sandbox. Considered: adding `CAP_NET_ADMIN` and `AF_NETLINK` to the unit for
+them. Rejected, because the proxy would hold both for its whole life to
+serve two one-shot commands. `ExecStopPost` deletes the `sandcastle-route`
+table, so a stopped proxy leaves no URL port pointing at a closed 443; the
+push loads the table again when it finds it gone. `systemd-analyze verify`
+accepts the rendered unit (systemd 262, also a test). Not verified: the unit
+running under systemd inside an Incus container. The mount namespace of
+`ProtectSystem` and `PrivateTmp` in an unprivileged container, and the `+`
+lines there, need the E2E.
+
+**Port 53 left the redirect's exception list, and the port name has one
+parser.** `SidecarOwnPorts` listed 53, which lies below the URL port range
+1024 to 32767, so the nft rule and `urlPortRouted` never reached it. The
+list now holds 9443 only, and a test keeps every entry inside the range.
+`Table.Seal` and `Parse` share `validateRoutes`. `sidecarroute.ParsePortName`
+is exported with the rule `Decide` already applied to a first label: one to
+five digits, a hyphen and a Machine name, a port from 1 to 65535 without a
+leading zero, and at most 63 characters. `Decide` uses it. `internal/cli`
+still has its own pattern in `host.go`, which accepts any number of digits
+and a leading zero; switching it is left to the owner of that file.
+
+**A name moves to the sidecar only from a Machine whose forwarder was seen
+active.** The proxy reaches a Machine through its forwarder, and a Machine
+created before this branch has none until its next caddy-setup refresh. A
+flip moved its records to the sidecar all the same, and the name answered
+502. The pass now asks each running Machine of a sidecar-routed Project,
+over one exec, whether `sandcastle-forwarder.service` is active
+(`SidecarRouteServer.MachineForwarder`). The first ask runs
+`/.sc/platform/sbin/forwarder-setup` on a Machine where it is not, and asks
+again in the same exec, so an older Machine that has the platform payload
+moves in the pass that flips it. A Machine that stays without a forwarder is
+held (`zoneTarget.awaitsForwarder`): its target gets the records and the
+certificates of machine routing. Its own record stays at its address next to
+the Project's `*.<domain>` at the sidecar, which DNS answers first, and under
+`sidecar-only` its certificate is not removed. The Route Table lists the
+Machine from the start, so the sidecar is ready before the record moves.
+
+What ends the wait is one observation. A forwarder seen active is remembered
+in memory and not asked about again, so a settled Project costs no exec.
+`forwarder-setup` runs once per Machine. A lifecycle event of the Project
+forgets both, so a restarted or rebuilt Machine is asked again. An Auth App
+restart asks every running Machine of a sidecar-routed Project once.
+
+Only a record that still points elsewhere is held. A name that already
+resolves to the sidecar, or has no record of its own, is not moved back to a
+Machine whose forwarder is missing: the Machine may hold no certificate
+under `sidecar-only`, and a record that follows the forwarder's state would
+flap. That Machine is asked too, which runs `forwarder-setup` on it, and a
+forwarder that stays missing is logged once at WARN. This covers the Machine
+that was stopped during the flip and started later. A stopped Machine is not
+asked and holds nothing back, as before.
+
+The hold is reported in the existing list, with the new place `machine` and
+the new reason `forwarder-missing`, or `machine-unreadable` when the exec
+failed. Considered: reading a file that forwarder-setup writes
+(`/etc/sandcastle/forwarder/machine.env`) through the cached file reads.
+Rejected, because the file says the setup ran, not that the unit runs.
+Considered: holding the whole Project's wildcard until every Machine has a
+forwarder. Rejected, because one old Machine would then block the Project.
+
+Left for the owner of `internal/cli`: `sc project routing` prints every hold
+under "N names have not returned to their machine", which is the wrong
+heading for a name that has not moved to the sidecar. The line under it is
+right ("the record stays at the Machine: ...").
