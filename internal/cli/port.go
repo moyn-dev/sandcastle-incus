@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
@@ -78,6 +80,22 @@ for port in "$@"; do
 done
 ls -1 "$dir"`
 
+// portDefaultScript makes the Machine agree with a new default port. $1 is
+// the port forwarder-setup reads from tenant.DefaultPortPath when the guest
+// API does not answer, or - to remove the file; the rest is portOpenScript
+// for the default port, so the sidecar's route to it reaches an open port.
+const portDefaultScript = `file=` + tenant.DefaultPortPath + `
+if [ "$1" = - ]; then
+  rm -f "$file"
+else
+  mkdir -p "${file%/*}"
+  printf '%s\n' "$1" > "$file.new"
+  chmod 0644 "$file.new"
+  mv -f "$file.new" "$file"
+fi
+shift
+` + portOpenScript
+
 // parsePorts validates port arguments and returns them deduplicated and
 // sorted.
 func parsePorts(args []string) ([]int, error) {
@@ -117,29 +135,35 @@ func runMachinePortScript(ctx context.Context, config commandConfig, target host
 	if !machine.Running {
 		return nil, fmt.Errorf("machine %s:%s is stopped; start it with: sc start %s:%s", machineProject(machine), machine.Name, machineProject(machine), machine.Name)
 	}
+	var stdout bytes.Buffer
+	argv := append([]string{"exec", machine.Name, "--", "sh", "-ceu", script, "sh"}, args...)
+	if err := runMachineIncus(ctx, config, target, argv, &stdout); err != nil {
+		return nil, fmt.Errorf("machine %s:%s: %w", machineProject(machine), machine.Name, err)
+	}
+	return parseOpenList(stdout.String()), nil
+}
+
+// runMachineIncus runs `incus <argv>` in the Machine's Incus project with the
+// user's restricted certificate.
+func runMachineIncus(ctx context.Context, config commandConfig, target hostTarget, argv []string, stdout io.Writer) error {
 	summary := target.summary
 	if strings.TrimSpace(summary.InfraProject) == "" {
 		live, err := requireV2Tenant(ctx, config)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		summary = live
 	}
 	incusDir := resolveIncusDir(config.adminConfig.Remote)
 	if incusDir == "" {
-		return nil, fmt.Errorf("no Sandcastle-managed Incus config found for remote %q; add one with: sc remote add", config.adminConfig.Remote)
+		return fmt.Errorf("no Sandcastle-managed Incus config found for remote %q; add one with: sc remote add", config.adminConfig.Remote)
 	}
 	runner := config.incusRunner
 	if runner == nil {
 		runner = runIncusCLI
 	}
-	env := append(os.Environ(), "INCUS_CONF="+incusDir, "INCUS_PROJECT="+summary.V2IncusProjectName(machineProject(machine)), "INCUS_REMOTE="+config.adminConfig.Remote)
-	argv := append([]string{"exec", machine.Name, "--", "sh", "-ceu", script, "sh"}, args...)
-	var stdout bytes.Buffer
-	if err := runner(ctx, argv, env, nil, &stdout, config.stderr); err != nil {
-		return nil, fmt.Errorf("machine %s:%s: %w", machineProject(machine), machine.Name, err)
-	}
-	return parseOpenList(stdout.String()), nil
+	env := append(os.Environ(), "INCUS_CONF="+incusDir, "INCUS_PROJECT="+summary.V2IncusProjectName(machineProject(target.machine)), "INCUS_REMOTE="+config.adminConfig.Remote)
+	return runner(ctx, argv, env, nil, stdout, config.stderr)
 }
 
 func readMachineOpenPorts(ctx context.Context, config commandConfig, target hostTarget) ([]int, error) {
@@ -203,10 +227,107 @@ without credentials. The machine must be running.`,
 			},
 		}
 	}
+	command.AddCommand(newPortDefaultCommand(config, opts))
 	command.AddCommand(verb("open [[remote:]project:]machine port...", "Open ports on a machine", portOpenScript, cobra.MinimumNArgs(2)))
 	command.AddCommand(verb("close [[remote:]project:]machine port...", "Close ports on a machine", portCloseScript, cobra.MinimumNArgs(2)))
 	list := verb("list [[remote:]project:]machine", "List a machine's open ports", portListScript, cobra.ExactArgs(1))
 	list.Aliases = []string{"ls"}
 	command.AddCommand(list)
 	return command
+}
+
+type portDefaultResult struct {
+	Machine     string `json:"machine"`
+	DefaultPort int    `json:"defaultPort"`
+	// Stamped is false when the Machine has no meta.KeyV2DefaultPort and
+	// DefaultPort is sidecarroute.DefaultPort.
+	Stamped   bool  `json:"stamped"`
+	OpenPorts []int `json:"openPorts,omitempty"`
+}
+
+func formatPortDefaultResult(result portDefaultResult) string {
+	line := result.Machine + ": default port " + strconv.Itoa(result.DefaultPort)
+	if !result.Stamped {
+		line += " (Sandcastle's default)"
+	}
+	if result.OpenPorts == nil {
+		return line
+	}
+	return line + "\n" + formatPortResult(portResult{Machine: result.Machine, OpenPorts: result.OpenPorts})
+}
+
+// newPortDefaultCommand reads or sets a Machine's default port, the instance
+// key meta.KeyV2DefaultPort that sidecar routing sends the derived name to.
+// It writes the key with `incus config set` and the user's restricted
+// certificate, as sc tunnel and sc tailnet write theirs: a restricted project
+// limits devices and security.* keys, not user.* keys. Setting opens the port
+// first, so the route never points at a closed port, and never closes the old
+// one.
+func newPortDefaultCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "default [[remote:]project:]machine [port|default]",
+		Short: "Show or set the port a machine's own name goes to",
+		Long: `Without a port, prints the machine's default port: where the tenant sidecar
+sends its derived name <machine>.<project domain>. With a port, stores it on
+the machine (` + meta.KeyV2DefaultPort + ` and ` + tenant.DefaultPortPath + `) and opens it.
+"default" goes back to Sandcastle's default, ` + strconv.Itoa(sidecarroute.DefaultPort) + `. The port opened
+before stays open; close it with sc port close. Setting needs a running machine.`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			want, reset := 0, false
+			if len(args) == 2 {
+				if args[1] == "default" {
+					reset = true
+				} else {
+					port, err := parsePortNumber(args[1])
+					if err != nil {
+						return err
+					}
+					want = port
+				}
+			}
+			bound, reference, restore, err := rebindForReference(config, args[0])
+			if err != nil {
+				return err
+			}
+			defer restore()
+			target, err := resolveHostMachine(cmd.Context(), bound, reference)
+			if err != nil {
+				return err
+			}
+			machine := target.machine
+			name := machineProject(machine) + ":" + machine.Name
+			if len(args) == 2 && !machine.Running {
+				return fmt.Errorf("machine %s is stopped; start it with: sc start %s", name, name)
+			}
+			var stored bytes.Buffer
+			if err := runMachineIncus(cmd.Context(), bound, target, []string{"config", "get", machine.Name, meta.KeyV2DefaultPort}, &stored); err != nil {
+				return fmt.Errorf("machine %s: read its default port: %w", name, err)
+			}
+			have := meta.DefaultPortFromConfig(map[string]string{meta.KeyV2DefaultPort: stored.String()})
+			result := portDefaultResult{Machine: name, DefaultPort: meta.Machine{DefaultPort: have}.EffectiveDefaultPort(), Stamped: have != 0}
+			if len(args) == 1 {
+				return writeOutput(bound.stdout, opts.output, formatPortDefaultResult(result), result)
+			}
+			fileValue := strconv.Itoa(want)
+			if reset {
+				want, fileValue = sidecarroute.DefaultPort, "-"
+			}
+			open, err := runMachinePortScript(cmd.Context(), bound, target, portDefaultScript, []string{fileValue, strconv.Itoa(want)})
+			if err != nil {
+				return err
+			}
+			switch {
+			case reset && have != 0:
+				err = runMachineIncus(cmd.Context(), bound, target, []string{"config", "unset", machine.Name, meta.KeyV2DefaultPort}, io.Discard)
+			case !reset && have != want:
+				err = runMachineIncus(cmd.Context(), bound, target, []string{"config", "set", machine.Name, meta.KeyV2DefaultPort + "=" + strconv.Itoa(want)}, io.Discard)
+			}
+			if err != nil {
+				return fmt.Errorf("machine %s: store its default port: %w", name, err)
+			}
+			result = portDefaultResult{Machine: name, DefaultPort: want, Stamped: !reset, OpenPorts: open}
+			return writeOutput(bound.stdout, opts.output, formatPortDefaultResult(result), result)
+		},
+	}
 }

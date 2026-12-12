@@ -188,6 +188,7 @@ sc host 8123-web.<domain>       # also any public name, a port name or a URL; --
 sc host --ports web             # plus the open ports, read from the machine
 sc port open web 8123           # open a port from the laptop (machine running); close / list likewise
 sc create web --port 8080       # the machine's default port: where its derived name goes under sidecar routing (default 3000)
+sc port default web 8080        # change it on an existing machine (running): opens 8080, then sets the key; no port prints it; `default` resets to 3000
 sc hostname add web admin-web.<domain> --port 9000   # a name's port, opened on the machine (stopped: prints the sc port open to run later); --port default resets it and opens nothing
 sc project routing web          # print the routing; `... web sidecar`, then `... web sidecar-only`; `... web machine` rolls back
 ```
@@ -308,7 +309,7 @@ a TTY; `SANDCASTLE_NO_UPDATE_NOTIFIER=1` silences them.
 | `sc tenant …` / `sc remote …` | select tenant (Personal or Shared; `*` marks the active one) / manage and switch installs |
 | `sc login` / `sc enroll` | device login and provisioning / enroll from a token |
 | `sc host <machine\|name\|url>` | where a machine is and how to reach it |
-| `sc port open\|close\|list` / `sc project routing` | open ports on a machine / how a project's names reach machines |
+| `sc port open\|close\|list\|default` / `sc project routing` | open ports on a machine / how a project's names reach machines |
 | `sc tunnel …` / `sc tailnet …` | publish a machine port publicly (Machine Tunnel) / over the tenant tailnet |
 | `sc route …` | **deprecated** legacy Public Routes; publish with `sc tunnel publish` instead |
 | `sc image …` | save, list, remove reusable base images |

@@ -419,6 +419,10 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
 - **The default port is an instance key.** `sc create --port N` sets
   `user.sandcastle.v2.default-port`. Without it the default port is 3000; the
   Kitchen creates Boxes with 3773. `machine` routing still proxies to 3000.
+  `sc port default <machine> [<port>|default]` reads or changes it on an
+  existing Machine: it opens the port first, then sets the key. A Box from
+  before step 6 is updated with `sc port default <box> 3773` and a new Launch
+  (`images/box/README.md`, "Boxes created before sidecar routing").
 - **What opens a port.** The forwarder's setup opens the default port once,
   when it creates `ports.d`. `sc hostname add --port N` stores the port the
   name routes to and then opens `N` on the Machine with the script
