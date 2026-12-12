@@ -50,12 +50,16 @@ var SCForwarderSetupShim = scBootShim(SCPayloadForwarderSetupPath)
 // address. An empty SANDCASTLE_SIDECAR fails the config, so a forwarder that
 // does not know the sidecar serves nobody.
 //
-// Upstreams are two literal loopback addresses with round_robin and one
-// retry, not "localhost": that reaches a service bound only to ::1 or only to
-// 127.0.0.1 whatever /etc/hosts says. lb_policy first with fail_duration is
-// wrong here: Caddy keys the failure count on the unreplaced upstream, so one
-// dead port marks IPv4 down for every port (implementation-notes.md,
-// 2026-12-11).
+// A request goes to 127.0.0.1 first and, when that connection is refused, to
+// [::1] from handle_errors, not to "localhost": that reaches a service bound
+// only to ::1 or only to 127.0.0.1 whatever /etc/hosts says. Caddy's own load
+// balancing cannot do this per request. round_robin shares its counter
+// between requests, so under parallel requests a retry can land on the
+// family that just refused. lb_policy first never moves on without passive
+// health checks, and with fail_duration Caddy keys the failure count on the
+// unreplaced upstream, so one dead port marks IPv4 down for every port
+// (implementation-notes.md, 2026-12-11 and 2026-12-12). Only a refused
+// connection falls back, so a request IPv4 received is never sent twice.
 func forwarderCaddyfile(listen int, portsDir string) string {
 	r := strings.NewReplacer(
 		"{LISTEN}", strconv.Itoa(listen),
@@ -96,10 +100,15 @@ func forwarderCaddyfile(listen int, portsDir string) string {
 
 			BODY 404
 
-		reverse_proxy {
-			to 127.0.0.1:{http.request.header.{HEADER_PORT}} [::1]:{http.request.header.{HEADER_PORT}}
-			lb_policy round_robin
-			lb_retries 1
+		reverse_proxy 127.0.0.1:{http.request.header.{HEADER_PORT}} {
+			header_up -{HEADER_PORT}
+			header_up -{HEADER_MACHINE}
+		}
+	}
+
+	handle_errors 502 {
+		@refused expression {http.error.message}.contains("connection refused")
+		reverse_proxy @refused [::1]:{http.request.header.{HEADER_PORT}} {
 			header_up -{HEADER_PORT}
 			header_up -{HEADER_MACHINE}
 		}

@@ -274,8 +274,14 @@ func TestForwarderCaddyfileServesOpenPortsOnly(t *testing.T) {
 		t.Errorf("X-Forwarded-Proto/Host = %q/%q", got.Header.Get("X-Forwarded-Proto"), got.Header.Get("X-Forwarded-Host"))
 	}
 
-	// A large body survives the retry from the IPv4 to the IPv6 upstream.
-	// Round robin alternates, so one of two requests takes the retry.
+	// An open port with nothing on either family is a 502, not a loop.
+	dead := freePort(t)
+	open(dead)
+	if code, _, _ := status(machine, strconv.Itoa(dead)); code != http.StatusBadGateway {
+		t.Fatalf("open port with no service: %d, want 502", code)
+	}
+
+	// A large body survives the second try, from IPv4 to IPv6.
 	const size = 8 << 20
 	for i := 0; i < 2; i++ {
 		resp := send("POST", "/", machine, p6, strings.NewReader(strings.Repeat("x", size)), nil)
@@ -330,5 +336,64 @@ func TestForwarderCaddyfileServesOpenPortsOnly(t *testing.T) {
 		}
 		conn.Close()
 		cancel()
+	}
+}
+
+// A service bound to one loopback family is reached on every request, also
+// when requests run in parallel. Round robin shares its counter between
+// requests, so a request's retry could land on the family it just failed.
+func TestForwarderReachesEitherFamilyUnderParallelRequests(t *testing.T) {
+	const machine = "testbox"
+	portsDir := openPortsDir(t)
+	listen, logs := startForwarder(t, portsDir, machine, "127.0.0.1")
+	v4 := startLoopbackService(t, "tcp4", "127.0.0.1:0", "v4")
+	v6 := startLoopbackService(t, "tcp6", "[::1]:0", "v6")
+	for _, s := range []*loopbackService{v4, v6} {
+		if err := os.WriteFile(filepath.Join(portsDir, strconv.Itoa(s.port)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		go func(s *loopbackService) {
+			for range s.received {
+			}
+		}(s)
+	}
+	const perService = 20
+	type result struct {
+		family string
+		code   int
+		body   string
+		err    error
+	}
+	results := make(chan result, 2*perService)
+	start := make(chan struct{})
+	for i := 0; i < perService; i++ {
+		for _, s := range []*loopbackService{v4, v6} {
+			go func(s *loopbackService) {
+				<-start
+				req, _ := http.NewRequest("GET", "http://127.0.0.1:"+strconv.Itoa(listen)+"/", nil)
+				req.Header.Set(sidecarroute.HeaderMachine, machine)
+				req.Header.Set(sidecarroute.HeaderPort, strconv.Itoa(s.port))
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					results <- result{family: s.family, err: err}
+					return
+				}
+				b, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				results <- result{family: s.family, code: resp.StatusCode, body: string(b)}
+			}(s)
+		}
+	}
+	close(start)
+	failed := 0
+	for i := 0; i < 2*perService; i++ {
+		r := <-results
+		if r.err != nil || r.code != http.StatusOK || !strings.HasPrefix(r.body, r.family+" ") {
+			failed++
+			t.Errorf("%s: %v %d %q", r.family, r.err, r.code, r.body)
+		}
+	}
+	if failed > 0 {
+		t.Logf("%d of %d parallel requests failed\n%s", failed, 2*perService, logs)
 	}
 }

@@ -10493,3 +10493,23 @@ and an empty variable fails Caddy's config, so a forwarder that does not know
 the sidecar serves nobody. A Machine whose `SIGNER` someday stops naming the
 sidecar loses its forwarder on the next refresh: whoever removes `SIGNER`
 must give forwarder-setup the address another way.
+
+## 2026-12-12: the forwarder tries IPv4, then IPv6 on a refused connection (impl/final-forwarder)
+
+`round_robin` with `lb_retries 1` over `127.0.0.1` and `[::1]` returned 502
+for a service bound to one family when requests ran in parallel. The
+counter is shared, so another request's pick between a request's two picks
+sends its retry to the family that just refused. The real-Caddy test with
+20 parallel requests to a v4-only and 20 to a v6-only service failed 8 to
+13 of 40 on three runs. The brief suggested `lb_policy first` with
+`lb_retries 1`. Caddy 2.11.9's `first` picks the first available upstream,
+and without passive health checks an upstream never stops being available,
+so the retry picks IPv4 again and a v6-only service never answers.
+Passive health checks are out for the reason the 2026-12-11 entry gives.
+The Caddyfile now sends to `127.0.0.1` alone and falls back to `[::1]` in
+`handle_errors 502`, only when `{http.error.message}` contains
+`connection refused`. Caddy wraps the request body so a failed dial leaves
+it unread, and the 8 MiB POST, the websocket upgrade and the stream to the
+v6-only service pass through the fallback. A request IPv4 accepted is not
+sent again. Considered: more retries with `round_robin`, which only makes
+the failure rarer.
