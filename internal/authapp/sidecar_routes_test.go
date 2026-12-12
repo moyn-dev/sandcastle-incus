@@ -902,3 +902,33 @@ func TestSidecarRouting_PartialRecordWriteKeepsTheKeyOnTheMachine(t *testing.T) 
 		t.Fatal("the key of shop.hase.de stayed on the machine after both records were read at the sidecar")
 	}
 }
+
+// An unread zone leaves open whether a rolled-back Project's names have
+// left the sidecar. A Project whose names the sidecar was never handed
+// cannot be there, so it does not hold back its tenant's push.
+func TestSidecarRouting_UnreadZoneDoesNotHoldForAProjectThatNeverUsedTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	claim(t, h.db, "wald.hase.de", "acme", "zq")
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, ZoneMachine{Tenant: "acme", Project: "zq", IncusProject: "sc2-acme-zq", Name: "api",
+		ProjectDomain: "wald.hase.de", PublicHostnames: []string{"api.wald.hase.de", "blog.hase.de"}, BridgeIPv4: "10.249.7.10", Running: true})
+	h.fleet.mu.Unlock()
+	h.ready("sc2-acme-zq", "api", "api.wald.hase.de", "blog.hase.de")
+	h.requestExplicit(h.claimHostname("blog.hase.de", "zq", "api"))
+	h.passes(2)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	pushes := h.fleet.sidecarPushCount()
+
+	h.dns.getErr = errors.New("cloudflare is down")
+	if err := h.pass(); err == nil || strings.Contains(err.Error(), "sidecar routes not pushed") {
+		t.Fatalf("pass error = %v, want only the zone read error", err)
+	}
+	if h.fleet.sidecarPushCount() != pushes+1 {
+		t.Fatal("zq, which never used the sidecar, held back the push for zp while their zone was unreadable")
+	}
+	push := h.fleet.lastSidecarPush(t).Routes
+	if routes := strings.Join(routeLines(push.Table), "\n"); strings.Contains(routes, "wald.hase.de") || strings.Contains(routes, "blog.hase.de") || certificateNames(push) != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("push while the zone was unreadable: routes\n%s\ncertificates %s", routes, certificateNames(push))
+	}
+}

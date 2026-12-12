@@ -545,9 +545,9 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		r.observeZone(ctx, zone)
 	}
 
-	var pushedTenants map[string]struct{}
+	var pushedTenants map[string]sidecarRoutePush
 	if r.sidecars != nil {
-		if pushedTenants, err = listSidecarRouteTenants(ctx, r.db); err != nil {
+		if pushedTenants, err = listSidecarRoutePushes(ctx, r.db); err != nil {
 			return fmt.Errorf("list sidecar route tenants for zone reconcile: %w", err)
 		}
 	}

@@ -10339,3 +10339,18 @@ counted as at the sidecar. Rejected, because sidecar-only removes the
 Machine's key from that value while `*.name` still resolves to the Machine.
 `sidecarCertificateNames` now skips a name inside a Project Domain whatever
 the place of the Project. It never had a record of its own at the sidecar.
+
+**An unread zone holds a tenant only for a name its sidecar was handed.** A
+failed zone read held the push of every tenant with a machine-routed Project
+in that zone, also one whose Project never used the sidecar, so a sidecar-routed
+neighbour got no new routes while Cloudflare was down. `sidecar_route_pushes`
+gains a `names` column with the certificate names of the last table handed to
+the sidecar, written before the push when the list changed. A name's records
+move to the sidecar only after a verified push that listed it, and the name
+leaves the list only after its records were read elsewhere, so a name that is
+not listed is not at the sidecar and does not hold the push
+(`sidecarRoutePush.mayServe`). This partly takes back the 2026-12-12 decision
+not to store what was pushed. The live zone still decides where a name is.
+The stored list is used only when the zone cannot be read. A row from before
+the column has an empty list and holds the tenant as before, until the next
+pass with a readable zone records the names.

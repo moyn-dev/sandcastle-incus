@@ -149,27 +149,53 @@ func buildRouteTable(fleet []machineTargets) (sidecarroute.Table, error) {
 	return table, nil
 }
 
-// listSidecarRouteTenants lists the tenants whose sidecar was handed a
-// Route Table and has not been cleared since.
-func listSidecarRouteTenants(ctx context.Context, db *sql.DB) (map[string]struct{}, error) {
-	rows, err := db.QueryContext(ctx, `SELECT tenant FROM sidecar_route_pushes`)
+// sidecarRoutePush is what is recorded about the last table handed to one
+// tenant's sidecar: its certificate names (sidecarCertificateNames), sorted
+// and one per line. A name's records move to the sidecar only after a push
+// that listed the name, and the name leaves the list only after its records
+// were read elsewhere. A name that is not listed is therefore not at the
+// sidecar. The list is empty on a row written before names were recorded,
+// which says nothing about any name.
+type sidecarRoutePush struct {
+	names string
+}
+
+// mayServe reports whether the sidecar may still serve the name.
+func (p sidecarRoutePush) mayServe(name string) bool {
+	if p.names == "" {
+		return true
+	}
+	for _, listed := range strings.Split(p.names, "\n") {
+		if listed == name {
+			return true
+		}
+	}
+	return false
+}
+
+// listSidecarRoutePushes lists, by tenant, the pushes to sidecars that were
+// handed a Route Table and have not been cleared since.
+func listSidecarRoutePushes(ctx context.Context, db *sql.DB) (map[string]sidecarRoutePush, error) {
+	rows, err := db.QueryContext(ctx, `SELECT tenant, names FROM sidecar_route_pushes`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	tenants := map[string]struct{}{}
+	pushes := map[string]sidecarRoutePush{}
 	for rows.Next() {
 		var name string
-		if err := rows.Scan(&name); err != nil {
+		var push sidecarRoutePush
+		if err := rows.Scan(&name, &push.names); err != nil {
 			return nil, err
 		}
-		tenants[name] = struct{}{}
+		pushes[name] = push
 	}
-	return tenants, rows.Err()
+	return pushes, rows.Err()
 }
 
-func markSidecarRouteTenant(ctx context.Context, db *sql.DB, tenantName string, now time.Time) error {
-	_, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO sidecar_route_pushes (tenant, created_at) VALUES (?, ?)`, tenantName, now.UTC().Format(time.RFC3339))
+func recordSidecarRoutePush(ctx context.Context, db *sql.DB, tenantName string, push sidecarRoutePush, now time.Time) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO sidecar_route_pushes (tenant, names, created_at) VALUES (?, ?, ?)
+ON CONFLICT(tenant) DO UPDATE SET names = excluded.names`, tenantName, push.names, now.UTC().Format(time.RFC3339))
 	return err
 }
 
@@ -181,7 +207,7 @@ func forgetSidecarRouteTenant(ctx context.Context, db *sql.DB, tenantName string
 // tenantSidecars looks the sidecars up when at least one Project routes
 // through one, or a sidecar still holds a table to clear. An install that
 // never routed a Project through a sidecar never asks.
-func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDomainClaim, pushedTenants map[string]struct{}) (map[string]TenantSidecar, error) {
+func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDomainClaim, pushedTenants map[string]sidecarRoutePush) (map[string]TenantSidecar, error) {
 	flipped := len(pushedTenants) > 0
 	for _, c := range claims {
 		flipped = flipped || c.Routing.viaSidecar()
@@ -211,7 +237,7 @@ func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDom
 // It returns the verified tenants: those whose proxy reported serving the
 // version pushed in this pass. Only they may receive records or lose
 // Machine certificates.
-func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []machineTargets, claims []ProjectDomainClaim, explicit []MachineHostname, sidecars map[string]TenantSidecar, pushedTenants map[string]struct{}, now time.Time) (map[string]bool, error) {
+func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []machineTargets, claims []ProjectDomainClaim, explicit []MachineHostname, sidecars map[string]TenantSidecar, pushedTenants map[string]sidecarRoutePush, now time.Time) (map[string]bool, error) {
 	verified := map[string]bool{}
 	if r.sidecars == nil || sidecars == nil {
 		return verified, nil
@@ -244,7 +270,9 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 			}
 			continue
 		}
-		hostnames, unreadZone := r.sidecarCertificateNames(tenantName, sidecar.IPv4, claims, explicit)
+		pushed, wasPushed := pushedTenants[tenantName]
+		mayServe := func(name string) bool { return wasPushed && pushed.mayServe(name) }
+		hostnames, unreadZone := r.sidecarCertificateNames(tenantName, sidecar.IPv4, claims, explicit, mayServe)
 		if unreadZone != "" {
 			// The push would drop every name it does not list.
 			errs = append(errs, fmt.Errorf("tenant %s: sidecar routes not pushed: zone %s was not read, so the names still resolving to the sidecar are not known", tenantName, unreadZone))
@@ -275,10 +303,11 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 			errs = append(errs, fmt.Errorf("tenant %s: sidecar certificates: %w", tenantName, err))
 			continue
 		}
-		if _, marked := pushedTenants[tenantName]; !marked {
+		if push := (sidecarRoutePush{names: strings.Join(hostnames, "\n")}); !wasPushed || push != pushed {
 			// Recorded before the push: a push that fails half-way has
-			// already left files to clear.
-			if err := markSidecarRouteTenant(ctx, r.db, tenantName, now); err != nil {
+			// already left files to clear, and the records follow a push that
+			// is verified.
+			if err := recordSidecarRoutePush(ctx, r.db, tenantName, push, now); err != nil {
 				errs = append(errs, fmt.Errorf("tenant %s: record sidecar push: %w", tenantName, err))
 				continue
 			}
@@ -326,9 +355,11 @@ func (r *zoneReconciler) clearSidecarRoutes(ctx context.Context, sidecar TenantS
 // stays on the sidecar.
 //
 // unreadZone names a zone whose read failed and that holds a record of a
-// Project that does not route through the sidecar: whether that name has
-// left the sidecar is not known, and the tenant must not be pushed.
-func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string, claims []ProjectDomainClaim, explicit []MachineHostname) (hostnames []string, unreadZone string) {
+// Project that does not route through the sidecar, for a name the sidecar
+// mayServe: whether that name has left the sidecar is not known, and the
+// tenant must not be pushed. A name the sidecar was never handed is not
+// there, read or not.
+func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string, claims []ProjectDomainClaim, explicit []MachineHostname, mayServe func(name string) bool) (hostnames []string, unreadZone string) {
 	routed := map[string]bool{}
 	domains := map[string]string{}
 	for _, c := range claims {
@@ -343,7 +374,10 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 		} else {
 			switch r.recordPlace([]string{"*." + c.Domain}, c.Zone, sidecarIPv4) {
 			case recordUnknown:
-				return nil, c.Zone
+				if mayServe(c.Domain) {
+					return nil, c.Zone
+				}
+				continue
 			case recordElsewhere:
 				continue
 			}
@@ -360,7 +394,10 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 		if !routed[h.Project] {
 			switch r.recordPlace(claimedRecordNames(h.Hostname), h.Zone, sidecarIPv4) {
 			case recordUnknown:
-				return nil, h.Zone
+				if mayServe(h.Hostname) {
+					return nil, h.Zone
+				}
+				continue
 			case recordElsewhere:
 				continue
 			}
