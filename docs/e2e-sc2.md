@@ -1623,7 +1623,7 @@ sc c --yes $M -- true                               # 7g-e: off writes nothing
 test ! -e ~/.config/sandcastle/ssh_config
 sc config unset ssh-config                          # 7g-g: back to the default (on)
 sc config show | grep ssh-config                    # ssh-config:   on
-sc c $M -- true                                     # stderr: ssh: ssh $M.default
+sc c $M -- true                                     # stderr, one line: Connecting to …/default/$M: ssh $M.default
 head -1 ~/.ssh/config                               # Include ~/.config/sandcastle/ssh_config
 ssh -o BatchMode=yes $M.default true                # 7g-a
 scp -o BatchMode=yes $M.default:/etc/hostname .

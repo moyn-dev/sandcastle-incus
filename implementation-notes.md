@@ -9831,3 +9831,9 @@ The user asked on 2026-12-12 for `ssh-config` to be opt-out. #367 shipped it opt
 **Effect on a user who never touched the key.** Their next `sc connect` to an sshd Machine writes `~/.config/sandcastle/ssh_config` and adds one `Include` line at the top of `~/.ssh/config`. The alternative was a one-time prompt before the first write; it was rejected because `sc connect` runs non-interactively in scripts and agents, and the change is reversible (`sc config set ssh-config off` stops new entries; the Include line and file can be deleted by hand). The `sc connect` help now states the write and the opt-out.
 
 **Not changed.** `sc fix --only ssh-key` and `sc ssh-key purge` never read the key, so their behaviour is the same.
+
+## 2026-12-12: `sc connect` prints one line naming the ssh command (#366 follow-up)
+
+With an entry stored, `sc connect` printed `ssh: ssh <alias>` and then `Connecting to <path>: ssh <user>@<ip>`. The user asked for one line. `storeConnectedSSHConfigEntry` now returns the stored alias, or "" when nothing was stored, and prints nothing on success. `runSSHSession` prints `Connecting to <path>: ssh <alias>` when an alias came back and the old `ssh <user>@<ip>` form otherwise (ssh-config off, no pinned host key, store failure). A store failure still prints its own warning line.
+
+The printed line is what the user can rerun, not the argv sc runs: sc still runs ssh with the pinned arguments (`-i`, `HostKeyAlias`, the user@ip target), and `VERBOSE=1` still prints that exact argv. The alternative, running `ssh <alias>` through the Include, was rejected because it would make the session depend on the user's `~/.ssh/config` and on ssh-config being on.

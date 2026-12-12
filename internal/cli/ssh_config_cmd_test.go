@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,9 @@ func connectedWeb() dialedV2Machine {
 
 func TestConnectWritesNoSSHConfigWhenOptedOut(t *testing.T) {
 	config, stderr, home := sshConfigTestHome(t, "off")
-	storeConnectedSSHConfigEntry(config, connectedWeb())
+	if alias := storeConnectedSSHConfigEntry(config, connectedWeb()); alias != "" {
+		t.Fatalf("ssh-config off returned alias %q", alias)
+	}
 	for _, path := range []string{sshConfigFilePath(), filepath.Join(home, ".ssh", "config")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("ssh-config off: %s was written", path)
@@ -53,9 +56,11 @@ func TestConnectWritesNoSSHConfigWhenOptedOut(t *testing.T) {
 
 func TestConnectStoresEntryAndIncludeByDefault(t *testing.T) {
 	config, stderr, home := sshConfigTestHome(t, "")
-	storeConnectedSSHConfigEntry(config, connectedWeb())
-	if got := stderr.String(); got != "ssh: ssh web.boxes\n" {
-		t.Fatalf("stderr = %q", got)
+	if alias := storeConnectedSSHConfigEntry(config, connectedWeb()); alias != "web.boxes" {
+		t.Fatalf("alias = %q", alias)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("the store printed %q", stderr.String())
 	}
 	if entries, err := loadSSHConfigEntries(sshConfigFilePath()); err != nil || len(entries) != 1 || entries[0].HostName != "10.131.0.5" {
 		t.Fatalf("entries %+v %v", entries, err)
@@ -68,9 +73,11 @@ func TestConnectStoresEntryAndIncludeByDefault(t *testing.T) {
 
 func TestConnectStoresEntryAndIncludeWhenOptedIn(t *testing.T) {
 	config, stderr, home := sshConfigTestHome(t, "on")
-	storeConnectedSSHConfigEntry(config, connectedWeb())
-	if got := stderr.String(); got != "ssh: ssh web.boxes\n" {
-		t.Fatalf("stderr = %q", got)
+	if alias := storeConnectedSSHConfigEntry(config, connectedWeb()); alias != "web.boxes" {
+		t.Fatalf("alias = %q", alias)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("the store printed %q", stderr.String())
 	}
 	entries, err := loadSSHConfigEntries(sshConfigFilePath())
 	if err != nil || len(entries) != 1 {
@@ -141,4 +148,46 @@ func TestSSHConfigKeySetAndUnset(t *testing.T) {
 	if err := setConfigValue(&cfg, "ssh-config", "yes"); err == nil {
 		t.Fatal("ssh-config accepted yes")
 	}
+}
+
+func runStubbedSSHSession(t *testing.T, config commandConfig, dialed dialedV2Machine) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("VERBOSE", "")
+	dialed.sshArgs = []string{"thies@10.131.0.5"}
+	if err := runSSHSession(context.Background(), config, dialed, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConnectPrintsOneLineNamingTheStoredAlias(t *testing.T) {
+	config, stderr, _ := sshConfigTestHome(t, "")
+	runStubbedSSHSession(t, config, connectedWeb())
+	if got, want := stderr.String(), "Connecting to /de01/thies/boxes/web: ssh web.boxes\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}
+
+func TestConnectPrintsUserAtIPWhenNoEntryIsStored(t *testing.T) {
+	want := "Connecting to /de01/thies/boxes/web: ssh thies@10.131.0.5\n"
+	t.Run("ssh-config off", func(t *testing.T) {
+		config, stderr, _ := sshConfigTestHome(t, "off")
+		runStubbedSSHSession(t, config, connectedWeb())
+		if got := stderr.String(); got != want {
+			t.Fatalf("stderr = %q, want %q", got, want)
+		}
+	})
+	t.Run("no pinned host key", func(t *testing.T) {
+		config, stderr, _ := sshConfigTestHome(t, "")
+		dialed := connectedWeb()
+		dialed.hostKeyAlias = ""
+		runStubbedSSHSession(t, config, dialed)
+		if got := stderr.String(); got != want {
+			t.Fatalf("stderr = %q, want %q", got, want)
+		}
+	})
 }

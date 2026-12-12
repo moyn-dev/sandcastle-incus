@@ -804,7 +804,7 @@ tubu.default.acme,tubu.acme ssh-ed25519 AAAA... <span class="comment"># sandcast
   <div class="step" id="ssh-config">
     <h3>Plain ssh, scp and rsync: the SSH Config File (on by default)</h3>
     <p><code>sc connect</code> reaches a Machine with its own key, login user and host-key pin. Plain <code>ssh</code>, <code>scp</code>, <code>rsync</code>, git and editor remotes (VS Code Remote-SSH) know none of that. The SSH Config File teaches them, and it is on by default:</p>
-    <pre><code><span class="cmd">sc c</span> <span class="arg">web</span>                          <span class="comment"># stderr: ssh: ssh web.boxes</span>
+    <pre><code><span class="cmd">sc c</span> <span class="arg">web</span>                          <span class="comment"># stderr: Connecting to …/boxes/web: ssh web.boxes</span>
 <span class="cmd">ssh</span> <span class="arg">web.boxes</span>                    <span class="comment"># no password, no host-key prompt</span>
 <span class="cmd">scp</span> <span class="arg">web.boxes:/etc/hostname .</span>
 <span class="cmd">sc ssh-config</span> <span class="arg">web</span>                 <span class="comment"># print the entry; changes nothing</span>
