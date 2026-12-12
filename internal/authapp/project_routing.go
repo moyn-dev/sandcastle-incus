@@ -131,6 +131,60 @@ type ProjectRoutingResult struct {
 	// Previous is the routing a PUT replaced.
 	Previous ProjectRouting `json:"previous,omitempty"`
 	Changed  bool           `json:"changed,omitempty"`
+	// Held lists the names of a machine-routed Project whose records the
+	// last reconcile pass did not point at their Machine. Only GET reports
+	// it: a PUT answers before a pass has run under the new routing.
+	Held []ProjectRoutingHold `json:"held,omitempty"`
+}
+
+// Where the record of a held name is (ProjectRoutingHold.Place).
+const (
+	// RoutingHoldAtSidecar: the record still points at the tenant sidecar,
+	// which serves the name.
+	RoutingHoldAtSidecar = "sidecar"
+	// RoutingHoldUnknown: the pass could not tell where the record points
+	// and the sidecar was handed the name, so the record was not moved.
+	RoutingHoldUnknown = "unknown"
+	// RoutingHoldNoRecord: the name has no record yet.
+	RoutingHoldNoRecord = "none"
+)
+
+// Why a name is held (ProjectRoutingHold.Reason).
+const (
+	RoutingHoldNotIssued    = "certificate-not-issued"
+	RoutingHoldNotInstalled = "certificate-not-installed"
+	RoutingHoldUnreadable   = "machine-unreadable"
+	// RoutingHoldNoMarker does not end by itself: a Machine without a
+	// per-name Caddy Setup Marker is never pushed a certificate.
+	RoutingHoldNoMarker = "no-setup-marker"
+)
+
+// ProjectRoutingHold is one public name of a machine-routed Project whose
+// record waits until its Machine holds the certificate for it (ADR-0037,
+// the way back).
+type ProjectRoutingHold struct {
+	Name    string `json:"name"`
+	Machine string `json:"machine"`
+	Place   string `json:"place"`
+	Reason  string `json:"reason"`
+	// Detail is Reason as a sentence for a person.
+	Detail string `json:"detail"`
+}
+
+// placeText says where the held record is.
+func (h ProjectRoutingHold) placeText() string {
+	switch h.Place {
+	case RoutingHoldAtSidecar:
+		return "the record stays at the sidecar"
+	case RoutingHoldUnknown:
+		return "the record is not moved, where it points is not known"
+	}
+	return "no record is written yet"
+}
+
+// String is the hold as one line of `sc project routing`.
+func (h ProjectRoutingHold) String() string {
+	return fmt.Sprintf("%s: %s: %s", h.Name, h.placeText(), h.Detail)
 }
 
 func (h handler) projectRoutingGet(w http.ResponseWriter, r *http.Request, user User, project string) {
@@ -147,6 +201,9 @@ func (h handler) projectRoutingGet(w http.ResponseWriter, r *http.Request, user 
 	result := ProjectRoutingResult{Tenant: tenantName, Project: project, Routing: RoutingMachine}
 	if found {
 		result.Domain, result.Routing = claim.Domain, claim.Routing
+	}
+	if h.routingHolds != nil && !result.Routing.viaSidecar() {
+		result.Held = h.routingHolds(tenantName, project)
 	}
 	writeJSON(w, http.StatusOK, result)
 }

@@ -456,6 +456,24 @@ func TestProjectRoutingPrintsAndSets(t *testing.T) {
 	}
 }
 
+// The status lists every name that has not returned to its Machine, with
+// where its record is and why.
+func TestProjectRoutingPrintsHeldNames(t *testing.T) {
+	stub := &stubAuthProjects{domain: "baum.hase.de", held: []authapp.ProjectRoutingHold{
+		{Name: "old.baum.hase.de", Machine: "old", Place: authapp.RoutingHoldAtSidecar, Reason: authapp.RoutingHoldNoMarker, Detail: "sc2-acme-zp/old has no per-name Caddy Setup Marker"},
+		{Name: "new.baum.hase.de", Machine: "new", Place: authapp.RoutingHoldNoRecord, Reason: authapp.RoutingHoldNotInstalled, Detail: "sc2-acme-zp/new does not hold certificate baum.hase.de yet"},
+	}}
+	out, err := runProjectRouting(t, stub)
+	want := `project zp routing: machine (project domain baum.hase.de)
+2 names have not returned to their machine:
+  old.baum.hase.de: the record stays at the sidecar: sc2-acme-zp/old has no per-name Caddy Setup Marker
+  new.baum.hase.de: no record is written yet: sc2-acme-zp/new does not hold certificate baum.hase.de yet
+`
+	if err != nil || out != want {
+		t.Fatalf("status with held names: err %v\n%s\nwant\n%s", err, out, want)
+	}
+}
+
 func TestProjectRoutingPrintsTheServerRefusalVerbatim(t *testing.T) {
 	refusal := `project "zp" has no project domain; claim one with sc project set-domain before changing its routing`
 	stub := &stubAuthProjects{fail: errors.New(refusal)}

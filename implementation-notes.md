@@ -10408,3 +10408,70 @@ Caddy, and `portOpenScript` makes the link when it is not there. Considered:
 running forwarder-setup from every `sc port open`. Rejected because it may
 restart the forwarder and needs the caddy user; the link alone is one
 idempotent `ln`.
+## 2026-12-12: holds the fourth review found missing (ADR-0037 steps 4 and 5, impl/polish-routing)
+
+The fourth review verified the make-before-break routing and named three
+places where a name could still reach a Machine without its certificate, or
+stay at the sidecar without anyone seeing it.
+
+**A name without a record waits for the certificate too.** A Machine that was
+stopped while its Project kept no certificates on Machines holds nothing
+back, so the Project Domain wildcard leaves the sidecar without it. When it
+started, its record was written in the record stage and its certificate was
+pushed in the Machine stage of the same pass, and a failed push left the name
+on a Machine that could not serve it. `awaitsMachineCertificate` now also
+holds a machine-routed target whose name has no A record, until a pass has
+read the certificate on the Machine. The hold needs three things: the
+certificate is issued and usable, the Machine has a per-name Caddy Setup
+Marker, and the name has no record yet. First boot stays as it was. A
+Project's first Machine has no issued certificate, so its record is written
+at once and the order follows. A Machine without a marker gets its A record
+only, as before. A name that already has a record keeps being converged, so
+a renewal or a changed address never waits. One case is slower by one pass: a
+new Machine of a Project with an issued certificate whose marker is already
+there when the first pass sees it. Its record used to be written in the pass
+that pushed the certificate. Considered: remembering in the database which
+Machines had their certificates removed, and holding only those. Rejected,
+because a Machine created under sidecar-only never had a certificate and
+would not be in that list. The pass that pushes a held certificate asks for
+another pass, once per certificate, so the record follows within seconds and
+not at the next five-minute tick.
+
+**An unknown place holds the names the sidecar was handed.** A failed sidecar
+lookup left the place of every record unknown, and unknown held nothing, so a
+rolled-back Project's records went to Machines without certificates while
+Incus did not answer. A target whose place is unknown is now held like one
+read at the sidecar when its tenant has a `sidecar_route_pushes` row that
+lists its certificate name (`sidecarRoutePush.mayServe`). This closes the
+"not done" of the previous round. Asked for was "hold when the lookup errored
+or the tenant has a row". The row alone is used. A name's records move to a
+sidecar only after a push that listed it, so a tenant without a row has no
+name there, and the lookup fails for every tenant at once. Holding on the
+error alone would stop new records for tenants that never pushed, and for a
+Machine without a marker it would stop them for as long as the lookup fails.
+An install that never used a sidecar does not look sidecars up and has no
+rows, so nothing changes for it.
+
+**The routing status lists held names.** A Machine without a per-name Caddy
+Setup Marker keeps its names at the sidecar for good after a move to machine,
+and one INFO line was the only trace. The pass now keeps the holds of its
+last run in memory, by Project (`zoneReconciler.RoutingHolds`), and
+`GET /api/projects/{name}/routing` returns them as `held`. Each entry has the
+name, the Machine, the place of the record (`sidecar`, `unknown`, `none`), a
+reason code and a sentence. The field is absent when nothing is held, so the
+JSON stays additive. The marker case is logged at WARN, once per name. The
+other reasons end by themselves and stay at INFO. A PUT does not report
+holds, because it answers before a pass has run under the new routing.
+Considered: computing the holds in the handler from the database and Incus.
+Rejected, because the handler would repeat the pass's reads and could
+disagree with what the pass did. Cost: the list is empty after an Auth App
+restart until the first pass, and it is as old as the last pass.
+
+**"Not recorded" is a sentinel in `sidecar_route_pushes.names`.** A row from
+before the column held `''`, the same value as an empty list. The column now
+defaults to `*`, which is no hostname, and startup rewrites `''` to it. A
+push with no name is never recorded, so every `''` was such a row. An empty
+list now serves no name. Not done: keying the stamp-only memory
+(`unstampedBinaries`) by a hash of the binary as well. The Auth App's side
+would hash its own executable on every retry, which says nothing about the
+file on the sidecar, and hashing that file costs one more exec per push.

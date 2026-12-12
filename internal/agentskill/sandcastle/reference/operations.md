@@ -192,7 +192,7 @@ sc delete zp:web --dry-run
 sc project routing zp                 # machine | sidecar | sidecar-only
 sc project routing zp sidecar         # DNS: one *.<domain> at the tenant sidecar; machines keep certs
 sc project routing zp sidecar-only    # then: keys deleted from machines (refused straight from machine)
-sc project routing zp machine         # roll back; certificates pushed to machines again
+sc project routing zp machine         # roll back (refused straight from sidecar-only; go through sidecar)
 sc port open zp:web 8123 [9000]       # over Incus, machine must run; prints the open list
 sc port close zp:web 8123 / sc port list zp:web [--json]
 sc host zp:web [--ip|--ports|--json]  # also a public name, port name or URL
@@ -204,6 +204,15 @@ sc hostname add zp:web admin-web.baum.hase.de --port 9000   # name's port; --por
   the Route Table and certificates, and moves DNS only after the proxy reports
   the pushed version. A tenant with legacy sidecar tailnet publications is
   refused (they hold `:443`); the error names `sc tailnet unpublish`.
+- The way back: `sidecar-only` → `machine` is refused with 409; run
+  `sc project routing zp sidecar` first. After a move to `machine` a record
+  returns to a machine only after a pass read the certificate on it; until
+  then the name stays at the sidecar. `sc project routing zp` lists such names
+  (`N names have not returned to their machine:`; JSON `held` with `name`,
+  `machine`, `place`, `reason`, `detail`). `certificate-not-issued`,
+  `certificate-not-installed` and `machine-unreadable` end by themselves.
+  `no-setup-marker` does not: that machine never takes certificates, so its
+  names stay at the sidecar until it is replaced or deleted.
 - Under sidecar routing: derived name → default port; claimed name → its
   `--port`, else default; `<port>-<machine>.<domain>` (derived names only) and
   `https://<name>:<port>` (1024-32767, nft redirect) → that port. Closed port:
@@ -213,7 +222,10 @@ sc hostname add zp:web admin-web.baum.hase.de --port 9000   # name's port; --por
 - Open ports are files in `/etc/sandcastle/ports.d/` on the machine; the
   forwarder (`sandcastle-forwarder.service`, port 61080) checks per request and
   passes to `127.0.0.1` or `::1`. `sc-port open|close|list|url` does it on the
-  machine. `sc hostname add --port` does not open the port.
+  machine. `sc hostname add --port N` opens `N` on the machine after the
+  claim, the same way as `sc port open`. On a stopped machine the claim is
+  kept and the command prints how to open the port later. `--dry-run` and
+  `--port default` open nothing.
 - With Default Project Domains on (admin), a project without a domain gets
   `<project>.<suffix>.<auth hostname>`; `unset-domain` returns to it.
 - No derived `*.<machine>.<domain>` any more; ask with

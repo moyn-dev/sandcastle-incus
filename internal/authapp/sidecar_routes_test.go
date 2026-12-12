@@ -988,3 +988,221 @@ func TestSidecarRouting_RetainEndsOnceANameLeftTheSidecar(t *testing.T) {
 		t.Fatalf("push after zq left the sidecar: retained %q, certificates %q, want only zp's names retained", got, certificateNames(push))
 	}
 }
+
+// retiredAndRolledBack is sidecarHarness after zp went to sidecar-only,
+// which removed web's certificates, and was set back to machine before a
+// pass ran.
+func retiredAndRolledBack(t *testing.T, beforeRollback func(h *zoneHarness)) *zoneHarness {
+	t.Helper()
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	h.setRouting(RoutingSidecarOnly)
+	h.passes(1)
+	if h.fleet.removalCount() != 2 {
+		t.Fatalf("removals under sidecar-only = %+v, want both certificates", h.fleet.removals)
+	}
+	if beforeRollback != nil {
+		beforeRollback(h)
+	}
+	h.setRouting(RoutingSidecar)
+	h.setRouting(RoutingMachine)
+	return h
+}
+
+func (h *zoneHarness) setWebRunning(running bool) {
+	h.fleet.mu.Lock()
+	defer h.fleet.mu.Unlock()
+	h.fleet.machines[0].Running, h.fleet.machines[0].BridgeIPv4 = running, ""
+	if running {
+		h.fleet.machines[0].BridgeIPv4 = "10.249.7.9"
+	}
+}
+
+// A Machine that was stopped while its Project kept no certificates on
+// Machines holds nothing back, so the Project Domain wildcard leaves the
+// sidecar without it. When it starts, its name gets a record only after a
+// pass has read the Project Certificate on it.
+func TestSidecarRouting_AMachineStartedAfterTheRollbackGetsItsRecordWithItsCertificate(t *testing.T) {
+	h := retiredAndRolledBack(t, func(h *zoneHarness) { h.setWebRunning(false) })
+	h.passes(2)
+	const stopped = "*.shop=10.249.7.3,shop=10.249.7.3"
+	if got := h.aRecords(); got != stopped {
+		t.Fatalf("records with web stopped = %s, want %s", got, stopped)
+	}
+
+	h.setWebRunning(true)
+	h.fleet.pushErr = errors.New("the machine does not take the certificate")
+	for i := 0; i < 2; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "push certificate to sc2-acme-zp/web") {
+			t.Fatalf("pass error = %v", err)
+		}
+		if got := h.aRecords(); got != stopped {
+			t.Fatalf("a record was written for a machine without its certificate: %s, want %s", got, stopped)
+		}
+	}
+
+	h.fleet.pushErr = nil
+	kicks := 0
+	h.rec.setKick(func() { kicks++ })
+	h.passes(1)
+	if kicks != 2 {
+		t.Fatalf("the pass that pushed both held certificates asked for %d passes, want one per certificate", kicks)
+	}
+	h.passes(1)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after web held its certificates = %s, want %s", got, want)
+	}
+	if kicks != 2 {
+		t.Fatalf("a settled machine asked for another pass: %d", kicks)
+	}
+}
+
+// A new Machine that cannot take certificates still gets its record at
+// once, as before sidecar routing existed: there is nothing to wait for.
+func TestZoneReconcile_AMachineWithoutAMarkerGetsItsRecordAtOnce(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, zoneMachine("old", "10.249.7.5", true))
+	h.fleet.mu.Unlock()
+	h.passes(1)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,old.baum=10.249.7.5,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+}
+
+// A failed sidecar lookup leaves the place of every record unknown. The
+// names the tenant's sidecar was handed may still be there, so they stay
+// until their Machine holds the certificate.
+func TestSidecarRouting_FailedSidecarLookupHoldsTheNamesTheSidecarWasHanded(t *testing.T) {
+	h := retiredAndRolledBack(t, nil)
+	const atSidecar, atMachine = "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3", "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"
+	h.fleet.sidecarListErr = errors.New("incus is down")
+	h.fleet.pushErr = errors.New("the machine does not take the certificate")
+	for i := 0; i < 2; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "incus is down") {
+			t.Fatalf("pass error = %v", err)
+		}
+		if got := h.aRecords(); got != atSidecar {
+			t.Fatalf("records moved to a machine without certificates while the sidecar lookup failed: %s, want %s", got, atSidecar)
+		}
+	}
+
+	h.fleet.pushErr = nil
+	_ = h.pass()
+	_ = h.pass()
+	if got := h.aRecords(); got != atMachine {
+		t.Fatalf("records after the machine held its certificates = %s, want %s", got, atMachine)
+	}
+}
+
+// The lookup fails for every tenant at once. A tenant whose sidecar was
+// never handed a table has no name there, so its records are converged as
+// before, also for a Machine that lacks its certificate.
+func TestSidecarRouting_FailedSidecarLookupDoesNotHoldATenantThatNeverPushed(t *testing.T) {
+	h := sidecarHarness(t)
+	claim(t, h.db, "wald.hase.de", "beta", "p")
+	if _, err := SetProjectRouting(h.ctx, h.db, "beta", "p", RoutingSidecar); err != nil {
+		t.Fatal(err)
+	}
+	h.fleet.sidecarListErr = errors.New("incus is down")
+	h.fleet.pushErr = errors.New("the machine does not take the certificate")
+	h.fleet.mu.Lock()
+	h.fleet.machines[0].BridgeIPv4 = "10.249.7.19"
+	delete(h.fleet.files, "sc2-acme-zp/web:"+tenant.MachineTLSHostCertPath("baum.hase.de"))
+	h.fleet.mu.Unlock()
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "incus is down") {
+		t.Fatalf("pass error = %v", err)
+	}
+	if got, want := h.aRecords(), "*.shop=10.249.7.19,shop=10.249.7.19,web.baum=10.249.7.19"; got != want {
+		t.Fatalf("records of a tenant that never used the sidecar = %s, want %s", got, want)
+	}
+}
+
+// A Machine without a per-name Caddy Setup Marker never receives a
+// certificate, so after a move to machine its name stays at the sidecar.
+// That is logged as a warning, once, and the routing status names it.
+func TestSidecarRouting_AMachineWithoutAMarkerIsReportedAsHeldAtTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, zoneMachine("old", "10.249.7.5", true))
+	h.fleet.mu.Unlock()
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	h.setRouting(RoutingMachine)
+	h.passes(3)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	const warning = "WARN zone reconcile: old.baum.hase.de: the record stays at the sidecar: sc2-acme-zp/old has no per-name Caddy Setup Marker"
+	if n := h.logged(warning); n != 1 {
+		t.Fatalf("the warning was logged %d times, want once; log:\n%s", n, strings.Join(h.logs, "\n"))
+	}
+
+	if err := UpsertUser(h.ctx, h.db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateCLIToken(h.ctx, h.db, "acme", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewHandler(h.db, HandlerOptions{
+		AuthHostname:        "login.sc.hase.de",
+		Projects:            &fakeProjectCreator{},
+		ProjectDomains:      &fakeProjectDomains{},
+		ProjectRoutingHolds: h.rec.RoutingHolds,
+	})
+	code, out := zoneRequest(t, api, token, http.MethodGet, "/api/projects/zp/routing", "")
+	held, _ := out["held"].([]any)
+	if code != http.StatusOK || out["routing"] != "machine" || len(held) != 1 {
+		t.Fatalf("routing status: %d %v, want one held name", code, out)
+	}
+	want := map[string]any{
+		"name": "old.baum.hase.de", "machine": "old", "place": "sidecar", "reason": "no-setup-marker",
+		"detail": "sc2-acme-zp/old has no per-name Caddy Setup Marker (" + tenant.CaddySetupMarkerPath + "), so it is never pushed certificate baum.hase.de",
+	}
+	if got := held[0].(map[string]any); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("held name = %v, want %v", got, want)
+	}
+
+	// A settled Project reports nothing, and the field is absent.
+	h.ready("sc2-acme-zp", "old", "old.baum.hase.de")
+	h.passes(3)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,old.baum=10.249.7.5,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after old took its certificate = %s, want %s", got, want)
+	}
+	if _, out := zoneRequest(t, api, token, http.MethodGet, "/api/projects/zp/routing", ""); out["held"] != nil {
+		t.Fatalf("a settled project reports held names: %v", out)
+	}
+}
+
+// A row written before the names were recorded says nothing about any name
+// and is stored as a sentinel. An empty list is a list: it serves no name.
+func TestSidecarRoutePushLegacyRowIsASentinel(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	if _, err := db.ExecContext(ctx, `INSERT INTO sidecar_route_pushes (tenant, names, created_at) VALUES ('old', '', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sidecar_route_pushes (tenant, created_at) VALUES ('older', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateSidecarRoutePushNames(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	pushes, err := listSidecarRoutePushes(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tenantName := range []string{"old", "older"} {
+		if got := pushes[tenantName]; got.names != sidecarRoutePushLegacyNames || !got.mayServe("baum.hase.de") {
+			t.Fatalf("legacy row of %s = %q, want the sentinel, which may serve every name", tenantName, got.names)
+		}
+	}
+	if (sidecarRoutePush{}).mayServe("baum.hase.de") {
+		t.Fatal("an empty list may serve a name")
+	}
+	if listed := (sidecarRoutePush{names: "baum.hase.de\nshop.hase.de"}); !listed.mayServe("shop.hase.de") || listed.mayServe("wald.hase.de") {
+		t.Fatal("a list serves exactly its names")
+	}
+}

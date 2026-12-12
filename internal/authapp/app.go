@@ -421,6 +421,7 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			ZoneReconcileKick:            zones.RequestPass,
 			ProjectRoutingChanged:        func(context.Context, string, string) { zones.RequestPass() },
 			ProjectRoutingCheck:          routingCheck,
+			ProjectRoutingHolds:          zones.RoutingHolds,
 			TailnetPublisher:             r.TailnetPublisher,
 			TailnetIssuer:                issuer,
 		})),
@@ -935,11 +936,11 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 		return err
 	}
 	// The certificate names of the last table handed to a sidecar, one per
-	// line. Empty on a row written before the names were recorded.
-	if err := ensureColumn(ctx, db, "sidecar_route_pushes", "names", "TEXT NOT NULL DEFAULT ''"); err != nil {
+	// line.
+	if err := ensureColumn(ctx, db, "sidecar_route_pushes", "names", "TEXT NOT NULL DEFAULT '"+sidecarRoutePushLegacyNames+"'"); err != nil {
 		return err
 	}
-	return nil
+	return migrateSidecarRoutePushNames(ctx, db)
 }
 
 func migrateCloudIdentityConfigsTenantScope(ctx context.Context, db *sql.DB) error {
@@ -1144,6 +1145,10 @@ type HandlerOptions struct {
 	// routing; an error refuses the change (a
 	// *LegacyTailnetPublicationError answers 409).
 	ProjectRoutingCheck func(ctx context.Context, tenant, project string, routing ProjectRouting) error
+	// ProjectRoutingHolds, when set, lists the names of a Project that the
+	// last reconcile pass held back from their Machines, for GET
+	// /api/projects/{name}/routing.
+	ProjectRoutingHolds func(tenant, project string) []ProjectRoutingHold
 	// TailnetPublisher installs the opt-in per-Machine HTTPS site on the
 	// Tenant Sidecar. Its certificate issuer remains in the Auth App.
 	TailnetPublisher TailnetPublisher
@@ -1219,6 +1224,7 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		zoneReconcileKick:     handlerOptions.ZoneReconcileKick,
 		routingChanged:        handlerOptions.ProjectRoutingChanged,
 		routingCheck:          handlerOptions.ProjectRoutingCheck,
+		routingHolds:          handlerOptions.ProjectRoutingHolds,
 		tailnetPublisher:      handlerOptions.TailnetPublisher,
 		tailnetIssuer:         handlerOptions.TailnetIssuer,
 		cloudflareBaseURL:     handlerOptions.CloudflareBaseURL,
@@ -1380,6 +1386,7 @@ type handler struct {
 	zoneReconcileKick     func()
 	routingChanged        func(ctx context.Context, tenant, project string)
 	routingCheck          func(ctx context.Context, tenant, project string, routing ProjectRouting) error
+	routingHolds          func(tenant, project string) []ProjectRoutingHold
 	tailnetPublisher      TailnetPublisher
 	tailnetIssuer         certIssuer
 	cloudflareBaseURL     string

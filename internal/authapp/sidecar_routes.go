@@ -154,15 +154,28 @@ func buildRouteTable(fleet []machineTargets) (sidecarroute.Table, error) {
 // and one per line. A name's records move to the sidecar only after a push
 // that listed the name, and the name leaves the list only after its records
 // were read elsewhere. A name that is not listed is therefore not at the
-// sidecar. The list is empty on a row written before names were recorded,
-// which says nothing about any name.
+// sidecar. A row written before names were recorded holds
+// sidecarRoutePushLegacyNames, which says nothing about any name.
 type sidecarRoutePush struct {
 	names string
 }
 
+// sidecarRoutePushLegacyNames stands for "not recorded" in
+// sidecar_route_pushes.names. It is no hostname, so it cannot be mistaken
+// for a list, and an empty list stays what it is: no name.
+const sidecarRoutePushLegacyNames = "*"
+
+// migrateSidecarRoutePushNames rewrites the empty names of rows written
+// while "not recorded" was stored as "". A push with no name is never
+// recorded (clearSidecarRoutes), so every empty value is such a row.
+func migrateSidecarRoutePushNames(ctx context.Context, db *sql.DB) error {
+	_, err := db.ExecContext(ctx, `UPDATE sidecar_route_pushes SET names = ? WHERE names = ''`, sidecarRoutePushLegacyNames)
+	return err
+}
+
 // mayServe reports whether the sidecar may still serve the name.
 func (p sidecarRoutePush) mayServe(name string) bool {
-	if p.names == "" {
+	if p.names == sidecarRoutePushLegacyNames {
 		return true
 	}
 	for _, listed := range strings.Split(p.names, "\n") {
