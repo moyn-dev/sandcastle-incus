@@ -10354,3 +10354,8 @@ not to store what was pushed. The live zone still decides where a name is.
 The stored list is used only when the zone cannot be read. A row from before
 the column has an empty list and holds the tenant as before, until the next
 pass with a readable zone records the names.
+
+**A zone the pass did not read is unknown.** `recordPlace` answered
+"elsewhere" for a zone with no entry in the pass's reads, which is the answer
+that lets a name leave the sidecar. Every zone of a claim or an explicit name
+is read today, so no path reached it. It now answers unknown.

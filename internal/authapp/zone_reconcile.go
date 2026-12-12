@@ -230,7 +230,7 @@ func (p recordPlace) reachesSidecar() bool {
 // recordPlace reports where the A records names of zone pointed, for a
 // tenant whose sidecar has the address sidecarIPv4.
 func (r *zoneReconciler) recordPlace(names []string, zone, sidecarIPv4 string) recordPlace {
-	if sidecarIPv4 == "" || r.zoneReads[zone].err != nil {
+	if read, ok := r.zoneReads[zone]; sidecarIPv4 == "" || !ok || read.err != nil {
 		return recordUnknown
 	}
 	atSidecar := 0

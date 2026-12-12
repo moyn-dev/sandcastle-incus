@@ -932,3 +932,24 @@ func TestSidecarRouting_UnreadZoneDoesNotHoldForAProjectThatNeverUsedTheSidecar(
 		t.Fatalf("push while the zone was unreadable: routes\n%s\ncertificates %s", routes, certificateNames(push))
 	}
 }
+
+// A zone the pass did not read says nothing about where a record points.
+func TestRecordPlaceOfAZoneThatWasNotRead(t *testing.T) {
+	r := &zoneReconciler{
+		observedA: map[string]string{"shop.hase.de": "10.249.7.3"},
+		zoneReads: map[string]zoneRead{"hase.de": {}, "down.de": {err: errors.New("cloudflare is down")}},
+	}
+	for _, c := range []struct {
+		name, zone string
+		want       recordPlace
+	}{
+		{"shop.hase.de", "hase.de", recordAtSidecar},
+		{"blog.hase.de", "hase.de", recordElsewhere},
+		{"shop.down.de", "down.de", recordUnknown},
+		{"shop.other.de", "other.de", recordUnknown},
+	} {
+		if got := r.recordPlace([]string{c.name}, c.zone, "10.249.7.3"); got != c.want {
+			t.Errorf("place of %s in zone %s = %d, want %d", c.name, c.zone, got, c.want)
+		}
+	}
+}
