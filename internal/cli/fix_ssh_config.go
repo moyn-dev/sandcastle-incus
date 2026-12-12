@@ -106,16 +106,8 @@ func syncLocalSSHConfig(path, tag, block string, checkOnly bool) (string, error)
 	if checkOnly {
 		return "NEEDS FIX", nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("create %s: %w", filepath.Dir(path), err)
-	}
-	tmp := path + ".sc-tmp"
-	if err := os.WriteFile(tmp, []byte(updated), 0o600); err != nil {
-		return "", fmt.Errorf("write %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("replace %s: %w", path, err)
+	if err := writeFileAtomic(path, []byte(updated)); err != nil {
+		return "", err
 	}
 	return "updated", nil
 }
