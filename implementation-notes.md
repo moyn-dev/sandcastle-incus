@@ -10692,3 +10692,12 @@ outside this round's files.
 ## 2026-12-12: the sidecar ingress E2E syncs the platform payload
 
 `scripts/e2e-sidecar-ingress.sh` reuses an install and swaps the binary in every appliance. That left the tenant's `/.sc` platform payload at the old build, so a recreated Machine ran the old `forwarder-setup` and check `4b2` (forwarder refuses non-sidecar sources) failed. A real upgrade writes the payload with `sc-adm update`. The script now runs `sc-adm tenant payload-sync <tenant>` after the binary swap (check `1b2`) instead of calling the whole update, which would also redeploy appliances the script manages itself.
+
+## 2026-12-12: the credentialed sidecar ingress E2E (phases 10 to 12)
+
+The brief asked for 35a to 35p with a real zone, Let's Encrypt staging and the tailnet, and for any automation to be gated on env vars so the credential-free run stays as it was. Phases 10 to 12 run only when named on the command line; the default list is still 1 to 9.
+
+- **Secrets never go on argv.** The Cloudflare token goes to `sc-adm public-dns-zone add --token-file`, and Cloudflare API reads in the script pipe the header through `curl -H @-`. The Tailscale key goes to `tailscale up --auth-key file:<path>`. `sc login --tailscale-auth-key` hands the string to the Auth App, which runs `tailscale up --auth-key='<value>'` inside the sidecar, so a `file:` value there makes tailscale read a file placed in the sidecar. Passing the key itself would put it into the sidecar's process list and the Auth App's request.
+- **The tenant joins the tailnet through `sc login`, not `sc tailscale up`.** `sc tailscale up` targets an instance named after the Incus project, not the sidecar (a defect recorded in Phase 35), so the login path is the one that works.
+- **The seeded zone row is deleted from the database.** The row of 35-9 holds a token that does not decrypt, which makes `sc-adm public-dns-zone list` and `remove` fail, so the product command cannot remove it. Phase 10 removes it the way phase 9 put it in.
+- **Ordering is read from timestamps.** Phase 11 compares the mtime of `served-version` with the `created_on` of the `*.D` record in the Cloudflare API, and the journal times of "certificate … installed" with "set N A record(s)". Resolver caches (TTL 60) make `dig` a poor clock.

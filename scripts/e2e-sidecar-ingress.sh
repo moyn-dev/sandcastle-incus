@@ -5,6 +5,7 @@
 #
 #   scripts/e2e-sidecar-ingress.sh            all phases
 #   scripts/e2e-sidecar-ingress.sh 3 4        only the phases named (1 and 2 must have passed once)
+#   E2E_ZONE=… E2E_CF_TOKEN_FILE=… scripts/e2e-sidecar-ingress.sh 10 11 12   the credentialed phases, only when named
 #
 # Each check prints `PASS|FAIL|SKIP|INFO <id> <assertion>` and the line it was judged on. A check whose id ends in
 # `h` (8h1 …) runs a hand-wired setup, not the product path: see docs/e2e-sc2.md, Phase 35, "Run record and script".
@@ -487,6 +488,147 @@ phase9() {
   want 9r "routing reads machine without a domain again" "$out" has "$out" "routing: machine (no project domain)"
 }
 
+# Phases 10 to 12 run only when they are named and only with credentials: E2E_ZONE (a Cloudflare zone, the Public
+# DNS Zone) and E2E_CF_TOKEN_FILE (a file in the client VM holding a token with Zone:Read and DNS:Edit on it).
+# E2E_TS_KEY_FILE (a file in the client VM holding a reusable tag:sandcastle Tailscale auth key) lets phase 10 join
+# the sidecar and the client to the tailnet; without it both must be on the tailnet already. No secret is passed as
+# an argument: the token goes to --token-file, the key to `file:` (read by tailscale in the sidecar and the client).
+LE_STAGING=https://acme-staging-v02.api.letsencrypt.org/directory
+CRED_STATE=/root/.sidecar-ingress-cred.env
+CP="${E2E_CRED_PROJECT:-p35e2e}"
+CPROJ="$PREFIX-$E2E_USER-$CP"
+cred_setup() {
+  [ -n "${E2E_ZONE:-}" ] && [ -n "${E2E_CF_TOKEN_FILE:-}" ] || return 1
+  cli "test -s $E2E_CF_TOKEN_FILE" >/dev/null || die "E2E_CF_TOKEN_FILE $E2E_CF_TOKEN_FILE is not a file in $E2E_CLI"
+  [ -n "${E2E_RUN:-}" ] || E2E_RUN="$(cli "[ -s $CRED_STATE ] || echo RUN=r\$(date -u +%m%d%H%M) >$CRED_STATE; . $CRED_STATE; echo \$RUN")"
+  D="e2e-$E2E_RUN.$E2E_ZONE"
+  MIP="${MIP:-$(machine_ip)}"
+  SIP="${SIP:-$(sidecar_ip)}"
+}
+# The run's records in the zone as "<name> <content> <created_on>" lines, read from the Cloudflare API.
+cf_records() {
+  cli "set -e; auth() { printf 'Authorization: Bearer %s\\n' \"\$(cat $E2E_CF_TOKEN_FILE)\"; }
+    zid=\$(auth | curl -s -H @- 'https://api.cloudflare.com/client/v4/zones?name=$E2E_ZONE' | jq -r '.result[0].id')
+    auth | curl -s -H @- \"https://api.cloudflare.com/client/v4/zones/\$zid/dns_records?per_page=500\" |
+      jq -r '.result[] | select(.name | contains(\"$E2E_RUN\")) | \"\\(.name) \\(.content) \\(.created_on)\"' | sort"
+}
+cmach() { local m=$1; printf '+ %s$ %s\n' "$m" "$2" >>"$LOG"; incus exec "$SRV" -- incus exec --project "$CPROJ" "$m" -- bash -c "set -o pipefail; $2" </dev/null 2>&1 | tee -a "$LOG"; return "${PIPESTATUS[0]}"; }
+aj_since() { srv "incus exec --project $PREFIX-infra $PREFIX-auth-app -- journalctl -u sandcastle-auth-app --no-pager -o short-iso --since '$1' | grep 'zone reconcile'"; }
+# until_ok <tries> <seconds> <fn> <cmd>: run until the command succeeds; the last output stays in $out.
+until_ok() { local n=$1 s=$2 i; shift 2; for ((i = 0; i < n; i++)); do run "$@"; [ "$rc" -eq 0 ] && return 0; sleep "$s"; done; return 1; }
+
+# The seeded row of phase 9 has a token that does not decrypt, which makes `sc-adm public-dns-zone list` and
+# `remove` fail; with a real zone registered it has to go.
+unseed_zone() {
+  srv "a='incus exec --project $PREFIX-infra $PREFIX-auth-app --'
+    db=/var/lib/sandcastle/auth/auth.db
+    pull() { rm -rf /tmp/e2e-db && mkdir /tmp/e2e-db && for f in auth.db auth.db-wal auth.db-shm; do incus file pull -q --project $PREFIX-infra $PREFIX-auth-app/var/lib/sandcastle/auth/\$f /tmp/e2e-db/ 2>/dev/null; done; [ -s /tmp/e2e-db/auth.db ]; }
+    q() { sqlite3 /tmp/e2e-db/auth.db \"\$1\"; }
+    pull && [ \"\$(q \"select count(*) from public_dns_zones where zone='$SEED_ZONE'\")\" = 0 ] && { echo unseeded-before; exit 0; }
+    \$a systemctl stop sandcastle-auth-app
+    pull || { \$a systemctl start sandcastle-auth-app; exit 1; }
+    q \"delete from public_dns_zones where zone='$SEED_ZONE' and encrypted_token='e2e-dummy-not-a-token'\"
+    q 'pragma wal_checkpoint(TRUNCATE)' >/dev/null
+    \$a sh -c \"cat >\$db && rm -f \$db-wal \$db-shm\" </tmp/e2e-db/auth.db
+    \$a systemctl start sandcastle-auth-app
+    n=0; until curl -s -o /dev/null -m 2 http://127.0.0.1:80/healthz; do n=\$((n+1)); [ \$n -lt 30 ] || exit 1; sleep 1; done
+    echo unseeded-now"
+}
+
+phase10() {
+  echo "== phase 10: credentials: Let's Encrypt staging, the Public DNS Zone, the client on the Tenant Tailnet"
+  cred_setup || { skip 10 "phase 10 needs E2E_ZONE and E2E_CF_TOKEN_FILE (a token file in $E2E_CLI)" "unset"; return; }
+  info 10r "run id and Project Domain" "$E2E_RUN $D"
+  run srv "incus exec --project $PREFIX-infra $PREFIX-auth-app -- grep -c \"ACME_DIRECTORY='$LE_STAGING'\" /etc/sandcastle/auth-app/env"
+  if [ "$(last "$out")" != 1 ]; then
+    SIM_TOKEN="${SIM_TOKEN:-$(srv ". $STATE_FILE; echo \$SIM_TOKEN")}"
+    run srv "SANDCASTLE_REMOTE=local sc-adm auth-app deploy --project $PREFIX-infra --instance $PREFIX-auth-app --bridge $PREFIX-net --auth-hostname $AUTH_HOST --simulate-github-token $SIM_TOKEN --admin-github-users $E2E_USER --ingress none --cidr-pool $CIDR_POOL --project-prefix $PREFIX --infra-project sc-infra --github-client-id '' --github-client-secret '' --acme-directory $LE_STAGING </dev/null >/dev/null"
+    run srv "incus exec --project $PREFIX-infra $PREFIX-auth-app -- grep -c \"ACME_DIRECTORY='$LE_STAGING'\" /etc/sandcastle/auth-app/env"
+  fi
+  want 10a "the Auth App orders from Let's Encrypt staging" "$out" eq "$(last "$out")" 1
+  run unseed_zone
+  want 10b "the seeded zone row of phase 9 is gone" "$out" has "$out" "unseeded-"
+  run cli "sc-adm public-dns-zone add $E2E_ZONE --token-file $E2E_CF_TOKEN_FILE 2>&1; sc-adm public-dns-zone list"
+  want 10c "$E2E_ZONE is registered through sc-adm public-dns-zone add --token-file" "$out" grep -qE "^${E2E_ZONE}[[:space:]]" <<<"$out"
+  if [ -n "${E2E_TS_KEY_FILE:-}" ]; then
+    SIM_TOKEN="${SIM_TOKEN:-$(srv ". $STATE_FILE; echo \$SIM_TOKEN")}"
+    incus exec "$CLI" -- cat "$E2E_TS_KEY_FILE" | incus exec "$SRV" -- incus exec --project "$INFRA" sidecar -- sh -c 'umask 077; cat >/root/.e2e-ts-key'
+    run cli "tailscale ip -4 >/dev/null 2>&1 || tailscale up --auth-key file:$E2E_TS_KEY_FILE --accept-routes --accept-dns=false --hostname $E2E_CLI-sidecar-e2e --timeout 60s; tailscale ip -4"
+    want 10d "the client is on the tailnet" "$out" grep -qE '^100\.' <<<"$out"
+    run cli "sc login http://$AUTH_HOST --force --simulate-token $SIM_TOKEN --as $E2E_USER --tailscale-auth-key file:/root/.e2e-ts-key --ssh-public-key /root/.ssh/id_ed25519.pub"
+    want 10e "sc login --tailscale-auth-key file:… joins the sidecar and verifies the route over the tailnet" "$(grep -E 'served by peer|probe' <<<"$out")" has "$out" "via this machine's tailnet address"
+    side "shred -u /root/.e2e-ts-key" >/dev/null
+  fi
+  srv "nft delete table ip e2e-client 2>/dev/null; true" >/dev/null
+  run cli "ip route del $CIDR_POOL via $SRV_IP 2>/dev/null; ip route get $SIP"
+  want 10f "the client reaches the sidecar over tailscale0, not the static route of phase 1" "$out" has "$out" "dev tailscale0"
+}
+
+phase11() {
+  echo "== phase 11: sidecar routing with a real zone, Let's Encrypt staging and the tailnet"
+  cred_setup || { skip 11 "phase 11 needs E2E_ZONE and E2E_CF_TOKEN_FILE" "unset"; return; }
+  local c="curl -sk -m 10 -D /tmp/e2e-h -o /tmp/e2e-b -w '%{http_code} %{remote_ip}'"
+  local tail="; echo \" \$(head -c 120 /tmp/e2e-b | tr '\\n' ' ') \$(grep -i '^x-sandcastle:' /tmp/e2e-h | tr -d '\\r')\""
+  run cli "sc project create $CP >/dev/null 2>&1; sc delete $CP:m1 --yes >/dev/null 2>&1; sc create $CP:m1 --port 8080 && sc project set-domain $CP $D"
+  want 11a "a project with m1 (--port 8080) claims $D" "$(tail -n 2 <<<"$out")" eq "$rc" 0
+  srv "incus exec --project $CPROJ m1 -- cloud-init status --wait >/dev/null 2>&1" >/dev/null
+  cmach m1 "mkdir -p /tmp/w && echo m1-8080 >/tmp/w/index.html && systemd-run --unit e2e-8080 python3 -m http.server 8080 --bind 127.0.0.1 --directory /tmp/w >/dev/null; mkdir -p /tmp/v && echo m1-9100-v6 >/tmp/v/index.html && systemd-run --unit e2e-9100 python3 -m http.server 9100 --bind ::1 --directory /tmp/v >/dev/null; su - \$(stat -c %U /etc/sandcastle/ports.d) -c 'sc-port open 9100'" >/dev/null
+  until_ok 30 10 cmach m1 "test -s /etc/sandcastle/tls/$D/cert.pem && echo has-cert"
+  want 11b "under machine routing m1 receives the Project Certificate of $D" "$out" has "$out" has-cert
+  local flipped; flipped="$(date -u '+%Y-%m-%d %H:%M:%S')"
+  run cli "sc project routing $CP sidecar"
+  want 11c "sc project routing $CP sidecar" "$out" has "$out" "routing changed from machine to sidecar"
+  local i records=""
+  for ((i = 0; i < 60; i++)); do records="$(cf_records)"; grep -q "^\\*\\.$D $SIP " <<<"$records" && ! grep -q "^m1\\.$D " <<<"$records" && break; sleep 10; done
+  want 11d "*.$D moves to the sidecar $SIP and the per-Machine record goes" "$records" grep -q "^\\*\\.$D $SIP " <<<"$records"
+  run side "date -u -d @\$(stat -c %Y /etc/sandcastle/route/served-version) +%Y-%m-%dT%H:%M:%S; cat /etc/sandcastle/route/served-version; grep -o '\"version\": *\"[^\"]*\"' /etc/sandcastle/route/table.json"
+  local served_at wildcard_at
+  served_at="$(head -n 1 <<<"$out")"; wildcard_at="$(awk -v n="*.$D" '$1 == n { print substr($3, 1, 19) }' <<<"$records")"
+  want 11e "the served version was written ($served_at) before *.$D was created ($wildcard_at)" "$out" test "$served_at" \< "$wildcard_at"
+  run side "openssl x509 -noout -issuer -ext subjectAltName -in /etc/sandcastle/route/certs/$D/cert.pem"
+  want 11f "the sidecar holds the Project Certificate of $D from Let's Encrypt staging" "$out" has "$out" "(STAGING)"
+  run cli "$c https://m1.$D/ $tail"
+  want 11g "https://m1.$D answers from 8080 through the sidecar, over the tailnet" "$out" has "$out" "200 $SIP m1-8080"
+  run cli "$c https://9100-m1.$D/ $tail"
+  want 11h "the port name https://9100-m1.$D reaches the ::1-only 9100 server" "$out" has "$out" "200 $SIP m1-9100-v6"
+  run cli "$c https://m1.$D:9100/ $tail"
+  want 11i "the URL port https://m1.$D:9100 reaches 9100" "$out" has "$out" "200 $SIP m1-9100-v6"
+  run cli "$c https://5432-m1.$D/ $tail"
+  want 11j "a closed port is 404 port-closed" "$out" has "$out" "port-closed"
+  run cli "$c https://ghost.$D/ $tail"
+  want 11k "an unknown name is the proxy's 404" "$out" has "$out" "404 $SIP sandcastle: no route for this name"
+  run cli "sc project routing $CP sidecar-only"
+  until_ok 30 8 cmach m1 "test ! -e /etc/sandcastle/tls/$D && echo retired"
+  want 11l "under sidecar-only m1 loses the certificate of $D" "$out" has "$out" retired
+  run cli "$c https://m1.$D/ $tail"
+  want 11m "https://m1.$D still answers through the sidecar" "$out" has "$out" "200 $SIP m1-8080"
+  run cli "sc project routing $CP machine"
+  want 11n "sidecar-only to machine is refused and names the step through sidecar" "$out (rc $rc)" has "$out" "sc project routing $CP sidecar"
+  flipped="$(date -u '+%Y-%m-%d %H:%M:%S')"
+  run cli "sc project routing $CP sidecar && sc project routing $CP machine"
+  for ((i = 0; i < 60; i++)); do records="$(cf_records)"; grep -q "^m1\\.$D " <<<"$records" && ! grep -q "^\\*\\.$D " <<<"$records" && break; sleep 10; done
+  want 11o "rolled back to machine: m1.$D returns to the Machine and *.$D goes" "$records" grep -q "^m1\\.$D " <<<"$records"
+  run aj_since "$flipped"
+  local installed set_at
+  installed="$(grep -m1 "installed on $CPROJ/m1" <<<"$out" | cut -c1-19)"; set_at="$(grep -m1 'A record(s)' <<<"$out" | cut -c1-19)"
+  want 11p "the certificate was installed on m1 ($installed) before the records returned ($set_at)" "$out" test -n "$installed" -a "$installed" \< "$set_at"
+}
+
+phase12() {
+  echo "== phase 12: cleanup of the credentialed phases"
+  cred_setup || { skip 12 "phase 12 needs E2E_ZONE and E2E_CF_TOKEN_FILE" "unset"; return; }
+  run cli "sc project routing $CP machine >/dev/null 2>&1; for m in \$(sc ls --json $CP | jq -r '.machines[].name'); do sc delete $CP:\$m --yes; done; sc project delete $CP --yes"
+  want 12a "the project and its Machines are deleted" "$(tail -n 2 <<<"$out")" eq "$rc" 0
+  local i records=""
+  for ((i = 0; i < 30; i++)); do records="$(cf_records)"; [ -z "$records" ] && break; sleep 10; done
+  want 12b "no record of run $E2E_RUN is left in $E2E_ZONE (Cloudflare API)" "${records:-none}" test -z "$records"
+  if [ "${E2E_ZONE_KEEP:-0}" != 1 ]; then
+    run cli "sc-adm public-dns-zone remove $E2E_ZONE && sc-adm public-dns-zone list"
+    want 12c "the zone registration is removed" "$out" hasnt "$out" "$E2E_ZONE "
+  fi
+  cli "rm -f $CRED_STATE" >/dev/null
+}
+
 summary() {
   local p f s
   p=$(grep -c '^PASS' "$RESULTS"); f=$(grep -c '^FAIL' "$RESULTS"); s=$(grep -c '^SKIP' "$RESULTS")
@@ -513,7 +655,10 @@ main() {
       7) phase7 ;;
       8) phase8 ;;
       9) phase9 ;;
-      *) die "no phase $n (1 to 9)" ;;
+      10) phase10 ;;
+      11) phase11 ;;
+      12) phase12 ;;
+      *) die "no phase $n (1 to 12)" ;;
     esac
   done
   summary
