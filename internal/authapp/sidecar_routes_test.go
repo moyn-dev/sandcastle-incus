@@ -1787,3 +1787,50 @@ func TestSidecarRouting_FlipsInsideTheWaitLeaveNoNameUnserved(t *testing.T) {
 		t.Fatalf("the sidecar was never cleared after the rollback: certificates %q", certificateNames(push))
 	}
 }
+
+// A Project whose claim was born sidecar-only (#376) never has a record at
+// a Machine, so no Machine of it ever gets a certificate: not while the
+// sidecar is still unverified and the Project's wildcard has no record yet,
+// and not once the sidecar serves the names.
+func TestSidecarRouting_AProjectBornSidecarOnlyPushesNoCertificateToMachines(t *testing.T) {
+	web := zoneMachine("web", "10.249.7.9", true)
+	h := newZoneHarness(t, web)
+	if _, err := h.db.ExecContext(h.ctx, `DELETE FROM project_domain_claims`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ClaimProjectDomain(h.ctx, h.db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "zp", UserKey: "acme", Routing: RoutingSidecarOnly}); err != nil {
+		t.Fatal(err)
+	}
+	h.ready("sc2-acme-zp", "web", "web.baum.hase.de")
+	h.fleet.sidecars = map[string]TenantSidecar{"acme": {Tenant: "acme", InfraProject: "sc2-acme", IPv4: "10.249.7.3"}}
+	h.fleet.sidecarPushErr = errors.New("the proxy is not installed yet")
+	for i := 0; i < 3; i++ {
+		_ = h.pass()
+	}
+	if h.state("baum.hase.de") != machineCertStateInstalled && h.row("baum.hase.de").Serial == "" {
+		t.Fatalf("the project certificate was not issued: %+v", h.row("baum.hase.de"))
+	}
+	if got := h.aRecords(); got != "" {
+		t.Fatalf("records before the sidecar was verified = %s", got)
+	}
+	if got := h.fleet.pushedHostnames(); len(got) != 0 {
+		t.Fatalf("certificates pushed to a machine of a sidecar-only project before the sidecar served: %v", got)
+	}
+
+	h.fleet.sidecarPushErr = nil
+	h.passes(1)
+	h.settle()
+	h.passes(2)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	if got := certificateNames(h.fleet.lastSidecarPush(t).Routes); got != "baum.hase.de" {
+		t.Fatalf("sidecar certificates = %s", got)
+	}
+	if got := h.fleet.pushedHostnames(); len(got) != 0 {
+		t.Fatalf("certificates pushed to a machine of a sidecar-only project: %v", got)
+	}
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("baum.hase.de")); ok {
+		t.Fatal("the project key is on the machine")
+	}
+}

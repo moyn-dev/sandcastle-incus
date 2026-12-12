@@ -166,6 +166,10 @@ type ClaimProjectDomainRequest struct {
 	// claim (ErrProjectHasExplicitDomain), so a backfill racing a set-domain
 	// cannot undo it.
 	Default bool
+	// Routing is the routing of a fresh claim (#376); a replaced domain
+	// keeps the Project's routing. Callers pass the install default, or
+	// machine when sidecar routing is unavailable (initialClaimRouting).
+	Routing ProjectRouting
 }
 
 // ErrProjectHasExplicitDomain refuses a Default Project Domain claim for a
@@ -200,6 +204,9 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		return ProjectDomainClaim{}, nil, err
 	}
 
+	if req.Routing == "" {
+		req.Routing = RoutingMachine
+	}
 	claim = ProjectDomainClaim{
 		Domain:    norm,
 		Tenant:    tenantName,
@@ -207,7 +214,7 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		Zone:      zone,
 		UserKey:   strings.TrimSpace(req.UserKey),
 		CreatedAt: timeNow().UTC().Format(time.RFC3339),
-		Routing:   RoutingMachine,
+		Routing:   req.Routing,
 		Default:   req.Default,
 	}
 	// The scan + insert run under SQLite's write lock (withReservationLock,

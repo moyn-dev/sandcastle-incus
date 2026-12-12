@@ -327,6 +327,20 @@ func (r *zoneReconciler) targetPlace(t zoneTarget, sidecarIPv4 string, handed bo
 	return r.placeOf(key, names, t.zone, sidecarIPv4, handed)
 }
 
+// unrecorded reports whether the target's zone was read and holds no A
+// record of the name or of a record that carries it (zoneTarget.unrecorded).
+func (r *zoneReconciler) unrecorded(t zoneTarget) bool {
+	if read, ok := r.zoneReads[t.zone]; !ok || read.err != nil {
+		return false
+	}
+	for _, name := range append(t.recordNames(), t.hostname) {
+		if _, found := r.observedA[name]; found {
+			return false
+		}
+	}
+	return true
+}
+
 // placeOf is recordPlace with the clock kept under key.
 func (r *zoneReconciler) placeOf(key string, names []string, zone, sidecarIPv4 string, handed bool) recordPlace {
 	if r.placeRead != nil {
@@ -588,6 +602,12 @@ type zoneTarget struct {
 	// record is where the records that carry the name pointed before this
 	// pass (targetPlace).
 	record recordPlace
+	// unrecorded: the zone was read and holds no A record for the name,
+	// its own or one that carries it. Nothing resolves the name to its
+	// Machine, so a sidecar-only Project keeps no certificate there: this is
+	// the Project whose claim was born sidecar-only (#376) before its
+	// sidecar first served the names.
+	unrecorded bool
 	// awaitsCertificate holds the record at the sidecar: the Project routes
 	// machine again, the record still pointed at the sidecar before this pass,
 	// and the Machine was not read holding the certificate for the name.
@@ -629,12 +649,20 @@ func (t zoneTarget) certificateName() string {
 // sidecar-only and no record that carries the name is known to point away
 // from the sidecar. While one points elsewhere the Machine serves the name,
 // and it gets certificates like any other. So does a Machine whose own
-// record waits for its forwarder. The certificate is removed only from
-// recordAtSidecar (retireMachineCertificate).
+// record waits for its forwarder. A name with no record at all is not
+// served by its Machine either, and gets no certificate there. The
+// certificate is removed only from recordAtSidecar
+// (retireMachineCertificate).
 func (t zoneTarget) retiresMachineCertificate() bool {
+	if t.routing != RoutingSidecarOnly {
+		return false
+	}
+	if t.unrecorded {
+		return true
+	}
 	switch t.record {
 	case recordAtSidecar, recordArrivingAtSidecar, recordUnknown:
-		return t.routing == RoutingSidecarOnly && !t.awaitsForwarder
+		return !t.awaitsForwarder
 	}
 	return false
 }
@@ -779,6 +807,7 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 			t := &mt.targets[i]
 			pushed, wasPushed := pushedTenants[m.Tenant]
 			t.record = r.targetPlace(*t, sidecars[m.Tenant].IPv4, wasPushed && pushed.mayServe(t.certificateName()))
+			t.unrecorded = r.unrecorded(*t)
 		}
 		fleet = append(fleet, mt)
 	}
