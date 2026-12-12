@@ -5499,6 +5499,74 @@ and `tests/renewal_log_siblings.rs` (renewals, a sibling GitHub fails on),
 
 ---
 
+## Phase 36 — Kitchen Boxes across the PR #364 upgrade ⚠️ run 2026-12-12 on `85e4ee03` against `origin/main` `2ee1e932`: 74 PASS, 1 FAIL (36-7 `7e-2`: the Box name answers 502 until the next pass after `sc port default`, 170 s here)
+
+The question: does the path production takes work on real Boxes? Boxes launched by the Kitchen of `main` must
+survive the upgrade of the install and of the Kitchen, as `CHANGES.md` ("Kitchen Boxes", "Boxes created before
+this PR") and `images/box/README.md` ("Boxes created before sidecar routing") say.
+
+**Script.** `scripts/e2e-kitchen-boxes.sh build` builds `sc` and the Kitchen of both checkouts (the Kitchen
+static, in `rust:alpine`) and `kitchen-mock`; `scripts/e2e-kitchen-boxes.sh` then runs phases 1 to 8 on
+`big:sc-e2e-srv` and `big:sc-e2e-cli`. No credentials: the install has `--ingress none` and simulated GitHub,
+`kitchen-mock` is the Kitchen's GitHub, so a Launch runs to its end, a seeded Public DNS Zone row lets the
+Launch Project claim `boxes.e2eside.sidecar-e2e.test`, and a self-signed `*.` certificate in the sidecar
+replaces Let's Encrypt. Requests go to the sidecar with `curl --resolve`. Phase 1 removes the install and
+installs `origin/main`; a run that stopped after phase 4 starts again at phase 1. Logs and the results are in
+`logs/kitchen-boxes-e2e/<UTC time>/`.
+
+| Row | What | PASS when |
+|---|---|---|
+| 36-1 | `main` installed from nothing, both VMs on the `main` binary, logins, the seeded zone row | `1a` to `1e` |
+| 36-2 | `kitchen-mock`, `sc-adm kitchen deploy --launch-domain` of `main`, the Kitchen's GitHub App, the Box image of `main` | `2a` to `2e` |
+| 36-3 | two old Boxes launched by `main` (issue 1, pull request 2) | the Launch ends done; no `default-port` key; the router on `127.0.0.1:3000` and T3 on 3773; T3 on `http://<ip>:3773`; the router sends `<box>.<domain>` to T3 and `8123.<box>.<domain>` to 8123. Recorded: the links of `main`'s Kitchen |
+| 36-4 | state (a): binaries swapped into every appliance, `payload-sync` | the Launch Project still on `machine`; T3 and the router unchanged; `sc ls --json <project>` reports `defaultPort` 3000 |
+| 36-5 | state (b): `kitchen deploy` of this branch | the deploy says it routes through the sidecar; the project is on `sidecar`; the forwarder runs with 3000 open; `<box>.<domain>` reaches T3; `8123.<box>.<domain>` fails at the sidecar; `8123-<box>.<domain>` is 404 `port-closed`; the Kitchen links `http://<ip>:3773` |
+| 36-6 | state (c): pull request 2 launched again, no key | the step `ports` says the router stays; the router runs; `<box>.<domain>`, `8123-<box>` and `3773-<box>` answer; the Kitchen links the private address |
+| 36-7 | issue 1 updated: `sc port default`, then a Launch | key and file say 3773; the router is gone; T3 at `<box>.<domain>` (`7e-2` right after the Launch, `7e-2b` after the next pass); `8123-<box>` and `<box>:8123` reach a test server; 9123 is closed; `defaultPort` 3773 in both `sc ls` forms; the Kitchen links `https://<box>.<domain>` |
+| 36-8 | a new Box (the repository target) launched by this branch | the key 3773 at creation and the checks of 36-7 |
+
+### Run record
+
+Run `20261212-144444`, 14:44 to 15:03 UTC, from a fresh `main` install: **74 PASS, 1 FAIL**. Two earlier partial
+runs found the harness faults fixed in the script (the client's stale tailnet route, `sc login` taking over root's
+Incus remote on the server VM, the restricted certificate that did not name the new Launch Project, a missing
+`need_sc` guard) and one flake of `main`: the Kitchen's Machine came up without Caddy because the download from
+cloudsmith failed on first boot while cloud-init reported success (`caddy-setup` left an empty keyring). The
+script records that as `2b3` and runs `sandcastle-caddy-setup` again.
+
+- **36-3, the old Boxes.** `main`'s Kitchen linked `https://<box>.boxes.e2eside.sidecar-e2e.test/pair#token=…` for
+  T3, the router listened on `127.0.0.1:3000`, T3 on `0.0.0.0:3773`, and the router sent `<box>.<domain>` to T3
+  and `8123.<box>.<domain>` to a test server on 8123. `sc ls --json` of `main` has no `defaultPort`.
+- **36-4, state (a).** After the swap and `payload-sync` the project read `routing: machine (project domain …)`,
+  T3 and the router answered as before, and `sc ls --json <project>` reported `defaultPort` 3000. The
+  `<project>:<machine>` form reported none: the field is `omitempty` there (`CHANGES.md` now says so).
+- **36-5, state (b).** The deploy printed `routing boxes through the tenant sidecar (ADR-0037); set it back with
+  …`. The pass installed the forwarder on both old Boxes with `ports.d` holding 3000 alone.
+  `<box>.<domain>` answered 200 with T3's title through the sidecar and the router. `8123.<box>.<domain>` failed
+  in the TLS handshake (curl exit 35; the sidecar logs `no certificate for server name`): it no longer reaches the
+  Box, but it is a TLS error, not a name that does not resolve. `8123-<box>.<domain>` was `404 Port 8123 is closed
+  on this Machine.` with `X-Sandcastle: port-closed`. The Kitchen linked `http://<ip>:3773/pair`.
+- **36-6, state (c).** The Launch printed `the Box's names go to its default port unknown, not T3's 3773: the
+  router stays`, the router kept running, and `<box>.<domain>`, `8123-<box>` and `3773-<box>` answered 200.
+- **36-7, the update in place.** `sc port default boxes:alice-widgets-1 3773` printed `default port 3773` and
+  `open ports 3000 3773`. The Launch right after it removed the router, and `<box>.<domain>` answered **502**
+  (`7e-2`): the sidecar still sent the name to 3000. The Route Table took the new port 170 s later, on the Auth
+  App's periodic pass (`7e-2b`). A default-port change is an `instance-updated` event, which does not start a pass
+  (`internal/cli/admin_dns_events.go`); the ticker runs every 5 minutes. Measured separately on the new Box:
+  a change from 3773 to 8123 reached the Route Table after about 4 minutes. Everything else passed: port names,
+  the URL port `:8123`, the closed 9123, `defaultPort` 3773 in both forms, and the Kitchen link
+  `https://alice-widgets-1.boxes.e2eside.sidecar-e2e.test/pair`.
+- **36-8, a new Box.** Created with the key 3773; every check of 36-7 passed at once.
+
+**Left after the run.** Install `sc2` on `big:sc-e2e-srv` at this branch, tenant `e2eside`, the Kitchen in `services`
+with `kitchen-mock` (`default/github`) and the `default/browser` Machine, the Launch Project `boxes` on `sidecar`
+with its Box image and the Box `alice-widgets-1` (updated in place; `alice-widgets-pr2` and `alice-widgets`
+were deleted after the run), the seeded zone row and the self-signed certificate under `/root/e2e-boxes` on the server VM. On the
+client VM, the static route, `ip rule to 10.91.0.0/16 lookup main priority 5200` and git. The machine `fw1`
+of Phase 35 is gone: phase 1 removed the install.
+
+---
+
 ## The Kitchen's runner: `scripts/kitchen-e2e.sh`
 
 The Kitchen's phases (17 and later) are scripted. The runner needs no Tailscale key, no Cloudflare token and no

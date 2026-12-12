@@ -10916,3 +10916,19 @@ The user asked on 2026-12-12 for `ssh-config` to be opt-out. #367 shipped it opt
 With an entry stored, `sc connect` printed `ssh: ssh <alias>` and then `Connecting to <path>: ssh <user>@<ip>`. The user asked for one line. `storeConnectedSSHConfigEntry` now returns the stored alias, or "" when nothing was stored, and prints nothing on success. `runSSHSession` prints `Connecting to <path>: ssh <alias>` when an alias came back and the old `ssh <user>@<ip>` form otherwise (ssh-config off, no pinned host key, store failure). A store failure still prints its own warning line.
 
 The printed line is what the user can rerun, not the argv sc runs: sc still runs ssh with the pinned arguments (`-i`, `HostKeyAlias`, the user@ip target), and `VERBOSE=1` still prints that exact argv. The alternative, running `ssh <alias>` through the Include, was rejected because it would make the session depend on the user's `~/.ssh/config` and on ssh-config being on.
+
+## 2026-12-12: the Kitchen Box upgrade harness (`scripts/e2e-kitchen-boxes.sh`, Phase 36)
+
+The question was whether Boxes launched before PR #364 survive the upgrade that production will run. Choices the protocol did not fix:
+
+**Phase 1 installs `origin/main` from nothing.** The test install on `big:sc-e2e-srv` ran the branch already, and an Auth App database migrated by the branch is not what production holds. Running the `main` binary on it was the alternative; it tests a downgrade, not the upgrade.
+
+**The upgrade swaps binaries instead of `sc-adm update`.** `sc-adm update` installs a GitHub release, and the branch has none. Phase 4 moves the binary into each appliance the way `scripts/e2e-sidecar-ingress.sh` does, then runs `sc-adm tenant payload-sync`, which is the documented second step.
+
+**kitchen-mock stands in for GitHub.** With simulated GitHub a Launch stops in phase 4, before the steps `t3`, `router` and `ports` the test is about. The mock lets the Launch run to its end, as `scripts/kitchen-e2e.sh` does.
+
+**The Kitchen is built static (musl) in `rust:alpine`.** A binary linked against the workstation's glibc may not start on the Kitchen's Debian 13 Machine; the release builds the musl target for the same reason.
+
+**Workarounds for the test VMs, not the product:** the client VM is on a tailnet whose stale subnet route for `10.91.0.0/24` (table 52) won over the static route, so phase 1 adds `ip rule to 10.91.0.0/16 lookup main priority 5200`; `sc login` on the server VM makes the tenant's restricted remote root's Incus default, so phase 1 switches back to `local` and sets `admin_remote: local`; a restricted certificate names only the projects that existed at its login, so phase 2 logs the client in again after the deploy created the Launch Project.
+
+**A late default-port change is recorded, not hidden.** After `sc port default` and a quick re-Launch the Box's name answered 502 (check `7e-2`). The script keeps that FAIL and adds `7e-2b`, which waits for the next pass and records how long it took.
