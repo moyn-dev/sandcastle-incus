@@ -129,7 +129,11 @@ var newZoneDNSProvider = func(token string) zoneDNSProvider {
 
 // Zone reconciler tunables (spec §4.2, §4.3).
 const (
-	zoneRecordTTL          = 60 * time.Second
+	zoneRecordTTL = 60 * time.Second
+	// zoneRecordSettle is how long a resolver may still give the answer a
+	// record had before it moved: the TTL the record was written with, and
+	// ten seconds for the change to reach the zone's name servers.
+	zoneRecordSettle       = zoneRecordTTL + 10*time.Second
 	zoneMaxConcurrentOrder = 4
 	zoneARIDefaultRetry    = 6 * time.Hour
 	acmeChallengeLabel     = "_acme-challenge"
@@ -152,6 +156,9 @@ type zoneReconciler struct {
 	providers func(token string) zoneDNSProvider
 	logf      func(level, format string, args ...any)
 	now       func() time.Time
+	// wake asks for a pass after d, for a move that waits for
+	// zoneRecordSettle. Tests replace it.
+	wake func(d time.Duration)
 
 	// kick, when set, asks the loop for another pass soon (an order
 	// finished, a hostname was added or removed: the push should not wait
@@ -193,6 +200,17 @@ type zoneReconciler struct {
 	// wrote anything.
 	zoneReads    map[string]zoneRead
 	fileCacheTTL time.Duration
+	// places remembers, across passes, since when each set of records was
+	// read all at the sidecar or all elsewhere (recordPlace). It lives in
+	// memory: a restarted Auth App counts from its first pass, which makes a
+	// move wait longer, never shorter. passNow is the time of the running
+	// pass, settleDue the earliest time a waiting move of this pass ends,
+	// and wakeAt the time the last wake was asked for.
+	places    map[string]placeSeen
+	placeRead map[string]struct{}
+	passNow   time.Time
+	settleDue time.Time
+	wakeAt    time.Time
 
 	// forwarders remembers, across passes, what was learned about each
 	// Machine's forwarder (ADR-0037 decision 4). A lifecycle event of the
@@ -236,7 +254,9 @@ type zoneRead struct {
 // recordPlace is where the A records that carry a name pointed before this
 // pass wrote anything. Every move of a name follows it: a name leaves the
 // sidecar's Route Table only from recordElsewhere, and a Machine's
-// certificate only from recordAtSidecar.
+// certificate only from recordAtSidecar. Both are reported only after the
+// records were read in their place for zoneRecordSettle: until then a
+// resolver may still give the answer from before the move.
 type recordPlace int
 
 const (
@@ -251,17 +271,42 @@ const (
 	recordPartlyAtSidecar
 	// recordElsewhere: every record of the name is at a Machine, or absent.
 	recordElsewhere
+	// recordArrivingAtSidecar: every record of the name is at the sidecar,
+	// for less than zoneRecordSettle. The Machine may still be asked.
+	recordArrivingAtSidecar
+	// recordLeavingSidecar: every record of the name is elsewhere, for less
+	// than zoneRecordSettle, and the sidecar was handed the name. The
+	// sidecar may still be asked.
+	recordLeavingSidecar
 )
 
 // reachesSidecar reports whether at least one record of the name was read
 // at the sidecar.
 func (p recordPlace) reachesSidecar() bool {
-	return p == recordAtSidecar || p == recordPartlyAtSidecar
+	return p == recordAtSidecar || p == recordPartlyAtSidecar || p == recordArrivingAtSidecar
+}
+
+// sidecarAsked reports whether a client may still reach the sidecar for the
+// name: a record points there, or one did less than zoneRecordSettle ago.
+func (p recordPlace) sidecarAsked() bool {
+	return p.reachesSidecar() || p == recordLeavingSidecar
+}
+
+// placeSeen is since when a set of records was read all in one place.
+type placeSeen struct {
+	atSidecar bool
+	since     time.Time
 }
 
 // recordPlace reports where the A records names of zone pointed, for a
-// tenant whose sidecar has the address sidecarIPv4.
-func (r *zoneReconciler) recordPlace(names []string, zone, sidecarIPv4 string) recordPlace {
+// tenant whose sidecar has the address sidecarIPv4. handed says whether the
+// sidecar was handed the name: a name it never held has nothing to leave
+// there, and is recordElsewhere from the first read.
+func (r *zoneReconciler) recordPlace(names []string, zone, sidecarIPv4 string, handed bool) recordPlace {
+	key := strings.Join(names, " ")
+	if r.placeRead != nil {
+		r.placeRead[key] = struct{}{}
+	}
 	if read, ok := r.zoneReads[zone]; sidecarIPv4 == "" || !ok || read.err != nil {
 		return recordUnknown
 	}
@@ -271,13 +316,55 @@ func (r *zoneReconciler) recordPlace(names []string, zone, sidecarIPv4 string) r
 			atSidecar++
 		}
 	}
-	switch atSidecar {
-	case 0:
-		return recordElsewhere
-	case len(names):
+	if atSidecar != 0 && atSidecar != len(names) {
+		delete(r.places, key)
+		return recordPartlyAtSidecar
+	}
+	seen, known := r.places[key]
+	if !known || seen.atSidecar != (atSidecar != 0) {
+		seen = placeSeen{atSidecar: atSidecar != 0, since: r.passNow}
+		if r.places == nil {
+			r.places = map[string]placeSeen{}
+		}
+		r.places[key] = seen
+	}
+	settled := seen.since.Add(zoneRecordSettle)
+	switch {
+	case !r.passNow.Before(settled):
+	case seen.atSidecar:
+		r.settlesAt(settled)
+		return recordArrivingAtSidecar
+	case handed:
+		r.settlesAt(settled)
+		return recordLeavingSidecar
+	}
+	if seen.atSidecar {
 		return recordAtSidecar
 	}
-	return recordPartlyAtSidecar
+	return recordElsewhere
+}
+
+// settlesAt notes that a move of this pass waits until at.
+func (r *zoneReconciler) settlesAt(at time.Time) {
+	if r.settleDue.IsZero() || at.Before(r.settleDue) {
+		r.settleDue = at
+	}
+}
+
+// wakeForSettling asks for the pass that ends this pass's earliest waiting
+// move, once per such time, and forgets the places no pass asks about any
+// more.
+func (r *zoneReconciler) wakeForSettling() {
+	for key := range r.places {
+		if _, read := r.placeRead[key]; !read {
+			delete(r.places, key)
+		}
+	}
+	if r.settleDue.IsZero() || r.settleDue.Equal(r.wakeAt) {
+		return
+	}
+	r.wakeAt = r.settleDue
+	r.wake(r.settleDue.Sub(r.passNow))
 }
 
 // claimedRecordNames are the A records of a claimed name outside any
@@ -384,7 +471,7 @@ func newZoneReconciler(db *sql.DB, machines ZoneMachineServer, issuer certIssuer
 		logf = func(string, string, ...any) {}
 	}
 	sidecars, _ := machines.(SidecarRouteServer)
-	return &zoneReconciler{
+	r := &zoneReconciler{
 		db:              db,
 		machines:        machines,
 		sidecars:        sidecars,
@@ -393,6 +480,7 @@ func newZoneReconciler(db *sql.DB, machines ZoneMachineServer, issuer certIssuer
 		providers:       func(token string) zoneDNSProvider { return newZoneDNSProvider(token) },
 		logf:            logf,
 		now:             time.Now,
+		places:          map[string]placeSeen{},
 		inflight:        map[string]struct{}{},
 		markerLogged:    map[string]struct{}{},
 		skippedLogged:   map[string]struct{}{},
@@ -402,6 +490,8 @@ func newZoneReconciler(db *sql.DB, machines ZoneMachineServer, issuer certIssuer
 		forwarders:      map[string]forwarderSeen{},
 		forwarderForget: map[string]struct{}{},
 	}
+	r.wake = func(d time.Duration) { time.AfterFunc(d, r.RequestPass) }
+	return r
 }
 
 // setKick installs the loop's trigger.
@@ -500,14 +590,28 @@ func (t zoneTarget) recordNames() []string {
 	return []string{t.hostname}
 }
 
+// certificateName is the certificate row that serves the name: the Project
+// Certificate for a name inside the Project Domain, else the name's own.
+func (t zoneTarget) certificateName() string {
+	if t.projectDomain != "" {
+		return t.projectDomain
+	}
+	return t.hostname
+}
+
 // retiresMachineCertificate reports whether the Machine's copy of the
 // target's certificate is on its way out (ADR-0037 step 5): the Project is
 // sidecar-only and no record that carries the name is known to point away
 // from the sidecar. While one points elsewhere the Machine serves the name,
 // and it gets certificates like any other. So does a Machine whose own
-// record waits for its forwarder.
+// record waits for its forwarder. The certificate is removed only from
+// recordAtSidecar (retireMachineCertificate).
 func (t zoneTarget) retiresMachineCertificate() bool {
-	return t.routing == RoutingSidecarOnly && !t.awaitsForwarder && (t.record == recordAtSidecar || t.record == recordUnknown)
+	switch t.record {
+	case recordAtSidecar, recordArrivingAtSidecar, recordUnknown:
+		return t.routing == RoutingSidecarOnly && !t.awaitsForwarder
+	}
+	return false
 }
 
 // impliesWildcard reports whether the name also owns `*.<name>`: a claimed
@@ -600,6 +704,8 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	r.zoneReads = map[string]zoneRead{}
 	r.forwarderByMachine = map[string]forwarderRead{}
 	r.forgetChangedForwarders(machines)
+	r.passNow, r.settleDue, r.placeRead = now, time.Time{}, map[string]struct{}{}
+	defer r.wakeForSettling()
 
 	// Public A records: one Cloudflare read per zone per pass (§4.2), taken
 	// first, because where a record points decides what may leave the sidecar
@@ -647,7 +753,8 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		}
 		for i := range mt.targets {
 			t := &mt.targets[i]
-			t.record = r.recordPlace(t.recordNames(), t.zone, sidecars[m.Tenant].IPv4)
+			pushed, wasPushed := pushedTenants[m.Tenant]
+			t.record = r.recordPlace(t.recordNames(), t.zone, sidecars[m.Tenant].IPv4, wasPushed && pushed.mayServe(t.certificateName()))
 		}
 		fleet = append(fleet, mt)
 	}
@@ -1418,10 +1525,7 @@ func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTar
 	if t.routing.viaSidecar() || !m.Running {
 		return nil
 	}
-	certificateName := t.hostname
-	if t.projectDomain != "" {
-		certificateName = t.projectDomain
-	}
+	certificateName := t.certificateName()
 	row, err := getMachineCertificate(ctx, r.db, certificateName)
 	issued := err == nil && row.usable(r.directory, now)
 	var readErr error
