@@ -10188,3 +10188,90 @@ every name under a claimed Project Domain is managed. That rule deletes the
 per-Machine records on a flip and `*.<domain>` on a rollback.
 `TestSidecarRouting_FlipAndRollbackDeleteOnlyTheirOwnRecords` pins it and fails
 when the rule is dropped.
+
+## 2026-12-12: make-before-break in sidecar routing (ADR-0037 steps 3 to 5, impl/routing-fix3)
+
+A second review found that the previous round broke the rollback. Every fix
+follows one rule. A name leaves a place (the sidecar's Route Table, a
+Machine's certificate directory) only after a pass has read its A record
+pointing somewhere else, and a name is in its new place before a record
+points there.
+
+**The pass reads every zone before it pushes to a sidecar.** The zone read
+moved from the record stage to the start of the pass (`observeZone`). The
+record stage works from that read, so there is still one `GetRecords` per zone
+per pass. Each target carries a `recordPlace` for the record that carries its
+name (`zoneTarget.recordName`): `*.<domain>` for a name inside the Project
+Domain, the name itself otherwise. The three values are at the sidecar,
+elsewhere, and unknown. Unknown means the zone read failed or the tenant's
+sidecar address is not known. Considered: remembering the last pushed table in
+the database and diffing against it. Rejected, because the live zone already
+says where traffic goes and a stored copy can disagree with it.
+
+**A rolled-back Project stays on the sidecar for one more pass.** A name
+enters the Route Table when its Project routes through the sidecar or its
+record was at the sidecar in this pass's read. Its certificate stays under the
+same rule (`sidecarCertificateNames`). The pass that moves the records back to
+the Machines therefore still pushes the routes and certificates behind them.
+The next pass reads the records on the Machines and drops them. The
+withdrawing push for a tenant's last Project waits the same way. This
+supersedes the 2026-12-11 statement that a tenant with no sidecar-routed
+Project gets the withdrawing push at once. Not done: waiting out the record's
+TTL (60 seconds). A pass that runs sooner than that after the flip can drop
+the routes while a resolver still holds the sidecar's address. The time of the
+flip is not stored anywhere, and the rule asked for was the observed record.
+
+**An unread zone holds a tenant only when the answer is unknown.** The push
+drops every name it does not list. When a zone read fails, a tenant with a
+Project off the sidecar in that zone is not pushed, and the pass reports
+`sidecar routes not pushed`. A tenant whose Projects all route through the
+sidecar is pushed as before, so new Machines get routes while Cloudflare is
+down. Considered: holding every tenant. Rejected, because it stops new routes
+for tenants that have nothing to withdraw. Considered: treating unknown as
+still at the sidecar. Rejected, because it would push the keys of every
+machine-routed Project of the tenant to the sidecar during an outage.
+
+**A sidecar-only Project's Machines get certificates while they serve the
+names.** `zoneTarget.retiresMachineCertificate` is true for a sidecar-only
+target whose record is at the sidecar or unknown. Only then does the pass skip
+delivery to the Machine. A record read elsewhere keeps machine-style delivery,
+so a renewed certificate reaches the Machine that still serves the name. This
+supersedes the 2026-12-11 rule that nothing is pushed under sidecar-only. The
+case that rule protected still holds: with the record at the sidecar and the
+push unverified, or the zone unread, nothing is pushed and nothing is removed.
+Known cost: a sidecar-only Project whose record is deleted out of band gets
+its certificates on the Machines again for the pass that restores the record,
+and loses them one pass later.
+
+**sidecar-only to machine is refused.** `checkProjectRoutingStep` refuses the
+move in both directions with a `*ProjectRoutingStepError` (HTTP 409) that
+names `sc project routing <p> sidecar`. This supersedes the 2026-12-11
+decision to keep that move as the one-command rollback. Leaving a broken
+sidecar from sidecar-only now takes two commands. Not done: the API does not
+check that the Machines hold their certificates again before it accepts
+sidecar to machine. Two moves inside one pass still flip the records in the
+zone stage and push the certificates in the Machine stage of the same pass.
+
+**The version stamp decides the binary push.** The route push reads the
+sidecar's `user.sandcastle.binary-version` and replaces the binary when the
+stamp differs from the Auth App's version, or when the binary lacks
+`sidecar route`. The stamp is written only after an apply step restarted every
+unit, so a failed apply leaves a differing stamp and the next pass pushes the
+binary, restarts the leaf signer and the proxy, and stamps. This supersedes
+"the next push finds the binary current and does not stamp". Consequences: the
+push costs one instance read per tenant per pass, and a sidecar-routed
+tenant's sidecar follows the Auth App's version without `sc-adm update`,
+which restarts its proxy once per Auth App upgrade. A sidecar never runs ahead
+of the Auth App (`SidecarSelfUpdater`), so this does not downgrade. A build
+without a version (`go build` without ldflags) stamps nothing and keeps the
+old check. `stampedBinaryVersion` lives in `sidecar_routes.go` because this
+round was scoped to that file.
+
+**A certificate without a usable row is retained.** `SidecarRoutes.Retain`
+names the certificates the proxy needs and the Auth App cannot hand over: the
+row is expired, was reset for another ACME directory, or does not exist. The
+push does not list their directories as stale and writes nothing into them.
+The proxy keeps serving the old certificate, expired or from the other
+directory, until the replacement is issued. Considered: an empty
+`SidecarCertificate` as the marker. Rejected, because the push would have to
+tell an empty PEM from a real one.
