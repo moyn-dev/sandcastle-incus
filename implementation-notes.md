@@ -10434,3 +10434,12 @@ Considered: computing the holds in the handler from the database and Incus.
 Rejected, because the handler would repeat the pass's reads and could
 disagree with what the pass did. Cost: the list is empty after an Auth App
 restart until the first pass, and it is as old as the last pass.
+
+**"Not recorded" is a sentinel in `sidecar_route_pushes.names`.** A row from
+before the column held `''`, the same value as an empty list. The column now
+defaults to `*`, which is no hostname, and startup rewrites `''` to it. A
+push with no name is never recorded, so every `''` was such a row. An empty
+list now serves no name. Not done: keying the stamp-only memory
+(`unstampedBinaries`) by a hash of the binary as well. The Auth App's side
+would hash its own executable on every retry, which says nothing about the
+file on the sidecar, and hashing that file costs one more exec per push.

@@ -1175,3 +1175,34 @@ func TestSidecarRouting_AMachineWithoutAMarkerIsReportedAsHeldAtTheSidecar(t *te
 		t.Fatalf("a settled project reports held names: %v", out)
 	}
 }
+
+// A row written before the names were recorded says nothing about any name
+// and is stored as a sentinel. An empty list is a list: it serves no name.
+func TestSidecarRoutePushLegacyRowIsASentinel(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	if _, err := db.ExecContext(ctx, `INSERT INTO sidecar_route_pushes (tenant, names, created_at) VALUES ('old', '', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sidecar_route_pushes (tenant, created_at) VALUES ('older', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateSidecarRoutePushNames(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	pushes, err := listSidecarRoutePushes(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tenantName := range []string{"old", "older"} {
+		if got := pushes[tenantName]; got.names != sidecarRoutePushLegacyNames || !got.mayServe("baum.hase.de") {
+			t.Fatalf("legacy row of %s = %q, want the sentinel, which may serve every name", tenantName, got.names)
+		}
+	}
+	if (sidecarRoutePush{}).mayServe("baum.hase.de") {
+		t.Fatal("an empty list may serve a name")
+	}
+	if listed := (sidecarRoutePush{names: "baum.hase.de\nshop.hase.de"}); !listed.mayServe("shop.hase.de") || listed.mayServe("wald.hase.de") {
+		t.Fatal("a list serves exactly its names")
+	}
+}

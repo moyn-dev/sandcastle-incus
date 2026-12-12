@@ -936,11 +936,11 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 		return err
 	}
 	// The certificate names of the last table handed to a sidecar, one per
-	// line. Empty on a row written before the names were recorded.
-	if err := ensureColumn(ctx, db, "sidecar_route_pushes", "names", "TEXT NOT NULL DEFAULT ''"); err != nil {
+	// line.
+	if err := ensureColumn(ctx, db, "sidecar_route_pushes", "names", "TEXT NOT NULL DEFAULT '"+sidecarRoutePushLegacyNames+"'"); err != nil {
 		return err
 	}
-	return nil
+	return migrateSidecarRoutePushNames(ctx, db)
 }
 
 func migrateCloudIdentityConfigsTenantScope(ctx context.Context, db *sql.DB) error {
