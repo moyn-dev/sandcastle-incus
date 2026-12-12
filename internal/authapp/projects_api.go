@@ -102,6 +102,10 @@ func projectDomainErrorStatus(err error) int {
 	case errors.Is(err, projectbroker.ErrProjectNotFound):
 		return http.StatusNotFound
 	}
+	var routingErr *NewClaimRoutingError
+	if errors.As(err, &routingErr) {
+		return http.StatusBadGateway
+	}
 	return http.StatusInternalServerError
 }
 
@@ -131,13 +135,7 @@ func (h handler) projectCreateWithDomain(w http.ResponseWriter, r *http.Request,
 		writeAPIError(w, http.StatusBadRequest, err)
 		return
 	}
-	var routing ProjectRouting
-	var routingNote string
-	if !request.DryRun {
-		routing, routingNote = h.claimRouting().pick(r.Context(), tenantName, project)
-	}
-	claim, _, err := ClaimProjectDomain(r.Context(), h.db, ClaimProjectDomainRequest{
-		Routing:         routing,
+	claim, _, routingNote, err := h.newClaims.claim(r.Context(), h.db, ClaimProjectDomainRequest{
 		Domain:          domainValue,
 		Tenant:          tenantName,
 		Project:         project,
@@ -318,13 +316,7 @@ func (h handler) projectDomainSet(w http.ResponseWriter, r *http.Request, user U
 		writeAPIError(w, http.StatusBadRequest, err)
 		return
 	}
-	var routing ProjectRouting
-	var routingNote string
-	if !request.DryRun {
-		routing, routingNote = h.claimRouting().pick(r.Context(), tenantName, project)
-	}
-	claim, previous, err := ClaimProjectDomain(r.Context(), h.db, ClaimProjectDomainRequest{
-		Routing:         routing,
+	claim, previous, routingNote, err := h.newClaims.claim(r.Context(), h.db, ClaimProjectDomainRequest{
 		Domain:          request.Domain,
 		Tenant:          tenantName,
 		Project:         project,

@@ -313,10 +313,6 @@ func (h handler) checkProjectRouting(ctx context.Context, tenantName, project st
 	return gate.admit(ctx, tenantName, project, routing, leavingMachine)
 }
 
-func (h handler) claimRouting() newClaimRouting {
-	return newClaimRouting{fallback: h.defaultProjectRouting, gate: h.sidecarGate()}
-}
-
 func (h handler) sidecarGate() sidecarRoutingGate {
 	return sidecarRoutingGate{db: h.db, check: h.routingCheck, members: h.tenantMembers, prefix: h.admin.IncusProjectPrefix}
 }
@@ -376,53 +372,130 @@ func (g sidecarRoutingGate) admit(ctx context.Context, tenantName, project strin
 	return filters.Rendered, unfiltered
 }
 
-// newClaimRouting picks the routing of a fresh Project Domain claim (#376):
-// the install's default, unless that goes through the sidecar and the gate
-// refuses it.
-type newClaimRouting struct {
-	// fallback is the install's --default-project-routing; "" reads as
-	// DefaultProjectRouting.
-	fallback ProjectRouting
-	gate     sidecarRoutingGate
-}
-
-// DefaultProjectRouting is the routing a fresh Project Domain claim starts
+// defaultNewClaimRouting is the routing a fresh Project Domain claim starts
 // on when the install names none (#376).
-const DefaultProjectRouting = RoutingSidecarOnly
+const defaultNewClaimRouting = RoutingSidecarOnly
 
-func (n newClaimRouting) installDefault() ProjectRouting {
-	if n.fallback == "" {
-		return DefaultProjectRouting
+// ParseDefaultProjectRouting reads --default-project-routing: one of
+// ProjectRoutings, or empty for sidecar-only. It is the one place the empty
+// value is resolved.
+func ParseDefaultProjectRouting(value string) (ProjectRouting, error) {
+	if strings.TrimSpace(value) == "" {
+		return defaultNewClaimRouting, nil
 	}
-	return n.fallback
+	return ParseProjectRouting(value)
 }
 
-// pick returns the routing for a claim of tenant/project, and a note for
-// the caller to report when it fell back to machine routing. A Project that
-// already holds a claim keeps its routing on a replace (ClaimProjectDomain
-// ignores the value), so it is not checked. A claim never fails because
-// sidecar routing is unavailable: it starts on machine routing instead.
-func (n newClaimRouting) pick(ctx context.Context, tenantName, project string) (ProjectRouting, string) {
-	routing := n.installDefault()
-	if !routing.viaSidecar() || !n.gate.enabled() {
-		return routing, ""
+// TenantHasNoSidecarError refuses sidecar routing for a tenant without a
+// sidecar.
+type TenantHasNoSidecarError struct{ Tenant string }
+
+func (e *TenantHasNoSidecarError) Error() string {
+	return fmt.Sprintf("tenant %q has no sidecar", e.Tenant)
+}
+
+// sidecarRoutingRefused reports whether err is the gate's answer that the
+// tenant cannot route through its sidecar now, as opposed to a failure to
+// find out.
+func sidecarRoutingRefused(err error) bool {
+	var legacy *LegacyTailnetPublicationError
+	var unfiltered *tenant.UnfilteredMachineNICsError
+	var noSidecar *TenantHasNoSidecarError
+	return errors.As(err, &legacy) || errors.As(err, &unfiltered) || errors.As(err, &noSidecar)
+}
+
+// NewClaimRoutingError is a sidecar check that failed before a fresh claim
+// was stored, so nothing was stored. Handlers map it to 502.
+type NewClaimRoutingError struct {
+	Project string
+	Err     error
+}
+
+func (e *NewClaimRoutingError) Error() string {
+	return fmt.Sprintf("project %q: could not check whether its sidecar can take the new project domain, so nothing was claimed: %v", e.Project, e.Err)
+}
+
+func (e *NewClaimRoutingError) Unwrap() error { return e.Err }
+
+// newClaimRouting decides the routing of a fresh Project Domain claim
+// (#376): the install's default, unless that goes through the sidecar and
+// the gate refuses it. Serve builds one and hands it to the handler and to
+// the Default Project Domain backfill.
+type newClaimRouting struct {
+	// routing is the install's default (ServePlan.DefaultProjectRouting).
+	// The zero value routes nothing through the sidecar: every claim starts
+	// on machine routing.
+	routing ProjectRouting
+	gate    sidecarRoutingGate
+	// logf writes to the Auth App's service log; nil drops the lines.
+	logf func(level, format string, args ...any)
+}
+
+func (n newClaimRouting) log(level, format string, args ...any) {
+	if n.logf != nil {
+		n.logf(level, format, args...)
 	}
-	if _, found, err := GetProjectDomainClaim(ctx, n.gate.db, tenantName, project); err == nil && found {
-		return routing, ""
+}
+
+// claim is ClaimProjectDomain with the routing decided only for a claim
+// that will be inserted. The validation and the conflict scan run first as
+// a dry run, so a refused request never reaches the sidecar or re-renders a
+// profile. A replace keeps the stored routing and runs no gate. note says
+// why a fresh claim starts elsewhere than the install default.
+func (n newClaimRouting) claim(ctx context.Context, db *sql.DB, req ClaimProjectDomainRequest) (claim ProjectDomainClaim, previous *ProjectDomainClaim, note string, err error) {
+	if req.DryRun {
+		claim, previous, err = ClaimProjectDomain(ctx, db, req)
+		return claim, previous, "", err
 	}
-	rendered, err := n.gate.admit(ctx, tenantName, project, routing, true)
-	if len(rendered) > 0 {
-		log.Printf("auth-app: the project domain claim of %s/%s re-rendered the profiles of %s to filter their Machine NICs", tenantName, project, strings.Join(rendered, ", "))
+	probe := req
+	probe.DryRun = true
+	claim, previous, err = ClaimProjectDomain(ctx, db, probe)
+	if err != nil {
+		return claim, previous, "", err
 	}
-	if err == nil {
-		return routing, ""
+	// A replace ignores the value. Should the held claim be released before
+	// the insert, machine is the start that needs no gate.
+	req.Routing = RoutingMachine
+	if previous == nil {
+		if req.Routing, note, err = n.pick(ctx, req.Tenant, req.Project); err != nil {
+			return ProjectDomainClaim{}, nil, "", err
+		}
 	}
-	note := fmt.Sprintf("project %s starts on machine routing instead of %s: %v; once that is fixed, run `sc project routing %s sidecar`", project, routing, err, project)
-	if routing == RoutingSidecarOnly {
+	claim, previous, err = ClaimProjectDomain(ctx, db, req)
+	return claim, previous, note, err
+}
+
+// pick returns the routing for a fresh claim of tenant/project and a note
+// when it falls back to machine routing. A refusal (a legacy tailnet
+// publication, an unfiltered Machine NIC, no sidecar) falls back: claiming a
+// domain must not fail on an unrelated deprecated feature. A failure to
+// check is returned as a *NewClaimRoutingError.
+func (n newClaimRouting) pick(ctx context.Context, tenantName, project string) (ProjectRouting, string, error) {
+	if !n.routing.viaSidecar() {
+		return RoutingMachine, "", nil
+	}
+	var err error
+	if n.gate.check == nil {
+		err = errors.New("this Auth App cannot check the tenant sidecar")
+	} else {
+		var rendered []string
+		rendered, err = n.gate.admit(ctx, tenantName, project, n.routing, true)
+		if len(rendered) > 0 {
+			n.log("INFO", "auth-app: the project domain claim of %s/%s re-rendered the profiles of %s to filter their Machine NICs", tenantName, project, strings.Join(rendered, ", "))
+		}
+		if err == nil {
+			return n.routing, "", nil
+		}
+		if !sidecarRoutingRefused(err) {
+			return "", "", &NewClaimRoutingError{Project: project, Err: err}
+		}
+	}
+	note := fmt.Sprintf("project %s starts on machine routing instead of %s: %v; once that is fixed, run `sc project routing %s sidecar`", project, n.routing, err, project)
+	if n.routing == RoutingSidecarOnly {
 		note += fmt.Sprintf(" and then `sc project routing %s sidecar-only`", project)
 	}
-	log.Printf("auth-app: %s/%s: %s", tenantName, project, note)
-	return RoutingMachine, note
+	n.log("WARN", "auth-app: %s/%s: %s", tenantName, project, note)
+	return RoutingMachine, note, nil
 }
 
 // projectRoutingRefusal is the body of a refused PUT. RenderedProjects

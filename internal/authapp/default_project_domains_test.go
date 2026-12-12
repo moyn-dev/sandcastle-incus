@@ -165,7 +165,7 @@ func TestClaimProjectDomain_DefaultNeverReplacesExplicit(t *testing.T) {
 	db := newClaimsTestDB(t)
 	addZone(t, db, "hase.de")
 	claim(t, db, "baum.hase.de", "acme", "web")
-	_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: webDefault, Tenant: "acme", Project: "web", Default: true})
+	_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: webDefault, Tenant: "acme", Project: "web", Default: true, Routing: RoutingMachine})
 	if !errors.Is(err, ErrProjectHasExplicitDomain) {
 		t.Fatalf("err = %v", err)
 	}
@@ -392,7 +392,7 @@ func TestDefaultProjectDomains_RollbackKeepsConcurrentExplicitClaim(t *testing.T
 	addZone(t, db, "hase.de")
 	domains := &interleavingProjectDomains{fakeProjectDomains: &fakeProjectDomains{fail: errors.New("incus exploded")}}
 	domains.during = func() {
-		if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "web"}); err != nil {
+		if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "web", Routing: RoutingMachine}); err != nil {
 			t.Fatalf("concurrent set-domain: %v", err)
 		}
 	}
@@ -418,7 +418,7 @@ func TestDefaultProjectDomains_StampSkipsSupersededDefault(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("reserve: %v %v", created, err)
 	}
-	if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "web"}); err != nil {
+	if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "web", Routing: RoutingMachine}); err != nil {
 		t.Fatalf("set-domain: %v", err)
 	}
 	if err := defaults.stamp(ctx, claim, previous); !errors.Is(err, errDefaultDomainSuperseded) {

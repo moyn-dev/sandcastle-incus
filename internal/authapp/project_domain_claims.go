@@ -166,11 +166,15 @@ type ClaimProjectDomainRequest struct {
 	// claim (ErrProjectHasExplicitDomain), so a backfill racing a set-domain
 	// cannot undo it.
 	Default bool
-	// Routing is the routing of a fresh claim (#376); a replaced domain
-	// keeps the Project's routing. Callers pass the install default, or
-	// machine when sidecar routing is unavailable (initialClaimRouting).
+	// Routing is the routing of a fresh claim (#376), required outside a
+	// dry run; a replaced domain keeps the Project's routing. Handlers get
+	// it from newClaimRouting.claim.
 	Routing ProjectRouting
 }
+
+// errNewClaimWithoutRouting is a caller's bug: a fresh claim names its
+// routing (ClaimProjectDomainRequest.Routing).
+var errNewClaimWithoutRouting = errors.New("a new project domain claim needs a routing")
 
 // ErrProjectHasExplicitDomain refuses a Default Project Domain claim for a
 // project that already holds an explicit one.
@@ -204,8 +208,10 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		return ProjectDomainClaim{}, nil, err
 	}
 
-	if req.Routing == "" {
-		req.Routing = RoutingMachine
+	if req.Routing != "" {
+		if _, err := ParseProjectRouting(string(req.Routing)); err != nil {
+			return ProjectDomainClaim{}, nil, err
+		}
 	}
 	claim = ProjectDomainClaim{
 		Domain:    norm,
@@ -244,6 +250,9 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		}
 		if req.DryRun {
 			return nil
+		}
+		if previous == nil && req.Routing == "" {
+			return errNewClaimWithoutRouting
 		}
 		if previous != nil {
 			if _, err := conn.ExecContext(ctx, `DELETE FROM project_domain_claims WHERE tenant = ? AND project = ?`, tenantName, project); err != nil {

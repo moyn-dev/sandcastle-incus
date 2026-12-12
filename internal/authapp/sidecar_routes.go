@@ -536,7 +536,7 @@ func projectRoutingCheck(machines ZoneMachineServer) func(ctx context.Context, t
 		}
 		sidecar, found := all[tenantName]
 		if !found {
-			return fmt.Errorf("tenant %q has no sidecar", tenantName)
+			return &TenantHasNoSidecarError{Tenant: tenantName}
 		}
 		hostnames, err := sidecars.LegacyTailnetPublications(ctx, sidecar)
 		if err != nil {

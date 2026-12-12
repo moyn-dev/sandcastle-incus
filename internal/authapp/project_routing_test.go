@@ -46,7 +46,7 @@ func TestSetProjectRoutingLivesOnTheDomainClaim(t *testing.T) {
 		t.Fatalf("stored routing = %q", c.Routing)
 	}
 	// Replacing the domain (set-domain) keeps the routing.
-	if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "eiche.hase.de", Tenant: "acme", Project: "zp"}); err != nil {
+	if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "eiche.hase.de", Tenant: "acme", Project: "zp", Routing: RoutingMachine}); err != nil {
 		t.Fatal(err)
 	}
 	if claims, _ := ListProjectDomainClaims(ctx, db); len(claims) != 1 || claims[0].Domain != "eiche.hase.de" || claims[0].Routing != RoutingSidecar {
@@ -101,10 +101,9 @@ func TestProjectRoutingAPI(t *testing.T) {
 	addZone(t, db, "hase.de")
 	var changed []string
 	h := NewHandler(db, HandlerOptions{
-		AuthHostname:          "login.sc.hase.de",
-		Projects:              &fakeProjectCreator{},
-		ProjectDomains:        &fakeProjectDomains{},
-		DefaultProjectRouting: RoutingMachine,
+		AuthHostname:   "login.sc.hase.de",
+		Projects:       &fakeProjectCreator{},
+		ProjectDomains: &fakeProjectDomains{},
 		ProjectRoutingChanged: func(_ context.Context, tenantName, project string) {
 			changed = append(changed, tenantName+"/"+project)
 		},
@@ -170,8 +169,6 @@ func routingTestHandler(t *testing.T, members *fakeTenantMembershipManager, chec
 		ProjectDomains:      &fakeProjectDomains{},
 		TenantMembers:       members,
 		ProjectRoutingCheck: check,
-		// The moves under test start from machine routing.
-		DefaultProjectRouting: RoutingMachine,
 	})
 	if code, _ := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/domain", `{"domain":"baum.hase.de"}`); code != http.StatusOK {
 		t.Fatalf("set-domain: %d", code)

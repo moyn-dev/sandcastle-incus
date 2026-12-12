@@ -64,7 +64,7 @@ func addZoneInside(t *testing.T, db *sql.DB, zone, cloudflareZone string) {
 
 func claim(t *testing.T, db *sql.DB, domain, tenant, project string) ProjectDomainClaim {
 	t.Helper()
-	c, _, err := ClaimProjectDomain(context.Background(), db, ClaimProjectDomainRequest{Domain: domain, Tenant: tenant, Project: project, UserKey: tenant})
+	c, _, err := ClaimProjectDomain(context.Background(), db, ClaimProjectDomainRequest{Domain: domain, Tenant: tenant, Project: project, UserKey: tenant, Routing: RoutingMachine})
 	if err != nil {
 		t.Fatalf("claim %s for %s/%s: %v", domain, tenant, project, err)
 	}
@@ -85,7 +85,7 @@ func TestClaimProjectDomain_ValidatesZoneApexAndLength(t *testing.T) {
 		strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + "." + strings.Repeat("c", 60) + ".hase.de": `project domain "` + strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + "." + strings.Repeat("c", 60) + `.hase.de" is too long: "*.<63-char machine>.<d>" must fit in 253 characters`,
 	}
 	for domain, want := range cases {
-		_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: domain, Tenant: "acme", Project: "web"})
+		_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: domain, Tenant: "acme", Project: "web", Routing: RoutingMachine})
 		if err == nil || err.Error() != want {
 			t.Fatalf("%s: err = %v, want %q", domain, err, want)
 		}
@@ -95,7 +95,7 @@ func TestClaimProjectDomain_ValidatesZoneApexAndLength(t *testing.T) {
 		}
 	}
 	// The admin roots see the registered zone list.
-	_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "x.nosuch.example", Tenant: "acme", Project: "web", AdminView: true})
+	_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "x.nosuch.example", Tenant: "acme", Project: "web", AdminView: true, Routing: RoutingMachine})
 	if err == nil || err.Error() != "no Public DNS Zone covers x.nosuch.example; registered zones: hase.de, sc.igel.de" {
 		t.Fatalf("admin view: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestClaimProjectDomain_ValidatesZoneApexAndLength(t *testing.T) {
 	if len(long) != projectDomainMaxLength {
 		t.Fatalf("test domain is %d chars, want %d", len(long), projectDomainMaxLength)
 	}
-	if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: long, Tenant: "acme", Project: "web"}); err != nil {
+	if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: long, Tenant: "acme", Project: "web", Routing: RoutingMachine}); err != nil {
 		t.Fatalf("budget-exact domain refused: %v", err)
 	}
 	// Longest-suffix match: a domain under sc.igel.de is claimed under that
@@ -174,7 +174,7 @@ func TestClaimProjectDomain_ConflictClasses(t *testing.T) {
 	// The ancestor class proper needs a zone above the existing claim: register
 	// a deeper claim and try to cover it.
 	claim(t, db, "a.b.hase.de", "acme", "deep")
-	_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "b.hase.de", Tenant: "evil", Project: "x"})
+	_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "b.hase.de", Tenant: "evil", Project: "x", Routing: RoutingMachine})
 	var claimErr *DomainClaimError
 	if !errors.As(err, &claimErr) || claimErr.Class != DomainClaimConflictAncestor || err.Error() != flat("b.hase.de") {
 		t.Fatalf("ancestor: %v", err)
@@ -195,7 +195,7 @@ func TestClaimProjectDomain_SameProjectNoopAndReplace(t *testing.T) {
 	first := claim(t, db, "baum.hase.de", "acme", "web")
 
 	// Identical re-claim: the existing claim comes back with the no-op error.
-	got, prev, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "BAUM.hase.de.", Tenant: "acme", Project: "web"})
+	got, prev, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "BAUM.hase.de.", Tenant: "acme", Project: "web", Routing: RoutingMachine})
 	var already *ProjectDomainAlreadyClaimedError
 	if !errors.As(err, &already) || err.Error() != `project domain "baum.hase.de" already claimed by this project` {
 		t.Fatalf("re-claim: %v", err)
@@ -206,7 +206,7 @@ func TestClaimProjectDomain_SameProjectNoopAndReplace(t *testing.T) {
 
 	// A different domain for the same project replaces the claim (set-domain)
 	// and reports the previous one for compensation.
-	replaced, prev, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "eiche.hase.de", Tenant: "acme", Project: "web"})
+	replaced, prev, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "eiche.hase.de", Tenant: "acme", Project: "web", Routing: RoutingMachine})
 	if err != nil || replaced.Domain != "eiche.hase.de" || prev == nil || prev.Domain != "baum.hase.de" {
 		t.Fatalf("replace: %+v, %+v, %v", replaced, prev, err)
 	}
@@ -268,7 +268,7 @@ func TestClaimProjectDomain_ConcurrentClaimsSerialize(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, _, errs[i] = ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: fmt.Sprintf("t%d", i), Project: "web"})
+			_, _, errs[i] = ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: fmt.Sprintf("t%d", i), Project: "web", Routing: RoutingMachine})
 		}(i)
 	}
 	wg.Wait()

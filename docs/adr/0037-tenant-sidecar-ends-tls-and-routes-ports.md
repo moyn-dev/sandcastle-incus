@@ -343,9 +343,14 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   new Machine has no certificate until the next five-minute pass. Creating a
   claim is not a move, so the `machine` to `sidecar-only` rule does not apply.
   A new claim on the sidecar passes the same checks as a move off `machine`
-  (legacy tailnet publications, the deployment pre-check, NIC filters). If
-  they refuse, the claim starts on `machine` and the answer says why. Claims
-  that existed before keep their routing, and a replaced domain keeps the
+  (legacy tailnet publications, the deployment pre-check, NIC filters), and
+  only after the domain itself passed validation and the conflict scan, so a
+  refused request changes nothing. If they refuse (a legacy publication, an
+  unfiltered NIC, no sidecar), the claim starts on `machine` and the answer
+  says why. If they fail to answer, an explicit claim fails with nothing
+  stored and a Default Project Domain waits for the next backfill pass: a
+  passing outage must not leave a claim on `machine` for good. Claims that
+  existed before keep their routing, and a replaced domain keeps the
   Project's routing.
 - **The order is enforced per pass.** DNS moves to the sidecar only after the
   push succeeded and the proxy reports the pushed Route Table version. Under

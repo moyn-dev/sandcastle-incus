@@ -43,7 +43,7 @@ type ServeRequest struct {
 	DefaultProjectDomains bool
 	// DefaultProjectRouting is the routing a fresh Project Domain claim
 	// starts on (#376): machine, sidecar or sidecar-only. "" selects
-	// DefaultProjectRouting.
+	// sidecar-only (ParseDefaultProjectRouting).
 	DefaultProjectRouting string
 	// OIDC login (optional): an external Identity Provider beside GitHub.
 	// BootstrapOIDCAdmins entries are "<user_key>=<email>".
@@ -267,13 +267,9 @@ func PlanServe(request ServeRequest) (ServePlan, error) {
 	if databasePath == "" {
 		return ServePlan{}, fmt.Errorf("auth database path is required")
 	}
-	defaultRouting := DefaultProjectRouting
-	if value := strings.TrimSpace(request.DefaultProjectRouting); value != "" {
-		parsed, err := ParseProjectRouting(value)
-		if err != nil {
-			return ServePlan{}, fmt.Errorf("--default-project-routing: %w", err)
-		}
-		defaultRouting = parsed
+	defaultRouting, err := ParseDefaultProjectRouting(request.DefaultProjectRouting)
+	if err != nil {
+		return ServePlan{}, fmt.Errorf("--default-project-routing: %w", err)
 	}
 	defaultUnixUser := strings.TrimSpace(request.DefaultUnixUser)
 	if defaultUnixUser != "" {
@@ -406,9 +402,12 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 	if r.ZoneMachines != nil {
 		routingCheck = projectRoutingCheck(r.ZoneMachines)
 	}
-	claimRouting := newClaimRouting{
-		fallback: plan.DefaultProjectRouting,
-		gate:     sidecarRoutingGate{db: db, check: routingCheck, members: r.TenantMembers, prefix: r.Admin.IncusProjectPrefix},
+	newClaims := newClaimRouting{
+		routing: plan.DefaultProjectRouting,
+		gate:    sidecarRoutingGate{db: db, check: routingCheck, members: r.TenantMembers, prefix: r.Admin.IncusProjectPrefix},
+		logf: func(level, format string, args ...any) {
+			logger.Message(ctx, level, format, args...)
+		},
 	}
 	server := &http.Server{
 		Addr: plan.Address,
@@ -432,7 +431,7 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			Projects:                     r.Projects,
 			ProjectDomains:               r.ProjectDomains,
 			DefaultProjectDomains:        plan.DefaultProjectDomains,
-			DefaultProjectRouting:        plan.DefaultProjectRouting,
+			newClaims:                    newClaims,
 			DebugDeviceUser:              plan.DebugDeviceUser,
 			SimulateGitHubToken:          plan.SimulateGitHubToken,
 			TailscaleAuthKey:             plan.TailscaleAuthKey,
@@ -481,7 +480,7 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 		// (ADR-0027 §4.6).
 		var defaults *defaultDomainClaimer
 		if plan.DefaultProjectDomains && r.ProjectDomains != nil {
-			defaults = &defaultDomainClaimer{db: db, projects: r.ProjectDomains, authHostname: plan.AuthHostname, routeBaseDomain: routeBaseOrAuthHostname(r.RouteBaseDomain, plan.AuthHostname), routing: claimRouting}
+			defaults = &defaultDomainClaimer{db: db, projects: r.ProjectDomains, authHostname: plan.AuthHostname, routeBaseDomain: routeBaseOrAuthHostname(r.RouteBaseDomain, plan.AuthHostname), routing: newClaims}
 		}
 		go r.runSuffixClaimReconcileLoop(ctx, db, logger, defaults, zones.RequestPass)
 	}
@@ -1126,9 +1125,6 @@ type HandlerOptions struct {
 	Projects TenantProjectCreator
 	// DefaultProjectDomains turns on Default Project Domains (ADR-0036).
 	DefaultProjectDomains bool
-	// DefaultProjectRouting is the routing a fresh Project Domain claim
-	// starts on (#376); "" selects DefaultProjectRouting.
-	DefaultProjectRouting ProjectRouting
 	DebugDeviceUser       string
 	SimulateGitHubToken   string
 	TailscaleAuthKey      string
@@ -1209,6 +1205,10 @@ type HandlerOptions struct {
 	loginKeys *loginKeyRuns
 	// keyStrips lets a test wait for the strips a revoke started.
 	keyStrips *keyStripRuns
+	// newClaims decides the routing of a fresh Project Domain claim (#376).
+	// Serve shares it with the Default Project Domain backfill; the zero
+	// value starts every claim on machine routing.
+	newClaims newClaimRouting
 }
 
 // TenantProjectCreator creates an app project for a tenant and extends the
@@ -1244,7 +1244,7 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		sidecarAddresses:      handlerOptions.SidecarAddresses,
 		projects:              handlerOptions.Projects,
 		defaultProjectDomains: handlerOptions.DefaultProjectDomains,
-		defaultProjectRouting: handlerOptions.DefaultProjectRouting,
+		newClaims:             handlerOptions.newClaims,
 		debugDeviceUser:       NormalizeGitHubUsername(handlerOptions.DebugDeviceUser),
 		simulateToken:         strings.TrimSpace(handlerOptions.SimulateGitHubToken),
 		tailscaleAuthKey:      strings.TrimSpace(handlerOptions.TailscaleAuthKey),
@@ -1392,7 +1392,7 @@ func normalizeHandlerOptions(value any) HandlerOptions {
 type handler struct {
 	db                    *sql.DB
 	defaultProjectDomains bool
-	defaultProjectRouting ProjectRouting
+	newClaims             newClaimRouting
 	loginKeys             *loginKeyRuns
 	keyStrips             *keyStripRuns
 	authHostname          string

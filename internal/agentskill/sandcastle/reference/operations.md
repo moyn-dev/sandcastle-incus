@@ -204,10 +204,11 @@ sc hostname add zp:web admin-web.baum.hase.de --port 9000   # name's port; --por
   Default Project Domain) starts on the install default, `sidecar-only`
   unless `auth-app serve --default-project-routing` says otherwise. The
   command prints `routing: <mode>`. When the sidecar cannot take it (legacy
-  tailnet publication, unfilterable NIC) the claim starts on `machine` and a
-  `note:` line names why and the `sc project routing` commands to move it
-  later. Claims made before keep their routing; a replaced domain keeps the
-  Project's routing.
+  tailnet publication, unfilterable NIC, no sidecar) the claim starts on
+  `machine` and a `note:` line names why and the `sc project routing`
+  commands to move it later. When the sidecar cannot be asked, the claim
+  fails (502) and nothing is stored: run it again. Claims made before keep
+  their routing; a replaced domain keeps the Project's routing.
 - Routing needs a Project Domain (409 otherwise). The Auth App installs the
   proxy (`sandcastle-route.service`) on the sidecar at the first flip or new
   sidecar claim, pushes
