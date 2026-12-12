@@ -576,6 +576,7 @@ func runSSHSession(ctx context.Context, config commandConfig, dialed dialedV2Mac
 	if line := remoteCommandLine(command); line != "" {
 		sshArgs = append(sshArgs, line)
 	}
+	storeConnectedSSHConfigEntry(config, dialed)
 	fmt.Fprintf(config.stderr, "Connecting to %s: ssh %s@%s\n", currentMachinePath(config, dialed.project, dialed.machine), dialed.loginUser, dialed.privateIP)
 	logSSHCommand(config, sshArgs)
 	sshCmd := exec.CommandContext(ctx, "ssh", sshArgs...)
@@ -675,6 +676,10 @@ type dialedV2Machine struct {
 	// bare means the machine has no sshd to dial: sshArgs, loginUser and
 	// privateIP are unset and only project/machine are populated.
 	bare bool
+	// identityFile is the CLI key's public half; hostKeyAlias is set only
+	// when the dial pinned the Machine's host key under that name.
+	identityFile string
+	hostKeyAlias string
 }
 
 // dialV2Machine resolves a machine reference, ensures the machine exists and is
@@ -745,11 +750,13 @@ func dialV2Machine(ctx context.Context, config commandConfig, summary tenant.Sum
 			}
 			verboseCLI(config, "host key: %s presents the pinned key at %s; skipping the cloud-init wait and the authoritative read", privateName, ip)
 			return dialedV2Machine{
-				sshArgs:   pinnedSSHArgs(sshKey.PublicKeyPath, privateName, ensured.LoginUser, ip),
-				loginUser: ensured.LoginUser,
-				privateIP: ip,
-				project:   project,
-				machine:   machineName,
+				sshArgs:      pinnedSSHArgs(sshKey.PublicKeyPath, privateName, ensured.LoginUser, ip),
+				identityFile: sshKey.PublicKeyPath,
+				hostKeyAlias: privateName,
+				loginUser:    ensured.LoginUser,
+				privateIP:    ip,
+				project:      project,
+				machine:      machineName,
 
 				incusProject: summary.V2IncusProjectName(project),
 			}, nil
@@ -821,15 +828,19 @@ func dialV2Machine(ctx context.Context, config commandConfig, summary tenant.Sum
 		"-o", "StrictHostKeyChecking=accept-new",
 		ensured.LoginUser + "@" + ensured.PrivateIP,
 	}
+	hostKeyAlias := ""
 	if len(names) > 0 && ensureV2HostKey(ctx, config, summary, project, machineName, publicHostnames, ensured.PrivateIP, ensured.PrivateCIDR) {
 		sshArgs = pinnedSSHArgs(sshKey.PublicKeyPath, names[0], ensured.LoginUser, ensured.PrivateIP)
+		hostKeyAlias = names[0]
 	}
 	return dialedV2Machine{
-		sshArgs:   sshArgs,
-		loginUser: ensured.LoginUser,
-		privateIP: ensured.PrivateIP,
-		project:   project,
-		machine:   machineName,
+		sshArgs:      sshArgs,
+		identityFile: sshKey.PublicKeyPath,
+		hostKeyAlias: hostKeyAlias,
+		loginUser:    ensured.LoginUser,
+		privateIP:    ensured.PrivateIP,
+		project:      project,
+		machine:      machineName,
 
 		incusProject: summary.V2IncusProjectName(project),
 	}, nil

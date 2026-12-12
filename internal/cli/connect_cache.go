@@ -115,11 +115,13 @@ func dialV2MachineViaCache(ctx context.Context, config commandConfig, reference 
 	}
 	verboseCLI(config, "connect cache: hit — %s/%s at %s (skipping live Incus resolution)", project, machineName, cached.PrivateIP)
 	return dialedV2Machine{
-		sshArgs:   pinnedSSHArgs(sshKey.PublicKeyPath, names[0], loginUser, cached.PrivateIP),
-		loginUser: loginUser,
-		privateIP: cached.PrivateIP,
-		project:   project,
-		machine:   machineName,
+		sshArgs:      pinnedSSHArgs(sshKey.PublicKeyPath, names[0], loginUser, cached.PrivateIP),
+		identityFile: sshKey.PublicKeyPath,
+		hostKeyAlias: names[0],
+		loginUser:    loginUser,
+		privateIP:    cached.PrivateIP,
+		project:      project,
+		machine:      machineName,
 
 		incusProject: cachedIncusProject(summary, project),
 	}, connectCacheMiss{}, true

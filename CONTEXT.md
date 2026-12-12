@@ -55,6 +55,10 @@ _Avoid_: Numeric GitHub account ID suffix, auto-updated GitHub username
 The canonical private DNS name of a Machine: `<machine>.<project>.<Tenant DNS Suffix>`, for every project including default.
 _Avoid_: Short hostname, machine FQDN
 
+**SSH Config File**:
+`~/.config/sandcastle/ssh_config`, owned by sc: one ssh Host entry per Machine the user reached with `sc connect` while `ssh-config` is on, so plain ssh, scp and rsync reach it. `~/.ssh/config` includes it from its first line. The Host alias is `<machine>.<project>`, lengthened by tenant and then install only on a clash, and never renamed.
+_Avoid_: ssh config block, managed Host block
+
 **Default Project Short Hostname**:
 The alias `<machine>.<Tenant DNS Suffix>` that resolves to the default project's machine of that name; machines in other projects have no short form.
 _Avoid_: Unique-name short alias, first-wins short name

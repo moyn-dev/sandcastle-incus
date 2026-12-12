@@ -60,7 +60,8 @@ func newConfigSetCommand(_ commandConfig) *cobra.Command {
   remote        default Sandcastle user remote name (e.g. sc-alice)
   auth.hostname public Auth App hostname (e.g. big.example.dev)
   admin_remote  Incus remote for sc admin commands in global ~/.config/incus/ (e.g. big)
-  skill-reminder  on|off — the once-a-day interactive hint that the agent skill is not installed or outdated`,
+  skill-reminder  on|off — the once-a-day interactive hint that the agent skill is not installed or outdated
+  ssh-config      on|off — sc connect writes each Machine's entry to ~/.config/sandcastle/ssh_config (default off)`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key, value := args[0], args[1]
@@ -112,7 +113,8 @@ func newConfigUnsetCommand(_ commandConfig) *cobra.Command {
   remote        default Sandcastle user remote name
   auth.hostname public Auth App hostname
   admin_remote  Incus remote for sc admin commands in global ~/.config/incus/
-  skill-reminder  back to the default (on)`,
+  skill-reminder  back to the default (on)
+  ssh-config      back to the default (off)`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
@@ -152,8 +154,15 @@ func setConfigValue(cfg *scconfig.SandcastleConfig, key string, value string) er
 		default:
 			return fmt.Errorf("skill-reminder must be on or off, got %q", value)
 		}
+	case "ssh-config", "ssh_config":
+		switch v := strings.ToLower(strings.TrimSpace(value)); v {
+		case "", "on", "off":
+			cfg.SSHConfig = v
+		default:
+			return fmt.Errorf("ssh-config must be on or off, got %q", value)
+		}
 	default:
-		return fmt.Errorf("unknown config key %q; supported keys: tenant, project, remote, auth.hostname, admin_remote, skill-reminder", key)
+		return fmt.Errorf("unknown config key %q; supported keys: tenant, project, remote, auth.hostname, admin_remote, skill-reminder, ssh-config", key)
 	}
 	return nil
 }

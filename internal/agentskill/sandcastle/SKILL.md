@@ -139,6 +139,8 @@ sc c dev                    # interactive shell as the login user
 sc c dev -- uptime          # run one command, non-interactive
 sc c -q dev -- uptime       # …with sc's own "created/started/waiting" lines on stderr: stdout is only the command's
 sc c backend:api -- uptime  # …in another project
+sc config set ssh-config on # opt-in: sc c then writes ~/.config/sandcastle/ssh_config, so `ssh dev.<project>` / scp / rsync work
+sc ssh-config dev           # print the Machine's ssh Host entry; --write stores it (and the Include in ~/.ssh/config)
 sc start dev / sc stop dev / sc restart dev      # aliases: up / down / reboot
 sc delete dev --yes                              # alias: del / rm
 sc fix dev                  # backfill maintenance fixups over SSH (idempotent)

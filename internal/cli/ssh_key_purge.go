@@ -123,10 +123,12 @@ func purgeTenantHostKeys(ctx context.Context, config commandConfig, summary tena
 	if err != nil {
 		return sshKeyPurgePayload{}, err
 	}
+	sshConfigChanges, applySSHConfig := reconcileTenantSSHConfig(ctx, config, summary)
 	payload := sshKeyPurgePayload{Tenant: summary.Tenant}
 	for _, change := range plan.Changes {
 		payload.Changes = append(payload.Changes, change.String())
 	}
+	payload.Changes = append(payload.Changes, sshConfigChanges...)
 	if config.stderr != nil {
 		subnet := "no private CIDR"
 		if keysConfig.CIDR.IsValid() {
@@ -142,11 +144,11 @@ func purgeTenantHostKeys(ctx context.Context, config commandConfig, summary tena
 		if plan.PurgeSkipped != "" {
 			fmt.Fprintf(config.stderr, "  note: %s\n", plan.PurgeSkipped)
 		}
-		for _, change := range plan.Changes {
+		for _, change := range payload.Changes {
 			fmt.Fprintf(config.stderr, "  %s\n", change)
 		}
 	}
-	if plan.Empty() {
+	if len(payload.Changes) == 0 {
 		if config.stderr != nil {
 			fmt.Fprintln(config.stderr, "  nothing to do")
 		}
@@ -157,12 +159,17 @@ func purgeTenantHostKeys(ctx context.Context, config commandConfig, summary tena
 	}
 	if !assumeYes {
 		if _, err := confirmMissingYesNamed(config,
-			fmt.Sprintf("Apply %d change(s) to %s?", len(plan.Changes), keysConfig.Path),
+			fmt.Sprintf("Apply %d change(s) to %s?", len(payload.Changes), purgeTargetFiles(keysConfig.Path, plan.Empty(), len(sshConfigChanges) > 0)),
 			"refusing to modify known_hosts without --yes", "purge canceled"); err != nil {
 			return sshKeyPurgePayload{}, err
 		}
 	}
-	if err := plan.Apply(); err != nil {
+	if !plan.Empty() {
+		if err := plan.Apply(); err != nil {
+			return sshKeyPurgePayload{}, err
+		}
+	}
+	if err := applySSHConfig(); err != nil {
 		return sshKeyPurgePayload{}, err
 	}
 	payload.Applied = true
@@ -187,4 +194,37 @@ func formatSSHKeyPurge(payloads []sshKeyPurgePayload) string {
 		return fmt.Sprintf("%d change(s) reported, none applied", total)
 	}
 	return fmt.Sprintf("%d change(s) applied across %d tenant(s)", total, applied)
+}
+
+// reconcileTenantSSHConfig is the purge's pass over the SSH Config File: it
+// drops entries of the tenant's Machines that no longer exist and refreshes
+// the private IPs of running ones. A tenant whose Machines cannot be listed
+// keeps its entries.
+func reconcileTenantSSHConfig(ctx context.Context, config commandConfig, summary tenant.Summary) ([]string, func() error) {
+	noop := func() error { return nil }
+	store := defaultSSHConfigStore()
+	if entries, err := loadSSHConfigEntries(store.FilePath); err != nil || len(entries) == 0 || config.machineStore == nil {
+		return nil, noop
+	}
+	live, err := liveSSHConfigMachines(ctx, config, summary)
+	if err != nil {
+		verboseCLI(config, "ssh-config: cannot list machines of %s, leaving its entries alone: %v", summary.Tenant, err)
+		return nil, noop
+	}
+	changes, apply, err := store.Reconcile(loadInstallIndex().installNameOf(config.adminConfig.Remote), summary.Tenant, live)
+	if err != nil {
+		verboseCLI(config, "ssh-config: %v", err)
+		return nil, noop
+	}
+	return changes, apply
+}
+
+func purgeTargetFiles(knownHosts string, knownHostsUnchanged, sshConfigChanged bool) string {
+	switch {
+	case knownHostsUnchanged && sshConfigChanged:
+		return tildePath(sshConfigFilePath())
+	case sshConfigChanged:
+		return knownHosts + " and " + tildePath(sshConfigFilePath())
+	}
+	return knownHosts
 }

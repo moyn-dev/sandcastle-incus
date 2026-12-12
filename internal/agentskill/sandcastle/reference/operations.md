@@ -337,6 +337,29 @@ tenant's own CIDR (recycled DHCP leases). Other hosts, `@cert-authority`,
 `@revoked`, and comments are untouched. The first destructive write of the day
 leaves a `~/.ssh/known_hosts.sc-backup-<date>`.
 
+## Plain ssh, scp and rsync (SSH Config File)
+
+Opt-in. With `sc config set ssh-config on`, every `sc c` to a Machine with sshd
+stores a Host entry in `~/.config/sandcastle/ssh_config` and prints
+`ssh: ssh <alias>` on stderr. `~/.ssh/config` gets
+`Include ~/.config/sandcastle/ssh_config` at its top, once. Off (the default)
+writes nothing.
+
+```bash
+sc config set ssh-config on
+sc c web -- true              # stderr: ssh: ssh web.boxes
+ssh web.boxes true            # plain ssh: CLI key, login user, host-key pin
+scp web.boxes:/etc/hostname .
+sc ssh-config web             # print the entry; changes nothing
+sc ssh-config web --write     # store just this entry
+```
+
+The alias is `<machine>.<project>`. A Machine of another install or tenant
+with the same name and project gets `<machine>.<project>.<tenant>`, then
+`.<install>`; an alias once given never changes. `sc delete` drops the entry;
+`sc ssh-key purge` drops entries of gone Machines and refreshes private IPs.
+Bare Machines get no entry.
+
 ## The `/.sc` platform payload
 
 Every machine mounts a shared `/.sc` volume: `/.sc/platform` (read-only,
