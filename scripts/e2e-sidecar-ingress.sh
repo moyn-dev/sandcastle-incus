@@ -345,7 +345,10 @@ phase8() {
   SIP="${SIP:-$(sidecar_ip)}"
   local D="$HAND_DOMAIN"
   # Phase 9 of an earlier run leaves the product proxy on :443: a tenant flipped back to machine keeps its proxy.
-  side "systemctl stop sandcastle-route.service 2>/dev/null; true" >/dev/null
+  # The Auth App restarts a stopped product proxy on its next pass, so it is masked for this phase. Phase 9 starts
+  # from an empty route directory and lets the Auth App start it again; a proxy running while that directory is
+  # replaced keeps a read-only view of it.
+  side "systemctl mask --runtime --now sandcastle-route.service >/dev/null 2>&1; true" >/dev/null
   run side "/usr/local/bin/sandcastle-admin sidecar route --help | head -n1"
   want 8h1 "the sidecar's binary has sidecar route" "$out" has "$out" "HTTPS proxy"
   run side "command -v nft || { DEBIAN_FRONTEND=noninteractive apt-get install -y -q nftables >/dev/null 2>&1 || { apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q nftables >/dev/null; }; command -v nft; }"
@@ -413,7 +416,8 @@ EOF
   # shellcheck disable=SC2016 # awk's own fields
   want 8h16 "an event stream through both hops arrives as written: first byte long before the 5 s end, 5 ticks" "$out" awk '{ exit !($1 < 2.5 && $2 >= 4 && $3 == "ticks=5") }' <<<"$out"
   mach "rm -f /etc/sandcastle/project-domain" >/dev/null
-  side "systemctl stop e2e-sidecar-route" >/dev/null
+  side "systemctl stop e2e-sidecar-route; rm -rf /etc/sandcastle/route/certs/$D /etc/sandcastle/route/served-version /etc/sandcastle/route/table.json
+    systemctl unmask --runtime sandcastle-route.service >/dev/null 2>&1; true" >/dev/null
 }
 
 # The product path of phase 8 with two seeded stand-ins for credentials: a Public DNS Zone row whose Cloudflare
@@ -444,7 +448,7 @@ phase9() {
   MIP="${MIP:-$(machine_ip)}"
   SIP="${SIP:-$(sidecar_ip)}"
   local D="$HAND_DOMAIN"
-  side "systemctl stop e2e-sidecar-route 2>/dev/null; systemctl reset-failed e2e-sidecar-route 2>/dev/null; rm -rf /etc/sandcastle/route /etc/sandcastle-route.nft; nft delete table ip sandcastle-route 2>/dev/null; true" >/dev/null
+  side "systemctl stop e2e-sidecar-route sandcastle-route.service 2>/dev/null; systemctl reset-failed e2e-sidecar-route 2>/dev/null; rm -rf /etc/sandcastle/route /etc/sandcastle-route.nft; nft delete table ip sandcastle-route 2>/dev/null; true" >/dev/null
   mach "rm -f /etc/sandcastle/project-domain" >/dev/null
   run seed_zone
   want 9s1 "[seeded] a Public DNS Zone row $SEED_ZONE with a dummy token" "$out" has "$out" "seeded-"
