@@ -36,7 +36,7 @@ The act of making every app project of a Tenant hold the Tenant Authorized Keys 
 _Avoid_: Key sync daemon, key push, key reconcile
 
 **Removed Key**:
-A key that a removal took out of the Tenant Authorized Keys, recorded on the Tenant's infra project (`user.sandcastle.v2.removed-keys`, `tenant.RemovedKeys`) with what it was granted as and when (ADR-0039). A member revoke, a Login Allowlist removal, a Kitchen destroy and `sc-adm tenant remove-ssh-key` record one; a login that replaces a key, `set-ssh-key` and a Kitchen redeploy record none. A Removed Key is stripped from a Machine's `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` only while nothing grants it; a grant forgets the record. A Tenant records at most 128, and the oldest is dropped with a warning.
+A key that a removal took out of the Tenant Authorized Keys, recorded on the Tenant's infra project (`user.sandcastle.v2.removed-keys`, `tenant.RemovedKeys`) with what it was granted as and when (ADR-0039). A member revoke, a Login Allowlist removal, a Kitchen destroy and `sc-adm tenant remove-ssh-key` record one; a login that replaces a key, `set-ssh-key` and a Kitchen redeploy record none. A Removed Key is stripped from a Machine's `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` only while nothing grants it. A grant to the origin it was taken from forgets the record; a grant from another origin leaves it waiting. A Tenant records at most 128, and the oldest is dropped with a warning.
 _Avoid_: Blacklist, revocation list
 
 **Unmanaged Key Line**:
@@ -538,7 +538,8 @@ _Avoid_: Projectless mode
 - Removing a GitHub account from the **Login Allowlist** blocks new **GitHub OAuth Login** and **CLI Device Login**.
 - Removing a GitHub account from the **Login Allowlist** revokes that User's active **Tenant Access** and restricted Incus certificate grants by default.
 - Removing a GitHub account from the **Login Allowlist** marks the User suspended on their **Personal Tenant** (`user.sandcastle.v2.suspended`). Every **Shared Tenant** that lists the User leaves the User's keys out of its **Tenant Authorized Keys**, records them as **Removed Keys** and strips them from its running Machines. The membership stays.
-- The allowlist row is deleted last; a removal that fails leaves the User allowlisted, and the admin repeats it.
+- The allowlist row is deleted last; a removal that fails to store the suspension leaves the User allowlisted, and the admin repeats it. A **Shared Tenant** that stored it and then failed to render is reported and does not stop the removal.
+- A suspended User's key is written into no **Shared Tenant** Machine by a login or a grant, and a device poll of a User who is off the **Login Allowlist** writes a key to no Machine.
 - Allowlisting the User again, or the User's next login, clears the suspension and restores the User's keys in every **Shared Tenant** that still lists the User.
 - Removing a GitHub account from the **Login Allowlist** does not remove the User's key from the Machines of the User's own **Personal Tenant**.
 - Removing a GitHub account from the **Login Allowlist** does not delete the User's **Personal Tenant** or Machines.

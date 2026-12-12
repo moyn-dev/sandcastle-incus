@@ -87,9 +87,7 @@ func (c TenantCreator) storeKitchenRecord(server TenantCreateServer, prefix, ten
 		}
 		delete(config, meta.KeyV2Kitchen)
 		if existing, err := kitchenRecordFromConfig(stored); err == nil && existing != nil {
-			if err := c.recordRemovedKeys(tenantName, config, removedKeys{origin: tenant.RemovedKeyOriginKitchen, keys: []string{existing.SSHKey}}); err != nil {
-				return nil, err
-			}
+			c.recordRemovedKeys(tenantName, config, removedKeys{origin: tenant.RemovedKeyOriginKitchen, keys: []string{existing.SSHKey}})
 		}
 		return config, nil
 	}

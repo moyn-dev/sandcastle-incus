@@ -125,6 +125,9 @@ stripped only when it was recorded as removed and nothing grants it today. A
 granted key is never stripped. When the tenant's keys cannot be read nothing is
 stripped and the command says so.
 
+- A revoke's rows read `running` in place of the state (it does not read
+  sshd) and go to stderr with `--output json`. It enters no machine while
+  the tenant has no revoked key.
 - Each `keys-migrate` row gains `; revoked keys: N removed, none present` (or
   `N STILL PRESENT`, and `N unmanaged line(s)`), then one line per key:
   `- removed`, `! revoked`, `? unmanaged`, named by fingerprint.
@@ -137,12 +140,24 @@ stripped and the command says so.
   nothing; the old key stays in `~/.ssh/authorized_keys`.
 - Allowlist removal suspends the user in every Shared Tenant that lists them;
   the allowlist row goes last ("the user is still allowlisted; repeat the
-  removal" on failure). Membership stays: allowlisting again, or the user's
-  next login, restores the keys. The user's own Personal Tenant keeps the key.
+  removal" on failure). A Shared Tenant that stored the suspension and then
+  failed to render is named on the page and does not stop the removal
+  (`sc-adm tenant rerender <tenant>`, then `keys-migrate`). Membership stays:
+  allowlisting again, or the user's next login, restores the keys. The user's
+  own Personal Tenant keeps the key.
+- A member is recorded with the keys of their Personal Tenant, the login key
+  the Auth App stored and, when the Personal Tenant is gone, their section of
+  the published key file. `NO KEY OF <user> WAS REVOKED ON THE MACHINES`
+  means none was found: find the key as an unmanaged line with
+  `keys-migrate --check`, remove it with `tenant remove-ssh-key <tenant>
+  <key>` (it records any key, and warns when the tenant never held it).
+- A record is per key and origin. A grant to the same origin forgets it; a
+  grant from elsewhere leaves it waiting until nothing grants the key.
 - At most 128 removed keys per tenant; the oldest is dropped with a
   `WARNING` and from then on shows as unmanaged.
 - The strip runs as the login user. `REVOKED KEYS NOT CHECKED` means a file
-  could not be read or rewritten, or the tenant's keys could not be read. A
+  could not be read or rewritten, or the tenant's keys could not be read.
+  `unmanaged lines not counted` on a tenant without revoked keys fails nothing. A
   revoked key that `/.sc/keys` still holds is kept and counted as present:
   run `keys-sync`, then repeat.
 - Limits: a key the member replaced by a later login is not recorded and

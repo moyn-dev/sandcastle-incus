@@ -9719,3 +9719,44 @@ ADR-0039 has the decision. These are the choices the brief left open and the pla
 **Tests run the real script.** `KeyStrip.root` prefixes every path, as `SSHDKeysSetup.root` does. The tests run `/bin/sh` against a temporary tree with stubs for `id` and `getent`. Local `awk` is gawk; the live Machines ran mawk.
 
 **Verified live, and not.** On 2026-12-11 on install `miraculix` (Incus 7.7), in one throwaway project with an Ubuntu 26.04 container and VM and a Debian 13 container, through `TestLiveKeyFilePublication`, `TestLiveMachineKeys` and `TestLiveRevokedKeys`: the results are in ADR-0039. Not run live: a real `sc-adm tenant revoke`, an allowlist removal and a Kitchen destroy, because the only tenant at hand holds real members. Those paths are covered by unit tests against the fake Incus server. `sc-adm tenant keys-migrate thies --check` ran against the real tenant and changed nothing.
+
+## 2026-12-12: revoke fix round after the three-reviewer verdict (#232, sixth PR)
+
+ADR-0039 has the decisions (points 3, 5, 7, 8, 9, 12, 13 and 14 changed or are new). These are the choices this round made.
+
+**The per-Machine key write skips a suspended member; it does not consult the derived set.** The verdict offered both. The derived set of a Shared Tenant needs every other member's Personal Tenant to be readable, so one unreadable project would stop every member's key write, and a rotated key enters the set only once the login has stored it on the Personal Tenant, which would order two detached steps. The suspended fact is one read of the user's own project and the first thing a removal writes. A fact that cannot be read counts as suspended: a key written by mistake is access, a key left out is a warning. The device poll also asks the allowlist row before it starts any key write, which covers a user without a Personal Tenant.
+
+**What the check does not close.** The check and the write are two steps, so a write that read "allowlisted, not suspended" a moment before a removal can still land after the strip. The removal's second suspend strips again and `keys-migrate` removes the rest. A plain member revoke sets no fact, so a login key write already running for that member is not stopped by it either. Both are in the ADR's limits.
+
+**The users-table key travels as an argument.** `sc-adm` has no Auth App database, so `incusx` cannot read the key itself. `RemoveTenantMemberV2` and `SuspendUserV2` take `loginKeys ...string`; the Auth App passes `GetUserSSHKey`, the CLI passes nothing and relies on the Personal Tenant and the published key file. The login key is tombstoned always, not only when the Personal Tenant is gone: it is what the per-Machine write put on the Machines, and a tombstone for a key that is granted is inert.
+
+**`SuspendUserV2` returns a `tenant.Suspension`.** The allowlist removal has to tell "tombstones not stored" (the user stays listed) from "stored, then the render failed" (reported, the removal goes on). An error value cannot carry both for several tenants, so the tenants and the render failures are fields and the error is the store failures alone. The page answers 200 with the text instead of the redirect when a tenant did not render; there is no flash message in the Auth App to carry it across a redirect.
+
+**The resume reads the allowlist row again, inside `resumeUserKeys`.** The three callers (login provisioning, the two allowlist adds) all had the window, so the second read sits in the one function they share. It suspends and strips when the user is off the list.
+
+**The strip list is rebuilt for every Machine.** The verdict offered "rebuild after publishing" or "abort when the facts changed". Rebuilding per Machine costs one read of the infra project and one per member for each Machine, which is small beside the exec, needs no comparison of versions, and never aborts a revoke half way. The publication is checked the same way: derive again after publishing, publish again when the set changed, three rounds at most.
+
+**A strip does not read the sshd state; its rows say `running`.** The earlier note here said the opposite ("A revoke also reads the sshd state of each Machine"). That exec doubled the time per Machine and two hung Machines used half the run's budget. `tenant.MachineKeysRunning` is a new state that counts as settled, so `MachineKeyStatus.Settled` still reads one field for the sshd half.
+
+**Empty strip list.** A revoke enters no Machine. `keys-migrate` still runs the counting script, because design point 8 wants the unmanaged lines of tenants that have no tombstone yet, but never the removing one, and a failure goes to a new `RevokedKeysNote` that fails nothing. The verdict's sentence "a strip failure with an empty list does not fail keys-migrate" is read as allowing that exec.
+
+**One tombstone per key and origin (reviewer C3).** This replaces "a grant deletes the tombstone" from the first round with "a grant to the same origin deletes it". The cost: when two origins hold the same key and one is revoked, the other's later login rotation removes the old key from the Machines, where a rotation otherwise removes nothing. That is the revoke taking effect late, which is what the reviewer asked for.
+
+**`remove-ssh-key` of a key the tenant never held warns and still records it.** The verdict offered refuse or warn. Refusing would take away the only command that removes a key found as an unmanaged line from every Machine, which the new "no key of the member was revoked" warning points to.
+
+**A damaged removed-keys record is salvaged on write, refused on strip.** A removal keeps the entries that are keys, warns about the rest and stores the repaired record. A strip still refuses a record it cannot read, as before.
+
+**A dangling symlink is no file.** The first round failed the strip on it, for ever. sshd reads `authorized_keys` as the login user, as the strip does, so a link neither can follow holds no key for either. The same holds for a link into a directory the user cannot enter, which the first round reported as `REVOKED KEYS NOT CHECKED`; such a link now reads as no file.
+
+**Not changed.** Leftover temporary files in a symlink target's directory, `chown` as a user whose group differs, a corrupt Kitchen record deleted without a tombstone, and the untested `flock` of the per-Machine key write stay as they are: reviewer nits outside the verdict's lists.
+
+**What ran live in this round.** Only the strip script changed inside a
+Machine, so only it was run on real Machines: a Debian 13 and an Ubuntu 26.04
+container in a throwaway project, driven by the gated `TestLiveRevokedKeys`
+(ADR-0039, Verification). The second symlink case planned (a link into a
+directory the login user cannot enter) was not run. It needs the link
+replaced inside the Machine and the unit test
+`TestKeyStripTakesADanglingSymlinkForNoFile` is its only evidence. The
+changes to the add path, the leaving member, the publish re-check and the
+time limit run nowhere but in the Auth App and the CLI, and have unit tests
+only.

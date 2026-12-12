@@ -680,7 +680,7 @@ func newAdminTenantRevokeCommand(config commandConfig, opts *rootOptions) *cobra
 					if err != nil {
 						return err
 					}
-					fmt.Fprintf(config.stdout, "Tenant %s members: %s\n", summary.Tenant, orNone(strings.Join(members, ", ")))
+					fmt.Fprintf(progressWriter(config, opts), "Tenant %s members: %s\n", summary.Tenant, orNone(strings.Join(members, ", ")))
 				}
 				// Also when the user is no member any more: a revoke whose
 				// strip failed is completed by running it again.
@@ -688,7 +688,7 @@ func newAdminTenantRevokeCommand(config commandConfig, opts *rootOptions) *cobra
 					if err := writeOutput(config.stdout, opts.output, formatUserPlan(plan), plan); err != nil {
 						return err
 					}
-					return stripRevokedKeys(cmd.Context(), config, config.tenantMembers, config.adminConfig.IncusProjectPrefix, summary.Tenant)
+					return stripRevokedKeys(cmd.Context(), config, opts, config.tenantMembers, config.adminConfig.IncusProjectPrefix, summary.Tenant)
 				}
 			}
 			return writeOutput(config.stdout, opts.output, formatUserPlan(plan), plan)
@@ -1502,6 +1502,8 @@ func newAdminTenantRemoveSSHKeyCommand(config commandConfig) *cobra.Command {
 			"Keys without it, and removes its lines from ~/.ssh/authorized_keys on every running Machine of the " +
 			"tenant. Each Machine is reported; stopped Machines are listed and are cleaned by `sc-adm tenant " +
 			"keys-migrate` once they run. A key that a Tenant Member or the Kitchen still holds stays everywhere. " +
+			"A key that is not one of the tenant's own is recorded and removed all the same, with a warning: " +
+			"that is how a key `keys-migrate --check` lists as unmanaged is taken off every Machine. " +
 			"The tenant's last key cannot be removed.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1517,7 +1519,7 @@ func newAdminTenantRemoveSSHKeyCommand(config commandConfig) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(config.stdout, "Tenant %s now authorizes %d key(s) of its own.\n", args[0], len(keys))
-			return stripRevokedKeys(cmd.Context(), config, config.tenantMembers, config.adminConfig.IncusProjectPrefix, args[0])
+			return stripRevokedKeys(cmd.Context(), config, nil, config.tenantMembers, config.adminConfig.IncusProjectPrefix, args[0])
 		},
 	}
 }

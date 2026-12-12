@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,11 +35,15 @@ type removedKeys struct {
 }
 
 // recordRemovedKeys adds the removal's tombstones to an infra project config
-// that is about to be stored.
-func (c TenantCreator) recordRemovedKeys(tenantName string, config map[string]string, removal removedKeys) error {
-	removed, err := tenant.ParseRemovedKeys(config[meta.KeyV2RemovedKeys])
+// that is about to be stored. A stored record that cannot be read does not
+// stop the removal: the readable entries are kept and the loss is warned
+// about, because a revoke that fails on its bookkeeping revokes nothing.
+func (c TenantCreator) recordRemovedKeys(tenantName string, config map[string]string, removal removedKeys) {
+	removed, err := tenant.ReadableRemovedKeys(config[meta.KeyV2RemovedKeys])
 	if err != nil {
-		return fmt.Errorf("tenant %s: %w", tenantName, err)
+		c.warn(fmt.Sprintf("tenant %s: %v. The record is rewritten with the %d tombstone(s) that could be read; "+
+			"a key that was only in the lost part is no longer removed from Machines and shows as an unmanaged line in `sc-adm tenant keys-migrate --check %s`",
+			tenantName, err, len(removed), tenantName))
 	}
 	removed, dropped := removed.Record(removedKeysNow(), removal.origin, removal.keys...)
 	for _, entry := range dropped {
@@ -47,7 +52,29 @@ func (c TenantCreator) recordRemovedKeys(tenantName string, config map[string]st
 			tenantName, tenant.MaxRemovedKeys, tenant.SSHKeyFingerprint(entry.Key), entry.Origin, entry.At.Format(time.RFC3339), tenantName))
 	}
 	setOrDelete(config, meta.KeyV2RemovedKeys, removed.Format())
-	return nil
+}
+
+// leavingMemberKeys is every key a leaving or suspended member may have on
+// the tenant's Machines. The Personal Tenant's keys are what the profiles
+// baked. loginKeys is what the caller knows the per-Machine key write used
+// (the Auth App's users table), which can differ from the Personal Tenant
+// and is all there is once that tenant is deleted. Without a Personal Tenant
+// the member's section of the tenant's published key files is read as well:
+// it holds the keys of the last publication before the tenant went.
+//
+// A member for whom nothing is found is warned about, never passed over: a
+// key of theirs stays on the Machines and nothing will remove it.
+func (c TenantCreator) leavingMemberKeys(server TenantCreateServer, tenantName string, infraProject string, infraConfig map[string]string, member string, personal []string, hasPersonalTenant bool, loginKeys []string) removedKeys {
+	keys := append(slices.Clone(personal), loginKeys...)
+	if !hasPersonalTenant {
+		keys = append(keys, publishedMemberKeys(server, tenantName, infraProject, infraConfig, member)...)
+	}
+	if recordable, _ := tenant.RemovedKeys(nil).Record(removedKeysNow(), "", keys...); len(recordable) == 0 {
+		c.warn(fmt.Sprintf("tenant %s: NO KEY OF %s WAS REVOKED ON THE MACHINES. The member has no Personal Tenant on this install, no recorded login key and no section in the published key file, "+
+			"so no key of theirs is known. A key of theirs in ~/.ssh/authorized_keys on a Machine still logs in. `sc-adm tenant keys-migrate --check %s` lists it as an unmanaged line; "+
+			"`sc-adm tenant remove-ssh-key %s <key>` then removes it from every Machine", tenantName, member, tenantName, tenantName))
+	}
+	return removedKeys{origin: tenant.RemovedKeyOriginMember(member), keys: keys}
 }
 
 func setOrDelete(config map[string]string, key string, value string) {
@@ -122,8 +149,8 @@ func tenantKeyStrip(server TenantCreateServer, installPrefix string, tenantName 
 // Machine. A Machine that still holds one afterwards is a report, not an
 // error. An error means the Machine gave no report, or one that does not
 // cover every file: the script exits non-zero when it could not read or
-// rewrite one.
-func runKeyStripScript(ctx context.Context, server machineKeyExecServer, machine string, strip tenant.KeyStrip, remove bool) (tenant.RevokedKeysReport, error) {
+// rewrite one, and its report of the other file comes back with the error.
+func runKeyStripScript(ctx context.Context, server machineKeyExecServer, machine string, strip tenant.KeyStrip, remove bool) (*tenant.RevokedKeysReport, error) {
 	var stdout, stderr bytes.Buffer
 	dataDone := make(chan bool)
 	op, err := server.ExecInstance(machine, api.InstanceExecPost{
@@ -131,24 +158,76 @@ func runKeyStripScript(ctx context.Context, server machineKeyExecServer, machine
 		WaitForWS: true,
 	}, &incus.InstanceExecArgs{Stdin: strings.NewReader(strip.Input()), Stdout: &stdout, Stderr: &stderr, DataDone: dataDone})
 	if err != nil {
-		return tenant.RevokedKeysReport{}, err
+		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, machineKeyExecTimeout)
-	defer cancel()
-	if err := op.WaitContext(ctx); err != nil {
-		return tenant.RevokedKeysReport{}, err
+	if err := waitMachineKeyExec(ctx, op); err != nil {
+		return nil, err
 	}
 	<-dataDone
 	report, err := tenant.ParseRevokedKeysReport(stdout.String())
 	code := execReturnCode(op)
-	if err == nil && code != 0 {
-		err = errors.New("the Machine's files were not all read or rewritten")
-	}
 	if err != nil {
 		output := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
-		return tenant.RevokedKeysReport{}, fmt.Errorf("%w (exit %d): %s", err, code, output)
+		return nil, fmt.Errorf("%w (exit %d): %s", err, code, output)
 	}
-	return report, nil
+	if code != 0 {
+		return &report, fmt.Errorf("the Machine's files were not all read or rewritten (exit %d): %s", code, strings.TrimSpace(stderr.String()))
+	}
+	return &report, nil
+}
+
+// keyPublishRounds bounds how often a strip publishes when the facts change
+// under it.
+const keyPublishRounds = 3
+
+// publishStoredKeys publishes the set the stored facts derive to and returns
+// the tenant's infra project. The facts are read again after every
+// publication: a grant stored while the files were written has published a
+// newer set, which this run then replaced with its older one, and a granted
+// key missing from the file locks its holder out of every Machine whose
+// ~/.ssh does not carry it.
+func publishStoredKeys(server TenantCreateServer, installPrefix string, tenantName string) (infraProject string, infra *api.Project, published error, err error) {
+	var last tenant.KeySetID
+	for round := 0; ; round++ {
+		infraProject, infra, _, err = tenantV2Infra(server, installPrefix, tenantName)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		keys, _, err := tenantKeyStrip(server, installPrefix, tenantName, infra.Config)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if round > 0 && keys.ID() == last {
+			return infraProject, infra, published, nil
+		}
+		if round == keyPublishRounds {
+			return infraProject, infra, fmt.Errorf("tenant %s: the keys changed %d times while they were published; publish them with: sc-adm tenant keys-sync %s", tenantName, round, tenantName), nil
+		}
+		publication, err := publishTenantKeys(server, tenantName, infraProject, infra.Config[keyV2Pool], keys, nil, false)
+		if err == nil {
+			err = publication.Err()
+		}
+		published = nil
+		if err != nil {
+			published = fmt.Errorf("tenant %s: the revoked keys are still published in a project (repair: sc-adm tenant keys-sync %s): %w", tenantName, tenantName, err)
+		}
+		last = keys.ID()
+	}
+}
+
+// storedKeyStrip builds the tenant's strip from the facts and tombstones as
+// they are stored at the call. A fleet run calls it for every Machine: the
+// run takes minutes, and a list built at its start would remove a key that
+// was granted since.
+func storedKeyStrip(server TenantCreateServer, installPrefix string, tenantName string) func() (tenant.KeyStrip, error) {
+	return func() (tenant.KeyStrip, error) {
+		_, infra, _, err := tenantV2Infra(server, installPrefix, tenantName)
+		if err != nil {
+			return tenant.KeyStrip{}, err
+		}
+		_, strip, err := tenantKeyStrip(server, installPrefix, tenantName, infra.Config)
+		return strip, err
+	}
 }
 
 // StripRevokedKeys removes the tenant's revoked keys from the login user's
@@ -157,20 +236,20 @@ func runKeyStripScript(ctx context.Context, server machineKeyExecServer, machine
 // and its tombstone are stored. It publishes the key file once more first:
 // the revoke only warned when its own publication failed, and a revoked key
 // that is still published logs in whatever the strip removes. The sshd setup
-// is only read, never installed. Stopped Machines are listed; the next
-// `sc-adm tenant keys-migrate` cleans them once they run. One failing Machine
-// does not stop the others, and the error counts the Machines that still hold
-// a revoked key or could not be asked.
+// is not read, so a Machine costs one exec, and none while the tenant has no
+// revoked key. Stopped Machines are listed; the next `sc-adm tenant
+// keys-migrate` cleans them once they run. One failing Machine does not stop
+// the others, and the error counts the Machines that still hold a revoked
+// key or could not be asked.
+//
+// When ctx ends the run stops before the next Machine. The rows so far are
+// returned, and the error says how many running Machines were not asked.
 func (c TenantCreator) StripRevokedKeys(ctx context.Context, installPrefix string, tenantName string) ([]tenant.MachineKeyStatus, error) {
 	server, err := c.resolveV2Server()
 	if err != nil {
 		return nil, err
 	}
-	infraProject, infra, _, err := tenantV2Infra(server, installPrefix, tenantName)
-	if err != nil {
-		return nil, err
-	}
-	keys, strip, err := tenantKeyStrip(server, installPrefix, tenantName, infra.Config)
+	infraProject, infra, published, err := publishStoredKeys(server, installPrefix, tenantName)
 	if err != nil {
 		return nil, err
 	}
@@ -178,24 +257,32 @@ func (c TenantCreator) StripRevokedKeys(ctx context.Context, installPrefix strin
 	if err != nil {
 		return nil, err
 	}
-	var failed []error
-	publication, err := publishTenantKeys(server, tenantName, infraProject, infra.Config[keyV2Pool], keys, nil, false)
-	if err == nil {
-		err = publication.Err()
+	failed := []error{published}
+	pass := machineKeyPass{
+		loginUser: firstNonEmpty(infra.Config[keyV2User], tenant.DefaultV2UnixUser),
+		strip:     storedKeyStrip(server, installPrefix, tenantName),
+		remove:    true,
 	}
-	if err != nil {
-		failed = append(failed, fmt.Errorf("tenant %s: the revoked keys are still published in a project (repair: sc-adm tenant keys-sync %s): %w", tenantName, tenantName, err))
-	}
-	pass := machineKeyPass{loginUser: firstNonEmpty(infra.Config[keyV2User], tenant.DefaultV2UnixUser), strip: &strip, remove: true}
 	statuses := []tenant.MachineKeyStatus{}
+	notAsked := 0
 	for _, incusProject := range projects {
-		rows, err := migrateProjectMachineKeys(ctx, server.UseProject(incusProject), tenantName, incusProject, pass)
+		rows, skipped, err := migrateProjectMachineKeys(ctx, server.UseProject(incusProject), tenantName, incusProject, pass)
 		if err != nil {
 			failed = append(failed, err)
 		}
 		statuses = append(statuses, rows...)
+		notAsked += skipped
 	}
-	return statuses, errors.Join(append(failed, revokedKeysErr(statuses))...)
+	return statuses, errors.Join(append(failed, revokedKeysErr(statuses), notAskedErr(ctx, tenantName, notAsked))...)
+}
+
+// notAskedErr is the one line a run that ran out of time leaves, in place of
+// a failure per Machine.
+func notAskedErr(ctx context.Context, tenantName string, notAsked int) error {
+	if notAsked == 0 {
+		return nil
+	}
+	return fmt.Errorf("tenant %s: the run was stopped (%v) before %d running Machine(s) were asked", tenantName, context.Cause(ctx), notAsked)
 }
 
 // revokedKeysErr counts the Machines a strip did not clean.
@@ -217,45 +304,72 @@ func revokedKeysErr(statuses []tenant.MachineKeyStatus) error {
 // taking a user off the Login Allowlist: the suspended fact goes on the
 // user's Personal Tenant first, then every Shared Tenant tombstones the keys
 // and renders and publishes without them. The membership itself stays, so
-// ResumeUserV2 restores exactly what was there.
+// ResumeUserV2 restores exactly what was there. loginKeys is the user's key
+// as the caller knows it; see leavingMemberKeys.
 //
 // The user's own Personal Tenant is not touched beyond the fact: its Machines
 // keep the user's keys, as they did before.
 //
-// Every step can be repeated. A run that failed half way is completed by the
-// next one, and the error names the tenants that are not done.
-func (c TenantCreator) SuspendUserV2(_ context.Context, installPrefix string, userKey string) ([]string, error) {
+// Every step can be repeated, and a repeat tombstones again whatever it
+// finds stored. A run that failed half way is completed by the next one, and
+// the error names the tenants whose tombstones are not stored. A tenant that
+// stored them and then failed to render is in Suspension.Unrendered instead:
+// the user is suspended there, and what failed is a matter of that tenant.
+func (c TenantCreator) SuspendUserV2(_ context.Context, installPrefix string, userKey string, loginKeys ...string) (tenant.Suspension, error) {
 	server, err := c.resolveV2Server()
 	if err != nil {
-		return nil, err
+		return tenant.Suspension{}, err
 	}
 	userKey = strings.ToLower(strings.TrimSpace(userKey))
 	if _, err := c.setUserSuspended(server, installPrefix, userKey, true); err != nil {
-		return nil, err
+		return tenant.Suspension{}, err
 	}
-	keys, missing, err := readMemberKeys(server, installPrefix, []string{userKey})
+	personal, _, err := readMemberKeys(server, installPrefix, []string{userKey})
 	if err != nil {
-		return nil, err
+		return tenant.Suspension{}, err
 	}
-	if len(missing) > 0 || len(keys) == 0 {
-		return nil, nil
+	var personalKeys []string
+	for _, member := range personal {
+		personalKeys = member.Keys
 	}
 	tenants, err := sharedTenantsOf(server, installPrefix, userKey)
 	if err != nil {
-		return nil, err
+		return tenant.Suspension{}, err
 	}
-	var failed []error
+	suspension := tenant.Suspension{Tenants: tenants}
+	var failed, unrendered []error
 	for _, tenantName := range tenants {
 		infraProject, infra, etag, err := tenantV2Infra(server, installPrefix, tenantName)
-		if err == nil {
-			_, err = c.updateTenantInfraV2(server, tenantName, infraProject, infra, etag, keyV2Members, infra.Config[keyV2Members],
-				removedKeys{origin: tenant.RemovedKeyOriginMember(userKey), keys: keys[0].Keys})
-		}
 		if err != nil {
+			failed = append(failed, fmt.Errorf("suspend %s in tenant %s: %w", userKey, tenantName, err))
+			continue
+		}
+		removal := c.leavingMemberKeys(server, tenantName, infraProject, infra.Config, userKey, personalKeys, len(personal) > 0, loginKeys)
+		switch config, err := c.updateTenantInfraV2(server, tenantName, infraProject, infra, etag, keyV2Members, infra.Config[keyV2Members], removal); {
+		case err != nil && config != nil:
+			unrendered = append(unrendered, fmt.Errorf("tenant %s: %w", tenantName, err))
+		case err != nil:
 			failed = append(failed, fmt.Errorf("suspend %s in tenant %s: %w", userKey, tenantName, err))
 		}
 	}
-	return tenants, errors.Join(failed...)
+	suspension.Unrendered = errors.Join(unrendered...)
+	return suspension, errors.Join(failed...)
+}
+
+// UserSuspendedV2 reports whether the user's keys are suspended. The
+// per-Machine key write asks before it writes a member's key into a Shared
+// Tenant: that write knows nothing of the Tenant Authorized Keys, and it
+// would put a key back that the allowlist removal has just taken out.
+func (c TenantCreator) UserSuspendedV2(_ context.Context, installPrefix string, userKey string) (bool, error) {
+	server, err := c.resolveV2Server()
+	if err != nil {
+		return false, err
+	}
+	personal, _, err := readMemberKeys(server, installPrefix, []string{userKey})
+	if err != nil {
+		return false, err
+	}
+	return len(personal) > 0 && personal[0].Suspended, nil
 }
 
 // ResumeUserV2 ends a suspension: it deletes the fact and renders and

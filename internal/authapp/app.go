@@ -92,8 +92,10 @@ type MachineSSHKeyReconciler interface {
 type TenantMembershipManager interface {
 	AddTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string) ([]string, error)
 	// RemoveTenantMemberV2 also tombstones the member's keys and publishes
-	// the key file without them.
-	RemoveTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string) ([]string, error)
+	// the key file without them. loginKeys is the member's key in the users
+	// table: the per-Machine key write used it, and it is the only record of
+	// the key once the member's Personal Tenant is deleted.
+	RemoveTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string, loginKeys ...string) ([]string, error)
 	// RenderTenantProfilesV2 re-renders every app project's profiles from the
 	// tenant's current key set (a member rotated their login key).
 	RenderTenantProfilesV2(ctx context.Context, installPrefix string, tenantName string) error
@@ -102,8 +104,10 @@ type TenantMembershipManager interface {
 	StripRevokedKeys(ctx context.Context, installPrefix string, tenantName string) ([]tenant.MachineKeyStatus, error)
 	// SuspendUserV2 makes a user's keys grant nothing in the Shared Tenants
 	// that list the user and returns those tenants; ResumeUserV2 undoes it.
-	SuspendUserV2(ctx context.Context, installPrefix string, userKey string) ([]string, error)
+	// loginKeys is as for RemoveTenantMemberV2.
+	SuspendUserV2(ctx context.Context, installPrefix string, userKey string, loginKeys ...string) (tenant.Suspension, error)
 	ResumeUserV2(ctx context.Context, installPrefix string, userKey string) ([]string, error)
+	UserSuspendedV2(ctx context.Context, installPrefix string, userKey string) (bool, error)
 }
 
 // SidecarAddressReader reports a tenant sidecar's tailnet address — what a

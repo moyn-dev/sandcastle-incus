@@ -120,11 +120,42 @@ func (h handler) revokeTenantMembership(r *http.Request, summary tenant.Summary,
 	if h.tenantMembers == nil {
 		return nil
 	}
-	if _, err := h.tenantMembers.RemoveTenantMemberV2(ctx, h.admin.IncusProjectPrefix, summary.Tenant, userKey); err != nil {
+	if _, err := h.tenantMembers.RemoveTenantMemberV2(ctx, h.admin.IncusProjectPrefix, summary.Tenant, userKey, h.userLoginKeys(ctx, userKey)...); err != nil {
 		return err
 	}
-	h.stripRevokedKeys(r, summary.Tenant)
+	h.stripRevokedKeys(ctx, summary.Tenant)
 	return nil
+}
+
+// userLoginKeys is the user's key in the users table, the one the
+// per-Machine key write puts on Machines. A removal tombstones it beside the
+// keys of the user's Personal Tenant.
+func (h handler) userLoginKeys(ctx context.Context, userKey string) []string {
+	if h.db == nil {
+		return nil
+	}
+	key, err := GetUserSSHKey(ctx, h.db, userKey)
+	if err != nil || strings.TrimSpace(key.PublicKey) == "" {
+		return nil
+	}
+	return []string{key.PublicKey}
+}
+
+// memberKeysSuspended reports whether the per-Machine key write must leave
+// the user's key out of Shared Tenants. That write is older than the Tenant
+// Authorized Keys and asks nobody whether a key is granted, so without this
+// it writes the key of a user who was taken off the Login Allowlist back
+// into ~/.ssh, behind the strip. An answer that cannot be read counts as
+// suspended: a key written by mistake is access, one left out is a warning.
+func (h handler) memberKeysSuspended(ctx context.Context, userKey string) (bool, error) {
+	if h.tenantMembers == nil {
+		return false, nil
+	}
+	suspended, err := h.tenantMembers.UserSuspendedV2(ctx, h.admin.IncusProjectPrefix, userKey)
+	if err != nil {
+		return true, fmt.Errorf("the key of %s was written to no Shared Tenant, because their suspension could not be read: %w", userKey, err)
+	}
+	return suspended, nil
 }
 
 // reconcileMemberKeyOnMachines enrols the member's recorded login key on the
@@ -137,6 +168,9 @@ func (h handler) reconcileMemberKeyOnMachines(ctx context.Context, summary tenan
 	key, err := GetUserSSHKey(ctx, h.db, userKey)
 	if err != nil || strings.TrimSpace(key.PublicKey) == "" {
 		return nil
+	}
+	if suspended, err := h.memberKeysSuspended(ctx, userKey); suspended {
+		return err
 	}
 	if err := h.machineSSHKeys.ReconcileUserSSHKey(ctx, summary, userKey, key.PublicKey); err != nil {
 		return fmt.Errorf("reconcile User SSH Public Key of %s on tenant %s: %w", userKey, summary.Tenant, err)
@@ -159,9 +193,16 @@ func (h handler) reconcileMemberSSHKeys(ctx context.Context, userKey string, pub
 	}
 	userKey = NormalizeGitHubUsername(userKey)
 	var firstErr error
+	suspensionRead := false
 	for _, summary := range summaries {
 		if summary.Tenant == userKey || !summary.IsMember(userKey) {
 			continue
+		}
+		if !suspensionRead {
+			if suspended, err := h.memberKeysSuspended(ctx, userKey); suspended {
+				return err
+			}
+			suspensionRead = true
 		}
 		if h.tenantMembers != nil {
 			if err := h.tenantMembers.RenderTenantProfilesV2(ctx, h.admin.IncusProjectPrefix, summary.Tenant); err != nil && firstErr == nil {

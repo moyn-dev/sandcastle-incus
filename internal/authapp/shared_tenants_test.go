@@ -2,6 +2,7 @@ package authapp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"github.com/moyn-dev/sandcastle-incus/internal/config"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/projectbroker"
 	"github.com/moyn-dev/sandcastle-incus/internal/svclog"
@@ -23,6 +25,17 @@ type fakeTenantMembershipManager struct {
 	// sharedTenants is what a suspend or resume of any user reports.
 	sharedTenants []string
 	suspendErr    error
+	// unrendered is what a suspend reports beside its tenants.
+	unrendered error
+	// suspendedFact is what UserSuspendedV2 answers.
+	suspendedFact    bool
+	suspendedFactErr error
+	// onResume runs inside ResumeUserV2, before it returns.
+	onResume func(userKey string)
+	// onStrip runs inside StripRevokedKeys with the strip's context.
+	onStrip func(ctx context.Context, tenantName string)
+	// loginKeys is the keys each removal and suspension was handed.
+	loginKeys []string
 	// onSuspend runs inside SuspendUserV2, so a test can read what the
 	// handler had done by then.
 	onSuspend func(userKey string)
@@ -43,8 +56,9 @@ func (m *fakeTenantMembershipManager) AddTenantMemberV2(_ context.Context, _ str
 	return []string{userKey}, nil
 }
 
-func (m *fakeTenantMembershipManager) RemoveTenantMemberV2(_ context.Context, _ string, tenantName string, userKey string) ([]string, error) {
+func (m *fakeTenantMembershipManager) RemoveTenantMemberV2(_ context.Context, _ string, tenantName string, userKey string, loginKeys ...string) ([]string, error) {
 	m.removed = append(m.removed, tenantName+":"+userKey)
+	m.loginKeys = append(m.loginKeys, loginKeys...)
 	return nil, nil
 }
 
@@ -58,10 +72,14 @@ func (m *fakeTenantMembershipManager) StripRevokedKeys(ctx context.Context, _ st
 		<-m.stripGate
 	}
 	_, hasDeadline := ctx.Deadline()
+	alive := ctx.Err()
+	if m.onStrip != nil {
+		m.onStrip(ctx, tenantName)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stripped = append(m.stripped, tenantName)
-	m.stripCtx = append(m.stripCtx, ctx.Err())
+	m.stripCtx = append(m.stripCtx, alive)
 	m.stripTTL = append(m.stripTTL, hasDeadline)
 	rows := []tenant.MachineKeyStatus{
 		{Tenant: tenantName, IncusProject: "sc-" + tenantName + "-default", Machine: "web", Type: "container", State: tenant.MachineKeysEffective, RevokedKeys: &tenant.RevokedKeysReport{Removed: 1}},
@@ -70,21 +88,29 @@ func (m *fakeTenantMembershipManager) StripRevokedKeys(ctx context.Context, _ st
 	return rows, m.stripErr
 }
 
-func (m *fakeTenantMembershipManager) SuspendUserV2(_ context.Context, _ string, userKey string) ([]string, error) {
+func (m *fakeTenantMembershipManager) SuspendUserV2(_ context.Context, _ string, userKey string, loginKeys ...string) (tenant.Suspension, error) {
 	if m.onSuspend != nil {
 		m.onSuspend(userKey)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.suspended = append(m.suspended, userKey)
-	return m.sharedTenants, m.suspendErr
+	m.loginKeys = append(m.loginKeys, loginKeys...)
+	return tenant.Suspension{Tenants: m.sharedTenants, Unrendered: m.unrendered}, m.suspendErr
 }
 
 func (m *fakeTenantMembershipManager) ResumeUserV2(_ context.Context, _ string, userKey string) ([]string, error) {
+	if m.onResume != nil {
+		m.onResume(userKey)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.resumed = append(m.resumed, userKey)
 	return m.sharedTenants, nil
+}
+
+func (m *fakeTenantMembershipManager) UserSuspendedV2(context.Context, string, string) (bool, error) {
+	return m.suspendedFact, m.suspendedFactErr
 }
 
 func (m *fakeTenantMembershipManager) strips() []string {
@@ -318,11 +344,22 @@ func TestAdminGrantAndRevokeMaintainTenantMembership(t *testing.T) {
 	if !slices.Equal(members.added, []string{"moyn-dev:skorfmann"}) {
 		t.Fatalf("added = %v", members.added)
 	}
+	if _, err := AllowlistGitHubUser(context.Background(), db, GitHubProfile{Login: "thieso2", ID: "7"}); err != nil {
+		t.Fatal(err)
+	}
+	loginKey := validAuthAuthorizedKeyForTest(t)
+	if _, _, err := SetUserSSHKey(context.Background(), db, "thieso2", loginKey); err != nil {
+		t.Fatal(err)
+	}
 	if res := form("/admin/access/revoke", "tenant=moyn-dev&user=thieso2"); res.Code != http.StatusSeeOther {
 		t.Fatalf("revoke = %d %q", res.Code, res.Body.String())
 	}
 	if len(access.revokes) != 1 || !slices.Equal(members.removed, []string{"moyn-dev:thieso2"}) {
 		t.Fatalf("revokes = %#v removed = %v", access.revokes, members.removed)
+	}
+	// The key the per-Machine key write used is handed over to be tombstoned.
+	if !slices.Equal(members.loginKeys, []string{loginKey}) {
+		t.Fatalf("login keys handed to the revoke = %v", members.loginKeys)
 	}
 	// The member's key leaves the tenant's Machines; a grant strips nothing.
 	strips.wait()
@@ -383,5 +420,190 @@ func TestRevokeStripsKeysAfterTheResponse(t *testing.T) {
 		if !strings.Contains(log, want) {
 			t.Fatalf("the activity log lacks %q:\n%s", want, log)
 		}
+	}
+}
+
+func sharedTenantLoginFixture(t *testing.T, reconciler *gatedSSHKeyReconciler, members *fakeTenantMembershipManager) loginKeyFixture {
+	return newLoginKeyFixture(t, HandlerOptions{
+		Admin:          testAuthAdminConfig(),
+		TenantAccess:   &fakeTenantAccessManager{},
+		MachineSSHKeys: reconciler,
+		TenantMembers:  members,
+		Tenants: tenant.MemoryStore{Projects: v2TenantProjectsForAuthTest(
+			authTestTenant{Tenant: "admin", CIDR: "10.248.1.0/24"},
+			authTestTenant{Tenant: "moyn-dev", CIDR: "10.248.3.0/24", Members: []string{"admin"}},
+		)},
+	})
+}
+
+// An approved device login is valid for ten minutes, longer than an allowlist
+// removal takes. Its poll must not write the user's key back to a Machine
+// the removal has stripped, and must not put a new key there that no
+// tombstone names.
+func TestAPollOfARemovedUserWritesNoKeyToAnyMachine(t *testing.T) {
+	for _, name := range []string{"the key the user had", "a fresh key"} {
+		t.Run(name, func(t *testing.T) {
+			reconciler := &gatedSSHKeyReconciler{}
+			f := sharedTenantLoginFixture(t, reconciler, &fakeTenantMembershipManager{})
+			key := validAuthAuthorizedKeyForTest(t)
+			first, second := f.approvedDeviceCode(t), f.approvedDeviceCode(t)
+			f.poll(t, context.Background(), nil, first, key)
+			f.awaitRun(t, first)
+			if calls, _, _, _ := reconciler.snapshot(); len(calls) != 2 {
+				t.Fatalf("fixture: an allowlisted user's poll wrote %v", calls)
+			}
+			if _, err := RemoveAllowlistedUser(context.Background(), f.db, "admin"); err != nil {
+				t.Fatal(err)
+			}
+			if name == "a fresh key" {
+				key = validAuthAuthorizedKeyForTest(t)
+			}
+			f.poll(t, context.Background(), nil, second, key)
+			if f.runOf(second) != nil {
+				t.Fatal("the poll of a removed user started a key distribution")
+			}
+			if calls, _, _, _ := reconciler.snapshot(); len(calls) != 2 {
+				t.Fatalf("the poll of a removed user wrote to Machines: %v", calls[2:])
+			}
+		})
+	}
+}
+
+// The per-Machine key write asks nobody whether a key is granted. A member
+// whose keys are suspended gets none written into a Shared Tenant, by a
+// login or by a grant, and neither does one whose suspension cannot be read.
+func TestASuspendedMembersKeyIsWrittenToNoSharedTenant(t *testing.T) {
+	for name, members := range map[string]*fakeTenantMembershipManager{
+		"suspended":                     {suspendedFact: true},
+		"the suspension cannot be read": {suspendedFactErr: errors.New("database is locked")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reconciler := &gatedSSHKeyReconciler{}
+			f := sharedTenantLoginFixture(t, reconciler, members)
+			deviceCode, key := f.approvedDeviceCode(t), validAuthAuthorizedKeyForTest(t)
+			f.poll(t, context.Background(), nil, deviceCode, key)
+			f.awaitRun(t, deviceCode)
+			calls, _, _, _ := reconciler.snapshot()
+			if !slices.Equal(calls, []keyReconcileCall{{tenant: "admin", user: "admin", key: key}}) || len(members.rendered) != 0 {
+				t.Fatalf("calls = %v, rendered = %v; want the Personal Tenant alone", calls, members.rendered)
+			}
+			if warned := strings.Contains(f.runs.warning(deviceCode), "suspension could not be read"); warned != (members.suspendedFactErr != nil) {
+				t.Fatalf("warning = %q", f.runs.warning(deviceCode))
+			}
+
+			grant := httptest.NewRequest(http.MethodPost, "/admin/access/grant", strings.NewReader("tenant=moyn-dev&user=admin"))
+			grant.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			grant.AddCookie(f.cookie)
+			granted := httptest.NewRecorder()
+			f.handler.ServeHTTP(granted, grant)
+			if len(members.added) != 1 {
+				t.Fatalf("fixture: the grant did not reach the membership: %v, %d %s", members.added, granted.Code, granted.Body.String())
+			}
+			if calls, _, _, _ := reconciler.snapshot(); len(calls) != 1 {
+				t.Fatalf("the grant wrote a suspended member's key: %v", calls[1:])
+			}
+		})
+	}
+}
+
+func allowlistRemoveForTest(t *testing.T, handler http.Handler, db *sql.DB, user string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "/admin/allowlist/remove", strings.NewReader("github_username="+user))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(adminSessionCookieForTest(t, db))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+// A login reads the allowlist row, a removal then runs to its end, and the
+// login resumes the user after the removal's last suspend. Whoever resumes
+// reads the row again and takes the keys back out.
+func TestAResumeThatARemovalOvertookSuspendsAgain(t *testing.T) {
+	db := authDBForTest(t)
+	strips := &keyStripRuns{}
+	members := &fakeTenantMembershipManager{sharedTenants: []string{"acme", "moyn-dev"}}
+	members.onResume = func(string) {
+		if _, err := RemoveAllowlistedUser(context.Background(), db, "alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := NewHandler(db, HandlerOptions{
+		GitHub:        fakeGitHubClient{verified: GitHubProfile{Login: "Alice", ID: "42"}},
+		TenantMembers: members,
+		keyStrips:     strips,
+	})
+	request := httptest.NewRequest(http.MethodPost, "/admin/allowlist", strings.NewReader("github_username=Alice"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(adminSessionCookieForTest(t, db))
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	strips.wait()
+	if !slices.Equal(members.resumed, []string{"alice"}) || !slices.Equal(members.suspended, []string{"alice"}) || !slices.Equal(members.strips(), []string{"acme", "moyn-dev"}) {
+		t.Fatalf("resumed = %v, suspended = %v, stripped = %v", members.resumed, members.suspended, members.strips())
+	}
+
+	// A resume nobody overtook suspends nobody.
+	members.onResume, members.suspended = nil, nil
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if len(members.suspended) != 0 {
+		t.Fatalf("an allowlisted user was suspended: %v", members.suspended)
+	}
+}
+
+// A Shared Tenant that stored the suspension and then failed to render its
+// profiles is that tenant's trouble. It must not keep the user allowlisted.
+func TestAllowlistRemovalIsNotHeldUpByATenantThatDoesNotRender(t *testing.T) {
+	db := authDBForTest(t)
+	if _, err := AllowlistGitHubUser(context.Background(), db, GitHubProfile{Login: "alice", ID: "123"}); err != nil {
+		t.Fatal(err)
+	}
+	key := validAuthAuthorizedKeyForTest(t)
+	if _, _, err := SetUserSSHKey(context.Background(), db, "alice", key); err != nil {
+		t.Fatal(err)
+	}
+	revoker := &fakeRestrictedRevoker{}
+	strips := &keyStripRuns{}
+	members := &fakeTenantMembershipManager{sharedTenants: []string{"acme"}, unrendered: errors.New("tenant acme: update profiles of sc-acme-web: no such image")}
+	handler := NewHandler(db, HandlerOptions{RestrictedUsers: revoker, TenantMembers: members, keyStrips: strips})
+	response := allowlistRemoveForTest(t, handler, db, "alice")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "alice is off the Login Allowlist") || !strings.Contains(response.Body.String(), "no such image") {
+		t.Fatalf("removal = %d %q", response.Code, response.Body.String())
+	}
+	if findUserForTest(t, db, "alice").Allowlisted || !slices.Equal(revoker.deleted, []string{"alice"}) {
+		t.Fatalf("the user is still allowlisted or holds the certificate: deleted = %v", revoker.deleted)
+	}
+	strips.wait()
+	if !slices.Equal(members.strips(), []string{"acme"}) {
+		t.Fatalf("stripped = %v", members.strips())
+	}
+	// Both suspends were handed the key of the users table.
+	if !slices.Equal(members.loginKeys, []string{key, key}) {
+		t.Fatalf("login keys handed to the suspension = %v", members.loginKeys)
+	}
+}
+
+// One tenant with hung Machines must not use up the time of the next.
+func TestEveryTenantOfAStripRunHasItsOwnTime(t *testing.T) {
+	previous := keyStripTenantTimeout
+	keyStripTenantTimeout = 30 * time.Millisecond
+	t.Cleanup(func() { keyStripTenantTimeout = previous })
+	db := authDBForTest(t)
+	if _, err := AllowlistGitHubUser(context.Background(), db, GitHubProfile{Login: "alice", ID: "123"}); err != nil {
+		t.Fatal(err)
+	}
+	strips := &keyStripRuns{}
+	members := &fakeTenantMembershipManager{sharedTenants: []string{"acme", "moyn-dev"}}
+	members.onStrip = func(ctx context.Context, tenantName string) {
+		if tenantName == "acme" {
+			<-ctx.Done()
+		}
+	}
+	handler := NewHandler(db, HandlerOptions{TenantMembers: members, keyStrips: strips})
+	if response := allowlistRemoveForTest(t, handler, db, "alice"); response.Code != http.StatusSeeOther {
+		t.Fatalf("removal = %d %q", response.Code, response.Body.String())
+	}
+	strips.wait()
+	if !slices.Equal(members.strips(), []string{"acme", "moyn-dev"}) || members.stripCtx[1] != nil {
+		t.Fatalf("stripped = %v; moyn-dev started with context error %v", members.strips(), members.stripCtx[1])
 	}
 }

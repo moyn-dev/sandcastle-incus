@@ -178,10 +178,10 @@ func TestStripRevokedKeysCleansEveryRunningMachineAndListsTheRest(t *testing.T) 
 		rows = append(rows, status.Text())
 	}
 	wantRows := []string{
-		"sc2-acme-web/new (virtual-machine): effective: detail of new; revoked keys: 1 removed, none present, 1 unmanaged line(s)",
-		"sc2-acme-web/half (container): effective: detail of half; revoked keys: 1 removed, none present, 1 unmanaged line(s)",
-		"sc2-acme-zp/old (container): effective: detail of old; revoked keys: 1 removed, none present, 1 unmanaged line(s)",
-		"sc2-acme-zp/broken (container): effective: detail of broken; REVOKED KEYS NOT CHECKED: agent not running",
+		"sc2-acme-web/new (virtual-machine): running; revoked keys: 1 removed, none present, 1 unmanaged line(s)",
+		"sc2-acme-web/half (container): running; revoked keys: 1 removed, none present, 1 unmanaged line(s)",
+		"sc2-acme-zp/old (container): running; revoked keys: 1 removed, none present, 1 unmanaged line(s)",
+		"sc2-acme-zp/broken (container): running; REVOKED KEYS NOT CHECKED: agent not running",
 		"sc2-acme-zp/off (virtual-machine): stopped: stopped",
 		"sc2-acme-zp/bare (container): bare",
 	}
@@ -204,11 +204,9 @@ func TestStripRevokedKeysCleansEveryRunningMachineAndListsTheRest(t *testing.T) 
 	if got := strings.Join(fleet.authorized["sc2-acme-zp/off"], "\n"); !strings.Contains(got, "SEB") {
 		t.Fatal("the stopped Machine was entered")
 	}
-	// A revoke reads the sshd setup and never installs it.
-	for _, event := range fleet.events {
-		if strings.HasPrefix(event, "apply") {
-			t.Fatalf("a revoke installed the sshd setup: %v", fleet.events)
-		}
+	// A revoke is one exec per Machine: it does not read the sshd setup.
+	if len(fleet.events) != 0 {
+		t.Fatalf("a revoke ran the sshd check or apply: %v", fleet.events)
 	}
 
 	// The catch-up: the stopped Machine runs, the broken one answers.
@@ -345,14 +343,249 @@ func TestAMemberWhoseKeysCannotBeReadIsNotRemoved(t *testing.T) {
 	if got := fleet.projects["sc2-acme"].Config[keyV2Members]; !strings.Contains(got, "skorfmann") {
 		t.Fatalf("members = %q", got)
 	}
-	// A member without a Personal Tenant has no keys and leaves cleanly.
-	fleet.projectErr = nil
-	delete(fleet.projects, "sc2-skorfmann")
+}
+
+// The natural order of an offboarding deletes the Personal Tenant first.
+// The member's keys are then in no fact, and still on every Machine.
+func TestALeavingMemberWithoutAPersonalTenantIsTombstonedFromWhatIsLeft(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		prepare   func(*fakeKeyFleet)
+		loginKeys []string
+		want      []string
+		warned    bool
+	}{
+		"the published key file still has the member's section": {
+			want: []string{"member skorfmann: ssh-ed25519 SEB"},
+		},
+		"the caller knows the login key": {
+			prepare: func(f *fakeKeyFleet) {
+				for _, project := range []string{"sc2-acme-zp", "sc2-acme-web"} {
+					delete(keyStorage(f.fakeMembersServer, project).files, "sc-keys/dev")
+				}
+			},
+			loginKeys: []string{"ssh-ed25519 LOGIN seb@laptop"},
+			want:      []string{"member skorfmann: ssh-ed25519 LOGIN"},
+		},
+		"nothing is left": {
+			prepare: func(f *fakeKeyFleet) {
+				for _, project := range []string{"sc2-acme-zp", "sc2-acme-web"} {
+					delete(keyStorage(f.fakeMembersServer, project).files, "sc-keys/dev")
+				}
+			},
+			warned: true,
+		},
+	} {
+		for _, path := range []string{"member revoke", "allowlist removal"} {
+			t.Run(name+", "+path, func(t *testing.T) {
+				creator, fleet, warnings := acmeWithMembers(t)
+				delete(fleet.projects, "sc2-skorfmann")
+				if tc.prepare != nil {
+					tc.prepare(fleet)
+				}
+				warnings.Reset()
+				var err error
+				if path == "member revoke" {
+					_, err = creator.RemoveTenantMemberV2(ctx, "sc2", "acme", "skorfmann", tc.loginKeys...)
+				} else {
+					var suspension tenant.Suspension
+					suspension, err = creator.SuspendUserV2(ctx, "sc2", "skorfmann", tc.loginKeys...)
+					if !slices.Equal(suspension.Tenants, []string{"acme"}) {
+						t.Fatalf("suspended in %v", suspension.Tenants)
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := tombstones(t, fleet.fakeMembersServer, "sc2-acme"); !slices.Equal(got, tc.want) {
+					t.Fatalf("tombstones = %v, want %v", got, tc.want)
+				}
+				if warned := strings.Contains(warnings.String(), "NO KEY OF skorfmann WAS REVOKED"); warned != tc.warned {
+					t.Fatalf("warned = %v, want %v:\n%s", warned, tc.warned, warnings.String())
+				}
+			})
+		}
+	}
+}
+
+// The users-table key is what the per-Machine key write put on the Machines.
+// It is tombstoned beside the Personal Tenant's keys, which may differ.
+func TestARemovalTombstonesTheLoginKeyBesideThePersonalTenantsKeys(t *testing.T) {
+	creator, fleet, _ := acmeWithMembers(t)
+	if _, err := creator.RemoveTenantMemberV2(context.Background(), "sc2", "acme", "skorfmann", "ssh-ed25519 LOGIN seb@laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tombstones(t, fleet.fakeMembersServer, "sc2-acme"); !slices.Equal(got, []string{"member skorfmann: ssh-ed25519 SEB", "member skorfmann: ssh-ed25519 LOGIN"}) {
+		t.Fatalf("tombstones = %v", got)
+	}
+}
+
+// A removed-keys record that cannot be read must not make every revoke of
+// the tenant fail.
+func TestADamagedTombstoneRecordDoesNotStopARevoke(t *testing.T) {
+	ctx := context.Background()
+	creator, fleet, warnings := acmeWithMembers(t)
+	fleet.projects["sc2-acme"].Config[meta.KeyV2RemovedKeys] = `[{"key":"ssh-ed25519 OLD","origin":"tenant","at":"2026-12-01T00:00:00Z"},{"key":"not a key"}]`
+	if _, err := creator.StripRevokedKeys(ctx, "sc2", "acme"); err == nil {
+		t.Fatal("a strip ran from a record it could not read")
+	}
 	if _, err := creator.RemoveTenantMemberV2(ctx, "sc2", "acme", "skorfmann"); err != nil {
 		t.Fatal(err)
 	}
-	if got := tombstones(t, fleet.fakeMembersServer, "sc2-acme"); len(got) != 0 {
+	if got := tombstones(t, fleet.fakeMembersServer, "sc2-acme"); !slices.Equal(got, []string{"tenant: ssh-ed25519 OLD", "member skorfmann: ssh-ed25519 SEB"}) {
 		t.Fatalf("tombstones = %v", got)
+	}
+	if !strings.Contains(warnings.String(), "The record is rewritten with the 1 tombstone(s) that could be read") {
+		t.Fatalf("no warning about the lost part:\n%s", warnings.String())
+	}
+}
+
+func TestRemovingAKeyTheTenantNeverHeldWarns(t *testing.T) {
+	creator, fleet, warnings := acmeWithMembers(t)
+	if _, err := creator.RemoveTenantSSHKeyV2(context.Background(), "sc2", "acme", "ssh-ed25519 STRAY left-behind"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(warnings.String(), "ssh-ed25519 STRAY is not one of the tenant's own keys") {
+		t.Fatalf("warnings:\n%s", warnings.String())
+	}
+	if got := tombstones(t, fleet.fakeMembersServer, "sc2-acme"); !slices.Equal(got, []string{"tenant: ssh-ed25519 STRAY"}) {
+		t.Fatalf("tombstones = %v", got)
+	}
+	warnings.Reset()
+	if _, err := creator.RemoveTenantSSHKeyV2(context.Background(), "sc2", "acme", "ssh-ed25519 OPS"); err != nil || strings.Contains(warnings.String(), "not one of") {
+		t.Fatalf("removing a key of the tenant: %v\n%s", err, warnings.String())
+	}
+}
+
+// A strip takes minutes. A key that is granted again while it runs must not
+// be on the list of the Machines it has not reached yet.
+func TestAStripReadsTheGrantsAgainForEveryMachine(t *testing.T) {
+	ctx := context.Background()
+	creator, fleet, _ := acmeWithMembers(t)
+	for _, id := range []string{"sc2-acme-zp/old", "sc2-acme-zp/broken", "sc2-acme-web/new", "sc2-acme-web/half"} {
+		fleet.authorized[id] = []string{"ssh-ed25519 SEB sebastian"}
+	}
+	if _, err := creator.RemoveTenantMemberV2(ctx, "sc2", "acme", "skorfmann"); err != nil {
+		t.Fatal(err)
+	}
+	fleet.afterStrip = func(string) {
+		fleet.afterStrip = nil
+		if _, err := creator.AddTenantMemberV2(ctx, "sc2", "acme", "skorfmann"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := creator.StripRevokedKeys(ctx, "sc2", "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fleet.strips) != 1 {
+		t.Fatalf("strips after the key was granted again: %v", fleet.strips)
+	}
+	holding := 0
+	for _, lines := range fleet.authorized {
+		holding += len(lines)
+	}
+	if holding != 3 {
+		t.Fatalf("%d Machines still hold the key that was granted again, want 3: %v", holding, fleet.authorized)
+	}
+}
+
+// A grant stored while the strip writes the key files has published the
+// newer set. The strip must not leave its older one over it.
+func TestAStripDoesNotLeaveAnOlderSetPublished(t *testing.T) {
+	ctx := context.Background()
+	creator, fleet, _ := acmeWithMembers(t)
+	server := fleet.fakeMembersServer
+	if _, err := creator.RemoveTenantMemberV2(ctx, "sc2", "acme", "skorfmann"); err != nil {
+		t.Fatal(err)
+	}
+	// The stale file makes the strip write, and the grant lands in that write.
+	stale := keyStorage(server, "sc2-acme-web").files["sc-keys/dev"]
+	stale.content = append(bytes.Clone(stale.content), "ssh-ed25519 OLD old\n"...)
+	keyStorage(server, "sc2-acme-web").files["sc-keys/dev"] = stale
+	keyStorage(server, "sc2-acme-web").onReplace = func() {
+		keyStorage(server, "sc2-acme-web").onReplace = nil
+		members := server.projects["sc2-acme"].Config[keyV2Members]
+		server.projects["sc2-acme"].Config[keyV2Members] = members + ",skorfmann"
+	}
+	if _, err := creator.StripRevokedKeys(ctx, "sc2", "acme"); err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"sc2-acme-zp", "sc2-acme-web"} {
+		if got := string(keyStorage(server, project).files["sc-keys/dev"].content); !strings.Contains(got, "SEB") {
+			t.Fatalf("%s publishes the set from before the grant:\n%s", project, got)
+		}
+	}
+	if len(fleet.strips) != 0 {
+		t.Fatalf("the key that was granted again was stripped: %v", fleet.strips)
+	}
+}
+
+// A run whose time is up enters no further Machine and says how many it left.
+func TestAStripStopsAtTheNextMachineWhenItsTimeIsUp(t *testing.T) {
+	creator, fleet, _ := acmeWithMembers(t)
+	if _, err := creator.RemoveTenantMemberV2(context.Background(), "sc2", "acme", "skorfmann"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	fleet.afterStrip = func(string) { cancel(errors.New("the budget of 8m0s is used up")) }
+	statuses, err := creator.StripRevokedKeys(ctx, "sc2", "acme")
+	if len(fleet.strips) != 1 {
+		t.Fatalf("Machines entered after the time was up: %v", fleet.strips)
+	}
+	if err == nil || !strings.Contains(err.Error(), "the run was stopped (the budget of 8m0s is used up) before 3 running Machine(s) were asked") || strings.Count(err.Error(), "\n") != 0 {
+		t.Fatalf("err = %v, want one line that counts the Machines left", err)
+	}
+	var rows []string
+	for _, status := range statuses {
+		rows = append(rows, status.Machine+" "+string(status.State))
+	}
+	if !slices.Equal(rows, []string{"new running", "off stopped", "bare bare"}) {
+		t.Fatalf("rows = %v", rows)
+	}
+}
+
+// A script that is given up on is cancelled, not left in the Machine.
+func TestAnExecThatIsGivenUpOnIsCancelled(t *testing.T) {
+	creator, fleet, _ := acmeWithMembers(t)
+	if _, err := creator.RemoveTenantMemberV2(context.Background(), "sc2", "acme", "skorfmann"); err != nil {
+		t.Fatal(err)
+	}
+	fleet.hung = map[string]bool{"sc2-acme-web/new": true}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	statuses, err := creator.StripRevokedKeys(ctx, "sc2", "acme")
+	if err == nil || !fleet.cancelled {
+		t.Fatalf("err = %v, exec cancelled = %v", err, fleet.cancelled)
+	}
+	if len(statuses) == 0 || statuses[0].Machine != "new" || statuses[0].RevokedKeysError == "" {
+		t.Fatalf("statuses = %+v", statuses)
+	}
+}
+
+// While the tenant has no revoked key a revoke enters no Machine, and the
+// count of unmanaged lines that keys-migrate still runs fails nothing: a
+// Machine made from an image without awk passed before the strip existed.
+func TestWithNoRevokedKeyNoMachineCanFailARun(t *testing.T) {
+	ctx := context.Background()
+	creator, fleet, _ := acmeWithMembers(t)
+	for _, id := range []string{"sc2-acme-zp/old", "sc2-acme-zp/broken", "sc2-acme-web/new", "sc2-acme-web/half"} {
+		fleet.stripErr[id] = errors.New("awk: not found")
+	}
+	statuses, err := creator.StripRevokedKeys(ctx, "sc2", "acme")
+	if err != nil || len(fleet.strips) != 0 || len(statuses) != 6 {
+		t.Fatalf("a strip with an empty list: err = %v, execs = %v, %d rows", err, fleet.strips, len(statuses))
+	}
+	_, statuses, err = creator.MigrateMachineKeys(ctx, "sc2", []string{"acme"}, false)
+	if err != nil {
+		t.Fatalf("keys-migrate failed on the count of unmanaged lines: %v", err)
+	}
+	for _, strip := range fleet.strips {
+		if !strings.HasPrefix(strip, "count ") {
+			t.Fatalf("a run with an empty list ran the removing script: %v", fleet.strips)
+		}
+	}
+	if got := statuses[0].Text(); got != "sc2-acme-web/new (virtual-machine): effective: detail of new; unmanaged lines not counted: awk: not found" {
+		t.Fatalf("row = %q", got)
 	}
 }
 
@@ -369,13 +602,16 @@ func TestSuspendAndResumeAUser(t *testing.T) {
 
 	// The first try fails in the second Shared Tenant.
 	server.updateErr = map[string]error{"sc2-acme-eu": errors.New("etag mismatch")}
-	tenants, err := creator.SuspendUserV2(ctx, "sc2", "skorfmann")
-	if err == nil || !strings.Contains(err.Error(), "acme-eu") || !slices.Equal(tenants, []string{"acme", "acme-eu"}) {
-		t.Fatalf("tenants = %v, err = %v", tenants, err)
+	suspension, err := creator.SuspendUserV2(ctx, "sc2", "skorfmann")
+	if err == nil || !strings.Contains(err.Error(), "acme-eu") || !slices.Equal(suspension.Tenants, []string{"acme", "acme-eu"}) || suspension.Unrendered != nil {
+		t.Fatalf("suspension = %+v, err = %v", suspension, err)
+	}
+	if suspended, err := creator.UserSuspendedV2(ctx, "sc2", "skorfmann"); err != nil || !suspended {
+		t.Fatalf("UserSuspendedV2 = %v, %v", suspended, err)
 	}
 	server.updateErr = nil
-	if tenants, err = creator.SuspendUserV2(ctx, "sc2", "skorfmann"); err != nil || !slices.Equal(tenants, []string{"acme", "acme-eu"}) {
-		t.Fatalf("the retry: tenants = %v, err = %v", tenants, err)
+	if suspension, err = creator.SuspendUserV2(ctx, "sc2", "skorfmann"); err != nil || !slices.Equal(suspension.Tenants, []string{"acme", "acme-eu"}) {
+		t.Fatalf("the retry: suspension = %+v, err = %v", suspension, err)
 	}
 	if server.projects["sc2-skorfmann"].Config[meta.KeyV2Suspended] == "" {
 		t.Fatal("no suspended fact on the Personal Tenant")
@@ -400,8 +636,24 @@ func TestSuspendAndResumeAUser(t *testing.T) {
 		t.Fatalf("profile keys = %q", got)
 	}
 
+	// A login that was in flight resumes the user after the removal's last
+	// suspend: the fact is set, and a render since has forgotten nothing. The
+	// suspend that follows must tombstone again whatever it finds.
+	for _, infra := range []string{"sc2-acme", "sc2-acme-eu"} {
+		delete(server.projects[infra].Config, meta.KeyV2RemovedKeys)
+	}
+	if _, err = creator.SuspendUserV2(ctx, "sc2", "skorfmann"); err != nil {
+		t.Fatal(err)
+	}
+	for _, infra := range []string{"sc2-acme", "sc2-acme-eu"} {
+		if got := tombstones(t, server, infra); !slices.Equal(got, []string{"member skorfmann: ssh-ed25519 SEB"}) {
+			t.Fatalf("%s: a suspend with the fact already set tombstoned %v", infra, got)
+		}
+	}
+
 	// Allowlisted again: the fact goes, the keys and nothing else come back.
-	if tenants, err = creator.ResumeUserV2(ctx, "sc2", "skorfmann"); err != nil || !slices.Equal(tenants, []string{"acme", "acme-eu"}) {
+	tenants, err := creator.ResumeUserV2(ctx, "sc2", "skorfmann")
+	if err != nil || !slices.Equal(tenants, []string{"acme", "acme-eu"}) {
 		t.Fatalf("resume: tenants = %v, err = %v", tenants, err)
 	}
 	if _, ok := server.projects["sc2-skorfmann"].Config[meta.KeyV2Suspended]; ok {
@@ -422,8 +674,11 @@ func TestSuspendAndResumeAUser(t *testing.T) {
 	if tenants, err = creator.ResumeUserV2(ctx, "sc2", "skorfmann"); err != nil || tenants != nil || len(server.updates) != 0 {
 		t.Fatalf("a second resume: tenants = %v, err = %v, wrote %v", tenants, err, server.updates)
 	}
-	if tenants, err = creator.SuspendUserV2(ctx, "sc2", "nobody-here"); err != nil || tenants != nil {
-		t.Fatalf("a user without a Personal Tenant: tenants = %v, err = %v", tenants, err)
+	if suspended, err := creator.UserSuspendedV2(ctx, "sc2", "skorfmann"); err != nil || suspended {
+		t.Fatalf("UserSuspendedV2 after the resume = %v, %v", suspended, err)
+	}
+	if suspension, err = creator.SuspendUserV2(ctx, "sc2", "nobody-here"); err != nil || suspension.Tenants != nil {
+		t.Fatalf("a user without a Personal Tenant: suspension = %+v, err = %v", suspension, err)
 	}
 }
 
@@ -483,6 +738,10 @@ func TestAStripThatDidNotReadEveryFileIsNotAReport(t *testing.T) {
 		if failed := status.Machine == "old"; failed != (status.RevokedKeysError != "") {
 			t.Fatalf("%s: %s", status.Machine, status.Text())
 		}
+		// What the script did report of the Machine is kept beside the error.
+		if status.Machine == "old" && (status.RevokedKeys == nil || !strings.Contains(status.Text(), "REVOKED KEYS NOT CHECKED") || !strings.Contains(status.Text(), "revoked keys: ")) {
+			t.Fatalf("the report of the failed Machine was dropped: %s", status.Text())
+		}
 	}
 }
 
@@ -530,5 +789,25 @@ func TestStripRevokedKeysPublishesFirst(t *testing.T) {
 	keyStorage(server, "sc2-acme-zp").replaceErr = errors.New("volume busy")
 	if _, err := creator.StripRevokedKeys(ctx, "sc2", "acme"); err == nil || !strings.Contains(err.Error(), "still published") {
 		t.Fatalf("err = %v, want the publication that failed", err)
+	}
+}
+
+// A Shared Tenant that stores the suspension and then cannot render is not a
+// suspension that failed: the user's keys are tombstoned there, and nothing
+// the removal does next depends on that tenant's profiles.
+func TestSuspendTellsATenantThatDidNotRenderFromOneThatDidNotStore(t *testing.T) {
+	ctx := context.Background()
+	creator, fleet, _ := acmeWithMembers(t)
+	server := fleet.fakeMembersServer
+	if _, err := creator.AddTenantMemberV2(ctx, "sc2", "acme-eu", "skorfmann"); err == nil {
+		t.Fatal("fixture: acme-eu rendered without a CIDR")
+	}
+	server.projects["sc2-acme-eu"].Config[keyV2Members] = "skorfmann"
+	suspension, err := creator.SuspendUserV2(ctx, "sc2", "skorfmann")
+	if err != nil || suspension.Unrendered == nil || !strings.Contains(suspension.Unrendered.Error(), "tenant acme-eu") || !slices.Equal(suspension.Tenants, []string{"acme", "acme-eu"}) {
+		t.Fatalf("suspension = %+v, err = %v", suspension, err)
+	}
+	if got := tombstones(t, server, "sc2-acme-eu"); !slices.Equal(got, []string{"member skorfmann: ssh-ed25519 SEB"}) {
+		t.Fatalf("acme-eu: tombstones = %v", got)
 	}
 }

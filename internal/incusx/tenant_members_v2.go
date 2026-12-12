@@ -257,9 +257,7 @@ func (c TenantCreator) updateTenantInfraV2(server TenantCreateServer, tenantName
 		config[key] = value
 	}
 	for _, removal := range removed {
-		if err := c.recordRemovedKeys(tenantName, config, removal); err != nil {
-			return nil, err
-		}
+		c.recordRemovedKeys(tenantName, config, removal)
 	}
 	c.log("update " + key + " on " + infraProject)
 	if err := server.UpdateProject(infraProject, api.ProjectPut{Config: config, Description: infra.Description}, etag); err != nil {
@@ -284,6 +282,12 @@ func (c TenantCreator) GetTenantMembersV2(_ context.Context, installPrefix strin
 // SetTenantMembersV2 replaces a tenant's Tenant Members and re-renders its
 // profiles so new machines authorize exactly the resulting key set.
 func (c TenantCreator) SetTenantMembersV2(_ context.Context, installPrefix string, tenantName string, members []string) error {
+	return c.setTenantMembers(installPrefix, tenantName, members, nil)
+}
+
+// setTenantMembers is SetTenantMembersV2 with the login keys the caller
+// knows of the members that leave (leavingMemberKeys).
+func (c TenantCreator) setTenantMembers(installPrefix string, tenantName string, members []string, loginKeys map[string][]string) error {
 	server, err := c.resolveV2Server()
 	if err != nil {
 		return err
@@ -314,9 +318,14 @@ func (c TenantCreator) SetTenantMembersV2(_ context.Context, installPrefix strin
 	if err != nil {
 		return fmt.Errorf("tenant %s: nothing was changed, the keys of a member to remove could not be read: %w", tenantName, err)
 	}
-	var removed []removedKeys
+	personal := map[string][]string{}
+	hasPersonalTenant := map[string]bool{}
 	for _, member := range left {
-		removed = append(removed, removedKeys{origin: tenant.RemovedKeyOriginMember(member.Member), keys: member.Keys})
+		personal[member.Member], hasPersonalTenant[member.Member] = member.Keys, true
+	}
+	var removed []removedKeys
+	for _, member := range leaving {
+		removed = append(removed, c.leavingMemberKeys(server, tenantName, infraProject, infra.Config, member, personal[member], hasPersonalTenant[member], loginKeys[member]))
 	}
 	_, err = c.updateTenantInfraV2(server, tenantName, infraProject, infra, etag, keyV2Members, meta.FormatMembers(members), removed...)
 	return err
@@ -356,8 +365,9 @@ func (c TenantCreator) AddTenantMemberV2(ctx context.Context, installPrefix stri
 // RemoveTenantMemberV2 revokes userKey's Tenant Membership (idempotent) and
 // returns the resulting member list. The member's keys are tombstoned with
 // the same write and are gone from the published key file when it returns;
-// StripRevokedKeys then takes them out of the Machines.
-func (c TenantCreator) RemoveTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string) ([]string, error) {
+// StripRevokedKeys then takes them out of the Machines. loginKeys is the
+// member's key as the caller knows it; see leavingMemberKeys.
+func (c TenantCreator) RemoveTenantMemberV2(_ context.Context, installPrefix string, tenantName string, userKey string, loginKeys ...string) ([]string, error) {
 	userKey = strings.ToLower(strings.TrimSpace(userKey))
 	server, err := c.resolveV2Server()
 	if err != nil {
@@ -373,7 +383,7 @@ func (c TenantCreator) RemoveTenantMemberV2(ctx context.Context, installPrefix s
 			members = append(members, member)
 		}
 	}
-	if err := c.SetTenantMembersV2(ctx, installPrefix, tenantName, members); err != nil {
+	if err := c.setTenantMembers(installPrefix, tenantName, members, map[string][]string{userKey: loginKeys}); err != nil {
 		return nil, err
 	}
 	return members, nil
@@ -419,10 +429,15 @@ func (c TenantCreator) RemoveTenantSSHKeyV2(_ context.Context, installPrefix str
 		return nil, err
 	}
 	var keys []string
-	for _, key := range meta.ParseSSHKeys(infra.Config[keyV2SSHKey]) {
+	stored := meta.ParseSSHKeys(infra.Config[keyV2SSHKey])
+	for _, key := range stored {
 		if tenant.SSHKeyMaterial(key) != target {
 			keys = append(keys, key)
 		}
+	}
+	if len(keys) == len(stored) {
+		c.warn(fmt.Sprintf("tenant %s: %s is not one of the tenant's own keys. It is recorded as removed all the same, and is taken off every Machine unless a Tenant Member or the Kitchen holds it",
+			tenantName, firstNonEmpty(tenant.SSHKeyFingerprint(target), target)))
 	}
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("refusing to remove the last SSH key of tenant %s; set a replacement first (sc-adm tenant set-ssh-key)", tenantName)

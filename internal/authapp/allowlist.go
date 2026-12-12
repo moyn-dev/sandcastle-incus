@@ -2,6 +2,7 @@ package authapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/svclog"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 	"github.com/moyn-dev/sandcastle-incus/internal/usertrust"
 )
 
@@ -118,38 +120,39 @@ func (h handler) adminAllowlistRemove(w http.ResponseWriter, r *http.Request) {
 	// keys were, or may have been, tombstoned, and they are stripped whatever
 	// fails later.
 	var suspendedIn []string
+	var unrendered []string
 	suspend := func() error {
-		if h.tenantMembers == nil {
-			return nil
-		}
-		tenants, err := h.tenantMembers.SuspendUserV2(r.Context(), h.admin.IncusProjectPrefix, user.UserKey)
-		for _, tenantName := range tenants {
+		suspension, err := h.suspendUserKeys(r.Context(), user.UserKey)
+		for _, tenantName := range suspension.Tenants {
 			if !slices.Contains(suspendedIn, tenantName) {
 				suspendedIn = append(suspendedIn, tenantName)
 			}
 		}
+		if suspension.Unrendered != nil {
+			unrendered = append(unrendered, strings.ReplaceAll(suspension.Unrendered.Error(), "\n", "; "))
+		}
 		return err
 	}
 	if err := suspend(); err != nil {
-		h.stripRevokedKeys(r, suspendedIn...)
+		h.stripRevokedKeys(r.Context(), suspendedIn...)
 		http.Error(w, "the user is still allowlisted; repeat the removal: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	if h.restricted != nil {
 		plan, err := usertrust.PlanDeleteUser(user.UserKey)
 		if err != nil {
-			h.stripRevokedKeys(r, suspendedIn...)
+			h.stripRevokedKeys(r.Context(), suspendedIn...)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		if err := h.restricted.Delete(r.Context(), plan); err != nil {
-			h.stripRevokedKeys(r, suspendedIn...)
+			h.stripRevokedKeys(r.Context(), suspendedIn...)
 			http.Error(w, "the user is still allowlisted; repeat the removal: "+err.Error(), http.StatusBadGateway)
 			return
 		}
 	}
 	if _, err := RemoveAllowlistedUser(r.Context(), h.db, user.GitHubUsernameNormalized); err != nil {
-		h.stripRevokedKeys(r, suspendedIn...)
+		h.stripRevokedKeys(r.Context(), suspendedIn...)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -157,24 +160,67 @@ func (h handler) adminAllowlistRemove(w http.ResponseWriter, r *http.Request) {
 	// suspension. Suspending again now that no login resumes them closes
 	// that window.
 	err = suspend()
-	h.stripRevokedKeys(r, suspendedIn...)
+	h.stripRevokedKeys(r.Context(), suspendedIn...)
 	if err != nil {
 		http.Error(w, "the user is off the allowlist, but their keys may be back in a Shared Tenant; repeat the removal: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if len(unrendered) > 0 {
+		// The removal is complete. What failed belongs to a Shared Tenant,
+		// not to this user, and must not keep them on the list.
+		detail := strings.Join(unrendered, "; ")
+		svclog.Logf(r.Context(), "%s is off the Login Allowlist; a Shared Tenant did not render afterwards: %s", user.UserKey, detail)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		fmt.Fprintf(w, "%s is off the Login Allowlist, their certificate is deleted and their keys are suspended and being removed from the Machines.\n\n"+
+			"A Shared Tenant stored that and then failed to render its profiles, so a Machine created there now may still get the key until the tenant renders "+
+			"(repair: sc-adm tenant rerender <tenant>, then sc-adm tenant keys-migrate <tenant>):\n%s\n", user.UserKey, detail)
 		return
 	}
 	http.Redirect(w, r, "/admin/allowlist", http.StatusSeeOther)
 }
 
+func (h handler) suspendUserKeys(ctx context.Context, userKey string) (tenant.Suspension, error) {
+	if h.tenantMembers == nil {
+		return tenant.Suspension{}, nil
+	}
+	return h.tenantMembers.SuspendUserV2(ctx, h.admin.IncusProjectPrefix, userKey, h.userLoginKeys(ctx, userKey)...)
+}
+
 // resumeUserKeys ends the key suspension of a user who is allowlisted again.
 // A failure does not undo the allowlisting: the user's next login runs this
 // again and renders every Shared Tenant they are a member of.
+//
+// The allowlist row is read after the resume. A removal that ran between the
+// caller's read of the row and this resume has suspended the user, cleared
+// the row and suspended them a second time, and the resume then gave the
+// keys back to a user who is off the list. Nothing would take them away
+// again, so this does.
 func (h handler) resumeUserKeys(ctx context.Context, userKey string) {
 	if h.tenantMembers == nil {
 		return
 	}
-	if _, err := h.tenantMembers.ResumeUserV2(ctx, h.admin.IncusProjectPrefix, NormalizeGitHubUsername(userKey)); err != nil {
+	userKey = NormalizeGitHubUsername(userKey)
+	if _, err := h.tenantMembers.ResumeUserV2(ctx, h.admin.IncusProjectPrefix, userKey); err != nil {
 		svclog.Logf(ctx, "keys of %s are not restored in every Shared Tenant (the user's next sc login, or sc-adm tenant keys-sync, publishes them): %v", userKey, err)
 	}
+	if h.db == nil {
+		return
+	}
+	if user, err := FindUser(ctx, h.db, userKey); err == nil && !user.Allowlisted {
+		suspension, err := h.suspendUserKeys(ctx, userKey)
+		svclog.Logf(ctx, "%s left the Login Allowlist while their keys were restored; they are suspended again in %s", userKey, orNoTenants(suspension.Tenants))
+		if err = errors.Join(err, suspension.Unrendered); err != nil {
+			svclog.Logf(ctx, "keys of %s may still be granted in a Shared Tenant; remove the user from the Login Allowlist again: %s", userKey, strings.ReplaceAll(err.Error(), "\n", "; "))
+		}
+		h.stripRevokedKeys(ctx, suspension.Tenants...)
+	}
+}
+
+func orNoTenants(tenants []string) string {
+	if len(tenants) == 0 {
+		return "no Shared Tenant"
+	}
+	return strings.Join(tenants, ", ")
 }
 
 type allowlistPage struct {

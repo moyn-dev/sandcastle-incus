@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -147,7 +148,10 @@ fingerprint and comment.
 Lines that hold a key which is neither granted nor recorded as removed are
 counted as unmanaged and named by fingerprint: keys someone added by hand, and
 keys revoked before removals were recorded. They are never removed; delete
-them in the Machine if they should not log in.
+them in the Machine if they should not log in, or record the key with
+"tenant remove-ssh-key", which removes it from every Machine. While the tenant
+has no removed key, a Machine that cannot run the count says "unmanaged lines
+not counted" and does not fail the run.
 
 With --check nothing is published, installed or removed, and revoked keys are
 counted as still present. The command exits non-zero when a project is not
@@ -200,15 +204,24 @@ type revokedKeyStripper interface {
 // and prints each Machine. By now the key is out of the tenant's facts and
 // out of the published key file, so a failure here leaves Machines to clean,
 // not a revoke to repeat.
-func stripRevokedKeys(ctx context.Context, config commandConfig, stripper revokedKeyStripper, installPrefix string, tenantName string) error {
+func stripRevokedKeys(ctx context.Context, config commandConfig, opts *rootOptions, stripper revokedKeyStripper, installPrefix string, tenantName string) error {
 	statuses, err := stripper.StripRevokedKeys(ctx, installPrefix, tenantName)
 	if statuses != nil {
-		fmt.Fprintf(config.stdout, "Revoked keys on the Machines of tenant %s:\n%s\n", tenantName, formatMachineKeyStatuses(statuses))
+		fmt.Fprintf(progressWriter(config, opts), "Revoked keys on the Machines of tenant %s:\n%s\n", tenantName, formatMachineKeyStatuses(statuses))
 	}
 	if err != nil {
 		return fmt.Errorf("%w\nthe key is revoked and no longer published; clean the remaining Machines with: sc-adm tenant keys-migrate %s", err, tenantName)
 	}
 	return nil
+}
+
+// progressWriter is where a command writes the text that goes beside its
+// result. With JSON output that is stderr, so stdout stays one JSON value.
+func progressWriter(config commandConfig, opts *rootOptions) io.Writer {
+	if opts != nil && opts.output == outputJSON && config.stderr != nil {
+		return config.stderr
+	}
+	return config.stdout
 }
 
 func formatKeyPublications(publications []tenant.KeyPublication) string {

@@ -732,7 +732,7 @@ func newAdminKitchenDestroyCommand(config commandConfig) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(config.stdout, "Kitchen %s destroyed. Its Launch Project and Boxes were left in place.\n", name)
-			return stripRevokedKeys(cmd.Context(), config, manager, kitchen.Prefix, kitchen.Tenant)
+			return stripRevokedKeys(cmd.Context(), config, nil, manager, kitchen.Prefix, kitchen.Tenant)
 		},
 	}
 	command.Flags().StringVar(&tenantName, "tenant", "", "Shared Tenant whose Kitchen to remove")

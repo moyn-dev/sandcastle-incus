@@ -3704,7 +3704,7 @@ Delete the Machines and the throwaway project as in Phase 13, and remove the
 
 ---
 
-## Phase 13R — a revoke removes the key from every Machine (ADR-0039, #232) ⚠️ 13R-b to 13R-e PASS by hand 2026-12-11 on `miraculix` (Incus 7.7), one throwaway project with an Ubuntu 26.04 container and VM and a Debian 13 container, the strip driven by the gated `TestLiveRevokedKeys` with a key file playing the removed keys, not by a real tenant revoke; 13R-a and the command forms on a hermetic install not yet run
+## Phase 13R — a revoke removes the key from every Machine (ADR-0039, #232) ⚠️ 13R-b to 13R-e PASS by hand 2026-12-11 on `miraculix` (Incus 7.7), one throwaway project with an Ubuntu 26.04 container and VM and a Debian 13 container, the strip driven by the gated `TestLiveRevokedKeys` with a key file playing the removed keys, not by a real tenant revoke; the strip rules of the fix round (a line that only mentions a revoked key stays, a dangling `authorized_keys2` link is no file, an unreadable one reads `REVOKED KEYS NOT CHECKED` with the counts kept) PASS the same way 2026-12-12 on a Debian 13 and an Ubuntu 26.04 container; 13R-a, 13R-f to 13R-h and the command forms on a hermetic install not yet run
 
 A key removal records the key as removed on the tenant's infra project
 (`user.sandcastle.v2.removed-keys`), publishes the Tenant Authorized Keys
@@ -3738,7 +3738,7 @@ incus project get REMOTE:<infra project of T> user.sandcastle.v2.removed-keys
 
 **PASS:** the revoke exits 0 and prints `Revoked keys on the Machines of
 tenant T:` with one row per Machine in the format of `keys-migrate`:
-`<P>/ct (container): <state>; revoked keys: 1 removed, none present, 1
+`<P>/ct (container): running; revoked keys: 1 removed, none present, 1
 unmanaged line(s)` followed by `- removed SHA256:… (<comment>) from
 ~/.ssh/authorized_keys`, a row for `vm`, and `<P>/off (container): stopped:
 stopped`. The member's login is refused on `ct` and `vm`. The owner and
@@ -3758,10 +3758,13 @@ incus project get REMOTE:<infra project of T> user.sandcastle.v2.removed-keys
 ```
 
 **PASS:** `keys-migrate` reports `0 removed` on `ct` and the pushed line is
-still there. The login with the key succeeds, and the removed-keys record no
-longer holds it. Remove it again with `sc-adm tenant remove-ssh-key T
+still there. The login with the key succeeds. The removed-keys record still
+holds the key as `member $MEMBER`: the tenant's own grant is another grant
+than the one that was removed, and the record waits for the day nothing
+grants the key. Remove it again with `sc-adm tenant remove-ssh-key T
 "$(cat member_key.pub)"`: that run removes it from every running Machine and
-the login is refused.
+the login is refused. Grant `$MEMBER` again (`sc-adm tenant grant T $MEMBER`)
+and render: the `member $MEMBER` entry is gone from the record.
 
 ### 13R-c — a stopped Machine is cleaned by `keys-migrate`
 
@@ -3803,7 +3806,59 @@ sc-adm tenant revoke T $MEMBER; echo $?
 
 **PASS:** every running row reads `0 removed, none present`, and both exit 0.
 The repeated revoke works although `$MEMBER` is no member any more: it is how
-a revoke whose strip failed is completed. Owner, mode and link count of every
+a revoke whose strip failed is completed. `sc-adm --output json tenant revoke
+T $MEMBER` prints one JSON value on stdout and the rows on stderr.
+
+### 13R-f — the per-Machine key write honours a removal
+
+`$GONE` is a member of `T` with a Personal Tenant. An approved device login
+is valid for ten minutes, so it outlives an allowlist removal. Start two
+device logins through the API, approve both in the browser as `$GONE` at the
+`verification_uri` each answer names, and only then take `$GONE` off the
+Login Allowlist on `/admin/allowlist`. Poll the first login with the key
+`$GONE` had and the second with a fresh key:
+
+```bash
+A=$(curl -fsS -X POST https://$AUTH/api/device/start | jq -r .device_code)   # approve in the browser
+B=$(curl -fsS -X POST https://$AUTH/api/device/start | jq -r .device_code)   # approve in the browser
+# now remove $GONE from the Login Allowlist, then:
+curl -fsS https://$AUTH/api/device/poll -d "$(jq -n --arg c "$A" --arg k "$(cat gone_key.pub)"   '{device_code:$c, ssh_public_key:$k}')" >/dev/null
+curl -fsS https://$AUTH/api/device/poll -d "$(jq -n --arg c "$B" --arg k "$(cat gone_fresh.pub)" '{device_code:$c, ssh_public_key:$k}')" >/dev/null
+for k in gone_key gone_fresh; do
+  ssh -i $k -o IdentitiesOnly=yes U@<ct ip> true; echo "$k $?"
+done
+sc-adm tenant keys-migrate T --check; echo $?
+```
+
+**PASS:** both logins are refused on `ct`. The activity log has `the key of
+$GONE is written to no Machine: the user is not on the Login Allowlist` for
+each poll and no `login.ssh_key_distribution` span after the removal.
+`keys-migrate --check` exits 0 and counts no unmanaged line for the fresh
+key. Grant a suspended user to a second Shared Tenant: its Machines do not
+get the key either.
+
+### 13R-g — a member whose Personal Tenant is gone
+
+Delete the Personal Tenant of a member `$LEFT` of `T` (`sc-adm tenant delete
+$LEFT --yes --purge`), then `sc-adm tenant revoke T $LEFT`.
+
+**PASS:** the removed-keys record of `T` holds the key of `$LEFT` as `member
+$LEFT`, read from the published key file, and the strip removes it from
+every running Machine. Repeat with a member for whom no key is left anywhere
+(delete the key file from the `sc-keys` volume of every app project first):
+the revoke exits 0 and warns `NO KEY OF $LEFT WAS REVOKED ON THE MACHINES`
+with the two commands that find and remove the key.
+
+### 13R-h — a tenant that does not render does not stop an allowlist removal
+
+Make one Shared Tenant of `$GONE` fail its render (unset
+`user.sandcastle.v2.cidr` on its infra project), then remove `$GONE` from
+the Login Allowlist.
+
+**PASS:** the page answers 200 with `$GONE is off the Login Allowlist` and
+names the tenant that did not render. `$GONE` is off the list, the
+certificate is deleted, and the removed-keys record of every Shared Tenant
+holds the key. Restore the CIDR and run `sc-adm tenant rerender <tenant>`. Owner, mode and link count of every
 `authorized_keys` file are what they were before 13R-a.
 
 ### The gated live test

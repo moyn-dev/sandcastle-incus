@@ -42,9 +42,7 @@ func runMachineKeyScript(ctx context.Context, server machineKeyExecServer, machi
 	if err != nil {
 		return tenant.MachineKeyCheck{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, machineKeyExecTimeout)
-	defer cancel()
-	if err := op.WaitContext(ctx); err != nil {
+	if err := waitMachineKeyExec(ctx, op); err != nil {
 		return tenant.MachineKeyCheck{}, err
 	}
 	<-dataDone
@@ -54,6 +52,19 @@ func runMachineKeyScript(ctx context.Context, server machineKeyExecServer, machi
 		return tenant.MachineKeyCheck{}, fmt.Errorf("%w (exit %d): %s", parseErr, execReturnCode(op), output)
 	}
 	return check, nil
+}
+
+// waitMachineKeyExec waits for one script for at most machineKeyExecTimeout.
+// A script that is given up on is cancelled: left alone it keeps its shell
+// in the Machine and the lock on ~/.ssh.
+func waitMachineKeyExec(ctx context.Context, op incus.Operation) error {
+	ctx, cancel := context.WithTimeout(ctx, machineKeyExecTimeout)
+	defer cancel()
+	err := op.WaitContext(ctx)
+	if err != nil && ctx.Err() != nil {
+		_ = op.Cancel()
+	}
+	return err
 }
 
 // convergeMachineKeys checks one running Machine and, unless checkOnly,
@@ -80,14 +91,46 @@ func convergeMachineKeys(ctx context.Context, server machineKeyExecServer, machi
 // running one.
 type machineKeyPass struct {
 	loginUser string
+	// readSSHD: read the Machine Key State. A revoke's strip does not.
+	readSSHD bool
 	// installSSHD: install the sshd setup where the check says it is missing.
-	// Without it the sshd state is only read.
 	installSSHD bool
-	// strip is nil when the tenant's strip list could not be built; no
-	// Machine is then asked about revoked keys.
-	strip *tenant.KeyStrip
+	// strip builds the tenant's strip for the next Machine. It is nil when
+	// the list could not be built; no Machine is then asked about revoked
+	// keys.
+	strip func() (tenant.KeyStrip, error)
 	// remove: take the revoked keys out. Without it they are counted.
 	remove bool
+	// countUnmanaged: while the tenant has no revoked key, still count each
+	// Machine's unmanaged lines. Without it such a Machine is not entered.
+	countUnmanaged bool
+}
+
+func (p machineKeyPass) revokedKeys(ctx context.Context, server machineKeyExecServer, status *tenant.MachineKeyStatus) {
+	strip, err := p.strip()
+	if err != nil {
+		status.RevokedKeysError = err.Error()
+		return
+	}
+	if strip.Revoked() == 0 {
+		if !p.countUnmanaged {
+			return
+		}
+		// Nothing can be removed, so a Machine that cannot run the script,
+		// one made from an image without awk for example, fails nothing.
+		report, err := runKeyStripScript(ctx, server, status.Machine, strip, false)
+		if err != nil {
+			status.RevokedKeysNote = err.Error()
+			return
+		}
+		status.RevokedKeys = report
+		return
+	}
+	report, err := runKeyStripScript(ctx, server, status.Machine, strip, p.remove)
+	status.RevokedKeys = report
+	if err != nil {
+		status.RevokedKeysError = err.Error()
+	}
 }
 
 // MigrateMachineKeys makes sshd on the Machines of the named tenants, or of
@@ -113,24 +156,23 @@ func (c TenantCreator) MigrateMachineKeys(ctx context.Context, installPrefix str
 	statuses := []tenant.MachineKeyStatus{}
 	failed := []error{publishErr}
 	for _, publication := range publications {
-		pass := machineKeyPass{loginUser: publication.LoginUser, installSSHD: !checkOnly, remove: !checkOnly}
-		_, infra, _, err := tenantV2Infra(server, installPrefix, publication.Tenant)
-		if err == nil {
-			var strip tenant.KeyStrip
-			if _, strip, err = tenantKeyStrip(server, installPrefix, publication.Tenant, infra.Config); err == nil {
-				pass.strip = &strip
-			}
-		}
-		if err != nil {
+		pass := machineKeyPass{loginUser: publication.LoginUser, readSSHD: true, installSSHD: !checkOnly, remove: !checkOnly, countUnmanaged: true}
+		stored := storedKeyStrip(server, installPrefix, publication.Tenant)
+		if _, err := stored(); err != nil {
 			failed = append(failed, err)
+		} else {
+			pass.strip = stored
 		}
+		notAsked := 0
 		for _, project := range publication.Projects {
-			rows, err := migrateProjectMachineKeys(ctx, server.UseProject(project.IncusProject), publication.Tenant, project.IncusProject, pass)
+			rows, skipped, err := migrateProjectMachineKeys(ctx, server.UseProject(project.IncusProject), publication.Tenant, project.IncusProject, pass)
 			if err != nil {
 				failed = append(failed, err)
 			}
 			statuses = append(statuses, rows...)
+			notAsked += skipped
 		}
+		failed = append(failed, notAskedErr(ctx, publication.Tenant, notAsked))
 	}
 	unsettled := 0
 	for _, status := range statuses {
@@ -146,13 +188,13 @@ func (c TenantCreator) MigrateMachineKeys(ctx context.Context, installPrefix str
 }
 
 // migrateProjectMachineKeys reports every Machine of one app project. One
-// failing Machine does not stop the others.
-func migrateProjectMachineKeys(ctx context.Context, resource TenantResourceServer, tenantName string, incusProject string, pass machineKeyPass) ([]tenant.MachineKeyStatus, error) {
+// failing Machine does not stop the others. Once ctx has ended no further
+// Machine is entered; notAsked counts the running ones that were left out.
+func migrateProjectMachineKeys(ctx context.Context, resource TenantResourceServer, tenantName string, incusProject string, pass machineKeyPass) (statuses []tenant.MachineKeyStatus, notAsked int, err error) {
 	instances, err := resource.GetInstances(api.InstanceTypeAny)
 	if err != nil {
-		return nil, fmt.Errorf("list Machines in %s: %w", incusProject, err)
+		return nil, 0, fmt.Errorf("list Machines in %s: %w", incusProject, err)
 	}
-	var statuses []tenant.MachineKeyStatus
 	for _, instance := range instances {
 		if !isScratchMigrationCandidate(instance) {
 			continue
@@ -163,21 +205,23 @@ func migrateProjectMachineKeys(ctx context.Context, resource TenantResourceServe
 			status.State = tenant.MachineKeysBare
 		case instance.StatusCode != api.Running:
 			status.State, status.Detail = tenant.MachineKeysStopped, strings.ToLower(instance.Status)
+		case ctx.Err() != nil:
+			notAsked++
+			continue
 		default:
-			var check tenant.MachineKeyCheck
-			check, status.Before = convergeMachineKeys(ctx, resource, instance.Name, pass.loginUser, !pass.installSSHD)
-			status.State, status.Detail = check.State, check.Detail
+			status.State = tenant.MachineKeysRunning
+			if pass.readSSHD {
+				var check tenant.MachineKeyCheck
+				check, status.Before = convergeMachineKeys(ctx, resource, instance.Name, pass.loginUser, !pass.installSSHD)
+				status.State, status.Detail = check.State, check.Detail
+			}
 			if pass.strip != nil {
-				if report, err := runKeyStripScript(ctx, resource, instance.Name, *pass.strip, pass.remove); err != nil {
-					status.RevokedKeysError = err.Error()
-				} else {
-					status.RevokedKeys = &report
-				}
+				pass.revokedKeys(ctx, resource, &status)
 			}
 		}
 		statuses = append(statuses, status)
 	}
-	return statuses, nil
+	return statuses, notAsked, nil
 }
 
 // CheckMachineKeys reads one running Machine's state through the tenant's

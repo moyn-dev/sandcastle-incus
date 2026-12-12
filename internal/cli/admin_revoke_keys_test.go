@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ type fakeKeyRemovals struct {
 	stripErr error
 }
 
-func (f *fakeKeyRemovals) RemoveTenantMemberV2(_ context.Context, prefix, tenantName, userKey string) ([]string, error) {
+func (f *fakeKeyRemovals) RemoveTenantMemberV2(_ context.Context, prefix, tenantName, userKey string, _ ...string) ([]string, error) {
 	f.steps = append(f.steps, "remove member "+prefix+"/"+tenantName+"/"+userKey)
 	return []string{"bob"}, nil
 }
@@ -112,5 +113,24 @@ func TestTenantRemoveSSHKeyRemovesTheKeyFromEveryMachine(t *testing.T) {
 	}
 	if !strings.Contains(out, "Tenant acme now authorizes 1 key(s) of its own.\n") || !strings.Contains(out, "revoked keys: 2 removed, none present") {
 		t.Fatalf("output:\n%s", out)
+	}
+}
+
+// With JSON output stdout is the plan alone; the rows of the strip are
+// progress and go to stderr.
+func TestTenantRevokeJSONKeepsTheMachineRowsOffStdout(t *testing.T) {
+	removals := &fakeKeyRemovals{}
+	stdout, stderr, err := executeAdminForTestWithConfigAndStderr(t, keyRemovalConfig(removals, "alice", "bob"), "--json", "tenant", "revoke", "acme", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan map[string]any
+	if err := json.Unmarshal([]byte(stdout), &plan); err != nil {
+		t.Fatalf("stdout is not one JSON value: %v\n%s", err, stdout)
+	}
+	for _, want := range []string{"Tenant acme members: bob\n", "obelix-acme-default/web (container): NOT-INSTALLED; revoked keys: 2 removed, none present\n"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr lacks %q:\n%s", want, stderr)
+		}
 	}
 }

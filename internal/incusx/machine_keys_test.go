@@ -36,6 +36,12 @@ type fakeKeyFleet struct {
 	// strips lists every strip exec as "<count|remove> <project>/<machine>:
 	// <the keys on its strip list, by comment-free material>".
 	strips []string
+	// afterStrip runs when a Machine's strip exec has ended.
+	afterStrip func(id string)
+	// hung makes every exec of a Machine wait for its context, and
+	// cancelled records that it was then cancelled.
+	hung      map[string]bool
+	cancelled bool
 }
 
 // strip plays tenant.KeyStrip's scripts on one Machine's key lines: a line
@@ -101,6 +107,9 @@ func (p *fakeKeyFleetProject) ExecInstance(name string, post api.InstanceExecPos
 	if err := p.fleet.execErr[id]; err != nil {
 		return nil, err
 	}
+	if p.fleet.hung[id] {
+		return hungOperation{cancelled: &p.fleet.cancelled}, nil
+	}
 	if args.Stdin != nil {
 		input, _ := io.ReadAll(args.Stdin)
 		if report, ok := p.fleet.strip(id, post.Command[len(post.Command)-1], string(input)); ok {
@@ -109,6 +118,9 @@ func (p *fakeKeyFleetProject) ExecInstance(name string, post api.InstanceExecPos
 			}
 			fmt.Fprintln(args.Stdout, report)
 			close(args.DataDone)
+			if p.fleet.afterStrip != nil {
+				p.fleet.afterStrip(id)
+			}
 			return exitedOperation{code: p.fleet.stripExit[id]}, nil
 		}
 	}

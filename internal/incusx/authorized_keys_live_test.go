@@ -206,7 +206,7 @@ func TestLiveMachineKeys(t *testing.T) {
 	live := newLiveKeyProject(t)
 	user := live.desired.LoginUser()
 	run := func(step string, checkOnly bool) []tenant.MachineKeyStatus {
-		statuses, err := migrateProjectMachineKeys(context.Background(), live.resource, "live", live.project, machineKeyPass{loginUser: user, installSSHD: !checkOnly})
+		statuses, _, err := migrateProjectMachineKeys(context.Background(), live.resource, "live", live.project, machineKeyPass{loginUser: user, readSSHD: true, installSSHD: !checkOnly})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,7 +253,8 @@ func TestLiveRevokedKeys(t *testing.T) {
 	}
 	t.Logf("%d tombstone(s), %d on the strip list after the set of %d key(s) was taken off", len(removed), strip.Revoked(), len(live.desired.Lines()))
 	run := func(step string, remove bool) []tenant.MachineKeyStatus {
-		statuses, err := migrateProjectMachineKeys(context.Background(), live.resource, "live", live.project, machineKeyPass{loginUser: live.desired.LoginUser(), strip: &strip, remove: remove})
+		pass := machineKeyPass{loginUser: live.desired.LoginUser(), strip: func() (tenant.KeyStrip, error) { return strip, nil }, remove: remove, countUnmanaged: true}
+		statuses, _, err := migrateProjectMachineKeys(context.Background(), live.resource, "live", live.project, pass)
 		if err != nil {
 			t.Fatal(err)
 		}

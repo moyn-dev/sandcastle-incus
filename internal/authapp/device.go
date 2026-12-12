@@ -294,6 +294,16 @@ func (h handler) devicePoll(w http.ResponseWriter, r *http.Request) {
 		ExpiresIn:          expiresIn,
 		Warning:            warning,
 	})
+	// An approved login outlives an allowlist removal by up to its ten
+	// minutes. The removal has stripped the user's keys by then, and this
+	// write would put the key back, or put a new one there that no tombstone
+	// names.
+	if keyToDistribute != "" {
+		if user, err := FindUser(r.Context(), h.db, login.UserKey); err != nil || !user.Allowlisted {
+			svclog.Logf(r.Context(), "the key of %s is written to no Machine: the user is not on the Login Allowlist", login.UserKey)
+			keyToDistribute = ""
+		}
+	}
 	if keyToDistribute != "" {
 		// Only after the response: writing the key to existing Machines took
 		// more than 100 s on an install with a few dozen of them, and a proxy

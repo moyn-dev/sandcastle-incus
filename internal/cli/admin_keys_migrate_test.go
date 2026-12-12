@@ -11,6 +11,7 @@ import (
 	"github.com/lxc/incus/v6/shared/api"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
@@ -160,8 +161,15 @@ func TestKeysMigrateCheckCountsRevokedKeysAndTheRunRemovesThem(t *testing.T) {
 	config := keysMigrateConfig(map[string]tenant.MachineKeyState{
 		"obelix-thieso2-default": tenant.MachineKeysEffective, "obelix-thieso2-web": tenant.MachineKeysEffective,
 	}, &applies)
-	revoked := config.tenantCreator.Server.(keysMigrateServer).revoked
+	server := config.tenantCreator.Server.(keysMigrateServer)
+	revoked := server.revoked
 	revoked["obelix-thieso2-web"] = 2
+	// The tenant has a tombstone: without one a run removes nothing.
+	for i := range server.projects {
+		if server.projects[i].Name == "obelix-thieso2" {
+			server.projects[i].Config[meta.KeyV2RemovedKeys] = `[{"key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGone","origin":"member alice","at":"2026-12-11T10:00:00Z"}]`
+		}
+	}
 	stdout, _, err := executeAdminForTestWithConfigAndStderr(t, config, "tenant", "keys-migrate", "thieso2", "--check")
 	if err == nil || !strings.Contains(err.Error(), "1 Machine(s) still hold a revoked key") {
 		t.Fatalf("err = %v, want the Machine with revoked keys\n%s", err, stdout)
