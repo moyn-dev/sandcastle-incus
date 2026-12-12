@@ -10513,3 +10513,15 @@ it unread, and the 8 MiB POST, the websocket upgrade and the stream to the
 v6-only service pass through the fallback. A request IPv4 accepted is not
 sent again. Considered: more retries with `round_robin`, which only makes
 the failure rarer.
+
+## 2026-12-12: one port-name rule for `sc host` and the proxy (impl/final-forwarder)
+
+`matchHostName` accepted `08123-web.D` and a first label over 63 characters,
+which the proxy refuses. It now applies decide.go's rule to the first label:
+1 to 5 digits, no leading zero, 1 to 65535, the label at most 63
+characters. The rule is mirrored, not shared, because `internal/sidecarroute`
+is another agent's this round. `TestPortNameRuleMatchesTheProxy` runs each
+row through both, so a drift fails. The brief asked to refuse Machine names
+matching `^[0-9]+-` at create time. `ValidateMachineName` already refused
+every name that starts with a digit (`^[a-z][a-z0-9-]{1,62}$`), so no
+Machine can have such a name. That case now gets an error that says why.

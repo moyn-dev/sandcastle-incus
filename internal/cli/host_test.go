@@ -12,6 +12,7 @@ import (
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
 	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
@@ -86,6 +87,43 @@ func TestMatchHostName(t *testing.T) {
 		got, ok := matchHostName(summary, machines, tc.name)
 		if ok != tc.ok || got.machine.Name != tc.machine || got.port != tc.port {
 			t.Errorf("matchHostName(%q) = %s port %d ok %v; want %s port %d ok %v", tc.name, got.machine.Name, got.port, ok, tc.machine, tc.port, tc.ok)
+		}
+	}
+}
+
+// A port name means the same to sc host as to the sidecar's proxy
+// (sidecarroute.Routes.Decide): a port of 1 to 5 digits without a leading
+// zero, 1 to 65535, and a first label of at most 63 characters. Each row runs
+// through both.
+func TestPortNameRuleMatchesTheProxy(t *testing.T) {
+	summary := hostTestSummary()
+	long := strings.Repeat("a", 59)
+	machines := []meta.Machine{{Project: "default", Name: "web", Running: true}, {Project: "default", Name: long, Running: true}}
+	routes := sidecarroute.NewRoutes(sidecarroute.Table{Routes: []sidecarroute.Route{
+		{Name: "web.d.example", Machine: "web", Address: "10.0.0.10", Port: 3000, Derived: true},
+		{Name: long + ".d.example", Machine: long, Address: "10.0.0.11", Port: 3000, Derived: true},
+	}})
+	for _, tc := range []struct {
+		name string
+		port int
+	}{
+		{"8123-web.d.example", 8123},
+		{"1-web.d.example", 1},
+		{"65535-web.d.example", 65535},
+		{"08123-web.d.example", 0},
+		{"0-web.d.example", 0},
+		{"65536-web.d.example", 0},
+		{"123456-web.d.example", 0},
+		{"80-" + long + ".d.example", 80},
+		{"8080-" + long + ".d.example", 0},
+	} {
+		got, ok := matchHostName(summary, machines, tc.name)
+		if ok != (tc.port != 0) || got.port != tc.port {
+			t.Errorf("matchHostName(%q) = port %d ok %v; want port %d", tc.name, got.port, ok, tc.port)
+		}
+		decision, reason := routes.Decide(tc.name)
+		if (reason == "") != (tc.port != 0) || decision.Port != tc.port {
+			t.Errorf("Decide(%q) = port %d reason %q; want port %d", tc.name, decision.Port, reason, tc.port)
 		}
 	}
 }
