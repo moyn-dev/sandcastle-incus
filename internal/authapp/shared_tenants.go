@@ -141,21 +141,70 @@ func (h handler) userLoginKeys(ctx context.Context, userKey string) []string {
 	return []string{key.PublicKey}
 }
 
-// memberKeysSuspended reports whether the per-Machine key write must leave
-// the user's key out of Shared Tenants. That write is older than the Tenant
-// Authorized Keys and asks nobody whether a key is granted, so without this
-// it writes the key of a user who was taken off the Login Allowlist back
-// into ~/.ssh, behind the strip. An answer that cannot be read counts as
-// suspended: a key written by mistake is access, one left out is a warning.
-func (h handler) memberKeysSuspended(ctx context.Context, userKey string) (bool, error) {
-	if h.tenantMembers == nil {
-		return false, nil
+// memberKeyGranted reports whether the per-Machine key write may put the
+// user's key on the Machines of a Shared Tenant now. That write is older than
+// the Tenant Authorized Keys and asks nobody whether a key is granted, so
+// without this it writes the key of a user who was taken off the Login
+// Allowlist, or revoked from the tenant, back into ~/.ssh behind the strip.
+// The user must be on the Login Allowlist (a user without a Personal Tenant
+// has no suspension to read), not suspended, and a member of the tenant in a
+// fresh read. An answer that cannot be read counts as not granted and comes
+// back as the error: a key written by mistake is access, one left out is a
+// warning.
+func (h handler) memberKeyGranted(ctx context.Context, tenantName string, userKey string) (bool, error) {
+	unread := func(what string, err error) (bool, error) {
+		return false, fmt.Errorf("the key of %s was not written to Shared Tenant %s, because %s could not be read: %w", userKey, tenantName, what, err)
 	}
-	suspended, err := h.tenantMembers.UserSuspendedV2(ctx, h.admin.IncusProjectPrefix, userKey)
+	if h.db != nil {
+		user, err := FindUser(ctx, h.db, userKey)
+		if err != nil {
+			return unread("their Login Allowlist entry", err)
+		}
+		if !user.Allowlisted {
+			return false, nil
+		}
+	}
+	if h.tenantMembers != nil {
+		suspended, err := h.tenantMembers.UserSuspendedV2(ctx, h.admin.IncusProjectPrefix, userKey)
+		if err != nil {
+			return unread("their suspension", err)
+		}
+		if suspended {
+			return false, nil
+		}
+	}
+	if h.tenants == nil {
+		return true, nil
+	}
+	summaries, err := tenant.ListForPrefix(ctx, h.tenants, h.admin.IncusProjectPrefix)
 	if err != nil {
-		return true, fmt.Errorf("the key of %s was written to no Shared Tenant, because their suspension could not be read: %w", userKey, err)
+		return unread("its members", err)
 	}
-	return suspended, nil
+	for _, summary := range summaries {
+		if summary.Tenant == tenantName {
+			return summary.IsMember(userKey), nil
+		}
+	}
+	return false, nil
+}
+
+// stripKeysWithdrawnMeanwhile runs after a per-Machine key write. A removal
+// or revoke that landed while the write ran has stripped Machines the write
+// reached afterwards, and nothing strips them again. It asks once more for
+// each tenant written to and starts a strip of those that no longer grant
+// the key.
+func (h handler) stripKeysWithdrawnMeanwhile(ctx context.Context, userKey string, written []string) {
+	var withdrawn []string
+	for _, tenantName := range written {
+		if granted, _ := h.memberKeyGranted(ctx, tenantName, userKey); !granted {
+			withdrawn = append(withdrawn, tenantName)
+		}
+	}
+	if len(withdrawn) == 0 {
+		return
+	}
+	svclog.Logf(ctx, "the keys of %s were withdrawn while their key was written to %s; the revoked keys are removed there again", userKey, strings.Join(withdrawn, ", "))
+	h.stripRevokedKeys(ctx, withdrawn...)
 }
 
 // reconcileMemberKeyOnMachines enrols the member's recorded login key on the
@@ -169,10 +218,15 @@ func (h handler) reconcileMemberKeyOnMachines(ctx context.Context, summary tenan
 	if err != nil || strings.TrimSpace(key.PublicKey) == "" {
 		return nil
 	}
-	if suspended, err := h.memberKeysSuspended(ctx, userKey); suspended {
+	if granted, err := h.memberKeyGranted(ctx, summary.Tenant, userKey); !granted {
+		if err == nil {
+			svclog.Logf(ctx, "the key of %s is written to no Machine of %s: the user is off the Login Allowlist, suspended or not a member", userKey, summary.Tenant)
+		}
 		return err
 	}
-	if err := h.machineSSHKeys.ReconcileUserSSHKey(ctx, summary, userKey, key.PublicKey); err != nil {
+	err = h.machineSSHKeys.ReconcileUserSSHKey(ctx, summary, userKey, key.PublicKey)
+	h.stripKeysWithdrawnMeanwhile(ctx, userKey, []string{summary.Tenant})
+	if err != nil {
 		return fmt.Errorf("reconcile User SSH Public Key of %s on tenant %s: %w", userKey, summary.Tenant, err)
 	}
 	return nil
@@ -183,6 +237,9 @@ func (h handler) reconcileMemberKeyOnMachines(ctx context.Context, summary tenan
 // (the member's Personal Tenant now carries the rotated key) and enrols the
 // key on its running machines. Best effort per tenant; the first failure is
 // returned after the others were attempted.
+//
+// The walk took more than 100 s on a real install, so whether the key is
+// still granted is asked before every tenant and once more at the end.
 func (h handler) reconcileMemberSSHKeys(ctx context.Context, userKey string, publicKey string) error {
 	if h.tenants == nil || strings.TrimSpace(publicKey) == "" {
 		return nil
@@ -193,17 +250,18 @@ func (h handler) reconcileMemberSSHKeys(ctx context.Context, userKey string, pub
 	}
 	userKey = NormalizeGitHubUsername(userKey)
 	var firstErr error
-	suspensionRead := false
+	var written []string
 	for _, summary := range summaries {
 		if summary.Tenant == userKey || !summary.IsMember(userKey) {
 			continue
 		}
-		if !suspensionRead {
-			if suspended, err := h.memberKeysSuspended(ctx, userKey); suspended {
-				return err
+		if granted, err := h.memberKeyGranted(ctx, summary.Tenant, userKey); !granted {
+			if firstErr == nil {
+				firstErr = err
 			}
-			suspensionRead = true
+			continue
 		}
+		written = append(written, summary.Tenant)
 		if h.tenantMembers != nil {
 			if err := h.tenantMembers.RenderTenantProfilesV2(ctx, h.admin.IncusProjectPrefix, summary.Tenant); err != nil && firstErr == nil {
 				firstErr = fmt.Errorf("re-render profiles of shared tenant %s: %w", summary.Tenant, err)
@@ -215,6 +273,7 @@ func (h handler) reconcileMemberSSHKeys(ctx context.Context, userKey string, pub
 			}
 		}
 	}
+	h.stripKeysWithdrawnMeanwhile(ctx, userKey, written)
 	return firstErr
 }
 

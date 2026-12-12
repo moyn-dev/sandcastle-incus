@@ -194,7 +194,7 @@ func (h handler) suspendUserKeys(ctx context.Context, userKey string) (tenant.Su
 // caller's read of the row and this resume has suspended the user, cleared
 // the row and suspended them a second time, and the resume then gave the
 // keys back to a user who is off the list. Nothing would take them away
-// again, so this does.
+// again, so this does, also when the row cannot be read.
 func (h handler) resumeUserKeys(ctx context.Context, userKey string) {
 	if h.tenantMembers == nil {
 		return
@@ -206,14 +206,22 @@ func (h handler) resumeUserKeys(ctx context.Context, userKey string) {
 	if h.db == nil {
 		return
 	}
-	if user, err := FindUser(ctx, h.db, userKey); err == nil && !user.Allowlisted {
-		suspension, err := h.suspendUserKeys(ctx, userKey)
-		svclog.Logf(ctx, "%s left the Login Allowlist while their keys were restored; they are suspended again in %s", userKey, orNoTenants(suspension.Tenants))
-		if err = errors.Join(err, suspension.Unrendered); err != nil {
-			svclog.Logf(ctx, "keys of %s may still be granted in a Shared Tenant; remove the user from the Login Allowlist again: %s", userKey, strings.ReplaceAll(err.Error(), "\n", "; "))
-		}
-		h.stripRevokedKeys(ctx, suspension.Tenants...)
+	user, err := FindUser(ctx, h.db, userKey)
+	if err == nil && user.Allowlisted {
+		return
 	}
+	// A row that cannot be read counts as off the list: keys given back by
+	// mistake are access, and the user's next login resumes them.
+	why := "left the Login Allowlist while their keys were restored"
+	if err != nil {
+		why = "has a Login Allowlist entry that could not be read after their keys were restored (" + err.Error() + ")"
+	}
+	suspension, err := h.suspendUserKeys(ctx, userKey)
+	svclog.Logf(ctx, "%s %s; they are suspended again in %s", userKey, why, orNoTenants(suspension.Tenants))
+	if err = errors.Join(err, suspension.Unrendered); err != nil {
+		svclog.Logf(ctx, "keys of %s may still be granted in a Shared Tenant; remove the user from the Login Allowlist again: %s", userKey, strings.ReplaceAll(err.Error(), "\n", "; "))
+	}
+	h.stripRevokedKeys(ctx, suspension.Tenants...)
 }
 
 func orNoTenants(tenants []string) string {

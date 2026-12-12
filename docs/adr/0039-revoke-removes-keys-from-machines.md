@@ -168,8 +168,19 @@ wrong set would lock people out. This design does not need that proof.
     stop that. A device poll starts the write only for a user who is on the
     Login Allowlist at that moment; an approved login is valid for ten
     minutes, longer than a removal takes. And the write into a Shared Tenant,
-    at a login and at a grant, is skipped for a user whose Personal Tenant
-    carries the suspended fact, or whose fact cannot be read.
+    at a login and at a grant, asks first whether the key is still granted
+    there: the user is on the Login Allowlist, their Personal Tenant does not
+    carry the suspended fact, and a fresh read lists them as a member of the
+    tenant. An answer that cannot be read counts as not granted.
+
+    A login asks before every Shared Tenant, not once: the walk over a few
+    dozen Machines took more than 100 s, and a removal or revoke that landed
+    in between was followed by writes to the tenants not reached yet. After
+    the write, a login and a grant ask once more for each tenant they wrote
+    to and start a strip of those that no longer grant the key, because the
+    removal's own strip may have passed a Machine before the write reached
+    it. The allowlist row is part of the question because a user without a
+    Personal Tenant has no suspended fact to read.
 
     The other choice was to write only keys the Shared Tenant's derived set
     authorizes. It was not taken: that set needs every other member's
@@ -213,12 +224,11 @@ wrong set would lock people out. This design does not need that proof.
   still in a Machine's `authorized_keys` keeps logging in and is reported as
   an unmanaged line. Several keys per user is an open owner decision
   (#232); until then, check the unmanaged lines after revoking a member.
-- A per-Machine key write that read the user as allowlisted and not
-  suspended a moment before a removal can still land after the strip: the
-  check and the write are two steps. The removal's second suspend strips
-  again, and the next `keys-migrate` removes what is left.
-- A member revoke (not an allowlist removal) does not stop a login key write
-  that is already running. The next `keys-migrate` removes the key.
+- A per-Machine key write that was overtaken by a removal or a revoke
+  leaves the key on the Machines of the one tenant it was writing to until
+  the strip it starts afterwards has run. sshd on a Machine that reads
+  `/.sc/keys` does not accept the key in that time. When that strip fails,
+  or the Auth App stops before it, the next `keys-migrate` removes the key.
 - A removed-keys record that cannot be parsed stops every strip of that
   tenant until a removal rewrites it. A removal keeps the entries it can
   read, warns about the rest and proceeds; a key that was only in the lost

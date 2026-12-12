@@ -9726,7 +9726,7 @@ ADR-0039 has the decisions (points 3, 5, 7, 8, 9, 12, 13 and 14 changed or are n
 
 **The per-Machine key write skips a suspended member; it does not consult the derived set.** The verdict offered both. The derived set of a Shared Tenant needs every other member's Personal Tenant to be readable, so one unreadable project would stop every member's key write, and a rotated key enters the set only once the login has stored it on the Personal Tenant, which would order two detached steps. The suspended fact is one read of the user's own project and the first thing a removal writes. A fact that cannot be read counts as suspended: a key written by mistake is access, a key left out is a warning. The device poll also asks the allowlist row before it starts any key write, which covers a user without a Personal Tenant.
 
-**What the check does not close.** The check and the write are two steps, so a write that read "allowlisted, not suspended" a moment before a removal can still land after the strip. The removal's second suspend strips again and `keys-migrate` removes the rest. A plain member revoke sets no fact, so a login key write already running for that member is not stopped by it either. Both are in the ADR's limits.
+**What the check does not close.** (Superseded by the next entry.) The check and the write are two steps, so a write that read "allowlisted, not suspended" a moment before a removal can still land after the strip. The removal's second suspend strips again and `keys-migrate` removes the rest. A plain member revoke sets no fact, so a login key write already running for that member is not stopped by it either. Both are in the ADR's limits.
 
 **The users-table key travels as an argument.** `sc-adm` has no Auth App database, so `incusx` cannot read the key itself. `RemoveTenantMemberV2` and `SuspendUserV2` take `loginKeys ...string`; the Auth App passes `GetUserSSHKey`, the CLI passes nothing and relies on the Personal Tenant and the published key file. The login key is tombstoned always, not only when the Personal Tenant is gone: it is what the per-Machine write put on the Machines, and a tombstone for a key that is granted is inert.
 
@@ -9760,3 +9760,17 @@ replaced inside the Machine and the unit test
 changes to the add path, the leaving member, the publish re-check and the
 time limit run nowhere but in the Auth App and the CLI, and have unit tests
 only.
+
+## 2026-12-12: the per-Machine key write asks per tenant, and strips after itself (#232, sixth PR)
+
+A second review of the revoke fix round found three gaps. ADR-0039 point 13 and its limits changed.
+
+**One question, `memberKeyGranted`, for the login and the grant.** It replaces `memberKeysSuspended`. It reads the allowlist row, the suspended fact and the tenant's members, in that order, and an answer that cannot be read counts as not granted. The allowlist row is in it because `UserSuspendedV2` answers false for a user without a Personal Tenant, so a grant to such a user who was off the list wrote their users-table key to Machines.
+
+**The login asks before every Shared Tenant.** It read the suspension once, before the first tenant, and the walk took more than 100 s on a real install. The fresh member read is one project listing per tenant, which is small beside the execs of the write. The alternative was to cancel a running write from the removal; that needs a registry of running writes keyed by user and tenant, and does not cover a second Auth App process.
+
+**Both writes strip after themselves when the key was withdrawn meanwhile.** Asking before the write leaves the write itself as the window. The removal's strip may pass a Machine before the write reaches it, so `stripKeysWithdrawnMeanwhile` asks again for each tenant written to and starts `stripRevokedKeys` for those that no longer grant the key. A read that fails there, also one whose context ran out, starts the strip: a strip with nothing to remove enters no Machine. This also closes the old limit that a member revoke did not stop a running login key write. The grant got the same check after its write although the review named only the login, because it is the same window and the same two lines.
+
+**A resume that cannot read the allowlist row suspends again.** It skipped the second suspend when `FindUser` failed. An allowlisted user suspended by a database error is resumed by their next login (`ResumeUserV2` runs at every login); keys restored to a removed user stay.
+
+**Not changed, tracked as follow-ups:** `keys-migrate` publishing from one read, the fallback for a weak published section, the request context not reaching `publishStoredKeys` and `storedKeyStrip`, and exec cancel.
