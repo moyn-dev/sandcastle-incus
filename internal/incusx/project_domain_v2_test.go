@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,8 +27,12 @@ type fakeDomainServer struct {
 	projects  map[string]*api.Project
 	resources map[string]*fakeDomainResources
 	updates   []string
-	// projectErr fails the read of the named projects.
+	// projectErr fails the read of the named projects, updateErr the write.
 	projectErr map[string]error
+	updateErr  map[string]error
+	// versions counts the writes of each project and is its ETag: a write
+	// that presents the ETag of an older read is refused, as Incus does.
+	versions map[string]int
 }
 
 func (s *fakeDomainServer) GetProject(name string) (*api.Project, string, error) {
@@ -38,14 +43,24 @@ func (s *fakeDomainServer) GetProject(name string) (*api.Project, string, error)
 	if !ok {
 		return nil, "", api.StatusErrorf(http.StatusNotFound, "Project not found")
 	}
-	return project, "etag", nil
+	return project, strconv.Itoa(s.versions[name]), nil
 }
 
-func (s *fakeDomainServer) UpdateProject(name string, put api.ProjectPut, _ string) error {
+func (s *fakeDomainServer) UpdateProject(name string, put api.ProjectPut, etag string) error {
 	project, ok := s.projects[name]
 	if !ok {
 		return api.StatusErrorf(http.StatusNotFound, "Project not found")
 	}
+	if err := s.updateErr[name]; err != nil {
+		return err
+	}
+	if etag != "" && etag != strconv.Itoa(s.versions[name]) {
+		return api.StatusErrorf(http.StatusPreconditionFailed, "ETag doesn't match")
+	}
+	if s.versions == nil {
+		s.versions = map[string]int{}
+	}
+	s.versions[name]++
 	project.Config = put.Config
 	s.updates = append(s.updates, name)
 	return nil

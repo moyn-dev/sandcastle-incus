@@ -160,9 +160,9 @@ func v2LoginUser(summary tenant.Summary, managed meta.Machine, userKey string) s
 // authorized_keys listing. The script is ADDITIVE: it never strips a line —
 // not a hand-added key, not an older Sandcastle key. A key already present
 // anywhere in the file is left where it is; a missing one is inserted inside
-// the marker block (before its end marker, or as a new block at the end) so
-// RevokeUserSSHKey can still drop every Sandcastle-managed key at once. The
-// listing is `ssh-keygen -l` over the whole file (raw key lines when
+// the marker block (before its end marker, or as a new block at the end). It
+// takes the lock of ~/.ssh that a strip of revoked keys holds
+// (tenant.KeyStrip), so neither loses the other's change. The listing is `ssh-keygen -l` over the whole file (raw key lines when
 // ssh-keygen is missing), so the operator sees every enrolled key, not only
 // the one just written.
 func (r MachineSSHKeyReconciler) reconcileMachine(ctx context.Context, server MachineSSHKeyResourceServer, instanceName string, managed meta.Machine, userKey string, publicKey string) ([]string, error) {
@@ -180,6 +180,7 @@ func (r MachineSSHKeyReconciler) reconcileMachine(ctx context.Context, server Ma
 		`auth="$ssh_dir/authorized_keys"`,
 		`tmp="$auth.tmp"`,
 		`install -d -m 0700 -o "$user" -g "$user" "$ssh_dir"`,
+		`if command -v flock >/dev/null 2>&1; then exec 9<"$ssh_dir"; flock -w 60 9 || true; fi`,
 		`if [ ! -f "$auth" ]; then install -m 0600 -o "$user" -g "$user" /dev/null "$auth"; fi`,
 		`if ! grep -qxF "$key" "$auth"; then`,
 		`  if grep -qxF '# sandcastle user ssh key end' "$auth"; then`,
@@ -293,93 +294,4 @@ type sdkMachineSSHKeyResourceServer struct {
 
 func (s sdkMachineSSHKeyResourceServer) ExecInstance(instanceName string, exec api.InstanceExecPost, args *incus.InstanceExecArgs) (incus.Operation, error) {
 	return s.inner.ExecInstance(instanceName, exec, args)
-}
-
-// RevokeUserSSHKey removes the marker-delimited Sandcastle key block from every
-// machine in the tenant. Called when a user is de-allowlisted or loses tenant
-// access. Like the reconcile path it writes once per project (a v2 project's
-// machines share one /home volume) and skips machines that are not running.
-func (r MachineSSHKeyReconciler) RevokeUserSSHKey(ctx context.Context, summary tenant.Summary, userKey string) error {
-	store := r.Store
-	if store == nil {
-		return fmt.Errorf("machine store is not configured")
-	}
-	machines, err := store.ListMachines(ctx, summary)
-	if err != nil {
-		return err
-	}
-	if len(machines) == 0 {
-		return nil
-	}
-	server, err := r.server()
-	if err != nil {
-		return err
-	}
-	byProject := map[string][]meta.Machine{}
-	order := []string{}
-	for _, managed := range machines {
-		project := strings.TrimSpace(managed.Project)
-		if project == "" {
-			project = naming.DefaultProjectName
-		}
-		if _, seen := byProject[project]; !seen {
-			order = append(order, project)
-		}
-		byProject[project] = append(byProject[project], managed)
-	}
-	var failures []error
-	for _, project := range order {
-		projectServer := server.UseProject(summary.V2IncusProjectName(project))
-		var lastErr error
-		revoked := false
-		for _, managed := range byProject[project] {
-			if !managed.Running {
-				continue
-			}
-			if err := r.revokeMachine(ctx, projectServer, managed.Name, v2LoginUser(summary, managed, userKey)); err != nil {
-				lastErr = err
-				continue
-			}
-			revoked = true
-			break
-		}
-		if !revoked && lastErr != nil {
-			// Keep going, same as reconcileV2: an unrevokable project must not
-			// leave the key standing in every project after it.
-			failures = append(failures, lastErr)
-		}
-	}
-	return errors.Join(failures...)
-}
-
-func (r MachineSSHKeyReconciler) revokeMachine(ctx context.Context, server MachineSSHKeyResourceServer, instanceName string, linuxUser string) error {
-	script := strings.Join([]string{
-		"set -eu",
-		`user="${SANDCASTLE_USER:?}"`,
-		`home="$(getent passwd "$user" | cut -d: -f6)"`,
-		`if [ -z "$home" ]; then home="/home/$user"; fi`,
-		`auth="$home/.ssh/authorized_keys"`,
-		`[ -e "$auth" ] || exit 0`,
-		`tmp="$auth.tmp"`,
-		`awk '/^# sandcastle user ssh key begin$/ {skip=1; next} /^# sandcastle user ssh key end$/ {skip=0; next} !skip {print}' "$auth" > "$tmp"`,
-		`install -m 0600 -o "$user" -g "$user" "$tmp" "$auth"`,
-		`rm -f "$tmp"`,
-	}, "\n")
-	dataDone := make(chan bool)
-	op, err := server.ExecInstance(instanceName, api.InstanceExecPost{
-		Command:     []string{"/bin/sh", "-c", script},
-		Environment: map[string]string{"SANDCASTLE_USER": linuxUser},
-		WaitForWS:   true,
-	}, &incus.InstanceExecArgs{Stdin: strings.NewReader(""), DataDone: dataDone})
-	if err != nil {
-		return fmt.Errorf("revoke User SSH Public Key on machine %s: %w", instanceName, err)
-	}
-	if err := op.Wait(); err != nil {
-		return fmt.Errorf("wait for User SSH Public Key revocation on machine %s: %w", instanceName, err)
-	}
-	<-dataDone
-	if code := execReturnCode(op); code != 0 {
-		return fmt.Errorf("revoke User SSH Public Key on machine %s: script exited %d", instanceName, code)
-	}
-	return nil
 }

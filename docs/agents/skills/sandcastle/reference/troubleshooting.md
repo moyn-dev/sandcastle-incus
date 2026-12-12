@@ -91,6 +91,11 @@ that applies:
   the Incus API. It works when SSH is locked out, in every state.
 - The `authorized-keys` fixup writes no key and removes none. It cannot
   publish: `mount-missing`, `file-missing` and `file-refused` need the admin.
+- Refused after a revoke: expected. A member revoke, an allowlist removal and
+  `remove-ssh-key` strip the key from every running machine (ADR-0039). A key
+  that still logs in after a revoke is on a machine that was stopped or
+  restored: `sc-adm tenant keys-migrate <tenant> --check` names it as
+  `! revoked`, and a run without `--check` removes it.
 
 ## `REMOTE HOST IDENTIFICATION HAS CHANGED`
 

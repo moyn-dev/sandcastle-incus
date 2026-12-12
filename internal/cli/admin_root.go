@@ -259,7 +259,6 @@ func ExecuteAdmin(name string, args []string) int {
 			Machines:         authAppMachines,
 			MachineSSHKeys:   authAppSSHKeys,
 			TenantSSHKeys:    authAppMetadataUpdater,
-			MachineSSHAccess: authAppSSHKeys,
 			ShareStore:       authAppMetadataUpdater,
 			ShareReconciler:  authAppShareReconciler,
 			TenantMembers:    authAppCreator,

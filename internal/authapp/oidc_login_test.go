@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -393,10 +394,12 @@ func TestOIDCLinkKeepsGitHubLoginForExistingUser(t *testing.T) {
 	if _, err := AllowlistGitHubUser(context.Background(), db, GitHubProfile{Login: "OctoCat", ID: "583231"}); err != nil {
 		t.Fatal(err)
 	}
+	members := &fakeTenantMembershipManager{}
 	handler := oidcHandlerForTest(t, db, idp, HandlerOptions{
 		GitHubClientID:     "client",
 		GitHubClientSecret: "secret",
 		GitHub:             NewMockGitHubOAuth(GitHubProfile{Login: "OctoCat", ID: "583231"}),
+		TenantMembers:      members,
 	})
 	link := httptest.NewRequest(http.MethodPost, "/admin/allowlist/oidc", strings.NewReader("user_key=octocat&email=octo@example.com"))
 	link.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -405,6 +408,10 @@ func TestOIDCLinkKeepsGitHubLoginForExistingUser(t *testing.T) {
 	handler.ServeHTTP(linked, link)
 	if linked.Code != http.StatusSeeOther {
 		t.Fatalf("link = %d %q", linked.Code, linked.Body.String())
+	}
+	// Whoever is put on the allowlist is no longer suspended.
+	if !slices.Equal(members.resumed, []string{"octocat"}) {
+		t.Fatalf("resumed = %v", members.resumed)
 	}
 
 	github := httptest.NewRecorder()

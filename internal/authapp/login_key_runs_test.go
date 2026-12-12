@@ -118,10 +118,6 @@ func (r *gatedSSHKeyReconciler) ReconcileUserSSHKey(ctx context.Context, summary
 	return nil
 }
 
-func (r *gatedSSHKeyReconciler) RevokeUserSSHKey(context.Context, tenant.Summary, string) error {
-	return nil
-}
-
 func (r *gatedSSHKeyReconciler) snapshot() (calls []keyReconcileCall, maxActive int, ctxErrs []error, deadlines []bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

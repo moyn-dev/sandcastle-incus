@@ -87,13 +87,27 @@ type MachineSSHKeyReconciler interface {
 
 // TenantMembershipManager maintains a Shared Tenant's Tenant Members in
 // Tenant Metadata (meta.KeyV2Members) and re-renders its profiles so new
-// machines authorize the members' keys. Implemented by incusx.TenantCreator.
+// machines authorize the members' keys. It also owns what a revoke leaves
+// behind on Machines. Implemented by incusx.TenantCreator.
 type TenantMembershipManager interface {
 	AddTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string) ([]string, error)
-	RemoveTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string) ([]string, error)
+	// RemoveTenantMemberV2 also tombstones the member's keys and publishes
+	// the key file without them. loginKeys is the member's key in the users
+	// table: the per-Machine key write used it, and it is the only record of
+	// the key once the member's Personal Tenant is deleted.
+	RemoveTenantMemberV2(ctx context.Context, installPrefix string, tenantName string, userKey string, loginKeys ...string) ([]string, error)
 	// RenderTenantProfilesV2 re-renders every app project's profiles from the
 	// tenant's current key set (a member rotated their login key).
 	RenderTenantProfilesV2(ctx context.Context, installPrefix string, tenantName string) error
+	// StripRevokedKeys removes the tenant's tombstoned keys from every
+	// running Machine and reports each Machine.
+	StripRevokedKeys(ctx context.Context, installPrefix string, tenantName string) ([]tenant.MachineKeyStatus, error)
+	// SuspendUserV2 makes a user's keys grant nothing in the Shared Tenants
+	// that list the user and returns those tenants; ResumeUserV2 undoes it.
+	// loginKeys is as for RemoveTenantMemberV2.
+	SuspendUserV2(ctx context.Context, installPrefix string, userKey string, loginKeys ...string) (tenant.Suspension, error)
+	ResumeUserV2(ctx context.Context, installPrefix string, userKey string) ([]string, error)
+	UserSuspendedV2(ctx context.Context, installPrefix string, userKey string) (bool, error)
 }
 
 // SidecarAddressReader reports a tenant sidecar's tailnet address — what a
@@ -105,26 +119,21 @@ type SidecarAddressReader interface {
 type TenantSSHKeyUpdater interface {
 }
 
-type MachineSSHAccessRevoker interface {
-	RevokeUserSSHKey(context.Context, tenant.Summary, string) error
-}
-
 type ShareReconciler interface {
 	ReconcileTenantShares(context.Context, tenant.Summary, bool) (share.ReconcileResult, error)
 }
 
 type HTTPRunner struct {
-	RestrictedUsers  RestrictedUserRevoker
-	Provisioner      PersonalTenantProvisioner
-	Admin            config.Admin
-	Tenants          tenant.IncusTenantStore
-	TenantAccess     TenantAccessManager
-	Machines         machine.Store
-	MachineSSHKeys   MachineSSHKeyReconciler
-	TenantSSHKeys    TenantSSHKeyUpdater
-	MachineSSHAccess MachineSSHAccessRevoker
-	ShareStore       share.Store
-	ShareReconciler  ShareReconciler
+	RestrictedUsers RestrictedUserRevoker
+	Provisioner     PersonalTenantProvisioner
+	Admin           config.Admin
+	Tenants         tenant.IncusTenantStore
+	TenantAccess    TenantAccessManager
+	Machines        machine.Store
+	MachineSSHKeys  MachineSSHKeyReconciler
+	TenantSSHKeys   TenantSSHKeyUpdater
+	ShareStore      share.Store
+	ShareReconciler ShareReconciler
 	// TenantMembers / SidecarAddresses back Shared Tenants: membership writes
 	// on the web grant and member key rotation at login, and the sidecar
 	// address /api/tenants hands a member so `sc tenant switch` can enrol the
@@ -381,7 +390,6 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			Machines:                     r.Machines,
 			MachineSSHKeys:               r.MachineSSHKeys,
 			TenantSSHKeys:                r.TenantSSHKeys,
-			MachineSSHAccess:             r.MachineSSHAccess,
 			ShareStore:                   r.ShareStore,
 			ShareReconciler:              r.ShareReconciler,
 			TenantMembers:                r.TenantMembers,
@@ -1035,7 +1043,6 @@ type HandlerOptions struct {
 	Machines           machine.Store
 	MachineSSHKeys     MachineSSHKeyReconciler
 	TenantSSHKeys      TenantSSHKeyUpdater
-	MachineSSHAccess   MachineSSHAccessRevoker
 	ShareStore         share.Store
 	ShareReconciler    ShareReconciler
 	TenantMembers      TenantMembershipManager
@@ -1110,6 +1117,8 @@ type HandlerOptions struct {
 	OIDCLogin *OIDCLogin
 	// loginKeys lets a test hold the handler's key distribution runs.
 	loginKeys *loginKeyRuns
+	// keyStrips lets a test wait for the strips a revoke started.
+	keyStrips *keyStripRuns
 }
 
 // TenantProjectCreator creates an app project for a tenant and extends the
@@ -1139,7 +1148,6 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		machines:              handlerOptions.Machines,
 		machineSSHKeys:        handlerOptions.MachineSSHKeys,
 		tenantSSHKeys:         handlerOptions.TenantSSHKeys,
-		machineSSHAccess:      handlerOptions.MachineSSHAccess,
 		shareStore:            handlerOptions.ShareStore,
 		shareReconciler:       handlerOptions.ShareReconciler,
 		tenantMembers:         handlerOptions.TenantMembers,
@@ -1176,6 +1184,10 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		tailnetIssuer:         handlerOptions.TailnetIssuer,
 		cloudflareBaseURL:     handlerOptions.CloudflareBaseURL,
 		loginKeys:             handlerOptions.loginKeys,
+		keyStrips:             handlerOptions.keyStrips,
+	}
+	if app.keyStrips == nil {
+		app.keyStrips = &keyStripRuns{}
 	}
 	if app.loginKeys == nil {
 		app.loginKeys = newLoginKeyRuns()
@@ -1286,6 +1298,7 @@ func normalizeHandlerOptions(value any) HandlerOptions {
 type handler struct {
 	db                    *sql.DB
 	loginKeys             *loginKeyRuns
+	keyStrips             *keyStripRuns
 	authHostname          string
 	githubClient          GitHubClient
 	githubOAuth           GitHubOAuth
@@ -1298,7 +1311,6 @@ type handler struct {
 	machines              machine.Store
 	machineSSHKeys        MachineSSHKeyReconciler
 	tenantSSHKeys         TenantSSHKeyUpdater
-	machineSSHAccess      MachineSSHAccessRevoker
 	shareStore            share.Store
 	shareReconciler       ShareReconciler
 	tenantMembers         TenantMembershipManager

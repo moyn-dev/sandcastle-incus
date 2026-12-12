@@ -389,7 +389,7 @@ incus info REMOTE:
 ./bin/sc-adm user create alice --tenant acme</code></pre>
       <p>The <code>--tenant acme</code> flag embeds the tenant grant in the certificate token. When the developer accepts the token, their restricted certificate is created with access to <code>acme</code> immediately. If the token expires or is lost before use, issue a replacement with <code>./bin/sc-adm user token alice --tenant acme</code>.</p>
       <p>For a multi-tenant developer or local Tenant Storage Share test, keep tenant creation and access grant explicit: create the second tenant with <code>./bin/sc-adm tenant create skorfman</code>, then grant the same User with <code>./bin/sc-adm tenant grant skorfman alice</code>. The developer can then use <code>sc tenant list</code> and <code>sc tenant switch skorfman</code> to select the local Current Tenant.</p>
-      <p><strong>Shared Tenant.</strong> To give a team one tenant, wait until every member has completed <code>sc login</code> on the install (that is where their login SSH key comes from), then create it with the members baked in: <code>./bin/sc-adm tenant create moyn-dev --member thieso2 --member skorfmann --tailscale-authkey tskey-… --dns-suffix moyn</code>. Each member runs <code>sc tenant switch moyn-dev</code>; the CLI enrols the tenant's remote for them and every <code>sc</code> command then acts on the shared tenant. Add or remove people later with <code>tenant grant</code> / <code>tenant revoke</code>.</p>
+      <p><strong>Shared Tenant.</strong> To give a team one tenant, wait until every member has completed <code>sc login</code> on the install (that is where their login SSH key comes from), then create it with the members baked in: <code>./bin/sc-adm tenant create moyn-dev --member thieso2 --member skorfmann --tailscale-authkey tskey-… --dns-suffix moyn</code>. Each member runs <code>sc tenant switch moyn-dev</code>; the CLI enrols the tenant's remote for them and every <code>sc</code> command then acts on the shared tenant. Add or remove people later with <code>tenant grant</code> / <code>tenant revoke</code>. A revoke removes the person's key from <code>~/.ssh/authorized_keys</code> on every running machine of the tenant and prints one row per machine. A machine that was stopped keeps the key until <code>sc-adm tenant keys-migrate moyn-dev</code> runs after it starts (ADR-0039).</p>
       <p class="callout warn">Stop here for handoff. The developer can do the rest asynchronously after receiving the install instructions and pre-granted join token.</p>
     </section>
 
@@ -519,6 +519,9 @@ sc-adm tenant keys-sync acme --check
 #   sc-adm tenant keys-migrate   (set up sshd on the existing machines)
 # and repeat --check until it exits 0. A stopped machine is picked up by a
 # later run or by: sc fix &lt;machine&gt; --only authorized-keys
+# The same command removes revoked keys from ~/.ssh/authorized_keys (ADR-0039).
+# --check counts them as "STILL PRESENT", names unmanaged lines by
+# fingerprint, removes nothing and exits non-zero while a revoked key is left.
 sc-adm tenant keys-migrate acme --check
 
 # Resources in the tenant infra project (sidecars + shared volumes);
@@ -585,7 +588,8 @@ sc tailscale down acme</code></pre>
       <p><code>sc delete codex</code> asks for confirmation in an interactive terminal. Keep <code>--yes</code> in cleanup scripts and other non-interactive runs.</p>
 
       <h3>Admin cleanup</h3>
-      <pre><code>./bin/sc-adm tenant revoke acme alice
+      <pre><code>./bin/sc-adm tenant revoke acme alice      # also removes alice's key from every running machine
+./bin/sc-adm tenant keys-migrate acme      # after a stopped machine starts: removes the key there too
 ./bin/sc-adm user delete alice
 ./bin/sc-adm tenant delete acme
 # For disposable tenants only:

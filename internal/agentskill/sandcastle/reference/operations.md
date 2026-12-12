@@ -438,7 +438,8 @@ sc-adm tenant create moyn-dev --member thieso2 --member skorfmann \
                                                   # key it prints the tailnet login URL — re-run once after joining)
 sc-adm tenant grant moyn-dev alice                # admin: add a member later (cert scope over every
                                                   # project, membership metadata, profiles, running machines)
-sc-adm tenant revoke moyn-dev alice
+sc-adm tenant revoke moyn-dev alice               # also strips alice's key from every running machine;
+                                                  # stopped ones: sc-adm tenant keys-migrate moyn-dev after start
 sc-adm tenant users moyn-dev
 sc-adm tenant add-ssh-key moyn-dev "ssh-ed25519 …"     # extra keys; set-ssh-key replaces the list,
 sc-adm tenant remove-ssh-key moyn-dev "ssh-ed25519 …"  # remove-ssh-key refuses to drop the last key

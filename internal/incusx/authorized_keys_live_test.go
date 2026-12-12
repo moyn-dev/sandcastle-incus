@@ -24,8 +24,13 @@ import (
 //	SANDCASTLE_KEYS_LIVE_PREFIX   the install prefix of that tenant
 //	SANDCASTLE_KEYS_LIVE_USER     login user of the made-up set (default dev)
 //	SANDCASTLE_KEYS_LIVE_SWAPS    how often to swap two sets (default 40)
+//	SANDCASTLE_KEYS_LIVE_GRANTED  optional: a file of public keys the set
+//	                              holds as tenant keys besides its facts
+//	SANDCASTLE_KEYS_LIVE_REVOKED  a file of public keys to treat as
+//	                              tombstoned (TestLiveRevokedKeys)
+//	SANDCASTLE_KEYS_LIVE_CHECK    set: TestLiveRevokedKeys only counts
 //
-// docs/e2e-sc2.md, Phase 13, has the run.
+// docs/e2e-sc2.md, Phases 13, 13S and 13R, have the runs.
 type liveKeyProject struct {
 	t        *testing.T
 	resource TenantResourceServer
@@ -65,10 +70,31 @@ func newLiveKeyProject(t *testing.T) liveKeyProject {
 			t.Fatal(err)
 		}
 	}
+	facts.TenantKeys = append(facts.TenantKeys, liveKeyLines(t, "SANDCASTLE_KEYS_LIVE_GRANTED")...)
 	live.desired = tenant.DeriveAuthorizedKeys(facts)
 	facts.KitchenKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAliveTestSwapKeyThatIsNotARealKeyxxxxxxxxx kitchen@live-test"
 	live.swapped = tenant.DeriveAuthorizedKeys(facts)
 	return live
+}
+
+// liveKeyLines reads the public keys of the file an environment variable
+// names, none when it is unset.
+func liveKeyLines(t *testing.T, env string) []string {
+	path := os.Getenv(env)
+	if path == "" {
+		return nil
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(content), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 func (l liveKeyProject) publish(keys tenant.AuthorizedKeys, checkOnly bool) tenant.ProjectKeyStatus {
@@ -179,8 +205,8 @@ func TestLiveKeyFileSwaps(t *testing.T) {
 func TestLiveMachineKeys(t *testing.T) {
 	live := newLiveKeyProject(t)
 	user := live.desired.LoginUser()
-	run := func(step string, checkOnly bool) []MachineKeyStatus {
-		statuses, err := migrateProjectMachineKeys(context.Background(), live.resource, "live", live.project, user, checkOnly)
+	run := func(step string, checkOnly bool) []tenant.MachineKeyStatus {
+		statuses, _, err := migrateProjectMachineKeys(context.Background(), live.resource, "live", live.project, machineKeyPass{loginUser: user, readSSHD: true, installSSHD: !checkOnly})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,6 +229,57 @@ func TestLiveMachineKeys(t *testing.T) {
 	for _, status := range run("apply again", false) {
 		if !status.State.Settled() || status.Before != "" {
 			t.Fatalf("a second apply was not a no-op for %s: %+v", status.Machine, status)
+		}
+	}
+}
+
+// TestLiveRevokedKeys runs a revoke's strip against the Machines of the one
+// throwaway project. The keys in SANDCASTLE_KEYS_LIVE_REVOKED play the
+// tenant's tombstones, without a tombstone being stored on any tenant, and
+// the strip list is built from them and the set exactly as for a real revoke.
+// A revoked key that the set holds (SANDCASTLE_KEYS_LIVE_GRANTED) must stay.
+// After the strip no running Machine may hold a revoked key, and a second
+// strip must find nothing.
+func TestLiveRevokedKeys(t *testing.T) {
+	live := newLiveKeyProject(t)
+	revoked := liveKeyLines(t, "SANDCASTLE_KEYS_LIVE_REVOKED")
+	if len(revoked) == 0 {
+		t.Skip("set SANDCASTLE_KEYS_LIVE_REVOKED to a file of public keys")
+	}
+	removed, _ := tenant.RemovedKeys(nil).Record(removedKeysNow(), tenant.RemovedKeyOriginMember("live-test"), revoked...)
+	strip, err := tenant.NewKeyStrip(live.desired.LoginUser(), live.desired.StripList(removed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d tombstone(s), %d on the strip list after the set of %d key(s) was taken off", len(removed), strip.Revoked(), len(live.desired.Lines()))
+	run := func(step string, remove bool) []tenant.MachineKeyStatus {
+		pass := machineKeyPass{loginUser: live.desired.LoginUser(), strip: func() (tenant.KeyStrip, error) { return strip, nil }, remove: remove, countUnmanaged: true}
+		statuses, _, err := migrateProjectMachineKeys(context.Background(), live.resource, "live", live.project, pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, status := range statuses {
+			t.Logf("%s: %s", step, status.Text())
+		}
+		return statuses
+	}
+	counted := run("count", false)
+	for i, status := range run("count again", false) {
+		if status.Text() != counted[i].Text() {
+			t.Fatalf("a count changed %s:\n%s\nthen\n%s", status.Machine, counted[i].Text(), status.Text())
+		}
+	}
+	if os.Getenv("SANDCASTLE_KEYS_LIVE_CHECK") != "" {
+		return
+	}
+	for _, status := range run("strip", true) {
+		if !status.RevokedKeysSettled() {
+			t.Fatalf("%s still holds a revoked key: %s", status.Machine, status.Text())
+		}
+	}
+	for _, status := range run("strip again", true) {
+		if !status.RevokedKeysSettled() || (status.RevokedKeys != nil && status.RevokedKeys.Removed != 0) {
+			t.Fatalf("a second strip was not a no-op for %s: %s", status.Machine, status.Text())
 		}
 	}
 }
