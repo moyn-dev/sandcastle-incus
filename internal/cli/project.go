@@ -439,9 +439,10 @@ first, which gives the machines their certificates again, and then to machine.
 After a move to machine, a name stays at the sidecar until its machine holds
 the certificate for it.
 Setting a routing needs a Project Domain. Without a mode the
-command prints the current one and, for a machine-routed project, every name
-that has not returned to its machine, with the reason. A single argument that names a mode sets it on
-the current project.`,
+command prints the current one and every name that is held back, with the
+reason: under machine routing the names that have not returned to their
+machine, under sidecar routing the names waiting for their machine's
+forwarder. A single argument that names a mode sets it on the current project.`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var project, mode string
