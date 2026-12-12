@@ -419,7 +419,7 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			ResourceCacheMachineRenderer: r.ResourceCacheMachineRenderer,
 			PayloadVersions:              r.PayloadVersions,
 			ZoneReconcileKick:            zones.RequestPass,
-			ProjectRoutingChanged:        func(context.Context, string, string) { zones.RequestPass() },
+			ProjectRoutingChanged:        func(_ context.Context, tenantName, project string) { zones.projectRoutingChanged(tenantName, project) },
 			ProjectRoutingCheck:          routingCheck,
 			ProjectRoutingHolds:          zones.RoutingHolds,
 			TailnetPublisher:             r.TailnetPublisher,

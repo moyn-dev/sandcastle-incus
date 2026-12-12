@@ -196,10 +196,13 @@ type zoneReconciler struct {
 
 	// forwarders remembers, across passes, what was learned about each
 	// Machine's forwarder (ADR-0037 decision 4). A lifecycle event of the
-	// Project forgets its Machines. Guarded by fileCacheMu, as is
-	// forwarderEvents, which counts those events so that an answer read
-	// across one is not kept.
+	// Project forgets its Machines, and so does a change of the Project's
+	// routing (forwarderForget, by "<tenant>/<project>", applied when the
+	// next pass has listed the Machines). Guarded by fileCacheMu, as is
+	// forwarderEvents, which counts the lifecycle events so that an answer
+	// read across one is not kept.
 	forwarders      map[string]forwarderSeen
+	forwarderForget map[string]struct{}
 	forwarderEvents int
 	// forwarderByMachine is this pass's one answer per Machine.
 	forwarderByMachine map[string]forwarderRead
@@ -396,6 +399,7 @@ func newZoneReconciler(db *sql.DB, machines ZoneMachineServer, issuer certIssuer
 		markerByMachine: map[string]markerRead{},
 		namedBefore:     map[string]struct{}{},
 		forwarders:      map[string]forwarderSeen{},
+		forwarderForget: map[string]struct{}{},
 	}
 }
 
@@ -409,6 +413,35 @@ func (r *zoneReconciler) setKick(kick func()) {
 // RequestPass asks for a pass soon (no-op before the loop is wired). The
 // hostname API calls it after an add or remove so records, orders and the
 // hostnames-file push do not wait for the ticker.
+// projectRoutingChanged forgets, at the start of the next pass, what was
+// learned about the forwarders of the Project's Machines: a move to the
+// sidecar starts from what the Machines say now, and forwarder-setup may run
+// on them once more. It asks for that pass.
+func (r *zoneReconciler) projectRoutingChanged(tenantName, project string) {
+	if r == nil {
+		return
+	}
+	r.fileCacheMu.Lock()
+	r.forwarderForget[tenantName+"/"+project] = struct{}{}
+	r.fileCacheMu.Unlock()
+	r.RequestPass()
+}
+
+// forgetChangedForwarders applies projectRoutingChanged to the listed fleet.
+func (r *zoneReconciler) forgetChangedForwarders(machines []ZoneMachine) {
+	r.fileCacheMu.Lock()
+	defer r.fileCacheMu.Unlock()
+	if len(r.forwarderForget) == 0 {
+		return
+	}
+	for _, m := range machines {
+		if _, changed := r.forwarderForget[m.Tenant+"/"+m.Project]; changed {
+			delete(r.forwarders, m.key())
+		}
+	}
+	r.forwarderForget = map[string]struct{}{}
+}
+
 func (r *zoneReconciler) RequestPass() {
 	if r == nil {
 		return
@@ -565,6 +598,7 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	r.observedA = map[string]string{}
 	r.zoneReads = map[string]zoneRead{}
 	r.forwarderByMachine = map[string]forwarderRead{}
+	r.forgetChangedForwarders(machines)
 
 	// Public A records: one Cloudflare read per zone per pass (§4.2), taken
 	// first, because where a record points decides what may leave the sidecar
@@ -1433,7 +1467,8 @@ func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTar
 
 // forwarderSeen is what earlier passes learned about a Machine's forwarder.
 type forwarderSeen struct {
-	// active: a pass saw it active. It is not asked about again.
+	// active: a pass saw it active. It is asked about again only before a
+	// record moves to the sidecar.
 	active bool
 	// setupRun: a pass ran forwarder-setup on the Machine. It runs once.
 	setupRun bool
@@ -1443,22 +1478,28 @@ type forwarderSeen struct {
 type forwarderRead struct {
 	active bool
 	err    error
+	// asked: the Machine answered in this pass; the answer is not one an
+	// earlier pass remembered.
+	asked bool
 }
 
 // forwarderActive reports whether the Machine's forwarder was seen active,
-// asking the Machine once per pass until it was. The first ask runs the
-// platform payload's forwarder-setup on a Machine without one: a Machine
-// created before the forwarder shipped has it only after its next
-// caddy-setup refresh.
-func (r *zoneReconciler) forwarderActive(ctx context.Context, m ZoneMachine) (bool, error) {
-	if read, hit := r.forwarderByMachine[m.key()]; hit {
+// asking the Machine at most once per pass. A Machine seen active is asked
+// again only with fresh, which the caller sets for a record that is about to
+// move to the sidecar: an answer from an earlier pass does not move a record.
+// The first ask runs the platform payload's forwarder-setup on a Machine
+// without an active forwarder: a Machine created before the forwarder
+// shipped has it only after its next caddy-setup refresh.
+func (r *zoneReconciler) forwarderActive(ctx context.Context, m ZoneMachine, fresh bool) (bool, error) {
+	if read, hit := r.forwarderByMachine[m.key()]; hit && (read.asked || !fresh) {
 		return read.active, read.err
 	}
 	r.fileCacheMu.Lock()
 	seen, events := r.forwarders[m.key()], r.forwarderEvents
 	r.fileCacheMu.Unlock()
 	read := forwarderRead{active: seen.active}
-	if !seen.active {
+	if !seen.active || fresh {
+		read.asked = true
 		read.active, read.err = r.sidecars.MachineForwarder(ctx, m.IncusProject, m.Name, !seen.setupRun)
 		if read.err == nil {
 			r.fileCacheMu.Lock()
@@ -1487,7 +1528,9 @@ func (r *zoneReconciler) awaitsMachineForwarder(ctx context.Context, t zoneTarge
 	if r.sidecars == nil || !t.routing.viaSidecar() || t.sidecarIPv4 == "" || !m.Running {
 		return nil
 	}
-	active, err := r.forwarderActive(ctx, m)
+	at, hasRecord := r.observedA[t.hostname]
+	moves := hasRecord && at != t.sidecarIPv4
+	active, err := r.forwarderActive(ctx, m, moves)
 	if active {
 		return nil
 	}
@@ -1497,7 +1540,7 @@ func (r *zoneReconciler) awaitsMachineForwarder(ctx context.Context, t zoneTarge
 	if err != nil {
 		hold.Reason, hold.Detail = RoutingHoldUnreadable, fmt.Sprintf("%s cannot be asked whether its forwarder (%s) is active", m.key(), tenant.ForwarderUnitName)
 	}
-	if at, hasRecord := r.observedA[t.hostname]; !hasRecord || at == t.sidecarIPv4 {
+	if !moves {
 		r.logOnce(r.skippedLogged, m.key()+"/forwarder/"+hold.Reason, "WARN",
 			"zone reconcile: %s: its names resolve to the sidecar, which cannot reach it: %s", m.key(), hold.Detail)
 		return nil

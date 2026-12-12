@@ -1369,3 +1369,65 @@ func TestSidecarRouting_AStoppedMachineIsNotAskedForItsForwarder(t *testing.T) {
 		t.Fatalf("a stopped Machine was asked for its forwarder: %s", checks)
 	}
 }
+
+// A forwarder that an earlier pass saw active is asked again before a record
+// moves to the sidecar: a Project that went through the sidecar once and came
+// back does not move to a Machine whose forwarder stopped in between.
+func TestSidecarRouting_AForwarderSeenActiveIsAskedAgainBeforeARecordMoves(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.setRouting(RoutingMachine)
+	h.settle()
+	h.passes(3)
+	const atMachine = "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"
+	if got := h.aRecords(); got != atMachine {
+		t.Fatalf("records back on the machine = %s, want %s", got, atMachine)
+	}
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	before, _ := h.fleet.forwarderLog()
+
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,"+atMachine; got != want {
+		t.Fatalf("records with the forwarder stopped since it was seen = %s, want %s", got, want)
+	}
+	holds := h.rec.RoutingHolds("acme", "zp")
+	if len(holds) != 2 || holds[0].Place != RoutingHoldAtMachine || holds[0].Reason != RoutingHoldForwarderMissing {
+		t.Fatalf("holds = %+v", holds)
+	}
+	// One ask for the Machine, not one per name.
+	if after, _ := h.fleet.forwarderLog(); after != before+",sc2-acme-zp/web" {
+		t.Fatalf("forwarder checks = %s, want one more than %s", after, before)
+	}
+
+	h.fleet.setForwarderDown("sc2-acme-zp/web", false)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records once the forwarder is active again = %s, want %s", got, want)
+	}
+}
+
+// A routing change forgets what was learned about the Project's forwarders,
+// so the next pass runs forwarder-setup again on a Machine whose forwarder
+// stopped, and the records move in that pass.
+func TestSidecarRouting_ARoutingChangeRunsForwarderSetupAgain(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.setRouting(RoutingMachine)
+	h.settle()
+	h.passes(3)
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	h.fleet.forwarderSetupWorks = true
+
+	h.setRouting(RoutingSidecar)
+	h.rec.projectRoutingChanged("acme", "zp")
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	if _, setups := h.fleet.forwarderLog(); setups != "sc2-acme-zp/web" {
+		t.Fatalf("forwarder-setup ran on %q, want once on web", setups)
+	}
+}

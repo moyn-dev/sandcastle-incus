@@ -1968,3 +1968,8 @@ func TestZoneReconcile_WildcardClaimDoesNotManageItsBase(t *testing.T) {
 		t.Fatalf("A records after *.<zone> pass = %v, want %v", got, want)
 	}
 }
+
+// settle moves the clock past the time a moved record needs to settle.
+func (h *zoneHarness) settle() {
+	h.now = h.now.Add(zoneRecordTTL + time.Minute)
+}
