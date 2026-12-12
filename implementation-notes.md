@@ -10688,3 +10688,7 @@ the routing in its database, and the files it writes on a Machine
 API serves do not carry it. So sc-port prints no caveat. Giving it one needs
 the Auth App or `incusx` to write the routing to the Machine, which is
 outside this round's files.
+
+## 2026-12-12: the sidecar ingress E2E syncs the platform payload
+
+`scripts/e2e-sidecar-ingress.sh` reuses an install and swaps the binary in every appliance. That left the tenant's `/.sc` platform payload at the old build, so a recreated Machine ran the old `forwarder-setup` and check `4b2` (forwarder refuses non-sidecar sources) failed. A real upgrade writes the payload with `sc-adm update`. The script now runs `sc-adm tenant payload-sync <tenant>` after the binary swap (check `1b2`) instead of calling the whole update, which would also redeploy appliances the script manages itself.

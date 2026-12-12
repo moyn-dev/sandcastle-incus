@@ -143,6 +143,10 @@ sync_appliances() {
       done
     done"
   want 1b "every appliance runs the binary under test" "$out" eq "$rc" 0
+  if srv "incus project show $INFRA >/dev/null 2>&1" >/dev/null; then
+    run srv "sc-adm tenant payload-sync $E2E_USER </dev/null"
+    want 1b2 "sc-adm tenant payload-sync writes this binary's /.sc platform payload" "$out" eq "$rc" 0
+  fi
 }
 
 phase1() {

@@ -3943,7 +3943,7 @@ Sandcastle remote into `~/.config/incus` with the Sandcastle keypair as
 
 ---
 
-## Phase 35 — Sidecar ingress: public names through the tenant sidecar (ADR-0036, ADR-0037, ADR-0038) ⚠️ 35a to 35p not yet run; the credential-free script: 73 PASS, 1 FAIL 2026-12-12 on build `005626c9` (see [Run record and script](#run-record-and-script))
+## Phase 35 — Sidecar ingress: public names through the tenant sidecar (ADR-0036, ADR-0037, ADR-0038) ⚠️ 35a to 35p not yet run; the credential-free script: 76 PASS, 0 FAIL 2026-12-12 (see [Run record and script](#run-record-and-script))
 
 The tenant sidecar ends TLS for a Project's public names and routes each
 request by name and port to a Machine's forwarder, which passes it to an open
@@ -4004,10 +4004,10 @@ Caddy keeps serving the Tenant-CA leaf under every routing (Phase 8b and 8c).
 
 ### Run record and script
 
-**Result.** ⚠️ 73 PASS, 1 FAIL on 2026-12-12 on `big:sc-e2e-srv` + `big:sc-e2e-cli` (Incus 7.7), build
-`005626c9`. The FAIL is 35-3: `sc-port` was not on PATH in a non-interactive shell (script check `3g`).
-Commit `4eec48cc` links `/usr/local/bin/sc-port` in forwarder-setup, and `sc port open` makes the link on a
-Machine whose `ports.d` predates it. A fresh install (`E2E_FRESH=1`) and a re-run on it both converge.
+**Result.** ✅ 76 PASS, 0 FAIL on 2026-12-12 on `big:sc-e2e-srv` + `big:sc-e2e-cli` (Incus 7.7), on the
+branch head that includes the forwarder's sidecar-only source check (`4b2`) and `sc-adm tenant payload-sync`
+(`1b2`). An earlier run on build `005626c9` had 73 PASS, 1 FAIL: `sc-port` was not on PATH in a
+non-interactive shell (script check `3g`), fixed since. A fresh install (`E2E_FRESH=1`) and a re-run on it both converge.
 
 `scripts/e2e-sidecar-ingress.sh` runs the credential-free part of this phase on two disposable VMs of an Incus remote, with no Cloudflare,
 Tailscale or GitHub credential. The server VM gets `sc-adm install --ingress none --simulate-github-token <random>`
