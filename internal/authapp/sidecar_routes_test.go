@@ -988,3 +988,85 @@ func TestSidecarRouting_RetainEndsOnceANameLeftTheSidecar(t *testing.T) {
 		t.Fatalf("push after zq left the sidecar: retained %q, certificates %q, want only zp's names retained", got, certificateNames(push))
 	}
 }
+
+// retiredAndRolledBack is sidecarHarness after zp went to sidecar-only,
+// which removed web's certificates, and was set back to machine before a
+// pass ran.
+func retiredAndRolledBack(t *testing.T, beforeRollback func(h *zoneHarness)) *zoneHarness {
+	t.Helper()
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	h.setRouting(RoutingSidecarOnly)
+	h.passes(1)
+	if h.fleet.removalCount() != 2 {
+		t.Fatalf("removals under sidecar-only = %+v, want both certificates", h.fleet.removals)
+	}
+	if beforeRollback != nil {
+		beforeRollback(h)
+	}
+	h.setRouting(RoutingSidecar)
+	h.setRouting(RoutingMachine)
+	return h
+}
+
+func (h *zoneHarness) setWebRunning(running bool) {
+	h.fleet.mu.Lock()
+	defer h.fleet.mu.Unlock()
+	h.fleet.machines[0].Running, h.fleet.machines[0].BridgeIPv4 = running, ""
+	if running {
+		h.fleet.machines[0].BridgeIPv4 = "10.249.7.9"
+	}
+}
+
+// A Machine that was stopped while its Project kept no certificates on
+// Machines holds nothing back, so the Project Domain wildcard leaves the
+// sidecar without it. When it starts, its name gets a record only after a
+// pass has read the Project Certificate on it.
+func TestSidecarRouting_AMachineStartedAfterTheRollbackGetsItsRecordWithItsCertificate(t *testing.T) {
+	h := retiredAndRolledBack(t, func(h *zoneHarness) { h.setWebRunning(false) })
+	h.passes(2)
+	const stopped = "*.shop=10.249.7.3,shop=10.249.7.3"
+	if got := h.aRecords(); got != stopped {
+		t.Fatalf("records with web stopped = %s, want %s", got, stopped)
+	}
+
+	h.setWebRunning(true)
+	h.fleet.pushErr = errors.New("the machine does not take the certificate")
+	for i := 0; i < 2; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "push certificate to sc2-acme-zp/web") {
+			t.Fatalf("pass error = %v", err)
+		}
+		if got := h.aRecords(); got != stopped {
+			t.Fatalf("a record was written for a machine without its certificate: %s, want %s", got, stopped)
+		}
+	}
+
+	h.fleet.pushErr = nil
+	kicks := 0
+	h.rec.setKick(func() { kicks++ })
+	h.passes(1)
+	if kicks != 2 {
+		t.Fatalf("the pass that pushed both held certificates asked for %d passes, want one per certificate", kicks)
+	}
+	h.passes(1)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after web held its certificates = %s, want %s", got, want)
+	}
+	if kicks != 2 {
+		t.Fatalf("a settled machine asked for another pass: %d", kicks)
+	}
+}
+
+// A new Machine that cannot take certificates still gets its record at
+// once, as before sidecar routing existed: there is nothing to wait for.
+func TestZoneReconcile_AMachineWithoutAMarkerGetsItsRecordAtOnce(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, zoneMachine("old", "10.249.7.5", true))
+	h.fleet.mu.Unlock()
+	h.passes(1)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,old.baum=10.249.7.5,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+}

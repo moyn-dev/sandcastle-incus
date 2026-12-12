@@ -1301,15 +1301,24 @@ func (r *zoneReconciler) markerReady(ctx context.Context, t zoneTarget) (bool, e
 	return true, nil
 }
 
-// awaitsMachineCertificate reports whether a target's record must stay at
-// the sidecar for this pass (zoneTarget.awaitsCertificate). The Project
-// routes machine again and the record still pointed at the sidecar, so the
-// record may return only to a Machine that was read holding the certificate.
-// A stopped Machine serves nothing and holds nothing back. A Machine that
-// cannot be read holds the record, and the Machine stage reports why.
+// awaitsMachineCertificate reports whether a machine-routed target's record
+// must wait for the Machine's certificate (zoneTarget.awaitsCertificate): a
+// record points at a Machine only after a pass has read the certificate for
+// the name on it. A stopped Machine serves nothing and holds nothing back.
+//
+// A record that still pointed at the sidecar stays there until then. A
+// Machine that cannot be read holds it, and the Machine stage reports why.
+//
+// A name without a record gets none until then either. This is the Machine
+// that was stopped while its Project kept no certificates on Machines: the
+// records left the sidecar without it, and it starts without a certificate.
+// Here the wait is for a push that will come: the certificate is issued and
+// the Machine takes pushes. Without either the record is written at once, as
+// for a Project's first Machine and for a Machine without a per-name Caddy
+// Setup Marker, which gets an A record only.
 func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTarget, now time.Time) bool {
 	m := t.machine
-	if t.routing.viaSidecar() || !t.record.reachesSidecar() || !m.Running {
+	if t.routing.viaSidecar() || !m.Running {
 		return false
 	}
 	certificateName := t.hostname
@@ -1317,13 +1326,25 @@ func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTar
 		certificateName = t.projectDomain
 	}
 	row, err := getMachineCertificate(ctx, r.db, certificateName)
-	if err == nil && row.usable(r.directory, now) {
+	issued := err == nil && row.usable(r.directory, now)
+	if issued {
 		if installed, err := r.certificateInstalled(ctx, m, row); err == nil && installed {
 			return false
 		}
 	}
+	if t.record.reachesSidecar() {
+		r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate/"+t.hostname, "INFO",
+			"zone reconcile: %s: the record stays at the sidecar until %s holds certificate %s", t.hostname, m.key(), certificateName)
+		return true
+	}
+	if _, hasRecord := r.observedA[t.hostname]; hasRecord || !issued {
+		return false
+	}
+	if ready, err := r.markerReady(ctx, t); err != nil || !ready {
+		return false
+	}
 	r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate/"+t.hostname, "INFO",
-		"zone reconcile: %s: the record stays at the sidecar until %s holds certificate %s", t.hostname, m.key(), certificateName)
+		"zone reconcile: %s: no record is written until %s holds certificate %s", t.hostname, m.key(), certificateName)
 	return true
 }
 
@@ -1396,6 +1417,19 @@ func (r *zoneReconciler) push(ctx context.Context, t zoneTarget, row machineCert
 		return false, fmt.Errorf("%s: record pushed serial: %w", t.hostname, err)
 	}
 	r.logf("INFO", "zone reconcile: %s: certificate %s installed on %s (not after %s)", t.hostname, row.Serial, m.key(), formatCertTime(row.NotAfter))
+	if t.awaitsCertificate {
+		// The record waits for a pass that reads this certificate back. Ask
+		// for it once per certificate, so a Machine whose files never match
+		// does not turn the loop into a busy one.
+		r.loggedMu.Lock()
+		key := m.key() + "/held-push/" + row.Hostname + "/" + row.Serial
+		_, asked := r.skippedLogged[key]
+		r.skippedLogged[key] = struct{}{}
+		r.loggedMu.Unlock()
+		if !asked {
+			r.RequestPass()
+		}
+	}
 	return true, nil
 }
 

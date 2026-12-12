@@ -10375,3 +10375,32 @@ stamp still fails the push, and the pass logs that error. The tenant stays
 unverified for such a pass, as before, which moves no name. Considered: a
 marker file on the sidecar. Rejected as a second stamp to keep in step. A
 restarted Auth App pushes the binary once more.
+
+## 2026-12-12: holds the fourth review found missing (ADR-0037 steps 4 and 5, impl/polish-routing)
+
+The fourth review verified the make-before-break routing and named three
+places where a name could still reach a Machine without its certificate, or
+stay at the sidecar without anyone seeing it.
+
+**A name without a record waits for the certificate too.** A Machine that was
+stopped while its Project kept no certificates on Machines holds nothing
+back, so the Project Domain wildcard leaves the sidecar without it. When it
+started, its record was written in the record stage and its certificate was
+pushed in the Machine stage of the same pass, and a failed push left the name
+on a Machine that could not serve it. `awaitsMachineCertificate` now also
+holds a machine-routed target whose name has no A record, until a pass has
+read the certificate on the Machine. The hold needs three things: the
+certificate is issued and usable, the Machine has a per-name Caddy Setup
+Marker, and the name has no record yet. First boot stays as it was. A
+Project's first Machine has no issued certificate, so its record is written
+at once and the order follows. A Machine without a marker gets its A record
+only, as before. A name that already has a record keeps being converged, so
+a renewal or a changed address never waits. One case is slower by one pass: a
+new Machine of a Project with an issued certificate whose marker is already
+there when the first pass sees it. Its record used to be written in the pass
+that pushed the certificate. Considered: remembering in the database which
+Machines had their certificates removed, and holding only those. Rejected,
+because a Machine created under sidecar-only never had a certificate and
+would not be in that list. The pass that pushes a held certificate asks for
+another pass, once per certificate, so the record follows within seconds and
+not at the next five-minute tick.
