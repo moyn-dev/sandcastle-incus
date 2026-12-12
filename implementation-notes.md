@@ -10525,3 +10525,15 @@ row through both, so a drift fails. The brief asked to refuse Machine names
 matching `^[0-9]+-` at create time. `ValidateMachineName` already refused
 every name that starts with a digit (`^[a-z][a-z0-9-]{1,62}$`), so no
 Machine can have such a name. That case now gets an error that says why.
+
+## 2026-12-12: sc-port prints no routing caveat (impl/final-forwarder)
+
+`sc-port url` and `sc-port open` print `https://<port>-<machine>.<domain>`,
+which works only once the Project routes through the sidecar. The brief
+asked for a note when the platform knows the routing, and none when it does
+not. Nothing on the Machine says how its Project routes: the Auth App keeps
+the routing in its database, and the files it writes on a Machine
+(`project-domain`, `hostnames`, certificates) and the instance keys the guest
+API serves do not carry it. So sc-port prints no caveat. Giving it one needs
+the Auth App or `incusx` to write the routing to the Machine, which is
+outside this round's files.
