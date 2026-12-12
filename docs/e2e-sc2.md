@@ -5522,7 +5522,7 @@ installs `origin/main`; a run that stopped after phase 4 starts again at phase 1
 | 36-4 | state (a): binaries swapped into every appliance, `payload-sync` | the Launch Project still on `machine`; T3 and the router unchanged; `sc ls --json <project>` reports `defaultPort` 3000 |
 | 36-5 | state (b): `kitchen deploy` of this branch | the deploy says it routes through the sidecar; the project is on `sidecar`; the forwarder runs with 3000 open; `<box>.<domain>` reaches T3; `8123.<box>.<domain>` fails at the sidecar; `8123-<box>.<domain>` is 404 `port-closed`; the Kitchen links `http://<ip>:3773` |
 | 36-6 | state (c): pull request 2 launched again, no key | the step `ports` says the router stays; the router runs; `<box>.<domain>`, `8123-<box>` and `3773-<box>` answer; the Kitchen links the private address |
-| 36-7 | issue 1 updated: `sc port default`, then a Launch | key and file say 3773; the router is gone; T3 at `<box>.<domain>` (`7e-2` right after the Launch, `7e-2b` after the next pass); `8123-<box>` and `<box>:8123` reach a test server; 9123 is closed; `defaultPort` 3773 in both `sc ls` forms; the Kitchen links `https://<box>.<domain>` |
+| 36-7 | issue 1 updated: `sc port default`, then a Launch | key and file say 3773; the router is gone; T3 at `<box>.<domain>` (`7e-2` right after the Launch: the key change starts a pass, so the route has moved by then; `7e-2b` appears only when it has not, and is a FAIL to report); `8123-<box>` and `<box>:8123` reach a test server; 9123 is closed; `defaultPort` 3773 in both `sc ls` forms; the Kitchen links `https://<box>.<domain>` |
 | 36-8 | a new Box (the repository target) launched by this branch | the key 3773 at creation and the checks of 36-7 |
 
 ### Run record
@@ -5553,7 +5553,10 @@ script records that as `2b3` and runs `sandcastle-caddy-setup` again.
   (`7e-2`): the sidecar still sent the name to 3000. The Route Table took the new port 170 s later, on the Auth
   App's periodic pass (`7e-2b`). A default-port change is an `instance-updated` event, which does not start a pass
   (`internal/cli/admin_dns_events.go`); the ticker runs every 5 minutes. Measured separately on the new Box:
-  a change from 3773 to 8123 reached the Route Table after about 4 minutes. Everything else passed: port names,
+  a change from 3773 to 8123 reached the Route Table after about 4 minutes. Fixed after this run and not yet
+  run live: the resource cache's refresh on `instance-updated` now starts a pass when a default port changed
+  (`internal/authapp/resource_cache.go`, `setProjectInstances`), so the next run expects `7e-2` to PASS and a
+  3773 to 8123 change to reach `table.json` within about 15 s. Everything else passed: port names,
   the URL port `:8123`, the closed 9123, `defaultPort` 3773 in both forms, and the Kitchen link
   `https://alice-widgets-1.boxes.e2eside.sidecar-e2e.test/pair`.
 - **36-8, a new Box.** Created with the key 3773; every check of 36-7 passed at once.

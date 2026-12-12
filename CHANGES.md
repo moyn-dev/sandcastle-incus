@@ -180,10 +180,9 @@ To update an old Box in place:
 
 1. Run `sc port default <box> 3773`. It opens 3773, stores the key, and then
    writes `/etc/sandcastle/default-port`, so the Box's name never routes to a
-   closed port. The Box must be running. The tenant sidecar learns the new
-   port on the Auth App's next periodic pass, up to 5 minutes later (see
-   Known gaps). Wait that long before step 2: once the Launch has removed the
-   router, the Box's name answers 502 until the sidecar sends it to 3773.
+   closed port. The Box must be running. The key change starts an
+   Auth App pass, so the tenant sidecar sends the Box's name to 3773 within
+   seconds.
 2. Launch the Box again from the Kitchen. The Launch removes the router and
    opens ports 8000 to 8999.
 3. Replace any `<port>.<box>.<domain>` links with `<port>-<box>.<domain>`.
@@ -208,12 +207,6 @@ Deleting the Box and launching a new one gives the same result.
    `sidecar-only` to delete the keys from its Machines.
 
 ## Known gaps
-
-- `sc port default` on an existing Machine reaches the Route Table only on the
-  Auth App's 5-minute periodic pass. The command changes an instance key,
-  and a config change (`instance-updated`) is not one of the lifecycle events
-  that start a pass (`internal/cli/admin_dns_events.go`). Seen live in
-  Phase 36 of `docs/e2e-sc2.md`.
 
 - `sc tailscale up` and `sc tailscale status` target the Incus project name
   instead of the sidecar instance. This is older than this PR; see

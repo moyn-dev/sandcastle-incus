@@ -10932,3 +10932,15 @@ The question was whether Boxes launched before PR #364 survive the upgrade that 
 **Workarounds for the test VMs, not the product:** the client VM is on a tailnet whose stale subnet route for `10.91.0.0/24` (table 52) won over the static route, so phase 1 adds `ip rule to 10.91.0.0/16 lookup main priority 5200`; `sc login` on the server VM makes the tenant's restricted remote root's Incus default, so phase 1 switches back to `local` and sets `admin_remote: local`; a restricted certificate names only the projects that existed at its login, so phase 2 logs the client in again after the deploy created the Launch Project.
 
 **A late default-port change is recorded, not hidden.** After `sc port default` and a quick re-Launch the Box's name answered 502 (check `7e-2`). The script keeps that FAIL and adds `7e-2b`, which waits for the next pass and records how long it took.
+
+## 2026-12-12: a default-port change starts a pass (Phase 36, `7e-2`)
+
+`sc port default` sets `user.sandcastle.v2.default-port` with the user's certificate. Incus reports that as `instance-updated`, which the DNS loop's lifecycle trigger leaves out on purpose (`dnsRelevantLifecycleActions`), so the sidecar's Route Table moved only on the 5-minute ticker and a Box answered 502 meanwhile.
+
+**Decision.** The resource cache already re-reads a project's instances on every `instance-updated`. `ResourceCache.setProjectInstances` now compares the project's default ports (instance name to stamped port) with the ones the cache held, and the event path calls the loop's `notifyProject` when they differ. The pass then re-reads that project live, as it does for any lifecycle event.
+
+**Why it cannot loop.** The trigger is a change of value, not an event. The reconciler stamps `public-hostnames`, `cert-state`, `cert-not-after` and removes the legacy hostname key; no pass writes the default-port key (it is set only when a Machine is created with `--port` and by `sc port default`). A repeated event, or a refresh from the loop's own live read, finds the value the cache holds and notifies nothing. `TestResourceCacheNotifiesOncePerDefaultPortChange` covers the three cases.
+
+**Alternatives.** (1) Add `instance-updated` to the trigger set: that is the feedback loop the comment in `admin_dns_events.go` describes. (2) Filter in the event subscriber: the event carries no changed keys, so it would need a second project read per event, the read the cache already makes. (3) Have `sc port default` ask the Auth App for a pass: it adds a token and a failure mode to a command that needs neither, misses a key set with `incus config set`, and misses older CLIs.
+
+**Limits.** With `SANDCASTLE_RESOURCE_CACHE=off` nothing reads the event, and the ticker moves the route as before. A change made while the cache's event stream is down is also left to the ticker: the reseed after a reconnect does not compare. A pass asked for while the loop sleeps between settle passes starts when that sleep ends (3 s, 8 s, or up to 60 s while a Machine in a dirty project waits for its lease).

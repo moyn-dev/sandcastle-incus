@@ -217,7 +217,9 @@ func refreshResourceCacheProject(cache *ResourceCache, server ResourceCacheServe
 		if err != nil {
 			return fmt.Errorf("refresh instances for project %s: %w", project, err)
 		}
-		cache.setProjectInstances(project, list)
+		if cache.setProjectInstances(project, list) {
+			cache.notifyDefaultPortChange(project)
+		}
 	case resourceCacheKindNetwork:
 		list, err := projectServer.GetNetworks()
 		if err != nil {

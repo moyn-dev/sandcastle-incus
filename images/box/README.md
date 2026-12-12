@@ -237,10 +237,8 @@ sc port default <launch project>:<box> 3773
 
 This opens 3773 on the Box, sets the key, and then writes `/etc/sandcastle/default-port`. `box.sh` trusts that file
 when the key is missing, so it is written only after the key is stored: a failed run leaves no file that would
-remove the router. The Auth App's next periodic pass, up to 5 minutes later,
-sends `<box>.<domain>` straight to T3: a key change starts no pass of its own (`internal/cli/admin_dns_events.go`).
-Launch the Box only after that pass. A Launch before it removes the router while the sidecar still sends the name
-to 3000, and the name answers 502 until the pass. `sc ls --json` reports `defaultPort` 3773, so the Kitchen links
+remove the router. The key change starts an Auth App pass, which
+sends `<box>.<domain>` straight to T3 within seconds, so the Launch can follow at once. `sc ls --json` reports `defaultPort` 3773, so the Kitchen links
 `https://<box>.<domain>`. A claimed `*.<box>.<domain>` now also goes to 3773, so the old dotted links reach T3,
 not their port. Use `<port>-<box>.<domain>` instead.
 

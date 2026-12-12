@@ -479,7 +479,7 @@ checks_updated() {
   run edge "$box.$DOMAIN"
   want "$id-2" "https://$box.$DOMAIN reaches T3 directly" "$out" has "$out" "200 $title"
   if ! has "$out" "200 $title"; then
-    # The Route Table learns a changed default port on the Auth App's next pass; the ticker runs every 5 minutes.
+    # A default-port change starts a pass, so this wait is not expected to run; it records how late the route was.
     local start=$SECONDS
     while ! has "$out" "200 $title" && [ $((SECONDS - start)) -lt 330 ]; do sleep 15; run edge "$box.$DOMAIN"; done
     want "$id-2b" "https://$box.$DOMAIN reaches T3 after the next pass, $((SECONDS - start)) s later" "$out" has "$out" "200 $title"

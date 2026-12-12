@@ -37,6 +37,11 @@ func authAppDNSReconciler(server incus.InstanceServer, store tenant.IncusTenantS
 // seconds" path degenerated into reconciling continuously (~10% CPU on a busy
 // host). Anything DNS-relevant that hides behind an excluded action (e.g. a
 // NIC swap via instance-updated) is still converged by the periodic ticker.
+// One instance-updated change does not wait for it: a Machine's default port
+// (sc port default). The Auth App's resource cache refreshes on that event and
+// starts a pass only when a default port differs from the one it held
+// (authapp.ResourceCache.onDefaultPortChange), so no write of the reconciler,
+// which never sets that key, can start one.
 var dnsRelevantLifecycleActions = map[string]struct{}{
 	api.EventLifecycleInstanceCreated:   {},
 	api.EventLifecycleInstanceDeleted:   {},

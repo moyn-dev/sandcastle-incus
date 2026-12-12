@@ -535,6 +535,13 @@ func (r HTTPRunner) runDNSReconcileLoop(ctx context.Context, logger *svclog.Logg
 		}
 		notify()
 	}
+	if cache != nil {
+		// A default-port change is an instance-updated event, which the
+		// lifecycle trigger leaves out. The cache refreshes on that event and
+		// calls here only when a default port differs from the one it held,
+		// so the reconciler's own stamps start no pass.
+		cache.onDefaultPortChange(notifyProject)
+	}
 	if zones != nil {
 		// A finished order (and a hostname add/remove through the API)
 		// kicks the loop so the push does not wait for the ticker.

@@ -60,3 +60,46 @@ func TestDNSLoopDefaultPortChangeStartsAPass(t *testing.T) {
 		t.Fatal("a default-port change started no pass within 2s")
 	}
 }
+
+// An event storm that repeats one change, the reconciler's stamps and a
+// refresh from the loop's own live read each notify at most once per change.
+func TestResourceCacheNotifiesOncePerDefaultPortChange(t *testing.T) {
+	cache, server := seededCache(t)
+	var notified []string
+	cache.onDefaultPortChange(func(project string) { notified = append(notified, project) })
+	set := func(config api.ConfigMap) {
+		server.project("acme").instances = []api.InstanceFull{{Instance: api.Instance{Project: "acme", Name: "box", InstancePut: api.InstancePut{Config: config}}}}
+	}
+	updated := func() {
+		handleResourceCacheEvent(cache, server, lifecycleEvent(api.EventLifecycleInstanceUpdated, "acme"), nil)
+	}
+
+	set(api.ConfigMap{meta.KeyV2DefaultPort: "3773"})
+	for range 50 {
+		updated()
+	}
+	if len(notified) != 1 || notified[0] != "acme" {
+		t.Fatalf("50 events for one change to 3773: notified = %v, want [acme]", notified)
+	}
+
+	set(api.ConfigMap{meta.KeyV2DefaultPort: "3773", meta.KeyV2CertState: "ok", meta.KeyV2PublicHostnames: "box.acme.example"})
+	updated()
+	if len(notified) != 1 {
+		t.Fatalf("a stamp beside an unchanged default port: notified = %v", notified)
+	}
+
+	set(api.ConfigMap{meta.KeyV2DefaultPort: "8123"})
+	if cache.setProjectInstances("acme", server.project("acme").instances); len(notified) != 1 {
+		t.Fatalf("the loop's own live read notified: %v", notified)
+	}
+	updated()
+	if len(notified) != 1 {
+		t.Fatalf("a change the loop's live read already took in: notified = %v", notified)
+	}
+
+	set(api.ConfigMap{})
+	updated()
+	if len(notified) != 2 {
+		t.Fatalf("unsetting the default port: notified = %v, want a second call", notified)
+	}
+}
