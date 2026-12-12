@@ -9723,6 +9723,1085 @@ ADR-0035 has the decisions of record. These are the ones that were not in the br
 
 **Verified live, and not.** On 2026-12-11 on install `miraculix` (Incus 7.7), in one throwaway project with six Machines (container and VM on `images:ubuntu/26.04/cloud`, container on `images:debian/13/cloud`, three created before the change and three with this release's user-data): the Match scope on both images, `sc fix --only authorized-keys` from `not-installed` to `effective` with `~/.ssh/authorized_keys` byte-identical, a login with a key that is only on the volume on all six, `effective` after first boot on the three new ones, four VM restarts without a refused login, the masked device (sshd active after 38.7 s, the journal line, a baked key logs in, `mount-missing`), `file-missing`, `file-refused` for mode 0666, `sc-adm tenant keys-migrate thies --check` with the real binary, and both `sc connect` hints. Not verified live: `keys-migrate` in write mode, because it covers a whole tenant and the only tenant at hand holds real projects (the gated `TestLiveMachineKeys` drove the same per-project code); `sc create` from a profile that carries the setup, because the installed Auth App predates the change and renders the profile (the new Machines were launched with `incus launch` and the document this release renders for that project, which differs from the installed profile by the added entries only); a Dev Image Machine; a host without idmapped mounts (`file-refused` for owner `65534` ran against a stub only); an image whose unit is `sshd.service` (stub only). The three control restarts without the wait refused no login on this VM either, so the live run shows the wait holding sshd until the mount (active at 8.0 s instead of 7.7 s) and not the refusal it prevents; that was measured in the prototype's second round.
 
+## 2026-12-11: `sc host` and `sc port` (ADR-0038 decision 2, ADR-0037 decision 5)
+
+**`meta.Machine` carries `DefaultPort`.** `sc host` prints the port each public name reaches, and the resource cache sends `meta.Machine`, not instance config. `DecodeMachine` reads `meta.KeyV2DefaultPort` into `DefaultPort`, so the cache and the live listing agree. A value that is not a port in 1 to 65535 reads as unset, which means `sidecarroute.DefaultPort`. Considered: read the instance key live per lookup. Rejected, because that is the Incus round trip the cache exists to avoid.
+
+**Every public name shows the default port.** The ADR sample shows an alias at a different port. A per-claim port is not in the cache yet, so every name, derived or explicit, shows the Machine's default port. The routing mode of the Project is not in the cache either, so `sc host` prints the sidecar-routing port even for a Project still in `machine` mode, where the Machine's Caddy proxies to 3000.
+
+**How the argument is classified.** A URL (`://`), a Sandcastle Path, anything with a colon and anything without a dot is a machine reference. Everything else is a name. So a private hostname (`web.default.thies`) is matched as a name against the Machine's private and public names. A port name is matched only after an exact match fails, because an explicit name may itself start with digits and a dash. Only the derived name accepts a port name, as in the Route Table.
+
+**Cache answers.** For a machine reference that the cache does not know, `sc host` falls back to the live lookup, like `sc connect`. For a name, a cache answer is final and the tenant-wide live sweep runs only when the cache cannot answer, because the sweep costs one Incus listing per Project. A bare machine name is looked up tenant-wide in one cache request: the current Project wins, a single match elsewhere resolves, and several matches are an error that names them. `sc host` never prompts.
+
+**A Machine named `add`, `list`, `ls`, `remove` or `rm`.** These names are the hostname verbs under `sc host`, so `sc host add` is the verb. Such a Machine is looked up as `project:add`.
+
+**The SSH key is found without being created.** `prepareLoginSSHKey` generates `~/.ssh/sandcastle_ed25519` when no key exists. `findLoginSSHKey` is the same search without that step, and `prepareLoginSSHKey` now calls it. When no key exists, `sc host` prints the path the next login creates.
+
+**`sc port` resolves through the same lookup as `sc host`.** The cache tells it whether the Machine is running, so a stopped Machine is refused before any exec, with the `sc start` command. Each verb is one `incus exec` of a short `sh -ceu` script with the ports as arguments, and each prints the open list it leaves. The open script makes the file owned like the directory (`chown --reference`), so the login user can close it with `sc-port`. Who owns the directory is the forwarder unit's job; `sc port open` creates it as root when it is missing.
+## 2026-12-11: Claim-level changes for ADR-0036, ADR-0037 and ADR-0038 (impl/claims)
+
+**The Auth App cookies keep their old names on plain HTTP.** ADR-0036 gives
+`sandcastle_session` and `sc_login_next` the `__Host-` prefix. The prefix
+requires `Secure`, and a browser drops a `Secure` cookie over plain HTTP
+(except on localhost). The Auth App is served to browsers over plain HTTP in
+one setup: `--ingress none` with an edge without TLS, as in the e2e protocol
+(`sc login http://<auth-host>`). The Auth App listens on plain HTTP in every
+mode, so it decides per request. The acme and cloudflare fronts only serve
+browsers over HTTPS, so those modes always use the prefix; the cloudflare
+front's Caddy sees the tunnel's plain HTTP and sets `X-Forwarded-Proto: http`,
+so the header can't decide there. In `--ingress none` the Auth App trusts the
+edge's `X-Forwarded-Proto: https`; without it, the cookies keep the old names
+and no `Secure`. Over HTTPS the old names are never read, so a cookie a Machine
+plants under the old name is ignored. Alternative: a flag naming the browser
+scheme. Rejected because an operator would have to set it, and a wrong value
+breaks login.
+
+**An alias's first label may not read as a port name; every label stays
+within 63 characters.** `ClaimMachineHostname` refuses a name whose first
+label (after a leading `*.`) matches `^[0-9]+-`, because under sidecar routing
+`<port>-<machine>.<domain>` is a port name (ADR-0037). It applies to every
+explicit name, not only `--alias`, since an explicit name inside the Project
+Domain reads the same to the sidecar. Labels deeper than the first are not
+checked: a port name is always the first label. The 63-character check covers
+every label, since no label over 63 is a valid DNS name; nothing refused them
+before. `sc create --alias` runs the same check before it claims anything.
+
+**A re-claim of a held name sets its port.** `sc hostname add m x --port N` on
+a name `m` already holds stores N and reports "already held", and a re-claim
+without `--port` returns the name to the Machine's default port. The command
+then states the desired port and converges to it. Alternative: refuse a port
+change on a held name and require remove and add. Rejected because removing
+the name releases its records and certificate. The port lives in a nullable
+column; NULL is the Machine's default port, so rows from before the column
+need no backfill.
+
+**`sc create --port` stamps only what was asked.** Without `--port` the
+instance gets no `user.sandcastle.v2.default-port` key, and readers apply
+`sidecarroute.DefaultPort` through `meta.Machine.EffectiveDefaultPort`. A
+changed install default then reaches every Machine that never chose a port.
+`sc connect`'s create-on-connect path sets no port.
+
+**Project routing rides the Project Domain claim.** The `routing` column
+(`machine`, `sidecar`, `sidecar-only`; default `machine`) is on
+`project_domain_claims`, as coordinator decision 6 says, so a Project without
+a claim has no routing to set and the API answers 409. Replacing the domain
+with `set-domain` keeps the routing; `unset-domain` drops the claim and with
+it the routing, so a later claim starts at `machine` again. `GET` on a
+Project without a claim reports `machine` with no domain. The
+`ProjectRoutingChanged` hook runs only when the value changed, so repeating a
+flip does no work. `sc project routing <arg>` with one argument reads it as a
+mode when it names one, else as a project; a project named like a mode is
+read with `sc project routing` from inside it.
+## 2026-12-11: the tenant sidecar's HTTPS proxy (`sandcastle-admin sidecar route`, ADR-0037 decisions 1 and 3)
+
+**The Route Table is read every poll and compared by content.** The proxy reads `table.json` every two seconds and parses it only when the bytes differ from the last read. Considered: compare modification times, as the certificates do. The table is a small file, and two writes inside one timestamp with the same size would be missed. Certificates are compared by modification time and size of `cert.pem` and `key.pem`, because parsing every key every two seconds is wasted work.
+
+**A certificate directory that fails to load keeps its previous certificate.** A renewal is two files, and the poll can land between them. The proxy logs the failure once, keeps serving the certificate it has for that directory, and reads the directory again when either file changes. When two directories cover the same name, the certificate that expires later wins.
+
+**The served version is written only for a table with a Version.** `Parse` does not check that `Version` matches the routes. The proxy writes what the file says, so the Auth App's read-back compares like with like. A table that does not parse leaves `served-version` at the table still served.
+
+**A port name on a derived name wins over a wildcard, and an exact name wins over both.** `8123-app.box.x` under an explicit `*.box.x` follows the wildcard, because `app.box.x` is not a derived name. A port name whose number is 0 or above 65535 is refused and does not fall through to a wildcard. A port name may name any port from 1 to 65535. The URL port range and the sidecar's own ports limit URL ports only, because only those arrive through the nft redirect.
+
+**A Host header with port 443 names no URL port.** A URL port outside 1024 to 32767, including 80, gets a 404. An IP literal as Host gets a 404.
+
+**HTTP/2 is on for clients.** `net/http` offers it on the TLS listener by default. The hop to the forwarder is HTTP/1.1. Websockets work because browsers open them over HTTP/1.1 unless the server announces extended CONNECT, which this server does not.
+
+**No read or write timeout on the TLS listener.** Only reading the request headers (10 s) and idle keep-alive connections (2 min) are bounded, so websockets and event streams stay open. Dialing the forwarder is bounded at 5 s and a failed dial is a 502.
+
+**The nft rule is rendered from the contract's constants.** `sidecarroute.NftRuleset` writes `tcp dport 1024-32767 tcp dport != { 53, 9443 }`. Port 53 is outside the range today. It stays in the rule so that a change of the range cannot capture the sidecar's DNS. A test loads the ruleset twice with `nft` in a private network namespace (`unshare -rn`) and skips where that cannot run.
+
+**The unit sets `LimitNOFILE=65536` and `RestartSec=2`.** The brief asked for `ExecStart` and `Restart=always`. The proxy holds two sockets per open connection for the whole tenant, and the default soft limit is 1024.
+## 2026-12-11: Default Project Domains and the dropped `*.<machine>` (ADR-0036 decisions 3 to 5)
+
+**Off by default, one install flag.** `auth-app serve --default-project-domains`
+(and the same flag on `sc-adm install` and `sc-adm auth-app deploy`, written to
+the appliance env as `true` or `false`). The unit always passes
+`--default-project-domains=${SANDCASTLE_AUTH_DEFAULT_PROJECT_DOMAINS}`, so the
+env file must define it; the env and the unit are written together by every
+bootstrap, and a binary-only update keeps the old unit, which lacks the flag
+and so stays off. A redeploy without the flag turns the setting off, as with
+every other appliance flag.
+
+**It needs a Public DNS Zone that covers the Auth Hostname.** The default name
+`<project>.<Tenant DNS Suffix>.<Auth Hostname>` is claimed through
+`ClaimProjectDomain` like an explicit one, so zone coverage, the install
+reservation and the conflict scan apply unchanged. Without a covering zone,
+creation and first login log and go on without a domain, and the backfill logs
+one warning and claims nothing until a zone is registered
+(`sc-adm public-dns-zone add`).
+
+**The Let's Encrypt budget.** Each default domain orders one Project
+Certificate. Every install under one registered domain shares 50 new
+certificates per week. The install makes at most 10 new default claims in
+any 7 days (`defaultDomainWeeklyBudget`), counted from the claim rows
+(`is_default = 1 AND created_at` inside the window) across project creation,
+first login, unset-domain and the backfill. Past the budget, creation and
+first login succeed without a default (an INFO line in the request log), the
+backfill logs one WARN per pass, and it claims the rest as older claims leave
+the window. Re-stamping a held default orders nothing and is never blocked.
+The count misses a default whose row was deleted (a deleted Project), and two
+claimers racing the last slot can both pass; 10 sits far enough below 50 to
+absorb both. This replaces the first cut's 5 claims per backfill pass, which
+bounded bursts but not the week.
+
+**`is_default` on the claim, and who may replace whom.** A new column
+`project_domain_claims.is_default` (default 0, added with `ensureColumn`).
+A default claim never replaces an explicit one (`ErrProjectHasExplicitDomain`),
+so a backfill racing `set-domain` cannot undo it. An explicit `set-domain`
+replaces a default like any other claim. With defaults on, `unset-domain`
+releases the explicit claim and claims the default in the same request, so the
+Incus key goes from the explicit domain straight to the default; when the
+default cannot be claimed it falls back to clearing the key. Unsetting the
+default itself is refused with 400. With defaults off, a leftover default claim
+can be unset like any other.
+
+**Projects with a domain key but no claim are left alone.** The backfill and
+the claim at creation skip a Project whose Incus project already carries
+`user.sandcastle.v2.domain`: the claim GC reports that case and the tenant
+repairs it, and overwriting it would silently move the Project's names.
+
+**The suffix comes from Incus.** The handler reads the Tenant DNS Suffix from
+the tenant listing (`tenant.ListForPrefix`), the same source the Machine's
+private name uses, not from `dns_suffix_claims`, which an admin-created tenant
+may lack.
+
+**`sc project list -l` asks the Auth App.** The list reads Incus, which does
+not know the marker. With `-l` and a login, it asks
+`GET /api/projects/<name>/domain` for each project that has a domain and marks
+the default ones `(default)`. Considered: a second Incus key. Rejected, because
+the claim row already is the record.
+
+**Dropping `*.<machine>` also deletes the old records.** The zone reconciler's
+keep set now holds the exact record names a target owns. Before, it held the
+base name, so `*.<machine>.<domain>` of a derived name was kept as long as the
+Machine existed. Now that record is deleted on the next pass. caddy-setup
+stops serving `*.name` for every name one label below the Project Domain
+(derived or alias), whichever certificate it uses; names outside the Project
+Domain and the private FQDN keep `*.name`. A Machine on an older payload, or
+without `/etc/sandcastle/project-domain`, keeps serving the wildcard site until
+its caddy-setup refreshes; serving a name nothing resolves is harmless.
+## 2026-12-11: the Machine side of ADR-0037 (forwarder, open list, sc-port, NIC filtering)
+
+**The forwarder Caddyfile was prototyped against a real Caddy first.** `TestForwarderCaddyfileServesOpenPortsOnly` (`internal/tenant/forwarder_caddy_test.go`) runs `forwarderCaddyfile` in Caddy 2.11.9 against a temporary `ports.d` and two dev servers, one bound only to `127.0.0.1` and one only to `::1`. It skips when no working `caddy` is on PATH; set `SANDCASTLE_TEST_CADDY` to a binary (with mise: `SANDCASTLE_TEST_CADDY=$(mise x caddy@2.11.9 -- which caddy)`). Findings:
+
+- The per-request open check works with the `file` matcher, `root <ports.d>` and `try_files /{http.request.header.X-Sandcastle-Port}`. Creating or removing a file takes effect on the next request with no reload. A directory named like a port does not match. The digit check (`header_regexp ^[0-9]{1,5}$`, 400 otherwise) runs before it, so the header never reaches the path as `../x`.
+- The `header` matcher expands placeholders, so `not header X-Sandcastle-Machine {system.hostname}` gives the 421 without rendering the name into the file. A missing header is a 421 too.
+- The handlers sit in one `route` block. Without it Caddy sorts `header` before `respond`, and the `X-Sandcastle: port-closed` header landed on the 421 and 400 answers as well.
+- `lb_policy first` with `fail_duration` fails. Caddy keys the failure count on the unreplaced upstream `127.0.0.1:{http.request.header.X-Sandcastle-Port}`, so one service that listens only on `::1` marked IPv4 down for every port, and the next IPv4-only service got 502, then 503. `round_robin` with `lb_retries 1` and no `fail_duration` reaches both kinds on every request: a refused dial on loopback costs microseconds (measured 1 to 2 ms per request either way, the same as a direct hit). `localhost:{port}` also worked here, but only because `/etc/hosts` lists both addresses, which is not a fact about every image.
+- A retried POST keeps its body (8 MiB checked): Caddy retries a refused dial before it reads the body.
+- `flush_interval -1` is not needed. Responses without a `Content-Length` (server-sent events and plain chunked text) arrive as written by default; the test checks both.
+- `servers { trusted_proxies static private_ranges }` keeps the sidecar's `X-Forwarded-For`, `-Proto` and `-Host`. `Host` is kept by default. Upgrades (websockets) pass both ways.
+
+**The forwarder is its own unit, not a site in the Machine's Caddy** (build brief, coordinator decision 3; amends ADR-0037 decision 4). `sandcastle-forwarder.service` runs `/.sc/platform/sbin/caddy run --config /etc/sandcastle/forwarder/Caddyfile --adapter caddyfile` with `admin off`. It does not depend on caddy-setup's render or on the Caddy Owned Marker, so a Machine that owns its Caddy still forwards. It runs as the `caddy` user that the Caddy package creates, with its own `StateDirectory`. Considered: `DynamicUser=yes`. Rejected because it implies mount namespacing, which is the one hardening most likely to fail in an unprivileged container, and nothing here could test it.
+
+**The expected Machine name comes from an environment file, not `{system.hostname}`.** cloud-init sets `prefer_fqdn_over_hostname: true`, so a Machine's hostname is its FQDN and would never equal the sidecar's `X-Sandcastle-Machine`. forwarder-setup writes `SANDCASTLE_MACHINE=<first label of uname -n>` to `/etc/sandcastle/forwarder/machine.env`; the unit loads it and the Caddyfile reads `{$SANDCASTLE_MACHINE}`. A missing file stops the unit from starting, so a forwarder never runs without the check. The Caddyfile itself is the same file for every Machine and ships in the payload.
+
+**The forwarder does not restrict the client address to the sidecar.** ADR-0037 decision 6 says it accepts requests only from the sidecar, and also that this is not a security boundary. Every other Machine of the tenant can reach the same ports through the sidecar by name, so the check adds no protection, while it would need the sidecar's address rendered per Machine and would break when that address changes. The open list is the control.
+
+**How Machines get the forwarder.** New Machines with Caddy (the default profile and `--bare`) bake a boot shim at `/usr/local/sbin/sandcastle-forwarder-setup` and run it in its own `runcmd` entry after caddy-setup, which installs the Caddy binary. Dev Image Machines and the no-signer branch have no Caddy and get no forwarder. Existing Machines get it from `caddy-setup --refresh`, which now runs `/.sc/platform/sbin/forwarder-setup` at the end, in both the rendered and the owned case, and only warns when it fails. That refresh runs whenever the Auth App pushes a hostname set or a certificate, and from `sc fix` (the caddy-publications backfill). A Machine that gets neither keeps running without a forwarder until one of them happens, or until root runs `sh /.sc/platform/sbin/forwarder-setup`. Considered: running forwarder-setup from the payload sync. Rejected for this unit: that is an exec into every running Machine from `incusx`, which the sidecar-routing flip can do when it needs the forwarder.
+
+**forwarder-setup's choices.**
+- The default port is the instance key `user.sandcastle.v2.default-port`, read over the guest API (`/dev/incus/sock`, else `/dev/lxd/sock`), then `/etc/sandcastle/default-port`, then 3000. The guest API serves `user.*` keys at any time, so a Machine that gets the forwarder from a refresh long after its first boot still finds the port it was created with; a cloud-init `ds.config` seed would only reach new Machines.
+- The default port is opened only when ports.d is created (built as `ports.d.new` and renamed, so a crash cannot leave a ports.d without it). A port the user closed, the default one included, stays closed on every later run.
+- ports.d is owned by the owner of `HOME` from machine.env, or the UID-2000 user when that owner is root (a bare Machine's `/srv`), and is 0755 so the forwarder can read it.
+- The unit is enabled and started only when forwarder-setup installs it for the first time. Later runs restart it (`try-restart`) only when the Caddyfile, the unit or the machine name changed, so an operator who stopped it keeps it stopped.
+
+**sc-port.** Ports are 1 to 65535 without a leading zero, because the forwarder matches the file by the port number the proxy sends. `open` with one bad port opens none. `url` prints the port name `https://<port>-<machine>.<project domain>`, refuses a label longer than 63 characters, and warns on stderr when the port is closed. The agent skill ships at `/.sc/platform/share/skills/publish-port/SKILL.md`; `install-agentic.sh` copies it to `~/.claude/skills/publish-port` when it installs claude, and `box.sh` has a new step `skill` that does the same and is `skipped` outside Sandcastle. The step changes the Box's step list (README and `images/boxtest/tools.sh` updated).
+
+**NIC filtering (ADR-0037 decision 7), not verified live.** The default profile's `eth0` now sets `security.ipv4_filtering` and `security.mac_filtering`; the sidecar's NIC does not. From the Incus 6.23 source (`internal/server/device/nic_bridged.go`, `setFilters`, and `dnsmasq/dhcpalloc`): on a managed bridge without a static `ipv4.address`, Incus allocates the address for the filter through `dhcpalloc`, which reuses the lease or static entry the NIC's MAC already has, and writes it as a static dnsmasq entry, so DHCP keeps handing out the same address. Both keys are in the bridged NIC's updatable fields, so the profile re-render applies them to running Machines without a restart. Confidence: high that DHCP keeps working on the tenant bridge (managed, `ipv4.address` set, DHCP on), medium on side effects nobody has measured. Risks to check live before the flip: anything in a Machine that puts its own MAC or address on eth0 (bridged nested containers or VMs; NAT, as Docker and msb use, is unaffected); a bridge with DHCP turned off would block all IPv4 of the Machine (`ErrDHCPNotSupported` leads to `ipv4.address=none`); and an address change for a Machine whose current lease is outside the DHCP range.
+
+## 2026-12-11: fix round on the public-names integration branch
+
+**A held name keeps its port unless the request names one.** `MachineHostnameRequest.Port` and `ClaimMachineHostnameRequest.Port` are `*int`: absent keeps a held name's port (a new name gets the Machine's default), an explicit value sets it, and 0 resets it to the default. `sc create --alias`, the tailnet path and `sc hostname add` without `--port` send nothing, so re-claiming a name never drops its port. The reset is spelled `sc hostname add … --port default` rather than `--port 0`, because the listing already prints `default` in the PORT column and 0 reads like a port. A re-claim that changes only the port answers `portChanged: true` (the CLI prints `port changed to …`) and kicks the zone reconciler like every other add. Considered: a separate `PortSet` bool beside an int. Rejected because a pointer carries the same three states through JSON with no second field to keep in sync.
+
+**The SSH block drops public names only under sidecar routing.** `sc fix --only ssh-key` asks the Auth App for the Project's routing (`GetProjectRouting`) and leaves a Machine's public names out of the managed Host block only when the Project has a domain and routes `sidecar` or `sidecar-only`, where those names resolve to the sidecar. A machine-routed Project keeps them, which is the behaviour before ADR-0038 (additive rule). When the routing cannot be read (no Auth App login, an error) the block keeps them too, because a stale extra Host pattern is harmless next to the private name and address, while dropping names would change existing setups on a transient failure.
+
+## 2026-12-11: the Auth App side of sidecar routing (ADR-0037 steps 3 to 5, impl/routing)
+
+**A new seam, found by type assertion.** `authapp.SidecarRouteServer` holds
+the four Incus operations of sidecar routing: list the tenant sidecars, push
+routes, list legacy tailnet publications, remove certificates from a Machine.
+The zone reconciler uses it when its `ZoneMachineServer` also implements it,
+the way it finds `zoneFleetLister`. Considered: adding the methods to
+`ZoneMachineServer`. Rejected, because `newZoneReconciler` and every caller
+keep their signature this way, and a deployment without the seam still runs
+machine routing.
+
+**The sidecars are looked up only when a Project routes through one.** The
+lookup is a tenant listing, and the reconciler runs every 30 seconds. An
+install with no flipped Project makes no extra Incus request and behaves as
+before.
+
+**An unknown sidecar address freezes the records.** When the lookup fails, a
+sidecar-routed Project's names are kept and nothing is set or deleted for
+them. Considered: falling back to the Machines' addresses. Rejected, because
+records would flap between the sidecar and the Machines on every Incus
+hiccup, and under `sidecar-only` the Machines hold no certificate.
+
+**The routing follows the claim, not the Incus domain key.** A Project whose
+Incus key disagrees with its claim gets no derived name (existing rule), but
+its claimed names still resolve to the sidecar when the claim says so.
+
+**A claim's port applies to every kind of claimed name.** ADR-0037 decision
+3 gives an explicit wildcard the Machine's default port. `sc hostname add`
+accepts `--port` for a wildcard too, so the Route Table uses the claim's port
+when one is set and the default port otherwise. For a name outside the
+Project Domain, the implied `*.name` route takes the same port as the name.
+A claimed `*.name` wins over the implied one, so one Machine holding both
+never fails the tenant's table in `Seal`.
+
+**The push reads one status line set, then writes the difference.** One exec
+prints the SHA-256 of the unit, the nft ruleset, the Route Table and every
+certificate file, the unit state, the served version and the legacy
+fragments. Considered: one file read per file, as `reconcileOneV2TenantDNS`
+does for its one zone file. Rejected, because a tenant with ten certificates
+would cost 23 requests per pass. Hashes of key files leave the sidecar only
+inside the exec's output to the Auth App, which holds the keys anyway. The
+script is tested by running it with `sh` over a directory laid out like a
+sidecar.
+
+**Order inside the apply script.** Certificates, the nft file and the unit
+move into place, then the Route Table, then stale certificate directories go,
+then the unit is enabled and started, and the nft install and load come last.
+A sidecar without network access for `apt-get install nftables` therefore
+still serves port 443; the pass reports the failure every time until it
+works. The unit is restarted only when its file or the binary changed, so a
+certificate renewal or a table change never drops connections.
+
+**The redirect is also loaded by the push.** The unit loads
+`/etc/sandcastle-route.nft` itself when it starts (the coordinator's change
+to `ServiceUnit`). The push runs `nft -f` as well when the file changed or
+the table is not loaded, because a changed ruleset must not need a proxy
+restart.
+
+**A binary without `sidecar route` is replaced.** Tenant creation ships the
+binary only when it is missing, so an existing tenant's sidecar can hold one
+that predates the proxy. The status script checks `sidecar --help` for the
+`route` command; when it is absent the Auth App pushes its own binary, stamps
+the version and restarts the proxy. Considered: failing with a hint to run
+the fleet update. Rejected, because the first flip on an existing tenant
+would then crash-loop the unit until an operator stepped in.
+
+**What counts as a legacy tailnet publication.** A `*.caddy` fragment in
+`/etc/caddy/tailnet-publish` on the sidecar. `Unpublish` removes the
+fragment, and a Caddy with no fragment has no site and binds nothing. The
+push refuses only a first install (no unit file yet); the routing endpoint
+refuses only a Project that leaves machine routing. Once the proxy is
+installed neither blocks, so a publication that appears later cannot lock a
+Project into its mode. Not done here: making `Publish` refuse on a sidecar
+that runs the proxy. Its `systemctl restart caddy` fails there with the port
+in use, which reports the conflict, but not clearly.
+
+**The routing check answers 409 or 502.** A legacy publication is a 409 with
+the hostnames and the command to remove them. A failure to ask the sidecar
+is a 502 and the routing is not stored: the flip would otherwise change DNS
+for a proxy the next pass refuses to install.
+
+**A tenant whose last Project returns to machine routing keeps its proxy.**
+The reconciler pushes only to tenants with a sidecar-routed Project. The
+proxy stays installed with its last table and certificates, and no record
+points at it. Considered: pushing an empty table and removing the
+certificates. Left out, because flipping back and forth then needs no new
+push of every certificate, and removal belongs with an explicit uninstall.
+
+**`sidecar-only` and the certificate mirror.** `pushed_serial` records the
+copy on the Machine. Under `sidecar-only` there is none, so an issued
+per-name certificate is mirrored as `installed` (or `renewing`), not as
+`issued` forever. Returning to `sidecar` or `machine` pushes again through
+the existing drift check: the file is missing, so the next pass pushes it.
+
+**Removing certificates from a Machine refuses odd names.** The removal runs
+`rm -rf /etc/sandcastle/tls/<name>`. An empty name would be the directory
+that holds the Machine's private leaf, so a name that is not a plain
+hostname is an error before any command runs.
+
+**Commit trailer.** The build brief asks for `Claude Opus 5.5` in the
+`Co-Authored-By` line. These commits name `Claude Fable 5.2`, the model that
+wrote them.
+
+## 2026-12-11: Kitchen Boxes move to sidecar routing (ADR-0037 step 6, impl/kitchen)
+
+**The Box opens its ports, the Kitchen opens none.** `box.sh` replaces the step
+`router` with a step `ports`: it opens T3's port and 8000 to 8999 with
+`sc-port open`, in one call, and only the ports whose file is missing from
+`/etc/sandcastle/ports.d`, so a rerun with every port open closes `already`.
+Without `sc-port` (on PATH or at `/.sc/platform/bin/sc-port`) it writes the
+files itself when the directory is writable, else it warns and closes
+`failed`; the Launch goes on, because T3 still answers on the private address.
+Considered: the Kitchen running `sc port open` from outside. Rejected, because
+the Kitchen has no restricted certificate of its own for that and the Box
+already runs as the login user, who may write the open list.
+
+**The old router is removed, not left behind.** A Box set up earlier has
+`kitchen-router.service` on port 3000. The step stops, disables and deletes it
+and its Caddyfile, so a relaunched Box does not keep a second Caddy that
+nothing reaches any more.
+
+**`t3_origin` waits for no line, but checks the default port.** The brief said
+the T3 origin becomes the Box's hostname unconditionally. A Box created before
+the Kitchen passed `--port 3773` has no `user.sandcastle.v2.default-port`, so
+the sidecar sends its hostname to port 3000, where nothing listens. To keep
+those links working, `sc ls --json` now lists each machine's `defaultPort`
+(`meta.Machine.EffectiveDefaultPort`, additive), and the Kitchen puts the links
+on the hostname only when it is 3773, else on the private address with a log
+line that says why. Considered: a command to stamp the default port on an
+existing Machine. Out of scope here; deleting and launching the Box again is
+the documented fix.
+
+**`kitchen deploy --launch-domain` flips the Launch Project to `sidecar`.**
+After claiming the domain it reads the routing and sets `sidecar` only when it
+is `machine`, so `sidecar-only` is never moved back and a rerun calls nothing.
+It runs only with `--launch-domain`: routing needs a Project Domain, and a
+deploy without the flag leaves the project as it is. A refused flip (the
+tenant still has legacy sidecar tailnet publications) fails the deploy with the
+`sc project routing <project> sidecar` command to retry.
+
+**Consequence, authorized by ADR-0036 decision 5.** Existing Boxes in a Launch
+Project still on `machine` routing lose their port links after the upgrade:
+`<port>.<box>.<domain>` no longer has a DNS record or a Caddy site, and
+`<port>-<box>.<domain>` is served only by the sidecar. They get them back when
+the project flips (rerun `kitchen deploy --launch-domain` or
+`sc project routing <project> sidecar`). The agent skill install named in step 6
+is not part of this unit: it ships with the platform payload.
+
+**e2e Phase 27 script.** `scripts/e2e-kitchen-hostnames.sh` now expects the
+name to resolve to the sidecar, the certificate there, T3 at the default port
+and `8766-<box>.<domain>` without a wildcard name. `docs/e2e-sc2.md` Phase 27
+text is left to the docs unit.
+
+## 2026-12-11: Kitchen review fixes (ADR-0037 step 6, impl/kitchen-fix)
+
+**The Box opens 8000 to 8999 once.** The forwarder's contract is that a port
+the user closed stays closed, and `box.sh` reopened every closed port of the
+range at every Launch. The step now writes `~/.kitchen-setup/ports-opened`
+after the range is open and later Launches open only T3's port, which a Box
+needs for its default name. The marker is written only when the step did not
+fail, so a Box whose first Launch could not open the range tries again. The
+step reads the open list with `sc-port list` when it has `sc-port`, else the
+directory, so the test's `sc-port` stub can keep the state. Considered: a
+marker per port, or comparing against the last opened set. One file is enough:
+the range is fixed. A Box set up before this change has no marker, so its next
+Launch opens the range once more.
+
+**The deploy keeps flipping the Launch Project to `sidecar`, and says so.**
+The Launch Project is meant to hold only Boxes, and a Box's port links exist
+only under sidecar routing, so the deploy still moves a `machine` Launch
+Project to `sidecar`, also one an operator set by hand. It now prints
+`routing <project> through the tenant sidecar (ADR-0037); set it back with
+`sc project routing <project> machine`, which a later deploy flips again` on
+stderr when it flipped, and nothing when it did not. stderr, so `--output
+json` stays valid JSON. Considered: a flag to keep `machine`. Not added: no
+case needs a Launch Project without Box links.
+
+**A refused routing still writes the deploy's result.** When the flip to
+`sidecar` fails, the Kitchen is deployed and the domain claimed, so the
+command writes its result (text, or JSON with `changed`) on stdout and then
+returns the error, exit non-zero. A failure to write joins the routing error
+rather than replacing it. A failed claim still returns before any output: the
+brief named the routing step, and the claim's error message already says the
+Kitchen is deployed.
+## 2026-12-11: forwarder review fixes (ADR-0037, impl/forwarder-fix)
+
+**forwarder-setup without the caddy user exits 0.** The unit runs as `caddy`,
+which the Caddy package creates. Without it forwarder-setup prints why and
+installs nothing, not even ports.d. Considered: exit 1. Rejected, because the
+first-boot runcmd and `sc port open` call it, and the next `caddy-setup
+--refresh` after Caddy is installed finishes the job anyway.
+
+**caddy-setup runs forwarder-setup from an EXIT trap.** A refresh that aborted
+in the render (bad hostnames, failing validate) never reached the last-line
+call, so a Machine created before the forwarder never got it. Considered:
+moving the call before the render. Rejected, because the trap also covers a
+failing `. machine.env`, keeps forwarder-setup after the Caddy reload, and
+keeps the refresh's own exit status, so the Auth App still sees a failed
+render.
+
+**generalize removes ports.d and the forwarder's machine.env.** A clone would
+otherwise open the source's ports and expect the source's name. The unit file
+stays: without machine.env it does not start, and forwarder-setup, which runs
+after generalize on the clone's first boot, writes the clone's name and opens
+its default port.
+
+**sc-port is linked into /usr/local/bin.** `ssh machine sc-port ...` runs a
+non-login shell that never reads the payload's shell rc. Considered: a
+profile.d snippet. Rejected for that same reason. `sc-port list` now applies
+the 1-65535 check of open and close; `sc port list` from the laptop still lists
+the raw directory.
+
+**sc-port open reads the names once.** A Kitchen Box opens about 1001 ports in
+one call. Building each URL in a command substitution started about eight
+processes per port (7 s in the test). The domain and Machine name are now read
+once per call and each URL is built with shell expansions. Considered: a `-q`
+flag. Rejected, because with no per-port processes the URLs cost nothing and
+the output stays the same for every caller.
+
+**Unit sandbox.** `NoNewPrivileges=yes`, `ProtectSystem=full`,
+`ProtectHome=read-only`, `PrivateTmp=yes`. Caddy reads /etc (config, ports.d),
+writes only its StateDirectory and runs from /.sc/platform. Checked with
+systemd-analyze verify and with a transient user unit with these properties.
+Not checked: the system manager inside an unprivileged Incus container. The
+Caddy package's own unit uses ProtectSystem=full and PrivateTmp in the same
+containers.
+
+**Recorded in ADR-0037 Consequences:** NIC filtering breaks macvlan, bridged
+nested containers and non-SNAT subnet routers inside a Machine; the forwarder's
+Machine-name check prevents misrouting and is not authentication.
+## 2026-12-11: review fixes on sidecar routing (ADR-0037 steps 3 to 5, impl/routing-fix)
+
+**A tenant's sidecar is verified per pass, and only then gets names.** The
+sidecar push now runs before the zone stage. `PushSidecarRoutes` returns the
+Route Table version the proxy reports, and a tenant is verified when the push
+succeeded and that version is the one pushed. A zone target carries the
+sidecar's address only for a verified tenant, so an unverified tenant's
+records are kept as they are: not moved to the sidecar, not moved back, not
+deleted. Considered: remembering the last verified state across passes.
+Rejected, because a sidecar can be recreated between passes and one exec per
+pass already proves it.
+
+**The verified set is per tenant, not per Project.** A Project whose Project
+Certificate is not issued yet still flips when its tenant's push is verified.
+In machine mode nothing served that name over TLS either, so the flip loses
+nothing. Not done: holding a Project's records until its own certificate is
+on the sidecar.
+
+**`sidecar-only` waits for records an earlier pass moved.** Each pass keeps
+the A records as it read them, before it wrote anything
+(`zoneReconciler.observedA`). A Machine's certificate is removed only when its
+tenant is verified in that pass and the record carrying the name already held
+the sidecar's address in that read: `*.<domain>` for the Project Certificate,
+the name itself for a claimed name outside the domain. So removal is at least
+one pass behind the flip. It does not wait out the record's TTL. Until both
+hold, the Machine keeps what it has, and nothing is pushed to it either.
+Considered: treating that state like `sidecar` and pushing certificates.
+Rejected, because one failed sidecar push would then hand the keys back to
+every Machine that had lost them.
+
+**machine to sidecar-only is refused.** `SetProjectRouting` returns a
+`*ProjectRoutingStepError` (HTTP 409) that names `sc project routing <p>
+sidecar`. The check is in the store, under the reservation lock, and the
+handler runs it before the legacy-publication check so the cheaper refusal
+wins. sidecar-only to machine stays allowed: it is the rollback, and refusing
+it would leave no single command out of a broken sidecar. A row already at
+`sidecar-only` from before this rule is handled by the reconciler gate above.
+
+**Rollback from sidecar-only is not ordered (review NIT, not done).** The
+records go back to the Machines in the zone stage and the certificates are
+pushed in the Machine stage of the same pass, seconds later. Ordering them
+needs the certificate push before the zone stage, and a rule for Machines that
+can never take a certificate (no Caddy Setup Marker), which would otherwise
+hold the records at a sidecar that no longer routes them.
+
+**A certificate read error skips the tenant's push.** The push deletes every
+certificate directory it was not handed, so an incomplete set is not pushed.
+The tenant stays unverified for that pass.
+
+**`sidecar_route_pushes` records where a table was pushed.** One row per
+tenant, written before the first push. A recorded tenant with no
+sidecar-routed Project left gets a withdrawing push (`SidecarRoutes.Withdraw`):
+an empty table and no certificates. The row is deleted once the proxy serves
+the empty table, or when the tenant has no sidecar any more. Considered:
+asking every sidecar for its install status each pass. Rejected, because it
+costs one exec per tenant per pass on installs that never used sidecar
+routing, and a stopped sidecar would fail their passes. Considered: keeping
+the set in memory. Rejected, because an Auth App restart between the rollback
+and a successful clear would leave the keys on the sidecar for good. The table
+name avoids the word tenant because `assertNoPersonalTenantProvisioningTables`
+forbids it. The proxy unit keeps running with the empty table; removing the
+unit is left to a later change.
+
+**A withdrawing push installs nothing.** On a sidecar without the proxy unit
+it returns without writing, and removes the certificate directory only when a
+half-finished first install left one. The legacy-publication refusal does not
+apply to it.
+
+**The version stamp follows the restart.** The route push restarts
+`sandcastle-tls-sign.service` in its apply step when it replaced the binary and
+the unit exists, and stamps the version after that step succeeded. When the
+apply step fails, the new binary is on disk under the old stamp. The next push
+finds the binary current and does not stamp, so the sidecar reads as outdated
+until `sc-adm update` runs. That is the conservative reading.
+
+**nftables install backoff is in memory.** After a failed apply step that
+included the nftables load, the install is not retried for 15 minutes
+(`sidecarNftInstallRetry`), keyed by the tenant's infra project. Inside that
+time the step fails with the retry time and does not run apt. The backoff
+starts on any failure of that step, not only an apt failure, because the
+script's exit code does not say which command failed. It only changes the
+install branch, which does not run when `nft` is present.
+
+**Record deletion on flip and rollback needed no code change.** Commit
+c5d6f2a7 made the reserved set of explicit rows exact and kept the rule that
+every name under a claimed Project Domain is managed. That rule deletes the
+per-Machine records on a flip and `*.<domain>` on a rollback.
+`TestSidecarRouting_FlipAndRollbackDeleteOnlyTheirOwnRecords` pins it and fails
+when the rule is dropped.
+
+## 2026-12-11: docs for sidecar ingress (impl/docs)
+
+**The docs describe `impl/routing-fix`, not only this base.** At `b3c32af4`
+the zone pass writes `*.<domain>` before the sidecar push and `sidecar-only`
+retires Machine certificates in its first pass. `impl/routing-fix`
+(68e6d2d0, 29d34d3c, 74d35e1f) gates DNS on a verified push, retires
+certificates only behind a sidecar the name already resolves to, refuses
+`machine` to `sidecar-only`, and clears a sidecar whose tenant has no routed
+Project left. The usage page, the quickstart, e2e Phase 35 and the ADR notes
+state that behaviour, because the docs land after that branch. Considered:
+documenting the base and amending later. Rejected, because the e2e phase is
+the expected behaviour, and the base's order is the bug the fix removed.
+
+**`sc hostname add --port` does not open the port.** ADR-0037 decision 5 says
+it opens `N`; the code stores the route port only. The docs say what the code
+does and the ADR-0037 notes record the difference.
+
+**The new e2e phase is Phase 35**, placed before the Kitchen block because
+it is not a Kitchen phase; its script is `scripts/e2e-sidecar-ingress.sh`,
+written by another unit.
+## 2026-12-12: make-before-break in sidecar routing (ADR-0037 steps 3 to 5, impl/routing-fix3)
+
+A second review found that the previous round broke the rollback. Every fix
+follows one rule. A name leaves a place (the sidecar's Route Table, a
+Machine's certificate directory) only after a pass has read its A record
+pointing somewhere else, and a name is in its new place before a record
+points there.
+
+**The pass reads every zone before it pushes to a sidecar.** The zone read
+moved from the record stage to the start of the pass (`observeZone`). The
+record stage works from that read, so there is still one `GetRecords` per zone
+per pass. Each target carries a `recordPlace` for the record that carries its
+name (`zoneTarget.recordName`): `*.<domain>` for a name inside the Project
+Domain, the name itself otherwise. The three values are at the sidecar,
+elsewhere, and unknown. Unknown means the zone read failed or the tenant's
+sidecar address is not known. Considered: remembering the last pushed table in
+the database and diffing against it. Rejected, because the live zone already
+says where traffic goes and a stored copy can disagree with it.
+
+**A rolled-back Project stays on the sidecar for one more pass.** A name
+enters the Route Table when its Project routes through the sidecar or its
+record was at the sidecar in this pass's read. Its certificate stays under the
+same rule (`sidecarCertificateNames`). The pass that moves the records back to
+the Machines therefore still pushes the routes and certificates behind them.
+The next pass reads the records on the Machines and drops them. The
+withdrawing push for a tenant's last Project waits the same way. This
+supersedes the 2026-12-11 statement that a tenant with no sidecar-routed
+Project gets the withdrawing push at once. Not done: waiting out the record's
+TTL (60 seconds). A pass that runs sooner than that after the flip can drop
+the routes while a resolver still holds the sidecar's address. The time of the
+flip is not stored anywhere, and the rule asked for was the observed record.
+
+**An unread zone holds a tenant only when the answer is unknown.** The push
+drops every name it does not list. When a zone read fails, a tenant with a
+Project off the sidecar in that zone is not pushed, and the pass reports
+`sidecar routes not pushed`. A tenant whose Projects all route through the
+sidecar is pushed as before, so new Machines get routes while Cloudflare is
+down. Considered: holding every tenant. Rejected, because it stops new routes
+for tenants that have nothing to withdraw. Considered: treating unknown as
+still at the sidecar. Rejected, because it would push the keys of every
+machine-routed Project of the tenant to the sidecar during an outage.
+
+**A sidecar-only Project's Machines get certificates while they serve the
+names.** `zoneTarget.retiresMachineCertificate` is true for a sidecar-only
+target whose record is at the sidecar or unknown. Only then does the pass skip
+delivery to the Machine. A record read elsewhere keeps machine-style delivery,
+so a renewed certificate reaches the Machine that still serves the name. This
+supersedes the 2026-12-11 rule that nothing is pushed under sidecar-only. The
+case that rule protected still holds: with the record at the sidecar and the
+push unverified, or the zone unread, nothing is pushed and nothing is removed.
+Known cost: a sidecar-only Project whose record is deleted out of band gets
+its certificates on the Machines again for the pass that restores the record,
+and loses them one pass later.
+
+**sidecar-only to machine is refused.** `checkProjectRoutingStep` refuses the
+move in both directions with a `*ProjectRoutingStepError` (HTTP 409) that
+names `sc project routing <p> sidecar`. This supersedes the 2026-12-11
+decision to keep that move as the one-command rollback. Leaving a broken
+sidecar from sidecar-only now takes two commands. Not done: the API does not
+check that the Machines hold their certificates again before it accepts
+sidecar to machine. Two moves inside one pass still flip the records in the
+zone stage and push the certificates in the Machine stage of the same pass.
+
+**The version stamp decides the binary push.** The route push reads the
+sidecar's `user.sandcastle.binary-version` and replaces the binary when the
+stamp differs from the Auth App's version, or when the binary lacks
+`sidecar route`. The stamp is written only after an apply step restarted every
+unit, so a failed apply leaves a differing stamp and the next pass pushes the
+binary, restarts the leaf signer and the proxy, and stamps. This supersedes
+"the next push finds the binary current and does not stamp". Consequences: the
+push costs one instance read per tenant per pass, and a sidecar-routed
+tenant's sidecar follows the Auth App's version without `sc-adm update`,
+which restarts its proxy once per Auth App upgrade. A sidecar never runs ahead
+of the Auth App (`SidecarSelfUpdater`), so this does not downgrade. A build
+without a version (`go build` without ldflags) stamps nothing and keeps the
+old check. `stampedBinaryVersion` lives in `sidecar_routes.go` because this
+round was scoped to that file.
+
+**A certificate without a usable row is retained.** `SidecarRoutes.Retain`
+names the certificates the proxy needs and the Auth App cannot hand over: the
+row is expired, was reset for another ACME directory, or does not exist. The
+push does not list their directories as stale and writes nothing into them.
+The proxy keeps serving the old certificate, expired or from the other
+directory, until the replacement is issued. Considered: an empty
+`SidecarCertificate` as the marker. Rejected, because the push would have to
+tell an empty PEM from a real one.
+
+## 2026-12-12: the way back is make-before-break too (ADR-0037 steps 4 and 5, impl/routing-fix4)
+
+A third review found four gaps in the rule of the previous round. A name is
+added to DNS at a place only after that place can serve it, and it leaves a
+place only after a pass has read its records pointing elsewhere.
+
+**A record returns only to a Machine that holds the certificate.** A Project
+that went from sidecar-only through sidecar to machine before a pass ran had
+Machines without keys, and the record stage wrote their A records before the
+Machine stage pushed the certificates. A failed push left the name served by
+nobody. Now a machine-routed target whose record still pointed at the sidecar
+is held (`zoneTarget.awaitsCertificate`) until the pass has read the usable
+certificate and its key on the Machine (`certificateInstalled`). A held target
+writes no record and keeps the record that carries it, so `*.<domain>` stays
+while one running Machine of the Project is held. The sidecar keeps the routes
+and certificates under the existing rule, because the record is still read
+there. Considered: running the Machine stage before the record stage, so the
+record moves in the pass that pushes. Rejected, because a read of the files in
+a later pass confirms more than a push that returned, and the order of the
+stages stays as it was. Cost: such a rollback takes one pass more. A rollback
+from sidecar, where the Machines kept their certificates, still moves in one
+pass. Consequences: a stopped Machine holds nothing back, so a Project Domain
+wildcard goes once every running Machine has its record. A Machine that never
+receives certificates (no per-name Caddy Setup Marker) keeps its names at the
+sidecar after a move to machine, and the pass logs that once per name. Not
+done: a failed sidecar lookup leaves the record's place unknown, and an
+unknown place does not hold the record, because an install that never used a
+sidecar reads every place as unknown.
+
+**A claimed name outside the Project Domain is placed by both its records.**
+Such a name owns the name and `*.name`. The place was judged by the name
+alone, so a Cloudflare write that moved the name and failed on `*.name` let
+the sidecar drop the routes and the certificate while `*.name` still resolved
+to it. `recordPlace` now reads every record of the name
+(`zoneTarget.recordNames`, `claimedRecordNames`) and has a fourth value,
+`recordPartlyAtSidecar`, for a name with one record at each place. Both places
+serve such a name. The sidecar keeps its route and certificate, the Machine
+keeps its key under sidecar-only and still receives renewals, and the pass
+writes the missing record again. Considered: three values, with a split name
+counted as at the sidecar. Rejected, because sidecar-only removes the
+Machine's key from that value while `*.name` still resolves to the Machine.
+`sidecarCertificateNames` now skips a name inside a Project Domain whatever
+the place of the Project. It never had a record of its own at the sidecar.
+
+**An unread zone holds a tenant only for a name its sidecar was handed.** A
+failed zone read held the push of every tenant with a machine-routed Project
+in that zone, also one whose Project never used the sidecar, so a sidecar-routed
+neighbour got no new routes while Cloudflare was down. `sidecar_route_pushes`
+gains a `names` column with the certificate names of the last table handed to
+the sidecar, written before the push when the list changed. A name's records
+move to the sidecar only after a verified push that listed it, and the name
+leaves the list only after its records were read elsewhere, so a name that is
+not listed is not at the sidecar and does not hold the push
+(`sidecarRoutePush.mayServe`). This partly takes back the 2026-12-12 decision
+not to store what was pushed. The live zone still decides where a name is.
+The stored list is used only when the zone cannot be read. A row from before
+the column has an empty list and holds the tenant as before, until the next
+pass with a readable zone records the names.
+
+**A zone the pass did not read is unknown.** `recordPlace` answered
+"elsewhere" for a zone with no entry in the pass's reads, which is the answer
+that lets a name leave the sidecar. Every zone of a claim or an explicit name
+is read today, so no path reached it. It now answers unknown.
+
+**The route push does not downgrade a sidecar, and a failed stamp is retried
+alone.** The push replaced the binary whenever the stamp differed from the
+Auth App's version, so a sidecar stamped with a newer version would get the
+older binary. It now keeps its binary when the stamp is the newer semver
+(`update.IsNewer`). A build without a version, and a stamp that does not
+parse, behave as before. A stamp write that failed after a successful apply
+step left the old stamp, so every pass pushed the binary and restarted the
+leaf signer and the proxy again. The pusher now remembers the applied version
+per sidecar in memory (`unstampedBinaries`) and the next pass writes the
+stamp alone. Asked for was "log and retry". The Incus seam has no logger and
+this round may not touch the files that would give it one, so the failed
+stamp still fails the push, and the pass logs that error. The tenant stays
+unverified for such a pass, as before, which moves no name. Considered: a
+marker file on the sidecar. Rejected as a second stamp to keep in step. A
+restarted Auth App pushes the binary once more.
+
+## 2026-12-12: `sc hostname add --port N` opens N from the CLI
+
+ADR-0037 decision 5 and CONTEXT.md say claiming a name with a port opens it;
+the CLI only stored the port. The CLI now opens `N` after a successful
+non-dry-run claim, through `runMachinePortScript` with `portOpenScript`, the
+path `sc port open` takes. Considered: the Auth App opening the port when it
+stores the claim. Rejected because the Auth App has no write path into the
+Machine's `ports.d` today and this round may not touch `internal/authapp`;
+the CLI already holds the user's restricted certificate that `sc port open`
+uses. A stopped Machine keeps the claim and the output names
+`sc port open <project>:<machine> N` to run later, exit 0, because the claim
+is what the user asked for and the port can only be opened on a running
+Machine. A failed open on a running Machine also keeps the claim but exits
+non-zero, so a script notices the name does not answer yet. The JSON output
+embeds the Auth App's result and adds a `portOpen` object, which keeps every
+existing field.
+
+## 2026-12-12: the sc-port link on every path (E2E B1)
+
+E2E B1: `sc connect fw1 -- 'sc-port open 8124'` found no `sc-port` on build
+`005626c9`, because a non-interactive zsh does not read the payload's shell
+rc. Commit `4eec48cc` makes forwarder-setup link `/usr/local/bin/sc-port`.
+First boot runs forwarder-setup from its own runcmd entry and
+`caddy-setup --refresh` runs it on every exit, so both are covered. Two paths
+were not: forwarder-setup exited before the link when the caddy user is
+missing, and `sc port open` runs forwarder-setup only when `ports.d` is
+missing, so a Machine whose `ports.d` predates `4eec48cc` kept no link until
+the next refresh. forwarder-setup now links first, since sc-port needs no
+Caddy, and `portOpenScript` makes the link when it is not there. Considered:
+running forwarder-setup from every `sc port open`. Rejected because it may
+restart the forwarder and needs the caddy user; the link alone is one
+idempotent `ln`.
+## 2026-12-12: holds the fourth review found missing (ADR-0037 steps 4 and 5, impl/polish-routing)
+
+The fourth review verified the make-before-break routing and named three
+places where a name could still reach a Machine without its certificate, or
+stay at the sidecar without anyone seeing it.
+
+**A name without a record waits for the certificate too.** A Machine that was
+stopped while its Project kept no certificates on Machines holds nothing
+back, so the Project Domain wildcard leaves the sidecar without it. When it
+started, its record was written in the record stage and its certificate was
+pushed in the Machine stage of the same pass, and a failed push left the name
+on a Machine that could not serve it. `awaitsMachineCertificate` now also
+holds a machine-routed target whose name has no A record, until a pass has
+read the certificate on the Machine. The hold needs three things: the
+certificate is issued and usable, the Machine has a per-name Caddy Setup
+Marker, and the name has no record yet. First boot stays as it was. A
+Project's first Machine has no issued certificate, so its record is written
+at once and the order follows. A Machine without a marker gets its A record
+only, as before. A name that already has a record keeps being converged, so
+a renewal or a changed address never waits. One case is slower by one pass: a
+new Machine of a Project with an issued certificate whose marker is already
+there when the first pass sees it. Its record used to be written in the pass
+that pushed the certificate. Considered: remembering in the database which
+Machines had their certificates removed, and holding only those. Rejected,
+because a Machine created under sidecar-only never had a certificate and
+would not be in that list. The pass that pushes a held certificate asks for
+another pass, once per certificate, so the record follows within seconds and
+not at the next five-minute tick.
+
+**An unknown place holds the names the sidecar was handed.** A failed sidecar
+lookup left the place of every record unknown, and unknown held nothing, so a
+rolled-back Project's records went to Machines without certificates while
+Incus did not answer. A target whose place is unknown is now held like one
+read at the sidecar when its tenant has a `sidecar_route_pushes` row that
+lists its certificate name (`sidecarRoutePush.mayServe`). This closes the
+"not done" of the previous round. Asked for was "hold when the lookup errored
+or the tenant has a row". The row alone is used. A name's records move to a
+sidecar only after a push that listed it, so a tenant without a row has no
+name there, and the lookup fails for every tenant at once. Holding on the
+error alone would stop new records for tenants that never pushed, and for a
+Machine without a marker it would stop them for as long as the lookup fails.
+An install that never used a sidecar does not look sidecars up and has no
+rows, so nothing changes for it.
+
+**The routing status lists held names.** A Machine without a per-name Caddy
+Setup Marker keeps its names at the sidecar for good after a move to machine,
+and one INFO line was the only trace. The pass now keeps the holds of its
+last run in memory, by Project (`zoneReconciler.RoutingHolds`), and
+`GET /api/projects/{name}/routing` returns them as `held`. Each entry has the
+name, the Machine, the place of the record (`sidecar`, `unknown`, `none`), a
+reason code and a sentence. The field is absent when nothing is held, so the
+JSON stays additive. The marker case is logged at WARN, once per name. The
+other reasons end by themselves and stay at INFO. A PUT does not report
+holds, because it answers before a pass has run under the new routing.
+Considered: computing the holds in the handler from the database and Incus.
+Rejected, because the handler would repeat the pass's reads and could
+disagree with what the pass did. Cost: the list is empty after an Auth App
+restart until the first pass, and it is as old as the last pass.
+
+**"Not recorded" is a sentinel in `sidecar_route_pushes.names`.** A row from
+before the column held `''`, the same value as an empty list. The column now
+defaults to `*`, which is no hostname, and startup rewrites `''` to it. A
+push with no name is never recorded, so every `''` was such a row. An empty
+list now serves no name. Not done: keying the stamp-only memory
+(`unstampedBinaries`) by a hash of the binary as well. The Auth App's side
+would hash its own executable on every retry, which says nothing about the
+file on the sidecar, and hashing that file costs one more exec per push.
+
+## 2026-12-12: the Auth App refuses a cross-origin POST signed in by cookie (ADR-0036)
+
+Default Project Domains put every Machine name under the Auth Hostname, so a
+page on a Machine is same-site with the Auth App. `SameSite=Lax` sends the
+session cookie with a same-site POST, and the browser-facing handlers
+(device approval, the allowlist and access pages, cloud identities) trust the
+cookie alone. One middleware (`withCrossOriginGuard`) now refuses an unsafe
+request that carries a session cookie when `Sec-Fetch-Site` is present and
+not `same-origin`, or when `Origin` is present and names another host. A
+request without a session cookie, as from the CLI with a bearer token, or
+without either header, as from curl, passes. The Origin check compares the
+host and not the scheme, because a BYO edge need not report the browser's
+scheme. Considered: a CSRF token in every form. Rejected for now, because
+every template and handler would change, while the fetch metadata headers
+are sent by every browser that supports the `__Host-` prefix.
+
+## 2026-12-12: the default-domain budget counts an append-only log (ADR-0036)
+
+The weekly budget of new Default Project Domains counted live claim rows.
+Deleting a Project deletes its row, so a create/delete loop freed the slot
+each time and ordered a certificate on every turn. The budget now counts
+`default_domain_claim_log`, one row per new default claim, written after the
+claim's Incus write succeeds; nothing deletes from it. A claim rolled back
+after a failed Incus write is not logged, because it orders no certificate,
+and an Incus outage would otherwise spend the week's budget on retries. A
+database from before the log seeds it once from the default claims it holds.
+Rows outside the window are kept: at most ten a week, they cost nothing.
+Considered: writing the log row in the claim's transaction. Rejected, because
+the row would then count rolled-back claims; the cost is that a crash
+between the Incus write and the insert leaves one claim uncounted.
+
+## 2026-12-12: the old unprefixed cookies are expired over HTTPS (ADR-0036)
+
+Moving HTTPS browsers to the `__Host-` names signs every web user out once,
+because the old `sandcastle_session` is never read there again. The old
+cookie stayed in the browser until it expired. A middleware now sends
+`Max-Age=0` for `sandcastle_session` and `sc_login_next` on any HTTPS
+request that carries them, with `Path=/` as they were set. Considered:
+reading the old cookie once and reissuing it under the new name. Rejected,
+because over HTTPS the unprefixed name is exactly what a Machine under a
+Default Project Domain can plant, so honouring it once would let a planted
+session through. The upgrade notes in `docs/usage.html` and
+`docs/admin-developer-quickstart.html` tell users to sign in again once.
+## 2026-12-12: what the whole-branch review found in the proxy (ADR-0037, impl/final-proxy)
+
+**The served version says what the bound proxy serves now.** The proxy wrote
+`served-version` in its first reload, before it bound its listeners, and
+wrote it again only when the Route Table's version changed. A unit that
+failed to bind and restarted under `Restart=always` therefore left a file
+that still matched, and a certificate pair that failed to load did not change
+the version either. The file now exists only while three things hold: both
+listeners are bound, a Route Table is loaded, and every directory under the
+certificate directory serves the pair its files hold. The proxy removes the
+file when it starts and when it stops, removes it while a directory fails
+(the directory keeps serving its previous certificate), and writes it again
+when it finds the file gone or different. Considered: writing the version
+with a list of the failed directories. Rejected, because the Auth App acts on
+one bit, and the proxy's journal already names the directory.
+
+**The push removes the served version before it reads it.** A push that
+changes a file or starts the unit could read the file an earlier run left and
+take it as proof. Under an unchanged Route Table a renewed certificate has
+the same version as before, so the old file verified a pair the proxy had not
+read. The apply step now removes the file after the files moved and before
+any restart, and the wait loop reads what the proxy wrote after that. A
+settled sidecar is not touched: the status exec reads the file as before. Two
+costs. A push that changes a file waits for the proxy's next poll, up to two
+seconds. One window is left: a poll that read the old files just before the
+step moved the new ones in can write the old version after the removal. The
+window is the time between two statements of one poll. Closing it needs the
+file to name the content it proves, a digest over the loaded pairs, which was
+not built.
+
+**The proxy unit is sandboxed, and its nft lines are not.** The unit now sets
+`NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths` for
+`/etc/sandcastle/route`, `PrivateTmp=yes`, `ProtectHome=yes`,
+`CapabilityBoundingSet=CAP_NET_BIND_SERVICE` and
+`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`. `CAP_DAC_OVERRIDE` is not
+needed: the push writes every file as root, so the proxy reads the 0600 keys
+as their owner. Measured on the laptop: the built binary, run in a private
+user, mount and network namespace with a bounding set of that one capability
+and no-new-privs (`CapEff` and `CapBnd` 0x400), loaded a 0600 key, bound 443
+and 80, and answered on both. `ReadWritePaths` has no `-` prefix on purpose.
+With it, a unit started before the directory exists would run with a
+read-only view for good and never write the served version. Without it the
+start fails and `Restart=always` picks the directory up. The two `nft` lines
+carry the `+` prefix, which runs them with full privileges and outside the
+sandbox. Considered: adding `CAP_NET_ADMIN` and `AF_NETLINK` to the unit for
+them. Rejected, because the proxy would hold both for its whole life to
+serve two one-shot commands. `ExecStopPost` deletes the `sandcastle-route`
+table, so a stopped proxy leaves no URL port pointing at a closed 443; the
+push loads the table again when it finds it gone. `systemd-analyze verify`
+accepts the rendered unit (systemd 262, also a test). Not verified: the unit
+running under systemd inside an Incus container. The mount namespace of
+`ProtectSystem` and `PrivateTmp` in an unprivileged container, and the `+`
+lines there, need the E2E.
+
+**Port 53 left the redirect's exception list, and the port name has one
+parser.** `SidecarOwnPorts` listed 53, which lies below the URL port range
+1024 to 32767, so the nft rule and `urlPortRouted` never reached it. The
+list now holds 9443 only, and a test keeps every entry inside the range.
+`Table.Seal` and `Parse` share `validateRoutes`. `sidecarroute.ParsePortName`
+is exported with the rule `Decide` already applied to a first label: one to
+five digits, a hyphen and a Machine name, a port from 1 to 65535 without a
+leading zero, and at most 63 characters. `Decide` uses it. `internal/cli`
+still has its own pattern in `host.go`, which accepts any number of digits
+and a leading zero; switching it is left to the owner of that file.
+
+**A name moves to the sidecar only from a Machine whose forwarder was seen
+active.** The proxy reaches a Machine through its forwarder, and a Machine
+created before this branch has none until its next caddy-setup refresh. A
+flip moved its records to the sidecar all the same, and the name answered
+502. The pass now asks each running Machine of a sidecar-routed Project,
+over one exec, whether `sandcastle-forwarder.service` is active
+(`SidecarRouteServer.MachineForwarder`). The first ask runs
+`/.sc/platform/sbin/forwarder-setup` on a Machine where it is not, and asks
+again in the same exec, so an older Machine that has the platform payload
+moves in the pass that flips it. A Machine that stays without a forwarder is
+held (`zoneTarget.awaitsForwarder`): its target gets the records and the
+certificates of machine routing. Its own record stays at its address next to
+the Project's `*.<domain>` at the sidecar, which DNS answers first, and under
+`sidecar-only` its certificate is not removed. The Route Table lists the
+Machine from the start, so the sidecar is ready before the record moves.
+
+What ends the wait is one observation. A forwarder seen active is remembered
+in memory and not asked about again, so a settled Project costs no exec.
+`forwarder-setup` runs once per Machine. A lifecycle event of the Project
+forgets both, so a restarted or rebuilt Machine is asked again. An Auth App
+restart asks every running Machine of a sidecar-routed Project once.
+
+Only a record that still points elsewhere is held. A name that already
+resolves to the sidecar, or has no record of its own, is not moved back to a
+Machine whose forwarder is missing: the Machine may hold no certificate
+under `sidecar-only`, and a record that follows the forwarder's state would
+flap. That Machine is asked too, which runs `forwarder-setup` on it, and a
+forwarder that stays missing is logged once at WARN. This covers the Machine
+that was stopped during the flip and started later. A stopped Machine is not
+asked and holds nothing back, as before.
+
+The hold is reported in the existing list, with the new place `machine` and
+the new reason `forwarder-missing`, or `machine-unreadable` when the exec
+failed. Considered: reading a file that forwarder-setup writes
+(`/etc/sandcastle/forwarder/machine.env`) through the cached file reads.
+Rejected, because the file says the setup ran, not that the unit runs.
+Considered: holding the whole Project's wildcard until every Machine has a
+forwarder. Rejected, because one old Machine would then block the Project.
+
+Left for the owner of `internal/cli`: `sc project routing` prints every hold
+under "N names have not returned to their machine", which is the wrong
+heading for a name that has not moved to the sidecar. The line under it is
+right ("the record stays at the Machine: ...").
+## 2026-12-12: the forwarder answers the sidecar only (ADR-0037 decision 6, impl/final-forwarder)
+
+The forwarder trusted every private range and served any bridge peer. Its
+Caddyfile now answers 403 to every remote address but `SANDCASTLE_SIDECAR`
+and trusts `X-Forwarded-*` from that address alone. forwarder-setup writes
+`SANDCASTLE_SIDECAR` into the forwarder's `machine.env` from the host of
+`SIGNER` in `/etc/sandcastle/machine.env`. The tenant profile writes
+`SIGNER=http://<DNSAddress>:<port>`, and `DNSAddress` is the sidecar's eth0
+address, so this is the platform's own value, not a guess at `.3`. Considered:
+the DHCP DNS option, which is the same address today but belongs to the
+deprecated sidecar CoreDNS, and computing `.3` from the Machine's own prefix,
+which repeats `cidr.DNSHostOctet` on the Machine. Without an IPv4 in `SIGNER`
+forwarder-setup installs nothing and exits 0, as without the caddy user,
+and an empty variable fails Caddy's config, so a forwarder that does not know
+the sidecar serves nobody. A Machine whose `SIGNER` someday stops naming the
+sidecar loses its forwarder on the next refresh: whoever removes `SIGNER`
+must give forwarder-setup the address another way.
+
+## 2026-12-12: the forwarder tries IPv4, then IPv6 on a refused connection (impl/final-forwarder)
+
+`round_robin` with `lb_retries 1` over `127.0.0.1` and `[::1]` returned 502
+for a service bound to one family when requests ran in parallel. The
+counter is shared, so another request's pick between a request's two picks
+sends its retry to the family that just refused. The real-Caddy test with
+20 parallel requests to a v4-only and 20 to a v6-only service failed 8 to
+13 of 40 on three runs. The brief suggested `lb_policy first` with
+`lb_retries 1`. Caddy 2.11.9's `first` picks the first available upstream,
+and without passive health checks an upstream never stops being available,
+so the retry picks IPv4 again and a v6-only service never answers.
+Passive health checks are out for the reason the 2026-12-11 entry gives.
+The Caddyfile now sends to `127.0.0.1` alone and falls back to `[::1]` in
+`handle_errors 502`, only when `{http.error.message}` contains
+`connection refused`. Caddy wraps the request body so a failed dial leaves
+it unread, and the 8 MiB POST, the websocket upgrade and the stream to the
+v6-only service pass through the fallback. A request IPv4 accepted is not
+sent again. Considered: more retries with `round_robin`, which only makes
+the failure rarer.
+
+## 2026-12-12: one port-name rule for `sc host` and the proxy (impl/final-forwarder)
+
+`matchHostName` accepted `08123-web.D` and a first label over 63 characters,
+which the proxy refuses. It now applies decide.go's rule to the first label:
+1 to 5 digits, no leading zero, 1 to 65535, the label at most 63
+characters. The rule is mirrored, not shared, because `internal/sidecarroute`
+is another agent's this round. `TestPortNameRuleMatchesTheProxy` runs each
+row through both, so a drift fails. The brief asked to refuse Machine names
+matching `^[0-9]+-` at create time. `ValidateMachineName` already refused
+every name that starts with a digit (`^[a-z][a-z0-9-]{1,62}$`), so no
+Machine can have such a name. That case now gets an error that says why.
+
+## 2026-12-12: sc-port prints no routing caveat (impl/final-forwarder)
+
+`sc-port url` and `sc-port open` print `https://<port>-<machine>.<domain>`,
+which works only once the Project routes through the sidecar. The brief
+asked for a note when the platform knows the routing, and none when it does
+not. Nothing on the Machine says how its Project routes: the Auth App keeps
+the routing in its database, and the files it writes on a Machine
+(`project-domain`, `hostnames`, certificates) and the instance keys the guest
+API serves do not carry it. So sc-port prints no caveat. Giving it one needs
+the Auth App or `incusx` to write the routing to the Machine, which is
+outside this round's files.
+
+## 2026-12-12: the sidecar ingress E2E syncs the platform payload
+
+`scripts/e2e-sidecar-ingress.sh` reuses an install and swaps the binary in every appliance. That left the tenant's `/.sc` platform payload at the old build, so a recreated Machine ran the old `forwarder-setup` and check `4b2` (forwarder refuses non-sidecar sources) failed. A real upgrade writes the payload with `sc-adm update`. The script now runs `sc-adm tenant payload-sync <tenant>` after the binary swap (check `1b2`) instead of calling the whole update, which would also redeploy appliances the script manages itself.
+
+## 2026-12-12: the credentialed sidecar ingress E2E (phases 10 to 12)
+
+The brief asked for 35a to 35p with a real zone, Let's Encrypt staging and the tailnet, and for any automation to be gated on env vars so the credential-free run stays as it was. Phases 10 to 12 run only when named on the command line; the default list is still 1 to 9.
+
+- **Secrets never go on argv.** The Cloudflare token goes to `sc-adm public-dns-zone add --token-file`, and Cloudflare API reads in the script pipe the header through `curl -H @-`. The Tailscale key goes to `tailscale up --auth-key file:<path>`. `sc login --tailscale-auth-key` hands the string to the Auth App, which runs `tailscale up --auth-key='<value>'` inside the sidecar, so a `file:` value there makes tailscale read a file placed in the sidecar. Passing the key itself would put it into the sidecar's process list and the Auth App's request.
+- **The tenant joins the tailnet through `sc login`, not `sc tailscale up`.** `sc tailscale up` targets an instance named after the Incus project, not the sidecar (a defect recorded in Phase 35), so the login path is the one that works.
+- **The seeded zone row is deleted from the database.** The row of 35-9 holds a token that does not decrypt, which makes `sc-adm public-dns-zone list` and `remove` fail, so the product command cannot remove it. Phase 10 removes it the way phase 9 put it in.
+- **Ordering is read from timestamps.** Phase 11 compares the mtime of `served-version` with the `created_on` of the `*.D` record in the Cloudflare API, and the journal times of "certificate … installed" with "set N A record(s)". Resolver caches (TTL 60) make `dig` a poor clock.
+
+## 2026-12-12: four defects of the credentialed sidecar run (ADR-0037, impl/cred-fix)
+
+The run of Phase 35 with Let's Encrypt staging, Cloudflare and the tailnet failed rows 35n-2, 35n-5 and 35n-6. Each fix has a unit test that failed before it. None was run with credentials again.
+
+- **A forwarder is asked again before a record moves (35n-5).** `forwarderSeen.active` was kept until a lifecycle event of the Machine. The pass now asks the Machine again when the name's own record still points away from the sidecar, which is the only case where the answer moves a record. That is one exec per Machine and pass, and only while a record waits to move: a Project settled at the sidecar is still not asked. The brief also asked to forget the cached answer when the routing changes. That part is kept because it resets `setupRun`, so `forwarder-setup` runs once more and repairs a forwarder that is only stopped. The routing endpoint knows tenant and project, the cache is keyed by Incus project, so the change is noted by `<tenant>/<project>` and applied when the next pass has listed the Machines. The alternative was to ask every Machine in every pass, which costs one exec per running Machine every pass for a state that matters only at the move.
+- **Forwarder holds reach the status (35n-5).** The reconciler recorded the hold. `projectRoutingGet` asked for holds only under `machine` routing, from the time when the way back was the only hold. The condition is gone. The CLI already printed `N names have not moved to the sidecar:`.
+- **A moved record counts after its TTL (35n-2).** `recordPlace` has two new values, `recordArrivingAtSidecar` and `recordLeavingSidecar`, for records read in their new place for less than `zoneRecordSettle` (the 60 s the reconciler writes as TTL, plus 10 s). The sidecar keeps a name that is leaving, and a Machine keeps the certificate of a name that is arriving. Decisions:
+  - *The clock starts at the first pass that read the new place*, not at the write. The read comes after the write, so the wait is never shorter than the TTL, and nothing has to be stored when a write succeeds in part.
+  - *Ten seconds on top of the TTL.* The brief asked for the TTL plus one pass. Passes have no fixed length (a kick, then 3 s and 8 s, then every five minutes), so the margin is a constant near one event pass. It covers the time a change needs to reach the zone's name servers.
+  - *In memory.* A restart loses the times, and the first pass starts every clock again. That makes a move wait up to 70 s longer and never shorter. A table would survive a restart, for a wait of one minute.
+  - *A name the sidecar was never handed has nothing to leave.* Without this, every machine-routed name of a tenant with a sidecar would be pushed to the sidecar for 70 s after each restart, keys included. `recordPlace` takes `handed`, from the names recorded with the last push (`sidecar_route_pushes.names`).
+  - *Arriving under `sidecar-only` neither removes nor pushes.* `retiresMachineCertificate` is true for an arriving record, as for an unknown one, and the removal still needs `recordAtSidecar`. Otherwise a restart would push certificates back to Machines that had lost them, for 70 s.
+  - *The pass asks for the next one.* The pass that starts a wait calls `wake` with the time left, once per deadline. Without it the name would leave the sidecar only at the five-minute pass.
+  - Existing tests that expected the move in the next pass now advance the fake clock (`zoneHarness.settle`).
+- **`NoNewPrivileges` in the sidecar container (35n-6).** `man systemd.unit` says drop-ins with different names are applied in the order of their names, whichever directory holds them, and that a file in `service.d/` has lower precedence only against a file of the same name. So `sandcastle-route.service.d/zzzz-sandcastle-route.conf` is read after the generator's `service.d/zzz-lxc-service.conf`. `systemd-analyze security --offline=yes --root=…` (systemd 262) confirms it on rendered files: `NoNewPrivileges` is off with the generator's file alone and on with the drop-in, and off again when the drop-in is named `10-x.conf`. `TestServiceDropInKeepsNoNewPrivilegesUnderTheLXCGenerator` runs that check. Alternatives: a file named `zzz-lxc-service.conf` in the unit's directory would mask the generator's file for this unit, and with it the three `Protect*` resets, which need mounts an unprivileged container may not make. Changing the row's criterion to `NoNewPrivileges=no` was the fallback and is not needed for precedence. **Not verified:** that the proxy starts under `NoNewPrivileges=yes` inside an LXC container. No container was available in this round. The Machines' forwarder unit asks for the same setting and gets the same generator reset, so it gives no evidence either way. If the unit fails to start, the push reports no served version and no name moves; a sidecar that already serves would lose the proxy at the restart the new drop-in causes. Row 35n-6 names that check.
+
+## 2026-12-12: what the review of the TTL wait found (ADR-0037, impl/ttl-fix)
+
+Each fix has a test that failed before it.
+
+- **A name inside the Project Domain has its own clock.** The wait of such a name was keyed by `*.<domain>` alone. A name whose own record stayed at its Machine for the forwarder moved after the wildcard had settled, so the pass that deleted `web.baum` also removed the Machine's key of `baum.hase.de`, while resolvers kept `web.baum` at the Machine for 60 s. `targetPlace` now keeps one clock per name, under the name and the wildcard, and counts the name's own record while the zone holds one. Own record at the Machine and wildcard at the sidecar read as `recordPartlyAtSidecar`: neither side loses the name, and the clock starts at the pass that reads the own record gone. The alternative was a second clock for the own record next to the wildcard's. One clock over "where does this name resolve" covers both and needs no rule for combining them. The way back needed no change: a name inside the domain never has a record of its own at the sidecar, so the wildcard's clock is the right one for what the sidecar keeps.
+- **The wildcard's clock is read under sidecar routing too.** The targets used to keep the `*.<domain>` clock alive while the Project routed through the sidecar. With per-name clocks nothing did, and the rollback pass would have started that clock as "arriving", with a second wake. `sidecarCertificateNames` reads the wildcard's place for every claim and uses it only for a Project that left the sidecar.
+- **A pass that stops early forgets no clock.** `wakeForSettling` was deferred, so a pass that returned at the database error of `listSidecarRoutePushes` had asked about no place and dropped every clock. Each wait then started again, 70 s longer and never shorter. The call now stands at the end of the pass, which an early return does not reach. The alternative was a flag that the deferred call checks. Without the `defer` there is nothing to check.
+- **A place that could not be read keeps its clock.** The clock GC drops every place the pass did not ask about. `sidecarCertificateNames` returned at the first unreadable zone, so the names after it were not asked about, and a failed sidecar lookup skipped the function for every tenant. Both started the waits of the other names again. The function now notes the unreadable zone and goes on, still returning no names for the tenant, and after a failed lookup it is called with no sidecar address, which reads every place as unknown and keeps its clock. The alternative was a flag that turns the GC off for such a pass. Asking about the place is the rule the GC already has, so no second rule is needed. **Not changed:** a tenant that routes a Project through the sidecar and has no sidecar address is still skipped, so the wildcard clock of another Project of that tenant, one that left the sidecar, starts again. No test reproduces it yet.
+
+## 2026-12-12: `sc port default`, the in-place update of a Box from before sidecar routing (ADR-0037 step 6)
+
+**Why a command.** A Machine's default port was set only by `sc create --port`. A Kitchen Box created before step 6 has no key, so the sidecar sends `<box>.<domain>` to 3000, where its old router still runs, and the Kitchen keeps its links on the private address because `sc ls --json` reports `defaultPort` 3000. The only fix was to create the Box again. `images/box/README.md`, "Boxes created before sidecar routing", traces what an old Box does in each state from the code.
+
+**The key is written over Incus with the user's restricted certificate.** `incus config set <machine> user.sandcastle.v2.default-port=N`, as `sc tunnel` and `sc tailnet` write their instance keys (`internal/cli/tunnel.go`, `internal/cli/tailnet.go`). A restricted Incus project limits devices and `security.*` keys, not `user.*` keys, so no Auth App endpoint is needed. Considered: an Auth App API. Rejected, because the Auth App only reads the key and every other per-Machine `user.*` key the CLI owns is written this way.
+
+**Open first, then set the key.** The Machine side runs before the key changes: it writes `/etc/sandcastle/default-port` (the fallback forwarder-setup reads when the guest API does not answer, and that `box.sh` reads too) and opens the port with the `sc port open` script, which also runs forwarder-setup when the forwarder is missing. A failure there leaves the route where it was. The other order would send the derived name to a closed port until the open succeeded.
+
+**The old port stays open.** Closing it could cut a service that still answers there, such as an old Box's router until its next Launch. `sc port close` does it when wanted.
+
+**`default` unsets the key** rather than storing 3000, and removes the file, so the Machine is as if it was created without `--port`. It opens 3000.
+
+**Setting needs a running Machine; reading does not.** As with every `sc port` verb, the open list lives on the Machine. Setting only the key on a stopped Machine would route to a port nobody opened. The read asks Incus (`incus config get`), not the host cache, so it shows a value set a moment ago.
+
+**Idempotent.** A second run with the same port runs the Machine script, which changes nothing, and does not write the key again.
+
+## 2026-12-12: `sc port default` writes the default-port file last
+
+Review of `sc port default` found that the first version wrote
+`/etc/sandcastle/default-port` before opening the port and setting the key.
+`box.sh` trusts that file when the key is missing, so a failed open or key
+write could leave the file at 3773 with no key, and a re-Launch would remove
+the router while the sidecar still routed to 3000. The command now opens the
+port, sets the key, and only then writes the file; a reset removes the file
+first. Alternatives considered: rolling the file back on failure (a second
+failure path to get right), or making `box.sh` ignore the file (it is the
+fallback when the guest API does not answer). The rule "the file never names
+a port the key does not" keeps every partial run safe.
 ## 2026-12-11: a revoke removes the key from every Machine (#232, sixth PR)
 
 ADR-0039 has the decision. These are the choices the brief left open and the places where the code differs from it.

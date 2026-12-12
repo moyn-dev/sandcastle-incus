@@ -226,7 +226,7 @@ func oidcHandlerForTest(t *testing.T, db *sql.DB, idp *fakeIdP, options HandlerO
 func sessionUserForTest(t *testing.T, db *sql.DB, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	for _, cookie := range response.Result().Cookies() {
-		if cookie.Name == "sandcastle_session" {
+		if cookie.Name == sessionCookie.plainName {
 			user, err := UserForSession(context.Background(), db, cookie.Value, time.Now())
 			if err != nil {
 				t.Fatal(err)
@@ -243,7 +243,7 @@ func assertOIDCLoginDenied(t *testing.T, db *sql.DB, response *httptest.Response
 		t.Fatalf("callback = %d %q, want %d", response.Code, response.Body.String(), wantCode)
 	}
 	for _, cookie := range response.Result().Cookies() {
-		if cookie.Name == "sandcastle_session" {
+		if cookie.Name == sessionCookie.plainName {
 			t.Fatalf("denied login set a session cookie")
 		}
 	}

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -26,6 +27,7 @@ func newProjectCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.AddCommand(newProjectStatusCommand(config, opts))
 	command.AddCommand(newProjectSetDomainCommand(config, opts))
 	command.AddCommand(newProjectUnsetDomainCommand(config, opts))
+	command.AddCommand(newProjectRoutingCommand(config, opts))
 	command.AddCommand(newProjectSetCloudIdentityCommand(config, opts))
 	command.AddCommand(newProjectUnsetCloudIdentityCommand(config, opts))
 	command.AddCommand(newProjectSetDockerAutostartCommand(config, opts))
@@ -51,11 +53,15 @@ func newProjectListCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 			payload := struct {
 				tenant.Summary
 				ConfigPath string `json:"config_path"`
-			}{tenantSummary, config.adminConfig.DirectoryConfigPath}
+				// DefaultDomainProjects names the projects whose domain is
+				// their Default Project Domain (ADR-0036); filled by -l.
+				DefaultDomainProjects []string `json:"defaultDomainProjects,omitempty"`
+			}{Summary: tenantSummary, ConfigPath: config.adminConfig.DirectoryConfigPath}
 			current := currentProjectName(config, tenantSummary)
 			text := formatProjectNamespaceList(tenantSummary, current)
 			if long {
-				text = formatProjectNamespaceTable(tenantSummary, current)
+				payload.DefaultDomainProjects = defaultDomainProjects(cmd.Context(), config, tenantSummary)
+				text = formatProjectNamespaceTable(tenantSummary, current, payload.DefaultDomainProjects)
 			}
 			listed := scopePath(config.adminConfig.Remote, tenantSummary.Tenant)
 			return writeOutput(config.stdout, opts.output, listed+"\n"+selectionSource(config)+"\n"+text, payload)
@@ -65,9 +71,28 @@ func newProjectListCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 	return command
 }
 
+// defaultDomainProjects asks the Auth App which projects with a domain use
+// their Default Project Domain. Best effort: without a login, or on an
+// error, no domain is marked.
+func defaultDomainProjects(ctx context.Context, config commandConfig, summary tenant.Summary) []string {
+	if !projectAuthAppAvailable(config, "") {
+		return nil
+	}
+	var names []string
+	for _, project := range summary.Projects {
+		if project.Domain == "" {
+			continue
+		}
+		if claim, err := projectAuthClient(config).GetProjectDomain(ctx, project.Name); err == nil && claim.Default && claim.Domain == project.Domain {
+			names = append(names, project.Name)
+		}
+	}
+	return names
+}
+
 // formatProjectNamespaceTable is `sc project list -l`: the level's columns,
-// the current project marked.
-func formatProjectNamespaceTable(summary tenant.Summary, current string) string {
+// the current project marked, a Default Project Domain marked "(default)".
+func formatProjectNamespaceTable(summary tenant.Summary, current string, defaultDomains []string) string {
 	if len(summary.Projects) == 0 {
 		return "No Sandcastle projects found."
 	}
@@ -79,7 +104,11 @@ func formatProjectNamespaceTable(summary tenant.Summary, current string) string 
 		if project.Name == strings.TrimSpace(current) {
 			marker = "*"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", marker, project.Name, orDash(project.Domain), orDash(project.Image))
+		domain := orDash(project.Domain)
+		if slices.Contains(defaultDomains, project.Name) {
+			domain += " (default)"
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", marker, project.Name, domain, orDash(project.Image))
 	}
 	_ = table.Flush()
 	return strings.TrimRight(builder.String(), "\n")
@@ -196,6 +225,8 @@ type projectStatusPayload struct {
 	// stays empty when the CLI has no login.
 	Domain string `json:"domain,omitempty"`
 	Zone   string `json:"zone,omitempty"`
+	// DomainDefault marks Domain as the Default Project Domain (ADR-0036).
+	DomainDefault bool `json:"domainDefault,omitempty"`
 	// Machines is the public-name table: one row per (machine, Machine
 	// Public Hostname) — shown when the project has a Project Domain or any
 	// of its machines carries an explicit hostname (ADR-0028).
@@ -270,6 +301,7 @@ func newProjectStatusCommand(config commandConfig, opts *rootOptions) *cobra.Com
 				// the status still renders without it.
 				if claim, err := projectAuthClient(config).GetProjectDomain(cmd.Context(), project.Name); err == nil {
 					payload.Zone = claim.Zone
+					payload.DomainDefault = claim.Default && claim.Domain == project.Domain
 					payload.CertState, payload.CertNotAfter, payload.SANs = claim.CertState, claim.CertNotAfter, claim.SANs
 				}
 			}
@@ -392,6 +424,108 @@ Private Hostname stay.`,
 	return command
 }
 
+func newProjectRoutingCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "routing [project] [machine|sidecar|sidecar-only]",
+		Short: "Show or set how a project's public names reach its machines",
+		Long: `Show or set a project's routing (ADR-0037). machine points DNS at each machine,
+which serves its own certificates. sidecar points DNS at the tenant sidecar,
+which ends TLS and routes by name and port; machines keep their certificates,
+so switching back is immediate. sidecar-only is sidecar without certificates on
+the machines; a project moves to it from sidecar, not straight from machine,
+and the certificates leave the machines once the sidecar serves the project's
+names. The way back has the same step: a sidecar-only project moves to sidecar
+first, which gives the machines their certificates again, and then to machine.
+After a move to machine, a name stays at the sidecar until its machine holds
+the certificate for it.
+Setting a routing needs a Project Domain. Without a mode the
+command prints the current one and every name that is held back, with the
+reason: under machine routing the names that have not returned to their
+machine, under sidecar routing the names waiting for their machine's
+forwarder. A single argument that names a mode sets it on the current project.`,
+		Args: cobra.MaximumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var project, mode string
+			switch {
+			case len(args) == 2:
+				project, mode = args[0], args[1]
+			case len(args) == 1:
+				if _, err := authapp.ParseProjectRouting(args[0]); err == nil {
+					mode = args[0]
+				} else {
+					project = args[0]
+				}
+			}
+			if strings.TrimSpace(project) == "" {
+				project = strings.TrimSpace(config.adminConfig.Project)
+				if project == "" {
+					summary, err := currentTenantSummary(cmd.Context(), config)
+					if err != nil {
+						return err
+					}
+					project = summary.DefaultProject
+				}
+			}
+			project = strings.TrimSpace(project)
+			if err := naming.ValidateProjectName(project); err != nil {
+				return err
+			}
+			var routing authapp.ProjectRouting
+			if mode != "" {
+				parsed, err := authapp.ParseProjectRouting(mode)
+				if err != nil {
+					return err
+				}
+				routing = parsed
+			}
+			if !projectAuthAppAvailable(config, "") {
+				return fmt.Errorf("project routing is not available on this install (log in to an Auth App with sc login)")
+			}
+			client := projectAuthClient(config)
+			var result authapp.ProjectRoutingResult
+			var err error
+			if routing == "" {
+				result, err = client.GetProjectRouting(cmd.Context(), project)
+			} else {
+				result, err = client.SetProjectRouting(cmd.Context(), project, routing)
+			}
+			if err != nil {
+				return err
+			}
+			return writeOutput(config.stdout, opts.output, formatProjectRoutingResult(routing != "", result), result)
+		},
+	}
+}
+
+func formatProjectRoutingResult(set bool, result authapp.ProjectRoutingResult) string {
+	switch {
+	case set && result.Changed:
+		return fmt.Sprintf("project %s routing changed from %s to %s", result.Project, result.Previous, result.Routing)
+	case set:
+		return fmt.Sprintf("project %s already routes %s", result.Project, result.Routing)
+	case result.Domain == "":
+		return fmt.Sprintf("project %s routing: %s (no project domain)", result.Project, result.Routing)
+	}
+	status := fmt.Sprintf("project %s routing: %s (project domain %s)", result.Project, result.Routing, result.Domain)
+	if len(result.Held) == 0 {
+		return status
+	}
+	where := "returned to its machine"
+	plural := "returned to their machine"
+	if result.Routing != authapp.RoutingMachine {
+		where, plural = "moved to the sidecar", "moved to the sidecar"
+	}
+	if len(result.Held) == 1 {
+		status += "\n1 name has not " + where + ":"
+	} else {
+		status += fmt.Sprintf("\n%d names have not %s:", len(result.Held), plural)
+	}
+	for _, hold := range result.Held {
+		status += "\n  " + hold.String()
+	}
+	return status
+}
+
 // formatProjectDomainResult renders the domain verbs' outcome. The
 // same-project identical re-claim is a no-op with its own §2.2 text.
 func formatProjectDomainResult(verb string, result authapp.ProjectDomainResult) string {
@@ -420,6 +554,9 @@ func formatProjectDomainResult(verb string, result authapp.ProjectDomainResult) 
 	}
 	if verb == "unset-domain" && result.Released != "" {
 		what += " — drop project certificate"
+	}
+	if verb == "unset-domain" && result.Default && result.Domain != "" {
+		what += "; back to the default project domain " + result.Domain
 	}
 	if result.DryRun {
 		return "[dry-run] would have: " + what
@@ -685,6 +822,9 @@ func formatProjectNamespaceStatus(status projectStatusPayload) string {
 		fmt.Fprint(&builder, "Domain: (none)")
 	} else {
 		fmt.Fprintf(&builder, "Domain: %s", status.Domain)
+		if status.DomainDefault {
+			fmt.Fprint(&builder, " (default)")
+		}
 		if status.Zone != "" {
 			fmt.Fprintf(&builder, "   (zone %s)", status.Zone)
 		}

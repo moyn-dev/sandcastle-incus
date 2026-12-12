@@ -2365,8 +2365,13 @@ sc image rm <name>                      # delete the base
 ```
 
 Children are generalized on first boot (`sandcastle-generalize`, before sshd):
-fresh SSH host keys + machine-id, stale TLS leaf dropped; the caddy-setup then
-re-fetches a leaf and rewrites `machine.env`/Caddyfile for the new FQDN.
+fresh SSH host keys + machine-id, stale TLS leaf dropped, and the source's
+open list (`/etc/sandcastle/ports.d`) and forwarder name
+(`/etc/sandcastle/forwarder/machine.env`) removed; the caddy-setup then
+re-fetches a leaf and rewrites `machine.env`/Caddyfile for the new FQDN, and
+forwarder-setup opens the child's own default port and names it (ADR-0037).
+**PASS:** a child of a machine with `sc-port open 8123` lists only its default
+port, and its `/etc/sandcastle/forwarder/machine.env` names the child.
 Both `/usr/local/sbin/sandcastle-generalize` and `…/sandcastle-caddy-setup` are
 stable `/.sc` **boot shims** (ADR-0022): the script bodies live in the platform
 payload (`/.sc/platform/sbin/machine-generalize`, `…/sbin/caddy-setup`) and
@@ -4201,6 +4206,216 @@ Sandcastle remote into `~/.config/incus` with the Sandcastle keypair as
 
 ---
 
+## Phase 35 — Sidecar ingress: public names through the tenant sidecar (ADR-0036, ADR-0037, ADR-0038) ⚠️ 35a to 35p run 2026-12-12 on `8525660a` with Let's Encrypt staging, `moyn-dev.net` and the tailnet: 3 FAIL (35n-2, 35n-5, 35n-6), 35e, 35g and 35n-4 in part, 35o n/a; the credential-free script: 76 PASS, 0 FAIL 2026-12-12 (see [Run record and script](#run-record-and-script))
+
+The tenant sidecar ends TLS for a Project's public names and routes each
+request by name and port to a Machine's forwarder, which passes it to an open
+port on the Machine's loopback. Everything here is opt-in: a Project stays on
+`machine` routing until it is flipped, and Default Project Domains stay off
+until the install is deployed with `--default-project-domains`.
+
+Steps 35a to 35p need a Cloudflare zone, an install deployed with the staging
+`--acme-directory`, and a client on the Tenant Tailnet. Their core is scripted
+as phases 10 to 12 of the script; the rest is run by hand. Staging certificates are not browser-trusted: the
+checks pass `-k` to curl and read the issuer, not trust. The parts that need
+no credential run from `scripts/e2e-sidecar-ingress.sh`; see
+[Run record and script](#run-record-and-script).
+
+Names used below: tenant `T`, a throwaway project `P` with the Project Domain
+`D = e2e-<run>.<zone>`, Machines `m1` and `m2` in `P`, and the sidecar's
+bridge address `S` (`.3` of the tenant network). `https_code <url>` is
+`curl -sk -o /dev/null -w '%{http_code}' <url>`.
+
+Unit coverage without an install:
+`go test ./internal/sidecarroute ./internal/tenant -run 'Proxy|Decide|Nft|ServiceUnit|Seal|Parse|Forwarder|SCPort|PublishPort'`,
+`go test ./internal/authapp -run 'SidecarRouting|ProjectRouting|DefaultProjectDomain|BuildRouteTable|AMachineWithoutAMarker'`,
+`go test ./internal/incusx -run 'PushSidecarRoutes|SidecarRouteStatus|MachineCertificateRemove|TenantSidecars'`
+and `go test ./internal/cli -run 'Host|Port'`.
+`TestForwarderCaddyfileServesOpenPortsOnly` runs only with a `caddy` binary on
+PATH or in `SANDCASTLE_TEST_CADDY`.
+
+| Step | What | PASS criteria |
+|---|---|---|
+| **35a** NIC filtering | `sc create P:m1 --port 8080`, `sc create P:m2`; then `incus config show m1 --expanded --project <P's Incus project>` | `eth0` carries `security.ipv4_filtering: "true"` and `security.mac_filtering: "true"`; the sidecar's NIC carries neither. Both Machines get their DHCP address (`sc ls --json` `privateIP` set) and keep it across `sc restart`. Inside `m2`, `sudo ip addr add <m1's address>/32 dev eth0` and then `sudo arping -c 3 -I eth0 -s <m1's address> S` get no reply, and `sudo ip link set eth0 address 02:00:00:00:00:01` stops all traffic from `m2` until it is set back (spoofed frames are dropped). `ping -c 1 S` from `m2` with its own address works |
+| **35b** forwarder | inside `m1`: `systemctl is-active sandcastle-forwarder.service`, `ss -ltn`, `cat /etc/sandcastle/forwarder/machine.env`, `ls /etc/sandcastle/ports.d` | the unit is `active` and listens on `:61080`; `machine.env` holds `SANDCASTLE_MACHINE=m1` and `SANDCASTLE_SIDECAR=<the sidecar's bridge IPv4>`; `ports.d` holds exactly `8080` (the default port from `--port`) and is owned by the login user. In `m2` it holds `3000`. `sc ls --json` lists `defaultPort` `8080` for `m1` and `null` for `m2`, which was created without `--port` (the forwarder still opens 3000). From `m2`, `curl -s -o /dev/null -w '%{http_code}' -H 'X-Sandcastle-Machine: m1' -H 'X-Sandcastle-Port: 8080' http://<m1's address>:61080/` is `403`: the forwarder answers only the sidecar. From the sidecar (`incus exec` into it) the same request with `X-Sandcastle-Machine: m2` is `421`, and with `X-Sandcastle-Machine: m1` and a port that is not digits it is `400` |
+| **35c** ports.d and `sc-port` | inside `m1` as the login user: `sc-port open 9000`, `sc-port list`, `sc-port url 9000`, `sc-port close 9000`, `sc-port open 0`, `sc-port url 9001`; and over a non-login shell: `ssh <m1> sc-port list` | `open` prints `open 9000  https://9000-m1.D` and creates `ports.d/9000`; `list` prints `8080` and `9000`, sorted, one per line; `url` prints `https://9000-m1.D`; `close` prints `closed 9000` and removes the file. `sc-port open 0` exits 2 naming `0` and opens nothing. `sc-port url 9001` prints the URL and warns on stderr that 9001 is closed. `sc-port` is on the non-login PATH (`/usr/local/bin/sc-port`). The forwarder needs no reload: a request to a port opened a moment ago passes (35h) |
+| **35d** `sc port` | from the client: `sc port open P:m1 9100 9101`, `sc port list P:m1`, `sc port list P:m1 --json`, `sc port close P:m1 9101`, `sc stop P:m2 && sc port open P:m2 9100` | `open` prints the open list it leaves (`8080 9100 9101`); `list` prints the same; `--json` carries `machine` and `openPorts`; after `close` the list is `8080 9100`. The files are owned like `ports.d`, so `sc-port close 9100` as the login user in `m1` works. The stopped `m2` is refused before any exec with `start it with: sc start P:m2`. Then `sc start P:m2` |
+| **35e** routing refusals | `sc project routing P` on a Project without a domain; `sc project set-domain P D`; `sc project routing P sidecar-only`; on a tenant with a legacy sidecar tailnet publication, `sc project routing P sidecar` | Without a domain the read reports `machine` and a set exits non-zero with `claim one with sc project set-domain`. With `D` claimed, `sc project routing P` prints `machine`. `machine` to `sidecar-only` is refused and names `sc project routing P sidecar`. A legacy publication refuses the flip, names its hostnames and `sc tailnet unpublish`, and the routing stays `machine`. DNS does not change in any of these |
+| **35f** flip to `sidecar` | `sc project routing P sidecar`, then watch `dig +short A <name> @1.1.1.1` and the sidecar (`incus exec sidecar --project <T's infra project> -- …`) | The command prints `project P routing changed from machine to sidecar`; repeating it prints `project P already routes sidecar`. On the sidecar, `sandcastle-route.service` is active and listens on `S:443` and `S:80`; `/etc/sandcastle/route/table.json` lists `m1.D` at port 8080 and `m2.D` at 3000; `/etc/sandcastle/route/served-version` equals the table's `version`; `/etc/sandcastle/route/certs/` holds the Project Certificate of `D`. **DNS flips only after the sidecar is verified:** the first `*.D` record at `S` appears in the pass after the served version matched (the Auth App log has the push before the record change), and while the sidecar is unverified (stop the unit before the flip, or make `served-version` read-only) the per-Machine records stay at the Machines' addresses. Once verified: `*.D` resolves to `S`, the per-Machine A records `m1.D` and `m2.D` are gone, and no `*.m1.D` record exists. The Machines still hold `/etc/sandcastle/tls/D/` |
+| **35g** Route Table push | `sc hostname add P:m1 admin-m1.D --port 9100`; `sc delete P:m2 --yes` then `sc create P:m2`; restart the proxy and replace its table by hand with an older copy | The add prints `Opened port 9100 on machine P:m1` and `sc port list P:m1` lists 9100. After each change the sidecar's `table.json` changes within one reconcile pass and `served-version` follows it: `admin-m1.D` maps to `m1` port 9100, the recreated `m2` has its new address. No DNS record changes for any of it. A websocket held open to `https://m1.D` across the changes stays open. A table edited by hand is replaced on the next pass and the served version matches again |
+| **35h** names and port names | `https_code https://m1.D/` with a server on `127.0.0.1:8080` in `m1`; `https://admin-m1.D/` with a server on `[::1]:9100`; `https://9100-m1.D/`; `https://8080-m2.D/` | `m1.D` answers from the 8080 server, `admin-m1.D` from the `::1`-only 9100 server, `9100-m1.D` the same. The service sees `Host: m1.D`, `X-Forwarded-Proto: https` and `X-Forwarded-For` the client's tailnet address, and neither `X-Sandcastle-*` header. A server-sent event stream arrives unbuffered. `8080-m2.D` (a port name on a Machine without that port open) is 404 with `X-Sandcastle: port-closed`. `sc hostname add P:m2 8123-m2.D` is refused: an alias may not look like a port name |
+| **35i** URL ports | `https_code https://m1.D:9100/`, `https://m1.D:443/`, `https://m1.D:40000/`; `nft list ruleset` on the sidecar | `:9100` answers from the 9100 server: the nft rule on the sidecar redirects ports 1024 to 32767 on `S` to the proxy, except 53 and 9443. `:40000` (outside the range) does not connect. `dig @S` still answers and the signer on `S:9443` still answers its own protocol |
+| **35j** closed ports and unknown names | `curl -sk -D - https://5432-m1.D/`; `https://ghost.D/`; `https://admin.m1.D/`; `http://m1.D/` | `5432-m1.D` is 404 with `X-Sandcastle: port-closed` and a body naming `sc-port open 5432`. `ghost.D` is 404 from the sidecar, without the `port-closed` header. `admin.m1.D` resolves through `*.D` and fails the TLS handshake (no certificate covers two labels). `http://m1.D/` redirects to `https://m1.D/` |
+| **35k** wrong Machine (421) | make the table stale: on the sidecar, swap `m1`'s and `m2`'s addresses in `table.json` by hand right after a pass, then request `https://m1.D/` before the next pass | the answer is 421 from `m2`'s forwarder, never a page from `m2`'s services. The next pass rewrites the table and the request reaches `m1` again |
+| **35l** `sc host` | `sc host P:m1`, `sc host admin-m1.D`, `sc host 9100-m1.D`, `sc host https://m1.D:9100/x`, `sc host --ip P:m1`, `sc host --ports P:m1`, `sc host --json P:m1`; a Machine named `add`: `sc create P:add`, `sc host P:add` | Each prints `machine  P:m1 (running)`, its address, `connect  sc connect P:m1`, the `ssh` line with `HostKeyAlias m1.P.<suffix>` and the `https` lines; the URL form adds a `url` line with port 9100. `--ip` prints only the address. `--ports` adds `ports  8080 9100`. The JSON carries every field. `sc host add` alone is the hostname verb; `sc host P:add` describes the Machine. Nothing is started: `sc stop P:m2; sc host P:m2` shows `stopped` and address `-`, and `sc host --ip P:m2` fails |
+| **35m** flip to `sidecar-only` | `sc project routing P sidecar-only` | **Certificates retire only after DNS points at the sidecar:** in the first pass the Machines keep `/etc/sandcastle/tls/D/`, and they lose it only in a later pass, after `*.D` resolved to the verified sidecar. Then `ls /etc/sandcastle/tls/` in `m1` holds no `D` and no per-name directory of its names, and `https://m1.D/` still answers through the sidecar. `sc project status P` keeps `certState` `issued`. A per-name certificate of an explicit name outside `D` stays on the sidecar only |
+| **35n** roll back | `sc project routing P machine` | Within two passes the per-Machine A records return at the Machines' addresses, `*.D` is gone, and the certificates are pushed to the Machines again (`/etc/sandcastle/tls/D/cert.pem` present). With no other sidecar-routed Project left in `T`, the sidecar gets an empty table and its `certs/` directory is emptied. `sc fix --only ssh-key` lists the public names in the managed SSH block again |
+| **35n-1** the way back needs `sidecar` | with `P` on `sidecar-only`: `sc project routing P machine`; then `sc project routing P sidecar` | The move is refused (HTTP 409), names `sc project routing P sidecar`, and the routing stays `sidecar-only`. No record changes. The move to `sidecar` is accepted and the next passes push the certificates to the Machines again |
+| **35n-2** records wait for the certificate | with `P` on `sidecar-only` and the certificates gone from the Machines: `sc project routing P sidecar && sc project routing P machine` without waiting between them; watch `dig +short A m1.D @1.1.1.1`, `ls /etc/sandcastle/tls/D/` in `m1` and the sidecar's `table.json` | **A record returns only to a Machine that holds the certificate:** while `/etc/sandcastle/tls/D/cert.pem` and `key.pem` are missing in `m1`, `*.D` stays at `S`, no `m1.D` record exists, the sidecar's table still lists `m1.D` and `https://m1.D/` answers through the sidecar. The per-Machine records appear only in a pass after the one that pushed the certificate. **The sidecar keeps the name for the record's TTL:** its `table.json` lists `m1.D` and `certs/D/` exists for at least 70 s (TTL 60 s plus 10 s) after the pass that first read `m1.D` at the Machine, and both are gone within one pass after that, without waiting for the five-minute pass. `curl --resolve m1.D:443:S https://m1.D/` answers 200 through the sidecar during those 70 s, so `https://m1.D/` answers with a valid certificate at every point. The same wait holds forwards: under `sidecar-only`, `/etc/sandcastle/tls/D/` stays on `m1` for at least 70 s after `*.D` was first read at `S` and after the pass that first read `m1.D`'s own record gone (a name held for its forwarder, 35n-5, keeps its own record longer) |
+| **35n-3** a Machine started after the roll back | with `P` on `sidecar-only`: `sc stop P:m2`; `sc project routing P sidecar`, `sc project routing P machine`; wait until `*.D` is gone; `sc start P:m2` | The stopped `m2` holds nothing back: `m1.D` returns and `*.D` goes without it. After the start, no `m2.D` record is written until a pass has read `/etc/sandcastle/tls/D/` in `m2`; then the record appears at `m2`'s address |
+| **35n-4** held names in the status | during 35n-2, before the certificate is on `m1`: `sc project routing P` and `sc project routing P --output json`; again after the records returned | The text lists `N names have not returned to their machine:` with one line per name, `m1.D: the record stays at the sidecar: … does not hold certificate D yet`. The JSON carries `held` with `name`, `machine`, `place` `sidecar` and `reason` `certificate-not-installed`. After the records returned the line is gone and the JSON has no `held` field. A Machine without a per-name Caddy Setup Marker (an image older than ADR-0028) keeps its name in the list with `reason` `no-setup-marker`, and the Auth App journal has one `WARN` line for it |
+| **35n-5** records wait for the forwarder | with `P` on `machine` and `m1` running, **after `P` went through `sidecar` and back once** (so an earlier pass saw the forwarder active): in `m1`, `systemctl disable --now sandcastle-forwarder` and make `/.sc/platform/sbin/forwarder-setup` fail (or test on a Machine without the platform payload); `sc project routing P sidecar`; `sc project routing P` and `sc project routing P --output json`; then `systemctl enable --now sandcastle-forwarder` in `m1` and wait one pass | **A name's own record moves to the sidecar only after a pass saw the forwarder active:** `*.D` goes to `S`, `m1.D` stays at `m1`'s address and `https://m1.D/` answers from the Machine with a valid certificate. The pass asks `m1` again although an earlier pass saw its forwarder active, so no request answers 502 through the sidecar. The text lists `1 name has not moved to the sidecar:` with `m1.D: the record stays at the Machine: the forwarder (sandcastle-forwarder.service) is not active on …`. The JSON carries `held` with `name` `m1.D`, `machine` `m1`, `place` `machine` and `reason` `forwarder-missing`, and the Auth App journal has one `WARN` line. Under `sidecar-only` the certificate stays on `m1` while it is held. After the forwarder is active, `m1.D` is deleted and the name answers through the sidecar. A Machine whose forwarder is only stopped is repaired by the pass itself: it runs `forwarder-setup` once, and once more after each `sc project routing` change, and the records move in the same pass. A stopped Machine is not asked and its names move |
+| **35n-6** the proxy unit and its served version | on the tenant sidecar, with `P` on `sidecar`: `systemctl is-active sandcastle-route`; `systemctl show sandcastle-route -p CapabilityBoundingSet -p ProtectSystem -p NoNewPrivileges -p DropInPaths`; `cat /etc/sandcastle/route/served-version`; `nft list table ip sandcastle-route`; then `systemctl stop sandcastle-route` and repeat the last two; wait one pass | **The sandboxed unit runs in the sidecar container:** the unit is `active`, shows `CapabilityBoundingSet=cap_net_bind_service`, `ProtectSystem=strict`, `NoNewPrivileges=yes`, `https://m1.D/` and `https://m1.D:8123/` answer. `DropInPaths` lists `/run/systemd/system/service.d/zzz-lxc-service.conf` (the LXC generator, which sets `NoNewPrivileges=no`) before `/etc/systemd/system/sandcastle-route.service.d/zzzz-sandcastle-route.conf`, which sets it back. `ProtectProc`, `ProtectControlGroups` and `ProtectKernelTunables` are not criteria: the generator resets them in every container and the unit does not set them. A unit that does not start under `NoNewPrivileges=yes` in the container (`journalctl -u sandcastle-route`) is a FAIL of this row; record the host's kernel and AppArmor state with it. `served-version` holds the version of `table.json`. After the stop the `sandcastle-route` nft table and `served-version` are both gone. The next pass starts the unit and loads the table again, and `served-version` returns. A certificate directory with an unreadable pair under `/etc/sandcastle/route/certs/` removes `served-version` within seconds and the Auth App journal reports `the proxy reports no served Route Table version` |
+| **35o** Default Project Domains | redeploy the Auth App with `--default-project-domains` (staging, a zone covering the Auth Hostname); `sc project create q`; `sc project list -l`; `sc project set-domain q e2e2-<run>.<zone>` then `sc project unset-domain q`; then redeploy without the flag | `q` gets `q.<suffix>.<auth hostname>` within one pass, marked `(default)` in `sc project list -l`; existing Projects without a domain are backfilled, at most 10 new defaults in 7 days. `set-domain` replaces the default; `unset-domain` returns to the default in the same request; unsetting the default itself is refused. Over HTTPS the Auth App's cookies are `__Host-sandcastle_session` and `__Host-sc_login_next`. Without the flag nothing new is claimed |
+| **35o-1** cross-origin posts are refused | signed in to the Auth App in a browser over HTTPS; from a page served at `https://m1.D/` (same site under a Default Project Domain), submit a form `POST https://<auth hostname>/device` with `action=approve` and `user_code=<a code from sc login on another computer>`; then the same POST from the Auth App's own page; then `curl -X POST -H 'Authorization: Bearer <token>' -H 'Origin: https://m1.D' https://<auth hostname>/api/projects` | The cross-origin POST gets `403` and the device login is not approved. The same-origin POST works. A bearer-token request without a session cookie is not affected by the Origin header |
+| **35o-2** old cookies after the upgrade | a browser that holds `sandcastle_session` from before the upgrade opens `https://<auth hostname>/` after `sc-adm update` | The response carries `Set-Cookie: sandcastle_session=; Path=/; Max-Age=0; HttpOnly; Secure`, the user signs in once and then holds `__Host-sandcastle_session`. CLI logins keep working without a new login |
+| **35p** cleanup | `sc project routing P machine`, `sc delete P:m1 P:m2 P:add --yes`, `sc project delete P --yes` | no `*.D` record and no per-Machine record left in the zone; the claim is released |
+
+The deprecated internal DNS stack (ADR-0036) is not part of this phase: the
+Machine Private Hostname keeps resolving through the sidecar CoreDNS and its
+Caddy keeps serving the Tenant-CA leaf under every routing (Phase 8b and 8c).
+
+### Run record and script
+
+**Result.** ✅ 76 PASS, 0 FAIL on 2026-12-12 on `big:sc-e2e-srv` + `big:sc-e2e-cli` (Incus 7.7), on the
+branch head that includes the forwarder's sidecar-only source check (`4b2`) and `sc-adm tenant payload-sync`
+(`1b2`). An earlier run on build `005626c9` had 73 PASS, 1 FAIL: `sc-port` was not on PATH in a
+non-interactive shell (script check `3g`), fixed since. A fresh install (`E2E_FRESH=1`) and a re-run on it both converge.
+
+`scripts/e2e-sidecar-ingress.sh` runs the credential-free part of this phase on two disposable VMs of an Incus remote, with no Cloudflare,
+Tailscale or GitHub credential. The server VM gets `sc-adm install --ingress none --simulate-github-token <random>`
+and the proxy device `e2eedge` (Prerequisites). The client VM resolves the Auth Hostname through `/etc/hosts` and
+reaches the tenant network through a static route via the server VM. The server VM masquerades the client towards
+the CIDR pool, because Machines route `10.0.0.0/8` to the sidecar (DHCP option 121) and would answer a 10.x client
+there.
+
+```sh
+SC_BIN=bin/linux-amd64/sandcastle E2E_REMOTE=big E2E_SRV=sc-e2e-srv E2E_CLI=sc-e2e-cli scripts/e2e-sidecar-ingress.sh
+scripts/e2e-sidecar-ingress.sh 3 4        # named phases only; 1 and 2 must have passed once
+E2E_FRESH=1 scripts/e2e-sidecar-ingress.sh  # remove the install under the prefix first
+```
+
+**Inputs.** All are environment variables with defaults: `SC_BIN` (the binary under test,
+`bin/linux-amd64/sandcastle`), `E2E_REMOTE` (`big`), `E2E_SRV` and `E2E_CLI` (the two VMs, `sc-e2e-srv` and
+`sc-e2e-cli`), `E2E_PREFIX` (`sc2`), `E2E_AUTH_HOST` (`auth.sidecar-e2e.test`), `E2E_CIDR_POOL`
+(`10.91.0.0/16`), `E2E_USER` (`e2eside`), `E2E_MACHINE` (`fw1`), `E2E_HAND_DOMAIN` (the hand-wired Project
+Domain of 35-8), `E2E_SEED_ZONE` (the seeded zone of 35-9, `sidecar-e2e.test`) and `E2E_FRESH` (`0`).
+Positional arguments name the phases to run. Script check `Nx` belongs to row 35-N below.
+
+A re-run keeps the install, moves the binary under test into every appliance, recreates the test Machine and
+rewrites every hand-wired file. Each check prints `PASS|FAIL|INFO <id> <assertion>` and the line it was judged
+on; logs are in `logs/sidecar-ingress-e2e/<UTC time>/`. Checks marked **hand** use a setup that the product
+would make with credentials (script ids ending in `h`); checks marked **seeded** stand on a database row that
+stands in for a credential. 35-1 to 35-7 and the Auth App's push in 35-9 take the product path.
+
+| Check | PASS when |
+|---|---|
+| **35-1** install | `sc-adm install --ingress none --simulate-github-token …` exits 0, `sandcastle-auth-app` is active, `curl http://<auth-host>/healthz` from the client is 200 |
+| **35-2** client | `sc login http://<auth-host> --simulate-token … --as <user> --skip-setup` exits 0, `sc tenant list` shows the tenant, `sc create fw1` exits 0, the Machine is RUNNING with cloud-init done, and `sc connect fw1 -- hostname` answers |
+| **35-3** forwarder and open list | on the Machine `sandcastle-forwarder.service` is active and listens on `61080`; `/etc/sandcastle/ports.d/3000` exists (no `--port`); `sc port open fw1 8123` prints `open ports 3000 8123`, `sc port list` the same, `sc port close fw1 8123` drops it; `sc-port open 8124` as the login user over ssh creates `ports.d/8124` owned like `ports.d`; `sc-port url 8124` without a Project Domain says `has no domain`; **`sc connect fw1 -- command -v sc-port` prints a path ending in `/sc-port`, `/usr/local/bin/sc-port` on a current build** (a non-interactive shell finds it) |
+| **35-3b** default port | `sc port default fw1` prints `default port 3000 (Sandcastle's default)`; `sc port default fw1 8123` prints `default port 8123`, and afterwards the key `user.sandcastle.v2.default-port` and `/etc/sandcastle/default-port` both hold `8123`; `sc port default fw1 default` unsets the key and removes the file. Script checks 3l to 3o |
+| **35-4** data path | with a server bound to `127.0.0.1:8123` and port 8123 open, `curl -H 'X-Sandcastle-Machine: fw1' -H 'X-Sandcastle-Port: 8123' http://<machine-ip>:61080/` from the tenant sidecar is 200 with the server's body, and from the server VM it is 403; port 8125 (closed) is 404 with `X-Sandcastle: port-closed` and a body naming `sc-port open 8125`; `X-Sandcastle-Machine: not-fw1` is 421 |
+| **35-5** NIC filtering | the Machine's expanded `eth0` has `security.ipv4_filtering: "true"` and `security.mac_filtering: "true"`, the sidecar's NIC has neither; from the Machine `curl https://<server-vm>:8443/1.0` answers 200 from its own address and nothing (`000`) with `--interface` on an added unused address (`.250`) or on the sidecar's `.3` |
+| **35-6** `sc host` | `sc host fw1` prints the Machine's address and `sc host --ip fw1` only that; after `sc stop fw1`, `sc host fw1` prints `address -` and `sc host --ip fw1` fails with `has no address`; after `sc start fw1` the Machine has the same DHCP address and the forwarder still reaches 8123 |
+| **35-7** routing without a domain | `sc project routing default` prints `routing: machine (no project domain)`; `sc project routing default sidecar` fails with `has no project domain; claim one with sc project set-domain`; `sc project set-domain` for a name no Public DNS Zone covers fails with `no Public DNS Zone covers` |
+| **35-8** proxy, **hand** | `sandcastle-admin sidecar route --listen <sidecar>:443 --http-listen <sidecar>:80` on the sidecar, with a self-signed `*.D` certificate in `/etc/sandcastle/route/certs/D/`, a hand-written Route Table (`fw1.D` and `alias-fw1.D` to 8123) and the nft ruleset of `sidecarroute.NftRuleset`: `served-version` equals the table's version; `https://fw1.D`, `https://8123-fw1.D`, `https://fw1.D:8123` (nft dnat) and `https://alias-fw1.D` verify against the certificate and reach 8123; `https://ghost.D` is 404 `sandcastle: no route for this name`; `https://8125-fw1.D` is 404 `port-closed`; `https://8123-alias-fw1.D` is 404 (port names apply to Machine names only); `http://fw1.D/x` is 308 to `https://fw1.D/x`; a name no certificate covers fails the TLS handshake; a chunked event stream on 8126 (five ticks, one a second) arrives through both hops with the first byte in under 2.5 s and all five ticks |
+| **35-9** proxy, product push, **seeded** zone and **hand** certificate | with a `public_dns_zones` row whose token is a dummy: `sc project set-domain default D` claims D, `sc project routing default sidecar` flips it, and the Auth App installs `sandcastle-route.service`, the nft ruleset and a Route Table that routes `fw1.D` to the Machine at port 3000 (`derived: true`) and is served (`served-version` = table version); the Machine gets `/etc/sandcastle/project-domain` and `sc-port url 8124` prints `https://8124-fw1.D`; with the self-signed certificate put back before each request (every push prunes unknown certificate directories), `https://fw1.D` reaches 3000, `8123-fw1.D` and `fw1.D:8123` reach 8123, `ghost.D` is 404, `8125-fw1.D` is 404 `port-closed`; `sc project routing default machine` and `unset-domain` return to `routing: machine (no project domain)` |
+
+The credential-free run cannot reach the Auth App ordering the Project Certificate, the `*.D` wildcard record,
+public DNS or the tailnet path. Steps 35a to 35p cover those; their run is below.
+
+### Rerun of the scripted credentialed phases after the fixes
+
+**Run.** 2026-12-12, 12:24 to 12:27 UTC, build `ec2fc1a0`, same install and client, run id `r12121224`
+(`D` = `e2e-r12121224.moyn-dev.net`): `E2E_ZONE=moyn-dev.net E2E_CF_TOKEN_FILE=… E2E_TS_KEY_FILE=…
+scripts/e2e-sidecar-ingress.sh 10 11 12`. **27 of 27 checks pass**, including the rows that failed in the run below
+(35n-2 the TTL wait before a name leaves the sidecar, 11o and 11p the return to the Machine after its certificate
+was read back), real Let's Encrypt staging certificates (11f), port names and URL ports over the tailnet (11g to
+11j), and cleanup (12b: no record of the run left in `moyn-dev.net`; 12c: the zone registration removed). The
+previous attempt, `r12121219` on `3b39182e`, failed only 11e: the served version and the wildcard record were
+written in the same second and the check compared whole seconds. 11e now compares at sub-second resolution
+(`1797078341.679` before `1797078342.461`).
+
+### Run record of 35a to 35p (credentials)
+
+**Run.** 2026-12-12, 10:13 to 11:30 UTC, build `8525660a` (`bin/linux-amd64/sandcastle` sha256 `ce80e391…`), on
+the same install (`big:sc-e2e-srv`, prefix `sc2`, `--ingress none`, simulated GitHub) and client. Mostly by hand;
+the core of it is now scripted as phases 10 to 12 (below). Names: `T` = `e2eside`, `P` = `p35`,
+`D` = `e2e-r1212a.moyn-dev.net`, `S` = `10.91.0.3`, `m1` = `10.91.0.4` (`--port 8080`), `m2` = `10.91.0.5`.
+
+**Setup, the product way.** `sc-adm auth-app deploy … --acme-directory <Let's Encrypt staging>` on the
+existing appliance (the env file and the journal name the staging directory). The seeded `sidecar-e2e.test` row
+of 35-9 was deleted from the Auth DB first: its token does not decrypt, so `sc-adm public-dns-zone list` and
+`remove` fail on it (`decrypt token for public DNS zone sidecar-e2e.test: illegal base64 data`). Then
+`sc-adm public-dns-zone add moyn-dev.net --token-file <file in the client VM>`. The client joined the tailnet with
+`tailscale up --auth-key file:<key file> --accept-routes --accept-dns=false`; the tenant sidecar joined with
+`sc login --force --tailscale-auth-key file:/root/.e2e-ts-key` (the key file placed in the sidecar, read there
+by `tailscale up`), and the login's routing check passed (`route 10.91.0.0/24 is served by peer
+"sc-auth-sidecar-e2e-test-e2eside"`, `probe … connected via this machine's tailnet address`). The static route of
+phase 1 and the `ip e2e-client` masquerade were removed, so every check from the client used the tailnet
+(`ip route get 10.91.0.4` → `dev tailscale0 table 52`, and the Incus remote moved to the sidecar's tailnet
+address). `sc tailscale up` could not be used: see the defects below.
+
+| Step | Result | Evidence |
+|---|---|---|
+| 35a | ✅ PASS | `eth0` of both Machines has `security.ipv4_filtering` and `security.mac_filtering` `"true"`, the sidecar NIC neither; addresses kept across `sc restart`; from `m2` with `m1`'s address added, `arping -s 10.91.0.4 S` gets 0 responses; with the MAC set to `02:00:00:00:00:01` (the address put back by hand: `systemd-networkd` drops it on a MAC change) `ping S` gets 0 of 3, with the real MAC 2 of 2 |
+| 35b | ✅ PASS | forwarder `active` on `*:61080`; `machine.env` `SANDCASTLE_MACHINE=m1`, `SANDCASTLE_SIDECAR=10.91.0.3`; `ports.d` `8080` (`m1`), `3000` (`m2`), owner `dev`; from `m2` 403; from the sidecar `X-Sandcastle-Machine: m2` 421, port `abc` 400. `sc ls --json` has `defaultPort` 8080 for `m1` and `null` for `m2`, as `usage.html#default-port` says (stored only with `--port`); the row said 3000 and is corrected |
+| 35c | ✅ PASS | `open 9000  https://9000-m1.D`; `list` `8080`, `9000`; `closed 9000`; `sc-port open 0` exits 2 (`0 is not a port number from 1 to 65535`); `url 9001` warns `port 9001 is closed`; `/usr/local/bin/sc-port`; `ssh dev@m1 sc-port list` works |
+| 35d | ✅ PASS | `p35:m1: open ports 8080 9100 9101`, the JSON has `machine` and `openPorts`, after close `8080 9100`; `sc-port close 9100` as `dev` works; the stopped `m2`: `machine p35:m2 is stopped; start it with: sc start p35:m2`. The first try, right after `sc stop`, went through to the exec and failed with `Instance is not running` |
+| 35e | ⚠️ PASS in part | without a domain `routing: machine (no project domain)` and the set fails with `claim one with sc project set-domain`; after `set-domain` it reads `machine`; `machine` to `sidecar-only` is refused naming `sc project routing p35 sidecar`; no record changed. The legacy-publication refusal was not run (no legacy publication on this tenant) |
+| 35f | ✅ PASS | `routing changed from machine to sidecar`, then `already routes sidecar`. With `served-version` blocked (a directory at its path) the push failed (`the proxy reports no served Route Table version`) and `m1.D`, `m2.D` stayed at the Machines for 2 min. Unblocked: `served-version` written 10:27:30, `*.D` → `S` created 10:28:30, the two Machine records deleted 10:28:32. The unit listens on `S:443` and `S:80`, `table.json` lists `m1.D` 8080 and `m2.D` 3000, `certs/D/` holds the staging certificate (`CN=(STAGING) Artificial Amaranth YE1`, SAN `*.D`, `D`); no `*.m1.D` record (the name resolves through `*.D`); the Machines keep `tls/D/` |
+| 35g | ⚠️ PASS in part | `Opened port 9100 on machine p35:m1`; the table and served version changed within 7 s, `admin-m1.D` → 9100; no record changed; a table edited by hand was replaced by the next pass. The recreated `m2` got the same address, so no address change could be seen. The websocket was not run |
+| 35h | ✅ PASS | from the client over the tailnet: `m1.D` 200 from the 8080 server, `admin-m1.D` and `9100-m1.D` 200 from the `[::1]:9100` server, `8080-m2.D` 404 `x-sandcastle: port-closed`; the service sees `Host: m1.D`, `X-Forwarded-Proto: https`, `X-Forwarded-For: 100.65.44.124, 10.91.0.3` (the client's tailnet address first, the forwarder adds the sidecar), no `X-Sandcastle-*`; an event stream: first byte 0.045 s, 5 ticks in 5.05 s; `sc hostname add p35:m2 8123-m2.D` is refused (`an alias may not look like a port name`) |
+| 35i | ✅ PASS | `m1.D:9100` 200 from 9100, `:443` 200, `:40000` does not connect; the rule is `ip daddr S tcp dport 1024-32767 tcp dport != 9443 dnat to S:443`; `dig @S m1.p35.e2eside` answers; the signer on `S:9443` answers its own 404 |
+| 35j | ✅ PASS | `5432-m1.D` 404 with `x-sandcastle: port-closed` and `sc-port open 5432`; `ghost.D` 404 `sandcastle: no route for this name` without the header; `admin.m1.D` resolves to `S` and fails the handshake (alert 80); `http://m1.D/x` 308 to `https://m1.D/x` |
+| 35k | ✅ PASS | `m1`/`m2` addresses swapped in `table.json`: `https://m1.D/` 421 `This request is for another Machine.`; the next pass (10:33:34) rewrote the table and `m1.D` answered 200 again |
+| 35l | ✅ PASS | every form prints `machine p35:m1 (running)`, the address, `connect`, the `ssh` line with `HostKeyAlias m1.p35.e2eside` and the `https` lines; the URL form adds `url … -> port 9100`; `--ip` prints `10.91.0.4`; `--ports` adds `ports 8080 8126 9100`; `sc host p35:add` describes the Machine `add`; stopped `m2`: `address -`, `--ip` fails `has no address`. Every `https` line shows the default port, also `admin-m1.D` (port 9100), the known limit in `usage.html` |
+| 35m | ✅ PASS | the certificates left `m1`, `m2` 2 s after the flip, in the first pass: the names already resolved to the verified sidecar since 10:28, which is the ADR-0037 rule (the row's "first pass keeps" holds only for a direct move); `https://m1.D/` 200 through the sidecar; an explicit name outside `D` (`api-r1212a.moyn-dev.net`) got its own staging certificate on the sidecar only. `sc project status --json` reads `certState` `installed`, not `issued` |
+| 35n | ✅ PASS | the sidecar's table became `"routes": null` and `certs/` empty (`no name resolves to the sidecar any more`); records back at the Machines; `tls/D/cert.pem` back on `m1`; `sc fix p35:m1 --only ssh-key` writes `Host m1.p35.e2eside admin-m1.D api-… m1.D 10.91.0.4` |
+| 35n-1 | ✅ PASS | `PUT …/routing` 409, `cannot move straight to machine … run sc project routing p35 sidecar first`; routing stayed `sidecar-only` |
+| 35n-2 | ❌ FAIL | the order holds: certificates installed 10:39:04–05, records set 10:39:12, sidecar cleared 10:39:22 (and 10:43:47 / 10:43:54 / 10:44:04 in the second run). But `https://m1.D/` does not answer at every point: the sidecar drops the routes one pass (about 10 s) after the records moved, while the records have TTL 60, so a client still holding the `*.D` answer gets a TLS failure. Measured with `--resolve m1.D:443:S`: 200 until 10:44:04, then `000` (alert 80) from 10:44:09 |
+| 35n-3 | ✅ PASS | with `m2` stopped: `m1.D` returned and `*.D` went (10:43:54) without `m2`; after `sc start` the pass logged `m2.D: no record is written yet: … does not hold certificate D yet`, installed it (10:45:23), and set the record in the next pass (10:45:28) |
+| 35n-4 | ⚠️ PASS in part | text `5 names have not returned to their machine:` with `m1.D: the record stays at the sidecar: sc2-e2eside-p35/m1 does not hold certificate D yet`; `--output json` `held` with `place` `sidecar`, `reason` `certificate-not-installed` (with a file blocking `tls/D` on `m1`: `machine-unreadable`); after the records returned `held` is `null`. The row said `-o json`, which is not a flag of `sc project routing`; it now says `--output json`. After the blocker was removed the certificate went in at 10:48:30 but the records returned only at 10:53:31, the next timed pass. The `no-setup-marker` case was not run |
+| 35n-5 | ❌ FAIL | on `m1`, whose forwarder an earlier pass had seen active, `systemctl disable --now sandcastle-forwarder` and the flip to `sidecar` moved `m1.D` to `S` in the first pass, with no hold and no `WARN`; `https://m1.D/` answered 502 through the sidecar. After `sc restart p35:m1` (a lifecycle event) the hold works (`WARN … the record stays at the Machine: the forwarder … is not active`, `m1.D` stays at `m1`) but `sc project routing p35` lists no held name and `--output json` has `held: null`. After `systemctl enable --now` the records moved at the next timed pass (11:03:32). The stopped-only repair was not run |
+| 35n-6 | ❌ FAIL (one criterion) | the unit is `active`, `CapabilityBoundingSet=cap_net_bind_service`, `ProtectSystem=strict`, but `NoNewPrivileges=no` (see the defects); `served-version` equals the table's version; `m1.D` and `m1.D:9100` 200. After `systemctl stop` the `sandcastle-route` nft table and `served-version` are gone; the next timed pass (11:08:31) started the unit, loaded the table, and `served-version` returned. An unreadable pair in `certs/bad.example/` removed `served-version` within 2 s; the next pass pruned that directory and the proxy served again, so the journal line `the proxy reports no served Route Table version` was not logged for it (it was logged in 35f) |
+| 35o | n/a | the Auth Hostname `auth.sidecar-e2e.test` is not under `moyn-dev.net`, so no zone covers it |
+| 35o-1, 35o-2 | n/a | the Auth App is served over plain HTTP here (`--ingress none`), so no `__Host-` cookie and no HTTPS session |
+| 35p | ✅ PASS | `sc project routing p35 machine`, `sc delete` of `m1`, `m2`, `add`, `sc project delete p35 --yes` (`released project domain`); the Cloudflare API lists no record with `r1212a` (11:15:40); the sidecar's table is empty and its last certificate (`api-r1212a…`) was cleared at 11:15:49 |
+
+**Defects found.**
+
+- **`sc tailscale up` targets a sidecar that does not exist.** `sc tailscale up e2eside --auth-key file:…` from the
+  client fails with `run tailscale up in sc2-e2eside-default: User does not have permission for project "sc2-e2eside"`;
+  with admin credentials on the server it fails with `Instance not found`. `tenant.TailscaleInstanceName` returns
+  the Incus project name, while the tenant sidecar is the instance `sidecar` in `sc2-e2eside`. `sc tailscale
+  status` fails the same way. `usage.html` still documents both.
+The four 35n defects below are fixed on `impl/cred-fix`, each with a unit test that failed before the fix. The
+fixes were **not** run with credentials: rows 35n-2, 35n-5 and 35n-6 above state what the next run must see.
+
+- **35n-5: a forwarder seen once is never asked again.** `forwarderSeen.active` (zone_reconcile.go) is "not asked
+  about again" until a lifecycle event of the Machine. A forwarder stopped after that is not noticed, the names
+  move to the sidecar, and they answer 502. Repro: a Project on `sidecar`, back to `machine`; in `m1`
+  `systemctl disable --now sandcastle-forwarder`; `sc project routing P sidecar`; `m1.D` goes to `S` at once.
+- **35n-5: forwarder holds are not in the routing status.** With the hold active (`WARN … the record stays at the
+  Machine`) `sc project routing P` prints no held line and the JSON has no `held`.
+- **35n-2: cached answers lose the sidecar too early.** The sidecar clears its routes and certificates one pass
+  after the records moved, which is shorter than the record TTL (60 s).
+- **35n-6: `NoNewPrivileges=yes` does not hold in the sidecar container.** The LXC generator's
+  `/run/systemd/system/service.d/zzz-lxc-service.conf` sets `NoNewPrivileges=no` (and `ProtectProc`,
+  `ProtectControlGroups`, `ProtectKernelTunables` back) for every service, after the unit's own setting.
+
+**Script.** Phases 10 to 12 of `scripts/e2e-sidecar-ingress.sh` run the core of this record and run only when
+named: `E2E_ZONE=moyn-dev.net E2E_CF_TOKEN_FILE=/root/.e2e-cf-token scripts/e2e-sidecar-ingress.sh 10 11 12`,
+with `E2E_TS_KEY_FILE` (a key file in the client VM) to join the tailnet. Phase 10 checks the staging directory
+(redeploying when it is not set), deletes the seeded row of 35-9, registers the zone, joins the tailnet and
+removes the static route and masquerade of phase 1. Phase 11 claims `D` for a throwaway project, flips to
+`sidecar` and checks that the served version came before `*.D`, the staging certificate on the sidecar, `m1.D`,
+`9100-m1.D`, `m1.D:9100`, a closed port and an unknown name over the tailnet, `sidecar-only`, the refused move to
+`machine` and the way back with the certificate installed before the records returned. Phase 12 deletes the
+project, checks the zone for records of the run through the Cloudflare API and removes the zone (keep it with
+`E2E_ZONE_KEEP=1`). Running phase 1 again restores the static route. Run on 2026-12-12 on `8525660a` (run id
+`r12121116`): 25 PASS, 0 FAIL, 0 SKIP; the served version was written at 11:17:16 and `*.D` created at 11:17:17, the
+certificate went back on `m1` at 11:17:39 and the records at 11:17:49.
+
+**Left after the run.** No record of either run in `moyn-dev.net` (the Cloudflare API and the zone's name servers
+answer NXDOMAIN), no zone registration, the tenant sidecar and the client logged out of the tailnet, the token
+and key files deleted from the VMs. The tailnet devices `sc-auth-sidecar-e2e-test-e2eside` and
+`sc-e2e-cli-p35` stay listed in the admin console until someone deletes them: the auth key cannot. The staging
+certificates stay in Let's Encrypt's staging log. The client is back on the static route and its Incus remote on
+`sc-e2e-srv:8443` (`sc login --force --skip-setup`), so the credential-free run works as before.
+
+---
+
 ## The Kitchen: Phases 8f and 17 to 32
 
 The Kitchen (PRD #252) is proven by these phases. `scripts/kitchen-e2e.sh run` runs them in a
@@ -4660,13 +4875,16 @@ token. Both are covered by the feature tests with fakes only.
 ## Phase 27 — Kitchen: a Box has its own HTTPS hostname (#260) ✅ runner 27a PASS 2026-12-05 on `6f72170`, 27b to 27g skipped; ⚠️ gutemine by hand, in part (27b, 27d to 27f, 2026-12-06)
 
 A Kitchen deployed with `--launch-domain` claims a Project Domain for its
-Launch Project, so every Box carries the Machine Public Hostname
-`<box>.<launch domain>`, served with the Launch Project's certificate. The Box's
-router (`images/box/README.md`, "The Box's HTTPS names") sends that name to T3
-and `<port>.<box>.<launch domain>` to ports 8000 to 8999. Feature coverage
-without an install: `go test ./internal/cli -run 'KitchenDeploy.*LaunchDomain|PublicHostnames'`,
+Launch Project and sets the Launch Project to `sidecar` routing (Phase 35), so
+every Box carries the Machine Public Hostname `<box>.<launch domain>`, served by
+the tenant sidecar with the Launch Project's certificate. The Kitchen creates
+every Box with `sc create --port 3773`, so that name reaches T3. The Box's step
+`ports` opens T3's port and 8000 to 8999 with `sc-port open`, and the port name
+`<port>-<box>.<launch domain>` reaches an open port (`images/box/README.md`,
+"The Box's HTTPS names"). There is no router on the Box any more. Feature
+coverage without an install: `go test ./internal/cli -run 'KitchenDeploy.*LaunchDomain|PublicHostnames'`,
 `mise run kitchen:test` (`tests/box_hostnames.rs`) and `images/boxtest/tools.sh`
-(the step `router`).
+(the step `ports`).
 
 27a runs on every Kitchen. 27b needs a Public DNS Zone and an operator login. 27c to 27g need the `pdz` credentials of Phase 12
 (`SANDCASTLE_E2E_CLOUDFLARE_TOKEN`, `SANDCASTLE_E2E_PUBLIC_DNS_ZONE`, an install
@@ -4679,13 +4897,13 @@ certificates are not browser-trusted; the checks read the issuer, not trust.
 
 | Step | What the runner does | PASS criteria |
 |---|---|---|
-| **27a** no Project Domain | Phase 19 on a Kitchen deployed without `--launch-domain`, Launch Project without a domain | The launch is not refused. With kitchen-mock the job ends `done`, `page $K/jobs/<id>` has `"links":{…"hostname":null…}` and a `pairing_url` on `http://<private IP>:3773`, and the phase 5 lines hold `The Box has no public hostname: the Launch Project has no Project Domain.` A Box with a hostname whose router does not answer gets the same private links and the line `The Box has the hostname …, but its router does not answer` |
-| **27b** deploy claims the domain | `sc-adm kitchen deploy … --launch-domain kb-$RUN.$ZONE` as a logged-in member | exits 0, `Changed:` names `project domain kb-$RUN.$ZONE`, and the output ends with the line `Box hostnames: https://<box>.kb-$RUN.$ZONE, …`. `sc ls -l` at the tenant shows the Launch Project with that domain. The same deploy again prints `Nothing changed.` before that line. Without `sc login` the deploy with `--launch-domain` exits non-zero naming `sc login` and creates nothing |
+| **27a** no Project Domain | Phase 19 on a Kitchen deployed without `--launch-domain`, Launch Project without a domain | The launch is not refused. With kitchen-mock the job ends `done`, `page $K/jobs/<id>` has `"links":{…"hostname":null…}` and a `pairing_url` on `http://<private IP>:3773`, and the phase 5 lines hold `The Box has no public hostname: the Launch Project has no Project Domain.` A Box with a hostname whose default port is not 3773 (created before the Kitchen passed `--port 3773`) gets the same private links and the line `The Box has the hostname …, but it was created before T3's port was its default port` |
+| **27b** deploy claims the domain | `sc-adm kitchen deploy … --launch-domain kb-$RUN.$ZONE` as a logged-in member | exits 0, `Changed:` names `project domain kb-$RUN.$ZONE` and `project routing sidecar`, stderr holds `routing <launch project> through the tenant sidecar (ADR-0037)`, and the output ends with the line `Box hostnames: https://<box>.kb-$RUN.$ZONE for T3 and https://<port>-<box>.kb-$RUN.$ZONE for a port the Box opens, served by the tenant sidecar`. `sc ls -l` at the tenant shows the Launch Project with that domain. The same deploy again prints `Nothing changed.` before that line. Without `sc login` the deploy with `--launch-domain` exits non-zero naming `sc login` and creates nothing |
 | **27c** the Box's name | launch issue 7 (Phase 19), then the script | `sc ls --json $P/e2e-kitchen-kitchen-7` has `publicHostnames` holding `e2e-kitchen-kitchen-7.kb-$RUN.$ZONE` |
-| **27d** DNS | the script | the name resolves at a public resolver to the Box's `privateIP` |
-| **27e** certificate | the script | the Box's Caddy serves a staging certificate with `DNS:*.kb-$RUN.$ZONE` for the name |
-| **27f** T3 | the script, `KITCHEN_E2E_T3=1`; then the runner reads the job page | The script: `https://<box>.kb-$RUN.$ZONE/` answers `200` from T3. The runner, not the script: the launcher's `page $K/jobs/<id>` has `links.pairing_url` starting `https://<box>.kb-$RUN.$ZONE/pair#` and `links.hostname` the name, and phase 4 holds `Router: T3 at the Box's HTTPS names` |
-| **27g** a port | the script, `KITCHEN_E2E_T3=1` | after `sc hostname add $P:<box> '*.<box>.kb-$RUN.$ZONE'` and its certificate is `installed`, `https://8766.<box>.kb-$RUN.$ZONE/` answers `200` from a server on the Box's port 8766, and `https://22.<box>.kb-$RUN.$ZONE/` answers `404` from the router. The script removes the name again |
+| **27d** DNS | the script | `sc project routing <launch project> --json` reads `sidecar` or `sidecar-only`, and the name resolves at a public resolver to the tenant sidecar's bridge address, not to the Box's `privateIP` |
+| **27e** certificate | the script | the tenant sidecar serves a staging certificate with `DNS:*.kb-$RUN.$ZONE` for the name |
+| **27f** T3 | the script, `KITCHEN_E2E_T3=1`; then the runner reads the job page | The script: `https://<box>.kb-$RUN.$ZONE/` answers `200` from T3. The runner, not the script: the launcher's `page $K/jobs/<id>` has `links.pairing_url` starting `https://<box>.kb-$RUN.$ZONE/pair#` and `links.hostname` the name, and phase 5 holds `The Box's T3 is at https://<box>.kb-$RUN.$ZONE, and a port it opens at https://<port>-<box>.kb-$RUN.$ZONE` |
+| **27g** a port | the script, `KITCHEN_E2E_T3=1` | the script starts a server on the Box bound to `127.0.0.1:8766`, the loopback address the forwarder proxies to (ADR-0037). `https://8766-<box>.kb-$RUN.$ZONE/`, a port in the range the Box opened, answers `200` from it, and `https://9766-<box>.kb-$RUN.$ZONE/`, a port the Box did not open, does not answer `200`. The script stops the server again |
 
 ## Phase 28 — Kitchen: `sc connect <target>` from a terminal (#268) ✅ runner PASS 2026-12-05 on `6f72170`, 28g and 28l in part; ⚠️ not run on an install
 
@@ -4818,7 +5036,7 @@ Continues Phases 20 to 30 on the same Kitchen. **PASS:** every row.
 | **32c** a scheduled Cleanup run learns a closed issue | on a Kitchen with its own GitHub App installed on `$ORG` (Phase 30) and Cleanup in `act` with `--cleanup-every-hours 0.01`: stop a clean Box as in 26e, close its issue on the mock GitHub, and wait for a run with `"by":null`. With `--cleanup-closed-days` over, that run has `"what":"delete started"` for `$B` with a `why` naming the closed issue. On a Kitchen without an App the same scheduled run leaves the Box (Cleanup's 26e) |
 | **32d** a GitHub that fails hides other people's rows | against the mock GitHub, signed in as `bob`, with a Box of `alice` in a repository `bob` reads: make the mock answer `502` for `/repos/…`. `page $K/boxes?view=others` and `page $K/jobs` are `200`, hold no row of `alice`, and have `"github_error":"GitHub did not answer, so what other people launched in some repositories is not shown."`. `page $K/boxes` still lists `bob`'s own Boxes with `"github_error":null` |
 | **32e** my Boxes need no GitHub token | with simulated GitHub, launch a Box (the launch takes the token out of the session), then `page $K/boxes` is `200` with the Box and is no redirect. `page $K/boxes?view=deleted` is `200` while every archive is the person's own |
-| **32f** a later pairing link is on the Box's hostname | on a Box whose hostname answers (Phase 27), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`. With `systemctl --user stop kitchen-router` on the Box the next link is `http://<private IP>:3773/pair#token=…` |
+| **32f** a later pairing link is on the Box's hostname | on a Box whose hostname answers (Phase 27), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`. The hostname is used because the Box's default port is T3's 3773 (`sc ls --json` lists `defaultPort` `3773`). On a Box whose default port is another, as on a Box created before the Kitchen passed `--port` (or after `incus config set <box> user.sandcastle.v2.default-port 3000` as admin), the next link is `http://<private IP>:3773/pair#token=…` |
 | **32g** Cleanup's delete keeps a Box it cannot read | stop a clean Box as in Phase 26 and let its wait pass. Before the run that deletes it, make its T3 port answer something that is not T3 at boot (`sc connect -q $P/$B -- 'systemctl --user disable --now t3 2>/dev/null; printf "[Unit]\n[Service]\nExecStart=python3 -m http.server 3773\n[Install]\nWantedBy=default.target\n" > ~/.config/systemd/user/not-t3.service; systemctl --user enable not-t3'`, then `sc stop`). The run has `"what":"delete started"`; the delete job ends `failed` with `The Box's activity could not be read, so Cleanup did not delete it`, its log has `its activity could not be read:`, `sc ls` shows `$B` `stopped`, and no archive was made |
 
 ## Phase 33 — Kitchen: `sc` commands for the web pages (#302) ⚠️ not run on the runner; ⚠️ gutemine by hand, in part (2026-12-06, 2026-12-07); the rest needs a person

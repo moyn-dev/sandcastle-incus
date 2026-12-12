@@ -54,6 +54,9 @@ type CreateMachineV2Request struct {
 	// empty set stamps nothing. The legacy single-name key is not written.
 	PublicHostnames []string
 	ProjectDomain   string
+	// DefaultPort is stamped as meta.KeyV2DefaultPort in the create call; 0
+	// stamps nothing, which reads as sidecarroute.DefaultPort.
+	DefaultPort int
 	// ConfirmCreate, when set, is consulted by EnsureMachineV2 just before it
 	// brings a MISSING machine into existence — the one branch of an ensure
 	// that provisions rather than reuses. Returning an error aborts without
@@ -144,6 +147,8 @@ type CreateMachineV2Result struct {
 	// the single-name JSON field.
 	PublicHostname  string   `json:"publicHostname,omitempty"`
 	PublicHostnames []string `json:"publicHostnames,omitempty"`
+	// DefaultPort is the stamped default port, 0 when none was set.
+	DefaultPort int `json:"defaultPort,omitempty"`
 	// ScratchVolume and ScratchSize name the machine's scratch volume at
 	// /scratch; both are empty for a --no-scratch machine.
 	ScratchVolume string `json:"scratchVolume,omitempty"`
@@ -162,6 +167,18 @@ func v2InstanceConfigWithPublicHostnames(config api.ConfigMap, publicHostnames [
 	}
 	if value := meta.FormatPublicHostnames(publicHostnames); value != "" {
 		config[meta.KeyV2PublicHostnames] = value
+	}
+	return config
+}
+
+// v2InstanceConfigWithDefaultPort adds the KeyV2DefaultPort stamp; port 0
+// adds nothing.
+func v2InstanceConfigWithDefaultPort(config api.ConfigMap, port int) api.ConfigMap {
+	if config == nil {
+		config = api.ConfigMap{}
+	}
+	if port != 0 {
+		config[meta.KeyV2DefaultPort] = strconv.Itoa(port)
 	}
 	return config
 }
@@ -204,6 +221,7 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 		DevImage:        request.DevImage && !request.Bare,
 		PublicHostname:  firstPublicHostname(publicHostnames),
 		PublicHostnames: publicHostnames,
+		DefaultPort:     request.DefaultPort,
 	}
 	// A bare machine has no login user to report — and the profile read that
 	// would find one is spent on its cloud-init override instead.
@@ -228,6 +246,7 @@ func (c TenantCreator) CreateMachineV2(ctx context.Context, request CreateMachin
 	// The public-name set rides the create call itself (ADR-0028): the
 	// instance records its names from its first second.
 	instanceConfig = v2InstanceConfigWithPublicHostnames(instanceConfig, result.PublicHostnames)
+	instanceConfig = v2InstanceConfigWithDefaultPort(instanceConfig, request.DefaultPort)
 	// Freeze which release's profile document this machine boots with, and
 	// which CLI created it. cloud-init runs once, so a later rerender of the
 	// profile does not change the machine; the frozen stamp is what `sc ls`

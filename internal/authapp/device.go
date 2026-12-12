@@ -515,6 +515,11 @@ func (h handler) provisionPersonalTenant(ctx context.Context, login DeviceLogin,
 		login.Message = message
 		return login, err
 	}
+	if result.Tenant != "" && result.CurrentProject != "" {
+		if _, found, err := GetProjectDomainClaim(ctx, h.db, result.Tenant, result.CurrentProject); err == nil && !found {
+			h.claimDefaultProjectDomain(ctx, result.Tenant, result.CurrentProject, user.UserKey)
+		}
+	}
 	// A user who is allowlisted is not suspended, whichever way they got back
 	// on the list. An approved login outlives an allowlist removal, so the
 	// row is read: a removed user must not end their own suspension.
@@ -666,7 +671,7 @@ func (h handler) debugDeviceApprove(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) requireAllowlistedSession(r *http.Request) (User, error) {
-	cookie, err := r.Cookie(h.sessionCookie)
+	cookie, err := h.readCookie(r, sessionCookie)
 	if err != nil {
 		return User{}, fmt.Errorf("web session is required")
 	}

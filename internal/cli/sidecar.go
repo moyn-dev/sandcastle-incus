@@ -3,15 +3,19 @@ package cli
 import (
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/certs"
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 	"github.com/moyn-dev/sandcastle-incus/internal/tlssign"
 	"github.com/moyn-dev/sandcastle-incus/internal/update"
 )
@@ -24,6 +28,7 @@ func newSidecarCommand() *cobra.Command {
 		Short: "Commands that run on a tenant sidecar",
 	}
 	cmd.AddCommand(newSidecarTLSSignCommand())
+	cmd.AddCommand(newSidecarRouteCommand())
 	return cmd
 }
 
@@ -73,6 +78,43 @@ func newSidecarTLSSignCommand() *cobra.Command {
 	cmd.Flags().StringVar(&caKeyPath, "ca-key", "/etc/sandcastle/ca/ca.key", "tenant CA private key PEM path")
 	cmd.Flags().StringVar(&suffix, "suffix", "", "tenant DNS suffix; leaf names outside it are refused")
 	cmd.Flags().StringVar(&listen, "listen", "", "listen address (e.g. 10.124.0.3:9443)")
+	return cmd
+}
+
+// newSidecarRouteCommand runs the tenant's HTTPS proxy (ADR-0037): it ends
+// TLS on the sidecar's bridge address and sends each request to the forwarder
+// of the Machine the Route Table names.
+func newSidecarRouteCommand() *cobra.Command {
+	cfg := sidecarroute.ProxyConfig{}
+	cmd := &cobra.Command{
+		Use:   "route",
+		Short: "Serve the tenant's HTTPS proxy (runs on the sidecar)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(cfg.Listen) == "" {
+				return fmt.Errorf("--listen is required")
+			}
+			if cfg.ForwarderPort < 1 || cfg.ForwarderPort > 65535 {
+				return fmt.Errorf("--forwarder-port %d is not a port", cfg.ForwarderPort)
+			}
+			logger := log.New(cmd.ErrOrStderr(), "", 0)
+			cfg.Logf = logger.Printf
+			proxy, err := sidecarroute.Listen(cfg)
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			logger.Printf("sidecar route listening on %s (table %s, certificates %s)", proxy.Addr(), cfg.TablePath, cfg.CertDir)
+			return proxy.Serve(ctx)
+		},
+	}
+	cmd.Flags().StringVar(&cfg.Listen, "listen", "", "TLS listen address (e.g. 10.124.0.3:443)")
+	cmd.Flags().StringVar(&cfg.HTTPListen, "http-listen", "", "plain-HTTP listen address that redirects to HTTPS (e.g. 10.124.0.3:80); empty for none")
+	cmd.Flags().StringVar(&cfg.TablePath, "table", sidecarroute.TablePath, "Route Table path")
+	cmd.Flags().StringVar(&cfg.CertDir, "certs", sidecarroute.CertDir, "certificate directory: one subdirectory per certificate with cert.pem and key.pem")
+	cmd.Flags().StringVar(&cfg.ServedVersionPath, "served-version", sidecarroute.ServedVersionPath, "file that records the served Route Table version")
+	cmd.Flags().IntVar(&cfg.ForwarderPort, "forwarder-port", sidecarroute.ForwarderPort, "the forwarder's port on every Machine")
 	return cmd
 }
 

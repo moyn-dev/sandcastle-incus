@@ -57,6 +57,7 @@ func newAdminInstallCommand(config commandConfig) *cobra.Command {
 		routeDNSCloudflareAPIToken                                             string
 		routeDNSCloudflareWildcards                                            []string
 		oidcLogin                                                              oidcLoginFlags
+		defaultProjectDomains                                                  bool
 	)
 	command := &cobra.Command{
 		Use:   "install",
@@ -224,6 +225,7 @@ func newAdminInstallCommand(config commandConfig) *cobra.Command {
 				RouteDNSProvider:           routeDNSProvider,
 				RouteDNSWildcards:          routeDNSCloudflareWildcards,
 				RouteDNSCloudflareAPIToken: routeDNSCloudflareAPIToken,
+				DefaultProjectDomains:      defaultProjectDomains,
 			}); err != nil {
 				return fmt.Errorf("auth-app deploy: %w", err)
 			}
@@ -324,6 +326,7 @@ func newAdminInstallCommand(config commandConfig) *cobra.Command {
 	command.Flags().StringVar(&ingressMode, "ingress", "none", "public ingress for the Auth Hostname: none (BYO edge), acme (host :80/:443 + Let's Encrypt), or cloudflare (outbound tunnel, no inbound ports)")
 	command.Flags().StringVar(&acmeEmail, "acme-email", "", "Let's Encrypt contact email (acme or route ingress; also the ACME account contact for Machine Certificates)")
 	command.Flags().StringVar(&acmeDirectory, "acme-directory", "", "ACME directory URL for Machine Certificates (Public DNS Zones); default Let's Encrypt production, "+authapp.LetsEncryptStagingDirectory+" for staging")
+	command.Flags().BoolVar(&defaultProjectDomains, "default-project-domains", false, defaultProjectDomainsUsage)
 	command.Flags().StringVar(&routeIngress, "route-ingress", "", "public ingress for `sc route`: acme (host :80/:443 + Let's Encrypt) or acme-proxied (same, but an upstream SNI proxy owns the host ports and forwards to the appliance), independent of --ingress so routes can run beside a cloudflare login host; empty disables")
 	command.Flags().StringVar(&routeBaseDomain, "route-base-domain", "", "domain published routes live under (<label>.<tenant>.<base>); defaults to the Auth Hostname")
 	command.Flags().StringVar(&routeCNAMETarget, "route-cname-target", "", "public front door a tenant CNAMEs a custom route hostname onto (e.g. the SNI proxy's hostname); reported by `sc route`. Defaults to the Auth Hostname only when it is itself ACME-served here")

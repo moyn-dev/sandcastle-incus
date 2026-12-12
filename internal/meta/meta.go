@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 )
 
 const (
@@ -77,6 +79,12 @@ const (
 	// user, no SSH key, no sshd. `sc connect` reads it to pick an Incus exec
 	// session over SSH, which on such a machine could only ever time out.
 	KeyV2Bare = Prefix + "v2.bare"
+	// KeyV2DefaultPort is an INSTANCE's default port (ADR-0037): where the
+	// tenant sidecar routes the Machine's derived name, and every explicit
+	// name claimed without a port, once its Project uses sidecar routing.
+	// `sc create --port N` stamps it. Absent means sidecarroute.DefaultPort.
+	// Machine routing (the Machine's own Caddy) still proxies to 3000.
+	KeyV2DefaultPort = Prefix + "v2.default-port"
 	// KeyScratch marks a custom volume as a Machine's scratch volume
 	// (/tmp, /var/tmp, the XDG cache): disposable data. Snapshot and backup
 	// tooling outside this repo (the host snapshot script, backupd) skips
@@ -300,6 +308,9 @@ type Machine struct {
 	// sshd, no shared storage. It changes how the machine is reached, so a
 	// listing says so rather than leaving `sc connect` to time out.
 	Bare bool `json:"bare,omitempty"`
+	// DefaultPort is the stamped KeyV2DefaultPort, 0 when the machine has
+	// none; EffectiveDefaultPort applies the default.
+	DefaultPort int `json:"defaultPort,omitempty"`
 	// Machine Public Hostnames (ADR-0028). PublicHostnames is the machine's
 	// full set of public names from KeyV2PublicHostnames (sorted; falling back
 	// to the legacy single KeyV2PublicHostname during the transition), empty
@@ -323,6 +334,25 @@ type Machine struct {
 	MachineTunnelHostnames        []string          `json:"machineTunnelHostnames,omitempty"`
 	MachineTunnelPendingHostnames []string          `json:"machineTunnelPendingHostnames,omitempty"`
 	TailnetPublications           []string          `json:"tailnetPublications,omitempty"`
+}
+
+// EffectiveDefaultPort is where sidecar routing sends the machine's derived
+// name: its stamped default port, else sidecarroute.DefaultPort.
+func (m Machine) EffectiveDefaultPort() int {
+	if m.DefaultPort != 0 {
+		return m.DefaultPort
+	}
+	return sidecarroute.DefaultPort
+}
+
+// DefaultPortFromConfig reads KeyV2DefaultPort off an instance's config: the
+// port, or 0 when the key is absent or not a port number.
+func DefaultPortFromConfig(config map[string]string) int {
+	port, err := strconv.Atoi(strings.TrimSpace(config[KeyV2DefaultPort]))
+	if err != nil || port < 1 || port > 65535 {
+		return 0
+	}
+	return port
 }
 
 // PublicNames returns the machine's public-name set, tolerating a payload
@@ -420,6 +450,7 @@ func FormatPublicHostnames(names []string) string {
 func DecodeMachine(config map[string]string, machine Machine) Machine {
 	machine.RenderedVersion = strings.TrimSpace(config[KeyV2RenderedVersion])
 	machine.CreatedVersion = strings.TrimSpace(config[KeyV2CreatedVersion])
+	machine.DefaultPort = DefaultPortFromConfig(config)
 	machine.PublicHostnames = PublicHostnamesFromConfig(config)
 	machine.PublicHostname = ""
 	machine.MachineTunnelHostnames = MachineTunnelHostnamesFromConfig(config)

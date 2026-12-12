@@ -42,6 +42,10 @@ type MachineHostnameRequest struct {
 	// instance exists: the reservation and the certificate row are recorded,
 	// but the instance key is not written — the create call stamps it.
 	BeforeCreate bool `json:"beforeCreate,omitempty"`
+	// Port is the name's port under sidecar routing (ADR-0037). Absent keeps
+	// a held name's port (a new name gets the default); 0 resets it to the
+	// Machine's default port.
+	Port *int `json:"port,omitempty"`
 }
 
 // MachineHostnameView is one public name of a machine.
@@ -52,6 +56,9 @@ type MachineHostnameView struct {
 	Derived   bool   `json:"derived,omitempty"`
 	Zone      string `json:"zone,omitempty"`
 	CreatedAt string `json:"createdAt,omitempty"`
+	// Port is the name's port under sidecar routing; 0 means the Machine's
+	// default port, as for every derived name.
+	Port int `json:"port,omitempty"`
 }
 
 // MachineHostnamesResult is the body of every hostnames endpoint success.
@@ -70,10 +77,23 @@ type MachineHostnamesResult struct {
 	Released string `json:"released,omitempty"`
 	// AlreadyHeld marks the same-machine identical re-claim no-op.
 	AlreadyHeld bool `json:"alreadyHeld,omitempty"`
+	// PortChanged marks a re-claim that changed the name's port.
+	PortChanged bool `json:"portChanged,omitempty"`
 	DryRun      bool `json:"dryRun,omitempty"`
 	// Certificate is the Machine Certificate state recorded by a POST
 	// (pending, or issued when a retained certificate is reused).
 	Certificate *MachineCertificateView `json:"certificate,omitempty"`
+}
+
+// HostnamePort is the port of the explicit name the call acted on; 0 is the
+// Machine's default port.
+func (r MachineHostnamesResult) HostnamePort() int {
+	for _, h := range r.Hostnames {
+		if h.Hostname == r.Hostname && !h.Derived {
+			return h.Port
+		}
+	}
+	return 0
 }
 
 // Names lists the result's hostnames as plain strings.
@@ -170,7 +190,7 @@ func (h handler) machineHostnamesView(ctx context.Context, tenantName, project, 
 		return nil, err
 	}
 	for _, row := range held {
-		views = append(views, MachineHostnameView{Hostname: row.Hostname, Zone: row.Zone, CreatedAt: row.CreatedAt})
+		views = append(views, MachineHostnameView{Hostname: row.Hostname, Zone: row.Zone, CreatedAt: row.CreatedAt, Port: row.Port})
 	}
 	sortMachineHostnameViews(views)
 	return views, nil
@@ -232,6 +252,7 @@ func (h handler) machineHostnameAdd(w http.ResponseWriter, r *http.Request, user
 		RouteBaseDomain: h.routeBase(),
 		AdminView:       user.SandcastleAdmin,
 		DryRun:          request.DryRun,
+		Port:            request.Port,
 	})
 	result := MachineHostnamesResult{Tenant: tenantName, Project: project, Machine: machine, DryRun: request.DryRun}
 	alreadyHeld := false
@@ -242,6 +263,7 @@ func (h handler) machineHostnameAdd(w http.ResponseWriter, r *http.Request, user
 			return
 		}
 		alreadyHeld = true
+		result.PortChanged = already.PortChanged
 	}
 	result.Hostname, result.Zone, result.AlreadyHeld = row.Hostname, row.Zone, alreadyHeld
 	covered, err := projectCertificateCovers(r.Context(), h.db, tenantName, project, row.Hostname)
@@ -262,8 +284,14 @@ func (h handler) machineHostnameAdd(w http.ResponseWriter, r *http.Request, user
 			return
 		}
 		if !alreadyHeld {
-			result.Hostnames = append(result.Hostnames, MachineHostnameView{Hostname: row.Hostname, Zone: row.Zone})
+			result.Hostnames = append(result.Hostnames, MachineHostnameView{Hostname: row.Hostname, Zone: row.Zone, Port: row.Port})
 			sortMachineHostnameViews(result.Hostnames)
+		}
+		// The dry run rolled back a port change; show the port it would set.
+		for i := range result.Hostnames {
+			if result.Hostnames[i].Hostname == row.Hostname && !result.Hostnames[i].Derived {
+				result.Hostnames[i].Port = row.Port
+			}
 		}
 		writeJSON(w, http.StatusOK, result)
 		return

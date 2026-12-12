@@ -10,8 +10,8 @@ use crate::models::{BoxRecord, User};
 pub const T3_PORT: u16 = 3773;
 
 /// The Box's own HTTPS hostname: its derived Machine Public Hostname `<box>.<Project Domain>`,
-/// which it has when the Launch Project has a Project Domain. A wildcard name is for the Box's
-/// ports, not for T3.
+/// which it has when the Launch Project has a Project Domain. The tenant sidecar sends it to the
+/// Box's default port, T3's, and `<port>-<box>.<Project Domain>` to a port the Box opened.
 pub fn public_hostname(machine: &Machine) -> Option<&str> {
     machine.public_hostnames.iter().map(String::as_str).find(|hostname| {
         hostname
@@ -20,14 +20,16 @@ pub fn public_hostname(machine: &Machine) -> Option<&str> {
     })
 }
 
-/// The line `box.sh` prints when its router answers (`images/box/README.md`, "The Box's HTTPS
-/// names"). Without it nothing serves the Box's hostname.
-pub const ROUTER_READY: &str = "Router: T3 at the Box's HTTPS names";
+/// The Box's own HTTPS hostname when it leads to T3: the Box's default port is T3's. A Box created
+/// before the Kitchen passed `--port` has a hostname that leads elsewhere.
+pub fn t3_hostname(machine: &Machine) -> Option<&str> {
+    public_hostname(machine).filter(|_| machine.default_port == Some(T3_PORT))
+}
 
-/// Where a browser reaches a Box's T3: its HTTPS hostname when the Box's router answers, else its
-/// private address. Either way the browser must be on the tenant's network.
-pub fn t3_origin(machine: &Machine, router_ready: bool) -> Option<String> {
-    match public_hostname(machine).filter(|_| router_ready) {
+/// Where a browser reaches a Box's T3: [`t3_hostname`], else its private address. Either way the
+/// browser must be on the tenant's network.
+pub fn t3_origin(machine: &Machine) -> Option<String> {
+    match t3_hostname(machine) {
         Some(hostname) => Some(format!("https://{hostname}")),
         None => machine.private_ip.as_ref().map(|ip| format!("http://{ip}:{T3_PORT}")),
     }

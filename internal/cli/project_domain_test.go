@@ -391,6 +391,7 @@ func TestFormatProjectDomainResult(t *testing.T) {
 		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", Zone: "hase.de", DryRun: true}, "[dry-run] would have: claimed project domain baum.hase.de (zone hase.de) for project zp — one project certificate for baum.hase.de, *.baum.hase.de"},
 		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", AlreadyClaimed: true}, `project domain "baum.hase.de" already claimed by this project`},
 		{"unset-domain", authapp.ProjectDomainResult{Project: "zp", Released: "baum.hase.de"}, "released project domain baum.hase.de from project zp — drop project certificate"},
+		{"unset-domain", authapp.ProjectDomainResult{Project: "zp", Released: "baum.hase.de", Domain: "zp.acme.sc.hase.de", Default: true}, "released project domain baum.hase.de from project zp — drop project certificate; back to the default project domain zp.acme.sc.hase.de"},
 		{"delete", authapp.ProjectDomainResult{Project: "zp"}, "deleted project zp"},
 		{"delete", authapp.ProjectDomainResult{Project: "zp", Released: "baum.hase.de", DryRun: true}, "[dry-run] would have: deleted project zp and released project domain baum.hase.de"},
 	}
@@ -398,5 +399,134 @@ func TestFormatProjectDomainResult(t *testing.T) {
 		if got := formatProjectDomainResult(tc.verb, tc.result); got != tc.want {
 			t.Fatalf("%s %+v: %q, want %q", tc.verb, tc.result, got, tc.want)
 		}
+	}
+}
+
+// ── sc project routing ───────────────────────────────────────────────────────
+
+func runProjectRouting(t *testing.T, stub *stubAuthProjects, args ...string) (string, error) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "")
+	var stdout, stderr bytes.Buffer
+	command := newProjectRoutingCommand(commandConfig{
+		adminConfig:  scconfig.Admin{AuthHostname: "https://idefix.example.dev", AuthToken: "tok", Tenant: "demo", Project: "zp"},
+		authProjects: stub,
+		stdout:       &stdout,
+		stderr:       &stderr,
+	}, &rootOptions{output: outputText})
+	command.SetArgs(args)
+	err := command.Execute()
+	return stdout.String(), err
+}
+
+func TestProjectRoutingPrintsAndSets(t *testing.T) {
+	stub := &stubAuthProjects{domain: "baum.hase.de"}
+	out, err := runProjectRouting(t, stub)
+	if err != nil || strings.Join(stub.calls, ",") != "get-routing zp" || out != "project zp routing: machine (project domain baum.hase.de)\n" {
+		t.Fatalf("print current: calls=%v out=%q err=%v", stub.calls, out, err)
+	}
+
+	stub.calls = nil
+	out, err = runProjectRouting(t, stub, "sidecar")
+	if err != nil || strings.Join(stub.calls, ",") != "set-routing zp sidecar" || out != "project zp routing changed from machine to sidecar\n" {
+		t.Fatalf("mode on the current project: calls=%v out=%q err=%v", stub.calls, out, err)
+	}
+
+	stub.calls = nil
+	out, err = runProjectRouting(t, stub, "web", "Sidecar-Only")
+	if err != nil || strings.Join(stub.calls, ",") != "set-routing web sidecar-only" || !strings.Contains(out, "from sidecar to sidecar-only") {
+		t.Fatalf("project and mode: calls=%v out=%q err=%v", stub.calls, out, err)
+	}
+
+	stub.calls = nil
+	out, err = runProjectRouting(t, stub, "web", "sidecar-only")
+	if err != nil || out != "project web already routes sidecar-only\n" {
+		t.Fatalf("unchanged: out=%q err=%v", out, err)
+	}
+
+	stub.calls = nil
+	if _, err := runProjectRouting(t, stub, "web"); err != nil || strings.Join(stub.calls, ",") != "get-routing web" {
+		t.Fatalf("a project name reads that project: calls=%v err=%v", stub.calls, err)
+	}
+
+	stub.calls = nil
+	if _, err := runProjectRouting(t, stub, "web", "caddy"); err == nil || len(stub.calls) != 0 {
+		t.Fatalf("unknown mode: calls=%v err=%v", stub.calls, err)
+	}
+}
+
+// The status lists every name that has not returned to its Machine, with
+// where its record is and why.
+func TestProjectRoutingPrintsHeldNames(t *testing.T) {
+	stub := &stubAuthProjects{domain: "baum.hase.de", held: []authapp.ProjectRoutingHold{
+		{Name: "old.baum.hase.de", Machine: "old", Place: authapp.RoutingHoldAtSidecar, Reason: authapp.RoutingHoldNoMarker, Detail: "sc2-acme-zp/old has no per-name Caddy Setup Marker"},
+		{Name: "new.baum.hase.de", Machine: "new", Place: authapp.RoutingHoldNoRecord, Reason: authapp.RoutingHoldNotInstalled, Detail: "sc2-acme-zp/new does not hold certificate baum.hase.de yet"},
+	}}
+	out, err := runProjectRouting(t, stub)
+	want := `project zp routing: machine (project domain baum.hase.de)
+2 names have not returned to their machine:
+  old.baum.hase.de: the record stays at the sidecar: sc2-acme-zp/old has no per-name Caddy Setup Marker
+  new.baum.hase.de: no record is written yet: sc2-acme-zp/new does not hold certificate baum.hase.de yet
+`
+	if err != nil || out != want {
+		t.Fatalf("status with held names: err %v\n%s\nwant\n%s", err, out, want)
+	}
+}
+
+// Under sidecar routing the held names are the ones still waiting for their
+// Machine's forwarder, so the heading says where they are going.
+func TestProjectRoutingPrintsNamesHeldFromTheSidecar(t *testing.T) {
+	stub := &stubAuthProjects{domain: "baum.hase.de", routing: "sidecar", held: []authapp.ProjectRoutingHold{
+		{Name: "web.baum.hase.de", Machine: "web", Place: authapp.RoutingHoldAtMachine, Reason: authapp.RoutingHoldForwarderMissing, Detail: "sc2-acme-zp/web has no active forwarder"},
+	}}
+	out, err := runProjectRouting(t, stub)
+	if err != nil || !strings.Contains(out, "\n1 name has not moved to the sidecar:\n  web.baum.hase.de") {
+		t.Fatalf("status with a forwarder hold: err %v\n%s", err, out)
+	}
+}
+
+func TestProjectRoutingPrintsTheServerRefusalVerbatim(t *testing.T) {
+	refusal := `project "zp" has no project domain; claim one with sc project set-domain before changing its routing`
+	stub := &stubAuthProjects{fail: errors.New(refusal)}
+	if _, err := runProjectRouting(t, stub, "sidecar"); err == nil || err.Error() != refusal {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// ADR-0036: a Default Project Domain is marked "(default)" in `sc project
+// status` (text and JSON) and `sc project list -l`; an explicit one is not.
+func TestProjectStatusAndListMarkDefaultProjectDomain(t *testing.T) {
+	projects := v2TenantProjects("acme", "10.248.0.0/24", "default", "zp")
+	projects[2].Config[meta.KeyV2Domain] = "zp.acme.sc.hase.de"
+	stub := &stubAuthProjects{domain: "zp.acme.sc.hase.de", zone: "hase.de", defaultDomain: true}
+	config := commandConfig{
+		name:         "sandcastle",
+		authProjects: stub,
+		adminConfig:  scconfig.Admin{Remote: "sc-acme", StoragePool: "default", AuthHostname: "https://idefix.example.dev", AuthToken: "tok", Tenant: "acme"},
+		tenantStore:  tenant.MemoryStore{Projects: projects},
+		machineStore: fakeMachineStatusStore{},
+	}
+	stdout, err := executeForTestWithConfig(t, config, "project", "status", "zp")
+	if err != nil || !strings.Contains(stdout, "Domain: zp.acme.sc.hase.de (default)   (zone hase.de)") {
+		t.Fatalf("status: %v\n%s", err, stdout)
+	}
+	stdout, err = executeForTestWithConfig(t, config, "--output", "json", "project", "status", "zp")
+	if err != nil || !strings.Contains(stdout, `"domainDefault": true`) {
+		t.Fatalf("status json: %v\n%s", err, stdout)
+	}
+	stdout, err = executeForTestWithConfig(t, config, "project", "list", "-l")
+	if err != nil || !strings.Contains(stdout, "zp.acme.sc.hase.de (default)") {
+		t.Fatalf("list -l: %v\n%s", err, stdout)
+	}
+
+	stub.defaultDomain = false
+	stdout, err = executeForTestWithConfig(t, config, "project", "list", "-l")
+	if err != nil || !strings.Contains(stdout, "zp.acme.sc.hase.de") || strings.Contains(stdout, "(default)") {
+		t.Fatalf("explicit list -l: %v\n%s", err, stdout)
+	}
+	stdout, err = executeForTestWithConfig(t, config, "project", "status", "zp")
+	if err != nil || strings.Contains(stdout, "(default)") {
+		t.Fatalf("explicit status: %v\n%s", err, stdout)
 	}
 }

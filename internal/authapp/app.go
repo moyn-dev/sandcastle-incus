@@ -39,6 +39,8 @@ type ServeRequest struct {
 	// ACMEDirectory is the install-level ACME directory URL for Machine
 	// Certificates (ADR-0027); empty selects Let's Encrypt production.
 	ACMEDirectory string
+	// DefaultProjectDomains turns on Default Project Domains (ADR-0036).
+	DefaultProjectDomains bool
 	// OIDC login (optional): an external Identity Provider beside GitHub.
 	// BootstrapOIDCAdmins entries are "<user_key>=<email>".
 	OIDCIssuer          string
@@ -65,6 +67,8 @@ type ServePlan struct {
 	OIDCClientSecret    string      `json:"-"`
 	OIDCDisplayName     string      `json:"oidcDisplayName,omitempty"`
 	BootstrapOIDCAdmins []OIDCAdmin `json:"bootstrapOIDCAdmins,omitempty"`
+	// DefaultProjectDomains turns on Default Project Domains (ADR-0036).
+	DefaultProjectDomains bool `json:"defaultProjectDomains,omitempty"`
 }
 
 type Runner interface {
@@ -284,22 +288,23 @@ func PlanServe(request ServeRequest) (ServePlan, error) {
 		}
 	}
 	return ServePlan{
-		OIDCIssuer:          oidcIssuer,
-		OIDCClientID:        oidcClientID,
-		OIDCClientSecret:    strings.TrimSpace(request.OIDCClientSecret),
-		OIDCDisplayName:     strings.TrimSpace(request.OIDCDisplayName),
-		BootstrapOIDCAdmins: oidcAdmins,
-		ACMEDirectory:       acmeDirectory,
-		Address:             address,
-		DatabasePath:        databasePath,
-		AuthHostname:        authHostname,
-		GitHubClientID:      strings.TrimSpace(request.GitHubClientID),
-		GitHubClientSecret:  strings.TrimSpace(request.GitHubClientSecret),
-		BootstrapAdminUsers: NormalizeGitHubUsernames(request.BootstrapAdminUsers),
-		DebugDeviceUser:     NormalizeGitHubUsername(request.DebugDeviceUser),
-		SimulateGitHubToken: strings.TrimSpace(request.SimulateGitHubToken),
-		DefaultUnixUser:     defaultUnixUser,
-		TailscaleAuthKey:    strings.TrimSpace(request.TailscaleAuthKey),
+		OIDCIssuer:            oidcIssuer,
+		OIDCClientID:          oidcClientID,
+		OIDCClientSecret:      strings.TrimSpace(request.OIDCClientSecret),
+		OIDCDisplayName:       strings.TrimSpace(request.OIDCDisplayName),
+		BootstrapOIDCAdmins:   oidcAdmins,
+		ACMEDirectory:         acmeDirectory,
+		Address:               address,
+		DatabasePath:          databasePath,
+		AuthHostname:          authHostname,
+		GitHubClientID:        strings.TrimSpace(request.GitHubClientID),
+		GitHubClientSecret:    strings.TrimSpace(request.GitHubClientSecret),
+		BootstrapAdminUsers:   NormalizeGitHubUsernames(request.BootstrapAdminUsers),
+		DebugDeviceUser:       NormalizeGitHubUsername(request.DebugDeviceUser),
+		SimulateGitHubToken:   strings.TrimSpace(request.SimulateGitHubToken),
+		DefaultUnixUser:       defaultUnixUser,
+		TailscaleAuthKey:      strings.TrimSpace(request.TailscaleAuthKey),
+		DefaultProjectDomains: request.DefaultProjectDomains,
 	}, nil
 }
 
@@ -375,6 +380,10 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			logger.Message(ctx, level, "auth-app "+format, args...)
 		})
 	}
+	var routingCheck func(ctx context.Context, tenant, project string, routing ProjectRouting) error
+	if r.ZoneMachines != nil {
+		routingCheck = projectRoutingCheck(r.ZoneMachines)
+	}
 	server := &http.Server{
 		Addr: plan.Address,
 		Handler: logger.HTTP(NewHandler(db, HandlerOptions{
@@ -396,6 +405,7 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			SidecarAddresses:             r.SidecarAddresses,
 			Projects:                     r.Projects,
 			ProjectDomains:               r.ProjectDomains,
+			DefaultProjectDomains:        plan.DefaultProjectDomains,
 			DebugDeviceUser:              plan.DebugDeviceUser,
 			SimulateGitHubToken:          plan.SimulateGitHubToken,
 			TailscaleAuthKey:             plan.TailscaleAuthKey,
@@ -417,6 +427,9 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			ResourceCacheMachineRenderer: r.ResourceCacheMachineRenderer,
 			PayloadVersions:              r.PayloadVersions,
 			ZoneReconcileKick:            zones.RequestPass,
+			ProjectRoutingChanged:        func(_ context.Context, tenantName, project string) { zones.projectRoutingChanged(tenantName, project) },
+			ProjectRoutingCheck:          routingCheck,
+			ProjectRoutingHolds:          zones.RoutingHolds,
 			TailnetPublisher:             r.TailnetPublisher,
 			TailnetIssuer:                issuer,
 		})),
@@ -439,7 +452,11 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 		// auth database, so a periodic reconcile is the cleanup path. The same
 		// loop prunes Project Domain claims of projects deleted out-of-band
 		// (ADR-0027 §4.6).
-		go r.runSuffixClaimReconcileLoop(ctx, db, logger)
+		var defaults *defaultDomainClaimer
+		if plan.DefaultProjectDomains && r.ProjectDomains != nil {
+			defaults = &defaultDomainClaimer{db: db, projects: r.ProjectDomains, authHostname: plan.AuthHostname, routeBaseDomain: routeBaseOrAuthHostname(r.RouteBaseDomain, plan.AuthHostname)}
+		}
+		go r.runSuffixClaimReconcileLoop(ctx, db, logger, defaults, zones.RequestPass)
 	}
 	if r.Routes != nil && r.RouteCaddy != nil {
 		// Reconcile Public Routes against live Machine state: prune routes whose
@@ -849,6 +866,12 @@ CREATE TABLE IF NOT EXISTS project_domain_claims (
     UNIQUE (tenant, project)                      -- one domain per project
 );
 -- ── end Public DNS Zones slice 3 ───────────────────────────────────────────
+-- Tenants whose sidecar was handed a Route Table (ADR-0037). A row outlives
+-- the tenant's last sidecar-routed Project until its proxy is cleared.
+CREATE TABLE IF NOT EXISTS sidecar_route_pushes (
+    tenant     TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS logs_user_ts ON logs(user_key, ts);
 CREATE INDEX IF NOT EXISTS logs_ts ON logs(ts);
 INSERT INTO auth_app_meta (key, value, updated_at)
@@ -903,6 +926,11 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 	if err := ensureColumn(ctx, db, "public_dns_zones", "cloudflare_zone", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	// Default Project Domains (ADR-0036): a claim the Auth App derived, not
+	// one the tenant chose; unset-domain refuses it and set-domain replaces it.
+	if err := ensureColumn(ctx, db, "project_domain_claims", "is_default", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	// Public DNS Zones slice 5 (ADR-0027): acme_storage + machine_certificates.
 	if err := migrateACME(ctx, db); err != nil {
 		return err
@@ -911,7 +939,19 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 	if err := migrateMachineHostnames(ctx, db); err != nil {
 		return err
 	}
-	return nil
+	// Project routing (ADR-0037): existing claims keep today's machine routing.
+	if err := ensureColumn(ctx, db, "project_domain_claims", "routing", "TEXT NOT NULL DEFAULT 'machine'"); err != nil {
+		return err
+	}
+	// The certificate names of the last table handed to a sidecar, one per
+	// line.
+	if err := ensureColumn(ctx, db, "sidecar_route_pushes", "names", "TEXT NOT NULL DEFAULT '"+sidecarRoutePushLegacyNames+"'"); err != nil {
+		return err
+	}
+	if err := migrateSidecarRoutePushNames(ctx, db); err != nil {
+		return err
+	}
+	return migrateDefaultDomainClaimLog(ctx, db)
 }
 
 func migrateCloudIdentityConfigsTenantScope(ctx context.Context, db *sql.DB) error {
@@ -1049,13 +1089,15 @@ type HandlerOptions struct {
 	SidecarAddresses   SidecarAddressReader
 	// Projects performs the privileged project scaffolding for the token-gated
 	// POST /api/projects — the tunnel-friendly tenant plane (no broker port).
-	Projects            TenantProjectCreator
-	DebugDeviceUser     string
-	SimulateGitHubToken string
-	TailscaleAuthKey    string
-	Routes              RouteBackend
-	RouteCaddy          CaddyController
-	ACMEEmail           string
+	Projects TenantProjectCreator
+	// DefaultProjectDomains turns on Default Project Domains (ADR-0036).
+	DefaultProjectDomains bool
+	DebugDeviceUser       string
+	SimulateGitHubToken   string
+	TailscaleAuthKey      string
+	Routes                RouteBackend
+	RouteCaddy            CaddyController
+	ACMEEmail             string
 	// ACMEDirectory is the running --acme-directory (normalized); it is the
 	// directory_url stamped on machine_certificates rows.
 	ACMEDirectory         string
@@ -1106,6 +1148,17 @@ type HandlerOptions struct {
 	// the hostname and domain endpoints call it after a change so records,
 	// orders and the hostnames-file push do not wait for the 30 s ticker.
 	ZoneReconcileKick func()
+	// ProjectRoutingChanged, when set, runs after a Project's routing
+	// changes (PUT /api/projects/{name}/routing); it owns the side effects.
+	ProjectRoutingChanged func(ctx context.Context, tenant, project string)
+	// ProjectRoutingCheck, when set, runs before a Project leaves machine
+	// routing; an error refuses the change (a
+	// *LegacyTailnetPublicationError answers 409).
+	ProjectRoutingCheck func(ctx context.Context, tenant, project string, routing ProjectRouting) error
+	// ProjectRoutingHolds, when set, lists the names of a Project whose
+	// records the last reconcile pass left where they were, for GET
+	// /api/projects/{name}/routing.
+	ProjectRoutingHolds func(tenant, project string) []ProjectRoutingHold
 	// TailnetPublisher installs the opt-in per-Machine HTTPS site on the
 	// Tenant Sidecar. Its certificate issuer remains in the Auth App.
 	TailnetPublisher TailnetPublisher
@@ -1153,10 +1206,10 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		tenantMembers:         handlerOptions.TenantMembers,
 		sidecarAddresses:      handlerOptions.SidecarAddresses,
 		projects:              handlerOptions.Projects,
+		defaultProjectDomains: handlerOptions.DefaultProjectDomains,
 		debugDeviceUser:       NormalizeGitHubUsername(handlerOptions.DebugDeviceUser),
 		simulateToken:         strings.TrimSpace(handlerOptions.SimulateGitHubToken),
 		tailscaleAuthKey:      strings.TrimSpace(handlerOptions.TailscaleAuthKey),
-		sessionCookie:         "sandcastle_session",
 		routes:                handlerOptions.Routes,
 		routeCaddy:            handlerOptions.RouteCaddy,
 		acmeEmail:             strings.TrimSpace(handlerOptions.ACMEEmail),
@@ -1180,6 +1233,9 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		projectDomainClaims:   handlerOptions.ProjectDomainClaims,
 		projectDomains:        handlerOptions.ProjectDomains,
 		zoneReconcileKick:     handlerOptions.ZoneReconcileKick,
+		routingChanged:        handlerOptions.ProjectRoutingChanged,
+		routingCheck:          handlerOptions.ProjectRoutingCheck,
+		routingHolds:          handlerOptions.ProjectRoutingHolds,
 		tailnetPublisher:      handlerOptions.TailnetPublisher,
 		tailnetIssuer:         handlerOptions.TailnetIssuer,
 		cloudflareBaseURL:     handlerOptions.CloudflareBaseURL,
@@ -1265,7 +1321,7 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 	mux.HandleFunc("/.well-known/jwks.json", app.oidcJWKS)
 	mux.HandleFunc("/t/", app.tenantOIDC)
 	mux.HandleFunc("/internal/workload/token", app.workloadToken)
-	return withVersionExchange(mux, app.version)
+	return withVersionExchange(withUnprefixedCookieExpiry(withCrossOriginGuard(mux, app), app), app.version)
 }
 
 // withVersionExchange stamps every response with the appliance version
@@ -1297,6 +1353,7 @@ func normalizeHandlerOptions(value any) HandlerOptions {
 
 type handler struct {
 	db                    *sql.DB
+	defaultProjectDomains bool
 	loginKeys             *loginKeyRuns
 	keyStrips             *keyStripRuns
 	authHostname          string
@@ -1319,7 +1376,6 @@ type handler struct {
 	debugDeviceUser       string
 	simulateToken         string
 	tailscaleAuthKey      string
-	sessionCookie         string
 	routes                RouteBackend
 	routeCaddy            CaddyController
 	acmeEmail             string
@@ -1343,6 +1399,9 @@ type handler struct {
 	projectDomainClaims   ProjectDomainClaimSource
 	projectDomains        TenantProjectDomainManager
 	zoneReconcileKick     func()
+	routingChanged        func(ctx context.Context, tenant, project string)
+	routingCheck          func(ctx context.Context, tenant, project string, routing ProjectRouting) error
+	routingHolds          func(tenant, project string) []ProjectRoutingHold
 	tailnetPublisher      TailnetPublisher
 	tailnetIssuer         certIssuer
 	cloudflareBaseURL     string
@@ -1420,6 +1479,9 @@ func (h handler) projectsAPI(w http.ResponseWriter, r *http.Request) {
 	// their certificates by their recorded client identity (best effort — a
 	// member who never recorded one is covered on their next login).
 	h.extendMemberCertificates(r, tenantName, user.UserKey, result.IncusProject)
+	if claim, ok := h.claimDefaultProjectDomain(r.Context(), tenantName, project, user.UserKey); ok {
+		result.Domain, result.Zone = claim.Domain, claim.Zone
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result)
 }
@@ -1483,7 +1545,7 @@ func (h handler) status(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "auth database unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if cookie, err := r.Cookie(h.sessionCookie); err == nil {
+	if cookie, err := h.readCookie(r, sessionCookie); err == nil {
 		if user, err := UserForSession(r.Context(), h.db, cookie.Value, timeNow()); err == nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			routesEnabled := false
