@@ -388,10 +388,14 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 		// A name inside the Project Domain has no certificate of its own: it
 		// is at the sidecar exactly when the Project Certificate is.
 		domains[c.Project] = c.Domain
+		// Read while the Project routes through the sidecar too: the clock
+		// of the wildcard then runs from the pass that first read it there,
+		// not from the rollback.
+		place := r.recordPlace([]string{"*." + c.Domain}, c.Zone, sidecarIPv4, mayServe(c.Domain))
 		if c.Routing.viaSidecar() {
 			routed[c.Project] = true
 		} else {
-			switch r.recordPlace([]string{"*." + c.Domain}, c.Zone, sidecarIPv4, mayServe(c.Domain)) {
+			switch place {
 			case recordUnknown:
 				if mayServe(c.Domain) {
 					return nil, c.Zone

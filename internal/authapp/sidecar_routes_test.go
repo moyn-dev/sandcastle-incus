@@ -1566,3 +1566,45 @@ func TestSidecarRouting_SidecarOnlyKeepsTheKeyUntilTheOldRecordExpired(t *testin
 		}
 	}
 }
+
+// A name inside the Project Domain whose own record waited at its Machine
+// for the forwarder moves long after the Project's wildcard settled at the
+// sidecar. The wait counts from the pass that read the name's own record
+// gone: until then a resolver may still answer with the Machine.
+func TestSidecarRouting_SidecarOnlyKeepsTheKeyUntilAHeldNamesOwnRecordExpired(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.setRouting(RoutingSidecarOnly)
+	h.passes(2)
+	h.settle()
+	h.passes(2)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records with the forwarder missing = %s, want %s", got, want)
+	}
+	keyOnMachine := func() bool {
+		_, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("baum.hase.de"))
+		return ok
+	}
+
+	h.fleet.setForwarderDown("sc2-acme-zp/web", false)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records once the forwarder is active = %s, want %s", got, want)
+	}
+	if !keyOnMachine() {
+		t.Fatal("the pass that deleted web.baum also removed the Machine's key of baum.hase.de")
+	}
+	h.passes(1)
+	h.now = h.now.Add(zoneRecordSettle - time.Second)
+	h.passes(1)
+	if !keyOnMachine() {
+		t.Fatal("the key of baum.hase.de left the Machine before the name's own record expired")
+	}
+	h.now = h.now.Add(time.Second)
+	h.passes(1)
+	if keyOnMachine() {
+		t.Fatal("the key of baum.hase.de is still on the Machine after the wait")
+	}
+}
