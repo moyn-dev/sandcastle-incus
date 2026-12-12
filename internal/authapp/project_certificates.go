@@ -62,7 +62,7 @@ func (r *zoneReconciler) reconcileProjectCertificate(ctx context.Context, c Proj
 func (r *zoneReconciler) serveProjectCertificate(ctx context.Context, t zoneTarget, now time.Time) (targetOutcome, error) {
 	out := targetOutcome{state: "project"}
 	if t.routing == RoutingSidecarOnly {
-		return out, r.retireMachineCertificate(ctx, t, t.projectDomain, "*."+t.projectDomain)
+		return out, r.retireMachineCertificate(ctx, t, t.projectDomain)
 	}
 	row, err := getMachineCertificate(ctx, r.db, t.projectDomain)
 	if errors.Is(err, sql.ErrNoRows) {

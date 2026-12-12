@@ -87,8 +87,11 @@ func (r ProjectRouting) viaSidecar() bool {
 }
 
 // buildRouteTable renders one tenant's Route Table from its classified
-// Machines (ADR-0037 decision 3). Only targets of sidecar-routed Projects
-// on a Machine with a bridge IPv4 address enter it:
+// Machines (ADR-0037 decision 3). A target on a Machine with a bridge IPv4
+// address enters it when its Project routes through the sidecar, or when
+// the record that carries its name still pointed at the sidecar before this
+// pass: a Project that rolled back keeps its routes until a pass has read
+// its records elsewhere.
 //   - the derived name, at the Machine's default port, marked Derived;
 //   - a claimed name, at the claim's port or the default port;
 //   - for a claimed name outside the Project Domain, `*.name` as well.
@@ -105,7 +108,7 @@ func buildRouteTable(fleet []machineTargets) (sidecarroute.Table, error) {
 		}
 		defaultPort := meta.Machine{DefaultPort: mt.machine.DefaultPort}.EffectiveDefaultPort()
 		for _, t := range mt.targets {
-			if !t.routing.viaSidecar() {
+			if !t.routing.viaSidecar() && t.record != recordAtSidecar {
 				continue
 			}
 			route := sidecarroute.Route{
@@ -192,12 +195,13 @@ func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDom
 }
 
 // reconcileSidecarRoutes pushes the Route Table and the certificates to the
-// sidecar of every tenant with a sidecar-routed Project, once per tenant.
-// pushedTenants are the tenants a table was pushed to before. One of them
-// without a sidecar-routed Project left gets an empty table and no
-// certificates, so its proxy does not keep routes, certificates and keys no
-// name resolves to any more; once that push is verified the tenant is
-// forgotten.
+// sidecar of every tenant that has a name there, once per tenant.
+// pushedTenants are the tenants a table was pushed to before. A name is
+// there while its Project routes through the sidecar and, after a rollback,
+// until a pass has read its record elsewhere (sidecarCertificateNames): the
+// pass that moves the records back still pushes the routes and certificates
+// behind them. A pushed tenant with no name left gets an empty table and no
+// certificates, and is forgotten once that push is verified.
 //
 // It returns the verified tenants: those whose proxy reported serving the
 // version pushed in this pass. Only they may receive records or lose
@@ -207,11 +211,14 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 	if r.sidecars == nil || sidecars == nil {
 		return verified, nil
 	}
-	routed := map[string]ProjectDomainClaim{}
+	routed := map[string]bool{}
 	tenants := map[string]struct{}{}
+	for name := range pushedTenants {
+		tenants[name] = struct{}{}
+	}
 	for _, c := range claims {
 		if c.Routing.viaSidecar() {
-			routed[c.Tenant+"/"+c.Project] = c
+			routed[c.Tenant] = true
 			tenants[c.Tenant] = struct{}{}
 		}
 	}
@@ -224,7 +231,24 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 	for _, tenantName := range names {
 		sidecar, ok := sidecars[tenantName]
 		if !ok || sidecar.IPv4 == "" {
-			errs = append(errs, fmt.Errorf("tenant %s: sidecar routing: no sidecar address", tenantName))
+			if routed[tenantName] {
+				errs = append(errs, fmt.Errorf("tenant %s: sidecar routing: no sidecar address", tenantName))
+			} else if err := forgetSidecarRouteTenant(ctx, r.db, tenantName); err != nil {
+				// A tenant that no longer has a sidecar has nothing to clear.
+				errs = append(errs, fmt.Errorf("tenant %s: clear sidecar routes: %w", tenantName, err))
+			}
+			continue
+		}
+		hostnames, unreadZone := r.sidecarCertificateNames(tenantName, sidecar.IPv4, claims, explicit)
+		if unreadZone != "" {
+			// The push would drop every name it does not list.
+			errs = append(errs, fmt.Errorf("tenant %s: sidecar routes not pushed: zone %s was not read, so the names still resolving to the sidecar are not known", tenantName, unreadZone))
+			continue
+		}
+		if len(hostnames) == 0 {
+			if err := r.clearSidecarRoutes(ctx, sidecar); err != nil {
+				errs = append(errs, fmt.Errorf("tenant %s: clear sidecar routes: %w", tenantName, err))
+			}
 			continue
 		}
 		var machines []machineTargets
@@ -238,7 +262,7 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 			errs = append(errs, fmt.Errorf("tenant %s: %w", tenantName, err))
 			continue
 		}
-		certificates, err := r.sidecarCertificates(ctx, tenantName, routed, explicit, now)
+		certificates, err := r.sidecarCertificates(ctx, hostnames, now)
 		if err != nil {
 			// The push deletes every certificate directory it was not handed,
 			// so an incomplete set must not be pushed.
@@ -263,63 +287,84 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 			verified[tenantName] = true
 		}
 	}
-
-	var left []string
-	for name := range pushedTenants {
-		if _, routed := tenants[name]; !routed {
-			left = append(left, name)
-		}
-	}
-	sort.Strings(left)
-	for _, tenantName := range left {
-		if err := r.clearSidecarRoutes(ctx, tenantName, sidecars); err != nil {
-			errs = append(errs, fmt.Errorf("tenant %s: clear sidecar routes: %w", tenantName, err))
-		}
-	}
 	return verified, errors.Join(errs...)
 }
 
-// clearSidecarRoutes empties the proxy of a tenant with no sidecar-routed
-// Project left and forgets the tenant once the proxy serves the empty
-// table. A tenant that no longer has a sidecar has nothing to clear.
-func (r *zoneReconciler) clearSidecarRoutes(ctx context.Context, tenantName string, sidecars map[string]TenantSidecar) error {
-	if sidecar, ok := sidecars[tenantName]; ok {
-		table := sidecarroute.Table{}
-		if err := table.Seal(); err != nil {
-			return err
-		}
-		served, err := r.sidecars.PushSidecarRoutes(ctx, sidecar, SidecarRoutes{Table: table, Withdraw: true})
-		if err != nil {
-			return err
-		}
-		if served != table.Version {
-			return fmt.Errorf("the proxy serves Route Table version %q, not the empty %q", served, table.Version)
-		}
-		r.logf("INFO", "zone reconcile: tenant %s: no project routes through the sidecar any more; its Route Table and certificates were cleared", tenantName)
+// clearSidecarRoutes empties the proxy of a tenant with no name at its
+// sidecar any more and forgets the tenant once the proxy serves the empty
+// table.
+func (r *zoneReconciler) clearSidecarRoutes(ctx context.Context, sidecar TenantSidecar) error {
+	table := sidecarroute.Table{}
+	if err := table.Seal(); err != nil {
+		return err
 	}
-	return forgetSidecarRouteTenant(ctx, r.db, tenantName)
+	served, err := r.sidecars.PushSidecarRoutes(ctx, sidecar, SidecarRoutes{Table: table, Withdraw: true})
+	if err != nil {
+		return err
+	}
+	if served != table.Version {
+		return fmt.Errorf("the proxy serves Route Table version %q, not the empty %q", served, table.Version)
+	}
+	r.logf("INFO", "zone reconcile: tenant %s: no name resolves to the sidecar any more; its Route Table and certificates were cleared", sidecar.Tenant)
+	return forgetSidecarRouteTenant(ctx, r.db, sidecar.Tenant)
 }
 
-// sidecarCertificates collects what the tenant's proxy serves: the Project
-// Certificate of each sidecar-routed Project and the certificate of each
-// claimed name outside its Project Domain. It reads the reservations, not
-// the live fleet, so a stopped Machine's certificate stays on the sidecar.
-// A certificate not issued yet is left out; the pass after its order
-// finishes pushes it.
-func (r *zoneReconciler) sidecarCertificates(ctx context.Context, tenantName string, routed map[string]ProjectDomainClaim, explicit []MachineHostname, now time.Time) ([]SidecarCertificate, error) {
-	var hostnames []string
-	for _, c := range routed {
-		if c.Tenant == tenantName {
-			hostnames = append(hostnames, c.Domain)
+// sidecarCertificateNames lists the certificate rows one tenant's proxy
+// serves: the Project Certificate of each Project with names at the
+// sidecar and each claimed name outside its Project Domain. A Project's
+// names are at the sidecar while it routes through it, and after it stopped
+// while its `*.<domain>` record still pointed there before this pass. A
+// claimed name outside the domain follows its own record the same way. It
+// reads the reservations, not the live fleet, so a stopped Machine's
+// certificate stays on the sidecar.
+//
+// unreadZone names a zone whose read failed and that holds a record of a
+// Project that does not route through the sidecar: whether that name has
+// left the sidecar is not known, and the tenant must not be pushed.
+func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string, claims []ProjectDomainClaim, explicit []MachineHostname) (hostnames []string, unreadZone string) {
+	routed := map[string]bool{}
+	domains := map[string]string{}
+	for _, c := range claims {
+		if c.Tenant != tenantName {
+			continue
 		}
+		if c.Routing.viaSidecar() {
+			routed[c.Project] = true
+		} else {
+			switch r.recordPlace("*."+c.Domain, c.Zone, sidecarIPv4) {
+			case recordUnknown:
+				return nil, c.Zone
+			case recordElsewhere:
+				continue
+			}
+		}
+		domains[c.Project] = c.Domain
+		hostnames = append(hostnames, c.Domain)
 	}
 	for _, h := range explicit {
-		c, ok := routed[h.Tenant+"/"+h.Project]
-		if h.Tenant == tenantName && ok && !domain.CoveredByProjectCertificate(h.Hostname, c.Domain) {
-			hostnames = append(hostnames, h.Hostname)
+		if h.Tenant != tenantName {
+			continue
 		}
+		if d, ok := domains[h.Project]; ok && domain.CoveredByProjectCertificate(h.Hostname, d) {
+			continue
+		}
+		if !routed[h.Project] {
+			switch r.recordPlace(h.Hostname, h.Zone, sidecarIPv4) {
+			case recordUnknown:
+				return nil, h.Zone
+			case recordElsewhere:
+				continue
+			}
+		}
+		hostnames = append(hostnames, h.Hostname)
 	}
 	sort.Strings(hostnames)
+	return hostnames, ""
+}
+
+// sidecarCertificates reads the certificates of hostnames. A certificate
+// not issued yet is left out; the pass after its order finishes pushes it.
+func (r *zoneReconciler) sidecarCertificates(ctx context.Context, hostnames []string, now time.Time) ([]SidecarCertificate, error) {
 	var certificates []SidecarCertificate
 	var errs []error
 	for _, hostname := range hostnames {
@@ -347,19 +392,19 @@ func (r *zoneReconciler) sidecarCertificates(ctx context.Context, tenantName str
 // retireMachineCertificate deletes a pushed certificate and key from a
 // Machine of a sidecar-only Project (ADR-0037 step 5), the point of no
 // return. It does so only when the tenant's sidecar was verified in this
-// pass and recordName, the record that carries the name, was at the sidecar
-// before this pass wrote anything. Until both hold the Machine keeps what
+// pass and the record that carries the name was at the sidecar before this
+// pass wrote anything. Until both hold the Machine keeps what
 // it has: nothing is removed, and nothing is pushed either, so a transient
 // sidecar failure does not hand keys back to Machines that had lost them.
 //
 // It reads before it writes, so a Machine that holds nothing costs two
 // cached reads.
-func (r *zoneReconciler) retireMachineCertificate(ctx context.Context, t zoneTarget, certificateName, recordName string) error {
+func (r *zoneReconciler) retireMachineCertificate(ctx context.Context, t zoneTarget, certificateName string) error {
 	m := t.machine
 	if !m.Running || r.sidecars == nil {
 		return nil
 	}
-	if t.sidecarIPv4 == "" || r.observedA[recordName] != t.sidecarIPv4 {
+	if t.sidecarIPv4 == "" || t.record != recordAtSidecar {
 		return nil
 	}
 	present := false

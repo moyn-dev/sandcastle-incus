@@ -188,8 +188,65 @@ type zoneReconciler struct {
 	// observedA is this pass's read of the A records, by hostname, as each
 	// zone held them before the pass wrote anything: the state an earlier
 	// pass left behind.
-	observedA    map[string]string
+	observedA map[string]string
+	// zoneReads is this pass's one read of each zone, taken before the pass
+	// wrote anything.
+	zoneReads    map[string]zoneRead
 	fileCacheTTL time.Duration
+}
+
+// zoneRead is one pass's read of a zone's records, or why it failed.
+type zoneRead struct {
+	records []libdns.Record
+	err     error
+}
+
+// recordPlace is where the A record that carries a name pointed before this
+// pass wrote anything. Every move of a name follows it: a name leaves the
+// sidecar's Route Table only from recordElsewhere, and a Machine's
+// certificate only from recordAtSidecar.
+type recordPlace int
+
+const (
+	// recordUnknown: the zone was not read or the tenant's sidecar address
+	// is not known. Nothing moves.
+	recordUnknown recordPlace = iota
+	recordAtSidecar
+	// recordElsewhere: at a Machine, or absent.
+	recordElsewhere
+)
+
+// recordPlace reports where the A record name of zone pointed, for a tenant
+// whose sidecar has the address sidecarIPv4.
+func (r *zoneReconciler) recordPlace(name, zone, sidecarIPv4 string) recordPlace {
+	if sidecarIPv4 == "" || r.zoneReads[zone].err != nil {
+		return recordUnknown
+	}
+	if r.observedA[name] == sidecarIPv4 {
+		return recordAtSidecar
+	}
+	return recordElsewhere
+}
+
+// observeZone reads a zone's records, once per pass, and notes its A
+// records in observedA.
+func (r *zoneReconciler) observeZone(ctx context.Context, zone string) {
+	zp, err := r.provider(ctx, zone)
+	if err != nil {
+		r.zoneReads[zone] = zoneRead{err: err}
+		return
+	}
+	records, err := zp.provider.GetRecords(ctx, zp.lz)
+	if err != nil {
+		r.zoneReads[zone] = zoneRead{err: fmt.Errorf("zone %s: list records: %w", zone, err)}
+		return
+	}
+	for _, rec := range records {
+		if addr, ok := rec.(libdns.Address); ok && addr.IP.Is4() {
+			r.observedA[strings.TrimSuffix(libdns.AbsoluteName(addr.Name, zp.lz), ".")] = addr.IP.String()
+		}
+	}
+	r.zoneReads[zone] = zoneRead{records: records}
 }
 
 type cachedFileRead struct {
@@ -315,8 +372,21 @@ type zoneTarget struct {
 	// is not known to serve, and nothing may be moved to it.
 	routing     ProjectRouting
 	sidecarIPv4 string
+	// record is where the record that carries the name pointed before this
+	// pass (recordName).
+	record recordPlace
 	// port is the claim's port, 0 for the Machine's default port.
 	port int
+}
+
+// recordName is the A record that carries the name under sidecar routing:
+// the Project's one wildcard for a name inside the Project Domain, the name
+// itself otherwise.
+func (t zoneTarget) recordName() string {
+	if t.projectDomain != "" {
+		return "*." + t.projectDomain
+	}
+	return t.hostname
 }
 
 // impliesWildcard reports whether the name also owns `*.<name>`: a claimed
@@ -406,6 +476,29 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	r.providerByZone = map[string]zoneProvider{}
 	r.markerByMachine = map[string]markerRead{}
 	r.observedA = map[string]string{}
+	r.zoneReads = map[string]zoneRead{}
+
+	// Public A records: one Cloudflare read per zone per pass (§4.2), taken
+	// first, because where a record points decides what may leave the sidecar
+	// and the Machines (recordPlace). Every zone with at least one claim or
+	// one explicit hostname is read, also when nothing under it is live, so
+	// the records of the last Machine deleted in a zone are GC'd (§4.6). A
+	// registered zone with neither has nothing to converge and is not read.
+	byZone := map[string][]zoneTarget{}
+	for _, c := range claims {
+		byZone[c.Zone] = nil
+	}
+	for _, h := range explicit {
+		byZone[h.Zone] = nil
+	}
+	zones := make([]string, 0, len(byZone))
+	for zone := range byZone {
+		zones = append(zones, zone)
+	}
+	sort.Strings(zones)
+	for _, zone := range zones {
+		r.observeZone(ctx, zone)
+	}
 
 	var pushedTenants map[string]struct{}
 	if r.sidecars != nil {
@@ -429,6 +522,10 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 				mt.machine.CertState, mt.machine.CertNotAfter = "", ""
 			}
 		}
+		for i := range mt.targets {
+			t := &mt.targets[i]
+			t.record = r.recordPlace(t.recordName(), t.zone, sidecars[m.Tenant].IPv4)
+		}
 		fleet = append(fleet, mt)
 	}
 
@@ -451,18 +548,6 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		}
 	}
 
-	// Public A records: one Cloudflare read per zone per pass (§4.2). Every
-	// zone with at least one claim or one explicit hostname gets a pass —
-	// with an empty target list when nothing under it is live — so the
-	// records of the last Machine deleted in a zone are GC'd (§4.6). A
-	// registered zone with neither has nothing to converge and is not read.
-	byZone := map[string][]zoneTarget{}
-	for _, c := range claims {
-		byZone[c.Zone] = nil
-	}
-	for _, h := range explicit {
-		byZone[h.Zone] = nil
-	}
 	for _, mt := range fleet {
 		for _, t := range mt.targets {
 			byZone[t.zone] = append(byZone[t.zone], t)
@@ -475,11 +560,6 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 			byZone[c.Zone] = append(byZone[c.Zone], zoneTarget{hostname: "*." + c.Domain, zone: c.Zone, routing: c.Routing, sidecarIPv4: verifiedSidecarIPv4(c.Tenant)})
 		}
 	}
-	zones := make([]string, 0, len(byZone))
-	for zone := range byZone {
-		zones = append(zones, zone)
-	}
-	sort.Strings(zones)
 	for _, zone := range zones {
 		if err := r.reconcileZoneRecords(ctx, zone, byZone[zone], claims, explicit); err != nil {
 			errs = append(errs, err)
@@ -732,19 +812,20 @@ func reservedZoneRecordNames(lz, zone string, claims []ProjectDomainClaim, expli
 // deleted and out-of-band removed Machines, for every name they carried).
 // Managed means under a claimed Project Domain, or exactly a record name an
 // explicit hostname row lets this reconciler write (reservedZoneRecordNames);
-// anything else in the zone is never read as stale. Exactly one GetRecords per zone per pass.
+// anything else in the zone is never read as stale. It works from the pass's
+// one read of the zone (observeZone).
 // Every record name is relative to the Cloudflare zone containing the
 // Public DNS Zone.
 func (r *zoneReconciler) reconcileZoneRecords(ctx context.Context, zone string, targets []zoneTarget, claims []ProjectDomainClaim, explicit []MachineHostname) error {
+	read := r.zoneReads[zone]
+	if read.err != nil {
+		return read.err
+	}
 	zp, err := r.provider(ctx, zone)
 	if err != nil {
 		return err
 	}
-	provider, lz := zp.provider, zp.lz
-	actual, err := provider.GetRecords(ctx, lz)
-	if err != nil {
-		return fmt.Errorf("zone %s: list records: %w", zone, err)
-	}
+	provider, lz, actual := zp.provider, zp.lz, read.records
 	want, keep := desiredZoneRecords(lz, targets)
 	var domainSuffixes []string
 	for _, c := range claims {
@@ -770,7 +851,6 @@ func (r *zoneReconciler) reconcileZoneRecords(ctx context.Context, zone string, 
 		if !ok || !addr.IP.Is4() {
 			continue
 		}
-		r.observedA[strings.TrimSuffix(libdns.AbsoluteName(addr.Name, lz), ".")] = addr.IP.String()
 		if _, wanted := want[addr.Name]; wanted {
 			present[addr.Name] = addr.IP
 			continue
@@ -996,7 +1076,7 @@ func (r *zoneReconciler) reconcileTargetCertificate(ctx context.Context, t zoneT
 		}
 	}
 	if t.routing == RoutingSidecarOnly {
-		if err := r.retireMachineCertificate(ctx, t, t.hostname, t.hostname); err != nil {
+		if err := r.retireMachineCertificate(ctx, t, t.hostname); err != nil {
 			errs = append(errs, err)
 		}
 		return sidecarOnlyOutcome(t, row, r.directory, now), errors.Join(errs...)
