@@ -10359,3 +10359,19 @@ pass with a readable zone records the names.
 "elsewhere" for a zone with no entry in the pass's reads, which is the answer
 that lets a name leave the sidecar. Every zone of a claim or an explicit name
 is read today, so no path reached it. It now answers unknown.
+
+**The route push does not downgrade a sidecar, and a failed stamp is retried
+alone.** The push replaced the binary whenever the stamp differed from the
+Auth App's version, so a sidecar stamped with a newer version would get the
+older binary. It now keeps its binary when the stamp is the newer semver
+(`update.IsNewer`). A build without a version, and a stamp that does not
+parse, behave as before. A stamp write that failed after a successful apply
+step left the old stamp, so every pass pushed the binary and restarted the
+leaf signer and the proxy again. The pusher now remembers the applied version
+per sidecar in memory (`unstampedBinaries`) and the next pass writes the
+stamp alone. Asked for was "log and retry". The Incus seam has no logger and
+this round may not touch the files that would give it one, so the failed
+stamp still fails the push, and the pass logs that error. The tenant stays
+unverified for such a pass, as before, which moves no name. Considered: a
+marker file on the sidecar. Rejected as a second stamp to keep in step. A
+restarted Auth App pushes the binary once more.

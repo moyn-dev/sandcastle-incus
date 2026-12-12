@@ -78,8 +78,9 @@ func (s ZoneMachineServer) PushSidecarRoutes(ctx context.Context, sidecar authap
 		version:     runningBinaryVersion,
 		wait:        time.Sleep,
 		now:         time.Now,
+		key:         sidecar.InfraProject,
 		nftInstalls: sidecarNftInstalls,
-		nftKey:      sidecar.InfraProject,
+		unstamped:   sidecarUnstampedBinaries,
 	}
 	if err := pusher.push(ctx, sidecar, routes); err != nil {
 		return "", err
@@ -184,9 +185,41 @@ type sidecarRoutePusher struct {
 	version  string
 	wait     func(time.Duration)
 	now      func() time.Time
-	// nftInstalls holds back the nftables install of the sidecar nftKey.
+	// key names the sidecar in nftInstalls and unstamped.
+	key string
+	// nftInstalls holds back the nftables install.
 	nftInstalls *nftInstallBackoff
-	nftKey      string
+	unstamped   *unstampedBinaries
+}
+
+// unstampedBinaries remembers, per sidecar, the version of a binary that an
+// apply step restarted every unit into and whose stamp could not be written.
+// The next pass writes that stamp alone. It lives in memory: a restarted
+// Auth App pushes the binary once more.
+type unstampedBinaries struct {
+	mu      sync.Mutex
+	version map[string]string
+}
+
+var sidecarUnstampedBinaries = &unstampedBinaries{version: map[string]string{}}
+
+func (u *unstampedBinaries) holds(key, version string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	applied, ok := u.version[key]
+	return ok && applied == version
+}
+
+func (u *unstampedBinaries) set(key, version string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.version[key] = version
+}
+
+func (u *unstampedBinaries) clear(key string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.version, key)
 }
 
 // nftInstallBackoff remembers, per sidecar, until when the nftables install
@@ -304,14 +337,18 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 	// The stamp is written only after an apply step restarted every unit
 	// into the pushed binary. A stamp that differs from the Auth App's
 	// version therefore means an older binary, or a pushed one whose apply
-	// step failed: both get the binary and the restarts again.
+	// step failed: both get the binary and the restarts again. Two cases are
+	// left alone: a sidecar stamped with a newer version, which is not
+	// downgraded, and a binary that only lacks its stamp.
 	version := update.NormalizeTag(p.version)
 	stamped, err := stampedBinaryVersion(p.host, p.instance)
 	if err != nil {
 		return err
 	}
+	outdated := version != "" && stamped != version && !update.IsNewer(stamped, version)
+	stampOnly := outdated && status.binary && p.unstamped.holds(p.key, version)
 	binaryPushed := false
-	if !status.binary || (version != "" && stamped != version) {
+	if !status.binary || (outdated && !stampOnly) {
 		data, err := p.binary()
 		if err != nil {
 			return err
@@ -373,7 +410,7 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 	loadNft := changed[sidecarroute.NftRulesetPath] || !status.nftLoaded
 	if loadNft {
 		install := "command -v nft >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq nftables; }"
-		if until, held := p.nftInstalls.held(p.nftKey, p.now()); held {
+		if until, held := p.nftInstalls.held(p.key, p.now()); held {
 			install = fmt.Sprintf("command -v nft >/dev/null 2>&1 || { echo 'nftables is not installed; the install is retried after %s' >&2; exit 1; }", until.UTC().Format(time.RFC3339))
 		}
 		steps = append(steps,
@@ -384,19 +421,22 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 	if len(steps) > 0 {
 		if err := execSidecar(p.host, p.instance, "set -eu\n"+strings.Join(steps, "\n")); err != nil {
 			if loadNft {
-				p.nftInstalls.failed(p.nftKey, p.now())
+				p.nftInstalls.failed(p.key, p.now())
 			}
 			return fmt.Errorf("apply sidecar routes: %w", err)
 		}
 		if loadNft {
-			p.nftInstalls.succeeded(p.nftKey)
+			p.nftInstalls.succeeded(p.key)
 		}
 	}
-	if binaryPushed {
-		// Stamped only after the apply step restarted every unit into it.
+	if binaryPushed || stampOnly {
+		// Stamped only after the apply step restarted every unit into it. A
+		// stamp that fails is retried alone, without the binary.
+		p.unstamped.set(p.key, version)
 		if err := stampBinaryVersion(p.host, p.instance, p.version); err != nil {
 			return err
 		}
+		p.unstamped.clear(p.key)
 	}
 
 	served := status.served

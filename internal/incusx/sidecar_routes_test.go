@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +42,8 @@ type fakeSidecar struct {
 	proxyStuck bool
 	// applyErr fails the apply step.
 	applyErr error
+	// stampErr fails every write of the instance config.
+	stampErr error
 	served   string
 	config   map[string]string
 }
@@ -52,10 +55,13 @@ func newFakeSidecar() *fakeSidecar {
 }
 
 func (f *fakeSidecar) GetInstance(string) (*api.Instance, string, error) {
-	return &api.Instance{InstancePut: api.InstancePut{Config: f.config}}, "etag", nil
+	return &api.Instance{InstancePut: api.InstancePut{Config: maps.Clone(f.config)}}, "etag", nil
 }
 
 func (f *fakeSidecar) UpdateInstance(_ string, put api.InstancePut, _ string) (incus.Operation, error) {
+	if f.stampErr != nil {
+		return nil, f.stampErr
+	}
 	f.config = put.Config
 	return fakeOperation{}, nil
 }
@@ -214,8 +220,9 @@ func newPushHarness() *pushHarness {
 		wait:     func(time.Duration) { h.waits++ },
 		now:      time.Now,
 
+		key:         "sc2-acme",
 		nftInstalls: &nftInstallBackoff{until: map[string]time.Time{}},
-		nftKey:      "sc2-acme",
+		unstamped:   &unstampedBinaries{version: map[string]string{}},
 	}
 	return h
 }
@@ -723,5 +730,44 @@ func TestPushSidecarRoutes_FailedNftablesInstallBacksOff(t *testing.T) {
 	now = now.Add(2 * time.Second)
 	if apply := lastApply(); !strings.Contains(apply, "apt-get update") {
 		t.Fatalf("after the backoff the install is not retried:\n%s", apply)
+	}
+}
+
+// A sidecar stamped with a newer version than the Auth App's is left on its
+// binary: the push must not downgrade it.
+func TestPushSidecarRoutes_NewerSidecarKeepsItsBinary(t *testing.T) {
+	h := newPushHarness()
+	h.sidecar.config[meta.KeyBinaryVersion] = "v10.0.0"
+	if err := h.push(testRoutes(t, projectCert)); err != nil {
+		t.Fatal(err)
+	}
+	if h.pushed != 0 || h.sidecar.config[meta.KeyBinaryVersion] != "v10.0.0" {
+		t.Fatalf("a v10.0.0 sidecar was handed the v9.9.9 binary: %d binary pushes, stamp %q", h.pushed, h.sidecar.config[meta.KeyBinaryVersion])
+	}
+}
+
+// A stamp that cannot be written after the apply step restarted every unit
+// fails the push, and the next pass writes the stamp alone: it pushes no
+// binary and restarts nothing.
+func TestPushSidecarRoutes_FailedStampIsRetriedWithoutTheBinary(t *testing.T) {
+	h := newPushHarness()
+	h.sidecar.config[meta.KeyBinaryVersion] = "v1.0.0"
+	h.sidecar.stampErr = errors.New("incus is busy")
+	routes := testRoutes(t, projectCert)
+	for i := 0; i < 2; i++ {
+		if err := h.push(routes); err == nil || !strings.Contains(err.Error(), "stamp binary version") {
+			t.Fatalf("push %d error = %v", i, err)
+		}
+		if h.pushed != 1 || h.sidecar.restarts != 1 {
+			t.Fatalf("push %d: %d binary pushes and %d proxy restarts, want one of each", i, h.pushed, h.sidecar.restarts)
+		}
+	}
+
+	h.sidecar.stampErr = nil
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	if h.pushed != 1 || h.sidecar.restarts != 1 || h.sidecar.config[meta.KeyBinaryVersion] != "v9.9.9" {
+		t.Fatalf("after the stamp went through: %d binary pushes, %d proxy restarts, stamp %q", h.pushed, h.sidecar.restarts, h.sidecar.config[meta.KeyBinaryVersion])
 	}
 }
