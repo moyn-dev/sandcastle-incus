@@ -953,3 +953,38 @@ func TestRecordPlaceOfAZoneThatWasNotRead(t *testing.T) {
 		}
 	}
 }
+
+// Retaining ends with the name. A Project whose records were read on its
+// Machines is dropped from the push even when its certificate row is not
+// usable: the push neither carries nor retains it, so the sidecar deletes
+// its certificate directory. The names still at the sidecar are retained.
+func TestSidecarRouting_RetainEndsOnceANameLeftTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	claim(t, h.db, "wald.hase.de", "acme", "zq")
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, ZoneMachine{Tenant: "acme", Project: "zq", IncusProject: "sc2-acme-zq", Name: "api",
+		ProjectDomain: "wald.hase.de", PublicHostnames: []string{"api.wald.hase.de"}, BridgeIPv4: "10.249.7.10", Running: true})
+	h.fleet.mu.Unlock()
+	h.ready("sc2-acme-zq", "api", "api.wald.hase.de")
+	h.passes(2)
+	h.setRouting(RoutingSidecar)
+	if _, err := SetProjectRouting(h.ctx, h.db, "acme", "zq", RoutingSidecar); err != nil {
+		t.Fatal(err)
+	}
+	h.passes(2)
+	if _, err := SetProjectRouting(h.ctx, h.db, "acme", "zq", RoutingMachine); err != nil {
+		t.Fatal(err)
+	}
+	h.passes(1)
+	if got := certificateNames(h.fleet.lastSidecarPush(t).Routes); got != "baum.hase.de,shop.hase.de,wald.hase.de" {
+		t.Fatalf("certificates in the pass that moves zq's records = %s", got)
+	}
+
+	h.rec.directory = LetsEncryptProductionDirectory
+	h.issuer.err = errors.New("acme is down")
+	_ = h.pass()
+	push := h.fleet.lastSidecarPush(t).Routes
+	if got := strings.Join(push.Retain, ","); got != "baum.hase.de,shop.hase.de" || len(push.Certificates) != 0 {
+		t.Fatalf("push after zq left the sidecar: retained %q, certificates %q, want only zp's names retained", got, certificateNames(push))
+	}
+}

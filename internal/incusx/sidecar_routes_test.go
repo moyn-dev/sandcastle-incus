@@ -369,6 +369,16 @@ func TestPushSidecarRoutes_RetainedCertificateKeepsItsDirectory(t *testing.T) {
 			t.Fatalf("retaining a certificate wrote %s", event)
 		}
 	}
+
+	// Once the name is no longer retained, its directory goes.
+	if err := h.push(testRoutes(t, projectCert)); err != nil {
+		t.Fatal(err)
+	}
+	for path := range h.sidecar.files {
+		if strings.Contains(path, "wild.hase.de") {
+			t.Fatalf("%s survived the end of its retention", path)
+		}
+	}
 }
 
 // A proxy that does not come to serve the pushed table is an error; the
