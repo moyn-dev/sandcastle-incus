@@ -299,7 +299,7 @@ func TestDefaultProjectDomains_CreationPastBudgetSkipsSilently(t *testing.T) {
 	domains := &fakeProjectDomains{}
 	h, db, token := defaultDomainsHandler(t, true, domains)
 	for i := 0; i < defaultDomainWeeklyBudget; i++ {
-		if _, err := db.ExecContext(ctx, `INSERT INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at, routing, is_default) VALUES (?, 'other', ?, 'hase.de', '', ?, 'machine', 1)`,
+		if _, err := db.ExecContext(ctx, `INSERT INTO default_domain_claim_log (domain, tenant, project, created_at) VALUES (?, 'other', ?, ?)`,
 			fmt.Sprintf("p%d.other.login.sc.hase.de", i), fmt.Sprintf("p%d", i), timeNow().UTC().Format(time.RFC3339)); err != nil {
 			t.Fatal(err)
 		}
@@ -482,4 +482,44 @@ func (f *keyedProjectDomains) SetProjectDomain(ctx context.Context, tenant, proj
 		}
 	}
 	return nil
+}
+
+// Deleting a Project releases its claim but not the certificate it ordered,
+// so a create/delete loop stops at the weekly budget.
+func TestDefaultProjectDomains_BudgetCountsReleasedClaims(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	addZone(t, db, "hase.de")
+	defaults := defaultDomainClaimer{db: db, projects: &fakeProjectDomains{}, authHostname: "login.sc.hase.de"}
+	for i := 0; i < defaultDomainWeeklyBudget; i++ {
+		if _, created, err := defaults.claim(ctx, "acme", "web", "castle", ""); err != nil || !created {
+			t.Fatalf("claim %d: %v %v", i, created, err)
+		}
+		if _, released, err := ReleaseProjectDomainClaim(ctx, db, "acme", "web"); err != nil || !released {
+			t.Fatalf("release %d: %v %v", i, released, err)
+		}
+	}
+	if _, _, err := defaults.claim(ctx, "acme", "web", "castle", ""); !errors.Is(err, errDefaultDomainBudget) {
+		t.Fatalf("claim past the budget after releases: %v", err)
+	}
+}
+
+// A database from before the log counts the default claims it already holds.
+func TestDefaultDomainClaimLog_SeedsFromHeldDefaults(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	addZone(t, db, "hase.de")
+	claim(t, db, "baum.hase.de", "acme", "explicit")
+	if _, err := db.ExecContext(ctx, `INSERT INTO project_domain_claims (domain, tenant, project, zone, user_key, created_at, routing, is_default) VALUES ('web.castle.login.sc.hase.de', 'acme', 'web', 'hase.de', '', ?, 'machine', 1)`, timeNow().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := migrateDefaultDomainClaimLog(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logged int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM default_domain_claim_log WHERE domain = 'web.castle.login.sc.hase.de'`).Scan(&logged); err != nil || logged != 1 {
+		t.Fatalf("seeded %d rows (%v), want the one held default once", logged, err)
+	}
 }

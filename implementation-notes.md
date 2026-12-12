@@ -10491,3 +10491,18 @@ host and not the scheme, because a BYO edge need not report the browser's
 scheme. Considered: a CSRF token in every form. Rejected for now, because
 every template and handler would change, while the fetch metadata headers
 are sent by every browser that supports the `__Host-` prefix.
+
+## 2026-12-12: the default-domain budget counts an append-only log (ADR-0036)
+
+The weekly budget of new Default Project Domains counted live claim rows.
+Deleting a Project deletes its row, so a create/delete loop freed the slot
+each time and ordered a certificate on every turn. The budget now counts
+`default_domain_claim_log`, one row per new default claim, written after the
+claim's Incus write succeeds; nothing deletes from it. A claim rolled back
+after a failed Incus write is not logged, because it orders no certificate,
+and an Incus outage would otherwise spend the week's budget on retries. A
+database from before the log seeds it once from the default claims it holds.
+Rows outside the window are kept: at most ten a week, they cost nothing.
+Considered: writing the log row in the claim's transaction. Rejected, because
+the row would then count rolled-back claims; the cost is that a crash
+between the Incus write and the insert leaves one claim uncounted.

@@ -940,7 +940,10 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 	if err := ensureColumn(ctx, db, "sidecar_route_pushes", "names", "TEXT NOT NULL DEFAULT '"+sidecarRoutePushLegacyNames+"'"); err != nil {
 		return err
 	}
-	return migrateSidecarRoutePushNames(ctx, db)
+	if err := migrateSidecarRoutePushNames(ctx, db); err != nil {
+		return err
+	}
+	return migrateDefaultDomainClaimLog(ctx, db)
 }
 
 func migrateCloudIdentityConfigsTenantScope(ctx context.Context, db *sql.DB) error {

@@ -185,6 +185,8 @@ Hostname, so without the prefix any service on a Machine could set a
   it. When off, behaviour is unchanged. The reason is the certificate budget:
   one Let's Encrypt order per Project against 50 per week shared under
   `moyn.dev`. The install makes at most 10 new default claims in any 7 days.
+  The count comes from an append-only log of default claims, so deleting a
+  Project does not free its slot.
 - **Explicit outside names keep `*.name`.** Decision 5 drops the wildcard of
   the derived name only. An explicit name outside a Project Domain keeps its
   wildcard record and subtree reservation.
