@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/libdns/libdns"
 
@@ -483,9 +484,44 @@ func TestSidecarRouting_SidecarOnlyHoldsKeysUntilSidecarServesTheNames(t *testin
 	}
 }
 
-// The API moves a Project to sidecar-only from sidecar, never straight from
-// machine: the Machines' keys may only go once the sidecar serves the names.
-func TestProjectRoutingRefusesMachineToSidecarOnly(t *testing.T) {
+// A sidecar-only Project whose records still point at its Machines is
+// served by those Machines, so they keep receiving renewed certificates:
+// here the sidecar never takes its push, and the records never move.
+func TestSidecarRouting_SidecarOnlyRenewsOnMachinesWhileRecordsPointAtThem(t *testing.T) {
+	h := sidecarHarness(t)
+	if _, err := h.db.ExecContext(h.ctx, `UPDATE project_domain_claims SET routing = ? WHERE tenant = 'acme' AND project = 'zp'`, string(RoutingSidecarOnly)); err != nil {
+		t.Fatal(err)
+	}
+	h.fleet.sidecarPushErr = errors.New("apply sidecar routes: exit status 1")
+	before := map[string]string{}
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		before[name] = h.row(name).Serial
+	}
+	h.now = h.row("baum.hase.de").RenewAfter.Add(time.Second)
+	h.issuer.now = h.now
+	for i := 0; i < 3; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "push sidecar routes") {
+			t.Fatalf("pass error = %v", err)
+		}
+	}
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records = %s, want them on the machine: %s", got, want)
+	}
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		row := h.row(name)
+		if row.Serial == before[name] {
+			t.Fatalf("%s was not renewed", name)
+		}
+		if cert, _ := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostCertPath(name)); cert != row.CertPEM {
+			t.Fatalf("the machine that serves %s did not receive its renewed certificate", name)
+		}
+	}
+}
+
+// The API moves a Project between machine and sidecar-only through sidecar,
+// in both directions: the Machines' keys may only go once the sidecar
+// serves the names, and the records may only return once the keys are back.
+func TestProjectRoutingRefusesToSkipSidecar(t *testing.T) {
 	ctx := context.Background()
 	db := newClaimsTestDB(t)
 	if err := UpsertUser(ctx, db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
@@ -511,11 +547,27 @@ func TestProjectRoutingRefusesMachineToSidecarOnly(t *testing.T) {
 	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "zp"); c.Routing != RoutingMachine || changed != 0 {
 		t.Fatalf("a refused move was stored: routing %q, hook calls %d", c.Routing, changed)
 	}
-	for _, routing := range []string{"sidecar", "sidecar-only", "machine"} {
+	move := func(routing string) {
+		t.Helper()
 		if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"`+routing+`"}`); code != http.StatusOK || out["routing"] != routing {
 			t.Fatalf("move to %s: %d %v", routing, code, out)
 		}
 	}
+	move("sidecar")
+	move("sidecar-only")
+
+	// The way back has the same step: the Machines of a sidecar-only Project
+	// hold no certificates, so its records may not return to them yet.
+	changed = 0
+	code, out = zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"machine"}`)
+	if code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "sc project routing zp sidecar") {
+		t.Fatalf("sidecar-only to machine: %d %v", code, out)
+	}
+	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "zp"); c.Routing != RoutingSidecarOnly || changed != 0 {
+		t.Fatalf("a refused move was stored: routing %q, hook calls %d", c.Routing, changed)
+	}
+	move("sidecar")
+	move("machine")
 }
 
 // A certificate that cannot be read must not reach the sidecar as a
@@ -543,17 +595,60 @@ func TestSidecarRouting_CertificateReadErrorSkipsThePush(t *testing.T) {
 	}
 }
 
-// When a tenant's last Project leaves the sidecar, its proxy must not keep
-// the last table, certificates and private keys: one empty push clears it,
-// is retried until it lands, and is not repeated afterwards.
+// A certificate the Auth App can no longer hand over, here because the
+// ACME directory changed and the CA is down, is named as retained instead
+// of dropped from the push, which would delete it from the sidecar. Once a
+// replacement is issued it is pushed as a certificate again.
+func TestSidecarRouting_UnusableCertificateIsRetainedOnTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; certificateNames(push) != "baum.hase.de,shop.hase.de" || len(push.Retain) != 0 {
+		t.Fatalf("settled push: certificates %s, retained %v", certificateNames(push), push.Retain)
+	}
+
+	h.rec.directory = LetsEncryptProductionDirectory
+	h.issuer.err = errors.New("acme is down")
+	_ = h.pass()
+	push := h.fleet.lastSidecarPush(t).Routes
+	if got := strings.Join(push.Retain, ","); got != "baum.hase.de,shop.hase.de" || len(push.Certificates) != 0 {
+		t.Fatalf("push without a usable certificate: retained %q, certificates %s", got, certificateNames(push))
+	}
+
+	h.issuer.err = nil
+	h.now = h.now.Add(7 * time.Hour)
+	h.issuer.now = h.now
+	for i := 0; i < 3; i++ {
+		_ = h.pass()
+	}
+	if push := h.fleet.lastSidecarPush(t).Routes; certificateNames(push) != "baum.hase.de,shop.hase.de" || len(push.Retain) != 0 {
+		t.Fatalf("push after the re-issue: certificates %s, retained %v", certificateNames(push), push.Retain)
+	}
+}
+
+// When a tenant's last Project leaves the sidecar, the pass that moves its
+// records back still pushes its routes and certificates: resolvers hold the
+// sidecar's address until they see the new records. The pass after it,
+// which reads the records on the Machines, clears the proxy with one empty
+// push that is retried until it lands and is not repeated afterwards.
 func TestSidecarRouting_LastProjectLeavingClearsTheSidecar(t *testing.T) {
 	h := sidecarHarness(t)
 	h.setRouting(RoutingSidecar)
 	h.passes(1)
-	if got := certificateNames(h.fleet.lastSidecarPush(t).Routes); got != "baum.hase.de,shop.hase.de" {
+	served := h.fleet.lastSidecarPush(t).Routes
+	if got := certificateNames(served); got != "baum.hase.de,shop.hase.de" {
 		t.Fatalf("certificates on the sidecar = %s", got)
 	}
 	h.setRouting(RoutingMachine)
+
+	h.passes(1)
+	push := h.fleet.lastSidecarPush(t)
+	if push.Routes.Withdraw || push.Routes.Table.Version != served.Table.Version || certificateNames(push.Routes) != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("push of the pass that moves the records back = %+v, want the table and certificates the sidecar served", push.Routes)
+	}
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after the rollback = %s, want %s", got, want)
+	}
 
 	h.fleet.sidecarPushErr = errors.New("sidecar is stopped")
 	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "tenant acme: clear sidecar routes") {
@@ -565,16 +660,88 @@ func TestSidecarRouting_LastProjectLeavingClearsTheSidecar(t *testing.T) {
 	if h.fleet.sidecarPushCount() != pushes+1 {
 		t.Fatalf("pushes after the last project left = %d, want %d", h.fleet.sidecarPushCount(), pushes+1)
 	}
-	push := h.fleet.lastSidecarPush(t)
+	push = h.fleet.lastSidecarPush(t)
 	if push.Sidecar.Tenant != "acme" || !push.Routes.Withdraw || len(push.Routes.Table.Routes) != 0 || len(push.Routes.Certificates) != 0 {
 		t.Fatalf("clearing push = %+v", push)
-	}
-	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
-		t.Fatalf("records after the rollback = %s, want %s", got, want)
 	}
 	h.passes(3)
 	if h.fleet.sidecarPushCount() != pushes+1 {
 		t.Fatalf("a cleared sidecar was pushed again: %d pushes, want %d", h.fleet.sidecarPushCount(), pushes+1)
+	}
+}
+
+// A Project that rolls back beside another sidecar-routed Project of its
+// tenant keeps its routes and its certificate on the sidecar in the pass
+// that moves its records to the Machines, and loses them in the next pass,
+// which reads the records there.
+func TestSidecarRouting_RollbackKeepsRoutesUntilRecordsLeftTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	claim(t, h.db, "wald.hase.de", "acme", "zq")
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, ZoneMachine{Tenant: "acme", Project: "zq", IncusProject: "sc2-acme-zq", Name: "api",
+		ProjectDomain: "wald.hase.de", PublicHostnames: []string{"api.wald.hase.de"}, BridgeIPv4: "10.249.7.10", Running: true})
+	h.fleet.mu.Unlock()
+	h.ready("sc2-acme-zq", "api", "api.wald.hase.de")
+	h.passes(2)
+	h.setRouting(RoutingSidecar)
+	setZQ := func(routing ProjectRouting) {
+		t.Helper()
+		if _, err := SetProjectRouting(h.ctx, h.db, "acme", "zq", routing); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setZQ(RoutingSidecar)
+	h.passes(2)
+	const zqRoute = "api.wald.hase.de>api@10.249.7.10:3000 derived"
+	pushed := func() (routes, certificates string) {
+		push := h.fleet.lastSidecarPush(t).Routes
+		return strings.Join(routeLines(push.Table), "\n"), certificateNames(push)
+	}
+	if routes, certificates := pushed(); !strings.Contains(routes, zqRoute) || certificates != "baum.hase.de,shop.hase.de,wald.hase.de" {
+		t.Fatalf("both projects on the sidecar: routes\n%s\ncertificates %s", routes, certificates)
+	}
+
+	setZQ(RoutingMachine)
+	h.passes(1)
+	if routes, certificates := pushed(); !strings.Contains(routes, zqRoute) || certificates != "baum.hase.de,shop.hase.de,wald.hase.de" {
+		t.Fatalf("the pass that moves zq's records dropped it from the sidecar: routes\n%s\ncertificates %s", routes, certificates)
+	}
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,api.wald=10.249.7.10,shop=10.249.7.3"; got != want {
+		t.Fatalf("records after zq rolled back = %s, want %s", got, want)
+	}
+
+	h.passes(1)
+	if routes, certificates := pushed(); strings.Contains(routes, "wald.hase.de") || certificates != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("zq stayed on the sidecar after its records were read on the Machines: routes\n%s\ncertificates %s", routes, certificates)
+	}
+	if h.fleet.lastSidecarPush(t).Routes.Withdraw {
+		t.Fatal("the tenant was withdrawn while zp still routes through the sidecar")
+	}
+}
+
+// While a zone cannot be read, nobody knows whether a rolled-back Project's
+// names have left the sidecar, so its tenant's sidecar is left as it is. A
+// tenant whose Projects all route through the sidecar is pushed as before.
+func TestSidecarRouting_UnreadZoneHoldsARolledBackTenant(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	pushes := h.fleet.sidecarPushCount()
+
+	h.dns.getErr = errors.New("cloudflare is down")
+	if err := h.pass(); err == nil || strings.Contains(err.Error(), "sidecar routes not pushed") {
+		t.Fatalf("pass error = %v, want only the zone read error", err)
+	}
+	if h.fleet.sidecarPushCount() != pushes+1 {
+		t.Fatal("a tenant routed through the sidecar was not pushed while its zone was unreadable")
+	}
+
+	h.setRouting(RoutingMachine)
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "tenant acme: sidecar routes not pushed: zone hase.de was not read") {
+		t.Fatalf("pass error = %v", err)
+	}
+	if h.fleet.sidecarPushCount() != pushes+1 {
+		t.Fatalf("pushed to the sidecar without knowing where the records point: %+v", h.fleet.lastSidecarPush(t).Routes)
 	}
 }
 

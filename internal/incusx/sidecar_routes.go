@@ -16,9 +16,11 @@ import (
 
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
 	"github.com/moyn-dev/sandcastle-incus/internal/cidr"
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/naming"
 	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
+	"github.com/moyn-dev/sandcastle-incus/internal/update"
 )
 
 var _ authapp.SidecarRouteServer = ZoneMachineServer{}
@@ -64,9 +66,10 @@ func (s ZoneMachineServer) TenantSidecars(ctx context.Context) (map[string]autha
 }
 
 // PushSidecarRoutes converges the proxy on one tenant's sidecar (ADR-0037
-// step 3). One exec reads what the sidecar holds; only what differs is
-// written, so a settled sidecar costs that one exec per pass. A withdrawing
-// push on a sidecar without the proxy unit installs nothing.
+// step 3). One exec reads what the sidecar holds and one instance read its
+// version stamp; only what differs is written, so a settled sidecar costs
+// those two per pass. A withdrawing push on a sidecar without the proxy
+// unit installs nothing.
 func (s ZoneMachineServer) PushSidecarRoutes(ctx context.Context, sidecar authapp.TenantSidecar, routes authapp.SidecarRoutes) (string, error) {
 	pusher := sidecarRoutePusher{
 		host:        s.Server.UseProject(sidecar.InfraProject),
@@ -282,16 +285,33 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 			writes = append(writes, file)
 		}
 	}
+	retained := map[string]bool{}
+	for _, name := range routes.Retain {
+		dirName, err := sidecarCertDirName(name)
+		if err != nil {
+			return err
+		}
+		retained[dirName] = true
+	}
 	var stale []string
 	for dirName := range status.certDirs {
-		if !certDirs[dirName] {
+		if !certDirs[dirName] && !retained[dirName] {
 			stale = append(stale, certificateShellPath(sidecarroute.CertDir+"/"+dirName))
 		}
 	}
 	sort.Strings(stale)
 
+	// The stamp is written only after an apply step restarted every unit
+	// into the pushed binary. A stamp that differs from the Auth App's
+	// version therefore means an older binary, or a pushed one whose apply
+	// step failed: both get the binary and the restarts again.
+	version := update.NormalizeTag(p.version)
+	stamped, err := stampedBinaryVersion(p.host, p.instance)
+	if err != nil {
+		return err
+	}
 	binaryPushed := false
-	if !status.binary {
+	if !status.binary || (version != "" && stamped != version) {
 		data, err := p.binary()
 		if err != nil {
 			return err
@@ -401,6 +421,16 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 		return fmt.Errorf("the proxy serves Route Table version %q, not %q", served, table.Version)
 	}
 	return nil
+}
+
+// stampedBinaryVersion reads the version stampBinaryVersion left on the
+// instance, "" when it carries none.
+func stampedBinaryVersion(server instanceConfigServer, instance string) (string, error) {
+	inst, _, err := server.GetInstance(instance)
+	if err != nil {
+		return "", fmt.Errorf("read instance %s for version stamp: %w", instance, err)
+	}
+	return inst.Config[meta.KeyBinaryVersion], nil
 }
 
 func sha256Hex(content string) string {

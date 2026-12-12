@@ -45,8 +45,10 @@ type fakeSidecar struct {
 	config   map[string]string
 }
 
+// newFakeSidecar is a sidecar that runs the binary of the pushing Auth App
+// (newPushHarness) and has no proxy yet.
 func newFakeSidecar() *fakeSidecar {
-	return &fakeSidecar{files: map[string]string{}, modes: map[string]int{}, binaryHasRoute: true, config: map[string]string{}}
+	return &fakeSidecar{files: map[string]string{}, modes: map[string]int{}, binaryHasRoute: true, config: map[string]string{meta.KeyBinaryVersion: "v9.9.9"}}
 }
 
 func (f *fakeSidecar) GetInstance(string) (*api.Instance, string, error) {
@@ -330,6 +332,35 @@ func TestPushSidecarRoutes_CertificateChangeAndRemoval(t *testing.T) {
 	}
 	if h.sidecar.restarts != restarts {
 		t.Fatal("a certificate change restarted the proxy")
+	}
+}
+
+// A retained certificate keeps its directory, with the files the sidecar
+// holds, while a certificate the push neither carries nor retains loses it.
+func TestPushSidecarRoutes_RetainedCertificateKeepsItsDirectory(t *testing.T) {
+	h := newPushHarness()
+	wildcard := authapp.SidecarCertificate{Name: "*.wild.hase.de", CertPEM: "WILD CERT\n", KeyPEM: "WILD KEY\n"}
+	if err := h.push(testRoutes(t, projectCert, shopCert, wildcard)); err != nil {
+		t.Fatal(err)
+	}
+	h.sidecar.events = nil
+	routes := testRoutes(t, projectCert)
+	routes.Retain = []string{"*.wild.hase.de"}
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.sidecar.files[sidecarroute.CertDir+"/_.wild.hase.de/key.pem"]; got != "WILD KEY\n" {
+		t.Fatalf("the retained key = %q, want it untouched", got)
+	}
+	for path := range h.sidecar.files {
+		if strings.Contains(path, "shop.hase.de") {
+			t.Fatalf("%s survived its certificate", path)
+		}
+	}
+	for _, event := range h.sidecar.events {
+		if strings.HasPrefix(event, "write ") {
+			t.Fatalf("retaining a certificate wrote %s", event)
+		}
 	}
 }
 
@@ -617,6 +648,45 @@ func TestPushSidecarRoutes_FailedApplyLeavesTheVersionStampAlone(t *testing.T) {
 	}
 	if got := h.sidecar.config[meta.KeyBinaryVersion]; got != "v1.0.0" {
 		t.Fatalf("version stamp after a failed apply = %q, want the old v1.0.0", got)
+	}
+}
+
+// The pass after a failed apply finds the new binary on disk under the old
+// stamp, which says the sidecar's units were never restarted into it. It
+// pushes the binary again, restarts the leaf signer and the proxy, and
+// stamps the version once that worked.
+func TestPushSidecarRoutes_PassAfterAFailedApplyRestartsAndStamps(t *testing.T) {
+	h := newPushHarness()
+	h.sidecar.binaryHasRoute = false
+	h.sidecar.config[meta.KeyBinaryVersion] = "v1.0.0"
+	h.sidecar.applyErr = errors.New("exit status 1")
+	routes := testRoutes(t, projectCert)
+	if err := h.push(routes); err == nil {
+		t.Fatal("a failed apply did not fail the push")
+	}
+	if !h.sidecar.binaryHasRoute {
+		t.Fatal("the failed pass did not leave the new binary on the sidecar")
+	}
+
+	h.sidecar.applyErr = nil
+	h.sidecar.events = nil
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	applyOrder(t, h.sidecar,
+		"if systemctl cat "+TLSSignUnit+" >/dev/null 2>&1; then systemctl restart "+TLSSignUnit+"; fi",
+		"systemctl restart "+sidecarroute.ServiceName)
+	if got := h.sidecar.config[meta.KeyBinaryVersion]; got != "v9.9.9" {
+		t.Fatalf("version stamp after the retry = %q, want v9.9.9", got)
+	}
+
+	h.sidecar.events = nil
+	pushed := h.pushed
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	if h.pushed != pushed || len(h.sidecar.events) != 1 {
+		t.Fatalf("a stamped sidecar was written again: %d binary pushes, events %v", h.pushed-pushed, h.sidecar.events)
 	}
 }
 

@@ -57,26 +57,35 @@ func (e *ProjectRoutingNoDomainError) Error() string {
 	return fmt.Sprintf("project %q has no project domain; claim one with sc project set-domain before changing its routing", e.Project)
 }
 
-// ProjectRoutingStepError refuses a move from machine straight to
-// sidecar-only. Handlers map it to 409.
-type ProjectRoutingStepError struct{ Project string }
+// ProjectRoutingStepError refuses a move between machine and sidecar-only
+// that skips sidecar, in either direction. Handlers map it to 409.
+type ProjectRoutingStepError struct {
+	Project  string
+	From, To ProjectRouting
+}
 
 func (e *ProjectRoutingStepError) Error() string {
+	if e.To == RoutingMachine {
+		return fmt.Sprintf("project %q routes sidecar-only and cannot move straight to machine: its machines hold no certificates; run `sc project routing %s sidecar` first and move to machine once the machines have their certificates again", e.Project, e.Project)
+	}
 	return fmt.Sprintf("project %q routes machine and cannot move straight to sidecar-only, which removes the certificates from its machines; run `sc project routing %s sidecar` first and move to sidecar-only once its names are served through the sidecar", e.Project, e.Project)
 }
 
-// checkProjectRoutingStep allows every move except machine to sidecar-only
-// (ADR-0037 steps 4 and 5 are separate moves).
+// checkProjectRoutingStep refuses a move between machine and sidecar-only:
+// ADR-0037 steps 4 and 5 are separate moves, forwards and back. Forwards,
+// the keys leave the Machines only behind a sidecar that serves the names.
+// Back, the records return to the Machines only after sidecar routing gave
+// them their certificates again.
 func checkProjectRoutingStep(project string, from, to ProjectRouting) error {
-	if from == RoutingMachine && to == RoutingSidecarOnly {
-		return &ProjectRoutingStepError{Project: project}
+	if (from == RoutingMachine && to == RoutingSidecarOnly) || (from == RoutingSidecarOnly && to == RoutingMachine) {
+		return &ProjectRoutingStepError{Project: project, From: from, To: to}
 	}
 	return nil
 }
 
 // SetProjectRouting stores routing on the Project Domain claim of
-// tenant/project and returns the value it replaced. It refuses a move from
-// machine straight to sidecar-only with a *ProjectRoutingStepError.
+// tenant/project and returns the value it replaced. It refuses a move
+// between machine and sidecar-only with a *ProjectRoutingStepError.
 func SetProjectRouting(ctx context.Context, db *sql.DB, tenantName, project string, routing ProjectRouting) (ProjectRouting, error) {
 	if _, err := ParseProjectRouting(string(routing)); err != nil {
 		return "", err
