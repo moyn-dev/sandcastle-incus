@@ -590,10 +590,11 @@ phase11() {
   local i records=""
   for ((i = 0; i < 60; i++)); do records="$(cf_records)"; grep -q "^\\*\\.$D $SIP " <<<"$records" && ! grep -q "^m1\\.$D " <<<"$records" && break; sleep 10; done
   want 11d "*.$D moves to the sidecar $SIP and the per-Machine record goes" "$records" grep -q "^\\*\\.$D $SIP " <<<"$records"
-  run side "date -u -d @\$(stat -c %Y /etc/sandcastle/route/served-version) +%Y-%m-%dT%H:%M:%S; cat /etc/sandcastle/route/served-version; grep -o '\"version\": *\"[^\"]*\"' /etc/sandcastle/route/table.json"
-  local served_at wildcard_at
-  served_at="$(head -n 1 <<<"$out")"; wildcard_at="$(awk -v n="*.$D" '$1 == n { print substr($3, 1, 19) }' <<<"$records")"
-  want 11e "the served version was written ($served_at) before *.$D was created ($wildcard_at)" "$out" test "$served_at" \< "$wildcard_at"
+  run side "stat -c %.9Y /etc/sandcastle/route/served-version; cat /etc/sandcastle/route/served-version; grep -o '\"version\": *\"[^\"]*\"' /etc/sandcastle/route/table.json"
+  local served_at wildcard_at wildcard_epoch
+  served_at="$(head -n 1 <<<"$out")"; wildcard_at="$(awk -v n="*.$D" '$1 == n { print $3 }' <<<"$records")"
+  wildcard_epoch="$(date -u -d "$wildcard_at" +%s.%N 2>/dev/null || echo 0)"
+  want 11e "the served version was written (epoch $served_at) before *.$D was created ($wildcard_at, epoch $wildcard_epoch)" "$out" awk -v a="$served_at" -v b="$wildcard_epoch" 'BEGIN { exit !(a + 0 > 0 && a + 0 < b + 0) }'
   run side "openssl x509 -noout -issuer -ext subjectAltName -in /etc/sandcastle/route/certs/$D/cert.pem"
   want 11f "the sidecar holds the Project Certificate of $D from Let's Encrypt staging" "$out" has "$out" "(STAGING)"
   run cli "$c https://m1.$D/ $tail"
