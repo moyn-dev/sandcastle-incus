@@ -1807,7 +1807,7 @@ func TestSidecarRouting_AProjectBornSidecarOnlyPushesNoCertificateToMachines(t *
 	for i := 0; i < 3; i++ {
 		_ = h.pass()
 	}
-	if h.state("baum.hase.de") != machineCertStateInstalled && h.row("baum.hase.de").Serial == "" {
+	if h.state("baum.hase.de") != machineCertStateIssued || h.row("baum.hase.de").Serial == "" {
 		t.Fatalf("the project certificate was not issued: %+v", h.row("baum.hase.de"))
 	}
 	if got := h.aRecords(); got != "" {

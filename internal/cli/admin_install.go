@@ -272,6 +272,7 @@ func newAdminInstallCommand(config commandConfig) *cobra.Command {
 				fmt.Fprintf(config.stdout, "  appliance bridge: %s (existing, via --bridge)\n", applianceBridge)
 			}
 			fmt.Fprintf(config.stdout, "  tenant CIDR pool: %s (shared; the allocator avoids other tenants' /24s)\n", cidrPool)
+			fmt.Fprint(config.stdout, defaultProjectRoutingLine(defaultProjectRouting))
 
 			// Inventory of what this install created, so the operator can see —
 			// and later tear down — exactly what belongs to this install. Deleting

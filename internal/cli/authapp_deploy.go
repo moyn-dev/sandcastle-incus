@@ -156,6 +156,7 @@ func newAdminAuthAppDeployCommand(config commandConfig) *cobra.Command {
 				"auth-app deployed: %s (project %s), serving %s internally.\n"+
 					"Next: add an sc-edge vhost terminating %s and reverse-proxying to http://<%s bridge ip>%s\n",
 				instance, project, incusx.AuthAppListen, hostname, instance, incusx.AuthAppListen)
+			fmt.Fprint(config.stdout, defaultProjectRoutingLine(defaultProjectRouting))
 			return nil
 		},
 	}

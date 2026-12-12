@@ -1374,6 +1374,21 @@ func parseDefaultProjectRouting(value string) (string, error) {
 	return string(routing), nil
 }
 
+// defaultProjectRoutingLine is the deploy output's line about the routing
+// new claims start on. A redeploy without the flag returns to the default,
+// so it says where the value comes from.
+func defaultProjectRoutingLine(value string) string {
+	routing, err := authapp.ParseDefaultProjectRouting(value)
+	if err != nil {
+		return ""
+	}
+	if strings.TrimSpace(value) == "" {
+		return fmt.Sprintf("  new project domain claims start on %s routing (the default; --default-project-routing changes it)\n", routing)
+	}
+	fallback, _ := authapp.ParseDefaultProjectRouting("")
+	return fmt.Sprintf("  new project domain claims start on %s routing (--default-project-routing; a deploy without the flag returns to %s)\n", routing, fallback)
+}
+
 // emptyFalseBool is a bool flag that reads an empty value as false: the
 // appliance unit passes --default-project-domains=${VAR}, and systemd expands
 // an unset variable to nothing.

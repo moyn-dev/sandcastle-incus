@@ -111,3 +111,16 @@ func TestAuthAppServeDefaultProjectRoutingFlag(t *testing.T) {
 		t.Fatalf("bad routing: %v", err)
 	}
 }
+
+// The deploy output names the routing new claims start on, and that a
+// redeploy without the flag returns to the default.
+func TestDefaultProjectRoutingLine(t *testing.T) {
+	for value, want := range map[string]string{
+		"":        "new project domain claims start on sidecar-only routing (the default;",
+		"machine": "new project domain claims start on machine routing (--default-project-routing; a deploy without the flag returns to sidecar-only)",
+	} {
+		if got := defaultProjectRoutingLine(value); !strings.Contains(got, want) {
+			t.Fatalf("%q: %q", value, got)
+		}
+	}
+}
