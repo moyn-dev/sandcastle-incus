@@ -284,7 +284,7 @@ The file the Auth App writes to a Tenant's Sidecar (`/etc/sandcastle/route/table
 _Avoid_: Proxy config, routes file, Public Route
 
 **Forwarder**:
-The plain-HTTP service on each Machine (`sandcastle-forwarder.service`, the platform Caddy with its own config, port 61080) that receives requests from the Sidecar, refuses with 421 any meant for another Machine, and passes each to `127.0.0.1` or `::1` at the requested port when that port is an Open Port. It is separate from the Machine's own Caddy, so a Machine that owns its Caddy still has one. Not a security boundary: anything on the tenant bridge can reach it.
+The plain-HTTP service on each Machine (`sandcastle-forwarder.service`, the platform Caddy with its own config, port 61080) that receives requests from the Sidecar, refuses with 421 any meant for another Machine, and passes each to `127.0.0.1` or `::1` at the requested port when that port is an Open Port. It is separate from the Machine's own Caddy, so a Machine that owns its Caddy still has one. It answers only the Sidecar's bridge address and refuses every other peer with 403. That is not a security boundary: every tailnet peer reaches it through the Sidecar.
 _Avoid_: Machine proxy, Box router
 
 **Open Port**:

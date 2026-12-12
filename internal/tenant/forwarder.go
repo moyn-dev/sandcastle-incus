@@ -24,7 +24,8 @@ const (
 	ForwarderSetupCommand = "/usr/local/sbin/sandcastle-forwarder-setup"
 	ForwarderConfigDir    = "/etc/sandcastle/forwarder"
 	// ForwarderMachineEnv holds SANDCASTLE_MACHINE, the name the forwarder
-	// expects in HeaderMachine.
+	// expects in HeaderMachine, and SANDCASTLE_SIDECAR, the tenant sidecar's
+	// bridge IPv4, the only peer it answers.
 	ForwarderMachineEnv = ForwarderConfigDir + "/machine.env"
 	// DefaultPortPath is an optional Machine-local default port, read by
 	// forwarder-setup when the instance key does not reach the Machine.
@@ -42,6 +43,12 @@ var SCForwarderSetupShim = scBootShim(SCPayloadForwarderSetupPath)
 // name is the environment variable SANDCASTLE_MACHINE, substituted when
 // Caddy loads the file. {system.hostname} would be wrong: cloud-init sets
 // prefer_fqdn_over_hostname, so the hostname is the Machine's FQDN.
+//
+// It answers only SANDCASTLE_SIDECAR, the tenant sidecar's bridge address
+// (ADR-0037 decision 6), and trusts X-Forwarded-* from it alone. NIC
+// filtering (decision 7) keeps another Machine from sending from that
+// address. An empty SANDCASTLE_SIDECAR fails the config, so a forwarder that
+// does not know the sidecar serves nobody.
 //
 // Upstreams are two literal loopback addresses with round_robin and one
 // retry, not "localhost": that reaches a service bound only to ::1 or only to
@@ -63,12 +70,15 @@ func forwarderCaddyfile(listen int, portsDir string) string {
 	auto_https off
 	persist_config off
 	servers {
-		trusted_proxies static private_ranges
+		trusted_proxies static {$SANDCASTLE_SIDECAR}
 	}
 }
 
 :{LISTEN} {
 	route {
+		@not_sidecar not remote_ip {$SANDCASTLE_SIDECAR}
+		respond @not_sidecar "Only the tenant sidecar may use this port." 403
+
 		@other_machine not header {HEADER_MACHINE} {$SANDCASTLE_MACHINE}
 		respond @other_machine "This request is for another Machine." 421
 
@@ -160,7 +170,12 @@ const LoginOwnerShellFunc = `login_owner() {
 //
 // ports.d belongs to the login user (the owner of HOME in machine.env, else
 // the UID-2000 user) so sc-port needs no sudo, and is 0755 so the forwarder
-// can read it. sc-port is linked into /usr/local/bin, so a non-login shell
+// can read it.
+//
+// The sidecar's address is the host of SIGNER in /etc/sandcastle/machine.env,
+// http://<sidecar bridge IPv4>:<port>, which the tenant profile writes at
+// first boot. Without an IPv4 there it installs nothing and exits 0, as
+// without the caddy user. sc-port is linked into /usr/local/bin, so a non-login shell
 // finds it; the link is made also without the caddy user.
 //
 // It runs at first boot through the ForwarderSetupCommand shim and from
@@ -204,6 +219,17 @@ if ! getent passwd caddy >/dev/null 2>&1; then
   exit 0
 fi
 
+# The forwarder answers only the tenant sidecar (ADR-0037 decision 6). The
+# profile's SIGNER, http://<sidecar bridge IPv4>:<port>, names its address.
+SIDECAR="$(sed -n 's/^SIGNER=//p' /etc/sandcastle/machine.env 2>/dev/null | tail -n 1)"
+SIDECAR="${SIDECAR#*://}"
+SIDECAR="${SIDECAR%%/*}"
+SIDECAR="${SIDECAR%:*}"
+if ! printf '%s\n' "$SIDECAR" | grep -Eqx '([0-9]{1,3}[.]){3}[0-9]{1,3}'; then
+  echo "forwarder-setup: SIGNER in /etc/sandcastle/machine.env names no tenant sidecar IPv4, so the forwarder would not know whom to answer. The forwarder is not installed." >&2
+  exit 0
+fi
+
 ` + LoginOwnerShellFunc + `
 
 CHANGED=0
@@ -236,6 +262,7 @@ put "$PLATFORM/` + SCPayloadForwarderCaddyfilePath + `" "$CONF/Caddyfile"
 MACHINE="$(uname -n | cut -d. -f1)"
 put - "$CONF/machine.env" <<EOF
 SANDCASTLE_MACHINE=$MACHINE
+SANDCASTLE_SIDECAR=$SIDECAR
 EOF
 FIRST=0
 if [ ! -e "$UNIT" ]; then FIRST=1; fi

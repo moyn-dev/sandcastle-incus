@@ -256,10 +256,13 @@ need a prototype before step 1.
   and a subnet router with SNAT, Tailscale's default, keep working.
 - **The forwarder's Machine-name check is not authentication.** The 421 for
   a foreign `X-Sandcastle-Machine` keeps a stale Route Table entry from
-  reaching the wrong Machine. Anything that reaches port 61080 over the
-  bridge can set both headers, other Machines of the tenant included, and
-  reach every open port, even one bound only to loopback. The open list and
-  the tenant boundary are the access control.
+  reaching the wrong Machine. The forwarder answers 403 to any peer but the
+  sidecar's bridge address, which forwarder-setup takes from the Machine's
+  `SIGNER` and NIC filtering (decision 7) keeps other Machines from using.
+  So another Machine of the tenant cannot reach an open port bound only to
+  loopback over port 61080 directly. It still reaches it through the
+  sidecar, by name, like any tailnet peer. The open list and the tenant
+  boundary are the access control.
 - **Single host.** The bridge, the subnet route and the plain-HTTP last leg
   assume all Machines of a tenant run on one Incus host, as they do today.
 - **`CONTEXT.md` adds** Route Table, forwarder, open port and port name.

@@ -10475,3 +10475,21 @@ list now serves no name. Not done: keying the stamp-only memory
 (`unstampedBinaries`) by a hash of the binary as well. The Auth App's side
 would hash its own executable on every retry, which says nothing about the
 file on the sidecar, and hashing that file costs one more exec per push.
+
+## 2026-12-12: the forwarder answers the sidecar only (ADR-0037 decision 6, impl/final-forwarder)
+
+The forwarder trusted every private range and served any bridge peer. Its
+Caddyfile now answers 403 to every remote address but `SANDCASTLE_SIDECAR`
+and trusts `X-Forwarded-*` from that address alone. forwarder-setup writes
+`SANDCASTLE_SIDECAR` into the forwarder's `machine.env` from the host of
+`SIGNER` in `/etc/sandcastle/machine.env`. The tenant profile writes
+`SIGNER=http://<DNSAddress>:<port>`, and `DNSAddress` is the sidecar's eth0
+address, so this is the platform's own value, not a guess at `.3`. Considered:
+the DHCP DNS option, which is the same address today but belongs to the
+deprecated sidecar CoreDNS, and computing `.3` from the Machine's own prefix,
+which repeats `cidr.DNSHostOctet` on the Machine. Without an IPv4 in `SIGNER`
+forwarder-setup installs nothing and exits 0, as without the caddy user,
+and an empty variable fails Caddy's config, so a forwarder that does not know
+the sidecar serves nobody. A Machine whose `SIGNER` someday stops naming the
+sidecar loses its forwarder on the next refresh: whoever removes `SIGNER`
+must give forwarder-setup the address another way.

@@ -71,7 +71,8 @@ func TestForwarderShipsInThePlatformPayload(t *testing.T) {
 // forwarderSetupRoot runs the real forwarder-setup under sh against a
 // throwaway root. Absolute paths are rebased textually, the platform payload
 // is laid out under <root>/.sc/platform, and systemctl, chown, getent, uname
-// and curl are stubs that log.
+// and curl are stubs that log. machine.env gets the SIGNER a profile writes,
+// whose host is the tenant sidecar's bridge address, before machineEnv.
 type forwarderSetupRoot struct {
 	t      *testing.T
 	root   string
@@ -100,7 +101,7 @@ func newForwarderSetupRoot(t *testing.T, machineEnv string) *forwarderSetupRoot 
 esac
 `)
 	stub("curl", `cat "$SC_TEST_GUEST_PORT" 2>/dev/null || exit 22`+"\n")
-	r.write("etc/sandcastle/machine.env", machineEnv)
+	r.write("etc/sandcastle/machine.env", "SIGNER=http://10.131.0.3:9443\n"+machineEnv)
 	if err := os.MkdirAll(filepath.Join(root, "etc/systemd/system"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +221,7 @@ func TestForwarderSetupFirstRun(t *testing.T) {
 	if got := r.read("etc/systemd/system/" + ForwarderUnitName); got != forwarderUnit {
 		t.Fatalf("unit is not the payload's:\n%s", got)
 	}
-	if got := r.read("etc/sandcastle/forwarder/machine.env"); got != "SANDCASTLE_MACHINE=testbox\n" {
+	if got := r.read("etc/sandcastle/forwarder/machine.env"); got != "SANDCASTLE_MACHINE=testbox\nSANDCASTLE_SIDECAR=10.131.0.3\n" {
 		t.Fatalf("machine.env = %q", got)
 	}
 	if got, want := r.systemCalls(log), "systemctl daemon-reload\nsystemctl enable --now "+ForwarderUnitName; got != want {
@@ -254,6 +255,28 @@ func TestForwarderSetupWithoutCaddyUserOnlyLinksSCPort(t *testing.T) {
 	}
 	if got, err := os.Readlink(filepath.Join(r.root, "usr/local/bin/sc-port")); err != nil || got != filepath.Join(r.root, ".sc/platform", SCPayloadSCPortPath) {
 		t.Fatalf("/usr/local/bin/sc-port -> %q, %v", got, err)
+	}
+}
+
+// The forwarder answers only the tenant sidecar, whose address is the host of
+// SIGNER in machine.env. Without it forwarder-setup does not guess: it says so
+// and installs nothing, as without the caddy user.
+func TestForwarderSetupWithoutTheSidecarAddressInstallsNothing(t *testing.T) {
+	for _, env := range []string{"HOME=/nonexistent\n", "SIGNER=http://signer.example:9443\nHOME=/nonexistent\n"} {
+		r := newForwarderSetupRoot(t, "")
+		r.write("etc/sandcastle/machine.env", env)
+		log := r.run()
+		if got := r.systemCalls(log); got != "" {
+			t.Fatalf("%q: systemctl calls without the sidecar address:\n%s", env, got)
+		}
+		if !strings.Contains(r.out, "sidecar") || !strings.Contains(r.out, "not installed") {
+			t.Fatalf("%q: no message about the sidecar address:\n%s", env, r.out)
+		}
+		for _, path := range []string{"etc/systemd/system/" + ForwarderUnitName, "etc/sandcastle/forwarder"} {
+			if _, err := os.Stat(filepath.Join(r.root, path)); err == nil {
+				t.Errorf("%q: %s installed without the sidecar address", env, path)
+			}
+		}
 	}
 }
 
