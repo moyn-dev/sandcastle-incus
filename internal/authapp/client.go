@@ -344,6 +344,21 @@ func (c DeviceClient) UnsetProjectDomain(ctx context.Context, project string, dr
 	return result, err
 }
 
+// GetProjectRouting reads GET /api/projects/{name}/routing (ADR-0037).
+func (c DeviceClient) GetProjectRouting(ctx context.Context, project string) (ProjectRoutingResult, error) {
+	var result ProjectRoutingResult
+	err := c.publicDNSZoneCall(ctx, http.MethodGet, "/api/projects/"+url.PathEscape(strings.TrimSpace(project))+"/routing", nil, &result)
+	return result, err
+}
+
+// SetProjectRouting drives PUT /api/projects/{name}/routing (`sc project
+// routing <project> <mode>`); the refusal text comes back verbatim.
+func (c DeviceClient) SetProjectRouting(ctx context.Context, project string, routing ProjectRouting) (ProjectRoutingResult, error) {
+	var result ProjectRoutingResult
+	err := c.publicDNSZoneCall(ctx, http.MethodPut, "/api/projects/"+url.PathEscape(strings.TrimSpace(project))+"/routing", ProjectRoutingRequest{Routing: string(routing)}, &result)
+	return result, err
+}
+
 // SetProjectImage drives PUT /api/projects/{name}/image (`sc project
 // set-image`); an empty image drives DELETE (`unset-image`).
 func (c DeviceClient) SetProjectImage(ctx context.Context, project, image string) (ProjectImageResult, error) {

@@ -217,7 +217,6 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
             .map_or_else(|| "-".to_owned(), |number| number.to_string()),
     );
     let mut thread_path = None;
-    let mut router_ready = false;
     let exit = stream(
         sc::connect(&name, &command)?
             .input(secrets.stdin())
@@ -226,9 +225,6 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         |line| {
             if let Some(path) = pairing::thread_path(line) {
                 thread_path = Some(path.to_owned());
-            }
-            if line == boxes::ROUTER_READY {
-                router_ready = true;
             }
         },
     )
@@ -245,18 +241,20 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         .await
         .ok()
         .and_then(|machines| machines.into_iter().find(|machine| machine.name == name.as_str()));
-    let hostname = machine.as_ref().and_then(boxes::public_hostname).map(str::to_owned);
+    let hostname = machine.as_ref().and_then(boxes::t3_hostname).map(str::to_owned);
     if let Some(machine) = &machine {
         let address = machine.private_ip.as_deref().unwrap_or("its private address");
-        log.say(match &hostname {
-            Some(hostname) if router_ready => {
-                format!("The Box's T3 is at https://{hostname}, on the tenant's network.")
-            }
-            Some(hostname) => format!(
-                "The Box has the hostname {hostname}, but its router does not answer, so its links are on its \
-                 private address, {address}, on the tenant's network."
+        log.say(match (&hostname, boxes::public_hostname(machine)) {
+            (Some(hostname), _) => format!(
+                "The Box's T3 is at https://{hostname}, and a port it opens at https://<port>-{hostname}, on the \
+                 tenant's network."
             ),
-            None => format!(
+            (None, Some(public)) => format!(
+                "The Box has the hostname {public}, but it was created before T3's port was its default port, so \
+                 its links are on its private address, {address}, on the tenant's network. Deleting the Box and \
+                 launching it again puts T3 on its hostname."
+            ),
+            (None, None) => format!(
                 "The Box has no public hostname: the Launch Project has no Project Domain. Its links are on its \
                  private address, {address}, on the tenant's network."
             ),
@@ -266,15 +264,9 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     let links = PairingLinks::find(
         thread_path.as_deref(),
         log.withheld().iter().map(String::as_str),
-        machine
-            .as_ref()
-            .and_then(|machine| boxes::t3_origin(machine, router_ready))
-            .as_deref(),
+        machine.as_ref().and_then(boxes::t3_origin).as_deref(),
     )
-    .map(|links| PairingLinks {
-        hostname: hostname.filter(|_| router_ready),
-        ..links
-    });
+    .map(|links| PairingLinks { hostname, ..links });
     match (exit, links) {
         (Some(0), Some(links)) => {
             pairing::keep(job.id, &links).await?;

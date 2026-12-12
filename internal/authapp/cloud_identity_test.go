@@ -104,7 +104,7 @@ func TestCloudIdentityConfigUIUsesSessionOwner(t *testing.T) {
 	handler := NewHandler(db, HandlerOptions{})
 	request := httptest.NewRequest(http.MethodPost, "/cloud-identities", strings.NewReader("tenant=acme&name=prod&gcp_audience=aud"))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.AddCookie(&http.Cookie{Name: "sandcastle_session", Value: sessionID})
+	request.AddCookie(&http.Cookie{Name: sessionCookie.plainName, Value: sessionID})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther {

@@ -154,7 +154,16 @@ func ValidateNewProjectName(name string) error {
 	return nil
 }
 
+// portNameShape is a port name's first label, <port>-<machine> (ADR-0037).
+var portNameShape = regexp.MustCompile(`^[0-9]+-`)
+
+// ValidateMachineName refuses a name that starts with a digit. A Machine
+// named <port>-<name> would read as a port name of the Machine <name>, so
+// that case gets its own error.
 func ValidateMachineName(name string) error {
+	if portNameShape.MatchString(name) {
+		return fmt.Errorf("invalid machine %q: a name of the form <port>-<name> reads as a port name of the machine <name>; start the name with a letter", name)
+	}
 	if !safeNamePattern.MatchString(name) {
 		return fmt.Errorf("invalid machine %q", name)
 	}

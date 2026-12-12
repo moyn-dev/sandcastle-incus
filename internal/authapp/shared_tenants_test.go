@@ -22,6 +22,11 @@ import (
 type fakeTenantMembershipManager struct {
 	added, removed []string
 	rendered       []string
+	// ensured is each tenant whose Machine NIC filters were ensured.
+	// nicFilters is what that reports, nicFiltersErr its failure.
+	ensured       []string
+	nicFilters    tenant.MachineNICFilters
+	nicFiltersErr error
 	// sharedTenants is what a suspend or resume of any user reports.
 	sharedTenants []string
 	suspendErr    error
@@ -65,6 +70,11 @@ func (m *fakeTenantMembershipManager) RemoveTenantMemberV2(_ context.Context, _ 
 func (m *fakeTenantMembershipManager) RenderTenantProfilesV2(_ context.Context, _ string, tenantName string) error {
 	m.rendered = append(m.rendered, tenantName)
 	return nil
+}
+
+func (m *fakeTenantMembershipManager) EnsureMachineNICFiltersV2(_ context.Context, _ string, tenantName string) (tenant.MachineNICFilters, error) {
+	m.ensured = append(m.ensured, tenantName)
+	return m.nicFilters, m.nicFiltersErr
 }
 
 func (m *fakeTenantMembershipManager) StripRevokedKeys(ctx context.Context, _ string, tenantName string) ([]tenant.MachineKeyStatus, error) {

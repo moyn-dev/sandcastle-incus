@@ -145,3 +145,16 @@ func TestListMachinesV2CarriesPublicHostname(t *testing.T) {
 		}
 	}
 }
+
+func TestV2InstanceConfigWithDefaultPort(t *testing.T) {
+	if _, ok := v2InstanceConfigWithDefaultPort(nil, 0)[meta.KeyV2DefaultPort]; ok {
+		t.Fatal("no --port must stamp no key, so the machine reads the install default")
+	}
+	config := v2InstanceConfigWithDefaultPort(api.ConfigMap{meta.KeyV2Bare: "true"}, 9000)
+	if config[meta.KeyV2DefaultPort] != "9000" || config[meta.KeyV2Bare] != "true" {
+		t.Fatalf("config = %v", config)
+	}
+	if got := meta.DefaultPortFromConfig(config); got != 9000 {
+		t.Fatalf("read back = %d", got)
+	}
+}

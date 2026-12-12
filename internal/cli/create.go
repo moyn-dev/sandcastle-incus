@@ -21,6 +21,7 @@ func newCreateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var noScratch bool
 	var scratchSize string
 	var hostAccess incusx.MachineHostAccess
+	var port int
 	command := &cobra.Command{
 		Use:               "create [[remote:]project:]machine",
 		Aliases:           []string{"new"},
@@ -51,6 +52,8 @@ func newCreateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 				NoScratch:   noScratch,
 				ScratchSize: scratchSize,
 				HostAccess:  hostAccess,
+				Port:        port,
+				PortSet:     cmd.Flags().Changed("port"),
 			})
 		},
 	}
@@ -75,6 +78,7 @@ func newCreateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.Flags().Var(&appendStringFlag{target: &aliases}, "alias", "one-label alias under the Project Domain (repeatable; uses the project certificate)")
 	command.Flags().Var(&appendStringFlag{target: &hostnames}, "hostname", "explicit public hostname under a registered Public DNS Zone (repeatable; alias --fqdn); claimed before the machine is created")
 	command.Flags().Var(&appendStringFlag{target: &hostnames}, "fqdn", "alias of --hostname")
+	command.Flags().IntVar(&port, "port", 0, "the machine's default port (1-65535): where sidecar routing sends its public names (default 3000)")
 	command.Flags().BoolVar(&noScratch, "no-scratch", false, "create no per-machine scratch volume; /tmp, /var/tmp and the XDG cache stay on the snapshotted disks")
 	command.Flags().StringVar(&scratchSize, "scratch-size", "", "quota of the machine's /scratch volume, in Incus units (default "+tenant.DefaultScratchSize+")")
 	command.Flags().BoolVar(&hostAccess.Nesting, "nesting", false, "set security.nesting=true, so the container can run containers of its own (container only)")

@@ -18,7 +18,7 @@ import (
 var timeNow = time.Now
 
 func (h handler) requireAdmin(r *http.Request) (User, error) {
-	cookie, err := r.Cookie(h.sessionCookie)
+	cookie, err := h.readCookie(r, sessionCookie)
 	if err != nil {
 		return User{}, fmt.Errorf("web session is required")
 	}

@@ -1,10 +1,17 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
+	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	tenant "github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
 func TestUpsertSSHConfigBlockPrependsAndPreservesForeignContent(t *testing.T) {
@@ -74,5 +81,54 @@ func TestSyncLocalSSHConfigCreatesCheckReportsAndIsIdempotent(t *testing.T) {
 	}
 	if status, err := syncLocalSSHConfig(path, tag, block, true); err != nil || status != "current" {
 		t.Fatalf("check after apply = %q, %v", status, err)
+	}
+}
+
+// The managed SSH block lists a Machine's public names only while they still
+// resolve to the Machine: a Project routed through the sidecar (ADR-0038
+// decision 3) drops them, a machine-routed Project keeps them, and when the
+// routing cannot be read the block keeps them as before.
+func TestSyncMachineSSHConfigPublicNamesFollowProjectRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		projects authProjectClient
+		public   bool
+	}{
+		{"sidecar", &stubAuthProjects{domain: "zp.example.dev", routing: authapp.RoutingSidecar}, false},
+		{"sidecar-only", &stubAuthProjects{domain: "zp.example.dev", routing: authapp.RoutingSidecarOnly}, false},
+		{"machine", &stubAuthProjects{domain: "zp.example.dev", routing: authapp.RoutingMachine}, true},
+		{"no domain", &stubAuthProjects{routing: authapp.RoutingSidecar}, true},
+		{"routing error", &stubAuthProjects{fail: errors.New("auth app down")}, true},
+		{"no auth app", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			summary := tenant.Summary{Tenant: "demo", InfraProject: "sc2-demo", DNSSuffix: "demo.internal"}
+			store := fakeInstallMachineStore{byInfraProject: map[string][]meta.Machine{"sc2-demo": {{
+				Tenant:          "demo",
+				Project:         "zp",
+				Name:            "web",
+				PrivateIP:       "10.20.0.7",
+				LinuxUser:       "dev",
+				PublicHostnames: []string{"web.zp.example.dev", "shop.tc42.uk"},
+			}}}}
+			config := commandConfig{machineStore: store, adminConfig: scconfig.Admin{Remote: "r"}, authProjects: tc.projects}
+			key := loginSSHKeyResult{PublicKeyPath: filepath.Join(home, ".ssh", "sandcastle_ed25519.pub")}
+			if _, err := syncMachineSSHConfig(context.Background(), config, summary, "zp", "web", key, false); err != nil {
+				t.Fatal(err)
+			}
+			written, err := os.ReadFile(filepath.Join(home, ".ssh", "config"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "Host web.zp.demo.internal 10.20.0.7\n"
+			if tc.public {
+				want = "Host web.zp.demo.internal web.zp.example.dev shop.tc42.uk 10.20.0.7\n"
+			}
+			if !strings.Contains(string(written), want) {
+				t.Fatalf("block lacks %q:\n%s", want, written)
+			}
+		})
 	}
 }

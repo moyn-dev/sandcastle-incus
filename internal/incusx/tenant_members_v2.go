@@ -495,8 +495,9 @@ func (c TenantCreator) RenderTenantProfilesV2(_ context.Context, installPrefix s
 // RenderProjectProfilesV2 re-renders ONE app project's profiles from the
 // tenant's current stored settings (login user, key set, domain, payload
 // mounts). This is how a project created under an older release picks up a
-// newer profile document — cloud-init only reads it on machine creation, so
-// existing machines are untouched.
+// newer profile document. Cloud-init only reads it on machine creation, but
+// Incus applies a changed profile device, such as the Machine NIC filters, to
+// the existing machines of the project at once.
 func (c TenantCreator) RenderProjectProfilesV2(_ context.Context, installPrefix string, tenantName string, project string) error {
 	if err := naming.ValidateProjectName(project); err != nil {
 		return err

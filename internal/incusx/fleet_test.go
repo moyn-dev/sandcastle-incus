@@ -49,3 +49,24 @@ func TestFleetInstancesAbsentProjectIsEmpty(t *testing.T) {
 		t.Fatalf("prefix = %q", got)
 	}
 }
+
+// The zone listing carries the Machine's stamped default port, which the
+// Route Table routes its derived name to; an unstamped Machine reads 0.
+func TestListZoneMachinesCarriesTheDefaultPort(t *testing.T) {
+	store := tenant.MemoryStore{Projects: []tenant.IncusProject{
+		{Name: "sc2-acme", Config: map[string]string{meta.KeyKind: meta.KindInfra, meta.KeyTenant: "acme", meta.KeyVersion: "2", meta.KeyV2CIDR: "10.249.7.0/24"}},
+		{Name: "sc2-acme-default", Config: map[string]string{meta.KeyKind: meta.KindV2Project, meta.KeyTenant: "acme", meta.KeyVersion: "2"}},
+	}}
+	server := ZoneMachineServer{Server: nilInstanceServer{}, Store: store, Prefix: "sc2"}
+	fleet := authapp.InstanceFleet{"sc2-acme-default": {
+		{Instance: api.Instance{Project: "sc2-acme-default", Name: "box", InstancePut: api.InstancePut{Config: map[string]string{meta.KeyV2DefaultPort: "3773"}}}},
+		{Instance: api.Instance{Project: "sc2-acme-default", Name: "web"}},
+	}}
+	machines, err := server.ListZoneMachinesFrom(context.Background(), fleet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(machines) != 2 || machines[0].DefaultPort != 3773 || machines[1].DefaultPort != 0 {
+		t.Fatalf("machines = %+v", machines)
+	}
+}

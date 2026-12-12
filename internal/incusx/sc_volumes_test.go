@@ -94,7 +94,7 @@ func TestEnsureV2SCVolumesKeepsExistingVolumes(t *testing.T) {
 func TestV2AppProfileDevicesExact(t *testing.T) {
 	want := api.DevicesMap{
 		"root":        {"type": "disk", "pool": "default", "path": "/"},
-		"eth0":        {"type": "nic", "nictype": "bridged", "parent": "sc2-acme"},
+		"eth0":        {"type": "nic", "nictype": "bridged", "parent": "sc2-acme", "security.ipv4_filtering": "true", "security.mac_filtering": "true"},
 		"workspace":   {"type": "disk", "pool": "default", "source": "workspace", "path": "/workspace"},
 		"sc-platform": {"type": "disk", "pool": "default", "source": "sc-platform", "path": "/.sc/platform", "readonly": "true"},
 		"sc-local":    {"type": "disk", "pool": "default", "source": "sc-local", "path": "/.sc/local"},

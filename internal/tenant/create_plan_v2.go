@@ -120,6 +120,7 @@ func V2ProfileUserData(user string, sshKey string, project string, suffix string
 	if jinja && signerURL != "" {
 		script := base64.StdEncoding.EncodeToString([]byte(SCCaddySetupShim))
 		generalize := base64.StdEncoding.EncodeToString([]byte(SCGeneralizeShim))
+		forwarder := base64.StdEncoding.EncodeToString([]byte(SCForwarderSetupShim))
 		body += "write_files:\n" + scShimWriteFiles + pingWriteFiles + scScratchWriteFiles + sshdKeysWriteFiles + fmt.Sprintf(`  - path: /etc/sandcastle/machine.env
     permissions: '0644'
     content: |
@@ -135,11 +136,16 @@ func V2ProfileUserData(user string, sshKey string, project string, suffix string
     permissions: '0755'
     encoding: b64
     content: %s
+  - path: `+ForwarderSetupCommand+`
+    permissions: '0755'
+    encoding: b64
+    content: %s
 runcmd:
 `+pingRuncmd+`  - [/usr/local/sbin/sandcastle-generalize]
   - [systemctl, enable, --now, ssh]
 `+sshdKeysRuncmd+`  - [/usr/local/sbin/sandcastle-caddy-setup]
-`+scScratchRuncmd, project, suffix, PublicHostnamesEnvLine(projectDomain), signerURL, user, generalize, script)
+  - [`+ForwarderSetupCommand+`]
+`+scScratchRuncmd, project, suffix, PublicHostnamesEnvLine(projectDomain), signerURL, user, generalize, script, forwarder)
 		return header + identity + body
 	}
 
@@ -231,6 +237,7 @@ func V2BareUserData(domain string, signerURL string) string {
 func V2BareUserDataWithPublicHostnames(domain string, signerURL string, publicHostnamesEnvLine string) string {
 	generalize := base64.StdEncoding.EncodeToString([]byte(SCGeneralizeShim))
 	caddy := base64.StdEncoding.EncodeToString([]byte(SCCaddySetupShim))
+	forwarder := base64.StdEncoding.EncodeToString([]byte(SCForwarderSetupShim))
 	if strings.TrimSpace(publicHostnamesEnvLine) == "" {
 		publicHostnamesEnvLine = PublicHostnamesEnvLine("")
 	}
@@ -259,13 +266,18 @@ write_files:
     permissions: '0755'
     encoding: b64
     content: %s
+  - path: `+ForwarderSetupCommand+`
+    permissions: '0755'
+    encoding: b64
+    content: %s
 %sruncmd:
   - [/usr/local/sbin/sandcastle-generalize]
   # Belt and braces: nothing here installs sshd, but an image that ships one
   # enabled would quietly make "no ssh" untrue.
   - [sh, -c, "systemctl disable --now ssh 2>/dev/null || true"]
   - [/usr/local/sbin/sandcastle-caddy-setup]
-%s`, domain, domain, publicHostnamesEnvLine, signerURL, BareMachineHome, generalize, caddy, scScratchWriteFiles, scScratchRuncmd)
+  - [`+ForwarderSetupCommand+`]
+%s`, domain, domain, publicHostnamesEnvLine, signerURL, BareMachineHome, generalize, caddy, forwarder, scScratchWriteFiles, scScratchRuncmd)
 }
 
 // V2DevUserData renders the cloud-init user-data of a Dev Image machine: one
@@ -407,10 +419,12 @@ const installAgenticScript = `#!/bin/sh
 #   herdr, claude (Claude Code), codex (OpenAI Codex) -> managed by mise
 #   ~/.config/herdr/config.toml -> seeded from the Sandcastle default if absent
 #   herdr claude/codex integrations -> agent state shown in herdr
+#   the publish-port skill -> ~/.claude/skills/publish-port (with claude)
 # Re-run any time to upgrade. Sourced PATH comes from /.sc/platform/shell/rc.sh.
 set -eu
 TOOLS="${SC_AGENTIC_TOOLS:-herdr claude codex}"
 SC_HERDR_CONFIG="${SC_HERDR_CONFIG:-` + SCPlatformPath + "/" + SCPayloadHerdrConfigPath + `}"
+SC_PUBLISH_PORT_SKILL="${SC_PUBLISH_PORT_SKILL:-` + SCPlatformPath + "/" + SCPayloadPublishPortSkillDir + `}"
 if [ "$(id -u)" = "0" ]; then
   echo "install-agentic.sh: run as your login user, not root (tools install per user)" >&2
   exit 2
@@ -444,6 +458,15 @@ case " $TOOLS " in *" herdr "*)
       ;;
     esac
   done
+  ;;
+esac
+case " $TOOLS " in *" claude "*)
+  # The platform's skill, replaced on every run like the tools.
+  if [ -r "$SC_PUBLISH_PORT_SKILL/SKILL.md" ]; then
+    mkdir -p "$HOME/.claude/skills/publish-port"
+    cp "$SC_PUBLISH_PORT_SKILL/SKILL.md" "$HOME/.claude/skills/publish-port/SKILL.md"
+    echo "== skill publish-port -> $HOME/.claude/skills/publish-port"
+  fi
   ;;
 esac
 echo
@@ -846,6 +869,10 @@ set -u
 # fresh from machine.env and pushed by the Auth App — never inherited).
 rm -f /etc/ssh/ssh_host_* /etc/sandcastle/tls/cert.pem /etc/sandcastle/tls/key.pem /etc/sandcastle/hostnames /etc/sandcastle/project-domain
 find /etc/sandcastle/tls -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
+# Drop the source machine's open ports and forwarder name (ADR-0037). Without
+# machine.env the inherited forwarder unit does not start; forwarder-setup,
+# which runs after this, opens this machine's default port and names it.
+rm -rf /etc/sandcastle/ports.d /etc/sandcastle/ports.d.new /etc/sandcastle/forwarder/machine.env
 ssh-keygen -A >/dev/null 2>&1 || true
 # Remove (not truncate) machine-id so systemd-machine-id-setup mints a fresh one;
 # a leftover empty read-only file is not reliably regenerated in a container.
@@ -905,9 +932,21 @@ const caddyIngressSetupScript = `#!/bin/sh
 # POSIX sh only: the /usr/local/sbin/sandcastle-caddy-setup boot shim sources
 # this body with /bin/sh (dash on Debian) — no bash syntax anywhere in here.
 set -eu
-. /etc/sandcastle/machine.env
 REFRESH=0
 if [ "${1:-}" = --refresh ]; then REFRESH=1; fi
+# A Machine created before the forwarder gets it here (ADR-0037), on every
+# exit of a refresh: a render that aborts must not keep the forwarder away.
+# First boot runs forwarder-setup from its own runcmd entry. A failing
+# forwarder-setup does not change the refresh's exit status.
+forwarder_setup() {
+  rc=$?
+  if [ "$REFRESH" = 1 ] && [ -r /.sc/platform/sbin/forwarder-setup ]; then
+    sh /.sc/platform/sbin/forwarder-setup || echo "caddy-setup: forwarder-setup failed" >&2
+  fi
+  exit "$rc"
+}
+trap forwarder_setup EXIT
+. /etc/sandcastle/machine.env
 export DEBIAN_FRONTEND=noninteractive
 install -d -m 0755 /etc/sandcastle/tls /usr/local/share/ca-certificates /etc/caddy /etc/systemd/system/caddy.service.d
 # The shared launcher is present on current Machines. Keep the package command
@@ -947,11 +986,12 @@ if [ ! -e /etc/sandcastle/hostnames ]; then
   printf '%s\n' "${PUBLIC_HOSTNAMES:-}" | hostnames_normalized > /etc/sandcastle/hostnames
 fi
 
-# site_block NAME CERT KEY: one Caddy site — HTTPS with the given
+# site_block NAME CERT KEY [project]: one Caddy site — HTTPS with the given
 # certificate (auto HTTP->HTTPS redirect), everything proxied to :3000 with
 # Host preserved. The handlers are identical for every name. No file routes
 # (ADR-0031). Caddy runs as the caddy user, so the key is handed to the caddy
-# group (0640) — never to others.
+# group (0640) — never to others. A name directly in the Project Domain
+# ("project") serves no *.NAME (ADR-0036 decision 5).
 site_block() {
   if getent group caddy >/dev/null 2>&1; then
     chgrp caddy "$3"
@@ -1004,13 +1044,15 @@ if [ ! -e /etc/sandcastle/caddy.owned ]; then
     site_block "$FQDN" /etc/sandcastle/tls/cert.pem /etc/sandcastle/tls/key.pem
     for host in $HOSTS; do
       parent="${host#*.}"
-      if [ -n "$PROJECT_DOMAIN" ] && [ "$parent" = "$PROJECT_DOMAIN" ] && [ "$parent" != "$host" ] && [ "${host#\*.}" = "$host" ] && [ -s "/etc/sandcastle/tls/$parent/cert.pem" ] && [ -s "/etc/sandcastle/tls/$parent/key.pem" ]; then
+      scope=""
+      if [ -n "$PROJECT_DOMAIN" ] && [ "$parent" = "$PROJECT_DOMAIN" ] && [ "$parent" != "$host" ] && [ "${host#\*.}" = "$host" ]; then scope=project; fi
+      if [ -n "$scope" ] && [ -s "/etc/sandcastle/tls/$parent/cert.pem" ] && [ -s "/etc/sandcastle/tls/$parent/key.pem" ]; then
         printf '\n'
         site_block "$host" "/etc/sandcastle/tls/$parent/cert.pem" "/etc/sandcastle/tls/$parent/key.pem" project
         RENDERED="$RENDERED $host"
       elif [ -s "/etc/sandcastle/tls/$host/cert.pem" ] && [ -s "/etc/sandcastle/tls/$host/key.pem" ]; then
         printf '\n'
-        site_block "$host" "/etc/sandcastle/tls/$host/cert.pem" "/etc/sandcastle/tls/$host/key.pem"
+        site_block "$host" "/etc/sandcastle/tls/$host/cert.pem" "/etc/sandcastle/tls/$host/key.pem" $scope
         RENDERED="$RENDERED $host"
       fi
     done

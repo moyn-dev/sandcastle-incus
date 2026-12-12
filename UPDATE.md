@@ -22,7 +22,7 @@ carries the fat binary and gets updated, or an ordinary workload that does not.
 |-------------|----------------------------------------------|:-------------------------------------:|-------------------------|
 | `auth-app`  | **Global** Auth App appliance (per deployment) | ✅ `sandcastle-auth-app.service`      | Yes — admin plane        |
 | `broker`    | **Global** Broker appliance (per deployment)   | ✅ `sandcastle-broker.service`        | Yes — admin plane        |
-| `sidecar`   | **Per-tenant** infra (DNS + TLS leaf signer)   | ✅ `sandcastle-tls-sign.service`      | Yes — tenant plane       |
+| `sidecar`   | **Per-tenant** infra (DNS, TLS leaf signer, route proxy) | ✅ `sandcastle-tls-sign.service`, `sandcastle-route.service` | Yes — tenant plane       |
 | `machine` *(or untagged)* | **Tenant workload** container/VM (user's stuff) | ❌ no Sandcastle binary at all | **Never**        |
 | `infra`     | v2 per-tenant Incus *project* (holds CIDR/suffix) | ❌ (a project, not an instance)     | Never                    |
 | `project`   | v2 per-project Incus *project* (app machines)  | ❌                                     | Never                    |
@@ -148,6 +148,31 @@ sc-adm update --all-tenants      # ALSO force-roll every sidecar
 
 The install to act on is resolved as described in §6 (`--prefix` → env →
 auto-detect). A remote hosting several installs requires `--prefix`.
+
+**Machine profiles are not a component, and only `--all` re-renders them.**
+Each app project's `default` profile holds the Machine NIC and the cloud-init
+document, rendered by the release that last wrote it. `sc-adm update --all`
+re-renders them for every tenant after the binaries;
+`sc-adm tenant rerender <tenant> [project]` does it for one tenant or project.
+A plain `sc-adm update`, `sc update` and `payload-sync` do not. After a
+release that changes the profile, a tenant that was not re-rendered creates
+Machines from the old document. PR #364 is such a release: the NIC filters and
+the forwarder's cloud-init step are in the profile. The Auth App re-renders
+profiles on its own in a single case: a request for `sidecar` or
+`sidecar-only` routing re-renders the `default` and `homeshare` profiles of
+every app project of that tenant whose `default` profile NIC lacks the
+filters, because the tenant's projects share one bridge and the filters are a
+precondition of sidecar routing (ADR-0037 decision 7). Any member of the
+tenant can send that request, and it reaches projects other than the one
+named. Incus applies the filters to running Machines at once, which cuts off
+a Machine that bridges nested VMs or containers onto `eth0`, uses extra IP
+addresses, or changes its MAC address. The Auth App refuses the request with
+`409` while a NIC it cannot re-render stays unfiltered (a hand-built `default`
+profile, or a NIC set on one Machine), and names the `incus` command that
+filters it. Such a NIC causes no re-render. The answer and the Auth App log
+name the projects that were re-rendered, also for a refused request. Setting
+the same routing again is the repair for a project already on the sidecar,
+which stays on the sidecar and exposed until then.
 
 Sidecars are **tenant-managed**: a plain `sc-adm update` does *not* touch them
 (they update via `sc update`). `--tenants`/`--all-tenants` is the admin

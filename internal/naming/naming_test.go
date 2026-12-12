@@ -106,6 +106,17 @@ func TestValidateMachineName(t *testing.T) {
 	}
 }
 
+// A Machine named like a port name, <port>-<name>, would shadow the port
+// names of a Machine called <name> (ADR-0037). The error says why.
+func TestValidateMachineNameRefusesPortNameShapes(t *testing.T) {
+	for _, name := range []string{"8080-web", "1-a1", "0-db"} {
+		err := ValidateMachineName(name)
+		if err == nil || !strings.Contains(err.Error(), "port name") {
+			t.Errorf("ValidateMachineName(%q) = %v, want an error that names port names", name, err)
+		}
+	}
+}
+
 // Incus caps project names at 63 characters. v2 appends `-<project>` to the
 // tenant's infra project name, so a tenant name short enough for v1 (which only
 // had to leave room for the 7-char `-native` suffix) can still be too long for

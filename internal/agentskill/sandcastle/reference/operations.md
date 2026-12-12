@@ -7,8 +7,8 @@ flags; this file carries what the flags do not say.
 
 Short aliases: `c` connect, `ls` list, `new` create, `del`/`rm` delete, `up`
 start, `down` stop, `reboot` restart, `st` status, `upd` update; groups `t`
-tenant, `p`/`proj` project, `rem` remote, `img` image, `host` hostname; `sw`
-for `tenant switch` / `project switch`.
+tenant, `p`/`proj` project, `rem` remote, `img` image; `sw`
+for `tenant switch` / `project switch`. `sc host` is its own command.
 
 `sc create [[remote:]project:]machine`:
 
@@ -24,6 +24,9 @@ for `tenant switch` / `project switch`.
   machine over `incus exec` as root instead of SSH.
 - `--scratch-size <size>` sets the quota of the machine's own `/scratch` volume
   (Incus units, default `100GiB`); `--no-scratch` creates none.
+- `--port N` sets the machine's default port (`user.sandcastle.v2.default-port`,
+  default 3000): where sidecar routing sends its derived name. The forwarder
+  opens it once at first boot. `machine` routing ignores it (Caddy → 3000).
 - `--dry-run` renders the plan without creating anything.
 - `--background` / `--detach` are deprecated no-ops; creation never attaches.
 
@@ -182,6 +185,69 @@ sc delete zp:web --dry-run
   issuance or Caddy rendering. All affected mutations have `--dry-run`.
 - `sc connect` still dials the bridge IP; private names remain the SSH
   `HostKeyAlias`, and `known_hosts` includes public names.
+
+### Sidecar routing, open ports and `sc host` (ADR-0036/0037/0038)
+
+```bash
+sc project routing zp                 # machine | sidecar | sidecar-only
+sc project routing zp sidecar         # DNS: one *.<domain> at the tenant sidecar; machines keep certs
+sc project routing zp sidecar-only    # then: keys deleted from machines (refused straight from machine)
+sc project routing zp machine         # roll back (refused straight from sidecar-only; go through sidecar)
+sc port open zp:web 8123 [9000]       # over Incus, machine must run; prints the open list; fails on a machine with no forwarder (no Caddy)
+sc port close zp:web 8123 / sc port list zp:web [--json]
+sc port default zp:web [3773|default] # print / set the default port (opens first, then key, then /etc/sandcastle/default-port); never closes the old one
+sc host zp:web [--ip|--ports|--json]  # also a public name, port name or URL
+sc hostname add zp:web admin-web.baum.hase.de --port 9000   # name's port; --port default resets
+```
+
+- Routing needs a Project Domain (409 otherwise). The Auth App installs the
+  proxy (`sandcastle-route.service`) on the sidecar at the first flip, pushes
+  the Route Table and certificates, and moves DNS only after the proxy reports
+  the pushed version. A tenant with legacy sidecar tailnet publications is
+  refused (they hold `:443`); the error names `sc tailnet unpublish`.
+- The way back: `sidecar-only` → `machine` is refused with 409; run
+  `sc project routing zp sidecar` first. After a move to `machine` a record
+  returns to a machine only after a pass read the certificate on it; until
+  then the name stays at the sidecar. `sc project routing zp` lists such names
+  (`N names have not returned to their machine:`; JSON `held` with `name`,
+  `machine`, `place`, `reason`, `detail`). `certificate-not-issued`,
+  `certificate-not-installed` and `machine-unreadable` end by themselves.
+  `no-setup-marker` does not: that machine never takes certificates, so its
+  names stay at the sidecar until it is replaced or deleted.
+- The TTL wait: the records have a TTL of 60 s. After a move the old side
+  keeps serving for 70 s from the first pass that read the record in its new
+  place: the sidecar keeps route and certificate after a move to `machine`,
+  and under `sidecar-only` a machine keeps its certificate. An Auth App
+  restart starts the wait again.
+- The way there: a name's own record moves to the sidecar only after a pass
+  saw `sandcastle-forwarder.service` active on its machine. The pass runs
+  `/.sc/platform/sbin/forwarder-setup` once on a running machine without it.
+  Until then the machine keeps its records and certificates, and the same
+  `held` list names it with `place` `machine` and `reason` `forwarder-missing`
+  (the text output prints `N names have not moved to the sidecar:`). A
+  forwarder that was active in an earlier pass is asked again before the
+  record moves. Check
+  with `systemctl status sandcastle-forwarder` on the machine. A stopped
+  machine is not asked and its names move.
+- Under sidecar routing: derived name → default port; claimed name → its
+  `--port`, else default; `<port>-<machine>.<domain>` (derived names only) and
+  `https://<name>:<port>` (1024-32767, nft redirect) → that port. Closed port:
+  404 `X-Sandcastle: port-closed`. Stale route: 421. Unknown name: 404.
+  `admin.web.<domain>` fails TLS (two labels). Aliases starting `<digits>-`
+  are refused.
+- Open ports are files in `/etc/sandcastle/ports.d/` on the machine; the
+  forwarder (`sandcastle-forwarder.service`, port 61080) checks per request and
+  passes to `127.0.0.1` or `::1`. `sc-port open|close|list|url` does it on the
+  machine. `sc hostname add --port N` opens `N` on the machine after the
+  claim, the same way as `sc port open`. On a stopped machine the claim is
+  kept and the command prints how to open the port later. `--dry-run` and
+  `--port default` open nothing.
+- With Default Project Domains on (admin), a project without a domain gets
+  `<project>.<suffix>.<auth hostname>`; `unset-domain` returns to it.
+- No derived `*.<machine>.<domain>` any more; ask with
+  `sc hostname add m '*.m.<domain>'`. Explicit outside names keep `*.name`.
+- `sc host` shows the default port for every name (the cache has no per-name
+  port). SSH by public name does not work under sidecar routing.
 
 ## Machine Tunnels and Tailnet HTTPS
 

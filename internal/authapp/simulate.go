@@ -56,10 +56,8 @@ func (h handler) simulateLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     h.sessionCookie,
+	h.writeCookie(w, r, sessionCookie, http.Cookie{
 		Value:    sessionID,
-		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  timeNow().Add(24 * time.Hour),

@@ -265,6 +265,15 @@ After a tenant claims a domain, nothing is asked of the admin: `sc ls` CERT
 goes `pending` → `ok` within ~5 minutes; the diagnosis path for anything else
 is `reference/troubleshooting.md`.
 
+Default Project Domains are off by default. `sc-adm install … --default-project-domains`
+(also `sc-adm auth-app deploy`; a redeploy without the flag turns it off) gives
+every Project without a domain `<project>.<suffix>.<auth hostname>`. It needs a
+Public DNS Zone covering the Auth Hostname and claims at most 10 new defaults
+per 7 days (one Let's Encrypt order each). Sidecar routing is the tenant's own
+flip (`sc project routing`); before it, update the Auth App, payload-sync the
+tenant, and remove legacy sidecar tailnet publications. Check the proxy with
+`incus exec REMOTE:sidecar --project <infra project> -- systemctl is-active sandcastle-route.service`.
+
 ## Images
 
 ```bash

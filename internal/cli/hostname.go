@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -118,9 +119,8 @@ func releaseMachineHostnames(ctx context.Context, client authMachineHostnameClie
 
 func newHostnameCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command := &cobra.Command{
-		Use:     "hostname",
-		Aliases: []string{"host"},
-		Short:   "Manage a machine's explicit public hostnames (ADR-0028)",
+		Use:   "hostname",
+		Short: "Manage a machine's explicit public hostnames (ADR-0028)",
 		Long: `Add, remove or list the explicit Machine Public Hostnames of a machine.
 A hostname is any name under a Public DNS Zone the admin registered (apex-level
 names like web12.tc42.uk included); it reserves itself and its wildcard subtree
@@ -152,6 +152,7 @@ func hostnameTarget(ctx context.Context, config commandConfig, reference string)
 
 func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var dryRun bool
+	var portFlag string
 	command := &cobra.Command{
 		Use:   "add [[remote:]project:]machine fqdn",
 		Short: "Claim an explicit public hostname for a machine",
@@ -166,6 +167,12 @@ func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 			if err != nil {
 				return err
 			}
+			var port *int
+			if cmd.Flags().Changed("port") {
+				if port, err = parseHostnamePort(portFlag); err != nil {
+					return err
+				}
+			}
 			client, ok := hostnameAuthClient(config)
 			if !ok {
 				return errors.New(hostnameVerbsUnavailable)
@@ -174,15 +181,87 @@ func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 			if err != nil {
 				return err
 			}
-			result, err := client.AddMachineHostname(cmd.Context(), authapp.MachineHostnameRequest{Tenant: summary.Tenant, Hostname: hostname, DryRun: dryRun}, project, machine)
+			result, err := client.AddMachineHostname(cmd.Context(), authapp.MachineHostnameRequest{Tenant: summary.Tenant, Hostname: hostname, DryRun: dryRun, Port: port}, project, machine)
 			if err != nil {
 				return err
 			}
-			return writeOutput(config.stdout, opts.output, formatHostnameResult("add", result), result)
+			if dryRun || port == nil || *port == 0 {
+				return writeOutput(config.stdout, opts.output, formatHostnameResult("add", result), result)
+			}
+			open, openErr := openHostnamePort(cmd.Context(), config, reference, project+":"+machine, *port)
+			added := hostnameAddResult{MachineHostnamesResult: result, PortOpen: open}
+			if err := writeOutput(config.stdout, opts.output, formatHostnameResult("add", result)+"\n"+open.text(), added); err != nil {
+				return err
+			}
+			return openErr
 		},
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "validate the claim (zone, conflicts) without changing anything")
+	command.Flags().StringVar(&portFlag, "port", "", "port the name routes to under sidecar routing: 1-65535, or \"default\" for the machine's default port. Without it a new name routes to the default port and a held name keeps its port")
 	return command
+}
+
+// hostnameAddResult is the JSON of `sc hostname add --port N`: the Auth App's
+// answer plus what opening N on the Machine did.
+type hostnameAddResult struct {
+	authapp.MachineHostnamesResult
+	PortOpen hostnamePortOpen `json:"portOpen"`
+}
+
+type hostnamePortOpen struct {
+	Machine   string `json:"machine"`
+	Port      int    `json:"port"`
+	Opened    bool   `json:"opened"`
+	OpenPorts []int  `json:"openPorts,omitempty"`
+	// Pending says why the port is not open yet and how to open it.
+	Pending string `json:"pending,omitempty"`
+}
+
+func (o hostnamePortOpen) text() string {
+	if !o.Opened {
+		return o.Pending
+	}
+	ports := make([]string, 0, len(o.OpenPorts))
+	for _, port := range o.OpenPorts {
+		ports = append(ports, strconv.Itoa(port))
+	}
+	return fmt.Sprintf("Opened port %d on machine %s; open ports %s", o.Port, o.Machine, strings.Join(ports, " "))
+}
+
+// openHostnamePort opens the port a claimed name routes to (ADR-0037
+// decision 5), the way `sc port open` does. A stopped Machine keeps the claim;
+// the result says how to open the port later.
+func openHostnamePort(ctx context.Context, config commandConfig, reference, ref string, port int) (hostnamePortOpen, error) {
+	open := hostnamePortOpen{Machine: ref, Port: port}
+	later := fmt.Sprintf("sc port open %s %d", ref, port)
+	target, err := resolveHostMachine(ctx, config, reference)
+	if err == nil && !target.machine.Running {
+		open.Pending = fmt.Sprintf("Port %d is not open: machine %s is stopped. Once it runs, open it with: %s", port, ref, later)
+		return open, nil
+	}
+	if err == nil {
+		open.OpenPorts, err = runMachinePortScript(ctx, config, target, portOpenScript, []string{strconv.Itoa(port)})
+	}
+	if err != nil {
+		open.Pending = fmt.Sprintf("Port %d is not open. Open it with: %s", port, later)
+		return open, fmt.Errorf("claimed the name, but opening port %d failed: %w", port, err)
+	}
+	open.Opened = true
+	return open, nil
+}
+
+// parseHostnamePort reads `--port`: a port number, or "default", which is
+// sent as 0 to reset the name to the Machine's default port.
+func parseHostnamePort(value string) (*int, error) {
+	value = strings.TrimSpace(value)
+	if strings.EqualFold(value, "default") {
+		return new(int), nil
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("--port %q is not a port (1-65535) or \"default\"", value)
+	}
+	return &port, nil
 }
 
 func newHostnameRemoveCommand(config commandConfig, opts *rootOptions) *cobra.Command {
@@ -262,6 +341,8 @@ func formatHostnameResult(verb string, result authapp.MachineHostnamesResult) st
 			fmt.Fprintf(&builder, " (zone %s)", result.Zone)
 		}
 		fmt.Fprintf(&builder, " — %s\n", hostnameCertificateDetail(result))
+	case verb == "add" && result.AlreadyHeld && result.PortChanged:
+		fmt.Fprintf(&builder, "machine hostname %q already held by this machine; port changed to %s\n", result.Hostname, hostnamePortLabel(result.HostnamePort()))
 	case verb == "add" && result.AlreadyHeld:
 		fmt.Fprintf(&builder, "machine hostname %q already held by this machine\n", result.Hostname)
 	case verb == "add":
@@ -275,16 +356,23 @@ func formatHostnameResult(verb string, result authapp.MachineHostnamesResult) st
 		fmt.Fprintf(&builder, "Machine %s has no public name.", ref)
 		return builder.String()
 	}
-	table := [][]string{{"PUBLIC NAME", "KIND", "ZONE"}}
+	table := [][]string{{"PUBLIC NAME", "KIND", "ZONE", "PORT"}}
 	for _, h := range result.Hostnames {
 		kind := "explicit"
 		if h.Derived {
 			kind = "derived"
 		}
-		table = append(table, []string{h.Hostname, kind, orDash(h.Zone)})
+		table = append(table, []string{h.Hostname, kind, orDash(h.Zone), hostnamePortLabel(h.Port)})
 	}
 	fmt.Fprint(&builder, formatAlignedTable(table))
 	return strings.TrimRight(builder.String(), "\n")
+}
+
+func hostnamePortLabel(port int) string {
+	if port == 0 {
+		return "default"
+	}
+	return fmt.Sprint(port)
 }
 
 // hostnameCertificateDetail is the parenthesis of a fresh add: what the Auth

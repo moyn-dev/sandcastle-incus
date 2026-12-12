@@ -1,6 +1,7 @@
 package incusx
 
 import (
+	"io"
 	"strings"
 	"testing"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/lxc/incus/v6/shared/api"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 )
 
 type fakeBinaryUpdateServer struct {
@@ -28,6 +30,8 @@ type fakeBinaryUpdateResource struct {
 	TenantResourceServer
 	instance *api.Instance
 	execs    []string
+	// existing lists the files a `test -f` probe finds.
+	existing []string
 }
 
 func (r *fakeBinaryUpdateResource) GetInstance(string) (*api.Instance, string, error) {
@@ -44,6 +48,13 @@ func (r *fakeBinaryUpdateResource) UpdateInstance(string, api.InstancePut, strin
 
 func (r *fakeBinaryUpdateResource) ExecInstance(_ string, post api.InstanceExecPost, args *incus.InstanceExecArgs) (incus.Operation, error) {
 	r.execs = append(r.execs, strings.Join(post.Command, " "))
+	if args != nil && args.Stdout != nil {
+		for _, path := range r.existing {
+			if strings.Contains(post.Command[len(post.Command)-1], "test -f "+path+" ") {
+				_, _ = io.WriteString(args.Stdout, "yes\n")
+			}
+		}
+	}
 	if args != nil && args.DataDone != nil {
 		close(args.DataDone)
 	}
@@ -120,5 +131,34 @@ func TestUpdateTenantSidecarReconcilesIncusReach(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("Incus Reach was not reconciled; commands: %q", resource.execs)
+	}
+}
+
+// A sidecar update restarts the proxy with the new binary, and only where
+// the proxy is installed: an update must not give a tenant a proxy.
+func TestUpdateTenantSidecarRestartsTheProxyWhereInstalled(t *testing.T) {
+	restart := restartUnitScript(sidecarroute.ServiceName)
+	for _, installed := range []bool{true, false} {
+		resource := &fakeBinaryUpdateResource{instance: &api.Instance{InstancePut: api.InstancePut{Config: map[string]string{
+			meta.KeyKind: meta.KindSidecar,
+		}}}}
+		if installed {
+			resource.existing = []string{sidecarRouteUnitPath}
+		}
+		server := &fakeBinaryUpdateServer{
+			project:  &api.Project{ProjectPut: api.ProjectPut{Config: map[string]string{meta.KeyV2CIDR: "10.249.7.0/24"}}},
+			resource: resource,
+		}
+		if _, err := (TenantCreator{Server: server}).UpdateTenantSidecar("sc2", "acme", []byte("binary"), "v1.2.3"); err != nil {
+			t.Fatalf("UpdateTenantSidecar: %v", err)
+		}
+		restarted, signer := false, false
+		for _, command := range resource.execs {
+			restarted = restarted || strings.HasSuffix(command, restart)
+			signer = signer || strings.HasSuffix(command, restartUnitScript(TLSSignUnit))
+		}
+		if restarted != installed || !signer {
+			t.Fatalf("proxy installed %v: proxy restarted %v, signer restarted %v; commands: %q", installed, restarted, signer, resource.execs)
+		}
 	}
 }

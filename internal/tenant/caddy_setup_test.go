@@ -112,9 +112,10 @@ var bashisms = []string{"<(", ">(", "[[", "pipefail", "declare ", "local -a", "l
 var bashismWordStart = regexp.MustCompile(`(^|[\s=(])\$'`)
 
 // bashismAllowed lists the `${` forms that are POSIX (the only ${…}
-// expansions the scripts use); everything else under `${` is suspect
-// (`${x//…}`, `${x^^}`, `${arr[@]}`, `${x:1:2}`).
-var bashismAllowed = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*|#[^}]*)?\}|\$\{[0-9]+(:-[^}]*|#[^}]*)?\}`)
+// expansions the scripts use: default, prefix and suffix removal, length);
+// everything else under `${` is suspect (`${x//…}`, `${x^^}`, `${arr[@]}`,
+// `${x:1:2}`).
+var bashismAllowed = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*|#[^}]*|%[^}]*)?\}|\$\{[0-9]+(:-[^}]*|#[^}]*)?\}|\$\{#[A-Za-z_][A-Za-z0-9_]*\}`)
 
 func assertPOSIXSh(t *testing.T, name, script string) {
 	t.Helper()
@@ -144,10 +145,13 @@ func assertPOSIXSh(t *testing.T, name, script string) {
 // as such, and `.` inherits that interpreter for the body.
 func TestPayloadScriptsArePOSIXSh(t *testing.T) {
 	for name, script := range map[string]string{
-		"caddy-setup":      caddyIngressSetupScript,
-		"generalize":       machineGeneralizeScript,
-		"caddy-setup shim": SCCaddySetupShim,
-		"generalize shim":  SCGeneralizeShim,
+		"caddy-setup":          caddyIngressSetupScript,
+		"generalize":           machineGeneralizeScript,
+		"caddy-setup shim":     SCCaddySetupShim,
+		"generalize shim":      SCGeneralizeShim,
+		"forwarder-setup":      forwarderSetupScript,
+		"forwarder-setup shim": SCForwarderSetupShim,
+		"sc-port":              scPortScript,
 	} {
 		assertPOSIXSh(t, name, script)
 	}
@@ -219,6 +223,7 @@ esac
 		t.Fatalf("caddy-setup script no longer contains %q; update the test harness", platformCaddyProbe)
 	}
 	script = strings.ReplaceAll(script, platformCaddyProbe, "[ -x "+root+"/.sc/platform/sbin/caddy ]")
+	script = strings.ReplaceAll(script, "/.sc/platform/sbin/forwarder-setup", root+"/.sc/platform/sbin/forwarder-setup")
 	scriptPath := filepath.Join(root, "caddy-setup")
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -237,6 +242,17 @@ func (r *caddySetupRoot) command(args ...string) *exec.Cmd {
 // is reset per run). active makes the systemctl stub report Caddy active.
 func (r *caddySetupRoot) run(active bool, args ...string) string {
 	r.t.Helper()
+	log, out, err := r.tryRun(active, args...)
+	if err != nil {
+		r.t.Fatalf("caddy-setup %v failed: %v\n%s", args, err, out)
+	}
+	return log
+}
+
+// tryRun is run for a script that may fail: it returns the calls, the
+// combined output and the exit error.
+func (r *caddySetupRoot) tryRun(active bool, args ...string) (log, out string, err error) {
+	r.t.Helper()
 	logPath := filepath.Join(r.root, "calls.log")
 	os.Remove(logPath)
 	activePath := filepath.Join(r.root, "caddy.active")
@@ -248,12 +264,10 @@ func (r *caddySetupRoot) run(active bool, args ...string) string {
 	}
 	cmd := r.command(args...)
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(r.root, "bin")+":"+os.Getenv("PATH"), "SC_TEST_LOG="+logPath, "SC_TEST_ACTIVE="+activePath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		r.t.Fatalf("caddy-setup %v failed: %v\n%s", args, err, out)
-	}
+	combined, err := cmd.CombinedOutput()
 	calls, _ := os.ReadFile(logPath)
 	r.log = string(calls)
-	return r.log
+	return r.log, string(combined), err
 }
 
 func (r *caddySetupRoot) read(path string) string {
@@ -733,6 +747,39 @@ func TestCaddySetupProjectCertificateSelection(t *testing.T) {
 	}
 }
 
+// ADR-0036 decision 5: a name directly in the Project Domain (the derived
+// name or a flat alias) serves no `*.name`, whichever certificate it uses.
+// An explicit name outside the Project Domain keeps `*.name`, an explicit
+// `*.<machine>.<domain>` gets its own site, and the private FQDN is unchanged.
+func TestCaddySetupNoWildcardInsideProjectDomain(t *testing.T) {
+	r := newCaddySetupRoot(t, derivedEnv)
+	r.run(false)
+	r.write("etc/sandcastle/project-domain", "baum.hase.de\n")
+	r.write("etc/sandcastle/hostnames", "web.baum.hase.de\nadmin-web.baum.hase.de\n*.web.baum.hase.de\noutside.tc42.uk\n")
+	r.certDir("web.baum.hase.de", "OWN-CERT", "OWN-KEY")
+	r.certDir("admin-web.baum.hase.de", "ALIAS-CERT", "ALIAS-KEY")
+	r.certDir("*.web.baum.hase.de", "WILDCARD-CERT", "WILDCARD-KEY")
+	r.certDir("outside.tc42.uk", "OUTSIDE-CERT", "OUTSIDE-KEY")
+	r.run(true, "--refresh")
+	got := r.read("etc/caddy/Caddyfile")
+	for _, site := range []string{
+		"web.zp.acme, *.web.zp.acme {\n",
+		"\nweb.baum.hase.de {\n    tls " + r.rebased(MachineTLSHostCertPath("web.baum.hase.de")),
+		"\nadmin-web.baum.hase.de {\n",
+		"\n*.web.baum.hase.de {\n    tls " + r.rebased(MachineTLSHostCertPath("*.web.baum.hase.de")),
+		"\noutside.tc42.uk, *.outside.tc42.uk {\n",
+	} {
+		if !strings.Contains(got, site) {
+			t.Fatalf("Caddyfile lacks %q:\n%s", site, got)
+		}
+	}
+	for _, overreach := range []string{"*.admin-web.baum.hase.de", "web.baum.hase.de, *.web.baum.hase.de"} {
+		if strings.Contains(got, overreach) {
+			t.Fatalf("Caddyfile serves %q:\n%s", overreach, got)
+		}
+	}
+}
+
 // Caddy runs as the caddy user (ADR-0031): every key a site block uses is
 // handed to the caddy group, readable by owner and group only.
 func TestCaddySetupKeysReadableByCaddyGroupOnly(t *testing.T) {
@@ -811,5 +858,75 @@ func TestCaddySetupOwnedCaddyfileIsLeftAlone(t *testing.T) {
 		r.absent("etc/caddy/Caddyfile.new")
 		r.absent("etc/systemd/system/caddy.service.d/override.conf")
 		r.expectMarker("web.zp.acme")
+	}
+}
+
+// caddy-setup --refresh is how a Machine created before the forwarder gets
+// it, whether or not the Machine owns its Caddy. First boot leaves it to the
+// forwarder's own runcmd entry, and a failing forwarder-setup does not fail
+// the certificate refresh.
+func TestCaddySetupRefreshRunsForwarderSetup(t *testing.T) {
+	r := newCaddySetupRoot(t, privateEnv)
+	r.write(".sc/platform/sbin/forwarder-setup", "echo forwarder-setup >> \"$SC_TEST_LOG\"\n")
+	if log := r.run(false); strings.Contains(log, "forwarder-setup") {
+		t.Fatalf("first boot ran forwarder-setup:\n%s", log)
+	}
+	if log := r.run(true, "--refresh"); !strings.HasSuffix(log, "forwarder-setup\n") {
+		t.Fatalf("refresh did not run forwarder-setup last:\n%s", log)
+	}
+	r.write(strings.TrimPrefix(CaddyOwnedMarkerPath, "/"), "")
+	if log := r.run(false, "--refresh"); log != "forwarder-setup\n" {
+		t.Fatalf("owned refresh calls:\n%s", log)
+	}
+	r.write(".sc/platform/sbin/forwarder-setup", "exit 1\n")
+	r.run(false, "--refresh")
+}
+
+// A refresh whose render aborts still runs forwarder-setup, and still fails:
+// the forwarder does not depend on the Machine's Caddyfile.
+func TestCaddySetupRefreshRunsForwarderSetupWhenTheRenderFails(t *testing.T) {
+	r := newCaddySetupRoot(t, privateEnv)
+	r.run(false)
+	r.write(".sc/platform/sbin/forwarder-setup", "echo forwarder-setup >> \"$SC_TEST_LOG\"\n")
+	r.write("bin/caddy", "#!/bin/sh\necho \"caddy $*\" >> \"$SC_TEST_LOG\"\n[ \"$1\" = validate ] && exit 1\nexit 0\n")
+	log, out, err := r.tryRun(true, "--refresh")
+	if err == nil {
+		t.Fatalf("refresh with a failing validate succeeded:\n%s", out)
+	}
+	if !strings.HasSuffix(log, "forwarder-setup\n") {
+		t.Fatalf("aborted refresh did not run forwarder-setup:\n%s", log)
+	}
+}
+
+// sidecar-only routing (ADR-0037 step 5): the Auth App deletes the pushed
+// certificate directories and refreshes. Every public site block goes,
+// whichever certificate it used, while the names stay listed and the
+// private FQDN keeps its site.
+func TestCaddySetupRefreshAfterCertificatesRemoved(t *testing.T) {
+	r := newCaddySetupRoot(t, derivedEnv)
+	r.run(false)
+	r.write("etc/sandcastle/project-domain", "baum.hase.de\n")
+	r.write("etc/sandcastle/hostnames", "web.baum.hase.de\noutside.tc42.uk\n")
+	r.certDir("baum.hase.de", "PROJECT-CERT", "PROJECT-KEY")
+	r.certDir("outside.tc42.uk", "OUTSIDE-CERT", "OUTSIDE-KEY")
+	r.run(true, "--refresh")
+	r.expectMarker("web.zp.acme", "outside.tc42.uk", "web.baum.hase.de")
+
+	for _, name := range []string{"baum.hase.de", "outside.tc42.uk"} {
+		if err := os.RemoveAll(filepath.Join(r.root, "etc/sandcastle/tls", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := r.run(true, "--refresh")
+	r.expectCaddyfile("web.zp.acme")
+	r.expectMarker("web.zp.acme")
+	if !strings.HasSuffix(log, "systemctl reload caddy\n") {
+		t.Fatalf("refresh calls:\n%s", log)
+	}
+	if got := r.read("etc/sandcastle/hostnames"); got != "web.baum.hase.de\noutside.tc42.uk\n" {
+		t.Fatalf("hostnames rewritten: %q", got)
+	}
+	if got := r.read("etc/sandcastle/tls/cert.pem"); got != "LEAF-CERT" {
+		t.Fatalf("private leaf after the removal = %q", got)
 	}
 }

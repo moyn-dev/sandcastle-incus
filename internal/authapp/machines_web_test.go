@@ -92,7 +92,7 @@ func TestMachinesWebListsAccessibleMachinesWithSSHLink(t *testing.T) {
 	})
 
 	request := httptest.NewRequest(http.MethodGet, "/machines", nil)
-	request.AddCookie(&http.Cookie{Name: "sandcastle_session", Value: sessionID})
+	request.AddCookie(&http.Cookie{Name: sessionCookie.plainName, Value: sessionID})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 

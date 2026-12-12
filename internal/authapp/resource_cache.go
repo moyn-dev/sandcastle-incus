@@ -1,11 +1,14 @@
 package authapp
 
 import (
+	"maps"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/lxc/incus/v6/shared/api"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 )
 
 // DefaultResourceCacheStaleAfter bounds how long the cache tolerates silence
@@ -44,6 +47,9 @@ type ResourceCache struct {
 	// tenant summary is built from, so the CLI's tenant store can be served
 	// from here instead of a live GET /1.0/projects on every command.
 	projects []api.Project
+
+	// defaultPortChanged is the DNS loop's trigger (onDefaultPortChange).
+	defaultPortChanged func(project string)
 
 	initialReadDone bool
 	streamConnected bool
@@ -169,10 +175,45 @@ func (c *ResourceCache) seed(instances []api.InstanceFull, networks []api.Networ
 // only by project (not by name), so a create/update/delete/rename all reduce
 // to "refresh what this project's instances look like now" rather than
 // needing to parse rename deltas out of the event itself.
-func (c *ResourceCache) setProjectInstances(project string, list []api.InstanceFull) {
+//
+// It reports whether the project's default ports (defaultPorts) differ from
+// the ones the cache held: the one route input that reaches Incus only as
+// instance-updated, an action the DNS loop's lifecycle trigger leaves out.
+func (c *ResourceCache) setProjectInstances(project string, list []api.InstanceFull) (defaultPortsChanged bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defaultPortsChanged = !maps.Equal(defaultPorts(c.instancesByProject[project]), defaultPorts(list))
 	setProjectBucket(c.instancesByProject, project, list)
+	return defaultPortsChanged
+}
+
+// defaultPorts is a project's stamped default ports by instance name; an
+// instance without meta.KeyV2DefaultPort has no entry.
+func defaultPorts(list []api.InstanceFull) map[string]int {
+	ports := map[string]int{}
+	for _, instance := range list {
+		if port := meta.DefaultPortFromConfig(instance.Config); port != 0 {
+			ports[instance.Name] = port
+		}
+	}
+	return ports
+}
+
+// onDefaultPortChange installs the function an instance event calls with the
+// project when its refresh changed a default port.
+func (c *ResourceCache) onDefaultPortChange(notify func(project string)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.defaultPortChanged = notify
+}
+
+func (c *ResourceCache) notifyDefaultPortChange(project string) {
+	c.mu.RLock()
+	notify := c.defaultPortChanged
+	c.mu.RUnlock()
+	if notify != nil {
+		notify(project)
+	}
 }
 
 func (c *ResourceCache) setProjectNetworks(project string, list []api.Network) {

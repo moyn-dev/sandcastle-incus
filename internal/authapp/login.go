@@ -23,29 +23,23 @@ func (h handler) githubLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	setLoginNextCookie(w, r.URL.Query().Get("next"))
+	h.setLoginNextCookie(w, r, r.URL.Query().Get("next"))
 	http.Redirect(w, r, GitHubAuthorizeURL(h.githubOAuth.ClientID, state), http.StatusFound)
 }
 
 // setLoginNextCookie remembers where to land after the login roundtrip (e.g.
 // the device approval page with its user_code). A short-lived cookie survives
 // the redirect to the provider and back; only local paths are accepted.
-func setLoginNextCookie(w http.ResponseWriter, value string) {
+func (h handler) setLoginNextCookie(w http.ResponseWriter, r *http.Request, value string) {
 	if next := safeLocalRedirect(value); next != "" {
-		http.SetCookie(w, &http.Cookie{
-			Name:     loginNextCookie,
+		h.writeCookie(w, r, loginNextCookie, http.Cookie{
 			Value:    next,
-			Path:     "/",
 			HttpOnly: true,
 			SameSite: http.SameSiteLaxMode,
 			Expires:  time.Now().Add(10 * time.Minute),
 		})
 	}
 }
-
-// loginNextCookie carries the post-login destination across the OAuth
-// roundtrip.
-const loginNextCookie = "sc_login_next"
 
 // safeLocalRedirect returns the value only when it is a same-site path
 // ("/device?user_code=…"), guarding against open redirects.
@@ -103,20 +97,18 @@ func (h handler) startWebSession(w http.ResponseWriter, r *http.Request, userKey
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     h.sessionCookie,
+	h.writeCookie(w, r, sessionCookie, http.Cookie{
 		Value:    sessionID,
-		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(24 * time.Hour),
 	})
 	destination := "/"
-	if cookie, err := r.Cookie(loginNextCookie); err == nil {
+	if cookie, err := h.readCookie(r, loginNextCookie); err == nil {
 		if next := safeLocalRedirect(cookie.Value); next != "" {
 			destination = next
 		}
-		http.SetCookie(w, &http.Cookie{Name: loginNextCookie, Value: "", Path: "/", MaxAge: -1})
+		h.writeCookie(w, r, loginNextCookie, http.Cookie{MaxAge: -1})
 	}
 	http.Redirect(w, r, destination, http.StatusFound)
 }

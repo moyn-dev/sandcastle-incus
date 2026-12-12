@@ -42,6 +42,24 @@ type fakeZoneFleet struct {
 	pushErr        error
 	// unreachable makes ReadInstanceFile fail with a non-404 error.
 	unreachable map[string]bool
+
+	// Sidecar routing (ADR-0037): the tenant sidecars the fleet knows, what
+	// was pushed to them, and the certificates removed from Machines.
+	sidecars       map[string]TenantSidecar
+	sidecarListErr error
+	sidecarPushErr error
+	// sidecarServed, when set, is the version the proxy reports instead of
+	// the pushed one.
+	sidecarServed string
+	sidecarPushes []fakeSidecarPush
+	legacy        map[string][]string
+	removals      []fakeRemoval
+	// forwarderDown lists the Machines whose forwarder is not active; every
+	// other Machine's is. forwarderSetupWorks makes forwarder-setup start it.
+	forwarderDown       map[string]bool
+	forwarderSetupWorks bool
+	forwarderChecks     []string
+	forwarderSetups     []string
 }
 
 type fakePush struct {
@@ -200,6 +218,9 @@ type fakeDNS struct {
 	// deleteErr, when set, is what every DeleteRecords returns (after
 	// counting the call) without touching the records.
 	deleteErr error
+	// failSet names a record SetRecords does not write. The call writes the
+	// others and fails, as a Cloudflare write that stops half-way does.
+	failSet string
 }
 
 func newFakeDNS() *fakeDNS { return &fakeDNS{records: map[string][]libdns.RR{}} }
@@ -265,8 +286,13 @@ func (p *fakeDNSProvider) SetRecords(_ context.Context, zone string, recs []libd
 	p.dns.mu.Lock()
 	defer p.dns.mu.Unlock()
 	p.dns.sets++
+	var err error
 	for _, rec := range recs {
 		rr := rec.RR()
+		if p.dns.failSet != "" && rr.Name == p.dns.failSet {
+			err = fmt.Errorf("record %s was not written", rr.Name)
+			continue
+		}
 		kept := p.dns.records[zone][:0]
 		for _, existing := range p.dns.records[zone] {
 			if existing.Name == rr.Name && existing.Type == rr.Type {
@@ -276,7 +302,7 @@ func (p *fakeDNSProvider) SetRecords(_ context.Context, zone string, recs []libd
 		}
 		p.dns.records[zone] = append(kept, rr)
 	}
-	return recs, nil
+	return recs, err
 }
 
 func (p *fakeDNSProvider) DeleteRecords(_ context.Context, zone string, recs []libdns.Record) ([]libdns.Record, error) {
@@ -335,17 +361,23 @@ func newZoneHarnessInside(t *testing.T, zone, cloudflareZone, domain string, mac
 	now := time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)
 	h := &zoneHarness{t: t, ctx: context.Background(), db: db, fleet: newFakeZoneFleet(machines...), dns: newFakeDNS(), now: now}
 	h.issuer = &fakeCertIssuer{now: now, lifetime: 90 * 24 * time.Hour}
-	h.rec = newZoneReconciler(db, h.fleet, h.issuer, LetsEncryptStagingDirectory, func(level, format string, args ...any) {
+	h.restart()
+	old := newZoneDNSProvider
+	newZoneDNSProvider = h.dns.provider
+	t.Cleanup(func() { newZoneDNSProvider = old })
+	return h
+}
+
+// restart replaces the reconciler with a new one over the same database,
+// fleet and zone, as an Auth App restart does.
+func (h *zoneHarness) restart() {
+	h.rec = newZoneReconciler(h.db, h.fleet, h.issuer, LetsEncryptStagingDirectory, func(level, format string, args ...any) {
 		h.logsMu.Lock()
 		defer h.logsMu.Unlock()
 		h.logs = append(h.logs, level+" "+fmt.Sprintf(format, args...))
 	})
 	h.rec.providers = h.dns.provider
 	h.rec.now = func() time.Time { return h.now }
-	old := newZoneDNSProvider
-	newZoneDNSProvider = h.dns.provider
-	t.Cleanup(func() { newZoneDNSProvider = old })
-	return h
 }
 
 func (h *zoneHarness) pass() error {
@@ -469,7 +501,9 @@ func TestZoneReconcile_RecordConvergence(t *testing.T) {
 		t.Fatalf("pass: %v", err)
 	}
 	got := recordNames(h.dns.list("hase.de."), "A")
-	want := []string{"*.old.baum=10.249.7.5", "*.web.baum=10.249.7.9", "old.baum=10.249.7.5", "web.baum=10.249.7.9", "www=203.0.113.1"}
+	// Derived names get no wildcard (ADR-0036 decision 5): the stopped
+	// Machine's old *.old.baum is owned by nothing and goes.
+	want := []string{"old.baum=10.249.7.5", "web.baum=10.249.7.9", "www=203.0.113.1"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("A records = %v, want %v", got, want)
 	}
@@ -519,7 +553,7 @@ func TestZoneReconcile_ZoneInsideCloudflareZone(t *testing.T) {
 		t.Fatalf("pass: %v", err)
 	}
 	got := recordNames(h.dns.list(cf), "A")
-	want := []string{"*.web.baum.e2e.sc=10.249.7.9", "other.e2e.sc=203.0.113.2", "web.baum.e2e.sc=10.249.7.9", "www=203.0.113.1"}
+	want := []string{"other.e2e.sc=203.0.113.2", "web.baum.e2e.sc=10.249.7.9", "www=203.0.113.1"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("A records in %s = %v, want %v", cf, got, want)
 	}
@@ -589,8 +623,8 @@ func TestZoneReconcile_FreeformStampAndRow(t *testing.T) {
 	if _, err := getMachineCertificate(h.ctx, h.db, "ff.baum.hase.de"); err == nil {
 		t.Fatal("row created without a marker")
 	}
-	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 2 {
-		t.Fatalf("A records = %v, want base + wildcard", got)
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "ff.baum=10.249.7.20" {
+		t.Fatalf("A records = %v, want the derived name without a wildcard", got)
 	}
 	if got := h.fleet.machine("sc2-acme-zp", "ff").CertState; got != "project" {
 		t.Fatalf("cert-state = %q, want per-name pending", got)
@@ -1256,7 +1290,7 @@ func TestZoneReconcile_LastMachineInZoneDeletedGCsRecords(t *testing.T) {
 	if err := h.pass(); err != nil {
 		t.Fatalf("pass: %v", err)
 	}
-	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 2 {
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "web.baum=10.249.7.9" {
 		t.Fatalf("hase.de A records after first pass = %v", got)
 	}
 	// sc delete web: the tenant's only machine in hase.de is gone, api stays.
@@ -1269,10 +1303,10 @@ func TestZoneReconcile_LastMachineInZoneDeletedGCsRecords(t *testing.T) {
 	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 0 {
 		t.Fatalf("deleted machine's A records survived: %v", got)
 	}
-	if got := recordNames(h.dns.list("igel.de."), "A"); strings.Join(got, ",") != "*.api.dachs=10.249.8.4,api.dachs=10.249.8.4" {
+	if got := recordNames(h.dns.list("igel.de."), "A"); strings.Join(got, ",") != "api.dachs=10.249.8.4" {
 		t.Fatalf("other zone's records = %v", got)
 	}
-	if h.logged("zone hase.de: deleted 2 stale A record(s)") != 1 {
+	if h.logged("zone hase.de: deleted 1 stale A record(s)") != 1 {
 		t.Fatalf("no stale-record deletion logged: %v", h.logs)
 	}
 }
@@ -1287,7 +1321,7 @@ func TestZoneReconcile_StaleRecordsAlreadyGoneIsNotAnError(t *testing.T) {
 	if err := h.pass(); err != nil {
 		t.Fatalf("pass: %v", err)
 	}
-	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 2 {
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "web.baum=10.249.7.9" {
 		t.Fatalf("A records after first pass = %v", got)
 	}
 	h.fleet.mu.Lock()
@@ -1298,15 +1332,15 @@ func TestZoneReconcile_StaleRecordsAlreadyGoneIsNotAnError(t *testing.T) {
 	if err := h.pass(); err != nil {
 		t.Fatalf("pass must tolerate an already-deleted record: %v", err)
 	}
-	if h.logged("zone hase.de: 2 stale A record(s) already gone (got error status: HTTP 404") != 1 {
+	if h.logged("zone hase.de: 1 stale A record(s) already gone (got error status: HTTP 404") != 1 {
 		t.Fatalf("already-gone not logged: %v", h.logs)
 	}
-	if h.logged("deleted 2 stale A record(s)") != 0 {
+	if h.logged("deleted 1 stale A record(s)") != 0 {
 		t.Fatalf("a tolerated 404 must not be reported as a deletion: %v", h.logs)
 	}
 	h.dns.deleteErr = errors.New("got error status: HTTP 500: [{Code:10000 Message:Internal error}]")
 	err := h.pass()
-	if err == nil || !strings.Contains(err.Error(), "delete 2 stale A record(s): got error status: HTTP 500") {
+	if err == nil || !strings.Contains(err.Error(), "delete 1 stale A record(s): got error status: HTTP 500") {
 		t.Fatalf("a real delete failure must fail the pass, got %v", err)
 	}
 }
@@ -1394,19 +1428,41 @@ func TestOnProjectDomainReleased(t *testing.T) {
 	}
 }
 
+// ADR-0036 decision 5: only an explicit hostname outside a Project Domain
+// gets `*.<hostname>`. A derived name and a name inside the Project Domain
+// get none; an explicit `*.<machine>.<domain>` gets exactly its own record.
+// keep holds the exact names a target owns, address or not.
 func TestDesiredZoneRecords(t *testing.T) {
 	targets := []zoneTarget{
-		{hostname: "web.baum.hase.de", machine: ZoneMachine{BridgeIPv4: "10.1.1.1"}},
-		{hostname: "old.baum.hase.de", machine: ZoneMachine{}},
-		{hostname: "v6.baum.hase.de", machine: ZoneMachine{BridgeIPv4: "fd00::1"}},
+		{hostname: "web.baum.hase.de", machine: ZoneMachine{BridgeIPv4: "10.1.1.1"}, derived: true, projectDomain: "baum.hase.de"},
+		{hostname: "admin-web.baum.hase.de", machine: ZoneMachine{BridgeIPv4: "10.1.1.1"}, projectDomain: "baum.hase.de"},
+		{hostname: "*.web.baum.hase.de", machine: ZoneMachine{BridgeIPv4: "10.1.1.1"}},
+		{hostname: "old.baum.hase.de", machine: ZoneMachine{}, derived: true, projectDomain: "baum.hase.de"},
+		{hostname: "v6.baum.hase.de", machine: ZoneMachine{BridgeIPv4: "fd00::1"}, derived: true, projectDomain: "baum.hase.de"},
 		{hostname: "web12.hase.de", machine: ZoneMachine{BridgeIPv4: "10.1.1.2"}},
+		{hostname: "stopped.tc.hase.de", machine: ZoneMachine{}},
 	}
 	want, keep := desiredZoneRecords("hase.de.", targets)
-	if len(want) != 4 || want["web.baum"].String() != "10.1.1.1" || want["*.web.baum"].String() != "10.1.1.1" || want["web12"].String() != "10.1.1.2" || want["*.web12"].String() != "10.1.1.2" {
+	wantNames := map[string]string{
+		"web.baum": "10.1.1.1", "admin-web.baum": "10.1.1.1", "*.web.baum": "10.1.1.1",
+		"web12": "10.1.1.2", "*.web12": "10.1.1.2",
+	}
+	if len(want) != len(wantNames) {
 		t.Fatalf("want = %v", want)
 	}
-	if len(keep) != 4 {
+	for name, ip := range wantNames {
+		if want[name].String() != ip {
+			t.Fatalf("want[%s] = %v, want %s (all: %v)", name, want[name], ip, want)
+		}
+	}
+	keepNames := []string{"web.baum", "admin-web.baum", "*.web.baum", "old.baum", "v6.baum", "web12", "*.web12", "stopped.tc", "*.stopped.tc"}
+	if len(keep) != len(keepNames) {
 		t.Fatalf("keep = %v", keep)
+	}
+	for _, name := range keepNames {
+		if _, ok := keep[name]; !ok {
+			t.Fatalf("keep lacks %s: %v", name, keep)
+		}
 	}
 	if libdnsZone("Hase.DE") != "hase.de." || libdnsZone("hase.de.") != "hase.de." {
 		t.Fatal("libdnsZone")
@@ -1445,7 +1501,7 @@ func TestZoneReconcile_ExplicitHostnameAddedLater(t *testing.T) {
 	}
 	// Records for the new name (apex-level, relative to the zone).
 	got := recordNames(h.dns.list("hase.de."), "A")
-	want := []string{"*.shop=10.249.7.9", "*.web.baum=10.249.7.9", "shop=10.249.7.9", "web.baum=10.249.7.9"}
+	want := []string{"*.shop=10.249.7.9", "shop=10.249.7.9", "web.baum=10.249.7.9"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("A records = %v, want %v", got, want)
 	}
@@ -1511,7 +1567,7 @@ func TestZoneReconcile_ExplicitHostnameRemoved(t *testing.T) {
 		t.Fatalf("hook: %v", err)
 	}
 	got := recordNames(h.dns.list("hase.de."), "A")
-	if strings.Join(got, ",") != "*.web.baum=10.249.7.9,web.baum=10.249.7.9" {
+	if strings.Join(got, ",") != "web.baum=10.249.7.9" {
 		t.Fatalf("A records after release = %v", got)
 	}
 	if len(recordNames(h.dns.list("hase.de."), "TXT")) != 0 {
@@ -1534,7 +1590,7 @@ func TestZoneReconcile_ExplicitHostnameRemoved(t *testing.T) {
 	if m := h.fleet.machine("sc2-acme-zp", "web"); m.CertState != "project" {
 		t.Fatalf("mirror after remove = %q", m.CertState)
 	}
-	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "*.web.baum=10.249.7.9,web.baum=10.249.7.9" {
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "web.baum=10.249.7.9" {
 		t.Fatalf("released name's records re-created: %v", got)
 	}
 	// Re-adding the name reuses the retained certificate: no new order.
@@ -1682,7 +1738,7 @@ func TestZoneReconcile_MachineDeletedGCsAllNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.passes(2)
-	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 4 {
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9" {
 		t.Fatalf("A records = %v", got)
 	}
 	// incus delete web
@@ -1696,7 +1752,7 @@ func TestZoneReconcile_MachineDeletedGCsAllNames(t *testing.T) {
 	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 0 {
 		t.Fatalf("deleted machine's records survived: %v", got)
 	}
-	if h.logged("zone hase.de: deleted 4 stale A record(s)") != 1 {
+	if h.logged("zone hase.de: deleted 3 stale A record(s)") != 1 {
 		t.Fatalf("stale deletion not logged: %v", h.logs)
 	}
 	for _, host := range []string{"shop.hase.de", "baum.hase.de"} {
@@ -1767,7 +1823,7 @@ func TestZoneReconcile_DomainChangeRederivesNames(t *testing.T) {
 		t.Fatalf("list after set-domain = %v", m.PublicHostnames)
 	}
 	got := recordNames(h.dns.list("hase.de."), "A")
-	want := []string{"*.shop=10.249.7.9", "*.web.eiche=10.249.7.9", "shop=10.249.7.9", "web.eiche=10.249.7.9"}
+	want := []string{"*.shop=10.249.7.9", "shop=10.249.7.9", "web.eiche=10.249.7.9"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("A records after set-domain = %v, want %v", got, want)
 	}
@@ -1835,7 +1891,7 @@ func TestZoneReconcile_ListKeyConvergenceAndLegacyMachine(t *testing.T) {
 		t.Fatalf("after convergence: %+v", m)
 	}
 	// The legacy machine: records yes, file push no, row no.
-	if got := recordNames(h.dns.list("hase.de."), "A"); len(got) != 4 {
+	if got := recordNames(h.dns.list("hase.de."), "A"); strings.Join(got, ",") != "old.baum=10.249.7.8,web.baum=10.249.7.9" {
 		t.Fatalf("A records = %v", got)
 	}
 	for _, p := range h.fleet.hostnamePushes {
@@ -1887,4 +1943,39 @@ func newPerNameZoneHarness(t *testing.T, machines ...ZoneMachine) *zoneHarness {
 		}
 	}
 	return h
+}
+
+// A Machine holding only the explicit wildcard `*.shop.hase.de` manages
+// exactly that record: an out-of-band `shop` A record (the name the
+// reconciler never writes for it) survives every pass, and so does the apex
+// next to a `*.<zone>` claim.
+func TestZoneReconcile_WildcardClaimDoesNotManageItsBase(t *testing.T) {
+	web := zoneMachine("web", "10.249.7.9", true)
+	web.PublicHostnames = []string{"*.shop.hase.de", "web.baum.hase.de"}
+	h := newZoneHarness(t, web)
+	h.ready("sc2-acme-zp", "web", "*.shop.hase.de", "web.baum.hase.de")
+	h.claimHostname("*.shop.hase.de", "zp", "web")
+	h.dns.add("hase.de.", libdns.RR{Name: "shop", Type: "A", Data: "203.0.113.7", TTL: zoneRecordTTL})
+	h.passes(2)
+	got := recordNames(h.dns.list("hase.de."), "A")
+	want := []string{"*.shop=10.249.7.9", "shop=203.0.113.7", "web.baum=10.249.7.9"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("A records = %v, want %v", got, want)
+	}
+
+	h.dns.add("hase.de.", libdns.RR{Name: "@", Type: "A", Data: "203.0.113.8", TTL: zoneRecordTTL})
+	explicit := []MachineHostname{{Hostname: "*.hase.de", Tenant: "acme", Project: "zp", Machine: "gone", Zone: "hase.de"}}
+	if err := h.rec.reconcileZoneRecords(h.ctx, "hase.de", nil, nil, explicit); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got = recordNames(h.dns.list("hase.de."), "A")
+	want = []string{"*.shop=10.249.7.9", "@=203.0.113.8", "shop=203.0.113.7", "web.baum=10.249.7.9"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("A records after *.<zone> pass = %v, want %v", got, want)
+	}
+}
+
+// settle moves the clock past the time a moved record needs to settle.
+func (h *zoneHarness) settle() {
+	h.now = h.now.Add(zoneRecordSettle)
 }

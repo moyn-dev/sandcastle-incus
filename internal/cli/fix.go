@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
 	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
@@ -389,6 +390,25 @@ func reconcileMachineSudoFix(ctx context.Context, config commandConfig, summary 
 	return nil
 }
 
+// sshBlockPublicNames are the public names the managed SSH block may list.
+// Once a Project routes through the tenant sidecar its public names resolve
+// to the sidecar, not the Machine (ADR-0038 decision 3), so they are left
+// out; a machine-routed Project, or one whose routing cannot be read, keeps
+// them.
+func sshBlockPublicNames(ctx context.Context, config commandConfig, project string, public []string) []string {
+	if len(public) == 0 || !projectAuthAppAvailable(config, "") {
+		return public
+	}
+	routing, err := projectAuthClient(config).GetProjectRouting(ctx, project)
+	if err != nil || routing.Domain == "" {
+		return public
+	}
+	if routing.Routing == authapp.RoutingSidecar || routing.Routing == authapp.RoutingSidecarOnly {
+		return nil
+	}
+	return public
+}
+
 // syncMachineSSHConfig keeps the local ssh client able to reach the machine
 // and returns its status line. Once ~/.ssh/config includes the SSH Config
 // File (ssh_config_file.go), the machine's entry goes there; until then the
@@ -407,7 +427,7 @@ func syncMachineSSHConfig(ctx context.Context, config commandConfig, summary ten
 		return "skipped (bare machine has no sshd)", nil
 	}
 	loginUser := storedMachineLoginUser(summary, *found)
-	names := v2MachineNames(summary, project, machine, found.PublicHostnames)
+	names := v2MachineNames(summary, project, machine, sshBlockPublicNames(ctx, config, project, found.PublicHostnames))
 	if store := defaultSSHConfigStore(); len(names) > 0 && store.Included() {
 		return syncSSHConfigFileEntry(store, newSSHConfigEntry(config.adminConfig.Remote, summary.Tenant, project, machine, found.PrivateIP, loginUser, key.PublicKeyPath, names[0]), checkOnly)
 	}

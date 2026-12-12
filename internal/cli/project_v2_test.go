@@ -234,6 +234,14 @@ type stubAuthProjects struct {
 	zone            string
 	released        string
 	alreadyClaimed  bool
+	routing         authapp.ProjectRouting
+	// held is what GetProjectRouting reports as held names.
+	held []authapp.ProjectRoutingHold
+	// routingFail fails SetProjectRouting alone.
+	routingFail error
+	// defaultDomain marks the domain GetProjectDomain and UnsetProjectDomain
+	// report as the Default Project Domain (ADR-0036).
+	defaultDomain bool
 }
 
 func (s *stubAuthProjects) CreateProject(_ context.Context, request authapp.ProjectCreateRequest) (projectbroker.ProjectResult, error) {
@@ -255,7 +263,7 @@ func (s *stubAuthProjects) GetProjectDomain(_ context.Context, project string) (
 	if s.fail != nil {
 		return authapp.ProjectDomainResult{}, s.fail
 	}
-	return authapp.ProjectDomainResult{Tenant: "demo", Project: project, Domain: s.domain, Zone: s.zone}, nil
+	return authapp.ProjectDomainResult{Tenant: "demo", Project: project, Domain: s.domain, Zone: s.zone, Default: s.defaultDomain}, nil
 }
 
 func (s *stubAuthProjects) SetProjectDomain(_ context.Context, project, domain string, dryRun bool) (authapp.ProjectDomainResult, error) {
@@ -271,7 +279,39 @@ func (s *stubAuthProjects) UnsetProjectDomain(_ context.Context, project string,
 	if s.fail != nil {
 		return authapp.ProjectDomainResult{}, s.fail
 	}
-	return authapp.ProjectDomainResult{Tenant: "demo", Project: project, Released: s.released, DryRun: dryRun}, nil
+	result := authapp.ProjectDomainResult{Tenant: "demo", Project: project, Released: s.released, DryRun: dryRun}
+	if s.defaultDomain {
+		result.Domain, result.Default = s.domain, true
+	}
+	return result, nil
+}
+
+func (s *stubAuthProjects) GetProjectRouting(_ context.Context, project string) (authapp.ProjectRoutingResult, error) {
+	s.calls = append(s.calls, "get-routing "+project)
+	if s.fail != nil {
+		return authapp.ProjectRoutingResult{}, s.fail
+	}
+	return authapp.ProjectRoutingResult{Tenant: "demo", Project: project, Domain: s.domain, Routing: s.routingOrDefault(), Held: s.held}, nil
+}
+
+func (s *stubAuthProjects) SetProjectRouting(_ context.Context, project string, routing authapp.ProjectRouting) (authapp.ProjectRoutingResult, error) {
+	s.calls = append(s.calls, "set-routing "+project+" "+string(routing))
+	if s.fail != nil {
+		return authapp.ProjectRoutingResult{}, s.fail
+	}
+	if s.routingFail != nil {
+		return authapp.ProjectRoutingResult{}, s.routingFail
+	}
+	previous := s.routingOrDefault()
+	s.routing = routing
+	return authapp.ProjectRoutingResult{Tenant: "demo", Project: project, Domain: s.domain, Routing: routing, Previous: previous, Changed: previous != routing}, nil
+}
+
+func (s *stubAuthProjects) routingOrDefault() authapp.ProjectRouting {
+	if s.routing == "" {
+		return authapp.RoutingMachine
+	}
+	return s.routing
 }
 
 func (s *stubAuthProjects) SetProjectImage(_ context.Context, project, image string) (authapp.ProjectImageResult, error) {
@@ -315,5 +355,22 @@ func TestProjectCreatePrefersAuthApp(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "id-demo-web") {
 		t.Fatalf("expected incus project in output, got %q", stdout.String())
+	}
+}
+
+// A request for sidecar routing can rewrite the profiles of other projects
+// of the tenant. The command must name them, whether the routing changed or
+// was set already.
+func TestProjectRoutingNamesTheReRenderedProjects(t *testing.T) {
+	const want = "\nre-rendered the profiles of services, web to filter their machine NICs"
+	for _, changed := range []bool{true, false} {
+		result := authapp.ProjectRoutingResult{Project: "boxes", Routing: authapp.RoutingSidecar, Previous: authapp.RoutingMachine, Changed: changed, RenderedProjects: []string{"services", "web"}}
+		if got := formatProjectRoutingResult(true, result); !strings.HasSuffix(got, want) {
+			t.Fatalf("changed=%v: %q does not end in %q", changed, got, want)
+		}
+		result.RenderedProjects = nil
+		if got := formatProjectRoutingResult(true, result); strings.Contains(got, "re-rendered") {
+			t.Fatalf("changed=%v: %q names a re-render that did not happen", changed, got)
+		}
 	}
 }

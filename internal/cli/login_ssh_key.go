@@ -31,20 +31,29 @@ func prepareLoginSSHKey(request loginSSHKeyRequest) (loginSSHKeyResult, error) {
 		}
 		return loginSSHKeyFromFile(request.PublicKeyPath, true)
 	}
+	found, ok, err := findLoginSSHKey()
+	if err != nil || ok {
+		return found, err
+	}
+	return generateLoginSSHKey(found.PrivateKeyPath, found.PublicKeyPath)
+}
+
+// findLoginSSHKey picks the login key without creating one: ~/.ssh/id_ed25519
+// when it is usable, else ~/.ssh/sandcastle_ed25519. ok is false when neither
+// exists; the result then names the Sandcastle key the next login creates.
+func findLoginSSHKey() (loginSSHKeyResult, bool, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
-		return loginSSHKeyResult{}, fmt.Errorf("home directory is required to prepare SSH key")
+		return loginSSHKeyResult{}, false, fmt.Errorf("home directory is required to prepare SSH key")
 	}
-	defaultPublicKey := filepath.Join(home, ".ssh", "id_ed25519.pub")
-	if result, err := loginSSHKeyFromFile(defaultPublicKey, false); err == nil {
-		return result, nil
+	if result, err := loginSSHKeyFromFile(filepath.Join(home, ".ssh", "id_ed25519.pub"), false); err == nil {
+		return result, true, nil
 	}
 	sandcastlePrivateKey := filepath.Join(home, ".ssh", "sandcastle_ed25519")
-	sandcastlePublicKey := sandcastlePrivateKey + ".pub"
-	if result, err := loginSSHKeyFromFile(sandcastlePublicKey, false); err == nil {
-		return result, nil
+	if result, err := loginSSHKeyFromFile(sandcastlePrivateKey+".pub", false); err == nil {
+		return result, true, nil
 	}
-	return generateLoginSSHKey(sandcastlePrivateKey, sandcastlePublicKey)
+	return loginSSHKeyResult{PublicKeyPath: sandcastlePrivateKey + ".pub", PrivateKeyPath: sandcastlePrivateKey}, false, nil
 }
 
 func loginSSHKeyFromFile(path string, strict bool) (loginSSHKeyResult, error) {

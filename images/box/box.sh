@@ -222,12 +222,8 @@ set -a
 . "$home/env"
 set +a
 
-# Only the router answers 204 here, so a dev server that took port 3000 does not pass for it.
-router_port=3000
-router_answers() { [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$router_port/.kitchen-router")" = 204 ]; }
-
 # A unit that was just restarted answers once its program is up, and that takes as long as the disk needs: on a
-# busy host T3's first start took up to 29 s and the router's 8, on a saturated one T3 took more than 30. So the
+# busy host T3's first start took up to 29 s, on a saturated one T3 took more than 30. So the
 # wait is $wait_tries tries a second apart, and as many seconds at most, since a probe that hangs takes longer than
 # its second. It says once that it waits. It ends early when waiting cannot help:
 # the unit is no longer active or activating, or systemd has started it again $wait_restarts times since the wait
@@ -264,8 +260,6 @@ if [ "${1:-}" = pair ]; then
   # T3's own words can hold a link, so the Kitchen keeps none of them in a launch's log: this line it keeps.
   # On a line of its own, whatever T3 left unfinished.
   t3 pair --ttl 15m --label "Kitchen launch" || { rc=$?; printf '\n!! t3 pair failed (exit %s)\n' "$rc"; exit "$rc"; }
-  # A pairing asked for after the Launch has no router step before it, so it says itself whether the router answers.
-  ! router_answers || echo "Router: T3 at the Box's HTTPS names"
   exit 0
 fi
 
@@ -478,6 +472,19 @@ if ! grep -qxF "$line" "$HOME/.bashrc"; then
 fi
 [ -n "$wrote" ] || already
 
+# The platform payload's skill that tells an agent how to publish a port (ADR-0037). A box outside Sandcastle has
+# no payload.
+step "skill: publish-port for Claude Code, from the platform payload"
+skill=/.sc/platform/share/skills/publish-port/SKILL.md
+if [ ! -r "$skill" ]; then
+  skipped
+else
+  wrote=''
+  mkdir -p "$HOME/.claude/skills/publish-port"
+  copy "$skill" "$HOME/.claude/skills/publish-port/SKILL.md"
+  [ -n "$wrote" ] || already
+fi
+
 # A user unit, so T3 comes back when the box starts again, stopped by the cleanup or by hand. Linger starts the
 # user's systemd at boot, without a login. A T3 that answers is left running, also one an older box.sh started
 # without the unit: the unit then takes over at the next boot.
@@ -519,69 +526,43 @@ else
 fi
 echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
 
-# Sandcastle's Caddy on the Box ends HTTPS for each of the Box's names and hands every request to port 3000, the
-# name kept in its Host header. The router there sends <port>.<name> to that port and any other name to T3, so a
-# Box in a Launch Project with a Project Domain serves T3 at https://<box>.<domain>.
-step "router: T3 and ports 8000 to 8999 behind the Box's HTTPS names, on port $router_port"
-if ! caddy=$(command -v caddy); then
-  echo "!! no caddy on this box: its HTTPS names do not reach T3"
-  skipped
-else
-  wrote=''
-  put "$home/router.caddyfile" <<CADDY
-# Written by box/box.sh.
-{
-	admin off
-	persist_config off
-	auto_https off
-}
-
-http://:$router_port {
-	bind 127.0.0.1
-	handle /.kitchen-router {
-		respond 204
-	}
-	@published header_regexp published Host ^(8[0-9]{3})\.
-	handle @published {
-		reverse_proxy 127.0.0.1:{re.published.1}
-	}
-	@unpublished header_regexp Host ^[0-9]+\.
-	handle @unpublished {
-		respond "Not a published port. A Box publishes ports 8000 to 8999, at https://<port>.<the Box's name>" 404
-	}
-	handle {
-		reverse_proxy 127.0.0.1:$port
-	}
-}
-CADDY
-  router=kitchen-router.service
-  put "$HOME/.config/systemd/user/$router" <<UNIT
-# Written by box/box.sh.
-[Unit]
-Description=The Box's router: T3 and ports 8000 to 8999 behind its HTTPS names
-
-[Service]
-ExecStart=$caddy run --adapter caddyfile --config $home/router.caddyfile
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-UNIT
+# The tenant sidecar ends HTTPS for the Box's names (ADR-0037): <box>.<domain> goes to the Box's default port, T3's,
+# which the Kitchen's sc create sets, and <port>-<box>.<domain> to a port on the Box's open list. The Box opens T3's
+# port at every Launch, and 8000 to 8999 once: a port the user closed stays closed, and ports-opened marks the range
+# as opened. A Box set up before had a router on its default port 3000 for its names. It goes once the default port,
+# which the guest API reads, is T3's, and stays while that port is another or cannot be read.
+step "ports: T3's port $port and 8000 to 8999 open behind the Box's HTTPS names"
+wrote=''
+router=kitchen-router.service
+default_port=$(curl -fsS -m 5 --unix-socket /dev/incus/sock http://guest/1.0/config/user.sandcastle.v2.default-port 2>/dev/null ||
+  cat /etc/sandcastle/default-port 2>/dev/null || true)
+if [ -e "$HOME/.config/systemd/user/$router" ] && [ "$default_port" != "$port" ]; then
+  echo "   the Box's names go to its default port ${default_port:-unknown}, not T3's $port: the router stays"
+elif [ -e "$HOME/.config/systemd/user/$router" ]; then
+  systemctl --user -q disable --now "$router" || true
+  rm -f "$HOME/.config/systemd/user/$router" "$home/router.caddyfile"
   systemctl --user daemon-reload
-  systemctl --user -q is-enabled "$router" 2>/dev/null || { systemctl --user -q enable "$router"; wrote=1; }
-  if [ -z "$wrote" ] && router_answers; then
-    already
-  else
-    systemctl --user restart "$router" || true
-    if ! unit_answers "$router" router_answers; then
-      systemctl --user --no-pager status "$router" || true
-      echo "!! the router does not answer on port $router_port: T3 is not reachable at the Box's HTTPS names"
-      outcome=failed
-    fi
-  fi
-  [ "$outcome" = failed ] || echo "Router: T3 at the Box's HTTPS names"
+  wrote=1
 fi
+ports_dir=/etc/sandcastle/ports.d
+ports_opened=$home/ports-opened
+sc_port=$(command -v sc-port || echo /.sc/platform/bin/sc-port)
+open_ports() { if [ -x "$sc_port" ]; then "$sc_port" list; else ls -A "$ports_dir" 2>/dev/null; fi; }
+range=''
+[ -e "$ports_opened" ] || range=$(seq 8000 8999)
+# shellcheck disable=SC2086 # the range is meant to split
+mapfile -t closed < <(printf '%s\n' "$port" $range | sort -nu | grep -vxF -f <(open_ports || true))
+if [ "${#closed[@]}" = 0 ]; then
+  [ -n "$wrote" ] || already
+elif [ -x "$sc_port" ]; then
+  "$sc_port" open "${closed[@]}" >/dev/null || { echo "!! sc-port could not open the Box's ports"; outcome=failed; }
+elif [ -d "$ports_dir" ] && [ -w "$ports_dir" ]; then
+  for p in "${closed[@]}"; do : > "$ports_dir/$p"; done
+else
+  echo "!! no sc-port and no writable $ports_dir on this box: its HTTPS names reach none of its ports"
+  outcome=failed
+fi
+[ "$outcome" = failed ] || [ -z "$range" ] || : > "$ports_opened"
 
 step "project: $work"
 cd "$work"

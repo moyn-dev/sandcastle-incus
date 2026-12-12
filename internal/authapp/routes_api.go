@@ -287,10 +287,14 @@ func (h handler) routesConfig(w http.ResponseWriter, r *http.Request) {
 // routeBase is where auto-subdomains live: the configured route base domain,
 // else the Auth Hostname.
 func (h handler) routeBase() string {
-	if base := strings.Trim(strings.TrimSpace(h.routeBaseDomain), "."); base != "" {
+	return routeBaseOrAuthHostname(h.routeBaseDomain, h.authHostname)
+}
+
+func routeBaseOrAuthHostname(routeBaseDomain, authHostname string) string {
+	if base := strings.Trim(strings.TrimSpace(routeBaseDomain), "."); base != "" {
 		return base
 	}
-	return strings.Trim(strings.TrimSpace(h.authHostname), ".")
+	return strings.Trim(strings.TrimSpace(authHostname), ".")
 }
 
 // routeCNAMETarget is the front door custom Hostnames must point at. The

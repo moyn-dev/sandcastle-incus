@@ -636,7 +636,7 @@ func v2HomeShareProfileDevices(plan tenant.CreatePlanV2) api.DevicesMap {
 func v2AppProfileDevices(plan tenant.CreatePlanV2) api.DevicesMap {
 	devices := api.DevicesMap{
 		"root":      {"type": "disk", "pool": plan.StoragePool, "path": "/"},
-		"eth0":      {"type": "nic", "nictype": "bridged", "parent": plan.Bridge},
+		"eth0":      v2MachineNIC(plan.Bridge),
 		"workspace": {"type": "disk", "pool": plan.StoragePool, "source": v2WorkspaceVolumeName, "path": "/workspace"},
 	}
 	// The /.sc shared-scripts layers (spec #127). readonly on the platform
@@ -655,6 +655,20 @@ func v2AppProfileDevices(plan tenant.CreatePlanV2) api.DevicesMap {
 	return devices
 }
 
+// v2MachineNIC is a Machine's NIC on the tenant bridge. The filters stop a
+// Machine from claiming the sidecar's or another Machine's address (ADR-0037
+// decision 7), which protects the plain-HTTP leg from the sidecar's proxy to
+// the forwarder. On a managed bridge Incus pins the address DHCP handed out
+// (or allocates one) as a static lease, so DHCP keeps working. The sidecar's
+// NIC stays unfiltered: it routes the tailnet's traffic.
+func v2MachineNIC(bridge string) map[string]string {
+	return map[string]string{
+		"type": "nic", "nictype": "bridged", "parent": bridge,
+		"security.ipv4_filtering": "true",
+		"security.mac_filtering":  "true",
+	}
+}
+
 func ensureV2SidecarProfile(server TenantResourceServer, plan tenant.CreatePlanV2) error {
 	desired := api.ProfilePut{
 		Description: "Sandcastle v2 sidecar profile for " + plan.Tenant,
@@ -663,12 +677,16 @@ func ensureV2SidecarProfile(server TenantResourceServer, plan tenant.CreatePlanV
 			meta.KeyTenant:  plan.Tenant,
 			meta.KeyVersion: "2",
 		},
-		Devices: api.DevicesMap{
-			"root": {"type": "disk", "pool": plan.StoragePool, "path": "/"},
-			"eth0": {"type": "nic", "nictype": "bridged", "parent": plan.Bridge, "ipv4.address": plan.DNSAddress},
-		},
+		Devices: v2SidecarProfileDevices(plan),
 	}
 	return ensureExactProfile(server, "sidecar", desired)
+}
+
+func v2SidecarProfileDevices(plan tenant.CreatePlanV2) api.DevicesMap {
+	return api.DevicesMap{
+		"root": {"type": "disk", "pool": plan.StoragePool, "path": "/"},
+		"eth0": {"type": "nic", "nictype": "bridged", "parent": plan.Bridge, "ipv4.address": plan.DNSAddress},
+	}
 }
 
 func ensureV2Sidecar(server TenantResourceServer, plan tenant.CreatePlanV2, image string) error {

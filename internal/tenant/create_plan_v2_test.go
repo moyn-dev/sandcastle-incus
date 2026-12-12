@@ -890,3 +890,30 @@ func TestV2UserDataEnablesUnprivilegedPing(t *testing.T) {
 		}
 	}
 }
+
+// New Machines with a Caddy (the default profile and --bare) bake the
+// forwarder-setup shim and run it after caddy-setup, which installs the Caddy
+// binary the forwarder runs. Its own runcmd entry means a failing
+// caddy-setup does not leave the Machine without a forwarder.
+func TestV2UserDataRunsForwarderSetupAfterCaddySetup(t *testing.T) {
+	for name, data := range map[string]string{
+		"default profile": V2DefaultProfileUserData("dev", "ssh-ed25519 AAAA", "default", "acme", "http://10.0.0.3:9443"),
+		"bare":            V2BareUserData("default.acme", "http://10.0.0.3:9443"),
+	} {
+		shim := base64.StdEncoding.EncodeToString([]byte(SCForwarderSetupShim))
+		if !strings.Contains(data, "  - path: "+ForwarderSetupCommand+"\n    permissions: '0755'\n    encoding: b64\n    content: "+shim+"\n") {
+			t.Fatalf("%s: forwarder-setup shim not baked:\n%s", name, data)
+		}
+		caddyRun := strings.Index(data, "- [/usr/local/sbin/sandcastle-caddy-setup]\n")
+		forwarderRun := strings.Index(data, "- ["+ForwarderSetupCommand+"]\n")
+		if caddyRun < 0 || forwarderRun < caddyRun {
+			t.Fatalf("%s: forwarder-setup must run after caddy-setup: caddy=%d forwarder=%d", name, caddyRun, forwarderRun)
+		}
+	}
+	if data := V2DefaultProfileUserData("dev", "ssh-ed25519 AAAA", "default", "acme", ""); strings.Contains(data, ForwarderSetupCommand) {
+		t.Fatalf("a Machine without Caddy has nothing to run the forwarder:\n%s", data)
+	}
+	if !strings.Contains(SCForwarderSetupShim, SCPlatformPath+"/"+SCPayloadForwarderSetupPath) || !strings.Contains(SCForwarderSetupShim, "sleep 1") {
+		t.Fatalf("forwarder-setup shim does not wait for and source the payload:\n%s", SCForwarderSetupShim)
+	}
+}

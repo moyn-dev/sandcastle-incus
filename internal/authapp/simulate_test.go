@@ -41,7 +41,7 @@ func TestSimulateLoginMintsSessionAndAllowlists(t *testing.T) {
 		t.Fatalf("simulate = %d %q", res.Code, res.Body.String())
 	}
 	cookies := res.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != "sandcastle_session" {
+	if len(cookies) != 1 || cookies[0].Name != sessionCookie.plainName {
 		t.Fatalf("cookies = %#v", cookies)
 	}
 

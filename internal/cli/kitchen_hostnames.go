@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
@@ -58,9 +59,35 @@ func claimKitchenLaunchDomain(ctx context.Context, client authProjectClient, res
 	return nil
 }
 
+// routeKitchenLaunchProjectViaSidecar flips the Launch Project to sidecar
+// routing, as `sc project routing <project> sidecar` does: a Box's port links
+// are <port>-<box>.<domain>, which only the tenant sidecar serves (ADR-0037
+// step 6). A Project that routes through the sidecar already, sidecar-only
+// included, is left as it is. The Launch Project is meant to hold only Boxes,
+// so every deploy flips a machine routing back, also one an operator set; it
+// says so on stderr, which keeps JSON on stdout intact.
+func routeKitchenLaunchProjectViaSidecar(ctx context.Context, client authProjectClient, stderr io.Writer, result *incusx.KitchenDeployResult, domain string) error {
+	if domain == "" {
+		return nil
+	}
+	current, err := client.GetProjectRouting(ctx, result.LaunchProject)
+	if err != nil {
+		return err
+	}
+	if current.Routing != authapp.RoutingMachine {
+		return nil
+	}
+	if _, err := client.SetProjectRouting(ctx, result.LaunchProject, authapp.RoutingSidecar); err != nil {
+		return err
+	}
+	result.Changed = append(result.Changed, "project routing "+string(authapp.RoutingSidecar))
+	fmt.Fprintf(stderr, "routing %s through the tenant sidecar (ADR-0037); set it back with `sc project routing %s machine`, which a later deploy flips again\n", result.LaunchProject, result.LaunchProject)
+	return nil
+}
+
 func formatKitchenLaunchDomain(domain string) string {
 	if domain == "" {
 		return ""
 	}
-	return fmt.Sprintf("\nBox hostnames: https://<box>.%s, served with the Launch Project's certificate", domain)
+	return fmt.Sprintf("\nBox hostnames: https://<box>.%s for T3 and https://<port>-<box>.%s for a port the Box opens, served by the tenant sidecar", domain, domain)
 }

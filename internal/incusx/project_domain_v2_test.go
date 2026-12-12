@@ -89,6 +89,12 @@ type fakeDomainResources struct {
 	profiles  map[string]api.ProfilePut
 	instances map[string]*api.Instance
 	storage   *fakeVolumeFiles
+	// profileWrites counts UpdateProfile calls.
+	profileWrites int
+	// profileWriteErr fails UpdateProfile.
+	profileWriteErr error
+	// onGetInstances runs when the instances are listed.
+	onGetInstances func()
 	// checkDiskSources makes a profile write fail when a disk device names a
 	// custom volume that does not exist, as Incus does.
 	checkDiskSources bool
@@ -147,10 +153,14 @@ func (r *fakeDomainResources) CreateProfile(profile api.ProfilesPost) error {
 }
 
 func (r *fakeDomainResources) UpdateProfile(name string, put api.ProfilePut, _ string) error {
+	if r.profileWriteErr != nil {
+		return r.profileWriteErr
+	}
 	if err := r.missingDiskSource(put); err != nil {
 		return err
 	}
 	r.profiles[name] = put
+	r.profileWrites++
 	return nil
 }
 
@@ -160,6 +170,19 @@ func (r *fakeDomainResources) GetInstanceNames(api.InstanceType) ([]string, erro
 		names = append(names, name)
 	}
 	return names, nil
+}
+
+func (r *fakeDomainResources) GetInstances(api.InstanceType) ([]api.Instance, error) {
+	if r.onGetInstances != nil {
+		r.onGetInstances()
+	}
+	instances := []api.Instance{}
+	for name, instance := range r.instances {
+		listed := *instance
+		listed.Name = name
+		instances = append(instances, listed)
+	}
+	return instances, nil
 }
 
 func (r *fakeDomainResources) GetInstance(name string) (*api.Instance, string, error) {
