@@ -361,17 +361,23 @@ func newZoneHarnessInside(t *testing.T, zone, cloudflareZone, domain string, mac
 	now := time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)
 	h := &zoneHarness{t: t, ctx: context.Background(), db: db, fleet: newFakeZoneFleet(machines...), dns: newFakeDNS(), now: now}
 	h.issuer = &fakeCertIssuer{now: now, lifetime: 90 * 24 * time.Hour}
-	h.rec = newZoneReconciler(db, h.fleet, h.issuer, LetsEncryptStagingDirectory, func(level, format string, args ...any) {
+	h.restart()
+	old := newZoneDNSProvider
+	newZoneDNSProvider = h.dns.provider
+	t.Cleanup(func() { newZoneDNSProvider = old })
+	return h
+}
+
+// restart replaces the reconciler with a new one over the same database,
+// fleet and zone, as an Auth App restart does.
+func (h *zoneHarness) restart() {
+	h.rec = newZoneReconciler(h.db, h.fleet, h.issuer, LetsEncryptStagingDirectory, func(level, format string, args ...any) {
 		h.logsMu.Lock()
 		defer h.logsMu.Unlock()
 		h.logs = append(h.logs, level+" "+fmt.Sprintf(format, args...))
 	})
 	h.rec.providers = h.dns.provider
 	h.rec.now = func() time.Time { return h.now }
-	old := newZoneDNSProvider
-	newZoneDNSProvider = h.dns.provider
-	t.Cleanup(func() { newZoneDNSProvider = old })
-	return h
 }
 
 func (h *zoneHarness) pass() error {
@@ -1967,4 +1973,9 @@ func TestZoneReconcile_WildcardClaimDoesNotManageItsBase(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("A records after *.<zone> pass = %v, want %v", got, want)
 	}
+}
+
+// settle moves the clock past the time a moved record needs to settle.
+func (h *zoneHarness) settle() {
+	h.now = h.now.Add(zoneRecordSettle)
 }

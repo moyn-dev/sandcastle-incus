@@ -213,12 +213,19 @@ sc hostname add zp:web admin-web.baum.hase.de --port 9000   # name's port; --por
   `certificate-not-installed` and `machine-unreadable` end by themselves.
   `no-setup-marker` does not: that machine never takes certificates, so its
   names stay at the sidecar until it is replaced or deleted.
+- The TTL wait: the records have a TTL of 60 s. After a move the old side
+  keeps serving for 70 s from the first pass that read the record in its new
+  place: the sidecar keeps route and certificate after a move to `machine`,
+  and under `sidecar-only` a machine keeps its certificate. An Auth App
+  restart starts the wait again.
 - The way there: a name's own record moves to the sidecar only after a pass
   saw `sandcastle-forwarder.service` active on its machine. The pass runs
   `/.sc/platform/sbin/forwarder-setup` once on a running machine without it.
   Until then the machine keeps its records and certificates, and the same
   `held` list names it with `place` `machine` and `reason` `forwarder-missing`
-  (the text output prints it under the "have not returned" heading). Check
+  (the text output prints `N names have not moved to the sidecar:`). A
+  forwarder that was active in an earlier pass is asked again before the
+  record moves. Check
   with `systemctl status sandcastle-forwarder` on the machine. A stopped
   machine is not asked and its names move.
 - Under sidecar routing: derived name → default port; claimed name → its

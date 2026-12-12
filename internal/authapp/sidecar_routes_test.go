@@ -365,6 +365,8 @@ func TestSidecarRouting_SidecarOnlyRemovesMachineCertificates(t *testing.T) {
 	h.setRouting(RoutingSidecarOnly)
 	pushes := h.fleet.pushCount()
 	h.passes(1)
+	h.settle()
+	h.passes(1)
 	var removed []string
 	for _, removal := range h.fleet.removals {
 		if removal.Instance != "sc2-acme-zp/web" {
@@ -518,6 +520,9 @@ func TestSidecarRouting_SidecarOnlyHoldsKeysUntilSidecarServesTheNames(t *testin
 	keysOnMachine("records at the sidecar, push failed")
 
 	h.fleet.sidecarPushErr = nil
+	h.passes(1)
+	keysOnMachine("records at the sidecar for less than their TTL")
+	h.settle()
 	h.passes(1)
 	if h.fleet.removalCount() != 2 {
 		t.Fatalf("removals behind a verified sidecar = %+v, want both certificates", h.fleet.removals)
@@ -689,6 +694,8 @@ func TestSidecarRouting_LastProjectLeavingClearsTheSidecar(t *testing.T) {
 	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
 		t.Fatalf("records after the rollback = %s, want %s", got, want)
 	}
+	h.passes(1)
+	h.settle()
 
 	h.fleet.sidecarPushErr = errors.New("sidecar is stopped")
 	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "tenant acme: clear sidecar routes") {
@@ -750,6 +757,8 @@ func TestSidecarRouting_RollbackKeepsRoutesUntilRecordsLeftTheSidecar(t *testing
 		t.Fatalf("records after zq rolled back = %s, want %s", got, want)
 	}
 
+	h.passes(1)
+	h.settle()
 	h.passes(1)
 	if routes, certificates := pushed(); strings.Contains(routes, "wald.hase.de") || certificates != "baum.hase.de,shop.hase.de" {
 		t.Fatalf("zq stayed on the sidecar after its records were read on the Machines: routes\n%s\ncertificates %s", routes, certificates)
@@ -828,6 +837,8 @@ func TestSidecarRouting_RecordsReturnOnlyToAMachineThatHoldsItsCertificates(t *t
 	h.passes(1)
 	h.setRouting(RoutingSidecarOnly)
 	h.passes(1)
+	h.settle()
+	h.passes(1)
 	if h.fleet.removalCount() != 2 {
 		t.Fatalf("removals under sidecar-only = %+v, want both certificates", h.fleet.removals)
 	}
@@ -868,6 +879,9 @@ func TestSidecarRouting_RecordsReturnOnlyToAMachineThatHoldsItsCertificates(t *t
 	}
 	sidecarServes("the pass that moves the records back")
 
+	h.passes(1)
+	sidecarServes("the pass that reads the records on the machine")
+	h.settle()
 	h.passes(1)
 	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
 		t.Fatalf("the sidecar kept the project after its records were read on the machine: %+v", push)
@@ -910,6 +924,8 @@ func TestSidecarRouting_PartialRecordWriteKeepsTheNameOnTheSidecar(t *testing.T)
 	}
 	sidecarServesShop("the pass that moves *.shop")
 	h.passes(1)
+	h.settle()
+	h.passes(1)
 	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
 		t.Fatalf("the sidecar kept shop.hase.de after both records were read on the machine: %+v", push)
 	}
@@ -938,6 +954,8 @@ func TestSidecarRouting_PartialRecordWriteKeepsTheKeyOnTheMachine(t *testing.T) 
 
 	h.dns.failSet = ""
 	h.passes(2)
+	h.settle()
+	h.passes(1)
 	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("shop.hase.de")); ok {
 		t.Fatal("the key of shop.hase.de stayed on the machine after both records were read at the sidecar")
 	}
@@ -975,9 +993,12 @@ func TestSidecarRouting_UnreadZoneDoesNotHoldForAProjectThatNeverUsedTheSidecar(
 
 // A zone the pass did not read says nothing about where a record points.
 func TestRecordPlaceOfAZoneThatWasNotRead(t *testing.T) {
+	now := time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)
 	r := &zoneReconciler{
 		observedA: map[string]string{"shop.hase.de": "10.249.7.3"},
 		zoneReads: map[string]zoneRead{"hase.de": {}, "down.de": {err: errors.New("cloudflare is down")}},
+		places:    map[string]placeSeen{"shop.hase.de": {atSidecar: true, since: now.Add(-time.Hour)}},
+		passNow:   now,
 	}
 	for _, c := range []struct {
 		name, zone string
@@ -988,7 +1009,7 @@ func TestRecordPlaceOfAZoneThatWasNotRead(t *testing.T) {
 		{"shop.down.de", "down.de", recordUnknown},
 		{"shop.other.de", "other.de", recordUnknown},
 	} {
-		if got := r.recordPlace([]string{c.name}, c.zone, "10.249.7.3"); got != c.want {
+		if got := r.recordPlace([]string{c.name}, c.zone, "10.249.7.3", false); got != c.want {
 			t.Errorf("place of %s in zone %s = %d, want %d", c.name, c.zone, got, c.want)
 		}
 	}
@@ -1019,6 +1040,8 @@ func TestSidecarRouting_RetainEndsOnceANameLeftTheSidecar(t *testing.T) {
 	if got := certificateNames(h.fleet.lastSidecarPush(t).Routes); got != "baum.hase.de,shop.hase.de,wald.hase.de" {
 		t.Fatalf("certificates in the pass that moves zq's records = %s", got)
 	}
+	h.passes(1)
+	h.settle()
 
 	h.rec.directory = LetsEncryptProductionDirectory
 	h.issuer.err = errors.New("acme is down")
@@ -1038,6 +1061,8 @@ func retiredAndRolledBack(t *testing.T, beforeRollback func(h *zoneHarness)) *zo
 	h.setRouting(RoutingSidecar)
 	h.passes(1)
 	h.setRouting(RoutingSidecarOnly)
+	h.passes(1)
+	h.settle()
 	h.passes(1)
 	if h.fleet.removalCount() != 2 {
 		t.Fatalf("removals under sidecar-only = %+v, want both certificates", h.fleet.removals)
@@ -1311,6 +1336,8 @@ func TestSidecarRouting_RecordsStayAtAMachineWithoutTheForwarder(t *testing.T) {
 		t.Fatalf("holds after the move: %+v", holds)
 	}
 	h.passes(2)
+	h.settle()
+	h.passes(1)
 	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("baum.hase.de")); ok {
 		t.Fatal("sidecar-only left the key on the Machine after its names moved")
 	}
@@ -1367,5 +1394,175 @@ func TestSidecarRouting_AStoppedMachineIsNotAskedForItsForwarder(t *testing.T) {
 	}
 	if checks, _ := h.fleet.forwarderLog(); checks != "" {
 		t.Fatalf("a stopped Machine was asked for its forwarder: %s", checks)
+	}
+}
+
+// A forwarder that an earlier pass saw active is asked again before a record
+// moves to the sidecar: a Project that went through the sidecar once and came
+// back does not move to a Machine whose forwarder stopped in between.
+func TestSidecarRouting_AForwarderSeenActiveIsAskedAgainBeforeARecordMoves(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.setRouting(RoutingMachine)
+	h.settle()
+	h.passes(3)
+	const atMachine = "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"
+	if got := h.aRecords(); got != atMachine {
+		t.Fatalf("records back on the machine = %s, want %s", got, atMachine)
+	}
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	before, _ := h.fleet.forwarderLog()
+
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,"+atMachine; got != want {
+		t.Fatalf("records with the forwarder stopped since it was seen = %s, want %s", got, want)
+	}
+	holds := h.rec.RoutingHolds("acme", "zp")
+	if len(holds) != 2 || holds[0].Place != RoutingHoldAtMachine || holds[0].Reason != RoutingHoldForwarderMissing {
+		t.Fatalf("holds = %+v", holds)
+	}
+	// One ask for the Machine, not one per name.
+	if after, _ := h.fleet.forwarderLog(); after != before+",sc2-acme-zp/web" {
+		t.Fatalf("forwarder checks = %s, want one more than %s", after, before)
+	}
+
+	h.fleet.setForwarderDown("sc2-acme-zp/web", false)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records once the forwarder is active again = %s, want %s", got, want)
+	}
+}
+
+// A routing change forgets what was learned about the Project's forwarders,
+// so the next pass runs forwarder-setup again on a Machine whose forwarder
+// stopped, and the records move in that pass.
+func TestSidecarRouting_ARoutingChangeRunsForwarderSetupAgain(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.setRouting(RoutingMachine)
+	h.settle()
+	h.passes(3)
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	h.fleet.forwarderSetupWorks = true
+
+	h.setRouting(RoutingSidecar)
+	h.rec.projectRoutingChanged("acme", "zp")
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	if _, setups := h.fleet.forwarderLog(); setups != "sc2-acme-zp/web" {
+		t.Fatalf("forwarder-setup ran on %q, want once on web", setups)
+	}
+}
+
+// The routing status lists the names a sidecar-routed Project keeps at their
+// Machines, as it lists the names a machine-routed one keeps at the sidecar.
+func TestProjectRoutingAPIListsForwarderHolds(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if err := UpsertUser(h.ctx, h.db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateCLIToken(h.ctx, h.db, "acme", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewHandler(h.db, HandlerOptions{AuthHostname: "login.sc.hase.de", ProjectRoutingHolds: h.rec.RoutingHolds})
+
+	code, out := zoneRequest(t, api, token, http.MethodGet, "/api/projects/zp/routing", "")
+	held, _ := out["held"].([]any)
+	if code != http.StatusOK || out["routing"] != "sidecar" || len(held) != 2 {
+		t.Fatalf("status with the forwarder missing: %d %v", code, out)
+	}
+	first, _ := held[0].(map[string]any)
+	if first["name"] != "shop.hase.de" || first["machine"] != "web" || first["place"] != "machine" || first["reason"] != "forwarder-missing" {
+		t.Fatalf("first hold = %v", first)
+	}
+
+	h.fleet.setForwarderDown("sc2-acme-zp/web", false)
+	h.passes(1)
+	if code, out := zoneRequest(t, api, token, http.MethodGet, "/api/projects/zp/routing", ""); code != http.StatusOK || out["held"] != nil {
+		t.Fatalf("status once the records moved: %d %v", code, out)
+	}
+}
+
+// A resolver may answer with the sidecar for the record's TTL after the
+// records returned to the Machines. The sidecar keeps the routes and the
+// certificates for that long, counted from the pass that read the records on
+// the Machines, and a restarted Auth App starts counting again.
+func TestSidecarRouting_TheSidecarKeepsANameUntilItsOldRecordExpired(t *testing.T) {
+	h := sidecarHarness(t)
+	var wakes []time.Duration
+	h.rec.wake = func(d time.Duration) { wakes = append(wakes, d) }
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	served := h.fleet.lastSidecarPush(t).Routes
+	h.settle()
+	h.setRouting(RoutingMachine)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after the rollback = %s, want %s", got, want)
+	}
+	stillServed := func(when string) {
+		t.Helper()
+		h.passes(1)
+		push := h.fleet.lastSidecarPush(t).Routes
+		if push.Withdraw || push.Table.Version != served.Table.Version || certificateNames(push) != "baum.hase.de,shop.hase.de" {
+			t.Fatalf("%s: the sidecar lost its names: %+v", when, push)
+		}
+	}
+
+	wakes = nil
+	stillServed("the pass that read the records on the Machines")
+	if len(wakes) != 1 || wakes[0] != zoneRecordSettle {
+		t.Fatalf("passes asked for = %v, want one after %s", wakes, zoneRecordSettle)
+	}
+	h.now = h.now.Add(zoneRecordTTL)
+	stillServed("one TTL later")
+
+	// A restart forgets when the records were read; it never shortens the wait.
+	h.restart()
+	h.rec.wake = func(time.Duration) {}
+	stillServed("the first pass of a restarted Auth App")
+	h.now = h.now.Add(zoneRecordSettle - time.Second)
+	stillServed("a restarted Auth App, just before its own wait is over")
+
+	h.now = h.now.Add(time.Second)
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw || len(push.Table.Routes) != 0 || len(push.Certificates) != 0 {
+		t.Fatalf("push after the wait = %+v, want the clearing push", push)
+	}
+}
+
+// The same wait holds on the way there: under sidecar-only a Machine keeps
+// its certificates until the records were read at the sidecar for the TTL,
+// because a resolver may still answer with the Machine.
+func TestSidecarRouting_SidecarOnlyKeepsTheKeyUntilTheOldRecordExpired(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	h.setRouting(RoutingSidecarOnly)
+	pushes := h.fleet.pushCount()
+	h.passes(1)
+	h.now = h.now.Add(zoneRecordSettle - time.Second)
+	h.passes(1)
+	if h.fleet.removalCount() != 0 {
+		t.Fatalf("certificates left the Machine before the old records expired: %+v", h.fleet.removals)
+	}
+	if h.fleet.pushCount() != pushes {
+		t.Fatalf("certificates were pushed to a Machine that is about to lose them: %d pushes, want %d", h.fleet.pushCount(), pushes)
+	}
+	h.now = h.now.Add(time.Second)
+	h.passes(1)
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(name)); ok {
+			t.Fatalf("the key of %s is still on the Machine after the wait", name)
+		}
 	}
 }

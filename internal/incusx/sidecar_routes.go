@@ -335,6 +335,7 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 	wanted := append(certFiles,
 		sidecarRouteFile{sidecarroute.NftRulesetPath, sidecarroute.NftRuleset(sidecar.IPv4), 0o644},
 		sidecarRouteFile{sidecarRouteUnitPath, sidecarroute.ServiceUnit(sidecar.IPv4), 0o644},
+		sidecarRouteFile{sidecarroute.ServiceDropInPath, sidecarroute.ServiceDropIn(), 0o644},
 		sidecarRouteFile{sidecarroute.TablePath, string(tableBytes), 0o644})
 	changed := map[string]bool{}
 	var writes []sidecarRouteFile
@@ -386,7 +387,7 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 	}
 
 	if len(writes) > 0 {
-		dirs := []string{certificateShellPath(sidecarroute.CertDir)}
+		dirs := []string{certificateShellPath(sidecarroute.CertDir), certificateShellPath(sidecarRouteUnitPath + ".d")}
 		for dirName := range certDirs {
 			dirs = append(dirs, certificateShellPath(sidecarroute.CertDir+"/"+dirName))
 		}
@@ -415,7 +416,7 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 	if len(stale) > 0 {
 		steps = append(steps, "rm -rf "+strings.Join(stale, " "))
 	}
-	unitChanged := changed[sidecarRouteUnitPath]
+	unitChanged := changed[sidecarRouteUnitPath] || changed[sidecarroute.ServiceDropInPath]
 	starts := unitChanged || binaryPushed || !status.unitEnabled || !status.unitActive
 	if len(steps) > 0 || starts {
 		// The proxy writes the served version again once it has read what
@@ -537,7 +538,7 @@ func sidecarRouteStatusScript(root string) string {
 	certs := q(sidecarroute.CertDir)
 	binary := q(sidecarroute.ProxyBinaryPath)
 	return strings.Join([]string{
-		"for f in " + q(sidecarRouteUnitPath) + " " + q(sidecarroute.NftRulesetPath) + " " + q(sidecarroute.TablePath) + " " + certs + "/*/cert.pem " + certs + "/*/key.pem; do",
+		"for f in " + q(sidecarRouteUnitPath) + " " + q(sidecarroute.ServiceDropInPath) + " " + q(sidecarroute.NftRulesetPath) + " " + q(sidecarroute.TablePath) + " " + certs + "/*/cert.pem " + certs + "/*/key.pem; do",
 		`  if [ -f "$f" ]; then echo "file $(sha256sum "$f" | cut -d' ' -f1) $f"; fi`,
 		"done",
 		"for d in " + certs + "/*/; do",

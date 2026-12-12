@@ -98,9 +98,9 @@ func (r ProjectRouting) viaSidecar() bool {
 // buildRouteTable renders one tenant's Route Table from its classified
 // Machines (ADR-0037 decision 3). A target on a Machine with a bridge IPv4
 // address enters it when its Project routes through the sidecar, or when a
-// record that carries its name still pointed at the sidecar before this
-// pass: a Project that rolled back keeps its routes until a pass has read
-// its records elsewhere.
+// record that carries its name may still send a client to the sidecar
+// (recordPlace.sidecarAsked): a Project that rolled back keeps its routes
+// until its records were read elsewhere for zoneRecordSettle.
 //   - the derived name, at the Machine's default port, marked Derived;
 //   - a claimed name, at the claim's port or the default port;
 //   - for a claimed name outside the Project Domain, `*.name` as well.
@@ -117,7 +117,7 @@ func buildRouteTable(fleet []machineTargets) (sidecarroute.Table, error) {
 		}
 		defaultPort := meta.Machine{DefaultPort: mt.machine.DefaultPort}.EffectiveDefaultPort()
 		for _, t := range mt.targets {
-			if !t.routing.viaSidecar() && !t.record.reachesSidecar() {
+			if !t.routing.viaSidecar() && !t.record.sidecarAsked() {
 				continue
 			}
 			route := sidecarroute.Route{
@@ -246,9 +246,10 @@ func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDom
 // sidecar of every tenant that has a name there, once per tenant.
 // pushedTenants are the tenants a table was pushed to before. A name is
 // there while its Project routes through the sidecar and, after a rollback,
-// until a pass has read its record elsewhere (sidecarCertificateNames): the
-// pass that moves the records back still pushes the routes and certificates
-// behind them. A pushed tenant with no name left gets an empty table and no
+// until its records were read elsewhere for zoneRecordSettle
+// (sidecarCertificateNames): the pass that moves the records back still
+// pushes the routes and certificates behind them, and so do the passes of
+// the time a resolver may keep the old answer. A pushed tenant with no name left gets an empty table and no
 // certificates, and is forgotten once that push is verified.
 //
 // It returns the verified tenants: those whose proxy reported serving the
@@ -365,9 +366,10 @@ func (r *zoneReconciler) clearSidecarRoutes(ctx context.Context, sidecar TenantS
 // serves: the Project Certificate of each Project with names at the
 // sidecar and each claimed name outside its Project Domain. A Project's
 // names are at the sidecar while it routes through it, and after it stopped
-// while its `*.<domain>` record still pointed there before this pass. A
+// until its `*.<domain>` record was read elsewhere for zoneRecordSettle. A
 // claimed name outside the domain follows its own records, the name and
-// `*.name`, and has left the sidecar when both were read elsewhere. It reads
+// `*.name`, and has left the sidecar when both were read elsewhere for that
+// long. It reads
 // the reservations, not the live fleet, so a stopped Machine's certificate
 // stays on the sidecar.
 //
@@ -389,7 +391,7 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 		if c.Routing.viaSidecar() {
 			routed[c.Project] = true
 		} else {
-			switch r.recordPlace([]string{"*." + c.Domain}, c.Zone, sidecarIPv4) {
+			switch r.recordPlace([]string{"*." + c.Domain}, c.Zone, sidecarIPv4, mayServe(c.Domain)) {
 			case recordUnknown:
 				if mayServe(c.Domain) {
 					return nil, c.Zone
@@ -409,7 +411,7 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 			continue
 		}
 		if !routed[h.Project] {
-			switch r.recordPlace(claimedRecordNames(h.Hostname), h.Zone, sidecarIPv4) {
+			switch r.recordPlace(claimedRecordNames(h.Hostname), h.Zone, sidecarIPv4, mayServe(h.Hostname)) {
 			case recordUnknown:
 				if mayServe(h.Hostname) {
 					return nil, h.Zone
@@ -459,7 +461,8 @@ func (r *zoneReconciler) sidecarCertificates(ctx context.Context, hostnames []st
 // Machine of a sidecar-only Project (ADR-0037 step 5), the point of no
 // return, for a target that retiresMachineCertificate. It does so only when
 // the tenant's sidecar was verified in this pass and every record that
-// carries the name was at the sidecar before this pass wrote anything.
+// carries the name was read at the sidecar for zoneRecordSettle: before
+// that a resolver may still send a client to the Machine.
 // With the record at the sidecar and the sidecar unverified, or the record's
 // place unknown, the Machine keeps what it has: nothing is removed, and
 // nothing is pushed either, so a transient sidecar or zone failure does not

@@ -341,12 +341,21 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   push succeeded and the proxy reports the pushed Route Table version. Under
   `sidecar-only` a Machine's certificate is removed only after its name
   already resolved to a verified sidecar.
+- **A moved record counts after its TTL.** The reconciler writes every A
+  record with a TTL of 60 seconds, so a resolver may give the old answer for
+  that long after a move. A pass therefore treats a record as moved only
+  after it read the record in its new place for the TTL plus ten seconds.
+  Until then the sidecar keeps the route and the certificate of a name whose
+  records returned to the Machines, and under `sidecar-only` a Machine keeps
+  the certificate of a name whose records reached the sidecar. The pass that
+  starts the wait asks for a pass at its end. The time is kept in memory: a
+  restarted Auth App waits again from its first pass.
 - **The way back has the same order.** `sidecar-only` to `machine` in one
   step is refused with 409, like `machine` to `sidecar-only`. After a move to
   `machine`, a record returns to a Machine only after a pass has read the
   usable certificate and its key on it. Until then the record stays at the
-  sidecar, which keeps the route and the certificate until a pass has read the
-  record elsewhere. A name without a record waits the same way, so a Machine
+  sidecar, which keeps the route and the certificate until the record was
+  read elsewhere for its TTL (see above). A name without a record waits the same way, so a Machine
   that was stopped under `sidecar-only` gets its record only with its
   certificate. A record whose place is unknown, because the sidecar lookup
   failed or the zone was not read, is held when the tenant's sidecar was
@@ -354,16 +363,23 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   Caddy Setup Marker get their record at once, as under ADR-0028.
 - **The way there waits for the forwarder.** Under `sidecar` and
   `sidecar-only` a name's own record moves to the sidecar only after a pass
-  saw `sandcastle-forwarder.service` active on its Machine. A Machine created
+  saw `sandcastle-forwarder.service` active on its Machine. The pass that
+  moves the record asks the Machine itself: an answer from an earlier pass
+  does not move a record, so a forwarder that stopped after a first move and
+  a rollback holds the name at the Machine. A Project that is settled at the
+  sidecar is not asked. A Machine created
   before the forwarder shipped has none until its next caddy-setup refresh,
-  so the pass runs the platform payload's `forwarder-setup` on it once. Until
+  so the pass runs the platform payload's `forwarder-setup` on it once, and
+  once more after each change of the Project's routing. Until
   the forwarder is seen, the Machine keeps its records next to the Project's
   wildcard and keeps its certificates, also under `sidecar-only`, and the
   routing status lists its names with the place `machine` and the reason
   `forwarder-missing`. A stopped Machine is not asked.
 - **Held names are reported.** `GET /api/projects/{name}/routing` and
-  `sc project routing <project>` list the names the last pass kept from their
-  Machines, with the place of the record and the reason. A Machine without a
+  `sc project routing <project>` list the names whose records the last pass
+  left where they were, under every routing: at the sidecar after a move to
+  `machine`, at the Machine while its forwarder is missing. Each has the
+  place of the record and the reason. A Machine without a
   per-name Caddy Setup Marker never receives a certificate, so its names stay
   at the sidecar after a move to `machine`. That case is logged once as a
   warning. `implementation-notes.md` (2026-12-12) has the reasons.
@@ -376,6 +392,17 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   `PrivateTmp`, `ProtectHome` and the address families `AF_INET`, `AF_INET6`
   and `AF_UNIX`. The two `nft` lines run outside the sandbox (`+`). The unit
   deletes the URL port redirect when the proxy stops.
+- **`NoNewPrivileges` needs a drop-in in a container.** In an LXC container
+  the image's generator writes
+  `/run/systemd/system/service.d/zzz-lxc-service.conf` for every service. It
+  sets `NoNewPrivileges=no`, `ProtectProc=default`, `ProtectControlGroups=no`
+  and `ProtectKernelTunables=no` after the unit's own settings. systemd
+  applies the drop-ins of a unit in the order of their file names, whichever
+  directory holds them, so the push also writes
+  `/etc/systemd/system/sandcastle-route.service.d/zzzz-sandcastle-route.conf`
+  with `NoNewPrivileges=yes`, which is read last. The other three settings
+  stay as the generator leaves them: the unit never set them, and they need
+  mounts that an unprivileged container may not make.
 - **The served version is proof of a live proxy.** The file exists only while
   the proxy has bound both listeners, serves a Route Table and has loaded
   every certificate directory present. The proxy removes it when it starts,

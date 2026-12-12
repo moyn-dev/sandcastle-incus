@@ -1,6 +1,7 @@
 package sidecarroute
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,5 +103,58 @@ func TestServiceUnitVerifies(t *testing.T) {
 	}
 	if err != nil {
 		t.Skipf("systemd-analyze cannot verify a unit here: %v\n%s", err, out)
+	}
+}
+
+// In an LXC container the image's generator writes a drop-in for every
+// service that sets NoNewPrivileges=no, after the unit's own setting. The
+// proxy's drop-in sorts after it, so systemd's answer for the unit is yes;
+// without the drop-in it is no.
+func TestServiceDropInKeepsNoNewPrivilegesUnderTheLXCGenerator(t *testing.T) {
+	if _, err := exec.LookPath("systemd-analyze"); err != nil {
+		t.Skip("systemd-analyze is not installed")
+	}
+	noNewPrivileges := func(dropIn bool) bool {
+		t.Helper()
+		root := t.TempDir()
+		files := map[string]string{
+			"/etc/systemd/system/" + ServiceName:                 ServiceUnit("10.124.0.3"),
+			"/run/systemd/system/service.d/zzz-lxc-service.conf": "[Service]\nProtectProc=default\nProtectControlGroups=no\nProtectKernelTunables=no\nNoNewPrivileges=no\n",
+		}
+		if dropIn {
+			files[ServiceDropInPath] = ServiceDropIn()
+		}
+		for path, content := range files {
+			if err := os.MkdirAll(filepath.Dir(root+path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(root+path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := exec.Command("systemd-analyze", "security", "--offline=yes", "--root="+root, "--json=short", ServiceName).Output()
+		if err != nil {
+			t.Skipf("systemd-analyze cannot judge a unit offline here: %v", err)
+		}
+		var settings []struct {
+			Set   bool   `json:"set"`
+			Field string `json:"json_field"`
+		}
+		if err := json.Unmarshal(out, &settings); err != nil {
+			t.Skipf("systemd-analyze security has no JSON output here: %v", err)
+		}
+		for _, setting := range settings {
+			if setting.Field == "NoNewPrivileges" {
+				return setting.Set
+			}
+		}
+		t.Skip("systemd-analyze security does not report NoNewPrivileges here")
+		return false
+	}
+	if noNewPrivileges(false) {
+		t.Fatal("the generator's drop-in did not reset NoNewPrivileges: this test proves nothing")
+	}
+	if !noNewPrivileges(true) {
+		t.Fatalf("NoNewPrivileges is off with %s in place", ServiceDropInPath)
 	}
 }
