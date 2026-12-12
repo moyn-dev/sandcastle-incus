@@ -10475,3 +10475,19 @@ list now serves no name. Not done: keying the stamp-only memory
 (`unstampedBinaries`) by a hash of the binary as well. The Auth App's side
 would hash its own executable on every retry, which says nothing about the
 file on the sidecar, and hashing that file costs one more exec per push.
+
+## 2026-12-12: the Auth App refuses a cross-origin POST signed in by cookie (ADR-0036)
+
+Default Project Domains put every Machine name under the Auth Hostname, so a
+page on a Machine is same-site with the Auth App. `SameSite=Lax` sends the
+session cookie with a same-site POST, and the browser-facing handlers
+(device approval, the allowlist and access pages, cloud identities) trust the
+cookie alone. One middleware (`withCrossOriginGuard`) now refuses an unsafe
+request that carries a session cookie when `Sec-Fetch-Site` is present and
+not `same-origin`, or when `Origin` is present and names another host. A
+request without a session cookie, as from the CLI with a bearer token, or
+without either header, as from curl, passes. The Origin check compares the
+host and not the scheme, because a BYO edge need not report the browser's
+scheme. Considered: a CSRF token in every form. Rejected for now, because
+every template and handler would change, while the fetch metadata headers
+are sent by every browser that supports the `__Host-` prefix.

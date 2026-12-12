@@ -194,3 +194,8 @@ Hostname, so without the prefix any service on a Machine could set a
 - **Alias labels.** An explicit name whose first label starts with digits and
   a dash is refused, because ADR-0037 reads it as a port name. Every label is
   at most 63 characters.
+- **Cross-origin POSTs.** A Machine under a Default Project Domain is
+  same-site with the Auth App, so `SameSite=Lax` does not keep its pages from
+  posting with the session cookie. The Auth App refuses an unsafe request
+  that carries a session cookie and whose `Sec-Fetch-Site` or `Origin` header
+  names another origin. Token requests carry no cookie and are not affected.
