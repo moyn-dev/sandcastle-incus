@@ -239,7 +239,11 @@ sc hostname add zp:web admin-web.baum.hase.de --port 9000   # name's port; --por
   `held` list names it with `place` `machine` and `reason` `forwarder-missing`
   (the text output prints `N names have not moved to the sidecar:`). A
   forwarder that was active in an earlier pass is asked again before the
-  record moves. Check
+  record moves. A name with no record while the pass has not seen the tenant
+  sidecar serve (a Project that started on the sidecar before its proxy
+  answered) is listed with `place` `none` and `reason` `sidecar-not-serving`;
+  it ends when the sidecar serves the pushed Route Table, and the Auth App logs
+  it once as a warning. Check
   with `systemctl status sandcastle-forwarder` on the machine. A stopped
   machine is not asked and its names move.
 - Under sidecar routing: derived name → default port; claimed name → its

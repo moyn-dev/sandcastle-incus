@@ -828,6 +828,8 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 			} else if hold := r.awaitsMachineCertificate(ctx, *t, pushedTenants, now); hold != nil {
 				t.awaitsCertificate = true
 				holds[key] = append(holds[key], *hold)
+			} else if hold := r.awaitsSidecar(*t); hold != nil {
+				holds[key] = append(holds[key], *hold)
 			}
 		}
 	}
@@ -1698,6 +1700,25 @@ func (r *zoneReconciler) awaitsMachineForwarder(ctx context.Context, t zoneTarge
 		return nil
 	}
 	r.logOnce(r.skippedLogged, m.key()+"/awaits-forwarder/"+t.hostname+"/"+hold.Reason, "WARN",
+		"zone reconcile: %s: %s: %s", t.hostname, hold.placeText(), hold.Detail)
+	return hold
+}
+
+// awaitsSidecar reports a sidecar-routed name that nothing serves: it has no
+// record, and the pass did not see the tenant sidecar serve, so no record
+// is written for it. This is a Project whose claim was born on the sidecar
+// (#376) while the proxy is not installed or not answering yet. It only
+// reports: the record follows once the sidecar is verified.
+func (r *zoneReconciler) awaitsSidecar(t zoneTarget) *ProjectRoutingHold {
+	if !t.routing.viaSidecar() || t.sidecarIPv4 != "" || !t.machine.Running {
+		return nil
+	}
+	if t.record != recordAbsent && t.record != recordAbsentLeavingSidecar {
+		return nil
+	}
+	hold := &ProjectRoutingHold{Name: t.hostname, Machine: t.machine.Name, Place: RoutingHoldNoRecord,
+		Reason: RoutingHoldSidecarNotServing, Detail: "the tenant sidecar is not serving yet"}
+	r.logOnce(r.skippedLogged, t.machine.key()+"/awaits-sidecar/"+t.hostname, "WARN",
 		"zone reconcile: %s: %s: %s", t.hostname, hold.placeText(), hold.Detail)
 	return hold
 }

@@ -171,6 +171,10 @@ const (
 	// RoutingHoldForwarderMissing: the Machine's forwarder was not seen
 	// active, so the sidecar's proxy could not reach the Machine.
 	RoutingHoldForwarderMissing = "forwarder-missing"
+	// RoutingHoldSidecarNotServing: the Project routes through the sidecar,
+	// the name has no record, and the pass did not see the tenant sidecar
+	// serve, so no record points there yet.
+	RoutingHoldSidecarNotServing = "sidecar-not-serving"
 )
 
 // ProjectRoutingHold is one public name whose record waits where it is

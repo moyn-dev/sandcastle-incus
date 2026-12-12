@@ -1816,6 +1816,10 @@ func TestSidecarRouting_AProjectBornSidecarOnlyPushesNoCertificateToMachines(t *
 	if got := h.fleet.pushedHostnames(); len(got) != 0 {
 		t.Fatalf("certificates pushed to a machine of a sidecar-only project before the sidecar served: %v", got)
 	}
+	held := h.rec.RoutingHolds("acme", "zp")
+	if len(held) != 1 || held[0].Name != "web.baum.hase.de" || held[0].Place != RoutingHoldNoRecord || held[0].Reason != RoutingHoldSidecarNotServing {
+		t.Fatalf("holds while the sidecar does not serve = %+v", held)
+	}
 
 	h.fleet.sidecarPushErr = nil
 	h.passes(1)
@@ -1832,6 +1836,9 @@ func TestSidecarRouting_AProjectBornSidecarOnlyPushesNoCertificateToMachines(t *
 	}
 	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("baum.hase.de")); ok {
 		t.Fatal("the project key is on the machine")
+	}
+	if held := h.rec.RoutingHolds("acme", "zp"); len(held) != 0 {
+		t.Fatalf("holds once the sidecar serves = %+v", held)
 	}
 }
 
