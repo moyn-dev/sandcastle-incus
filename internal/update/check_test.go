@@ -170,6 +170,12 @@ func TestResolveReleaseUsesTheReleasePageBeforeTheAPI(t *testing.T) {
 	if _, ok := rel.AssetURL("checksums.txt"); !ok {
 		t.Fatal("checksums asset missing from the web-resolved release")
 	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		url, ok := rel.AssetURL(KitchenAssetName(arch))
+		if !ok || url != web.URL+"/moyn-dev/sandcastle-incus/releases/download/v0.18.2/kitchen-linux-"+arch+".tar.gz" {
+			t.Fatalf("Kitchen %s AssetURL = %q, %v", arch, url, ok)
+		}
+	}
 	// A pinned tag needs no redirect at all.
 	pinned, err := checker.ResolveRelease(t.Context(), "v0.17.3")
 	if err != nil || pinned.TagName != "v0.17.3" {

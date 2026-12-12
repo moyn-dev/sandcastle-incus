@@ -28,6 +28,7 @@ var knownAssets = []string{
 	checksumsAsset,
 	AssetName("linux", "amd64"), AssetName("linux", "arm64"),
 	AssetName("darwin", "amd64"), AssetName("darwin", "arm64"),
+	KitchenAssetName("amd64"), KitchenAssetName("arm64"),
 }
 
 // Release is the subset of the GitHub release object the updater needs.
