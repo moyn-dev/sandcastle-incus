@@ -7,7 +7,7 @@
 #
 # What it proves, in order:
 #   12a  zone registry: add / list / duplicate / bad token / nesting refusals
-#   12b  Project Domain claim + status, the claim refusals, set-domain no-op
+#   12b  Project Domain claim + status, the move to machine routing, the claim refusals, set-domain no-op
 #   12c  `sc create` prints the DNS: line AND the Public name line ("served by
 #        project certificate"); both A records reach public DNS; the Project
 #        Certificate (docs/spec/project-certificates.md) goes pending → ok;
@@ -189,6 +189,22 @@ pass "registry unchanged after the refused adds"
 # ---- 12b — Project Domain claim (tenant) ---------------------------------------
 step "12b project domain"
 sc project create "$PROJECT" --domain "$PD" || fail "sc project create $PROJECT --domain $PD"
+# A new claim starts on the install's default routing, sidecar-only unless the install says otherwise (#376).
+# This phase tests the Machine contract: A records at the Machine and its certificate. Move the Project to
+# machine routing through sidecar before it has a Machine, and wait for the sidecar's wildcard to go.
+project_routing() { sc project routing "$PROJECT" --output json | jq -r '.routing // empty'; }
+ROUTING="$(project_routing)"
+[[ -n "$ROUTING" ]] || fail "sc project routing $PROJECT printed no routing"
+if [[ "$ROUTING" == sidecar-only ]]; then
+  sc project routing "$PROJECT" sidecar || fail "sc project routing $PROJECT sidecar"
+fi
+if [[ "$ROUTING" != machine ]]; then
+  sc project routing "$PROJECT" machine || fail "sc project routing $PROJECT machine"
+fi
+[[ "$(project_routing)" == machine ]] || fail "$PROJECT does not route machine: $(project_routing)"
+no_project_wildcard() { [[ -z "$(dig +short "e2e-wild-$ID.$PD" @"$RESOLVER")" ]]; }
+wait_for "$DNS_TIMEOUT" "no record for *.$PD at $RESOLVER" no_project_wildcard
+pass "$PROJECT started on $ROUTING routing and now routes machine, with no *.$PD record"
 STATUS="$(sc project status "$PROJECT" --json)"
 echo "$STATUS" | jq -e --arg d "$PD" --arg z "$ZONE" '.domain==$d and .zone==$z' >/dev/null \
   || fail "sc project status $PROJECT: want domain=$PD zone=$ZONE, got: $STATUS"
