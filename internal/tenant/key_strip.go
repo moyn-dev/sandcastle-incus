@@ -136,7 +136,7 @@ const keyStripTempPrefix = ".sc-strip."
 const keyStripFileFunc = `sc_strip_file() {
   name="$1"
   f="$SSH_DIR/$name"
-  [ -e "$f" ] || [ -L "$f" ] || return 0
+  [ -e "$f" ] || return 0
   f="$(readlink -f "$f")"
   if [ ! -f "$f" ]; then
     echo "  ! ~/.ssh/$name is not a regular file and was not read"
@@ -148,9 +148,10 @@ const keyStripFileFunc = `sc_strip_file() {
       -v report="$WORK/report" -v unm="$WORK/unmanaged" -v counts="$WORK/counts" '
 function clean(s) { gsub(/[^ -~]/, "?", s); return s }
 function parse(line,   n, i, c, q, f) {
-  K = ""; C = ""
+  K = ""; C = ""; NOKEY = 1
   sub(/\r$/, "", line); sub(/^[ \t]+/, "", line)
   if (line == "" || substr(line, 1, 1) == "#") return
+  NOKEY = 0
   n = split(line, f, /[ \t]+/)
   if (n < 2) return
   if (f[1] !~ /^(ssh-|ecdsa-|sk-)/) {
@@ -180,9 +181,10 @@ BEGIN {
 {
   parse($0)
   if (K != "" && (K in keep)) { print; next }
-  # A line this parser reads differently from sshd must not hide a revoked
-  # key: any word that is the data of one makes the line hold it.
-  if (!(K in strip)) {
+  # A key line this parser cannot read must not hide a revoked key: any word
+  # that is the data of one makes the line hold it. A line whose key was read
+  # is judged by that key alone, and a comment is no key line.
+  if (K == "" && !NOKEY) {
     n = split($0, w, /[ \t\r]+/)
     for (i = 1; i <= n; i++) if (w[i] in data) { K = data[w[i]]; C = "found by its data"; break }
   }

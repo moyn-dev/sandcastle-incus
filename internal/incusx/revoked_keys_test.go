@@ -134,14 +134,25 @@ func TestAGrantForgetsTheTombstoneOfItsKey(t *testing.T) {
 	if got := tombstones(t, server, "sc2-acme"); !slices.Equal(got, []string{"tenant: ssh-ed25519 OPS"}) {
 		t.Fatalf("after the member was granted again: tombstones = %v", got)
 	}
-	// The key comes back without any write to acme: the member logs in with
-	// the key that was the tenant's own.
+	// A member logs in with the key that was the tenant's own. That is
+	// another grant than the one that was removed: the tombstone waits, on
+	// no strip list, for the day the member's login replaces the key.
 	server.projects["sc2-thieso2"].Config[keyV2SSHKey] = "ssh-ed25519 OPS thies@ops-laptop"
 	if err := creator.RenderTenantProfilesV2(ctx, "sc2", "acme"); err != nil {
 		t.Fatal(err)
 	}
+	if got := tombstones(t, server, "sc2-acme"); !slices.Equal(got, []string{"tenant: ssh-ed25519 OPS"}) {
+		t.Fatalf("a member's grant deleted the tombstone of the tenant's key: %v", got)
+	}
+	if _, strip, err := tenantKeyStrip(server, "sc2", "acme", server.projects["sc2-acme"].Config); err != nil || strip.Revoked() != 0 {
+		t.Fatalf("the strip list names a key a member holds: %d, %v", strip.Revoked(), err)
+	}
+	// The tenant's own grant of it is what forgets the tombstone.
+	if _, err := creator.AddTenantSSHKeyV2(ctx, "sc2", "acme", "ssh-ed25519 OPS ops@laptop"); err != nil {
+		t.Fatal(err)
+	}
 	if got := tombstones(t, server, "sc2-acme"); len(got) != 0 {
-		t.Fatalf("after the key came back through a member: tombstones = %v", got)
+		t.Fatalf("after the tenant was given the key again: tombstones = %v", got)
 	}
 	if _, ok := server.projects["sc2-acme"].Config[meta.KeyV2RemovedKeys]; ok {
 		t.Fatal("an empty tombstone list is still stored")

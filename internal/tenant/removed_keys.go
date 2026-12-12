@@ -67,6 +67,27 @@ func ParseRemovedKeys(raw string) (RemovedKeys, error) {
 	return removed, nil
 }
 
+// ReadableRemovedKeys is the entries of a stored list that can be read, and
+// what was wrong with the rest. A removal records onto this list: a damaged
+// record must not stop a revoke, and ParseRemovedKeys would. A strip still
+// refuses the damaged record.
+func ReadableRemovedKeys(raw string) (RemovedKeys, error) {
+	removed, err := ParseRemovedKeys(raw)
+	if err == nil {
+		return removed, nil
+	}
+	var stored RemovedKeys
+	if json.Unmarshal([]byte(raw), &stored) != nil {
+		return nil, err
+	}
+	for _, entry := range stored {
+		if isKeyMaterial(entry.Key) {
+			removed = append(removed, entry)
+		}
+	}
+	return removed, err
+}
+
 // Format is the stored form, "" for an empty list.
 func (r RemovedKeys) Format() string {
 	if len(r) == 0 {
@@ -80,8 +101,10 @@ func (r RemovedKeys) Format() string {
 }
 
 // Record returns the list with a tombstone for every key in keys, and the
-// tombstones the bound pushed out. A key that is already tombstoned moves to
-// the end with the new origin and time, so the oldest entry is always the one
+// tombstones the bound pushed out. There is one tombstone per key and origin:
+// the same key taken from two members is two removals, and a grant to one of
+// them must not undo the other (Without). A tombstone that is recorded again
+// moves to the end with the new time, so the oldest entry is always the one
 // removed longest ago. Lines that are no key are skipped.
 func (r RemovedKeys) Record(at time.Time, origin string, keys ...string) (kept RemovedKeys, dropped RemovedKeys) {
 	recorded := map[string]bool{}
@@ -95,7 +118,7 @@ func (r RemovedKeys) Record(at time.Time, origin string, keys ...string) (kept R
 		added = append(added, RemovedKey{Key: material, Origin: origin, At: at.UTC().Truncate(time.Second)})
 	}
 	for _, entry := range r {
-		if !recorded[entry.Key] {
+		if entry.Origin != origin || !recorded[entry.Key] {
 			kept = append(kept, entry)
 		}
 	}
@@ -106,17 +129,31 @@ func (r RemovedKeys) Record(at time.Time, origin string, keys ...string) (kept R
 	return kept, dropped
 }
 
-// Without returns the list without the tombstones of keys the set authorizes
-// again. A key that was granted again must not stay tombstoned: it would be
-// stripped the day a login replaces it, which removes no other key.
+// Without returns the list without the tombstones of keys that are granted
+// again to the origin they were taken from. Such a key must not stay
+// tombstoned: it would be stripped the day a login replaces it, which removes
+// no other key.
+//
+// A key that another origin still grants keeps its tombstone. It is inert
+// while that grant lasts, because a strip list never holds a key of the set,
+// and it takes the key out once the last grant ends.
 func (r RemovedKeys) Without(current AuthorizedKeys) RemovedKeys {
 	var kept RemovedKeys
 	for _, entry := range r {
-		if !current.Authorizes(entry.Key) {
+		if !current.authorizesAs(entry.Origin, entry.Key) {
 			kept = append(kept, entry)
 		}
 	}
 	return kept
+}
+
+func (k AuthorizedKeys) authorizesAs(origin string, material string) bool {
+	for _, entry := range k.entries {
+		if entry.origin.String() == origin && SSHKeyMaterial(entry.line) == material {
+			return true
+		}
+	}
+	return false
 }
 
 // KeyStripList is what a strip may remove from a Machine and what it must
@@ -131,8 +168,14 @@ type KeyStripList struct {
 // that nothing grants today. The set itself goes along as the keys a strip
 // never touches.
 func (k AuthorizedKeys) StripList(removed RemovedKeys) KeyStripList {
-	list := KeyStripList{revoked: removed.Without(k)}
+	var list KeyStripList
 	seen := map[string]bool{}
+	for _, entry := range removed {
+		if !seen[entry.Key] && !k.Authorizes(entry.Key) {
+			seen[entry.Key] = true
+			list.revoked = append(list.revoked, entry)
+		}
+	}
 	for _, entry := range k.entries {
 		if material := SSHKeyMaterial(entry.line); isKeyMaterial(material) && !seen[material] {
 			seen[material] = true

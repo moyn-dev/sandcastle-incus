@@ -43,6 +43,10 @@ const (
 
 	// MachineKeysStopped: the Machine is not running and was not checked.
 	MachineKeysStopped MachineKeyState = "stopped"
+	// MachineKeysRunning: the Machine runs and its sshd setup was not read.
+	// A revoke's strip reports it: the strip only removes keys, and a check
+	// of sshd would cost every Machine a second exec.
+	MachineKeysRunning MachineKeyState = "running"
 	// MachineKeysBare: a --bare Machine has no login user and no sshd.
 	MachineKeysBare MachineKeyState = "bare"
 	// MachineKeysUnknown: the check could not run or its answer could not be
@@ -53,7 +57,7 @@ const (
 // Settled reports whether a fleet run has nothing left to do for a Machine
 // in this state.
 func (s MachineKeyState) Settled() bool {
-	return s == MachineKeysEffective || s == MachineKeysStopped || s == MachineKeysBare
+	return s == MachineKeysEffective || s == MachineKeysStopped || s == MachineKeysBare || s == MachineKeysRunning
 }
 
 // Repair names the command that moves a Machine out of this state, "" when
@@ -102,11 +106,28 @@ type MachineKeyStatus struct {
 	// Before is the state the apply found; empty when nothing was applied.
 	Before MachineKeyState `json:"before,omitempty"`
 	Detail string          `json:"detail,omitempty"`
-	// RevokedKeys is nil when the Machine was not asked: it is stopped or
-	// bare, or the tenant's strip list could not be built.
+	// RevokedKeys is nil when the Machine gave no report: it is stopped or
+	// bare, the tenant's strip list could not be built, or the list is empty
+	// and a revoke had nothing to remove.
 	RevokedKeys *RevokedKeysReport `json:"revokedKeys,omitempty"`
-	// RevokedKeysError is why a running Machine gave no report.
+	// RevokedKeysError is why a running Machine gave no report, or one that
+	// does not cover every file.
 	RevokedKeysError string `json:"revokedKeysError,omitempty"`
+	// RevokedKeysNote is why the unmanaged lines of a Machine were not
+	// counted while the tenant has no revoked key. Nothing was to be removed,
+	// so it fails no run.
+	RevokedKeysNote string `json:"revokedKeysNote,omitempty"`
+}
+
+// Suspension is what taking a user's keys out of the Shared Tenants did.
+type Suspension struct {
+	// Tenants are the Shared Tenants that list the user. Their keys were,
+	// or may have been, tombstoned, so each of them is to be stripped.
+	Tenants []string
+	// Unrendered is set when a tenant stored the tombstones and then failed
+	// to render its profiles. The suspension holds; the tenant needs
+	// `sc-adm tenant rerender`.
+	Unrendered error
 }
 
 // Settled reports whether a fleet run has nothing left to do for the
@@ -135,10 +156,13 @@ func (s MachineKeyStatus) Text() string {
 	if s.Detail != "" {
 		line += ": " + s.Detail
 	}
-	switch report := s.RevokedKeys; {
-	case s.RevokedKeysError != "":
+	if s.RevokedKeysError != "" {
 		line += "; REVOKED KEYS NOT CHECKED: " + s.RevokedKeysError
-	case report != nil:
+	}
+	if s.RevokedKeysNote != "" {
+		line += "; unmanaged lines not counted: " + s.RevokedKeysNote
+	}
+	if report := s.RevokedKeys; report != nil {
 		line += fmt.Sprintf("; revoked keys: %d removed, ", report.Removed)
 		if report.Present > 0 {
 			line += fmt.Sprintf("%d STILL PRESENT", report.Present)

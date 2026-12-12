@@ -163,6 +163,16 @@ func (k AuthorizedKeys) Authorizes(publicKey string) bool {
 	return false
 }
 
+func (k AuthorizedKeys) MemberKeys(member string) []string {
+	var lines []string
+	for _, entry := range k.entries {
+		if entry.origin.member == member && member != "" {
+			lines = append(lines, entry.line)
+		}
+	}
+	return lines
+}
+
 // File renders the set as published. There is no timestamp: the content is a
 // function of the facts, and an empty set still carries the header, so
 // "published, empty" differs from "never published".

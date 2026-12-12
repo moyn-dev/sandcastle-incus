@@ -312,14 +312,43 @@ func TestKeyStripFindsARevokedKeyByItsDataInALineItCannotParse(t *testing.T) {
 	}
 }
 
+// A line whose key was read is judged by that key. The data of a revoked key
+// in its comment or in an option does not make it revoked, and neither does a
+// commented-out line.
+func TestKeyStripLeavesALineThatOnlyMentionsARevokedKey(t *testing.T) {
+	h := newStripHost(t)
+	owner, alice, hand := testKey("owner"), testKey("alice"), testKey("hand")
+	data := strings.Fields(alice)[1]
+	lines := []string{owner, hand + " " + data, `environment="K=` + data + `" ` + hand, "# " + alice, "#" + alice}
+	h.write("authorized_keys", 0o600, lines...)
+	report, code, out := h.run(h.strip([]string{owner}, alice), true)
+	if code != 0 || counts(report) != "present=0 removed=0 unmanaged=2" || h.read("authorized_keys") != strings.Join(lines, "\n")+"\n" {
+		t.Fatalf("exit %d, %s, file %q:\n%s", code, counts(report), h.read("authorized_keys"), out)
+	}
+}
+
+// sshd reads the files as the login user, as the strip does. A link that
+// leads nowhere holds no key for either.
+func TestKeyStripTakesADanglingSymlinkForNoFile(t *testing.T) {
+	h := newStripHost(t)
+	owner, alice := testKey("owner"), testKey("alice")
+	h.write("authorized_keys", 0o600, owner, alice)
+	if err := os.Symlink(filepath.Join(h.root, "nowhere"), filepath.Join(h.ssh, "authorized_keys2")); err != nil {
+		t.Fatal(err)
+	}
+	report, code, out := h.run(h.strip([]string{owner}, alice), true)
+	if code != 0 || counts(report) != "present=0 removed=1 unmanaged=0" {
+		t.Fatalf("exit %d, %s:\n%s", code, counts(report), out)
+	}
+}
+
 // Root must not do the file work: the login user owns ~/.ssh and could swap
 // a file for a symlink while root follows it.
 func TestKeyStripRunsAsTheLoginUser(t *testing.T) {
 	h := newStripHost(t)
 	owner, alice := testKey("owner"), testKey("alice")
 	h.write("authorized_keys", 0o600, owner, alice)
-	realID, _ := exec.LookPath("id")
-	writeStub(t, h.stubs, "id", `[ -z "${2:-}" ] && { echo 0; exit; }; [ "$2" = dev ] && exec `+realID+` -u`)
+	writeStub(t, h.stubs, "id", `[ -z "${2:-}" ] && { echo 0; exit; }; [ "$2" = dev ] && echo 4242`)
 	writeStub(t, h.stubs, "runuser", `echo "$1 $2 $3" > "$SC_STUB/runuser.args"; shift 3; exec "$@"`)
 	report, code, out := h.run(h.strip([]string{owner}, alice), true)
 	if code != 0 || counts(report) != "present=0 removed=1 unmanaged=0" {

@@ -32,7 +32,7 @@ func removedKeyNames(removed RemovedKeys) string {
 	return strings.Join(names, ",")
 }
 
-func TestRemovedKeysRecordKeepsOneTombstonePerKeyNewestLast(t *testing.T) {
+func TestRemovedKeysRecordKeepsOneTombstonePerKeyAndOriginNewestLast(t *testing.T) {
 	alice, bob := testKey("alice"), testKey("bob")
 	removed, dropped := RemovedKeys(nil).Record(removedAt, RemovedKeyOriginMember("alice"), alice, "", "garbage", alice)
 	removed, _ = removed.Record(removedAt.Add(time.Hour), RemovedKeyOriginTenant, bob)
@@ -42,12 +42,58 @@ func TestRemovedKeysRecordKeepsOneTombstonePerKeyNewestLast(t *testing.T) {
 	// The same key under another comment is the same key; removing it again
 	// renews its tombstone instead of adding a second one.
 	again := SSHKeyMaterial(alice) + " alice@other-laptop"
-	removed, _ = removed.Record(removedAt.Add(2*time.Hour+500*time.Millisecond), RemovedKeyOriginKitchen, again)
-	if removedKeyNames(removed) != "tenant="+SSHKeyMaterial(bob)+",kitchen="+SSHKeyMaterial(alice) {
+	removed, _ = removed.Record(removedAt.Add(2*time.Hour+500*time.Millisecond), RemovedKeyOriginMember("alice"), again)
+	if removedKeyNames(removed) != "tenant="+SSHKeyMaterial(bob)+",member alice="+SSHKeyMaterial(alice) {
 		t.Fatalf("got %s", removedKeyNames(removed))
 	}
 	if got := removed[1].At; !got.Equal(removedAt.Add(2 * time.Hour)) {
 		t.Fatalf("the renewed tombstone is dated %s", got)
+	}
+	// Taken from another origin it is a second removal.
+	removed, _ = removed.Record(removedAt.Add(3*time.Hour), RemovedKeyOriginKitchen, again)
+	if removedKeyNames(removed) != "tenant="+SSHKeyMaterial(bob)+",member alice="+SSHKeyMaterial(alice)+",kitchen="+SSHKeyMaterial(alice) {
+		t.Fatalf("got %s", removedKeyNames(removed))
+	}
+	if got := DeriveAuthorizedKeys(KeyFacts{}).StripList(removed).Revoked(); len(got) != 2 {
+		t.Fatalf("the strip list names a key twice: %s", removedKeyNames(got))
+	}
+}
+
+// Two members hold the same key and one is revoked. The other still grants
+// the key, so it stays on the Machines, and the tombstone has to wait: the
+// key is nobody's the day the other member's login replaces it.
+func TestATombstoneOutlivesAGrantFromAnotherOrigin(t *testing.T) {
+	shared := testKey("shared")
+	removed, _ := RemovedKeys(nil).Record(removedAt, RemovedKeyOriginMember("alice"), shared)
+	bobHolds := DeriveAuthorizedKeys(KeyFacts{Members: []MemberKeys{{Member: "bob", Keys: []string{shared}}}})
+	if kept := removed.Without(bobHolds); len(kept) != 1 {
+		t.Fatal("bob's grant deleted the tombstone of alice's removal")
+	}
+	if list := bobHolds.StripList(removed); len(list.Revoked()) != 0 {
+		t.Fatalf("the strip list names a key bob holds: %s", removedKeyNames(list.Revoked()))
+	}
+	bobRotated := DeriveAuthorizedKeys(KeyFacts{Members: []MemberKeys{{Member: "bob", Keys: []string{testKey("bob-new")}}}})
+	if list := bobRotated.StripList(removed.Without(bobHolds)); removedKeyNames(list.Revoked()) != "member alice="+SSHKeyMaterial(shared) {
+		t.Fatalf("after bob's rotation the strip list is %q", removedKeyNames(list.Revoked()))
+	}
+	aliceBack := DeriveAuthorizedKeys(KeyFacts{Members: []MemberKeys{{Member: "alice", Keys: []string{shared}}}})
+	if kept := removed.Without(aliceBack); len(kept) != 0 {
+		t.Fatalf("alice is a member again and her tombstone stayed: %s", removedKeyNames(kept))
+	}
+}
+
+// A removal records onto what can be read of a damaged record.
+func TestReadableRemovedKeysKeepsTheEntriesThatAreKeys(t *testing.T) {
+	good, _ := RemovedKeys(nil).Record(removedAt, RemovedKeyOriginTenant, testKey("alice"))
+	damaged := strings.TrimSuffix(good.Format(), "]") + `,{"key":"ssh-ed25519 AAAA comment","origin":"tenant"}]`
+	if kept, err := ReadableRemovedKeys(damaged); err == nil || removedKeyNames(kept) != removedKeyNames(good) {
+		t.Fatalf("got %s, %v", removedKeyNames(kept), err)
+	}
+	if kept, err := ReadableRemovedKeys("{"); err == nil || kept != nil {
+		t.Fatalf("got %v, %v", kept, err)
+	}
+	if kept, err := ReadableRemovedKeys(good.Format()); err != nil || removedKeyNames(kept) != removedKeyNames(good) {
+		t.Fatalf("got %s, %v", removedKeyNames(kept), err)
 	}
 }
 
@@ -122,8 +168,9 @@ func TestStripListNeverNamesAKeyOfTheCurrentSet(t *testing.T) {
 			t.Fatalf("the keep side lacks %s", key)
 		}
 	}
-	if got := removedKeyNames(removed.Without(keys)); got != removedKeyNames(list.Revoked()) {
-		t.Fatalf("Without keeps %s", got)
+	// Only the owner's key is granted again as what it was removed as.
+	if got, want := len(removed.Without(keys)), 4; got != want {
+		t.Fatalf("Without keeps %d tombstones, want %d: %s", got, want, removedKeyNames(removed.Without(keys)))
 	}
 	if len(DeriveAuthorizedKeys(KeyFacts{}).StripList(nil).Revoked()) != 0 {
 		t.Fatal("no tombstones gave a strip list")
