@@ -434,7 +434,9 @@ which ends TLS and routes by name and port; machines keep their certificates,
 so switching back is immediate. sidecar-only is sidecar without certificates on
 the machines; a project moves to it from sidecar, not straight from machine,
 and the certificates leave the machines once the sidecar serves the project's
-names. Setting a routing needs a Project Domain. Without a mode the
+names. The way back has the same step: a sidecar-only project moves to sidecar
+first, which gives the machines their certificates again, and then to machine.
+Setting a routing needs a Project Domain. Without a mode the
 command prints the current one. A single argument that names a mode sets it on
 the current project.`,
 		Args: cobra.MaximumNArgs(2),

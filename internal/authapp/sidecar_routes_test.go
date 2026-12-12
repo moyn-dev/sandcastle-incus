@@ -518,9 +518,10 @@ func TestSidecarRouting_SidecarOnlyRenewsOnMachinesWhileRecordsPointAtThem(t *te
 	}
 }
 
-// The API moves a Project to sidecar-only from sidecar, never straight from
-// machine: the Machines' keys may only go once the sidecar serves the names.
-func TestProjectRoutingRefusesMachineToSidecarOnly(t *testing.T) {
+// The API moves a Project between machine and sidecar-only through sidecar,
+// in both directions: the Machines' keys may only go once the sidecar
+// serves the names, and the records may only return once the keys are back.
+func TestProjectRoutingRefusesToSkipSidecar(t *testing.T) {
 	ctx := context.Background()
 	db := newClaimsTestDB(t)
 	if err := UpsertUser(ctx, db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
@@ -546,11 +547,27 @@ func TestProjectRoutingRefusesMachineToSidecarOnly(t *testing.T) {
 	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "zp"); c.Routing != RoutingMachine || changed != 0 {
 		t.Fatalf("a refused move was stored: routing %q, hook calls %d", c.Routing, changed)
 	}
-	for _, routing := range []string{"sidecar", "sidecar-only", "machine"} {
+	move := func(routing string) {
+		t.Helper()
 		if code, out := zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"`+routing+`"}`); code != http.StatusOK || out["routing"] != routing {
 			t.Fatalf("move to %s: %d %v", routing, code, out)
 		}
 	}
+	move("sidecar")
+	move("sidecar-only")
+
+	// The way back has the same step: the Machines of a sidecar-only Project
+	// hold no certificates, so its records may not return to them yet.
+	changed = 0
+	code, out = zoneRequest(t, h, token, http.MethodPut, "/api/projects/zp/routing", `{"routing":"machine"}`)
+	if code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "sc project routing zp sidecar") {
+		t.Fatalf("sidecar-only to machine: %d %v", code, out)
+	}
+	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "zp"); c.Routing != RoutingSidecarOnly || changed != 0 {
+		t.Fatalf("a refused move was stored: routing %q, hook calls %d", c.Routing, changed)
+	}
+	move("sidecar")
+	move("machine")
 }
 
 // A certificate that cannot be read must not reach the sidecar as a
