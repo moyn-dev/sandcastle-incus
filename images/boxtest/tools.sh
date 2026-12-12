@@ -531,6 +531,46 @@ old=$(launch https://proxy.test)
 check "a Launch on a Box with the old router and default port 3773 stops and disables it" "systemctl --user -q disable --now kitchen-router.service" cat "$lb/calls"
 exact "and removes its unit and its Caddyfile" "gone" sh -c "test -e '$lb/.config/systemd/user/kitchen-router.service' || test -e '$lb/.kitchen-setup/router.caddyfile' || echo gone"
 check "and still opens the ports" "rc=0" echo "$old"
+# A Box from before sidecar routing (README, "Boxes created before sidecar routing"): the router on 3000, no
+# default port key, forwarder-setup's open list of 3000 alone, and no ports-opened.
+old_box() {
+  printf '[Service]\nExecStart=caddy run\n' > "$lb/.config/systemd/user/kitchen-router.service"
+  echo "http://:3000 {}" > "$lb/.kitchen-setup/router.caddyfile"
+  rm -rf "$lb/ports.d" "$lb/.kitchen-setup/ports-opened" "$lb/default-port"
+  mkdir "$lb/ports.d"
+  : > "$lb/ports.d/3000"
+}
+# What sc port default <box> 3773 leaves on it: the key the guest API serves, and T3's port open.
+port_default_3773() { echo 3773 > "$lb/default-port"; : > "$lb/ports.d/3773"; }
+# shellcheck disable=SC2329 # exact calls it
+router_gone() { test -e "$lb/.config/systemd/user/kitchen-router.service" || test -e "$lb/.kitchen-setup/router.caddyfile" || echo gone; }
+# The opens since the last mark, one line each.
+mark() { calls_mark=$(wc -l < "$lb/calls"); }
+opens() { tail -n "+$((calls_mark + 1))" "$lb/calls" | grep '^sc-port open' || true; }
+old_box
+port_default_3773
+mark
+updated=$(launch https://proxy.test)
+exact "the update of an old Box: sc port default, then a Launch removes the router" "gone" router_gone
+check "and opens 8000 to 8999, T3's port being open" "sc-port open 8000 8001 " opens
+exact "in one call of 1000 ports" "1002" echo "$(opens | wc -w)"
+exact "and marks the range opened" "marked" sh -c "test -e '$lb/.kitchen-setup/ports-opened' && echo marked"
+check "and ends well" "rc=0" echo "$updated"
+settled=$(launch https://proxy.test)
+check "the Launch after the update finds the Box's ports open" "$(printf -- "-- ports: T3's port 3773 and 8000 to 8999 open behind the Box's HTTPS names\n   already")" echo "$settled"
+exact "and opens nothing again" "1" echo "$(opens | wc -l)"
+# The other order: a Launch before sc port default keeps the router and opens the ports, the Launch after removes it.
+old_box
+mark
+first_new=$(launch https://proxy.test)
+exact "an old Box relaunched before sc port default keeps the router" "kept" sh -c "test -e '$lb/.config/systemd/user/kitchen-router.service' && echo kept"
+check "and says why" "the Box's names go to its default port unknown, not T3's 3773: the router stays" echo "$first_new"
+exact "and opens T3's port and 8000 to 8999" "1003" echo "$(opens | wc -w)"
+port_default_3773
+then_updated=$(launch https://proxy.test)
+exact "after sc port default the next Launch removes the router" "gone" router_gone
+exact "and opens nothing more" "1" echo "$(opens | wc -l)"
+check "and ends well" "rc=0" echo "$then_updated"
 # A Box whose first Launch could not open the range.
 rm -rf "$lb/ports.d" "$lb/.kitchen-setup/ports-opened"
 touch "$lb/sc-port-fails"
