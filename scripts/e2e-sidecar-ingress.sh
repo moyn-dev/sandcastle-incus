@@ -7,7 +7,7 @@
 #   scripts/e2e-sidecar-ingress.sh 3 4        only the phases named (1 and 2 must have passed once)
 #
 # Each check prints `PASS|FAIL|SKIP|INFO <id> <assertion>` and the line it was judged on. A check whose id ends in
-# `h` (8h1 …) runs a hand-wired setup, not the product path: see docs/e2e-sc2.md, "Sidecar ingress".
+# `h` (8h1 …) runs a hand-wired setup, not the product path: see docs/e2e-sc2.md, Phase 35, "Run record and script".
 # The run is converging: an install that is there is kept and its appliances get the binary under test
 # (E2E_FRESH=1 removes it first), the test Machine is recreated, and every hand-wired file is rewritten.
 # shellcheck disable=SC2329 # helpers are called by name, through run and want
