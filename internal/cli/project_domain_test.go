@@ -474,6 +474,18 @@ func TestProjectRoutingPrintsHeldNames(t *testing.T) {
 	}
 }
 
+// Under sidecar routing the held names are the ones still waiting for their
+// Machine's forwarder, so the heading says where they are going.
+func TestProjectRoutingPrintsNamesHeldFromTheSidecar(t *testing.T) {
+	stub := &stubAuthProjects{domain: "baum.hase.de", routing: "sidecar", held: []authapp.ProjectRoutingHold{
+		{Name: "web.baum.hase.de", Machine: "web", Place: authapp.RoutingHoldAtMachine, Reason: authapp.RoutingHoldForwarderMissing, Detail: "sc2-acme-zp/web has no active forwarder"},
+	}}
+	out, err := runProjectRouting(t, stub)
+	if err != nil || !strings.Contains(out, "\n1 name has not moved to the sidecar:\n  web.baum.hase.de") {
+		t.Fatalf("status with a forwarder hold: err %v\n%s", err, out)
+	}
+}
+
 func TestProjectRoutingPrintsTheServerRefusalVerbatim(t *testing.T) {
 	refusal := `project "zp" has no project domain; claim one with sc project set-domain before changing its routing`
 	stub := &stubAuthProjects{fail: errors.New(refusal)}

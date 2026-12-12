@@ -509,10 +509,15 @@ func formatProjectRoutingResult(set bool, result authapp.ProjectRoutingResult) s
 	if len(result.Held) == 0 {
 		return status
 	}
+	where := "returned to its machine"
+	plural := "returned to their machine"
+	if result.Routing != authapp.RoutingMachine {
+		where, plural = "moved to the sidecar", "moved to the sidecar"
+	}
 	if len(result.Held) == 1 {
-		status += "\n1 name has not returned to its machine:"
+		status += "\n1 name has not " + where + ":"
 	} else {
-		status += fmt.Sprintf("\n%d names have not returned to their machine:", len(result.Held))
+		status += fmt.Sprintf("\n%d names have not %s:", len(result.Held), plural)
 	}
 	for _, hold := range result.Held {
 		status += "\n  " + hold.String()
