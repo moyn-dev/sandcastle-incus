@@ -185,12 +185,69 @@ func newHostnameAddCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 			if err != nil {
 				return err
 			}
-			return writeOutput(config.stdout, opts.output, formatHostnameResult("add", result), result)
+			if dryRun || port == nil || *port == 0 {
+				return writeOutput(config.stdout, opts.output, formatHostnameResult("add", result), result)
+			}
+			open, openErr := openHostnamePort(cmd.Context(), config, reference, project+":"+machine, *port)
+			added := hostnameAddResult{MachineHostnamesResult: result, PortOpen: open}
+			if err := writeOutput(config.stdout, opts.output, formatHostnameResult("add", result)+"\n"+open.text(), added); err != nil {
+				return err
+			}
+			return openErr
 		},
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "validate the claim (zone, conflicts) without changing anything")
 	command.Flags().StringVar(&portFlag, "port", "", "port the name routes to under sidecar routing: 1-65535, or \"default\" for the machine's default port. Without it a new name routes to the default port and a held name keeps its port")
 	return command
+}
+
+// hostnameAddResult is the JSON of `sc hostname add --port N`: the Auth App's
+// answer plus what opening N on the Machine did.
+type hostnameAddResult struct {
+	authapp.MachineHostnamesResult
+	PortOpen hostnamePortOpen `json:"portOpen"`
+}
+
+type hostnamePortOpen struct {
+	Machine   string `json:"machine"`
+	Port      int    `json:"port"`
+	Opened    bool   `json:"opened"`
+	OpenPorts []int  `json:"openPorts,omitempty"`
+	// Pending says why the port is not open yet and how to open it.
+	Pending string `json:"pending,omitempty"`
+}
+
+func (o hostnamePortOpen) text() string {
+	if !o.Opened {
+		return o.Pending
+	}
+	ports := make([]string, 0, len(o.OpenPorts))
+	for _, port := range o.OpenPorts {
+		ports = append(ports, strconv.Itoa(port))
+	}
+	return fmt.Sprintf("Opened port %d on machine %s; open ports %s", o.Port, o.Machine, strings.Join(ports, " "))
+}
+
+// openHostnamePort opens the port a claimed name routes to (ADR-0037
+// decision 5), the way `sc port open` does. A stopped Machine keeps the claim;
+// the result says how to open the port later.
+func openHostnamePort(ctx context.Context, config commandConfig, reference, ref string, port int) (hostnamePortOpen, error) {
+	open := hostnamePortOpen{Machine: ref, Port: port}
+	later := fmt.Sprintf("sc port open %s %d", ref, port)
+	target, err := resolveHostMachine(ctx, config, reference)
+	if err == nil && !target.machine.Running {
+		open.Pending = fmt.Sprintf("Port %d is not open: machine %s is stopped. Once it runs, open it with: %s", port, ref, later)
+		return open, nil
+	}
+	if err == nil {
+		open.OpenPorts, err = runMachinePortScript(ctx, config, target, portOpenScript, []string{strconv.Itoa(port)})
+	}
+	if err != nil {
+		open.Pending = fmt.Sprintf("Port %d is not open. Open it with: %s", port, later)
+		return open, fmt.Errorf("claimed the name, but opening port %d failed: %w", port, err)
+	}
+	open.Opened = true
+	return open, nil
 }
 
 // parseHostnamePort reads `--port`: a port number, or "default", which is

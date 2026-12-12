@@ -15,6 +15,7 @@ import (
 
 	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
 	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
+	"github.com/moyn-dev/sandcastle-incus/internal/tenant"
 )
 
 type portCall struct {
@@ -228,4 +229,35 @@ func TestPortOpenCreatesPortsDirForTheLoginUser(t *testing.T) {
 			t.Fatalf("out %q: forwarder-setup did not create ports.d", out)
 		}
 	})
+}
+
+// A Machine whose ports.d predates the sc-port link (E2E B1: "sc-port: command
+// not found" over ssh) gets the link from sc port open, which then does not
+// run forwarder-setup.
+func TestPortOpenLinksSCPortOntoTheNonLoginPath(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	root := t.TempDir()
+	scPort := filepath.Join(root, ".sc/platform", tenant.SCPayloadSCPortPath)
+	for _, dir := range []string{filepath.Join(root, sidecarroute.PortsDir), filepath.Dir(scPort)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(scPort, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := portOpenScript
+	for _, p := range []string{sidecarroute.PortsDir, tenant.SCPlatformPath, "/usr/local/bin"} {
+		script = strings.ReplaceAll(script, p, root+p)
+	}
+	for range 2 {
+		if out, err := exec.Command("sh", "-ceu", script, "sh", "8123").CombinedOutput(); err != nil {
+			t.Fatalf("script failed: %v\n%s", err, out)
+		}
+	}
+	if got, err := os.Readlink(filepath.Join(root, "usr/local/bin/sc-port")); err != nil || got != scPort {
+		t.Fatalf("/usr/local/bin/sc-port -> %q, %v", got, err)
+	}
 }

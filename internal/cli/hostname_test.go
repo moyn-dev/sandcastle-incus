@@ -3,8 +3,13 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,6 +103,7 @@ func hostnameTestConfig(t *testing.T, stub *stubAuthHostnames) (commandConfig, *
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", "")
+	t.Setenv(connectCacheEnv, "0")
 	var stdout bytes.Buffer
 	return commandConfig{
 		adminConfig:          scconfig.Admin{AuthHostname: "https://idefix.example.dev", AuthToken: "tok", Tenant: "demo", Project: "zp"},
@@ -388,5 +394,122 @@ func TestFormatHostnameResultReportsAPortChange(t *testing.T) {
 	result.Hostnames[0].Port = 0
 	if got := formatHostnameResult("add", result); !strings.HasPrefix(got, `machine hostname "api.tc42.uk" already held by this machine; port changed to default`+"\n") {
 		t.Fatalf("output = %q", got)
+	}
+}
+
+// hostnamePortConfig is hostnameTestConfig with an Incus runner that records
+// every exec on the Machine and answers with the open list it would print.
+func hostnamePortConfig(t *testing.T, stub *stubAuthHostnames, running bool) (commandConfig, *bytes.Buffer, *[]portCall) {
+	t.Helper()
+	config, stdout := hostnameTestConfig(t, stub)
+	config.machineStore = fakeInstallMachineStore{byInfraProject: map[string][]meta.Machine{"sc2-demo": {{Tenant: "demo", Project: "zp", Name: "web", Running: running}}}}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	config.adminConfig.Remote = "port-test"
+	incusDir := scconfig.RemoteIncusDir("port-test")
+	if err := os.MkdirAll(incusDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(incusDir, "config.yml"), []byte("remotes: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := &[]portCall{}
+	config.incusRunner = func(_ context.Context, args []string, env []string, _ io.Reader, out io.Writer, _ io.Writer) error {
+		*calls = append(*calls, portCall{args: append([]string(nil), args...), env: env})
+		_, _ = io.WriteString(out, "3000\n9000\n")
+		return nil
+	}
+	return config, stdout, calls
+}
+
+// ADR-0037 decision 5: claiming a name with a port opens that port, through
+// the same script sc port open runs.
+func TestHostnameAddWithPortOpensIt(t *testing.T) {
+	config, stdout, calls := hostnamePortConfig(t, &stubAuthHostnames{}, true)
+	add := newHostnameCommand(config, &rootOptions{output: outputText})
+	add.SetArgs([]string{"add", "zp:web", "api.tc42.uk", "--port", "9000"})
+	if err := add.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"exec", "web", "--", "sh", "-ceu", portOpenScript, "sh", "9000"}
+	if len(*calls) != 1 || !slices.Equal((*calls)[0].args, want) {
+		t.Fatalf("incus calls = %v", *calls)
+	}
+	if !strings.Contains(stdout.String(), "Opened port 9000 on machine zp:web; open ports 3000 9000\n") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestHostnameAddWithPortOnAStoppedMachineKeepsTheClaim(t *testing.T) {
+	stub := &stubAuthHostnames{}
+	config, stdout, calls := hostnamePortConfig(t, stub, false)
+	add := newHostnameCommand(config, &rootOptions{output: outputText})
+	add.SetArgs([]string{"add", "zp:web", "api.tc42.uk", "--port", "9000"})
+	if err := add.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 0 || len(stub.held["zp:web"]) != 1 {
+		t.Fatalf("incus calls = %v, held = %v", *calls, stub.held)
+	}
+	if !strings.Contains(stdout.String(), "Port 9000 is not open: machine zp:web is stopped. Once it runs, open it with: sc port open zp:web 9000") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestHostnameAddOpensNothingForDefaultNoPortOrDryRun(t *testing.T) {
+	for _, args := range [][]string{
+		{"add", "zp:web", "api.tc42.uk", "--port", "default"},
+		{"add", "zp:web", "api.tc42.uk"},
+		{"add", "zp:web", "api.tc42.uk", "--port", "9000", "--dry-run"},
+	} {
+		config, stdout, calls := hostnamePortConfig(t, &stubAuthHostnames{}, true)
+		add := newHostnameCommand(config, &rootOptions{output: outputText})
+		add.SetArgs(args)
+		if err := add.Execute(); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if len(*calls) != 0 || strings.Contains(stdout.String(), "port 9000") {
+			t.Fatalf("%v: incus calls = %v, stdout = %q", args, *calls, stdout.String())
+		}
+	}
+}
+
+func TestHostnameAddWithPortJSONReportsTheOpenList(t *testing.T) {
+	config, stdout, _ := hostnamePortConfig(t, &stubAuthHostnames{}, true)
+	add := newHostnameCommand(config, &rootOptions{output: outputJSON})
+	add.SetArgs([]string{"add", "zp:web", "api.tc42.uk", "--port", "9000"})
+	if err := add.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Hostname string `json:"hostname"`
+		PortOpen struct {
+			Port      int   `json:"port"`
+			Opened    bool  `json:"opened"`
+			OpenPorts []int `json:"openPorts"`
+		} `json:"portOpen"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("%v: %s", err, stdout.String())
+	}
+	if got.Hostname != "api.tc42.uk" || got.PortOpen.Port != 9000 || !got.PortOpen.Opened || !slices.Equal(got.PortOpen.OpenPorts, []int{3000, 9000}) {
+		t.Fatalf("json = %s", stdout.String())
+	}
+}
+
+// A failed open keeps the claim, prints it, and exits non-zero with the retry.
+func TestHostnameAddWithPortFailingToOpenReportsTheRetry(t *testing.T) {
+	stub := &stubAuthHostnames{}
+	config, stdout, _ := hostnamePortConfig(t, stub, true)
+	config.incusRunner = func(context.Context, []string, []string, io.Reader, io.Writer, io.Writer) error {
+		return errors.New("exec refused")
+	}
+	add := newHostnameCommand(config, &rootOptions{output: outputText})
+	add.SetArgs([]string{"add", "zp:web", "api.tc42.uk", "--port", "9000"})
+	err := add.Execute()
+	if err == nil || !strings.Contains(err.Error(), "claimed the name, but opening port 9000 failed") || len(stub.held["zp:web"]) != 1 {
+		t.Fatalf("err = %v, held = %v", err, stub.held)
+	}
+	if !strings.Contains(stdout.String(), "Port 9000 is not open. Open it with: sc port open zp:web 9000") {
+		t.Fatalf("stdout = %q", stdout.String())
 	}
 }

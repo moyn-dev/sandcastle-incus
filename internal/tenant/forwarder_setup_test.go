@@ -235,8 +235,9 @@ func TestForwarderSetupFirstRun(t *testing.T) {
 
 // Without the caddy user, which the Caddy package creates, the unit cannot
 // start. forwarder-setup says so and succeeds without installing or enabling
-// anything, so the next caddy-setup --refresh can finish the job.
-func TestForwarderSetupWithoutCaddyUserDoesNothing(t *testing.T) {
+// the forwarder, so the next caddy-setup --refresh can finish the job. sc-port
+// needs no Caddy, so it is linked onto the non-login PATH all the same.
+func TestForwarderSetupWithoutCaddyUserOnlyLinksSCPort(t *testing.T) {
 	r := newForwarderSetupRoot(t, "HOME=/nonexistent\n")
 	r.write("no-caddy-user", "")
 	log := r.run()
@@ -250,6 +251,9 @@ func TestForwarderSetupWithoutCaddyUserDoesNothing(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(r.root, path)); err == nil {
 			t.Errorf("%s installed without a caddy user", path)
 		}
+	}
+	if got, err := os.Readlink(filepath.Join(r.root, "usr/local/bin/sc-port")); err != nil || got != filepath.Join(r.root, ".sc/platform", SCPayloadSCPortPath) {
+		t.Fatalf("/usr/local/bin/sc-port -> %q, %v", got, err)
 	}
 }
 

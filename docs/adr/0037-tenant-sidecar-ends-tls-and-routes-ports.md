@@ -350,7 +350,11 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   Kitchen creates Boxes with 3773. `machine` routing still proxies to 3000.
 - **What opens a port.** The forwarder's setup opens the default port once,
   when it creates `ports.d`. `sc hostname add --port N` stores the port the
-  name routes to and does not open it (decision 5 says it opens `N`).
+  name routes to and then opens `N` on the Machine with the script
+  `sc port open` runs, as decision 5 says. The opening is done by the CLI
+  over Incus, not by the Auth App. On a stopped Machine the claim is kept
+  and the CLI prints the `sc port open` command to run later. `--port
+  default` opens nothing.
 - **NIC filtering is on the default profile's `eth0`.** It is applied to
   running Machines by the profile re-render. It was not prototyped live before
   step 1, as "What is not on `main`" asked; see the 2026-12-11 note.

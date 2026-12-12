@@ -28,10 +28,16 @@ ls -1 "$dir"`
 // portOpenScript creates one file per port argument, owned like the directory
 // so the Machine's login user can close it with sc-port. A missing ports.d is
 // made by forwarder-setup when the platform payload has it, else the way
-// forwarder-setup makes it: 0755 and owned by the login user.
+// forwarder-setup makes it: 0755 and owned by the login user. It links the
+// payload's sc-port onto the non-login PATH as forwarder-setup does, for a
+// Machine whose ports.d predates that link.
 const portOpenScript = `dir=` + sidecarroute.PortsDir + `
 setup=` + tenant.SCPlatformPath + "/" + tenant.SCPayloadForwarderSetupPath + `
+scport=` + tenant.SCPlatformPath + "/" + tenant.SCPayloadSCPortPath + `
 ` + tenant.LoginOwnerShellFunc + `
+if [ -r "$scport" ] && [ ! -L /usr/local/bin/sc-port ]; then
+  mkdir -p /usr/local/bin && ln -sfn "$scport" /usr/local/bin/sc-port || echo "could not link /usr/local/bin/sc-port" >&2
+fi
 if [ ! -d "$dir" ] && [ -r "$setup" ]; then
   sh "$setup" >&2 || echo "forwarder-setup failed; creating $dir directly" >&2
 fi
