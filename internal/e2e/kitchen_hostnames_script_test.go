@@ -26,8 +26,10 @@ func TestKitchenHostnamesScriptServesStep27gOnLoopback(t *testing.T) {
   project) echo '{"routing":"sidecar"}' ;;
   connect) printf '%s\n' "${@: -1}" >> "` + connects + `" ;;
 esac`,
-		"dig":     `echo 203.0.113.9`,
-		"openssl": `if [ "$1" = x509 ]; then echo "issuer=(STAGING) Fake"; echo "DNS:*.boxes.example.test"; else cat >/dev/null; fi`,
+		"dig": `echo 203.0.113.9`,
+		// The pause makes a reader that stops at the issuer line close the pipe before the SAN line is
+		// written, so a check that loses that line under pipefail fails every time (#373).
+		"openssl": `if [ "$1" = x509 ]; then echo "issuer=(STAGING) Fake"; sleep 0.2; echo "DNS:*.boxes.example.test"; else cat >/dev/null; fi`,
 		"curl":    `case "$*" in *9766-*) echo 404 ;; *) echo 200 ;; esac`,
 	}
 	for name, body := range stubs {
