@@ -10375,3 +10375,20 @@ stamp still fails the push, and the pass logs that error. The tenant stays
 unverified for such a pass, as before, which moves no name. Considered: a
 marker file on the sidecar. Rejected as a second stamp to keep in step. A
 restarted Auth App pushes the binary once more.
+
+## 2026-12-12: `sc hostname add --port N` opens N from the CLI
+
+ADR-0037 decision 5 and CONTEXT.md say claiming a name with a port opens it;
+the CLI only stored the port. The CLI now opens `N` after a successful
+non-dry-run claim, through `runMachinePortScript` with `portOpenScript`, the
+path `sc port open` takes. Considered: the Auth App opening the port when it
+stores the claim. Rejected because the Auth App has no write path into the
+Machine's `ports.d` today and this round may not touch `internal/authapp`;
+the CLI already holds the user's restricted certificate that `sc port open`
+uses. A stopped Machine keeps the claim and the output names
+`sc port open <project>:<machine> N` to run later, exit 0, because the claim
+is what the user asked for and the port can only be opened on a running
+Machine. A failed open on a running Machine also keeps the claim but exits
+non-zero, so a script notices the name does not answer yet. The JSON output
+embeds the Auth App's result and adds a `portOpen` object, which keeps every
+existing field.

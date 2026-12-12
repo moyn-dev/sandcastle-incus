@@ -188,7 +188,7 @@ sc host 8123-web.<domain>       # also any public name, a port name or a URL; --
 sc host --ports web             # plus the open ports, read from the machine
 sc port open web 8123           # open a port from the laptop (machine running); close / list likewise
 sc create web --port 8080       # the machine's default port: where its derived name goes under sidecar routing (default 3000)
-sc hostname add web admin-web.<domain> --port 9000   # a name's port; --port default resets it; does NOT open the port
+sc hostname add web admin-web.<domain> --port 9000   # a name's port, opened on the machine (stopped: prints the sc port open to run later); --port default resets it and opens nothing
 sc project routing web          # print the routing; `... web sidecar`, then `... web sidecar-only`; `... web machine` rolls back
 ```
 
