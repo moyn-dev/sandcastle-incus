@@ -45,8 +45,6 @@ type Proxy struct {
 	// tableBytes is the last content read from TablePath, served or refused,
 	// so an unchanged file is neither parsed nor logged again.
 	tableBytes []byte
-	// written is the Version last written to ServedVersionPath.
-	written string
 
 	tlsListener  net.Listener
 	httpListener net.Listener
@@ -56,6 +54,8 @@ type Proxy struct {
 type decisionKey struct{}
 
 // Listen binds the listeners and loads the Route Table and the certificates.
+// The served version a previous run left is removed first, so the file never
+// speaks for a proxy that failed to bind.
 func Listen(cfg ProxyConfig) (*Proxy, error) {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 2 * time.Second
@@ -83,6 +83,7 @@ func Listen(cfg ProxyConfig) (*Proxy, error) {
 			http.Error(w, "sandcastle: the Machine did not answer", http.StatusBadGateway)
 		},
 	}
+	p.removeServedVersion()
 	p.reload()
 
 	ln, err := net.Listen("tcp", cfg.Listen)
@@ -97,6 +98,7 @@ func Listen(cfg ProxyConfig) (*Proxy, error) {
 			return nil, err
 		}
 	}
+	p.reportServedVersion()
 	return p, nil
 }
 
@@ -148,6 +150,7 @@ func (p *Proxy) Serve(ctx context.Context) error {
 		for _, srv := range servers {
 			srv.Close()
 		}
+		p.removeServedVersion()
 	}()
 	tick := time.NewTicker(p.cfg.PollInterval)
 	defer tick.Stop()
@@ -159,6 +162,7 @@ func (p *Proxy) Serve(ctx context.Context) error {
 			return err
 		case <-tick.C:
 			p.reload()
+			p.reportServedVersion()
 		}
 	}
 }
@@ -166,7 +170,6 @@ func (p *Proxy) Serve(ctx context.Context) error {
 func (p *Proxy) reload() {
 	p.certs.reload()
 	p.reloadTable()
-	p.writeServedVersion()
 }
 
 // reloadTable swaps in the Route Table when the file changed. Requests in
@@ -193,16 +196,35 @@ func (p *Proxy) reloadTable() {
 	p.cfg.Logf("route table: serving version %q with %d routes", table.Version, len(table.Routes))
 }
 
-func (p *Proxy) writeServedVersion() {
+// reportServedVersion makes ServedVersionPath say what the bound proxy
+// serves: the Route Table's Version while every certificate directory
+// present has loaded, and no file otherwise. The Auth App reads the file as
+// proof that a push is live, and removes it to ask again.
+func (p *Proxy) reportServedVersion() {
+	if p.cfg.ServedVersionPath == "" {
+		return
+	}
 	version := p.routes.Load().version
-	if version == "" || version == p.written || p.cfg.ServedVersionPath == "" {
+	if version == "" || !p.certs.allLoaded() {
+		p.removeServedVersion()
 		return
 	}
-	if err := writeFileAtomic(p.cfg.ServedVersionPath, []byte(version+"\n")); err != nil {
+	want := []byte(version + "\n")
+	if have, err := os.ReadFile(p.cfg.ServedVersionPath); err == nil && bytes.Equal(have, want) {
+		return
+	}
+	if err := writeFileAtomic(p.cfg.ServedVersionPath, want); err != nil {
 		p.cfg.Logf("served version: %v", err)
+	}
+}
+
+func (p *Proxy) removeServedVersion() {
+	if p.cfg.ServedVersionPath == "" {
 		return
 	}
-	p.written = version
+	if err := os.Remove(p.cfg.ServedVersionPath); err != nil && !os.IsNotExist(err) {
+		p.cfg.Logf("served version: %v", err)
+	}
 }
 
 func writeFileAtomic(path string, data []byte) error {

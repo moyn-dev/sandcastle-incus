@@ -390,6 +390,13 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 		steps = append(steps, "rm -rf "+strings.Join(stale, " "))
 	}
 	unitChanged := changed[sidecarRouteUnitPath]
+	starts := unitChanged || binaryPushed || !status.unitEnabled || !status.unitActive
+	if len(steps) > 0 || starts {
+		// The proxy writes the served version again once it has read what
+		// this step left. Removed after the files moved and before a
+		// restart, the file cannot speak for what the proxy held before.
+		steps = append(steps, "rm -f "+certificateShellPath(sidecarroute.ServedVersionPath))
+	}
 	if unitChanged {
 		steps = append(steps, "systemctl daemon-reload")
 	}
@@ -456,6 +463,9 @@ func (p sidecarRoutePusher) push(ctx context.Context, sidecar authapp.TenantSide
 				return nil
 			}
 		}
+	}
+	if served == "" {
+		return fmt.Errorf("the proxy reports no served Route Table version, want %q: it is not listening, has no Route Table, or a certificate directory did not load (journalctl -u %s on the sidecar)", table.Version, sidecarroute.ServiceName)
 	}
 	if served != table.Version {
 		return fmt.Errorf("the proxy serves Route Table version %q, not %q", served, table.Version)

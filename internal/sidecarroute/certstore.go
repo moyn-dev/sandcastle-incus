@@ -20,6 +20,8 @@ type certStore struct {
 
 	mu     sync.Mutex
 	loaded map[string]loadedCert
+	// unread is set while CertDir itself could not be listed.
+	unread bool
 
 	index atomic.Pointer[certIndex]
 }
@@ -50,7 +52,8 @@ func (s *certStore) reload() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entries, err := os.ReadDir(s.dir)
-	if err != nil && !os.IsNotExist(err) {
+	s.unread = err != nil && !os.IsNotExist(err)
+	if s.unread {
 		s.logf("certificates: %v", err)
 		return
 	}
@@ -64,7 +67,12 @@ func (s *certStore) reload() {
 		keyPath := filepath.Join(s.dir, e.Name(), "key.pem")
 		stamp := fileStamp(certPath) + "|" + fileStamp(keyPath)
 		prev := s.loaded[e.Name()]
-		if stamp == prev.stamp || stamp == prev.failedStamp {
+		if stamp == prev.stamp {
+			prev.failedStamp = ""
+			next[e.Name()] = prev
+			continue
+		}
+		if stamp == prev.failedStamp {
 			next[e.Name()] = prev
 			continue
 		}
@@ -89,6 +97,22 @@ func (s *certStore) reload() {
 	if changed {
 		s.index.Store(buildCertIndex(next))
 	}
+}
+
+// allLoaded reports whether every directory under CertDir serves the
+// certificate its files hold now.
+func (s *certStore) allLoaded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unread {
+		return false
+	}
+	for _, l := range s.loaded {
+		if l.failedStamp != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func buildCertIndex(loaded map[string]loadedCert) *certIndex {

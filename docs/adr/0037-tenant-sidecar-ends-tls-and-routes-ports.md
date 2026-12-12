@@ -358,6 +358,12 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
 - **The served version is read over Incus.** The Auth App has no network path
   to the tenant bridge, so it reads `/etc/sandcastle/route/served-version`
   back through the Incus API of the sidecar instance.
+- **The served version is proof of a live proxy.** The file exists only while
+  the proxy has bound both listeners, serves a Route Table and has loaded
+  every certificate directory present. The proxy removes it when it starts,
+  when it stops and while a directory fails to load. A push that changes a
+  file or starts the unit removes it and waits for the proxy to write it
+  again.
 - **Explicit outside names keep `*.name`.** An explicit name outside a
   Project Domain keeps its wildcard record and subtree reservation. Under
   sidecar routing both the name and `*.name` point at the sidecar, and the

@@ -121,6 +121,8 @@ func (f *fakeSidecar) run(script string) {
 			if m[2] == sidecarroute.ProxyBinaryPath {
 				f.binaryHasRoute = true
 			}
+		case line == "rm -f '"+sidecarroute.ServedVersionPath+"'":
+			f.served = ""
 		case strings.HasPrefix(line, "rm -rf "):
 			for _, m := range fakeRmRe.FindAllStringSubmatch(line, -1) {
 				for path := range f.files {
@@ -389,7 +391,7 @@ func TestPushSidecarRoutes_ServedVersionMismatchIsRetried(t *testing.T) {
 	h.sidecar.proxyStuck = true
 	routes := testRoutes(t, projectCert)
 	err := h.push(routes)
-	if err == nil || !strings.Contains(err.Error(), `serves Route Table version "", not "`+routes.Table.Version+`"`) {
+	if err == nil || !strings.Contains(err.Error(), `reports no served Route Table version, want "`+routes.Table.Version+`"`) {
 		t.Fatalf("first push: %v", err)
 	}
 	if h.waits != sidecarRouteServedAttempts-1 {
@@ -411,6 +413,42 @@ func TestPushSidecarRoutes_ServedVersionMismatchIsRetried(t *testing.T) {
 	if got := strings.Join(h.sidecar.events, "; "); !strings.Contains(got, "systemctl enable --now "+sidecarroute.ServiceName) || strings.Contains(got, "write ") {
 		t.Fatalf("recovery did: %s", got)
 	}
+}
+
+// A served version left by an earlier run proves nothing about a proxy the
+// push is about to start: the apply step removes it first, so only the
+// started proxy can report the version.
+func TestPushSidecarRoutes_StaleServedVersionDoesNotVerifyAStartedProxy(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	// The unit crash-loops; the file of its last good run still matches.
+	h.sidecar.unitActive, h.sidecar.proxyStuck = false, true
+	err := h.push(routes)
+	if err == nil || !strings.Contains(err.Error(), "reports no served Route Table version") {
+		t.Fatalf("push onto a crash-looping proxy: %v", err)
+	}
+	applyOrder(t, h.sidecar, "rm -f '"+sidecarroute.ServedVersionPath+"'", "systemctl enable --now "+sidecarroute.ServiceName)
+}
+
+// A certificate that changes under an unchanged Route Table is verified by
+// a served version the proxy wrote after the change.
+func TestPushSidecarRoutes_CertificateChangeRemovesTheServedVersion(t *testing.T) {
+	h := newPushHarness()
+	routes := testRoutes(t, projectCert)
+	if err := h.push(routes); err != nil {
+		t.Fatal(err)
+	}
+	renewed := projectCert
+	renewed.CertPEM = "RENEWED CERT\n"
+	// The proxy cannot load the renewed pair, so it reports no version.
+	h.sidecar.proxyStuck = true
+	if err := h.push(testRoutes(t, renewed)); err == nil {
+		t.Fatal("a certificate the proxy did not load was verified by the earlier served version")
+	}
+	applyOrder(t, h.sidecar, "mv -f '"+sidecarroute.CertDir+"/baum.hase.de/cert.pem.new'", "rm -f '"+sidecarroute.ServedVersionPath+"'")
 }
 
 // The legacy tailnet publication Caddy holds :443 on the sidecar: the

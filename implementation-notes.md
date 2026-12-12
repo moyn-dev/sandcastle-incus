@@ -10475,3 +10475,33 @@ list now serves no name. Not done: keying the stamp-only memory
 (`unstampedBinaries`) by a hash of the binary as well. The Auth App's side
 would hash its own executable on every retry, which says nothing about the
 file on the sidecar, and hashing that file costs one more exec per push.
+
+## 2026-12-12: what the whole-branch review found in the proxy (ADR-0037, impl/final-proxy)
+
+**The served version says what the bound proxy serves now.** The proxy wrote
+`served-version` in its first reload, before it bound its listeners, and
+wrote it again only when the Route Table's version changed. A unit that
+failed to bind and restarted under `Restart=always` therefore left a file
+that still matched, and a certificate pair that failed to load did not change
+the version either. The file now exists only while three things hold: both
+listeners are bound, a Route Table is loaded, and every directory under the
+certificate directory serves the pair its files hold. The proxy removes the
+file when it starts and when it stops, removes it while a directory fails
+(the directory keeps serving its previous certificate), and writes it again
+when it finds the file gone or different. Considered: writing the version
+with a list of the failed directories. Rejected, because the Auth App acts on
+one bit, and the proxy's journal already names the directory.
+
+**The push removes the served version before it reads it.** A push that
+changes a file or starts the unit could read the file an earlier run left and
+take it as proof. Under an unchanged Route Table a renewed certificate has
+the same version as before, so the old file verified a pair the proxy had not
+read. The apply step now removes the file after the files moved and before
+any restart, and the wait loop reads what the proxy wrote after that. A
+settled sidecar is not touched: the status exec reads the file as before. Two
+costs. A push that changes a file waits for the proxy's next poll, up to two
+seconds. One window is left: a poll that read the old files just before the
+step moved the new ones in can write the old version after the removal. The
+window is the time between two statements of one poll. Closing it needs the
+file to name the content it proves, a digest over the loaded pairs, which was
+not built.

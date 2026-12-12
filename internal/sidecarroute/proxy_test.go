@@ -537,3 +537,117 @@ func TestPlainHTTPRedirectsToHTTPS(t *testing.T) {
 		}
 	}
 }
+
+// A proxy that cannot bind leaves no served version behind, so a unit that
+// restarts into the same failure is never read as serving.
+func TestProxyThatCannotBindLeavesNoServedVersion(t *testing.T) {
+	for _, listener := range []string{"tls", "http"} {
+		t.Run(listener, func(t *testing.T) {
+			dir := t.TempDir()
+			f := &proxyFixture{t: t, dir: dir}
+			writeCert(t, f.certDir(), "d.example", "*.d.example")
+			version := f.writeTable(webRoute)
+			if err := os.WriteFile(f.versionPath(), []byte(version+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			taken, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer taken.Close()
+			cfg := ProxyConfig{
+				Listen:            "127.0.0.1:0",
+				HTTPListen:        "127.0.0.1:0",
+				TablePath:         f.tablePath(),
+				CertDir:           f.certDir(),
+				ServedVersionPath: f.versionPath(),
+			}
+			if listener == "tls" {
+				cfg.Listen = taken.Addr().String()
+			} else {
+				cfg.HTTPListen = taken.Addr().String()
+			}
+			if proxy, err := Listen(cfg); err == nil {
+				proxy.tlsListener.Close()
+				t.Fatal("Listen bound an address in use")
+			}
+			if v := f.servedVersion(); v != "" {
+				t.Fatalf("served version %q after a failed bind", v)
+			}
+		})
+	}
+}
+
+// The served version stands only while every certificate directory present
+// has loaded.
+func TestProxyWithdrawsTheServedVersionWhileACertificateFails(t *testing.T) {
+	f := startProxy(t, webRoute)
+	version := f.writeTable(webRoute)
+	eventually(t, "the table", func() bool { return f.servedVersion() == version })
+
+	broken := filepath.Join(f.certDir(), "other.example")
+	if err := os.MkdirAll(broken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cert.pem", "key.pem"} {
+		if err := os.WriteFile(filepath.Join(broken, name), []byte("not a certificate\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "the served version to be withdrawn", func() bool { return f.servedVersion() == "" })
+	if got := f.forwarded("https://web.d.example/", nil); got.Headers.Get(HeaderMachine) != "web" {
+		t.Fatalf("the loaded certificate stopped serving: %+v", got)
+	}
+
+	writeCert(t, f.certDir(), "other.example", "*.other.example")
+	eventually(t, "the served version to return", func() bool { return f.servedVersion() == version })
+
+	// A renewal that does not load keeps the previous certificate serving
+	// and withdraws the served version.
+	if err := os.WriteFile(filepath.Join(broken, "key.pem"), []byte("not a key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the served version to be withdrawn again", func() bool { return f.servedVersion() == "" })
+	if _, err := f.handshake("box.other.example"); err != nil {
+		t.Fatalf("the previous certificate stopped serving: %v", err)
+	}
+}
+
+// The push removes the served version to learn what the proxy serves now.
+func TestProxyWritesTheServedVersionAgainAfterItWasRemoved(t *testing.T) {
+	f := startProxy(t, webRoute)
+	version := f.writeTable(webRoute)
+	eventually(t, "the table", func() bool { return f.servedVersion() == version })
+	if err := os.Remove(f.versionPath()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the served version to be written again", func() bool { return f.servedVersion() == version })
+}
+
+func TestProxyRemovesTheServedVersionWhenItStops(t *testing.T) {
+	dir := t.TempDir()
+	f := &proxyFixture{t: t, dir: dir}
+	writeCert(t, f.certDir(), "d.example", "*.d.example")
+	version := f.writeTable(webRoute)
+	proxy, err := Listen(ProxyConfig{
+		Listen:            "127.0.0.1:0",
+		TablePath:         f.tablePath(),
+		CertDir:           f.certDir(),
+		ServedVersionPath: f.versionPath(),
+		PollInterval:      10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- proxy.Serve(ctx) }()
+	eventually(t, "the table", func() bool { return f.servedVersion() == version })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if v := f.servedVersion(); v != "" {
+		t.Fatalf("served version %q after the proxy stopped", v)
+	}
+}
