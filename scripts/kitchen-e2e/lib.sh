@@ -121,7 +121,7 @@ boxes() { client "SANDCASTLE_PROJECT=boxes sc ls --json | jq -r '.machines[]? | 
 # again for its project, and `sc create` gives up after two minutes on a slow link.
 warm_image() {
   vmsh "
-    held() { incus image list --project \"\$1\" -f json | jq -r '.[] | select(.update_source.alias == \"$2\") | .fingerprint' | head -1; }
+    held() { incus image list --project \"\$1\" -f json | jq -r '.[] | select(.update_source.alias == \"$2\") | .fingerprint' | sed -n 1p; }
     [ -z \"\$(held $1)\" ] || exit 0
     for project in \$(incus project list -f csv -c n | sed 's/ (current)//'); do
       fingerprint=\$(held \"\$project\")

@@ -367,7 +367,7 @@ real_sshd=''
 mkdir -p "$lb/root/etc/ssh/sshd_config.d"
 ssh-keygen -q -t ed25519 -N '' -f "$lb/hostkey" 2>/dev/null
 for s in "$(command -v sshd 2>/dev/null)" /usr/sbin/sshd /usr/bin/sshd; do
-  if [ -x "$s" ] && "$s" -T -f /dev/null -h "$lb/hostkey" 2>/dev/null | grep -qi '^persourcepenalties '; then real_sshd=$s; break; fi
+  if [ -x "$s" ] && "$s" -T -f /dev/null -h "$lb/hostkey" 2>/dev/null | grep -ci '^persourcepenalties ' >/dev/null; then real_sshd=$s; break; fi
 done
 printf 'Include %s/root/etc/ssh/sshd_config.d/*.conf\nPidFile none\n' "$lb" > "$lb/sshd_config"
 # shellcheck disable=SC2016 # the stub expands them when it runs

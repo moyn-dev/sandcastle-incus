@@ -268,8 +268,8 @@ verify_setup() {
   test -f "$home/.claude/skills/diagnose/SKILL.md"
   sudo -n -u "$WORKVM_USER" sudo -n true
   sudo -n -iu "$WORKVM_USER" zsh -ic 'alias ycodex >/dev/null && command -v codex >/dev/null && codex --version'
-  gh --version | head -1
-  tailscale version | head -1
+  gh --version | sed -n 1p
+  tailscale version | sed -n 1p
   incus version
   if [[ -n "${TAILSCALE_AUTHKEY:-}" ]]; then
     tailscale status --json | jq -r '.BackendState'

@@ -86,7 +86,7 @@ tar -C "${work}" -cf "${work}/metadata.tar" metadata.yaml
 tmp_alias="${ALIAS}-install-${serial}"
 echo ">> import as system-container image"
 incus image import "${work}/metadata.tar" "${rootfs}" --project default --alias "${tmp_alias}" </dev/null
-fp="$(incus image info "local:${tmp_alias}" --project default </dev/null | awk '/^Fingerprint/{print $2; exit}')"
+fp="$(incus image info "local:${tmp_alias}" --project default </dev/null | awk '/^Fingerprint/ && !n++ {print $2}')"
 incus image alias delete "local:${tmp_alias}" --project default
 echo ">> new image fingerprint: ${fp}"
 

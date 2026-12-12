@@ -69,7 +69,7 @@ mise_tools() {
 apt_install() {
   installed=''
   # shellcheck disable=SC2086 # the list is meant to split
-  if ! dpkg-query -W -f '${db:Status-Status}\n' $1 2>/dev/null | grep -c '^installed$' | grep -qx "$(wc -w <<<"$1")"; then
+  if ! dpkg-query -W -f '${db:Status-Status}\n' $1 2>/dev/null | grep -c '^installed$' | grep -cx "$(wc -w <<<"$1")" >/dev/null; then
     sudo env DEBIAN_FRONTEND=noninteractive sh -c "apt-get update -q && apt-get install -y -q $1"
     installed=1
   fi
@@ -99,7 +99,7 @@ tools() {
   step "kvm: $USER in the group kvm, for msb's microVMs on /dev/kvm"
   if ! getent group kvm >/dev/null; then
     skipped
-  elif getent group kvm | grep -qE "[:,]$USER(,|$)"; then
+  elif getent group kvm | grep -cE "[:,]$USER(,|$)" >/dev/null; then
     already
   else
     sudo usermod -aG kvm "$USER"

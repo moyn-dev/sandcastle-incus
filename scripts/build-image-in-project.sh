@@ -72,7 +72,7 @@ if [ -z "$PROJECT" ]; then
   # run builds where the operator is already working. `sc project list` marks it
   # with a leading `*`. Resolved BEFORE SANDCASTLE_PROJECT is exported below,
   # which would otherwise answer this question with its own answer.
-  PROJECT="$("$SC" project list 2>/dev/null | awk '/^\*/ { print $2; exit }')"
+  PROJECT="$("$SC" project list 2>/dev/null | awk '/^\*/ && !n++ { print $2 }')"
 fi
 
 if [ -z "$PROJECT" ]; then
@@ -126,7 +126,7 @@ log "template ${TEMPLATE} -> project ${PROJECT}, machine ${MACHINE}, alias ${ALI
 log "codex ${CODEX_VERSION}  claude ${CLAUDE_VERSION}  skills ${SKILLS_VERSION}  version ${IMAGE_VERSION}"
 
 # --- the project --------------------------------------------------------------
-if "$SC" project list 2>/dev/null | sed 's/^[* ]*//' | grep -qx "$PROJECT"; then
+if "$SC" project list 2>/dev/null | sed 's/^[* ]*//' | grep -cx "$PROJECT" >/dev/null; then
   log "project ${PROJECT} exists"
 else
   log "creating project ${PROJECT}"
@@ -302,7 +302,7 @@ if [ -n "$COPY_TO" ]; then
   # The Incus project name is read off the live tenant per target, never
   # derived from the Sandcastle project name.
   remote="$("$SC" incus remote get-default)"
-  fingerprint="$("$SC" incus image info "$ALIAS" | awk '/^Fingerprint:/ { print $2; exit }')"
+  fingerprint="$("$SC" incus image info "$ALIAS" | awk '/^Fingerprint:/ && !n++ { print $2 }')"
   IFS=',' read -r -a targets <<<"$COPY_TO"
   for target in "${targets[@]}"; do
     target="$(echo "$target" | tr -d '[:space:]')"

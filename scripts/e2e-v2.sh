@@ -200,7 +200,7 @@ if incus config device add web e2e-scrw disk pool="$SPOOL" source=sc-platform pa
   V_NOW="$(scv web "$DEF" 'cat /.sc/platform/VERSION' 2>/dev/null || true)"
   [ "$V_NOW" = "tampered" ] && pass "central volume write visible on the running machine (no re-create)" \
     || fail "running machine did not observe the central write (got '$V_NOW')"
-  if "$SC_ADM" tenant payload-sync "$TENANT" --check 2>/dev/null | grep -q STALE; then
+  if "$SC_ADM" tenant payload-sync "$TENANT" --check 2>/dev/null | grep -c STALE >/dev/null; then
     pass "payload-sync --check detects drift"
   else fail "payload-sync --check missed the drift"; fi
   "$SC_ADM" tenant payload-sync "$TENANT" >/dev/null 2>&1 || true

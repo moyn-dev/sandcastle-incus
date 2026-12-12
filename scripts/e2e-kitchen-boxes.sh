@@ -185,7 +185,7 @@ phase1() {
   load_state
   run srv "sc-adm install --prefix $PREFIX --auth-hostname $AUTH_HOST --simulate-github-token $SIM_TOKEN --admin-github-users $TENANT --ingress none --cidr-pool $CIDR_POOL </dev/null"
   want 1b "sc-adm install (origin/main) exits 0" "$(tail -n 3 <<<"$out")" eq "$rc" 0
-  srv "incus config device show $PREFIX-auth-app --project $PREFIX-infra | grep -q '^e2eedge:' ||
+  srv "incus config device show $PREFIX-auth-app --project $PREFIX-infra | grep -c '^e2eedge:' >/dev/null ||
     incus config device add $PREFIX-auth-app e2eedge proxy listen=tcp:0.0.0.0:80 connect=tcp:127.0.0.1:9444 --project $PREFIX-infra" >/dev/null
   local srv_ip cli_ip
   srv_ip="$(incus exec "$SRV" -- sh -c "ip -4 route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'")"
@@ -196,7 +196,7 @@ phase1() {
     sed -i '/ $AUTH_HOST\$/d' /etc/hosts; echo '127.0.0.1 $AUTH_HOST' >>/etc/hosts"
   run cli "sed -i '/ $AUTH_HOST\$/d' /etc/hosts; echo '$srv_ip $AUTH_HOST' >>/etc/hosts; ip route replace $CIDR_POOL via $srv_ip
     # A tailnet the client is on may carry a stale subnet route for the pool (table 52); the static route wins.
-    ip rule show | grep -q 'to $CIDR_POOL lookup main' || ip rule add to $CIDR_POOL lookup main priority 5200
+    ip rule show | grep -c 'to $CIDR_POOL lookup main' >/dev/null || ip rule add to $CIDR_POOL lookup main priority 5200
     curl -s -o /dev/null -w '%{http_code}' http://$AUTH_HOST/healthz"
   want 1c "/healthz of the Auth App from the client is 200" "$out" eq "$(last "$out")" 200
   local where
@@ -312,8 +312,8 @@ launch() {
     [ -n \"\$job\" ] || { echo \"no job: \$r\"; exit 1; }
     job_end alice \$job 360 >$2.json; jq -r '.props.job.state, (.props.job.failure // empty)' $2.json; jq -c .props.links $2.json"
 }
-box_ip() { srv "incus list --project $BOXES_P -f csv -c 4 '^$1\$' | tr ' ' '\n' | grep -m1 -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\$'"; }
-sidecar_ip() { srv "incus list --project $INFRA -f csv -c 4 '^sidecar\$' | tr ' ' '\n' | grep -m1 -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.3\$'"; }
+box_ip() { srv "incus list --project $BOXES_P -f csv -c 4 '^$1\$' | tr ' ' '\n' | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\$' | sed -n 1p"; }
+sidecar_ip() { srv "incus list --project $INFRA -f csv -c 4 '^sidecar\$' | tr ' ' '\n' | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.3\$' | sed -n 1p"; }
 # The Box's router (main's box.sh) and T3, as "router=<state> t3=<state> listen=<ports>".
 # shellcheck disable=SC2016 # expands on the Box
 box_units() {
@@ -328,7 +328,7 @@ ls_default() {
 # A test server on the Box's loopback, on <port>, that says e2e-marker-<port>.
 test_server() { boxuser "$1" "mkdir -p /tmp/e2e-www$2 && echo e2e-marker-$2 >/tmp/e2e-www$2/index.html; systemctl --user is-active -q e2e-http-$2 || { systemctl --user reset-failed e2e-http-$2 2>/dev/null; systemd-run --user -q --unit e2e-http-$2 python3 -m http.server $2 --bind 127.0.0.1 --directory /tmp/e2e-www$2; }; sleep 1; curl -s -m 5 http://127.0.0.1:$2/"; }
 # t3_title: the <title> T3 serves at 127.0.0.1:3773 on the Box, to recognise T3 behind a name.
-t3_title() { boxuser "$1" "curl -s -m 10 http://127.0.0.1:3773/ | grep -o '<title>[^<]*</title>' | head -1"; }
+t3_title() { boxuser "$1" "curl -s -m 10 http://127.0.0.1:3773/ | grep -o '<title>[^<]*</title>' | sed -n 1p"; }
 
 # edge <name> [port]: one HTTPS request to the tenant sidecar for <name>, as "<code> <title or body> <x-sandcastle>".
 # A self-signed *.$DOMAIN certificate stands in for the Project Certificate; a push prunes certificate directories
@@ -341,7 +341,7 @@ edge() {
       incus exec --project $INFRA sidecar -- mkdir -p /etc/sandcastle/route/certs/$DOMAIN && incus file push -q /root/e2e-boxes/cert.pem /root/e2e-boxes/key.pem sidecar/etc/sandcastle/route/certs/$DOMAIN/ --project $INFRA && sleep 3
       rm -f /tmp/e2e-b /tmp/e2e-h; code=\$(curl -sk -m 15 -o /tmp/e2e-b -D /tmp/e2e-h -w '%{http_code}' --resolve $name:$port:$SIP https://$name:$port/) && [ \"\$code\" != 000 ] && break
     done
-    echo \"\$code \$( (grep -o '<title>[^<]*</title>' /tmp/e2e-b || head -c 120 /tmp/e2e-b) | head -1 | tr '\\n' ' ') \$(grep -i '^x-sandcastle:' /tmp/e2e-h | tr -d '\\r')\""
+    echo \"\$code \$( (grep -o '<title>[^<]*</title>' /tmp/e2e-b || head -c 120 /tmp/e2e-b) | sed -n 1p | tr '\\n' ' ') \$(grep -i '^x-sandcastle:' /tmp/e2e-h | tr -d '\\r')\""
 }
 # kitchen_link <box>: the T3 address in a new pairing link the Kitchen gives alice for the Box.
 kitchen_link() { browser "signin alice alice >/dev/null; post alice /boxes/$1/pairing >/dev/null; page alice /boxes/$1/pairing | jq -r '.props.links.pairing_url // \"none\"' | sed 's/#.*//'"; }
@@ -367,9 +367,9 @@ phase3() {
     local ip title
     ip="$(box_ip "$box")"
     title="$(t3_title "$box")"
-    run browser "curl -s -m 10 http://$ip:3773/ | grep -o '<title>[^<]*</title>' | head -1"
+    run browser "curl -s -m 10 http://$ip:3773/ | grep -o '<title>[^<]*</title>' | sed -n 1p"
     want "3f-$box" "T3 answers on the private address http://$ip:3773 ($title)" "$out" eq "$out" "$title"
-    run boxuser "$box" "curl -s -m 10 -H 'Host: $box.$DOMAIN' http://127.0.0.1:3000/ | grep -o '<title>[^<]*</title>' | head -1; curl -s -m 10 -H 'Host: 8123.$box.$DOMAIN' http://127.0.0.1:3000/"
+    run boxuser "$box" "curl -s -m 10 -H 'Host: $box.$DOMAIN' http://127.0.0.1:3000/ | grep -o '<title>[^<]*</title>' | sed -n 1p; curl -s -m 10 -H 'Host: 8123.$box.$DOMAIN' http://127.0.0.1:3000/"
     want "3g-$box" "the router sends $box.$DOMAIN to T3 and 8123.$box.$DOMAIN to port 8123" "$out" eq "$(tr '\n' ' ' <<<"$out")" "$title e2e-marker-8123 "
     run kitchen_link "$box"
     info "3h-$box" "the T3 link on the Kitchen's Box list (origin/main)" "$out"
@@ -391,7 +391,7 @@ phase4() {
         [ \"\$have\" != \"\$want\" ] || { echo \"\$project/\$instance current\"; continue; }
         units=\$(incus exec --project \$project \$instance -- sh -c \"grep -ls \$bin /etc/systemd/system/*.service | xargs -r -n1 basename | tr '\\n' ' '\")
         incus file push -q --mode 0755 /usr/local/bin/sandcastle \$instance\$bin.new --project \$project
-        incus exec --project \$project \$instance -- sh -c \"systemctl stop \$units; mv \$bin.new \$bin; systemctl start \$units && sha256sum \$bin | cut -d' ' -f1 | grep -qx \$want\" || { echo \"\$project/\$instance NOT UPDATED\"; exit 1; }
+        incus exec --project \$project \$instance -- sh -c \"systemctl stop \$units; mv \$bin.new \$bin; systemctl start \$units && sha256sum \$bin | cut -d' ' -f1 | grep -cx \$want >/dev/null\" || { echo \"\$project/\$instance NOT UPDATED\"; exit 1; }
         echo \"\$project/\$instance updated (\$units)\"
       done
     done"
@@ -410,9 +410,9 @@ phase4() {
   local box ip title
   for box in $OLD1 $OLD2; do
     ip="$(box_ip "$box")"; title="$(t3_title "$box")"
-    run browser "curl -s -m 10 http://$ip:3773/ | grep -o '<title>[^<]*</title>' | head -1"
+    run browser "curl -s -m 10 http://$ip:3773/ | grep -o '<title>[^<]*</title>' | sed -n 1p"
     want "4e-$box" "T3 still answers on the private address" "$out" eq "$out" "$title"
-    run boxuser "$box" "curl -s -m 10 -H 'Host: $box.$DOMAIN' http://127.0.0.1:3000/ | grep -o '<title>[^<]*</title>' | head -1"
+    run boxuser "$box" "curl -s -m 10 -H 'Host: $box.$DOMAIN' http://127.0.0.1:3000/ | grep -o '<title>[^<]*</title>' | sed -n 1p"
     want "4f-$box" "the router still sends $box.$DOMAIN to T3" "$out" eq "$out" "$title"
     run ls_default "$box"
     want "4g-$box" "sc ls --json <project path> (the Kitchen's) reports defaultPort 3000 for a Box without the key" "$out" has "$out" "path=3000"

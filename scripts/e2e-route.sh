@@ -69,7 +69,7 @@ pass "have a tenant token"
 # --- 2. a machine running an app on :3000 --------------------------------------
 # CONTAINER images only: the project also caches VM variants, and launching a
 # VM image without --vm yields an instance that never boots (no IP, caught live).
-IMG=$(incus image list "${REMOTE}:" --project "$APPPROJ" -c ft --format csv 2>/dev/null | awk -F, '$2=="CONTAINER"{print $1; exit}')
+IMG=$(incus image list "${REMOTE}:" --project "$APPPROJ" -c ft --format csv 2>/dev/null | awk -F, '$2=="CONTAINER" && !n++ {print $1}')
 [ -n "$IMG" ] || fail "no cached container image in $APPPROJ to launch from"
 incus launch "${REMOTE}:${IMG}" "${REMOTE}:${MACHINE}" --project "$APPPROJ" >/dev/null
 for _ in $(seq 1 40); do
@@ -77,7 +77,7 @@ for _ in $(seq 1 40); do
   # `incus list <remote>:<name>` returns an empty set on Incus 7.2 (caught
   # live), and under pipefail an empty poll's grep exit 1 would kill the
   # script (set -e) — hence the `|| true`.
-  MIP=$(incus list "${REMOTE}:" --project "$APPPROJ" --format csv -c n4 2>/dev/null | awk -F, -v m="$MACHINE" '$1==m{print $2}' | grep -oE '10\.[0-9.]+' | head -1 || true)
+  MIP=$(incus list "${REMOTE}:" --project "$APPPROJ" --format csv -c n4 2>/dev/null | awk -F, -v m="$MACHINE" '$1==m{print $2}' | grep -oE '10\.[0-9.]+' | sed -n 1p || true)
   [ -n "$MIP" ] && break; sleep 3
 done
 [ -n "$MIP" ] || fail "machine $MACHINE never got an IP"
@@ -96,7 +96,7 @@ pass "published $HOST (status live)"
 # --- 4. the plumbing: Caddyfile site + proxy device ----------------------------
 incus exec "${REMOTE}:${INSTANCE}" --project "$INFRA" -- grep -q "$HOST {" /etc/caddy/Caddyfile \
   || fail "Caddyfile has no site for $HOST"
-incus config device list "${REMOTE}:${INSTANCE}" --project "$INFRA" | grep -q scroute \
+incus config device list "${REMOTE}:${INSTANCE}" --project "$INFRA" | grep -c scroute >/dev/null \
   || fail "no per-route scroute-… proxy device on the appliance"
 pass "Caddyfile site + proxy device present"
 
@@ -115,7 +115,7 @@ pass "https://$HOST served the app body over the full chain"
 # must re-point the scroute-… device's connect at the new IP and the route must
 # serve again. NB deleting the machine instead would PRUNE the route (see the
 # runbook's prune-vs-refresh note) — the IP must change with the machine alive.
-DEV=$(incus config device list "${REMOTE}:${INSTANCE}" --project "$INFRA" 2>/dev/null | grep '^scroute-' | head -1)
+DEV=$(incus config device list "${REMOTE}:${INSTANCE}" --project "$INFRA" 2>/dev/null | grep '^scroute-' | sed -n 1p)
 [ -n "$DEV" ] || fail "no scroute-… device to watch for the refresh check"
 LAST=${MIP##*.}
 if [ "$LAST" -ge 200 ]; then NEW_LAST=$((LAST - 50)); else NEW_LAST=$((LAST + 50)); fi

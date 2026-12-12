@@ -78,8 +78,8 @@ has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 hasnt() { ! has "$1" "$2"; }
 eq() { [ "$1" = "$2" ]; }
 
-machine_ip() { srv "incus list --project $MPROJ -f csv -c 4 '^$MACHINE\$' | tr ' ' '\n' | grep -m1 -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\$'"; }
-sidecar_ip() { srv "incus list --project $INFRA -f csv -c 4 '^sidecar\$' | tr ' ' '\n' | grep -m1 -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.3\$'"; }
+machine_ip() { srv "incus list --project $MPROJ -f csv -c 4 '^$MACHINE\$' | tr ' ' '\n' | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\$' | sed -n 1p"; }
+sidecar_ip() { srv "incus list --project $INFRA -f csv -c 4 '^sidecar\$' | tr ' ' '\n' | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.3\$' | sed -n 1p"; }
 # fwd <ip> <machine header> <port header>: one request to the forwarder from the tenant sidecar, the only peer it
 # answers (ADR-0037 decision 6), as "<code> <marker>". fwd_from_srv sends it from the server VM.
 fwd_via() { local via=$1; shift; "$via" "curl -s -m 10 -D /tmp/e2e-h -o /tmp/e2e-b -w '%{http_code}' -H 'X-Sandcastle-Machine: $2' -H 'X-Sandcastle-Port: $3' http://$1:61080/; echo \" \$(head -c 200 /tmp/e2e-b | tr '\\n' ' ') \$(grep -i '^x-sandcastle:' /tmp/e2e-h | tr -d '\\r')\""; }
@@ -139,7 +139,7 @@ sync_appliances() {
         [ \"\$have\" != \"\$want\" ] || { echo \"\$project/\$instance current\"; continue; }
         units=\$(incus exec --project \$project \$instance -- sh -c \"grep -ls \$bin /etc/systemd/system/*.service | xargs -r -n1 basename | tr '\\n' ' '\")
         incus file push -q --mode 0755 /usr/local/bin/sandcastle \$instance\$bin.new --project \$project
-        incus exec --project \$project \$instance -- sh -c \"systemctl stop \$units; mv \$bin.new \$bin; systemctl start \$units && sha256sum \$bin | cut -d' ' -f1 | grep -qx \$want\" || { echo \"\$project/\$instance NOT UPDATED\"; exit 1; }
+        incus exec --project \$project \$instance -- sh -c \"systemctl stop \$units; mv \$bin.new \$bin; systemctl start \$units && sha256sum \$bin | cut -d' ' -f1 | grep -cx \$want >/dev/null\" || { echo \"\$project/\$instance NOT UPDATED\"; exit 1; }
         echo \"\$project/\$instance updated (\$units)\"
       done
     done"
@@ -166,7 +166,7 @@ phase1() {
     run srv "sc-adm install --prefix $PREFIX --auth-hostname $AUTH_HOST --simulate-github-token $SIM_TOKEN --admin-github-users $E2E_USER --ingress none --cidr-pool $CIDR_POOL </dev/null"
     want 1a "sc-adm install --ingress none --simulate-github-token exits 0" "$(tail -n 3 <<<"$out")" eq "$rc" 0
   fi
-  srv "incus config device show $PREFIX-auth-app --project $PREFIX-infra | grep -q '^e2eedge:' ||
+  srv "incus config device show $PREFIX-auth-app --project $PREFIX-infra | grep -c '^e2eedge:' >/dev/null ||
     incus config device add $PREFIX-auth-app e2eedge proxy listen=tcp:0.0.0.0:80 connect=tcp:127.0.0.1:9444 --project $PREFIX-infra" >/dev/null
   run srv "incus exec --project $PREFIX-infra $PREFIX-auth-app -- systemctl is-active sandcastle-auth-app"
   want 1c "sandcastle-auth-app is active" "$out" eq "$out" active
@@ -247,7 +247,7 @@ phase4() {
   run mach "systemctl stop e2e-http-8123 2>/dev/null; systemctl reset-failed e2e-http-8123 2>/dev/null
     mkdir -p /tmp/e2e-www && echo e2e-marker-8123 >/tmp/e2e-www/index.html
     systemd-run --unit e2e-http-8123 python3 -m http.server 8123 --bind 127.0.0.1 --directory /tmp/e2e-www
-    n=0; until ss -ltnH 'sport = :8123' | grep -q 127.0.0.1; do n=\$((n+1)); [ \$n -lt 20 ] || exit 1; sleep 0.5; done; ss -ltnH 'sport = :8123'"
+    n=0; until ss -ltnH 'sport = :8123' | grep -c 127.0.0.1 >/dev/null; do n=\$((n+1)); [ \$n -lt 20 ] || exit 1; sleep 0.5; done; ss -ltnH 'sport = :8123'"
   want 4a "a test server listens on 127.0.0.1:8123 only" "$out" has "$out" "127.0.0.1:8123"
   run fwd "$MIP" "$MACHINE" 8123
   want 4b "header-addressed request from the sidecar to $MIP:61080 reaches 127.0.0.1:8123" "$out" has "$out" "200 e2e-marker-8123"
@@ -296,7 +296,7 @@ phase6() {
   run cli "sc host --ip $MACHINE"
   want 6d "sc host --ip on a stopped Machine fails and says so" "$out (rc $rc)" has "$out" "has no address"
   run cli "sc start $MACHINE"
-  run srv "n=0; until incus list --project $MPROJ -f csv -c 4 '^$MACHINE\$' | grep -q eth0; do n=\$((n+1)); [ \$n -lt 60 ] || exit 1; sleep 2; done"
+  run srv "n=0; until incus list --project $MPROJ -f csv -c 4 '^$MACHINE\$' | grep -c eth0 >/dev/null; do n=\$((n+1)); [ \$n -lt 60 ] || exit 1; sleep 2; done"
   local after; after="$(machine_ip)"
   want 6e "the Machine keeps its DHCP address $MIP after stop/start" "$after" eq "$after" "$MIP"
   run mach "n=0; until systemctl is-active -q sandcastle-forwarder; do n=\$((n+1)); [ \$n -lt 30 ] || break; sleep 2; done; systemctl is-active sandcastle-forwarder; systemctl restart e2e-http-8123 2>/dev/null || systemd-run --unit e2e-http-8123 python3 -m http.server 8123 --bind 127.0.0.1 --directory /tmp/e2e-www"
@@ -349,7 +349,7 @@ phase8() {
   # from an empty route directory and lets the Auth App start it again; a proxy running while that directory is
   # replaced keeps a read-only view of it.
   side "systemctl mask --runtime --now sandcastle-route.service >/dev/null 2>&1; true" >/dev/null
-  run side "/usr/local/bin/sandcastle-admin sidecar route --help | head -n1"
+  run side "/usr/local/bin/sandcastle-admin sidecar route --help | sed -n 1p"
   want 8h1 "the sidecar's binary has sidecar route" "$out" has "$out" "HTTPS proxy"
   run side "command -v nft || { DEBIAN_FRONTEND=noninteractive apt-get install -y -q nftables >/dev/null 2>&1 || { apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q nftables >/dev/null; }; command -v nft; }"
   want 8h2 "nft is on the sidecar" "$out" has "$out" "/nft"
@@ -380,7 +380,7 @@ EOF
   want 8h3 "certificate, Route Table and nft ruleset are on the sidecar" "$out" has "$out" written
   run side "nft -f /etc/sandcastle-route.nft && nft list table ip sandcastle-route | grep dnat
     systemctl stop e2e-sidecar-route 2>/dev/null; systemctl reset-failed e2e-sidecar-route 2>/dev/null
-    ss -ltnH 'sport = :443' | grep -q . && { echo 'port 443 is taken:'; ss -ltnpH 'sport = :443'; exit 1; }
+    ss -ltnH 'sport = :443' | grep -c . >/dev/null && { echo 'port 443 is taken:'; ss -ltnpH 'sport = :443'; exit 1; }
     systemd-run --unit e2e-sidecar-route /usr/local/bin/sandcastle-admin sidecar route --listen $SIP:443 --http-listen $SIP:80
     n=0; until [ \"\$(cat /etc/sandcastle/route/served-version 2>/dev/null)\" = e2e-hand-$STAMP ]; do n=\$((n+1)); [ \$n -lt 20 ] || exit 1; sleep 0.5; done
     echo served \$(cat /etc/sandcastle/route/served-version)"
@@ -463,7 +463,7 @@ phase9() {
   local SIB=nicsib SIBP="$INFRA-nicsib" unfilter filters
   unfilter="incus profile device unset default eth0 security.ipv4_filtering --project $SIBP && incus profile device unset default eth0 security.mac_filtering --project $SIBP"
   filters="incus profile show default --project $SIBP | grep -c '_filtering: \"true\"'"
-  cli "sc project list | grep -qw $SIB || sc project create $SIB" >/dev/null
+  cli "sc project list | grep -cw $SIB >/dev/null || sc project create $SIB" >/dev/null
   run srv "$unfilter; $filters"
   want 9c1 "[hand] Project $SIB of the same tenant has an unfiltered Machine NIC, as an older release left it" "$out" eq "$(last "$out")" 0
   run cli "sc project routing $PROJECT sidecar"

@@ -93,7 +93,7 @@ assert len(apps) == 1 and app["webhook_url"] == sys.argv[1] + "/api/github/webho
 PY
 client_secret="$(python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["app"]["client_secret"])' <apps.json)"
 webhook_secret="$(python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["app"]["webhook_secret"])' <apps.json)"
-[ -n "$(find . -name "*.sqlite*" -size +0 | head -n 1)" ] || fail "the Kitchen's database is not in the run directory"
+[ -n "$(find . -name "*.sqlite*" -size +0 -print -quit)" ] || fail "the Kitchen's database is not in the run directory"
 echo "GitHub created the App $slug"
 
 echo "== afterwards the link is dead and the secrets are not readable"

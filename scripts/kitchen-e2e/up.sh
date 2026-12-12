@@ -66,7 +66,7 @@ host_vm() {
   fi
   log "wait for the VM's agent, cloud-init and an address"
   local n=0
-  until incus exec "local:$E2E_VM" --project "$E2E_PROJECT" -- sh -c 'cloud-init status --wait >/dev/null 2>&1; ip -4 -br addr show scope global | grep -q .' 2>/dev/null; do
+  until incus exec "local:$E2E_VM" --project "$E2E_PROJECT" -- sh -c 'cloud-init status --wait >/dev/null 2>&1; ip -4 -br addr show scope global | grep -c . >/dev/null' 2>/dev/null; do
     n=$((n + 1))
     [ "$n" -lt 120 ] || die "the VM did not come up with an address in 10 minutes"
     sleep 5
@@ -89,7 +89,7 @@ vm_host() {
       incus network set incusbr0 ipv4.address=$E2E_VM_BRIDGE_ADDRESS ipv6.address=none
     }
     [ -n \"\$(incus config get core.https_address)\" ] || incus config set core.https_address=:8443
-    incus info | grep -q 'driver: .*qemu' && echo 'nested Incus can run VMs' || echo 'nested Incus: containers only'
+    incus info | grep -c 'driver: .*qemu' >/dev/null && echo 'nested Incus can run VMs' || echo 'nested Incus: containers only'
     ls -l /dev/kvm
   "
 }
@@ -102,7 +102,7 @@ vm_toolchains() {
     set -eu
     export PATH=/root/.cargo/bin:/root/.local/bin:\$PATH
     command -v rustup >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-    rustup toolchain list | grep -q '^$channel' || rustup toolchain install $channel --profile minimal
+    rustup toolchain list | grep -c '^$channel' >/dev/null || rustup toolchain install $channel --profile minimal
     command -v mise >/dev/null || curl -fsSL https://mise.run | sh
     mise use -g -q node@22
     mise x -- node --version
@@ -117,7 +117,7 @@ vm_client() {
     set -eu
     incus info client >/dev/null 2>&1 || incus launch images:debian/13/cloud client
     [ \"\$(incus list -f csv -c s '^client\$')\" = RUNNING ] || incus start client
-    n=0; until incus exec client -- sh -c 'cloud-init status --wait >/dev/null 2>&1; ip -4 -br addr show scope global | grep -q .' 2>/dev/null; do n=\$((n+1)); [ \$n -lt 60 ] || exit 1; sleep 3; done
+    n=0; until incus exec client -- sh -c 'cloud-init status --wait >/dev/null 2>&1; ip -4 -br addr show scope global | grep -c . >/dev/null' 2>/dev/null; do n=\$((n+1)); [ \$n -lt 60 ] || exit 1; sleep 3; done
     incus exec client -- bash -c '
       set -eu
       export DEBIAN_FRONTEND=noninteractive

@@ -30,7 +30,7 @@ sync_appliances() {
         [ \"\$have\" != \"\$want\" ] || { echo \"\$project/\$instance current\"; continue; }
         units=\$(incus exec --project \$project \$instance -- sh -c \"grep -ls \$bin /etc/systemd/system/*.service | xargs -r -n1 basename | tr '\\\\n' ' '\")
         incus file push -q --mode 0755 /usr/local/bin/sandcastle \$instance\$bin.new --project \$project
-        incus exec --project \$project \$instance -- sh -c \"systemctl stop \$units; mv \$bin.new \$bin; systemctl start \$units && sha256sum \$bin | cut -d' ' -f1 | grep -qx \$want\" || { echo \"\$project/\$instance NOT UPDATED\"; exit 1; }
+        incus exec --project \$project \$instance -- sh -c \"systemctl stop \$units; mv \$bin.new \$bin; systemctl start \$units && sha256sum \$bin | cut -d' ' -f1 | grep -cx \$want >/dev/null\" || { echo \"\$project/\$instance NOT UPDATED\"; exit 1; }
         echo \"\$project/\$instance updated (\$units)\"
       done
     done"
@@ -85,7 +85,7 @@ setup_install() {
     same "$rc" 0 "sc-adm install"
   fi
   # No public ingress: a proxy device on the VM's port 80 stands in for the edge (docs/e2e-sc2.md, Prerequisites).
-  vmsh "incus config device show $PREFIX-auth-app --project $PREFIX-infra | grep -q '^e2eedge:' ||
+  vmsh "incus config device show $PREFIX-auth-app --project $PREFIX-infra | grep -c '^e2eedge:' >/dev/null ||
     incus config device add $PREFIX-auth-app e2eedge proxy listen=tcp:0.0.0.0:80 connect=tcp:127.0.0.1:9444 --project $PREFIX-infra"
   rc_of vmsh "incus exec --project $PREFIX-infra $PREFIX-auth-app -- systemctl is-active sandcastle-auth-app"
   same "$out" active "sandcastle-auth-app"
@@ -127,7 +127,7 @@ setup_shared_tenant() {
     # A member enrols a Shared Tenant's remote at the sidecar's tailnet address, and there is no tailnet here.
     # The same certificate reaches the same Incus at the host's address, where the login enrolled the Personal
     # Tenant, so the remote is added there and recorded the way the switch records it.
-    E2E_AS="$who" client "incus remote list -f csv | grep -q '^$TENANT[ ,]' || {
+    E2E_AS="$who" client "incus remote list -f csv | grep -c '^$TENANT[ ,]' >/dev/null || {
       url=\$(incus remote list -f csv | sed -n 's/^$who[^,]*,\\([^,]*\\),.*/\\1/p')
       incus remote add $TENANT \"\$url\" --auth-type=tls --accept-certificate --project $KT_INFRA-default
       sed -i 's/^remote_tenants:\$/remote_tenants:\\n  $TENANT: $TENANT/' ~/.config/sandcastle/config.yml

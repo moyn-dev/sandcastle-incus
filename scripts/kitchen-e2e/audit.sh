@@ -70,7 +70,7 @@ while IFS=, read -r name status created; do
     check=no-archive
     file=$(jq -r ".[0].file // empty" <<<"$archive")
     if [ -n "$file" ]; then
-      path=$(incus exec --project '"$KT_SERVICES"' kitchen -- find /var/lib/kitchen -name "$file" -not -path "*/partial/*" 2>/dev/null | head -1)
+      path=$(incus exec --project '"$KT_SERVICES"' kitchen -- find /var/lib/kitchen -name "$file" -not -path "*/partial/*" 2>/dev/null | sed -n 1p)
       check=file-missing
       if [ -n "$path" ] && incus file pull -q --project '"$KT_SERVICES"' "kitchen$path" $db/a.tar.zst 2>/dev/null; then
         got="$(zstd -dc $db/a.tar.zst 2>/dev/null | sha256sum | cut -d" " -f1) $(zstd -dc $db/a.tar.zst 2>/dev/null | wc -c)"
@@ -130,7 +130,7 @@ judge() {
        elif ($unarchived | length) + ($lost | length) > 0 then "RULE BROKEN"
        elif ($blind | length) > 0 then "NOT JUDGED IN FULL: the rules hold for the \(($gone | length) - ($blind | length)) disappearances that could be attributed"
        else "RULES HOLD" end)
-  ' "$file" | tee /dev/stderr | grep -q '^RULES HOLD$'
+  ' "$file" | tee /dev/stderr | grep -c '^RULES HOLD$' >/dev/null
 }
 
 case "${1:-}" in
