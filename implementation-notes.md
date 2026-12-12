@@ -10742,3 +10742,16 @@ Each fix has a test that failed before it.
 **Setting needs a running Machine; reading does not.** As with every `sc port` verb, the open list lives on the Machine. Setting only the key on a stopped Machine would route to a port nobody opened. The read asks Incus (`incus config get`), not the host cache, so it shows a value set a moment ago.
 
 **Idempotent.** A second run with the same port runs the Machine script, which changes nothing, and does not write the key again.
+
+## 2026-12-12: `sc port default` writes the default-port file last
+
+Review of `sc port default` found that the first version wrote
+`/etc/sandcastle/default-port` before opening the port and setting the key.
+`box.sh` trusts that file when the key is missing, so a failed open or key
+write could leave the file at 3773 with no key, and a re-Launch would remove
+the router while the sidecar still routed to 3000. The command now opens the
+port, sets the key, and only then writes the file; a reset removes the file
+first. Alternatives considered: rolling the file back on failure (a second
+failure path to get right), or making `box.sh` ignore the file (it is the
+fallback when the guest API does not answer). The rule "the file never names
+a port the key does not" keeps every partial run safe.

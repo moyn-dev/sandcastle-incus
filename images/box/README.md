@@ -235,7 +235,9 @@ Run these two steps, in this order:
 sc port default <launch project>:<box> 3773
 ```
 
-This opens 3773 on the Box, writes `/etc/sandcastle/default-port`, and sets the key. The Auth App's next pass
+This opens 3773 on the Box, sets the key, and then writes `/etc/sandcastle/default-port`. `box.sh` trusts that file
+when the key is missing, so it is written only after the key is stored: a failed run leaves no file that would
+remove the router. The Auth App's next pass
 sends `<box>.<domain>` straight to T3. `sc ls --json` reports `defaultPort` 3773, so the Kitchen links
 `https://<box>.<domain>`. A claimed `*.<box>.<domain>` now also goes to 3773, so the old dotted links reach T3,
 not their port. Use `<port>-<box>.<domain>` instead.

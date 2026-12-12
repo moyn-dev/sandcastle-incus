@@ -22,7 +22,7 @@ carries the fat binary and gets updated, or an ordinary workload that does not.
 |-------------|----------------------------------------------|:-------------------------------------:|-------------------------|
 | `auth-app`  | **Global** Auth App appliance (per deployment) | ✅ `sandcastle-auth-app.service`      | Yes — admin plane        |
 | `broker`    | **Global** Broker appliance (per deployment)   | ✅ `sandcastle-broker.service`        | Yes — admin plane        |
-| `sidecar`   | **Per-tenant** infra (DNS + TLS leaf signer)   | ✅ `sandcastle-tls-sign.service`      | Yes — tenant plane       |
+| `sidecar`   | **Per-tenant** infra (DNS, TLS leaf signer, route proxy) | ✅ `sandcastle-tls-sign.service`, `sandcastle-route.service` | Yes — tenant plane       |
 | `machine` *(or untagged)* | **Tenant workload** container/VM (user's stuff) | ❌ no Sandcastle binary at all | **Never**        |
 | `infra`     | v2 per-tenant Incus *project* (holds CIDR/suffix) | ❌ (a project, not an instance)     | Never                    |
 | `project`   | v2 per-project Incus *project* (app machines)  | ❌                                     | Never                    |

@@ -80,11 +80,13 @@ for port in "$@"; do
 done
 ls -1 "$dir"`
 
-// portDefaultScript makes the Machine agree with a new default port. $1 is
-// the port forwarder-setup reads from tenant.DefaultPortPath when the guest
-// API does not answer, or - to remove the file; the rest is portOpenScript
-// for the default port, so the sidecar's route to it reaches an open port.
-const portDefaultScript = `file=` + tenant.DefaultPortPath + `
+// portDefaultFileScript writes $1 to tenant.DefaultPortPath, the port
+// forwarder-setup and box.sh read when the guest API does not answer, or
+// removes the file when $1 is -. box.sh trusts the file when the key is
+// missing, so sc port default writes it only after the key is stored and
+// removes it before the key goes: the file never names a port the key does
+// not.
+const portDefaultFileScript = `file=` + tenant.DefaultPortPath + `
 if [ "$1" = - ]; then
   rm -f "$file"
 else
@@ -92,9 +94,7 @@ else
   printf '%s\n' "$1" > "$file.new"
   chmod 0644 "$file.new"
   mv -f "$file.new" "$file"
-fi
-shift
-` + portOpenScript
+fi`
 
 // parsePorts validates port arguments and returns them deduplicated and
 // sorted.
@@ -269,9 +269,11 @@ func newPortDefaultCommand(config commandConfig, opts *rootOptions) *cobra.Comma
 		Short: "Show or set the port a machine's own name goes to",
 		Long: `Without a port, prints the machine's default port: where the tenant sidecar
 sends its derived name <machine>.<project domain>. With a port, stores it on
-the machine (` + meta.KeyV2DefaultPort + ` and ` + tenant.DefaultPortPath + `) and opens it.
+the machine: it opens the port, then stores ` + meta.KeyV2DefaultPort + `, then writes ` + tenant.DefaultPortPath + `.
 "default" goes back to Sandcastle's default, ` + strconv.Itoa(sidecarroute.DefaultPort) + `. The port opened
-before stays open; close it with sc port close. Setting needs a running machine.`,
+before stays open; close it with sc port close. Setting needs a running machine.
+On a Kitchen Box whose router is gone, "default" sends its name to 3000, where
+nothing listens.`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			want, reset := 0, false
@@ -309,22 +311,29 @@ before stays open; close it with sc port close. Setting needs a running machine.
 			if len(args) == 1 {
 				return writeOutput(bound.stdout, opts.output, formatPortDefaultResult(result), result)
 			}
-			fileValue := strconv.Itoa(want)
 			if reset {
-				want, fileValue = sidecarroute.DefaultPort, "-"
+				want = sidecarroute.DefaultPort
+				if _, err := runMachinePortScript(cmd.Context(), bound, target, portDefaultFileScript, []string{"-"}); err != nil {
+					return err
+				}
 			}
-			open, err := runMachinePortScript(cmd.Context(), bound, target, portDefaultScript, []string{fileValue, strconv.Itoa(want)})
+			open, err := runMachinePortScript(cmd.Context(), bound, target, portOpenScript, []string{strconv.Itoa(want)})
 			if err != nil {
 				return err
 			}
 			switch {
-			case reset && have != 0:
+			case reset && strings.TrimSpace(stored.String()) != "":
 				err = runMachineIncus(cmd.Context(), bound, target, []string{"config", "unset", machine.Name, meta.KeyV2DefaultPort}, io.Discard)
 			case !reset && have != want:
 				err = runMachineIncus(cmd.Context(), bound, target, []string{"config", "set", machine.Name, meta.KeyV2DefaultPort + "=" + strconv.Itoa(want)}, io.Discard)
 			}
 			if err != nil {
 				return fmt.Errorf("machine %s: store its default port: %w", name, err)
+			}
+			if !reset {
+				if _, err := runMachinePortScript(cmd.Context(), bound, target, portDefaultFileScript, []string{strconv.Itoa(want)}); err != nil {
+					return err
+				}
 			}
 			result = portDefaultResult{Machine: name, DefaultPort: want, Stamped: !reset, OpenPorts: open}
 			return writeOutput(bound.stdout, opts.output, formatPortDefaultResult(result), result)
