@@ -1,7 +1,6 @@
 package sidecarroute
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -24,7 +23,30 @@ const (
 	ReasonURLPortRefused  Reason = "this URL port is not routed"
 )
 
-var portNameLabel = regexp.MustCompile(`^([0-9]{1,5})-(.+)$`)
+// ParsePortName reads a port name's first label, <port>-<machine>: the port
+// is 1 to 65535 without a leading zero, and the label is at most 63
+// characters. It does not say whether the Machine exists.
+func ParsePortName(label string) (port int, machine string, ok bool) {
+	digits, machine, shaped := cutPortName(label)
+	if !shaped || len(label) > 63 || strings.HasPrefix(digits, "0") {
+		return 0, "", false
+	}
+	port, _ = strconv.Atoi(digits)
+	if port < 1 || port > 65535 {
+		return 0, "", false
+	}
+	return port, machine, true
+}
+
+// cutPortName splits a label shaped like a port name, one to five digits, a
+// hyphen and a rest, without judging the port.
+func cutPortName(label string) (digits, machine string, ok bool) {
+	digits, machine, found := strings.Cut(label, "-")
+	if !found || machine == "" || len(digits) < 1 || len(digits) > 5 || strings.Trim(digits, "0123456789") != "" {
+		return "", "", false
+	}
+	return digits, machine, true
+}
 
 // Routes is a Route Table indexed by name.
 type Routes struct {
@@ -80,10 +102,10 @@ func (rs Routes) match(name string) (route Route, portName int, reason Reason) {
 	if !ok || label == "" {
 		return Route{}, 0, ReasonUnknownName
 	}
-	if m := portNameLabel.FindStringSubmatch(label); m != nil {
-		if r, ok := rs.byName[m[2]+"."+parent]; ok && r.Derived {
-			port, _ := strconv.Atoi(m[1])
-			if port < 1 || port > 65535 || len(label) > 63 || strings.HasPrefix(m[1], "0") {
+	if _, machine, shaped := cutPortName(label); shaped {
+		if r, ok := rs.byName[machine+"."+parent]; ok && r.Derived {
+			port, _, ok := ParsePortName(label)
+			if !ok {
 				return Route{}, 0, ReasonBadPortName
 			}
 			return r, port, ""

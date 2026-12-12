@@ -10529,3 +10529,14 @@ accepts the rendered unit (systemd 262, also a test). Not verified: the unit
 running under systemd inside an Incus container. The mount namespace of
 `ProtectSystem` and `PrivateTmp` in an unprivileged container, and the `+`
 lines there, need the E2E.
+
+**Port 53 left the redirect's exception list, and the port name has one
+parser.** `SidecarOwnPorts` listed 53, which lies below the URL port range
+1024 to 32767, so the nft rule and `urlPortRouted` never reached it. The
+list now holds 9443 only, and a test keeps every entry inside the range.
+`Table.Seal` and `Parse` share `validateRoutes`. `sidecarroute.ParsePortName`
+is exported with the rule `Decide` already applied to a first label: one to
+five digits, a hyphen and a Machine name, a port from 1 to 65535 without a
+leading zero, and at most 63 characters. `Decide` uses it. `internal/cli`
+still has its own pattern in `host.go`, which accepts any number of digits
+and a leading zero; switching it is left to the owner of that file.

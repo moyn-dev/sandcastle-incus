@@ -52,9 +52,9 @@ const (
 	PortsDir = "/etc/sandcastle/ports.d"
 )
 
-// SidecarOwnPorts are ports on the sidecar's bridge address that the URL
-// port redirect must never capture.
-var SidecarOwnPorts = []int{53, 9443}
+// SidecarOwnPorts are ports on the sidecar's bridge address, inside the URL
+// port range, that the URL port redirect must never capture.
+var SidecarOwnPorts = []int{9443}
 
 // Table is the Route Table for one tenant.
 type Table struct {
@@ -83,15 +83,8 @@ type Route struct {
 // tables always serialize to equal bytes.
 func (t *Table) Seal() error {
 	sort.Slice(t.Routes, func(i, j int) bool { return t.Routes[i].Name < t.Routes[j].Name })
-	seen := make(map[string]bool, len(t.Routes))
-	for _, r := range t.Routes {
-		if err := r.validate(); err != nil {
-			return err
-		}
-		if seen[r.Name] {
-			return fmt.Errorf("route table: duplicate name %q", r.Name)
-		}
-		seen[r.Name] = true
+	if err := validateRoutes(t.Routes); err != nil {
+		return err
 	}
 	t.Version = ""
 	body, err := json.Marshal(t.Routes)
@@ -121,17 +114,25 @@ func Parse(data []byte) (Table, error) {
 	if err := json.Unmarshal(data, &t); err != nil {
 		return Table{}, fmt.Errorf("route table: %w", err)
 	}
-	seen := make(map[string]bool, len(t.Routes))
-	for _, r := range t.Routes {
+	if err := validateRoutes(t.Routes); err != nil {
+		return Table{}, err
+	}
+	return t, nil
+}
+
+// validateRoutes accepts routes that are each valid and name no name twice.
+func validateRoutes(routes []Route) error {
+	seen := make(map[string]bool, len(routes))
+	for _, r := range routes {
 		if err := r.validate(); err != nil {
-			return Table{}, err
+			return err
 		}
 		if seen[r.Name] {
-			return Table{}, fmt.Errorf("route table: duplicate name %q", r.Name)
+			return fmt.Errorf("route table: duplicate name %q", r.Name)
 		}
 		seen[r.Name] = true
 	}
-	return t, nil
+	return nil
 }
 
 func (r Route) validate() error {

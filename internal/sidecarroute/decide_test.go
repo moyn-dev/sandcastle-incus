@@ -96,3 +96,44 @@ func TestDecideRefusesAPortNameLongerThanALabel(t *testing.T) {
 		t.Fatalf("64-character port name: reason %q, want %q", reason, ReasonBadPortName)
 	}
 }
+
+func TestParsePortName(t *testing.T) {
+	long := strings.Repeat("a", 57)
+	cases := []struct {
+		label   string
+		port    int
+		machine string
+		ok      bool
+	}{
+		{label: "8123-web", port: 8123, machine: "web", ok: true},
+		{label: "80-web", port: 80, machine: "web", ok: true},
+		{label: "65535-web", port: 65535, machine: "web", ok: true},
+		{label: "8123-my-box", port: 8123, machine: "my-box", ok: true},
+		{label: "12345-" + long, port: 12345, machine: long, ok: true},
+		{label: "12345-" + long + "a"},
+		{label: "65536-web"},
+		{label: "0-web"},
+		{label: "08123-web"},
+		{label: "123456-web"},
+		{label: "8123-"},
+		{label: "-web"},
+		{label: "web"},
+		{label: "web-8123"},
+		{label: ""},
+	}
+	for _, tc := range cases {
+		port, machine, ok := ParsePortName(tc.label)
+		if port != tc.port || machine != tc.machine || ok != tc.ok {
+			t.Errorf("ParsePortName(%q) = %d, %q, %v; want %d, %q, %v", tc.label, port, machine, ok, tc.port, tc.machine, tc.ok)
+		}
+	}
+}
+
+// Every port the redirect leaves alone lies inside the range it captures.
+func TestSidecarOwnPortsAreURLPorts(t *testing.T) {
+	for _, port := range SidecarOwnPorts {
+		if port < URLPortMin || port > URLPortMax {
+			t.Errorf("own port %d is outside the URL port range %d-%d", port, URLPortMin, URLPortMax)
+		}
+	}
+}

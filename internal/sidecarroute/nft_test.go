@@ -14,7 +14,7 @@ delete table ip sandcastle-route
 table ip sandcastle-route {
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
-		ip daddr 10.124.0.3 tcp dport 1024-32767 tcp dport != { 53, 9443 } dnat to 10.124.0.3:443
+		ip daddr 10.124.0.3 tcp dport 1024-32767 tcp dport != { 9443 } dnat to 10.124.0.3:443
 	}
 }
 `
