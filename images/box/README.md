@@ -146,7 +146,9 @@ later Launch opens only T3's port, if it is closed. A port the user closed with 
 Box whose platform has no `sc-port` writes the files itself when it may; else the step fails with a warning, the
 Launch goes on, T3 is then reached only at its private address, and the next Launch tries the range again. No
 port to open makes the step `already`. A Box set up before this step had a router, the user unit
-`kitchen-router.service` on port 3000; the step stops and removes it.
+`kitchen-router.service` on port 3000, its default port then. The step stops and removes it when the Box's default
+port, read from the guest API (`user.sandcastle.v2.default-port`), is T3's. While the default port is another, or
+cannot be read, the router stays, because the Box's names still go to it.
 
 This needs the Launch Project to route through the sidecar: `sc-adm kitchen deploy --launch-domain <domain>`
 claims the Project Domain and sets `sc project routing <launch project> sidecar`. The Launch Project is meant to
