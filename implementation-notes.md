@@ -10392,3 +10392,19 @@ Machine. A failed open on a running Machine also keeps the claim but exits
 non-zero, so a script notices the name does not answer yet. The JSON output
 embeds the Auth App's result and adds a `portOpen` object, which keeps every
 existing field.
+
+## 2026-12-12: the sc-port link on every path (E2E B1)
+
+E2E B1: `sc connect fw1 -- 'sc-port open 8124'` found no `sc-port` on build
+`005626c9`, because a non-interactive zsh does not read the payload's shell
+rc. Commit `4eec48cc` makes forwarder-setup link `/usr/local/bin/sc-port`.
+First boot runs forwarder-setup from its own runcmd entry and
+`caddy-setup --refresh` runs it on every exit, so both are covered. Two paths
+were not: forwarder-setup exited before the link when the caddy user is
+missing, and `sc port open` runs forwarder-setup only when `ports.d` is
+missing, so a Machine whose `ports.d` predates `4eec48cc` kept no link until
+the next refresh. forwarder-setup now links first, since sc-port needs no
+Caddy, and `portOpenScript` makes the link when it is not there. Considered:
+running forwarder-setup from every `sc port open`. Rejected because it may
+restart the forwarder and needs the caddy user; the link alone is one
+idempotent `ln`.

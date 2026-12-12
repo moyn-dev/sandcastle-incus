@@ -161,7 +161,7 @@ const LoginOwnerShellFunc = `login_owner() {
 // ports.d belongs to the login user (the owner of HOME in machine.env, else
 // the UID-2000 user) so sc-port needs no sudo, and is 0755 so the forwarder
 // can read it. sc-port is linked into /usr/local/bin, so a non-login shell
-// finds it.
+// finds it; the link is made also without the caddy user.
 //
 // It runs at first boot through the ForwarderSetupCommand shim and from
 // caddy-setup --refresh, which is how a Machine created before the forwarder
@@ -191,11 +191,16 @@ default_port() {
   printf '%s\n' ` + strconv.Itoa(sidecarroute.DefaultPort) + `
 }
 
+# sc-port on the PATH of non-login shells too: ssh <machine> sc-port ... does
+# not read the payload's shell rc. It needs no Caddy, so it comes first.
+mkdir -p /usr/local/bin
+ln -sfn "$PLATFORM/` + SCPayloadSCPortPath + `" /usr/local/bin/sc-port
+
 # The unit runs as the caddy user, which the Caddy package creates. Without it
 # the forwarder cannot start: install nothing, so the next caddy-setup
 # --refresh, after Caddy is installed, finishes the job.
 if ! getent passwd caddy >/dev/null 2>&1; then
-  echo "forwarder-setup: no caddy user, so the forwarder cannot run; install Caddy (sandcastle-caddy-setup) and run forwarder-setup again. Nothing installed." >&2
+  echo "forwarder-setup: no caddy user, so the forwarder cannot run; install Caddy (sandcastle-caddy-setup) and run forwarder-setup again. The forwarder is not installed." >&2
   exit 0
 fi
 
@@ -225,11 +230,6 @@ if [ ! -d "$PORTS" ]; then
 fi
 chmod 0755 "$PORTS"
 if [ -n "$OWNER" ]; then chown "$OWNER" "$PORTS"; fi
-
-# sc-port on the PATH of non-login shells too: ssh <machine> sc-port ... does
-# not read the payload's shell rc.
-mkdir -p /usr/local/bin
-ln -sfn "$PLATFORM/` + SCPayloadSCPortPath + `" /usr/local/bin/sc-port
 
 mkdir -p "$CONF"
 put "$PLATFORM/` + SCPayloadForwarderCaddyfilePath + `" "$CONF/Caddyfile"
