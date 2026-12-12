@@ -35,23 +35,24 @@ func sshConfigOn() bool {
 }
 
 // storeConnectedSSHConfigEntry is `sc connect`'s half of the SSH Config File:
-// unless ssh-config is off, the Machine just dialed gets its entry and the user one
-// stderr line naming the alias. A failure here never blocks the session.
-func storeConnectedSSHConfigEntry(config commandConfig, dialed dialedV2Machine) {
+// unless ssh-config is off, the Machine just dialed gets its entry. It returns
+// the stored alias, or "" when no entry was stored, so the caller's one
+// Connecting line can name `ssh <alias>`. A failure here never blocks the session.
+func storeConnectedSSHConfigEntry(config commandConfig, dialed dialedV2Machine) string {
 	if dialed.bare || !sshConfigOn() {
-		return
+		return ""
 	}
 	if dialed.hostKeyAlias == "" {
 		verboseCLI(config, "ssh-config: %s has no pinned host key; no entry written", dialed.machine)
-		return
+		return ""
 	}
 	entry := newSSHConfigEntry(config.adminConfig.Remote, config.adminConfig.Tenant, dialed.project, dialed.machine, dialed.privateIP, dialed.loginUser, dialed.identityFile, dialed.hostKeyAlias)
 	stored, err := defaultSSHConfigStore().Store(entry)
 	if err != nil {
 		fmt.Fprintf(config.stderr, "warning: ssh-config: %v\n", err)
-		return
+		return ""
 	}
-	fmt.Fprintf(config.stderr, "ssh: ssh %s\n", stored.Alias)
+	return stored.Alias
 }
 
 // dropDeletedSSHConfigEntries removes the entries of Machines `sc delete`

@@ -576,8 +576,11 @@ func runSSHSession(ctx context.Context, config commandConfig, dialed dialedV2Mac
 	if line := remoteCommandLine(command); line != "" {
 		sshArgs = append(sshArgs, line)
 	}
-	storeConnectedSSHConfigEntry(config, dialed)
-	fmt.Fprintf(config.stderr, "Connecting to %s: ssh %s@%s\n", currentMachinePath(config, dialed.project, dialed.machine), dialed.loginUser, dialed.privateIP)
+	target := dialed.loginUser + "@" + dialed.privateIP
+	if alias := storeConnectedSSHConfigEntry(config, dialed); alias != "" {
+		target = alias
+	}
+	fmt.Fprintf(config.stderr, "Connecting to %s: ssh %s\n", currentMachinePath(config, dialed.project, dialed.machine), target)
 	logSSHCommand(config, sshArgs)
 	sshCmd := exec.CommandContext(ctx, "ssh", sshArgs...)
 	sshCmd.Stdin = osStdinFor(config)
