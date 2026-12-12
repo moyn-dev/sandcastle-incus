@@ -149,6 +149,19 @@ sc-adm update --all-tenants      # ALSO force-roll every sidecar
 The install to act on is resolved as described in §6 (`--prefix` → env →
 auto-detect). A remote hosting several installs requires `--prefix`.
 
+**Machine profiles are not a component, and only `--all` re-renders them.**
+Each app project's `default` profile holds the Machine NIC and the cloud-init
+document, rendered by the release that last wrote it. `sc-adm update --all`
+re-renders them for every tenant after the binaries;
+`sc-adm tenant rerender <tenant> [project]` does it for one tenant or project.
+A plain `sc-adm update`, `sc update` and `payload-sync` do not. After a
+release that changes the profile, a tenant that was not re-rendered creates
+Machines from the old document. PR #364 is such a release: the NIC filters and
+the forwarder's cloud-init step are in the profile. The Auth App re-renders
+one project's profiles on its own in a single case, when the project moves
+from `machine` to `sidecar` routing, because the filters are a precondition
+of that move (ADR-0037 decision 7).
+
 Sidecars are **tenant-managed**: a plain `sc-adm update` does *not* touch them
 (they update via `sc update`). `--tenants`/`--all-tenants` is the admin
 override for a fleet-wide roll.

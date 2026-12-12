@@ -268,11 +268,15 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 	writeJSON(w, http.StatusOK, result)
 }
 
-// checkProjectRouting runs the deployment's pre-check when a Project leaves
-// machine routing. A Project already routed through the sidecar has passed
-// it, so moving between sidecar and sidecar-only asks nothing.
+// checkProjectRouting prepares a Project that leaves machine routing: it
+// runs the deployment's pre-check and then brings the Project's profiles to
+// this release. A Project made by an older release has Machine NICs without
+// the filters, and those are the precondition of the plain-HTTP leg from the
+// sidecar to the Machine (ADR-0037 decision 7). A Project already routed
+// through the sidecar has passed both, so moving between sidecar and
+// sidecar-only asks nothing.
 func (h handler) checkProjectRouting(ctx context.Context, tenantName, project string, routing ProjectRouting) error {
-	if h.routingCheck == nil || !routing.viaSidecar() {
+	if (h.routingCheck == nil && h.tenantMembers == nil) || !routing.viaSidecar() {
 		return nil
 	}
 	claim, found, err := GetProjectDomainClaim(ctx, h.db, tenantName, project)
@@ -288,5 +292,15 @@ func (h handler) checkProjectRouting(ctx context.Context, tenantName, project st
 	if err := checkProjectRoutingStep(project, claim.Routing, routing); err != nil {
 		return err
 	}
-	return h.routingCheck(ctx, tenantName, project, routing)
+	if h.routingCheck != nil {
+		if err := h.routingCheck(ctx, tenantName, project, routing); err != nil {
+			return err
+		}
+	}
+	if h.tenantMembers != nil {
+		if err := h.tenantMembers.RenderProjectProfilesV2(ctx, h.admin.IncusProjectPrefix, tenantName, project); err != nil {
+			return fmt.Errorf("render the profiles of project %q before it moves to the sidecar: %w", project, err)
+		}
+	}
+	return nil
 }

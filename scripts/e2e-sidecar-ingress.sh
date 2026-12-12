@@ -147,6 +147,10 @@ sync_appliances() {
   if srv "incus project show $INFRA >/dev/null 2>&1" >/dev/null; then
     run srv "sc-adm tenant payload-sync $E2E_USER </dev/null"
     want 1b2 "sc-adm tenant payload-sync writes this binary's /.sc platform payload" "$out" eq "$rc" 0
+    # What sc-adm update --all does after the binaries: without it a tenant made by an older release keeps
+    # that release's Machine profile, with no NIC filters and no forwarder in cloud-init.
+    run srv "sc-adm tenant rerender $E2E_USER </dev/null"
+    want 1b3 "sc-adm tenant rerender brings the tenant's Machine profiles to this binary" "$(tail -n 1 <<<"$out")" eq "$rc" 0
   fi
 }
 
@@ -450,7 +454,8 @@ phase9() {
   want 9b "sc project routing $PROJECT sidecar flips the Project" "$out (rc $rc)" eq "$rc" 0
   run cli "sc project routing $PROJECT"
   want 9c "sc project routing reads sidecar with the domain" "$out" has "$out" "routing: sidecar (project domain $D)"
-  run side "n=0; until systemctl is-active -q sandcastle-route.service && [ -s /etc/sandcastle/route/served-version ]; do n=\$((n+1)); [ \$n -lt 90 ] || { systemctl status sandcastle-route.service --no-pager | tail -n 5; exit 1; }; sleep 2; done
+  # Another Project of the tenant may be on the sidecar already, so a table is not enough: wait for this one's.
+  run side "n=0; until systemctl is-active -q sandcastle-route.service && grep -qs '\"$MACHINE.$D\"' /etc/sandcastle/route/table.json && grep -qs \"\\\"\$(cat /etc/sandcastle/route/served-version)\\\"\" /etc/sandcastle/route/table.json; do n=\$((n+1)); [ \$n -lt 90 ] || { systemctl status sandcastle-route.service --no-pager | tail -n 5; exit 1; }; sleep 2; done
     echo unit=\$(systemctl is-active sandcastle-route.service) served=\$(cat /etc/sandcastle/route/served-version) table=\$(grep -o '\"version\": *\"[^\"]*\"' /etc/sandcastle/route/table.json)"
   want 9d "the Auth App installed sandcastle-route.service on the sidecar and it serves the pushed table" "$out" grep -qE 'unit=active served=([0-9a-f]+) table="version": *"\1"' <<<"$out"
   run side "cat /etc/sandcastle/route/table.json"

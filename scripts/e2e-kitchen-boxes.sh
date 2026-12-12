@@ -398,6 +398,13 @@ phase4() {
   want 4b "every appliance runs this checkout's binary" "$out" eq "$rc" 0
   run srv "sc-adm tenant payload-sync $TENANT </dev/null"
   want 4c "sc-adm tenant payload-sync $TENANT" "$(tail -n 2 <<<"$out")" eq "$rc" 0
+  # sc-adm update --all re-renders every tenant's profiles after the binaries; this is that step.
+  run srv "sc-adm tenant rerender $TENANT </dev/null"
+  want 4c2 "sc-adm tenant rerender $TENANT" "$(tail -n 1 <<<"$out")" eq "$rc" 0
+  run srv "for p in $BOXES_P $SERVICES_P $DEFAULT_P; do incus profile show default --project \$p | grep -c 'security\.[a-z0-9_]*_filtering: \"true\"'; done | tr '\n' ' '"
+  want 4c3 "the Machine profile of every Project filters the NIC" "$out" eq "$out" "2 2 2 "
+  run srv "incus query '/1.0/instances/$OLD1?project=$BOXES_P' | jq -r '.expanded_devices.eth0 | .[\"security.ipv4_filtering\"] + \" \" + .[\"security.mac_filtering\"]'"
+  want 4c4 "$OLD1, running since before the upgrade, has the NIC filters" "$out" eq "$out" "true true"
   run cli "sc project routing boxes"
   want 4d "the Launch Project is still on machine routing" "$out" has "$out" "routing: machine (project domain $DOMAIN)"
   local box ip title

@@ -4206,7 +4206,7 @@ Sandcastle remote into `~/.config/incus` with the Sandcastle keypair as
 
 ---
 
-## Phase 35 — Sidecar ingress: public names through the tenant sidecar (ADR-0036, ADR-0037, ADR-0038) ⚠️ 35a to 35p run 2026-12-12 on `8525660a` with Let's Encrypt staging, `moyn-dev.net` and the tailnet: 3 FAIL (35n-2, 35n-5, 35n-6), 35e, 35g and 35n-4 in part, 35o n/a; the credential-free script: 76 PASS, 0 FAIL 2026-12-12 (see [Run record and script](#run-record-and-script))
+## Phase 35 — Sidecar ingress: public names through the tenant sidecar (ADR-0036, ADR-0037, ADR-0038) ⚠️ 35a to 35p run 2026-12-12 on `8525660a` with Let's Encrypt staging, `moyn-dev.net` and the tailnet: 3 FAIL (35n-2, 35n-5, 35n-6), 35e, 35g and 35n-4 in part, 35o n/a; the credential-free script: 81 PASS, 0 FAIL 2026-12-12 on an install upgraded from `origin/main` (see [Run record and script](#run-record-and-script))
 
 The tenant sidecar ends TLS for a Project's public names and routes each
 request by name and port to a Machine's forwarder, which passes it to an open
@@ -4267,7 +4267,18 @@ Caddy keeps serving the Tenant-CA leaf under every routing (Phase 8b and 8c).
 
 ### Run record and script
 
-**Result.** ✅ 76 PASS, 0 FAIL on 2026-12-12 on `big:sc-e2e-srv` + `big:sc-e2e-cli` (Incus 7.7), on the
+**Result on an upgraded install.** ✅ 81 PASS, 0 FAIL, run `20261212-160402`, on the install that Phase 36 had
+just made from `origin/main` `2ee1e932` and moved to this branch. The run before it, `20261212-153633` on the same
+kind of install, failed 7 checks: the new Machine had no forwarder and no `ports.d` (`3a` to `3c`), its NIC was
+not filtered (`5a`, `5b`, `5e`), and `9e` read a Route Table from before the flip. The tenant still had `main`'s
+Machine profile, because the upgrade ran `payload-sync` and no profile re-render. The script now runs
+`sc-adm tenant rerender <tenant>` after `payload-sync` on an install it keeps (`1b3`), which is what
+`sc-adm update --all` does after the binaries, and `9d` waits for the test Machine's name in the table. The Auth
+App also re-renders a project's profile before it stores a move from `machine` to `sidecar`: on the earlier
+install, moving the Launch Project to `machine` and back to `sidecar` put the filters on its profile and on three
+running Boxes, which kept their addresses; on one of them a spoofed address got no answer.
+
+**Earlier result.** ✅ 76 PASS, 0 FAIL on 2026-12-12 on `big:sc-e2e-srv` + `big:sc-e2e-cli` (Incus 7.7), on the
 branch head that includes the forwarder's sidecar-only source check (`4b2`) and `sc-adm tenant payload-sync`
 (`1b2`). An earlier run on build `005626c9` had 73 PASS, 1 FAIL: `sc-port` was not on PATH in a
 non-interactive shell (script check `3g`), fixed since. A fresh install (`E2E_FRESH=1`) and a re-run on it both converge.
@@ -5499,7 +5510,7 @@ and `tests/renewal_log_siblings.rs` (renewals, a sibling GitHub fails on),
 
 ---
 
-## Phase 36 — Kitchen Boxes across the PR #364 upgrade ✅ run 2026-12-12 on `b7e7ed7e` against `origin/main` `2ee1e932`: 74 PASS, 0 FAIL (an earlier run on `85e4ee03` failed `7e-2`, fixed by `b7e7ed7e`)
+## Phase 36 — Kitchen Boxes across the PR #364 upgrade ✅ run 2026-12-12 against `origin/main` `2ee1e932`: 77 PASS, 0 FAIL with the profile re-render in the upgrade; 74 PASS, 0 FAIL on `b7e7ed7e` before it (an earlier run on `85e4ee03` failed `7e-2`, fixed by `b7e7ed7e`)
 
 The question: does the path production takes work on real Boxes? Boxes launched by the Kitchen of `main` must
 survive the upgrade of the install and of the Kitchen, as `CHANGES.md` ("Kitchen Boxes", "Boxes created before
@@ -5519,13 +5530,18 @@ installs `origin/main`; a run that stopped after phase 4 starts again at phase 1
 | 36-1 | `main` installed from nothing, both VMs on the `main` binary, logins, the seeded zone row | `1a` to `1e` |
 | 36-2 | `kitchen-mock`, `sc-adm kitchen deploy --launch-domain` of `main`, the Kitchen's GitHub App, the Box image of `main` | `2a` to `2e` |
 | 36-3 | two old Boxes launched by `main` (issue 1, pull request 2) | the Launch ends done; no `default-port` key; the router on `127.0.0.1:3000` and T3 on 3773; T3 on `http://<ip>:3773`; the router sends `<box>.<domain>` to T3 and `8123.<box>.<domain>` to 8123. Recorded: the links of `main`'s Kitchen |
-| 36-4 | state (a): binaries swapped into every appliance, `payload-sync` | the Launch Project still on `machine`; T3 and the router unchanged; `sc ls --json <project>` reports `defaultPort` 3000 |
+| 36-4 | state (a): binaries swapped into every appliance, `payload-sync`, `sc-adm tenant rerender` | the `default` profile of all three projects has both NIC filters (`4c3`); an old Box that kept running has them on its NIC (`4c4`); the Launch Project still on `machine`; T3 and the router unchanged; `sc ls --json <project>` reports `defaultPort` 3000 |
 | 36-5 | state (b): `kitchen deploy` of this branch | the deploy says it routes through the sidecar; the project is on `sidecar`; the forwarder runs with 3000 open; `<box>.<domain>` reaches T3; `8123.<box>.<domain>` fails at the sidecar; `8123-<box>.<domain>` is 404 `port-closed`; the Kitchen links `http://<ip>:3773` |
 | 36-6 | state (c): pull request 2 launched again, no key | the step `ports` says the router stays; the router runs; `<box>.<domain>`, `8123-<box>` and `3773-<box>` answer; the Kitchen links the private address |
 | 36-7 | issue 1 updated: `sc port default`, then a Launch | key and file say 3773; the router is gone; T3 at `<box>.<domain>` (`7e-2` right after the Launch: the key change starts a pass, so the route has moved by then; `7e-2b` appears only when it has not, and is a FAIL to report); `8123-<box>` and `<box>:8123` reach a test server; 9123 is closed; `defaultPort` 3773 in both `sc ls` forms; the Kitchen links `https://<box>.<domain>` |
 | 36-8 | a new Box (the repository target) launched by this branch | the key 3773 at creation and the checks of 36-7 |
 
 ### Run record
+
+Run `20261212-154904`, 15:49 UTC, from a fresh `main` install: **77 PASS, 0 FAIL**. Phase 4 now re-renders the
+tenant's profiles (`4c2` to `4c4`), the step that `sc-adm update --all` runs after the binaries. Without it the
+tenant kept `main`'s Machine profile, and Phase 35 run on this install failed 7 checks (see its run record). The
+old Boxes kept running through the re-render and every later check passed as before.
 
 Run `20261212-152128`, 15:21 UTC, build `b7e7ed7e`, from a fresh `main` install: **74 PASS, 0 FAIL**. `7e-2` passed right
 after the Launch (`200 <title>T3 Code (Beta)</title>`), with no `7e-2b` line: the default-port change started a pass.

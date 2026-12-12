@@ -231,7 +231,10 @@ a tenant with legacy sidecar tailnet publications cannot leave `machine`.
   and the login shell is bash (the Dev Image keeps its own zsh setup). A
   project keeps the profile it was created with until it is re-rendered:
   `sc project rerender <name>` (or `sc-adm tenant rerender <tenant>`) applies
-  the current document to NEW machines; existing machines never change.
+  the current cloud-init to NEW machines. A change of the profile's devices
+  (the NIC filters of sidecar routing) reaches running machines at once.
+  After a release the operator re-renders every tenant with
+  `sc-adm update --all`; a move to `sidecar` routing re-renders that project.
 - **Login user `dev`**: new tenants log in as the tenant name;
   `--unix-user` overrides. Existing tenants keep their stored user.
 - **`sc update` twice after a CLI upgrade**: no longer needed; one run

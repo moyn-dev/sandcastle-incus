@@ -116,6 +116,11 @@ set in the tenant's Machine profile. A Machine cannot take the sidecar's
 address or another Machine's, so it cannot read the plain-HTTP leg. The
 sidecar's NIC is not filtered, because it routes the tailnet.
 
+A tenant made before this PR gets the filters when its profiles are
+re-rendered: by `sc-adm update --all`, by `sc-adm tenant rerender <tenant>`,
+or for one project when it moves to `sidecar` routing. Incus applies them to
+running Machines without a restart.
+
 ### Auth App
 
 - **Web users sign in once after the upgrade.** Session cookies are renamed
@@ -192,9 +197,18 @@ Deleting the Box and launching a new one gives the same result.
 
 ## Upgrading an install
 
-1. Update the operator binary and run `sc-adm update`. That updates the Auth
-   App, the broker and every tenant sidecar, including the new
-   `sandcastle-route.service`.
+1. Update the operator binary and run `sc-adm update --all`. That updates the
+   Auth App, the broker and every tenant sidecar, including the new
+   `sandcastle-route.service`, and then re-renders the Machine profiles of
+   every tenant. A plain `sc-adm update` leaves the sidecars and the profiles
+   alone. To do those two parts by hand, run `sc-adm update --all-tenants`
+   and then `sc-adm tenant rerender <tenant>` for each tenant.
+
+   The re-render is what gives a tenant made before this PR the new Machine
+   profile. Running Machines get the NIC filters at once and keep their
+   addresses. Machines created from then on install the forwarder at create.
+   Without it a new Machine in an old tenant has no forwarder and no
+   `ports.d` until someone runs `sc port open` or moves its project.
 2. Push the new platform payload to each tenant with
    `sc-adm tenant payload-sync <tenant>`, or let users run `sc update`.
    Existing Machines get the forwarder, `sc-port` and the publish-port skill
@@ -202,6 +216,9 @@ Deleting the Box and launching a new one gives the same result.
    moves to sidecar routing or someone runs `sc port open`.
 3. Tell web users they will be signed out once.
 4. Move projects one at a time with `sc project routing <project> sidecar`.
+   The move re-renders that project's Machine profile first, so a project
+   that step 1 missed still gets the NIC filters before its plain-HTTP leg
+   exists. If the re-render fails, the move is refused with `502`.
    Check `sc project routing <project>` until no names are held, then test the
    project's URLs. Move back with `sc project routing <project> machine`.
 5. Only after a project has worked under `sidecar` for a while, move it to
@@ -212,7 +229,12 @@ Deleting the Box and launching a new one gives the same result.
 - `sc tailscale up` and `sc tailscale status` target the Incus project name
   instead of the sidecar instance. This is older than this PR; see
   [issue #370](https://github.com/moyn-dev/sandcastle-incus/issues/370).
-- Network filtering on Machines that were already running at upgrade time is
-  checked only by unit tests. New and restarted Machines were checked live.
+- Nothing re-renders a tenant's profiles on its own after a plain
+  `sc-adm update`. A project that never moves to `sidecar` keeps unfiltered
+  NICs until the operator runs the re-render of upgrade step 1.
+- Network filtering on Machines that were already running at upgrade time was
+  checked live on three Boxes: the filters appear on the NIC and the address
+  stays. On one of them a spoofed address got no answer. It was not checked
+  on VMs.
 - The round trip through `sidecar-only` back to `machine` is checked by unit
   tests and one credentialed E2E run, not under load.
