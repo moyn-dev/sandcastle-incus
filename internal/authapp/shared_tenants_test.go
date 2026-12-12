@@ -22,6 +22,9 @@ import (
 type fakeTenantMembershipManager struct {
 	added, removed []string
 	rendered       []string
+	// renderedProjects is each single-project render, as tenant/project.
+	renderedProjects []string
+	renderProjectErr error
 	// sharedTenants is what a suspend or resume of any user reports.
 	sharedTenants []string
 	suspendErr    error
@@ -64,6 +67,14 @@ func (m *fakeTenantMembershipManager) RemoveTenantMemberV2(_ context.Context, _ 
 
 func (m *fakeTenantMembershipManager) RenderTenantProfilesV2(_ context.Context, _ string, tenantName string) error {
 	m.rendered = append(m.rendered, tenantName)
+	return nil
+}
+
+func (m *fakeTenantMembershipManager) RenderProjectProfilesV2(_ context.Context, _ string, tenantName string, project string) error {
+	if m.renderProjectErr != nil {
+		return m.renderProjectErr
+	}
+	m.renderedProjects = append(m.renderedProjects, tenantName+"/"+project)
 	return nil
 }
 

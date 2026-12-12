@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -139,5 +140,65 @@ func TestProjectRoutingAPI(t *testing.T) {
 	}
 	if c, _, _ := GetProjectDomainClaim(ctx, db, "acme", "zp"); c.Routing != RoutingSidecar {
 		t.Fatalf("acme's routing changed to %q", c.Routing)
+	}
+}
+
+// A Project whose profiles were rendered by an older release has Machine
+// NICs without the filters and a cloud-init without the forwarder. Moving it
+// to the sidecar must bring its profiles to this release first (ADR-0037
+// decision 7 is a precondition of the plain-HTTP leg).
+func TestMovingAProjectToTheSidecarRendersItsProfilesFirst(t *testing.T) {
+	ctx := context.Background()
+	db := newClaimsTestDB(t)
+	if err := UpsertUser(ctx, db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	acme, err := CreateCLIToken(ctx, db, "acme", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	addZone(t, db, "hase.de")
+	members := &fakeTenantMembershipManager{}
+	h := NewHandler(db, HandlerOptions{
+		AuthHostname:   "login.sc.hase.de",
+		Projects:       &fakeProjectCreator{},
+		ProjectDomains: &fakeProjectDomains{},
+		TenantMembers:  members,
+	})
+	if code, _ := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/domain", `{"domain":"baum.hase.de"}`); code != http.StatusOK {
+		t.Fatalf("set-domain: %d", code)
+	}
+	routing := func() ProjectRouting {
+		t.Helper()
+		claim, _, err := GetProjectDomainClaim(ctx, db, "acme", "zp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return claim.Routing
+	}
+
+	members.renderProjectErr = errors.New("incus is away")
+	if code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusBadGateway {
+		t.Fatalf("flip with a failing render: %d %v, want 502", code, out)
+	}
+	if got := routing(); got != RoutingMachine {
+		t.Fatalf("routing after a failed render = %q, want machine", got)
+	}
+
+	members.renderProjectErr = nil
+	if code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"sidecar"}`); code != http.StatusOK {
+		t.Fatalf("flip: %d %v", code, out)
+	}
+	if got := strings.Join(members.renderedProjects, ","); got != "acme/zp" {
+		t.Fatalf("renders after the flip = %q, want acme/zp", got)
+	}
+
+	for _, next := range []string{"sidecar-only", "sidecar", "machine"} {
+		if code, out := zoneRequest(t, h, acme, http.MethodPut, "/api/projects/zp/routing", `{"routing":"`+next+`"}`); code != http.StatusOK {
+			t.Fatalf("move to %s: %d %v", next, code, out)
+		}
+	}
+	if got := strings.Join(members.renderedProjects, ","); got != "acme/zp" {
+		t.Fatalf("renders after moves that do not leave machine routing = %q, want acme/zp", got)
 	}
 }
