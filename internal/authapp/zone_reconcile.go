@@ -193,6 +193,24 @@ type zoneReconciler struct {
 	// wrote anything.
 	zoneReads    map[string]zoneRead
 	fileCacheTTL time.Duration
+
+	// holds are the names the last pass held back from their Machines, by
+	// "<tenant>/<project>", for the routing status (RoutingHolds).
+	holdsMu sync.Mutex
+	holds   map[string][]ProjectRoutingHold
+}
+
+// RoutingHolds lists the names of a Project that the last pass kept from
+// their Machines, sorted by name. It is empty before the first pass.
+func (r *zoneReconciler) RoutingHolds(tenantName, project string) []ProjectRoutingHold {
+	if r == nil {
+		return nil
+	}
+	r.holdsMu.Lock()
+	defer r.holdsMu.Unlock()
+	holds := append([]ProjectRoutingHold(nil), r.holds[tenantName+"/"+project]...)
+	sort.Slice(holds, func(i, j int) bool { return holds[i].Name < holds[j].Name })
+	return holds
 }
 
 // zoneRead is one pass's read of a zone's records, or why it failed.
@@ -587,13 +605,21 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		}
 		return sidecars[tenantName].IPv4
 	}
+	holds := map[string][]ProjectRoutingHold{}
 	for _, mt := range fleet {
 		for i := range mt.targets {
 			t := &mt.targets[i]
 			t.sidecarIPv4 = verifiedSidecarIPv4(mt.machine.Tenant)
-			t.awaitsCertificate = r.awaitsMachineCertificate(ctx, *t, pushedTenants, now)
+			if hold := r.awaitsMachineCertificate(ctx, *t, pushedTenants, now); hold != nil {
+				t.awaitsCertificate = true
+				key := mt.machine.Tenant + "/" + mt.machine.Project
+				holds[key] = append(holds[key], *hold)
+			}
 		}
 	}
+	r.holdsMu.Lock()
+	r.holds = holds
+	r.holdsMu.Unlock()
 
 	for _, mt := range fleet {
 		for _, t := range mt.targets {
@@ -1320,10 +1346,10 @@ func (r *zoneReconciler) markerReady(ctx context.Context, t zoneTarget) (bool, e
 // the Machine takes pushes. Without either the record is written at once, as
 // for a Project's first Machine and for a Machine without a per-name Caddy
 // Setup Marker, which gets an A record only.
-func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTarget, pushedTenants map[string]sidecarRoutePush, now time.Time) bool {
+func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTarget, pushedTenants map[string]sidecarRoutePush, now time.Time) *ProjectRoutingHold {
 	m := t.machine
 	if t.routing.viaSidecar() || !m.Running {
-		return false
+		return nil
 	}
 	certificateName := t.hostname
 	if t.projectDomain != "" {
@@ -1331,30 +1357,46 @@ func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTar
 	}
 	row, err := getMachineCertificate(ctx, r.db, certificateName)
 	issued := err == nil && row.usable(r.directory, now)
+	var readErr error
 	if issued {
-		if installed, err := r.certificateInstalled(ctx, m, row); err == nil && installed {
-			return false
+		installed, err := r.certificateInstalled(ctx, m, row)
+		if err == nil && installed {
+			return nil
 		}
+		readErr = err
 	}
-	if t.record.reachesSidecar() {
-		r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate/"+t.hostname, "INFO",
-			"zone reconcile: %s: the record stays at the sidecar until %s holds certificate %s", t.hostname, m.key(), certificateName)
-		return true
+	hold := &ProjectRoutingHold{Name: t.hostname, Machine: m.Name}
+	switch pushed, wasPushed := pushedTenants[m.Tenant]; {
+	case t.record.reachesSidecar():
+		hold.Place = RoutingHoldAtSidecar
+	case t.record == recordUnknown && wasPushed && pushed.mayServe(certificateName):
+		hold.Place = RoutingHoldUnknown
+	default:
+		if _, hasRecord := r.observedA[t.hostname]; hasRecord || !issued || readErr != nil {
+			return nil
+		}
+		if ready, err := r.markerReady(ctx, t); err != nil || !ready {
+			return nil
+		}
+		hold.Place = RoutingHoldNoRecord
 	}
-	if pushed, wasPushed := pushedTenants[m.Tenant]; t.record == recordUnknown && wasPushed && pushed.mayServe(certificateName) {
-		r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate-unknown/"+t.hostname, "INFO",
-			"zone reconcile: %s: where the record points is not known and the sidecar was handed the name; it is not moved until %s holds certificate %s", t.hostname, m.key(), certificateName)
-		return true
+	level := "INFO"
+	switch ready, markerErr := r.markerReady(ctx, t); {
+	case !issued:
+		hold.Reason, hold.Detail = RoutingHoldNotIssued, fmt.Sprintf("certificate %s is not issued yet", certificateName)
+	case readErr != nil || markerErr != nil:
+		hold.Reason, hold.Detail = RoutingHoldUnreadable, fmt.Sprintf("%s cannot be read, so whether it holds certificate %s is not known", m.key(), certificateName)
+	case !ready:
+		// Nothing ends this hold by itself: no pass pushes a certificate to
+		// such a Machine.
+		level = "WARN"
+		hold.Reason, hold.Detail = RoutingHoldNoMarker, fmt.Sprintf("%s has no per-name Caddy Setup Marker (%s), so it is never pushed certificate %s", m.key(), tenant.CaddySetupMarkerPath, certificateName)
+	default:
+		hold.Reason, hold.Detail = RoutingHoldNotInstalled, fmt.Sprintf("%s does not hold certificate %s yet", m.key(), certificateName)
 	}
-	if _, hasRecord := r.observedA[t.hostname]; hasRecord || !issued {
-		return false
-	}
-	if ready, err := r.markerReady(ctx, t); err != nil || !ready {
-		return false
-	}
-	r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate/"+t.hostname, "INFO",
-		"zone reconcile: %s: no record is written until %s holds certificate %s", t.hostname, m.key(), certificateName)
-	return true
+	r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate/"+t.hostname+"/"+hold.Place+"/"+hold.Reason, level,
+		"zone reconcile: %s: %s: %s", t.hostname, hold.placeText(), hold.Detail)
+	return hold
 }
 
 // certificateInstalled reports whether the Machine holds exactly the row's

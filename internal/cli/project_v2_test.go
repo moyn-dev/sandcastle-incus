@@ -235,6 +235,8 @@ type stubAuthProjects struct {
 	released        string
 	alreadyClaimed  bool
 	routing         authapp.ProjectRouting
+	// held is what GetProjectRouting reports as held names.
+	held []authapp.ProjectRoutingHold
 	// routingFail fails SetProjectRouting alone.
 	routingFail error
 	// defaultDomain marks the domain GetProjectDomain and UnsetProjectDomain
@@ -289,7 +291,7 @@ func (s *stubAuthProjects) GetProjectRouting(_ context.Context, project string) 
 	if s.fail != nil {
 		return authapp.ProjectRoutingResult{}, s.fail
 	}
-	return authapp.ProjectRoutingResult{Tenant: "demo", Project: project, Domain: s.domain, Routing: s.routingOrDefault()}, nil
+	return authapp.ProjectRoutingResult{Tenant: "demo", Project: project, Domain: s.domain, Routing: s.routingOrDefault(), Held: s.held}, nil
 }
 
 func (s *stubAuthProjects) SetProjectRouting(_ context.Context, project string, routing authapp.ProjectRouting) (authapp.ProjectRoutingResult, error) {

@@ -10419,3 +10419,18 @@ error alone would stop new records for tenants that never pushed, and for a
 Machine without a marker it would stop them for as long as the lookup fails.
 An install that never used a sidecar does not look sidecars up and has no
 rows, so nothing changes for it.
+
+**The routing status lists held names.** A Machine without a per-name Caddy
+Setup Marker keeps its names at the sidecar for good after a move to machine,
+and one INFO line was the only trace. The pass now keeps the holds of its
+last run in memory, by Project (`zoneReconciler.RoutingHolds`), and
+`GET /api/projects/{name}/routing` returns them as `held`. Each entry has the
+name, the Machine, the place of the record (`sidecar`, `unknown`, `none`), a
+reason code and a sentence. The field is absent when nothing is held, so the
+JSON stays additive. The marker case is logged at WARN, once per name. The
+other reasons end by themselves and stay at INFO. A PUT does not report
+holds, because it answers before a pass has run under the new routing.
+Considered: computing the holds in the handler from the database and Incus.
+Rejected, because the handler would repeat the pass's reads and could
+disagree with what the pass did. Cost: the list is empty after an Auth App
+restart until the first pass, and it is as old as the last pass.

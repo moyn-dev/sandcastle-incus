@@ -338,6 +338,23 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   push succeeded and the proxy reports the pushed Route Table version. Under
   `sidecar-only` a Machine's certificate is removed only after its name
   already resolved to a verified sidecar.
+- **The way back has the same order.** `sidecar-only` to `machine` in one
+  step is refused with 409, like `machine` to `sidecar-only`. After a move to
+  `machine`, a record returns to a Machine only after a pass has read the
+  usable certificate and its key on it. Until then the record stays at the
+  sidecar, which keeps the route and the certificate until a pass has read the
+  record elsewhere. A name without a record waits the same way, so a Machine
+  that was stopped under `sidecar-only` gets its record only with its
+  certificate. A record whose place is unknown, because the sidecar lookup
+  failed or the zone was not read, is held when the tenant's sidecar was
+  handed its name. A Project's first Machine and a Machine without a per-name
+  Caddy Setup Marker get their record at once, as under ADR-0028.
+- **Held names are reported.** `GET /api/projects/{name}/routing` and
+  `sc project routing <project>` list the names the last pass kept from their
+  Machines, with the place of the record and the reason. A Machine without a
+  per-name Caddy Setup Marker never receives a certificate, so its names stay
+  at the sidecar after a move to `machine`. That case is logged once as a
+  warning. `implementation-notes.md` (2026-12-12) has the reasons.
 - **The served version is read over Incus.** The Auth App has no network path
   to the tenant bridge, so it reads `/etc/sandcastle/route/served-version`
   back through the Incus API of the sidecar instance.

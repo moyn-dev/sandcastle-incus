@@ -439,7 +439,8 @@ first, which gives the machines their certificates again, and then to machine.
 After a move to machine, a name stays at the sidecar until its machine holds
 the certificate for it.
 Setting a routing needs a Project Domain. Without a mode the
-command prints the current one. A single argument that names a mode sets it on
+command prints the current one and, for a machine-routed project, every name
+that has not returned to its machine, with the reason. A single argument that names a mode sets it on
 the current project.`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -504,7 +505,19 @@ func formatProjectRoutingResult(set bool, result authapp.ProjectRoutingResult) s
 	case result.Domain == "":
 		return fmt.Sprintf("project %s routing: %s (no project domain)", result.Project, result.Routing)
 	}
-	return fmt.Sprintf("project %s routing: %s (project domain %s)", result.Project, result.Routing, result.Domain)
+	status := fmt.Sprintf("project %s routing: %s (project domain %s)", result.Project, result.Routing, result.Domain)
+	if len(result.Held) == 0 {
+		return status
+	}
+	if len(result.Held) == 1 {
+		status += "\n1 name has not returned to its machine:"
+	} else {
+		status += fmt.Sprintf("\n%d names have not returned to their machine:", len(result.Held))
+	}
+	for _, hold := range result.Held {
+		status += "\n  " + hold.String()
+	}
+	return status
 }
 
 // formatProjectDomainResult renders the domain verbs' outcome. The

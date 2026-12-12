@@ -1118,3 +1118,60 @@ func TestSidecarRouting_FailedSidecarLookupDoesNotHoldATenantThatNeverPushed(t *
 		t.Fatalf("records of a tenant that never used the sidecar = %s, want %s", got, want)
 	}
 }
+
+// A Machine without a per-name Caddy Setup Marker never receives a
+// certificate, so after a move to machine its name stays at the sidecar.
+// That is logged as a warning, once, and the routing status names it.
+func TestSidecarRouting_AMachineWithoutAMarkerIsReportedAsHeldAtTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, zoneMachine("old", "10.249.7.5", true))
+	h.fleet.mu.Unlock()
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	h.setRouting(RoutingMachine)
+	h.passes(3)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	const warning = "WARN zone reconcile: old.baum.hase.de: the record stays at the sidecar: sc2-acme-zp/old has no per-name Caddy Setup Marker"
+	if n := h.logged(warning); n != 1 {
+		t.Fatalf("the warning was logged %d times, want once; log:\n%s", n, strings.Join(h.logs, "\n"))
+	}
+
+	if err := UpsertUser(h.ctx, h.db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateCLIToken(h.ctx, h.db, "acme", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewHandler(h.db, HandlerOptions{
+		AuthHostname:        "login.sc.hase.de",
+		Projects:            &fakeProjectCreator{},
+		ProjectDomains:      &fakeProjectDomains{},
+		ProjectRoutingHolds: h.rec.RoutingHolds,
+	})
+	code, out := zoneRequest(t, api, token, http.MethodGet, "/api/projects/zp/routing", "")
+	held, _ := out["held"].([]any)
+	if code != http.StatusOK || out["routing"] != "machine" || len(held) != 1 {
+		t.Fatalf("routing status: %d %v, want one held name", code, out)
+	}
+	want := map[string]any{
+		"name": "old.baum.hase.de", "machine": "old", "place": "sidecar", "reason": "no-setup-marker",
+		"detail": "sc2-acme-zp/old has no per-name Caddy Setup Marker (" + tenant.CaddySetupMarkerPath + "), so it is never pushed certificate baum.hase.de",
+	}
+	if got := held[0].(map[string]any); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("held name = %v, want %v", got, want)
+	}
+
+	// A settled Project reports nothing, and the field is absent.
+	h.ready("sc2-acme-zp", "old", "old.baum.hase.de")
+	h.passes(3)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,old.baum=10.249.7.5,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after old took its certificate = %s, want %s", got, want)
+	}
+	if _, out := zoneRequest(t, api, token, http.MethodGet, "/api/projects/zp/routing", ""); out["held"] != nil {
+		t.Fatalf("a settled project reports held names: %v", out)
+	}
+}
