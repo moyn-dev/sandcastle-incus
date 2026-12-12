@@ -226,6 +226,15 @@ phase3() {
   want 3j "ports.d has 8124, owned like ports.d (the login user)" "$out" grep -q ' 8124 .*owner-as-ports.d' <<<" $out"
   run cli "sc connect $MACHINE -- '/.sc/platform/bin/sc-port url 8124'"
   want 3k "sc-port url 8124 without a Project Domain says there is no domain" "$out" has "$out" "has no domain"
+  run cli "sc port default $MACHINE"
+  want 3l "sc port default with no key prints 3000 as Sandcastle's default" "$out" has "$out" "default port 3000 (Sandcastle's default)"
+  run cli "sc port default $MACHINE 8123"
+  want 3m "sc port default $MACHINE 8123 reports 8123" "$out" has "$out" "default port 8123"
+  run srv "incus config get --project $MPROJ $MACHINE user.sandcastle.v2.default-port; incus exec --project $MPROJ $MACHINE -- cat /etc/sandcastle/default-port"
+  want 3n "the key and /etc/sandcastle/default-port both hold 8123" "$out" eq "$out" "$(printf '8123\n8123')"
+  run cli "sc port default $MACHINE default"
+  run srv "incus config get --project $MPROJ $MACHINE user.sandcastle.v2.default-port; incus exec --project $MPROJ $MACHINE -- sh -c 'test -e /etc/sandcastle/default-port && echo file-left || echo no-file'"
+  want 3o "sc port default $MACHINE default unsets the key and removes the file" "$out" eq "$(printf '%s' "$out" | tr -d '\n')" "no-file"
 }
 
 phase4() {
