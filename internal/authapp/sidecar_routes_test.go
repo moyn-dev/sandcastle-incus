@@ -1525,6 +1525,9 @@ func TestSidecarRouting_TheSidecarKeepsANameUntilItsOldRecordExpired(t *testing.
 	}
 	h.now = h.now.Add(zoneRecordTTL)
 	stillServed("one TTL later")
+	if len(wakes) != 1 {
+		t.Fatalf("passes asked for = %v, want none for a wait that already has one", wakes)
+	}
 
 	// A restart forgets when the records were read; it never shortens the wait.
 	h.restart()
@@ -1564,5 +1567,223 @@ func TestSidecarRouting_SidecarOnlyKeepsTheKeyUntilTheOldRecordExpired(t *testin
 		if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(name)); ok {
 			t.Fatalf("the key of %s is still on the Machine after the wait", name)
 		}
+	}
+}
+
+// A name inside the Project Domain whose own record waited at its Machine
+// for the forwarder moves long after the Project's wildcard settled at the
+// sidecar. The wait counts from the pass that read the name's own record
+// gone: until then a resolver may still answer with the Machine.
+func TestSidecarRouting_SidecarOnlyKeepsTheKeyUntilAHeldNamesOwnRecordExpired(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.setRouting(RoutingSidecarOnly)
+	h.passes(2)
+	h.settle()
+	h.passes(2)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records with the forwarder missing = %s, want %s", got, want)
+	}
+	keyOnMachine := func() bool {
+		_, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("baum.hase.de"))
+		return ok
+	}
+
+	h.fleet.setForwarderDown("sc2-acme-zp/web", false)
+	h.passes(1)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3"; got != want {
+		t.Fatalf("records once the forwarder is active = %s, want %s", got, want)
+	}
+	if !keyOnMachine() {
+		t.Fatal("the pass that deleted web.baum also removed the Machine's key of baum.hase.de")
+	}
+	h.passes(1)
+	h.now = h.now.Add(zoneRecordSettle - time.Second)
+	h.passes(1)
+	if !keyOnMachine() {
+		t.Fatal("the key of baum.hase.de left the Machine before the name's own record expired")
+	}
+	h.now = h.now.Add(time.Second)
+	h.passes(1)
+	if keyOnMachine() {
+		t.Fatal("the key of baum.hase.de is still on the Machine after the wait")
+	}
+}
+
+// A pass that stops at a database error read no record, so it says nothing
+// about where one points: the waits that run are not started again.
+func TestSidecarRouting_AnAbortedPassKeepsTheWaitsRunning(t *testing.T) {
+	h := sidecarHarness(t)
+	h.rec.wake = func(time.Duration) {}
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.settle()
+	h.setRouting(RoutingMachine)
+	h.passes(2)
+	h.now = h.now.Add(zoneRecordSettle - time.Second)
+
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := h.db.ExecContext(h.ctx, "ALTER TABLE "+from+" RENAME TO "+to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("sidecar_route_pushes", "sidecar_route_pushes_away")
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "list sidecar route tenants") {
+		t.Fatalf("pass error = %v, want the listing error", err)
+	}
+	rename("sidecar_route_pushes_away", "sidecar_route_pushes")
+
+	h.now = h.now.Add(time.Second)
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the push after the wait carries %d routes, want the clearing push: the aborted pass started the wait again", len(push.Table.Routes))
+	}
+}
+
+// A zone that cannot be read holds the tenant's push, and nothing else: the
+// names behind it in the list are still asked about, so their waits run on.
+func TestSidecarCertificateNames_AnUnreadZoneKeepsTheWaitsOfTheOtherZones(t *testing.T) {
+	start := time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)
+	r := &zoneReconciler{places: map[string]placeSeen{}, observedA: map[string]string{}, wake: func(time.Duration) {}}
+	claims := []ProjectDomainClaim{
+		{Tenant: "acme", Project: "a", Domain: "a.down.de", Zone: "down.de", Routing: RoutingMachine},
+		{Tenant: "acme", Project: "b", Domain: "b.hase.de", Zone: "hase.de", Routing: RoutingMachine},
+	}
+	explicit := []MachineHostname{{Tenant: "acme", Project: "b", Machine: "web", Hostname: "shop.hase.de", Zone: "hase.de"}}
+	pass := func(after time.Duration, downErr error) (string, string) {
+		r.passNow, r.settleDue, r.placeRead = start.Add(after), time.Time{}, map[string]struct{}{}
+		r.zoneReads = map[string]zoneRead{"hase.de": {}, "down.de": {err: downErr}}
+		hostnames, unreadZone := r.sidecarCertificateNames("acme", "10.249.7.3", claims, explicit, func(string) bool { return true })
+		r.wakeForSettling()
+		return strings.Join(hostnames, ","), unreadZone
+	}
+
+	if got, unread := pass(0, nil); got != "a.down.de,b.hase.de,shop.hase.de" || unread != "" {
+		t.Fatalf("names leaving the sidecar = %q (unread zone %q), want all three", got, unread)
+	}
+	if got, unread := pass(zoneRecordSettle-time.Second, errors.New("cloudflare is down")); got != "" || unread != "down.de" {
+		t.Fatalf("with down.de unread: names %q, unread zone %q, want no names and down.de", got, unread)
+	}
+	if got, unread := pass(zoneRecordSettle, nil); got != "" || unread != "" {
+		t.Fatalf("names at the sidecar after the wait = %q (unread zone %q), want none: the unread zone started the waits of hase.de again", got, unread)
+	}
+}
+
+// A failed sidecar lookup leaves every place unknown. It does not start the
+// wait of a Project that left the sidecar again.
+func TestSidecarRouting_AFailedSidecarLookupKeepsTheWaitsRunning(t *testing.T) {
+	h := sidecarHarness(t)
+	h.rec.wake = func(time.Duration) {}
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.settle()
+	h.setRouting(RoutingMachine)
+	h.passes(2)
+	h.now = h.now.Add(zoneRecordSettle - time.Second)
+
+	h.fleet.sidecarListErr = errors.New("incus is down")
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "incus is down") {
+		t.Fatalf("pass error = %v", err)
+	}
+	h.fleet.sidecarListErr = nil
+
+	h.now = h.now.Add(time.Second)
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the push after the wait carries certificates %q, want the clearing push: the failed lookup started the wait again", certificateNames(push))
+	}
+}
+
+// Routing that changes again inside the TTL wait leaves no name unserved:
+// wherever a resolver may still send a client, the Machine holds the key or
+// the sidecar holds the route and the certificate.
+func TestSidecarRouting_FlipsInsideTheWaitLeaveNoNameUnserved(t *testing.T) {
+	h := sidecarHarness(t)
+	h.rec.wake = func(time.Duration) {}
+	const sidecar, machine, step = "10.249.7.3", "10.249.7.9", 10 * time.Second
+	names := []struct{ name, certificate string }{{"web.baum.hase.de", "baum.hase.de"}, {"shop.hase.de", "shop.hase.de"}}
+	type answers struct {
+		until time.Time
+		at    map[string]string
+	}
+	var given []answers
+	resolve := func() map[string]string {
+		records := map[string]string{}
+		for _, record := range strings.Split(h.aRecords(), ",") {
+			name, address, _ := strings.Cut(record, "=")
+			records[name] = address
+		}
+		at := map[string]string{"shop.hase.de": records["shop"], "web.baum.hase.de": records["web.baum"]}
+		if at["web.baum.hase.de"] == "" {
+			at["web.baum.hase.de"] = records["*.baum"]
+		}
+		return at
+	}
+	servedBySidecar := func(name, certificate string) bool {
+		if h.fleet.sidecarPushCount() == 0 {
+			return false
+		}
+		push := h.fleet.lastSidecarPush(t).Routes
+		routed := false
+		for _, route := range push.Table.Routes {
+			routed = routed || route.Name == name
+		}
+		return routed && strings.Contains(","+certificateNames(push)+",", ","+certificate+",")
+	}
+	tick := func(phase string) {
+		t.Helper()
+		h.passes(1)
+		given = append(given, answers{at: resolve()})
+		for i, answer := range given {
+			if !answer.until.IsZero() && !answer.until.Add(zoneRecordTTL).After(h.now) {
+				continue
+			}
+			for _, n := range names {
+				switch address := answer.at[n.name]; address {
+				case machine:
+					if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(n.certificate)); !ok {
+						t.Fatalf("%s: a resolver may give the Machine for %s, which holds no key of %s", phase, n.name, n.certificate)
+					}
+				case sidecar:
+					if !servedBySidecar(n.name, n.certificate) {
+						t.Fatalf("%s: a resolver may give the sidecar for %s, which does not serve it", phase, n.name)
+					}
+				default:
+					t.Fatalf("%s: %s resolved to %q", phase, n.name, address)
+				}
+			}
+			if i == len(given)-1 {
+				break
+			}
+			if answer.until.IsZero() {
+				given[i].until = h.now
+			}
+		}
+		h.now = h.now.Add(step)
+	}
+	run := func(routing ProjectRouting, ticks int) {
+		t.Helper()
+		h.setRouting(routing)
+		for i := 0; i < ticks; i++ {
+			tick(fmt.Sprintf("%s, pass %d", routing, i+1))
+		}
+	}
+
+	run(RoutingSidecar, 3)
+	run(RoutingSidecarOnly, 2)
+	run(RoutingSidecar, 2)
+	run(RoutingMachine, 3)
+	run(RoutingSidecar, 3)
+	run(RoutingSidecarOnly, 10)
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("baum.hase.de")); ok {
+		t.Fatal("sidecar-only never removed the key from the Machine")
+	}
+	run(RoutingSidecar, 2)
+	run(RoutingMachine, 10)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the sidecar was never cleared after the rollback: certificates %q", certificateNames(push))
 	}
 }

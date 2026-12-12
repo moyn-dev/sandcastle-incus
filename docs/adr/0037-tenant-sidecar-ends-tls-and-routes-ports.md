@@ -347,7 +347,10 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   after it read the record in its new place for the TTL plus ten seconds.
   Until then the sidecar keeps the route and the certificate of a name whose
   records returned to the Machines, and under `sidecar-only` a Machine keeps
-  the certificate of a name whose records reached the sidecar. The pass that
+  the certificate of a name whose records reached the sidecar. A name inside
+  the Project Domain that kept a record of its own at its Machine, waiting
+  for the forwarder, counts from the pass that read that record gone, not
+  from the Project's wildcard. The pass that
   starts the wait asks for a pass at its end. The time is kept in memory: a
   restarted Auth App waits again from its first pass.
 - **The way back has the same order.** `sidecar-only` to `machine` in one

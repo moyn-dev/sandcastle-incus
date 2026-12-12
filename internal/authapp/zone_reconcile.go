@@ -267,7 +267,9 @@ const (
 	recordAtSidecar
 	// recordPartlyAtSidecar: the name has two records, itself and `*.name`,
 	// and a write that stopped half-way left one at the sidecar and one
-	// elsewhere. Both places serve the name, so neither loses it.
+	// elsewhere. Both places serve the name, so neither loses it. So does a
+	// name inside the Project Domain whose own record waits at its Machine
+	// beside the Project's wildcard at the sidecar (targetPlace).
 	recordPartlyAtSidecar
 	// recordElsewhere: every record of the name is at a Machine, or absent.
 	recordElsewhere
@@ -303,7 +305,30 @@ type placeSeen struct {
 // sidecar was handed the name: a name it never held has nothing to leave
 // there, and is recordElsewhere from the first read.
 func (r *zoneReconciler) recordPlace(names []string, zone, sidecarIPv4 string, handed bool) recordPlace {
-	key := strings.Join(names, " ")
+	return r.placeOf(strings.Join(names, " "), names, zone, sidecarIPv4, handed)
+}
+
+// targetPlace is recordPlace for one target's name. A name inside the
+// Project Domain resolves through the Project's wildcard only while it has
+// no record of its own, and a record of its own stays at its Machine while
+// the name waits for the forwarder. So the name's own record counts when
+// the zone holds one, and the name has a clock of its own: the Project's
+// wildcard may have settled at the sidecar long before the name's record
+// was deleted, and a resolver may give that record for its TTL.
+func (r *zoneReconciler) targetPlace(t zoneTarget, sidecarIPv4 string, handed bool) recordPlace {
+	names := t.recordNames()
+	if t.projectDomain == "" {
+		return r.recordPlace(names, t.zone, sidecarIPv4, handed)
+	}
+	key := t.hostname + " " + strings.Join(names, " ")
+	if _, own := r.observedA[t.hostname]; own {
+		names = append(names, t.hostname)
+	}
+	return r.placeOf(key, names, t.zone, sidecarIPv4, handed)
+}
+
+// placeOf is recordPlace with the clock kept under key.
+func (r *zoneReconciler) placeOf(key string, names []string, zone, sidecarIPv4 string, handed bool) recordPlace {
 	if r.placeRead != nil {
 		r.placeRead[key] = struct{}{}
 	}
@@ -352,8 +377,8 @@ func (r *zoneReconciler) settlesAt(at time.Time) {
 }
 
 // wakeForSettling asks for the pass that ends this pass's earliest waiting
-// move, once per such time, and forgets the places no pass asks about any
-// more.
+// move, once per such time, and forgets the places this pass did not ask
+// about. It runs at the end of a pass that was not cut short.
 func (r *zoneReconciler) wakeForSettling() {
 	for key := range r.places {
 		if _, read := r.placeRead[key]; !read {
@@ -501,9 +526,6 @@ func (r *zoneReconciler) setKick(kick func()) {
 	r.kick = kick
 }
 
-// RequestPass asks for a pass soon (no-op before the loop is wired). The
-// hostname API calls it after an add or remove so records, orders and the
-// hostnames-file push do not wait for the ticker.
 // projectRoutingChanged forgets, at the start of the next pass, what was
 // learned about the forwarders of the Project's Machines: a move to the
 // sidecar starts from what the Machines say now, and forwarder-setup may run
@@ -533,6 +555,9 @@ func (r *zoneReconciler) forgetChangedForwarders(machines []ZoneMachine) {
 	r.forwarderForget = map[string]struct{}{}
 }
 
+// RequestPass asks for a pass soon (no-op before the loop is wired). The
+// hostname API calls it after an add or remove so records, orders and the
+// hostnames-file push do not wait for the ticker.
 func (r *zoneReconciler) RequestPass() {
 	if r == nil {
 		return
@@ -561,7 +586,7 @@ type zoneTarget struct {
 	routing     ProjectRouting
 	sidecarIPv4 string
 	// record is where the records that carry the name pointed before this
-	// pass (recordNames).
+	// pass (targetPlace).
 	record recordPlace
 	// awaitsCertificate holds the record at the sidecar: the Project routes
 	// machine again, the record still pointed at the sidecar before this pass,
@@ -705,7 +730,6 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	r.forwarderByMachine = map[string]forwarderRead{}
 	r.forgetChangedForwarders(machines)
 	r.passNow, r.settleDue, r.placeRead = now, time.Time{}, map[string]struct{}{}
-	defer r.wakeForSettling()
 
 	// Public A records: one Cloudflare read per zone per pass (§4.2), taken
 	// first, because where a record points decides what may leave the sidecar
@@ -754,7 +778,7 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		for i := range mt.targets {
 			t := &mt.targets[i]
 			pushed, wasPushed := pushedTenants[m.Tenant]
-			t.record = r.recordPlace(t.recordNames(), t.zone, sidecars[m.Tenant].IPv4, wasPushed && pushed.mayServe(t.certificateName()))
+			t.record = r.targetPlace(*t, sidecars[m.Tenant].IPv4, wasPushed && pushed.mayServe(t.certificateName()))
 		}
 		fleet = append(fleet, mt)
 	}
@@ -856,6 +880,9 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 			errs = append(errs, err)
 		}
 	}
+	// Only a pass that came this far asked about every place. One that
+	// stopped early returns above and leaves the clocks as they were.
+	r.wakeForSettling()
 	return errors.Join(errs...)
 }
 
