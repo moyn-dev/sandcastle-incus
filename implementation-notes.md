@@ -10324,3 +10324,18 @@ sidecar after a move to machine, and the pass logs that once per name. Not
 done: a failed sidecar lookup leaves the record's place unknown, and an
 unknown place does not hold the record, because an install that never used a
 sidecar reads every place as unknown.
+
+**A claimed name outside the Project Domain is placed by both its records.**
+Such a name owns the name and `*.name`. The place was judged by the name
+alone, so a Cloudflare write that moved the name and failed on `*.name` let
+the sidecar drop the routes and the certificate while `*.name` still resolved
+to it. `recordPlace` now reads every record of the name
+(`zoneTarget.recordNames`, `claimedRecordNames`) and has a fourth value,
+`recordPartlyAtSidecar`, for a name with one record at each place. Both places
+serve such a name. The sidecar keeps its route and certificate, the Machine
+keeps its key under sidecar-only and still receives renewals, and the pass
+writes the missing record again. Considered: three values, with a split name
+counted as at the sidecar. Rejected, because sidecar-only removes the
+Machine's key from that value while `*.name` still resolves to the Machine.
+`sidecarCertificateNames` now skips a name inside a Project Domain whatever
+the place of the Project. It never had a record of its own at the sidecar.

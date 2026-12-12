@@ -212,6 +212,9 @@ type fakeDNS struct {
 	// deleteErr, when set, is what every DeleteRecords returns (after
 	// counting the call) without touching the records.
 	deleteErr error
+	// failSet names a record SetRecords does not write. The call writes the
+	// others and fails, as a Cloudflare write that stops half-way does.
+	failSet string
 }
 
 func newFakeDNS() *fakeDNS { return &fakeDNS{records: map[string][]libdns.RR{}} }
@@ -277,8 +280,13 @@ func (p *fakeDNSProvider) SetRecords(_ context.Context, zone string, recs []libd
 	p.dns.mu.Lock()
 	defer p.dns.mu.Unlock()
 	p.dns.sets++
+	var err error
 	for _, rec := range recs {
 		rr := rec.RR()
+		if p.dns.failSet != "" && rr.Name == p.dns.failSet {
+			err = fmt.Errorf("record %s was not written", rr.Name)
+			continue
+		}
 		kept := p.dns.records[zone][:0]
 		for _, existing := range p.dns.records[zone] {
 			if existing.Name == rr.Name && existing.Type == rr.Type {
@@ -288,7 +296,7 @@ func (p *fakeDNSProvider) SetRecords(_ context.Context, zone string, recs []libd
 		}
 		p.dns.records[zone] = append(kept, rr)
 	}
-	return recs, nil
+	return recs, err
 }
 
 func (p *fakeDNSProvider) DeleteRecords(_ context.Context, zone string, recs []libdns.Record) ([]libdns.Record, error) {

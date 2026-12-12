@@ -833,3 +833,72 @@ func TestSidecarRouting_RecordsReturnOnlyToAMachineThatHoldsItsCertificates(t *t
 		t.Fatalf("the sidecar kept the project after its records were read on the machine: %+v", push)
 	}
 }
+
+// A claimed name outside the Project Domain has two records, the name and
+// `*.name`. A rollback whose Cloudflare write moved only the name leaves
+// `*.name` resolving to the sidecar, which keeps the routes and the
+// certificate until a pass has read both records on the Machine.
+func TestSidecarRouting_PartialRecordWriteKeepsTheNameOnTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	h.setRouting(RoutingMachine)
+
+	h.dns.failSet = "*.shop"
+	sidecarServesShop := func(when string) {
+		t.Helper()
+		push := h.fleet.lastSidecarPush(t).Routes
+		routes := strings.Join(routeLines(push.Table), "\n")
+		if push.Withdraw || !strings.Contains(routes, "*.shop.hase.de>web") || !strings.Contains(routes, "\nshop.hase.de>web") || !strings.Contains(certificateNames(push), "shop.hase.de") {
+			t.Fatalf("%s: the sidecar lost shop.hase.de: withdraw %v, routes\n%s\ncertificates %s", when, push.Withdraw, routes, certificateNames(push))
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "record *.shop was not written") {
+			t.Fatalf("pass error = %v", err)
+		}
+		if got, want := h.aRecords(), "*.shop=10.249.7.3,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+			t.Fatalf("records after the partial write = %s, want %s", got, want)
+		}
+		sidecarServesShop("*.shop still at the sidecar")
+	}
+
+	h.dns.failSet = ""
+	h.passes(1)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after the write went through = %s, want %s", got, want)
+	}
+	sidecarServesShop("the pass that moves *.shop")
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the sidecar kept shop.hase.de after both records were read on the machine: %+v", push)
+	}
+}
+
+// Forwards, the same partial write leaves `*.name` on the Machine. Under
+// sidecar-only the Machine keeps its key for the name until a pass has read
+// both records at the sidecar.
+func TestSidecarRouting_PartialRecordWriteKeepsTheKeyOnTheMachine(t *testing.T) {
+	h := sidecarHarness(t)
+	if _, err := h.db.ExecContext(h.ctx, `UPDATE project_domain_claims SET routing = ? WHERE tenant = 'acme' AND project = 'zp'`, string(RoutingSidecarOnly)); err != nil {
+		t.Fatal(err)
+	}
+	h.dns.failSet = "*.shop"
+	for i := 0; i < 3; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "record *.shop was not written") {
+			t.Fatalf("pass error = %v", err)
+		}
+	}
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.9,shop=10.249.7.3"; got != want {
+		t.Fatalf("records after the partial write = %s, want %s", got, want)
+	}
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("shop.hase.de")); !ok {
+		t.Fatal("the key of shop.hase.de left the machine while *.shop still resolves to it")
+	}
+
+	h.dns.failSet = ""
+	h.passes(2)
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("shop.hase.de")); ok {
+		t.Fatal("the key of shop.hase.de stayed on the machine after both records were read at the sidecar")
+	}
+}
