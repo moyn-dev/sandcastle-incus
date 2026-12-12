@@ -1309,7 +1309,7 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 	mux.HandleFunc("/.well-known/jwks.json", app.oidcJWKS)
 	mux.HandleFunc("/t/", app.tenantOIDC)
 	mux.HandleFunc("/internal/workload/token", app.workloadToken)
-	return withVersionExchange(withCrossOriginGuard(mux, app), app.version)
+	return withVersionExchange(withUnprefixedCookieExpiry(withCrossOriginGuard(mux, app), app), app.version)
 }
 
 // withVersionExchange stamps every response with the appliance version

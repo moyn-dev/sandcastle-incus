@@ -193,6 +193,8 @@ Hostname, so without the prefix any service on a Machine could set a
 - **Cookies.** The Auth App uses the `__Host-` names whenever it is served
   over HTTPS. Over plain HTTP (`--ingress none` without TLS at the edge) it
   keeps the old names, because a browser drops a `Secure` cookie there.
+  Over HTTPS it expires an old unprefixed cookie the browser still sends, so
+  each web user signs in once after the upgrade.
 - **Alias labels.** An explicit name whose first label starts with digits and
   a dash is refused, because ADR-0037 reads it as a port name. Every label is
   at most 63 characters.

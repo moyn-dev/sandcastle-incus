@@ -10506,3 +10506,16 @@ Rows outside the window are kept: at most ten a week, they cost nothing.
 Considered: writing the log row in the claim's transaction. Rejected, because
 the row would then count rolled-back claims; the cost is that a crash
 between the Incus write and the insert leaves one claim uncounted.
+
+## 2026-12-12: the old unprefixed cookies are expired over HTTPS (ADR-0036)
+
+Moving HTTPS browsers to the `__Host-` names signs every web user out once,
+because the old `sandcastle_session` is never read there again. The old
+cookie stayed in the browser until it expired. A middleware now sends
+`Max-Age=0` for `sandcastle_session` and `sc_login_next` on any HTTPS
+request that carries them, with `Path=/` as they were set. Considered:
+reading the old cookie once and reissuing it under the new name. Rejected,
+because over HTTPS the unprefixed name is exactly what a Machine under a
+Default Project Domain can plant, so honouring it once would let a planted
+session through. The upgrade notes in `docs/usage.html` and
+`docs/admin-developer-quickstart.html` tell users to sign in again once.
