@@ -5499,7 +5499,7 @@ and `tests/renewal_log_siblings.rs` (renewals, a sibling GitHub fails on),
 
 ---
 
-## Phase 36 — Kitchen Boxes across the PR #364 upgrade ⚠️ run 2026-12-12 on `85e4ee03` against `origin/main` `2ee1e932`: 74 PASS, 1 FAIL (36-7 `7e-2`: the Box name answers 502 until the next pass after `sc port default`, 170 s here)
+## Phase 36 — Kitchen Boxes across the PR #364 upgrade ✅ run 2026-12-12 on `b7e7ed7e` against `origin/main` `2ee1e932`: 74 PASS, 0 FAIL (an earlier run on `85e4ee03` failed `7e-2`, fixed by `b7e7ed7e`)
 
 The question: does the path production takes work on real Boxes? Boxes launched by the Kitchen of `main` must
 survive the upgrade of the install and of the Kitchen, as `CHANGES.md` ("Kitchen Boxes", "Boxes created before
@@ -5526,6 +5526,9 @@ installs `origin/main`; a run that stopped after phase 4 starts again at phase 1
 | 36-8 | a new Box (the repository target) launched by this branch | the key 3773 at creation and the checks of 36-7 |
 
 ### Run record
+
+Run `20261212-152128`, 15:21 UTC, build `b7e7ed7e`, from a fresh `main` install: **74 PASS, 0 FAIL**. `7e-2` passed right
+after the Launch (`200 <title>T3 Code (Beta)</title>`), with no `7e-2b` line: the default-port change started a pass.
 
 Run `20261212-144444`, 14:44 to 15:03 UTC, from a fresh `main` install: **74 PASS, 1 FAIL**. Two earlier partial
 runs found the harness faults fixed in the script (the client's stale tailnet route, `sc login` taking over root's
