@@ -378,6 +378,32 @@ SANDCASTLE_CLAUDE_VERSION=2.1.145 \
       <p><strong>Who can reach the Kitchen.</strong> Use a Shared Tenant made for the Kitchen, and grant it only to people you would hand the Kitchen's secrets to. Every Tenant Member can open a root shell on the Kitchen's Machine and read the GitHub App's client secret, the key that decrypts every repository secret, the database and the tunnel token. The Kitchen's SSH key is accepted by every new Machine of that tenant, not only by Boxes; its Incus certificate is restricted to the Launch Project. Both limits are tracked in <a href="https://github.com/moyn-dev/sandcastle-incus/issues/278">#278</a>. A tenant has one Kitchen: to move it to another project or Machine, run <code>sc-adm kitchen destroy --tenant kitchen --yes</code> first; to rename it, unpublish the old hostname first with the command the refusal prints.</p>
       <p><strong>Repository secrets.</strong> An admin of a repository on GitHub enters the values its <code>kitchen-setup.toml</code> asks for at <code>https://&lt;kitchen hostname&gt;/&lt;org&gt;/&lt;repo&gt;/secrets</code>. They live encrypted in the Kitchen's database and reach only that repository's Boxes. A Box holds them in a file. Everyone who can write to the repository can open a terminal on its Boxes, so admins set the values and they are not private to admins. A person who can only read the repository can launch a Box, and that Box gets no repository secret. The values belong to the repository's id on GitHub: they stay with a repository that is renamed, and a new repository under an old name has none. A value from before the Kitchen stored the id has no repository, and the Kitchen gives it none on its own: no page view, no Launch and no deploy does. GitHub can only say which repository has the value's name today, and a repository that was renamed away before this update looks the same there as an older one that took its name. So placing takes a person. <code>sc-adm kitchen deploy</code> and <code>sc-adm update</code> print the listing of <code>kitchen secrets:leftovers</code>: each stored name, what GitHub answers for it now, the secrets with when and by whom they were set, and a verdict (<code>candidate</code>, <code>newer repository</code>, <code>another owner</code>, <code>no repository</code>, <code>cannot ask</code>). Read it, then do one of three things on the Kitchen's Machine: place the values with <code>kitchen secrets:place-leftovers &lt;org&gt;/&lt;repo&gt; --id &lt;id&gt; --yes</code> when you know that the repository with that id is the one they were set for; have an admin of the repository set them again on its secrets page; or remove them for good with <code>kitchen secrets:remove-leftovers &lt;org&gt;/&lt;repo&gt; --yes</code>. Both commands refuse without <code>--yes</code>, and placing refuses when GitHub's repository under the name is not that id any more. Until then the repository's secrets page and a Launch that stops on the missing secret say that a value from before the update waits for an operator. A leftover is no longer adopted again when its name returns to its earlier repository. When GitHub does not answer about the repository, a Launch creates nothing and is tried once more. There is no vault to set up and no setting for it.</p>
 
+      <h3>3d. Default Project Domains and sidecar routing (optional)</h3>
+      <p>Both are opt-in. With neither, an install behaves as before. See <a href="usage.html#default-project-domains">Default Project Domains</a>, <a href="usage.html#sidecar-routing">Sidecar routing</a> and <a href="usage.html#open-ports">Open ports</a> in the usage reference (ADR-0036, ADR-0037).</p>
+      <p><strong>Default Project Domains.</strong> They give every Project without a Project Domain the name <code>&lt;project&gt;.&lt;Tenant DNS Suffix&gt;.&lt;Auth Hostname&gt;</code>, so its machines get public names with no step by the tenant. They need a Public DNS Zone (3b) that covers the Auth Hostname: for <code>burg.example.dev</code> register <code>example.dev</code> or a name above <code>burg.example.dev</code> inside it.</p>
+      <pre><code>./bin/sc-adm public-dns-zone add example.dev --token-file ~/.cf-example-token
+./bin/sc-adm auth-app deploy … --default-project-domains   <span class="comment"># pass every flag of the current deploy again; a redeploy without it turns it off</span></code></pre>
+      <p>Each default domain orders one Let's Encrypt certificate. Every install under one registered domain shares 50 new certificates per week, so the install claims at most 10 new defaults in any 7 days and backfills the rest later. Deploy with the staging <code>--acme-directory</code> first on a test install.</p>
+      <p><strong>Moving a Project to sidecar routing.</strong> A Project's routing decides whether TLS ends on each machine (<code>machine</code>, the default) or on the tenant sidecar (<code>sidecar</code>, <code>sidecar-only</code>). The tenant flips its own Projects; the operator prepares the tenant first.</p>
+      <ol>
+        <li>Update the Auth App and payload-sync the tenant, so its machines have the forwarder, <code>ports.d</code> and <code>sc-port</code>: <code>./bin/sc-adm update</code>, then <code>./bin/sc-adm tenant payload-sync &lt;tenant&gt;</code>. Existing machines get the forwarder on their next <code>caddy-setup --refresh</code>; <code>sc fix &lt;machine&gt;</code> runs one.</li>
+        <li>Remove the tenant's legacy sidecar tailnet publications. They bind <code>:443</code> on the sidecar, and the flip is refused while one exists. The refusal names them and the <code>sc tailnet unpublish</code> command.</li>
+        <li>Give the Project a Project Domain (<code>sc project set-domain</code>, or a Default Project Domain).</li>
+        <li>Flip to <code>sidecar</code>: <code>sc project routing &lt;project&gt; sidecar</code>. The Auth App installs the proxy on the sidecar, pushes the Route Table and the certificates, and moves DNS only when the proxy reports the pushed table. Machines keep their certificates, so <code>sc project routing &lt;project&gt; machine</code> rolls back at once.</li>
+        <li>Check, then flip to <code>sidecar-only</code> to delete the keys from the machines. This is the point after which a rollback pushes the certificates to the machines again. <code>machine</code> to <code>sidecar-only</code> in one step is refused.</li>
+      </ol>
+      <p>What to check after step 4. Within a minute or two, from a client on the Tenant Tailnet:</p>
+      <pre><code>dig +short A anything.&lt;domain&gt;                         <span class="comment"># the sidecar's bridge address (.3 of the tenant network)</span>
+curl -sI https://&lt;machine&gt;.&lt;domain&gt;/                  <span class="comment"># the machine's default port answers</span>
+curl -sI https://ghost.&lt;domain&gt;/                      <span class="comment"># 404 from the sidecar</span>
+curl -sI https://5432-&lt;machine&gt;.&lt;domain&gt;/             <span class="comment"># 404 with X-Sandcastle: port-closed</span>
+sc host &lt;machine&gt;                                     <span class="comment"># the address, the connect command and the HTTPS names</span>
+sc port list &lt;machine&gt;                                <span class="comment"># the machine's open ports</span>
+incus exec REMOTE:sidecar --project sc2-&lt;tenant&gt; -- systemctl is-active sandcastle-route.service
+incus exec REMOTE:sidecar --project sc2-&lt;tenant&gt; -- cat /etc/sandcastle/route/served-version
+journalctl -u sandcastle-auth-app -n 200 --no-pager | grep -i sidecar</code></pre>
+      <p>Machines also get NIC filtering (<code>security.ipv4_filtering</code>, <code>security.mac_filtering</code>), so one machine cannot take the sidecar's or another machine's address. It stops macvlan, bridged nested containers and a subnet router without SNAT inside a machine. Docker with its default NAT keeps working.</p>
+
       <h3>4. Create the tenant</h3>
       <pre><code>./bin/sc-adm tenant create acme</code></pre>
       <p>This creates the tenant Incus project with an initial <code>default</code> lightweight project, tenant-local Sandcastle image aliases, tenant-private bridge network, isolated home/workspace/CA volumes, CoreDNS sidecar, and Tailscale sidecar. <strong>The sidecar joins the Tenant Tailnet as part of creation</strong> — every sandcastle is part of a tailnet by default; this is the main operation mode. With <code>--tailscale-authkey tskey-…</code> it joins unattended; without one, the command prints a <code>login.tailscale.com</code> URL to open and approve.</p>
@@ -521,6 +547,11 @@ sc-adm tenant keys-sync acme --check
 # later run or by: sc fix &lt;machine&gt; --only authorized-keys
 sc-adm tenant keys-migrate acme --check
 
+# Sidecar routing (opt-in, ADR-0037): the proxy runs on a tenant with a
+# Project on sidecar or sidecar-only routing, and serves the pushed table.
+incus exec REMOTE:sidecar --project sc2-acme -- systemctl is-active sandcastle-route.service
+incus exec REMOTE:sidecar --project sc2-acme -- cat /etc/sandcastle/route/served-version
+
 # Resources in the tenant infra project (sidecars + shared volumes);
 # machines live in the per-project app projects sc-acme-&lt;project&gt;
 incus list REMOTE: --project sc-acme
@@ -541,7 +572,13 @@ sc status
 sc connect codex
 sc c codex
 
-# HTTPS trust (must succeed after sc trust install)
+# Where a machine is, and its open ports
+sc host codex --ports
+
+# HTTPS by public name (a Project Domain or a Default Project Domain)
+curl -sI https://codex.&lt;project domain&gt;/
+
+# HTTPS by private name (deprecated, ADR-0036; needs sc trust install)
 curl https://codex.website.acme</code></pre>
         </div>
       </div>

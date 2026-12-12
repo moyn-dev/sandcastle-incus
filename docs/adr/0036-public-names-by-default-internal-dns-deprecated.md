@@ -1,6 +1,7 @@
 # ADR-0036: Every Machine gets a public name; the internal DNS is deprecated
 
-Date: 2026-12-11. Status: accepted, not implemented. Decided by Thies.
+Date: 2026-12-11. Status: accepted, implemented on the branch
+`adr/public-names-sidecar-ingress` (see Implementation notes). Decided by Thies.
 **Amends** ADR-0011 (Tenant CA leaves for machine HTTPS), ADR-0027 and
 ADR-0028 decision 3 ("CoreDNS and the Tenant CA are not legacy").
 ADR-0037 builds on this ADR and decides where TLS ends.
@@ -174,3 +175,22 @@ Hostname, so without the prefix any service on a Machine could set a
   plus `*.<machine>`). It covers names below a Machine, but it costs one
   order per Machine against the weekly budget and logs every Machine name in
   Certificate Transparency.
+
+## Implementation notes
+
+- **Default Project Domains are off by default.** Decision 3 is an
+  install-level setting, `auth-app serve --default-project-domains` (also on
+  `sc-adm install` and `sc-adm auth-app deploy`). When on, new Projects claim
+  the default, existing Projects are backfilled, and `unset-domain` returns to
+  it. When off, behaviour is unchanged. The reason is the certificate budget:
+  one Let's Encrypt order per Project against 50 per week shared under
+  `moyn.dev`. The install makes at most 10 new default claims in any 7 days.
+- **Explicit outside names keep `*.name`.** Decision 5 drops the wildcard of
+  the derived name only. An explicit name outside a Project Domain keeps its
+  wildcard record and subtree reservation.
+- **Cookies.** The Auth App uses the `__Host-` names whenever it is served
+  over HTTPS. Over plain HTTP (`--ingress none` without TLS at the edge) it
+  keeps the old names, because a browser drops a `Secure` cookie there.
+- **Alias labels.** An explicit name whose first label starts with digits and
+  a dash is refused, because ADR-0037 reads it as a port name. Every label is
+  at most 63 characters.

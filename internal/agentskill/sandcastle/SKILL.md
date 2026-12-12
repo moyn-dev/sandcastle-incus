@@ -1,6 +1,6 @@
 ---
 name: sandcastle
-description: Drive Sandcastle from the shell with the `sc` and `sc-adm` CLIs. Use when creating, connecting to, listing, starting/stopping, or deleting Sandcastle machines; managing projects, Machine Tunnels (public publishing; legacy public routes are deprecated), base images, tenant DNS, trust, or SSH host keys; running `sc login` or enrolling a remote; operating an install with `sc-adm` (install, tenant/user provisioning, image aliases, fleet updates); or diagnosing a Sandcastle machine that will not connect, resolve, or serve a route.
+description: Drive Sandcastle from the shell with the `sc` and `sc-adm` CLIs. Use when creating, connecting to, listing, starting/stopping, or deleting Sandcastle machines; managing projects, open ports and sidecar routing (`sc port`, in-machine `sc-port`, `sc host`, `sc project routing`), Machine Tunnels (public publishing; legacy public routes are deprecated), base images, tenant DNS, trust, or SSH host keys; running `sc login` or enrolling a remote; operating an install with `sc-adm` (install, tenant/user provisioning, image aliases, fleet updates); or diagnosing a Sandcastle machine that will not connect, resolve, or serve a route.
 ---
 
 # Sandcastle from the shell
@@ -114,7 +114,12 @@ machine is `user@<fqdn>:` (just `<fqdn>:` for the tenant user).
   has its own A records, Let's Encrypt certificate and Caddy site block; read
   the set with `sc hostname list` or `sc ls --json` (`publicHostnames`) — see
   `reference/operations.md`. Machines in the tenant's **default project only**
-  also answer to the short `<machine>.<suffix>`.
+  also answer to the short `<machine>.<suffix>`. The private names and the
+  Tenant CA are deprecated (ADR-0036): they work, but build on public names.
+- A Project's **routing** (`sc project routing`) decides where TLS ends:
+  `machine` (default, each machine's Caddy, proxies to port 3000), `sidecar`
+  or `sidecar-only` (the tenant sidecar ends TLS and routes by name and port
+  to an **open port** on the machine). See "Publish a port" below.
 - The same machine name may exist in several projects. A bare name that matches
   more than one is ambiguous — qualify it as `project:machine`.
 - Machines are **not** tailnet nodes. They sit on the tenant's private bridge and
@@ -150,7 +155,8 @@ sc c dev -- install-agentic.sh                   # on the machine: mise + herdr,
 
 Short aliases: `new` create, `c` connect, `ls` list, `del`/`rm` delete, `up`
 start, `down` stop, `reboot` restart, `st` status, `upd` update, `t` tenant,
-`p`/`proj` project, `rem` remote, `img` image, `host` hostname, `sw` switch.
+`p`/`proj` project, `rem` remote, `img` image, `sw` switch. `sc host` is its own
+command (below), not an alias of `sc hostname`.
 
 `sc create` is idempotent about nothing — it fails if the machine exists.
 Lifecycle verbs (`start`/`stop`/`restart`/`delete`) never create.
@@ -173,6 +179,39 @@ To act across projects on purpose, glob: `sc del '*:dev'`.
 Globbing the install part requires all three parts spelled out. A glob that
 matches nothing is an **error**, never a silent no-op — except a project glob in
 `sc ls`, which lists nothing and exits 0. A glob never creates a machine.
+
+## Publish a port, and find a machine
+
+```bash
+sc host web                     # state, address, sc connect / ssh commands, HTTPS names and ports
+sc host 8123-web.<domain>       # also any public name, a port name or a URL; --ip for the address only
+sc host --ports web             # plus the open ports, read from the machine
+sc port open web 8123           # open a port from the laptop (machine running); close / list likewise
+sc create web --port 8080       # the machine's default port: where its derived name goes under sidecar routing (default 3000)
+sc hostname add web admin-web.<domain> --port 9000   # a name's port; --port default resets it; does NOT open the port
+sc project routing web          # print the routing; `... web sidecar`, then `... web sidecar-only`; `... web machine` rolls back
+```
+
+On the machine, without credentials (the `publish-port` agent skill at
+`/.sc/platform/share/skills/publish-port/SKILL.md` says the same):
+
+```bash
+sc-port open 8123               # open 8123  https://8123-web.<domain>
+sc-port url 8123                # the URL; warns when the port is closed
+sc-port list / sc-port close 8123
+```
+
+Under sidecar routing: `https://<machine>.<domain>` goes to the default port,
+an alias to its claimed port, the **port name** `https://<port>-<machine>.<domain>`
+and the **URL port** `https://<machine>.<domain>:<port>` (1024 to 32767) to that
+port. A closed port answers 404 with `X-Sandcastle: port-closed`; a stale route
+answers 421; an unknown name 404 from the sidecar. The service must allow its
+host name (Vite `allowedHosts`, Rails `config.hosts`, Django `ALLOWED_HOSTS`),
+trust `X-Forwarded-Proto`, and set host-only cookies. URLs work only on the
+tenant's tailnet and have no login in front. SSH never follows a public name:
+use `sc connect` or `sc host --ip`. A machine named `add`, `list`, `ls`,
+`remove` or `rm` is `sc host project:add`. `sidecar-only` only after `sidecar`;
+a tenant with legacy sidecar tailnet publications cannot leave `machine`.
 
 ## Deprecations (do not recommend these)
 
@@ -268,6 +307,8 @@ a TTY; `SANDCASTLE_NO_UPDATE_NOTIFIER=1` silences them.
 | `sc project …` | create, delete, list, switch, per-project settings |
 | `sc tenant …` / `sc remote …` | select tenant (Personal or Shared; `*` marks the active one) / manage and switch installs |
 | `sc login` / `sc enroll` | device login and provisioning / enroll from a token |
+| `sc host <machine\|name\|url>` | where a machine is and how to reach it |
+| `sc port open\|close\|list` / `sc project routing` | open ports on a machine / how a project's names reach machines |
 | `sc tunnel …` / `sc tailnet …` | publish a machine port publicly (Machine Tunnel) / over the tenant tailnet |
 | `sc route …` | **deprecated** legacy Public Routes; publish with `sc tunnel publish` instead |
 | `sc image …` | save, list, remove reusable base images |

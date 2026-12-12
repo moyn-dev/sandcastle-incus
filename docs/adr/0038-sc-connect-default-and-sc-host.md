@@ -1,6 +1,7 @@
 # ADR-0038: `sc connect` is the way into a Machine, and `sc host` says where a Machine is
 
-Date: 2026-12-11. Status: accepted, not implemented. Decided by Thies.
+Date: 2026-12-11. Status: accepted, implemented on the branch
+`adr/public-names-sidecar-ingress` (see Implementation notes). Decided by Thies.
 **Builds on** ADR-0036 and ADR-0037.
 
 ## Context
@@ -95,3 +96,16 @@ The SSH config mapping. The two candidates:
 - **A per-Machine A record for SSH.** Plain `ssh <name>` works without
   local setup, but every Machine address is back in public DNS, and aliases
   and port names still do not reach SSH.
+
+## Implementation notes
+
+- **`sc host` is its own command.** `sc hostname` lost its alias `host`. The
+  hostname verbs are also registered under `sc host`, so `sc host add|list|remove`
+  keeps working. A Machine named `add`, `list`, `ls`, `remove` or `rm` is
+  written as `project:name`.
+- **Every name shows the default port.** The resource cache carries the
+  Machine's default port but not a claim's port, so `sc host` prints the
+  default port for every name, also for an alias claimed with `--port`.
+- **The SSH block drops public names only under sidecar routing.** For a
+  Project on `machine` routing, or when the routing cannot be read, the
+  managed block keeps them (decision 3 asked to drop them everywhere).

@@ -56,11 +56,11 @@ A public DNS domain (e.g. `hase.de`) an admin registers with the Sandcastle inst
 _Avoid_: Tenant zone, install zone, DNS provider account
 
 **Default Project Domain**:
-The Project Domain a Project has when it claims none: `<project>.<Tenant DNS Suffix>.<Auth Hostname>`, for example `default.thies.gutemine.moyn.dev`. An explicit Project Domain replaces it. Decided in ADR-0036, not yet implemented.
+The Project Domain a Project has when it claims none: `<project>.<Tenant DNS Suffix>.<Auth Hostname>`, for example `default.thies.gutemine.moyn.dev`. An explicit Project Domain replaces it, and `sc project unset-domain` returns to it. Off by default: an install turns it on with `--default-project-domains` (`sc-adm install`, `sc-adm auth-app deploy`, `auth-app serve`), and then claims at most 10 new ones per 7 days, because each orders a Project Certificate against the Let's Encrypt budget its registered domain shares. Needs a Public DNS Zone covering the Auth Hostname (ADR-0036).
 _Avoid_: Tenant domain, install domain, implicit domain
 
 **Project Domain**:
-The public DNS name a Project claims under a Public DNS Zone (e.g. `baum.hase.de`). Optional; a Project without one gives its Machines no derived public name (they keep their Machine Private Hostname and may still carry explicit Machine Public Hostnames). Reserved install-wide, first come, including everything below it.
+The public DNS name a Project claims under a Public DNS Zone (e.g. `baum.hase.de`). The claim also carries the Project's routing: `machine` (DNS at each Machine, which ends TLS; the default), `sidecar` (DNS at the Sidecar, which ends TLS; Machines keep their certificates) or `sidecar-only` (as `sidecar`, without certificates on Machines), set with `sc project routing` (ADR-0037). Optional unless the install gives Default Project Domains; a Project without one gives its Machines no derived public name (they keep their Machine Private Hostname and may still carry explicit Machine Public Hostnames). Reserved install-wide, first come, including everything below it.
 _Avoid_: Project suffix, project zone
 
 **Project Certificate**:
@@ -68,7 +68,7 @@ The publicly trusted DNS-01 certificate owned by a Project with a Project Domain
 
 
 **Machine Public Hostname**:
-One of a Machine's set of public DNS names: the *derived* name `<machine>.<Project Domain>` when the Project has a Project Domain, plus any *explicit* names the tenant claims under a Public DNS Zone (`sc create --hostname`, `sc hostname add`). A Machine has zero or more; it always keeps its Machine Private Hostname beside them. An explicit name reserves itself and its wildcard subtree install-wide, first come. Distinct from a Public Route (deprecated, superseded by a Machine Tunnel published with `sc tunnel publish <machine> --port <port> --hostname <fqdn>`): a Machine Public Hostname resolves to the Machine's tenant-private address and is reachable only over the Tenant Tailnet.
+One of a Machine's set of public DNS names: the *derived* name `<machine>.<Project Domain>` when the Project has a Project Domain, plus any *explicit* names the tenant claims under a Public DNS Zone (`sc create --hostname`, `sc hostname add`). A Machine has zero or more; it always keeps its Machine Private Hostname beside them. An explicit name reserves itself and its wildcard subtree install-wide, first come. Distinct from a Public Route (deprecated, superseded by a Machine Tunnel published with `sc tunnel publish <machine> --port <port> --hostname <fqdn>`): a Machine Public Hostname resolves to a tenant-private address, the Machine's under `machine` routing and the Sidecar's bridge address under sidecar routing, and is reachable only over the Tenant Tailnet.
 _Avoid_: Public hostname, route hostname, public machine, zone-mode machine
 
 **Naming Mode**:
@@ -280,19 +280,19 @@ without the host being on any tailnet.
 _Avoid_: Project sidecar
 
 **Route Table**:
-The file the Auth App writes to a Tenant's Sidecar that maps each public name to a Machine, its current address and a port: a derived name to the Machine's default port, an alias to the port it was claimed with. The Sidecar's proxy re-reads it without dropping connections. Port Names and URL ports are read from the request, not stored. It routes; it grants nothing (see Open Port). Decided in ADR-0037, not yet implemented.
+The file the Auth App writes to a Tenant's Sidecar (`/etc/sandcastle/route/table.json`) that maps each public name of the tenant's sidecar-routed Projects to a Machine, its current address and a port: a derived name to the Machine's default port (`sc create --port`, else 3000), a claimed name to the port it was claimed with (`sc hostname add --port`), else the default port. An explicit name outside a Project Domain also maps its `*.name`. The Sidecar's proxy (`sandcastle-admin sidecar route`) re-reads it without dropping connections and records the version it serves; the Auth App reads that version back over Incus and moves DNS to the Sidecar only once it matches. Port Names and URL ports are read from the request, not stored. It routes; it grants nothing (see Open Port).
 _Avoid_: Proxy config, routes file, Public Route
 
 **Forwarder**:
-A plain-HTTP site in each Machine's Caddy that receives requests from the Sidecar, refuses any meant for another Machine, and passes each to `localhost:<port>` when that port is an Open Port. Decided in ADR-0037, not yet implemented.
+The plain-HTTP service on each Machine (`sandcastle-forwarder.service`, the platform Caddy with its own config, port 61080) that receives requests from the Sidecar, refuses with 421 any meant for another Machine, and passes each to `127.0.0.1` or `::1` at the requested port when that port is an Open Port. It is separate from the Machine's own Caddy, so a Machine that owns its Caddy still has one. Not a security boundary: anything on the tenant bridge can reach it.
 _Avoid_: Machine proxy, Box router
 
 **Open Port**:
-A port inside a Machine that the Forwarder passes requests to: a port with a file in the Machine's `/etc/sandcastle/ports.d/`. `sc create` opens the default port, `sc hostname add --port` opens an alias's port, and `sc port` or the in-machine `sc-port` open and close others. Every other port is closed. Decided in ADR-0037, not yet implemented.
+A port inside a Machine that the Forwarder passes requests to: a port with a file in the Machine's `/etc/sandcastle/ports.d/`. The Forwarder's setup opens the default port once, when it creates the directory; `sc port open|close|list` (from a laptop, over Incus) and the in-machine `sc-port open|close|list` change the rest. A port a user closed stays closed. Every other port is closed, and a request to one gets a 404 with `X-Sandcastle: port-closed`. Only the Machine holds the list.
 _Avoid_: Exposed port, published port
 
 **Port Name**:
-A public name of the form `<port>-<machine>.<Project Domain>` that reaches that port on that Machine. It applies to Machine names only, is never claimed or stored, and the Sidecar reads it from the label. Alias labels that look like one are refused. Decided in ADR-0037, not yet implemented.
+A public name of the form `<port>-<machine>.<Project Domain>` that reaches that port on that Machine under sidecar routing. It applies to derived Machine names only, is never claimed or stored, and the Sidecar reads it from the label. A label longer than 63 characters is refused. An explicit name whose first label starts with digits and a dash is refused at claim time. `sc-port url <port>` prints it. Distinct from a URL port (`https://<name>:<port>`, ports 1024 to 32767), which reaches the same place through an nft redirect on the Sidecar.
 _Avoid_: Port subdomain, `<port>.<machine>` name
 
 **Incus Reach**:
