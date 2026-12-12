@@ -1639,3 +1639,57 @@ func TestSidecarRouting_AnAbortedPassKeepsTheWaitsRunning(t *testing.T) {
 		t.Fatalf("the push after the wait carries %d routes, want the clearing push: the aborted pass started the wait again", len(push.Table.Routes))
 	}
 }
+
+// A zone that cannot be read holds the tenant's push, and nothing else: the
+// names behind it in the list are still asked about, so their waits run on.
+func TestSidecarCertificateNames_AnUnreadZoneKeepsTheWaitsOfTheOtherZones(t *testing.T) {
+	start := time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)
+	r := &zoneReconciler{places: map[string]placeSeen{}, observedA: map[string]string{}, wake: func(time.Duration) {}}
+	claims := []ProjectDomainClaim{
+		{Tenant: "acme", Project: "a", Domain: "a.down.de", Zone: "down.de", Routing: RoutingMachine},
+		{Tenant: "acme", Project: "b", Domain: "b.hase.de", Zone: "hase.de", Routing: RoutingMachine},
+	}
+	explicit := []MachineHostname{{Tenant: "acme", Project: "b", Machine: "web", Hostname: "shop.hase.de", Zone: "hase.de"}}
+	pass := func(after time.Duration, downErr error) (string, string) {
+		r.passNow, r.settleDue, r.placeRead = start.Add(after), time.Time{}, map[string]struct{}{}
+		r.zoneReads = map[string]zoneRead{"hase.de": {}, "down.de": {err: downErr}}
+		hostnames, unreadZone := r.sidecarCertificateNames("acme", "10.249.7.3", claims, explicit, func(string) bool { return true })
+		r.wakeForSettling()
+		return strings.Join(hostnames, ","), unreadZone
+	}
+
+	if got, unread := pass(0, nil); got != "a.down.de,b.hase.de,shop.hase.de" || unread != "" {
+		t.Fatalf("names leaving the sidecar = %q (unread zone %q), want all three", got, unread)
+	}
+	if got, unread := pass(zoneRecordSettle-time.Second, errors.New("cloudflare is down")); got != "" || unread != "down.de" {
+		t.Fatalf("with down.de unread: names %q, unread zone %q, want no names and down.de", got, unread)
+	}
+	if got, unread := pass(zoneRecordSettle, nil); got != "" || unread != "" {
+		t.Fatalf("names at the sidecar after the wait = %q (unread zone %q), want none: the unread zone started the waits of hase.de again", got, unread)
+	}
+}
+
+// A failed sidecar lookup leaves every place unknown. It does not start the
+// wait of a Project that left the sidecar again.
+func TestSidecarRouting_AFailedSidecarLookupKeepsTheWaitsRunning(t *testing.T) {
+	h := sidecarHarness(t)
+	h.rec.wake = func(time.Duration) {}
+	h.setRouting(RoutingSidecar)
+	h.passes(2)
+	h.settle()
+	h.setRouting(RoutingMachine)
+	h.passes(2)
+	h.now = h.now.Add(zoneRecordSettle - time.Second)
+
+	h.fleet.sidecarListErr = errors.New("incus is down")
+	if err := h.pass(); err == nil || !strings.Contains(err.Error(), "incus is down") {
+		t.Fatalf("pass error = %v", err)
+	}
+	h.fleet.sidecarListErr = nil
+
+	h.now = h.now.Add(time.Second)
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the push after the wait carries certificates %q, want the clearing push: the failed lookup started the wait again", certificateNames(push))
+	}
+}

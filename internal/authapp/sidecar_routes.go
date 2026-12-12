@@ -257,7 +257,7 @@ func (r *zoneReconciler) tenantSidecars(ctx context.Context, claims []ProjectDom
 // Machine certificates.
 func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []machineTargets, claims []ProjectDomainClaim, explicit []MachineHostname, sidecars map[string]TenantSidecar, pushedTenants map[string]sidecarRoutePush, now time.Time) (map[string]bool, error) {
 	verified := map[string]bool{}
-	if r.sidecars == nil || sidecars == nil {
+	if r.sidecars == nil {
 		return verified, nil
 	}
 	routed := map[string]bool{}
@@ -276,6 +276,15 @@ func (r *zoneReconciler) reconcileSidecarRoutes(ctx context.Context, fleet []mac
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	if sidecars == nil {
+		// The lookup failed, so every place is unknown. The names are asked
+		// about all the same: a place that no pass asks about loses its
+		// clock (wakeForSettling), and its wait would start again.
+		for _, tenantName := range names {
+			r.sidecarCertificateNames(tenantName, "", claims, explicit, func(string) bool { return false })
+		}
+		return verified, nil
+	}
 	var errs []error
 	for _, tenantName := range names {
 		sidecar, ok := sidecars[tenantName]
@@ -377,7 +386,8 @@ func (r *zoneReconciler) clearSidecarRoutes(ctx context.Context, sidecar TenantS
 // Project that does not route through the sidecar, for a name the sidecar
 // mayServe: whether that name has left the sidecar is not known, and the
 // tenant must not be pushed. A name the sidecar was never handed is not
-// there, read or not.
+// there, read or not. The names after it are still asked about: a place
+// that no pass asks about loses its clock (wakeForSettling).
 func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string, claims []ProjectDomainClaim, explicit []MachineHostname, mayServe func(name string) bool) (hostnames []string, unreadZone string) {
 	routed := map[string]bool{}
 	domains := map[string]string{}
@@ -397,8 +407,8 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 		} else {
 			switch place {
 			case recordUnknown:
-				if mayServe(c.Domain) {
-					return nil, c.Zone
+				if mayServe(c.Domain) && unreadZone == "" {
+					unreadZone = c.Zone
 				}
 				continue
 			case recordElsewhere:
@@ -417,8 +427,8 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 		if !routed[h.Project] {
 			switch r.recordPlace(claimedRecordNames(h.Hostname), h.Zone, sidecarIPv4, mayServe(h.Hostname)) {
 			case recordUnknown:
-				if mayServe(h.Hostname) {
-					return nil, h.Zone
+				if mayServe(h.Hostname) && unreadZone == "" {
+					unreadZone = h.Zone
 				}
 				continue
 			case recordElsewhere:
@@ -426,6 +436,9 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 			}
 		}
 		hostnames = append(hostnames, h.Hostname)
+	}
+	if unreadZone != "" {
+		return nil, unreadZone
 	}
 	sort.Strings(hostnames)
 	return hostnames, ""
