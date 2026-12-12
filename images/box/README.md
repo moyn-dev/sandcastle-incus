@@ -159,7 +159,90 @@ derived name reaches the Machine's own Caddy, which proxies to port 3000, where 
 more, and `<port>-<box>.<domain>` does not resolve. The names reach only the tenant's network, as every Machine
 Public Hostname. A Box with no Project Domain is reached only at its private address. A Box created before the
 Kitchen passed `--port 3773` has Sandcastle's default port, 3000, so its hostname does not reach T3: `sc ls --json`
-lists its `defaultPort`, and the Kitchen keeps its links on the private address until the Box is created again.
+lists its `defaultPort`, and the Kitchen keeps its links on the private address until the Box is updated (next
+section) or created again.
+
+## Boxes created before sidecar routing
+
+A Box created before this change has no default port key (`user.sandcastle.v2.default-port`), so its default
+port is 3000. Its router, the user unit `kitchen-router.service` with the Caddy of `git show
+main:images/box/box.sh` (lines 522 to 584), listens on `127.0.0.1:3000`. It sends a name that starts with
+`<8000 to 8999>.` to that port, answers 404 to any other name that starts with digits and a dot, and sends every
+other name to T3 on 3773 (main `box.sh` 544 to 553). Its links are `<port>.<box>.<domain>`. The Box itself does
+not change until the Kitchen launches it again. T3 (`kitchen-t3.service`), the shells, `sc connect` and the
+terminal keep working in every state below, and so does a new pairing link (`box.sh pair`, the copy on the Box).
+
+The dotted port links needed more than the router before this change. The Project Certificate covers one label
+below the domain only, so `<port>.<box>.<domain>` was served only where a person had claimed `*.<box>.<domain>`
+with `sc hostname add` (`implementation-notes.md`, 2026-12-04). The upgraded Auth App removes the `*.<machine>`
+record of every derived name, under any routing: `impliesWildcard` is false for a derived name
+(`internal/authapp/zone_reconcile.go:645`), so `desiredZoneRecords` keeps no wildcard for it (`:1045`) and the next
+pass deletes the old record. caddy-setup stops serving `*.<name>` for a name inside the Project Domain
+(`internal/tenant/create_plan_v2.go:1003`). A claimed `*.<box>.<domain>` is an explicit name. It keeps its own
+record and its own certificate.
+
+**State (a): the Auth App is upgraded and the Launch Project is still on `machine` routing.** This is the state
+until a Kitchen deploy with `--launch-domain` runs. A deploy without that flag leaves the routing as it is
+(`internal/cli/kitchen_hostnames.go:70`).
+
+- `https://<box>.<domain>` reaches T3. Its A record points at the Box. The Box's Caddy ends TLS with the Project
+  Certificate and proxies to `localhost:3000` (`create_plan_v2.go:1008`). Caddy's `reverse_proxy` keeps `Host`,
+  and the router sends the Box's name to T3.
+- `<port>.<box>.<domain>` works only where `*.<box>.<domain>` was claimed. That record points at the Box, the
+  Box's Caddy serves the claimed name, and the router sends `<port>.` to the port. Without the claim, the name has
+  no record and no certificate, as before.
+- `<port>-<box>.<domain>` does not resolve. `machine` routing writes one record per name and no `*.<domain>`.
+- The old Kitchen links `https://<box>.<domain>` after a Launch that printed the router line (`ROUTER_READY` in
+  main's `kitchen/src/actions/boxes.rs`). A new Kitchen deployed without `--launch-domain` links the private
+  address `http://<ip>:3773`. `t3_hostname` requires `defaultPort` 3773 (`kitchen/src/actions/boxes.rs:25`), and
+  `sc ls --json` reports 3000 for a Box without the key (`internal/cli/ls_path.go:295`, `internal/meta/meta.go:328`).
+
+**State (b): the Kitchen deploy has moved the Launch Project to `sidecar` routing, and the Box has not been
+launched again.** The deploy calls `SetProjectRouting(..., sidecar)` (`kitchen_hostnames.go:80`).
+
+- `https://<box>.<domain>` reaches T3. Until a pass sees the Box's forwarder active, the Box's own record stays at
+  the Box and state (a) applies. The pass runs forwarder-setup on the Box once (`zone_reconcile.go:1622`).
+  forwarder-setup finds no key on the guest API and no `/etc/sandcastle/default-port`, so it creates `ports.d`
+  holding 3000 alone (`internal/tenant/forwarder.go:206` and `:259`). The Route Table sends the derived name to
+  port 3000 (`internal/authapp/sidecar_routes.go:118`). The sidecar's proxy keeps the client's `Host`
+  (`internal/sidecarroute/proxy.go:264`). The forwarder's `reverse_proxy` removes only the two `X-Sandcastle-*`
+  headers (`forwarder.go:103`), so `Host` reaches the router unchanged, and the router sends it to T3.
+- `<port>.<box>.<domain>` without a claim fails. DNS resolves it through `*.<domain>` to the sidecar, because the
+  derived name has no record of its own. The Project Certificate does not cover two labels, and the Route Table
+  has no route for it (`internal/sidecarroute/decide.go:94`). With a claimed `*.<box>.<domain>` it works: the
+  claim's record moves to the sidecar, and its route goes to the default port 3000
+  (`sidecar_routes.go:127`), which is open. The router then picks the port from `Host`.
+- `<port>-<box>.<domain>` reaches the sidecar and matches the derived route (`decide.go:105`). Every port but 3000
+  is closed, so the forwarder answers 404 with `X-Sandcastle: port-closed`.
+- The new Kitchen links `http://<ip>:3773`, because `defaultPort` is 3000. Pairing links use the same origin.
+
+**State (c): the old Box is launched again with the new `box.sh`, and still has no key.**
+
+- The step `ports` reads no default port, so the router stays and the step prints `the Box's names go to its
+  default port unknown, not T3's 3773: the router stays` (`images/box/box.sh:536` to `:540`).
+  `https://<box>.<domain>` still reaches T3 through the router, as in (b).
+- The step opens 3773 and 8000 to 8999, because `ports-opened` is missing (`box.sh:552` to `:565`).
+  `<port>-<box>.<domain>` now works for those ports under `sidecar` routing, straight to the port. It still does
+  not resolve under `machine` routing.
+- `<port>.<box>.<domain>` is as in (b).
+- The Kitchen still links the private address. The Launch installs the `publish-port` skill.
+
+### Updating an old Box
+
+Run these two steps, in this order:
+
+```sh
+sc port default <launch project>:<box> 3773
+```
+
+This opens 3773 on the Box, writes `/etc/sandcastle/default-port`, and sets the key. The Auth App's next pass
+sends `<box>.<domain>` straight to T3. `sc ls --json` reports `defaultPort` 3773, so the Kitchen links
+`https://<box>.<domain>`. A claimed `*.<box>.<domain>` now also goes to 3773, so the old dotted links reach T3,
+not their port. Use `<port>-<box>.<domain>` instead.
+
+Then launch the Box again from the Kitchen. The step `ports` reads 3773 from the guest API, stops and removes the
+router, and opens 8000 to 8999 if no earlier Launch opened them. `images/boxtest/tools.sh` checks both orders: the
+update before the Launch, and a Launch in state (c) before the update.
 
 ## sshd
 
