@@ -207,14 +207,15 @@ type zoneReconciler struct {
 	// forwarderByMachine is this pass's one answer per Machine.
 	forwarderByMachine map[string]forwarderRead
 
-	// holds are the names the last pass held back from their Machines, by
-	// "<tenant>/<project>", for the routing status (RoutingHolds).
+	// holds are the names whose records the last pass left where they were,
+	// by "<tenant>/<project>", for the routing status (RoutingHolds).
 	holdsMu sync.Mutex
 	holds   map[string][]ProjectRoutingHold
 }
 
-// RoutingHolds lists the names of a Project that the last pass kept from
-// their Machines, sorted by name. It is empty before the first pass.
+// RoutingHolds lists the names of a Project whose records the last pass
+// left where they were, at the sidecar or at their Machine, sorted by name.
+// It is empty before the first pass.
 func (r *zoneReconciler) RoutingHolds(tenantName, project string) []ProjectRoutingHold {
 	if r == nil {
 		return nil

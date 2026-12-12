@@ -131,9 +131,10 @@ type ProjectRoutingResult struct {
 	// Previous is the routing a PUT replaced.
 	Previous ProjectRouting `json:"previous,omitempty"`
 	Changed  bool           `json:"changed,omitempty"`
-	// Held lists the names of a machine-routed Project whose records the
-	// last reconcile pass did not point at their Machine. Only GET reports
-	// it: a PUT answers before a pass has run under the new routing.
+	// Held lists the names whose records the last reconcile pass left where
+	// they were: at the sidecar under machine routing, at their Machine
+	// under sidecar routing. Only GET reports it: a PUT answers before a
+	// pass has run under the new routing.
 	Held []ProjectRoutingHold `json:"held,omitempty"`
 }
 
@@ -211,7 +212,7 @@ func (h handler) projectRoutingGet(w http.ResponseWriter, r *http.Request, user 
 	if found {
 		result.Domain, result.Routing = claim.Domain, claim.Routing
 	}
-	if h.routingHolds != nil && !result.Routing.viaSidecar() {
+	if h.routingHolds != nil {
 		result.Held = h.routingHolds(tenantName, project)
 	}
 	writeJSON(w, http.StatusOK, result)

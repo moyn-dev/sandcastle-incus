@@ -1148,8 +1148,8 @@ type HandlerOptions struct {
 	// routing; an error refuses the change (a
 	// *LegacyTailnetPublicationError answers 409).
 	ProjectRoutingCheck func(ctx context.Context, tenant, project string, routing ProjectRouting) error
-	// ProjectRoutingHolds, when set, lists the names of a Project that the
-	// last reconcile pass held back from their Machines, for GET
+	// ProjectRoutingHolds, when set, lists the names of a Project whose
+	// records the last reconcile pass left where they were, for GET
 	// /api/projects/{name}/routing.
 	ProjectRoutingHolds func(tenant, project string) []ProjectRoutingHold
 	// TailnetPublisher installs the opt-in per-Machine HTTPS site on the

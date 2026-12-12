@@ -1431,3 +1431,36 @@ func TestSidecarRouting_ARoutingChangeRunsForwarderSetupAgain(t *testing.T) {
 		t.Fatalf("forwarder-setup ran on %q, want once on web", setups)
 	}
 }
+
+// The routing status lists the names a sidecar-routed Project keeps at their
+// Machines, as it lists the names a machine-routed one keeps at the sidecar.
+func TestProjectRoutingAPIListsForwarderHolds(t *testing.T) {
+	h := sidecarHarness(t)
+	h.fleet.setForwarderDown("sc2-acme-zp/web", true)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	if err := UpsertUser(h.ctx, h.db, User{UserKey: "acme", GitHubUsername: "acme", Allowlisted: true}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateCLIToken(h.ctx, h.db, "acme", timeNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewHandler(h.db, HandlerOptions{AuthHostname: "login.sc.hase.de", ProjectRoutingHolds: h.rec.RoutingHolds})
+
+	code, out := zoneRequest(t, api, token, http.MethodGet, "/api/projects/zp/routing", "")
+	held, _ := out["held"].([]any)
+	if code != http.StatusOK || out["routing"] != "sidecar" || len(held) != 2 {
+		t.Fatalf("status with the forwarder missing: %d %v", code, out)
+	}
+	first, _ := held[0].(map[string]any)
+	if first["name"] != "shop.hase.de" || first["machine"] != "web" || first["place"] != "machine" || first["reason"] != "forwarder-missing" {
+		t.Fatalf("first hold = %v", first)
+	}
+
+	h.fleet.setForwarderDown("sc2-acme-zp/web", false)
+	h.passes(1)
+	if code, out := zoneRequest(t, api, token, http.MethodGet, "/api/projects/zp/routing", ""); code != http.StatusOK || out["held"] != nil {
+		t.Fatalf("status once the records moved: %d %v", code, out)
+	}
+}
