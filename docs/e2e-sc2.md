@@ -4051,6 +4051,18 @@ stands in for a credential. 35-1 to 35-7 and the Auth App's push in 35-9 take th
 The credential-free run cannot reach the Auth App ordering the Project Certificate, the `*.D` wildcard record,
 public DNS or the tailnet path. Steps 35a to 35p cover those; their run is below.
 
+### Rerun of the scripted credentialed phases after the fixes
+
+**Run.** 2026-12-12, 12:24 to 12:27 UTC, build `ec2fc1a0`, same install and client, run id `r12121224`
+(`D` = `e2e-r12121224.moyn-dev.net`): `E2E_ZONE=moyn-dev.net E2E_CF_TOKEN_FILE=… E2E_TS_KEY_FILE=…
+scripts/e2e-sidecar-ingress.sh 10 11 12`. **27 of 27 checks pass**, including the rows that failed in the run below
+(35n-2 the TTL wait before a name leaves the sidecar, 11o and 11p the return to the Machine after its certificate
+was read back), real Let's Encrypt staging certificates (11f), port names and URL ports over the tailnet (11g to
+11j), and cleanup (12b: no record of the run left in `moyn-dev.net`; 12c: the zone registration removed). The
+previous attempt, `r12121219` on `3b39182e`, failed only 11e: the served version and the wildcard record were
+written in the same second and the check compared whole seconds. 11e now compares at sub-second resolution
+(`1797078341.679` before `1797078342.461`).
+
 ### Run record of 35a to 35p (credentials)
 
 **Run.** 2026-12-12, 10:13 to 11:30 UTC, build `8525660a` (`bin/linux-amd64/sandcastle` sha256 `ce80e391…`), on
