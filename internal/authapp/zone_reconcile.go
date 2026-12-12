@@ -201,7 +201,7 @@ type zoneRead struct {
 	err     error
 }
 
-// recordPlace is where the A record that carries a name pointed before this
+// recordPlace is where the A records that carry a name pointed before this
 // pass wrote anything. Every move of a name follows it: a name leaves the
 // sidecar's Route Table only from recordElsewhere, and a Machine's
 // certificate only from recordAtSidecar.
@@ -211,21 +211,50 @@ const (
 	// recordUnknown: the zone was not read or the tenant's sidecar address
 	// is not known. Nothing moves.
 	recordUnknown recordPlace = iota
+	// recordAtSidecar: every record of the name is at the sidecar.
 	recordAtSidecar
-	// recordElsewhere: at a Machine, or absent.
+	// recordPartlyAtSidecar: the name has two records, itself and `*.name`,
+	// and a write that stopped half-way left one at the sidecar and one
+	// elsewhere. Both places serve the name, so neither loses it.
+	recordPartlyAtSidecar
+	// recordElsewhere: every record of the name is at a Machine, or absent.
 	recordElsewhere
 )
 
-// recordPlace reports where the A record name of zone pointed, for a tenant
-// whose sidecar has the address sidecarIPv4.
-func (r *zoneReconciler) recordPlace(name, zone, sidecarIPv4 string) recordPlace {
-	if sidecarIPv4 == "" || r.zoneReads[zone].err != nil {
+// reachesSidecar reports whether at least one record of the name was read
+// at the sidecar.
+func (p recordPlace) reachesSidecar() bool {
+	return p == recordAtSidecar || p == recordPartlyAtSidecar
+}
+
+// recordPlace reports where the A records names of zone pointed, for a
+// tenant whose sidecar has the address sidecarIPv4.
+func (r *zoneReconciler) recordPlace(names []string, zone, sidecarIPv4 string) recordPlace {
+	if read, ok := r.zoneReads[zone]; sidecarIPv4 == "" || !ok || read.err != nil {
 		return recordUnknown
 	}
-	if r.observedA[name] == sidecarIPv4 {
+	atSidecar := 0
+	for _, name := range names {
+		if r.observedA[name] == sidecarIPv4 {
+			atSidecar++
+		}
+	}
+	switch atSidecar {
+	case 0:
+		return recordElsewhere
+	case len(names):
 		return recordAtSidecar
 	}
-	return recordElsewhere
+	return recordPartlyAtSidecar
+}
+
+// claimedRecordNames are the A records of a claimed name outside any
+// Project Domain: the name, and `*.name` unless the name is a wildcard.
+func claimedRecordNames(hostname string) []string {
+	if strings.HasPrefix(hostname, "*.") {
+		return []string{hostname}
+	}
+	return []string{hostname, "*." + hostname}
 }
 
 // observeZone reads a zone's records, once per pass, and notes its A
@@ -372,30 +401,37 @@ type zoneTarget struct {
 	// is not known to serve, and nothing may be moved to it.
 	routing     ProjectRouting
 	sidecarIPv4 string
-	// record is where the record that carries the name pointed before this
-	// pass (recordName).
+	// record is where the records that carry the name pointed before this
+	// pass (recordNames).
 	record recordPlace
+	// awaitsCertificate holds the record at the sidecar: the Project routes
+	// machine again, the record still pointed at the sidecar before this pass,
+	// and the Machine was not read holding the certificate for the name.
+	awaitsCertificate bool
 	// port is the claim's port, 0 for the Machine's default port.
 	port int
 }
 
-// recordName is the A record that carries the name under sidecar routing:
-// the Project's one wildcard for a name inside the Project Domain, the name
-// itself otherwise.
-func (t zoneTarget) recordName() string {
+// recordNames are the A records that carry the name under sidecar routing:
+// the Project's one wildcard for a name inside the Project Domain, else the
+// name itself and the `*.name` it implies.
+func (t zoneTarget) recordNames() []string {
 	if t.projectDomain != "" {
-		return "*." + t.projectDomain
+		return []string{"*." + t.projectDomain}
 	}
-	return t.hostname
+	if t.impliesWildcard() {
+		return claimedRecordNames(t.hostname)
+	}
+	return []string{t.hostname}
 }
 
 // retiresMachineCertificate reports whether the Machine's copy of the
 // target's certificate is on its way out (ADR-0037 step 5): the Project is
-// sidecar-only and the record that carries the name is not known to point
-// away from the sidecar. While the record points elsewhere the Machine is
-// what serves the name, and it gets certificates like any other.
+// sidecar-only and no record that carries the name is known to point away
+// from the sidecar. While one points elsewhere the Machine serves the name,
+// and it gets certificates like any other.
 func (t zoneTarget) retiresMachineCertificate() bool {
-	return t.routing == RoutingSidecarOnly && t.record != recordElsewhere
+	return t.routing == RoutingSidecarOnly && (t.record == recordAtSidecar || t.record == recordUnknown)
 }
 
 // impliesWildcard reports whether the name also owns `*.<name>`: a claimed
@@ -509,9 +545,9 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		r.observeZone(ctx, zone)
 	}
 
-	var pushedTenants map[string]struct{}
+	var pushedTenants map[string]sidecarRoutePush
 	if r.sidecars != nil {
-		if pushedTenants, err = listSidecarRouteTenants(ctx, r.db); err != nil {
+		if pushedTenants, err = listSidecarRoutePushes(ctx, r.db); err != nil {
 			return fmt.Errorf("list sidecar route tenants for zone reconcile: %w", err)
 		}
 	}
@@ -533,7 +569,7 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 		}
 		for i := range mt.targets {
 			t := &mt.targets[i]
-			t.record = r.recordPlace(t.recordName(), t.zone, sidecars[m.Tenant].IPv4)
+			t.record = r.recordPlace(t.recordNames(), t.zone, sidecars[m.Tenant].IPv4)
 		}
 		fleet = append(fleet, mt)
 	}
@@ -553,7 +589,9 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 	}
 	for _, mt := range fleet {
 		for i := range mt.targets {
-			mt.targets[i].sidecarIPv4 = verifiedSidecarIPv4(mt.machine.Tenant)
+			t := &mt.targets[i]
+			t.sidecarIPv4 = verifiedSidecarIPv4(mt.machine.Tenant)
+			t.awaitsCertificate = r.awaitsMachineCertificate(ctx, *t, now)
 		}
 	}
 
@@ -760,6 +798,10 @@ func libdnsZone(zone string) string {
 // verified the sidecar (zoneTarget.sidecarIPv4) the names are only kept, so
 // a failed lookup or push neither deletes records, nor points them back at
 // a Machine, nor moves them to a proxy that does not serve.
+//
+// The way back follows the same order. A target that awaitsCertificate is
+// only kept, together with the record that carries it, so its name stays at
+// the sidecar until its Machine holds the certificate.
 func desiredZoneRecords(zone string, targets []zoneTarget) (want map[string]netip.Addr, keep map[string]struct{}) {
 	want = map[string]netip.Addr{}
 	keep = map[string]struct{}{}
@@ -775,6 +817,12 @@ func desiredZoneRecords(zone string, targets []zoneTarget) (want map[string]neti
 		names := []string{rel}
 		if t.impliesWildcard() {
 			names = append(names, relativeWildcard(rel))
+		}
+		if t.awaitsCertificate {
+			address = ""
+			for _, name := range t.recordNames() {
+				names = append(names, libdns.RelativeName(name, zone))
+			}
 		}
 		ip, err := netip.ParseAddr(strings.TrimSpace(address))
 		for _, name := range names {
@@ -1251,6 +1299,55 @@ func (r *zoneReconciler) markerReady(ctx context.Context, t zoneTarget) (bool, e
 		return false, nil
 	}
 	return true, nil
+}
+
+// awaitsMachineCertificate reports whether a target's record must stay at
+// the sidecar for this pass (zoneTarget.awaitsCertificate). The Project
+// routes machine again and the record still pointed at the sidecar, so the
+// record may return only to a Machine that was read holding the certificate.
+// A stopped Machine serves nothing and holds nothing back. A Machine that
+// cannot be read holds the record, and the Machine stage reports why.
+func (r *zoneReconciler) awaitsMachineCertificate(ctx context.Context, t zoneTarget, now time.Time) bool {
+	m := t.machine
+	if t.routing.viaSidecar() || !t.record.reachesSidecar() || !m.Running {
+		return false
+	}
+	certificateName := t.hostname
+	if t.projectDomain != "" {
+		certificateName = t.projectDomain
+	}
+	row, err := getMachineCertificate(ctx, r.db, certificateName)
+	if err == nil && row.usable(r.directory, now) {
+		if installed, err := r.certificateInstalled(ctx, m, row); err == nil && installed {
+			return false
+		}
+	}
+	r.logOnce(r.skippedLogged, m.key()+"/awaits-certificate/"+t.hostname, "INFO",
+		"zone reconcile: %s: the record stays at the sidecar until %s holds certificate %s", t.hostname, m.key(), certificateName)
+	return true
+}
+
+// certificateInstalled reports whether the Machine holds exactly the row's
+// certificate and key. Each Machine is read on its own: one pushed serial
+// cannot describe delivery to a whole Project, whose Machines are copied
+// and restarted.
+func (r *zoneReconciler) certificateInstalled(ctx context.Context, m ZoneMachine, row machineCertificate) (bool, error) {
+	drifted, err := r.driftCheck(ctx, zoneTarget{machine: m, hostname: row.Hostname}, row)
+	if err != nil || drifted {
+		return false, err
+	}
+	installedKey, err := r.readFile(ctx, m.IncusProject, m.Name, tenant.MachineTLSHostKeyPath(row.Hostname))
+	if errors.Is(err, ErrInstanceFileNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	key, err := machineCertificateKeyPEM(ctx, r.db, row)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(installedKey) == strings.TrimSpace(key), nil
 }
 
 // driftCheck compares the certificate on the Machine with the row (§4.5).

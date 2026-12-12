@@ -436,6 +436,8 @@ the machines; a project moves to it from sidecar, not straight from machine,
 and the certificates leave the machines once the sidecar serves the project's
 names. The way back has the same step: a sidecar-only project moves to sidecar
 first, which gives the machines their certificates again, and then to machine.
+After a move to machine, a name stays at the sidecar until its machine holds
+the certificate for it.
 Setting a routing needs a Project Domain. Without a mode the
 command prints the current one. A single argument that names a mode sets it on
 the current project.`,

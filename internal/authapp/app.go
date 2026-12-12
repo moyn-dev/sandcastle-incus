@@ -934,6 +934,11 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 	if err := ensureColumn(ctx, db, "project_domain_claims", "routing", "TEXT NOT NULL DEFAULT 'machine'"); err != nil {
 		return err
 	}
+	// The certificate names of the last table handed to a sidecar, one per
+	// line. Empty on a row written before the names were recorded.
+	if err := ensureColumn(ctx, db, "sidecar_route_pushes", "names", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	return nil
 }
 

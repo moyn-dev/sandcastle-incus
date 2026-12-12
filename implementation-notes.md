@@ -10295,3 +10295,83 @@ The proxy keeps serving the old certificate, expired or from the other
 directory, until the replacement is issued. Considered: an empty
 `SidecarCertificate` as the marker. Rejected, because the push would have to
 tell an empty PEM from a real one.
+
+## 2026-12-12: the way back is make-before-break too (ADR-0037 steps 4 and 5, impl/routing-fix4)
+
+A third review found four gaps in the rule of the previous round. A name is
+added to DNS at a place only after that place can serve it, and it leaves a
+place only after a pass has read its records pointing elsewhere.
+
+**A record returns only to a Machine that holds the certificate.** A Project
+that went from sidecar-only through sidecar to machine before a pass ran had
+Machines without keys, and the record stage wrote their A records before the
+Machine stage pushed the certificates. A failed push left the name served by
+nobody. Now a machine-routed target whose record still pointed at the sidecar
+is held (`zoneTarget.awaitsCertificate`) until the pass has read the usable
+certificate and its key on the Machine (`certificateInstalled`). A held target
+writes no record and keeps the record that carries it, so `*.<domain>` stays
+while one running Machine of the Project is held. The sidecar keeps the routes
+and certificates under the existing rule, because the record is still read
+there. Considered: running the Machine stage before the record stage, so the
+record moves in the pass that pushes. Rejected, because a read of the files in
+a later pass confirms more than a push that returned, and the order of the
+stages stays as it was. Cost: such a rollback takes one pass more. A rollback
+from sidecar, where the Machines kept their certificates, still moves in one
+pass. Consequences: a stopped Machine holds nothing back, so a Project Domain
+wildcard goes once every running Machine has its record. A Machine that never
+receives certificates (no per-name Caddy Setup Marker) keeps its names at the
+sidecar after a move to machine, and the pass logs that once per name. Not
+done: a failed sidecar lookup leaves the record's place unknown, and an
+unknown place does not hold the record, because an install that never used a
+sidecar reads every place as unknown.
+
+**A claimed name outside the Project Domain is placed by both its records.**
+Such a name owns the name and `*.name`. The place was judged by the name
+alone, so a Cloudflare write that moved the name and failed on `*.name` let
+the sidecar drop the routes and the certificate while `*.name` still resolved
+to it. `recordPlace` now reads every record of the name
+(`zoneTarget.recordNames`, `claimedRecordNames`) and has a fourth value,
+`recordPartlyAtSidecar`, for a name with one record at each place. Both places
+serve such a name. The sidecar keeps its route and certificate, the Machine
+keeps its key under sidecar-only and still receives renewals, and the pass
+writes the missing record again. Considered: three values, with a split name
+counted as at the sidecar. Rejected, because sidecar-only removes the
+Machine's key from that value while `*.name` still resolves to the Machine.
+`sidecarCertificateNames` now skips a name inside a Project Domain whatever
+the place of the Project. It never had a record of its own at the sidecar.
+
+**An unread zone holds a tenant only for a name its sidecar was handed.** A
+failed zone read held the push of every tenant with a machine-routed Project
+in that zone, also one whose Project never used the sidecar, so a sidecar-routed
+neighbour got no new routes while Cloudflare was down. `sidecar_route_pushes`
+gains a `names` column with the certificate names of the last table handed to
+the sidecar, written before the push when the list changed. A name's records
+move to the sidecar only after a verified push that listed it, and the name
+leaves the list only after its records were read elsewhere, so a name that is
+not listed is not at the sidecar and does not hold the push
+(`sidecarRoutePush.mayServe`). This partly takes back the 2026-12-12 decision
+not to store what was pushed. The live zone still decides where a name is.
+The stored list is used only when the zone cannot be read. A row from before
+the column has an empty list and holds the tenant as before, until the next
+pass with a readable zone records the names.
+
+**A zone the pass did not read is unknown.** `recordPlace` answered
+"elsewhere" for a zone with no entry in the pass's reads, which is the answer
+that lets a name leave the sidecar. Every zone of a claim or an explicit name
+is read today, so no path reached it. It now answers unknown.
+
+**The route push does not downgrade a sidecar, and a failed stamp is retried
+alone.** The push replaced the binary whenever the stamp differed from the
+Auth App's version, so a sidecar stamped with a newer version would get the
+older binary. It now keeps its binary when the stamp is the newer semver
+(`update.IsNewer`). A build without a version, and a stamp that does not
+parse, behave as before. A stamp write that failed after a successful apply
+step left the old stamp, so every pass pushed the binary and restarted the
+leaf signer and the proxy again. The pusher now remembers the applied version
+per sidecar in memory (`unstampedBinaries`) and the next pass writes the
+stamp alone. Asked for was "log and retry". The Incus seam has no logger and
+this round may not touch the files that would give it one, so the failed
+stamp still fails the push, and the pass logs that error. The tenant stays
+unverified for such a pass, as before, which moves no name. Considered: a
+marker file on the sidecar. Rejected as a second stamp to keep in step. A
+restarted Auth App pushes the binary once more.

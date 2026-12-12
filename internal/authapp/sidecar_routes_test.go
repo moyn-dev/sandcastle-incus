@@ -776,3 +776,215 @@ func TestSidecarRouting_FlipAndRollbackDeleteOnlyTheirOwnRecords(t *testing.T) {
 		t.Fatalf("records after the rollback =\n%s, want\n%s", got, want)
 	}
 }
+
+// A Project that moves from sidecar-only through sidecar to machine before
+// a pass ran has Machines without certificates. Its records stay at the
+// sidecar, which keeps the routes, until a pass has read the certificates
+// on the Machine. Only then do the records return, and the routes leave the
+// sidecar one pass later.
+func TestSidecarRouting_RecordsReturnOnlyToAMachineThatHoldsItsCertificates(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	h.setRouting(RoutingSidecarOnly)
+	h.passes(1)
+	if h.fleet.removalCount() != 2 {
+		t.Fatalf("removals under sidecar-only = %+v, want both certificates", h.fleet.removals)
+	}
+	h.setRouting(RoutingSidecar)
+	h.setRouting(RoutingMachine)
+
+	const atSidecar, atMachine = "*.baum=10.249.7.3,*.shop=10.249.7.3,shop=10.249.7.3", "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"
+	sidecarServes := func(when string) {
+		t.Helper()
+		push := h.fleet.lastSidecarPush(t).Routes
+		routes := strings.Join(routeLines(push.Table), "\n")
+		if push.Withdraw || !strings.Contains(routes, "web.baum.hase.de>web") || !strings.Contains(routes, "shop.hase.de>web") || certificateNames(push) != "baum.hase.de,shop.hase.de" {
+			t.Fatalf("%s: the sidecar lost the project: routes\n%s\ncertificates %s", when, routes, certificateNames(push))
+		}
+	}
+
+	h.fleet.pushErr = errors.New("the machine does not take the certificate")
+	for i := 0; i < 2; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "push certificate to sc2-acme-zp/web") {
+			t.Fatalf("pass error = %v", err)
+		}
+		if got := h.aRecords(); got != atSidecar {
+			t.Fatalf("records moved to a machine without certificates: %s, want %s", got, atSidecar)
+		}
+		sidecarServes("certificate push failing")
+	}
+
+	h.fleet.pushErr = nil
+	h.passes(1)
+	for _, name := range []string{"baum.hase.de", "shop.hase.de"} {
+		if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(name)); !ok {
+			t.Fatalf("the key of %s was not pushed again", name)
+		}
+	}
+	h.passes(1)
+	if got := h.aRecords(); got != atMachine {
+		t.Fatalf("records after the machine held its certificates = %s, want %s", got, atMachine)
+	}
+	sidecarServes("the pass that moves the records back")
+
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the sidecar kept the project after its records were read on the machine: %+v", push)
+	}
+}
+
+// A claimed name outside the Project Domain has two records, the name and
+// `*.name`. A rollback whose Cloudflare write moved only the name leaves
+// `*.name` resolving to the sidecar, which keeps the routes and the
+// certificate until a pass has read both records on the Machine.
+func TestSidecarRouting_PartialRecordWriteKeepsTheNameOnTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	h.setRouting(RoutingMachine)
+
+	h.dns.failSet = "*.shop"
+	sidecarServesShop := func(when string) {
+		t.Helper()
+		push := h.fleet.lastSidecarPush(t).Routes
+		routes := strings.Join(routeLines(push.Table), "\n")
+		if push.Withdraw || !strings.Contains(routes, "*.shop.hase.de>web") || !strings.Contains(routes, "\nshop.hase.de>web") || !strings.Contains(certificateNames(push), "shop.hase.de") {
+			t.Fatalf("%s: the sidecar lost shop.hase.de: withdraw %v, routes\n%s\ncertificates %s", when, push.Withdraw, routes, certificateNames(push))
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "record *.shop was not written") {
+			t.Fatalf("pass error = %v", err)
+		}
+		if got, want := h.aRecords(), "*.shop=10.249.7.3,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+			t.Fatalf("records after the partial write = %s, want %s", got, want)
+		}
+		sidecarServesShop("*.shop still at the sidecar")
+	}
+
+	h.dns.failSet = ""
+	h.passes(1)
+	if got, want := h.aRecords(), "*.shop=10.249.7.9,shop=10.249.7.9,web.baum=10.249.7.9"; got != want {
+		t.Fatalf("records after the write went through = %s, want %s", got, want)
+	}
+	sidecarServesShop("the pass that moves *.shop")
+	h.passes(1)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the sidecar kept shop.hase.de after both records were read on the machine: %+v", push)
+	}
+}
+
+// Forwards, the same partial write leaves `*.name` on the Machine. Under
+// sidecar-only the Machine keeps its key for the name until a pass has read
+// both records at the sidecar.
+func TestSidecarRouting_PartialRecordWriteKeepsTheKeyOnTheMachine(t *testing.T) {
+	h := sidecarHarness(t)
+	if _, err := h.db.ExecContext(h.ctx, `UPDATE project_domain_claims SET routing = ? WHERE tenant = 'acme' AND project = 'zp'`, string(RoutingSidecarOnly)); err != nil {
+		t.Fatal(err)
+	}
+	h.dns.failSet = "*.shop"
+	for i := 0; i < 3; i++ {
+		if err := h.pass(); err == nil || !strings.Contains(err.Error(), "record *.shop was not written") {
+			t.Fatalf("pass error = %v", err)
+		}
+	}
+	if got, want := h.aRecords(), "*.baum=10.249.7.3,*.shop=10.249.7.9,shop=10.249.7.3"; got != want {
+		t.Fatalf("records after the partial write = %s, want %s", got, want)
+	}
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("shop.hase.de")); !ok {
+		t.Fatal("the key of shop.hase.de left the machine while *.shop still resolves to it")
+	}
+
+	h.dns.failSet = ""
+	h.passes(2)
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("shop.hase.de")); ok {
+		t.Fatal("the key of shop.hase.de stayed on the machine after both records were read at the sidecar")
+	}
+}
+
+// An unread zone leaves open whether a rolled-back Project's names have
+// left the sidecar. A Project whose names the sidecar was never handed
+// cannot be there, so it does not hold back its tenant's push.
+func TestSidecarRouting_UnreadZoneDoesNotHoldForAProjectThatNeverUsedTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	claim(t, h.db, "wald.hase.de", "acme", "zq")
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, ZoneMachine{Tenant: "acme", Project: "zq", IncusProject: "sc2-acme-zq", Name: "api",
+		ProjectDomain: "wald.hase.de", PublicHostnames: []string{"api.wald.hase.de", "blog.hase.de"}, BridgeIPv4: "10.249.7.10", Running: true})
+	h.fleet.mu.Unlock()
+	h.ready("sc2-acme-zq", "api", "api.wald.hase.de", "blog.hase.de")
+	h.requestExplicit(h.claimHostname("blog.hase.de", "zq", "api"))
+	h.passes(2)
+	h.setRouting(RoutingSidecar)
+	h.passes(1)
+	pushes := h.fleet.sidecarPushCount()
+
+	h.dns.getErr = errors.New("cloudflare is down")
+	if err := h.pass(); err == nil || strings.Contains(err.Error(), "sidecar routes not pushed") {
+		t.Fatalf("pass error = %v, want only the zone read error", err)
+	}
+	if h.fleet.sidecarPushCount() != pushes+1 {
+		t.Fatal("zq, which never used the sidecar, held back the push for zp while their zone was unreadable")
+	}
+	push := h.fleet.lastSidecarPush(t).Routes
+	if routes := strings.Join(routeLines(push.Table), "\n"); strings.Contains(routes, "wald.hase.de") || strings.Contains(routes, "blog.hase.de") || certificateNames(push) != "baum.hase.de,shop.hase.de" {
+		t.Fatalf("push while the zone was unreadable: routes\n%s\ncertificates %s", routes, certificateNames(push))
+	}
+}
+
+// A zone the pass did not read says nothing about where a record points.
+func TestRecordPlaceOfAZoneThatWasNotRead(t *testing.T) {
+	r := &zoneReconciler{
+		observedA: map[string]string{"shop.hase.de": "10.249.7.3"},
+		zoneReads: map[string]zoneRead{"hase.de": {}, "down.de": {err: errors.New("cloudflare is down")}},
+	}
+	for _, c := range []struct {
+		name, zone string
+		want       recordPlace
+	}{
+		{"shop.hase.de", "hase.de", recordAtSidecar},
+		{"blog.hase.de", "hase.de", recordElsewhere},
+		{"shop.down.de", "down.de", recordUnknown},
+		{"shop.other.de", "other.de", recordUnknown},
+	} {
+		if got := r.recordPlace([]string{c.name}, c.zone, "10.249.7.3"); got != c.want {
+			t.Errorf("place of %s in zone %s = %d, want %d", c.name, c.zone, got, c.want)
+		}
+	}
+}
+
+// Retaining ends with the name. A Project whose records were read on its
+// Machines is dropped from the push even when its certificate row is not
+// usable: the push neither carries nor retains it, so the sidecar deletes
+// its certificate directory. The names still at the sidecar are retained.
+func TestSidecarRouting_RetainEndsOnceANameLeftTheSidecar(t *testing.T) {
+	h := sidecarHarness(t)
+	claim(t, h.db, "wald.hase.de", "acme", "zq")
+	h.fleet.mu.Lock()
+	h.fleet.machines = append(h.fleet.machines, ZoneMachine{Tenant: "acme", Project: "zq", IncusProject: "sc2-acme-zq", Name: "api",
+		ProjectDomain: "wald.hase.de", PublicHostnames: []string{"api.wald.hase.de"}, BridgeIPv4: "10.249.7.10", Running: true})
+	h.fleet.mu.Unlock()
+	h.ready("sc2-acme-zq", "api", "api.wald.hase.de")
+	h.passes(2)
+	h.setRouting(RoutingSidecar)
+	if _, err := SetProjectRouting(h.ctx, h.db, "acme", "zq", RoutingSidecar); err != nil {
+		t.Fatal(err)
+	}
+	h.passes(2)
+	if _, err := SetProjectRouting(h.ctx, h.db, "acme", "zq", RoutingMachine); err != nil {
+		t.Fatal(err)
+	}
+	h.passes(1)
+	if got := certificateNames(h.fleet.lastSidecarPush(t).Routes); got != "baum.hase.de,shop.hase.de,wald.hase.de" {
+		t.Fatalf("certificates in the pass that moves zq's records = %s", got)
+	}
+
+	h.rec.directory = LetsEncryptProductionDirectory
+	h.issuer.err = errors.New("acme is down")
+	_ = h.pass()
+	push := h.fleet.lastSidecarPush(t).Routes
+	if got := strings.Join(push.Retain, ","); got != "baum.hase.de,shop.hase.de" || len(push.Certificates) != 0 {
+		t.Fatalf("push after zq left the sidecar: retained %q, certificates %q, want only zp's names retained", got, certificateNames(push))
+	}
+}
