@@ -1525,6 +1525,9 @@ func TestSidecarRouting_TheSidecarKeepsANameUntilItsOldRecordExpired(t *testing.
 	}
 	h.now = h.now.Add(zoneRecordTTL)
 	stillServed("one TTL later")
+	if len(wakes) != 1 {
+		t.Fatalf("passes asked for = %v, want none for a wait that already has one", wakes)
+	}
 
 	// A restart forgets when the records were read; it never shortens the wait.
 	h.restart()
@@ -1691,5 +1694,96 @@ func TestSidecarRouting_AFailedSidecarLookupKeepsTheWaitsRunning(t *testing.T) {
 	h.passes(1)
 	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
 		t.Fatalf("the push after the wait carries certificates %q, want the clearing push: the failed lookup started the wait again", certificateNames(push))
+	}
+}
+
+// Routing that changes again inside the TTL wait leaves no name unserved:
+// wherever a resolver may still send a client, the Machine holds the key or
+// the sidecar holds the route and the certificate.
+func TestSidecarRouting_FlipsInsideTheWaitLeaveNoNameUnserved(t *testing.T) {
+	h := sidecarHarness(t)
+	h.rec.wake = func(time.Duration) {}
+	const sidecar, machine, step = "10.249.7.3", "10.249.7.9", 10 * time.Second
+	names := []struct{ name, certificate string }{{"web.baum.hase.de", "baum.hase.de"}, {"shop.hase.de", "shop.hase.de"}}
+	type answers struct {
+		until time.Time
+		at    map[string]string
+	}
+	var given []answers
+	resolve := func() map[string]string {
+		records := map[string]string{}
+		for _, record := range strings.Split(h.aRecords(), ",") {
+			name, address, _ := strings.Cut(record, "=")
+			records[name] = address
+		}
+		at := map[string]string{"shop.hase.de": records["shop"], "web.baum.hase.de": records["web.baum"]}
+		if at["web.baum.hase.de"] == "" {
+			at["web.baum.hase.de"] = records["*.baum"]
+		}
+		return at
+	}
+	servedBySidecar := func(name, certificate string) bool {
+		if h.fleet.sidecarPushCount() == 0 {
+			return false
+		}
+		push := h.fleet.lastSidecarPush(t).Routes
+		routed := false
+		for _, route := range push.Table.Routes {
+			routed = routed || route.Name == name
+		}
+		return routed && strings.Contains(","+certificateNames(push)+",", ","+certificate+",")
+	}
+	tick := func(phase string) {
+		t.Helper()
+		h.passes(1)
+		given = append(given, answers{at: resolve()})
+		for i, answer := range given {
+			if !answer.until.IsZero() && !answer.until.Add(zoneRecordTTL).After(h.now) {
+				continue
+			}
+			for _, n := range names {
+				switch address := answer.at[n.name]; address {
+				case machine:
+					if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath(n.certificate)); !ok {
+						t.Fatalf("%s: a resolver may give the Machine for %s, which holds no key of %s", phase, n.name, n.certificate)
+					}
+				case sidecar:
+					if !servedBySidecar(n.name, n.certificate) {
+						t.Fatalf("%s: a resolver may give the sidecar for %s, which does not serve it", phase, n.name)
+					}
+				default:
+					t.Fatalf("%s: %s resolved to %q", phase, n.name, address)
+				}
+			}
+			if i == len(given)-1 {
+				break
+			}
+			if answer.until.IsZero() {
+				given[i].until = h.now
+			}
+		}
+		h.now = h.now.Add(step)
+	}
+	run := func(routing ProjectRouting, ticks int) {
+		t.Helper()
+		h.setRouting(routing)
+		for i := 0; i < ticks; i++ {
+			tick(fmt.Sprintf("%s, pass %d", routing, i+1))
+		}
+	}
+
+	run(RoutingSidecar, 3)
+	run(RoutingSidecarOnly, 2)
+	run(RoutingSidecar, 2)
+	run(RoutingMachine, 3)
+	run(RoutingSidecar, 3)
+	run(RoutingSidecarOnly, 10)
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("baum.hase.de")); ok {
+		t.Fatal("sidecar-only never removed the key from the Machine")
+	}
+	run(RoutingSidecar, 2)
+	run(RoutingMachine, 10)
+	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
+		t.Fatalf("the sidecar was never cleared after the rollback: certificates %q", certificateNames(push))
 	}
 }

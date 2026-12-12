@@ -526,9 +526,6 @@ func (r *zoneReconciler) setKick(kick func()) {
 	r.kick = kick
 }
 
-// RequestPass asks for a pass soon (no-op before the loop is wired). The
-// hostname API calls it after an add or remove so records, orders and the
-// hostnames-file push do not wait for the ticker.
 // projectRoutingChanged forgets, at the start of the next pass, what was
 // learned about the forwarders of the Project's Machines: a move to the
 // sidecar starts from what the Machines say now, and forwarder-setup may run
@@ -558,6 +555,9 @@ func (r *zoneReconciler) forgetChangedForwarders(machines []ZoneMachine) {
 	r.forwarderForget = map[string]struct{}{}
 }
 
+// RequestPass asks for a pass soon (no-op before the loop is wired). The
+// hostname API calls it after an add or remove so records, orders and the
+// hostnames-file push do not wait for the ticker.
 func (r *zoneReconciler) RequestPass() {
 	if r == nil {
 		return
