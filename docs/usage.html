@@ -615,7 +615,7 @@ remote: sc-alice</code></pre>
     <pre><code><span class="cmd">sc config set</span> <span class="arg">project website</span>
 <span class="cmd">sc config unset</span> <span class="arg">project</span>
 <span class="cmd">sc config set</span> <span class="arg">skill-reminder off</span>   <span class="comment"># silence the daily agent-skill hint (on / unset re-enables)</span>
-<span class="cmd">sc config set</span> <span class="arg">ssh-config on</span>        <span class="comment"># sc connect writes each Machine's ssh entry (default off), see Plain ssh</span>
+<span class="cmd">sc config set</span> <span class="arg">ssh-config off</span>       <span class="comment"># stop sc connect writing each Machine's ssh entry (default on), see Plain ssh</span>
 <span class="cmd">sc config show</span></code></pre>
     <p><code>sc login</code> now records the tenant's project into <code>project:</code> for you, so you rarely set it by hand — see <a href="#login-project">Initial &amp; current project</a>.</p>
     <p><code>sc info</code> prints the active context (tenant, project, remote, auth hostname) and the projects available in the current tenant, marking the current one with <code>*</code>. It fetches the project list live but degrades to the local config (with a note) when the tenant can't be reached, and it never fails on a connectivity error. Use it to discover valid project names for <code>[[project:]machine]</code> references.</p>
@@ -802,15 +802,16 @@ tubu.default.acme,tubu.acme ssh-ed25519 AAAA... <span class="comment"># sandcast
   </div>
 
   <div class="step" id="ssh-config">
-    <h3>Plain ssh, scp and rsync: the SSH Config File (opt-in)</h3>
-    <p><code>sc connect</code> reaches a Machine with its own key, login user and host-key pin. Plain <code>ssh</code>, <code>scp</code>, <code>rsync</code>, git and editor remotes (VS Code Remote-SSH) know none of that. Turn on the SSH Config File and they do:</p>
-    <pre><code><span class="cmd">sc config set</span> <span class="arg">ssh-config on</span>       <span class="comment"># off by default; off writes nothing</span>
-<span class="cmd">sc c</span> <span class="arg">web</span>                          <span class="comment"># stderr: ssh: ssh web.boxes</span>
+    <h3>Plain ssh, scp and rsync: the SSH Config File (on by default)</h3>
+    <p><code>sc connect</code> reaches a Machine with its own key, login user and host-key pin. Plain <code>ssh</code>, <code>scp</code>, <code>rsync</code>, git and editor remotes (VS Code Remote-SSH) know none of that. The SSH Config File teaches them, and it is on by default:</p>
+    <pre><code><span class="cmd">sc c</span> <span class="arg">web</span>                          <span class="comment"># stderr: ssh: ssh web.boxes</span>
 <span class="cmd">ssh</span> <span class="arg">web.boxes</span>                    <span class="comment"># no password, no host-key prompt</span>
 <span class="cmd">scp</span> <span class="arg">web.boxes:/etc/hostname .</span>
 <span class="cmd">sc ssh-config</span> <span class="arg">web</span>                 <span class="comment"># print the entry; changes nothing</span>
-<span class="cmd">sc ssh-config</span> <span class="arg">web</span> <span class="flag">--write</span>         <span class="comment"># store this one entry without turning the key on</span></code></pre>
-    <p>With the key on, every <code>sc connect</code> to a Machine with sshd stores that Machine's entry in <code>~/.config/sandcastle/ssh_config</code>, a file sc owns and rewrites whole (atomically, mode 0600). <code>~/.ssh/config</code> gets one line at its top, once: <code>Include ~/.config/sandcastle/ssh_config</code>. It goes first because ssh keeps the first value it reads for an option. A bare Machine gets no entry: it has no sshd.</p>
+<span class="cmd">sc ssh-config</span> <span class="arg">web</span> <span class="flag">--write</span>         <span class="comment"># store this one entry, even with the key off</span>
+<span class="cmd">sc config set</span> <span class="arg">ssh-config off</span>      <span class="comment"># opt out: sc connect writes nothing</span>
+<span class="cmd">sc config unset</span> <span class="arg">ssh-config</span>        <span class="comment"># back to the default (on)</span></code></pre>
+    <p>Unless the key is off, every <code>sc connect</code> to a Machine with sshd stores that Machine's entry in <code>~/.config/sandcastle/ssh_config</code>, a file sc owns and rewrites whole (atomically, mode 0600). The first such <code>sc connect</code> adds one line at the top of <code>~/.ssh/config</code>, once: <code>Include ~/.config/sandcastle/ssh_config</code>. To opt out before that first connect, run <code>sc config set ssh-config off</code>. It goes first because ssh keeps the first value it reads for an option. A bare Machine gets no entry: it has no sshd.</p>
     <pre><code><span class="comment"># sc-machine install=miraculix tenant=thies project=boxes machine=web</span>
 Host web.boxes
     HostName 10.125.0.151

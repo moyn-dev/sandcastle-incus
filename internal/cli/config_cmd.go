@@ -35,6 +35,11 @@ func newConfigShowCommand(config commandConfig) *cobra.Command {
 			fmt.Fprintf(config.stdout, "  file.project: %q\n", fileCfg.Project)
 			fmt.Fprintf(config.stdout, "  file.remote:  %q\n", fileCfg.Remote)
 			fmt.Fprintf(config.stdout, "  file.auth.hostname: %q\n", fileCfg.AuthHostname)
+			sshConfig := "on"
+			if !fileCfg.SSHConfigEnabled() {
+				sshConfig = "off"
+			}
+			fmt.Fprintf(config.stdout, "  ssh-config:   %s\n", sshConfig)
 			userPath := scconfig.ResolveConfigPath(config.adminConfig.Remote)
 			fmt.Fprintf(config.stdout, "\nresolved:\n")
 			fmt.Fprintf(config.stdout, "  tenant:       %q\n", config.adminConfig.Tenant)
@@ -61,7 +66,7 @@ func newConfigSetCommand(_ commandConfig) *cobra.Command {
   auth.hostname public Auth App hostname (e.g. big.example.dev)
   admin_remote  Incus remote for sc admin commands in global ~/.config/incus/ (e.g. big)
   skill-reminder  on|off — the once-a-day interactive hint that the agent skill is not installed or outdated
-  ssh-config      on|off — sc connect writes each Machine's entry to ~/.config/sandcastle/ssh_config (default off)`,
+  ssh-config      on|off — sc connect writes each Machine's entry to ~/.config/sandcastle/ssh_config (default on)`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key, value := args[0], args[1]
@@ -114,7 +119,7 @@ func newConfigUnsetCommand(_ commandConfig) *cobra.Command {
   auth.hostname public Auth App hostname
   admin_remote  Incus remote for sc admin commands in global ~/.config/incus/
   skill-reminder  back to the default (on)
-  ssh-config      back to the default (off)`,
+  ssh-config      back to the default (on)`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]

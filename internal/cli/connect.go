@@ -72,7 +72,10 @@ func newConnectCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 			"An argument is a Launch Target only when it cannot be a machine reference: it is a URL, holds a / or #, " +
 			"or is a number. A Sandcastle Path (starting with /, ./, ../ or ~) stays a path. sc then asks the install's " +
 			"Kitchen for the Box, signing in through the browser the first time, launches it when it does not exist, " +
-			"shows the launch, and connects to it.",
+			"shows the launch, and connects to it.\n\n" +
+			"A Machine with sshd gets its Host entry in ~/.config/sandcastle/ssh_config, so plain ssh <machine>.<project> " +
+			"reaches it. The first such connect adds one line at the top of ~/.ssh/config: " +
+			"Include ~/.config/sandcastle/ssh_config. Turn this off with: sc config set ssh-config off",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if isLaunchTarget(args[0]) {
 				// The Box's Sandcastle Path is no Launch Target, so this runs

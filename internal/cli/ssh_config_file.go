@@ -36,7 +36,7 @@ type sshConfigEntry struct {
 
 const (
 	sshConfigEntryMarker = "# sc-machine"
-	sshConfigFileHeader  = "# Managed by sc (sc config set ssh-config on). Regenerated on every change; edits are lost.\n"
+	sshConfigFileHeader  = "# Managed by sc (sc config set ssh-config off stops new entries). Regenerated on every change; edits are lost.\n"
 )
 
 // aliasCandidates lists the Host names an entry may take, shortest first:

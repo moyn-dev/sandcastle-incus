@@ -339,14 +339,13 @@ leaves a `~/.ssh/known_hosts.sc-backup-<date>`.
 
 ## Plain ssh, scp and rsync (SSH Config File)
 
-Opt-in. With `sc config set ssh-config on`, every `sc c` to a Machine with sshd
-stores a Host entry in `~/.config/sandcastle/ssh_config` and prints
-`ssh: ssh <alias>` on stderr. `~/.ssh/config` gets
-`Include ~/.config/sandcastle/ssh_config` at its top, once. Off (the default)
-writes nothing.
+On by default. Every `sc c` to a Machine with sshd stores a Host entry in
+`~/.config/sandcastle/ssh_config` and prints `ssh: ssh <alias>` on stderr. The
+first one adds `Include ~/.config/sandcastle/ssh_config` at the top of
+`~/.ssh/config`, once. `sc config set ssh-config off` opts out and writes
+nothing; `sc config unset ssh-config` returns to on.
 
 ```bash
-sc config set ssh-config on
 sc c web -- true              # stderr: ssh: ssh web.boxes
 ssh web.boxes true            # plain ssh: CLI key, login user, host-key pin
 scp web.boxes:/etc/hostname .

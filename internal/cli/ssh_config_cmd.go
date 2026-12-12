@@ -29,16 +29,16 @@ func newSSHConfigEntry(remote, tenantName, project, machine, privateIP, loginUse
 	}
 }
 
-func sshConfigOptedIn() bool {
+func sshConfigOn() bool {
 	cfg, err := scconfig.LoadSandcastleConfig(scconfig.DefaultConfigPath())
 	return err == nil && cfg.SSHConfigEnabled()
 }
 
 // storeConnectedSSHConfigEntry is `sc connect`'s half of the SSH Config File:
-// with ssh-config on, the Machine just dialed gets its entry and the user one
+// unless ssh-config is off, the Machine just dialed gets its entry and the user one
 // stderr line naming the alias. A failure here never blocks the session.
 func storeConnectedSSHConfigEntry(config commandConfig, dialed dialedV2Machine) {
-	if dialed.bare || !sshConfigOptedIn() {
+	if dialed.bare || !sshConfigOn() {
 		return
 	}
 	if dialed.hostKeyAlias == "" {
@@ -163,8 +163,8 @@ that alias, the Machine gets <machine>.<project>.<tenant>, then
 
 Without --write nothing changes. With --write the entry is stored in
 ~/.config/sandcastle/ssh_config and ~/.ssh/config gets one line at its top:
-Include ~/.config/sandcastle/ssh_config. To have sc connect store every
-Machine it reaches, run: sc config set ssh-config on`,
+Include ~/.config/sandcastle/ssh_config. sc connect stores the entry of every
+Machine it reaches by default; to stop that, run: sc config set ssh-config off`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: pathCompletion(config, levelMachine),
 		RunE: func(cmd *cobra.Command, args []string) error {

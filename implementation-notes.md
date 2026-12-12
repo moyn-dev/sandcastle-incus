@@ -9821,3 +9821,13 @@ A second review of the revoke fix round found three gaps. ADR-0039 point 13 and 
 **A resume that cannot read the allowlist row suspends again.** It skipped the second suspend when `FindUser` failed. An allowlisted user suspended by a database error is resumed by their next login (`ResumeUserV2` runs at every login); keys restored to a removed user stay.
 
 **Not changed, tracked as follow-ups:** `keys-migrate` publishing from one read, the fallback for a weak published section, the request context not reaching `publishStoredKeys` and `storedKeyStrip`, and exec cancel.
+
+## 2026-12-12: the SSH Config File is on by default (#366 follow-up)
+
+The user asked on 2026-12-12 for `ssh-config` to be opt-out. #367 shipped it opt-in, matching the repo's "additive unless the user authorizes a change" rule; this is that authorization.
+
+**Unset means on.** `SSHConfigEnabled` now treats everything but an explicit `off` as on, the same shape as `skill-reminder`. `sc config unset ssh-config` returns to on, and `sc config show` prints the effective value. Existing configs that set `off` keep it; configs that set `on` see no change.
+
+**Effect on a user who never touched the key.** Their next `sc connect` to an sshd Machine writes `~/.config/sandcastle/ssh_config` and adds one `Include` line at the top of `~/.ssh/config`. The alternative was a one-time prompt before the first write; it was rejected because `sc connect` runs non-interactively in scripts and agents, and the change is reversible (`sc config set ssh-config off` stops new entries; the Include line and file can be deleted by hand). The `sc connect` help now states the write and the opt-out.
+
+**Not changed.** `sc fix --only ssh-key` and `sc ssh-key purge` never read the key, so their behaviour is the same.
