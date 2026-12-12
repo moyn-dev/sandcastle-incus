@@ -181,8 +181,9 @@ To update an old Box in place:
 1. Run `sc port default <box> 3773`. It opens 3773, stores the key, and then
    writes `/etc/sandcastle/default-port`, so the Box's name never routes to a
    closed port. The Box must be running. The key change starts an
-   Auth App pass, so the tenant sidecar sends the Box's name to 3773 within
-   seconds.
+   Auth App pass, so the tenant sidecar sends the Box's name to 3773, usually
+   within seconds and at most a minute later. Check that
+   `https://<box>.<domain>` answers before the next step.
 2. Launch the Box again from the Kitchen. The Launch removes the router and
    opens ports 8000 to 8999.
 3. Replace any `<port>.<box>.<domain>` links with `<port>-<box>.<domain>`.
