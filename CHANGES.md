@@ -46,7 +46,7 @@ Auth App cookie rename, which signs every web user out once.
 | `sc create --port <n>` | New. Sets the Machine's default port, the port its own name reaches. Default 3000. Kitchen Boxes use 3773. |
 | `sc hostname add --port <n\|default>` | New. Sets the port the name reaches, and opens it. Without the flag, a name that already exists keeps its port. |
 | `sc hostname add`, `sc create --alias` | A name whose first label looks like a port name (`<digits>-...`) is refused, because `8123-web` must always mean port 8123 of `web`. Machine names already start with a letter. |
-| `sc ls --json` | Each Machine has a `defaultPort` field. |
+| `sc ls --json` | In the listing of a project (`sc ls --json <project>`, which the Kitchen reads) each Machine has a `defaultPort` field, 3000 for a Machine without the key. The `<project>:<machine>` form and the current project's listing have the field only when the Machine has the key. |
 | `sc-adm install`, `sc-adm deploy`, `sc-adm auth-app serve` | New flag `--default-project-domains`. Off by default. |
 | `sc fix --only ssh-key` | Under `sidecar` and `sidecar-only` routing, the managed SSH block leaves out a Machine's public names, because they now point at the sidecar. `sc connect` is the documented way in. Under `machine` routing, the block is unchanged. | The SSH Config File that `sc connect` writes (from `main`, on by default) has only the private address and needs no change.
 
@@ -143,12 +143,15 @@ It runs with `NoNewPrivileges=yes`, set by the drop-in
 ## Kitchen Boxes
 
 - New Boxes are created with `--port 3773`, so their own name reaches T3.
-- `kitchen deploy` moves the Launch Project (`boxes`) to `sidecar` routing on
-  every deploy and prints that it did. Moving it back with
-  `sc project routing boxes machine` lasts only until the next deploy.
+- `kitchen deploy --launch-domain <domain>` moves the Launch Project (`boxes`)
+  to `sidecar` routing on every such deploy and prints that it did. Moving it
+  back with `sc project routing boxes machine` lasts only until the next
+  deploy with `--launch-domain`. A deploy without the flag leaves the routing
+  as it is.
 - Links to a Box's ports change from `<port>.<box>.<domain>` to
-  `<port>-<box>.<domain>`. The old form no longer resolves under sidecar
-  routing.
+  `<port>-<box>.<domain>`. The old form fails under sidecar routing: it
+  resolves to the sidecar through the project's wildcard record, and the
+  sidecar has no certificate and no route for two labels.
 - The Box router, the second Caddy on port 3000 that sent `<port>.<box>`
   names to their ports, is removed on Boxes whose default port is T3's port.
   Older Boxes keep it.
@@ -163,7 +166,7 @@ created before sidecar routing".
 
 | State | `https://<box>.<domain>` | `<port>.<box>.<domain>` (old links) | `<port>-<box>.<domain>` (new links) | Kitchen link |
 |---|---|---|---|---|
-| After the Auth App upgrade, project still on `machine` routing | T3, through the router | only if someone claimed `*.<box>.<domain>` | does not resolve | private address `http://<ip>:3773` |
+| After the Auth App upgrade, project still on `machine` routing | T3, through the router | only if someone claimed `*.<box>.<domain>` | does not resolve | private address `http://<ip>:3773`; the Kitchen of `main`, until it is deployed again, still links `https://<box>.<domain>` |
 | After `kitchen deploy` moved the project to `sidecar` | T3, through the sidecar and the router | only with the `*.<box>` claim | 404, because only 3000 is open | private address |
 | After a re-Launch with the new `box.sh`, still no key | T3, the router stays | only with the `*.<box>` claim | works for 3773 and 8000 to 8999 | private address |
 | After `sc port default <box> 3773` and a re-Launch | T3 directly, the router is gone | a claimed `*.<box>` now also reaches T3, not its port | works | `https://<box>.<domain>` |
@@ -177,7 +180,10 @@ To update an old Box in place:
 
 1. Run `sc port default <box> 3773`. It opens 3773, stores the key, and then
    writes `/etc/sandcastle/default-port`, so the Box's name never routes to a
-   closed port. The Box must be running.
+   closed port. The Box must be running. The tenant sidecar learns the new
+   port on the Auth App's next periodic pass, up to 5 minutes later (see
+   Known gaps). Wait that long before step 2: once the Launch has removed the
+   router, the Box's name answers 502 until the sidecar sends it to 3773.
 2. Launch the Box again from the Kitchen. The Launch removes the router and
    opens ports 8000 to 8999.
 3. Replace any `<port>.<box>.<domain>` links with `<port>-<box>.<domain>`.
@@ -202,6 +208,12 @@ Deleting the Box and launching a new one gives the same result.
    `sidecar-only` to delete the keys from its Machines.
 
 ## Known gaps
+
+- `sc port default` on an existing Machine reaches the Route Table only on the
+  Auth App's 5-minute periodic pass. The command changes an instance key,
+  and a config change (`instance-updated`) is not one of the lifecycle events
+  that start a pass (`internal/cli/admin_dns_events.go`). Seen live in
+  Phase 36 of `docs/e2e-sc2.md`.
 
 - `sc tailscale up` and `sc tailscale status` target the Incus project name
   instead of the sidecar instance. This is older than this PR; see

@@ -195,7 +195,7 @@ until a Kitchen deploy with `--launch-domain` runs. A deploy without that flag l
 - The old Kitchen links `https://<box>.<domain>` after a Launch that printed the router line (`ROUTER_READY` in
   main's `kitchen/src/actions/boxes.rs`). A new Kitchen deployed without `--launch-domain` links the private
   address `http://<ip>:3773`. `t3_hostname` requires `defaultPort` 3773 (`kitchen/src/actions/boxes.rs:25`), and
-  `sc ls --json` reports 3000 for a Box without the key (`internal/cli/ls_path.go:295`, `internal/meta/meta.go:328`).
+  `sc ls --json <project>` reports 3000 for a Box without the key (`internal/cli/ls_path.go:295`, `internal/meta/meta.go:328`).
 
 **State (b): the Kitchen deploy has moved the Launch Project to `sidecar` routing, and the Box has not been
 launched again.** The deploy calls `SetProjectRouting(..., sidecar)` (`kitchen_hostnames.go:80`).
@@ -237,8 +237,10 @@ sc port default <launch project>:<box> 3773
 
 This opens 3773 on the Box, sets the key, and then writes `/etc/sandcastle/default-port`. `box.sh` trusts that file
 when the key is missing, so it is written only after the key is stored: a failed run leaves no file that would
-remove the router. The Auth App's next pass
-sends `<box>.<domain>` straight to T3. `sc ls --json` reports `defaultPort` 3773, so the Kitchen links
+remove the router. The Auth App's next periodic pass, up to 5 minutes later,
+sends `<box>.<domain>` straight to T3: a key change starts no pass of its own (`internal/cli/admin_dns_events.go`).
+Launch the Box only after that pass. A Launch before it removes the router while the sidecar still sends the name
+to 3000, and the name answers 502 until the pass. `sc ls --json` reports `defaultPort` 3773, so the Kitchen links
 `https://<box>.<domain>`. A claimed `*.<box>.<domain>` now also goes to 3773, so the old dotted links reach T3,
 not their port. Use `<port>-<box>.<domain>` instead.
 
