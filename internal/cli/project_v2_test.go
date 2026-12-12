@@ -255,7 +255,11 @@ func (s *stubAuthProjects) CreateProject(_ context.Context, request authapp.Proj
 	if zone == "" && request.Domain != "" {
 		zone = "hase.de"
 	}
-	return projectbroker.ProjectResult{Tenant: "demo", Project: request.Project, IncusProject: "id-demo-" + request.Project, Domain: request.Domain, Zone: zone, DryRun: request.DryRun}, nil
+	result := projectbroker.ProjectResult{Tenant: "demo", Project: request.Project, IncusProject: "id-demo-" + request.Project, Domain: request.Domain, Zone: zone, DryRun: request.DryRun}
+	if request.Domain != "" && !request.DryRun {
+		result.Routing = string(authapp.RoutingSidecarOnly)
+	}
+	return result, nil
 }
 
 func (s *stubAuthProjects) GetProjectDomain(_ context.Context, project string) (authapp.ProjectDomainResult, error) {

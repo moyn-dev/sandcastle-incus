@@ -1358,6 +1358,22 @@ func newAdminAuthAppCommand(config commandConfig) *cobra.Command {
 
 const defaultProjectDomainsUsage = "give every Project without a Project Domain the Default Project Domain <project>.<tenant DNS suffix>.<auth hostname> (ADR-0036); needs a Public DNS Zone covering the Auth Hostname and spends one Let's Encrypt certificate per Project, at most 10 new defaults per 7 days across the install (the rest are claimed as the window frees up)"
 
+const defaultProjectRoutingUsage = "routing a new Project Domain claim starts on: machine, sidecar or sidecar-only (#376, ADR-0037); empty means sidecar-only. Existing claims keep theirs, and a claim the sidecar cannot take starts on machine"
+
+// parseDefaultProjectRouting checks --default-project-routing before a
+// deploy writes it to the appliance, where a bad value would stop auth-app
+// serve from starting. Empty is valid: the Auth App's default.
+func parseDefaultProjectRouting(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "", nil
+	}
+	routing, err := authapp.ParseProjectRouting(value)
+	if err != nil {
+		return "", fmt.Errorf("--default-project-routing: %w", err)
+	}
+	return string(routing), nil
+}
+
 // emptyFalseBool is a bool flag that reads an empty value as false: the
 // appliance unit passes --default-project-domains=${VAR}, and systemd expands
 // an unset variable to nothing.
@@ -1395,6 +1411,7 @@ func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 	var tailscaleAuthKey string
 	var acmeDirectory string
 	var defaultProjectDomains bool
+	var defaultProjectRouting string
 	var oidcLogin oidcLoginFlags
 	command := &cobra.Command{
 		Use:   "serve",
@@ -1414,6 +1431,7 @@ func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 				TailscaleAuthKey:      tailscaleAuthKey,
 				ACMEDirectory:         acmeDirectory,
 				DefaultProjectDomains: defaultProjectDomains,
+				DefaultProjectRouting: defaultProjectRouting,
 				OIDCIssuer:            oidcLogin.issuer,
 				OIDCClientID:          oidcLogin.clientID,
 				OIDCClientSecret:      oidcLogin.clientSecret,
@@ -1442,6 +1460,7 @@ func newAdminAuthAppServeCommand(config commandConfig) *cobra.Command {
 	command.Flags().StringVar(&acmeDirectory, "acme-directory", "", "ACME directory URL for Machine Certificates (Public DNS Zones); default Let's Encrypt production, "+authapp.LetsEncryptStagingDirectory+" for staging")
 	command.Flags().Var((*emptyFalseBool)(&defaultProjectDomains), "default-project-domains", defaultProjectDomainsUsage)
 	command.Flags().Lookup("default-project-domains").NoOptDefVal = "true"
+	command.Flags().StringVar(&defaultProjectRouting, "default-project-routing", "", defaultProjectRoutingUsage)
 	oidcLogin.register(command)
 	_ = command.MarkFlagRequired("database")
 	return command

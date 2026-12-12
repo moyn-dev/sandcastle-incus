@@ -117,9 +117,12 @@ machine is `user@<fqdn>:` (just `<fqdn>:` for the tenant user).
   also answer to the short `<machine>.<suffix>`. The private names and the
   Tenant CA are deprecated (ADR-0036): they work, but build on public names.
 - A Project's **routing** (`sc project routing`) decides where TLS ends:
-  `machine` (default, each machine's Caddy, proxies to port 3000), `sidecar`
-  or `sidecar-only` (the tenant sidecar ends TLS and routes by name and port
-  to an **open port** on the machine). See "Publish a port" below.
+  `machine` (each machine's Caddy, proxies to port 3000), `sidecar` or
+  `sidecar-only` (the tenant sidecar ends TLS and routes by name and port to
+  an **open port** on the machine). A new Project Domain claim starts on
+  `sidecar-only` unless the install names another default; `set-domain` and
+  `project create --domain` print the routing, and a `note:` when the claim
+  fell back to `machine`. Older claims keep theirs. See "Publish a port" below.
 - The same machine name may exist in several projects. A bare name that matches
   more than one is ambiguous — qualify it as `project:machine`.
 - Machines are **not** tailnet nodes. They sit on the tenant's private bridge and

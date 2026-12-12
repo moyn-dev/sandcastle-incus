@@ -161,3 +161,17 @@ func TestAuthAppEnvAndUnitCarryOIDCLogin(t *testing.T) {
 		}
 	}
 }
+
+// --default-project-routing (#376) is stored on the appliance and always
+// handed to `auth-app serve`; empty selects the Auth App's default.
+func TestAuthAppEnvAndUnitCarryDefaultProjectRouting(t *testing.T) {
+	if !strings.Contains(authAppEnv(BootstrapAuthAppRequest{DefaultProjectRouting: "machine"}), "SANDCASTLE_AUTH_DEFAULT_PROJECT_ROUTING='machine'\n") {
+		t.Fatal("auth-app env lacks the routing")
+	}
+	if !strings.Contains(authAppEnv(BootstrapAuthAppRequest{}), "SANDCASTLE_AUTH_DEFAULT_PROJECT_ROUTING=''\n") {
+		t.Fatal("auth-app env must define SANDCASTLE_AUTH_DEFAULT_PROJECT_ROUTING empty when unset")
+	}
+	if !strings.Contains(authAppUnit(), " --default-project-routing=${SANDCASTLE_AUTH_DEFAULT_PROJECT_ROUTING}") {
+		t.Fatalf("auth-app unit does not pass --default-project-routing:\n%s", authAppUnit())
+	}
+}

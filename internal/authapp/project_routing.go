@@ -288,16 +288,13 @@ func (h handler) projectRoutingSet(w http.ResponseWriter, r *http.Request, user 
 	writeJSON(w, http.StatusOK, result)
 }
 
-// checkProjectRouting runs what sidecar routing needs before it is stored.
-// A Project that leaves machine routing first passes the deployment's
-// pre-check. Then every request that ends in sidecar or sidecar-only, a
-// repeat of the current mode included, makes sure that each Machine NIC on
-// the tenant's bridge carries the filters (ADR-0037 decision 7). The bridge
-// is shared by every Project of the tenant, so the plain-HTTP leg from the
-// sidecar to a Machine is only as safe as the least filtered of them. It
+// checkProjectRouting runs what sidecar routing needs before it is stored
+// on an existing claim. A move from machine routing must not skip sidecar
+// (checkProjectRoutingStep); the rest is sidecarRoutingGate.admit. It
 // returns the Projects whose profiles it re-rendered, also beside an error.
 func (h handler) checkProjectRouting(ctx context.Context, tenantName, project string, routing ProjectRouting) ([]string, error) {
-	if (h.routingCheck == nil && h.tenantMembers == nil) || !routing.viaSidecar() {
+	gate := h.sidecarGate()
+	if !gate.enabled() || !routing.viaSidecar() {
 		return nil, nil
 	}
 	claim, found, err := GetProjectDomainClaim(ctx, h.db, tenantName, project)
@@ -307,20 +304,58 @@ func (h handler) checkProjectRouting(ctx context.Context, tenantName, project st
 	if !found {
 		return nil, &ProjectRoutingNoDomainError{Project: project}
 	}
-	if !claim.Routing.viaSidecar() {
+	leavingMachine := !claim.Routing.viaSidecar()
+	if leavingMachine {
 		if err := checkProjectRoutingStep(project, claim.Routing, routing); err != nil {
 			return nil, err
 		}
-		if h.routingCheck != nil {
-			if err := h.routingCheck(ctx, tenantName, project, routing); err != nil {
-				return nil, err
-			}
+	}
+	return gate.admit(ctx, tenantName, project, routing, leavingMachine)
+}
+
+func (h handler) claimRouting() newClaimRouting {
+	return newClaimRouting{fallback: h.defaultProjectRouting, gate: h.sidecarGate()}
+}
+
+func (h handler) sidecarGate() sidecarRoutingGate {
+	return sidecarRoutingGate{db: h.db, check: h.routingCheck, members: h.tenantMembers, prefix: h.admin.IncusProjectPrefix}
+}
+
+// sidecarRoutingGate is what sidecar routing needs before a Project Domain
+// claim may route through the sidecar: a move of an existing claim
+// (checkProjectRouting) and a fresh claim (newClaimRouting) pass the same
+// gate.
+type sidecarRoutingGate struct {
+	db *sql.DB
+	// check is the deployment's pre-check (projectRoutingCheck); nil skips it.
+	check   func(ctx context.Context, tenant, project string, routing ProjectRouting) error
+	members TenantMembershipManager
+	prefix  string
+}
+
+// enabled reports whether the deployment can check anything. One that
+// cannot has no sidecar routing to protect either.
+func (g sidecarRoutingGate) enabled() bool {
+	return g.check != nil || g.members != nil
+}
+
+// admit runs the gate for routing, which goes through the sidecar. A
+// Project that leaves machine routing, or starts outside it, first passes
+// the deployment's pre-check. Then every Machine NIC on the tenant's bridge
+// must carry the filters (ADR-0037 decision 7). The bridge is shared by
+// every Project of the tenant, so the plain-HTTP leg from the sidecar to a
+// Machine is only as safe as the least filtered of them. It returns the
+// Projects whose profiles it re-rendered, also beside an error.
+func (g sidecarRoutingGate) admit(ctx context.Context, tenantName, project string, routing ProjectRouting, leavingMachine bool) ([]string, error) {
+	if leavingMachine && g.check != nil {
+		if err := g.check(ctx, tenantName, project, routing); err != nil {
+			return nil, err
 		}
 	}
-	if h.tenantMembers == nil {
+	if g.members == nil {
 		return nil, nil
 	}
-	filters, err := h.tenantMembers.EnsureMachineNICFiltersV2(ctx, h.admin.IncusProjectPrefix, tenantName)
+	filters, err := g.members.EnsureMachineNICFiltersV2(ctx, g.prefix, tenantName)
 	if err != nil {
 		return filters.Rendered, fmt.Errorf("filter the Machine NICs of tenant %s before project %q routes through the sidecar: %w", tenantName, project, err)
 	}
@@ -328,7 +363,7 @@ func (h handler) checkProjectRouting(ctx context.Context, tenantName, project st
 	if !errors.As(filters.Err(), &unfiltered) {
 		return filters.Rendered, nil
 	}
-	claims, err := ListProjectDomainClaims(ctx, h.db)
+	claims, err := ListProjectDomainClaims(ctx, g.db)
 	if err != nil {
 		return filters.Rendered, errors.Join(unfiltered, fmt.Errorf("read which projects of tenant %s route through the sidecar: %w", tenantName, err))
 	}
@@ -339,6 +374,55 @@ func (h handler) checkProjectRouting(ctx context.Context, tenantName, project st
 	}
 	slices.Sort(unfiltered.Exposed)
 	return filters.Rendered, unfiltered
+}
+
+// newClaimRouting picks the routing of a fresh Project Domain claim (#376):
+// the install's default, unless that goes through the sidecar and the gate
+// refuses it.
+type newClaimRouting struct {
+	// fallback is the install's --default-project-routing; "" reads as
+	// DefaultProjectRouting.
+	fallback ProjectRouting
+	gate     sidecarRoutingGate
+}
+
+// DefaultProjectRouting is the routing a fresh Project Domain claim starts
+// on when the install names none (#376).
+const DefaultProjectRouting = RoutingSidecarOnly
+
+func (n newClaimRouting) installDefault() ProjectRouting {
+	if n.fallback == "" {
+		return DefaultProjectRouting
+	}
+	return n.fallback
+}
+
+// pick returns the routing for a claim of tenant/project, and a note for
+// the caller to report when it fell back to machine routing. A Project that
+// already holds a claim keeps its routing on a replace (ClaimProjectDomain
+// ignores the value), so it is not checked. A claim never fails because
+// sidecar routing is unavailable: it starts on machine routing instead.
+func (n newClaimRouting) pick(ctx context.Context, tenantName, project string) (ProjectRouting, string) {
+	routing := n.installDefault()
+	if !routing.viaSidecar() || !n.gate.enabled() {
+		return routing, ""
+	}
+	if _, found, err := GetProjectDomainClaim(ctx, n.gate.db, tenantName, project); err == nil && found {
+		return routing, ""
+	}
+	rendered, err := n.gate.admit(ctx, tenantName, project, routing, true)
+	if len(rendered) > 0 {
+		log.Printf("auth-app: the project domain claim of %s/%s re-rendered the profiles of %s to filter their Machine NICs", tenantName, project, strings.Join(rendered, ", "))
+	}
+	if err == nil {
+		return routing, ""
+	}
+	note := fmt.Sprintf("project %s starts on machine routing instead of %s: %v; once that is fixed, run `sc project routing %s sidecar`", project, routing, err, project)
+	if routing == RoutingSidecarOnly {
+		note += fmt.Sprintf(" and then `sc project routing %s sidecar-only`", project)
+	}
+	log.Printf("auth-app: %s/%s: %s", tenantName, project, note)
+	return RoutingMachine, note
 }
 
 // projectRoutingRefusal is the body of a refused PUT. RenderedProjects

@@ -537,7 +537,7 @@ func formatProjectDomainResult(verb string, result authapp.ProjectDomainResult) 
 	switch verb {
 	case "set-domain":
 		if result.AlreadyClaimed {
-			return fmt.Sprintf("project domain %q already claimed by this project", result.Domain)
+			return fmt.Sprintf("project domain %q already claimed by this project", result.Domain) + formatClaimRouting(string(result.Routing), "")
 		}
 		what = fmt.Sprintf("claimed project domain %s (zone %s) for project %s", result.Domain, result.Zone, result.Project)
 	case "unset-domain":
@@ -565,7 +565,20 @@ func formatProjectDomainResult(verb string, result authapp.ProjectDomainResult) 
 	if result.DryRun {
 		return "[dry-run] would have: " + what
 	}
-	return what
+	return what + formatClaimRouting(string(result.Routing), result.RoutingNote)
+}
+
+// formatClaimRouting is the routing a Project Domain claim landed on, and
+// why it is machine instead of the install default (#376).
+func formatClaimRouting(routing, note string) string {
+	if routing == "" {
+		return ""
+	}
+	text := "\nrouting: " + routing
+	if note != "" {
+		text += "\nnote: " + note
+	}
+	return text
 }
 
 func newProjectDeleteCommand(config commandConfig, opts *rootOptions) *cobra.Command {

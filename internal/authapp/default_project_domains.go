@@ -65,6 +65,8 @@ type defaultDomainClaimer struct {
 	projects        TenantProjectDomainManager
 	authHostname    string
 	routeBaseDomain string
+	// routing picks the routing of a fresh default claim (#376).
+	routing newClaimRouting
 }
 
 // claim reserves tenant/project's Default Project Domain and stamps it on the
@@ -134,7 +136,9 @@ func (c defaultDomainClaimer) reserve(ctx context.Context, tenantName, project, 
 	if err := c.checkBudget(ctx, tenantName, project, name); err != nil {
 		return ProjectDomainClaim{}, nil, false, err
 	}
+	routing, _ := c.routing.pick(ctx, tenantName, project)
 	claim, previous, err = ClaimProjectDomain(ctx, c.db, ClaimProjectDomainRequest{
+		Routing:         routing,
 		Domain:          name,
 		Tenant:          tenantName,
 		Project:         project,
@@ -298,7 +302,7 @@ func (h handler) defaultDomains() (defaultDomainClaimer, bool) {
 	if !h.defaultProjectDomains || h.projectDomains == nil {
 		return defaultDomainClaimer{}, false
 	}
-	return defaultDomainClaimer{db: h.db, projects: h.projectDomains, authHostname: h.authHostname, routeBaseDomain: h.routeBase()}, true
+	return defaultDomainClaimer{db: h.db, projects: h.projectDomains, authHostname: h.authHostname, routeBaseDomain: h.routeBase(), routing: h.claimRouting()}, true
 }
 
 // tenantDNSSuffix reads the tenant's Tenant DNS Suffix from Incus, the source

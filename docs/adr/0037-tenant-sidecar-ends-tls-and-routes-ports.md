@@ -326,7 +326,7 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   owns its Caddy still forwards (amends decision 4).
 - **The proxy is installed lazily.** The Auth App installs
   `sandcastle-route.service` on a tenant's sidecar when the tenant's first
-  Project leaves `machine` routing. While the sidecar holds a legacy tailnet
+  Project routes through the sidecar, by a move or by a new claim (#376). While the sidecar holds a legacy tailnet
   publication, which binds `:443` and `:80`, that flip is refused with the
   hostnames and the `sc tailnet unpublish` command.
 - **Routing is a column on the Project Domain claim.** It takes `machine`
@@ -337,6 +337,16 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   `machine` to `sidecar-only` in one step is refused. Flipping back pushes the
   certificates to the Machines again. A tenant whose last Project leaves the
   sidecar gets an empty Route Table and no certificates.
+  **Amended 2026-12-12 (#376):** a new claim starts on the install's
+  default routing, `sidecar-only` unless `auth-app serve
+  --default-project-routing` names another, because under `machine` routing a
+  new Machine has no certificate until the next five-minute pass. Creating a
+  claim is not a move, so the `machine` to `sidecar-only` rule does not apply.
+  A new claim on the sidecar passes the same checks as a move off `machine`
+  (legacy tailnet publications, the deployment pre-check, NIC filters). If
+  they refuse, the claim starts on `machine` and the answer says why. Claims
+  that existed before keep their routing, and a replaced domain keeps the
+  Project's routing.
 - **The order is enforced per pass.** DNS moves to the sidecar only after the
   push succeeded and the proxy reports the pushed Route Table version. Under
   `sidecar-only` a Machine's certificate is removed only after its name

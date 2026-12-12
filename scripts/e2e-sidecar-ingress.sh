@@ -454,6 +454,7 @@ phase9() {
   want 9s1 "[seeded] a Public DNS Zone row $SEED_ZONE with a dummy token" "$out" has "$out" "seeded-"
   run cli "sc project set-domain $PROJECT $D"
   want 9a "sc project set-domain $PROJECT $D claims the Project Domain" "$out (rc $rc)" eq "$rc" 0
+  want 9a1 "set-domain prints the routing the fresh claim starts on (#376)" "$out" has "$out" "routing: "
   run cli "sc project routing $PROJECT sidecar"
   want 9b "sc project routing $PROJECT sidecar flips the Project" "$out (rc $rc)" eq "$rc" 0
   run cli "sc project routing $PROJECT"
@@ -607,16 +608,35 @@ phase11() {
   cred_setup || { skip 11 "phase 11 needs E2E_ZONE and E2E_CF_TOKEN_FILE" "unset"; return; }
   local c="curl -sk -m 10 -D /tmp/e2e-h -o /tmp/e2e-b -w '%{http_code} %{remote_ip}'"
   local tail="; echo \" \$(head -c 120 /tmp/e2e-b | tr '\\n' ' ') \$(grep -i '^x-sandcastle:' /tmp/e2e-h | tr -d '\\r')\""
-  run cli "sc project create $CP >/dev/null 2>&1; sc delete $CP:m1 --yes >/dev/null 2>&1; sc create $CP:m1 --port 8080 && sc project set-domain $CP $D"
-  want 11a "a project with m1 (--port 8080) claims $D" "$(tail -n 2 <<<"$out")" eq "$rc" 0
+  local i records=""
+  # A fresh Project with a domain starts on sidecar-only routing (#376): a new Machine is served through the
+  # sidecar, which holds the Project Certificate already, without a certificate copy and the five-minute pass.
+  run cli "sc delete $CP:m1 --yes >/dev/null 2>&1; sc project delete $CP --yes >/dev/null 2>&1; sc project create $CP --domain $D"
+  want 11a "sc project create $CP --domain $D starts on sidecar-only routing" "$(tail -n 3 <<<"$out") (rc $rc)" has "$out" "routing: sidecar-only"
+  for ((i = 0; i < 60; i++)); do records="$(cf_records)"; grep -q "^\\*\\.$D $SIP " <<<"$records" && break; sleep 10; done
+  want 11a1 "*.$D is at the sidecar $SIP before the Project has a Machine" "$records" grep -q "^\\*\\.$D $SIP " <<<"$records"
+  until_ok 30 10 side "test -s /etc/sandcastle/route/certs/$D/cert.pem && echo sidecar-has-cert"
+  want 11a2 "the sidecar holds the Project Certificate of $D" "$out" has "$out" sidecar-has-cert
+  run cli "sc create $CP:m1 --port 8080"
   srv "incus exec --project $CPROJ m1 -- cloud-init status --wait >/dev/null 2>&1" >/dev/null
   cmach m1 "mkdir -p /tmp/w && echo m1-8080 >/tmp/w/index.html && systemd-run --unit e2e-8080 python3 -m http.server 8080 --bind 127.0.0.1 --directory /tmp/w >/dev/null; mkdir -p /tmp/v && echo m1-9100-v6 >/tmp/v/index.html && systemd-run --unit e2e-9100 python3 -m http.server 9100 --bind ::1 --directory /tmp/v >/dev/null; su - \$(stat -c %U /etc/sandcastle/ports.d) -c 'sc-port open 9100'" >/dev/null
+  local served_from waited
+  served_from="$(date +%s)"
+  until_ok 24 5 cli "curl -sk -m 10 -o /dev/null -w '%{http_code} %{remote_ip}' https://m1.$D/ | grep -cx '200 $SIP' >/dev/null && echo served-by-sidecar"
+  waited=$(($(date +%s) - served_from))
+  want 11a3 "https://m1.$D answers through the sidecar ${waited}s after m1 is up, well inside the five-minute pass" "$out (rc $rc)" test "$rc" -eq 0 -a "$waited" -lt 120
+  run cmach m1 "test -e /etc/sandcastle/tls/$D && echo has-cert || echo no-cert"
+  want 11a4 "m1 holds no certificate of $D under sidecar-only" "$out" has "$out" no-cert
+  # The rest of the phase starts from machine routing: through sidecar, then back to machine.
+  run cli "sc project routing $CP sidecar && sc project routing $CP machine"
+  want 11a5 "the Project moves to machine routing through sidecar" "$(tail -n 2 <<<"$out") (rc $rc)" eq "$rc" 0
   until_ok 30 10 cmach m1 "test -s /etc/sandcastle/tls/$D/cert.pem && echo has-cert"
   want 11b "under machine routing m1 receives the Project Certificate of $D" "$out" has "$out" has-cert
+  for ((i = 0; i < 60; i++)); do records="$(cf_records)"; grep -q "^m1\\.$D " <<<"$records" && ! grep -q "^\\*\\.$D " <<<"$records" && break; sleep 10; done
+  want 11b1 "under machine routing m1.$D points at m1 and *.$D is gone" "$records" eval 'grep -q "^m1\\.$D " <<<"$records" && ! grep -q "^\\*\\.$D " <<<"$records"'
   local flipped; flipped="$(date -u '+%Y-%m-%d %H:%M:%S')"
   run cli "sc project routing $CP sidecar"
   want 11c "sc project routing $CP sidecar" "$out" has "$out" "routing changed from machine to sidecar"
-  local i records=""
   for ((i = 0; i < 60; i++)); do records="$(cf_records)"; grep -q "^\\*\\.$D $SIP " <<<"$records" && ! grep -q "^m1\\.$D " <<<"$records" && break; sleep 10; done
   want 11d "*.$D moves to the sidecar $SIP and the per-Machine record goes" "$records" grep -q "^\\*\\.$D $SIP " <<<"$records"
   run side "stat -c %.9Y /etc/sandcastle/route/served-version; cat /etc/sandcastle/route/served-version; grep -o '\"version\": *\"[^\"]*\"' /etc/sandcastle/route/table.json"

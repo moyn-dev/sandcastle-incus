@@ -84,3 +84,30 @@ func TestAuthAppServeDefaultProjectDomainsFlag(t *testing.T) {
 		}
 	}
 }
+
+// The appliance unit passes --default-project-routing=${VAR} (#376). An
+// appliance whose env file predates the variable expands it to nothing,
+// which reads as the default, sidecar-only; a bad value stops serve.
+func TestAuthAppServeDefaultProjectRoutingFlag(t *testing.T) {
+	for args, want := range map[string]authapp.ProjectRouting{
+		"":                                       authapp.RoutingSidecarOnly,
+		"--default-project-routing=":             authapp.RoutingSidecarOnly,
+		"--default-project-routing=machine":      authapp.RoutingMachine,
+		"--default-project-routing=sidecar":      authapp.RoutingSidecar,
+		"--default-project-routing=sidecar-only": authapp.RoutingSidecarOnly,
+	} {
+		runner := &recordingAuthAppRunner{}
+		argv := append([]string{"auth-app", "serve", "--database", t.TempDir() + "/auth.db", "--github-client-id", "id"}, strings.Fields(args)...)
+		if _, err := executeAdminForTestWithConfig(t, commandConfig{name: "sc-adm", authApp: runner}, argv...); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+		if runner.plan.DefaultProjectRouting != want {
+			t.Fatalf("%q: DefaultProjectRouting = %q, want %q", args, runner.plan.DefaultProjectRouting, want)
+		}
+	}
+	runner := &recordingAuthAppRunner{}
+	_, err := executeAdminForTestWithConfig(t, commandConfig{name: "sc-adm", authApp: runner}, "auth-app", "serve", "--database", t.TempDir()+"/auth.db", "--github-client-id", "id", "--default-project-routing=caddy")
+	if err == nil || !strings.Contains(err.Error(), `--default-project-routing: unknown routing "caddy"`) {
+		t.Fatalf("bad routing: %v", err)
+	}
+}
