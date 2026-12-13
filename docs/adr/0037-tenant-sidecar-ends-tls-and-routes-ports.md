@@ -350,10 +350,10 @@ above. `implementation-notes.md` (2026-12-11) has the reasons.
   says why. If they fail to answer, an explicit claim fails with nothing
   stored and a Default Project Domain waits for the next backfill pass: a
   passing outage must not leave a claim on `machine` for good. A Project
-  that already has explicit Machine Public Hostnames starts on `sidecar`
-  instead of `sidecar-only`: its Machines hold those names' certificates,
-  and taking them off before the sidecar serves the names is the move the
-  step rule forbids. Claims that
+  that already has explicit Machine Public Hostnames starts on `machine`:
+  those names resolve to its Machines today, and a claim, which a Default
+  Project Domain makes with no user action, must not re-point existing
+  records. The tenant moves the Project with `sc project routing`. Claims that
   existed before keep their routing, and a replaced domain keeps the
   Project's routing.
 - **The order is enforced per pass.** DNS moves to the sidecar only after the

@@ -193,7 +193,7 @@ sc project create "$PROJECT" --domain "$PD" || fail "sc project create $PROJECT 
 # This phase tests the Machine contract: A records at the Machine and its certificate. Move the Project to
 # machine routing through sidecar before it has a Machine, and wait for the sidecar's wildcard to go.
 project_routing() { sc project routing "$PROJECT" --output json | jq -r '.routing // empty'; }
-ROUTING="$(project_routing)"
+ROUTING="$(project_routing)" || fail "sc project routing $PROJECT failed"
 [[ -n "$ROUTING" ]] || fail "sc project routing $PROJECT printed no routing"
 if [[ "$ROUTING" == sidecar-only ]]; then
   sc project routing "$PROJECT" sidecar || fail "sc project routing $PROJECT sidecar"
@@ -202,8 +202,21 @@ if [[ "$ROUTING" != machine ]]; then
   sc project routing "$PROJECT" machine || fail "sc project routing $PROJECT machine"
 fi
 [[ "$(project_routing)" == machine ]] || fail "$PROJECT does not route machine: $(project_routing)"
-no_project_wildcard() { [[ -z "$(dig +short "e2e-wild-$ID.$PD" @"$RESOLVER")" ]]; }
-wait_for "$DNS_TIMEOUT" "no record for *.$PD at $RESOLVER" no_project_wildcard
+# Read the zone itself, not a resolver: a resolver answers "absent" before a pass in flight has written the
+# wildcard. The count is "err" when the API call fails, so a failed read never passes as absent.
+cf_auth() { printf 'Authorization: Bearer %s\n' "$TOKEN"; }
+cf_wildcards() {
+  local zid
+  zid="$(cf_auth | curl -s -H @- "https://api.cloudflare.com/client/v4/zones?name=$ZONE" | jq -r '.result[0].id // empty')" || return 1
+  [[ -n "$zid" ]] || { echo err; return 0; }
+  cf_auth | curl -s -H @- "https://api.cloudflare.com/client/v4/zones/$zid/dns_records?type=A&name=*.$PD" |
+    jq -r 'if .success then (.result | length) else "err" end'
+}
+no_project_wildcard() { [[ "$(cf_wildcards)" == 0 ]]; }
+wait_for "$DNS_TIMEOUT" "no *.$PD record in the $ZONE zone" no_project_wildcard
+# The reconcile that the claim started retries after 3 s and 8 s; the wildcard must stay gone past them.
+sleep 15
+no_project_wildcard || fail "*.$PD came back in the $ZONE zone after the move to machine routing"
 pass "$PROJECT started on $ROUTING routing and now routes machine, with no *.$PD record"
 STATUS="$(sc project status "$PROJECT" --json)"
 echo "$STATUS" | jq -e --arg d "$PD" --arg z "$ZONE" '.domain==$d and .zone==$z' >/dev/null \

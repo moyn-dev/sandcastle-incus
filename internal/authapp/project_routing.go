@@ -472,15 +472,15 @@ func (n newClaimRouting) claim(ctx context.Context, db *sql.DB, req ClaimProject
 	return claim, previous, note, err
 }
 
-// hostnamesNote explains a fresh claim ClaimProjectDomain stored on sidecar
-// instead of sidecar-only.
+// hostnamesNote explains a fresh claim ClaimProjectDomain stored on machine
+// because the Project's explicit hostnames already resolve to its Machines.
 func (n newClaimRouting) hostnamesNote(ctx context.Context, db *sql.DB, claim ProjectDomainClaim) string {
 	var names []string
 	if hostnames, err := listMachineHostnames(ctx, db); err == nil {
 		names = machineServedHostnames(hostnames, claim.Tenant, claim.Project)
 	}
-	note := fmt.Sprintf("project %s starts on %s routing instead of %s: its machines hold the certificates of its hostnames (%s); once those are served through the sidecar, run `sc project routing %s sidecar-only`", claim.Project, claim.Routing, n.routing, strings.Join(names, ", "), claim.Project)
-	n.log("INFO", "auth-app: %s/%s: %s", claim.Tenant, claim.Project, note)
+	note := fmt.Sprintf("project %s starts on %s routing instead of %s: its hostnames (%s) resolve to its machines, and a new claim does not move them; to route the project through the sidecar, run `sc project routing %s sidecar`, then `sc project routing %s sidecar-only`", claim.Project, claim.Routing, n.routing, strings.Join(names, ", "), claim.Project, claim.Project)
+	n.log("WARN", "auth-app: %s/%s: %s", claim.Tenant, claim.Project, note)
 	return note
 }
 

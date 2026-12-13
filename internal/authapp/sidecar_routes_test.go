@@ -1842,10 +1842,10 @@ func TestSidecarRouting_AProjectBornSidecarOnlyPushesNoCertificateToMachines(t *
 	}
 }
 
-// A Project that already serves explicit hostnames from its Machines gets
-// its first claim on sidecar, not sidecar-only: a sidecar-only claim would
-// take the certificates of those names off the Machines, the move
-// checkProjectRoutingStep forbids. The note names the follow-up.
+// A Project whose explicit hostnames already resolve to its Machines gets
+// its first claim on machine: any sidecar routing would re-point their
+// records unasked. The note names the moves that route it through the
+// sidecar.
 func TestSidecarRouting_AFreshClaimOverExplicitHostnamesKeepsMachineCertificates(t *testing.T) {
 	web := zoneMachine("web", "10.249.7.9", true)
 	web.ProjectDomain, web.PublicHostnames = "", []string{"shop.hase.de"}
@@ -1863,10 +1863,10 @@ func TestSidecarRouting_AFreshClaimOverExplicitHostnamesKeepsMachineCertificates
 
 	claims := newClaimRouting{routing: RoutingSidecarOnly, gate: sidecarRoutingGate{db: h.db, check: projectRoutingCheck(h.fleet), members: &fakeTenantMembershipManager{}}}
 	c, _, note, err := claims.claim(h.ctx, h.db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "zp", UserKey: "acme"})
-	if err != nil || c.Routing != RoutingSidecar {
-		t.Fatalf("claim = %+v, %v; want sidecar routing", c, err)
+	if err != nil || c.Routing != RoutingMachine {
+		t.Fatalf("claim = %+v, %v; want machine routing", c, err)
 	}
-	if !strings.Contains(note, "shop.hase.de") || !strings.Contains(note, "`sc project routing zp sidecar-only`") {
+	if !strings.Contains(note, "shop.hase.de") || !strings.Contains(note, "`sc project routing zp sidecar`") {
 		t.Fatalf("note = %q", note)
 	}
 	h.fleet.mu.Lock()
@@ -1876,8 +1876,8 @@ func TestSidecarRouting_AFreshClaimOverExplicitHostnamesKeepsMachineCertificates
 	h.passes(2)
 	h.settle()
 	h.passes(2)
-	if got := h.aRecords(); !strings.Contains(got, "shop=10.249.7.3") {
-		t.Fatalf("shop.hase.de did not move to the sidecar: %s", got)
+	if got := h.aRecords(); !strings.Contains(got, "shop=10.249.7.9") {
+		t.Fatalf("shop.hase.de left its machine: %s", got)
 	}
 	if h.fleet.removalCount() != 0 {
 		t.Fatalf("certificates removed from the machine: %+v", h.fleet.removals)

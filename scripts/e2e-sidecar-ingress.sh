@@ -625,8 +625,8 @@ phase11() {
   until_ok 24 5 cli "curl -sk -m 10 -o /dev/null -w '%{http_code} %{remote_ip}' https://m1.$D/ | grep -cx '200 $SIP' >/dev/null && echo served-by-sidecar"
   waited=$(($(date +%s) - served_from))
   want 11a3 "https://m1.$D answers through the sidecar ${waited}s after m1 is up, well inside the five-minute pass" "$out (rc $rc)" test "$rc" -eq 0 -a "$waited" -lt 120
-  # Checked over 40 s, past the reconciler's settle passes after m1 came up: a certificate pushed and then
-  # retired would be missed by a single look.
+  # Checked over 40 s, past the retry passes after m1 came up: a certificate pushed on a later pass would be
+  # missed by a single look.
   local seen=no-cert
   for ((i = 0; i < 8; i++)); do
     run cmach m1 "test -e /etc/sandcastle/tls/$D && echo has-cert || echo no-cert"
