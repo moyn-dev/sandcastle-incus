@@ -253,8 +253,8 @@ type zoneRead struct {
 
 // recordPlace is where the A records that carry a name pointed before this
 // pass wrote anything. Every move of a name follows it: a name leaves the
-// sidecar's Route Table only from recordElsewhere, and a Machine's
-// certificate only from recordAtSidecar. Both are reported only after the
+// sidecar's Route Table only from recordElsewhere or recordAbsent, and a
+// Machine's certificate only from recordAtSidecar. Both are reported only after the
 // records were read in their place for zoneRecordSettle: until then a
 // resolver may still give the answer from before the move.
 type recordPlace int
@@ -271,8 +271,13 @@ const (
 	// name inside the Project Domain whose own record waits at its Machine
 	// beside the Project's wildcard at the sidecar (targetPlace).
 	recordPartlyAtSidecar
-	// recordElsewhere: every record of the name is at a Machine, or absent.
+	// recordElsewhere: every record of the name is at a Machine.
 	recordElsewhere
+	// recordAbsent: the zone was read and holds no record of the name,
+	// neither its own nor one that carries it. Nothing resolves the name,
+	// so no Machine serves it: a Project whose claim was born sidecar-only
+	// (#376) before its sidecar first served the names.
+	recordAbsent
 	// recordArrivingAtSidecar: every record of the name is at the sidecar,
 	// for less than zoneRecordSettle. The Machine may still be asked.
 	recordArrivingAtSidecar
@@ -280,6 +285,9 @@ const (
 	// than zoneRecordSettle, and the sidecar was handed the name. The
 	// sidecar may still be asked.
 	recordLeavingSidecar
+	// recordAbsentLeavingSidecar is recordLeavingSidecar for a name that has
+	// no record at all: the sidecar may still be asked, no Machine is.
+	recordAbsentLeavingSidecar
 )
 
 // reachesSidecar reports whether at least one record of the name was read
@@ -291,7 +299,7 @@ func (p recordPlace) reachesSidecar() bool {
 // sidecarAsked reports whether a client may still reach the sidecar for the
 // name: a record points there, or one did less than zoneRecordSettle ago.
 func (p recordPlace) sidecarAsked() bool {
-	return p.reachesSidecar() || p == recordLeavingSidecar
+	return p.reachesSidecar() || p == recordLeavingSidecar || p == recordAbsentLeavingSidecar
 }
 
 // placeSeen is since when a set of records was read all in one place.
@@ -303,7 +311,7 @@ type placeSeen struct {
 // recordPlace reports where the A records names of zone pointed, for a
 // tenant whose sidecar has the address sidecarIPv4. handed says whether the
 // sidecar was handed the name: a name it never held has nothing to leave
-// there, and is recordElsewhere from the first read.
+// there, and is recordElsewhere or recordAbsent from the first read.
 func (r *zoneReconciler) recordPlace(names []string, zone, sidecarIPv4 string, handed bool) recordPlace {
 	return r.placeOf(strings.Join(names, " "), names, zone, sidecarIPv4, handed)
 }
@@ -335,9 +343,13 @@ func (r *zoneReconciler) placeOf(key string, names []string, zone, sidecarIPv4 s
 	if read, ok := r.zoneReads[zone]; sidecarIPv4 == "" || !ok || read.err != nil {
 		return recordUnknown
 	}
-	atSidecar := 0
+	atSidecar, recorded := 0, 0
 	for _, name := range names {
-		if r.observedA[name] == sidecarIPv4 {
+		at, found := r.observedA[name]
+		if found {
+			recorded++
+		}
+		if at == sidecarIPv4 {
 			atSidecar++
 		}
 	}
@@ -361,10 +373,16 @@ func (r *zoneReconciler) placeOf(key string, names []string, zone, sidecarIPv4 s
 		return recordArrivingAtSidecar
 	case handed:
 		r.settlesAt(settled)
+		if recorded == 0 {
+			return recordAbsentLeavingSidecar
+		}
 		return recordLeavingSidecar
 	}
 	if seen.atSidecar {
 		return recordAtSidecar
+	}
+	if recorded == 0 {
+		return recordAbsent
 	}
 	return recordElsewhere
 }
@@ -629,11 +647,13 @@ func (t zoneTarget) certificateName() string {
 // sidecar-only and no record that carries the name is known to point away
 // from the sidecar. While one points elsewhere the Machine serves the name,
 // and it gets certificates like any other. So does a Machine whose own
-// record waits for its forwarder. The certificate is removed only from
-// recordAtSidecar (retireMachineCertificate).
+// record waits for its forwarder. A name without any record
+// (recordAbsent) is not served by its Machine either, and gets no
+// certificate there. The certificate is removed only from recordAtSidecar
+// (retireMachineCertificate).
 func (t zoneTarget) retiresMachineCertificate() bool {
 	switch t.record {
-	case recordAtSidecar, recordArrivingAtSidecar, recordUnknown:
+	case recordAtSidecar, recordArrivingAtSidecar, recordUnknown, recordAbsent, recordAbsentLeavingSidecar:
 		return t.routing == RoutingSidecarOnly && !t.awaitsForwarder
 	}
 	return false
@@ -807,6 +827,8 @@ func (r *zoneReconciler) ReconcileFleet(ctx context.Context, listed InstanceFlee
 				holds[key] = append(holds[key], *hold)
 			} else if hold := r.awaitsMachineCertificate(ctx, *t, pushedTenants, now); hold != nil {
 				t.awaitsCertificate = true
+				holds[key] = append(holds[key], *hold)
+			} else if hold := r.awaitsSidecar(*t); hold != nil {
 				holds[key] = append(holds[key], *hold)
 			}
 		}
@@ -1678,6 +1700,25 @@ func (r *zoneReconciler) awaitsMachineForwarder(ctx context.Context, t zoneTarge
 		return nil
 	}
 	r.logOnce(r.skippedLogged, m.key()+"/awaits-forwarder/"+t.hostname+"/"+hold.Reason, "WARN",
+		"zone reconcile: %s: %s: %s", t.hostname, hold.placeText(), hold.Detail)
+	return hold
+}
+
+// awaitsSidecar reports a sidecar-routed name that nothing serves: it has no
+// record, and the pass did not see the tenant sidecar serve, so no record
+// is written for it. This is a Project whose claim was born on the sidecar
+// (#376) while the proxy is not installed or not answering yet. It only
+// reports: the record follows once the sidecar is verified.
+func (r *zoneReconciler) awaitsSidecar(t zoneTarget) *ProjectRoutingHold {
+	if !t.routing.viaSidecar() || t.sidecarIPv4 != "" || !t.machine.Running {
+		return nil
+	}
+	if t.record != recordAbsent && t.record != recordAbsentLeavingSidecar {
+		return nil
+	}
+	hold := &ProjectRoutingHold{Name: t.hostname, Machine: t.machine.Name, Place: RoutingHoldNoRecord,
+		Reason: RoutingHoldSidecarNotServing, Detail: "the tenant sidecar is not serving yet"}
+	r.logOnce(r.skippedLogged, t.machine.key()+"/awaits-sidecar/"+t.hostname, "WARN",
 		"zone reconcile: %s: %s: %s", t.hostname, hold.placeText(), hold.Detail)
 	return hold
 }

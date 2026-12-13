@@ -174,7 +174,7 @@ func TestClaimMachineHostname_ConflictClasses(t *testing.T) {
 		{"x.y.tc42.uk", "acme", domainFlat("x.y.tc42.uk")}, // beta's deep hostname, cross-tenant
 		{"api.web12.tc42.uk", "acme", `project domain "api.web12.tc42.uk" overlaps hostname "web12.tc42.uk" held by machine "zp:web" in this tenant`},
 	} {
-		_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: tc.domain, Tenant: tc.tenant, Project: "np"})
+		_, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: tc.domain, Tenant: tc.tenant, Project: "np", Routing: RoutingMachine})
 		var domainErr *DomainClaimError
 		if !errors.As(err, &domainErr) || domainErr.Class != DomainClaimConflictHostname || err.Error() != tc.want {
 			t.Fatalf("project domain %s (%s): %v", tc.domain, tc.tenant, err)

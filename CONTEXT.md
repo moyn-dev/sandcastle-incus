@@ -72,7 +72,7 @@ The Project Domain a Project has when it claims none: `<project>.<Tenant DNS Suf
 _Avoid_: Tenant domain, install domain, implicit domain
 
 **Project Domain**:
-The public DNS name a Project claims under a Public DNS Zone (e.g. `baum.hase.de`). The claim also carries the Project's routing: `machine` (DNS at each Machine, which ends TLS; the default), `sidecar` (DNS at the Sidecar, which ends TLS; Machines keep their certificates) or `sidecar-only` (as `sidecar`, without certificates on Machines), set with `sc project routing` (ADR-0037). Optional unless the install gives Default Project Domains; a Project without one gives its Machines no derived public name (they keep their Machine Private Hostname and may still carry explicit Machine Public Hostnames). Reserved install-wide, first come, including everything below it.
+The public DNS name a Project claims under a Public DNS Zone (e.g. `baum.hase.de`). The claim also carries the Project's routing: `machine` (DNS at each Machine, which ends TLS), `sidecar` (DNS at the Sidecar, which ends TLS; Machines keep their certificates) or `sidecar-only` (as `sidecar`, without certificates on Machines; where a new claim starts unless the install's `--default-project-routing` says otherwise, #376), set with `sc project routing` (ADR-0037). Optional unless the install gives Default Project Domains; a Project without one gives its Machines no derived public name (they keep their Machine Private Hostname and may still carry explicit Machine Public Hostnames). Reserved install-wide, first come, including everything below it.
 _Avoid_: Project suffix, project zone
 
 **Project Certificate**:

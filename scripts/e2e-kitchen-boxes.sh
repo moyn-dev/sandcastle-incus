@@ -406,7 +406,10 @@ phase4() {
   run srv "incus query '/1.0/instances/$OLD1?project=$BOXES_P' | jq -r '.expanded_devices.eth0 | .[\"security.ipv4_filtering\"] + \" \" + .[\"security.mac_filtering\"]'"
   want 4c4 "$OLD1, running since before the upgrade, has the NIC filters" "$out" eq "$out" "true true"
   run cli "sc project routing boxes"
-  want 4d "the Launch Project is still on machine routing" "$out" has "$out" "routing: machine (project domain $DOMAIN)"
+  # A baseline whose claims start on sidecar-only (#376 on main) leaves the Launch Project there; an older
+  # baseline leaves it on machine. Either way the upgrade must not move it.
+  want 4d "the Launch Project is still on the routing the baseline gave it (machine, or sidecar-only from #376)" "$out" \
+    eval 'has "$out" "routing: machine (project domain $DOMAIN)" || has "$out" "routing: sidecar-only (project domain $DOMAIN)"'
   local box ip title
   for box in $OLD1 $OLD2; do
     ip="$(box_ip "$box")"; title="$(t3_title "$box")"
@@ -427,11 +430,20 @@ phase5() {
   SIP="$(sidecar_ip)"
   [ -x "$KITCHEN_NEW" ] || die "$KITCHEN_NEW is missing: scripts/e2e-kitchen-boxes.sh build"
   incus file push -q --mode 0755 "$KITCHEN_NEW" "$SRV/root/kitchen-new"
+  local before
+  run cli "sc project routing boxes"
+  before="$out"
   run deploy_kitchen /root/kitchen-new
   want 5a "sc-adm kitchen deploy (this checkout) exits 0" "$(tail -n 3 <<<"$out")" eq "$rc" 0
-  want 5b "the deploy says it routes the Launch Project through the tenant sidecar" "$(grep -i routing <<<"$out")" has "$out" "through the tenant sidecar"
+  if has "$before" "routing: machine"; then
+    want 5b "the deploy says it routes the Launch Project through the tenant sidecar" "$(grep -i routing <<<"$out")" has "$out" "through the tenant sidecar"
+  else
+    info 5b "the Launch Project already routed through the sidecar before the deploy, which leaves it" "$before"
+  fi
   run cli "sc project routing boxes"
-  want 5c "the Launch Project routes through the sidecar" "$out" has "$out" "routing: sidecar (project domain $DOMAIN)"
+  # The deploy moves machine to sidecar and leaves sidecar-only, where a baseline with #376 starts the claim.
+  want 5c "the Launch Project routes through the sidecar (sidecar, or sidecar-only from #376)" "$out" \
+    eval 'has "$out" "routing: sidecar (project domain $DOMAIN)" || has "$out" "routing: sidecar-only (project domain $DOMAIN)"'
   run srv "incus exec --project $INFRA sidecar -- sh -c 'n=0; until grep -q \"$OLD1.$DOMAIN\" /etc/sandcastle/route/table.json 2>/dev/null && grep -q \"$OLD2.$DOMAIN\" /etc/sandcastle/route/table.json; do n=\$((n+1)); [ \$n -lt 90 ] || break; sleep 2; done; systemctl is-active sandcastle-route; grep -c \"$DOMAIN\" /etc/sandcastle/route/table.json'"
   want 5d "the sidecar's Route Table holds both old Boxes" "$out" has "$out" active
   local box title ports

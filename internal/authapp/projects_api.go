@@ -78,6 +78,11 @@ type ProjectDomainResult struct {
 	Zone   string `json:"zone,omitempty"`
 	// Default marks Domain as the Project's Default Project Domain (ADR-0036).
 	Default bool `json:"default,omitempty"`
+	// Routing is the claim's routing after a set-domain; RoutingNote says
+	// why a fresh claim starts on machine routing instead of the install
+	// default (#376).
+	Routing     ProjectRouting `json:"routing,omitempty"`
+	RoutingNote string         `json:"routingNote,omitempty"`
 	// Released is the domain an unset/delete released.
 	Released string `json:"released,omitempty"`
 	// AlreadyClaimed marks the same-project identical re-claim no-op.
@@ -96,6 +101,10 @@ func projectDomainErrorStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, projectbroker.ErrProjectNotFound):
 		return http.StatusNotFound
+	}
+	var routingErr *NewClaimRoutingError
+	if errors.As(err, &routingErr) {
+		return http.StatusBadGateway
 	}
 	return http.StatusInternalServerError
 }
@@ -126,7 +135,7 @@ func (h handler) projectCreateWithDomain(w http.ResponseWriter, r *http.Request,
 		writeAPIError(w, http.StatusBadRequest, err)
 		return
 	}
-	claim, _, err := ClaimProjectDomain(r.Context(), h.db, ClaimProjectDomainRequest{
+	claim, _, routingNote, err := h.newClaims.claim(r.Context(), h.db, ClaimProjectDomainRequest{
 		Domain:          domainValue,
 		Tenant:          tenantName,
 		Project:         project,
@@ -169,6 +178,8 @@ func (h handler) projectCreateWithDomain(w http.ResponseWriter, r *http.Request,
 	}
 	result.Domain = claim.Domain
 	result.Zone = claim.Zone
+	result.Routing = string(claim.Routing)
+	result.RoutingNote = routingNote
 	h.extendMemberCertificates(r, tenantName, user.UserKey, result.IncusProject)
 	h.kickZoneReconcile()
 	writeJSON(w, http.StatusOK, result)
@@ -305,7 +316,7 @@ func (h handler) projectDomainSet(w http.ResponseWriter, r *http.Request, user U
 		writeAPIError(w, http.StatusBadRequest, err)
 		return
 	}
-	claim, previous, err := ClaimProjectDomain(r.Context(), h.db, ClaimProjectDomainRequest{
+	claim, previous, routingNote, err := h.newClaims.claim(r.Context(), h.db, ClaimProjectDomainRequest{
 		Domain:          request.Domain,
 		Tenant:          tenantName,
 		Project:         project,
@@ -320,6 +331,7 @@ func (h handler) projectDomainSet(w http.ResponseWriter, r *http.Request, user U
 		var already *ProjectDomainAlreadyClaimedError
 		if errors.As(err, &already) {
 			result.Domain, result.Zone, result.AlreadyClaimed = claim.Domain, claim.Zone, true
+			result.Routing = claim.Routing
 			h.projectCertificateStatus(r.Context(), &result)
 			if !request.DryRun {
 				h.kickZoneReconcile()
@@ -337,6 +349,7 @@ func (h handler) projectDomainSet(w http.ResponseWriter, r *http.Request, user U
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
+	result.Routing, result.RoutingNote = claim.Routing, routingNote
 	err = svclog.Span(r.Context(), "project.set-domain", func() error {
 		return h.projectDomains.SetProjectDomain(r.Context(), tenantName, project, claim.Domain)
 	})

@@ -1005,7 +1005,7 @@ func TestRecordPlaceOfAZoneThatWasNotRead(t *testing.T) {
 		want       recordPlace
 	}{
 		{"shop.hase.de", "hase.de", recordAtSidecar},
-		{"blog.hase.de", "hase.de", recordElsewhere},
+		{"blog.hase.de", "hase.de", recordAbsent},
 		{"shop.down.de", "down.de", recordUnknown},
 		{"shop.other.de", "other.de", recordUnknown},
 	} {
@@ -1785,5 +1785,104 @@ func TestSidecarRouting_FlipsInsideTheWaitLeaveNoNameUnserved(t *testing.T) {
 	run(RoutingMachine, 10)
 	if push := h.fleet.lastSidecarPush(t).Routes; !push.Withdraw {
 		t.Fatalf("the sidecar was never cleared after the rollback: certificates %q", certificateNames(push))
+	}
+}
+
+// A Project whose claim was born sidecar-only (#376) never has a record at
+// a Machine, so no Machine of it ever gets a certificate: not while the
+// sidecar is still unverified and the Project's wildcard has no record yet,
+// and not once the sidecar serves the names.
+func TestSidecarRouting_AProjectBornSidecarOnlyPushesNoCertificateToMachines(t *testing.T) {
+	web := zoneMachine("web", "10.249.7.9", true)
+	h := newZoneHarness(t, web)
+	if _, err := h.db.ExecContext(h.ctx, `DELETE FROM project_domain_claims`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ClaimProjectDomain(h.ctx, h.db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "zp", UserKey: "acme", Routing: RoutingSidecarOnly}); err != nil {
+		t.Fatal(err)
+	}
+	h.ready("sc2-acme-zp", "web", "web.baum.hase.de")
+	h.fleet.sidecars = map[string]TenantSidecar{"acme": {Tenant: "acme", InfraProject: "sc2-acme", IPv4: "10.249.7.3"}}
+	h.fleet.sidecarPushErr = errors.New("the proxy is not installed yet")
+	for i := 0; i < 3; i++ {
+		_ = h.pass()
+	}
+	if h.state("baum.hase.de") != machineCertStateIssued || h.row("baum.hase.de").Serial == "" {
+		t.Fatalf("the project certificate was not issued: %+v", h.row("baum.hase.de"))
+	}
+	if got := h.aRecords(); got != "" {
+		t.Fatalf("records before the sidecar was verified = %s", got)
+	}
+	if got := h.fleet.pushedHostnames(); len(got) != 0 {
+		t.Fatalf("certificates pushed to a machine of a sidecar-only project before the sidecar served: %v", got)
+	}
+	held := h.rec.RoutingHolds("acme", "zp")
+	if len(held) != 1 || held[0].Name != "web.baum.hase.de" || held[0].Place != RoutingHoldNoRecord || held[0].Reason != RoutingHoldSidecarNotServing {
+		t.Fatalf("holds while the sidecar does not serve = %+v", held)
+	}
+
+	h.fleet.sidecarPushErr = nil
+	h.passes(1)
+	h.settle()
+	h.passes(2)
+	if got, want := h.aRecords(), "*.baum=10.249.7.3"; got != want {
+		t.Fatalf("records = %s, want %s", got, want)
+	}
+	if got := certificateNames(h.fleet.lastSidecarPush(t).Routes); got != "baum.hase.de" {
+		t.Fatalf("sidecar certificates = %s", got)
+	}
+	if got := h.fleet.pushedHostnames(); len(got) != 0 {
+		t.Fatalf("certificates pushed to a machine of a sidecar-only project: %v", got)
+	}
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("baum.hase.de")); ok {
+		t.Fatal("the project key is on the machine")
+	}
+	if held := h.rec.RoutingHolds("acme", "zp"); len(held) != 0 {
+		t.Fatalf("holds once the sidecar serves = %+v", held)
+	}
+}
+
+// A Project whose explicit hostnames already resolve to its Machines gets
+// its first claim on machine: any sidecar routing would re-point their
+// records unasked. The note names the moves that route it through the
+// sidecar.
+func TestSidecarRouting_AFreshClaimOverExplicitHostnamesKeepsMachineCertificates(t *testing.T) {
+	web := zoneMachine("web", "10.249.7.9", true)
+	web.ProjectDomain, web.PublicHostnames = "", []string{"shop.hase.de"}
+	h := newZoneHarness(t, web)
+	if _, err := h.db.ExecContext(h.ctx, `DELETE FROM project_domain_claims`); err != nil {
+		t.Fatal(err)
+	}
+	h.ready("sc2-acme-zp", "web", "shop.hase.de")
+	h.requestExplicit(h.claimHostname("shop.hase.de", "zp", "web"))
+	h.fleet.sidecars = map[string]TenantSidecar{"acme": {Tenant: "acme", InfraProject: "sc2-acme", IPv4: "10.249.7.3"}}
+	h.passes(3)
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("shop.hase.de")); !ok {
+		t.Fatal("the machine never got the certificate of shop.hase.de")
+	}
+
+	claims := newClaimRouting{routing: RoutingSidecarOnly, gate: sidecarRoutingGate{db: h.db, check: projectRoutingCheck(h.fleet), members: &fakeTenantMembershipManager{}}}
+	c, _, note, err := claims.claim(h.ctx, h.db, ClaimProjectDomainRequest{Domain: "baum.hase.de", Tenant: "acme", Project: "zp", UserKey: "acme"})
+	if err != nil || c.Routing != RoutingMachine {
+		t.Fatalf("claim = %+v, %v; want machine routing", c, err)
+	}
+	if !strings.Contains(note, "shop.hase.de") || !strings.Contains(note, "`sc project routing zp sidecar`") {
+		t.Fatalf("note = %q", note)
+	}
+	h.fleet.mu.Lock()
+	h.fleet.machines[0].ProjectDomain = "baum.hase.de"
+	h.fleet.mu.Unlock()
+	h.ready("sc2-acme-zp", "web", "shop.hase.de", "web.baum.hase.de")
+	h.passes(2)
+	h.settle()
+	h.passes(2)
+	if got := h.aRecords(); !strings.Contains(got, "shop=10.249.7.9") {
+		t.Fatalf("shop.hase.de left its machine: %s", got)
+	}
+	if h.fleet.removalCount() != 0 {
+		t.Fatalf("certificates removed from the machine: %+v", h.fleet.removals)
+	}
+	if _, ok := h.fleet.file("sc2-acme-zp", "web", tenant.MachineTLSHostKeyPath("shop.hase.de")); !ok {
+		t.Fatal("the key of shop.hase.de left the machine")
 	}
 }

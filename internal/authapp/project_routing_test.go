@@ -36,7 +36,7 @@ func TestSetProjectRoutingLivesOnTheDomainClaim(t *testing.T) {
 	}
 	claim(t, db, "baum.hase.de", "acme", "zp")
 	if c, _, err := GetProjectDomainClaim(ctx, db, "acme", "zp"); err != nil || c.Routing != RoutingMachine {
-		t.Fatalf("a new claim must route machine: %+v, %v", c, err)
+		t.Fatalf("a claim that names no routing must store machine: %+v, %v", c, err)
 	}
 	previous, err := SetProjectRouting(ctx, db, "acme", "zp", RoutingSidecar)
 	if err != nil || previous != RoutingMachine {
@@ -46,13 +46,14 @@ func TestSetProjectRoutingLivesOnTheDomainClaim(t *testing.T) {
 		t.Fatalf("stored routing = %q", c.Routing)
 	}
 	// Replacing the domain (set-domain) keeps the routing.
-	if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "eiche.hase.de", Tenant: "acme", Project: "zp"}); err != nil {
+	if _, _, err := ClaimProjectDomain(ctx, db, ClaimProjectDomainRequest{Domain: "eiche.hase.de", Tenant: "acme", Project: "zp", Routing: RoutingMachine}); err != nil {
 		t.Fatal(err)
 	}
 	if claims, _ := ListProjectDomainClaims(ctx, db); len(claims) != 1 || claims[0].Domain != "eiche.hase.de" || claims[0].Routing != RoutingSidecar {
 		t.Fatalf("claims after set-domain = %+v", claims)
 	}
-	// A released and re-claimed domain starts over at machine routing.
+	// A released and re-claimed domain starts over at the routing its claim
+	// names, machine when it names none.
 	if _, _, err := ReleaseProjectDomainClaim(ctx, db, "acme", "zp"); err != nil {
 		t.Fatal(err)
 	}

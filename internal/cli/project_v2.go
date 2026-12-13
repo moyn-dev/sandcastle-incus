@@ -212,6 +212,7 @@ func runProjectCreateViaAuthApp(ctx context.Context, config commandConfig, opts 
 	}
 	if result.Domain != "" {
 		text += fmt.Sprintf("\nProject domain: %s (zone %s) — machines created in %s get the public name <machine>.%s", result.Domain, result.Zone, result.Project, result.Domain)
+		text += formatClaimRouting(result.Routing, result.RoutingNote)
 	}
 	if err := writeOutput(config.stdout, opts.output, text, struct {
 		Path string `json:"path"`

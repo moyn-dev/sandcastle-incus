@@ -166,7 +166,29 @@ type ClaimProjectDomainRequest struct {
 	// claim (ErrProjectHasExplicitDomain), so a backfill racing a set-domain
 	// cannot undo it.
 	Default bool
+	// Routing is the routing of a fresh claim (#376), required outside a
+	// dry run; a replaced domain keeps the Project's routing. A fresh
+	// sidecar-routed claim of a Project with explicit hostnames is stored
+	// as machine. Handlers get it from newClaimRouting.claim.
+	Routing ProjectRouting
 }
+
+// machineServedHostnames lists the explicit hostnames of tenant/project.
+// Without a Project Domain claim they route machine, so their Machines hold
+// their certificates.
+func machineServedHostnames(hostnames []MachineHostname, tenantName, project string) []string {
+	var names []string
+	for _, h := range hostnames {
+		if h.Tenant == tenantName && h.Project == project {
+			names = append(names, h.Hostname)
+		}
+	}
+	return names
+}
+
+// errNewClaimWithoutRouting is a caller's bug: a fresh claim names its
+// routing (ClaimProjectDomainRequest.Routing).
+var errNewClaimWithoutRouting = errors.New("a new project domain claim needs a routing")
 
 // ErrProjectHasExplicitDomain refuses a Default Project Domain claim for a
 // project that already holds an explicit one.
@@ -200,6 +222,11 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		return ProjectDomainClaim{}, nil, err
 	}
 
+	if req.Routing != "" {
+		if _, err := ParseProjectRouting(string(req.Routing)); err != nil {
+			return ProjectDomainClaim{}, nil, err
+		}
+	}
 	claim = ProjectDomainClaim{
 		Domain:    norm,
 		Tenant:    tenantName,
@@ -207,7 +234,7 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		Zone:      zone,
 		UserKey:   strings.TrimSpace(req.UserKey),
 		CreatedAt: timeNow().UTC().Format(time.RFC3339),
-		Routing:   RoutingMachine,
+		Routing:   req.Routing,
 		Default:   req.Default,
 	}
 	// The scan + insert run under SQLite's write lock (withReservationLock,
@@ -237,6 +264,15 @@ func ClaimProjectDomain(ctx context.Context, db *sql.DB, req ClaimProjectDomainR
 		}
 		if req.DryRun {
 			return nil
+		}
+		if previous == nil && req.Routing == "" {
+			return errNewClaimWithoutRouting
+		}
+		if previous == nil && claim.Routing.viaSidecar() && len(machineServedHostnames(reg.hostnames, tenantName, project)) > 0 {
+			// The Project's explicit hostnames already resolve to its
+			// Machines. Any sidecar routing would re-point their records,
+			// which a claim must not do unasked; the tenant moves them.
+			claim.Routing = RoutingMachine
 		}
 		if previous != nil {
 			if _, err := conn.ExecContext(ctx, `DELETE FROM project_domain_claims WHERE tenant = ? AND project = ?`, tenantName, project); err != nil {

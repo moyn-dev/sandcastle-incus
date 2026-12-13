@@ -103,6 +103,11 @@ type ProjectResult struct {
 	Image string `json:"image,omitempty"`
 	// DryRun marks a validation-only create: nothing was claimed or created.
 	DryRun bool `json:"dryRun,omitempty"`
+	// Routing is the Project Domain claim's routing (machine, sidecar or
+	// sidecar-only); RoutingNote says why it is machine instead of the
+	// install default (#376).
+	Routing     string `json:"routing,omitempty"`
+	RoutingNote string `json:"routingNote,omitempty"`
 }
 
 // ErrProjectNotFound is returned (wrapped) by the Project Domain seam when the

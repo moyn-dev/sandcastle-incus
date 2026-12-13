@@ -411,7 +411,7 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 					unreadZone = c.Zone
 				}
 				continue
-			case recordElsewhere:
+			case recordElsewhere, recordAbsent:
 				continue
 			}
 		}
@@ -431,7 +431,7 @@ func (r *zoneReconciler) sidecarCertificateNames(tenantName, sidecarIPv4 string,
 					unreadZone = h.Zone
 				}
 				continue
-			case recordElsewhere:
+			case recordElsewhere, recordAbsent:
 				continue
 			}
 		}
@@ -536,7 +536,7 @@ func projectRoutingCheck(machines ZoneMachineServer) func(ctx context.Context, t
 		}
 		sidecar, found := all[tenantName]
 		if !found {
-			return fmt.Errorf("tenant %q has no sidecar", tenantName)
+			return &TenantHasNoSidecarError{Tenant: tenantName}
 		}
 		hostnames, err := sidecars.LegacyTailnetPublications(ctx, sidecar)
 		if err != nil {

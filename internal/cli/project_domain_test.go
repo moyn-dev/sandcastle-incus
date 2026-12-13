@@ -34,7 +34,7 @@ func TestProjectCreateWithDomainRidesTheAuthApp(t *testing.T) {
 	if strings.Join(stub.calls, ",") != "create zp baum.hase.de false" {
 		t.Fatalf("calls = %v", stub.calls)
 	}
-	if !strings.Contains(stdout.String(), "Project zp created") || !strings.Contains(stdout.String(), "Project domain: baum.hase.de (zone hase.de)") {
+	if !strings.Contains(stdout.String(), "Project zp created") || !strings.Contains(stdout.String(), "Project domain: baum.hase.de (zone hase.de)") || !strings.Contains(stdout.String(), "\nrouting: sidecar-only") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 }
@@ -390,6 +390,9 @@ func TestFormatProjectDomainResult(t *testing.T) {
 		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", Zone: "hase.de"}, "claimed project domain baum.hase.de (zone hase.de) for project zp — one project certificate for baum.hase.de, *.baum.hase.de"},
 		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", Zone: "hase.de", DryRun: true}, "[dry-run] would have: claimed project domain baum.hase.de (zone hase.de) for project zp — one project certificate for baum.hase.de, *.baum.hase.de"},
 		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", AlreadyClaimed: true}, `project domain "baum.hase.de" already claimed by this project`},
+		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", Zone: "hase.de", Routing: authapp.RoutingSidecarOnly}, "claimed project domain baum.hase.de (zone hase.de) for project zp — one project certificate for baum.hase.de, *.baum.hase.de\nrouting: sidecar-only"},
+		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", Zone: "hase.de", Routing: authapp.RoutingMachine, RoutingNote: "project zp starts on machine routing instead of sidecar-only: why"}, "claimed project domain baum.hase.de (zone hase.de) for project zp — one project certificate for baum.hase.de, *.baum.hase.de\nrouting: machine\nnote: project zp starts on machine routing instead of sidecar-only: why"},
+		{"set-domain", authapp.ProjectDomainResult{Project: "zp", Domain: "baum.hase.de", AlreadyClaimed: true, Routing: authapp.RoutingSidecar}, "project domain \"baum.hase.de\" already claimed by this project\nrouting: sidecar"},
 		{"unset-domain", authapp.ProjectDomainResult{Project: "zp", Released: "baum.hase.de"}, "released project domain baum.hase.de from project zp — drop project certificate"},
 		{"unset-domain", authapp.ProjectDomainResult{Project: "zp", Released: "baum.hase.de", Domain: "zp.acme.sc.hase.de", Default: true}, "released project domain baum.hase.de from project zp — drop project certificate; back to the default project domain zp.acme.sc.hase.de"},
 		{"delete", authapp.ProjectDomainResult{Project: "zp"}, "deleted project zp"},
