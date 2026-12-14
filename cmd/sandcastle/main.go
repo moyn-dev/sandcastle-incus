@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/moyn-dev/sandcastle-incus/internal/cli"
+	"github.com/moyn-dev/sandcastle-incus/internal/tailnetdns"
 )
 
 // One fat binary serves every role. Which command tree runs is chosen by how
@@ -19,6 +20,7 @@ import (
 // The same binary is what admin deploy commands copy into the appliances they
 // create, so a container runs its service from this exact executable.
 func main() {
+	tailnetdns.Install()
 	os.Exit(run(commandName(os.Args[0]), os.Args[1:]))
 }
 

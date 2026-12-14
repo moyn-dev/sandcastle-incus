@@ -11126,3 +11126,11 @@ The issue asked for an opt-in `[github] packages = "read"`. The repository's own
 ## 2026-12-14: The ghcr.io credential helper goes again (#381)
 
 The live check on gutemine after v0.32.0: the Box's token reached `7os-next`, the installation granted `packages: read`, and GHCR answered `DENIED: installation not allowed to Read organization package` (403, so the token was accepted as a login). The App's installation token does not pull organization packages. The documented way around it is a classic `read:packages` token and `docker login ghcr.io`. The helper set in `credHelpers` took precedence over that login, and its `store` kept nothing, so it broke the way around it. The helper is deleted, and `box.sh tools` removes a `credHelpers["ghcr.io"] = "kitchen"` entry that a v0.32.0 Launch wrote. The Kitchen side stays: the token carries `packages: read` where granted, which costs nothing and is what GitHub needs if it ever honours it.
+
+## 2026-12-14: Go's resolver drops NAT64 answers for tailnet addresses (#384)
+
+On a DNS64 network the release binary, which is built without cgo, got `64:ff9b::645a:4855` for `de01.moyn.dev` beside its Tailscale address `100.90.72.85`. The incus client's dialer tries IPv6 first, its TLS handshake ended in EOF, and it does not fall back after a handshake failure. `incus` and cgo builds resolve through nss-resolve and never saw the AAAA record.
+
+**Where the fix sits.** `main` installs `tailnetdns`, a `net.DefaultResolver` whose connections drop an AAAA answer when it lies in `64:ff9b::/96` and the embedded IPv4 is in `100.64.0.0/10`. The incus dialer calls `net.LookupHost`, and `cliconfig.GetInstanceServer` offers no hook for its transport, so the resolver is the one place that reaches every connection, the reachability probe included. The alternatives were rebuilding `ConnectionArgs` by hand (it is private in cliconfig and carries OIDC and keepalive logic), a cgo build (the release cross-compiles), or a dialer that retries IPv4 after a handshake failure (needs the transport hook that does not exist).
+
+**What it does not touch.** Every other answer stays byte for byte, a NAT64 address of a public IPv4 address included, since that one works. A network-specific NAT64 prefix is not recognized; only the well-known prefix is.
