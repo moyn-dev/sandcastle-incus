@@ -19,6 +19,43 @@ pub struct KitchenSetup {
     pub secrets: Vec<SecretAsk>,
     /// `[github] repositories`: what the Box's token is asked to reach besides its own repository.
     pub siblings: Siblings,
+    /// `[github] packages`: whether the Box's token reads the owner's container packages.
+    pub packages: Packages,
+}
+
+/// What a `kitchen-setup.toml` asks of the Box's token for the owner's container packages (GHCR).
+/// Read only: a Box never publishes a package with the Kitchen's token.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Packages {
+    /// No `packages` key: `packages: read` when the App's installation has granted it, and a
+    /// token without it when not, so a Kitchen whose App lacks it launches every repository.
+    #[default]
+    Default,
+    /// `packages = "read"`: the Launch stops when the installation has not granted it.
+    Read,
+    /// `packages = "none"`: the token never reads packages.
+    None,
+}
+
+impl Packages {
+    /// The word on a Box's record. `None` for the default, which is what a record of a Box
+    /// launched before the key existed holds.
+    pub fn stored(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Read => Some("read"),
+            Self::None => Some("none"),
+        }
+    }
+
+    /// The reverse of [`Self::stored`]. A word the record should never hold reads as the default.
+    pub fn from_stored(word: Option<&str>) -> Self {
+        match word {
+            Some("read") => Self::Read,
+            Some("none") => Self::None,
+            _ => Self::Default,
+        }
+    }
 }
 
 /// The most sibling repositories one file may name. A renewal asks GitHub twice per name.
@@ -296,7 +333,7 @@ impl KitchenSetup {
         let (features, in_features) = features(file.get("features"))?;
         let (apt, in_setup) = apt(file.get("setup"))?;
         let (secrets, in_secrets) = secrets(file.get("secrets"))?;
-        let (siblings, in_github) = siblings(file.get("github"))?;
+        let (siblings, packages, in_github) = github(file.get("github"))?;
         let mut within = [in_features, in_setup, in_secrets, in_github];
         let left_out = file
             .iter()
@@ -312,6 +349,7 @@ impl KitchenSetup {
                 apt,
                 secrets,
                 siblings,
+                packages,
             },
             left_out,
         })
@@ -413,14 +451,33 @@ fn secrets(table: Option<&Value>) -> Result<(Vec<SecretAsk>, Vec<LeftOut>), Inva
     Ok((secrets, left_out))
 }
 
-fn siblings(github: Option<&Value>) -> Result<(Siblings, Vec<LeftOut>), InvalidKitchenSetup> {
+fn github(github: Option<&Value>) -> Result<(Siblings, Packages, Vec<LeftOut>), InvalidKitchenSetup> {
     let Some(github) = github else {
-        return Ok((Siblings::default(), Vec::new()));
+        return Ok((Siblings::default(), Packages::default(), Vec::new()));
     };
     let github = table_of(github, "[github]")?;
-    let left_out = unknown(github, &["repositories"], "[github]");
+    let left_out = unknown(github, &["repositories", "packages"], "[github]");
+    let siblings = siblings(github)?;
+    let packages = match github.get("packages") {
+        None => Packages::Default,
+        Some(value) => match value.as_str() {
+            Some("read") => Packages::Read,
+            Some("none") => Packages::None,
+            _ => {
+                return refuse(format!(
+                    "[github] packages must be \"read\" or \"none\", got {}",
+                    shown(value)
+                ));
+            }
+        },
+    };
+
+    Ok((siblings, packages, left_out))
+}
+
+fn siblings(github: &Table) -> Result<Siblings, InvalidKitchenSetup> {
     let Some(listed) = github.get("repositories") else {
-        return Ok((Siblings::default(), left_out));
+        return Ok(Siblings::default());
     };
     let no_names = || {
         InvalidKitchenSetup(format!(
@@ -442,7 +499,7 @@ fn siblings(github: Option<&Value>) -> Result<(Siblings, Vec<LeftOut>), InvalidK
         )),
     })?;
 
-    Ok((siblings, left_out))
+    Ok(siblings)
 }
 
 fn refuse<T>(reason: impl Into<String>) -> Result<T, InvalidKitchenSetup> {

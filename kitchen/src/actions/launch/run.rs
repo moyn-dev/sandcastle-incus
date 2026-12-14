@@ -10,7 +10,8 @@ use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
 use super::{
-    BoxName, BoxSecrets, KitchenSetup, LaunchTarget, SecretName, SiblingName, Siblings, TargetKind, box_files_archive,
+    BoxName, BoxSecrets, KitchenSetup, LaunchTarget, Packages, SecretName, SiblingName, Siblings, TargetKind,
+    box_files_archive,
 };
 use crate::actions::box_github::{self, ForBox};
 use crate::actions::boxes::{self, T3_PORT};
@@ -390,6 +391,7 @@ async fn with_siblings(
 ) -> Result<ForBox, Failure> {
     let (_, setup, from) = read;
     let repository = &target.repository;
+    box_github::note_packages(record, setup.packages).await?;
     let asked = if setup.siblings.is_empty() || *from == ReadFrom::DefaultBranch {
         setup.siblings.clone()
     } else {
@@ -414,7 +416,26 @@ async fn with_siblings(
         if record.github_siblings.is_some() {
             box_github::note_asked(record, &asked).await?;
         }
-        return Ok(for_box);
+        if setup.packages == Packages::Default {
+            packages_line(&for_box, repository, log).await?;
+            return Ok(for_box);
+        }
+        // The token `github_token` minted asked for packages by default; the file says otherwise.
+        let again = match for_box.reaching(token, repository, &asked, setup.packages).await {
+            Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
+            answered => answered?,
+        };
+        return match again {
+            Ok(for_box) => {
+                for_box.hand_over_instead(secrets);
+                log.redact(secrets.values());
+                Ok(for_box)
+            }
+            Err(refused) => {
+                log.say(format!("!! {refused}")).await?;
+                stop(format!("{refused} Nothing was created or changed."))
+            }
+        };
     }
 
     if record.audience().admits_others() && (box_github::held_a_secret(record) || has_a_machine(name).await?) {
@@ -426,7 +447,7 @@ async fn with_siblings(
     // are the launcher's alone.
     jobs::keep_for_launcher(job).await?;
     box_github::note_asked(record, &asked).await?;
-    let wider = match for_box.reaching(token, repository, &asked).await {
+    let wider = match for_box.reaching(token, repository, &asked, setup.packages).await {
         Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
         answered => answered?,
     };
@@ -439,6 +460,9 @@ async fn with_siblings(
             {
                 log.say(line).await?;
             }
+            if setup.packages == Packages::Default {
+                packages_line(&for_box, repository, log).await?;
+            }
             for_box.hand_over_instead(secrets);
             log.redact(secrets.values());
             Ok(for_box)
@@ -448,6 +472,22 @@ async fn with_siblings(
             stop(format!("{refused} Nothing was created or changed."))
         }
     }
+}
+
+/// A line for a token that asked for packages by default and did not get them: the App's
+/// installation has not granted `packages: read`, so the Box pulls no private container image
+/// of the owner. A token that has them, or a file that said `packages`, gets no line.
+async fn packages_line(for_box: &ForBox, repository: &Repository, log: &mut JobLog) -> Result<(), Failure> {
+    if !for_box.token.packages {
+        log.say(format!(
+            "github: the token reads no container packages: the Kitchen's GitHub App installation on {} has not \
+             granted packages: read",
+            repository.owner()
+        ))
+        .await?;
+    }
+
+    Ok(())
 }
 
 /// The sibling repositories `kitchen-setup.toml` on the default branch names. A file that is not

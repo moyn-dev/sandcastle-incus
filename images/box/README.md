@@ -9,6 +9,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `box.sh` | Sets a Box up for a Launch Target. Every step skips what is there already, so a second Launch repairs a Box |
 | `github-token.sh` | Hands out the Box's GitHub token and renews it shortly before it expires |
 | `bin/gh` | `gh` with the token of the moment. First on `PATH` on the Box, and git's credential helper |
+| `bin/docker-credential-kitchen` | Docker's credential helper for `ghcr.io`: the Box's GitHub token as the password |
 | `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged |
 | `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, `gh`, msb, Node and T3, locked for linux-x64 and macos-arm64 |
@@ -371,7 +372,7 @@ only when the default branch's `kitchen-setup.toml` lists it too: the branch a B
 decide alone what the token reaches. The Kitchen then
 mints the one token for the Box's repository and for each sibling where the launcher has at least the token's
 access, and decides that again at every renewal. The Box does nothing for it: `gh` and `git` use the same token
-for every repository on the GitHub host. `kitchen.py` checks the table with the Kitchen's words (another key in `[github]` is left out with a warning, and
+for every repository on the GitHub host. `kitchen.py` checks the table with the Kitchen's words (a key in `[github]` other than `repositories` and `packages` is left out with a warning, and
 `repositories` is still checked) and
 `kitchen.py plan` prints the names (`github     the box's token also reaches, where its launcher may: ...`). It
 cannot tell which of them the token reaches; the launch log does. A sibling the token does not reach answers
@@ -401,6 +402,32 @@ GitHub App lacks a permission a Box needs (the body names the permission and whe
 it). The script tries three times, five seconds apart, on `503` and on no answer at all, and gives up at once on
 every other status. A Box launched before #296 POSTs `refresh_token=` and gets `410`: launch it again.
 
+### Container packages
+
+The token may also read the owner's container packages, so `docker pull ghcr.io/<owner>/<image>` works for a
+private image of the organization (#381). `kitchen-setup.toml` decides how:
+
+```toml
+[github]
+packages = "read"
+```
+
+| `packages` | The token |
+| --- | --- |
+| not set | reads packages where the Kitchen's GitHub App installation on the owner has granted `packages: read`. Where it has not, the token is minted without it and the launch log says `github: the token reads no container packages: ...` |
+| `"read"` | must read packages. Where the installation has not granted it, the Launch stops before a Machine is created and names the permission and where an organisation owner accepts it |
+| `"none"` | reads no packages |
+
+Any other value stops the Launch with `[github] packages must be "read" or "none", got 'write'`. The Kitchen keeps
+the value with the Box, and every renewal mints with it again. The token never writes packages: a Box pushes no
+image with it. `kitchen.py plan` prints it (`packages   default: ...`, `read: ...` or `none: ...`).
+
+`box.sh`'s `docker` step points Docker at `bin/docker-credential-kitchen` for `ghcr.io` (`credHelpers` in
+`~/.docker/config.json`; the file's other keys stay). On `get` it prints the token of the moment from
+`github-token.sh get` with the user name `x-access-token`. Without a token it answers "credentials not found in
+native keychain", and Docker pulls without credentials, which still works for a public image. `store` and `erase`
+do nothing, so a `docker login ghcr.io` on the Box keeps no password.
+
 A renewal that fails makes `get` fail, so `gh` and git get no token until a renewal succeeds or a Launch sends a
 new one, even in the last 10 minutes the old token is still valid. kitchen-setup behaved the same.
 
@@ -411,7 +438,7 @@ Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.t
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started), `github-token.lock` and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
 `~/.codex/config.toml` with a proxy, the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
-`<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, the user unit
+`<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf` and `/etc/docker/daemon.json`.
 The step `ports` adds a file per open port to `/etc/sandcastle/ports.d/`, through `sc-port`.

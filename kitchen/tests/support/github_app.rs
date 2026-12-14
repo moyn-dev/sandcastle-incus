@@ -54,6 +54,7 @@ pub fn granted() -> Value {
         "issues": "write",
         "members": "read",
         "metadata": "read",
+        "packages": "read",
         "pull_requests": "write",
     })
 }
@@ -134,12 +135,20 @@ pub const PERMISSION_PATH: &str = "api.github.com/repos/moyn-dev/kitchen/collabo
 
 /// The permissions a Box's token asks for at write access.
 pub fn box_write() -> Value {
-    json!({ "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write" })
+    json!({ "contents": "write", "issues": "write", "metadata": "read", "packages": "read", "pull_requests": "write" })
 }
 
-/// The permissions a Box's token asks for at read access.
+/// The permissions a Box's token asks for at read access, from an installation that granted all.
 pub fn box_read() -> Value {
-    json!({ "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read" })
+    json!({ "contents": "read", "issues": "read", "metadata": "read", "packages": "read", "pull_requests": "read" })
+}
+
+/// `permissions` without `packages: read`: what a Box's token asks for where the installation has
+/// not granted it, or where the repository's `kitchen-setup.toml` says `packages = "none"`.
+pub fn without_packages(mut permissions: Value) -> Value {
+    permissions.as_object_mut().expect("permissions").remove("packages");
+
+    permissions
 }
 
 /// Whether a request is the mint of a Box's token for the repository with `id` alone, asking

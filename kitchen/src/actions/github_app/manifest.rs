@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::{jwt, setup_link};
 use crate::actions::github::{self, RepositoryAccess};
+use crate::actions::launch::Packages;
 use crate::config::github::GitHub;
 use crate::models::{Events, GitHubApp, GitHubInstallation, Permissions};
 
@@ -22,6 +23,10 @@ pub const BOX_PERMISSIONS: &[(&str, &str)] = &[
     ("pull_requests", "write"),
 ];
 
+/// What a Box's token may do with the container packages of its repository's owner, unless the
+/// repository's `kitchen-setup.toml` says `packages = "none"`. Read only: GHCR pulls.
+pub const PACKAGES: (&str, &str) = ("packages", "read");
+
 /// What the Kitchen reads of its organization: the membership check.
 pub const ORGANIZATION_PERMISSIONS: &[(&str, &str)] = &[("members", "read")];
 
@@ -32,6 +37,7 @@ pub fn permissions() -> Vec<(&'static str, &'static str)> {
     let mut all: Vec<_> = BOX_PERMISSIONS
         .iter()
         .chain(ORGANIZATION_PERMISSIONS)
+        .chain([&PACKAGES])
         .copied()
         .collect();
     all.sort_unstable();
@@ -66,15 +72,32 @@ impl BoxAccess {
     }
 }
 
-/// What a Box's token asks for at the launcher's access to its repository.
-pub fn box_permissions(access: BoxAccess) -> Vec<(&'static str, &'static str)> {
-    BOX_PERMISSIONS
+/// What a Box's token asks GitHub for: `required` or no token, and `if_granted` where the App's
+/// installation has granted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoxWants {
+    pub required: Vec<(&'static str, &'static str)>,
+    pub if_granted: Vec<(&'static str, &'static str)>,
+}
+
+/// What a Box's token asks for at the launcher's access to its repository, and for the owner's
+/// container packages as its `kitchen-setup.toml` says.
+pub fn box_permissions(access: BoxAccess, packages: Packages) -> BoxWants {
+    let mut required: Vec<_> = BOX_PERMISSIONS
         .iter()
         .map(|&(name, level)| match access {
             BoxAccess::Write => (name, level),
             BoxAccess::Read => (name, "read"),
         })
-        .collect()
+        .collect();
+    let mut if_granted = Vec::new();
+    match packages {
+        Packages::Read => required.push(PACKAGES),
+        Packages::Default => if_granted.push(PACKAGES),
+        Packages::None => {}
+    }
+
+    BoxWants { required, if_granted }
 }
 
 /// The webhook events that keep a Box's title and state current. GitHub sends installation

@@ -1,0 +1,3 @@
+# expect: refused: [github] packages must be "read" or "none", got True
+[github]
+packages = true

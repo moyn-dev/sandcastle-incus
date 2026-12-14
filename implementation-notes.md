@@ -11089,3 +11089,17 @@ From a handoff that reproduced both problems on a Gutemine Box with `moyn-dev/7o
 **Session instructions.** The handoff wants every Kitchen session to know how to find an app's HTTPS address. `box/session.md` goes, between two marker comments, into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global instructions both agents read in every session. Lines outside the markers are kept, so the user's own instructions survive. Rejected: the T3 thread prompt (a `repo` Launch has no thread, and the prompt reaches one session only), and the platform's `publish-port` skill (it loads on demand, only for Claude Code, and belongs to every Sandcastle Machine, not just Boxes). The text is general. It names `SERVER_PORT` and `APP_URL` as examples, not as settings every app has.
 
 **From the blast-radius pass (same day).** Stock Docker on a Box at boot turns IP forwarding on and sets iptables' `FORWARD` policy to `DROP`. A routed network in a nested container on de01 lost all forwarded traffic, which would break the nested Incus that `moyn-dev/sandcastle-incus`'s own `kitchen-setup.toml` installs. `"ip-forward-no-drop": true` kept forwarding working, along with Docker's own egress and loopback publish, so the step `docker` writes it. Second, a host that refuses nesting used to fall back straight to "only what is required", which also dropped `/dev/kvm` for a repository without `[features]`. `host_access` now tries without nesting before it drops both.
+
+## 2026-12-14: A Box's token reads container packages (#381)
+
+The issue asked for an opt-in `[github] packages = "read"`. The repository's owner then asked to make reading packages the default. So there are three states, `Packages { Default, Read, None }`.
+
+**The default asks only where granted.** With no key, the Kitchen asks for `packages: read` only if the installation on the owner has granted it, and otherwise mints without it and logs one line. The alternative was to require it by default, but then every launch in an organization whose owner has not accepted the new permission would stop. An existing install would break on update, which "Compatibility" rules out. An explicit `"read"` is required and stops the Launch with the permission and where to accept it, in the words of the other missing-permission refusals. `"none"` opts out.
+
+**Kept with the Box.** A renewal does not read the file again, so the value goes into a new nullable `boxes.github_packages` column (`NULL` is the default). Boxes launched before the change renew with the default.
+
+**The manifest asks for `packages: read`.** New App installs get it. An existing App shows it on the status page as missing until an owner updates the App's permissions and the installation accepts them. Until then the default mints without it.
+
+**Docker's credential helper, not `docker login`.** The token lives an hour and is renewed on the Box. A stored `docker login` would go stale within the hour. `bin/docker-credential-kitchen` hands Docker the token of the moment from `github-token.sh get`, and `store`/`erase` do nothing, so no password lands in `~/.docker/config.json`.
+
+**Unverified at the time of writing.** Whether GitHub lets an installation token with `packages: read` pull an organization's private GHCR image depends on the package's access settings (a package linked to a repository the token reaches, or one that grants the App access). The live check after deploy decides it.
