@@ -6,4 +6,5 @@ mod database;
 pub mod github;
 pub mod herdr;
 pub mod launch;
+pub mod one_password;
 mod queue;

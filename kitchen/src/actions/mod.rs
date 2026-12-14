@@ -16,6 +16,7 @@ pub mod job_toast;
 pub mod jobs;
 pub mod launch;
 pub mod membership;
+pub mod one_password;
 pub mod pairing;
 pub mod reach;
 pub mod redact;
