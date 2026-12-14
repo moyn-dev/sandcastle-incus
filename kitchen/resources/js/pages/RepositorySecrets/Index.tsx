@@ -1,7 +1,7 @@
 import { Form, Link } from '@inertiajs/react';
 
 import AppLayout from '@/layouts/AppLayout';
-import type { AskedSecret, KitchenSetupFile, OtherSecret, SecretValue } from '@/types/secrets';
+import type { AskedSecret, KitchenSetupFile, OnePasswordItem, OtherSecret, SecretValue } from '@/types/secrets';
 
 interface Props {
     repository: { label: string; path: string; github_url: string };
@@ -11,6 +11,8 @@ interface Props {
     others: OtherSecret[];
     /** Values from before the Kitchen stored GitHub's repository id are kept under this name, with no repository. */
     waiting: boolean;
+    /** Null when the Kitchen reads no 1Password. */
+    one_password: OnePasswordItem | null;
 }
 
 function SetValue({ path, name, value }: { path: string; name: string; value: SecretValue | null }) {
@@ -57,7 +59,45 @@ function SetBy({ value }: { value: SecretValue | null }) {
     );
 }
 
-export default function Index({ repository, file, asked, others, waiting }: Props) {
+/** Where a Launch takes the value of an asked secret from: the Kitchen, 1Password, or nowhere. */
+function Source({ secret }: { secret: AskedSecret }) {
+    const held = secret.one_password;
+    if (secret.value) {
+        return (
+            <>
+                <SetBy value={secret.value} />
+                {held?.state === 'holds' && (
+                    <span className="text-muted">
+                        . It hides the value in 1Password: remove it here, and a Launch takes that one.
+                    </span>
+                )}
+            </>
+        );
+    }
+    if (held?.state === 'holds') {
+        return <span className="text-muted">from 1Password</span>;
+    }
+    return (
+        <>
+            <span className="text-muted">no value</span>
+            {held && <span role={held.state === 'unanswered' ? 'alert' : undefined}>. {held.why}</span>}
+        </>
+    );
+}
+
+function FromOnePassword({ item }: { item: OnePasswordItem }) {
+    return (
+        <p>
+            A secret without a value here takes its value from the Kitchen&rsquo;s 1Password vault{' '}
+            <code>{item.vault}</code>: from the item titled <code>{item.title}</code>, whose field{' '}
+            <code>{item.id_label}</code> holds <code>{item.repository_id}</code>, GitHub&rsquo;s id of the repository,
+            and whose field labeled with the secret&rsquo;s name holds the value. Whoever 1Password lets edit the vault
+            sets those values. A value set here wins.
+        </p>
+    );
+}
+
+export default function Index({ repository, file, asked, others, waiting, one_password }: Props) {
     return (
         <AppLayout>
             <h1>Secrets of {repository.label}</h1>
@@ -71,6 +111,7 @@ export default function Index({ repository, file, asked, others, waiting }: Prop
                 file, and whoever can write to the repository can open a terminal on any of its Boxes. A person who can
                 only read the repository can launch a Box, and that Box gets none of these values.
             </p>
+            {one_password && <FromOnePassword item={one_password} />}
             {waiting && (
                 <p role="status">
                     Values from before the Kitchen&rsquo;s update are kept under this repository&rsquo;s name and wait
@@ -111,7 +152,7 @@ export default function Index({ repository, file, asked, others, waiting }: Prop
                                     {secret.description}
                                 </p>
                                 <p>
-                                    <SetBy value={secret.value} />{' '}
+                                    <Source secret={secret} />{' '}
                                     {secret.value && <Remove path={repository.path} name={secret.name} />}
                                 </p>
                                 <SetValue path={repository.path} name={secret.name} value={secret.value} />

@@ -2,8 +2,9 @@
 # A stand-in `op` for tests/one_password.rs, run as a real process so that a test sees the
 # environment the Kitchen gives it. Its state is the directory it is linked into: `items.json` is
 # what `op item list` prints and `item-<id>.json` what `op item get <id>` prints. `fail` makes every
-# call fail as `op` does, with the file's text and the token in its error. Each call appends its
-# arguments to `calls` and the names of its environment's variables to `env`.
+# call fail as `op` does, with the file's text and the token in its error, and `stall` makes every
+# call wait a minute first. Each call appends its arguments to `calls` and the names of its
+# environment's variables to `env`.
 dir=$(dirname "$0")
 printf '%s\n' "$*" >>"$dir/calls"
 for name in $(compgen -e); do
@@ -13,6 +14,9 @@ for name in $(compgen -e); do
     esac
 done
 
+if [ -e "$dir/stall" ]; then
+    sleep 60
+fi
 if [ -e "$dir/fail" ]; then
     echo "Using configuration at non-standard location \"$OP_CONFIG_DIR\"" >&2
     echo "[ERROR] 2026/12/14 12:00:00 $(cat "$dir/fail") for the token $OP_SERVICE_ACCOUNT_TOKEN" >&2

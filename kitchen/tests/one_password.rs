@@ -32,6 +32,20 @@ description = "a token for the mirror"
 required = false
 "#;
 
+const LISTED_ASKS: &str = r#"
+[secrets.API_KEY]
+description = "the key of the test API"
+required = true
+[secrets.MIRROR_TOKEN]
+description = "a token for the mirror"
+required = false
+[secrets.SENTRY_DSN]
+description = "where errors go"
+required = false
+"#;
+
+const CLI_SECRETS: &str = "/api/cli/repositories/moyn-dev/kitchen/secrets";
+
 /// The stand-in `sc` and `op`, linked into a directory of their own, which holds their state.
 /// The links, and not copies: a file this process has just written cannot be run while another
 /// of its threads forks.
@@ -112,6 +126,15 @@ impl StandIns {
         self.write("fail", why);
     }
 
+    fn answer_again(&self) {
+        let _ = fs::remove_file(self.dir.join("fail"));
+    }
+
+    /// Every call of `op` waits a minute before it answers.
+    fn stall(&self) {
+        self.write("stall", "");
+    }
+
     fn calls(&self) -> Vec<String> {
         fs::read_to_string(self.dir.join("calls"))
             .unwrap_or_default()
@@ -172,6 +195,13 @@ fn alice() -> Person {
         .with("kitchen_setup", ASKS)
 }
 
+/// Alice administers the repository, whose file asks for one more secret than `ASKS`.
+fn alice_listing() -> Person {
+    Person::new("alice")
+        .administers("moyn-dev/kitchen")
+        .with("kitchen_setup", LISTED_ASKS)
+}
+
 fn bob(access: &'static str) -> Person {
     Person::new("bob")
         .with(access, "moyn-dev/kitchen")
@@ -224,6 +254,23 @@ async fn a_kitchen_without_a_vault_and_a_token_reads_no_1password(app: Applicati
     let log = job_lines().await?;
     assert!(log.contains("secret API_KEY: required, and it has no value\n"), "{log}");
     assert!(!stand_ins.created());
+
+    let browser = sign_in(&app, &alice()).await;
+    app.get(PAGE)
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("one_password", Value::Null)
+        .missing("asked.0.one_password")
+        .etc();
+    let token = cli_token(&app, &alice()).await;
+    let listed = get(&app, &token, CLI_SECRETS).await;
+    listed.assert_ok();
+    assert_eq!(
+        listed.json()["asked"][0],
+        json!({ "name": "API_KEY", "description": "the key of the test API", "required": true, "value": null })
+    );
     assert_eq!(stand_ins.calls(), Vec::<String>::new());
 
     Ok(())
@@ -495,6 +542,150 @@ async fn each_reason_1password_gives_no_value_is_named(app: Application) -> lara
         assert!(!log.contains(value), "{log}");
     }
     app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+/// ADR-0002, decisions 4 and 9: the page and `sc kitchen secret list` show where each value comes
+/// from, from the labels of the item, and read 1Password at most once in five minutes for a
+/// repository.
+#[laravel::test(app = one_password_app)]
+async fn the_page_and_sc_show_where_each_value_comes_from(app: Application) -> laravel::Result<()> {
+    let stand_ins = StandIns::of_this_test();
+    stand_ins.item(&[
+        ("API_KEY", FROM_1PASSWORD),
+        ("MIRROR_TOKEN", "mirror-From1Password-0123"),
+    ]);
+    store(&app, "MIRROR_TOKEN", "mirror-StoredInTheKitchen-0123").await;
+    let alice = sign_in(&app, &alice_listing()).await;
+
+    let page = app.get(PAGE).with_cookies_from(&alice).await;
+    page.assert_ok()
+        .assert_dont_see(FROM_1PASSWORD)
+        .assert_dont_see("mirror-From1Password");
+    page.assert_inertia()
+        .component("RepositorySecrets/Index")
+        .equals(
+            "one_password",
+            json!({
+                "vault": VAULT,
+                "title": "moyn-dev/kitchen",
+                "id_label": "github-repository-id",
+                "repository_id": app::testing::repository("moyn-dev/kitchen").id(),
+            }),
+        )
+        .equals("asked.0.name", "API_KEY")
+        .equals("asked.0.value", Value::Null)
+        .equals("asked.0.one_password", json!({ "state": "holds" }))
+        .equals("asked.1.name", "MIRROR_TOKEN")
+        .equals("asked.1.value.set_by", "alice")
+        .equals("asked.1.one_password", json!({ "state": "holds" }))
+        .equals("asked.2.name", "SENTRY_DSN")
+        .equals(
+            "asked.2.one_password",
+            json!({ "state": "lacks", "why": "The 1Password item moyn-dev/kitchen has no field SENTRY_DSN." }),
+        )
+        .etc();
+
+    let token = cli_token(&app, &alice_listing()).await;
+    let listed = get(&app, &token, CLI_SECRETS).await;
+    listed.assert_ok().assert_dont_see(FROM_1PASSWORD);
+    let asked = &listed.json()["asked"];
+    assert_eq!(
+        asked[0],
+        json!({ "name": "API_KEY", "description": "the key of the test API", "required": true, "value": null,
+                "one_password": { "state": "holds" } })
+    );
+    assert_eq!(asked[1]["one_password"], json!({ "state": "holds" }));
+    assert_eq!(asked[1]["value"]["set_by"], "alice");
+    assert_eq!(
+        asked[2]["one_password"],
+        json!({ "state": "lacks", "why": "The 1Password item moyn-dev/kitchen has no field SENTRY_DSN." })
+    );
+    assert!(listed.json().get("one_password").is_none(), "{}", listed.json());
+
+    // The page and `sc` read 1Password once for both.
+    assert_eq!(stand_ins.calls().len(), 2);
+    app.travel(4.minutes());
+    app.get(PAGE).with_cookies_from(&alice).await.assert_ok();
+    assert_eq!(stand_ins.calls().len(), 2);
+    app.travel(2.minutes());
+    app.get(PAGE).with_cookies_from(&alice).await.assert_ok();
+    assert_eq!(stand_ins.calls().len(), 4);
+
+    // A Launch never reads from the page's answer.
+    stand_ins.fail("You have hit a rate limit");
+    let (_, job) = launch_as_bob(&app, "write").await?;
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(stand_ins.calls().len(), 5);
+
+    Ok(())
+}
+
+#[laravel::test(app = one_password_app)]
+async fn the_page_says_when_1password_did_not_answer(app: Application) -> laravel::Result<()> {
+    let stand_ins = StandIns::of_this_test();
+    stand_ins.item(&[("API_KEY", FROM_1PASSWORD)]);
+    stand_ins.fail("You have hit a rate limit");
+    let alice = sign_in(&app, &alice()).await;
+    let unanswered = json!({
+        "state": "unanswered",
+        "why": "1Password did not answer: op failed: You have hit a rate limit for the token [redacted].",
+    });
+
+    let page = app.get(PAGE).with_cookies_from(&alice).await;
+    page.assert_ok().assert_dont_see(OP_TOKEN);
+    page.assert_inertia()
+        .equals("asked.0.one_password", unanswered.clone())
+        .equals("asked.1.one_password", unanswered.clone())
+        .etc();
+    assert_eq!(stand_ins.calls().len(), 1);
+
+    // The failure counts as the read of five minutes too: the pages do not spend what the
+    // Launches need.
+    stand_ins.answer_again();
+    app.get(PAGE)
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("asked.0.one_password", unanswered)
+        .etc();
+    app.travel(6.minutes());
+    app.get(PAGE)
+        .with_cookies_from(&alice)
+        .await
+        .assert_inertia()
+        .equals("asked.0.one_password", json!({ "state": "holds" }))
+        .etc();
+
+    Ok(())
+}
+
+/// The page's read has ten seconds for both calls, and the page renders inside its route's 30
+/// seconds. Takes ten seconds: `cargo test --test one_password -- --ignored`.
+#[laravel::test(app = one_password_app)]
+#[ignore = "waits ten seconds for op"]
+async fn a_page_whose_read_runs_out_of_time_still_renders(app: Application) -> laravel::Result<()> {
+    let stand_ins = StandIns::of_this_test();
+    stand_ins.item(&[("API_KEY", FROM_1PASSWORD)]);
+    stand_ins.stall();
+    let alice = sign_in(&app, &alice()).await;
+
+    let started = std::time::Instant::now();
+    let page = app.get(PAGE).with_cookies_from(&alice).await;
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+    page.assert_ok()
+        .assert_inertia()
+        .equals(
+            "asked.0.one_password",
+            json!({ "state": "unanswered", "why": "1Password did not answer: op gave no answer within 10 seconds." }),
+        )
+        .etc();
 
     Ok(())
 }

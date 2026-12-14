@@ -123,8 +123,8 @@ pub async fn set_checked(
 }
 
 /// What the secrets page and `sc kitchen secret list` show of a repository: the secrets its
-/// `kitchen-setup.toml` asks for, the others that have a value, and who set each value when.
-/// Never a value.
+/// `kitchen-setup.toml` asks for, the others that have a value, who set each value when, and
+/// whether the Kitchen's 1Password vault holds one. Never a value.
 #[derive(Debug, Serialize)]
 pub struct Listing {
     pub file: FileState,
@@ -133,6 +133,18 @@ pub struct Listing {
     /// Whether values from before the Kitchen stored GitHub's repository id are kept under the
     /// repository's name and wait for an operator ([`waiting_under`]).
     pub waiting: bool,
+    /// Where the repository's values in 1Password go, when the Kitchen reads a vault.
+    pub one_password: Option<OnePasswordItem>,
+}
+
+/// The item that holds a repository's values in the Kitchen's 1Password vault, as the page
+/// names it so that whoever may edit the vault can make it.
+#[derive(Debug, Serialize)]
+pub struct OnePasswordItem {
+    pub vault: String,
+    pub title: String,
+    pub id_label: &'static str,
+    pub repository_id: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -156,6 +168,34 @@ pub struct AskedSecret {
     pub description: String,
     pub required: bool,
     pub value: Option<SetValue>,
+    /// Absent when the Kitchen reads no 1Password. With a stored `value` too, the stored value
+    /// hides the one in 1Password.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_password: Option<InOnePassword>,
+}
+
+/// Whether the Kitchen's 1Password vault gives a Launch a value for an asked name, from the
+/// labels of the repository's item. Never the value.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum InOnePassword {
+    Holds,
+    Lacks { why: String },
+    Unanswered { why: String },
+}
+
+impl InOnePassword {
+    fn of(holds: Result<(), Lacks>, repository: &ResolvedRepository, name: &str) -> Self {
+        match holds {
+            Ok(()) => Self::Holds,
+            Err(lacks) if lacks.is_unanswered() => Self::Unanswered {
+                why: lacks.why(repository, name),
+            },
+            Err(lacks) => Self::Lacks {
+                why: lacks.why(repository, name),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -208,10 +248,18 @@ pub async fn listing(token: &Token, repository: &ResolvedRepository) -> laravel:
             secrets,
         ),
     };
+    let vault = one_password::vault();
+    let item = match &vault {
+        Some(vault) if !asks.is_empty() => Some(vault.labels(repository).await?),
+        _ => None,
+    };
     let asked = asks
         .into_iter()
         .map(|ask| AskedSecret {
             value: values.remove(ask.name.as_str()),
+            one_password: item
+                .as_ref()
+                .map(|item| InOnePassword::of(item.holds(ask.name.as_str()), repository, ask.name.as_str())),
             name: ask.name,
             description: ask.description,
             required: ask.required,
@@ -229,6 +277,12 @@ pub async fn listing(token: &Token, repository: &ResolvedRepository) -> laravel:
         asked,
         others,
         waiting,
+        one_password: vault.map(|vault| OnePasswordItem {
+            vault: vault.name().to_owned(),
+            title: repository.repository().to_string(),
+            id_label: one_password::ID_LABEL,
+            repository_id: repository.id(),
+        }),
     })
 }
 
