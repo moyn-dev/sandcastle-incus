@@ -100,7 +100,7 @@ if [ "$command" = build ]; then
   machine=$image-build
   cat <<PLAN
 plan for the Box image $image in the project $project
-  1. machine   $machine, created from $from. It must not exist
+  1. machine   $machine, created from $from with nesting, as a Box has it. It must not exist
   2. files     images/box goes to ~/.kitchen-setup/box on the machine
   3. tools     box.sh tools: the packages and what images/box/mise.toml pins, then a check. No secrets, no repo
   4. image     sc image save $machine $image
@@ -113,7 +113,7 @@ PLAN
   step "1. machine"
   ! "$SC" incus info "$machine" >/dev/null 2>&1 || die "$machine exists. Delete it: sc delete $machine --yes"
   trap '[ $? -eq 0 ] || echo "box-image: the build machine $machine stays, to look into. Delete it: sc delete $machine --yes" >&2' EXIT
-  "$SC" create "$machine" --image "$from"
+  "$SC" create "$machine" --nesting --image "$from"
   deadline=$((SECONDS + 300))
   until "$SC" incus exec "$machine" -- true </dev/null >/dev/null 2>&1; do
     [ "$SECONDS" -lt "$deadline" ] || die "$machine did not answer within 5 minutes"
@@ -146,7 +146,7 @@ PLAN
   cat <<DONE
 
 The Box image $image is saved in $project. Try it, then make it what Launches start from:
-  SANDCASTLE_PROJECT=$project sc create try-box --image $image
+  SANDCASTLE_PROJECT=$project sc create try-box --nesting --image $image
   mise run image:box:promote -- $image
 DONE
   exit 0

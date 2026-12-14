@@ -222,7 +222,7 @@ async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: A
             .collect::<Vec<_>>(),
         [
             format!("sc ls --json {PROJECT}"),
-            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --port 3773 --kvm"),
+            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --port 3773 --nesting --kvm"),
             format!("sc connect -q {PROJECT}/{BOX} -- true"),
         ]
     );
@@ -824,7 +824,14 @@ async fn a_required_feature_the_host_lacks_stops_the_launch(app: Application) ->
     .await
     .assert_succeeded();
 
-    assert_eq!(ran(&processes, "sc create ").len(), 1);
+    // Nesting is only wanted, so the second try drops it; the required /dev/kvm stays in both.
+    assert_eq!(
+        ran(&processes, "sc create "),
+        [
+            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --port 3773 --nesting --kvm --vsock"),
+            format!("sc create {PROJECT}/{BOX} --image kitchen-box-latest --port 3773 --kvm --vsock"),
+        ]
+    );
     let job = Job::find_or_fail(job.id).await?;
     assert_eq!(job.state, JobState::Failed);
     assert_eq!(phase(1).await?.outcome, Some(PhaseOutcome::Failed));
@@ -1781,7 +1788,7 @@ const REQUESTS_BEFORE_SIBLINGS: &[&str] = &[
 const LOG_BEFORE_SIBLINGS: &[&str] = &[
     "-: github: the Kitchen's GitHub App token for moyn-dev/kitchen, write access",
     "1: kitchen-setup.toml: from the default branch",
-    "1: creating from kitchen-box-latest, with /dev/kvm",
+    "1: creating from kitchen-box-latest, with nesting, with /dev/kvm",
     "1: Machine created.",
     "3: -- packages: apt",
     "3:    already 0s",

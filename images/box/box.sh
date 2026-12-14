@@ -37,6 +37,18 @@ already() { outcome=already; }
 skipped() { outcome=skipped; }
 # An error then stands under the step that made it, not wherever the other stream had got to.
 one_stream() { exec 2>&1; }
+# with_docker <command...>: the command with the group docker. A Box that got the group at this Launch has it in
+# /etc/group, but this session and the user's systemd started without it. Ubuntu 26.04 has no sg or newgrp, and its
+# sudo keeps no environment, so sudo -u "$USER" picks up the groups and env -i hands the environment back.
+with_docker() {
+  if id -nG | grep -qw docker || ! id -nG "$USER" 2>/dev/null | grep -qw docker; then
+    "$@"
+  else
+    local vars
+    mapfile -d '' vars < <(env -0)
+    sudo -n -u "$USER" -- env -i "${vars[@]}" "$@"
+  fi
+}
 # put <file>   stdin becomes the file, unless it holds those bytes already. Sets wrote when it wrote.
 put() {
   local new
@@ -75,10 +87,11 @@ apt_install() {
   fi
 }
 
-# The image's packages: the slow ones, from the distribution. python3 runs box/kitchen.py.
-packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less'
+# The image's packages: the slow ones, from the distribution. python3 runs box/kitchen.py. Docker Engine and Compose
+# v2 run a repository's own services, such as its database.
+packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less docker.io docker-compose-v2'
 # What a box must answer to, image or not.
-commands='git curl jq make python3 mise gh claude codex node t3 msb'
+commands='git curl jq make python3 mise gh claude codex node t3 msb docker'
 # sshd's penalty for a connection that closes without trying to authenticate, set to nothing. The others stay.
 sshd_set='PerSourcePenalties noauth:0'
 # Before the base image's drop-ins: sshd keeps the first value it reads for each penalty.
@@ -104,6 +117,38 @@ tools() {
   else
     sudo usermod -aG kvm "$USER"
   fi
+
+  # Docker's containers start only on a Box with security.nesting. Without it Incus's AppArmor profile stops runc
+  # when it reopens a /proc file: "open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission
+  # denied". Incus mounts /dev/.lxc/proc only with nesting. The Box stays unprivileged either way.
+  step "docker: the daemon at every boot, $USER in the group docker"
+  wrote=''
+  if ! getent group docker | grep -cE "[:,]$USER(,|$)" >/dev/null; then
+    sudo usermod -aG docker "$USER"
+    wrote=1
+  fi
+  # Docker turns IP forwarding on when it starts and, when it was the one to turn it on, sets iptables' FORWARD
+  # policy to DROP. At boot it is, and every other routed network on the Box stops, such as a nested Incus
+  # bridge. ip-forward-no-drop leaves the policy as it was.
+  local conf=/etc/docker/daemon.json restart=''
+  if [ "$(jq -r '."ip-forward-no-drop" // false' "$conf" 2>/dev/null)" != true ]; then
+    # -s reads a missing or empty file as no object at all, and keeps every other setting of one that is there.
+    { cat "$conf" 2>/dev/null || true; } | jq -s '(.[0] // {}) + {"ip-forward-no-drop": true}' | sudo tee "$conf" >/dev/null
+    restart=1 wrote=1
+  fi
+  if ! systemctl -q is-enabled docker.service 2>/dev/null || ! systemctl -q is-active docker.service 2>/dev/null; then
+    sudo systemctl enable --now docker.service
+    wrote=1
+  elif [ -n "$restart" ]; then
+    sudo systemctl restart docker.service
+    # The DROP an earlier start set stays until the policy is set back to the Box's own ACCEPT.
+    sudo iptables -P FORWARD ACCEPT
+  fi
+  if [ -e /dev/incus/sock ] && [ ! -e /dev/.lxc/proc ]; then
+    echo "!! this box has no security.nesting: Docker's daemon runs, but its containers do not start"
+    outcome=failed
+  fi
+  [ -n "$wrote" ] || [ "$outcome" = failed ] || already
 
   # DHCP on the box network knows a box by a DUID made from /etc/machine-id, and a box made from the image settles
   # its machine-id during its first boot. The restart a launch makes for /dev/kvm then asked as another client and
@@ -214,7 +259,9 @@ if [ "${1:-}" = serve ]; then
   cd "$3"
   # Without GH_TOKEN: T3 takes a GH_TOKEN in its environment over `gh auth token`, and that copy dies at the
   # first renewal. Without it T3 asks gh, box/bin/gh, which hands over the token of the moment.
-  exec env -u GH_TOKEN t3 serve --host 0.0.0.0 --port "$2" "$3"
+  # T3 starts the agents and their terminals, so they get the group docker from it.
+  with_docker env -u GH_TOKEN t3 serve --host 0.0.0.0 --port "$2" "$3"
+  exit
 fi
 
 set -a
@@ -350,7 +397,7 @@ fi
 setup() {
   setup_note=''
   mise tasks info setup >/dev/null 2>&1 || { echo "the repo has no mise task setup"; skipped; return 0; }
-  if mise run setup </dev/null; then
+  if with_docker mise run setup </dev/null; then
     setup_note="Its mise task setup ran."
   else
     echo "!! the repo's mise task setup failed. The box goes on; run 'mise run setup' in $PWD to see why."
@@ -484,6 +531,23 @@ else
   copy "$skill" "$HOME/.claude/skills/publish-port/SKILL.md"
   [ -n "$wrote" ] || already
 fi
+
+# box/session.md, in the user's own instructions for Claude Code and for Codex, which every session of either reads.
+# The section between the two marks is the Launch's: it replaces it and keeps what is around it.
+step "instructions: box/session.md for every Claude Code and Codex session"
+wrote=''
+begin='<!-- kitchen-box: begin, written by box/box.sh -->' finish='<!-- kitchen-box: end -->'
+for f in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
+  mkdir -p "${f%/*}"
+  want=$({
+    [ ! -f "$f" ] || awk -v b="$begin" -v e="$finish" '$0 == b { skip = 1 } !skip { print } $0 == e { skip = 0 }' "$f"
+    printf '%s\n' "$begin"
+    cat "$home/box/session.md"
+    printf '%s\n' "$finish"
+  })
+  [ -f "$f" ] && [ "$want" = "$(cat "$f")" ] || { printf '%s\n' "$want" > "$f"; wrote=1; }
+done
+[ -n "$wrote" ] || already
 
 # A user unit, so T3 comes back when the box starts again, stopped by the cleanup or by hand. Linger starts the
 # user's systemd at boot, without a login. A T3 that answers is left running, also one an older box.sh started

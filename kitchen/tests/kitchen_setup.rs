@@ -23,7 +23,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use app::actions::launch::KitchenSetup;
+use app::actions::launch::{HostAccess, KitchenSetup};
 
 const MANIFEST: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -316,4 +316,35 @@ fn the_kitchen_and_the_box_take_the_same_files_for_toml() {
         differences.join("\n")
     );
     println!("{compared} files, no difference");
+}
+
+/// The `sc create` tries of a Launch, in order, for what a repository asks of its Box.
+fn tries(toml: &str) -> Vec<(bool, bool, bool)> {
+    let setup = KitchenSetup::parse(toml).expect("a valid kitchen-setup.toml").setup;
+    setup
+        .features
+        .host_access()
+        .into_iter()
+        .map(|HostAccess { nesting, kvm, vsock }| (nesting, kvm, vsock))
+        .collect()
+}
+
+#[test]
+fn a_host_that_refuses_only_nesting_still_gives_the_box_kvm() {
+    assert_eq!(
+        tries(""),
+        [(true, true, false), (false, true, false), (false, false, false)]
+    );
+    assert_eq!(
+        tries("[features]\nkvm = \"required\"\n"),
+        [(true, true, true), (false, true, true)]
+    );
+    assert_eq!(
+        tries("[features]\nnesting = \"required\"\n"),
+        [(true, true, false), (true, false, false)]
+    );
+    assert_eq!(
+        tries("[features]\nnesting = \"required\"\nkvm = \"required\"\n"),
+        [(true, true, true)]
+    );
 }
