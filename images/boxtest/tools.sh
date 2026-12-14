@@ -485,8 +485,6 @@ check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.k
 check "the unit is enabled and starts at boot" "systemctl --user -q enable kitchen-t3.service" cat "$lb/calls"
 check "the login user joins the group docker" "sudo usermod -aG docker tester" cat "$lb/calls"
 exact "Docker leaves the FORWARD policy alone, for the Box's other routed networks" "true" jq -r '."ip-forward-no-drop"' "$lb/root/etc/docker/daemon.json"
-exact "Docker asks the Box's helper for ghcr.io" "kitchen" jq -r '.credHelpers["ghcr.io"]' "$lb/.docker/config.json"
-check "the helper hands Docker the Box's token of the moment for ghcr.io" '{"ServerURL":"https://ghcr.io","Username":"x-access-token","Secret":"ghs_LAUNCH"}' on_lb bash -c "echo https://ghcr.io | '$lb/.kitchen-setup/box/bin/docker-credential-kitchen' get"
 for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "$f holds the Box's instructions for every session" "$(printf '<!-- kitchen-box: begin, written by box/box.sh -->\n# Kitchen Box\n')" cat "$lb/$f"
   check "$f tells the agent to take each app's origin from sc-port url" 'sc-port url "$port"' cat "$lb/$f"
@@ -656,9 +654,11 @@ send=$(grep -o "'mkdir -p ~/.kitchen-setup && rm -f[^']*'" scripts/box-image.sh)
 check "the README sends the files as the image build does" "sc connect <machine> -- $send" cat images/box/README.md
 order=${steps#-- }
 check "the README lists the steps of the main form in order" "${order// -- /\`, \`}" tr '\n' ' ' < images/box/README.md
+mkdir -p "$lb/.docker"
+echo '{"auths":{"ghcr.io":{"auth":"eDp5"}},"credHelpers":{"ghcr.io":"kitchen"}}' > "$lb/.docker/config.json"
 tools=$(rm "$lb/.kitchen-setup/env"; on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+exact "box.sh tools takes out the ghcr.io helper an earlier version set, so a docker login counts" '{"auths":{"ghcr.io":{"auth":"eDp5"}}}' jq -c . "$lb/.docker/config.json"
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
-check "without a token the helper lets Docker pull without credentials" "credentials not found in native keychain" on_lb bash -c "echo https://ghcr.io | '$lb/.kitchen-setup/box/bin/docker-credential-kitchen' get"
 check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex node t3 msb docker" echo "$tools"
 if [ -n "$real_sshd" ]; then
   # A Box launched by an earlier version has the exempt list in the drop-in. The same file is written again.
