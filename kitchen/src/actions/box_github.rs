@@ -42,7 +42,7 @@ use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::actions::github_app::{
     self, AppUnavailable, BoxAccess, BoxReach, BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused, SiblingsNow,
 };
-use crate::actions::launch::{BoxSecrets, Siblings};
+use crate::actions::launch::{BoxSecrets, Packages, Siblings};
 use crate::actions::membership::{self, Standing};
 use crate::models::{BoxRecord, PendingSecret, StoredSiblings, User};
 
@@ -124,14 +124,16 @@ pub async fn for_launch(
         name: repository,
     };
 
-    Ok(github_app::box_token(for_box, access, SiblingsNow::default())
-        .await?
-        .map(|token| ForBox {
-            token,
-            access,
-            repository: resolved,
-        })
-        .map_err(LaunchRefused::Token))
+    Ok(
+        github_app::box_token(for_box, access, SiblingsNow::default(), Packages::Default)
+            .await?
+            .map(|token| ForBox {
+                token,
+                access,
+                repository: resolved,
+            })
+            .map_err(LaunchRefused::Token),
+    )
 }
 
 impl ForBox {
@@ -163,22 +165,27 @@ impl ForBox {
 
     /// In the place of the token of [`for_launch`], which then reaches nobody: one more token for
     /// the same repository at the same access, that also reaches the sibling repositories of
-    /// `asked` where the launcher has at least that access. Each is asked about now with the
-    /// launcher's token. The Box's own repository is not asked about again: it stays GitHub's
-    /// one answer of this Launch.
+    /// `asked` where the launcher has at least that access, and asks for container packages as
+    /// `packages` says. Each sibling is asked about now with the launcher's token. The Box's own
+    /// repository is not asked about again: it stays GitHub's one answer of this Launch.
     pub async fn reaching(
         self,
         token: &Token,
         repository: &Repository,
         asked: &Siblings,
+        packages: Packages,
     ) -> laravel::Result<Result<Self, LaunchRefused>> {
         let own = BoxRepository {
             id: self.repository.id(),
             name: repository,
         };
-        let siblings = github_app::siblings_at_launch(token, own, self.access, asked).await?;
+        let siblings = if asked.is_empty() {
+            SiblingsNow::default()
+        } else {
+            github_app::siblings_at_launch(token, own, self.access, asked).await?
+        };
 
-        Ok(github_app::box_token(own, self.access, siblings)
+        Ok(github_app::box_token(own, self.access, siblings, packages)
             .await?
             .map(|token| Self { token, ..self })
             .map_err(LaunchRefused::Token))
@@ -218,6 +225,21 @@ pub async fn note_asked(record: &BoxRecord, asked: &Siblings) -> laravel::Result
     };
     update!(boxes {
         github_siblings: stored
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// Notes on the Box's record what this Launch's `kitchen-setup.toml` says of container packages,
+/// which every renewal asks for again.
+pub async fn note_packages(record: &BoxRecord, packages: Packages) -> laravel::Result<()> {
+    if record.github_packages.as_deref() == packages.stored() {
+        return Ok(());
+    }
+    let stored = packages.stored().map(str::to_owned);
+    update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
+        github_packages: stored
     })
     .await?;
 
@@ -476,6 +498,7 @@ async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxToken, Renew
     let reach = BoxReach {
         own: BoxRepository { id, name: &repository },
         siblings: &asked,
+        packages: record.packages(),
     };
     let refused = match github_app::renewed_box_token(reach, &launcher).await {
         Ok(Ok(token)) => return Ok(Ok(token)),

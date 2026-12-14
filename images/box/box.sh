@@ -144,6 +144,15 @@ tools() {
     # The DROP an earlier start set stays until the policy is set back to the Box's own ACCEPT.
     sudo iptables -P FORWARD ACCEPT
   fi
+  # Docker asks box/bin/docker-credential-kitchen for ghcr.io: the box's GitHub token of the moment, which reads the
+  # owner's container packages when the Kitchen's App may. Every other key of the file stays.
+  local dconf=$HOME/.docker/config.json
+  if [ "$(jq -r '.credHelpers["ghcr.io"] // ""' "$dconf" 2>/dev/null)" != kitchen ]; then
+    mkdir -p "${dconf%/*}"
+    { cat "$dconf" 2>/dev/null || true; } | jq -s '(.[0] // {}) | .credHelpers["ghcr.io"] = "kitchen"' > "$dconf.new"
+    mv "$dconf.new" "$dconf"
+    wrote=1
+  fi
   if [ -e /dev/incus/sock ] && [ ! -e /dev/.lxc/proc ]; then
     echo "!! this box has no security.nesting: Docker's daemon runs, but its containers do not start"
     outcome=failed

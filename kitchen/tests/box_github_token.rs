@@ -357,6 +357,60 @@ async fn an_admin_of_the_repository_gets_the_write_set_and_no_more(app: Applicat
 }
 
 #[laravel::test(app = app_kitchen)]
+async fn an_installation_without_packages_renews_without_them(app: Application) -> laravel::Result<()> {
+    let http = github_where_bob_has("write");
+    installed(without_packages(granted())).await?;
+    launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+
+    renew(&app).await.assert_ok();
+
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &without_packages(box_write())));
+    http.assert_not_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_write()));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_box_whose_file_says_no_packages_renews_without_them(app: Application) -> laravel::Result<()> {
+    let http = github_where_bob_has("write");
+    installed(granted()).await?;
+    let record = launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+    update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
+        github_packages: Some("none".to_owned())
+    })
+    .await?;
+
+    renew(&app).await.assert_ok();
+
+    http.assert_sent(|request| is_box_mint(request, REPOSITORY_ID, &without_packages(box_write())));
+    http.assert_not_sent(|request| is_box_mint(request, REPOSITORY_ID, &box_write()));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_box_whose_file_asks_for_packages_gets_none_where_they_are_not_granted(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_where_bob_has("write");
+    installed(without_packages(granted())).await?;
+    let record = launched(&bob().await?, "kitchen", REPOSITORY_ID, SECRET).await?;
+    update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
+        github_packages: Some("read".to_owned())
+    })
+    .await?;
+
+    let refused = renew(&app).await;
+    assert!(
+        !refused.status().is_success(),
+        "a renewal that needs packages: read gives no token without it"
+    );
+    http.assert_not_sent(|request| is_box_mint(request, REPOSITORY_ID, &without_packages(box_write())));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
 async fn a_launcher_removed_from_the_repository_gets_no_token(app: Application) -> laravel::Result<()> {
     let http = github_where_bob_has("none");
     installed(granted()).await?;

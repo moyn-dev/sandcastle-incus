@@ -18,9 +18,9 @@ use serde::Deserialize;
 use super::installations::{
     self, AppUnavailable, InstallationToken, Minted, Named, Reach, RepositoryReader, accept_url,
 };
-use super::manifest::{BoxAccess, admits, box_permissions};
+use super::manifest::{BoxAccess, BoxWants, PACKAGES, admits, box_permissions};
 use crate::actions::github::{self, Repository, RepositoryAccess};
-use crate::actions::launch::{SiblingName, Siblings};
+use crate::actions::launch::{Packages, SiblingName, Siblings};
 use crate::models::{GitHubInstallation, User};
 
 /// What the token that asks about a person's access to a repository may do, and nothing else.
@@ -49,11 +49,13 @@ pub struct BoxToken {
     /// What the Box is told: GitHub's end of the token, or sooner when a sibling's answer was an
     /// error. Never later than GitHub's.
     pub expires_at: Timestamp,
+    /// Whether GitHub gave the token `packages: read`: it pulls the owner's container images.
+    pub packages: bool,
     siblings: SiblingsNow,
 }
 
 impl BoxToken {
-    fn handed(token: InstallationToken, ends_at: Timestamp, siblings: SiblingsNow) -> Self {
+    fn handed(token: InstallationToken, ends_at: Timestamp, siblings: SiblingsNow, packages: bool) -> Self {
         let soon = Timestamp::from(laravel::now()) + SOON_MINUTES.minutes();
 
         Self {
@@ -63,6 +65,7 @@ impl BoxToken {
             } else {
                 ends_at
             },
+            packages,
             siblings,
         }
     }
@@ -291,12 +294,13 @@ pub struct BoxRepository<'a> {
     pub name: &'a Repository,
 }
 
-/// What a Box's token is asked to reach at a renewal: its own repository by id, and the sibling
-/// names on its record.
+/// What a Box's token is asked to reach at a renewal: its own repository by id, the sibling
+/// names on its record, and what its record says of container packages.
 #[derive(Debug, Clone, Copy)]
 pub struct BoxReach<'a> {
     pub own: BoxRepository<'a>,
     pub siblings: &'a Siblings,
+    pub packages: Packages,
 }
 
 /// The repositories of one mint.
@@ -335,7 +339,9 @@ impl Reaching<'_> {
             }
         }
 
-        Ok(BoxToken::handed(minted.token, minted.expires_at, found))
+        let packages = minted.permissions.missing(&[PACKAGES]).is_empty();
+
+        Ok(BoxToken::handed(minted.token, minted.expires_at, found, packages))
     }
 }
 
@@ -403,12 +409,13 @@ pub async fn box_token(
     own: BoxRepository<'_>,
     access: BoxAccess,
     siblings: SiblingsNow,
+    packages: Packages,
 ) -> laravel::Result<Result<BoxToken, BoxTokenRefused>> {
     if github::is_simulated() {
-        return Ok(Ok(simulated(own.name, siblings).await?));
+        return Ok(Ok(simulated(own.name, siblings, packages).await?));
     }
 
-    token_for(own, &box_permissions(access), siblings, SiblingTrouble::Stops).await
+    token_for(own, &box_permissions(access, packages), siblings, SiblingTrouble::Stops).await
 }
 
 /// Mints a Box's token at a renewal, at what `launcher` may do on the repository now. GitHub is
@@ -429,10 +436,10 @@ pub async fn renewed_box_token(
         };
         let siblings = simulated_siblings(own.name, access, reach.siblings, launcher).await;
 
-        return Ok(Ok(simulated(own.name, siblings).await?));
+        return Ok(Ok(simulated(own.name, siblings, reach.packages).await?));
     }
 
-    let asker = match mint(own, &[own.id], METADATA).await? {
+    let asker = match mint(own, &[own.id], METADATA, &[]).await? {
         Ok(asker) => asker,
         Err(refused) => return Ok(Err(RenewedRefused::Token(refused))),
     };
@@ -451,11 +458,14 @@ pub async fn renewed_box_token(
         siblings_at_renewal(own, access, reach.siblings, launcher.github_id, &login).await
     };
 
-    Ok(
-        token_for(own, &box_permissions(access), siblings, SiblingTrouble::LeavesThemOut)
-            .await?
-            .map_err(RenewedRefused::Token),
+    Ok(token_for(
+        own,
+        &box_permissions(access, reach.packages),
+        siblings,
+        SiblingTrouble::LeavesThemOut,
     )
+    .await?
+    .map_err(RenewedRefused::Token))
 }
 
 /// The Box's token for its own repository and the confirmed siblings. When GitHub gives none
@@ -463,23 +473,25 @@ pub async fn renewed_box_token(
 /// siblings' failure means.
 async fn token_for(
     own: BoxRepository<'_>,
-    wanted: &[(&str, &str)],
+    wants: &BoxWants,
     siblings: SiblingsNow,
     trouble: SiblingTrouble,
 ) -> laravel::Result<Result<BoxToken, BoxTokenRefused>> {
     let alone = Reaching { own, siblings: &[] };
     if siblings.confirmed.is_empty() {
-        return Ok(match mint(own, &alone.ids(), wanted).await? {
-            Ok(minted) => Ok(alone.exactly(minted, siblings)?),
-            Err(refused) => Err(refused),
-        });
+        return Ok(
+            match mint(own, &alone.ids(), &wants.required, &wants.if_granted).await? {
+                Ok(minted) => Ok(alone.exactly(minted, siblings)?),
+                Err(refused) => Err(refused),
+            },
+        );
     }
 
     let together = Reaching {
         own,
         siblings: &siblings.confirmed,
     };
-    let with_siblings = match mint(own, &together.ids(), wanted).await {
+    let with_siblings = match mint(own, &together.ids(), &wants.required, &wants.if_granted).await {
         Ok(Ok(minted)) => together.exactly(minted, siblings.clone()).map(Ok),
         Ok(Err(refused)) => Ok(Err(refused)),
         Err(error) => Err(error),
@@ -488,14 +500,14 @@ async fn token_for(
         (Ok(Ok(token)), _) => Ok(Ok(token)),
         (Err(error), SiblingTrouble::Stops) => Err(error),
         // GitHub's refusal of the ids does not say which one it refuses.
-        (Ok(Err(BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(_)))), SiblingTrouble::Stops) => {
-            Ok(Err(match mint(own, &alone.ids(), wanted).await? {
+        (Ok(Err(BoxTokenRefused::Unavailable(AppUnavailable::NotInstalled(_)))), SiblingTrouble::Stops) => Ok(Err(
+            match mint(own, &alone.ids(), &wants.required, &wants.if_granted).await? {
                 Ok(_) => BoxTokenRefused::SiblingsNotReached {
                     repository: own.name.clone(),
                 },
                 Err(refused) => refused,
-            }))
-        }
+            },
+        )),
         (Ok(Err(refused)), SiblingTrouble::Stops) => Ok(Err(refused)),
         (answer, SiblingTrouble::LeavesThemOut) => {
             match answer {
@@ -507,10 +519,12 @@ async fn token_for(
                 }
                 Ok(Ok(_)) => {}
             }
-            Ok(match mint(own, &alone.ids(), wanted).await? {
-                Ok(minted) => Ok(alone.exactly(minted, siblings.doubted())?),
-                Err(refused) => Err(refused),
-            })
+            Ok(
+                match mint(own, &alone.ids(), &wants.required, &wants.if_granted).await? {
+                    Ok(minted) => Ok(alone.exactly(minted, siblings.doubted())?),
+                    Err(refused) => Err(refused),
+                },
+            )
         }
     }
 }
@@ -594,7 +608,7 @@ async fn sibling_at_renewal(
 
 /// Simulated GitHub's token for a Box, which reaches nothing, and its note of what a real one
 /// would reach (`github::simulated_reach`).
-async fn simulated(own: &Repository, siblings: SiblingsNow) -> laravel::Result<BoxToken> {
+async fn simulated(own: &Repository, siblings: SiblingsNow, packages: Packages) -> laravel::Result<BoxToken> {
     let reached: Vec<String> = siblings.reached().map(ToString::to_string).collect();
     github::note_simulated_reach(own, &reached).await?;
 
@@ -602,6 +616,7 @@ async fn simulated(own: &Repository, siblings: SiblingsNow) -> laravel::Result<B
         InstallationToken::simulated(),
         Timestamp::from(laravel::now()) + 1.hour(),
         siblings,
+        packages != Packages::None,
     ))
 }
 
@@ -638,14 +653,16 @@ async fn simulated_sibling(
 }
 
 /// A token of the App's installation on the repository's owner, for exactly the repositories
-/// with these ids, that may do `wanted`. A permission the installation has not granted, or a
-/// token GitHub narrowed below what was asked, is refused with what to accept. A token GitHub
+/// with these ids, that may do `wanted`, and `if_granted` where the installation has granted it.
+/// A permission of `wanted` the installation has not granted, or a token GitHub narrowed below
+/// it, is refused with what to accept. A token GitHub
 /// says is for any other set of repositories is an error and reaches nobody
 /// (`installations::mint`).
 async fn mint(
     repository: BoxRepository<'_>,
     ids: &[u64],
     wanted: &[(&str, &str)],
+    if_granted: &[(&str, &str)],
 ) -> laravel::Result<Result<Minted, BoxTokenRefused>> {
     let Some(app) = super::stored().await? else {
         return Ok(Err(BoxTokenRefused::Unavailable(AppUnavailable::NoApp)));
@@ -674,8 +691,13 @@ async fn mint(
                 let missing = found.permissions.missing(wanted);
                 if !missing.is_empty() {
                     not_granted(&found, missing)
-                } else if let Some(minted) =
-                    installations::mint(&app, found.installation_id, Reach::Ids(ids), wanted).await?
+                } else if let Some(minted) = installations::mint(
+                    &app,
+                    found.installation_id,
+                    Reach::Ids(ids),
+                    &with_granted(wanted, if_granted, &found),
+                )
+                .await?
                 {
                     let narrowed = minted.permissions.missing(wanted);
                     if !narrowed.is_empty() {
@@ -805,4 +827,21 @@ async fn get(token: &InstallationToken, path: &str) -> laravel::Result<client::R
         .user_agent(&laravel::config().app.name)
         .timeout(ACCESS_SECONDS.seconds())
         .await?)
+}
+
+/// `wanted`, and each permission of `if_granted` the installation has granted.
+fn with_granted<'a>(
+    wanted: &[(&'a str, &'a str)],
+    if_granted: &[(&'a str, &'a str)],
+    installation: &GitHubInstallation,
+) -> Vec<(&'a str, &'a str)> {
+    wanted
+        .iter()
+        .chain(
+            if_granted
+                .iter()
+                .filter(|permission| installation.permissions.missing(&[**permission]).is_empty()),
+        )
+        .copied()
+        .collect()
 }
