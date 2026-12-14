@@ -144,12 +144,11 @@ tools() {
     # The DROP an earlier start set stays until the policy is set back to the Box's own ACCEPT.
     sudo iptables -P FORWARD ACCEPT
   fi
-  # Docker asks box/bin/docker-credential-kitchen for ghcr.io: the box's GitHub token of the moment, which reads the
-  # owner's container packages when the Kitchen's App may. Every other key of the file stays.
+  # v0.32.0 pointed Docker at a ghcr.io helper that handed it the App's token, which GHCR refuses for organization
+  # packages (#381), and which hid a `docker login ghcr.io`. The entry goes; every other key of the file stays.
   local dconf=$HOME/.docker/config.json
-  if [ "$(jq -r '.credHelpers["ghcr.io"] // ""' "$dconf" 2>/dev/null)" != kitchen ]; then
-    mkdir -p "${dconf%/*}"
-    { cat "$dconf" 2>/dev/null || true; } | jq -s '(.[0] // {}) | .credHelpers["ghcr.io"] = "kitchen"' > "$dconf.new"
+  if [ "$(jq -r '.credHelpers["ghcr.io"] // ""' "$dconf" 2>/dev/null)" = kitchen ]; then
+    jq 'del(.credHelpers["ghcr.io"]) | if .credHelpers == {} then del(.credHelpers) else . end' "$dconf" > "$dconf.new"
     mv "$dconf.new" "$dconf"
     wrote=1
   fi
