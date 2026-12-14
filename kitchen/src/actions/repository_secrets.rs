@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess, ResolvedRepository};
 use crate::actions::github_app::{self, BoxAccess};
-use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, SecretAsk, SecretName};
+use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, LeftOut, SecretAsk, SecretName};
 use crate::config::github::GitHub;
 use crate::models::{RepositorySecret, User};
 
@@ -138,8 +138,15 @@ pub struct Listing {
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum FileState {
     None,
-    Invalid { reason: String },
-    Read,
+    Invalid {
+        reason: String,
+    },
+    /// `left_out` names what this version does not know and leaves out, in the file's order. It is
+    /// not sent when empty, so the answer for a file without unknowns stays as it was.
+    Read {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        left_out: Vec<String>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -193,7 +200,12 @@ pub async fn listing(token: &Token, repository: &ResolvedRepository) -> laravel:
             },
             Vec::new(),
         ),
-        Asked::Secrets(asks) => (FileState::Read, asks),
+        Asked::Secrets { secrets, left_out } => (
+            FileState::Read {
+                left_out: left_out.iter().map(|left_out| left_out.name().to_owned()).collect(),
+            },
+            secrets,
+        ),
     };
     let asked = asks
         .into_iter()
@@ -714,7 +726,10 @@ pub async fn remove(repository: &ResolvedRepository, name: &str) -> laravel::Res
 pub enum Asked {
     NoFile,
     Invalid(InvalidKitchenSetup),
-    Secrets(Vec<SecretAsk>),
+    Secrets {
+        secrets: Vec<SecretAsk>,
+        left_out: Vec<LeftOut>,
+    },
 }
 
 pub async fn asked(token: &Token, repository: &Repository) -> laravel::Result<Asked> {
@@ -723,7 +738,10 @@ pub async fn asked(token: &Token, repository: &Repository) -> laravel::Result<As
     };
 
     Ok(match KitchenSetup::parse(&text) {
-        Ok(setup) => Asked::Secrets(setup.secrets),
+        Ok(read) => Asked::Secrets {
+            secrets: read.setup.secrets,
+            left_out: read.left_out,
+        },
         Err(invalid) => Asked::Invalid(invalid),
     })
 }

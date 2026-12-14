@@ -1,3 +1,5 @@
-# expect: refused: [features] has gpu; it knows only nesting, kvm
+# expect: accepted
+# warns: [features] gpu is unknown to this version and left out
 [features]
-gpu = "required"
+gpu = 4
+kvm = "optional"

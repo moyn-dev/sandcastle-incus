@@ -1,0 +1,5 @@
+# expect: accepted
+# warns: [setup] mirror is unknown to this version and left out
+[setup]
+mirror = "https://deb.example.dev"
+apt = ["incus"]

@@ -1,0 +1,8 @@
+# expect: accepted
+# warns: [zebra] is unknown to this version and left out
+# warns: [features] gpu is unknown to this version and left out
+[zebra]
+stripes = true
+[features]
+gpu = "required"
+nesting = "optional"

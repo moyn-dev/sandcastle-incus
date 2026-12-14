@@ -1,2 +1,6 @@
-# expect: refused: kitchen-setup.toml has network; it knows only features, setup, secrets
+# expect: accepted
+# warns: [network] is unknown to this version and left out
+[features]
+nesting = "required"
 [network]
+mode = "bridged"

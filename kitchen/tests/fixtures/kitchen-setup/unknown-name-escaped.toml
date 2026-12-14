@@ -1,0 +1,8 @@
+# expect: accepted
+# warns: [features] "gpu\u000A!! injected\u0007" is unknown to this version and left out
+# warns: [features] "say \"\\\" \u00FC \u2028 \U0001F600" is unknown to this version and left out
+# warns: ["two words"] is unknown to this version and left out
+[features]
+"gpu\n!! injected\u0007" = "required"
+"say \"\\\" ü   😀" = "optional"
+["two words"]

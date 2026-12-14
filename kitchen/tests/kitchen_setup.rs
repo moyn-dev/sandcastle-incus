@@ -1,10 +1,12 @@
 //! The Kitchen and the Box read a repository's `kitchen-setup.toml` with two readers: the
 //! Kitchen's own, to know which secrets to send, and `images/box/kitchen.py` on the Box. Both run
-//! here over the same files and must agree on every one: accept it and read the same, or refuse
-//! it with the same words.
+//! here over the same files and must agree on every one: accept it, read the same and leave out
+//! the same unknown tables and keys with the same warnings, or refuse it with the same words.
 //!
 //! A fixture's first line may say `# expect: accepted`, `# expect: refused[: words]` or
-//! `# expect: not TOML 1.0, line N`. A file without one is expected to be accepted.
+//! `# expect: not TOML 1.0, line N`. A file without one is expected to be accepted. An accepted
+//! file's next lines may say `# warns: words`, one per warning in their order; without them it
+//! warns of nothing.
 //!
 //! The Box reads the file with Python's `tomllib`, which reads TOML 1.0 up to Python 3.14 and
 //! TOML 1.1 from Python 3.15. The Box has Python 3.14 or earlier, so the test needs a `python3`
@@ -110,6 +112,15 @@ fn assert_python_reads_toml_1_0() {
     );
 }
 
+/// The warnings an accepted fixture expects, in their order.
+fn warnings(text: &str) -> Vec<String> {
+    text.lines()
+        .skip(1)
+        .map_while(|line| line.strip_prefix("# warns: "))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn sorted_lines(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     lines.sort();
@@ -165,7 +176,29 @@ fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
                 }
             }
             Expect::Accepted => {
-                let setup = kitchen.unwrap_or_else(|refusal| panic!("the Kitchen accepts {shown}: {refusal}"));
+                let read = kitchen.unwrap_or_else(|refusal| panic!("the Kitchen accepts {shown}: {refusal}"));
+                let setup = read.setup;
+                let expected = warnings(&text);
+                assert_eq!(
+                    read.left_out
+                        .iter()
+                        .map(|left_out| left_out.words())
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{shown}: the Kitchen's warnings"
+                );
+                for command in ["secrets", "features", "box", "plan"] {
+                    let (ok, _, stderr) = kitchen_py(command, &file);
+                    assert!(ok, "kitchen.py {command} accepts {shown}: {stderr}");
+                    assert_eq!(
+                        stderr.lines().collect::<Vec<_>>(),
+                        expected
+                            .iter()
+                            .map(|words| format!("kitchen.py: {words}"))
+                            .collect::<Vec<_>>(),
+                        "{shown}: kitchen.py {command} warns on stderr"
+                    );
+                }
 
                 let (ok, secrets, stderr) = kitchen_py("secrets", &file);
                 assert!(ok, "kitchen.py accepts {shown}: {stderr}");

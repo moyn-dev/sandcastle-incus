@@ -7,7 +7,10 @@ Launch; it writes no file of its own.
   kitchen.py features <kitchen-setup.toml>                 one line per feature: <name> <required|optional>
   kitchen.py box <kitchen-setup.toml>                      on the box: shell assignments for box.sh
 
-A missing <kitchen-setup.toml> path is read as an empty file. Anything not described below is refused.
+A missing <kitchen-setup.toml> path is read as an empty file. A table or key not described below is left out, with
+one warning line on stderr that names it, so a file written for a newer Kitchen still works here; the warnings come
+in the file's order, and the output on stdout is what it would be without them. [env] and [setup] run, which are
+gone, and every value of a known key that is not of its kind, are refused.
 
 kitchen-setup.toml, in the repo; it names what the repo needs, never a value or where one is kept:
 
@@ -38,6 +41,8 @@ except ImportError:
 NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]*$")
 SIBLING = re.compile(r"[A-Za-z0-9._-]{1,100}")
+BARE = re.compile(r"[A-Za-z0-9_-]+")
+TOP = ("features", "setup", "secrets", "github")
 MAX_SIBLINGS = 16
 FEATURES = ("nesting", "kvm")
 # What a Launch hands every box itself; a repo may not ask for these. The Kitchen refuses them too
@@ -61,11 +66,24 @@ def load(path: str, what: str) -> dict:
         die(f"{what} {path} is not TOML: {e}")
 
 
-def only(table: dict, keys: tuple, where: str) -> None:
-    extra = sorted(set(table) - set(keys))
-    if extra:
-        die(f"{where} has {', '.join(extra)}; it knows only {', '.join(keys)}")
+def warn(name: str) -> str:
+    return f"{name} is unknown to this version and left out"
 
+
+def shown_key(key: str) -> str:
+    """A key as a warning names it: bare when TOML would take it bare, else quoted as a TOML basic string with \\",
+    \\\\ and every character outside printable ASCII escaped. The Kitchen's reader shows it alike."""
+    if BARE.fullmatch(key):
+        return key
+    escaped = "".join(
+        "\\" + c if c in '"\\' else c if " " <= c <= "~" else f"\\u{ord(c):04X}" if ord(c) <= 0xFFFF
+        else f"\\U{ord(c):08X}" for c in key)
+    return f'"{escaped}"'
+
+
+def unknown(table: dict, keys: tuple, where: str) -> list:
+    """The keys of table outside keys, in the file's order, as warnings."""
+    return [warn(f"{where} {shown_key(key)}") for key in table if key not in keys]
 
 
 
@@ -77,24 +95,27 @@ def table(k: dict, key: str, where: str) -> dict:
 
 
 def kitchen(path: str) -> dict:
-    """kitchen-setup.toml, checked: every key known, every value of its kind."""
+    """kitchen-setup.toml, checked: every known key's value of its kind. What it does not know is left out, with the
+    warnings in "left_out"."""
     k = load(path, "kitchen-setup.toml")
     if "env" in k:
         die("[env] is gone: the box keeps the secrets in ~/.kitchen-setup/env, outside the clone; read them from there")
-    only(k, ("features", "setup", "secrets", "github"), "kitchen-setup.toml")
+    within = {}
     features = table(k, "features", "[features]")
-    only(features, FEATURES, "[features]")
+    within["features"] = unknown(features, FEATURES, "[features]")
+    features = {name: need for name, need in features.items() if name in FEATURES}
     for name, need in features.items():
         if need not in ("required", "optional"):
             die(f"[features] {name} must be \"required\" or \"optional\", got {need!r}")
     setup = table(k, "setup", "[setup]")
     if "run" in setup:
         die("[setup] run is gone: the box runs the repo's mise task setup after mise install, so name the script there")
-    only(setup, ("apt",), "[setup]")
+    within["setup"] = unknown(setup, ("apt",), "[setup]")
     apt = setup.get("apt", [])
     if not isinstance(apt, list) or not all(isinstance(p, str) and PACKAGE.fullmatch(p) for p in apt):
         die(f"[setup] apt must be a list of Debian package names, got {apt!r}")
     secrets = table(k, "secrets", "[secrets]")
+    within["secrets"] = []
     for name, hint in secrets.items():
         if not NAME.fullmatch(name):
             die(f"[secrets] {name} is not a variable name: upper case letters, digits and _")
@@ -102,13 +123,13 @@ def kitchen(path: str) -> dict:
             die(f"[secrets] {name} is the Kitchen's own; a repository may not ask for it")
         if not isinstance(hint, dict):
             die(f"[secrets.{name}] must be a table with description and required")
-        only(hint, ("description", "required"), f"[secrets.{name}]")
+        within["secrets"] += unknown(hint, ("description", "required"), f"[secrets.{name}]")
         if not isinstance(hint.get("description"), str) or not hint["description"].strip():
             die(f'[secrets.{name}] needs description = "…"')
         if not isinstance(hint.get("required"), bool):
             die(f"[secrets.{name}] needs required = true or false")
     github = table(k, "github", "[github]")
-    only(github, ("repositories",), "[github]")
+    within["github"] = unknown(github, ("repositories",), "[github]")
     siblings = github.get("repositories", [])
     if not isinstance(siblings, list) or not all(
             isinstance(name, str) and SIBLING.fullmatch(name) and name not in (".", "..") for name in siblings):
@@ -121,7 +142,13 @@ def kitchen(path: str) -> dict:
         seen.add(name.lower())
     if len(siblings) > MAX_SIBLINGS:
         die(f"[github] repositories has {len(siblings)} names; at most {MAX_SIBLINGS} are allowed")
-    return {"features": features, "apt": apt, "secrets": secrets, "siblings": siblings}
+    left_out = []
+    for key, value in k.items():
+        if key in TOP:
+            left_out += within[key]
+        else:
+            left_out.append(warn(f"[{shown_key(key)}]" if isinstance(value, dict) else shown_key(key)))
+    return {"features": features, "apt": apt, "secrets": secrets, "siblings": siblings, "left_out": left_out}
 
 
 
@@ -161,15 +188,18 @@ def main(argv: list) -> None:
     arity = {"plan": 1, "secrets": 1, "features": 1, "box": 1}
     if arity.get(command) != len(args):
         die(f"usage: see {__file__}")
+    k = kitchen(args[0])
+    for warning in k["left_out"]:
+        print(f"kitchen.py: {warning}", file=sys.stderr)
     if command == "secrets":
-        secrets(kitchen(args[0]))
+        secrets(k)
     elif command == "features":
-        for name, need in kitchen(args[0])["features"].items():
+        for name, need in k["features"].items():
             print(name, need)
     elif command == "box":
-        box(kitchen(args[0]))
+        box(k)
     else:
-        plan(kitchen(args[0]))
+        plan(k)
 
 
 if __name__ == "__main__":
