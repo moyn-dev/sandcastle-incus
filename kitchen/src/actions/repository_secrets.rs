@@ -13,8 +13,9 @@ use serde::Serialize;
 use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess, ResolvedRepository};
 use crate::actions::github_app::{self, BoxAccess};
 use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, LeftOut, SecretAsk, SecretName};
+use crate::actions::one_password::{self, Lacks};
 use crate::config::github::GitHub;
-use crate::models::{RepositorySecret, User};
+use crate::models::{GivenFrom, RepositorySecret, User};
 
 /// The longest value the page takes. A secret is a key or a token, not a file.
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
@@ -746,22 +747,33 @@ pub async fn asked(token: &Token, repository: &Repository) -> laravel::Result<As
     })
 }
 
-/// The values a Launch hands to the Box, the asked-for secrets that have none, and the ones that
-/// have a value the Box does not get.
+/// What a Launch found for the secrets its `kitchen-setup.toml` asks for: the values the Box
+/// gets, the ones it does not get, and the names that have no value.
 pub struct ForLaunch {
-    pub values: Vec<(SecretName, String)>,
-    pub missing: Vec<SecretAsk>,
-    pub withheld: Option<Withheld>,
+    pub values: Vec<Found>,
+    /// Found and kept back, because the launcher cannot write to the repository. The values stay
+    /// in the Kitchen's process, for the job log to hide.
+    pub withheld: Vec<Found>,
+    pub missing: Vec<Missing>,
 }
 
-/// The secrets a Launch keeps back, by name, because the launcher cannot write to the repository.
-pub struct Withheld {
-    pub names: Vec<SecretName>,
+/// A value for an asked name, and where it came from.
+pub struct Found {
+    pub name: SecretName,
+    pub value: String,
+    pub from: GivenFrom,
+}
+
+/// An asked name without a value.
+pub struct Missing {
+    pub ask: SecretAsk,
+    /// Why 1Password gives it none, when the Kitchen reads 1Password.
+    pub lacks: Option<Lacks>,
 }
 
 impl ForLaunch {
-    pub fn missing_required(&self) -> impl Iterator<Item = &SecretAsk> {
-        self.missing.iter().filter(|ask| ask.required)
+    pub fn missing_required(&self) -> impl Iterator<Item = &Missing> {
+        self.missing.iter().filter(|missing| missing.ask.required)
     }
 }
 
@@ -770,46 +782,70 @@ impl ForLaunch {
 /// values are never another repository's than the token's (#341). The values are for people who
 /// can write to the repository (#296): a Launch takes read access only, and a Box's launcher has
 /// a shell on it.
+///
+/// A stored value wins. A name without one gets the field of the repository's item in the
+/// Kitchen's 1Password vault, when the Kitchen reads one (ADR-0002). The vault is read at most
+/// once, only when a name has no stored value, and for a reader too: a name that 1Password holds
+/// is then withheld, not missing.
 pub async fn for_launch(
     repository: &ResolvedRepository,
     access: BoxAccess,
     asks: &[SecretAsk],
 ) -> laravel::Result<ForLaunch> {
+    let mut found = ForLaunch {
+        values: Vec::new(),
+        withheld: Vec::new(),
+        missing: Vec::new(),
+    };
     if asks.is_empty() {
-        return Ok(ForLaunch {
-            values: Vec::new(),
-            missing: Vec::new(),
-            withheld: None,
-        });
+        return Ok(found);
     }
 
-    let mut stored = stored(repository).await?;
-    let mut values = Vec::new();
-    let mut missing = Vec::new();
+    let stored = stored(repository).await?;
+    let stored_value = |ask: &SecretAsk| {
+        stored
+            .iter()
+            .find(|secret| secret.name == ask.name.as_str())
+            .map(|secret| secret.value.as_str().to_owned())
+    };
+    let item = match one_password::vault() {
+        Some(vault) if asks.iter().any(|ask| stored_value(ask).is_none()) => {
+            Some(vault.item(repository, one_password::AT_LAUNCH).await)
+        }
+        _ => None,
+    };
+
+    let handed = access == BoxAccess::Write;
     for ask in asks {
-        match stored.iter().position(|secret| secret.name == ask.name.as_str()) {
-            Some(index) => {
-                let secret = stored.swap_remove(index);
-                values.push((ask.name.clone(), secret.value.into_inner()));
+        let value = match (stored_value(ask), &item) {
+            (Some(value), _) => Ok((value, GivenFrom::Stored)),
+            (None, Some(item)) => item
+                .value(ask.name.as_str())
+                .map(|value| (value.to_owned(), GivenFrom::OnePassword))
+                .map_err(Some),
+            (None, None) => Err(None),
+        };
+        match value {
+            Ok((value, from)) => {
+                let value = Found {
+                    name: ask.name.clone(),
+                    value,
+                    from,
+                };
+                if handed {
+                    found.values.push(value);
+                } else {
+                    found.withheld.push(value);
+                }
             }
-            None => missing.push(ask.clone()),
+            Err(lacks) => found.missing.push(Missing {
+                ask: ask.clone(),
+                lacks,
+            }),
         }
     }
-    if values.is_empty() || access == BoxAccess::Write {
-        return Ok(ForLaunch {
-            values,
-            missing,
-            withheld: None,
-        });
-    }
 
-    Ok(ForLaunch {
-        values: Vec::new(),
-        missing,
-        withheld: Some(Withheld {
-            names: values.into_iter().map(|(name, _)| name).collect(),
-        }),
-    })
+    Ok(found)
 }
 
 /// Where a repository admin sets the repository's secrets.

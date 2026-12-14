@@ -9,9 +9,7 @@ use laravel::prelude::*;
 use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
-use super::{
-    BoxName, BoxSecrets, KitchenSetup, LaunchTarget, SecretName, SiblingName, Siblings, TargetKind, box_files_archive,
-};
+use super::{BoxName, BoxSecrets, KitchenSetup, LaunchTarget, SiblingName, Siblings, TargetKind, box_files_archive};
 use crate::actions::box_github::{self, ForBox};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
@@ -19,9 +17,10 @@ use crate::actions::github_app::BoxAccess;
 use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
 use crate::actions::jobs::{self, Begun, End};
+use crate::actions::one_password::Lacks;
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::redact::{self, Redactor};
-use crate::actions::repository_secrets;
+use crate::actions::repository_secrets::{self, Found, Missing};
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchResult, PhaseOutcome, User};
@@ -180,10 +179,23 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         log,
     )
     .await?;
-    given.extend(repository_secrets(&for_box, &target.repository, &kitchen_setup.1, &mut secrets, log).await?);
+    let (stored, from_1password): (Vec<Found>, Vec<Found>) =
+        repository_secrets(&for_box, &target.repository, &kitchen_setup.1, &mut secrets, log)
+            .await?
+            .into_iter()
+            .partition(|found| found.from == GivenFrom::Stored);
+    given.extend(stored.into_iter().map(|found| found.value));
+    let from_1password: Vec<String> = from_1password.into_iter().map(|found| found.value).collect();
     // Before anything reaches the Box: its summary removes what it was given, also a value that
-    // is replaced or removed later.
+    // is replaced or removed later, and its archive's pages hide what came from 1Password.
     given_secrets::remember(name.as_str(), record.created_at, GivenFrom::Stored, &given).await?;
+    given_secrets::remember(
+        name.as_str(),
+        record.created_at,
+        GivenFrom::OnePassword,
+        &from_1password,
+    )
+    .await?;
     machine(&name, &kitchen_setup.1, log).await?;
 
     log.begin(2, "files").await?;
@@ -519,24 +531,32 @@ async fn kitchen_setup(
 }
 
 /// The secrets `kitchen-setup.toml` asks for that have a value in the repository the Box's token
-/// is for, added to what the Box gets, and returned. A launcher who cannot write to the
-/// repository gets none of them, and the log says which. A required one without a value stops
-/// the Launch here, before the Machine.
+/// is for, or in its item in the Kitchen's 1Password vault, added to what the Box gets, and
+/// returned. A launcher who cannot write to the repository gets none of them, and the log says
+/// which. A required one without a value stops the Launch here, before the Machine, and says why
+/// 1Password gave none.
 async fn repository_secrets(
     for_box: &ForBox,
     repository: &Repository,
     setup: &KitchenSetup,
     secrets: &mut BoxSecrets,
     log: &mut JobLog,
-) -> Result<Vec<String>, Failure> {
+) -> Result<Vec<Found>, Failure> {
     let found = repository_secrets::for_launch(&for_box.repository, for_box.access, &setup.secrets).await?;
-    for (name, value) in &found.values {
-        secrets.set(name.as_str(), value);
-        log.say(format!("secret {name}: set")).await?;
+    for value in &found.values {
+        secrets.set(value.name.as_str(), &value.value);
+        log.say(match value.from {
+            GivenFrom::Stored => format!("secret {}: set", value.name),
+            GivenFrom::OnePassword => format!("secret {}: set, from 1Password", value.name),
+        })
+        .await?;
     }
     log.redact(secrets.values());
-    if let Some(withheld) = &found.withheld {
-        let names: Vec<&str> = withheld.names.iter().map(SecretName::as_str).collect();
+    if !found.withheld.is_empty() {
+        // No other part of the Kitchen knows a value from 1Password, and the Box may print one an
+        // earlier Launch gave it.
+        log.redact(found.withheld.iter().map(|withheld| withheld.value.as_str()));
+        let names: Vec<&str> = found.withheld.iter().map(|withheld| withheld.name.as_str()).collect();
         log.say(format!(
             "secret{} {}: not handed to the Box. That takes write access to {repository}, which the launcher does not have.",
             if names.len() == 1 { "" } else { "s" },
@@ -544,32 +564,60 @@ async fn repository_secrets(
         ))
         .await?;
     }
-    for ask in &found.missing {
-        let what = if ask.required {
+    for missing in &found.missing {
+        let what = if missing.ask.required {
             "required, and it has no value"
         } else {
             "optional, and it has no value, so the Box goes without it"
         };
-        log.say(format!("secret {}: {what}", ask.name)).await?;
+        let name = missing.ask.name.as_str();
+        log.say(match &missing.lacks {
+            None => format!("secret {name}: {what}"),
+            Some(lacks) => format!("secret {name}: {what}. {}", lacks.why(&for_box.repository, name)),
+        })
+        .await?;
     }
 
-    let missing: Vec<&str> = found.missing_required().map(|ask| ask.name.as_str()).collect();
+    let missing: Vec<&Missing> = found.missing_required().collect();
     if missing.is_empty() {
-        return Ok(found.values.into_iter().map(|(_, value)| value).collect());
+        return Ok(found.values);
     }
+    let names: Vec<&str> = missing.iter().map(|missing| missing.ask.name.as_str()).collect();
     // Rows from before the Kitchen stored GitHub's repository id are under the name and nobody's
     // (#338). The launcher learns that one exists, not its value and not who set it.
     let waiting = repository_secrets::waiting_under(for_box.repository.repository()).await?;
-    let waits = if missing.iter().any(|name| waiting.iter().any(|waiting| waiting == name)) {
+    let waits = if names.iter().any(|name| waiting.iter().any(|waiting| waiting == name)) {
         " A value from before the Kitchen's update is kept under this repository's name and waits for an operator of the Kitchen to place it."
     } else {
         ""
     };
+    let mut whys: Vec<String> = missing
+        .iter()
+        .filter_map(|missing| {
+            let lacks = missing.lacks.as_ref()?;
+            Some(format!(
+                " {}",
+                lacks.why(&for_box.repository, missing.ask.name.as_str())
+            ))
+        })
+        .collect();
+    whys.dedup();
+    let url = repository_secrets::page_url(repository);
+    let set = if missing
+        .iter()
+        .any(|missing| missing.lacks.as_ref().is_some_and(Lacks::is_unanswered))
+    {
+        format!(" Launch again when 1Password answers, or an admin of the repository sets a value at {url}.")
+    } else if whys.is_empty() {
+        format!(" An admin of the repository sets it at {url}.")
+    } else {
+        format!(" An admin of the repository sets it at {url}, or it is set in the Kitchen's 1Password vault.")
+    };
     stop(format!(
-        "{repository} needs the secret{} {}, which has no value.{waits} An admin of the repository sets it at {}. Nothing was created or changed.",
-        if missing.len() == 1 { "" } else { "s" },
-        missing.join(", "),
-        repository_secrets::page_url(repository),
+        "{repository} needs the secret{} {}, which has no value.{waits}{}{set} Nothing was created or changed.",
+        if names.len() == 1 { "" } else { "s" },
+        names.join(", "),
+        whys.concat(),
     ))
 }
 
