@@ -571,13 +571,19 @@ impl Features {
     /// The creations to try, in order. The first asks for everything; the second, when there is
     /// one, drops what the repository does not require, for a host that cannot give it.
     ///
-    /// Every Box asks for `/dev/kvm`, as kitchen-setup's did: the pinned tools use it. Only
-    /// `kvm = "required"` makes its absence stop the Launch.
+    /// Every Box asks for `/dev/kvm`, as kitchen-setup's did: the pinned tools use it. Every Box
+    /// asks for nesting too: Docker's containers start only with it. Only `"required"` makes the
+    /// absence of either stop the Launch. A host that refuses only nesting still gives `/dev/kvm`,
+    /// so the try without nesting comes before the one without both.
     pub fn host_access(&self) -> Vec<HostAccess> {
         let wanted = HostAccess {
-            nesting: self.nesting.is_some(),
+            nesting: true,
             kvm: true,
             vsock: self.kvm.is_some(),
+        };
+        let without_nesting = HostAccess {
+            nesting: self.nesting == Some(Need::Required),
+            ..wanted
         };
         let required = HostAccess {
             nesting: self.nesting == Some(Need::Required),
@@ -585,10 +591,12 @@ impl Features {
             vsock: self.kvm.is_some(),
         };
 
-        if wanted == required {
-            vec![wanted]
-        } else {
-            vec![wanted, required]
+        let mut attempts = vec![wanted];
+        for access in [without_nesting, required] {
+            if !attempts.contains(&access) {
+                attempts.push(access);
+            }
         }
+        attempts
     }
 }

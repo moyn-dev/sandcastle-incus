@@ -654,8 +654,10 @@ async fn machine(name: &BoxName, setup: &KitchenSetup, log: &mut JobLog) -> Resu
             let mut created = false;
             for (index, access) in attempts.iter().enumerate() {
                 if index > 0 {
-                    log.say("!! that failed; kitchen-setup.toml does not require all of it, so the Box is created with what it requires")
-                        .await?;
+                    log.say(
+                        "!! that failed; kitchen-setup.toml does not require all of it, so the next try asks for less",
+                    )
+                    .await?;
                 }
                 log.say(format!(
                     "creating from {image}{}{}{}",
