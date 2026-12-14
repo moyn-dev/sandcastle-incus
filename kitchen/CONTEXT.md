@@ -66,6 +66,12 @@ The values are on the Box, so everyone who reaches a Box of the repository can
 read them. Admins set them. Everyone who can write to the repository can read
 them from any of its Boxes. A Launch takes read access only, so a launcher who
 cannot write to the repository gets a Box without them.
+A value may also come from the Kitchen's 1Password vault, when an operator
+turned it on: the repository's item there, titled with its name and holding
+GitHub's id of it, gives a value to each secret that has none in the Kitchen.
+A value set in the Kitchen wins. So whoever 1Password lets edit that vault
+sets values for every repository's Boxes, and 1Password, not GitHub, decides
+who that is (ADR-0002).
 
 ## Kitchen admin
 
