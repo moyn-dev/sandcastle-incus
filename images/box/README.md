@@ -190,8 +190,8 @@ incus config set <remote>:<box> security.nesting=true --project <launch project>
 
 A Box that joins the group at a Launch has it in `/etc/group`, but the Launch's own connection and the user's
 systemd started without it. `box.sh` runs the repository's `setup` task and T3 through `sudo -u <login user>` then, which reads the groups anew and keeps the environment, so the
-task, T3's agents and their terminals reach the daemon at once. After the Box's next start every session has the
-group.
+task reaches the daemon at once, and so do T3's agents and their terminals when the step `t3` starts T3. A T3 that
+already answers is left running without the group. After the Box's next start every session has the group.
 
 ## Boxes created before sidecar routing
 

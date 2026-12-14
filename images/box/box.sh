@@ -41,7 +41,7 @@ one_stream() { exec 2>&1; }
 # /etc/group, but this session and the user's systemd started without it. Ubuntu 26.04 has no sg or newgrp, and its
 # sudo keeps no environment, so sudo -u "$USER" picks up the groups and env -i hands the environment back.
 with_docker() {
-  if id -nG | grep -qw docker || ! id -nG "$USER" 2>/dev/null | grep -qw docker; then
+  if id -nG | grep -cw docker >/dev/null || ! id -nG "$USER" 2>/dev/null | grep -cw docker >/dev/null; then
     "$@"
   else
     local vars
