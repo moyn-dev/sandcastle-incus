@@ -62,6 +62,9 @@ type Checker struct {
 	APIBaseURL string
 	// WebBaseURL overrides github.com (tests) for the no-API fallback.
 	WebBaseURL string
+	// OnePasswordBaseURL overrides https://cache.agilebits.com (tests), where
+	// the 1Password CLI is downloaded from.
+	OnePasswordBaseURL string
 	// Token, when set, authenticates API requests (a higher rate limit). The
 	// CLI fills it from GITHUB_TOKEN / GH_TOKEN; empty stays anonymous.
 	Token string

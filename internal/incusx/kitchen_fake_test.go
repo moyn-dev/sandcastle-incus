@@ -55,6 +55,13 @@ type fakeKitchenMachine struct {
 	failOnce string
 	// failDelete makes the next DeleteInstance fail.
 	failDelete bool
+	// opVaults is what `op vault list` prints for a token; a token it does
+	// not hold is refused, with an error that names it.
+	opVaults map[string]string
+	// opTokens are the tokens `op vault list` got on stdin.
+	opTokens []string
+	// commands are the command lines of every exec.
+	commands []string
 }
 
 func (m *fakeKitchenMachine) GetStoragePoolVolume(_ string, _ string, name string) (*api.StorageVolume, string, error) {
@@ -154,9 +161,18 @@ func (m *fakeKitchenMachine) CreateInstanceFile(_ string, path string, args incu
 
 func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, args *incus.InstanceExecArgs) (incus.Operation, error) {
 	script := post.Command[len(post.Command)-1]
-	var out, ran string
+	m.commands = append(m.commands, strings.Join(post.Command, " "))
+	var out, errOut, ran string
 	var effect func()
+	refused := false
 	switch {
+	case strings.Contains(script, " vault list "):
+		ran = "op-vault-list"
+		token, _ := io.ReadAll(args.Stdin)
+		m.opTokens = append(m.opTokens, string(token))
+		if out = m.opVaults[string(token)]; out == "" {
+			refused, errOut = true, "[ERROR] the token "+string(token)+" is not a service account token"
+		}
 	case strings.HasPrefix(script, "mkdir -p "):
 	case strings.HasPrefix(script, "mv -f "):
 		parts := strings.Split(script, "'")
@@ -224,7 +240,7 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 	default:
 		ran = "other"
 	}
-	failed := ran != "" && ran == m.failOnce
+	failed := refused || (ran != "" && ran == m.failOnce)
 	if ran != "" {
 		m.scripts = append(m.scripts, ran)
 	}
@@ -236,6 +252,9 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 	if args != nil {
 		if args.Stdout != nil {
 			_, _ = io.WriteString(args.Stdout, out)
+		}
+		if args.Stderr != nil {
+			_, _ = io.WriteString(args.Stderr, errOut)
 		}
 		if args.DataDone != nil {
 			close(args.DataDone)

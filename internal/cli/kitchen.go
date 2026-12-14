@@ -32,6 +32,10 @@ const (
 	kitchenSummaryModelKeyEnv = "SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY"
 )
 
+// kitchenOnePasswordTokenEnv carries the 1Password service account token. The
+// token has no flag of its own: a flag value lands in the shell history.
+const kitchenOnePasswordTokenEnv = "SANDCASTLE_KITCHEN_1PASSWORD_TOKEN"
+
 // kitchenManager is the Incus side of the Kitchen's commands
 // (incusx.TenantCreator in production; a fake in tests).
 type kitchenManager interface {
@@ -85,6 +89,8 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		cleanup                                                       string
 		cleanupIdleDays, cleanupStoppedDays                           float64
 		cleanupClosedDays, cleanupEveryHours                          float64
+		onePasswordVault, onePasswordTokenFile                        string
+		noOnePassword                                                 bool
 	)
 	command := &cobra.Command{
 		Use:   "deploy",
@@ -107,6 +113,12 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			"an upgrade never ends sign-in; --own-github-app drops it and the Kitchen sets up its own App. The " +
 			"secret is read from --github-client-secret-file or " + kitchenGitHubClientSecretEnv +
 			", so it stays out of the shell history; --github-client-secret wins over the environment variable.\n\n" +
+			"With --1password-vault and the token of a 1Password service account, the Kitchen also reads Repository " +
+			"secrets from that vault: one item per repository, titled owner/repo. A value set in the Kitchen wins. " +
+			"The token is read from --1password-token-file or " + kitchenOnePasswordTokenEnv + ", never from a flag " +
+			"value. The deploy installs op on the Kitchen's Machine and refuses a token that sees another vault, or " +
+			"not this one. It cannot check what the token may do in the vault: give the service account read access " +
+			"to that vault and nothing more. A later run that names neither keeps them; --no-1password drops them.\n\n" +
 			"Every Tenant Member of the Shared Tenant can reach the Kitchen's Machine as root, and with it " +
 			"everything the Kitchen holds. See the Kitchen section of docs/usage.html.",
 		Args: cobra.NoArgs,
@@ -150,6 +162,18 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			}
 			brain, err := kitchenBrainSettings(brainURL, brainToken, brainTokenFile, summaryModelURL, summaryModelKey, summaryModelKeyFile)
 			if err != nil {
+				return err
+			}
+			onePasswordToken, err := kitchenSecret("1password-token", "", onePasswordTokenFile, kitchenOnePasswordTokenEnv)
+			if err != nil {
+				return err
+			}
+			onePassword := incusx.KitchenSettings{
+				OnePasswordVault: strings.TrimSpace(onePasswordVault),
+				OnePasswordToken: onePasswordToken,
+				NoOnePassword:    noOnePassword,
+			}
+			if err := incusx.ValidateKitchenOnePassword(onePassword); err != nil {
 				return err
 			}
 			cleanup = strings.ToLower(strings.TrimSpace(cleanup))
@@ -222,9 +246,13 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					CleanupClosedDays:   cleanupClosedDays,
 					CleanupEveryHours:   cleanupEveryHours,
 					GitHubURL:           githubURL,
+					OnePasswordVault:    onePassword.OnePasswordVault,
+					OnePasswordToken:    onePassword.OnePasswordToken,
+					NoOnePassword:       onePassword.NoOnePassword,
 					Extra:               extra,
 				},
-				Binaries: kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
+				Binaries:       kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
+				OnePasswordCLI: kitchenOnePasswordCLISource(ctx, config),
 			})
 			if err != nil {
 				return err
@@ -276,6 +304,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.Float64Var(&cleanupStoppedDays, "cleanup-stopped-days", incusx.KitchenDefaultCleanupStoppedDays, "days a stopped Box with all work pushed stays before Cleanup archives and deletes it")
 	flags.Float64Var(&cleanupClosedDays, "cleanup-closed-days", incusx.KitchenDefaultCleanupClosedDays, "the same wait when the Box's issue or pull request is closed or merged")
 	flags.Float64Var(&cleanupEveryHours, "cleanup-every-hours", incusx.KitchenDefaultCleanupEveryHours, "hours between two scheduled runs of Cleanup")
+	flags.StringVar(&onePasswordVault, "1password-vault", "", "1Password vault the Kitchen also reads Repository secrets from, one item per repository titled owner/repo; needs the service account's token from --1password-token-file or "+kitchenOnePasswordTokenEnv)
+	flags.StringVar(&onePasswordTokenFile, "1password-token-file", "", "read the 1Password service account token from this file; the account needs read access to the vault and nothing more")
+	flags.BoolVar(&noOnePassword, "no-1password", false, "stop reading 1Password: drop the vault and the token an earlier deploy gave (a run that names neither keeps them)")
 	flags.StringVar(&kitchenBinaryPath, "kitchen-binary", "", "local Kitchen binary to install (default: the release asset of this version, verified against checksums.txt)")
 	flags.StringVar(&scBinaryPath, "sc-binary", "", "local sandcastle binary to install as sc (default: this binary when it runs on Linux with the Machine's architecture, else the release asset)")
 	flags.StringVar(&incusAddress, "incus-address", "", "where sc on the Kitchen's Machine reaches the host's Incus API (default: https://<tenant gateway>:<host port>)")
@@ -484,6 +515,16 @@ func kitchenBinarySource(ctx context.Context, config commandConfig, kitchenPath,
 	}
 }
 
+// kitchenOnePasswordCLISource answers the pinned op for the Machine's
+// architecture, from 1Password's download and checked against its pinned sum.
+// The deploy asks for it only when the Kitchen reads 1Password.
+func kitchenOnePasswordCLISource(ctx context.Context, config commandConfig) func(string) ([]byte, error) {
+	return func(arch string) ([]byte, error) {
+		fmt.Fprintf(config.stdout, "Downloading op %s, the 1Password CLI, for linux/%s...\n", update.OnePasswordCLIVersion, arch)
+		return (&update.Checker{}).FetchOnePasswordCLI(ctx, arch)
+	}
+}
+
 // extendKitchenTenantMembers gives the Shared Tenant's members the projects a
 // deploy just created, as `sc-adm tenant grant` would on a re-run. A member
 // who cannot be extended is reported, not fatal: the Kitchen does not depend
@@ -583,6 +624,16 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, published, noPublish
 		lines = append(lines, "Nothing changed.")
 	} else {
 		lines = append(lines, "Changed: "+strings.Join(result.Changed, ", "))
+	}
+	if result.OnePasswordVault != "" {
+		how := "kept from the earlier deploy; --no-1password drops it"
+		if result.OnePasswordVaultChecked {
+			how = "the token sees this vault and no other"
+		}
+		lines = append(lines,
+			fmt.Sprintf("1Password: the Kitchen reads Repository secrets from vault %q (%s).", result.OnePasswordVault, how),
+			"  The deploy did not check what the token may do in the vault: op cannot say that for a token.",
+			"  Give its service account read access to this vault and nothing more. Every Tenant Member of "+result.Tenant+" can read the token.")
 	}
 	if result.GitHubAppSetupURL != "" {
 		lines = append(lines,

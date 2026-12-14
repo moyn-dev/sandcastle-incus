@@ -39,6 +39,18 @@ type kitchenAskedSecret struct {
 	Description string              `json:"description"`
 	Required    bool                `json:"required"`
 	Value       *kitchenSecretValue `json:"value"`
+	// OnePassword is what 1Password holds for the name; nil when the Kitchen
+	// reads no 1Password.
+	OnePassword *kitchenOnePasswordSource `json:"one_password"`
+}
+
+// kitchenOnePasswordSource says whether the repository's item in 1Password
+// has a value for a name (kitchen ADR-0002 decision 4). It never holds one.
+type kitchenOnePasswordSource struct {
+	// State is "holds", "lacks" or "unanswered".
+	State string `json:"state"`
+	// Why says why 1Password gives no value; empty when it holds one.
+	Why string `json:"why"`
 }
 
 type kitchenOtherSecret struct {
@@ -70,6 +82,27 @@ func (v *kitchenSecretValue) String() string {
 	return fmt.Sprintf("set by %s at %s", v.SetBy, v.SetAt)
 }
 
+// source says where a Box gets the value of an asked name: a value set in the
+// Kitchen wins over 1Password's (kitchen ADR-0002 decision 4). Without
+// 1Password it is who set the value when, as before.
+func (a kitchenAskedSecret) source() string {
+	if a.OnePassword == nil {
+		return a.Value.String()
+	}
+	holds := a.OnePassword.State == "holds"
+	switch {
+	case a.Value != nil && holds:
+		return fmt.Sprintf("set in the Kitchen by %s at %s, hides 1Password's", a.Value.SetBy, a.Value.SetAt)
+	case a.Value != nil:
+		return fmt.Sprintf("set in the Kitchen by %s at %s", a.Value.SetBy, a.Value.SetAt)
+	case holds:
+		return "from 1Password"
+	case a.OnePassword.Why != "":
+		return "no value. " + a.OnePassword.Why
+	}
+	return "no value"
+}
+
 func newKitchenSecretCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "secret",
@@ -92,7 +125,9 @@ func newKitchenSecretListCommand(config commandConfig, opts *rootOptions) *cobra
 		Use:   "list",
 		Short: "List a repository's secrets by name",
 		Long: "List the secrets the repository's kitchen-setup.toml asks for, the others that have a value, and who " +
-			"set each value when. Never a value. --repo defaults to the clone's origin when that is on github.com.",
+			"set each value when. When the Kitchen reads 1Password, each asked name says where a Box gets its value: " +
+			"set in the Kitchen, from 1Password, set in the Kitchen and hiding 1Password's, or no value and why. " +
+			"Never a value. --repo defaults to the clone's origin when that is on github.com.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			repository, err := secretRepository(cmd, repository)
@@ -142,7 +177,7 @@ func secretListText(listed kitchenSecretList) string {
 		if asked.Required {
 			need = "required"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", asked.Name, need, asked.Value, asked.Description)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", asked.Name, need, asked.source(), asked.Description)
 	}
 	for _, other := range listed.Others {
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", other.Name, "not asked", &other.Value, "")

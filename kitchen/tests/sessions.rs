@@ -480,9 +480,14 @@ async fn a_value_the_kitchen_holds_is_not_shown_whatever_its_shape(app: Applicat
     repository_secret("LONGER", &format!("{WORDS} and more")).await;
     repository_secret("SHORT", "1").await;
     // What a Launch gave the Box is known after an admin replaced or removed it.
-    app::actions::given_secrets::remember(BOX, record.created_at, &["replaced since the launch".to_owned()])
-        .await
-        .unwrap();
+    app::actions::given_secrets::remember(
+        BOX,
+        record.created_at,
+        app::models::GivenFrom::Stored,
+        &["replaced since the launch".to_owned()],
+    )
+    .await
+    .unwrap();
     let file = format!("-home-dev-kitchen/{SESSION}.jsonl");
     append(
         &file,
@@ -545,7 +550,7 @@ async fn what_a_poll_pays_to_know_the_values_again(app: Application) {
     for (n, value) in values.iter().enumerate().take(49) {
         repository_secret(&format!("SECRET_{n}"), value).await;
     }
-    app::actions::given_secrets::remember(BOX, record.created_at, &values[49..])
+    app::actions::given_secrets::remember(BOX, record.created_at, app::models::GivenFrom::Stored, &values[49..])
         .await
         .unwrap();
 

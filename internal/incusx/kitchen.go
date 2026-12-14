@@ -60,7 +60,10 @@ const (
 	// which is what selects the user CLI.
 	KitchenSandcastlePath = "/usr/local/bin/sandcastle"
 	KitchenSCPath         = "/usr/local/bin/sc"
-	KitchenEnvPath        = "/etc/kitchen/env"
+	// KitchenOPPath is the 1Password CLI, installed only while the Kitchen
+	// reads 1Password (kitchen ADR-0002).
+	KitchenOPPath  = "/usr/local/bin/op"
+	KitchenEnvPath = "/etc/kitchen/env"
 	// KitchenAppKeyPath holds APP_KEY alone. It is generated on the Machine
 	// once and never rewritten, so sessions and encrypted Repository secrets
 	// survive every later deploy.
@@ -122,6 +125,13 @@ type KitchenSettings struct {
 	CleanupStoppedDays float64
 	CleanupClosedDays  float64
 	CleanupEveryHours  float64
+	// The Kitchen reads Repository secrets from this 1Password vault with
+	// this service account token (kitchen ADR-0002). Both or neither: with
+	// neither, a deploy of an existing Kitchen keeps the pair it has, and
+	// NoOnePassword drops it.
+	OnePasswordVault string
+	OnePasswordToken string
+	NoOnePassword    bool
 	// Extra are settings the Kitchen reads and the deploy has no flag for,
 	// such as the model proxy. They are written after the deploy's own.
 	Extra []KitchenEnvLine
@@ -130,16 +140,28 @@ type KitchenSettings struct {
 // KitchenEnvLine is one assignment of the Kitchen's environment file.
 type KitchenEnvLine struct{ Key, Value string }
 
+// The 1Password settings in the Kitchen's environment file. The deploy
+// writes the pair only while the Kitchen reads 1Password. KITCHEN_OP_BIN is
+// never written: the Kitchen runs KitchenOPPath, the op the deploy checked.
+const (
+	kitchenOnePasswordVaultEnv = "KITCHEN_1PASSWORD_VAULT"
+	kitchenOnePasswordTokenEnv = "KITCHEN_1PASSWORD_TOKEN"
+	kitchenOPBinEnv            = "KITCHEN_OP_BIN"
+)
+
 var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
 // ValidateKitchenExtraEnv refuses a name the environment file cannot hold and
 // a name the deploy writes itself: the deploy's value would silently lose to
 // the later line.
 func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
-	// The two KITCHEN_ names are what keepKitchenSignIn reads first on an upgrade.
+	// The two KITCHEN_ names are what keepKitchenSettings reads first on an
+	// upgrade. The 1Password pair is written only with its check (ADR-0002
+	// decision 3) and the op it needs.
 	own := map[string]bool{
 		"APP_KEY": true, "GITHUB_URL": true,
 		"KITCHEN_GITHUB_CLIENT_ID": true, "KITCHEN_GITHUB_CLIENT_SECRET": true,
+		kitchenOnePasswordVaultEnv: true, kitchenOnePasswordTokenEnv: true,
 	}
 	for _, line := range strings.Split(kitchenEnv(kitchenPlan{}, KitchenSettings{}), "\n") {
 		if key, _, ok := strings.Cut(line, "="); ok {
@@ -153,6 +175,8 @@ func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
 			return fmt.Errorf("%q is not a setting name: capital letters, digits and _", line.Key)
 		case own[line.Key]:
 			return fmt.Errorf("%s is written by the deploy itself; use its flag", line.Key)
+		case line.Key == kitchenOPBinEnv:
+			return fmt.Errorf("%s cannot be set: the Kitchen runs the op that the deploy installs and checks", line.Key)
 		case seen[line.Key]:
 			return fmt.Errorf("%s is set twice", line.Key)
 		}
@@ -165,6 +189,32 @@ func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
 func (s KitchenSettings) namesSignIn() bool {
 	return s.OwnGitHubApp || strings.TrimSpace(s.GitHubClientID) != "" ||
 		strings.TrimSpace(s.GitHubClientSecret) != "" || strings.TrimSpace(s.SimulateGitHubToken) != ""
+}
+
+// namesOnePassword reports whether the operator said anything of 1Password.
+func (s KitchenSettings) namesOnePassword() bool {
+	return s.NoOnePassword || strings.TrimSpace(s.OnePasswordVault) != "" || strings.TrimSpace(s.OnePasswordToken) != ""
+}
+
+// readsOnePassword reports whether the Kitchen reads 1Password with these settings.
+func (s KitchenSettings) readsOnePassword() bool {
+	return strings.TrimSpace(s.OnePasswordVault) != "" && strings.TrimSpace(s.OnePasswordToken) != ""
+}
+
+// ValidateKitchenOnePassword refuses half of the 1Password pair, as a deploy
+// with only some of the brain settings is refused, and the pair beside
+// NoOnePassword.
+func ValidateKitchenOnePassword(s KitchenSettings) error {
+	vault, token := strings.TrimSpace(s.OnePasswordVault) != "", strings.TrimSpace(s.OnePasswordToken) != ""
+	switch {
+	case s.NoOnePassword && (vault || token):
+		return fmt.Errorf("--no-1password turns 1Password off: give it without --1password-vault and without a token (--1password-token-file, SANDCASTLE_KITCHEN_1PASSWORD_TOKEN)")
+	case vault && !token:
+		return fmt.Errorf("--1password-vault needs the service account's token, from --1password-token-file or SANDCASTLE_KITCHEN_1PASSWORD_TOKEN")
+	case token && !vault:
+		return fmt.Errorf("a 1Password token needs --1password-vault, the vault the Kitchen reads")
+	}
+	return nil
 }
 
 // KitchenCleanupModes are the values `--cleanup` takes.
@@ -196,6 +246,9 @@ type KitchenDeployRequest struct {
 	// Binaries is asked once the Machine exists, because only then is its
 	// architecture known.
 	Binaries func(arch string) (KitchenBinaries, error)
+	// OnePasswordCLI answers the op binary for the Machine's architecture. It
+	// is asked only when the Kitchen reads 1Password after this deploy.
+	OnePasswordCLI func(arch string) ([]byte, error)
 }
 
 type KitchenDeployResult struct {
@@ -231,6 +284,13 @@ type KitchenDeployResult struct {
 	// repository id, which no repository has until an operator places them,
 	// line by line. It is empty when there are none.
 	RepositorySecrets []string `json:"repositorySecrets,omitempty"`
+	// OnePasswordVault is the 1Password vault the Kitchen reads Repository
+	// secrets from after this deploy; empty when it reads none.
+	OnePasswordVault string `json:"onePasswordVault,omitempty"`
+	// OnePasswordVaultChecked says that this deploy was given the token and
+	// found that it sees OnePasswordVault and no other vault. A pair kept
+	// from an earlier deploy is not checked again.
+	OnePasswordVaultChecked bool `json:"onePasswordVaultChecked,omitempty"`
 }
 
 // kitchenPlan is everything a deploy derives before it touches the Machine.
@@ -379,11 +439,13 @@ func kitchenEnvValues(env string) map[string]string {
 	return values
 }
 
-// keepKitchenSignIn fills in the client and the simulate token the Kitchen's
-// environment file holds. A deploy that names none of them is an upgrade, and
-// an upgrade must not end sign-in. The client is read under both names it has
-// been written with.
-func keepKitchenSignIn(server applianceExecServer, instance string, settings KitchenSettings) (KitchenSettings, error) {
+// keepKitchenSettings fills in, from the Kitchen's environment file, what the
+// deploy did not name: the client and the simulate token, and the 1Password
+// vault and token. A deploy that names none of a group is an upgrade, and an
+// upgrade must not end sign-in, nor stop the Launches whose required names
+// live in 1Password alone. The client is read under both names it has been
+// written with.
+func keepKitchenSettings(server applianceExecServer, instance string, settings KitchenSettings) (KitchenSettings, error) {
 	env, err := execSidecarCapture(server, instance, "cat "+KitchenEnvPath+" 2>/dev/null || true")
 	if err != nil {
 		return settings, fmt.Errorf("read the Kitchen's environment: %w", err)
@@ -397,9 +459,15 @@ func keepKitchenSignIn(server applianceExecServer, instance string, settings Kit
 		}
 		return ""
 	}
-	settings.GitHubClientID = first("KITCHEN_GITHUB_CLIENT_ID", "GITHUB_CLIENT_ID")
-	settings.GitHubClientSecret = first("KITCHEN_GITHUB_CLIENT_SECRET", "GITHUB_CLIENT_SECRET")
-	settings.SimulateGitHubToken = first("KITCHEN_SIMULATE_GITHUB_TOKEN")
+	if !settings.namesSignIn() {
+		settings.GitHubClientID = first("KITCHEN_GITHUB_CLIENT_ID", "GITHUB_CLIENT_ID")
+		settings.GitHubClientSecret = first("KITCHEN_GITHUB_CLIENT_SECRET", "GITHUB_CLIENT_SECRET")
+		settings.SimulateGitHubToken = first("KITCHEN_SIMULATE_GITHUB_TOKEN")
+	}
+	if !settings.namesOnePassword() {
+		settings.OnePasswordVault = values[kitchenOnePasswordVaultEnv]
+		settings.OnePasswordToken = values[kitchenOnePasswordTokenEnv]
+	}
 	return settings, nil
 }
 
@@ -461,6 +529,13 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 	// Left out when empty: an empty GITHUB_URL is not github.com to the framework.
 	if githubURL := strings.TrimSpace(settings.GitHubURL); githubURL != "" {
 		lines = append(lines, struct{ key, value string }{"GITHUB_URL", githubURL})
+	}
+	// Left out when off, so the file of a Kitchen without 1Password is the
+	// one it was before 1Password existed.
+	if settings.readsOnePassword() {
+		lines = append(lines,
+			struct{ key, value string }{kitchenOnePasswordVaultEnv, strings.TrimSpace(settings.OnePasswordVault)},
+			struct{ key, value string }{kitchenOnePasswordTokenEnv, strings.TrimSpace(settings.OnePasswordToken)})
 	}
 	for _, extra := range settings.Extra {
 		lines = append(lines, struct{ key, value string }{extra.Key, extra.Value})
@@ -904,6 +979,9 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	if req.Binaries == nil {
 		return KitchenDeployResult{}, fmt.Errorf("the Kitchen's binaries are required")
 	}
+	if err := ValidateKitchenOnePassword(req.Settings); err != nil {
+		return KitchenDeployResult{}, err
+	}
 	plan, err := planKitchen(server, req)
 	if err != nil {
 		return KitchenDeployResult{}, err
@@ -998,10 +1076,29 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 		return result, fmt.Errorf("prepare the Kitchen's machine: %w", err)
 	}
 
-	if keepSignIn {
-		if settings, err = keepKitchenSignIn(psrv, plan.Machine, settings); err != nil {
+	givenOnePassword := settings.readsOnePassword()
+	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword()) {
+		if settings, err = keepKitchenSettings(psrv, plan.Machine, settings); err != nil {
 			return result, err
 		}
+	}
+	// op and the check come before the environment file: a refused token
+	// leaves the file, and with it what the Kitchen reads, as it was.
+	if settings.readsOnePassword() {
+		written, err := c.installKitchenOP(psrv, plan.Machine, result.Architecture, req.OnePasswordCLI)
+		if err != nil {
+			return result, err
+		}
+		result.Changed = append(result.Changed, written...)
+		vault := strings.TrimSpace(settings.OnePasswordVault)
+		if givenOnePassword {
+			c.log("check that the 1Password token sees vault " + vault + " and no other")
+			if err := checkKitchenOnePasswordVault(psrv, plan.Machine, vault, strings.TrimSpace(settings.OnePasswordToken)); err != nil {
+				return result, err
+			}
+			result.OnePasswordVaultChecked = true
+		}
+		result.OnePasswordVault = vault
 	}
 	c.log("install the Kitchen, sc, the environment and the units")
 	written, restart, err := syncKitchenFiles(psrv, plan.Machine, kitchenFiles(plan, settings, binaries))

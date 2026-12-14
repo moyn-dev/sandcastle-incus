@@ -1,8 +1,9 @@
 #!/bin/bash
-# A stand-in `sc` for tests/one_launch.rs, run as a real process so that a Launch can stall in it
-# and die with it. Its state is the directory it is linked into: `created` once the Machine
-# exists, `box-secret` as the Box's file with its renewal secret, and `stall` to hold the first
-# `box.sh secrets` until `release` appears.
+# A stand-in `sc` for tests/one_launch.rs and tests/one_password.rs, run as a real process so that
+# a Launch can stall in it and die with it. Its state is the directory it is linked into: `created`
+# once the Machine exists, `box-stdin` as what `box.sh secrets` read, `box-secret` as the Box's
+# file with its renewal secret, and `stall` to hold the first `box.sh secrets` until `release`
+# appears.
 dir=$(dirname "$0")
 
 case "$*" in
@@ -18,7 +19,8 @@ case "$*" in
     echo "Machine created."
     ;;
 *"box.sh secrets"*)
-    secret=$(sed -n 's/^GH_RENEWAL_SECRET=//p')
+    cat >"$dir/box-stdin"
+    secret=$(sed -n 's/^GH_RENEWAL_SECRET=//p' "$dir/box-stdin")
     if [ -e "$dir/stall" ] && mkdir "$dir/stalled" 2>/dev/null; then
         echo $$ >"$dir/stalled/pid.new"
         mv "$dir/stalled/pid.new" "$dir/stalled/pid"

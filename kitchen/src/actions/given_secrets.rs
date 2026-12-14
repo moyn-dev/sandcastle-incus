@@ -1,20 +1,29 @@
 //! What each Box was given: the values a Launch handed over, kept until the Box's summary is
 //! done, so the summary, and until then the sessions and archive pages, remove a value that was
 //! replaced or removed after the Launch. Rotating a secret after a leak is exactly when the old
-//! value is in the transcripts.
+//! value is in the transcripts. A value from 1Password is kept until the archive expires: the
+//! Kitchen stores no copy of it, so the archive's pages know it from here alone (ADR-0002).
 //!
 //! No value from here goes into a prop, a log line or a failure text.
 
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
 
-use crate::models::GivenSecret;
+use crate::models::{GivenFrom, GivenSecret};
 
-/// Keeps the values a Launch is about to hand to the Box that exists since `since`. A relaunch
-/// adds to what is kept and never replaces it: the transcripts hold the older values too. Rows
-/// that cannot be read are an error, as everywhere: the Launch has stopped on them before this.
-pub async fn remember(machine: &str, since: Timestamp, values: &[String]) -> laravel::Result<()> {
-    let known = of_box(machine, since).await?;
+/// Keeps the values a Launch is about to hand to the Box that exists since `since`, with where
+/// they came from. A relaunch adds to what is kept and never replaces it: the transcripts hold
+/// the older values too. Rows that cannot be read are an error, as everywhere: the Launch has
+/// stopped on them before this.
+pub async fn remember(machine: &str, since: Timestamp, source: GivenFrom, values: &[String]) -> laravel::Result<()> {
+    // A value kept as stored goes with the summary, so the same value from 1Password needs a row
+    // of its own.
+    let known: Vec<String> = of_box_rows(machine, since)
+        .await?
+        .into_iter()
+        .filter(|row| row.source == source)
+        .map(|row| row.value.into_inner())
+        .collect();
     let mut added: Vec<&String> = Vec::new();
     for value in values {
         if value.is_empty() || known.contains(value) || added.contains(&value) {
@@ -23,6 +32,7 @@ pub async fn remember(machine: &str, since: Timestamp, values: &[String]) -> lar
         create!(GivenSecret {
             machine: machine,
             value: value.as_str(),
+            source: source,
             created_at: laravel::now(),
         })
         .await?;
@@ -36,15 +46,20 @@ pub async fn remember(machine: &str, since: Timestamp, values: &[String]) -> lar
 /// an earlier Box's, left behind, and not this one's. A value that cannot be decrypted is an
 /// error.
 pub async fn of_box(machine: &str, since: Timestamp) -> laravel::Result<Vec<String>> {
-    Ok(GivenSecret::query()
-        .filter(
-            GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null() & GivenSecret::created_at.ge(since),
-        )
-        .get()
+    Ok(of_box_rows(machine, since)
         .await?
         .into_iter()
         .map(|row| row.value.into_inner())
         .collect())
+}
+
+async fn of_box_rows(machine: &str, since: Timestamp) -> laravel::Result<Vec<GivenSecret>> {
+    GivenSecret::query()
+        .filter(
+            GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null() & GivenSecret::created_at.ge(since),
+        )
+        .get()
+        .await
 }
 
 /// The Box that existed since `since` is deleted and `archive_id` holds its sessions: what it
@@ -76,7 +91,18 @@ pub async fn of_archive(archive_id: u64) -> laravel::Result<Vec<String>> {
         .collect())
 }
 
-/// The archive's summary is written or given up, none is made, or the archive expired.
+/// The archive's summary is written or given up, or none is made. The values from 1Password
+/// stay until the archive expires: the archive's pages hide them for as long as it lasts.
+pub async fn forget_stored(archive_id: u64) -> laravel::Result<()> {
+    GivenSecret::query()
+        .filter(GivenSecret::archive_id.eq(archive_id) & GivenSecret::source.eq(GivenFrom::Stored))
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+/// The archive expired: all it was given goes.
 pub async fn forget_archive(archive_id: u64) -> laravel::Result<()> {
     GivenSecret::query()
         .filter(GivenSecret::archive_id.eq(archive_id))

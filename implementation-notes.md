@@ -11074,6 +11074,25 @@ The repository's owner asked for it ("make sure that kitchen prints a warning bu
 
 **Fixtures whose expectation changed** from a refusal to a warning: `unknown-table.toml`, `feature-unknown.toml`, `github-unknown-key.toml`, `secret-reference.toml` (a secret with `value`, `reference` and `vault`: three warnings and the secret is read; the value `leaked` is in no warning). `tests/repository_secrets.rs` no longer expects `[network]` to stop a Launch, and `images/boxtest/tools.sh` no longer expects `kitchen.py` to refuse `[network]`.
 
+## 2026-12-14: Repository secrets from 1Password (#379, ADR-0002)
+
+The design is `kitchen/docs/adr/0002-repository-secrets-from-1password.md`. These are the choices the ADR does not make.
+
+- **`op` is fetched by `sc-adm` on the operator's machine, not on the Kitchen's Machine.** The deploy downloads the pinned zip for the Machine's architecture, checks its SHA-256 against the pin, extracts `op` with `archive/zip` and pushes it with the Kitchen's other files. The Machine then needs no `curl` or `unzip`. The pin is `op` 2.43.0. Both zips were checked on 2026-12-14 against 1Password's code-signing key (`gpg --verify op.sig op`, fingerprint `3FEF 9748 469A DBE1 5DA7 CA80 AC2D 6274 2012 EA22`) before their sums went into the code. Alternatives: a download on the Machine (needs tools the appliance does not have) or a cache of the zip (not needed for a deploy that runs rarely). `sc-adm update` does not upgrade `op` when the pin changes. A redeploy does.
+- **The vault check runs only on a deploy that is given the token.** A kept pair is not checked again. The token is already on the Machine, so refusing a redeploy while 1Password is down would protect nothing and block upgrades.
+- **`op` goes onto the Machine before the check, because the check runs it.** A refused token can leave an unused `op` behind. The environment file and what the Kitchen reads stay as they were. Pushing `op` to a temporary path first was more code for no gain.
+- **The check passes the token to `op` on stdin, not through `InstanceExecPost.Environment`.** Incus may keep exec details in operation metadata. The script runs `op` with `--cache=false`, a temporary `OP_CONFIG_DIR` that a trap removes, and `timeout 60`.
+- **Vault names match exactly, also in case.**
+- **The Kitchen runs `op` with `OP_CACHE=false`,** so no background cache process outlives a call. The 2.43.0 probe showed that `op` needs nothing else, no `PATH` and no `HOME`.
+- **The reason `op` gives on a failure is its last stderr line,** without the `[ERROR] <date> <time>` prefix, with the token replaced, at most 300 characters. The first line is always `Using configuration at non-standard location`. A parse error is never shown, because it can quote a value.
+- **One deadline covers both `op` calls,** 30 seconds at a Launch and 10 on a page. Dropping the read kills `op`'s process group, so there is no timeout per process.
+- **A value that is too short for the log is found when the item is parsed,** so the page's cache, which holds no values, can still say why.
+- **The page's cache keeps "did not answer" too,** so an outage or a rate limit costs one `op` run per repository per five minutes. Two page views that miss the cache at the same moment both run `op`. A lock was not added, because a lock that times out needs its own error path.
+- **The token is in every `Redactor`, beside the proxy key,** not only in the job log, so no page shows it either.
+- **`given_secrets::remember` takes a source and skips duplicates per source.** A value kept as `stored` that a later Launch takes from 1Password gets its own `1password` row, so the summary does not forget it.
+- **The page gets one more prop, `one_password`,** with the vault, the item's title, the id's label and the repository's id, so that whoever edits the vault can make the item. The CLI's JSON has only the `one_password` key per asked secret (the contract between the two halves). The `sc kitchen secret list` text keeps who set a stored value and when: `set in the Kitchen by <login> at <time>, hides 1Password's`.
+- **Tests run a stand-in `op` and the stand-in `sc` as real processes,** because the framework's process fake would fake `op` too.
+- **Not proven here.** The JSON shapes of `op item list` and `op item get` come from `op` 2.x as known, not from a live account: none was available. e2e Phase 37 checks them and runs only with `SANDCASTLE_E2E_1PASSWORD_TOKEN` and `SANDCASTLE_E2E_1PASSWORD_VAULT`. It is written and not run. Three Go tests fail on this host at the base commit too (`TestPortScriptsAgainstARealDirectory` and two `kitchenmock` tests with `gh`), because the host is itself a Sandcastle Machine.
 ## 2026-12-14: Kitchen Boxes get Docker, nesting by default, and the Box's session instructions
 
 From a handoff that reproduced both problems on a Gutemine Box with `moyn-dev/7os-home`.

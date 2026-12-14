@@ -12,7 +12,7 @@ use regex::Regex;
 use crate::actions::github::Repository;
 use crate::actions::github_app::InstallationToken;
 use crate::actions::transcript::{self, Entry, Session};
-use crate::actions::{given_secrets, repository_secrets};
+use crate::actions::{given_secrets, one_password, repository_secrets};
 use crate::config::launch::Launch;
 use crate::models::{Archive, BoxRecord};
 
@@ -248,8 +248,8 @@ impl Redactor {
     }
 
     /// For the sessions of a running Box: what its Launches gave it, which holds a value that was
-    /// replaced or removed since, what its repository's secrets hold now, and the model proxy's
-    /// key. A value that cannot be read is an error: the page shows nothing, and a Launch, whose
+    /// replaced or removed since, what its repository's secrets hold now, the model proxy's key
+    /// and the token of the Kitchen's 1Password vault. A value that cannot be read is an error: the page shows nothing, and a Launch, whose
     /// log every reader of the repository sees, stops ([`undecryptable`]).
     pub async fn of_box(record: &BoxRecord) -> laravel::Result<Self> {
         let given = given_secrets::of_box(&record.machine, record.created_at).await?;
@@ -258,9 +258,10 @@ impl Redactor {
     }
 
     /// For the sessions in an archive: what the Box was given, for as long as the Kitchen keeps
-    /// that, which is until the archive's summary is done; what the repository's secrets hold
-    /// now; and the model proxy's key. After the summary, a value that was replaced or removed is
-    /// not known any more, and only its shape can still hide it.
+    /// that, which is until the archive's summary is done for a stored value and until the
+    /// archive expires for one from 1Password; what the repository's secrets hold now; the model
+    /// proxy's key and the token of the Kitchen's 1Password vault. After the summary, a stored value that was replaced or removed is not
+    /// known any more, and only its shape can still hide it.
     pub async fn of_archive(archive: &Archive) -> laravel::Result<Self> {
         let given = given_secrets::of_archive(archive.id).await?;
         // An archive outlives its repository's name. A name that is none has no secrets page, so
@@ -276,12 +277,15 @@ impl Redactor {
             None => Vec::new(),
         };
         let proxy_key = laravel::config().section::<Launch>().proxy_api_key.clone();
+        // No Box gets the token, but a Launch's log holds what `op` says.
+        let op_token = one_password::vault().map(|vault| vault.token().to_owned());
 
         Ok(Self::knowing(
             given
                 .into_iter()
                 .chain(stored.into_iter().map(|secret| secret.value.into_inner()))
-                .chain(proxy_key),
+                .chain(proxy_key)
+                .chain(op_token),
         ))
     }
 

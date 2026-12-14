@@ -8,8 +8,8 @@ use crate::actions::github::GitHubSource;
 use crate::actions::repository_secrets::{self, Refused, admin_of};
 use crate::models::User;
 
-/// The secrets a repository asks for, which of them have a value, and the forms to set or
-/// remove one. Never a value.
+/// The secrets a repository asks for, which of them have a value, here or in the Kitchen's
+/// 1Password vault, and the forms to set or remove one. Never a value.
 pub async fn index(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -31,6 +31,7 @@ pub async fn index(
             asked => json!(listing.asked),
             others => json!(listing.others),
             waiting => listing.waiting,
+            one_password => json!(listing.one_password),
         },
     ))
 }

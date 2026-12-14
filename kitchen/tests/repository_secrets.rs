@@ -397,7 +397,13 @@ async fn a_relaunch_stops_when_a_value_the_box_was_given_cannot_be_read(app: App
     let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
         .await?
         .expect("the Box's record");
-    app::actions::given_secrets::remember(BOX, record.created_at, &["given-under-the-old-key".to_owned()]).await?;
+    app::actions::given_secrets::remember(
+        BOX,
+        record.created_at,
+        app::models::GivenFrom::Stored,
+        &["given-under-the-old-key".to_owned()],
+    )
+    .await?;
     app.assert_database_count("given_secrets", 2).await;
     laravel::db::query!("UPDATE given_secrets SET value = 'written with another key' WHERE id = 2")
         .update()
@@ -454,12 +460,19 @@ async fn a_launch_stops_when_a_stored_value_cannot_be_read(app: Application) -> 
 #[laravel::test(app = simulated_app)]
 async fn what_a_box_is_given_is_not_kept_beside_a_value_that_cannot_be_read(app: Application) -> laravel::Result<()> {
     let since: laravel::time::Timestamp = laravel::now().into();
-    app::actions::given_secrets::remember(BOX, since, &["given-under-the-old-key".to_owned()]).await?;
+    app::actions::given_secrets::remember(
+        BOX,
+        since,
+        app::models::GivenFrom::Stored,
+        &["given-under-the-old-key".to_owned()],
+    )
+    .await?;
     laravel::db::query!("UPDATE given_secrets SET value = 'written with another key'")
         .update()
         .await?;
 
-    let kept = app::actions::given_secrets::remember(BOX, since, &[VALUE.to_owned()]).await;
+    let kept =
+        app::actions::given_secrets::remember(BOX, since, app::models::GivenFrom::Stored, &[VALUE.to_owned()]).await;
 
     assert!(kept.is_err(), "the unreadable row was taken for no row");
     app.assert_database_count("given_secrets", 1).await;

@@ -353,3 +353,66 @@ func TestKitchenSecretUnsetWithYesPrintsJSON(t *testing.T) {
 		t.Fatalf("text: %v %q", err, stdout)
 	}
 }
+
+// Decision 4 of kitchen ADR-0002: with 1Password each asked name says where a
+// Box gets its value, and a value set in the Kitchen wins.
+func TestKitchenSecretListSaysWhereEachValueComesFrom(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	alice := map[string]any{"set_by": "alice", "set_at": "2026-12-06 10:00:00"}
+	kitchen.handleNeedingGitHub("GET", "/cli/repositories/{owner}/{repo}/secrets", func(call fakeKitchenCall) (int, any) {
+		return 200, map[string]any{
+			"repository": "moyn-dev/kitchen",
+			"file":       map[string]any{"state": "read"},
+			"asked": []any{
+				map[string]any{"name": "API_KEY", "description": "d", "required": true, "value": alice, "one_password": map[string]any{"state": "holds"}},
+				map[string]any{"name": "DEPLOY_KEY", "description": "d", "required": true, "value": alice, "one_password": map[string]any{"state": "lacks", "why": "The item has no field DEPLOY_KEY."}},
+				map[string]any{"name": "MIRROR_TOKEN", "description": "d", "required": false, "value": nil, "one_password": map[string]any{"state": "holds"}},
+				map[string]any{"name": "SENTRY_DSN", "description": "d", "required": false, "value": nil, "one_password": map[string]any{"state": "lacks", "why": "The vault has no item titled moyn-dev/kitchen."}},
+				map[string]any{"name": "SLACK_URL", "description": "d", "required": true, "value": nil, "one_password": map[string]any{"state": "unanswered", "why": "1Password did not answer."}},
+			},
+			"others": []any{},
+		}
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, _, err := run.sc("kitchen", "secret", "list", "--repo", "moyn-dev/kitchen")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]string{}
+	for _, line := range strings.Split(stdout, "\n") {
+		if name, _, ok := strings.Cut(line, " "); ok {
+			rows[name] = line
+		}
+	}
+	for name, want := range map[string]string{
+		"API_KEY":      "set in the Kitchen by alice at 2026-12-06 10:00:00, hides 1Password's",
+		"DEPLOY_KEY":   "set in the Kitchen by alice at 2026-12-06 10:00:00",
+		"MIRROR_TOKEN": "from 1Password",
+		"SENTRY_DSN":   "no value. The vault has no item titled moyn-dev/kitchen.",
+		"SLACK_URL":    "no value. 1Password did not answer.",
+	} {
+		if !strings.Contains(rows[name], want) {
+			t.Errorf("%s: %q lacks %q", name, rows[name], want)
+		}
+	}
+	if strings.Contains(rows["DEPLOY_KEY"], "hides") {
+		t.Errorf("1Password lacks DEPLOY_KEY, so the Kitchen's value hides nothing: %q", rows["DEPLOY_KEY"])
+	}
+
+	stdout, _, err = run.sc("kitchen", "secret", "list", "--repo", "moyn-dev/kitchen", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Asked []map[string]any `json:"asked"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if source := listed.Asked[4]["one_password"].(map[string]any); source["state"] != "unanswered" || source["why"] != "1Password did not answer." {
+		t.Fatalf("--json must carry the Kitchen's one_password as it came: %v", listed.Asked[4])
+	}
+}

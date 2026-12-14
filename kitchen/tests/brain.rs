@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use app::jobs::DeleteBox;
 use app::jobs::SummarizeArchive;
-use app::models::{Archive, BoxRecord, GivenSecret, Job, JobKind, JobState, Summary, SummaryState, User};
+use app::models::{Archive, BoxRecord, GivenFrom, GivenSecret, Job, JobKind, JobState, Summary, SummaryState, User};
 use laravel::http::client::{self, Request};
 use laravel::model::create;
 use laravel::process::{self, Invocation, ProcessFake};
@@ -1010,7 +1010,7 @@ async fn box_given(app: &Application, values: &[&str]) -> laravel::Result<()> {
         .await?
         .expect("the Box");
     let values: Vec<String> = values.iter().map(|value| (*value).to_owned()).collect();
-    app::actions::given_secrets::remember(BOX, record.created_at, &values).await
+    app::actions::given_secrets::remember(BOX, record.created_at, GivenFrom::Stored, &values).await
 }
 
 #[laravel::test(app = brain_app)]
@@ -1085,10 +1085,91 @@ async fn what_a_box_was_given_goes_with_its_archive_at_the_latest(app: Applicati
     Ok(())
 }
 
+const FROM_1PASSWORD: &str = "op-value-0f-N0-kn0wn-shape-at-all";
+
+/// Bob's Box, given a stored value and a value from 1Password at a Launch.
+async fn box_given_both(app: &Application) -> laravel::Result<()> {
+    box_given(app, &[GIVEN_AT_LAUNCH]).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    app::actions::given_secrets::remember(
+        BOX,
+        record.created_at,
+        GivenFrom::OnePassword,
+        &[FROM_1PASSWORD.to_owned()],
+    )
+    .await
+}
+
+/// ADR-0002, decision 6: the Kitchen stores no copy of a value from 1Password, so the archive's
+/// pages know it from its row alone. The summary takes the stored values' rows and leaves it.
+#[laravel::test(app = brain_app)]
+async fn a_value_from_1password_outlives_the_summary_and_goes_when_the_archive_expires(
+    app: Application,
+) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_with(tar_that_echoes(FROM_1PASSWORD));
+    let http = brain_and_a_model_that_echoes(&[FROM_1PASSWORD]);
+    box_given_both(&app).await?;
+
+    let archive = delete_box(&app).await?;
+
+    let summary = Summary::query().first().await?.expect("a summary");
+    assert_eq!(summary.state, SummaryState::Written, "{:?}", summary.error);
+    assert_never_sent(&http, &[FROM_1PASSWORD]);
+    app.assert_database_count("given_secrets", 1).await;
+    app.assert_database_has(
+        "given_secrets",
+        json!({ "archive_id": archive.id, "source": "1password" }),
+    )
+    .await;
+    let bob = sign_in(&app, "bob").await;
+    app.get(format!("/archives/{}/sessions/{SESSION}", archive.id))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_dont_see(FROM_1PASSWORD);
+
+    app.travel((91 * 24).hours());
+    app::actions::archives::expire().await?;
+
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
+/// Without the brain the stored values' rows go at the delete, and the value from 1Password
+/// stays with the archive.
+#[laravel::test(app = plain_app)]
+async fn without_the_brain_a_value_from_1password_stays_with_the_archive(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("local")?;
+    let _processes = sc_with(tar_that_echoes(FROM_1PASSWORD));
+    let _http = client::fake().prevent_stray_requests();
+    box_given_both(&app).await?;
+
+    let archive = delete_box(&app).await?;
+
+    app.assert_database_count("given_secrets", 1).await;
+    app.assert_database_has(
+        "given_secrets",
+        json!({ "archive_id": archive.id, "source": "1password" }),
+    )
+    .await;
+
+    app.travel((91 * 24).hours());
+    app::actions::archives::expire().await?;
+
+    app.assert_database_count("given_secrets", 0).await;
+
+    Ok(())
+}
+
 async fn given(value: &str) -> laravel::Result<()> {
     create!(GivenSecret {
         machine: BOX,
         value: value,
+        source: GivenFrom::Stored,
         created_at: laravel::now(),
     })
     .await?;

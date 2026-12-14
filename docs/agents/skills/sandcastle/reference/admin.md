@@ -333,6 +333,8 @@ sc-adm kitchen deploy ... --herdr-links    # an "Add to herdr" link on each runn
 sc-adm kitchen deploy ... --launch-domain boxes.example.com   # Boxes get https://<box>.boxes.example.com (needs a Public DNS Zone + sc login)
 sc-adm kitchen deploy ... --brain-url URL --brain-token-file F \
   --summary-model-url URL --summary-model-key-file F   # summarize each deleted Box into the brain (all four or none)
+sc-adm kitchen deploy ... --1password-vault VAULT --1password-token-file F   # also read Repository secrets from 1Password (both or neither)
+sc-adm kitchen deploy ... --no-1password   # stop reading 1Password
 sc-adm kitchen deploy ... --cleanup report   # Cleanup of idle Boxes: off (default), report or act
 sc-adm kitchen deploy ... --cleanup-idle-days 3 --cleanup-stopped-days 30 --cleanup-closed-days 7 --cleanup-every-hours 24
 sc-adm kitchen status                      # units, /healthz, hostname, credential scope
@@ -369,6 +371,16 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   `SANDCASTLE_KITCHEN_BRAIN_TOKEN` and the model's key in
   `--summary-model-key-file` or `SANDCASTLE_KITCHEN_SUMMARY_MODEL_KEY`. A
   deploy without the brain flags turns summaries off.
+- 1Password takes the service account's token in `--1password-token-file` or
+  `SANDCASTLE_KITCHEN_1PASSWORD_TOKEN`, never as a flag value. Deploy installs
+  `op` 2.43.0 on the Kitchen's Machine and refuses a token that sees another
+  vault, or not the named one, before it writes anything about 1Password. It
+  cannot check that the token only reads: tell the operator to give the
+  service account read access to that one vault and nothing more, because
+  every member of the Shared Tenant can read the token. A deploy that names
+  neither keeps the vault and the token; `--no-1password` drops them. The
+  vault holds one item per repository, titled `owner/repo`, with a field
+  `github-repository-id` and a field per secret name.
 - Cleanup of idle Boxes is `off` on a fresh deploy. `--cleanup report` notes
   what it would stop and delete and changes nothing; `--cleanup act` does it. A
   Kitchen admin (`--admins`) changes the mode on the Kitchen's `/cleanup` page,

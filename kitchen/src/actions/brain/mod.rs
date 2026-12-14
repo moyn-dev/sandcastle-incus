@@ -103,8 +103,9 @@ pub async fn shown(archive: &Archive) -> laravel::Result<Option<Value>> {
 }
 
 /// Queues the page of a deleted Box's archive, when the brain is configured, and hands what the
-/// Box was given to the archive while a page is pending, else drops it. `since` is when the Box
-/// came to exist. A second call for the same archive queues nothing.
+/// Box was given to the archive. Without a pending page it drops the stored values at once; the
+/// values from 1Password stay with the archive until it expires. `since` is when the Box came to
+/// exist. A second call for the same archive queues nothing.
 ///
 /// All of it is one transaction, and the delete calls it inside the one that shows the archive
 /// as a deleted Box's. So a write that fails leaves nothing half done: no rows under the name
@@ -124,7 +125,7 @@ pub async fn queue(archive: &Archive, since: Timestamp) -> laravel::Result<()> {
             .exists()
             .await?;
         if !pending {
-            given_secrets::forget_archive(archive.id).await?;
+            given_secrets::forget_stored(archive.id).await?;
         }
 
         Ok(())
@@ -208,7 +209,7 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
             error: Some("the brain was turned off before the page was written".to_owned()),
         })
         .await?;
-        given_secrets::forget_archive(summary.archive_id).await?;
+        given_secrets::forget_stored(summary.archive_id).await?;
         return Ok(());
     };
     // Counted before the work, so an attempt the queue stops at its timeout still counts.
@@ -232,7 +233,7 @@ pub async fn attempt(summary: &Summary, number: u32) -> laravel::Result<()> {
             })
             .await?;
             tracing::info!(summary = summary.id, slug, "brain page written");
-            given_secrets::forget_archive(summary.archive_id).await?;
+            given_secrets::forget_stored(summary.archive_id).await?;
             if let Err(error) = write_rollup(&settings, &summary).await {
                 let error = settings.scrub(&error.to_string());
                 tracing::warn!(repo = %format!("{}/{}", summary.owner, summary.repo), error, "the repository's brain page was not written; the next run writes it");
@@ -289,7 +290,7 @@ pub async fn give_up(summary: &Summary) -> laravel::Result<()> {
         })
         .await?;
         tracing::warn!(summary = summary.id, "brain page given up");
-        given_secrets::forget_archive(summary.archive_id).await?;
+        given_secrets::forget_stored(summary.archive_id).await?;
     }
 
     Ok(())

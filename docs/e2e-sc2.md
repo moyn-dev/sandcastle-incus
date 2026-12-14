@@ -4471,6 +4471,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 32 | what the slices share after integration | #252 | none; the Kitchen's feature tests | no |
 | 33 | `sc` commands for the web pages | #302 | `cli-list-*`, `cli-pair-*`, `cli-sess-*`, `cli-arch-*`, `cli-job-*`, `cli-secret-*`, `cli-status-*`, `cli-token-*` (#314), `cli-cleanup-*`, `cli-life-*`, each present once its slice is merged | no |
 | 34 | sibling repositories for a Box | none yet | `siblings-a` (written, not yet run) | no |
+| 37 | Repository secrets from 1Password | #379 | none yet (by hand, not yet run) | yes: `SANDCASTLE_E2E_1PASSWORD_TOKEN` and `SANDCASTLE_E2E_1PASSWORD_VAULT`; without both the phase is skipped |
 
 ### Results of the Kitchen phases
 
@@ -4521,6 +4522,7 @@ Three kinds of record exist.
 | 31 | `delete-e` reads the Deleted view, ok | `sc box list --deleted` listed archives 1 to 3 (the API, not the page) | 31a on the page, 31b |
 | 32 | no step. The Kitchen's feature tests | none | 32a to 32g as steps |
 | 33 | none: the steps came after the run | see the status table under Phase 33 | every `cli-*` step on the runner, and every step that needs a second person or a browser |
+| 37 | none: the phase came after the run | none | all |
 
 
 ---
@@ -5602,6 +5604,58 @@ with its Box image and the Box `alice-widgets-1` (updated in place; `alice-widge
 were deleted after the run), the seeded zone row and the self-signed certificate under `/root/e2e-boxes` on the server VM. On the
 client VM, the static route, `ip rule to 10.91.0.0/16 lookup main priority 5200` and git. The machine `fw1`
 of Phase 35 is gone: phase 1 removed the install.
+
+---
+
+## Phase 37 — Kitchen: Repository secrets from 1Password (#379, `kitchen/docs/adr/0002-repository-secrets-from-1password.md`) ⚠️ written, not yet run
+
+The Kitchen reads Repository secrets from one 1Password vault as well, when
+`sc-adm kitchen deploy` turns it on. `docs/usage.html`, "Repository secrets
+from 1Password", has the rules. The phase runs only with a test service
+account: `SANDCASTLE_E2E_1PASSWORD_TOKEN` (the token) and
+`SANDCASTLE_E2E_1PASSWORD_VAULT` (the one vault it may read, and nothing
+else). Without both, every step is `SKIP`, never `FAIL`. It uses the simulated
+GitHub Kitchen of Phases 18 and 22, so it never needs real GitHub OAuth or a
+GitHub App. **PASS:** every row. Until a row has a record it counts as not run.
+
+Unit coverage without credentials: `go test ./internal/incusx -run 'OnePassword|UpdateKitchen'`
+(the token on stdin and in no command line, each refusal leaving the
+environment file as it was, the kept pair, `--no-1password`, an update),
+`go test ./internal/cli -run 'OnePassword|SecretList'` and
+`go test ./internal/update -run 'OnePassword|PinnedZip'`. The Kitchen's own
+reads run against a fake `op` (`KITCHEN_OP_BIN`) in `mise run kitchen:test`.
+
+Setup. Run after Phase 22, on the same Kitchen, with the same `K`, `ORG`, `P`,
+`as`, `page` and `post`. Pin the repository's id with `ids`, so the item can
+carry it. A person with write access to the vault (not the test service
+account, which only reads) creates the item once:
+
+```bash
+: "${SANDCASTLE_E2E_1PASSWORD_TOKEN:?skip Phase 37}" "${SANDCASTLE_E2E_1PASSWORD_VAULT:?skip Phase 37}"
+VAULT=$SANDCASTLE_E2E_1PASSWORD_VAULT
+umask 077; printf %s "$SANDCASTLE_E2E_1PASSWORD_TOKEN" > op-token
+ID=4137; OPV=op-e2e-$(openssl rand -hex 12)
+ASKS=$'[secrets.API_KEY]\ndescription = "x"\nrequired = true\n[secrets.MIRROR_TOKEN]\ndescription = "y"\nrequired = true\n[secrets.SENTRY_DSN]\ndescription = "z"\nrequired = false\n'
+# as a person, once: op item create --vault "$VAULT" --category login --title "$ORG/kitchen" \
+#   "github-repository-id[text]=$ID" "MIRROR_TOKEN[password]=$OPV" "API_KEY[password]=op-api-$(openssl rand -hex 8)"
+signin() { curl -sS -c "jar-$1" -o /dev/null -d token="$KITCHEN_SIMULATE_GITHUB_TOKEN" -d login="e2e-$1" \
+  -d "$2=$ORG/kitchen" -d "ids=$ORG/kitchen=$ID" -d issues="$ORG/kitchen#7" --data-urlencode kitchen_setup="$ASKS" "$K/auth/simulate"; }
+signin admin admin; signin reader read; signin writer write
+```
+
+| Step | PASS criteria |
+|---|---|
+| **37a** turn it on | `sc-adm kitchen deploy <Phase 18's flags> --1password-vault "$VAULT" --1password-token-file op-token` exits 0. Its output has `Downloading op 2.43.0, the 1Password CLI, for linux/<arch>...`, `1Password: the Kitchen reads Repository secrets from vault "<VAULT>" (the token sees this vault and no other).`, `The deploy did not check what the token may do in the vault` and `Give its service account read access to this vault and nothing more.`, and `Changed:` names `/usr/local/bin/op` and `/etc/kitchen/env`. Neither stdout nor stderr holds the token. On the Machine `/usr/local/bin/op --version` prints `2.43.0`, `stat -c %a /usr/local/bin/op` prints `755`, and `grep -c '^KITCHEN_1PASSWORD_' /etc/kitchen/env` prints `2` |
+| **37b** a refused token changes nothing | Save `sha256sum /etc/kitchen/env` and `systemctl show -p ActiveEnterTimestamp kitchen-web` on the Machine. The deploy with `--1password-vault no-such-vault-e2e --1password-token-file op-token` exits non-zero with `the 1Password token sees no vault named "no-such-vault-e2e"` and `Nothing about 1Password changed on the Kitchen`, and does not show the token. The deploy with `--1password-vault "$VAULT"` and no token, and the deploy with `--no-1password --1password-vault "$VAULT"`, exit non-zero before they touch the Machine. After all three, the saved sum and timestamp are unchanged. A token that sees a second vault is refused the same way; the test account sees one, so the unit tests hold that case |
+| **37c** `--env-file` cannot turn it on | a file with `KITCHEN_1PASSWORD_TOKEN=x` is refused with `KITCHEN_1PASSWORD_TOKEN is written by the deploy itself`; one with `KITCHEN_OP_BIN=/tmp/op` is refused with `KITCHEN_OP_BIN cannot be set`. The saved sum is unchanged |
+| **37d** an upgrade keeps it | the deploy with Phase 18's flags only ends with `Nothing changed.` and prints `1Password: … vault "<VAULT>" (kept from the earlier deploy; --no-1password drops it).` The saved sum is unchanged |
+| **37e** where each value comes from | as `e2e-admin`, `sc kitchen secret list --repo $ORG/kitchen` lists `MIRROR_TOKEN` as `from 1Password` and `SENTRY_DSN` as `no value. The 1Password item $ORG/kitchen has no field SENTRY_DSN.` Set `API_KEY` in the Kitchen (`printf %s "$V" \| sc kitchen secret set API_KEY --repo $ORG/kitchen`): the list shows it as `set in the Kitchen by e2e-admin at …, hides 1Password's`. `--json` has `"one_password":{"state":"holds"}` for both and does not contain `$OPV`; `page admin $K/$ORG/kitchen/secrets` does not contain `$OPV` either |
+| **37f** a writer's Box gets the item's value, and the Kitchen's value wins | `post writer $K/$ORG/kitchen/issues/7`. The job's phase 3 `secrets` has `"outcome":"done"` and `page writer $K/jobs/<id>` contains neither `$OPV` nor `$V`. `sc connect -q $P/e2e-writer-kitchen-7 -- 'grep "^MIRROR_TOKEN=" ~/.kitchen-setup/env \| cut -d= -f2-; grep "^API_KEY=" ~/.kitchen-setup/env \| cut -d= -f2-'` prints `$OPV`, then `$V`: the Kitchen's `API_KEY` hides the item's. (Under simulated GitHub the job then fails in phase 4 at `github`, as in Phase 19) |
+| **37g** a reader's Launch goes on without it | `post reader $K/$ORG/kitchen/issues/7`. The job does not stop on `MIRROR_TOKEN` for want of a value: its log says that `MIRROR_TOKEN` is not handed to the Box for want of write access, and `grep -c "^MIRROR_TOKEN=" ~/.kitchen-setup/env` on that Box prints `0` |
+| **37h** an item that is not the repository's | as the person of the setup, set the item's `github-repository-id` to `1`. A Launch by the writer stops before the Machine with `The 1Password item $ORG/kitchen is for another repository: its github-repository-id is not $ID, GitHub's id of $ORG/kitchen.`, and `sc kitchen secret list` shows `MIRROR_TOKEN` as `no value.` with that sentence. Set the field back to `$ID` |
+| **37i** an update keeps it | with a release that carries the Kitchen's asset, `sc-adm update --yes` leaves the saved sum and `/usr/local/bin/op` unchanged |
+| **37j** turn it off | the deploy with Phase 18's flags and `--no-1password` ends with `Changed: /etc/kitchen/env, restart of the units`, and `grep -c '^KITCHEN_1PASSWORD_' /etc/kitchen/env` prints `0`. `/usr/local/bin/op` is still there and nothing runs it. `sc kitchen secret list --repo $ORG/kitchen` prints what it printed before 1Password: who set each value, and `no value` for `MIRROR_TOKEN`, and its `--json` has no `one_password` |
+| **37k** cleanup | `sc delete $P/e2e-writer-kitchen-7 $P/e2e-reader-kitchen-7 --yes`; `sc kitchen secret unset API_KEY --repo $ORG/kitchen --yes`; `rm -f op-token jar-*`. The person of the setup deletes the item |
 
 ---
 

@@ -1102,13 +1102,19 @@ func writeInstanceDir(server applianceExecServer, instance string, filePath stri
 
 // execSidecarCapture runs a script in the sidecar and returns its stdout.
 func execSidecarCapture(server applianceExecServer, instance string, script string) (string, error) {
+	return execSidecarInput(server, instance, script, "")
+}
+
+// execSidecarInput is execSidecarCapture with stdin, which carries what no
+// command line may hold.
+func execSidecarInput(server applianceExecServer, instance, script, stdin string) (string, error) {
 	var stdout, stderr strings.Builder
 	dataDone := make(chan bool)
 	op, err := server.ExecInstance(instance, api.InstanceExecPost{
 		Command:   []string{"/bin/sh", "-c", script},
 		WaitForWS: true,
 	}, &incus.InstanceExecArgs{
-		Stdin:    strings.NewReader(""),
+		Stdin:    strings.NewReader(stdin),
 		Stdout:   &stdout,
 		Stderr:   &stderr,
 		DataDone: dataDone,

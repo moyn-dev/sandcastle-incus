@@ -185,7 +185,7 @@ Kitchen on a GitHub Enterprise Server, pass `--repo`: sc refuses without it
 and sends nothing.
 
 ```bash
-sc kitchen secret list --json                         # names, required, who set each value when; never a value
+sc kitchen secret list --json                         # names, required, who set each value when, 1Password's state; never a value
 printf %s "$VALUE" | sc kitchen secret set API_KEY    # value from stdin; --from-file <path> also works
 sc kitchen secret unset API_KEY --yes                 # --yes is required without a terminal
 ```
@@ -194,6 +194,12 @@ sc kitchen secret unset API_KEY --yes                 # --yes is required withou
   `--from-file`. sc drops one trailing newline (`\n` or `\r\n`) and never
   prints the value. sc refuses a value that is not valid UTF-8 or is over
   64 KiB before it sends anything.
+- When the Kitchen reads 1Password, each asked name says where a Box gets its
+  value: `set in the Kitchen by …`, the same with `, hides 1Password's`,
+  `from 1Password`, or `no value.` with the reason. A value set in the
+  Kitchen wins. To hand a name to 1Password, `unset` it in the Kitchen. In
+  `--json` each `asked` entry then has `one_password` with a `state` of
+  `holds`, `lacks` or `unanswered`, and a `why` for the last two.
 - `unset` is sent once. If the Kitchen does not answer, sc exits 1 and says
   that it does not know whether the value was removed: check with
   `sc kitchen secret list`, do not conclude from a second `unset`.
