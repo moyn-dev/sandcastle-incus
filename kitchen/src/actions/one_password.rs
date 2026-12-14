@@ -16,8 +16,7 @@ use std::time::Duration;
 
 use laravel::cache;
 use laravel::prelude::*;
-use laravel::process::{Process, ProcessTimedOut};
-use laravel::time::ExactDuration;
+use laravel::process::Process;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::github::{Repository, ResolvedRepository};
@@ -232,7 +231,7 @@ impl Vault {
 
     /// The repository's item, with its values. Both of `op`'s calls share `within`.
     pub async fn item(&self, repository: &ResolvedRepository, within: Duration) -> Item<String> {
-        match tokio::time::timeout(within, self.read(repository, within)).await {
+        match tokio::time::timeout(within, self.read(repository)).await {
             Ok(item) => item,
             Err(_) => Item::Unanswered(format!("op gave no answer within {} seconds", within.as_secs())),
         }
@@ -250,9 +249,9 @@ impl Vault {
             .await
     }
 
-    async fn read(&self, repository: &ResolvedRepository, within: Duration) -> Item<String> {
+    async fn read(&self, repository: &ResolvedRepository) -> Item<String> {
         let listed = match self
-            .op(["item", "list", "--vault", &self.name, "--format", "json"], within)
+            .op(["item", "list", "--vault", &self.name, "--format", "json"])
             .await
         {
             Ok(listed) => listed,
@@ -265,12 +264,9 @@ impl Vault {
             None => return Item::Unanswered(UNREADABLE.to_owned()),
         };
         let item = match self
-            .op(
-                [
-                    "item", "get", &id, "--vault", &self.name, "--reveal", "--format", "json",
-                ],
-                within,
-            )
+            .op([
+                "item", "get", &id, "--vault", &self.name, "--reveal", "--format", "json",
+            ])
             .await
         {
             Ok(item) => item,
@@ -280,8 +276,9 @@ impl Vault {
         fields(&item, repository.id()).unwrap_or_else(|| Item::Unanswered(UNREADABLE.to_owned()))
     }
 
-    /// What `op` printed, or why it printed nothing useful, without the token.
-    async fn op<const N: usize>(&self, arguments: [&str; N], within: Duration) -> Result<String, String> {
+    /// What `op` printed, or why it printed nothing useful, without the token. [`Self::item`]
+    /// stops it when the read's time is up.
+    async fn op<const N: usize>(&self, arguments: [&str; N]) -> Result<String, String> {
         let config_dir = config_dir().map_err(|error| format!("the Kitchen could not make op's directory: {error}"))?;
         let mut command = vec![self.bin.as_str()];
         command.extend(arguments);
@@ -291,17 +288,10 @@ impl Vault {
             .env("OP_SERVICE_ACCOUNT_TOKEN", &self.token)
             .env("OP_CONFIG_DIR", config_dir)
             .env("OP_CACHE", "false")
-            .timeout(ExactDuration::from(within))
             .run()
             .await;
 
-        let result = match ran {
-            Ok(result) => result,
-            Err(error) if error.downcast_ref::<ProcessTimedOut>().is_some() => {
-                return Err(format!("op gave no answer within {} seconds", within.as_secs()));
-            }
-            Err(error) => return Err(self.hidden(&format!("the Kitchen could not run op: {error}"))),
-        };
+        let result = ran.map_err(|error| self.hidden(&format!("the Kitchen could not run op: {error}")))?;
         if result.failed() {
             let said = said(&result.error_output());
             return Err(self.hidden(&match (said, result.exit_code()) {
