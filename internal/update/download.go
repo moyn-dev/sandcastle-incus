@@ -2,6 +2,7 @@ package update
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"compress/gzip"
@@ -161,6 +162,63 @@ func (c *Checker) retryDelay() time.Duration {
 		return c.RetryDelay
 	}
 	return downloadRetryDelay
+}
+
+// OnePasswordCLIVersion is the 1Password CLI a Kitchen that reads 1Password
+// runs (kitchen ADR-0002 decision 8).
+const OnePasswordCLIVersion = "2.43.0"
+
+// onePasswordCLISums are the SHA-256 sums of 1Password's zips of `op`, by
+// architecture. Both zips were checked against 1Password's signature
+// (code signing key 3FEF 9748 469A DBE1 5DA7 CA80 AC2D 6274 2012 EA22) on
+// 2026-12-14. A new version needs new sums.
+var onePasswordCLISums = map[string]string{
+	"amd64": "bf8618bc435d44f024459f31c7e6c55f7497dcc4f05caf0168c59edd1facc751",
+	"arm64": "1c346b87679da8e9457a0a2895501c5a3b9289f00f3bfdfdfdffd485eddf9857",
+}
+
+const defaultOnePasswordBaseURL = "https://cache.agilebits.com"
+
+// FetchOnePasswordCLI downloads 1Password's zip of `op` for linux/goarch,
+// checks it against the pinned SHA-256 and returns the `op` binary in it.
+func (c *Checker) FetchOnePasswordCLI(ctx context.Context, goarch string) ([]byte, error) {
+	want, ok := onePasswordCLISums[goarch]
+	if !ok {
+		return nil, fmt.Errorf("there is no pinned 1Password CLI for linux/%s", goarch)
+	}
+	base := c.OnePasswordBaseURL
+	if base == "" {
+		base = defaultOnePasswordBaseURL
+	}
+	url := fmt.Sprintf("%s/dist/1P/op2/pkg/v%s/op_linux_%s_v%s.zip", base, OnePasswordCLIVersion, goarch, OnePasswordCLIVersion)
+	return c.fetchPinnedZip(ctx, url, want, "op")
+}
+
+func (c *Checker) fetchPinnedZip(ctx context.Context, url, want, member string) ([]byte, error) {
+	archive, err := c.download(ctx, url)
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", url, err)
+	}
+	got := sha256.Sum256(archive)
+	if hex.EncodeToString(got[:]) != want {
+		return nil, fmt.Errorf("checksum mismatch for %s: got %x, want %s", url, got, want)
+	}
+	files, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", url, err)
+	}
+	for _, f := range files.File {
+		if f.Name != member || !f.Mode().IsRegular() {
+			continue
+		}
+		content, err := f.Open()
+		if err != nil {
+			return nil, fmt.Errorf("read %s in %s: %w", member, url, err)
+		}
+		defer content.Close()
+		return io.ReadAll(io.LimitReader(content, maxBinarySize))
+	}
+	return nil, fmt.Errorf("%s has no %s", url, member)
 }
 
 func extractBinary(archive []byte, member string) ([]byte, error) {
