@@ -225,7 +225,13 @@ async fn a_value_the_kitchen_holds_is_not_shown_whatever_its_shape(app: Applicat
         .await
         .assert_ok()
         .assert_json_path("entries.0.text", "Fix the archive");
-    app::actions::given_secrets::remember(&archive.machine, archive.launched_at, &["the archive".to_owned()]).await?;
+    app::actions::given_secrets::remember(
+        &archive.machine,
+        archive.launched_at,
+        app::models::GivenFrom::Stored,
+        &["the archive".to_owned()],
+    )
+    .await?;
     app::actions::given_secrets::keep_for(&archive.machine, archive.launched_at, archive.id).await?;
     app.get(format!("/archives/{}/sessions/{SESSION}", archive.id))
         .with_cookies_from(&browser)

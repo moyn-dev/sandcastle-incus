@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use app::actions::github::{RepositoryAccess, ResolvedRepository, SimulatedPerson};
 use app::actions::repository_secrets;
-use app::models::{RepositorySecret, Summary, SummaryState, User};
+use app::models::{GivenFrom, GivenSecret, RepositorySecret, Summary, SummaryState, User};
 use laravel::crypt;
 use laravel::db;
 use laravel::http::client;
@@ -174,6 +174,35 @@ fn kitchen_numbered(id: u64) -> ResolvedRepository {
     };
 
     admin.resolve(&repository).expect("an admin sees the repository").0
+}
+
+/// ADR-0002: what a Box was given before the Kitchen read 1Password came from the Kitchen, and
+/// keeps the lifetime of a stored value.
+#[laravel::test(app = deployed_app)]
+async fn what_boxes_were_given_before_1password_is_kept_as_stored(app: Application) -> laravel::Result<()> {
+    let _database = OwnDatabase::of_this_test().await?;
+    app.command("migrate --force").await.assert_successful();
+    db::query!("ALTER TABLE given_secrets DROP COLUMN source")
+        .statement()
+        .await?;
+    db::query!("DELETE FROM migrations WHERE migration LIKE '%add_source_to_given_secrets_table'")
+        .delete()
+        .await?;
+    let value = crypt::encrypt_string("given-before-1password")?;
+    db::query!(
+        "INSERT INTO given_secrets (machine, archive_id, value, created_at) \
+         VALUES ('bob-kitchen-7', NULL, {value}, '2026-12-05T10:00:00Z')"
+    )
+    .statement()
+    .await?;
+
+    app.command("migrate --force").await.assert_successful();
+
+    let rows = GivenSecret::query().get().await?;
+    let read: Vec<_> = rows.iter().map(|row| (row.value.as_str(), row.source)).collect();
+    assert_eq!(read, [("given-before-1password", GivenFrom::Stored)]);
+
+    Ok(())
 }
 
 /// The database of a Kitchen from before #325, with the secrets an admin had set.
