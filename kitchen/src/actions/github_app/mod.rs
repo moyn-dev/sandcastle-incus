@@ -20,8 +20,8 @@ pub use self::installations::{
     installation_token, members_reader, repository_reader, sync, target_status,
 };
 pub use self::manifest::{
-    BOX_PERMISSIONS, BoxAccess, ConversionRefused, EVENTS, ORGANIZATION_PERMISSIONS, admits, box_permissions, convert,
-    creation_url, manifest, permissions, webhook_url,
+    BOX_PERMISSIONS, BoxAccess, BoxWants, ConversionRefused, EVENTS, ORGANIZATION_PERMISSIONS, PACKAGES, admits,
+    box_permissions, convert, creation_url, manifest, permissions, webhook_url,
 };
 pub use self::oauth::{Callback, CallbackFailed, redirect_url, user};
 pub use self::setup_link::{mint as mint_setup_link, redeem as redeem_setup_link};

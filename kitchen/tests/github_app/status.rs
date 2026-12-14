@@ -73,6 +73,7 @@ async fn an_admin_sees_the_app_where_it_is_installed_and_what_is_missing(app: Ap
             json!([
                 "The installation on moyn-dev has not granted the permission issues: write. A Box's GitHub token needs it, so a Launch that needs it fails until it is granted. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The installation on moyn-dev has not granted the permission members: read. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
+                "The installation on moyn-dev has not granted the permission packages: read. Without it a Box's token pulls no private container image of the owner, and a repository whose kitchen-setup.toml says packages = \"read\" does not launch. An owner of moyn-dev accepts it at https://github.com/organizations/moyn-dev/settings/installations/77.",
                 "The App is not installed on moyn-dev/other, which has a Box.",
             ]),
         );
@@ -230,14 +231,14 @@ async fn an_installation_without_a_token_keeps_its_list_and_a_person_is_not_aske
                     "id": 77,
                     "account": { "login": "moyn-dev" },
                     "repository_selection": "selected",
-                    "permissions": { "contents": "write", "metadata": "read", "members": "read", "pull_requests": "write" },
+                    "permissions": { "contents": "write", "metadata": "read", "members": "read", "packages": "read", "pull_requests": "write" },
                     "suspended_at": null,
                 },
                 {
                     "id": 78,
                     "account": { "login": "alice" },
                     "repository_selection": "all",
-                    "permissions": { "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write" },
+                    "permissions": { "contents": "write", "issues": "write", "metadata": "read", "packages": "read", "pull_requests": "write" },
                     "suspended_at": null,
                 },
             ]),

@@ -24,6 +24,8 @@ kitchen-setup.toml, in the repo; it names what the repo needs, never a value or 
   required = true
   [github]                        # other repositories of the same owner that the box's token is asked to reach
   repositories = ["studio"]       # names without the owner, at most 16; each only where the launcher may use it
+  packages = "read"               # or "none"; without it the token reads the owner's container packages (GHCR)
+                                  # when the Kitchen's App may, and "read" stops a launch where it may not
 
 A secret names no value and no store. The Kitchen keeps the values a repo admin entered and sends them to the Box at
 a Launch, which keeps them in ~/.kitchen-setup/env, outside the clone.
@@ -129,7 +131,7 @@ def kitchen(path: str) -> dict:
         if not isinstance(hint.get("required"), bool):
             die(f"[secrets.{name}] needs required = true or false")
     github = table(k, "github", "[github]")
-    within["github"] = unknown(github, ("repositories",), "[github]")
+    within["github"] = unknown(github, ("repositories", "packages"), "[github]")
     siblings = github.get("repositories", [])
     if not isinstance(siblings, list) or not all(
             isinstance(name, str) and SIBLING.fullmatch(name) and name not in (".", "..") for name in siblings):
@@ -142,13 +144,17 @@ def kitchen(path: str) -> dict:
         seen.add(name.lower())
     if len(siblings) > MAX_SIBLINGS:
         die(f"[github] repositories has {len(siblings)} names; at most {MAX_SIBLINGS} are allowed")
+    packages = github.get("packages", "")
+    if "packages" in github and packages not in ("read", "none"):
+        die(f"[github] packages must be \"read\" or \"none\", got {packages!r}")
     left_out = []
     for key, value in k.items():
         if key in TOP:
             left_out += within[key]
         else:
             left_out.append(warn(f"[{shown_key(key)}]" if isinstance(value, dict) else shown_key(key)))
-    return {"features": features, "apt": apt, "secrets": secrets, "siblings": siblings, "left_out": left_out}
+    return {"features": features, "apt": apt, "secrets": secrets, "siblings": siblings, "packages": packages,
+            "left_out": left_out}
 
 
 
@@ -163,6 +169,11 @@ def plan(k: dict) -> None:
         print(f"    setup      in step 4, after mise install: apt {' '.join(k['apt'])}")
     if k["siblings"]:
         print(f"    github     the box's token also reaches, where its launcher may: {', '.join(k['siblings'])}")
+    print("    packages   " + {
+        "": "default: the box's token reads the owner's container packages when the Kitchen's App may",
+        "read": "read: the box's token reads the owner's container packages; the launch stops where the App may not",
+        "none": "none: the box's token reads no container packages",
+    }[k["packages"]])
 
 
 def secrets(k: dict) -> None:

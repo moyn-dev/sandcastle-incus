@@ -2506,3 +2506,117 @@ async fn the_boxs_own_repository_named_as_a_sibling_in_another_case_is_in_the_to
 
     Ok(())
 }
+
+/// The `permissions` of every mint of a Box's token, in order.
+fn minted_permissions(http: &client::HttpFake) -> Vec<Value> {
+    http.sent()
+        .iter()
+        .filter(|request| request.url().ends_with("/app/installations/77/access_tokens"))
+        .map(|request| {
+            let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
+            body["permissions"].clone()
+        })
+        .collect()
+}
+
+#[laravel::test(app = live_app)]
+async fn a_file_that_asks_for_packages_stops_the_launch_where_the_app_has_not_granted_them(
+    app: Application,
+) -> laravel::Result<()> {
+    let narrowed = without_packages(granted());
+    let _http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404)
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
+            client::response().body("[github]\npackages = \"read\"\n"),
+        )
+        // Before it refuses, the Kitchen asks GitHub once whether its record of the installation is stale.
+        .with(
+            "api.github.com/app/installations?*",
+            json!([{ "id": 77, "account": { "login": "moyn-dev" }, "repository_selection": "all", "permissions": narrowed, "suspended_at": null }]),
+        )
+        .prevent_stray_requests();
+    installed(narrowed.clone()).await?;
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(
+        failure.contains("has not granted packages: read, which a Box needs.")
+            && failure.contains("https://github.com/organizations/moyn-dev/settings/installations/77")
+            && failure.ends_with("Nothing was created or changed."),
+        "{failure}"
+    );
+    assert_no_machine_was_touched(&processes);
+    assert_eq!(the_box().await?.github_packages.as_deref(), Some("read"));
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_file_that_says_no_packages_gets_a_token_without_them(app: Application) -> laravel::Result<()> {
+    let http = github_with(client::response().body("[github]\npackages = \"none\"\n"));
+    installed(granted()).await?;
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    assert_eq!(
+        minted_permissions(&http),
+        [box_write(), without_packages(box_write())],
+        "the default token first, then one without packages in its place"
+    );
+    assert_eq!(handed(&processes, "GH_TOKEN").as_deref(), Some(BOX_TOKEN));
+    assert_eq!(the_box().await?.github_packages.as_deref(), Some("none"));
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn without_a_word_a_box_gets_packages_where_granted_and_the_log_says_when_not(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_with(client::response().body("[setup]\napt = [\"jq\"]\n"));
+    installed(without_packages(granted())).await?;
+    let machines = Machines::default();
+    let _processes = sc(&machines, box_output());
+    let job = recorded_launch(JobState::Queued).await?;
+
+    app.job(LaunchBox {
+        job: job.clone(),
+        token: github_token()?,
+    })
+    .await
+    .assert_succeeded();
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Done, "{:?}\n{}", job.failure, stored_log().await?);
+    assert_eq!(minted_permissions(&http), [without_packages(box_write())]);
+    assert!(stored_log().await?.contains(
+        "github: the token reads no container packages: the Kitchen's GitHub App installation on moyn-dev has \
+             not granted packages: read"
+    ));
+    assert_eq!(the_box().await?.github_packages, None);
+
+    Ok(())
+}

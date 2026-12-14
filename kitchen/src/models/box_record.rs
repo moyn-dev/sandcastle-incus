@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::boxes::{self, Audience};
 use crate::actions::github::{self, Repository};
-use crate::actions::launch::{BoxName, LaunchTarget, Siblings};
+use crate::actions::launch::{BoxName, LaunchTarget, Packages, Siblings};
 use crate::actions::reach::{self, TokenFrom};
 use crate::models::User;
 
@@ -66,6 +66,10 @@ pub struct BoxRecord {
     /// for a Box that never asked for one. Written by `actions::box_github::note_asked` alone.
     #[serde(skip)]
     pub github_siblings: Option<StoredSiblings>,
+    /// What the last Launch's `kitchen-setup.toml` said of container packages: `read`, `none`,
+    /// or `None` for no word, the default. Written by `actions::box_github::note_packages` alone.
+    #[serde(skip)]
+    pub github_packages: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -160,6 +164,11 @@ impl BoxRecord {
             tracing::warn!(r#box = %self.machine, "a Box's sibling repositories could not be read and are left out");
             Siblings::default()
         })
+    }
+
+    /// What the Box's token asks of the owner's container packages at a renewal.
+    pub fn packages(&self) -> Packages {
+        Packages::from_stored(self.github_packages.as_deref())
     }
 
     /// Who besides its launcher the Box is for. A Box that ever asked for a sibling repository

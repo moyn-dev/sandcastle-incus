@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{BOX_PERMISSIONS, EVENTS, ORGANIZATION_PERMISSIONS, permissions};
+use super::{BOX_PERMISSIONS, EVENTS, ORGANIZATION_PERMISSIONS, PACKAGES, permissions};
 use crate::actions::github::{GitHubSource, Repository};
 use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
@@ -166,7 +166,12 @@ fn app_props(app: &GitHubApp, web: &str) -> Value {
 fn not_granted(installation: &GitHubInstallation, org: Option<&str>) -> Vec<String> {
     let on_org = org.is_some_and(|org| installation.account.eq_ignore_ascii_case(org));
     let organization: &[(&str, &str)] = if on_org { ORGANIZATION_PERMISSIONS } else { &[] };
-    let needed: Vec<(&str, &str)> = BOX_PERMISSIONS.iter().chain(organization).copied().collect();
+    let needed: Vec<(&str, &str)> = BOX_PERMISSIONS
+        .iter()
+        .chain(organization)
+        .chain([&PACKAGES])
+        .copied()
+        .collect();
 
     installation.permissions.missing(&needed)
 }
@@ -244,10 +249,13 @@ async fn missing(
             let for_boxes = BOX_PERMISSIONS
                 .iter()
                 .any(|(name, _)| permission.starts_with(&format!("{name}:")));
+            let packages = permission.starts_with(&format!("{}:", PACKAGES.0));
             missing.push(format!(
                 "The installation on {account} has not granted the permission {permission}.{} An owner of {account} accepts it at {url}.",
                 if for_boxes {
                     " A Box's GitHub token needs it, so a Launch that needs it fails until it is granted."
+                } else if packages {
+                    " Without it a Box's token pulls no private container image of the owner, and a repository whose kitchen-setup.toml says packages = \"read\" does not launch."
                 } else {
                     ""
                 },

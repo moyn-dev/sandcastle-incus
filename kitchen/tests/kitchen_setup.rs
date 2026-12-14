@@ -255,6 +255,16 @@ fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
                     setup.siblings.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
                     "{shown}: sibling repositories"
                 );
+                let packages = plan
+                    .lines()
+                    .find_map(|line| line.trim_start().strip_prefix("packages "))
+                    .and_then(|line| line.trim_start().split_once(':'))
+                    .map(|(word, _)| word.to_owned());
+                assert_eq!(
+                    packages.as_deref(),
+                    Some(setup.packages.stored().unwrap_or("default")),
+                    "{shown}: packages"
+                );
             }
         }
     }

@@ -51,6 +51,7 @@ pub fn granted() -> Value {
         "issues": "write",
         "members": "read",
         "metadata": "read",
+        "packages": "read",
         "pull_requests": "write",
     })
 }

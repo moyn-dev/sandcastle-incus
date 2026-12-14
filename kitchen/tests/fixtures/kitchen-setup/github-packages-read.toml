@@ -1,0 +1,4 @@
+# expect: accepted
+[github]
+repositories = ["studio"]
+packages = "read"
