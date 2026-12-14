@@ -10,6 +10,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `github-token.sh` | Hands out the Box's GitHub token and renews it shortly before it expires |
 | `bin/gh` | `gh` with the token of the moment. First on `PATH` on the Box, and git's credential helper |
 | `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged |
+| `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, `gh`, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 
 ## The image
@@ -22,7 +23,8 @@ in the Launch Project. `mise run image:box:update` moves the pins. The tasks are
 - Build and promote in the Launch Project. An image belongs to one project, and `sc create --image` looks there.
 - The build machine is an ordinary Machine. In a project with a Project Domain it gets a public hostname and a
   Machine Certificate like any other, so each build orders one certificate.
-- The image holds the apt packages, the login user's mise tools under `~/.local`, and `~/.kitchen-setup/box` as
+- The build machine has `security.nesting`, as a Box has, so the step `docker` finds Docker working.
+- The image holds the apt packages, Docker Engine and Compose v2 among them, the login user's mise tools under `~/.local`, and `~/.kitchen-setup/box` as
   built. It holds no secret and no repository. A Box made from it installs nothing at Launch, unless the pins
   moved since the build. Then `box.sh` installs what is missing.
 - The tools are in the login user's home on the machine the image was built on. A Box therefore must have the
@@ -36,8 +38,10 @@ Every command runs on the Box as its login user, through `sc connect <machine> -
 `SANDCASTLE_PROJECT` naming the Launch Project. The login user has `sudo` without a password. `box.sh` uses it for
 apt, the group `kvm`, a DHCP setting, an sshd setting and `loginctl enable-linger`.
 
-The Box must have its devices and `security.nesting` before step 2. `box.sh` checks `/dev/kvm` and `/dev/vsock`
-when `kitchen-setup.toml` asks for `kvm`; it adds no device itself.
+The Box must have its devices and `security.nesting` before step 2. The Kitchen asks for nesting and `/dev/kvm` on
+every Box it creates, whatever `kitchen-setup.toml` says; `"required"` there only makes their absence stop the
+Launch. `box.sh` checks `/dev/kvm` and `/dev/vsock` when `kitchen-setup.toml` asks for `kvm`, and nesting in the
+step `docker`; it adds no device and no setting itself.
 
 ### 1. Send the files
 
@@ -161,6 +165,33 @@ Public Hostname. A Box with no Project Domain is reached only at its private add
 Kitchen passed `--port 3773` has Sandcastle's default port, 3000, so its hostname does not reach T3: `sc ls --json`
 lists its `defaultPort`, and the Kitchen keeps its links on the private address until the Box is updated (next
 section) or created again.
+
+## Docker
+
+The image holds Ubuntu's `docker.io` and `docker-compose-v2`. The step `docker` adds the login user to the group
+`docker`, gives the daemon `"ip-forward-no-drop": true` in `/etc/docker/daemon.json`, and enables and starts
+`docker.service`. Stock Docker turns IP forwarding on at boot and then sets iptables' `FORWARD` policy to `DROP`,
+which stops every other routed network on the Box, such as the bridge of a nested Incus. A Box whose daemon ran
+without the setting gets a restart of the daemon and its `FORWARD` policy set back to `ACCEPT`. A repository's
+services then run with its own `docker` and
+`docker compose` commands, ports published on loopback as in `-p 127.0.0.1:5432:5432`.
+
+Docker's containers start only on a Box with `security.nesting`. Without it the daemon runs and pulls, and every
+container stops before it starts: Incus's AppArmor profile refuses runc's reopen of a `/proc` file, `open sysctl
+net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied`. The Box stays unprivileged with
+nesting. Incus mounts `/dev/.lxc/proc` only with nesting, so the step reads that and, on an Incus guest without it,
+prints `!! this box has no security.nesting: Docker's daemon runs, but its containers do not start` and closes
+`failed`; the Launch goes on. A Box the Kitchen created before nesting was its default keeps going without it. An
+operator turns it on, which restarts the Box:
+
+```sh
+incus config set <remote>:<box> security.nesting=true --project <launch project> && incus restart <remote>:<box> --project <launch project>
+```
+
+A Box that joins the group at a Launch has it in `/etc/group`, but the Launch's own connection and the user's
+systemd started without it. `box.sh` runs the repository's `setup` task and T3 through `sudo -u <login user>` then, which reads the groups anew and keeps the environment, so the
+task reaches the daemon at once, and so do T3's agents and their terminals when the step `t3` starts T3. A T3 that
+already answers is left running without the group. After the Box's next start every session has the group.
 
 ## Boxes created before sidecar routing
 
@@ -303,8 +334,8 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `!! t3 pair failed (exit <n>)` | On a line of its own: the pairing failed |
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
-`dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `skill`, `t3`,
-`ports`, `project`, `thread`. `box.sh tools` prints the first six. kitchen-setup closed phase 4 as `already` when no step printed
+`docker`, `dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `skill`,
+`instructions`, `t3`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
@@ -379,7 +410,8 @@ Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.t
 `agent.env` (the proxy's variables for Claude Code; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started), `github-token.lock` and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
-`~/.codex/config.toml` with a proxy, the global git config, the user unit
+`~/.codex/config.toml` with a proxy, the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
+`<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, the user unit
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
-`/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`.
+`/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf` and `/etc/docker/daemon.json`.
 The step `ports` adds a file per open port to `/etc/sandcastle/ports.d/`, through `sc-port`.

@@ -127,7 +127,8 @@ async fn a_pull_request_launches_a_box_on_its_head_branch(app: Application) -> l
     assert_eq!(record.title.as_deref(), Some("Simulated pull request 8"));
     processes
         .assert_ran(
-            format!("sc create {PROJECT}/bob-kitchen-pr8 --image kitchen-box-latest --port 3773 --kvm").as_str(),
+            format!("sc create {PROJECT}/bob-kitchen-pr8 --image kitchen-box-latest --port 3773 --nesting --kvm")
+                .as_str(),
         )
         .assert_ran_where(|process| process.command().contains("box.sh moyn-dev/kitchen pull 8 - 3773"));
 
