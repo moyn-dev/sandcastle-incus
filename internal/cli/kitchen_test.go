@@ -55,6 +55,9 @@ func (f *fakeKitchenManager) DeployKitchen(_ context.Context, req incusx.Kitchen
 	}
 	result.GitHubAppMissing = f.noGitHubApp
 	result.RepositorySecrets = f.repositorySecrets
+	if req.Settings.OnePasswordVault != "" {
+		result.OnePasswordVault, result.OnePasswordVaultChecked = req.Settings.OnePasswordVault, true
+	}
 	return result, nil
 }
 
@@ -761,5 +764,97 @@ func TestUpdateReportsAnUnreadableKitchenAndUpdatesTheRest(t *testing.T) {
 	renderFleetTable(commandConfig{stdout: &table, stderr: io.Discard}, filterInstallComponents(components, "tc2", ""), "v0.31.0", nil)
 	if !strings.Contains(table.String(), "not updatable: the Kitchen record is not readable") {
 		t.Fatalf("--check must show the Kitchen as not updatable:\n%s", table.String())
+	}
+}
+
+func TestKitchenDeployTurnsOnePasswordOnAndKeepsTheTokenOutOfTheOutput(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	t.Setenv(kitchenOnePasswordTokenEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	tokenFile := filepath.Join(t.TempDir(), "op-token")
+	if err := os.WriteFile(tokenFile, []byte("ops_fromTheFile\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	out, err := executeAdminForTestWithConfig(t, config, append(base, "--1password-vault", "Kitchen secrets", "--1password-token-file", tokenFile)...)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := manager.deploys[0]
+	if got := req.Settings; got.OnePasswordVault != "Kitchen secrets" || got.OnePasswordToken != "ops_fromTheFile" || got.NoOnePassword {
+		t.Fatalf("settings = %+v", got)
+	}
+	if req.OnePasswordCLI == nil {
+		t.Fatal("the deploy has no op to install")
+	}
+	for _, want := range []string{
+		`1Password: the Kitchen reads Repository secrets from vault "Kitchen secrets" (the token sees this vault and no other).`,
+		"The deploy did not check what the token may do in the vault",
+		"Give its service account read access to this vault and nothing more.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "ops_fromTheFile") {
+		t.Fatalf("deploy output shows the token:\n%s", out)
+	}
+
+	t.Setenv(kitchenOnePasswordTokenEnv, "ops_fromTheEnvironment")
+	if _, err := executeAdminForTestWithConfig(t, config, append(base, "--1password-vault", "Kitchen secrets")...); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[1].Settings.OnePasswordToken; got != "ops_fromTheEnvironment" {
+		t.Fatalf("token = %q, want the environment's", got)
+	}
+}
+
+func TestKitchenDeployRefusesHalfOfOnePassword(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	tokenFile := filepath.Join(t.TempDir(), "op-token")
+	if err := os.WriteFile(tokenFile, []byte("ops_token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--no-publish")
+	for _, refused := range []struct {
+		name, envToken string
+		args           []string
+	}{
+		{"a vault without a token", "", []string{"--1password-vault", "Kitchen"}},
+		{"a token file without a vault", "", []string{"--1password-token-file", tokenFile}},
+		{"a token in the environment without a vault", "ops_token", nil},
+		{"--no-1password beside a vault", "", []string{"--no-1password", "--1password-vault", "Kitchen"}},
+		{"--no-1password beside a token", "ops_token", []string{"--no-1password"}},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			t.Setenv(kitchenOnePasswordTokenEnv, refused.envToken)
+			manager := &fakeKitchenManager{}
+			_, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager}, append(base, refused.args...)...)
+			if err == nil || len(manager.deploys) != 0 {
+				t.Fatalf("err = %v, deploys = %d", err, len(manager.deploys))
+			}
+			if strings.Contains(err.Error(), "ops_token") {
+				t.Fatalf("the refusal shows the token: %v", err)
+			}
+		})
+	}
+
+	t.Setenv(kitchenOnePasswordTokenEnv, "")
+	for _, given := range []struct {
+		args []string
+		off  bool
+	}{{nil, false}, {[]string{"--no-1password"}, true}} {
+		manager := &fakeKitchenManager{}
+		if _, err := executeAdminForTestWithConfig(t, commandConfig{kitchen: manager}, append(base, given.args...)...); err != nil {
+			t.Fatal(err)
+		}
+		if got := manager.deploys[0].Settings; got.OnePasswordVault != "" || got.OnePasswordToken != "" || got.NoOnePassword != given.off {
+			t.Fatalf("%v: settings = %+v", given.args, got)
+		}
 	}
 }
