@@ -5710,7 +5710,7 @@ branch (`mise run image:box:build-in-project`, then promoted), a Kitchen with a 
 
 ---
 
-## Phase 41 — Kitchen: the git cache on /workspace (#394, ADR-0040) ⚠️ written, not yet run: the unit tests (`images/boxtest`: the helper against local repositories, and a whole Launch with `KITCHEN_GIT_CACHE=1`) cover the Box's side; no install has these steps
+## Phase 41 — Kitchen: the git cache on /workspace (#394, ADR-0040) ✅ 41a–41g PASS 2026-12-15 in the Kitchen e2e runner (`scripts/kitchen-e2e.sh run 41`, steps/61-git-cache.sh), against kitchen-mock: pull request 2 and the repository stand in for issues 7 and 9, and the mirror is `/workspace/.kitchen/git/github.default.kt/acme/widgets.git`; 41h is not automated; not yet run on a real install
 
 A Launch clones from bare mirrors on the Launch Project's `/workspace` volume. Needs a Kitchen deployed from this
 branch, a Box image built from it (`mise run image:box:build-in-project`, then promoted), and a repository
