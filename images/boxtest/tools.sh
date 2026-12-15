@@ -419,6 +419,8 @@ esac'
 case "$2 $3" in
   "-q enable") echo "$4" >> "$HOME/enabled" ;;
   "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
+  "-q disable") grep -vxF "$5" "$HOME/enabled" > "$HOME/enabled.new"; mv "$HOME/enabled.new" "$HOME/enabled" ;;
+  "-q is-active") exit 1 ;;
   "show kitchen-t3.service") n=$(cat "$HOME/t3-shows" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/t3-shows"
     case $(cat "$HOME/t3-unit" 2>/dev/null) in
       crashed-once) printf "ActiveState=active\nNRestarts=%s\n" $((n > 0)) ;;
@@ -1038,6 +1040,56 @@ send=$(grep -o "'mkdir -p ~/.kitchen-setup && rm -f[^']*'" scripts/box-image.sh)
 check "the README sends the files as the image build does" "sc connect <machine> -- $send" cat images/box/README.md
 order=${steps#-- }
 check "the README lists the steps of the main form in order" "${order// -- /\`, \`}" tr '\n' ' ' < images/box/README.md
+# box.sh generalize, before a Box is saved as a Repository image: after a Launch with a proxy, the agents and shells
+# have used the Box, and generalize leaves nothing of that Launch or its launcher.
+launch https://proxy.test >/dev/null
+mkdir -p "$lb/.claude/projects/foo" "$lb/.claude/todos" "$lb/.claude/shell-snapshots" "$lb/.claude/statsig" \
+  "$lb/.codex/sessions/2026" "$lb/.codex/log" "$lb/.t3/runtime/versions" "$lb/.config/gh" "$lb/.docker"
+for f in .claude/projects/foo/s.jsonl .claude/history.jsonl .claude/todos/t.json .claude/shell-snapshots/s.sh \
+  .claude/statsig/s .claude.json .claude/.credentials.json .codex/sessions/2026/s.jsonl .codex/history.jsonl \
+  .codex/log/codex.log .codex/auth.json .codex/state_5.sqlite .bash_history .zsh_history .python_history \
+  .node_repl_history .lesshst .config/gh/hosts.yml .t3/runtime/versions/v .kitchen-setup/github-refresh \
+  .kitchen-setup/ghcr-login .kitchen-setup/env.new .kitchen-setup/github-renewal .kitchen-setup/jot-token; do
+  echo secret > "$lb/$f"
+done
+cp "$lb/.kitchen-setup/env" "$lb/.kitchen-setup/kitchen-setup.toml"
+printf '\n[marketplaces.keep]\nsource = "k"\n' >> "$lb/.codex/config.toml"
+printf '{"auths":{"quay.io":{"auth":"cTpy"}},"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}\n' > "$lb/.docker/config.json"
+jq '. + {"theme": "mine"}' "$lb/.gemini/antigravity-cli/settings.json" > "$lb/agy.new" && mv "$lb/agy.new" "$lb/.gemini/antigravity-cli/settings.json"
+generalize() { on_lb bash "$lb/.kitchen-setup/box/box.sh" generalize 2>&1; echo "rc=$?"; }
+gen=$(generalize)
+check "generalize ends well" "rc=0" echo "$gen"
+check "generalize stops T3 first and keeps it from starting at the image's first boot" "$(printf -- "-- t3: kitchen-t3.service stopped and disabled, T3's userdata removed; its runtime stays\nkitchen-t3.service stopped and disabled")" echo "$gen"
+exact "T3's unit is no longer enabled" "0" sh -c "grep -c kitchen-t3.service '$lb/enabled'"
+check "generalize names what it removed" "removed $lb/.kitchen-setup/github-renewal" echo "$gen"
+check "generalize empties the journal, with sudo" "sudo -n journalctl --vacuum-time=1s" cat "$lb/calls"
+# Every path a Launch, T3, the agents or the shells left that names the launcher or holds a secret.
+left=''
+for f in .kitchen-setup/env .kitchen-setup/agent.env .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
+  .kitchen-setup/jot-token .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
+  .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
+  .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
+  .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \
+  .codex/state_5.sqlite .bash_history .zsh_history .python_history .node_repl_history .lesshst .config/gh/hosts.yml; do
+  [ ! -e "$lb/$f" ] || left+=" $f"
+done
+exact "generalize leaves none of the Launch's secrets, records, sessions or histories" "" echo "$left"
+exact "nor the launcher's git name" "" git config -f "$lb/.gitconfig" user.name
+exact "nor their git address" "" git config -f "$lb/.gitconfig" user.email
+check "git still asks box/bin/gh for the token" "auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
+exact "nor the proxy in Codex's config, whose own tables stay" "01" sh -c "echo \$(grep -c proxy '$lb/.codex/config.toml') \$(grep -c '^\[marketplaces.keep\]' '$lb/.codex/config.toml')"
+exact "nor the proxy in agy's settings, whose other keys stay" '{"theme":"mine"}' jq -c . "$lb/.gemini/antigravity-cli/settings.json"
+exact "nor Docker's auths, whose credential helpers stay" '{"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}' jq -c . "$lb/.docker/config.json"
+kept=''
+for f in .kitchen-setup/box/box.sh .kitchen-setup/shell.sh .t3/runtime/versions/v .claude/plugins/installed_plugins.json \
+  .claude/skills/sandcastle/SKILL.md .claude/CLAUDE.md .claude/pstack-models.md .codex/AGENTS.md .codex/pstack-models.md \
+  .codex/skills/sandcastle/SKILL.md .config/systemd/user/kitchen-t3.service foo/.git; do
+  [ -e "$lb/$f" ] || kept+=" $f"
+done
+exact "generalize keeps the setup: box, shell.sh, T3's runtime, plugins, skills, instructions, the clone" "" echo "$kept"
+again=$(generalize)
+exact "a second generalize finds every step already" "77" echo "$(grep -c '^-- ' <<<"$again") $(grep -cE '^   already [0-9]+s$' <<<"$again")"
+exact "and removes nothing" "0" grep -c '^removed ' <<<"$again"
 # The image build (box.sh tools): each plugin at its pin, in a home that has none, and the next Launch moves off the pin.
 rm -rf "$lb/.claude/plugins" "$lb/.claude/pstack-models.md" "$lb/.codex" "$lb/.kitchen-setup/plugins" "$lb/.gemini/config"
 calls_before=$(wc -l < "$lb/calls")
