@@ -235,11 +235,20 @@ func (c kitchenClient) do(ctx context.Context, method, path, token string, body 
 	if c.timeout > 0 {
 		timeout = c.timeout
 	}
-	response, err := (&http.Client{Timeout: timeout}).Do(request)
+	client := &http.Client{Timeout: timeout}
+	if path == jotPath {
+		// A 307 or 308 would replay the personal token at the redirect destination.
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		return 0, fmt.Errorf("reach the Kitchen at %s: %w", c.base, err)
 	}
 	defer response.Body.Close()
+	if path == jotPath && response.StatusCode >= 300 {
+		// A proxy may echo the submitted value. Even retry diagnostics must omit the body.
+		return response.StatusCode, &kitchenError{status: response.StatusCode, message: http.StatusText(response.StatusCode)}
+	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
 	if err != nil {
 		// An answer cut off on the way is no answer.

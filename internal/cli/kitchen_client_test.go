@@ -272,6 +272,7 @@ func TestKitchenForSaysWhenTheInstallHasNoKitchen(t *testing.T) {
 // them. `sc box archive download` has --force beyond the issue; see
 // implementation-notes.md.
 var kitchenCommandTree = map[string][]string{
+	"update-jot-login":     {"expires-in", "status", "remove"},
 	"box list":             {"others", "deleted"},
 	"box show":             {},
 	"box log":              {"follow"},
@@ -301,7 +302,7 @@ var kitchenCommandTree = map[string][]string{
 	"kitchen github-app":       {},
 }
 
-// builtKitchenTree walks `sc box` and `sc kitchen` and returns each command
+// builtKitchenTree walks the Kitchen commands and returns each command
 // that runs, by its path, with its own flags. It fails on a hidden command
 // and on two commands of one group with the same name.
 func builtKitchenTree(t *testing.T) map[string][]string {
@@ -335,7 +336,7 @@ func builtKitchenTree(t *testing.T) map[string][]string {
 		sort.Strings(flags)
 		built[path] = flags
 	}
-	for _, group := range []string{"box", "kitchen"} {
+	for _, group := range []string{"box", "kitchen", "update-jot-login"} {
 		command, _, err := root.Find([]string{group})
 		if err != nil || command.Name() != group {
 			t.Fatalf("sc %s is not wired: %v", group, err)

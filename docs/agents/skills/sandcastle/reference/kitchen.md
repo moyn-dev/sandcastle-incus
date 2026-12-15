@@ -263,6 +263,27 @@ sc kitchen token revoke --login alice --yes  # Kitchen admins: every token of al
   reach for a day: nothing was revoked, and the same token works again when
   GitHub answers.
 
+## Personal jot login
+
+Run this on the launcher's computer with jot signed in to `https://jot.moyn.dev`.
+
+```sh
+sc update-jot-login --status       # check the Kitchen account and whether a token is saved
+sc update-jot-login                # create and save a token for 90 days
+sc update-jot-login --expires-in 168h  # alternatively, set a seven-day lifetime
+sc update-jot-login --remove       # forget the saved token for future Launches
+```
+
+The current remote selects the Kitchen. Only the update needs a local jot
+login. Each update creates a new token. Use `--json` for `login` and
+`configured`. Status does not check expiry or contact jot.
+
+New Boxes with this token are private to the launcher. Only launch code you
+trust. Repository scripts and members of the Shared Tenant can read the
+token. Relaunch private Boxes to pick up a change. Shared Boxes never get
+the token. Revoke superseded tokens in jot when no longer needed. Removing
+a token from the Kitchen does not revoke it in jot.
+
 ## Status, sign-in and the GitHub App
 
 ```bash
