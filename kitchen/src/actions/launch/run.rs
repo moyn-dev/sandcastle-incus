@@ -814,11 +814,18 @@ async fn images(
     let reached: Vec<String> = for_box.token.siblings().reached().map(ToString::to_string).collect();
     match repository_image::choose(&aliases, repository, for_box.repository.id(), &reached) {
         Choice::Image(image) => {
-            let fingerprint = aliases
+            let Some(fingerprint) = aliases
                 .iter()
                 .find(|found| found.name == image.alias)
                 .map(|found| found.fingerprint.to_ascii_lowercase())
-                .expect("choose takes an image only from an alias of the list");
+            else {
+                log.say(format!(
+                    "{} has no fingerprint, so the Box starts from the Box image",
+                    image.alias
+                ))
+                .await?;
+                return Ok((from, Some(aliases)));
+            };
             from.insert(
                 0,
                 FromImage {
