@@ -106,7 +106,7 @@ check "promote plans without acting" "kitchen-box-latest names $old, in one chan
 cat > "$tmp/bin/mise" <<'SH'
 #!/usr/bin/env bash
 echo "mise $*" >> "$CALLS"
-[ "$1" != latest ] || case $2 in claude) echo 9.9.9 ;; *) awk -F'"' -v t="$2" 'index($0, t " = ") == 1 || index($0, "\"" t "\" = ") == 1 { print $(NF - 1) }' mise.toml ;; esac
+[ "$1" != latest ] || case $2 in claude) echo 9.9.9 ;; *) awk -v t="$2" 'index($0, t " = ") == 1 || index($0, "\"" t "\" = ") == 1 { match($0, /"[0-9]+\.[0-9]+\.[0-9]+"/); print substr($0, RSTART + 1, RLENGTH - 2) }' mise.toml ;; esac
 SH
 chmod +x "$tmp/bin/mise"
 check "update includes the public jot release" "github:moyn-dev/homebrew-jot" run $b update --dry-run
@@ -116,8 +116,39 @@ exact "update leaves node to its major" "0" grep -c "^ *node " <(run $b update -
 out=$(run $b update)
 check "update says what moves" "claude 2.1.336 -> 9.9.9" echo "$out"
 check "update says what stays" "gh 2.106.0" echo "$out"
+check "update reads a pin written as a table, agy's" "github:google-antigravity/antigravity-cli 1.5.31" echo "$out"
 check "update locks the moves for both platforms" "mise lock --platform linux-x64,macos-arm64 claude@9.9.9" cat "$CALLS"
 exact "update locks nothing else by name" "1" grep -c "@" "$CALLS"
 check "update then bumps the lock within every pin" "mise lock --bump --platform linux-x64,macos-arm64" cat "$CALLS"
 
+
+# Update moves the pins of images/box/plugins.toml to the latest GitHub release. gh answers for the two repositories; the
+# test runs in a copy, since the script writes the file.
+cat > "$tmp/bin/gh" <<'SH'
+#!/usr/bin/env bash
+echo "gh $*" >> "$CALLS"
+case $2 in
+  repos/michael-denyer/pstack-claude/releases/latest) echo "${PSTACK_TAG-v9.9.9}" ;;
+  repos/mattpocock/skills/releases/latest) echo v1.3.2 ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$tmp/bin/gh"
+check "update plans the plugins' pins" "2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: pstack mattpocock-skills" run $b update --dry-run
+copy=$tmp/repo
+mkdir -p "$copy"
+cp -r scripts images "$copy/"
+git init -q "$copy"
+: > "$CALLS"
+out=$(cd "$copy" && PATH=$tmp/bin:$PATH scripts/box-image.sh update 2>&1)
+check "update says which plugin moves" "pstack 0.9.188 -> 9.9.9" echo "$out"
+check "update says which plugin stays" "mattpocock-skills 1.3.2" echo "$out"
+check "update writes the new pin" 'version = "9.9.9"' sed -n '/^\[pstack\]/,/^$/p' "$copy/images/box/plugins.toml"
+check "update leaves the other plugin's pin" 'version = "1.3.2"' sed -n "/^\\[mattpocock-skills\\]/,\$p" "$copy/images/box/plugins.toml"
+check "update leaves the rest of the file" 'tag_prefix = "v"' cat "$copy/images/box/plugins.toml"
+check "update asks GitHub for each plugin's latest release" "gh api repos/mattpocock/skills/releases/latest --jq .tag_name" cat "$CALLS"
+out=$(cd "$copy" && PATH=$tmp/bin:$PATH PSTACK_TAG=v9.9.9 scripts/box-image.sh update 2>&1)
+check "a second update finds the pins current" "== 2. plugins: already" echo "$out"
+out=$(cd "$copy" && PATH=$tmp/bin:$PATH PSTACK_TAG=nightly scripts/box-image.sh update 2>&1; echo "rc=$?")
+check "a release whose tag lacks the prefix stops the update" "does not start with the tag prefix 'v'" echo "$out"
 exit $bad

@@ -8,6 +8,9 @@ gh = "2.106.0"
 "github:moyn-dev/homebrew-jot" = "0.7.1"
 # microsandbox, for microVMs. msb finds its libkrunfw beside itself.
 "github:superradcompany/microsandbox" = "0.8.4"
+# Antigravity (agy), which runs its models through the model proxy (box.sh, step proxy). Its release names the
+# binary antigravity; pstack's installer and people call it agy.
+"github:google-antigravity/antigravity-cli" = { version = "1.5.31", rename_exe = "agy" }
 # T3 and the Node it runs on.
 node = "24"
 "npm:t3" = "0.1.13"

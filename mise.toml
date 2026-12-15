@@ -44,7 +44,7 @@ description = "On a kitchen-setup box only: Incus from Zabbly, Tailscale, and in
 run = "scripts/kitchen-setup.sh"
 
 [tasks."skill:sync"]
-description = "Copy the tracked agent skill (docs/agents/skills/sandcastle) into the embedded copy the binary ships (internal/agentskill/sandcastle)"
+description = "Copy the tracked agent skill (docs/agents/skills/sandcastle) into the embedded copy the binary ships (internal/agentskill/sandcastle) and the copy every Box gets (images/box/skills/sandcastle)"
 run = "make skill-sync"
 
 [tasks."kitchen:build"]
@@ -230,7 +230,7 @@ run = "bash scripts/box-image.sh update"
 [tasks."test:box"]
 description = "Lint the Box's scripts and their tests with shellcheck, then run the tests (images/boxtest)"
 run = [
-  "mise x shellcheck@0.11 -- shellcheck -x -s bash images/box/box.sh images/box/github-token.sh images/box/bin/gh scripts/box-image.sh images/boxtest/tools.sh images/boxtest/image.sh",
+  "mise x shellcheck@0.11 -- shellcheck -x -s bash images/box/box.sh images/box/github-token.sh images/box/bin/gh images/box/bin/agy scripts/box-image.sh images/boxtest/tools.sh images/boxtest/image.sh",
   "bash images/boxtest/tools.sh",
   "bash images/boxtest/image.sh",
 ]

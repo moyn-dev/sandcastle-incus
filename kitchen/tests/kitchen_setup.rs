@@ -243,6 +243,22 @@ fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
                     "{shown}: packages"
                 );
 
+                let ask = assignments
+                    .lines()
+                    .find_map(|line| line.strip_prefix("agents_ask="))
+                    .expect("kitchen.py box says whether [agents] plugins is set")
+                    .trim_matches('\'');
+                let names = assignments
+                    .lines()
+                    .find_map(|line| line.strip_prefix("agents_plugins="))
+                    .expect("kitchen.py box names the plugins")
+                    .trim_matches('\'');
+                assert_eq!(
+                    (ask == "1").then(|| names.split_whitespace().map(str::to_owned).collect::<Vec<_>>()),
+                    setup.plugins,
+                    "{shown}: [agents] plugins"
+                );
+
                 let (_, plan, _) = kitchen_py("plan", &file);
                 let siblings: Vec<&str> = plan
                     .lines()

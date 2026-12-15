@@ -4473,6 +4473,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 34 | sibling repositories for a Box | none yet | `siblings-a` (written, not yet run) | no |
 | 37 | Repository secrets from 1Password | #379 | none yet (by hand, not yet run) | yes: `SANDCASTLE_E2E_1PASSWORD_TOKEN` and `SANDCASTLE_E2E_1PASSWORD_VAULT`; without both the phase is skipped |
 | 39 | Personal jot access on Boxes | #388 | manual, no live run recorded | two test jot identities for the live check |
+| 40 | agent plugins in every Box | #390 | `40a`, `40c-config`, `40d`, `40g` (written, not yet run); `40b`, `40e` skipped | no; the Box reaches the real GitHub for the plugins' releases |
 
 ### Results of the Kitchen phases
 
@@ -5686,6 +5687,27 @@ read one private image `ghcr.io/$ORG/<image>`, and one with a second scope, `wid
 | **38e** an upgrade keeps it | the deploy with Phase 18's flags only prints `ghcr.io: … (kept from the earlier deploy; --no-ghcr-pull drops it).` |
 | **38f** turn it off | the deploy with `--no-ghcr-pull` removes both lines from `/etc/kitchen/env`; the next Launch sends no `GHCR_PULL_` line |
 
+## Phase 40 — Kitchen: agent plugins in every Box (#390) ⚠️ written, not yet run: the unit tests (`images/boxtest`) play the agents; the runner's `steps/61-plugins.sh` has `40a`, `40c-config`, `40d` and `40g` and no run of them yet, and no install has these steps
+
+Every Box has pstack and mattpocock-skills in Claude Code, Codex and Antigravity. The image carries the pins of
+`images/box/plugins.toml`, and every Launch moves them to the latest release. Needs a Box image built from this
+branch (`mise run image:box:build-in-project`, then promoted), a Kitchen with a model proxy (`KITCHEN_PROXY_URL`,
+`KITCHEN_PROXY_API_KEY`), and a repository `$ORG/kitchen` with an issue 7. `B` is the Box of that issue.
+
+| Step | PASS when |
+|---|---|
+| **40a** the image has them | `sc create try-box --image <the new build>` (not launched). On it, with no network: `jq -r '.plugins \| keys[]' ~/.claude/plugins/installed_plugins.json` prints `mattpocock-skills@mattpocock` and `pstack@pstack-claude`; `ls ~/.codex/plugins/cache/*/*` shows `mattpocock-skills` and `pstack`, each with its version; `ls ~/.gemini/config/plugins` has both; `cat ~/.claude/pstack-models.md` has no line naming `opus`, `fable`, `sonnet` or `haiku`. `agy --version` prints `1.5.31` |
+| **40b** every agent lists both skill sets | on `B` after a Launch, `claude -p "List your skills that are named poteto-mode or tdd. Reply with their names only."` names both; the same asked of `codex exec` and of `agy -p` names both. In T3, a new Claude Code thread asked "which skills do you have?" names `poteto-mode` and `tdd` |
+| **40c** agy answers through the proxy | on `B`, `agy -p "Reply with OK"` answers without a Google sign-in; `cat ~/.gemini/antigravity-cli/settings.json` has `"modelProvider": "gemini"`; `grep -c '^GEMINI_API_KEY=\|^GOOGLE_GEMINI_BASE_URL=' ~/.kitchen-setup/agent.env` prints `2`; the wrapper adds the model: `agy --model gemini-api://gemini-3-flash -p "Reply with OK"` answers too |
+| **40d** a Launch with the plugins already there | **Launch again** at once: the job's step `plugins` closes `already` |
+| **40e** a new upstream release | after pstack or mattpocock publishes a release, **Launch again**: the step `plugins` is `done` with a line `claude: pstack <old> → <new>` and the same for `codex:` and `agy:`; `claude plugin list` on `B` names `<new>`; the step is `already` at the Launch after |
+| **40f** no GitHub | on `B`, `sudo iptables -I OUTPUT -d github.com -j REJECT` (or block it at the Box's network), and Launch again: the job ends `done`; the step `plugins` has a line starting `!! ` and ends `done`; the other steps ran; the plugins are the ones of 40e; remove the rule |
+| **40g** a repository chooses | with `[agents]\nplugins = []` in `$ORG/kitchen`'s `kitchen-setup.toml` on the Launch's branch, a new Box's step `plugins` closes `skipped` with the line `no plugin is asked for`, and `~/.claude/plugins/installed_plugins.json` of a Box made from a bare Ubuntu image holds no plugin. With `plugins = ["pstack"]` a Launch moves pstack only |
+| **40h** the pins move | `mise run image:box:update` changes `images/box/plugins.toml` to the latest GitHub release of each plugin (`git diff` shows two `version` lines at most) and prints `== 2. plugins: done` |
+| **40i** Antigravity in T3 | on `B` after a Launch with a proxy, `jq -c .providerInstances.antigravity ~/.t3/userdata/settings.json` prints `{"driver":"antigravity","enabled":true,"config":{"authMethod":"gemini-api-key"}}`; `grep -c apiKey ~/.t3/userdata/settings.json` prints `0`; T3's provider picker lists Antigravity. **Launch again**: the step `proxy` closes `already`. **Blocked**: a T3 thread on Antigravity answers only once the deployed cliproxy (`moyn-dev/CLIProxyAPI`) aliases the names agy asks for in ACP mode, `gemini-3.1-pro-preview` and base names such as `gemini-4-neon`. Until then the thread fails with the proxy's unknown-model error; ACP ignores `--model` and refuses `gemini-api://` ids in `session/set_model` (agy 1.5.31, checked by hand 2026-12-15) |
+| **40j** no proxy, no Antigravity | Launch `B` with an install without a proxy: `jq .providerInstances.antigravity ~/.t3/userdata/settings.json` prints `null`, and T3's other settings are as before. With `"authMethod": "oauth-personal"` set by hand first, the instance stays |
+| **40k** the sandcastle skill | on `B` after a Launch, `head -3 ~/.claude/skills/sandcastle/SKILL.md` and the same under `~/.codex/skills/` show `name: sandcastle`; `cat ~/.claude/skills/sandcastle/.sc-skill-version` has `version=` and `cli=box.sh`. `echo x >> ~/.codex/skills/sandcastle/SKILL.md`, **Launch again**: the step `skill` closes `done` and `diff -r -x .sc-skill-version ~/.kitchen-setup/box/skills/sandcastle ~/.codex/skills/sandcastle` prints nothing; the Launch after closes it `already`. A Claude Code session asked "do you have a skill named sandcastle?" says yes |
+
 ---
 
 ## Phase 39 — Personal jot access on Boxes (#388)
@@ -5756,6 +5778,7 @@ A step's id names the phase it runs:
 | `pages-*` | the Box list, jobs and launch log |
 | `targets-*`, `secrets-*`, `terminal-*`, `sessions-*` | pull request and repository targets, repository secrets, the terminal, live sessions |
 | `siblings-*` | Phase 34, a Box that asks for sibling repositories (written, not yet run) |
+| `40*` | Phase 40, the agent plugins: `40a` on a Machine from `kitchen-box-latest`, the others on the Box of `mock-launch`, whose step `plugins` reaches the real GitHub (written, not yet run). `40c-config` checks agy's proxy files only; `40b`, `40e`, `40f` and `40h` are not scripted or skip |
 | `delete-*` | stop and delete a Box and keep its archive |
 | `cleanup-*` | Cleanup of idle Boxes |
 | `mock-*` | the same launch to its end against `kitchen-mock`: GitHub's web flow, `git push`, token renewal, pull request and repository Boxes, the brain summary |

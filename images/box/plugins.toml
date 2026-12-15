@@ -1,0 +1,23 @@
+# The agent plugins every Box has, in Claude Code, Codex and Antigravity (agy). box.sh reads this through kitchen.py:
+# the image build installs each at `version`, and every Launch moves it to the latest release. A repository's
+# kitchen-setup.toml chooses among them with [agents] plugins. `mise run image:box:update` moves the pins.
+#
+#   marketplace  owner/repo on GitHub: the plugin marketplace of Claude Code and Codex, and agy's source
+#   version      the release the image carries, without the tag's prefix
+#   plugin       plugin@marketplace, as Claude Code and Codex name it
+#   tag_prefix   the text before the version in the release's tag (v0.9.188 is "v")
+#   agy          how agy gets it: "npm:<package>" runs `npx <package> --only agy`, "git" installs a clone of the tag
+
+[pstack]
+marketplace = "michael-denyer/pstack-claude"
+version = "0.9.188"
+plugin = "pstack@pstack-claude"
+tag_prefix = "v"
+agy = "npm:open-pstack"
+
+[mattpocock-skills]
+marketplace = "mattpocock/skills"
+version = "1.3.2"
+plugin = "mattpocock-skills@mattpocock"
+tag_prefix = "v"
+agy = "git"

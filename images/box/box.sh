@@ -91,7 +91,7 @@ apt_install() {
 # v2 run a repository's own services, such as its database.
 packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less docker.io docker-compose-v2'
 # What a box must answer to, image or not.
-commands='git curl jq make python3 mise gh claude codex node t3 msb jot docker'
+commands='git curl jq make python3 mise gh claude codex agy node t3 msb jot docker'
 # sshd's penalty for a connection that closes without trying to authenticate, set to nothing. The others stay.
 sshd_set='PerSourcePenalties noauth:0'
 # Before the base image's drop-ins: sshd keeps the first value it reads for each penalty.
@@ -243,9 +243,274 @@ tools() {
   fi
 }
 
+# The agent plugins of box/plugins.toml, in each of Claude Code, Codex and agy that is on the Box. kitchen.py prints one
+# line a plugin: name, plugin@marketplace, repository, pin, tag prefix and agy source, "-" where there is none. The
+# loop sets p_* from it; the functions per harness read them.
+#   plugins image    the image build: each plugin at its pin, whatever the repository asks. A failure stops the build
+#   plugins update   a Launch: each plugin the repository wants at its latest release. A failure is a line "!! ", never
+#                    the end of the Launch: the Box keeps the copy it had
+# Claude Code and Codex read versions from their own files, never from `plugin list`, which waits for a terminal. agy
+# has no such file: the version it was last given is in ~/.kitchen-setup/plugins/agy-<name>.
+# plugin_gate   whether another plugin command may run: not after a timeout, and not once the step's time budget is
+# spent. The first refusal for the budget is one "!! " line.
+plugin_gate() {
+  [ -z "$plugins_stalled" ] || return 1
+  if [ "$SECONDS" -ge "$plugins_deadline" ]; then
+    plugins_stalled=1
+    plugin_failed=1
+    echo "!! the plugins' ${plugin_budget}s are spent; the rest of the plugin step is left out"
+    return 1
+  fi
+}
+# plugin_wait   the timeout of the next command: plugin_timeout, or what is left of the budget when that is less.
+plugin_wait() {
+  local left=$((plugins_deadline - SECONDS))
+  if [ "$left" -lt "$plugin_timeout" ]; then echo "$left"; else echo "$plugin_timeout"; fi
+}
+# try <what> <command...>   the command under timeout, silent unless it fails. A failure is one "!! " line, and a
+# timeout stops the commands after it, so a GitHub that does not answer costs one timeout.
+try() {
+  local what=$1 out rc wait
+  shift
+  plugin_gate || return 1
+  wait=$(plugin_wait)
+  out=$(timeout "$wait" "$@" </dev/null 2>&1) && return 0
+  rc=$?
+  plugin_failed=1
+  if [ "$rc" = 124 ]; then
+    plugins_stalled=1
+    echo "!! $what did not answer in ${wait}s; the other plugin commands are left out"
+  else
+    echo "!! $what failed (exit $rc): $(tail -n 2 <<<"$out" | tr '\n' ' ')"
+  fi
+  return 1
+}
+claude_version() { jq -r --arg id "$p_id" '.plugins[$id][0].version // empty' "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null || true; }
+codex_version() { { ls "$HOME/.codex/plugins/cache/$p_mkt/${p_id%@*}" 2>/dev/null || true; } | sort -V | tail -1; }
+agy_version() { cat "$home/plugins/agy-$p_name" 2>/dev/null || true; }
+# <harness>_sync <tag>   $1 is the release's tag to pin the marketplace to, or empty for its newest. A marketplace
+# added with a tag stays on it, so moving off a pin removes the marketplace and adds it again.
+claude_sync() {
+  local have want=${1:--} src=$p_repo
+  [ -z "${1:-}" ] || src+="#$1"
+  have=$(jq -r --arg m "$p_mkt" 'if has($m) then (.[$m].source.ref // "-") else "" end' "$HOME/.claude/plugins/known_marketplaces.json" 2>/dev/null || true)
+  if [ "$have" = "$want" ]; then
+    [ "$want" != - ] || try "claude plugin marketplace update $p_mkt" claude plugin marketplace update "$p_mkt" || return 1
+  else
+    { [ -z "$have" ] || try "claude plugin marketplace remove $p_mkt" claude plugin marketplace remove "$p_mkt"; } &&
+      try "claude plugin marketplace add $src" claude plugin marketplace add "$src" || return 1
+  fi
+  if [ -n "$(claude_version)" ]; then
+    try "claude plugin update $p_id" claude plugin update "$p_id"
+  else
+    try "claude plugin install $p_id" claude plugin install "$p_id"
+  fi
+}
+codex_sync() {
+  local have want=${1:--} ref=()
+  [ -z "${1:-}" ] || ref=(--ref "$1")
+  have=$(awk -v s="[marketplaces.$p_mkt]" '
+    $0 == s { seen = 1; inside = 1; next }
+    /^\[/ { inside = 0 }
+    inside && /^ref[ ]*=/ { r = $0; sub(/^ref[ ]*=[ ]*"/, "", r); sub(/"$/, "", r) }
+    END { if (seen) print (r == "" ? "-" : r) }' "$HOME/.codex/config.toml" 2>/dev/null || true)
+  if [ "$have" = "$want" ]; then
+    [ "$want" != - ] || try "codex plugin marketplace upgrade $p_mkt" codex plugin marketplace upgrade "$p_mkt" || return 1
+  else
+    { [ -z "$have" ] || try "codex plugin marketplace remove $p_mkt" codex plugin marketplace remove "$p_mkt"; } &&
+      try "codex plugin marketplace add $p_repo" codex plugin marketplace add "$p_repo" "${ref[@]}" || return 1
+  fi
+  try "codex plugin add $p_id" codex plugin add "$p_id"
+}
+# agy_sync <version>   installs the plugin at the release and notes the version. pstack comes from its npm package at
+# that version, which stages the plugin and runs agy plugin install; the other plugins from a shallow clone of the tag.
+# A failure leaves the old note.
+agy_sync() {
+  local tmp rc
+  case $p_agy in
+    npm:*) try "npx ${p_agy#npm:}@$1 --only agy" npx -y "${p_agy#npm:}@$1" --only agy ;;
+    *)
+      tmp=$(mktemp -d)
+      try "git clone $p_repo at $p_prefix$1" git clone -q --depth 1 --branch "$p_prefix$1" "https://github.com/$p_repo.git" "$tmp/$p_name" &&
+        try "agy plugin install $p_name" agy plugin install "$tmp/$p_name"
+      rc=$?
+      rm -rf "$tmp"
+      [ "$rc" = 0 ]
+      ;;
+  esac || return 1
+  mkdir -p "$home/plugins"
+  echo "$1" > "$home/plugins/agy-$p_name"
+}
+# latest_tag   sets latest to the newest release of p_repo, without its tag prefix; fails when GitHub does not answer
+# or the repository has none. Not in a subshell: a timeout stops the step's other commands, as with try.
+latest_tag() {
+  local out rc wait
+  latest=''
+  plugin_gate || return 1
+  wait=$(plugin_wait)
+  out=$(timeout "$wait" git ls-remote --tags --refs "https://github.com/$p_repo.git" </dev/null 2>/dev/null) && rc=0 || rc=$?
+  if [ "$rc" = 124 ]; then
+    plugins_stalled=1
+    plugin_failed=1
+    echo "!! git ls-remote $p_repo did not answer in ${wait}s; the other plugin commands are left out"
+    return 1
+  fi
+  latest=$(sed -n "s|.*refs/tags/$p_prefix\([0-9][0-9.]*\)\$|\1|p" <<<"$out" | sort -V | tail -1)
+  [ -n "$latest" ]
+}
+# pstack_sheet <harness>   where the harness reads pstack's model configuration
+pstack_sheet() {
+  case $1 in claude) echo "$HOME/.claude/pstack-models.md" ;; codex) echo "$HOME/.codex/pstack-models.md" ;; *) echo "$HOME/.gemini/config/pstack-models.md" ;; esac
+}
+# pstack's roles run on the session's own model: the model proxy serves none of pstack's default names.
+pstack_models() {
+  local role
+  echo '# pstack model configuration'
+  echo
+  echo 'Written by box/box.sh: every role runs on the parent session'"'"'s model, which is the one the model proxy serves.'
+  echo
+  for role in 'feature, refactoring' bug-fix perf-issue hillclimb 'judgment and prose' 'strongest judgment' 'swarm workers' \
+    'thermos reviewers' 'no-comments reviewer'; do
+    echo "$role: inherit-parent"
+  done
+  for role in 'arena runners' 'arena cross-judge pool' 'interrogate reviewers'; do
+    echo "$role: inherit-parent, inherit-parent, inherit-parent, inherit-parent"
+  done
+  echo
+  echo 'default effort: session'
+  echo 'session hook: on'
+}
+# plugin_present <harness>   whether the harness has p_name, read from the files it keeps
+plugin_present() {
+  case $1 in
+    claude) [ -n "$(claude_version)" ] ;;
+    codex) grep -qxF "[plugins.\"$p_id\"]" "$HOME/.codex/config.toml" 2>/dev/null ;;
+    *) [ -e "$home/plugins/agy-$p_name" ] ;;
+  esac
+}
+# plugin_remove <harness>   takes p_name out of the harness. Sets changed when it did.
+plugin_remove() {
+  local h=$1
+  plugin_present "$h" || return 0
+  case $h in
+    claude) try "claude plugin uninstall $p_id" claude plugin uninstall "$p_id" ;;
+    codex) try "codex plugin remove $p_id" codex plugin remove "$p_id" ;;
+    *) try "agy plugin uninstall $p_name" agy plugin uninstall "$p_name" && rm -f "$home/plugins/agy-$p_name" ;;
+  esac || return 0
+  echo "$p_name removed ($h)"
+  changed=1
+}
+plugins() {
+  local mode=$1 h present=() list all='' before after ref sheet changed='' sheets none_asked=''
+  plugin_failed='' plugins_stalled=''
+  if [ "$mode" = image ]; then
+    plugin_timeout=900
+    plugin_budget=86400
+    step "plugins: box/plugins.toml's plugins at their pins, for the agents on this Box"
+    sheets=/dev/null
+  else
+    plugin_timeout=${BOX_PLUGIN_TIMEOUT:-90}
+    plugin_budget=${BOX_PLUGIN_BUDGET:-300}
+    step "plugins: box/plugins.toml's plugins at their latest release, for the agents on this Box"
+    sheets=$home/kitchen-setup.toml
+  fi
+  plugins_deadline=$((SECONDS + plugin_budget))
+  for h in claude codex agy; do ! command -v "$h" >/dev/null || present+=("$h"); done
+  if ! list=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" "$sheets"); then
+    echo "!! the plugins could not be read, so none is installed, updated or removed"
+    plugin_failed=1
+    list=''
+  elif [ -z "$list" ]; then
+    echo "no plugin is asked for"
+    none_asked=1
+  fi
+  # A Launch also takes out the plugins of the registry that the repository does not list.
+  if [ "$mode" != image ] && [ -z "$plugin_failed" ]; then
+    all=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" /dev/null) || all=''
+  fi
+  while IFS=$'\t' read -r p_name p_id p_repo p_version p_prefix p_agy; do
+    [ -n "$p_name" ] || continue
+    [ "$p_prefix" != - ] || p_prefix=''
+    p_mkt=${p_id#*@}
+    latest=''
+    if [ "$mode" != image ] && [ "${#present[@]}" -gt 0 ] && ! latest_tag; then
+      if [ -z "$plugins_stalled" ]; then
+        echo "!! $p_name's releases at $p_repo could not be listed"
+        plugin_failed=1
+      fi
+      continue
+    fi
+    for h in "${present[@]}"; do
+      [ "$h" != agy ] || [ "$p_agy" != - ] || continue
+      before=$("${h}_version")
+      if [ "$mode" = image ]; then
+        [ "$before" != "$p_version" ] || continue
+        ref=$p_version
+      else
+        [ "$before" != "$latest" ] || continue
+        ref=$latest
+      fi
+      if [ "$h" = agy ]; then
+        agy_sync "$ref" || continue
+      else
+        "${h}_sync" "$p_prefix$ref" || continue
+      fi
+      after=$("${h}_version")
+      if [ -z "$after" ]; then
+        echo "!! $h: $p_name is not there after its install"
+        plugin_failed=1
+      elif [ "$after" != "$before" ]; then
+        echo "$h: $p_name ${before:-none} → $after"
+        changed=1
+      fi
+    done
+    if [ "$p_name" = pstack ]; then
+      for h in "${present[@]}"; do
+        sheet=$(pstack_sheet "$h")
+        [ ! -e "$sheet" ] || continue
+        mkdir -p "${sheet%/*}"
+        pstack_models > "$sheet"
+        echo "$h: $sheet written, every pstack role on the session's model"
+        changed=1
+      done
+    fi
+  done <<<"$list"
+  while IFS=$'\t' read -r p_name p_id p_repo p_version p_prefix p_agy; do
+    [ -n "$p_name" ] || continue
+    grep -q "^$p_name"$'\t' <<<"$list" && continue
+    p_mkt=${p_id#*@}
+    for h in "${present[@]}"; do
+      plugin_remove "$h"
+      if [ "$p_name" = pstack ]; then
+        # Only the file the Launch wrote: one the user changed stays.
+        sheet=$(pstack_sheet "$h")
+        if [ -e "$sheet" ] && cmp -s "$sheet" <(pstack_models); then
+          rm "$sheet"
+          echo "$h: $sheet removed"
+          changed=1
+        fi
+      fi
+    done
+  done <<<"$all"
+  if [ "$mode" = image ] && [ -n "$plugin_failed" ]; then
+    echo "box.sh: a plugin did not install (above)" >&2
+    exit 1
+  fi
+  if [ -n "$changed$plugin_failed" ]; then :; elif [ -n "$none_asked" ]; then skipped; else already; fi
+}
+
 if [ "${1:-}" = tools ]; then
   one_stream
   tools
+  plugins image
+  end
+  exit 0
+fi
+
+# The step plugins alone, as a Launch runs it.
+if [ "${1:-}" = plugins ]; then
+  one_stream
+  plugins update
   end
   exit 0
 fi
@@ -485,6 +750,8 @@ cd - >/dev/null
 
 step "kitchen-setup.toml: what the repo asks of the box"
 kitchen
+# After the repo's file, which says which plugins it wants; a failure is a line, never the end of the Launch.
+plugins update
 step "setup: the repo's mise task"
 # Not in a subshell: setup() sets setup_note for the thread.
 cd "$work"
@@ -492,26 +759,82 @@ setup
 cd - >/dev/null
 [ -z "$setup_note" ] || kitchen_note+="${kitchen_note:+ }$setup_note"
 
+# codex_rest   ~/.codex/config.toml without the Launch's part: every top-level model_provider (a second one makes Codex
+# refuse the file; one inside a table, a profile's, is the user's and stays) and the table [model_providers.proxy]. What
+# Codex wrote there (marketplaces, plugins) is as it was. The Launch puts its key first: TOML takes a top-level key only
+# before the first table.
+codex_rest() {
+  awk '/^\[/ { top = 0; drop = ($0 == "[model_providers.proxy]") }
+    BEGIN { top = 1 }
+    !drop && !(top && /^[ \t]*model_provider[ \t]*=/) { print }' \
+    "$HOME/.codex/config.toml" 2>/dev/null | sed '/./,$!d' || true
+}
+# codex_proxied   whether ~/.codex/config.toml holds what a Launch with a proxy wrote
+codex_proxied() {
+  awk '/^\[/ { top = 0 } BEGIN { top = 1 }
+    top && /^[ \t]*model_provider[ \t]*=[ \t]*"proxy"/ { found = 1 }
+    $0 == "[model_providers.proxy]" { found = 1 }
+    END { exit !found }' "$HOME/.codex/config.toml" 2>/dev/null
+}
+agy_settings=$HOME/.gemini/antigravity-cli/settings.json
+# T3's provider instance for Antigravity, which runs `agy acp`. T3 has it off by default. The key stays out of the
+# file: T3 runs with shell.sh sourced, so agy reads GEMINI_API_KEY and GOOGLE_GEMINI_BASE_URL from agent.env.
+t3_settings=$HOME/.t3/userdata/settings.json
+t3_antigravity='{"driver": "antigravity", "enabled": true, "config": {"authMethod": "gemini-api-key"}}'
+# t3_has_antigravity   whether T3's settings hold the Launch's instance, as written
+t3_has_antigravity() { jq -e --argjson a "$t3_antigravity" '.providerInstances.antigravity == $a' "$t3_settings" >/dev/null 2>&1; }
+# t3_settings_write <jq filter>   T3's settings through the filter, written only when jq succeeds. A file that is not
+# a JSON object is left alone with a warning; the Launch goes on. A result of {} removes the file.
+t3_settings_write() {
+  local new
+  new=$(mktemp)
+  if { cat "$t3_settings" 2>/dev/null || true; } |
+    jq -s --argjson a "$t3_antigravity" '(.[0] // {}) | if type == "object" then . else error("not an object") end | '"$1" > "$new" 2>/dev/null; then
+    if [ "$(jq -c . "$new")" = '{}' ]; then rm -f "$t3_settings"; else mkdir -p "${t3_settings%/*}"; put "$t3_settings" < "$new"; fi
+    wrote=1
+  else
+    echo "!! $t3_settings is not a JSON object, so it is left alone and T3 offers no Antigravity until it is fixed"
+  fi
+  rm -f "$new"
+}
 # A proxy-url of - is an install without a model proxy: the agents sign in on their own, and agent.env stays empty.
 proxy_step() {
+  local rest
   wrote=''
   if [ "$proxy" = - ]; then
-    step "proxy: none, Claude Code and Codex sign in on their own"
+    step "proxy: none, Claude Code, Codex and agy sign in on their own"
     put "$home/agent.env" </dev/null
-    # The Codex config a Launch with a proxy wrote would send Codex to that proxy, with a key the Box no longer has.
-    if [ "$(head -1 "$HOME/.codex/config.toml" 2>/dev/null)" = 'model_provider = "proxy"' ]; then rm "$HOME/.codex/config.toml"; fi
+    # What a Launch with a proxy wrote would send the agents to that proxy, with a key the Box no longer has. Codex's
+    # own tables stay; the settings file of agy goes when the provider is all it holds.
+    if codex_proxied; then
+      rest=$(codex_rest)
+      if [ -n "$rest" ]; then printf '%s\n' "$rest" > "$HOME/.codex/config.toml"; else rm "$HOME/.codex/config.toml"; fi
+    fi
+    if [ "$(jq -r '.modelProvider // ""' "$agy_settings" 2>/dev/null)" = gemini ]; then
+      rest=$(jq -c 'del(.modelProvider)' "$agy_settings")
+      if [ "$rest" = '{}' ]; then rm "$agy_settings"; else jq . <<<"$rest" > "$agy_settings.new" && mv "$agy_settings.new" "$agy_settings"; fi
+    fi
+    # T3's Antigravity instance goes only as the Launch wrote it: one a person changed is theirs.
+    if t3_has_antigravity; then
+      t3_settings_write 'del(.providerInstances.antigravity) | if .providerInstances == {} then del(.providerInstances) else . end'
+    fi
     skipped
     return 0
   fi
-  step "proxy: $proxy for Claude Code and Codex"
+  step "proxy: $proxy for Claude Code, Codex and agy"
+  # agy reads its model provider from its settings, and the proxy serves the Gemini API form.
   put "$home/agent.env" <<ENV
 ANTHROPIC_BASE_URL=$proxy
 ANTHROPIC_AUTH_TOKEN=$PROXY_API_KEY
+GEMINI_API_KEY=$PROXY_API_KEY
+GOOGLE_GEMINI_BASE_URL=$proxy
 ENV
-  mkdir -p "$HOME/.codex"
-  put "$HOME/.codex/config.toml" <<TOML
-model_provider = "proxy"
-
+  mkdir -p "$HOME/.codex" "${agy_settings%/*}"
+  rest=$(codex_rest)
+  {
+    printf 'model_provider = "proxy"\n\n'
+    [ -z "$rest" ] || printf '%s\n\n' "$rest"
+    cat <<TOML
 [model_providers.proxy]
 name = "model proxy"
 base_url = "$proxy/v1"
@@ -519,6 +842,20 @@ wire_api = "responses"
 requires_openai_auth = false
 env_key = "PROXY_API_KEY"
 TOML
+  } | put "$HOME/.codex/config.toml"
+  # A settings file that is not JSON stays as it is: the Launch goes on, and agy keeps its own provider.
+  rest=$(mktemp)
+  if { cat "$agy_settings" 2>/dev/null || true; } | jq -s '(.[0] // {}) + {"modelProvider": "gemini"}' > "$rest" 2>/dev/null; then
+    put "$agy_settings" < "$rest"
+  else
+    echo "!! $agy_settings is not a JSON object, so it is left alone and agy will not use the model proxy until it is fixed"
+  fi
+  rm -f "$rest"
+  # Antigravity in T3, where agy is on the Box: box/bin/agy is the wrapper, so the real one is looked for after it.
+  if PATH=${PATH#"$home/box/bin:"} type -P agy >/dev/null && ! t3_has_antigravity; then
+    # shellcheck disable=SC2016 # $a is jq's
+    t3_settings_write '.providerInstances = ((.providerInstances // {}) + {"antigravity": $a})'
+  fi
   curl -fsS -o /dev/null -m 10 "$proxy" ||
     echo "!! this box cannot reach $proxy. Agents will fail until it can: launch on an install whose network reaches it."
   [ -n "$wrote" ] || already
@@ -546,18 +883,46 @@ if ! grep -qxF "$line" "$HOME/.bashrc"; then
 fi
 [ -n "$wrote" ] || already
 
-# The platform payload's skill that tells an agent how to publish a port (ADR-0037). A box outside Sandcastle has
-# no payload.
-step "skill: publish-port for Claude Code, from the platform payload"
+# skill_version <dir>   the skill's content version as sc computes it (internal/agentskill/embed.go, Version): the
+# first 12 hex digits of SHA-256 over every file sorted by path, each as path NUL size NUL bytes NUL.
+skill_version() {
+  (cd "$1" && find . -type f ! -name .sc-skill-version | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do
+    printf '%s\0%s\0' "$f" "$(wc -c < "$f" | tr -d ' ')"
+    cat "$f"
+    printf '\0'
+  done) | sha256sum | cut -c1-12
+}
+# Two skills. The platform payload's publish-port tells an agent how to publish a port (ADR-0037); a box outside
+# Sandcastle has no payload. The sandcastle skill (docs/agents/skills/sandcastle, sent in box/skills) goes where
+# `sc skill install` puts it, with the same marker, so an sc on the Box later sees a managed copy. A copy without the
+# marker is someone's own and stays.
+step "skill: publish-port and sandcastle for Claude Code, sandcastle for Codex"
+wrote=''
 skill=/.sc/platform/share/skills/publish-port/SKILL.md
-if [ ! -r "$skill" ]; then
-  skipped
-else
-  wrote=''
+if [ -r "$skill" ]; then
   mkdir -p "$HOME/.claude/skills/publish-port"
   copy "$skill" "$HOME/.claude/skills/publish-port/SKILL.md"
-  [ -n "$wrote" ] || already
 fi
+skill=$home/box/skills/sandcastle
+marker=$(mktemp)
+# shellcheck disable=SC2016 # the backticks are text
+printf '# written by box/box.sh, as `sc skill install` writes it; do not edit\nversion=%s\ncli=box.sh\n' "$(skill_version "$skill")" > "$marker"
+for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/sandcastle" "${CODEX_HOME:-$HOME/.codex}/skills/sandcastle"; do
+  if [ -e "$dir" ] && [ ! -f "$dir/.sc-skill-version" ]; then
+    echo "!! $dir has no .sc-skill-version, so it is someone's own and left as it is"
+  elif ! cmp -s "$marker" "$dir/.sc-skill-version" || ! diff -rq -x .sc-skill-version "$skill" "$dir" >/dev/null 2>&1; then
+    mkdir -p "${dir%/*}"
+    new=$(mktemp -d "${dir%/*}/.sandcastle.new-XXXXXX")
+    chmod 755 "$new"
+    cp -R "$skill/." "$new/"
+    cp "$marker" "$new/.sc-skill-version"
+    rm -rf "$dir"
+    mv "$new" "$dir"
+    wrote=1
+  fi
+done
+rm -f "$marker"
+[ -n "$wrote" ] || already
 
 # box/session.md, in the user's own instructions for Claude Code and for Codex, which every session of either reads.
 # The section between the two marks is the Launch's: it replaces it and keeps what is around it.
