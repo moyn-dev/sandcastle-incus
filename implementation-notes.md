@@ -5,6 +5,51 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-15 — the git cache: what differs from the draft (#394, ADR-0040)
+
+**The helper prunes unused mirrors itself, not a Kitchen Cleanup rule.** The
+design draft had a Kitchen Cleanup rule remove mirrors unused for 30 days. The
+Kitchen reaches Boxes only through `sc` and never mounts `/workspace`, so the
+rule would have needed a Box to run on. Instead, each call of
+`kitchen-git-cache` removes every mirror whose `kitchen-used` is older than
+`KITCHEN_GIT_CACHE_DAYS` (30). It takes each mirror's lock with `flock -n`
+first and skips a mirror that is held. Cost: a Launch Project with no Launch
+for a month keeps its mirrors until the next Launch.
+
+**Heads and tags only, not `git clone --mirror`.** The mirror fetches
+`+refs/heads/*` and `+refs/tags/*`. `--mirror` would also copy GitHub's
+`refs/pull/*`, which is every pull request's head, and a clone never needs
+them. Create and update are one code path: `git init --bare` with
+`gc.auto=0` and a user-info-free `remote.origin.url`, then the same fetch. The
+fetch is given the URL as the caller gave it, so the config never needs the
+credential. HEAD is set from `git ls-remote --symref`, best effort.
+
+**A mirror that cannot be updated is rebuilt.** A failed fetch into an
+existing mirror (corrupt, half-deleted by another Box) builds a new one beside
+it and swaps it in. If origin cannot give a new one either, the old mirror
+stays and the call prints nothing, so a temporary outage does not throw away a
+large mirror. Alternatives: delete it at once (loses the mirror in an outage),
+or keep failing (a broken mirror stays broken forever).
+
+**`KITCHEN_GIT_CACHE` travels as a Launch setting in
+`~/.kitchen-setup/env`.** The Kitchen tells every Launch `KITCHEN_GIT_CACHE=1`
+or `0` with `BoxSecrets::tell` (a setting, not a secret) from its own
+`KITCHEN_GIT_CACHE` (default true). So turning the cache off at deploy reaches
+every Box at its next Launch, and the repository's `mise run setup` inherits
+the variable through `box.sh`'s `set -a`. The name is reserved in both
+`kitchen-setup.toml` readers, so a Repository secret cannot override it.
+Considered: baking it into the Box image (the operator could not turn it off
+without a new image).
+
+**The deploy field is `NoGitCache`.** The cache is on by default, so a zero
+`KitchenSettings` must mean "on". The flag is `--git-cache` (default true),
+and `--git-cache=false` sets the field.
+
+**The step `repo` only uses the cache for a path that does not exist.** When
+`~/<repo>` exists and is not a clone, `box.sh` clones as before. The fallback
+after a failed clone through the mirror removes the directory, and that
+directory must not hold anything a person put there.
+
 ## 2026-12-12 — the SSH Config File: what the issue left open (#366)
 
 **Entry identity is (install, tenant, project, machine), with the install as

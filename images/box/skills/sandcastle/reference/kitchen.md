@@ -90,6 +90,21 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
 - Do not use `sc stop`/`sc delete <machine>` for a Box: they skip the work
   check and the archive.
 
+## The git cache on a Box
+
+- A Kitchen deployed with the git cache, which is the default
+  (`sc-adm kitchen deploy --git-cache=false` turns it off), sets
+  `KITCHEN_GIT_CACHE=1` in the Box's `~/.kitchen-setup/env`. The Launch then
+  clones the repository from a bare mirror on the Launch Project's
+  `/workspace` volume, under `/workspace/.kitchen/git/<host>/<path>.git`.
+- On the Box, `kitchen-git-cache [-c <git config>]... <url>` updates or
+  creates the mirror of `<url>` and prints its path, or prints nothing. It
+  always exits 0. Clone with
+  `git clone ${ref:+--reference-if-able "$ref" --dissociate} <url> <dir>`.
+  Pass a credential with `-c`: it is never written into the mirror.
+- Every Box of the Launch Project can read every mirror. A mirror that no
+  Launch used for 30 days is removed.
+
 ## Pairing
 
 `sc box pair <box>` asks a running Box for a new T3 pairing link, as the

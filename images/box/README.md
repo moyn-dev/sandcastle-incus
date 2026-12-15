@@ -103,6 +103,7 @@ renewal under way finishes first. Exit 0.
 | `GH_RENEWAL_SECRET`, `GH_RENEWAL_URL`, `GH_TOKEN_EXPIRES_AT` | Optional, all three or none. With them the Box renews `GH_TOKEN` itself (below). The secret is worth nothing at GitHub: only the Kitchen that made it renews with it. `GH_TOKEN_EXPIRES_AT` is seconds since 1970. Without them the Box keeps `GH_TOKEN` as sent, and a renewal secret of an earlier Launch is removed |
 | `GH_GIT_NAME`, `GH_GIT_EMAIL` | The launcher's GitHub name (else login) and `<id>+<login>@users.noreply.<host>`. The step `github` makes them git's `user.name` and `user.email` when none is set, so commits are the launcher's. An installation token cannot ask GitHub who the launcher is |
 | `GH_HOST` | Optional. The hostname of a GitHub Enterprise Server, without scheme or port, when the Kitchen's `GITHUB_URL` is not github.com. `gh` and `git` on the Box then use that host over HTTPS on port 443, with the same token. The Box must trust the host's certificate through its system store |
+| `KITCHEN_GIT_CACHE` | `1` or `0`. A setting, not a secret: `1` when the Kitchen was deployed with the git cache, which is the default. See "The git cache" |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
 `env` gets every line except `KITCHEN_JOT_TOKEN`, `GH_RENEWAL_*` and `GH_TOKEN_EXPIRES_AT`. Every shell on the Box exports `env`.
@@ -111,7 +112,7 @@ renewal under way finishes first. Exit 0.
 
 | Argument | |
 |---|---|
-| `<owner>/<repo>` | The repository. It is cloned to `~/<repo>` with `gh repo clone` |
+| `<owner>/<repo>` | The repository. It is cloned to `~/<repo>` with `gh repo clone`, through the git cache when the Launch turns it on |
 | `<kind>` | `issues`, `pull` or `repo`. The caller validates it: any word but `pull` and `repo` is read as `issues` |
 | `<n>` | The issue or pull request number; `-` for `repo` |
 | `<proxy-url>` | The model proxy's base URL, for Claude Code (`ANTHROPIC_BASE_URL`), Codex (`<proxy-url>/v1`, the provider written to `~/.codex/config.toml` in front of what Codex keeps there) and agy (`GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY`, and `{"modelProvider": "gemini"}` in `~/.gemini/antigravity-cli/settings.json`). `-` is an install without a model proxy: the agents sign in on their own, `agent.env` is emptied, and what an earlier Launch wrote for a proxy is removed: Codex's provider (its marketplaces and plugins stay), agy's `modelProvider` (its settings file goes when that was all it held), and T3's Antigravity instance when it is exactly the one a Launch writes. With a proxy and an `agy` on the Box, the step also turns on Antigravity in T3, see "Antigravity in T3" |
@@ -425,6 +426,42 @@ marker, and is `already` when both copies match. A `sandcastle` directory withou
 stays, with the line `!! <dir> has no .sc-skill-version, so it is someone's own and left as it is`. The step also
 copies the platform payload's `publish-port` skill for Claude Code when the Box has the payload.
 
+## The git cache
+
+Bare mirrors on the Launch Project's `/workspace` volume, which every Box of the project mounts, make clones take
+seconds. The Kitchen turns the cache on by default; `sc-adm kitchen deploy --git-cache=false` turns it off. Every Box
+of the Launch Project can read every mirror, so the cache is for a Launch Project that one team uses (ADR-0040).
+
+```sh
+ref=$(kitchen-git-cache [-c <git config>]... <url>)   # the mirror's path, or nothing
+git clone ${ref:+--reference-if-able "$ref" --dissociate} <url> <dir>
+```
+
+`box/bin/kitchen-git-cache` is first on `PATH`. It prints nothing unless `KITCHEN_GIT_CACHE` is `1`, and it always
+exits 0, so a clone without a mirror runs as before. It:
+
+1. Finds the mirror from the URL: `https://[user@]host[:port]/path`, `[user@]host:path` or `file:///path` becomes
+   `/workspace/.kitchen/git/<host>/<path>.git` (`KITCHEN_GIT_CACHE_DIR` moves the root). The host is lower case,
+   a port becomes `<host>_<port>`, and a trailing `.git` goes. A URL with any other part (`..`, a query, a name
+   that ends in `.git` or `.lock` inside the path) has no mirror.
+2. Takes `<path>.lock` with `flock`, waiting up to `KITCHEN_GIT_CACHE_WAIT` seconds (600). Past that it prints
+   nothing.
+3. Fetches origin's branches and tags into the mirror (`git fetch --prune`, `refs/heads/*` and `refs/tags/*`, not
+   GitHub's `refs/pull/*`). A missing mirror, or one that cannot be updated, is built again beside it with
+   `git init --bare` and the same fetch, and moved into place whole. When origin cannot give a new one, an old
+   mirror stays for later and the call prints nothing.
+4. Touches `<mirror>/kitchen-used` and prints the mirror's path.
+5. Removes every mirror whose `kitchen-used` is older than `KITCHEN_GIT_CACHE_DAYS` days (30), each only when its
+   lock is free.
+
+The mirror's config holds origin's URL without user info and `gc.auto=0`, and never a credential. Credentials come
+from the `-c` arguments, which reach git's command line only, or from the caller's own git config: on a Box,
+`box/bin/gh` for GitHub. The step `repo` clones a new clone through the cache:
+`gh repo clone <slug> <dir> -- --reference-if-able <mirror> --dissociate`, then once more without the mirror when
+that fails. `--dissociate` copies what the clone needs, so the clone does not depend on the mirror afterwards. The
+repository's own setup task inherits `KITCHEN_GIT_CACHE` from `~/.kitchen-setup/env` and can call the helper for
+the repositories it clones.
+
 ## Exit codes
 
 | Form | 0 | Not 0 |
@@ -556,3 +593,5 @@ started), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on th
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.
 The step `ports` adds a file per open port to `/etc/sandcastle/ports.d/`, through `sc-port`.
+With the git cache on, the step `repo` writes mirrors and their locks under `/workspace/.kitchen/git/`, which the
+Box shares with every other Box of the Launch Project.

@@ -5710,6 +5710,26 @@ branch (`mise run image:box:build-in-project`, then promoted), a Kitchen with a 
 
 ---
 
+## Phase 41 — Kitchen: the git cache on /workspace (#394, ADR-0040) ⚠️ written, not yet run: the unit tests (`images/boxtest`: the helper against local repositories, and a whole Launch with `KITCHEN_GIT_CACHE=1`) cover the Box's side; no install has these steps
+
+A Launch clones from bare mirrors on the Launch Project's `/workspace` volume. Needs a Kitchen deployed from this
+branch, a Box image built from it (`mise run image:box:build-in-project`, then promoted), and a repository
+`$ORG/kitchen` with issues 7 and 9. `P` is the Launch Project's Sandcastle Path, `B7` and `B9` the Boxes of the two
+issues, `M` the mirror `/workspace/.kitchen/git/github.com/$ORG/kitchen.git`.
+
+| Step | PASS when |
+|---|---|
+| **41a** on by default | after `sc-adm kitchen deploy` without `--git-cache`, the Kitchen's environment file holds `KITCHEN_GIT_CACHE="true"` |
+| **41b** the first Launch makes the mirror | Launch issue 7. The job ends `done`. On `B7`: `grep -x KITCHEN_GIT_CACHE=1 ~/.kitchen-setup/env` matches; `git --git-dir=$M rev-parse HEAD` prints origin's default branch's commit; `ls $M/kitchen-used` exists; `ls ~/kitchen/.git/objects/info/alternates` fails (the clone does not depend on the mirror) |
+| **41c** no credential in the mirror | on `B7`: `git --git-dir=$M config --list` has `remote.origin.url=https://github.com/$ORG/kitchen.git`, `gc.auto=0` and no `credential`, no `@` in a URL; `grep -rlE 'ghs_\|ghu_\|x-access-token' $M` prints nothing; `git --git-dir=$M for-each-ref refs/pull \| wc -l` prints `0` |
+| **41d** the second Box clones from the mirror | push a commit to the default branch, then Launch issue 9. The step `repo` of the job is shorter than 41b's; on `B9`, `git --git-dir=$M log -1 --format=%H` is the new commit (the mirror was updated first), `ls ~/kitchen/.git/objects/info/alternates` fails |
+| **41e** a broken mirror costs nothing | on `B7`, `echo x > $M/HEAD`; delete `B9` and Launch issue 9 again: the job ends `done`, and `git --git-dir=$M rev-parse HEAD` works again (the mirror was made again) |
+| **41f** the repository's setup can use it | in a shell on `B7`, `kitchen-git-cache https://github.com/$ORG/kitchen.git` prints `$M`; `KITCHEN_GIT_CACHE=0 kitchen-git-cache https://github.com/$ORG/kitchen.git` prints nothing and exits 0 |
+| **41g** turned off | `sc-adm kitchen deploy --git-cache=false` (the other flags as before): the environment file holds `KITCHEN_GIT_CACHE="false"`. Delete `B9` and Launch issue 9: `grep -x KITCHEN_GIT_CACHE=0 ~/.kitchen-setup/env` matches on the new Box, and `stat -c %Y $M/kitchen-used` is the same as before the Launch. Deploy again without the flag to turn it back on |
+| **41h** cleanup | `sc delete $P/<B7> $P/<B9> --yes`. The mirror stays on `/workspace`; the helper removes it after 30 days without a Launch |
+
+---
+
 ## Phase 39 — Personal jot access on Boxes (#388)
 
 The automated checks use dummy values. Run `cargo test --locked --test jot
