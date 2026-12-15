@@ -148,6 +148,7 @@ async fn sc_signs_in_launches_follows_the_job_and_reconnects_without_github(app:
     );
     assert!(secret.len() >= 43, "{secret}");
     assert_eq!(started["url"], format!("{KITCHEN}/cli"), "the link carries no code");
+    assert_eq!(started["url_complete"], format!("{KITCHEN}/cli?code={code}"));
     assert_eq!(started["interval"], 2);
     assert_eq!(started["expires_in"], 600);
 
@@ -158,7 +159,8 @@ async fn sc_signs_in_launches_follows_the_job_and_reconnects_without_github(app:
         .assert_inertia()
         .component("Cli/Approve")
         .equals("state", "enter_code")
-        .equals("sign_in", Value::Null);
+        .equals("sign_in", Value::Null)
+        .equals("code", Value::Null);
     poll(&app, &secret)
         .await
         .assert_ok()
@@ -972,4 +974,61 @@ async fn a_membership_answer_that_cannot_be_noted_does_not_fail_the_request(app:
     );
 
     Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_link_fills_in_the_code_and_approves_nothing_by_itself(app: Application) {
+    let browser = sign_in(&app, "bob").await;
+    let started = begin(&app, None).await;
+    let code = started["user_code"].as_str().unwrap().to_owned();
+    let secret = started["secret"].as_str().unwrap().to_owned();
+    let typed_loosely = code.replace('-', "").to_lowercase();
+
+    for (link, shown) in [
+        (format!("/cli?code={typed_loosely}"), json!(code)),
+        ("/cli?code=not-a-code".to_owned(), Value::Null),
+    ] {
+        app.get(&link)
+            .with_cookies_from(&browser)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component("Cli/Approve")
+            .equals("state", "enter_code")
+            .equals("code", shown);
+    }
+    poll(&app, &secret)
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "state": "pending" }));
+
+    approve(&app, &browser, &code)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("state", "approved");
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_guest_who_follows_the_link_comes_back_to_the_filled_in_code(app: Application) {
+    let started = begin(&app, None).await;
+    let code = started["user_code"].as_str().unwrap();
+    let link = format!("/cli?code={code}");
+
+    let guest = app.get(&link).await;
+    guest.assert_redirect();
+
+    let signed_in = app
+        .post("/auth/simulate")
+        .with_cookies_from(&guest)
+        .form(person("bob"))
+        .await;
+    signed_in.assert_redirect_to(format!("{KITCHEN}{link}"));
+
+    app.get(&link)
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("code", json!(code));
 }

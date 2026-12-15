@@ -11299,3 +11299,16 @@ checkout under test.
 - **The key goes into T3's settings after all.** #390 kept it out and relied on `agent.env`. T3 0.1.13 drops `GEMINI_API_KEY` from the environment of the `agy acp` it starts (`removedEnvironmentKeys`) and sets it only from the instance's `apiKey`, so on a real Box the model picker said `Enter a Gemini API key in the Antigravity provider settings.` and started no agy. The fakes could not see it. Found on `thieso2-7os-home` on gutemine. Writing the key there by hand made T3 start agy, which answered through the proxy.
 - **A hash marks the key the Launch handed over.** T3 moves the key into its secret store at once and leaves `••••••` in the file, so the file cannot tell which key T3 holds. `~/.kitchen-setup/t3-antigravity-key` holds the key's SHA-256; a Launch writes again when it differs from the proxy key of this Launch, so a new proxy key reaches T3. Alternatives: write the key at every Launch (the step would never close `already`), or read T3's secret store (its format is T3's own).
 - **The settings file gets mode 0600**, as it holds the key until T3 moves it.
+
+## 2026-12-15: sc's sign-in link carries the code
+
+The Kitchen's `POST /api/cli/sign-ins` adds `url_complete` (`<APP_URL>/cli?code=<code>`), `sc` opens it, and
+`GET /cli?code=` fills in the form, so one click approves. This reverses the earlier rule that the link carries
+no code, on the user's request. The cost is RFC 8628 section 5.4's: a link someone else sends shows their code
+ready to approve, where before the person had to type a code. Kept from before: the link approves nothing by
+itself (the `POST` with the CSRF token still does that), the page tells the person to check the code against
+their terminal, and the code is not looked up on `GET`, so the page does not confirm that a code is live.
+Alternatives: auto-submit on load (rejected, a link would then approve by itself); showing the waiting sign-in's
+name and start time beside the filled-in code (left out, it would let a `GET` probe which codes are live, and
+the name is the caller's to choose). `url` stays, and `sc` falls back to it and to the old "enter the code"
+sentence when a Kitchen sends no `url_complete`.

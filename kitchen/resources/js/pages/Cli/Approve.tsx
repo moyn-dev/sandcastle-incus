@@ -7,19 +7,23 @@ interface Props {
     state: CliApprovalState;
     /** The sign-in the typed code found. */
     sign_in: CliSignIn | null;
+    /** The code `sc`'s link carried, to check against the terminal before approving. */
+    code: string | null;
     /** Why the typed code found nothing. */
     error: string | null;
 }
 
-export default function Approve({ state, sign_in, error }: Props) {
+export default function Approve({ state, sign_in, code, error }: Props) {
     return (
         <AppLayout>
             {state === 'enter_code' && (
                 <>
                     <h1>Sign in a terminal</h1>
                     <p>
-                        Type the code your terminal shows. The terminal can then launch and reach Boxes as you, with
-                        your GitHub access for one launch.
+                        {code
+                            ? 'Check that your terminal shows this code, then approve.'
+                            : 'Type the code your terminal shows.'}{' '}
+                        The terminal can then launch and reach Boxes as you, with your GitHub access for one launch.
                     </p>
                     {error && <p role="alert">{error}</p>}
                     <Form action="/cli" method="post" className="flex flex-wrap gap-2">
@@ -33,6 +37,7 @@ export default function Approve({ state, sign_in, error }: Props) {
                                     name="code"
                                     type="text"
                                     placeholder="BCDF-GHJK"
+                                    defaultValue={code ?? ''}
                                     className="min-w-0 flex-1 rounded-lg border px-3 py-2 font-mono uppercase"
                                     autoComplete="off"
                                     autoCapitalize="characters"
@@ -46,7 +51,8 @@ export default function Approve({ state, sign_in, error }: Props) {
                         )}
                     </Form>
                     <p className="text-sm text-muted">
-                        Type only a code from a terminal you started yourself. Never type a code someone sent you.
+                        Approve only a code from a terminal you started yourself. Never approve a code or a link someone
+                        sent you.
                     </p>
                 </>
             )}

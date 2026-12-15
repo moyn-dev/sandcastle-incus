@@ -81,16 +81,23 @@ pub async fn begin(name: &str, renewing: Option<&CliToken>) -> laravel::Result<B
 
 /// The sign-in whose code a person typed, in any case, with or without the dash.
 pub async fn by_code(code: &str) -> laravel::Result<Option<CliSignIn>> {
+    let Some(code) = normalized(code) else {
+        return Ok(None);
+    };
+
+    CliSignIn::first_where(CliSignIn::user_code.eq(code)).await
+}
+
+/// A code as typed or as a link carries it, in any case and with or without the dash, written
+/// as `BCDF-GHJK`; `None` when it is not eight of the code's letters.
+pub fn normalized(code: &str) -> Option<String> {
     let letters: String = code
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    if letters.len() != 8 {
-        return Ok(None);
-    }
-
-    CliSignIn::first_where(CliSignIn::user_code.eq(format!("{}-{}", &letters[..4], &letters[4..]))).await
+    let possible = letters.len() == 8 && letters.chars().all(|c| CODE_LETTERS.contains(c));
+    possible.then(|| format!("{}-{}", &letters[..4], &letters[4..]))
 }
 
 pub enum Approval {
