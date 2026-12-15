@@ -24,7 +24,7 @@ use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::redact::{self, Redactor};
 use crate::actions::repository_image::{self, Choice};
 use crate::actions::repository_secrets::{self, Found, Missing};
-use crate::actions::sc::{self, MachineState, ScFailed};
+use crate::actions::sc::{self, ImageAlias, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchResult, PhaseOutcome, User};
 
@@ -190,11 +190,11 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         log,
     )
     .await?;
+    let found = repository_secrets(&for_box, &target.repository, &kitchen_setup.1, &mut secrets, log).await?;
+    let secrets_hash =
+        repository_image::secrets_hash(found.iter().map(|found| (found.name.as_str(), found.value.as_str())));
     let (stored, from_1password): (Vec<Found>, Vec<Found>) =
-        repository_secrets(&for_box, &target.repository, &kitchen_setup.1, &mut secrets, log)
-            .await?
-            .into_iter()
-            .partition(|found| found.from == GivenFrom::Stored);
+        found.into_iter().partition(|found| found.from == GivenFrom::Stored);
     given.extend(stored.into_iter().map(|found| found.value));
     let from_1password: Vec<String> = from_1password.into_iter().map(|found| found.value).collect();
     // Before anything reaches the Box: its summary removes what it was given, also a value that
@@ -209,7 +209,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     .await?;
     let state = machine_state(&name, log).await?;
     personal_jot(job, &record, state, &mut secrets, log).await?;
-    let from = images(&for_box, &target.repository, state, log).await?;
+    let (from, aliases) = images(&for_box, &target.repository, state, log).await?;
     machine(&name, state, &kitchen_setup.1, &from, log).await?;
 
     log.begin(2, "files").await?;
@@ -288,6 +288,15 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
                 paired_at: laravel::now()
             })
             .await?;
+            let saw = Saw {
+                repository: &target.repository,
+                id: for_box.repository.id(),
+                secrets: &secrets_hash,
+                token,
+            };
+            if for_box.access == BoxAccess::Write && repository_image::enabled() {
+                refresh_image(&record, saw, aliases, log).await?;
+            }
 
             Ok(())
         }
@@ -760,16 +769,17 @@ impl FromImage {
 
 /// What a new Box is created from, in order: the repository's image when this Launch hands the
 /// Box the Repository secrets the image may hold and its token reaches every sibling the image
-/// holds a clone of, then the Box image. A Box that exists is created from nothing.
+/// holds a clone of, then the Box image. A Box that exists is created from nothing. With them, the
+/// image aliases when they were read.
 async fn images(
     for_box: &ForBox,
     repository: &Repository,
     state: Option<MachineState>,
     log: &mut JobLog,
-) -> Result<Vec<FromImage>, Failure> {
+) -> Result<(Vec<FromImage>, Option<Vec<ImageAlias>>), Failure> {
     let mut from = vec![FromImage::box_image()];
     if state.is_some() || for_box.access != BoxAccess::Write || !repository_image::enabled() {
-        return Ok(from);
+        return Ok((from, None));
     }
     let aliases = match sc::image_aliases().await {
         Ok(aliases) => aliases,
@@ -779,7 +789,7 @@ async fn images(
             };
             log.say(format!("{}, so the Box starts from the Box image", failed.what))
                 .await?;
-            return Ok(from);
+            return Ok((from, None));
         }
     };
     let reached: Vec<String> = for_box.token.siblings().reached().map(ToString::to_string).collect();
@@ -795,7 +805,90 @@ async fn images(
         Choice::BoxImage(None) => {}
     }
 
-    Ok(from)
+    Ok((from, Some(aliases)))
+}
+
+/// What a writer's Launch saw that a Repository image records.
+struct Saw<'a> {
+    repository: &'a Repository,
+    /// GitHub's id of the repository, from this Launch's one answer.
+    id: u64,
+    /// The hash of the Repository secrets this Launch handed.
+    secrets: &'a str,
+    token: &'a Token,
+}
+
+/// After a writer's Launch: a bake when the repository's image is missing, or stale against what
+/// this Launch saw. A Launch that went well stays so: what fails here is a line in its log.
+async fn refresh_image(
+    record: &BoxRecord,
+    saw: Saw<'_>,
+    aliases: Option<Vec<ImageAlias>>,
+    log: &mut JobLog,
+) -> laravel::Result<()> {
+    let alias = repository_image::alias_of(saw.repository);
+    let why = match outdated(&saw, aliases).await {
+        Ok(None) => {
+            log.say(format!("Repository image {alias}: up to date")).await?;
+            return Ok(());
+        }
+        Ok(Some(why)) => why,
+        Err(error) => {
+            tracing::warn!(repository = %saw.repository, %error, "a Launch could not tell whether the Repository image is up to date");
+            log.say(format!(
+                "Repository image {alias}: the Kitchen could not tell whether it is up to date"
+            ))
+            .await?;
+            return Ok(());
+        }
+    };
+    let Some(launcher) = User::find(record.user_id).await? else {
+        return Ok(());
+    };
+    match repository_image::bake(saw.repository, &launcher).await {
+        Ok(Some(bake)) => {
+            log.say(format!(
+                "Repository image {alias}: {why}, so the Kitchen bakes it again (job {})",
+                bake.id
+            ))
+            .await?
+        }
+        Ok(None) => {
+            log.say(format!("Repository image {alias}: {why}; a bake of it is under way"))
+                .await?
+        }
+        Err(error) => {
+            tracing::warn!(repository = %saw.repository, %error, "a Launch could not start a bake");
+            log.say(format!(
+                "Repository image {alias}: {why}, and the Kitchen could not start a bake"
+            ))
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Why the repository's image needs a bake after this Launch, `None` when it does not. The files
+/// on the default branch are read only when nothing else already says so.
+async fn outdated(saw: &Saw<'_>, aliases: Option<Vec<ImageAlias>>) -> laravel::Result<Option<&'static str>> {
+    let aliases = match aliases {
+        Some(aliases) => aliases,
+        None => sc::image_aliases().await?,
+    };
+    let image = match repository_image::recorded(&aliases, saw.repository, saw.id, saw.secrets) {
+        Ok(image) => image,
+        Err(outdated) => return Ok(Some(outdated.why())),
+    };
+    let kitchen_setup = github::file(saw.token, saw.repository, "kitchen-setup.toml", None).await?;
+    let mise = github::file(saw.token, saw.repository, "mise.toml", None).await?;
+    if repository_image::setup_hash(kitchen_setup.as_deref(), mise.as_deref()) != image.setup {
+        return Ok(Some(
+            "kitchen-setup.toml or mise.toml changed on the default branch since its bake",
+        ));
+    }
+
+    Ok(None)
 }
 
 /// Phase 1: the Box's Machine exists, runs and answers.

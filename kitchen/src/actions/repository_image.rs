@@ -8,16 +8,17 @@
 
 use std::fmt::Write as _;
 
+use laravel::prelude::*;
 use laravel::time::Timestamp;
 use sha2::{Digest, Sha256};
 
 use crate::actions::github::Repository;
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::launch::BoxName;
-use crate::actions::sc::ImageAlias;
+use crate::actions::sc::{self, ImageAlias};
 use crate::config::launch::Launch;
 use crate::jobs::BakeRepositoryImage;
-use crate::models::{Job, JobKind, User};
+use crate::models::{Job, JobKind, JobState, User};
 
 /// The first word of a Repository image's description, so no other alias passes for one.
 const MARKER: &str = "kitchen-repo-image";
@@ -183,6 +184,158 @@ pub fn choose(aliases: &[ImageAlias], repository: &Repository, id: u64, reached:
     }
 
     Choice::Image(image)
+}
+
+/// Why a repository's image needs a bake, as far as the Launch Project's aliases tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outdated {
+    /// No image, or one whose description does not parse or is another repository's.
+    Missing,
+    BoxImageMoved,
+    SecretsChanged,
+}
+
+impl Outdated {
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Missing => "there is none",
+            Self::BoxImageMoved => "the Box image moved since its bake",
+            Self::SecretsChanged => "a Repository secret changed since its bake",
+        }
+    }
+}
+
+/// The repository's image as recorded, when the aliases tell nothing against it: it is there,
+/// for the repository GitHub numbers `id`, baked from the Box image the Launch Project has now and
+/// with the Repository secrets whose hash is `secrets`. Whether the files on the default branch
+/// changed is the caller's question: it takes GitHub.
+pub fn recorded(
+    aliases: &[ImageAlias],
+    repository: &Repository,
+    id: u64,
+    secrets: &str,
+) -> Result<RepositoryImage, Outdated> {
+    let alias = alias_of(repository);
+    let base_alias = laravel::config().section::<Launch>().box_image.clone();
+    let image = aliases
+        .iter()
+        .find(|found| found.name == alias)
+        .and_then(|found| RepositoryImage::parse(&alias, &found.description))
+        .filter(|image| image.repository == id)
+        .ok_or(Outdated::Missing)?;
+    let base = aliases.iter().find(|found| found.name == base_alias);
+    if base.is_some_and(|base| !base.fingerprint.eq_ignore_ascii_case(&image.base)) {
+        return Err(Outdated::BoxImageMoved);
+    }
+    if image.secrets != secrets {
+        return Err(Outdated::SecretsChanged);
+    }
+
+    Ok(image)
+}
+
+/// A repository launched this recently is baked again every day.
+const DAILY_FOR_DAYS: i64 = 14;
+
+/// A repository's images go when nobody launched it for this long.
+const KEPT_FOR_DAYS: i64 = 30;
+
+/// A repository whose last bake began this long ago is due for the next.
+const BAKE_EVERY_HOURS: i64 = 24;
+
+/// What the scheduler calls every minute: a bake of every repository launched in the past 14
+/// days whose last bake began a day ago or longer, or that has none, for the starter of its
+/// newest Launch. The bakes themselves are the times: a restart neither skips nor doubles one, and
+/// a bake that failed is tried again the next day.
+pub async fn bake_when_due() -> laravel::Result<()> {
+    if !enabled() {
+        return Ok(());
+    }
+    let now = Timestamp::from(laravel::now());
+    let baked: Vec<String> = Job::query()
+        .filter(Job::kind.eq(JobKind::Bake) & Job::created_at.gt(now - BAKE_EVERY_HOURS.hours()))
+        .get()
+        .await?
+        .iter()
+        .map(|job| format!("{}/{}", job.owner, job.repo).to_ascii_lowercase())
+        .collect();
+    for (repository, starter) in launched_since(now - (DAILY_FOR_DAYS * 24).hours()).await? {
+        if baked.contains(&repository.to_string().to_ascii_lowercase()) {
+            continue;
+        }
+        let Some(starter) = User::find(starter).await? else {
+            continue;
+        };
+        if let Err(error) = bake(&repository, &starter).await {
+            tracing::warn!(%repository, %error, "the daily bake of a Repository image did not start");
+        }
+    }
+
+    Ok(())
+}
+
+/// Removes every image of a repository nobody launched in the past 30 days: its alias and its
+/// builds. A repository with a bake under way keeps them. Answers how many images went, or would
+/// go when `act` is false (Cleanup's report mode).
+pub async fn remove_unlaunched(act: bool) -> laravel::Result<usize> {
+    let now = Timestamp::from(laravel::now());
+    let mut kept: Vec<String> = launched_since(now - (KEPT_FOR_DAYS * 24).hours())
+        .await?
+        .iter()
+        .map(|(repository, _)| alias_of(repository))
+        .collect();
+    for baking in Job::query()
+        .filter(Job::kind.eq(JobKind::Bake) & Job::state.is_in(JobState::UNFINISHED))
+        .get()
+        .await?
+    {
+        kept.push(alias_of(&baking.repository()?));
+    }
+
+    // Deleting an image deletes every alias of it, so each image is removed by one of its names.
+    let mut gone: Vec<&ImageAlias> = Vec::new();
+    let aliases = sc::image_aliases().await?;
+    for found in &aliases {
+        let unlaunched = found.name.starts_with(PREFIX) && !kept.iter().any(|alias| belongs_to(&found.name, alias));
+        if unlaunched && !gone.iter().any(|image| image.fingerprint == found.fingerprint) {
+            gone.push(found);
+        }
+    }
+    if !act {
+        return Ok(gone.len());
+    }
+    let mut removed = 0;
+    for image in gone {
+        let result = sc::remove_image(&image.name)?.run().await?;
+        if result.successful() {
+            removed += 1;
+        } else {
+            tracing::warn!(image = %image.name, output = %result.error_output(), "a Repository image could not be removed");
+        }
+    }
+
+    Ok(removed)
+}
+
+/// The repositories with a Launch since `since`, each once, with who started its newest one.
+async fn launched_since(since: Timestamp) -> laravel::Result<Vec<(Repository, u64)>> {
+    let launches = Job::query()
+        .filter(Job::kind.eq(JobKind::Launch) & Job::created_at.gt(since))
+        .order_by(Job::id.desc())
+        .get()
+        .await?;
+    let mut repositories: Vec<(Repository, u64)> = Vec::new();
+    for launch in launches {
+        let repository = launch.repository()?;
+        let seen = repositories
+            .iter()
+            .any(|(known, _)| known.to_string().eq_ignore_ascii_case(&repository.to_string()));
+        if !seen {
+            repositories.push((repository, launch.user_id));
+        }
+    }
+
+    Ok(repositories)
 }
 
 /// The stable alias of a repository's image: `kitchen-repo-<owner>-<repo>`, lower case, every

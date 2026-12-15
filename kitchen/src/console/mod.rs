@@ -7,6 +7,11 @@ use laravel::schedule::{self, Schedule};
 fn schedule(schedule: &mut Schedule) {
     schedule.call(expire_archives).hourly();
     schedule.call(cleanup_when_due).every_minute();
+    schedule.call(bake_when_due).every_minute();
+}
+
+async fn bake_when_due() -> laravel::Result<()> {
+    crate::actions::repository_image::bake_when_due().await
 }
 
 async fn expire_archives() -> laravel::Result<()> {

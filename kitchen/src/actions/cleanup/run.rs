@@ -9,7 +9,7 @@ use super::{Action, Facts, Outlook, Rules, decide};
 use crate::actions::delete::{self, Started};
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::sc::{self, MachineState, ScFailed};
-use crate::actions::{github, github_app, stop};
+use crate::actions::{github, github_app, repository_image, stop};
 use crate::models::{
     Activity, BoxRecord, BoxWatch, CleanupMode, CleanupNote, CleanupRun, Job, JobKind, JobState, NoteKind, RunState,
     TargetState, User, Work,
@@ -118,7 +118,28 @@ async fn sweep(run: &CleanupRun, token: Option<Token>) -> laravel::Result<(RunSt
         }
     }
 
-    Ok((RunState::Checked, summary(seen, &did)))
+    let images = old_images(run.mode).await?;
+    Ok((RunState::Checked, summary(seen, &did) + &images))
+}
+
+/// Removes the Repository images of repositories nobody launched for 30 days, in act mode, and
+/// says so for the run's summary. A failure is a sentence, not the run's.
+async fn old_images(began: CleanupMode) -> laravel::Result<String> {
+    if !repository_image::enabled() {
+        return Ok(String::new());
+    }
+    let act = began == CleanupMode::Act && super::mode().await? == CleanupMode::Act;
+    let plural = |count: usize| if count == 1 { "" } else { "s" };
+
+    Ok(match repository_image::remove_unlaunched(act).await {
+        Ok(0) => String::new(),
+        Ok(count) if act => format!(" {count} old Repository image{} removed.", plural(count)),
+        Ok(count) => format!(" {count} old Repository image{} would be removed.", plural(count)),
+        Err(error) => {
+            tracing::warn!(%error, "cleanup could not look at the Repository images");
+            " The Repository images were not looked at: Sandcastle did not answer.".to_owned()
+        }
+    })
 }
 
 fn summary(seen: usize, did: &[NoteKind]) -> String {
