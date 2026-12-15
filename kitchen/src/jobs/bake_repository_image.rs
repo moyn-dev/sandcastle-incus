@@ -12,8 +12,9 @@ pub struct BakeRepositoryImage {
 }
 
 // A bake takes a slow Launch and an image save. The worker is stopped with the Kitchen on an
-// update, and the interrupted attempt counts, so there are two.
-#[job(tries = 2, timeout = 30.minutes())]
+// update, and the interrupted attempt counts, so there are two. Bakes have their own queue and
+// worker (`kitchen-bake.service`), so a Launch never waits behind one.
+#[job(queue = "bakes", tries = 2, timeout = 30.minutes())]
 impl BakeRepositoryImage {
     async fn handle(self) -> laravel::Result<()> {
         launch::bake(self.job).await

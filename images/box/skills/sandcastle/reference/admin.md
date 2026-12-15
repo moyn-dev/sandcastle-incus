@@ -423,8 +423,8 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   record, not among the tenant's own keys.
 - On the Machine: `/usr/local/bin/kitchen`, `/usr/local/bin/sc`,
   `/etc/kitchen/env`, `/etc/kitchen/app.key` (generated once, never
-  rewritten), units `kitchen-web`, `kitchen-queue`, `kitchen-scheduler.timer`.
-  Logs: `journalctl -u kitchen-web -u kitchen-queue`.
+  rewritten), units `kitchen-web`, `kitchen-queue`, `kitchen-bake` (bakes of Repository images), `kitchen-scheduler.timer`.
+  Logs: `journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake`.
 - A probe of `/healthz` by address must send the Kitchen's hostname as `Host`,
   or it gets a `400`.
 - `sc-adm update` updates the Kitchen with the other components: both

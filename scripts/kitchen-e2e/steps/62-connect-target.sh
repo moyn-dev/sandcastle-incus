@@ -98,7 +98,7 @@ ct_restart() {
   same "$(grep '^== [0-9]' <<<"$out" | tr '\n' ' ')" "== 1. machine == 2. files == 3. secrets == 4. box == 5. pairing " "the phases in sc's log, each once"
   rc_of cli_jobs "select kind || ' ' || state from box_jobs where machine = '$CT_RESTART_BOX' order by id desc limit 1"
   same "$out" "launch done" "the job"
-  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue --no-pager --since '$since' | grep -c 'the SQLite database is locked' || true"
+  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake --no-pager --since '$since' | grep -c 'the SQLite database is locked' || true"
   same "$out" 0 "journal lines with a locked database since the step began"
   echo "NOT RUN: last_used_at changes at most once a minute while sc polls, and the same under I/O load (28l). kitchen/tests/cli.rs covers the first."
 }

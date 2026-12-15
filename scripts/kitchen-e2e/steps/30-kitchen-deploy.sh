@@ -79,13 +79,15 @@ k18b() {
 }
 
 k18c() {
-  rc_of kitchen "systemctl is-active kitchen-web kitchen-queue kitchen-scheduler.timer | tr '\n' ' '"
-  same "$out" "active active active " "the units"
+  rc_of kitchen "systemctl is-active kitchen-web kitchen-queue kitchen-bake kitchen-scheduler.timer | tr '\n' ' '"
+  same "$out" "active active active active " "the units"
+  rc_of kitchen "systemctl show -p ExecStart --value kitchen-bake"
+  has "$out" "queue:work --queue=bakes" "the bake worker takes the bakes queue"
   rc_of kitchen "stat -c '%a %U:%G' /etc/kitchen/env /etc/kitchen/app.key | tr '\n' ' '"
   same "$out" "600 root:root 600 root:root " "modes of env and app.key"
   rc_of kitchen "stat -c '%a %U' /var/lib/kitchen/.config/sandcastle/incus/client.key"
   same "$out" "600 kitchen" "mode of the Incus client key"
-  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue --no-pager | grep -c -F -e '$KITCHEN_SIM_TOKEN' -e \"\$(cat /etc/kitchen/app.key)\" || true"
+  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake --no-pager | grep -c -F -e '$KITCHEN_SIM_TOKEN' -e \"\$(cat /etc/kitchen/app.key)\" || true"
   same "$out" 0 "secrets in the journal"
 }
 
@@ -163,7 +165,7 @@ k18j() {
   same "$rc" 0 "sc-adm kitchen status"
   local want
   for want in "$KT_SERVICES" kitchen running "$KITCHEN_HOST" boxes "GitHub: SIMULATED." "DO NOT run this in production." \
-    kitchen-web kitchen-queue kitchen-scheduler "Health:" "Machine Tunnel:" "Credential:"; do
+    kitchen-web kitchen-queue kitchen-bake kitchen-scheduler "Health:" "Machine Tunnel:" "Credential:"; do
     has "$out" "$want" "status"
   done
 }
@@ -244,7 +246,7 @@ k18q() {
   local sums
   sums="$(key_sums)"
   # The Machine goes with its journal: what the Kitchen logged up to here is kept on the VM.
-  vmsh "incus exec --project $KT_SERVICES kitchen -- journalctl -u kitchen-web -u kitchen-queue --no-pager -o short-iso >/root/kitchen-journal-before-destroy.txt" >/dev/null
+  vmsh "incus exec --project $KT_SERVICES kitchen -- journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake --no-pager -o short-iso >/root/kitchen-journal-before-destroy.txt" >/dev/null
   rc_of kitchen_journal_mode
   local kitchen_key
   kitchen_key="$(vmsh "incus project get $KT_INFRA user.sandcastle.v2.kitchen | jq -r .sshKey | cut -d' ' -f2")"
@@ -280,7 +282,7 @@ k18a_and_mode() {
 }
 step 18a "sc-adm kitchen deploy --no-publish: projects, credential, record" k18a_and_mode
 step 18b "/healthz answers 200 with the Host, 400 without" k18b
-step 18c "the three units run; env, app key and client key are private" k18c
+step 18c "the four units run; env, app key and client key are private" k18c
 step 18d "a second deploy changes nothing and restarts nothing" k18d
 step 18e "the Kitchen's credential lists, creates, connects and deletes in the Launch Project" k18e
 step 18f "the Kitchen's credential is refused outside the Launch Project" k18f

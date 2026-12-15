@@ -191,6 +191,9 @@ async fn a_writers_launch_of_a_repository_without_an_image_queues_a_bake(app: Ap
     launch(&app).await?;
 
     jobs.assert_pushed_times::<BakeRepositoryImage>(1);
+    // On its own queue, which its own worker takes: a Launch never waits behind a bake.
+    jobs.assert_pushed_where::<BakeRepositoryImage>(|pushed| pushed.queue() == "bakes");
+    jobs.assert_not_pushed_where::<LaunchBox>(|pushed| pushed.queue() == "bakes");
     let bakes = bakes().await?;
     assert_eq!(bakes.len(), 1);
     assert_eq!(bakes[0].machine, "bake-moyn-dev-kitchen");
