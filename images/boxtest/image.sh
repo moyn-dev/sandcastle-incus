@@ -31,7 +31,11 @@ echo "sc $* SANDCASTLE_PROJECT=${SANDCASTLE_PROJECT:-}" >> "$CALLS"
 case "$1 $2" in
   "project list") if [ "${3:-}" = --json ]; then echo '{"infraProject": "sc-acme", "tenant": "acme"}'; else printf '/big/acme\n* boxes\n  other\n'; fi ;;
   "incus info") [ -n "${MACHINE_EXISTS:-}" ] ;;
-  "incus image") printf '%s\n' $SAVED ;;
+  "image alias") if [ "$3" = list ]; then
+      sep=; printf '['
+      for a in $SAVED; do printf '%s{"name":"%s","fingerprint":"%s","description":""}' "$sep" "${a%,*}" "${a#*,}"; sep=,; done
+      echo ']'
+    fi ;;
   "incus exec") [ -z "${CLOUD_INIT_RC:-}" ] || [ "$*" = "incus exec $3 -- true" ] || exit "$CLOUD_INIT_RC" ;;
   "connect "*) cat > "$(dirname "$CALLS")/sent.$(ls "$(dirname "$CALLS")" | grep -c '^sent\.')" ;;
 esac
@@ -85,18 +89,18 @@ export SAVED="kitchen-box,f0 kitchen-box-20261109-090000,f1 $old,f2 kitchen-box-
 : > "$CALLS"
 out=$(run $b promote)
 check "promote without a name takes the newest build" "kitchen-box-latest names kitchen-box-20261124-090000, before $old" echo "$out"
-check "promote moves the alias in one PUT, in the project's Incus project" \
-  'sc incus query -X PUT /1.0/images/aliases/kitchen-box-latest?project=sc-acme-boxes --data {"description": "The Box image Launches start from", "target": "f3"}' cat "$CALLS"
-exact "promote never deletes the alias" "0" grep -c "alias delete" "$CALLS"
+check "promote moves the alias in one update, in the project" \
+  'sc image alias set kitchen-box-latest f3 --description The Box image Launches start from --project boxes' cat "$CALLS"
+exact "promote never deletes the alias" "0" grep -c "alias delete\|incus" "$CALLS"
 : > "$CALLS"
 run $b promote kitchen-box-20261109-090000 >/dev/null
-check "promote of an older build is a rollback" '"target": "f1"' cat "$CALLS"
+check "promote of an older build is a rollback" 'sc image alias set kitchen-box-latest f1 ' cat "$CALLS"
 : > "$CALLS"
 check "promote of the image latest names already changes nothing" "kitchen-box-latest names $old already" run $b promote $old
-exact "and calls no alias change" "0" grep -c "query\|alias create" "$CALLS"
+exact "and calls no alias change" "0" grep -c "alias set" "$CALLS"
 : > "$CALLS"
 check "promote names the alias when there is none" "kitchen-box-latest names $old, before nothing" run env SAVED="$old,f2" $b promote
-check "and creates it" "sc incus image alias create kitchen-box-latest f2" cat "$CALLS"
+check "and creates it" "sc image alias set kitchen-box-latest f2 " cat "$CALLS"
 check "promote refuses an image that is not saved" "holds no image kitchen-box-20990101-000000" run $b promote kitchen-box-20990101-000000
 check "promote refuses kitchen-box-latest itself" "kitchen-box-latest is not a build" run $b promote kitchen-box-latest
 check "promote without builds says how to make one" "holds no kitchen-box-<UTC time>. mise run image:box:build-in-project saves one" run env SAVED="kitchen-box,f0" $b promote

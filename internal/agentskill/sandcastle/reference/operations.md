@@ -362,6 +362,18 @@ project (falling back to `default`), so an image saved in one project is invisib
 from another. Pass `--project <name>` to `list` / `rm`, and save into the project
 you will create from.
 
+**Aliases.** `sc image list` names each image once; `sc image alias list
+[--project P] [--json]` names every alias with its full fingerprint and
+description. `sc image alias set <alias> <image> [--description D]` creates the
+alias or moves it in one update (a reader never sees no alias), where `<image>`
+is an alias name or a full fingerprint; without `--description` a moved alias
+keeps its own. Neither needs an `incus` binary, unlike `sc incus image alias`.
+
+```bash
+sc image save dev mybase-20261215     # a new name per build
+sc image alias set mybase mybase-20261215 --description "build 20261215"
+```
+
 Children are generalized on first boot: fresh SSH host keys and machine-id, the
 stale TLS leaf dropped, then a new leaf fetched for the new FQDN. That is what
 keeps a child from carrying the source machine's identity.

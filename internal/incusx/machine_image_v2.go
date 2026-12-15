@@ -153,6 +153,92 @@ func (c TenantCreator) DeleteImageV2(incusProject, baseName string) error {
 	return nil
 }
 
+// ImageAlias is one alias of a project's image store: the image it points at
+// and the alias's own description.
+type ImageAlias struct {
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+	Description string `json:"description"`
+}
+
+// ListImageAliasesV2 returns every alias in the given app project, sorted by
+// name. An image with several aliases appears once per alias.
+func (c TenantCreator) ListImageAliasesV2(incusProject string) ([]ImageAlias, error) {
+	server, err := c.resolveV2Server()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := server.UseProject(incusProject).GetImageAliases()
+	if err != nil {
+		return nil, fmt.Errorf("list image aliases in %s: %w", incusProject, err)
+	}
+	aliases := make([]ImageAlias, 0, len(entries))
+	for _, entry := range entries {
+		aliases = append(aliases, ImageAlias{Name: entry.Name, Fingerprint: entry.Target, Description: entry.Description})
+	}
+	sort.Slice(aliases, func(i, j int) bool { return aliases[i].Name < aliases[j].Name })
+	return aliases, nil
+}
+
+// SetImageAliasV2 points alias at image in the given app project, creating the
+// alias or moving it in one update, so a reader sees the old or the new target
+// and never no alias. image is an existing alias name or a fingerprint. A nil
+// description keeps a moved alias's description (and leaves a new one empty).
+func (c TenantCreator) SetImageAliasV2(incusProject, alias, image string, description *string) (ImageAlias, error) {
+	server, err := c.resolveV2Server()
+	if err != nil {
+		return ImageAlias{}, err
+	}
+	project := server.UseProject(incusProject)
+	target, err := resolveImageFingerprint(project, incusProject, image)
+	if err != nil {
+		return ImageAlias{}, err
+	}
+	current, etag, err := project.GetImageAlias(alias)
+	switch {
+	case err == nil:
+		put := api.ImageAliasesEntryPut{Target: target, Description: current.Description}
+		if description != nil {
+			put.Description = *description
+		}
+		if err := project.UpdateImageAlias(alias, put, etag); err != nil {
+			return ImageAlias{}, fmt.Errorf("move image alias %s: %w", alias, err)
+		}
+		return ImageAlias{Name: alias, Fingerprint: target, Description: put.Description}, nil
+	case api.StatusErrorCheck(err, http.StatusNotFound):
+		entry := api.ImageAliasesEntry{Name: alias, ImageAliasesEntryPut: api.ImageAliasesEntryPut{Target: target}}
+		if description != nil {
+			entry.Description = *description
+		}
+		if err := project.CreateImageAlias(api.ImageAliasesPost{ImageAliasesEntry: entry}); err != nil {
+			return ImageAlias{}, fmt.Errorf("create image alias %s: %w", alias, err)
+		}
+		return ImageAlias{Name: alias, Fingerprint: target, Description: entry.Description}, nil
+	default:
+		return ImageAlias{}, fmt.Errorf("look up image alias %s: %w", alias, err)
+	}
+}
+
+// resolveImageFingerprint turns an alias name or a fingerprint into the full
+// fingerprint of an image in the project. An alias wins over a fingerprint.
+func resolveImageFingerprint(project TenantResourceServer, incusProject, image string) (string, error) {
+	alias, _, err := project.GetImageAlias(image)
+	if err == nil {
+		return alias.Target, nil
+	}
+	if !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return "", fmt.Errorf("look up image %s: %w", image, err)
+	}
+	found, _, err := project.GetImage(image)
+	if err != nil {
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			return "", fmt.Errorf("image %q not found in project %s (give an alias name or a fingerprint)", image, incusProject)
+		}
+		return "", fmt.Errorf("look up image %s: %w", image, err)
+	}
+	return found.Fingerprint, nil
+}
+
 // deleteImageByAlias removes an alias and its image if present; absent is fine.
 func deleteImageByAlias(project TenantResourceServer, name string) error {
 	alias, _, err := project.GetImageAlias(name)

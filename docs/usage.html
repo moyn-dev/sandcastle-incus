@@ -1843,7 +1843,7 @@ sc create tod0s:web --hostname web12.tc42.uk --fqdn shop.tc42.uk</code></pre>
     <pre><code><span class="cmd">mise run image:box:build-in-project</span> -- <span class="flag">--project</span> boxes
 <span class="env">SANDCASTLE_PROJECT</span>=boxes <span class="cmd">sc create</span> try-box <span class="flag">--image</span> kitchen-box-20261204-101500
 <span class="cmd">mise run image:box:promote</span> -- kitchen-box-20261204-101500 <span class="flag">--project</span> boxes</code></pre>
-    <p>Promote moves the alias <code>kitchen-box-latest</code> with one change of the Incus alias, so a Launch at that moment finds the old image or the new one, never none. Without a name it takes the newest build; an older build is a rollback. To move the tools to their latest releases, update the pins, commit the diff, then build:</p>
+    <p>Promote moves the alias <code>kitchen-box-latest</code> with <code>sc image alias set</code>, one change of the Incus alias, so a Launch at that moment finds the old image or the new one, never none. Without a name it takes the newest build; an older build is a rollback. To move the tools to their latest releases, update the pins, commit the diff, then build:</p>
     <pre><code><span class="cmd">mise run image:box:update</span>
 git commit -am "chore(kitchen): the Box's tools to their latest releases"
 <span class="cmd">mise run image:box:build-in-project</span> -- <span class="flag">--project</span> boxes</code></pre>
@@ -2135,6 +2135,8 @@ git commit -am "chore(kitchen): the Box's tools to their latest releases"
         <tr><td>sandcastle incus ...</td><td>Run the Incus CLI scoped to the tenant's app project</td></tr>
         <tr><td>sandcastle incus-infra ...</td><td>Run the Incus CLI scoped to the tenant's infra (sidecar) project</td></tr>
         <tr><td>sandcastle image list/save/rm</td><td>Save and manage reusable base images from your machines</td></tr>
+        <tr><td>sandcastle image alias list [--project P] [--json]</td><td>List every image alias of the project with its full fingerprint and description, one line per alias (JSON: <code>[{"name","fingerprint","description"}]</code>)</td></tr>
+        <tr><td>sandcastle image alias set &lt;alias&gt; &lt;image&gt; [--description D] [--project P]</td><td>Create the alias or move it to <code>&lt;image&gt;</code> (an alias name or a full fingerprint) in one update, so a reader sees the old or the new image, never none. Without <code>--description</code> a moved alias keeps its description. Needs no <code>incus</code> binary</td></tr>
         <tr><td>sandcastle project list/create/status/delete</td><td>Manage lightweight projects in the current tenant</td></tr>
         <tr><td>sandcastle project routing [project] [machine|sidecar|sidecar-only]</td><td>Show or set how a project's public names reach its machines; <code>sidecar</code> before <code>sidecar-only</code></td></tr>
         <tr><td>sandcastle project set-docker-autostart &lt;project&gt; on|off</td><td>Control Docker daemon autostart for new machines in a project</td></tr>

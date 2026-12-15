@@ -2558,14 +2558,25 @@ steps `packages`, `dhcp` and `tools` close `already`: every tool
 answers from the image, and nothing was installed. The first promote prints
 `kitchen-box-latest names kitchen-box-<UTC time>`; the second prints
 `names … already`. A promote with an older build moves the alias back
-(`sc incus image alias list` shows the older fingerprint) and never leaves
+(`sc image alias list` shows the older fingerprint) and never leaves
 the project without `kitchen-box-latest`. Clean up with `sc delete box-try
 --yes`.
 
 **Not yet run.** The tasks and the Box scripts are tested against stubs
 (`mise run test:box`, also under `go test ./images/boxtest/`). A live build,
-the alias `PUT` through `sc incus query` with a restricted certificate, and
+the alias move through `sc image alias set` with a restricted certificate, and
 the tools answering on a Machine from the image have not run here.
+
+**`sc image alias` without `incus` (#395).** On the Kitchen's Machine, which
+has no `incus` binary, as the Kitchen's certificate:
+`sc image alias list --project <launch project> --json` prints a JSON array
+of `{"name","fingerprint","description"}` with 64-character fingerprints, one
+entry per alias (`kitchen-box-latest` and the build it names both appear).
+`sc image alias set kitchen-repo-<owner>-<repo> <build> --description x
+--project <launch project>` creates the alias, a second `set` to another build
+moves it, and `sc image alias list` shows the new fingerprint with
+description `x`. **PASS:** both exit 0 and neither prints
+`executable file not found`. Not yet run.
 
 ---
 
