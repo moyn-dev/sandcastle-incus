@@ -137,7 +137,7 @@ creds=(-c "url.file://$gc/origin/.insteadOf=https://tok:URLSECRET@git.example.te
 check "a URL with user info has its mirror under the host" "$(printf '%s/cache/git.example.test/owner/repo.git\nrc=0' "$gc")" cache "${creds[@]}" "https://tok:URLSECRET@git.example.test/owner/repo.git"
 exact "the mirror holds no credential and no user info" "0" sh -c "grep -rlE 'SECRET|tok:|tok@' '$gc/cache/git.example.test' | wc -l"
 check "its config names origin without the user info" "https://git.example.test/owner/repo.git" git --git-dir="$gc/cache/git.example.test/owner/repo.git" config remote.origin.url
-ref=$(cache "$gc_url" | head -1)
+ref=$(cache "$gc_url" | sed -n 1p)
 git clone -q --reference-if-able "$ref" --dissociate "$gc_url" "$gc/clone"
 check "a clone with the mirror as its reference has origin's commit" "$second_commit" git -C "$gc/clone" rev-parse HEAD
 exact "and does not depend on the mirror afterwards" "0" sh -c "ls '$gc/clone/.git/objects/info/alternates' 2>/dev/null | wc -l"
