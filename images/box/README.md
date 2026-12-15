@@ -390,22 +390,29 @@ open-pstack --only agy`, or `git`, which installs a shallow clone of the release
 ## Antigravity in T3
 
 With a model proxy, and an `agy` on the Box (one other than `box/bin/agy`), the step `proxy` merges T3's provider
-instance for Antigravity into `~/.t3/userdata/settings.json`:
+instance for Antigravity into `~/.t3/userdata/settings.json`, with the proxy's key:
 
 ```json
-{"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true, "config": {"authMethod": "gemini-api-key"}}}}
+{"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true, "config": {"authMethod": "gemini-api-key", "apiKey": "<PROXY_API_KEY>"}}}}
 ```
 
-T3 has the driver off by default. The merge keeps every other key, and a Launch that finds the instance as written
-leaves the file alone. The API key stays out of the file: T3 runs with `shell.sh` sourced, so the `agy acp` it starts
-reads `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` from `agent.env`. A settings file that is not a JSON object is left
-alone, with the line `!! <file> is not a JSON object, so it is left alone and T3 offers no Antigravity until it is
-fixed`, and the Launch goes on. T3 watches the file, so a T3 that runs already offers the provider. A Launch without a
-proxy removes the instance only when it is exactly the one above; one a person changed stays.
+T3 has the driver off by default. The key must be in the file: T3 removes `GEMINI_API_KEY` from the environment of
+the `agy acp` it starts and sets it only from the instance's `apiKey` (T3 0.1.13). Without it T3's model picker shows
+`Enter a Gemini API key in the Antigravity provider settings.` and starts no agy. `GOOGLE_GEMINI_BASE_URL` still
+reaches agy from `agent.env`, so agy asks the proxy. The file gets mode 0600.
+
+T3 watches the file. It moves the key into its secret store (`~/.t3/userdata/secrets/`) and leaves the mask `••••••`
+in its place, so a T3 that runs already offers the provider. The Launch writes a SHA-256 of the key it handed over to
+`~/.kitchen-setup/t3-antigravity-key`. A later Launch leaves the file alone when the instance is as written, apart
+from the key, holds a key, and that hash is the hash of the proxy key of this Launch. A new proxy key is written
+again. The merge keeps every other key. A settings file that is not a JSON object is left alone, with the line
+`!! <file> is not a JSON object, so it is left alone and T3 offers no Antigravity until it is fixed`, and the Launch
+goes on. A Launch without a proxy removes the instance only when it is the one above, with any key or mask, and
+removes the hash; an instance a person changed stays.
 
 In ACP mode agy asks the proxy for its own default model, `gemini-3.1-pro-preview`, or for base names such as
 `gemini-4-neon` with the thinking level apart. ACP ignores `--model` and refuses `gemini-api://` ids in
-`session/set_model` (agy 1.5.31). So a T3 thread answers through Antigravity only once the proxy serves those names.
+`session/set_model` (agy 1.5.31). The deployed proxy serves those names as aliases (#397).
 
 ## The sandcastle skill
 

@@ -485,7 +485,7 @@ rm -rf "$lb/seed"
 on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" "$@"; }
 # shellcheck disable=SC2329 # check calls it
 launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/foo#12, as one stream
-  printf 'PROXY_API_KEY=pk\nGH_TOKEN=ghs_LAUNCH\nGH_GIT_NAME=%q\nGH_GIT_EMAIL=7+tester@users.noreply.github.com\n' 'Test Er' |
+  printf 'PROXY_API_KEY=%s\nGH_TOKEN=ghs_LAUNCH\nGH_GIT_NAME=%q\nGH_GIT_EMAIL=7+tester@users.noreply.github.com\n' "${LAUNCH_KEY:-pk}" 'Test Er' |
     on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
     on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 "$1" 3773 2>&1
   echo "rc=$?"
@@ -680,8 +680,12 @@ else
 fi
 # Antigravity in T3, with a proxy and agy on the Box.
 t3=$lb/.t3/userdata/settings.json
-exact "T3 gets an Antigravity instance, enabled, signed in with the proxy's Gemini API key" '{"driver":"antigravity","enabled":true,"config":{"authMethod":"gemini-api-key"}}' jq -c .providerInstances.antigravity "$t3"
-exact "the key stays out of T3's settings" "0" grep -c -e apiKey -e '"pk"' "$t3"
+exact "T3 gets an Antigravity instance, enabled, signed in with the proxy's key: T3 hands agy no GEMINI_API_KEY of its environment" '{"driver":"antigravity","enabled":true,"config":{"authMethod":"gemini-api-key","apiKey":"pk"}}' jq -c .providerInstances.antigravity "$t3"
+exact "T3's settings hold the key, so only the login user reads them" "600" stat -c %a "$t3"
+# T3 moves the key into its secret store and leaves a mask in the file.
+mask='••••••'
+t3_masks() { jq --arg m "$mask" '.providerInstances.antigravity.config.apiKey = $m' "$t3" > "$t3.new" && mv "$t3.new" "$t3"; }
+t3_masks
 jq '. + {"theme": "dark"} | .providerInstances.mine = {"driver": "codex"}' "$t3" > "$t3.new" && mv "$t3.new" "$t3"
 # The sandcastle skill, where sc skill install puts it, with sc's marker.
 for d in .claude .codex; do
@@ -706,6 +710,13 @@ check "a second Launch prints the thread's path again" "Thread path: /threads/th
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   already')" echo "$again"
 check "T3 keeps its other settings" "dark" jq -r .theme "$t3"
 check "and the person's own provider instances" "codex" jq -r .providerInstances.mine.driver "$t3"
+check "a second Launch leaves T3's mask, the key T3 holds is the Launch's" "$mask" jq -r .providerInstances.antigravity.config.apiKey "$t3"
+rotated=$(LAUNCH_KEY=pk2 launch https://proxy.test)
+check "a Launch with a new proxy key changes the proxy step" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   done')" echo "$rotated"
+check "and hands T3 the new key" "pk2" jq -r .providerInstances.antigravity.config.apiKey "$t3"
+t3_masks
+rotated=$(LAUNCH_KEY=pk2 launch https://proxy.test)
+check "a Launch with that key again finds T3 as it left it" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   already')" echo "$rotated"
 check "a second Launch leaves the skills alone" "$(printf -- '-- skill: publish-port and sandcastle for Claude Code, sandcastle for Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
 check "a second Launch finds the Box's ports open" "$(printf -- "-- ports: T3's port 3773 and 8000 to 8999 open behind the Box's HTTPS names\n   already")" echo "$again"
@@ -969,6 +980,7 @@ exact "a Launch for a GitHub Enterprise host exits 0" "rc=0" tail -1 <<<"$enterp
 check "git asks box/bin/gh for that host's token too" "!'$lb/.kitchen-setup/box/bin/gh' auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.example.test.helper
 on_lb bash "$lb/.kitchen-setup/box/bin/gh" auth status
 check "gh gets the token under the name it reads for another host" "gh auth status with gho_ENT, for another host gho_ENT" cat "$lb/calls"
+t3_masks
 none=$(launch -)
 check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code, Codex and agy sign in on their own\n   skipped')" echo "$none"
 exact "a Launch without a model proxy takes the proxy out of Codex" "0" grep -c "proxy" "$lb/.codex/config.toml"
@@ -977,7 +989,8 @@ check "and takes the Gemini provider out of agy's settings, which holds nothing 
 exact "and the keys out of agent.env" "0" grep -c GEMINI "$lb/.kitchen-setup/agent.env"
 exact "a Launch without a model proxy leaves agent.env empty" "0" wc -c < "$lb/.kitchen-setup/agent.env"
 check "a Launch without a model proxy still ends well" "rc=0" echo "$none"
-exact "a Launch without a model proxy takes Antigravity out of T3" "null" jq .providerInstances.antigravity "$t3"
+exact "a Launch without a model proxy takes Antigravity out of T3, also with T3's mask in place of the key" "null" jq .providerInstances.antigravity "$t3"
+check "and forgets the key it handed T3" "no" sh -c "test -e $lb/.kitchen-setup/t3-antigravity-key || echo no"
 check "and keeps T3's other settings" "dark" jq -r .theme "$t3"
 check "and the person's own instances" "codex" jq -r .providerInstances.mine.driver "$t3"
 none=$(launch -)
