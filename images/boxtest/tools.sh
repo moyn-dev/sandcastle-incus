@@ -408,6 +408,8 @@ chmod +x "$lb/stub/sshd"
 # shellcheck disable=SC2016 # the stubs expand them when they run
 {
   stub sudo 'echo "sudo $*" >> "$HOME/calls"
+[ ! -e "$HOME/sudo-asks" ] || { echo "sudo: a password is required" >&2; exit 1; }
+case "$*" in *"journalctl --vacuum"*) [ ! -e "$HOME/journal-fails" ] || exit 1 ;; esac
 case $1 in
   tee) mkdir -p "$HOME/root${2%/*}"; cat > "$HOME/root$2" ;;
   sshd) shift; exec sshd "$@" ;;
@@ -1091,6 +1093,18 @@ exact "generalize keeps the setup: box, shell.sh, T3's runtime, plugins, skills,
 again=$(generalize)
 exact "a second generalize finds every step already" "77" echo "$(grep -c '^-- ' <<<"$again") $(grep -cE '^   already [0-9]+s$' <<<"$again")"
 exact "and removes nothing" "0" grep -c '^removed ' <<<"$again"
+# An image must not keep a journal with what a program printed: a journal generalize cannot empty fails it, and the
+# bake then saves no image.
+touch "$lb/journal-fails"
+gen=$(generalize)
+check "a journal that journalctl cannot vacuum fails generalize" "$(printf -- '!! journalctl could not rotate or vacuum the journal\n   failed')" echo "$gen"
+check "and generalize exits non-zero" "rc=1" echo "$gen"
+rm "$lb/journal-fails"
+touch "$lb/sudo-asks"
+gen=$(generalize)
+check "a journal sudo cannot reach without a password fails generalize" "$(printf -- '!! sudo asks for a password here, so the journal cannot be emptied\n   failed')" echo "$gen"
+check "and generalize exits non-zero then too" "rc=1" echo "$gen"
+rm "$lb/sudo-asks"
 # The image build (box.sh tools): each plugin at its pin, in a home that has none, and the next Launch moves off the pin.
 rm -rf "$lb/.claude/plugins" "$lb/.claude/pstack-models.md" "$lb/.codex" "$lb/.kitchen-setup/plugins" "$lb/.gemini/config"
 calls_before=$(wc -l < "$lb/calls")

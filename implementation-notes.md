@@ -11244,3 +11244,7 @@ checkout under test.
 - **`set` creates or moves, chosen by `sc`.** The caller no longer says whether the alias exists (the Kitchen's `exists` argument is gone): `sc` reads the alias and its ETag, then sends `PUT` with that ETag or `POST`. Two creates at once: the second fails with Incus's conflict, which a bake reports as "could not be moved"; the alias is then the first's.
 - **Without `--description` a moved alias keeps its description.** Incus's `PUT` replaces the whole entry, so a bare `set` would otherwise wipe the metadata a Repository image keeps there. A new alias without the flag gets none. The promote of `kitchen-box-latest` now also writes the description when it creates the alias, which `incus image alias create` did not.
 - **The listing sorts by alias name and prints full fingerprints** (text and JSON), unlike `sc image list`, which shortens them, because callers compare fingerprints.
+
+## 2026-12-15: fixes from the review of Repository images (#395)
+
+- **`box.sh generalize` exits non-zero when a step failed, and a journal it cannot empty is a failed step, not a skipped one.** It exited 0 always, and a Box whose `sudo` asks for a password kept its journal, which may hold a secret a program printed, in the image. The bake already stops on a non-zero exit before `sc stop` and leaves the alias as it was. `generalize` runs as a plain command, not in an `if`: there `set -e` would stop applying inside it and a failing `rm` would go on. Alternative: keep `skipped` for a password-asking `sudo`; rejected, an image must not keep the journal.

@@ -571,8 +571,9 @@ gone() {
     removed=1
   done
 }
+# An image keeps what generalize could not take out, so a step that failed fails generalize, and the bake saves no image.
 generalize() {
-  local unit=kitchen-t3.service f before after dconf=$HOME/.docker/config.json
+  local unit=kitchen-t3.service f before after dconf=$HOME/.docker/config.json failed=''
   export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
   # First, so T3 and the agents it started write nothing after. Disabled too: a T3 that started at the image's first
   # boot would have no Launch's environment, and the Launch's step t3 leaves a T3 that answers. Disabled, that step
@@ -644,8 +645,8 @@ generalize() {
   # archives. It is already so when the vacuum leaves the journals as large as they were.
   step "journal: rotated, and every archived journal removed"
   if ! sudo -n true 2>/dev/null; then
-    echo "!! sudo asks for a password here, so the journal stays as it is"
-    skipped
+    echo "!! sudo asks for a password here, so the journal cannot be emptied"
+    outcome=failed failed=1
   else
     before=$(sudo -n journalctl --disk-usage 2>&1 || true)
     if sudo -n journalctl --rotate && sudo -n journalctl --vacuum-time=1s; then
@@ -653,14 +654,16 @@ generalize() {
       [ "$before" != "$after" ] || already
     else
       echo "!! journalctl could not rotate or vacuum the journal"
-      outcome=failed
+      outcome=failed failed=1
     fi
   fi
   end
+  [ -z "$failed" ]
 }
 
 if [ "${1:-}" = generalize ]; then
   one_stream
+  # Not in an if: there set -e would let a step's failing command go on.
   generalize
   exit 0
 fi

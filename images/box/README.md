@@ -179,7 +179,9 @@ siblings=<the siblings the bake's token reached, or ->`. The secrets hash says t
 ### `box.sh generalize`
 
 Every Box made from the image belongs to someone else, so `generalize` takes out what the bake's Launch left. Each
-step skips what is already gone, so a second run finds every step `already`. It reads no secret.
+step skips what is already gone, so a second run finds every step `already`. It reads no secret. When a step fails,
+`generalize` exits non-zero, and the bake saves no image and leaves the alias as it was: an image keeps what
+`generalize` could not take out.
 
 | Step | What goes | What stays |
 |---|---|---|
@@ -189,7 +191,7 @@ step skips what is already gone, so a second run finds every step `already`. It 
 | `agents` | Claude Code's sessions, projects, history, todos, shell snapshots, statsig, file history, paste cache, debug, plans, backups, `.credentials.json` and `~/.claude.json`. Codex's sessions, archived sessions, history, log, `auth.json`, shell snapshots and its state, log, memory, goal and queue databases. The model proxy, as a Launch without a proxy removes it | Plugins, skills, instructions, `pstack-models.md`, Codex's other tables and agy's other settings |
 | `history` | The histories of bash, zsh, fish, Python, Node, less, sqlite, psql, mysql and vim | |
 | `credentials` | `~/.config/gh/hosts.yml`, and `auths` in `~/.docker/config.json` | Docker's `credsStore` and `credHelpers` |
-| `journal` | The journal is rotated and every archive removed, because it may hold what a program printed. Without `sudo` without a password the step is skipped with a `!!` line | |
+| `journal` | The journal is rotated and every archive removed, because it may hold what a program printed. When `sudo` asks for a password, or `journalctl` fails, the step fails with a `!!` line | |
 
 What the setup made stays: the clone `~/<repo>`, what the repository's setup made, the tools, the plugins, the skills and
 the instructions. The next Launch sends its own secrets, git name, token and T3 settings.
