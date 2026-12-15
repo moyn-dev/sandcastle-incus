@@ -23,7 +23,8 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 `mise run image:box:build-in-project` builds an image in a Sandcastle project and saves it as
 `kitchen-box-<YYYYMMDD-HHMMSS>` (UTC) with `sc image save`. `mise run image:box:promote` points the alias
 `kitchen-box-latest` at one build. A Launch creates a Box with `sc create <machine> --image kitchen-box-latest`
-in the Launch Project. `mise run image:box:update` moves the pins. The tasks are in `docs/usage.html`.
+in the Launch Project. `mise run image:box:update` moves the pins. The tasks are in `docs/usage.html`. A
+writer's Launch may start from the repository's own image instead, see "Repository images" below.
 
 - Build and promote in the Launch Project. An image belongs to one project, and `sc create --image` looks there.
 - The build machine is an ordinary Machine. In a project with a Project Domain it gets a public hostname and a
@@ -138,6 +139,84 @@ least once. It changes nothing else on the Box.
 | `box.sh setup` | In a clone: the repository's mise task `setup`, if it has one. Needs `~/.kitchen-setup/env` |
 | `box.sh serve <port> <clone>` | T3 in the shells' environment. The user unit `kitchen-t3.service` runs it at every boot |
 | `github-token.sh get` / `renew` | Print the token, renewing it when it expires within 10 minutes / renew now |
+| `box.sh generalize` | Takes out what a Launch left, before the Box is saved as a Repository image. Reads no secrets. See "Repository images" |
+
+## Repository images
+
+A Repository image is the saved disk of a Box whose repository's setup has already run (#395). A new Box of the
+repository starts from it, so phase 4 repairs what changed instead of doing the whole setup. The Kitchen makes one
+with a bake, a job of its own (`kitchen/src/actions/launch/bake.rs`).
+
+### A bake
+
+A bake runs on the Machine `bake-<owner>-<repo>` in the Launch Project. A name over 63 characters is cut and ends
+in eight hex digits of the repository's name. It is no person's Launch: it uses the Kitchen's GitHub App alone, so
+the daily bake needs nobody online.
+
+- It creates the Machine from `kitchen-box-latest`, sends the files and the repository's `kitchen-setup.toml` from
+  the default branch, as a Launch does.
+- It sends a token of the App for the repository at write, with the siblings that `[github] repositories` names and
+  the App's installation reaches. It sends the Repository secrets that the default branch's `kitchen-setup.toml`
+  asks for, as a writer's Launch gets them, and the GHCR pull token. It sends no renewal secret, no jot token and
+  no proxy key. Git's name is `Kitchen`, its address `kitchen@<the Kitchen's host>`.
+- One connection runs `box.sh secrets`, then `box.sh <owner>/<repo> repo - - 3773` (the default branch, no
+  thread, no proxy), then `box.sh generalize`. The headings are `== 4. box` and `== 5. generalize`.
+- Then `sc stop`, and `sc image save` under a new build, `kitchen-repo-<owner>-<repo>-<YYYYMMDD-HHMMSS>` (UTC).
+- Then one `sc image alias set kitchen-repo-<owner>-<repo> <fingerprint> --description …` moves the stable alias
+  to the build. The log says `<alias> names <build>, before <previous build>`.
+- Last, it removes every build of the repository but the new one and the one the alias named before, and deletes
+  the bake Machine.
+
+A failure before the alias move leaves the alias as it was: the log says `The Repository image is as it was.` A
+bake Machine left by a failed bake stays until the next bake deletes it first. A bake never runs on a Machine
+whose name a Box's record holds.
+
+The stable alias's description is the image's metadata, one line:
+`kitchen-repo-image repository=<GitHub id> build=<build> base=<fingerprint of kitchen-box-latest> setup=<hash of
+kitchen-setup.toml and mise.toml on the default branch> secrets=<hash of the Repository secrets sent>
+siblings=<the siblings the bake's token reached, or ->`. The secrets hash says that a value changed and gives away none.
+
+### `box.sh generalize`
+
+Every Box made from the image belongs to someone else, so `generalize` takes out what the bake's Launch left. Each
+step skips what is already gone, so a second run finds every step `already`. It reads no secret.
+
+| Step | What goes | What stays |
+|---|---|---|
+| `t3` | `kitchen-t3.service` is stopped and disabled first, so T3 and its agents write nothing after. `~/.t3/userdata`: pairings, threads, sessions, settings, and T3's secret store | T3's runtime. Disabled, the unit does not start at the image's first boot without a Launch's environment; the Launch's step `t3` enables and starts it |
+| `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
+| `git` | `user.name` and `user.email` in git's global config. The step `github` sets them only where they are unset, so a name left here would sign every later launcher's commits | The rest of git's config, the credential helper `box/bin/gh` among it |
+| `agents` | Claude Code's sessions, projects, history, todos, shell snapshots, statsig, file history, paste cache, debug, plans, backups, `.credentials.json` and `~/.claude.json`. Codex's sessions, archived sessions, history, log, `auth.json`, shell snapshots and its state, log, memory, goal and queue databases. The model proxy, as a Launch without a proxy removes it | Plugins, skills, instructions, `pstack-models.md`, Codex's other tables and agy's other settings |
+| `history` | The histories of bash, zsh, fish, Python, Node, less, sqlite, psql, mysql and vim | |
+| `credentials` | `~/.config/gh/hosts.yml`, and `auths` in `~/.docker/config.json` | Docker's `credsStore` and `credHelpers` |
+| `journal` | The journal is rotated and every archive removed, because it may hold what a program printed. Without `sudo` without a password the step is skipped with a `!!` line | |
+
+What the setup made stays: the clone `~/<repo>`, what the repository's setup made, the tools, the plugins, the skills and
+the instructions. The next Launch sends its own secrets, git name, token and T3 settings.
+
+### Which image a Launch starts from
+
+A Launch of a Box that does not exist yet starts from `kitchen-repo-<owner>-<repo>` only when all of these hold:
+
+- the launcher can write to the repository, so the Launch hands the Box the Repository secrets the image may hold;
+- the alias is in the Launch Project and its description parses;
+- its `repository` is GitHub's id of this Launch's repository. `acme/foo.bar` and `acme/foo-bar` come to one
+  alias, and the id tells them apart;
+- every sibling in `siblings` is among those this Launch's own token reaches, because the repository's setup may
+  have cloned them into the image.
+
+Otherwise the Launch starts from `kitchen-box-latest`, as before. A reader's Launch always does. When the
+repository has an image the Launch may not use, the log says why in one line that starts `Repository image
+<alias>:`. A Launch that cannot list the aliases starts from the Box image too. The log names the image it
+creates from: `creating from kitchen-repo-acme-foo (Repository image kitchen-repo-acme-foo-20261215-101500), with
+nesting`. When every host-access try from the Repository image fails, the same attempt goes on with `!! no Box
+from the Repository image; the next try is from kitchen-box-latest`.
+
+An image that is out of date is used anyway: `box.sh` repairs what changed, and only time is lost. After a writer's
+Launch that went well, the Kitchen bakes again when the image is missing, was baked from another
+`kitchen-box-latest`, was baked with other Repository secrets, or when `kitchen-setup.toml` or `mise.toml` on the
+default branch changed. Its log says `Repository image <alias>: up to date` or names the reason and the bake's
+job. `KITCHEN_REPOSITORY_IMAGES=false` in the Kitchen's environment turns bakes and Repository images off.
 
 ## The Box's HTTPS names
 

@@ -1,6 +1,7 @@
 # Box caches: a git cache and Repository images
 
-> Status: **draft design** (2026-12-15). Not implemented. Words as in `kitchen/CONTEXT.md`.
+> Status: **draft design** (2026-12-15). A is not implemented. B is implemented in #395; "What #395 decided
+> differently" lists where it departs from this design. Words as in `kitchen/CONTEXT.md`.
 
 A new Box takes 1 to 5 minutes. Almost all of it is phase 4, and almost all of phase 4 is the repository's own
 `mise run setup`. The Box image's steps already take 0s. This document designs two caches:
@@ -179,6 +180,29 @@ Kitchen bakes again, in the background:
 A Launch whose Box cannot be created from the Repository image falls back to `kitchen-box-latest` in the same
 attempt loop that today asks for less host access.
 
+### What #395 decided differently
+
+`images/box/README.md`, "Repository images", describes what was built. It departs from the design above here:
+
+- **A bake runs with the Kitchen's GitHub App alone.** It is no person's Launch: the App's installation token for
+  the repository at write, with the siblings `[github] repositories` names that the installation reaches. So the
+  daily bake needs nobody online. A Kitchen without an App, such as one on simulated GitHub, bakes nothing.
+- **The secrets a bake sends are those the default branch's `kitchen-setup.toml` asks for**, as a writer's Launch
+  gets them, not every value the repository has. The secrets hash must cover the set a Launch compares against.
+- **The description records the repository's GitHub id and the siblings.** `repository=<id>`: two names can come
+  to one alias (`a.b` and `a-b`), and a Launch uses an image only when the id is its own repository's.
+  `siblings=<list>`: the image may hold clones of them, so a Launch uses it only when its own token reaches every
+  one.
+- **Bakes have a queue of their own.** Queue `bakes`, worker `kitchen-bake.service`, so a Launch never waits behind
+  a bake. One bake per repository runs at a time.
+- **The daily bake follows a writer's Launch that went well.** Each repository with such a Launch in the past 14
+  days and no bake in the past 24 hours gets one. A reader's Launch and a failed one count for nothing.
+- **`sc image alias` lists and moves aliases, not `sc incus`.** The Kitchen's Machine has no `incus` binary, so
+  `sc incus image alias` and `sc incus query` failed there. `sc image alias list` and `sc image alias set` use the
+  Incus API with the user's certificate, as `sc image save` does. The Box image's promote uses them too.
+- **A Launch that cannot list the aliases starts from the Box image**, with one line in its log, instead of
+  stopping.
+
 ### Alternative not chosen: copy a stopped template Box
 
 `incus copy` of a stopped template instance is a ZFS clone with no publish step, so a refresh takes seconds, not
@@ -189,8 +213,10 @@ volume, the `user.sandcastle.*` keys, DNS and the Machine Certificate. Worth rev
 
 1. A: which access option (1, 2 or 3)? This decides whether A ships at all.
 2. B: does Incus on de01 clone image → instance with `zfs clone` for these images (`zfs.clone_copy` is unset, so
-   the default `true` applies)? Measure `sc create --image kitchen-repo-…` once.
+   the default `true` applies)? Measure `sc create --image kitchen-repo-…` once. Still open: the local Kitchen
+   E2E uses the `dir` driver, which made a full copy in 32s.
 3. B: the size of a 7os-home image, and whether the Kitchen's restricted certificate may run `sc image save` in the
-   Launch Project.
+   Launch Project. The certificate may: on the local Kitchen E2E it saved a 2.1 GB Box in 191s, and `sc image
+   alias set`, `sc image alias list` and `sc image rm` work with it. The size of a 7os-home image is still open.
 4. Both: should a bake also pull the Docker images the repository's compose files name? They are in the image then,
    which is most of a first `docker compose up`.
