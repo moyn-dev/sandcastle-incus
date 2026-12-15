@@ -212,6 +212,7 @@ pub struct SecretName(String);
 const RESERVED: &[&str] = &[
     "PROXY_API_KEY",
     "GH_TOKEN",
+    "KITCHEN_JOT_TOKEN",
     "GH_TOKEN_EXPIRES_AT",
     "OP_SERVICE_ACCOUNT_TOKEN",
     "GH_HOST",

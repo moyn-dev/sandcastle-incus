@@ -70,6 +70,10 @@ pub struct BoxRecord {
     /// or `None` for no word, the default. Written by `actions::box_github::note_packages` alone.
     #[serde(skip)]
     pub github_packages: Option<String>,
+    /// Stays true after removal or rotation. Sessions may still hold personal data.
+    #[default]
+    #[serde(skip)]
+    pub personal_jot: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -171,11 +175,10 @@ impl BoxRecord {
         Packages::from_stored(self.github_packages.as_deref())
     }
 
-    /// Who besides its launcher the Box is for. A Box that ever asked for a sibling repository
-    /// is its launcher's alone, also once a later Launch asks for none: its sessions may hold
-    /// what an earlier token reached.
+    /// Who besides its launcher the Box is for. Personal credentials and sibling access both
+    /// restrict the Box permanently, including after a relaunch without them.
     pub fn audience(&self) -> Audience {
-        Audience::alone(self.github_siblings.is_some())
+        Audience::alone(self.personal_jot || self.github_siblings.is_some())
     }
 
     pub fn name(&self) -> laravel::Result<BoxName> {

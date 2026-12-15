@@ -138,7 +138,12 @@ func TestPortScriptsAgainstARealDirectory(t *testing.T) {
 	}
 	run := func(script string, ports ...string) string {
 		t.Helper()
-		script = strings.NewReplacer(sidecarroute.PortsDir, dir, forwarderUnitPath, unit).Replace(script)
+		script = strings.NewReplacer(
+			sidecarroute.PortsDir, dir,
+			forwarderUnitPath, unit,
+			tenant.SCPlatformPath, filepath.Join(root, "platform"),
+			"/etc/sandcastle/machine.env", filepath.Join(root, "machine.env"),
+		).Replace(script)
 		out, err := exec.Command("sh", append([]string{"-ceu", script, "sh"}, ports...)...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("script failed: %v\n%s", err, out)

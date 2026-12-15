@@ -117,8 +117,8 @@ A step that only writes down what it saw has the result `recorded`, not `ok`: 18
 | `sc-adm update --yes` replacing the Kitchen (second half of 18k) | a GitHub release that carries `kitchen-linux-<arch>.tar.gz`; none exists yet |
 | Real GitHub: a pairing link opened in a browser (launch-g) | a GitHub App and a browser. The group mock runs the same launch to its end |
 | A Codex thread (mock-codex) | `kitchen-mock` does not serve OpenAI's `/v1/responses` |
-| Agents naming their skills (39b), agy answering through the proxy (the half of 39c that `39c-config` leaves out) | a model: `kitchen-mock` answers every request with one reply and serves no Gemini API |
-| A Launch across a new plugin release (39e) | a release of pstack or mattpocock-skills published between two Launches |
+| Agents naming their skills (40b), agy answering through the proxy (the half of 40c that `40c-config` leaves out) | a model: `kitchen-mock` answers every request with one reply and serves no Gemini API |
+| A Launch across a new plugin release (40e) | a release of pstack or mattpocock-skills published between two Launches |
 
 ## What it changes on this computer
 

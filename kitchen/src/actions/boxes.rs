@@ -70,10 +70,8 @@ impl Access {
 pub enum Audience {
     /// Everyone GitHub lets read its repository sees it, and whoever can write there reaches it.
     Repository,
-    /// Nobody but its launcher. The Box asked for sibling repositories, so its token reaches, or
-    /// once reached, what its launcher may use there. A shell on it reads that token, and its
-    /// log, sessions and archive may hold what the token fetched. Someone who can write to the
-    /// Box's own repository may read none of those repositories.
+    /// Personal jot credentials or sibling repositories give access beyond this repository.
+    /// The Box, its log, sessions and archive stay private to the launcher.
     LauncherAlone,
 }
 

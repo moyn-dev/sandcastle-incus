@@ -60,6 +60,8 @@ printf '[secrets.lower]\ndescription = "x"\nrequired = true\n' > "$kt/bad.toml"
 check "a secret that is no variable name is refused" "[secrets] lower is not a variable name" kp secrets "$kt/bad.toml"
 printf '[secrets.GH_TOKEN]\ndescription = "x"\nrequired = false\n' > "$kt/bad.toml"
 check "a secret the Kitchen hands every box itself is refused" "[secrets] GH_TOKEN is the Kitchen's own" kp secrets "$kt/bad.toml"
+printf '[secrets.KITCHEN_JOT_TOKEN]\ndescription = "x"\nrequired = false\n' > "$kt/bad.toml"
+check "a repository cannot set the launcher's jot token" "[secrets] KITCHEN_JOT_TOKEN is the Kitchen's own" kp secrets "$kt/bad.toml"
 printf '[github]\nrepositories = ["studio", "7os"]\n' > "$kt/siblings.toml"
 check "the plan names the sibling repositories the box's token is asked to reach" "github     the box's token also reaches, where its launcher may: studio, 7os" kp plan "$kt/siblings.toml"
 exact "a file without [github] has no github line in its plan" "0" sh -c "python3 images/box/kitchen.py plan '$kt/kitchen-setup.toml' | grep -c github"
@@ -455,6 +457,8 @@ esac'
   "repo clone") git clone -q "$HOME/origin.git" "$4" ;;
   *) echo "gh $* with $GH_TOKEN, for another host ${GH_ENTERPRISE_TOKEN:-none}" >> "$HOME/calls" ;;
 esac'
+  stub jot '[ "$JOT_NO_AUTO_UPDATE" = 1 ] || exit 1
+echo "jot $* with ${JOT_TOKEN:-none} at ${JOT_SERVER:-none}, keyring disabled ${JOT_DISABLE_KEYRING:-0}"'
   stub t3 'echo "t3 $*" >> "$HOME/calls"
 case "$1 $2" in
   "thread list") if [ "${3:-}" = --json ]; then cat "$HOME/threads" 2>/dev/null || echo "[]"; fi ;;
@@ -466,6 +470,7 @@ esac'
 cat > "$lb/.local/bin/mise" <<'SH'
 #!/usr/bin/env bash
 case "$1 $2" in
+  "which jot") [ "$PWD" = "$HOME" ] && echo "$HOME/stub/jot" ;;
   "ls --current") [ "$3" = --missing ] || echo "gh 2.106.0" ;;
   "tasks info") exit 1 ;;
 esac
@@ -629,7 +634,10 @@ check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.c
 check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.kitchen-setup/box/box.sh serve 3773 $lb/foo" cat "$lb/.config/systemd/user/kitchen-t3.service"
 check "the unit is enabled and starts at boot" "systemctl --user -q enable kitchen-t3.service" cat "$lb/calls"
 check "the login user joins the group docker" "sudo usermod -aG docker tester" cat "$lb/calls"
-exact "Docker leaves the FORWARD policy alone, for the Box's other routed networks" "true" jq -r '."ip-forward-no-drop"' "$lb/root/etc/docker/daemon.json"
+# On a Kitchen Box the host file may already have the setting, so box.sh need not write a drop-in.
+daemon=$lb/root/etc/docker/daemon.json
+[ -f "$daemon" ] || daemon=/etc/docker/daemon.json
+exact "Docker leaves the FORWARD policy alone, for the Box's other routed networks" "true" jq -r '."ip-forward-no-drop"' "$daemon"
 for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "$f holds the Box's instructions for every session" "$(printf '<!-- kitchen-box: begin, written by box/box.sh -->\n# Kitchen Box\n')" cat "$lb/$f"
   # shellcheck disable=SC2016 # the text is searched for as written
@@ -642,6 +650,22 @@ check "the last port it opens is 8999" "8998 8999" grep -m1 "^sc-port open" "$lb
 exact "a Launch writes no router" "0" sh -c "ls '$lb/.config/systemd/user/' '$lb/.kitchen-setup/' | grep -c router"
 # shellcheck disable=SC2016 # the line as ~/.bashrc holds it
 check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
+# Each invocation runs from the clone as an agent would, without restarting T3.
+jot_from_clone() { on_lb bash -c '. "$HOME/.kitchen-setup/shell.sh"; cd "$HOME/foo"; jot "$@"' bash "$@"; }
+jot_secrets() { printf '%s\n' GH_TOKEN=ghs_LAUNCH "$@" | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets; }
+exact "writing the launcher token prints nothing" "" jot_secrets "KITCHEN_JOT_TOKEN='first+token='"
+exact "only the Box user can read the jot token" "600" stat -c %a "$lb/.kitchen-setup/jot-token"
+exact "the launcher token stays out of the shell environment" "0" grep -c first+token "$lb/.kitchen-setup/env"
+check "jot gets the launcher's token and server from the clone" "jot ls --mine with first+token= at https://jot.moyn.dev, keyring disabled 1" jot_from_clone ls --mine
+check "the named Kitchen server gets the launcher token" "with first+token=" jot_from_clone --server https://jot.moyn.dev ls --mine
+check "an explicit other server never gets the launcher token" "with none" jot_from_clone ls --server=https://other.test
+check "a second server flag cannot redirect the launcher token" "with none" jot_from_clone --server=https://jot.moyn.dev ls --server https://other.test
+jot_secrets KITCHEN_JOT_TOKEN=second
+check "jot uses the new token without restarting T3" "jot push example with second at https://jot.moyn.dev" jot_from_clone push example
+jot_secrets
+check "a Launch without a token clears the previous one" "with none" jot_from_clone ls --mine
+jot_secrets JOT_TOKEN=repository JOT_SERVER=https://repo.test
+check "an unconfigured Box keeps the repository's jot settings" "with repository at https://repo.test" jot_from_clone ls --mine
 dropin=$lb/root/etc/ssh/sshd_config.d/10-kitchen-box.conf
 sshd_step="-- sshd: no penalty for connections that never authenticate, which sc connect's ssh-keyscan makes"
 if [ -n "$real_sshd" ]; then
@@ -1010,7 +1034,7 @@ on_lb bash -c "echo ghcr.io | '$helper' erase"
 : > "$lb/.kitchen-setup/env"
 check "without a login or a pull token Docker pulls without credentials" "credentials not found in native keychain" on_lb bash -c "printf ghcr.io | '$helper' get"
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
-check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb docker" echo "$tools"
+check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb jot docker" echo "$tools"
 if [ -n "$real_sshd" ]; then
   # A Box launched by an earlier version has the exempt list in the drop-in. The same file is written again.
   echo "PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7" > "$dropin"

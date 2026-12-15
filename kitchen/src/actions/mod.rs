@@ -14,6 +14,7 @@ pub mod job_list;
 pub mod job_log;
 pub mod job_toast;
 pub mod jobs;
+pub mod jot;
 pub mod launch;
 pub mod membership;
 pub mod one_password;

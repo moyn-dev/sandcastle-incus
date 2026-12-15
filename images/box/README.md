@@ -9,12 +9,13 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `box.sh` | Sets a Box up for a Launch Target. Every step skips what is there already, so a second Launch repairs a Box |
 | `github-token.sh` | Hands out the Box's GitHub token and renews it shortly before it expires |
 | `bin/gh` | `gh` with the token of the moment. First on `PATH` on the Box, and git's credential helper |
+| `bin/jot` | Runs the Box's pinned jot with the current launcher's automation token when configured |
 | `bin/docker-credential-kitchen` | Docker's credential helper for `ghcr.io`: a `docker login` kept on the Box, else the Kitchen's pull token |
 | `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged. `kitchen.py plugins <plugins.toml> <kitchen-setup.toml>` prints the plugins a Box has, one TAB-separated line each |
 | `plugins.toml` | The agent plugins every Box has, pinned: pstack and mattpocock-skills. See "The agent plugins" |
 | `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh` |
 | `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
-| `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, msb, Node and T3, locked for linux-x64 and macos-arm64 |
+| `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 
 ## The image
 
@@ -96,13 +97,14 @@ renewal under way finishes first. Exit 0.
 | Key | |
 |---|---|
 | `GH_TOKEN` | Required. The Kitchen's GitHub App installation token (`ghs_`) for this Box's repository alone, which lives an hour. The Box clones, pushes and runs `gh` with it. It is never a person's token |
+| `KITCHEN_JOT_TOKEN` | Optional. The launcher's jot automation token. Only `bin/jot` loads it from `~/.kitchen-setup/jot-token` (mode 0600). A Launch without this key removes the file |
 | `PROXY_API_KEY` | Required when `<proxy-url>` is not `-`. The key for the model proxy |
 | `GH_RENEWAL_SECRET`, `GH_RENEWAL_URL`, `GH_TOKEN_EXPIRES_AT` | Optional, all three or none. With them the Box renews `GH_TOKEN` itself (below). The secret is worth nothing at GitHub: only the Kitchen that made it renews with it. `GH_TOKEN_EXPIRES_AT` is seconds since 1970. Without them the Box keeps `GH_TOKEN` as sent, and a renewal secret of an earlier Launch is removed |
 | `GH_GIT_NAME`, `GH_GIT_EMAIL` | The launcher's GitHub name (else login) and `<id>+<login>@users.noreply.<host>`. The step `github` makes them git's `user.name` and `user.email` when none is set, so commits are the launcher's. An installation token cannot ask GitHub who the launcher is |
 | `GH_HOST` | Optional. The hostname of a GitHub Enterprise Server, without scheme or port, when the Kitchen's `GITHUB_URL` is not github.com. `gh` and `git` on the Box then use that host over HTTPS on port 443, with the same token. The Box must trust the host's certificate through its system store |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
-`env` gets every line except `GH_RENEWAL_*` and `GH_TOKEN_EXPIRES_AT`. Every shell on the Box exports `env`.
+`env` gets every line except `KITCHEN_JOT_TOKEN`, `GH_RENEWAL_*` and `GH_TOKEN_EXPIRES_AT`. Every shell on the Box exports `env`.
 
 #### `box.sh <owner>/<repo> <kind> <n> <proxy-url> <t3-port>`
 
@@ -392,6 +394,23 @@ open-pstack --only agy`, or `git`, which installs a shallow clone of the release
 | main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or keeps the `noauth` penalty (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
 | `pair` | links printed | T3's own code, after `!! t3 pair failed (exit <n>)`; 1 without `~/.kitchen-setup/env` |
 | `tools` | every pinned tool answers, sshd has no `noauth` penalty, and every plugin is at its pin | 1 with `box.sh: a plugin did not install (above)`, or `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd penalises connections that never authenticate (noauth)`, or the failing command's code |
+
+## Publish with jot
+
+The Box image pins jot from the [public release repository](https://github.com/moyn-dev/homebrew-jot/releases).
+mise checks the download against the SHA-256 in `mise.lock`. The image build and each Launch run `jot version`.
+The Kitchen itself needs no jot binary.
+
+When the launcher has configured an automation token in the Kitchen, run `jot ls --mine` to list their deploys
+or `jot push <path>` to publish as them. No `jot login` is needed on the Box. The wrapper reads the file on each
+call, so a new Launch updates the token even for an agent already running in T3. It sets `JOT_TOKEN`,
+`JOT_SERVER=https://jot.moyn.dev` and `JOT_DISABLE_KEYRING=1` for jot alone. With a different `--server` or
+without a launcher token, jot uses the caller's own credentials and settings. The wrapper sets
+`JOT_NO_AUTO_UPDATE=1` so updates follow the image's pins.
+
+Anyone who can run code on the Box can read the token, including repository setup tasks. Removing a token
+from the Kitchen takes effect on a Box at its next Launch. Revoke the token in jot to invalidate existing
+copies immediately.
 
 ## The GitHub token
 

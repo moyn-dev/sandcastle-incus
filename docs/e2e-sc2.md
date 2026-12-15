@@ -4469,10 +4469,11 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 30 | the Kitchen's own GitHub App | #277 | `app-a`, `app-c`, `app-e`, `app-f`, `app-h`, `app-j` | no (the mock creates the App) |
 | 31 | the Box list carries the terminal, stop, delete and archives | #261 with #262, #265 | none of its own; `delete-e` reads the Deleted view | no |
 | 32 | what the slices share after integration | #252 | none; the Kitchen's feature tests | no |
-| 33 | `sc` commands for the web pages | #302 | `cli-list-*`, `cli-pair-*`, `cli-sess-*`, `cli-arch-*`, `cli-job-*`, `cli-secret-*`, `cli-status-*`, `cli-token-*` (#314), `cli-cleanup-*`, `cli-life-*`, each present once its slice is merged | no |
+| 33 | `sc` commands for the web pages | #302 | `cli-list-*`, `cli-pair-*`, `cli-sess-*`, `cli-arch-*`, `cli-job-*`, `cli-secret-*`, `cli-status-*`, `cli-token-*` (#314), `cli-cleanup-*`, `cli-life-*`, `cli-jot-a` (#388) | no |
 | 34 | sibling repositories for a Box | none yet | `siblings-a` (written, not yet run) | no |
 | 37 | Repository secrets from 1Password | #379 | none yet (by hand, not yet run) | yes: `SANDCASTLE_E2E_1PASSWORD_TOKEN` and `SANDCASTLE_E2E_1PASSWORD_VAULT`; without both the phase is skipped |
-| 39 | agent plugins in every Box | #390 | `39a`, `39c-config`, `39d`, `39g` (written, not yet run); `39b`, `39e` skipped | no; the Box reaches the real GitHub for the plugins' releases |
+| 39 | Personal jot access on Boxes | #388 | manual, no live run recorded | two test jot identities for the live check |
+| 40 | agent plugins in every Box | #390 | `40a`, `40c-config`, `40d`, `40g` (written, not yet run); `40b`, `40e` skipped | no; the Box reaches the real GitHub for the plugins' releases |
 
 ### Results of the Kitchen phases
 
@@ -5490,6 +5491,15 @@ revoking one's own other token, the admin's cut-off with the browser sessions
 it ends, and who may), the contract and body-limit tests of `cli_parity`, and
 `go test ./internal/cli -run 'KitchenToken|KitchenSignOut'`.
 
+### 33k — Personal jot login (`sc update-jot-login`, #388)
+
+Run `scripts/kitchen-e2e.sh run cli-jot-a` on a prepared test install.
+The client uses a stand-in for jot. Alice saves a seven-day token through
+`sc` and sees it configured on the Jot page. Bob sees no token. His update
+fails when jot reports he is signed out. Alice still sees her own token
+configured and can remove it. Only `login` and `configured` appear in the
+JSON response. No live jot account is needed. Phase 39 covers live accounts.
+
 ## Phase 34 — Kitchen: sibling repositories for a Box ⚠️ written, not yet run: no runner run and no install has these steps
 
 A repository names sibling repositories in the `[github]` table of its
@@ -5677,7 +5687,7 @@ read one private image `ghcr.io/$ORG/<image>`, and one with a second scope, `wid
 | **38e** an upgrade keeps it | the deploy with Phase 18's flags only prints `ghcr.io: … (kept from the earlier deploy; --no-ghcr-pull drops it).` |
 | **38f** turn it off | the deploy with `--no-ghcr-pull` removes both lines from `/etc/kitchen/env`; the next Launch sends no `GHCR_PULL_` line |
 
-## Phase 39 — Kitchen: agent plugins in every Box (#390) ⚠️ written, not yet run: the unit tests (`images/boxtest`) play the agents; the runner's `steps/61-plugins.sh` has `39a`, `39c-config`, `39d` and `39g` and no run of them yet, and no install has these steps
+## Phase 40 — Kitchen: agent plugins in every Box (#390) ⚠️ written, not yet run: the unit tests (`images/boxtest`) play the agents; the runner's `steps/61-plugins.sh` has `40a`, `40c-config`, `40d` and `40g` and no run of them yet, and no install has these steps
 
 Every Box has pstack and mattpocock-skills in Claude Code, Codex and Antigravity. The image carries the pins of
 `images/box/plugins.toml`, and every Launch moves them to the latest release. Needs a Box image built from this
@@ -5686,16 +5696,43 @@ branch (`mise run image:box:build-in-project`, then promoted), a Kitchen with a 
 
 | Step | PASS when |
 |---|---|
-| **39a** the image has them | `sc create try-box --image <the new build>` (not launched). On it, with no network: `jq -r '.plugins \| keys[]' ~/.claude/plugins/installed_plugins.json` prints `mattpocock-skills@mattpocock` and `pstack@pstack-claude`; `ls ~/.codex/plugins/cache/*/*` shows `mattpocock-skills` and `pstack`, each with its version; `ls ~/.gemini/config/plugins` has both; `cat ~/.claude/pstack-models.md` has no line naming `opus`, `fable`, `sonnet` or `haiku`. `agy --version` prints `1.5.31` |
-| **39b** every agent lists both skill sets | on `B` after a Launch, `claude -p "List your skills that are named poteto-mode or tdd. Reply with their names only."` names both; the same asked of `codex exec` and of `agy -p` names both. In T3, a new Claude Code thread asked "which skills do you have?" names `poteto-mode` and `tdd` |
-| **39c** agy answers through the proxy | on `B`, `agy -p "Reply with OK"` answers without a Google sign-in; `cat ~/.gemini/antigravity-cli/settings.json` has `"modelProvider": "gemini"`; `grep -c '^GEMINI_API_KEY=\|^GOOGLE_GEMINI_BASE_URL=' ~/.kitchen-setup/agent.env` prints `2`; the wrapper adds the model: `agy --model gemini-api://gemini-3-flash -p "Reply with OK"` answers too |
-| **39d** a Launch with the plugins already there | **Launch again** at once: the job's step `plugins` closes `already` |
-| **39e** a new upstream release | after pstack or mattpocock publishes a release, **Launch again**: the step `plugins` is `done` with a line `claude: pstack <old> → <new>` and the same for `codex:` and `agy:`; `claude plugin list` on `B` names `<new>`; the step is `already` at the Launch after |
-| **39f** no GitHub | on `B`, `sudo iptables -I OUTPUT -d github.com -j REJECT` (or block it at the Box's network), and Launch again: the job ends `done`; the step `plugins` has a line starting `!! ` and ends `done`; the other steps ran; the plugins are the ones of 39e; remove the rule |
-| **39g** a repository chooses | with `[agents]\nplugins = []` in `$ORG/kitchen`'s `kitchen-setup.toml` on the Launch's branch, a new Box's step `plugins` closes `skipped` with the line `no plugin is asked for`, and `~/.claude/plugins/installed_plugins.json` of a Box made from a bare Ubuntu image holds no plugin. With `plugins = ["pstack"]` a Launch moves pstack only |
-| **39h** the pins move | `mise run image:box:update` changes `images/box/plugins.toml` to the latest GitHub release of each plugin (`git diff` shows two `version` lines at most) and prints `== 2. plugins: done` |
+| **40a** the image has them | `sc create try-box --image <the new build>` (not launched). On it, with no network: `jq -r '.plugins \| keys[]' ~/.claude/plugins/installed_plugins.json` prints `mattpocock-skills@mattpocock` and `pstack@pstack-claude`; `ls ~/.codex/plugins/cache/*/*` shows `mattpocock-skills` and `pstack`, each with its version; `ls ~/.gemini/config/plugins` has both; `cat ~/.claude/pstack-models.md` has no line naming `opus`, `fable`, `sonnet` or `haiku`. `agy --version` prints `1.5.31` |
+| **40b** every agent lists both skill sets | on `B` after a Launch, `claude -p "List your skills that are named poteto-mode or tdd. Reply with their names only."` names both; the same asked of `codex exec` and of `agy -p` names both. In T3, a new Claude Code thread asked "which skills do you have?" names `poteto-mode` and `tdd` |
+| **40c** agy answers through the proxy | on `B`, `agy -p "Reply with OK"` answers without a Google sign-in; `cat ~/.gemini/antigravity-cli/settings.json` has `"modelProvider": "gemini"`; `grep -c '^GEMINI_API_KEY=\|^GOOGLE_GEMINI_BASE_URL=' ~/.kitchen-setup/agent.env` prints `2`; the wrapper adds the model: `agy --model gemini-api://gemini-3-flash -p "Reply with OK"` answers too |
+| **40d** a Launch with the plugins already there | **Launch again** at once: the job's step `plugins` closes `already` |
+| **40e** a new upstream release | after pstack or mattpocock publishes a release, **Launch again**: the step `plugins` is `done` with a line `claude: pstack <old> → <new>` and the same for `codex:` and `agy:`; `claude plugin list` on `B` names `<new>`; the step is `already` at the Launch after |
+| **40f** no GitHub | on `B`, `sudo iptables -I OUTPUT -d github.com -j REJECT` (or block it at the Box's network), and Launch again: the job ends `done`; the step `plugins` has a line starting `!! ` and ends `done`; the other steps ran; the plugins are the ones of 40e; remove the rule |
+| **40g** a repository chooses | with `[agents]\nplugins = []` in `$ORG/kitchen`'s `kitchen-setup.toml` on the Launch's branch, a new Box's step `plugins` closes `skipped` with the line `no plugin is asked for`, and `~/.claude/plugins/installed_plugins.json` of a Box made from a bare Ubuntu image holds no plugin. With `plugins = ["pstack"]` a Launch moves pstack only |
+| **40h** the pins move | `mise run image:box:update` changes `images/box/plugins.toml` to the latest GitHub release of each plugin (`git diff` shows two `version` lines at most) and prints `== 2. plugins: done` |
 
 ---
+
+## Phase 39 — Personal jot access on Boxes (#388)
+
+The automated checks use dummy values. Run `cargo test --locked --test jot
+--test launch --test kitchen_setup` in `kitchen/` and `bash images/boxtest/tools.sh`
+from the repository root. They cover separate users launching the same
+repository, a token echoed in job output, archive redaction, a previously
+shared Box, rotation and removal. The Box tests use a stand-in for jot.
+
+For the manual check, use a test Kitchen with the updated Box files and
+kitchen-mock so the Box can clone the test repository. Use two Kitchen
+users and two distinct test accounts on jot. Use only a trusted repository. Keep tokens out of commands, screenshots and logs.
+
+1. Launch once without configuring jot. In the Box, run `jot version`.
+   Confirm the CLI answers and `test ! -e ~/.kitchen-setup/jot-token` succeeds.
+2. Follow [Personal jot access](kitchen-requirements.md#personal-jot-access-for-boxes)
+   as each user with their own test token. Relaunch the shared Box from
+   step 1. Its log explains why it received no personal token.
+3. Launch the same new issue as each user. In both Boxes run `jot version`,
+   `jot whoami` and `jot ls --mine` without signing in. Compare the identity
+   and deploys with each user's original device. Check each user can open
+   only their own Box and job. Check that the job logs contain no token.
+4. Remove one token and relaunch that user's Box. The token file must be
+   gone. The other user's Box must still list their own deploys.
+5. Archive the test Boxes. Each private archive must be visible only to
+   its launcher and must have no shared Brain summary. Revoke both test
+   tokens in jot.
 
 ## The Kitchen's runner: `scripts/kitchen-e2e.sh`
 
@@ -5738,7 +5775,7 @@ A step's id names the phase it runs:
 | `pages-*` | the Box list, jobs and launch log |
 | `targets-*`, `secrets-*`, `terminal-*`, `sessions-*` | pull request and repository targets, repository secrets, the terminal, live sessions |
 | `siblings-*` | Phase 34, a Box that asks for sibling repositories (written, not yet run) |
-| `39*` | Phase 39, the agent plugins: `39a` on a Machine from `kitchen-box-latest`, the others on the Box of `mock-launch`, whose step `plugins` reaches the real GitHub (written, not yet run). `39c-config` checks agy's proxy files only; `39b`, `39e`, `39f` and `39h` are not scripted or skip |
+| `40*` | Phase 40, the agent plugins: `40a` on a Machine from `kitchen-box-latest`, the others on the Box of `mock-launch`, whose step `plugins` reaches the real GitHub (written, not yet run). `40c-config` checks agy's proxy files only; `40b`, `40e`, `40f` and `40h` are not scripted or skip |
 | `delete-*` | stop and delete a Box and keep its archive |
 | `cleanup-*` | Cleanup of idle Boxes |
 | `mock-*` | the same launch to its end against `kitchen-mock`: GitHub's web flow, `git push`, token renewal, pull request and repository Boxes, the brain summary |

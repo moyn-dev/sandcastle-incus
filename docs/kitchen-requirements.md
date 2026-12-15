@@ -48,6 +48,44 @@ Each of these is off until a deploy names it.
 | Brain summaries | The brain's URL and token, and a model URL, key and name (`--brain-url`, `--brain-token-file`, `--summary-model-url`, `--summary-model-key-file`, `--summary-model`). All of them or none. | Summarizes each deleted Box into the brain. |
 | A model proxy | `KITCHEN_PROXY_URL` and `KITCHEN_PROXY_API_KEY` in a file passed with `--env-file`. The proxy must serve the Gemini API form (`/v1beta/models/<model>:generateContent`) for Antigravity, and the model `gemini-4-neon-xhigh`, which Antigravity's wrapper on the Box asks for when the caller names none. | Claude Code, Codex and Antigravity (`agy`) on the Box use the proxy instead of signing in themselves. |
 
+## Personal jot access for Boxes
+
+Every Box gets the pinned jot CLI. The Kitchen's Machine does not publish
+artifacts and needs no jot installation. The image build and Launch need
+access to the [public jot releases](https://github.com/moyn-dev/homebrew-jot/releases).
+The Box needs HTTPS access to `https://jot.moyn.dev`.
+
+On a device signed in to jot, run `sc update-jot-login --status` to check
+the Kitchen account. Run `sc update-jot-login --expires-in 168h` to create
+and save a token for seven days. Without `--expires-in` it lasts 90 days.
+Use `sc update-jot-login --remove` to remove it from the Kitchen.
+
+You can also configure the same setting in the browser. First create
+the token on your signed-in device.
+
+```sh
+jot identity automation-token create --server https://jot.moyn.dev --label kitchen --expires-in 168h
+```
+
+Open **Jot** in the Kitchen, paste the token and select **Save token**.
+The Kitchen encrypts it with `APP_KEY` and looks it up by the signed-in
+user's ID. The token determines the jot identity. The local jot CLI creates
+the token. The Kitchen does not match GitHub logins to jot names or
+renew tokens. Without a saved token, jot uses its usual sign-in and
+configuration.
+
+Only enable this for repositories you trust. Code running on a Box and
+members of the Shared Tenant can read the token. The Kitchen restricts
+new Boxes that receive it, their jobs and their archives to the launcher.
+They stay private after removal and get no shared Brain summary. A Box
+that was already shared stays shared and does not receive the token.
+
+Replace or remove the token on the same page, then relaunch each private
+Box to update it. Revoke old tokens in jot to invalidate existing copies.
+The Kitchen keeps encrypted copies for redaction until the corresponding
+archives expire. The name `KITCHEN_JOT_TOKEN` is reserved for delivery
+and cannot be requested in `kitchen-setup.toml`.
+
 ## Each repository
 
 A repository can be launched without any configuration. To give its Boxes more,

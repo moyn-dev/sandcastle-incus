@@ -479,6 +479,7 @@ func NewRootCommand(config commandConfig) *cobra.Command {
 	root.AddCommand(newConnectCommand(config, opts))
 	root.AddCommand(newConnectV2Command(config, opts))
 	root.AddCommand(newKitchenCommand(config, opts))
+	root.AddCommand(newUpdateJotLoginCommand(config, opts))
 	root.AddCommand(newBoxCommand(config, opts))
 	root.AddCommand(newFixCommand(config, opts))
 	root.AddCommand(newPayloadSyncCommand(config, opts))

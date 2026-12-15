@@ -1,4 +1,4 @@
-# docs/e2e-sc2.md Phase 39: pstack and mattpocock-skills in Claude Code, Codex and agy on every Box (#390). 39a reads
+# docs/e2e-sc2.md Phase 40: pstack and mattpocock-skills in Claude Code, Codex and agy on every Box (#390). 40a reads
 # a Machine made from the Box image of 8f; the others launch the Box of mock-launch again, against kitchen-mock,
 # whose step plugins talks to the real GitHub. Before 69-mock-last.sh, which deletes that Box.
 # shellcheck shell=bash
@@ -64,7 +64,7 @@ plugins_ask() {
   local put
   put="printf '%s' $(printf '%q' "$1") >kitchen-setup.toml"
   [ "$1" != - ] || put="git checkout -q origin/HEAD -- kitchen-setup.toml"
-  rc_of box "$MOCK_BOX" "bash ~/.kitchen-setup/box/github-token.sh renew >/dev/null && cd ~/widgets && $put && git add kitchen-setup.toml && { git diff --cached --quiet || git commit -q -m 'e2e 39g: [agents] plugins'; } && git push -q origin issues/1 2>&1"
+  rc_of box "$MOCK_BOX" "bash ~/.kitchen-setup/box/github-token.sh renew >/dev/null && cd ~/widgets && $put && git add kitchen-setup.toml && { git diff --cached --quiet || git commit -q -m 'e2e 40g: [agents] plugins'; } && git push -q origin issues/1 2>&1"
   same "$rc" 0 "the push of kitchen-setup.toml to issues/1"
 }
 
@@ -79,6 +79,8 @@ plugins_image() {
   rc_of client "SANDCASTLE_PROJECT=boxes sc create plugins-try --image kitchen-box-latest"
   same "$rc" 0 "sc create plugins-try --image kitchen-box-latest"
   echo "NOT RUN: with no network. Every check below reads a file or a version on the Machine, which no Launch touched."
+  # sc's first connect to a new Machine waits for cloud-init and says so on stdout; this one takes that line.
+  rc_of box plugins-try true
   plugins_have plugins-try "$(plugin_registry | cut -d' ' -f1-3)"
   rc_of box plugins-try 'for f in ~/.claude/pstack-models.md ~/.codex/pstack-models.md ~/.gemini/config/pstack-models.md; do echo "$f $(grep -ciE "opus|fable|sonnet|haiku" "$f" 2>&1)"; done'
   same "$(grep -c ' 0$' <<<"$out")" 3 "pstack-models.md of the three agents, each without a line naming opus, fable, sonnet or haiku"
@@ -179,9 +181,9 @@ plugins_choose() {
 plugins_skills() { skip "kitchen-mock answers every model request with its one reply, so no agent can name its skills here"; }
 plugins_upstream() { skip "needs a release of pstack or mattpocock-skills published between two Launches"; }
 
-step 39a "the Box image has pstack and mattpocock-skills in Claude Code, Codex and agy at their pins, and agy at its pin" plugins_image
-step 39b "every agent on a Box lists both skill sets" plugins_skills
-step 39c-config "a Launch with a model proxy points agy at it: settings.json and agent.env" plugins_proxy
-step 39d "the first Launch moves the plugins to their latest release; the next is already" plugins_relaunch
-step 39e "a new upstream release: a Launch moves the plugins to it" plugins_upstream
-step 39g "kitchen-setup.toml's [agents] plugins: [] takes them out, then skipped; [\"pstack\"] puts pstack alone back" plugins_choose
+step 40a "the Box image has pstack and mattpocock-skills in Claude Code, Codex and agy at their pins, and agy at its pin" plugins_image
+step 40b "every agent on a Box lists both skill sets" plugins_skills
+step 40c-config "a Launch with a model proxy points agy at it: settings.json and agent.env" plugins_proxy
+step 40d "the first Launch moves the plugins to their latest release; the next is already" plugins_relaunch
+step 40e "a new upstream release: a Launch moves the plugins to it" plugins_upstream
+step 40g "kitchen-setup.toml's [agents] plugins: [] takes them out, then skipped; [\"pstack\"] puts pstack alone back" plugins_choose

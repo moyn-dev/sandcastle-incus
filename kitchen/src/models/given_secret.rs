@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// kept encrypted with `APP_KEY` so the Box's summary can remove it, also after the value was
 /// replaced or removed. It is kept by the Box's name while the Box lives, and by its archive
 /// from the delete: until the summary is written or given up when it came from the Kitchen, and
-/// until the archive expires when it came from 1Password.
+/// until the archive expires for 1Password and personal jot tokens.
 #[model(table = "given_secrets")]
 pub struct GivenSecret {
     pub id: u64,
@@ -32,4 +32,7 @@ pub enum GivenFrom {
     /// page hides it only with this row.
     #[serde(rename = "1password")]
     OnePassword,
+    /// Keep old tokens for redaction even after the launcher removes or replaces them.
+    #[serde(rename = "jot")]
+    Jot,
 }

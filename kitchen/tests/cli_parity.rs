@@ -46,6 +46,8 @@ mod github_failing;
 mod job_list;
 #[path = "cli_parity/jobs.rs"]
 mod jobs;
+#[path = "cli_parity/jot.rs"]
+mod jot;
 #[path = "cli_parity/me.rs"]
 mod me;
 #[path = "cli_parity/repository_secrets.rs"]
@@ -286,6 +288,7 @@ fn rows() -> Vec<Row> {
     rows.extend(job_list::rows());
     rows.extend(repository_secrets::rows());
     rows.extend(cleanup::rows());
+    rows.extend(jot::rows());
     rows.extend(me::rows());
 
     rows
@@ -464,6 +467,9 @@ const CONTRACT: &[(&str, &str, &str)] = &[
         "/cli/cleanup/boxes/{box}/runs",
         "/cli/cleanup/boxes/nobody-nothing-1/runs",
     ),
+    ("GET", "/cli/jot", "/cli/jot"),
+    ("PUT", "/cli/jot", "/cli/jot"),
+    ("DELETE", "/cli/jot", "/cli/jot"),
     ("GET", "/cli/me", "/cli/me"),
     ("GET", "/cli/admin/github-app", "/cli/admin/github-app"),
     ("GET", "/cli/tokens", "/cli/tokens"),
@@ -530,7 +536,7 @@ async fn every_route_that_is_no_get_limits_its_body(app: Application) {
         asked += 1;
     }
     assert_eq!(
-        asked, 14,
+        asked, 16,
         "a route that is no GET was added or removed: check its limit"
     );
 }

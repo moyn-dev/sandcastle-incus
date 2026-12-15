@@ -1,8 +1,8 @@
 //! What each Box was given: the values a Launch handed over, kept until the Box's summary is
 //! done, so the summary, and until then the sessions and archive pages, remove a value that was
 //! replaced or removed after the Launch. Rotating a secret after a leak is exactly when the old
-//! value is in the transcripts. A value from 1Password is kept until the archive expires: the
-//! Kitchen stores no copy of it, so the archive's pages know it from here alone (ADR-0002).
+//! value is in the transcripts. The Kitchen keeps 1Password values and personal jot tokens
+//! until the archive expires so its pages can still hide them after rotation.
 //!
 //! No value from here goes into a prop, a log line or a failure text.
 
@@ -91,8 +91,8 @@ pub async fn of_archive(archive_id: u64) -> laravel::Result<Vec<String>> {
         .collect())
 }
 
-/// The archive's summary is written or given up, or none is made. The values from 1Password
-/// stay until the archive expires: the archive's pages hide them for as long as it lasts.
+/// The archive's summary is written or given up, or none is made. The archive still needs
+/// 1Password values and personal jot tokens to redact its pages.
 pub async fn forget_stored(archive_id: u64) -> laravel::Result<()> {
     GivenSecret::query()
         .filter(GivenSecret::archive_id.eq(archive_id) & GivenSecret::source.eq(GivenFrom::Stored))
