@@ -358,19 +358,25 @@ open-pstack --only agy`, or `git`, which installs a shallow clone of the release
   install the plugin from it. A plugin that does not install fails the build. pstack's `pstack-models.md` is written for
   each agent that has none (`~/.claude/`, `~/.codex/`, `~/.gemini/config/`), with every role on `inherit-parent`: the
   model proxy serves none of pstack's default model names.
-- **A Launch** runs the step `plugins` after `kitchen-setup.toml` and moves each wanted plugin to the **latest** release.
-  The pins are only the image's baseline. Claude Code: `claude plugin marketplace update` and `claude plugin update`.
-  Codex: `codex plugin marketplace upgrade`, then `codex plugin add` again. A marketplace added at a tag stays on it, so
-  a pinned one is removed and added again without the tag. agy: the newest tag of the repository (`git ls-remote`), and
-  only when it differs from `~/.kitchen-setup/plugins/agy-<name>` the install runs (`npx -y open-pstack@latest --only
-  agy`, or the clone). Every command runs under `timeout` (90 seconds in a Launch, 15 minutes in the image build), and a
-  timeout leaves out the commands after it.
+- **A Launch** runs the step `plugins` after `kitchen-setup.toml` and moves each wanted plugin to the **latest release**
+  (the newest tag of the repository, from `git ls-remote`), the same one in all three agents. The pins are only the
+  image's baseline. Claude Code and Codex get their marketplace pinned to that tag (`claude plugin marketplace add
+  <repo>#<tag>`, `codex plugin marketplace add <repo> --ref <tag>`), never the branch's head; a marketplace added at a
+  tag stays on it, so one at another tag is removed and added again, then the plugin installed (`claude plugin
+  install`, `codex plugin add`). agy installs `npx -y open-pstack@<version> --only agy` or the clone of the tag, and
+  notes the version in `~/.kitchen-setup/plugins/agy-<name>` only on success. A plugin already at the tag costs no
+  command. Every command runs under `timeout` (90 seconds in a Launch, 15 minutes in the image build), a timeout leaves
+  out the commands after it (the tag lookup included), and the step has a budget of 5 minutes (`BOX_PLUGIN_BUDGET`,
+  `BOX_PLUGIN_TIMEOUT` in tests): once spent, one `!!` line says the rest is left out.
 - **Output.** `done` with one line per change, `claude: pstack 0.9.188 → 0.9.190` (`none` for a plugin that was not
   there); `already` when nothing changed; `skipped` when the repository wants none. A command that fails is a line
   `!! <command> failed (exit n): <last words>` and the step still ends `done`: the Box keeps the copy it had, which
   works, so a Launch without GitHub ends well. The step never fails the Launch.
 - **Which plugins.** All of `plugins.toml`, unless the repository's `kitchen-setup.toml` has `[agents] plugins = [...]`,
-  a list of plugin names. `[]` is none. A plugin a repository drops is not uninstalled from a Box that has it.
+  a list of plugin names. `[]` is none. A Launch **removes** each plugin of `plugins.toml` the repository does not list,
+  in every agent that has it (`claude plugin uninstall <plugin>@<marketplace>`, `codex plugin remove <plugin>@<marketplace>`,
+  `agy plugin uninstall <name>`), as a line `pstack removed (claude)`; a second Launch finds nothing to do (`already`).
+  pstack's `pstack-models.md` goes with it only when it is still what the Launch wrote.
 - **Versions** are read from Claude Code's `~/.claude/plugins/installed_plugins.json` and Codex's
   `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>`, never from `codex plugin list`, which waits for a terminal
   when it has none. mattpocock-skills comes from the `mattpocock` marketplace only; from `claude-plugins-official` too
@@ -487,7 +493,7 @@ Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.t
 `agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
-`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins), `~/.gemini/antigravity-cli/settings.json` with a proxy, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `~/.kitchen-setup/plugins/` (the versions agy was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
+`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `~/.kitchen-setup/plugins/` (the versions agy was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.

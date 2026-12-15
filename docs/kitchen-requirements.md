@@ -71,7 +71,8 @@ Box image carries a pinned copy, and each Launch moves it to the latest release.
 but the Box needs to reach `github.com` (the marketplaces and the release tags) and `registry.npmjs.org` (pstack for
 Antigravity, through `npx`) at a Launch. Without them the Launch ends well with a `!!` line in the step `plugins`,
 and the Box keeps the image's copy. A repository turns plugins off, or lists the ones it wants, with
-`[agents] plugins = [...]` in its `kitchen-setup.toml`. Rebuild and promote the Box image after
+`[agents] plugins = [...]` in its `kitchen-setup.toml`; a Launch removes the registry's plugins it does not list.
+All three agents land on the newest release tag, and the step has a 5-minute budget. Rebuild and promote the Box image after
 `mise run image:box:update` moves the pins.
 
 ## Redeploying
