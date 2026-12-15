@@ -11378,3 +11378,14 @@ Kept: the grant's hour, and `forget_grants` still forgets a copy under `cli-gran
 before wrote for at most an hour, so a sign-out right after the update leaves none. Alternative left for later:
 keeping the refresh token past the hour and renewing it in the Kitchen (an issue), which would end the hourly
 trip and changes the rule that a person's token is kept at most an hour.
+
+## 2026-12-15: partial clones bypass the git cache
+
+`box/bin/git` passes a clone with `--filter` to git as given. 7os-home's setup clones its read-only upstreams with
+`--filter=blob:none`. Through the cache those clones first built full mirrors (about 7 GB for 7os-home's set) and
+then copied every blob into the Box with `--dissociate`, so the first Launch with an empty cache took 989 s in its
+setup step where it took 296 s before the cache, and each Box held all of `fox`'s 846 MB. Alternatives: a partial
+mirror (`--filter=blob:none` on the mirror). A partial clone through it works, but a full clone through it fails
+(`fatal: unable to read <blob>`, `cannot repack to clean up`, git 2.56.1, tried locally), and the wrapper would then
+clone a second time from origin. Doing it right needs a partial and a full mirror per repository; left for later,
+if the partial clones turn out to be the slow part. Full clones keep the full mirror.

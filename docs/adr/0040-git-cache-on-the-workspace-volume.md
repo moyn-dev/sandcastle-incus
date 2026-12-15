@@ -67,7 +67,9 @@ The design draft names three options:
    understand goes to the real git with its arguments as they were.** It
    rewrites only `clone`, with no option before `clone` other than `-c` and
    `-C`, only the clone options it lists, exactly one URL that is a network
-   URL, and a target that is not there or is an empty directory. Everything
+   URL, and a target that is not there or is an empty directory. A partial
+   clone (`--filter`) is not rewritten: the mirror is full, so it cost more
+   than it saved (2026-12-15, `docs/spec/box-caches.md`). Everything
    else, every other command included, is an `exec` of the real git before
    any other work.
 
