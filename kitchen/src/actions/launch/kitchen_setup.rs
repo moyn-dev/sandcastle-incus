@@ -221,6 +221,7 @@ const RESERVED: &[&str] = &[
     "GH_GIT_EMAIL",
     "GHCR_PULL_USER",
     "GHCR_PULL_TOKEN",
+    "KITCHEN_GIT_CACHE",
 ];
 const RESERVED_PREFIXES: &[&str] = &["GH_REFRESH_", "GH_RENEWAL_"];
 

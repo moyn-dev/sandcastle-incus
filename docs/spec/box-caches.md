@@ -1,6 +1,8 @@
 # Box caches: a git cache and Repository images
 
-> Status: **draft design** (2026-12-15). Not implemented. Words as in `kitchen/CONTEXT.md`.
+> Status: part A **decided and implemented** (2026-12-15, #394, ADR-0040): option 1, on by default, opt-out with
+> `sc-adm kitchen deploy --git-cache=false`. Part B is a **draft design**, not implemented. Words as in
+> `kitchen/CONTEXT.md`.
 
 A new Box takes 1 to 5 minutes. Almost all of it is phase 4, and almost all of phase 4 is the repository's own
 `mise run setup`. The Box image's steps already take 0s. This document designs two caches:
@@ -33,6 +35,11 @@ Clone timings measured on Box `thieso2-7os-home-35` (git 2.53, `/home` on ZFS):
 GitHub is fast. `git.moyn.dev` is the bottleneck: about 1.8 MB/s. The cache turns 175s into 4s.
 
 ## A. The git cache on `/workspace`
+
+> Implemented as designed below, with these changes (`implementation-notes.md`, 2026-12-15): the mirror holds
+> origin's branches and tags only, not `--mirror`'s every ref; a mirror that cannot be updated is made again; the
+> helper removes unused mirrors itself instead of a Kitchen Cleanup rule; and the cache is **on by default**, not
+> off. `images/box/README.md`, "The git cache", describes the helper as built.
 
 ### Facts it rests on
 
@@ -104,6 +111,9 @@ Options:
 
 Recommendation: option 1, off by default, for the first version. Option 3 if a Launch Project ever holds Boxes of
 people with different access.
+
+Decided (ADR-0040): option 1, **on by default**, because every Launch Project today is used by one team. Option 3
+is the path if that changes.
 
 ### Other risks
 
@@ -187,7 +197,7 @@ volume, the `user.sandcastle.*` keys, DNS and the Machine Certificate. Worth rev
 
 ## Open questions
 
-1. A: which access option (1, 2 or 3)? This decides whether A ships at all.
+1. A: which access option (1, 2 or 3)? Decided: option 1, on by default (ADR-0040).
 2. B: does Incus on de01 clone image → instance with `zfs clone` for these images (`zfs.clone_copy` is unset, so
    the default `true` applies)? Measure `sc create --image kitchen-repo-…` once.
 3. B: the size of a 7os-home image, and whether the Kitchen's restricted certificate may run `sc image save` in the

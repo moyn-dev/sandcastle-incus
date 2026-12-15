@@ -165,6 +165,49 @@ async fn a_box_is_told_the_host_of_a_github_that_is_not_github_com(app: Applicat
     Ok(())
 }
 
+#[laravel::test(app = simulated_app)]
+async fn a_box_is_told_to_use_the_git_cache_unless_the_operator_turned_it_off(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+
+    processes.assert_ran_where(|process| {
+        let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        process.command().contains("box.sh secrets") && stdin.lines().any(|line| line == "KITCHEN_GIT_CACHE=1")
+    });
+
+    Ok(())
+}
+
+fn no_git_cache_app() -> Application {
+    kitchen()
+        .with_env("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN)
+        .with_env("KITCHEN_GIT_CACHE", "false")
+        .create()
+}
+
+#[laravel::test(app = no_git_cache_app)]
+async fn a_kitchen_deployed_without_the_git_cache_tells_its_boxes_so(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await;
+
+    processes.assert_ran_where(|process| {
+        let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        process.command().contains("box.sh secrets") && stdin.lines().any(|line| line == "KITCHEN_GIT_CACHE=0")
+    });
+
+    Ok(())
+}
+
 /// The Kitchen's service user has no Auth App login, so `sc connect` could never take the cache
 /// path, and each try wrote a `sc: slow connect` line into the launch log.
 #[laravel::test(app = simulated_app)]

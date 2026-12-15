@@ -161,6 +161,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         secrets.set("GHCR_PULL_TOKEN", token);
         given.push(token.clone());
     }
+    secrets.tell("KITCHEN_GIT_CACHE", if settings.git_cache { "1" } else { "0" });
     let for_box = github_token(&record, &target, token, &mut secrets, log).await?;
     if let Some(host) = github::enterprise_host() {
         secrets.tell("GH_HOST", host);
