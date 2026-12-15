@@ -11184,3 +11184,17 @@ The issue left five questions open. They are settled like this, each the lighter
 
 - **The release tarball names its binary `antigravity`, not `agy`.** With a plain pin mise made only an `antigravity` shim, so `box.sh`'s check (which wants `agy`), `bin/agy` (which looks for the next `agy` on `PATH`) and `npx open-pstack` (which runs `agy plugin install`) would all have failed on a real Box. The fakes in `images/boxtest` could not see it. The pin is now `{ version = "1.5.31", rename_exe = "agy" }`, and `scripts/box-image.sh update` reads a pin written as a table (`mise lock` rewrites the table's version itself). Alternative: point `bin/agy` at `antigravity`; rejected, open-pstack and people outside `shell.sh` also call `agy`.
 - **Checked against the real tools** in throwaway homes: Claude Code and Codex report mattpocock `1.3.2` and pstack `0.9.188`, equal to their tags, so a rerun is `already`; `npx open-pstack@0.9.188 --only agy` and `agy plugin install` of the `v1.3.2` clone install (69 and 27 skills), `agy plugin uninstall` removes; `agy -p` through `bin/agy` with `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` set to the Box's proxy answered without a sign-in; `cargo test --test kitchen_setup` passes.
+
+## 2026-12-15: The Kitchen's runner checks Phase 39 on the Box of mock-launch
+
+`scripts/kitchen-e2e/steps/61-plugins.sh` adds `39a`, `39c-config`, `39d` and `39g`; `39b` and `39e` skip.
+The Launch checks reuse the Box of `mock-launch`, not a Box of their own: it is new from `kitchen-box-latest`, so
+its job log is the "first Launch" of 39d, and the file loads before `69-mock-last.sh`, which deletes it. The
+expected versions are read at run time (`git ls-remote` from the Box, as box.sh does), because the latest
+release may be newer than the pins: a first Launch closes `done` when any plugin moved and `already` when none
+did; the second always `already`. 39g pushes `kitchen-setup.toml` to `issues/1` at the mock and puts the default
+branch's file back, also on failure. It asserts Claude Code's and agy's `none → <version>` lines but not Codex's:
+box.sh reads Codex's version from `~/.codex/plugins/cache`, which `codex plugin remove` may leave, so the step
+checks `~/.codex/config.toml`'s plugin tables instead. 39f (blocking GitHub on a Box) and 39h (moving the pins in
+the checkout) are not scripted: one needs a firewall rule on a Box the later steps share, the other changes the
+checkout under test.

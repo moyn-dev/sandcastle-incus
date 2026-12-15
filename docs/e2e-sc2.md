@@ -4472,6 +4472,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 33 | `sc` commands for the web pages | #302 | `cli-list-*`, `cli-pair-*`, `cli-sess-*`, `cli-arch-*`, `cli-job-*`, `cli-secret-*`, `cli-status-*`, `cli-token-*` (#314), `cli-cleanup-*`, `cli-life-*`, each present once its slice is merged | no |
 | 34 | sibling repositories for a Box | none yet | `siblings-a` (written, not yet run) | no |
 | 37 | Repository secrets from 1Password | #379 | none yet (by hand, not yet run) | yes: `SANDCASTLE_E2E_1PASSWORD_TOKEN` and `SANDCASTLE_E2E_1PASSWORD_VAULT`; without both the phase is skipped |
+| 39 | agent plugins in every Box | #390 | `39a`, `39c-config`, `39d`, `39g` (written, not yet run); `39b`, `39e` skipped | no; the Box reaches the real GitHub for the plugins' releases |
 
 ### Results of the Kitchen phases
 
@@ -5676,7 +5677,7 @@ read one private image `ghcr.io/$ORG/<image>`, and one with a second scope, `wid
 | **38e** an upgrade keeps it | the deploy with Phase 18's flags only prints `ghcr.io: … (kept from the earlier deploy; --no-ghcr-pull drops it).` |
 | **38f** turn it off | the deploy with `--no-ghcr-pull` removes both lines from `/etc/kitchen/env`; the next Launch sends no `GHCR_PULL_` line |
 
-## Phase 39 — Kitchen: agent plugins in every Box (#390) ⚠️ written, not yet run: the unit tests (`images/boxtest`) play the agents, no install has these steps
+## Phase 39 — Kitchen: agent plugins in every Box (#390) ⚠️ written, not yet run: the unit tests (`images/boxtest`) play the agents; the runner's `steps/61-plugins.sh` has `39a`, `39c-config`, `39d` and `39g` and no run of them yet, and no install has these steps
 
 Every Box has pstack and mattpocock-skills in Claude Code, Codex and Antigravity. The image carries the pins of
 `images/box/plugins.toml`, and every Launch moves them to the latest release. Needs a Box image built from this
@@ -5737,6 +5738,7 @@ A step's id names the phase it runs:
 | `pages-*` | the Box list, jobs and launch log |
 | `targets-*`, `secrets-*`, `terminal-*`, `sessions-*` | pull request and repository targets, repository secrets, the terminal, live sessions |
 | `siblings-*` | Phase 34, a Box that asks for sibling repositories (written, not yet run) |
+| `39*` | Phase 39, the agent plugins: `39a` on a Machine from `kitchen-box-latest`, the others on the Box of `mock-launch`, whose step `plugins` reaches the real GitHub (written, not yet run). `39c-config` checks agy's proxy files only; `39b`, `39e`, `39f` and `39h` are not scripted or skip |
 | `delete-*` | stop and delete a Box and keep its archive |
 | `cleanup-*` | Cleanup of idle Boxes |
 | `mock-*` | the same launch to its end against `kitchen-mock`: GitHub's web flow, `git push`, token renewal, pull request and repository Boxes, the brain summary |
