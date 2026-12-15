@@ -38,6 +38,11 @@ pub struct Job {
     #[default]
     #[serde(skip)]
     pub launcher_alone: bool,
+    /// Whether a writer of the repository launched the Box with this job, and the Launch got
+    /// as far as its pairing. The daily bake goes by it (#395).
+    #[default]
+    #[serde(skip)]
+    pub by_writer: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

@@ -339,7 +339,18 @@ async fn a_second_trigger_while_a_bake_waits_starts_no_second_bake(app: Applicat
 
 // The daily bake.
 
+/// A writer's Launch that went well.
 async fn launched(repository: &str, days_ago: i64, by: &User) -> laravel::Result<Job> {
+    launch_job(repository, days_ago, by, JobState::Done, true).await
+}
+
+async fn launch_job(
+    repository: &str,
+    days_ago: i64,
+    by: &User,
+    state: JobState,
+    by_writer: bool,
+) -> laravel::Result<Job> {
     let (owner, repo) = repository.split_once('/').unwrap();
     create!(Job {
         kind: JobKind::Launch,
@@ -347,20 +358,27 @@ async fn launched(repository: &str, days_ago: i64, by: &User) -> laravel::Result
         user_id: by.id,
         owner: owner,
         repo: repo,
-        state: JobState::Done,
+        state: state,
+        by_writer: by_writer,
         created_at: Timestamp::from(laravel::now()) - (days_ago * 24).hours(),
     })
     .await
 }
 
 #[laravel::test(app = live_app)]
-async fn every_repository_launched_in_the_past_14_days_is_baked_once_a_day(_app: Application) -> laravel::Result<()> {
+async fn every_repository_a_writer_launched_well_in_the_past_14_days_is_baked_once_a_day(
+    _app: Application,
+) -> laravel::Result<()> {
     let jobs = queue::fake();
     let (alice, bob) = (User::factory().create().await?, User::factory().create().await?);
     launched("moyn-dev/kitchen", 10, &alice).await?;
     launched("moyn-dev/kitchen", 3, &bob).await?;
     launched("moyn-dev/studio", 1, &alice).await?;
     launched("moyn-dev/old", 20, &alice).await?;
+    // Newer Launches of kitchen that failed, or were a reader's, start nothing in their name.
+    let carol = User::factory().create().await?;
+    launch_job("moyn-dev/kitchen", 1, &carol, JobState::Failed, true).await?;
+    launch_job("moyn-dev/kitchen", 1, &carol, JobState::Done, false).await?;
     // studio was baked two hours ago.
     create!(Job {
         kind: JobKind::Bake,
@@ -389,6 +407,46 @@ async fn every_repository_launched_in_the_past_14_days_is_baked_once_a_day(_app:
     // The next minute finds the bake it started.
     repository_image::bake_when_due().await?;
     jobs.assert_pushed_times::<BakeRepositoryImage>(1);
+
+    Ok(())
+}
+
+/// With simulated GitHub no Launch goes well and there is no App, so a bake could only fail.
+#[laravel::test(app = live_app)]
+async fn no_daily_bake_without_a_writers_launch_that_went_well(_app: Application) -> laravel::Result<()> {
+    let jobs = queue::fake();
+    let alice = User::factory().create().await?;
+    launch_job("moyn-dev/failed", 1, &alice, JobState::Failed, false).await?;
+    launch_job("moyn-dev/failed-writer", 1, &alice, JobState::Failed, true).await?;
+    launch_job("moyn-dev/read", 1, &alice, JobState::Done, false).await?;
+    launch_job("moyn-dev/running", 1, &alice, JobState::Running, true).await?;
+
+    repository_image::bake_when_due().await?;
+
+    jobs.assert_not_pushed::<BakeRepositoryImage>();
+    assert!(bakes().await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_writers_launch_that_went_well_counts_for_the_daily_bake(app: Application) -> laravel::Result<()> {
+    let _http = github(a_writer(), None);
+    let _queue = queue::fake();
+    let _sc = sc(aliases(Some(&current())));
+
+    assert!(launch(&app).await?.by_writer);
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_readers_launch_does_not_count_for_the_daily_bake(app: Application) -> laravel::Result<()> {
+    let _http = github(a_reader(), None);
+    let _queue = queue::fake();
+    let _sc = sc(aliases(None));
+
+    assert!(!launch(&app).await?.by_writer);
 
     Ok(())
 }

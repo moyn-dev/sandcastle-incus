@@ -243,9 +243,10 @@ const KEPT_FOR_DAYS: i64 = 30;
 /// A repository whose last bake began this long ago is due for the next.
 const BAKE_EVERY_HOURS: i64 = 24;
 
-/// What the scheduler calls every minute: a bake of every repository launched in the past 14
-/// days whose last bake began a day ago or longer, or that has none, for the starter of its
-/// newest Launch. The bakes themselves are the times: a restart neither skips nor doubles one, and
+/// What the scheduler calls every minute: a bake of every repository a writer launched well in
+/// the past 14 days whose last bake began a day ago or longer, or that has none, for the starter
+/// of its newest such Launch. A Launch that failed, or a reader's, counts for nothing: without a
+/// writer's Launch that went well (no App, simulated GitHub) every bake would fail at once. The bakes themselves are the times: a restart neither skips nor doubles one, and
 /// a bake that failed is tried again the next day.
 pub async fn bake_when_due() -> laravel::Result<()> {
     if !enabled() {
@@ -259,7 +260,17 @@ pub async fn bake_when_due() -> laravel::Result<()> {
         .iter()
         .map(|job| format!("{}/{}", job.owner, job.repo).to_ascii_lowercase())
         .collect();
-    for (repository, starter) in launched_since(now - (DAILY_FOR_DAYS * 24).hours()).await? {
+    let by_writers = Job::query()
+        .filter(
+            Job::kind.eq(JobKind::Launch)
+                & Job::state.eq(JobState::Done)
+                & Job::by_writer.eq(true)
+                & Job::created_at.gt(now - (DAILY_FOR_DAYS * 24).hours()),
+        )
+        .order_by(Job::id.desc())
+        .get()
+        .await?;
+    for (repository, starter) in by_repository(by_writers)? {
         if baked.contains(&repository.to_string().to_ascii_lowercase()) {
             continue;
         }
@@ -324,6 +335,12 @@ async fn launched_since(since: Timestamp) -> laravel::Result<Vec<(Repository, u6
         .order_by(Job::id.desc())
         .get()
         .await?;
+
+    by_repository(launches)
+}
+
+/// The repositories of `launches`, newest first, each once, with who started its newest one.
+fn by_repository(launches: Vec<Job>) -> laravel::Result<Vec<(Repository, u64)>> {
     let mut repositories: Vec<(Repository, u64)> = Vec::new();
     for launch in launches {
         let repository = launch.repository()?;

@@ -294,8 +294,11 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
                 secrets: &secrets_hash,
                 token,
             };
-            if for_box.access == BoxAccess::Write && repository_image::enabled() {
-                refresh_image(&record, saw, aliases, log).await?;
+            if for_box.access == BoxAccess::Write {
+                update!(Job::query().filter(Job::id.eq(job.id)) { by_writer: true }).await?;
+                if repository_image::enabled() {
+                    refresh_image(&record, saw, aliases, log).await?;
+                }
             }
 
             Ok(())
