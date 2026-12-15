@@ -2576,9 +2576,10 @@ entry per alias (`kitchen-box-latest` and the build it names both appear).
 --project <launch project>` creates the alias, a second `set` to another build
 moves it, and `sc image alias list` shows the new fingerprint with
 description `x`. **PASS:** both exit 0 and neither prints
-`executable file not found`. Run in part on the local Kitchen E2E
-(2026-12-15): `set` and `list` worked as the Kitchen's certificate (Phase 41).
-The JSON shape was not recorded.
+`executable file not found`. Run on the local Kitchen E2E
+(2026-12-15) as the Kitchen's certificate: `list --json` printed both
+`kitchen-box-latest` and its build with the full 64-character fingerprint, and
+`set` created then moved `kitchen-repo-probe` with its description (Phase 41).
 
 ---
 
