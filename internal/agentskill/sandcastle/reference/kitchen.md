@@ -11,7 +11,8 @@ what belongs to one Box. `sc kitchen` holds what belongs to the whole Kitchen.
   request, for a Box, a session and a secret.
 - A command finds the Kitchen as `sc connect <target>` does. It signs in
   through the browser on first use: it prints a link and a code on stderr, and
-  waits until a person types the code into the Kitchen's page. An agent
+  waits until a person approves the code on the Kitchen's page (the link has it
+  filled in). An agent
   without a person at a browser cannot complete that step.
 - When the Kitchen needs the person's GitHub access again, sc prints
   `The Kitchen needs your GitHub access once more.` and waits for the same

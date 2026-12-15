@@ -13,12 +13,24 @@ pub struct TypedCode {
     code: Option<String>,
 }
 
-/// The form where a person types the code their terminal shows. A stale GitHub token takes the
-/// silent trip through GitHub first, so the approval has a fresh one to hand on.
-pub async fn show(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Response> {
+#[laravel::query]
+pub struct LinkedCode {
+    code: Option<String>,
+}
+
+/// The form where a person types the code their terminal shows, or checks the one `sc`'s link
+/// carries (`?code=`). The link only fills the field: nothing is approved before the person
+/// presses Approve. A stale GitHub token takes the silent trip through GitHub first, so the
+/// approval has a fresh one to hand on.
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Query(linked): Query<LinkedCode>,
+) -> laravel::Result<Response> {
     github::token(&session, &user)?;
 
-    Ok(form(None).into_response())
+    let code = linked.code.as_deref().and_then(cli::normalized);
+    Ok(form(code.as_deref(), None).into_response())
 }
 
 /// Approves the sign-in with the typed code: the CLI gets a token, and the person's GitHub token
@@ -49,7 +61,7 @@ pub async fn approve_as(auth: &Auth<User>, session: &Session, github_id: u64, co
 async fn approve(auth: &Auth<User>, session: &Session, user: &User, code: &str) -> laravel::Result<Response> {
     let Some(sign_in) = cli::by_code(code).await? else {
         let error = "No sign-in waits with this code. Type the code your terminal shows, or start again there.";
-        return Ok(form(Some(error)).with_status(404).into_response());
+        return Ok(form(None, Some(error)).with_status(404).into_response());
     };
 
     match cli::approve(session, user, &sign_in).await? {
@@ -61,12 +73,13 @@ async fn approve(auth: &Auth<User>, session: &Session, user: &User, code: &str) 
     }
 }
 
-fn form(error: Option<&str>) -> Page {
+fn form(code: Option<&str>, error: Option<&str>) -> Page {
     inertia::render(
         "Cli/Approve",
         props! {
             state => "enter_code",
             sign_in => Value::Null,
+            code => code,
             error => error,
         },
     )
@@ -78,6 +91,7 @@ fn page(sign_in: &CliSignIn, state: SignInState) -> Page {
         props! {
             state => state.word(),
             sign_in => json!({ "name": sign_in.name, "started_at": sign_in.created_at }),
+            code => Value::Null,
             error => Value::Null,
         },
     )

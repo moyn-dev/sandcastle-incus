@@ -406,11 +406,14 @@ func (c kitchenClient) launch(ctx context.Context, target string) (kitchenBox, k
 }
 
 type kitchenSignIn struct {
-	UserCode  string `json:"user_code"`
-	Secret    string `json:"secret"`
-	URL       string `json:"url"`
-	Interval  int    `json:"interval"`
-	ExpiresIn int    `json:"expires_in"`
+	UserCode string `json:"user_code"`
+	Secret   string `json:"secret"`
+	URL      string `json:"url"`
+	// URLComplete is URL with the code in it, so the page has it filled in
+	// and one click approves. A Kitchen from before it sends none.
+	URLComplete string `json:"url_complete"`
+	Interval    int    `json:"interval"`
+	ExpiresIn   int    `json:"expires_in"`
 }
 
 // signIn runs the Kitchen's browser sign-in for sc. With renew, the approval
@@ -421,9 +424,15 @@ func (c kitchenClient) signIn(ctx context.Context, renew string) (string, error)
 	if _, err := c.do(ctx, http.MethodPost, "/api/cli/sign-ins", renew, map[string]string{"name": "sc on " + hostname}, &start); err != nil {
 		return "", err
 	}
-	fmt.Fprintf(c.stderr, "Sign in to the Kitchen: open %s\nand enter the code %s.\n", start.URL, start.UserCode)
+	link := start.URL
+	if start.URLComplete != "" {
+		link = start.URLComplete
+		fmt.Fprintf(c.stderr, "Sign in to the Kitchen: open %s\nand approve if it shows the code %s.\n", link, start.UserCode)
+	} else {
+		fmt.Fprintf(c.stderr, "Sign in to the Kitchen: open %s\nand enter the code %s.\n", link, start.UserCode)
+	}
 	if c.openBrowser != nil {
-		c.openBrowser(start.URL)
+		c.openBrowser(link)
 	}
 	interval := max(kitchenPollInterval, time.Duration(start.Interval)*time.Second)
 	deadline := time.Now().Add(time.Duration(max(start.ExpiresIn, 60)) * time.Second)

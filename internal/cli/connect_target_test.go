@@ -119,7 +119,7 @@ func TestConnectTargetSignsInOnceLaunchesAndConnectsThenConnectsAtOnce(t *testin
 	if len(run.connected) != 1 || run.connected[0] != "/sc2/moyn-dev/boxes/alice-kitchen-12" {
 		t.Fatalf("connected to %v", run.connected)
 	}
-	if len(run.opened) != 1 || run.opened[0] != kitchen.server.URL+"/cli" {
+	if len(run.opened) != 1 || run.opened[0] != kitchen.server.URL+"/cli?code=ABCD-EFGH" {
 		t.Fatalf("browser opened %v", run.opened)
 	}
 	out := run.stderr.String()
