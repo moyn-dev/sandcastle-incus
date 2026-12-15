@@ -777,20 +777,37 @@ codex_proxied() {
     END { exit !found }' "$HOME/.codex/config.toml" 2>/dev/null
 }
 agy_settings=$HOME/.gemini/antigravity-cli/settings.json
-# T3's provider instance for Antigravity, which runs `agy acp`. T3 has it off by default. The key stays out of the
-# file: T3 runs with shell.sh sourced, so agy reads GEMINI_API_KEY and GOOGLE_GEMINI_BASE_URL from agent.env.
+# T3's provider instance for Antigravity, which runs `agy acp`. T3 has it off by default. T3 hands agy no
+# GEMINI_API_KEY from its own environment, only the instance's apiKey (T3 0.1.13), so the proxy's key goes into the
+# file. T3 moves it into its secret store and leaves a mask, so the Launch notes a hash of the key it handed over.
+# GOOGLE_GEMINI_BASE_URL reaches agy from agent.env.
 t3_settings=$HOME/.t3/userdata/settings.json
 t3_antigravity='{"driver": "antigravity", "enabled": true, "config": {"authMethod": "gemini-api-key"}}'
-# t3_has_antigravity   whether T3's settings hold the Launch's instance, as written
-t3_has_antigravity() { jq -e --argjson a "$t3_antigravity" '.providerInstances.antigravity == $a' "$t3_settings" >/dev/null 2>&1; }
+t3_key_given=$home/t3-antigravity-key
+# t3_has_antigravity   whether T3's settings hold the Launch's instance, as written apart from the key
+t3_has_antigravity() {
+  jq -e --argjson a "$t3_antigravity" '.providerInstances.antigravity | del(.config.apiKey) == $a' "$t3_settings" >/dev/null 2>&1
+}
+key_hash() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+# t3_has_proxy_key   whether T3 holds a key, and the last one a Launch handed it is the proxy's of this Launch
+t3_has_proxy_key() {
+  jq -e '.providerInstances.antigravity.config.apiKey // "" | length > 0' "$t3_settings" >/dev/null 2>&1 &&
+    [ "$(cat "$t3_key_given" 2>/dev/null)" = "$(key_hash "$PROXY_API_KEY")" ]
+}
 # t3_settings_write <jq filter>   T3's settings through the filter, written only when jq succeeds. A file that is not
 # a JSON object is left alone with a warning; the Launch goes on. A result of {} removes the file.
 t3_settings_write() {
   local new
   new=$(mktemp)
   if { cat "$t3_settings" 2>/dev/null || true; } |
-    jq -s --argjson a "$t3_antigravity" '(.[0] // {}) | if type == "object" then . else error("not an object") end | '"$1" > "$new" 2>/dev/null; then
-    if [ "$(jq -c . "$new")" = '{}' ]; then rm -f "$t3_settings"; else mkdir -p "${t3_settings%/*}"; put "$t3_settings" < "$new"; fi
+    jq -s --argjson a "$t3_antigravity" --arg k "${PROXY_API_KEY:-}" '(.[0] // {}) | if type == "object" then . else error("not an object") end | '"$1" > "$new" 2>/dev/null; then
+    if [ "$(jq -c . "$new")" = '{}' ]; then
+      rm -f "$t3_settings"
+    else
+      mkdir -p "${t3_settings%/*}"
+      touch "$t3_settings" && chmod 600 "$t3_settings"
+      put "$t3_settings" < "$new"
+    fi
     wrote=1
   else
     echo "!! $t3_settings is not a JSON object, so it is left alone and T3 offers no Antigravity until it is fixed"
@@ -818,6 +835,7 @@ proxy_step() {
     if t3_has_antigravity; then
       t3_settings_write 'del(.providerInstances.antigravity) | if .providerInstances == {} then del(.providerInstances) else . end'
     fi
+    rm -f "$t3_key_given"
     skipped
     return 0
   fi
@@ -852,9 +870,10 @@ TOML
   fi
   rm -f "$rest"
   # Antigravity in T3, where agy is on the Box: box/bin/agy is the wrapper, so the real one is looked for after it.
-  if PATH=${PATH#"$home/box/bin:"} type -P agy >/dev/null && ! t3_has_antigravity; then
-    # shellcheck disable=SC2016 # $a is jq's
-    t3_settings_write '.providerInstances = ((.providerInstances // {}) + {"antigravity": $a})'
+  if PATH=${PATH#"$home/box/bin:"} type -P agy >/dev/null && ! { t3_has_antigravity && t3_has_proxy_key; }; then
+    # shellcheck disable=SC2016 # $a and $k are jq's
+    t3_settings_write '.providerInstances = ((.providerInstances // {}) + {"antigravity": ($a | .config.apiKey = $k)})'
+    key_hash "$PROXY_API_KEY" > "$t3_key_given"
   fi
   curl -fsS -o /dev/null -m 10 "$proxy" ||
     echo "!! this box cannot reach $proxy. Agents will fail until it can: launch on an install whose network reaches it."
