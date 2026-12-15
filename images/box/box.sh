@@ -91,7 +91,7 @@ apt_install() {
 # v2 run a repository's own services, such as its database.
 packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less docker.io docker-compose-v2'
 # What a box must answer to, image or not.
-commands='git curl jq make python3 mise gh claude codex node t3 msb docker'
+commands='git curl jq make python3 mise gh claude codex agy node t3 msb docker'
 # sshd's penalty for a connection that closes without trying to authenticate, set to nothing. The others stay.
 sshd_set='PerSourcePenalties noauth:0'
 # Before the base image's drop-ins: sshd keeps the first value it reads for each penalty.
@@ -242,9 +242,195 @@ tools() {
   fi
 }
 
+# The agent plugins of box/plugins.toml, in each of Claude Code, Codex and agy that is on the Box. kitchen.py prints one
+# line a plugin: name, plugin@marketplace, repository, pin, tag prefix and agy source, "-" where there is none. The
+# loop sets p_* from it; the functions per harness read them.
+#   plugins image    the image build: each plugin at its pin, whatever the repository asks. A failure stops the build
+#   plugins update   a Launch: each plugin the repository wants at its latest release. A failure is a line "!! ", never
+#                    the end of the Launch: the Box keeps the copy it had
+# Claude Code and Codex read versions from their own files, never from `plugin list`, which waits for a terminal. agy
+# has no such file: the version it was last given is in ~/.kitchen-setup/plugins/agy-<name>.
+# try <what> <command...>   the command under timeout, silent unless it fails. A failure is one "!! " line, and a
+# timeout stops the commands after it, so a GitHub that does not answer costs one timeout.
+try() {
+  local what=$1 out rc
+  shift
+  [ -z "$plugins_stalled" ] || return 1
+  out=$(timeout "$plugin_timeout" "$@" </dev/null 2>&1) && return 0
+  rc=$?
+  plugin_failed=1
+  if [ "$rc" = 124 ]; then
+    plugins_stalled=1
+    echo "!! $what did not answer in ${plugin_timeout}s; the other plugin commands are left out"
+  else
+    echo "!! $what failed (exit $rc): $(tail -n 2 <<<"$out" | tr '\n' ' ')"
+  fi
+  return 1
+}
+claude_version() { jq -r --arg id "$p_id" '.plugins[$id][0].version // empty' "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null || true; }
+codex_version() { { ls "$HOME/.codex/plugins/cache/$p_mkt/${p_id%@*}" 2>/dev/null || true; } | sort -V | tail -1; }
+agy_version() { cat "$home/plugins/agy-$p_name" 2>/dev/null || true; }
+# <harness>_sync <tag>   $1 is the release's tag to pin the marketplace to, or empty for its newest. A marketplace
+# added with a tag stays on it, so moving off a pin removes the marketplace and adds it again.
+claude_sync() {
+  local have want=${1:--} src=$p_repo
+  [ -z "${1:-}" ] || src+="#$1"
+  have=$(jq -r --arg m "$p_mkt" 'if has($m) then (.[$m].source.ref // "-") else "" end' "$HOME/.claude/plugins/known_marketplaces.json" 2>/dev/null || true)
+  if [ "$have" = "$want" ]; then
+    [ "$want" != - ] || try "claude plugin marketplace update $p_mkt" claude plugin marketplace update "$p_mkt" || return 1
+  else
+    { [ -z "$have" ] || try "claude plugin marketplace remove $p_mkt" claude plugin marketplace remove "$p_mkt"; } &&
+      try "claude plugin marketplace add $src" claude plugin marketplace add "$src" || return 1
+  fi
+  if [ -n "$(claude_version)" ]; then
+    try "claude plugin update $p_id" claude plugin update "$p_id"
+  else
+    try "claude plugin install $p_id" claude plugin install "$p_id"
+  fi
+}
+codex_sync() {
+  local have want=${1:--} ref=()
+  [ -z "${1:-}" ] || ref=(--ref "$1")
+  have=$(awk -v s="[marketplaces.$p_mkt]" '
+    $0 == s { seen = 1; inside = 1; next }
+    /^\[/ { inside = 0 }
+    inside && /^ref[ ]*=/ { r = $0; sub(/^ref[ ]*=[ ]*"/, "", r); sub(/"$/, "", r) }
+    END { if (seen) print (r == "" ? "-" : r) }' "$HOME/.codex/config.toml" 2>/dev/null || true)
+  if [ "$have" = "$want" ]; then
+    [ "$want" != - ] || try "codex plugin marketplace upgrade $p_mkt" codex plugin marketplace upgrade "$p_mkt" || return 1
+  else
+    { [ -z "$have" ] || try "codex plugin marketplace remove $p_mkt" codex plugin marketplace remove "$p_mkt"; } &&
+      try "codex plugin marketplace add $p_repo" codex plugin marketplace add "$p_repo" "${ref[@]}" || return 1
+  fi
+  try "codex plugin add $p_id" codex plugin add "$p_id"
+}
+# agy_sync <version> <what npx asks for>   installs the plugin and notes the version. pstack comes from its npm package,
+# which stages the plugin and runs agy plugin install; the other plugins from a shallow clone of the tag.
+agy_sync() {
+  local tmp rc
+  case $p_agy in
+    npm:*) try "npx ${p_agy#npm:}@$2 --only agy" npx -y "${p_agy#npm:}@$2" --only agy ;;
+    *)
+      tmp=$(mktemp -d)
+      try "git clone $p_repo at $p_prefix$1" git clone -q --depth 1 --branch "$p_prefix$1" "https://github.com/$p_repo.git" "$tmp/$p_name" &&
+        try "agy plugin install $p_name" agy plugin install "$tmp/$p_name"
+      rc=$?
+      rm -rf "$tmp"
+      [ "$rc" = 0 ]
+      ;;
+  esac || return 1
+  mkdir -p "$home/plugins"
+  echo "$1" > "$home/plugins/agy-$p_name"
+}
+# The newest release of p_repo, without its tag prefix. Nothing when GitHub does not answer or the repository has none.
+latest_tag() {
+  timeout "$plugin_timeout" git ls-remote --tags --refs "https://github.com/$p_repo.git" </dev/null 2>/dev/null |
+    sed -n "s|.*refs/tags/$p_prefix\([0-9][0-9.]*\)\$|\1|p" | sort -V | tail -1
+}
+# pstack's roles run on the session's own model: the model proxy serves none of pstack's default names.
+pstack_models() {
+  local role
+  echo '# pstack model configuration'
+  echo
+  echo 'Written by box/box.sh: every role runs on the parent session'"'"'s model, which is the one the model proxy serves.'
+  echo
+  for role in 'feature, refactoring' bug-fix perf-issue hillclimb 'judgment and prose' 'strongest judgment' 'swarm workers' \
+    'thermos reviewers' 'no-comments reviewer'; do
+    echo "$role: inherit-parent"
+  done
+  for role in 'arena runners' 'arena cross-judge pool' 'interrogate reviewers'; do
+    echo "$role: inherit-parent, inherit-parent, inherit-parent, inherit-parent"
+  done
+  echo
+  echo 'default effort: session'
+  echo 'session hook: on'
+}
+plugins() {
+  local mode=$1 h present=() list before after latest ref sheet changed='' sheets
+  plugin_failed='' plugins_stalled=''
+  if [ "$mode" = image ]; then
+    plugin_timeout=900
+    step "plugins: box/plugins.toml's plugins at their pins, for the agents on this Box"
+    sheets=/dev/null
+  else
+    plugin_timeout=90
+    step "plugins: box/plugins.toml's plugins at their latest release, for the agents on this Box"
+    sheets=$home/kitchen-setup.toml
+  fi
+  for h in claude codex agy; do ! command -v "$h" >/dev/null || present+=("$h"); done
+  if ! list=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" "$sheets"); then
+    echo "!! the plugins could not be read, so none is installed or updated"
+    plugin_failed=1
+    list=''
+  elif [ -z "$list" ]; then
+    echo "no plugin is asked for"
+    skipped
+  fi
+  while IFS=$'\t' read -r p_name p_id p_repo p_version p_prefix p_agy; do
+    [ -n "$p_name" ] || continue
+    [ "$p_prefix" != - ] || p_prefix=''
+    p_mkt=${p_id#*@}
+    for h in "${present[@]}"; do
+      [ "$h" != agy ] || [ "$p_agy" != - ] || continue
+      before=$("${h}_version")
+      ref=''
+      if [ "$mode" = image ]; then
+        [ "$before" != "$p_version" ] || continue
+        ref=$p_prefix$p_version
+      fi
+      if [ "$h" = agy ] && [ "$mode" != image ]; then
+        latest=$(latest_tag) || latest=''
+        if [ -z "$latest" ]; then
+          echo "!! agy: $p_name's releases at $p_repo could not be listed"
+          plugin_failed=1
+          continue
+        fi
+        [ "$latest" != "$before" ] || continue
+        agy_sync "$latest" latest || continue
+      elif [ "$h" = agy ]; then
+        agy_sync "$p_version" "$p_version" || continue
+      else
+        "${h}_sync" "$ref" || continue
+      fi
+      after=$("${h}_version")
+      if [ -z "$after" ]; then
+        echo "!! $h: $p_name is not there after its install"
+        plugin_failed=1
+      elif [ "$after" != "$before" ]; then
+        echo "$h: $p_name ${before:-none} → $after"
+        changed=1
+      fi
+    done
+    if [ "$p_name" = pstack ]; then
+      for h in "${present[@]}"; do
+        case $h in claude) sheet=$HOME/.claude/pstack-models.md ;; codex) sheet=$HOME/.codex/pstack-models.md ;; *) sheet=$HOME/.gemini/config/pstack-models.md ;; esac
+        [ ! -e "$sheet" ] || continue
+        mkdir -p "${sheet%/*}"
+        pstack_models > "$sheet"
+        echo "$h: $sheet written, every pstack role on the session's model"
+        changed=1
+      done
+    fi
+  done <<<"$list"
+  if [ "$mode" = image ] && [ -n "$plugin_failed" ]; then
+    echo "box.sh: a plugin did not install (above)" >&2
+    exit 1
+  fi
+  [ -n "$changed$plugin_failed" ] || [ "$outcome" = skipped ] || already
+}
+
 if [ "${1:-}" = tools ]; then
   one_stream
   tools
+  plugins image
+  end
+  exit 0
+fi
+
+# The step plugins alone, as a Launch runs it.
+if [ "${1:-}" = plugins ]; then
+  one_stream
+  plugins update
   end
   exit 0
 fi
@@ -478,6 +664,8 @@ cd - >/dev/null
 
 step "kitchen-setup.toml: what the repo asks of the box"
 kitchen
+# After the repo's file, which says which plugins it wants; a failure is a line, never the end of the Launch.
+plugins update
 step "setup: the repo's mise task"
 # Not in a subshell: setup() sets setup_note for the thread.
 cd "$work"
@@ -485,26 +673,47 @@ setup
 cd - >/dev/null
 [ -z "$setup_note" ] || kitchen_note+="${kitchen_note:+ }$setup_note"
 
+# codex_rest   ~/.codex/config.toml with the proxy's provider in, and what Codex wrote there (marketplaces,
+# plugins) as it was. The key goes first: TOML takes a top-level key only before the first table. Sets wrote.
+codex_rest() {
+  awk '/^\[/ { drop = ($0 == "[model_providers.proxy]") } !drop && $0 != "model_provider = \"proxy\"" { print }' \
+    "$HOME/.codex/config.toml" 2>/dev/null | sed '/./,$!d' || true
+}
+agy_settings=$HOME/.gemini/antigravity-cli/settings.json
 # A proxy-url of - is an install without a model proxy: the agents sign in on their own, and agent.env stays empty.
 proxy_step() {
+  local rest
   wrote=''
   if [ "$proxy" = - ]; then
-    step "proxy: none, Claude Code and Codex sign in on their own"
+    step "proxy: none, Claude Code, Codex and agy sign in on their own"
     put "$home/agent.env" </dev/null
-    # The Codex config a Launch with a proxy wrote would send Codex to that proxy, with a key the Box no longer has.
-    if [ "$(head -1 "$HOME/.codex/config.toml" 2>/dev/null)" = 'model_provider = "proxy"' ]; then rm "$HOME/.codex/config.toml"; fi
+    # What a Launch with a proxy wrote would send the agents to that proxy, with a key the Box no longer has. Codex's
+    # own tables stay; the settings file of agy goes when the provider is all it holds.
+    if grep -qx 'model_provider = "proxy"' "$HOME/.codex/config.toml" 2>/dev/null; then
+      rest=$(codex_rest)
+      if [ -n "$rest" ]; then printf '%s\n' "$rest" > "$HOME/.codex/config.toml"; else rm "$HOME/.codex/config.toml"; fi
+    fi
+    if [ "$(jq -r '.modelProvider // ""' "$agy_settings" 2>/dev/null)" = gemini ]; then
+      rest=$(jq -c 'del(.modelProvider)' "$agy_settings")
+      if [ "$rest" = '{}' ]; then rm "$agy_settings"; else jq . <<<"$rest" > "$agy_settings.new" && mv "$agy_settings.new" "$agy_settings"; fi
+    fi
     skipped
     return 0
   fi
-  step "proxy: $proxy for Claude Code and Codex"
+  step "proxy: $proxy for Claude Code, Codex and agy"
+  # agy reads its model provider from its settings, and the proxy serves the Gemini API form.
   put "$home/agent.env" <<ENV
 ANTHROPIC_BASE_URL=$proxy
 ANTHROPIC_AUTH_TOKEN=$PROXY_API_KEY
+GEMINI_API_KEY=$PROXY_API_KEY
+GOOGLE_GEMINI_BASE_URL=$proxy
 ENV
-  mkdir -p "$HOME/.codex"
-  put "$HOME/.codex/config.toml" <<TOML
-model_provider = "proxy"
-
+  mkdir -p "$HOME/.codex" "${agy_settings%/*}"
+  rest=$(codex_rest)
+  {
+    printf 'model_provider = "proxy"\n\n'
+    [ -z "$rest" ] || printf '%s\n\n' "$rest"
+    cat <<TOML
 [model_providers.proxy]
 name = "model proxy"
 base_url = "$proxy/v1"
@@ -512,6 +721,8 @@ wire_api = "responses"
 requires_openai_auth = false
 env_key = "PROXY_API_KEY"
 TOML
+  } | put "$HOME/.codex/config.toml"
+  { cat "$agy_settings" 2>/dev/null || true; } | jq -s '(.[0] // {}) + {"modelProvider": "gemini"}' | put "$agy_settings"
   curl -fsS -o /dev/null -m 10 "$proxy" ||
     echo "!! this box cannot reach $proxy. Agents will fail until it can: launch on an install whose network reaches it."
   [ -n "$wrote" ] || already

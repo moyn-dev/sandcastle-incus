@@ -68,6 +68,23 @@ check "a sibling repository named with its owner is refused" "[github] repositor
 printf '[github]\nrepositories = ["studio", "Studio"]\n' > "$kt/bad.toml"
 check "a sibling repository named twice is refused, whatever its case" "[github] repositories names Studio twice" kp plan "$kt/bad.toml"
 
+check "without [agents] the box has every plugin of plugins.toml" "$(printf 'mattpocock-skills\tmattpocock-skills@mattpocock\tmattpocock/skills\t')" kp plugins images/box/plugins.toml "$kt/nope.toml"
+check "a plugin line has the registry's pin, tag prefix and agy source" "$(printf 'pstack\tpstack@pstack-claude\tmichael-denyer/pstack-claude\t')" kp plugins images/box/plugins.toml "$kt/nope.toml"
+printf '[agents]\nplugins = ["pstack"]\n' > "$kt/agents.toml"
+exact "[agents] plugins names the plugins the box has" "1" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/agents.toml' | grep -c ^pstack"
+exact "and no other" "0" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/agents.toml' | grep -c mattpocock"
+check "box.sh reads [agents] from the same file" "agents_plugins=pstack" kp box "$kt/agents.toml"
+printf '[agents]\nplugins = []\n' > "$kt/agents.toml"
+exact "[agents] plugins = [] has no plugin" "" kp plugins images/box/plugins.toml "$kt/agents.toml"
+check "and says it asked" "agents_ask=1" kp box "$kt/agents.toml"
+check "the plan says none" "agents     plugins: none" kp plan "$kt/agents.toml"
+printf '[agents]\nplugins = ["pstack", "nope"]\n' > "$kt/agents.toml"
+check "a plugin plugins.toml does not have is named on stderr" "[agents] plugins names nope, which images/box/plugins.toml does not have" kp plugins images/box/plugins.toml "$kt/agents.toml"
+printf '[agents]\nplugins = "pstack"\n' > "$kt/bad.toml"
+check "[agents] plugins that is no list is refused" "[agents] plugins must be a list of plugin names" kp plugins images/box/plugins.toml "$kt/bad.toml"
+printf '[agents]\nskills = []\n' > "$kt/agents.toml"
+check "an unknown key of [agents] is left out with a warning" "kitchen.py: [agents] skills is unknown to this version and left out" kp box "$kt/agents.toml"
+
 exact "the box makes nothing group-writable, for msb: box.sh and its shells set umask 022" "2" grep -c "^umask 022" images/box/box.sh
 check "T3 starts without GH_TOKEN, so it asks box/bin/gh for the token of the moment" "env -u GH_TOKEN t3 serve" cat images/box/box.sh
 check "box.sh serve takes a port and a clone" "usage: box.sh serve <port> <clone>" bash images/box/box.sh serve x /nowhere
@@ -419,7 +436,7 @@ case "$*" in
 esac'
   # No test waits a second for a unit: each sleep is a line.
   stub sleep 'echo sleep >> "$HOME/sleeps"'
-  for c in claude codex msb make docker; do stub "$c" 'exit 0'; done
+  for c in claude codex agy msb make docker; do stub "$c" 'exit 0'; done
   # The step docker writes /etc/docker/daemon.json with jq.
   command -v jq >/dev/null || stub jq 'exit 0'
   # sc-port keeps its open list in $HOME/ports.d and notes each open on one line in calls. With
@@ -468,10 +485,131 @@ launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/
     on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 "$1" 3773 2>&1
   echo "rc=$?"
 }
+# The agents' plugin commands, played by scripts that keep the state a real one keeps in the home: Claude Code's
+# installed_plugins.json and known_marketplaces.json, Codex's config.toml and plugins/cache. The newest release of each
+# plugin is in $HOME/upstream/<plugin>; a marketplace added with a tag has that version, else the newest. With
+# $HOME/plugins-down every command fails, as without GitHub. Each notes its call in calls.
+mkdir -p "$lb/upstream"
+# shellcheck disable=SC2016 # the scripts expand them
+fake_lib='
+latest() { cat "$HOME/upstream/$1"; }
+plug_of() { case $1 in pstack-claude) echo pstack ;; *) echo mattpocock-skills ;; esac; }
+mkt_of() { case $1 in michael-denyer/pstack-claude) echo pstack-claude ;; *) echo mattpocock ;; esac; }
+down() { [ ! -e "$HOME/plugins-down" ] || { echo "$0: could not reach github.com" >&2; exit 1; }; }
+'
+{
+  echo '#!/usr/bin/env bash'
+  echo "$fake_lib"
+  cat <<'SH'
+echo "claude $*" >> "$HOME/calls"
+down
+d=$HOME/.claude/plugins
+mkdir -p "$d"
+k=$d/known_marketplaces.json i=$d/installed_plugins.json
+[ -e "$k" ] || echo '{}' > "$k"
+[ -e "$i" ] || echo '{"version":2,"plugins":{}}' > "$i"
+edit() { local f=$1; shift; jq "$@" "$f" > "$f.new" && mv "$f.new" "$f"; }
+if [ "$2" = marketplace ]; then
+  case $3 in
+    add)
+      repo=${4%%#*} ref=''
+      [[ $4 != *'#'* ]] || ref=${4#*#}
+      m=$(mkt_of "$repo")
+      v=${ref#v}
+      [ -n "$ref" ] || v=$(latest "$(plug_of "$m")")
+      edit "$k" --arg m "$m" --arg r "$repo" --arg ref "$ref" --arg v "$v" \
+        '.[$m] = ({source: {repo: $r}, version: $v} | if $ref != "" then .source.ref = $ref else . end)' ;;
+    remove)
+      edit "$k" --arg m "$4" 'del(.[$m])'
+      edit "$i" --arg m "$4" '.plugins |= with_entries(select(.key | endswith("@" + $m) | not))' ;;
+    update)
+      [ -n "$(jq -r --arg m "$4" '.[$m].source.ref // ""' "$k")" ] ||
+        edit "$k" --arg m "$4" --arg v "$(latest "$(plug_of "$4")")" '.[$m].version = $v' ;;
+  esac
+else
+  case $2 in
+    install | update)
+      v=$(jq -r --arg m "${3#*@}" '.[$m].version' "$k")
+      edit "$i" --arg id "$3" --arg v "$v" '.plugins[$id] = [{version: $v}]' ;;
+  esac
+fi
+SH
+} > "$lb/stub/claude"
+{
+  echo '#!/usr/bin/env bash'
+  echo "$fake_lib"
+  cat <<'SH'
+echo "codex $*" >> "$HOME/calls"
+down
+c=$HOME/.codex cfg=$HOME/.codex/config.toml
+mkdir -p "$c/.fake"
+touch "$cfg"
+if [ "$2" = marketplace ]; then
+  case $3 in
+    add)
+      repo=$4 ref=''
+      [ "${5:-}" != --ref ] || ref=$6
+      m=$(mkt_of "$repo")
+      v=${ref#v}
+      [ -n "$ref" ] || v=$(latest "$(plug_of "$m")")
+      echo "$v" > "$c/.fake/$m"
+      [ -z "$ref" ] || echo "$ref" > "$c/.fake/$m.ref"
+      { printf '\n[marketplaces.%s]\nsource_type = "git"\nsource = "https://github.com/%s.git"\n' "$m" "$repo"
+        [ -z "$ref" ] || printf 'ref = "%s"\n' "$ref"; } >> "$cfg" ;;
+    remove)
+      awk -v s="[marketplaces.$4]" '$0 == s { skip = 1; next } /^\[/ { skip = 0 } !skip' "$cfg" > "$cfg.new"
+      mv "$cfg.new" "$cfg"
+      rm -rf "$c/.fake/$4" "$c/.fake/$4.ref" "$c/plugins/cache/$4" ;;
+    upgrade)
+      [ -e "$c/.fake/$4.ref" ] || latest "$(plug_of "$4")" > "$c/.fake/$4" ;;
+  esac
+elif [ "$2" = add ]; then
+  m=${3#*@} p=${3%@*}
+  mkdir -p "$c/plugins/cache/$m/$p/$(cat "$c/.fake/$m")"
+  grep -qF "[plugins.\"$3\"]" "$cfg" || printf '\n[plugins."%s"]\nenabled = true\n' "$3" >> "$cfg"
+fi
+SH
+} > "$lb/stub/codex"
+{
+  echo '#!/usr/bin/env bash'
+  echo "$fake_lib"
+  cat <<'SH'
+echo "agy $*" >> "$HOME/calls"
+[ "$1 $2" = "plugin install" ] || { echo "agy ran: $*"; exit 0; }
+down
+echo "agy installed $(basename "$3") $(cat "$3/VERSION")" >> "$HOME/calls"
+SH
+} > "$lb/stub/agy"
+{
+  echo '#!/usr/bin/env bash'
+  echo "$fake_lib"
+  cat <<'SH'
+echo "npx $*" >> "$HOME/calls"
+down
+v=${2#*@}
+[ "$v" != latest ] || v=$(latest pstack)
+echo "agy installed pstack $v" >> "$HOME/calls"
+SH
+} > "$lb/stub/npx"
+chmod +x "$lb/stub/claude" "$lb/stub/codex" "$lb/stub/agy" "$lb/stub/npx"
+# The plugins' repositories on GitHub: local ones, which git reaches in place of github.com.
+git config -f "$lb/.gitconfig" "url.file://$lb/upstream/.insteadOf" https://github.com/
+# release <owner/repo> <plugin> <version>: a new release, tagged v<version>.
+release() {
+  local r=$lb/upstream/$1.git
+  [ -d "$r" ] || git init -q -b main "$r"
+  echo "$3" > "$r/VERSION"
+  echo "$3" > "$lb/upstream/$2"
+  git -C "$r" add VERSION
+  git -C "$r" -c user.name=t -c user.email=t@t commit -q -m "$3"
+  git -C "$r" tag "v$3"
+}
+release michael-denyer/pstack-claude pstack 0.9.188
+release mattpocock/skills mattpocock-skills 1.3.2
 first=$(launch https://proxy.test)
 steps=$(grep -E '^-- [a-z0-9.-]+: ' <<<"$first" | cut -d: -f1 | xargs)
-check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- setup -- proxy -- shells -- skill -- instructions -- t3 -- ports -- project -- thread" echo "$steps"
-check "every step has a closing line" "19 19" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
+check "a Launch runs its steps in order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- t3 -- ports -- project -- thread" echo "$steps"
+check "every step has a closing line" "20 20" echo "$(grep -c '^-- ' <<<"$first") $(grep -cE '^   (done|already|skipped|failed) [0-9]+s$' <<<"$first")"
 check "a Launch ends with the thread's path" "$(printf 'Thread path: /threads/th-1\n   done ')" echo "$first"
 exact "a Launch exits 0" "rc=0" tail -1 <<<"$first"
 check "the thread asks the agent to read the issue" "t3 thread start . please read issue 12 --title #12 --provider claudeAgent --model claude-opus-5-5" cat "$lb/calls"
@@ -487,6 +625,7 @@ check "the login user joins the group docker" "sudo usermod -aG docker tester" c
 exact "Docker leaves the FORWARD policy alone, for the Box's other routed networks" "true" jq -r '."ip-forward-no-drop"' "$lb/root/etc/docker/daemon.json"
 for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "$f holds the Box's instructions for every session" "$(printf '<!-- kitchen-box: begin, written by box/box.sh -->\n# Kitchen Box\n')" cat "$lb/$f"
+  # shellcheck disable=SC2016 # the text is searched for as written
   check "$f tells the agent to take each app's origin from sc-port url" 'sc-port url "$port"' cat "$lb/$f"
 done
 printf 'my own line\n%s\n' "$(cat "$lb/.claude/CLAUDE.md")" > "$lb/.claude/CLAUDE.md"
@@ -518,10 +657,89 @@ check "a second Launch leaves the instructions and the user's own line alone" "$
 check "the user's own line stays first" "my own line" head -1 "$lb/.claude/CLAUDE.md"
 exact "the Launch's section is there once" "1" grep -c "kitchen-box: begin" "$lb/.claude/CLAUDE.md"
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
-check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code and Codex\n   already')" echo "$again"
+check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
 check "a second Launch finds the Box's ports open" "$(printf -- "-- ports: T3's port 3773 and 8000 to 8999 open behind the Box's HTTPS names\n   already")" echo "$again"
 exact "a second Launch opens no port" "1" grep -c "^sc-port open" "$lb/calls"
+# The step plugins (images/box/README.md, "The agent plugins"). The first Launch finds no plugin: it installs the
+# newest release in each agent, and the fakes above keep what a real one keeps.
+# shellcheck disable=SC2329 # check calls it
+plugins_of() { sed -n '/^-- plugins: /,/^   [a-z]* [0-9]*s$/p' <<<"$1"; }
+check "a first Launch installs pstack in Claude Code" "claude: pstack none → 0.9.188" plugins_of "$first"
+check "and in Codex" "codex: pstack none → 0.9.188" plugins_of "$first"
+check "and in agy" "agy: pstack none → 0.9.188" plugins_of "$first"
+check "and mattpocock-skills in each" "agy: mattpocock-skills none → 1.3.2" plugins_of "$first"
+check "the step ends done" "   done " plugins_of "$first"
+check "mattpocock comes from its own marketplace" "claude plugin install mattpocock-skills@mattpocock" cat "$lb/calls"
+exact "and never from claude-plugins-official" "0" grep -c "claude-plugins-official" "$lb/calls"
+check "agy gets pstack from npx" "npx -y open-pstack@latest --only agy" cat "$lb/calls"
+check "agy gets mattpocock-skills from a clone of its release tag" "agy installed mattpocock-skills 1.3.2" cat "$lb/calls"
+exact "Codex's plugin list is never called" "0" grep -c "plugin list" "$lb/calls"
+check "pstack's roles run on the session's model, in Claude Code" "bug-fix: inherit-parent" cat "$lb/.claude/pstack-models.md"
+check "in Codex" "arena runners: inherit-parent, inherit-parent" cat "$lb/.codex/pstack-models.md"
+check "and in agy" "session hook: on" cat "$lb/.gemini/config/pstack-models.md"
+exact "no pstack role names a model the proxy lacks" "0" grep -ciE "opus|fable|sonnet|haiku" "$lb/.claude/pstack-models.md"
+check "the proxy's provider comes first in Codex's config, which keeps its marketplaces" 'model_provider = "proxy"' head -1 "$lb/.codex/config.toml"
+check "Codex's marketplaces stay" "[marketplaces.pstack-claude]" cat "$lb/.codex/config.toml"
+check "and its enabled plugins" '[plugins."mattpocock-skills@mattpocock"]' cat "$lb/.codex/config.toml"
+check "agy is told to use the proxy's key" "GEMINI_API_KEY=pk" cat "$lb/.kitchen-setup/agent.env"
+check "and its base URL" "GOOGLE_GEMINI_BASE_URL=https://proxy.test" cat "$lb/.kitchen-setup/agent.env"
+exact "agy's provider is the Gemini API, which the proxy serves" "gemini" jq -r .modelProvider "$lb/.gemini/antigravity-cli/settings.json"
+
+# The agy wrapper: the proxy's default model when the caller names none.
+# shellcheck disable=SC2329 # check calls it
+agy_wrapped() { on_lb env PATH="$lb/.kitchen-setup/box/bin:$lb/stub:/usr/bin:/bin" "$@"; }
+check "agy gets the proxy's default model when none is given" "agy ran: --model gemini-api://gemini-4-neon-xhigh -p Reply with OK" agy_wrapped env GOOGLE_GEMINI_BASE_URL=https://proxy.test agy -p "Reply with OK"
+check "a model of the caller stays" "agy ran: --model gemini-api://gemini-3-flash -p x" agy_wrapped env GOOGLE_GEMINI_BASE_URL=https://proxy.test agy --model gemini-api://gemini-3-flash -p x
+check "also written with an equals sign" "agy ran: --model=gemini-api://gemini-3-flash -p x" agy_wrapped env GOOGLE_GEMINI_BASE_URL=https://proxy.test agy --model=gemini-api://gemini-3-flash -p x
+check "without a proxy agy is left as it is" "agy ran: -p x" agy_wrapped agy -p x
+check "a command that runs no model gets no model" "agy ran: plugin list" agy_wrapped env GOOGLE_GEMINI_BASE_URL=https://proxy.test agy plugin list
+check "the wrapper says when there is no agy behind it" "no agy on PATH after box/bin" on_lb env PATH="$lb/.kitchen-setup/box/bin:/usr/bin:/bin" "$lb/.kitchen-setup/box/bin/agy" -p x
+
+# A second Launch changes nothing.
+check "a second Launch finds the plugins as they were" "$(printf -- '-- plugins: box/plugins.toml'"'"'s plugins at their latest release, for the agents on this Box\n   already')" echo "$again"
+
+# A new release: every agent moves to it, and says so.
+calls_before=$(wc -l < "$lb/calls")
+release michael-denyer/pstack-claude pstack 0.9.190
+release mattpocock/skills mattpocock-skills 1.3.3
+newer=$(launch https://proxy.test)
+check "a new release moves Claude Code" "claude: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
+check "and Codex" "codex: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
+check "and agy" "agy: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
+check "and agy's other plugin, from the new tag" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
+check "and mattpocock-skills in Codex" "codex: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
+check "the step ends done" "   done " plugins_of "$newer"
+check "Claude Code is told to update the marketplace and the plugin" "claude plugin update pstack@pstack-claude" tail -n +"$((calls_before + 1))" "$lb/calls"
+check "Codex upgrades its marketplace, then adds the plugin again" "codex plugin marketplace upgrade pstack-claude" tail -n +"$((calls_before + 1))" "$lb/calls"
+check "the Launch ends well" "rc=0" echo "$newer"
+check "Claude Code holds the new version" "0.9.190" jq -r '.plugins["pstack@pstack-claude"][0].version' "$lb/.claude/plugins/installed_plugins.json"
+
+# A Launch without GitHub: every command fails, and the Launch still ends well.
+release michael-denyer/pstack-claude pstack 0.9.191
+touch "$lb/plugins-down"
+down=$(launch https://proxy.test)
+check "a failed update is a line of its own" "!! claude plugin marketplace update pstack-claude failed (exit 1): " plugins_of "$down"
+check "agy's failure too" "!! npx open-pstack@latest --only agy failed (exit 1)" plugins_of "$down"
+check "the step still ends done" "   done " plugins_of "$down"
+check "the Launch goes on to the thread" "Thread path: /threads/th-1" echo "$down"
+check "the Launch exits 0" "rc=0" echo "$down"
+exact "the Box keeps the copy it had" "0.9.190" jq -r '.plugins["pstack@pstack-claude"][0].version' "$lb/.claude/plugins/installed_plugins.json"
+rm "$lb/plugins-down"
+
+# A repository chooses its plugins in kitchen-setup.toml.
+printf '[agents]\nplugins = []\n' > "$lb/.kitchen-setup/kitchen-setup.toml"
+calls_before=$(wc -l < "$lb/calls")
+none_asked=$(launch https://proxy.test)
+check "a repository with [agents] plugins = [] gets no plugin step work" "$(printf -- 'no plugin is asked for\n   skipped')" plugins_of "$none_asked"
+exact "and no agent command runs for it" "0" sh -c "tail -n +$((calls_before + 1)) '$lb/calls' | grep -cE '^(claude|codex|npx) '"
+printf '[agents]\nplugins = ["mattpocock-skills"]\n' > "$lb/.kitchen-setup/kitchen-setup.toml"
+calls_before=$(wc -l < "$lb/calls")
+only=$(launch https://proxy.test)
+check "a repository that lists a plugin gets that one" "claude plugin update mattpocock-skills@mattpocock" tail -n +"$((calls_before + 1))" "$lb/calls"
+exact "and not the other" "0" sh -c "tail -n +$((calls_before + 1)) '$lb/calls' | grep -c 'pstack'"
+check "and the Launch ends well" "rc=0" echo "$only"
+rm "$lb/.kitchen-setup/kitchen-setup.toml"
 # The forwarder's contract: a port the user closed stays closed. The range is opened once per Box, T3's port at
 # every Launch.
 on_lb sc-port close 8123 3773
@@ -634,12 +852,15 @@ check "git asks box/bin/gh for that host's token too" "!'$lb/.kitchen-setup/box/
 on_lb bash "$lb/.kitchen-setup/box/bin/gh" auth status
 check "gh gets the token under the name it reads for another host" "gh auth status with gho_ENT, for another host gho_ENT" cat "$lb/calls"
 none=$(launch -)
-check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
-check "a Launch without a model proxy takes the proxy out of Codex" "no" sh -c "test -e $lb/.codex/config.toml || echo no"
+check "a Launch without a model proxy skips the proxy step" "$(printf -- '-- proxy: none, Claude Code, Codex and agy sign in on their own\n   skipped')" echo "$none"
+exact "a Launch without a model proxy takes the proxy out of Codex" "0" grep -c "proxy" "$lb/.codex/config.toml"
+check "and leaves the marketplaces Codex wrote" "[marketplaces.pstack-claude]" cat "$lb/.codex/config.toml"
+check "and takes the Gemini provider out of agy's settings, which holds nothing else" "no" sh -c "test -e $lb/.gemini/antigravity-cli/settings.json || echo no"
+exact "and the keys out of agent.env" "0" grep -c GEMINI "$lb/.kitchen-setup/agent.env"
 exact "a Launch without a model proxy leaves agent.env empty" "0" wc -c < "$lb/.kitchen-setup/agent.env"
 check "a Launch without a model proxy still ends well" "rc=0" echo "$none"
 none=$(launch -)
-check "a second Launch without a model proxy is skipped too" "$(printf -- '-- proxy: none, Claude Code and Codex sign in on their own\n   skipped')" echo "$none"
+check "a second Launch without a model proxy is skipped too" "$(printf -- '-- proxy: none, Claude Code, Codex and agy sign in on their own\n   skipped')" echo "$none"
 repo=$(printf 'GH_TOKEN=gho_LAUNCH\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
   on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo repo - - 3773 2>&1; echo "rc=$?")
 exact "a Launch for the repo starts no thread" "0" grep -c '^-- thread' <<<"$repo"
@@ -654,6 +875,35 @@ send=$(grep -o "'mkdir -p ~/.kitchen-setup && rm -f[^']*'" scripts/box-image.sh)
 check "the README sends the files as the image build does" "sc connect <machine> -- $send" cat images/box/README.md
 order=${steps#-- }
 check "the README lists the steps of the main form in order" "${order// -- /\`, \`}" tr '\n' ' ' < images/box/README.md
+# The image build (box.sh tools): each plugin at its pin, in a home that has none, and the next Launch moves off the pin.
+rm -rf "$lb/.claude/plugins" "$lb/.claude/pstack-models.md" "$lb/.codex" "$lb/.kitchen-setup/plugins" "$lb/.gemini/config"
+calls_before=$(wc -l < "$lb/calls")
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "the image build installs pstack in Claude Code at its pin" "claude: pstack none → 0.9.188" plugins_of "$image"
+check "and in Codex" "codex: pstack none → 0.9.188" plugins_of "$image"
+check "and in agy" "agy: pstack none → 0.9.188" plugins_of "$image"
+check "and mattpocock-skills at its pin" "codex: mattpocock-skills none → 1.3.2" plugins_of "$image"
+check "the plugins come after the check of the tools" "$(printf -- '-- check: ')" echo "$image"
+check "and the build ends well" "rc=0" echo "$image"
+check "Claude Code's marketplace is pinned to the release's tag" "claude plugin marketplace add michael-denyer/pstack-claude#v0.9.188" tail -n +"$((calls_before + 1))" "$lb/calls"
+check "Codex's too" "codex plugin marketplace add michael-denyer/pstack-claude --ref v0.9.188" tail -n +"$((calls_before + 1))" "$lb/calls"
+check "pstack for agy is the package at the pin" "npx -y open-pstack@0.9.188 --only agy" tail -n +"$((calls_before + 1))" "$lb/calls"
+check "mattpocock-skills for agy is a clone at the pin" "agy installed mattpocock-skills 1.3.2" tail -n +"$((calls_before + 1))" "$lb/calls"
+check "pstack's roles are on the session's model in the image" "judgment and prose: inherit-parent" cat "$lb/.claude/pstack-models.md"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "a second build finds the plugins at their pins" "$(printf -- "-- plugins: box/plugins.toml's plugins at their pins, for the agents on this Box\n   already")" echo "$image"
+calls_before=$(wc -l < "$lb/calls")
+moved=$(launch https://proxy.test)
+check "a Launch moves a pinned Claude Code to the newest release" "claude: pstack 0.9.188 → 0.9.191" plugins_of "$moved"
+check "by taking the marketplace off its tag" "claude plugin marketplace remove pstack-claude" tail -n +"$((calls_before + 1))" "$lb/calls"
+exact "Codex holds no tag after it" "0" grep -c "^ref" "$lb/.codex/config.toml"
+check "agy's pinned plugin moves too" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$moved"
+rm -rf "$lb/.claude/plugins" "$lb/.codex" "$lb/.kitchen-setup/plugins"
+touch "$lb/plugins-down"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+rm "$lb/plugins-down"
+check "a build whose plugins do not install says so" "!! claude plugin marketplace add michael-denyer/pstack-claude#v0.9.188 failed" echo "$image"
+check "and fails" "$(printf 'box.sh: a plugin did not install (above)\nrc=1')" echo "$image"
 mkdir -p "$lb/.docker"
 echo '{"auths":{"ghcr.io":{"auth":"eDp5"},"quay.io":{"auth":"cTpy"}},"credsStore":"pass"}' > "$lb/.docker/config.json"
 tools=$(rm "$lb/.kitchen-setup/env"; on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
@@ -672,7 +922,7 @@ on_lb bash -c "echo ghcr.io | '$helper' erase"
 : > "$lb/.kitchen-setup/env"
 check "without a login or a pull token Docker pulls without credentials" "credentials not found in native keychain" on_lb bash -c "printf ghcr.io | '$helper' get"
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
-check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex node t3 msb docker" echo "$tools"
+check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb docker" echo "$tools"
 if [ -n "$real_sshd" ]; then
   # A Box launched by an earlier version has the exempt list in the drop-in. The same file is written again.
   echo "PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7" > "$dropin"

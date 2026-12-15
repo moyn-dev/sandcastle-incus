@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# agy with the model proxy's model. Without --model, agy asks for a model name the proxy does not serve
+# (gemini-3.1-pro-preview), so a Box with a proxy (GOOGLE_GEMINI_BASE_URL, written by box.sh's step proxy) gets
+# the default below. A --model of the caller, and the commands that run no model, are left as they are. Then the
+# real agy: the next one on PATH.
+set -euo pipefail
+
+default=gemini-api://gemini-4-neon-xhigh
+self=$(readlink -f "$0")
+real=''
+IFS=: read -ra dirs <<<"$PATH"
+for d in "${dirs[@]}"; do
+  c=$d/agy
+  if [ -x "$c" ] && [ "$(readlink -f "$c")" != "$self" ]; then real=$c; break; fi
+done
+[ -n "$real" ] || { echo "agy: no agy on PATH after box/bin" >&2; exit 127; }
+
+add=''
+if [ -n "${GOOGLE_GEMINI_BASE_URL:-}" ]; then
+  add=1
+  for a in "$@"; do
+    case $a in
+      --model | --model=* | -h | --help | -v | --version | -V) add='' ;;
+    esac
+  done
+  case ${1:-} in
+    plugin | mcp | login | logout | update | version | help | config | completion) add='' ;;
+  esac
+fi
+if [ -n "$add" ]; then exec "$real" --model "$default" "$@"; fi
+exec "$real" "$@"

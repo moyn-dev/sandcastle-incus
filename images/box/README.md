@@ -10,9 +10,11 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `github-token.sh` | Hands out the Box's GitHub token and renews it shortly before it expires |
 | `bin/gh` | `gh` with the token of the moment. First on `PATH` on the Box, and git's credential helper |
 | `bin/docker-credential-kitchen` | Docker's credential helper for `ghcr.io`: a `docker login` kept on the Box, else the Kitchen's pull token |
-| `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged |
+| `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged. `kitchen.py plugins <plugins.toml> <kitchen-setup.toml>` prints the plugins a Box has, one TAB-separated line each |
+| `plugins.toml` | The agent plugins every Box has, pinned: pstack and mattpocock-skills. See "The agent plugins" |
+| `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh` |
 | `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
-| `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, `gh`, msb, Node and T3, locked for linux-x64 and macos-arm64 |
+| `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 
 ## The image
 
@@ -109,7 +111,7 @@ renewal under way finishes first. Exit 0.
 | `<owner>/<repo>` | The repository. It is cloned to `~/<repo>` with `gh repo clone` |
 | `<kind>` | `issues`, `pull` or `repo`. The caller validates it: any word but `pull` and `repo` is read as `issues` |
 | `<n>` | The issue or pull request number; `-` for `repo` |
-| `<proxy-url>` | The model proxy's base URL, for Claude Code (`ANTHROPIC_BASE_URL`) and Codex (`<proxy-url>/v1`, written to `~/.codex/config.toml`). `-` is an install without a model proxy: the agents sign in on their own, `agent.env` is emptied, and a Codex config an earlier Launch wrote for a proxy is removed |
+| `<proxy-url>` | The model proxy's base URL, for Claude Code (`ANTHROPIC_BASE_URL`), Codex (`<proxy-url>/v1`, the provider written to `~/.codex/config.toml` in front of what Codex keeps there) and agy (`GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY`, and `{"modelProvider": "gemini"}` in `~/.gemini/antigravity-cli/settings.json`). `-` is an install without a model proxy: the agents sign in on their own, `agent.env` is emptied, and what an earlier Launch wrote for a proxy is removed: Codex's provider (its marketplaces and plugins stay), agy's `modelProvider` (its settings file goes when that was all it held) |
 | `<t3-port>` | The port T3 serves on, on every IPv4 address (`0.0.0.0`). kitchen-setup used 3773 |
 
 The branch is `issues/<n>` for an issue (the local one, else origin's, else a new one from the default branch), the
@@ -126,7 +128,8 @@ least once. It changes nothing else on the Box.
 
 | Command | |
 |---|---|
-| `box.sh tools` | The packages and the pinned tools, then the check. Reads no secrets. The image build runs this |
+| `box.sh tools` | The packages and the pinned tools, then the check, then the step `plugins` at the pins. Reads no secrets. The image build runs this |
+| `box.sh plugins` | The step `plugins` alone, as a Launch runs it: every plugin the repository wants, moved to its latest release. Reads no secrets |
 | `box.sh kitchen` | What `~/.kitchen-setup/kitchen-setup.toml` asks for, run alone. Needs `~/.kitchen-setup/env` |
 | `box.sh branch <issues\|pull> <n>` | In a clone: switch to the branch for `<n>`. Needs `~/.kitchen-setup/env` |
 | `box.sh setup` | In a clone: the repository's mise task `setup`, if it has one. Needs `~/.kitchen-setup/env` |
@@ -335,12 +338,45 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `!! t3 pair failed (exit <n>)` | On a line of its own: the pairing failed |
 
 A step that stops the script has no closing line. The steps of the main form, in order: `packages`, `kvm`,
-`docker`, `dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `setup`, `proxy`, `shells`, `skill`,
-`instructions`, `t3`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven. kitchen-setup closed phase 4 as `already` when no step printed
+`docker`, `dhcp`, `sshd`, `tools`, `check`, `github`, `repo`, `kitchen-setup.toml`, `plugins`, `setup`, `proxy`, `shells`, `skill`,
+`instructions`, `t3`, `ports`, `project`, `thread`. `box.sh tools` prints the first seven and then `plugins`. kitchen-setup closed phase 4 as `already` when no step printed
 `   done <n>s` or `   failed <n>s`.
 
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
 log, except the `!! t3 pair failed` line.
+
+## The agent plugins
+
+Every Box has pstack (the poteto-mode skills, `michael-denyer/pstack-claude`) and mattpocock-skills
+(`mattpocock/skills`) in Claude Code, Codex and agy, each one only where its program is on the Box. `plugins.toml` has
+a table per plugin: `marketplace` (the GitHub repository), `version` (the pin), `plugin` (`plugin@marketplace`, as
+Claude Code and Codex name it), `tag_prefix` (`v` for the tag `v0.9.188`) and `agy` (`npm:open-pstack`, which runs `npx
+open-pstack --only agy`, or `git`, which installs a shallow clone of the release's tag).
+
+- **The image** (`box.sh tools`) installs each plugin at its pin: Claude Code and Codex add the marketplace at the
+  release's tag (`claude plugin marketplace add <repo>#<tag>`, `codex plugin marketplace add <repo> --ref <tag>`) and
+  install the plugin from it. A plugin that does not install fails the build. pstack's `pstack-models.md` is written for
+  each agent that has none (`~/.claude/`, `~/.codex/`, `~/.gemini/config/`), with every role on `inherit-parent`: the
+  model proxy serves none of pstack's default model names.
+- **A Launch** runs the step `plugins` after `kitchen-setup.toml` and moves each wanted plugin to the **latest** release.
+  The pins are only the image's baseline. Claude Code: `claude plugin marketplace update` and `claude plugin update`.
+  Codex: `codex plugin marketplace upgrade`, then `codex plugin add` again. A marketplace added at a tag stays on it, so
+  a pinned one is removed and added again without the tag. agy: the newest tag of the repository (`git ls-remote`), and
+  only when it differs from `~/.kitchen-setup/plugins/agy-<name>` the install runs (`npx -y open-pstack@latest --only
+  agy`, or the clone). Every command runs under `timeout` (90 seconds in a Launch, 15 minutes in the image build), and a
+  timeout leaves out the commands after it.
+- **Output.** `done` with one line per change, `claude: pstack 0.9.188 → 0.9.190` (`none` for a plugin that was not
+  there); `already` when nothing changed; `skipped` when the repository wants none. A command that fails is a line
+  `!! <command> failed (exit n): <last words>` and the step still ends `done`: the Box keeps the copy it had, which
+  works, so a Launch without GitHub ends well. The step never fails the Launch.
+- **Which plugins.** All of `plugins.toml`, unless the repository's `kitchen-setup.toml` has `[agents] plugins = [...]`,
+  a list of plugin names. `[]` is none. A plugin a repository drops is not uninstalled from a Box that has it.
+- **Versions** are read from Claude Code's `~/.claude/plugins/installed_plugins.json` and Codex's
+  `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>`, never from `codex plugin list`, which waits for a terminal
+  when it has none. mattpocock-skills comes from the `mattpocock` marketplace only; from `claude-plugins-official` too
+  every skill would be there twice.
+- **The Kitchen's own Machine** has none of this: it runs no agent.
+- `mise run image:box:update` moves the pins of `plugins.toml` to the latest GitHub release of each.
 
 ## Exit codes
 
@@ -349,7 +385,7 @@ log, except the `!! t3 pair failed` line.
 | `secrets` | written | the files could not be written |
 | main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or keeps the `noauth` penalty (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
 | `pair` | links printed | T3's own code, after `!! t3 pair failed (exit <n>)`; 1 without `~/.kitchen-setup/env` |
-| `tools` | every pinned tool answers, and sshd has no `noauth` penalty | 1 with `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd penalises connections that never authenticate (noauth)`, or the failing command's code |
+| `tools` | every pinned tool answers, sshd has no `noauth` penalty, and every plugin is at its pin | 1 with `box.sh: a plugin did not install (above)`, or `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd penalises connections that never authenticate (noauth)`, or the failing command's code |
 
 ## The GitHub token
 
@@ -448,10 +484,10 @@ new one, even in the last 10 minutes the old token is still valid. kitchen-setup
 ## Files on the Box
 
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-renewal`,
-`agent.env` (the proxy's variables for Claude Code; empty without a proxy), `shell.sh` (sourced from the top of
+`agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
-`~/.codex/config.toml` with a proxy, the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
+`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins), `~/.gemini/antigravity-cli/settings.json` with a proxy, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `~/.kitchen-setup/plugins/` (the versions agy was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.

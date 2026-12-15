@@ -5676,6 +5676,24 @@ read one private image `ghcr.io/$ORG/<image>`, and one with a second scope, `wid
 | **38e** an upgrade keeps it | the deploy with Phase 18's flags only prints `ghcr.io: … (kept from the earlier deploy; --no-ghcr-pull drops it).` |
 | **38f** turn it off | the deploy with `--no-ghcr-pull` removes both lines from `/etc/kitchen/env`; the next Launch sends no `GHCR_PULL_` line |
 
+## Phase 39 — Kitchen: agent plugins in every Box (#390) ⚠️ written, not yet run: the unit tests (`images/boxtest`) play the agents, no install has these steps
+
+Every Box has pstack and mattpocock-skills in Claude Code, Codex and Antigravity. The image carries the pins of
+`images/box/plugins.toml`, and every Launch moves them to the latest release. Needs a Box image built from this
+branch (`mise run image:box:build-in-project`, then promoted), a Kitchen with a model proxy (`KITCHEN_PROXY_URL`,
+`KITCHEN_PROXY_API_KEY`), and a repository `$ORG/kitchen` with an issue 7. `B` is the Box of that issue.
+
+| Step | PASS when |
+|---|---|
+| **39a** the image has them | `sc create try-box --image <the new build>` (not launched). On it, with no network: `jq -r '.plugins \| keys[]' ~/.claude/plugins/installed_plugins.json` prints `mattpocock-skills@mattpocock` and `pstack@pstack-claude`; `ls ~/.codex/plugins/cache/*/*` shows `mattpocock-skills` and `pstack`, each with its version; `ls ~/.gemini/config/plugins` has both; `cat ~/.claude/pstack-models.md` has no line naming `opus`, `fable`, `sonnet` or `haiku`. `agy --version` prints `1.5.31` |
+| **39b** every agent lists both skill sets | on `B` after a Launch, `claude -p "List your skills that are named poteto-mode or tdd. Reply with their names only."` names both; the same asked of `codex exec` and of `agy -p` names both. In T3, a new Claude Code thread asked "which skills do you have?" names `poteto-mode` and `tdd` |
+| **39c** agy answers through the proxy | on `B`, `agy -p "Reply with OK"` answers without a Google sign-in; `cat ~/.gemini/antigravity-cli/settings.json` has `"modelProvider": "gemini"`; `grep -c '^GEMINI_API_KEY=\|^GOOGLE_GEMINI_BASE_URL=' ~/.kitchen-setup/agent.env` prints `2`; the wrapper adds the model: `agy --model gemini-api://gemini-3-flash -p "Reply with OK"` answers too |
+| **39d** a Launch with the plugins already there | **Launch again** at once: the job's step `plugins` closes `already` |
+| **39e** a new upstream release | after pstack or mattpocock publishes a release, **Launch again**: the step `plugins` is `done` with a line `claude: pstack <old> → <new>` and the same for `codex:` and `agy:`; `claude plugin list` on `B` names `<new>`; the step is `already` at the Launch after |
+| **39f** no GitHub | on `B`, `sudo iptables -I OUTPUT -d github.com -j REJECT` (or block it at the Box's network), and Launch again: the job ends `done`; the step `plugins` has a line starting `!! ` and ends `done`; the other steps ran; the plugins are the ones of 39e; remove the rule |
+| **39g** a repository chooses | with `[agents]\nplugins = []` in `$ORG/kitchen`'s `kitchen-setup.toml` on the Launch's branch, a new Box's step `plugins` closes `skipped` with the line `no plugin is asked for`, and `~/.claude/plugins/installed_plugins.json` of a Box made from a bare Ubuntu image holds no plugin. With `plugins = ["pstack"]` a Launch moves pstack only |
+| **39h** the pins move | `mise run image:box:update` changes `images/box/plugins.toml` to the latest GitHub release of each plugin (`git diff` shows two `version` lines at most) and prints `== 2. plugins: done` |
+
 ---
 
 ## The Kitchen's runner: `scripts/kitchen-e2e.sh`

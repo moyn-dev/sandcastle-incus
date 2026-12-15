@@ -46,7 +46,7 @@ Each of these is off until a deploy names it.
 | Repository secrets from 1Password | A service account that reads exactly one vault, and its token (`--1password-vault`, `--1password-token-file`). In the vault, one item per repository titled `owner/repo`, with a field `github-repository-id` (GitHub's numeric id, `gh api repos/<owner>/<repo> --jq .id`) and one field per secret name. | Fills each name a repository asks for under `[secrets.<NAME>]`. A value stored in the Kitchen (`sc kitchen secret set`) wins over 1Password. The deploy refuses a token that sees any other vault. It cannot check that the token only reads. |
 | A pull token for ghcr.io | A classic GitHub token whose only scope is `read:packages`, from an account made for pulling that can read the organization's private images (`--ghcr-pull-token-file`). | Every Launch sends it to the Box, and Docker's helper for `ghcr.io` uses it unless a `docker login ghcr.io` was made on the Box. GHCR refuses GitHub App tokens for an organization's private images, so the Box's own token cannot pull them (`docs/research/github-app-tokens-and-ghcr.md`). Everyone who can reach a Box can read this token. The deploy refuses a token with any other scope. Classic tokens are created only on GitHub's web form, and they expire. |
 | Brain summaries | The brain's URL and token, and a model URL, key and name (`--brain-url`, `--brain-token-file`, `--summary-model-url`, `--summary-model-key-file`, `--summary-model`). All of them or none. | Summarizes each deleted Box into the brain. |
-| A model proxy | `KITCHEN_PROXY_URL` and `KITCHEN_PROXY_API_KEY` in a file passed with `--env-file`. | Claude Code and Codex on the Box use the proxy instead of signing in themselves. |
+| A model proxy | `KITCHEN_PROXY_URL` and `KITCHEN_PROXY_API_KEY` in a file passed with `--env-file`. The proxy must serve the Gemini API form (`/v1beta/models/<model>:generateContent`) for Antigravity, and the model `gemini-4-neon-xhigh`, which Antigravity's wrapper on the Box asks for when the caller names none. | Claude Code, Codex and Antigravity (`agy`) on the Box use the proxy instead of signing in themselves. |
 
 ## Each repository
 
@@ -63,6 +63,16 @@ it puts a `kitchen-setup.toml` (TOML 1.0) at its root.
 - `[secrets.<NAME>]` with `description` and `required` asks for a secret by
   name. The value comes from the Kitchen (`sc kitchen secret set`) or from
   1Password. The repository never names a vault or an item.
+
+## Agent plugins
+
+Every Box has pstack and mattpocock-skills in Claude Code, Codex and Antigravity (`images/box/plugins.toml`). The
+Box image carries a pinned copy, and each Launch moves it to the latest release. Nothing is configured in the Kitchen,
+but the Box needs to reach `github.com` (the marketplaces and the release tags) and `registry.npmjs.org` (pstack for
+Antigravity, through `npx`) at a Launch. Without them the Launch ends well with a `!!` line in the step `plugins`,
+and the Box keeps the image's copy. A repository turns plugins off, or lists the ones it wants, with
+`[agents] plugins = [...]` in its `kitchen-setup.toml`. Rebuild and promote the Box image after
+`mise run image:box:update` moves the pins.
 
 ## Redeploying
 
