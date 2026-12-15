@@ -5,6 +5,46 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-15 — a `git` wrapper takes the git cache for every clone (#394, ADR-0040 decision 5)
+
+**The wrapper replaces the per-repository opt-in.** The user decided that
+every `git clone` on a Box takes the cache with no change in any repository
+(7os-home, 7os-studio, ...). `box/bin/git`, first on `PATH`, adds
+`--reference-if-able <mirror> --dissociate` after `clone`, and the step
+`repo` lost its explicit `kitchen-git-cache` call: `gh repo clone` runs git
+from `PATH`. Considered: keep the opt-in and change each repository's setup
+(7os-home's `cmd/home`), which the draft proposed; rejected by the user.
+
+**The pass-through rule.** The wrapper rewrites a clone only when it
+understands all of it: `KITCHEN_GIT_CACHE=1`, no option before `clone` but
+`-c` and `-C`, only the clone options it lists, one network URL
+(`https://`, `http://`, `ssh://`, `user@host:path`) and at most one
+directory, and a target that is not there or is an empty directory. Anything
+else is an `exec` of the real git with its arguments as they were, before any
+other work. Retrying a failed clone without the mirror happens only for a
+target the wrapper saw absent, so it never removes what it did not make.
+
+**The real git is the next one on `PATH` after the wrapper**, not the next
+that is not the wrapper as `box/bin/gh` finds gh. Two copies of the wrapper on
+`PATH` (a Box's `~/.kitchen-setup/box/bin` and a checkout's `images/box/bin`
+in a test, both on a Kitchen Box) would otherwise run each other forever; the
+test "a copy of it before it too" checks this. `KITCHEN_GIT_WRAPPED=1` on the
+helper and on the clone makes any wrapper step aside at once.
+
+**The helper's stderr goes nowhere**, so a clone's stderr is git's. The one
+line the wrapper adds is the fallback's, `box/bin/git: the clone with the git
+cache's <mirror> failed; cloning without it`, so the doubled git output on
+that path has a reason. Cost: a lock held too long or an origin that does not
+answer no longer says so; the clone simply runs without the mirror.
+
+**No `file://` knob for the tests.** The wrapper sends only network URLs to
+the cache. The tests use `https://git.example.test/...` and a `-c
+url.file://<dir>/.insteadOf=https://git.example.test/`, which both the helper
+and the clone follow. That needs nothing test-only in the wrapper, and the
+mirror appears only when the `-c` reached the helper. A broken mirror cannot
+be made with the real helper (it mends one), so the fallback test puts a
+helper beside a copy of the wrapper that offers a file as the mirror.
+
 ## 2026-12-15 — the git cache: what differs from the draft (#394, ADR-0040)
 
 **The helper prunes unused mirrors itself, not a Kitchen Cleanup rule.** The

@@ -19,8 +19,9 @@
 #                                                         secret, to ~/.kitchen-setup/github-renewal
 # gh and git get the box's GitHub token through box/bin/gh, which github-token.sh keeps renewed. The token is the
 # Kitchen's GitHub App token for this repository alone; the Box holds no personal GitHub token.
-# KITCHEN_GIT_CACHE=1, a setting of the Launch in ~/.kitchen-setup/env, clones the repo from the Launch Project's git
-# cache, box/bin/kitchen-git-cache. The repo's setup task inherits the variable and can clone its own repositories so.
+# KITCHEN_GIT_CACHE=1, a setting of the Launch in ~/.kitchen-setup/env, makes every git clone on the Box, the repo's
+# and those of its setup task, take the Launch Project's git cache: box/bin/git, first on PATH, asks
+# box/bin/kitchen-git-cache for a mirror.
 set -euo pipefail
 # Ubuntu's 002 leaves what the box makes group-writable, and msb refuses a store under a group-writable directory.
 # T3, its agents and the repo's setup task start from here and keep this.
@@ -743,15 +744,8 @@ at() { echo "$(git symbolic-ref -q --short HEAD || true) $(git rev-parse -q --ve
 before=''
 if [ -d "$work/.git" ]; then
   before=$(cd "$work" && at)
-elif [ ! -e "$work" ] && ref=$(kitchen-git-cache "https://${GH_HOST:-github.com}/$slug.git") && [ -n "$ref" ]; then
-  # The Launch Project's git cache, when the Launch turns it on: a clone from its mirror takes seconds, and
-  # --dissociate leaves the clone nothing of the mirror's. A clone that fails with it is tried once without.
-  if ! gh repo clone "$slug" "$work" -- --reference-if-able "$ref" --dissociate; then
-    echo "!! the clone from the git cache's $ref failed; cloning without it"
-    rm -rf "$work"
-    gh repo clone "$slug" "$work"
-  fi
 else
+  # gh's git clone is box/bin/git's, which takes the git cache when the Launch turns it on.
   gh repo clone "$slug" "$work"
 fi
 cd "$work"
