@@ -538,8 +538,12 @@ the command to the real git with its arguments as they were, and asks for no mir
 - An option before `clone` other than `-c` and `-C`.
 - A clone option other than `-q`, `--quiet`, `-v`, `--verbose`, `--progress`, `-n`, `--no-checkout`, `-b`,
   `--branch`, `-o`, `--origin`, `--depth`, `--shallow-since`, `--single-branch`, `--no-single-branch`, `--no-tags`,
-  `--filter`, `-c`, `--config`, `--template`, `-j`, `--jobs` and `--`. So `--reference`, `--mirror`, `--bare`,
+  `-c`, `--config`, `--template`, `-j`, `--jobs` and `--`. So `--reference`, `--mirror`, `--bare`,
   `--shared`, `--local`, `--separate-git-dir` and `--recurse-submodules` are git's alone.
+- `--filter`, a partial clone. The mirror is full, so a partial clone through it would first fetch every blob of
+  every branch and tag into the mirror and then copy them all into the clone (`--dissociate`), where origin alone
+  sends a fraction. 7os-home's first Launch with an empty cache took 989 s in its setup instead of 296 s, and each
+  Box held all of `fox`'s 846 MB. A partial mirror would not serve a full clone: git cannot read the blobs it lacks.
 - Not exactly one URL and at most one directory, or a URL that is not `https://`, `http://`, `ssh://` or
   `user@host:path`: a local path or `file://` is on this disk already.
 - A target that is there and is not an empty directory: git refuses it either way.

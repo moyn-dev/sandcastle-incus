@@ -184,12 +184,16 @@ exact "and the real git cloned with the mirror as its reference" "1" by_mirror
 check "the mirror is made from the -c before clone" "$second_commit" git --git-dir="$w_mirror" rev-parse trunk
 check "the clone is in git's own target, with origin's commit" "$second_commit" git -C "$gc/w/repo" rev-parse HEAD
 exact "and does not depend on the mirror afterwards" "0" sh -c "ls '$gc/w/repo/.git/objects/info/alternates' 2>/dev/null | wc -l"
-check "--filter keeps the mirror" "rc=0" wgit -c "$w_to" clone -q --filter=blob:none "$w_url" filtered
+check "--filter is git's alone" "rc=0" wgit -c "$w_to" clone -q --filter=blob:none "$w_url" filtered
+exact "and git ran it as given" "1" grep -cxF -- "-c $w_to clone -q --filter=blob:none $w_url filtered" "$gc/ran"
+check "so the clone stays partial" "true" git -C "$gc/w/filtered" config remote.origin.promisor
+check "--filter=<spec> after a -c too" "rc=0" wgit clone -q -c "$w_to" --filter blob:none "$w_url" filtered2
+exact "and git ran it as given" "1" grep -cxF -- "clone -q -c $w_to --filter blob:none $w_url filtered2" "$gc/ran"
 check "--depth too" "rc=0" wgit -c "$w_to" clone -q --depth 1 "$w_url" shallow
 exact "and the clone is shallow" "1" sh -c "git -C '$gc/w/shallow' rev-list --count HEAD"
 check "-b <branch> too" "rc=0" wgit -c "$w_to" clone -q -b side "$w_url" side
 check "and the clone is on that branch" "side" git -C "$gc/w/side" rev-parse --abbrev-ref HEAD
-exact "each of them with the mirror as its reference" "4" by_mirror
+exact "each of the others with the mirror as its reference" "3" by_mirror
 fresh
 check "a -c after clone reaches the helper too" "rc=0" wgit clone -q -c "$w_to" -c 'credential.helper=!echo password=HELPERSECRET' "$w_url" after
 exact "so the mirror is made and used" "1" by_mirror
