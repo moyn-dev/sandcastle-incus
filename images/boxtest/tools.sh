@@ -513,7 +513,7 @@ esac'
   stub gh 'case "$1 $2" in
   # What GitHub answers an installation token, which is all a box holds.
   "api user") echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
-  "repo clone") git clone -q "$HOME/origin.git" "$4" ;;
+  "repo clone") echo "gh $*" >> "$HOME/calls"; git clone -q "${@:6}" "$HOME/origin.git" "$4" ;;
   *) echo "gh $* with $GH_TOKEN, for another host ${GH_ENTERPRISE_TOKEN:-none}" >> "$HOME/calls" ;;
 esac'
   stub jot '[ "$JOT_NO_AUTO_UPDATE" = 1 ] || exit 1
@@ -1120,6 +1120,18 @@ check "a Launch moves a pinned Claude Code to the newest release" "claude: pstac
 check "by moving the marketplace to the newest tag" "claude plugin marketplace add michael-denyer/pstack-claude#v0.9.191" tail -n +"$((calls_before + 1))" "$lb/calls"
 exact "Codex's marketplaces are on the newest tag too" "2" grep -c '^ref = "v' "$lb/.codex/config.toml"
 check "agy's pinned plugin moves too" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$moved"
+# The git cache at a Launch: github.com is $lb/upstream for git, so the mirror's origin is a copy of origin.git.
+exact "a Launch without KITCHEN_GIT_CACHE clones as before" "1" grep -cxF "gh repo clone moyn-dev/foo $lb/foo" "$lb/calls"
+git clone -q --bare "$lb/origin.git" "$lb/upstream/moyn-dev/foo.git"
+rm -rf "$lb/foo"
+cached=$(printf 'PROXY_API_KEY=pk\nGH_TOKEN=ghs_LAUNCH\nGH_GIT_NAME=t\nGH_GIT_EMAIL=t@t\nKITCHEN_GIT_CACHE=1\nKITCHEN_GIT_CACHE_DIR=%s\n' "$lb/workspace-git" |
+  on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
+  on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 https://proxy.test 3773 2>&1
+  echo "rc=$?")
+exact "a Launch with KITCHEN_GIT_CACHE=1 exits 0" "rc=0" tail -1 <<<"$cached"
+check "and clones the repo with the Launch Project's mirror as its reference" "gh repo clone moyn-dev/foo $lb/foo -- --reference-if-able $lb/workspace-git/github.com/moyn-dev/foo.git --dissociate" cat "$lb/calls"
+check "the clone is on the issue's branch" "issues/12" git -C "$lb/foo" rev-parse --abbrev-ref HEAD
+exact "and does not depend on the mirror" "0" sh -c "ls '$lb/foo/.git/objects/info/alternates' 2>/dev/null | wc -l"
 rm -rf "$lb/.claude/plugins" "$lb/.codex" "$lb/.kitchen-setup/plugins"
 touch "$lb/plugins-down"
 image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
