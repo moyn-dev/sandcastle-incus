@@ -321,6 +321,9 @@ broker appliance, so an auth-app-only table is correct there.
 The Kitchen is an optional web service that launches a Box for a GitHub
 repository, issue or pull request. It runs as a Machine in a services project
 of a Shared Tenant, and creates Boxes in a Launch Project of the same tenant.
+What it needs from the operator (platform, GitHub App, optional services, each
+repository's `kitchen-setup.toml`, and what a redeploy keeps) is listed in
+`docs/kitchen-requirements.md`.
 
 ```bash
 sc-adm kitchen deploy --tenant kitchen --hostname kitchen.example.com \

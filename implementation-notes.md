@@ -11144,3 +11144,16 @@ The App's installation token cannot pull an organization's private GHCR image (t
 **Only `read:packages`.** Every Box gets the token, and everyone who can reach a Box can read it. The deploy asks `GET /user` for `X-OAuth-Scopes` and refuses anything but exactly `read:packages`. That also refuses a fine-grained token, which has no such header and which GHCR does not take. The account name comes from the same answer, so the operator gives no user name.
 
 **The helper returns, with `store`.** #383 removed the helper because it hid a `docker login ghcr.io`. This one keeps a login in `~/.kitchen-setup/ghcr-login` and hands it out first, so a person's login still wins; a login Docker had kept in `auths` moves there. The helper is linked into `/usr/local/bin`, because a helper Docker cannot find fails the pull, which is worse than pulling without credentials.
+
+## 2026-12-15: The ghcr.io helper reads the server with `cat`, not `read`
+
+Docker's credential-helper protocol writes the server name on stdin with no newline after it. `read -r` then returns 1,
+and under `set -e` the helper ended before it answered, so Docker reported `error getting credentials - err: exit status
+1, out: ``` and every pull of a private image failed on v0.33.0. The Box tests piped with `echo`, which adds the
+newline, so they passed. The helper now reads with `server=$(cat)`, and the tests pipe with `printf ghcr.io` as Docker
+does. Alternative: `read -r server || true`, which also works; `cat` was chosen because it does not depend on the
+newline at all.
+
+`docs/kitchen-requirements.md` collects what a Kitchen needs from the operator in one place. The flags stay documented
+in the admin reference; the new page explains why each item is needed and what a redeploy keeps, because a redeploy
+that leaves out a flag silently turns that setting off.
