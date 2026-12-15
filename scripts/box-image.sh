@@ -13,7 +13,7 @@
 #           newest. An older one is a rollback.
 # update    moves every exact pin in images/box/mise.toml to its latest release, and images/box/mise.lock with it.
 #           A pin of a major version, node = "24", stays, and its lock takes the newest of it. Nothing is installed
-#           or committed.
+#           or committed. It moves the pins of images/box/plugins.toml to the latest GitHub release of each plugin too.
 #
 # The project is --project, else SANDCASTLE_BOX_PROJECT, else the one `sc` is on. Build and promote in the
 # Launch Project: an image belongs to one project, and `sc create --image` looks for it there.
@@ -57,6 +57,7 @@ plan
   1. update    in images/box/mise.toml and images/box/mise.lock, to mise latest:
 $indent${pinned//$'\n'/$'\n'$indent}
                and the lock of every other pin, within it
+  2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: $(python3 kitchen.py plugins plugins.toml /dev/null | cut -f1 | xargs)
 PLAN
   [ -z "$dry" ] || exit 0
   command -v mise >/dev/null || die "needs mise"
@@ -76,6 +77,34 @@ PLAN
   [ ${#moves[@]} -eq 0 ] || mise lock --platform linux-x64,macos-arm64 "${moves[@]}"
   mise lock --bump --platform linux-x64,macos-arm64
   [ ${#moves[@]} -gt 0 ] || outcome=already
+  end
+
+  # A release's tag is the plugin's version after the tag prefix of plugins.toml. gh when there is one, else curl.
+  latest_release() {
+    if command -v gh >/dev/null; then
+      gh api "repos/$1/releases/latest" --jq .tag_name
+    else
+      curl -fsSL "https://api.github.com/repos/$1/releases/latest" | jq -r .tag_name
+    fi
+  }
+  step "2. plugins"
+  moved=''
+  while IFS=$'\t' read -r name _ repo version prefix _; do
+    [ "$prefix" != - ] || prefix=''
+    tag=$(latest_release "$repo") || die "GitHub gave no latest release of $repo"
+    [[ $tag == "$prefix"* ]] || die "the latest release of $repo is $tag, which does not start with the tag prefix '$prefix' of plugins.toml"
+    newest=${tag#"$prefix"}
+    [[ $newest =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || die "the latest release of $repo, $tag, has no version in it"
+    if [ "$newest" = "$version" ]; then
+      echo "$name $version"
+    else
+      echo "$name $version -> $newest"
+      awk -v t="[$name]" -v v="$newest" '/^\[/ { in_table = ($0 == t) } in_table && /^version[ ]*=/ { $0 = "version = \"" v "\"" } { print }' plugins.toml > plugins.toml.new
+      mv plugins.toml.new plugins.toml
+      moved=1
+    fi
+  done < <(python3 kitchen.py plugins plugins.toml /dev/null)
+  [ -n "$moved" ] || outcome=already
   end
   git diff --stat -- .
   echo "Commit the diff, then: mise run image:box:build-in-project"
