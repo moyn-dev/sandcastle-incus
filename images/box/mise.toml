@@ -7,6 +7,8 @@ codex = "0.174.0"
 gh = "2.106.0"
 # microsandbox, for microVMs. msb finds its libkrunfw beside itself.
 "github:superradcompany/microsandbox" = "0.8.4"
+# Antigravity (agy), which runs its models through the model proxy (box.sh, step proxy).
+"github:google-antigravity/antigravity-cli" = "1.5.31"
 # T3 and the Node it runs on.
 node = "24"
 "npm:t3" = "0.1.13"
