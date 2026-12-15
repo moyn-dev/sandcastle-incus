@@ -11134,3 +11134,13 @@ On a DNS64 network the release binary, which is built without cgo, got `64:ff9b:
 **Where the fix sits.** `main` installs `tailnetdns`, a `net.DefaultResolver` whose connections drop an AAAA answer when it lies in `64:ff9b::/96` and the embedded IPv4 is in `100.64.0.0/10`. The incus dialer calls `net.LookupHost`, and `cliconfig.GetInstanceServer` offers no hook for its transport, so the resolver is the one place that reaches every connection, the reachability probe included. The alternatives were rebuilding `ConnectionArgs` by hand (it is private in cliconfig and carries OIDC and keepalive logic), a cgo build (the release cross-compiles), or a dialer that retries IPv4 after a handshake failure (needs the transport hook that does not exist).
 
 **What it does not touch.** Every other answer stays byte for byte, a NAT64 address of a public IPv4 address included, since that one works. A network-specific NAT64 prefix is not recognized; only the well-known prefix is.
+
+## 2026-12-15: The Kitchen hands every Box a ghcr.io pull token (#381)
+
+The App's installation token cannot pull an organization's private GHCR image (tested on gutemine, #381). The owner chose a Kitchen-wide pull token over a per-repository secret.
+
+**A deploy setting, not a Repository secret.** `sc-adm kitchen deploy --ghcr-pull-token-file` writes `KITCHEN_GHCR_PULL_USER` and `KITCHEN_GHCR_PULL_TOKEN`, kept on a later deploy like the 1Password pair and dropped by `--no-ghcr-pull`. Every Launch sends both, beside the proxy key, and they are reserved names. A per-repository secret would have to be repeated in every repository that pulls an image.
+
+**Only `read:packages`.** Every Box gets the token, and everyone who can reach a Box can read it. The deploy asks `GET /user` for `X-OAuth-Scopes` and refuses anything but exactly `read:packages`. That also refuses a fine-grained token, which has no such header and which GHCR does not take. The account name comes from the same answer, so the operator gives no user name.
+
+**The helper returns, with `store`.** #383 removed the helper because it hid a `docker login ghcr.io`. This one keeps a login in `~/.kitchen-setup/ghcr-login` and hands it out first, so a person's login still wins; a login Docker had kept in `auths` moves there. The helper is linked into `/usr/local/bin`, because a helper Docker cannot find fails the pull, which is worse than pulling without credentials.

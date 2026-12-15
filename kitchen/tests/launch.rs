@@ -47,6 +47,8 @@ fn live_app() -> Application {
             ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
             ("KITCHEN_PROXY_URL", "https://proxy.example.dev"),
             ("KITCHEN_PROXY_API_KEY", "proxy-key-12345678"),
+            ("KITCHEN_GHCR_PULL_USER", "moyn-pull"),
+            ("KITCHEN_GHCR_PULL_TOKEN", "ghp_pull-token-12345678"),
         ])
         .create()
 }
@@ -239,6 +241,7 @@ async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: A
                 && !stdin.contains("simulated")
                 && !stdin.contains("GH_REFRESH")
                 && !stdin.contains("PROXY_API_KEY")
+                && !stdin.contains("GHCR_PULL_")
                 && !stdin.contains("GH_HOST")
         })
         .assert_ran_where(|process| {
@@ -792,6 +795,8 @@ async fn what_the_repository_requires_decides_how_the_machine_is_created(app: Ap
             .contains("box.sh moyn-dev/kitchen issues 7 https://proxy.example.dev 3773")
             && stdin.contains(&format!("GH_TOKEN={BOX_TOKEN}\n"))
             && stdin.contains("PROXY_API_KEY=proxy-key-12345678\n")
+            && stdin.contains("GHCR_PULL_USER=moyn-pull\n")
+            && stdin.contains("GHCR_PULL_TOKEN=ghp_pull-token-12345678\n")
             && stdin.contains("GH_TOKEN_EXPIRES_AT=4070908800\n")
             && !stdin.contains("ghu_")
             && !stdin.contains("ghr_")

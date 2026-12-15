@@ -5657,6 +5657,21 @@ signin admin admin; signin reader read; signin writer write
 | **37j** turn it off | the deploy with Phase 18's flags and `--no-1password` ends with `Changed: /etc/kitchen/env, restart of the units`, and `grep -c '^KITCHEN_1PASSWORD_' /etc/kitchen/env` prints `0`. `/usr/local/bin/op` is still there and nothing runs it. `sc kitchen secret list --repo $ORG/kitchen` prints what it printed before 1Password: who set each value, and `no value` for `MIRROR_TOKEN`, and its `--json` has no `one_password` |
 | **37k** cleanup | `sc delete $P/e2e-writer-kitchen-7 $P/e2e-reader-kitchen-7 --yes`; `sc kitchen secret unset API_KEY --repo $ORG/kitchen --yes`; `rm -f op-token jar-*`. The person of the setup deletes the item |
 
+## Phase 38 — Kitchen: the ghcr.io pull token (#381) ⚠️ written, not yet run
+
+A Box's own GitHub token cannot pull an organization's private image from GHCR. The Kitchen hands every Box a
+classic token with the scope `read:packages` instead. Needs a classic token `pull-token` of an account that can
+read one private image `ghcr.io/$ORG/<image>`, and one with a second scope, `wide-token`.
+
+| Step | PASS when |
+|---|---|
+| **38a** a token with more is refused | `sc-adm kitchen deploy <Phase 18's flags> --ghcr-pull-token-file wide-token` exits non-zero with `must have the scope read:packages and no other`, and `/etc/kitchen/env` is unchanged |
+| **38b** turn it on | the deploy with `--ghcr-pull-token-file pull-token` exits 0 and prints `ghcr.io: every Box pulls with the token of <account> (the token's only scope is read:packages).`; `grep -c '^KITCHEN_GHCR_PULL_' /etc/kitchen/env` prints `2` |
+| **38c** a Box pulls | after a Launch, `docker pull ghcr.io/$ORG/<image>` on the Box succeeds with no `docker login`; `jq -r '.credHelpers["ghcr.io"]' ~/.docker/config.json` prints `kitchen`; the job log shows no part of the token |
+| **38d** a login wins | `docker login ghcr.io` with another account on the Box, then `echo ghcr.io \| docker-credential-kitchen get` names that account; after `docker logout ghcr.io` it names the pull token's account again |
+| **38e** an upgrade keeps it | the deploy with Phase 18's flags only prints `ghcr.io: … (kept from the earlier deploy; --no-ghcr-pull drops it).` |
+| **38f** turn it off | the deploy with `--no-ghcr-pull` removes both lines from `/etc/kitchen/env`; the next Launch sends no `GHCR_PULL_` line |
+
 ---
 
 ## The Kitchen's runner: `scripts/kitchen-e2e.sh`

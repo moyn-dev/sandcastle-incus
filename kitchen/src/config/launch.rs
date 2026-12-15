@@ -23,4 +23,13 @@ pub struct Launch {
     /// The key for the model proxy. Needed when `KITCHEN_PROXY_URL` is set.
     #[env("KITCHEN_PROXY_API_KEY")]
     pub proxy_api_key: Option<String>,
+
+    /// The account of `ghcr_pull_token`, Docker's user name for ghcr.io.
+    #[env("KITCHEN_GHCR_PULL_USER")]
+    pub ghcr_pull_user: Option<String>,
+
+    /// A classic GitHub token whose only scope is read:packages. Every Box pulls from ghcr.io with
+    /// it: GHCR refuses the App's installation token for an organization's private images (#381).
+    #[env("KITCHEN_GHCR_PULL_TOKEN")]
+    pub ghcr_pull_token: Option<String>,
 }

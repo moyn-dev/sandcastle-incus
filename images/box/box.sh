@@ -144,11 +144,23 @@ tools() {
     # The DROP an earlier start set stays until the policy is set back to the Box's own ACCEPT.
     sudo iptables -P FORWARD ACCEPT
   fi
-  # v0.32.0 pointed Docker at a ghcr.io helper that handed it the App's token, which GHCR refuses for organization
-  # packages (#381), and which hid a `docker login ghcr.io`. The entry goes; every other key of the file stays.
-  local dconf=$HOME/.docker/config.json
-  if [ "$(jq -r '.credHelpers["ghcr.io"] // ""' "$dconf" 2>/dev/null)" = kitchen ]; then
-    jq 'del(.credHelpers["ghcr.io"]) | if .credHelpers == {} then del(.credHelpers) else . end' "$dconf" > "$dconf.new"
+  # Docker asks box/bin/docker-credential-kitchen for ghcr.io: a `docker login ghcr.io` kept there, else the
+  # Kitchen's pull token (#381). A login Docker kept in the file itself moves into the helper, so it still wins.
+  # Every other key of the file stays. The link makes the helper Docker's wherever PATH lacks box/bin.
+  if [ "$(readlink /usr/local/bin/docker-credential-kitchen 2>/dev/null)" != "$home/box/bin/docker-credential-kitchen" ]; then
+    sudo ln -sfn "$home/box/bin/docker-credential-kitchen" /usr/local/bin/docker-credential-kitchen
+    wrote=1
+  fi
+  local dconf=$HOME/.docker/config.json auth
+  auth=$(jq -r '.auths["ghcr.io"].auth // ""' "$dconf" 2>/dev/null || true)
+  if [ -n "$auth" ]; then
+    base64 -d <<<"$auth" | jq -Rc '{ServerURL: "ghcr.io", Username: (split(":")[0]), Secret: (split(":")[1:] | join(":"))}' |
+      "$home/box/bin/docker-credential-kitchen" store
+  fi
+  if [ "$(jq -r '.credHelpers["ghcr.io"] // ""' "$dconf" 2>/dev/null)" != kitchen ] || [ -n "$auth" ]; then
+    mkdir -p "${dconf%/*}"
+    { cat "$dconf" 2>/dev/null || true; } |
+      jq -s '(.[0] // {}) | .credHelpers["ghcr.io"] = "kitchen" | del(.auths["ghcr.io"])' > "$dconf.new"
     mv "$dconf.new" "$dconf"
     wrote=1
   fi

@@ -132,6 +132,14 @@ type KitchenSettings struct {
 	OnePasswordVault string
 	OnePasswordToken string
 	NoOnePassword    bool
+	// GHCRPullToken is a classic GitHub token with read:packages and nothing
+	// more, of the account GHCRPullUser. Every Box gets it for pulls from
+	// ghcr.io (#381): GHCR refuses the App's installation token. With
+	// neither, a deploy of an existing Kitchen keeps the pair it has, and
+	// NoGHCRPull drops it.
+	GHCRPullUser  string
+	GHCRPullToken string
+	NoGHCRPull    bool
 	// Extra are settings the Kitchen reads and the deploy has no flag for,
 	// such as the model proxy. They are written after the deploy's own.
 	Extra []KitchenEnvLine
@@ -149,6 +157,13 @@ const (
 	kitchenOPBinEnv            = "KITCHEN_OP_BIN"
 )
 
+// The pull token for ghcr.io in the Kitchen's environment file, written only
+// while the Kitchen has one.
+const (
+	kitchenGHCRPullUserEnv  = "KITCHEN_GHCR_PULL_USER"
+	kitchenGHCRPullTokenEnv = "KITCHEN_GHCR_PULL_TOKEN"
+)
+
 var kitchenEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
 // ValidateKitchenExtraEnv refuses a name the environment file cannot hold and
@@ -162,6 +177,7 @@ func ValidateKitchenExtraEnv(extra []KitchenEnvLine) error {
 		"APP_KEY": true, "GITHUB_URL": true,
 		"KITCHEN_GITHUB_CLIENT_ID": true, "KITCHEN_GITHUB_CLIENT_SECRET": true,
 		kitchenOnePasswordVaultEnv: true, kitchenOnePasswordTokenEnv: true,
+		kitchenGHCRPullUserEnv: true, kitchenGHCRPullTokenEnv: true,
 	}
 	for _, line := range strings.Split(kitchenEnv(kitchenPlan{}, KitchenSettings{}), "\n") {
 		if key, _, ok := strings.Cut(line, "="); ok {
@@ -194,6 +210,11 @@ func (s KitchenSettings) namesSignIn() bool {
 // namesOnePassword reports whether the operator said anything of 1Password.
 func (s KitchenSettings) namesOnePassword() bool {
 	return s.NoOnePassword || strings.TrimSpace(s.OnePasswordVault) != "" || strings.TrimSpace(s.OnePasswordToken) != ""
+}
+
+// namesGHCRPull reports whether the operator said anything of the pull token.
+func (s KitchenSettings) namesGHCRPull() bool {
+	return s.NoGHCRPull || strings.TrimSpace(s.GHCRPullToken) != ""
 }
 
 // readsOnePassword reports whether the Kitchen reads 1Password with these settings.
@@ -291,6 +312,11 @@ type KitchenDeployResult struct {
 	// found that it sees OnePasswordVault and no other vault. A pair kept
 	// from an earlier deploy is not checked again.
 	OnePasswordVaultChecked bool `json:"onePasswordVaultChecked,omitempty"`
+	// GHCRPullUser is the account whose token every Box pulls from ghcr.io
+	// with after this deploy; empty when the Kitchen has none.
+	GHCRPullUser string `json:"ghcrPullUser,omitempty"`
+	// GHCRPullKept says the pair came from the earlier deploy, unchecked.
+	GHCRPullKept bool `json:"ghcrPullKept,omitempty"`
 }
 
 // kitchenPlan is everything a deploy derives before it touches the Machine.
@@ -468,6 +494,10 @@ func keepKitchenSettings(server applianceExecServer, instance string, settings K
 		settings.OnePasswordVault = values[kitchenOnePasswordVaultEnv]
 		settings.OnePasswordToken = values[kitchenOnePasswordTokenEnv]
 	}
+	if !settings.namesGHCRPull() {
+		settings.GHCRPullUser = values[kitchenGHCRPullUserEnv]
+		settings.GHCRPullToken = values[kitchenGHCRPullTokenEnv]
+	}
 	return settings, nil
 }
 
@@ -536,6 +566,11 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		lines = append(lines,
 			struct{ key, value string }{kitchenOnePasswordVaultEnv, strings.TrimSpace(settings.OnePasswordVault)},
 			struct{ key, value string }{kitchenOnePasswordTokenEnv, strings.TrimSpace(settings.OnePasswordToken)})
+	}
+	if token := strings.TrimSpace(settings.GHCRPullToken); token != "" {
+		lines = append(lines,
+			struct{ key, value string }{kitchenGHCRPullUserEnv, strings.TrimSpace(settings.GHCRPullUser)},
+			struct{ key, value string }{kitchenGHCRPullTokenEnv, token})
 	}
 	for _, extra := range settings.Extra {
 		lines = append(lines, struct{ key, value string }{extra.Key, extra.Value})
@@ -1077,7 +1112,8 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	}
 
 	givenOnePassword := settings.readsOnePassword()
-	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword()) {
+	givenGHCRPull := settings.namesGHCRPull()
+	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword() && settings.namesGHCRPull()) {
 		if settings, err = keepKitchenSettings(psrv, plan.Machine, settings); err != nil {
 			return result, err
 		}
@@ -1099,6 +1135,10 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 			result.OnePasswordVaultChecked = true
 		}
 		result.OnePasswordVault = vault
+	}
+	if strings.TrimSpace(settings.GHCRPullToken) != "" {
+		result.GHCRPullUser = strings.TrimSpace(settings.GHCRPullUser)
+		result.GHCRPullKept = !givenGHCRPull
 	}
 	c.log("install the Kitchen, sc, the environment and the units")
 	written, restart, err := syncKitchenFiles(psrv, plan.Machine, kitchenFiles(plan, settings, binaries))

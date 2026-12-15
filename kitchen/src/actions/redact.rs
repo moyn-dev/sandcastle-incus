@@ -276,7 +276,10 @@ impl Redactor {
             Some(repository) => repository_secrets::stored_under_name(repository).await?,
             None => Vec::new(),
         };
-        let proxy_key = laravel::config().section::<Launch>().proxy_api_key.clone();
+        let config = laravel::config();
+        let launch = config.section::<Launch>();
+        let proxy_key = launch.proxy_api_key.clone();
+        let pull_token = launch.ghcr_pull_token.clone();
         // No Box gets the token, but a Launch's log holds what `op` says.
         let op_token = one_password::vault().map(|vault| vault.token().to_owned());
 
@@ -285,6 +288,7 @@ impl Redactor {
                 .into_iter()
                 .chain(stored.into_iter().map(|secret| secret.value.into_inner()))
                 .chain(proxy_key)
+                .chain(pull_token)
                 .chain(op_token),
         ))
     }

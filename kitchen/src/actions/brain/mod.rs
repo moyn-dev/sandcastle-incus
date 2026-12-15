@@ -55,7 +55,8 @@ pub fn settings() -> Option<Settings> {
     let model_key = set(&brain.model_key)?;
     let own = [brain_token.clone(), model_key.clone()]
         .into_iter()
-        .chain(config.section::<Launch>().proxy_api_key.clone());
+        .chain(config.section::<Launch>().proxy_api_key.clone())
+        .chain(config.section::<Launch>().ghcr_pull_token.clone());
 
     Some(Settings {
         brain_url: set(&brain.url)?,

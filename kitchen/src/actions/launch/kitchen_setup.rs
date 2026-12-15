@@ -215,6 +215,8 @@ const RESERVED: &[&str] = &[
     "GH_ENTERPRISE_TOKEN",
     "GH_GIT_NAME",
     "GH_GIT_EMAIL",
+    "GHCR_PULL_USER",
+    "GHCR_PULL_TOKEN",
 ];
 const RESERVED_PREFIXES: &[&str] = &["GH_REFRESH_", "GH_RENEWAL_"];
 
