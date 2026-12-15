@@ -601,6 +601,24 @@ func TestKitchenDeployTurnsOnHerdrLinks(t *testing.T) {
 	}
 }
 
+func TestKitchenDeployKeepsTheGitCacheOnUnlessTurnedOff(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeAdminForTestWithConfig(t, config, append(base, "--git-cache=false")...); err != nil {
+		t.Fatal(err)
+	}
+	if manager.deploys[0].Settings.NoGitCache || !manager.deploys[1].Settings.NoGitCache {
+		t.Fatalf("NoGitCache = %v then %v, want false then true", manager.deploys[0].Settings.NoGitCache, manager.deploys[1].Settings.NoGitCache)
+	}
+}
+
 func TestKitchenDeployOwnGitHubAppGoesAloneToTheDeploy(t *testing.T) {
 	kitchen, sc, _ := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}

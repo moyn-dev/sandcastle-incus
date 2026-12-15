@@ -103,6 +103,9 @@ type KitchenSettings struct {
 	ArchiveDays int
 	// HerdrLinks shows a herdr-add:// link on each running Box.
 	HerdrLinks bool
+	// NoGitCache turns off the git cache: Boxes then clone without the Launch
+	// Project's mirrors on /workspace (ADR-0040). The zero value keeps it on.
+	NoGitCache bool
 	// OwnGitHubApp drops the client or the simulate token an earlier deploy
 	// wrote, so that the Kitchen sets up its own GitHub App.
 	OwnGitHubApp bool
@@ -544,6 +547,7 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_BOX_IMAGE", orDefaultStr(strings.TrimSpace(settings.BoxImage), KitchenDefaultBoxImage)},
 		{"KITCHEN_ARCHIVE_DAYS", fmt.Sprint(kitchenArchiveDays(settings.ArchiveDays))},
 		{"KITCHEN_HERDR_LINKS", fmt.Sprint(settings.HerdrLinks)},
+		{"KITCHEN_GIT_CACHE", fmt.Sprint(!settings.NoGitCache)},
 		{"KITCHEN_BRAIN_URL", strings.TrimSpace(settings.BrainURL)},
 		{"KITCHEN_BRAIN_TOKEN", strings.TrimSpace(settings.BrainToken)},
 		{"KITCHEN_BRAIN_PAGE_URL", strings.TrimSpace(settings.BrainPageURL)},
