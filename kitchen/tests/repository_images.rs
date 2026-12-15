@@ -22,6 +22,8 @@ const PROJECT: &str = "/sc/acme/boxes";
 const BOX: &str = "bob-kitchen-7";
 const ALIAS: &str = "kitchen-repo-moyn-dev-kitchen";
 const BUILD: &str = "kitchen-repo-moyn-dev-kitchen-20261215-101500";
+/// The full fingerprint of the image the alias names when the Launch checks it.
+const FINGERPRINT: &str = "beefcafe00112233445566778899aabbccddeeff00112233445566778899aabb";
 const PAIRING_TOKEN: &str = "ghu_PairingToken1234567890";
 
 fn kitchen() -> laravel::foundation::ApplicationBuilder {
@@ -60,8 +62,8 @@ fn aliases(image: Option<&RepositoryImage>) -> String {
         json!({ "name": "kitchen-box-latest", "fingerprint": "feedface", "description": "The Box image Launches start from" }),
     ];
     if let Some(image) = image {
-        listed.push(json!({ "name": BUILD, "fingerprint": "beefcafe", "description": "" }));
-        listed.push(json!({ "name": ALIAS, "fingerprint": "beefcafe", "description": image.description() }));
+        listed.push(json!({ "name": BUILD, "fingerprint": FINGERPRINT, "description": "" }));
+        listed.push(json!({ "name": ALIAS, "fingerprint": FINGERPRINT, "description": image.description() }));
     }
 
     Value::Array(listed).to_string()
@@ -87,12 +89,14 @@ fn box_output() -> String {
     )
 }
 
-/// A Launch Project whose aliases are `aliases`, where a create from the repository's image
-/// succeeds when `image_creates`.
+/// A Launch Project whose aliases are `aliases`, where a create from the repository's image, by
+/// its fingerprint, succeeds when `image_creates`. A create by the alias would take whatever the
+/// alias names by then: it is answered with an image nobody checked.
 fn sc(machines: &Machines, aliases: String, image_creates: bool) -> ProcessFake {
     let listed = machines.clone();
     let created = machines.clone();
     let from_image = machines.clone();
+    let moved = machines.clone();
 
     process::fake()
         .with("sc ls --json *", move |_: &Invocation| {
@@ -100,7 +104,7 @@ fn sc(machines: &Machines, aliases: String, image_creates: bool) -> ProcessFake 
         })
         .with("sc image alias list *", process::result().output(aliases))
         .with(
-            format!("sc create * --image {ALIAS} *").as_str(),
+            format!("sc create * --image {FINGERPRINT} *").as_str(),
             move |_: &Invocation| {
                 if image_creates {
                     from_image.lock().unwrap().push(BOX);
@@ -110,6 +114,13 @@ fn sc(machines: &Machines, aliases: String, image_creates: bool) -> ProcessFake 
                         .error_output("Error: Failed instance creation: image not found\n")
                         .exit_code(1)
                 }
+            },
+        )
+        .with(
+            format!("sc create * --image {ALIAS} *").as_str(),
+            move |_: &Invocation| {
+                moved.lock().unwrap().push(BOX);
+                process::result().output("Machine created from the build a later bake moved the alias to.\n")
             },
         )
         .with("sc create *", move |_: &Invocation| {
@@ -200,7 +211,9 @@ fn create_from(image: &str) -> String {
 }
 
 #[laravel::test(app = live_app)]
-async fn a_launcher_who_can_write_gets_a_box_from_the_repository_image(app: Application) -> laravel::Result<()> {
+async fn a_launcher_who_can_write_gets_a_box_from_the_repository_image_it_checked(
+    app: Application,
+) -> laravel::Result<()> {
     let _http = github(a_writer());
     let _queue = queue::fake();
     let processes = sc(&Machines::default(), aliases(Some(&image(&[]))), true);
@@ -208,7 +221,8 @@ async fn a_launcher_who_can_write_gets_a_box_from_the_repository_image(app: Appl
     let job = launch(&app).await?;
 
     assert_eq!(job.state, JobState::Done, "{:?} {}", job.failure, stored_log().await?);
-    assert_eq!(created(&processes), [create_from(ALIAS)]);
+    // By the fingerprint the Launch checked: a bake may move the alias before the create.
+    assert_eq!(created(&processes), [create_from(FINGERPRINT)]);
     let log = stored_log().await?;
     assert!(
         log.contains(&format!(
@@ -288,7 +302,7 @@ async fn a_create_that_fails_from_the_repository_image_falls_back_to_the_box_ima
 
     assert_eq!(job.state, JobState::Done, "{:?} {}", job.failure, stored_log().await?);
     let created = created(&processes);
-    assert_eq!(created.first(), Some(&create_from(ALIAS)));
+    assert_eq!(created.first(), Some(&create_from(FINGERPRINT)));
     assert_eq!(created.last(), Some(&create_from("kitchen-box-latest")));
     let log = stored_log().await?;
     assert!(

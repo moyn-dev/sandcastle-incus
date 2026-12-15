@@ -211,7 +211,8 @@ Otherwise the Launch starts from `kitchen-box-latest`, as before. A reader's Lau
 repository has an image the Launch may not use, the log says why in one line that starts `Repository image
 <alias>:`. A Launch that cannot list the aliases starts from the Box image too. The log names the image it
 creates from: `creating from kitchen-repo-acme-foo (Repository image kitchen-repo-acme-foo-20261215-101500), with
-nesting`. When every host-access try from the Repository image fails, the same attempt goes on with `!! no Box
+nesting`. `sc create` gets the full fingerprint the alias named when the Launch checked it, not the alias: a bake can
+move the alias in between, to an image this Launch did not check. When every host-access try from the Repository image fails, the same attempt goes on with `!! no Box
 from the Repository image; the next try is from kitchen-box-latest`.
 
 An image that is out of date is used anyway: `box.sh` repairs what changed, and only time is lost. After a writer's

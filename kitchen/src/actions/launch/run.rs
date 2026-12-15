@@ -752,8 +752,16 @@ async fn machine_state(name: &BoxName, log: &mut JobLog) -> Result<Option<Machin
 /// An image a Machine is created from.
 pub(super) struct FromImage {
     alias: String,
-    /// The build a Repository image's alias names. `None` for the Box image.
-    build: Option<String>,
+    /// A Repository image as the Launch checked it. `None` for the Box image.
+    checked: Option<Checked>,
+}
+
+/// A Repository image's build, and the full fingerprint its alias named when the Launch checked
+/// it. The Machine is created from the fingerprint, which never moves: a bake can move the alias
+/// between the check and the create, to an image nobody checked.
+struct Checked {
+    build: String,
+    fingerprint: String,
 }
 
 impl FromImage {
@@ -761,8 +769,15 @@ impl FromImage {
     pub(super) fn box_image() -> Self {
         Self {
             alias: laravel::config().section::<Launch>().box_image.clone(),
-            build: None,
+            checked: None,
         }
+    }
+
+    /// What `sc create --image` gets.
+    fn source(&self) -> &str {
+        self.checked
+            .as_ref()
+            .map_or(&self.alias, |checked| &checked.fingerprint)
     }
 
     pub(super) fn alias(&self) -> &str {
@@ -797,13 +812,23 @@ async fn images(
     };
     let reached: Vec<String> = for_box.token.siblings().reached().map(ToString::to_string).collect();
     match repository_image::choose(&aliases, repository, for_box.repository.id(), &reached) {
-        Choice::Image(image) => from.insert(
-            0,
-            FromImage {
-                alias: image.alias,
-                build: Some(image.build),
-            },
-        ),
+        Choice::Image(image) => {
+            let fingerprint = aliases
+                .iter()
+                .find(|found| found.name == image.alias)
+                .map(|found| found.fingerprint.to_ascii_lowercase())
+                .expect("choose takes an image only from an alias of the list");
+            from.insert(
+                0,
+                FromImage {
+                    alias: image.alias,
+                    checked: Some(Checked {
+                        build: image.build,
+                        fingerprint,
+                    }),
+                },
+            )
+        }
         Choice::BoxImage(Some(why)) => log.say(why).await?,
         Choice::BoxImage(None) => {}
     }
@@ -946,15 +971,15 @@ pub(super) async fn create(
                 "creating from {}{}{}{}{}",
                 image.alias,
                 image
-                    .build
+                    .checked
                     .as_ref()
-                    .map_or_else(String::new, |build| format!(" (Repository image {build})")),
+                    .map_or_else(String::new, |checked| format!(" (Repository image {})", checked.build)),
                 if access.nesting { ", with nesting" } else { "" },
                 if access.kvm { ", with /dev/kvm" } else { "" },
                 if access.vsock { ", with vsock and vhost-net" } else { "" },
             ))
             .await?;
-            if run_logged(sc::create(name, &image.alias, *access)?, log).await? == Some(0) {
+            if run_logged(sc::create(name, image.source(), *access)?, log).await? == Some(0) {
                 return Ok(());
             }
         }
