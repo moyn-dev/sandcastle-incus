@@ -73,6 +73,18 @@ A value set in the Kitchen wins. So whoever 1Password lets edit that vault
 sets values for every repository's Boxes, and 1Password, not GitHub, decides
 who that is (ADR-0002).
 
+## Repository image
+
+A saved disk of a Box of one repository on which the repository's setup has
+already run, so a new Box of that repository starts with it done (#395). The
+Kitchen makes it with a bake: a Box of the default branch, set up with the
+Kitchen's GitHub App and every Repository secret, then cleaned of what belongs
+to one Box and saved under the alias `kitchen-repo-<owner>-<repo>`. It may hold
+the Repository secrets, so only a Launch that hands the Box those secrets, one
+whose launcher can write to the repository, starts from it; every other Launch
+starts from the Box image. An image that is out of date still works: the
+Launch repairs what changed, and the Kitchen bakes again.
+
 ## Kitchen admin
 
 A person the operator names when deploying the Kitchen. Kitchen admins change

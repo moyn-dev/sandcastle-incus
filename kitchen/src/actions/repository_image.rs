@@ -1,0 +1,329 @@
+//! Repository images (#395): a saved disk on which a repository's setup already ran, so a new
+//! Box of the repository starts with it done. A bake makes one (`launch::bake`); a Launch uses
+//! it only when it hands the Box the same secrets the image may hold.
+//!
+//! Every image of a repository lives in the Launch Project under one stable alias,
+//! `kitchen-repo-<owner>-<repo>`, which names the newest build, `kitchen-repo-<owner>-<repo>-<UTC
+//! time>`. The stable alias's description is the image's metadata ([`RepositoryImage`]).
+
+use std::fmt::Write as _;
+
+use laravel::time::Timestamp;
+use sha2::{Digest, Sha256};
+
+use crate::actions::github::Repository;
+use crate::actions::launch::BoxName;
+
+/// The first word of a Repository image's description, so no other alias passes for one.
+const MARKER: &str = "kitchen-repo-image";
+
+/// What every Repository image alias starts with.
+pub const PREFIX: &str = "kitchen-repo-";
+
+/// A Machine name holds at most 63 characters (one DNS label).
+const MACHINE_NAME: usize = 63;
+
+/// A Repository image as its stable alias's description records it: one line of
+/// space-separated `key=value` after [`MARKER`]. Parsed from Incus's answer, then trusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryImage {
+    /// The stable alias, `kitchen-repo-<owner>-<repo>`.
+    pub alias: String,
+    /// GitHub's id of the repository the bake was for. Two repository names can come to one
+    /// alias (`a.b` and `a-b`), so the id, not the alias, says whose image it is.
+    pub repository: u64,
+    /// The build the alias names, `<alias>-<UTC time>`.
+    pub build: String,
+    /// The fingerprint of the Box image (`kitchen-box-latest`) the bake started from.
+    pub base: String,
+    /// [`setup_hash`] of the files on the default branch at the bake.
+    pub setup: String,
+    /// [`secrets_hash`] of the Repository secrets the bake handed.
+    pub secrets: String,
+    /// The sibling repositories the bake's token reached, lower case: the image holds their
+    /// clones.
+    pub siblings: Vec<String>,
+}
+
+impl RepositoryImage {
+    /// The image an alias's description records. `None` for an alias that is no Repository
+    /// image, or whose description does not parse: a Launch takes that as no image.
+    pub fn parse(alias: &str, description: &str) -> Option<Self> {
+        let mut words = description.split_whitespace();
+        if words.next() != Some(MARKER) {
+            return None;
+        }
+        let (mut repository, mut build, mut base, mut setup, mut secrets, mut siblings) =
+            (None, None, None, None, None, None);
+        for word in words {
+            let (key, value) = word.split_once('=')?;
+            let slot = match key {
+                "repository" => &mut repository,
+                "build" => &mut build,
+                "base" => &mut base,
+                "setup" => &mut setup,
+                "secrets" => &mut secrets,
+                "siblings" => &mut siblings,
+                // A later Kitchen may record more.
+                _ => continue,
+            };
+            *slot = Some(value);
+        }
+
+        let hex = |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let build = build?;
+        let (setup, secrets) = (setup?, secrets?);
+        if !is_build_of(build, alias) || !hex(setup) || !hex(secrets) {
+            return None;
+        }
+        let base = base.filter(|base| !base.is_empty() && base.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
+        let siblings = match siblings? {
+            "-" => Vec::new(),
+            listed => listed.split(',').map(str::to_ascii_lowercase).collect(),
+        };
+        if siblings.iter().any(String::is_empty) {
+            return None;
+        }
+
+        Some(Self {
+            alias: alias.to_owned(),
+            repository: repository?.parse().ok()?,
+            build: build.to_owned(),
+            base: base.to_ascii_lowercase(),
+            setup: setup.to_ascii_lowercase(),
+            secrets: secrets.to_ascii_lowercase(),
+            siblings,
+        })
+    }
+
+    /// The description [`Self::parse`] reads back.
+    pub fn description(&self) -> String {
+        let siblings = if self.siblings.is_empty() {
+            "-".to_owned()
+        } else {
+            self.siblings.join(",")
+        };
+
+        format!(
+            "{MARKER} repository={} build={} base={} setup={} secrets={} siblings={siblings}",
+            self.repository, self.build, self.base, self.setup, self.secrets
+        )
+    }
+}
+
+/// The stable alias of a repository's image: `kitchen-repo-<owner>-<repo>`, lower case, every
+/// character but a letter, a digit or a dash a dash.
+pub fn alias_of(repository: &Repository) -> String {
+    format!("{PREFIX}{}", slug(repository))
+}
+
+/// A new build's name: the alias and the UTC time, `<alias>-YYYYMMDD-HHMMSS`.
+pub fn build_of(alias: &str, at: Timestamp) -> String {
+    format!("{alias}-{}", at.strftime("%Y%m%d-%H%M%S"))
+}
+
+/// Whether `name` is a build of the stable alias `alias`.
+pub fn is_build_of(name: &str, alias: &str) -> bool {
+    let Some(time) = name.strip_prefix(alias).and_then(|rest| rest.strip_prefix('-')) else {
+        return false;
+    };
+    let bytes = time.as_bytes();
+
+    bytes.len() == 15
+        && bytes[8] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(at, byte)| at == 8 || byte.is_ascii_digit())
+}
+
+/// Whether `name` is the stable alias `alias` or one of its builds.
+pub fn belongs_to(name: &str, alias: &str) -> bool {
+    name == alias || is_build_of(name, alias)
+}
+
+/// The Machine a bake runs on: `bake-<owner>-<repo>`. A name over 63 characters is cut and ends
+/// in eight hex digits of the repository's name, so two long names stay two Machines.
+pub fn bake_machine(repository: &Repository) -> BoxName {
+    let full = format!("bake-{}", slug(repository));
+    let trimmed = full.trim_end_matches('-');
+    let name = if trimmed.len() <= MACHINE_NAME {
+        trimmed.to_owned()
+    } else {
+        let digest = hex(&Sha256::digest(repository.to_string().to_ascii_lowercase()));
+        let kept = trimmed[..MACHINE_NAME - 9].trim_end_matches('-');
+        format!("{kept}-{}", &digest[..8])
+    };
+
+    name.parse()
+        .expect("bake- and letters, digits and dashes, cut to 63, is a Machine name")
+}
+
+/// The hash of what a repository's setup reads on the default branch: `kitchen-setup.toml`, a
+/// NUL byte, then `mise.toml`. A file that is not there counts as empty.
+pub fn setup_hash(kitchen_setup: Option<&str>, mise: Option<&str>) -> String {
+    let mut digest = Sha256::new();
+    digest.update(kitchen_setup.unwrap_or_default().as_bytes());
+    digest.update([0]);
+    digest.update(mise.unwrap_or_default().as_bytes());
+
+    hex(&digest.finalize())
+}
+
+/// The hash of the Repository secrets handed to a Box: each name, NUL, its value, NUL, in the
+/// order of the names. It tells that a value changed and gives away none.
+pub fn secrets_hash<'a>(secrets: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let mut sorted: Vec<(&str, &str)> = secrets.into_iter().collect();
+    sorted.sort();
+    let mut digest = Sha256::new();
+    for (name, value) in sorted {
+        digest.update(name.as_bytes());
+        digest.update([0]);
+        digest.update(value.as_bytes());
+        digest.update([0]);
+    }
+
+    hex(&digest.finalize())
+}
+
+fn slug(repository: &Repository) -> String {
+    format!("{}-{}", repository.owner(), repository.name())
+        .chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            c @ ('a'..='z' | '0'..='9' | '-') => c,
+            _ => '-',
+        })
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(text, "{byte:02x}").expect("a String takes every write");
+    }
+
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn acme_foo() -> Repository {
+        "Acme/foo.bar".parse().unwrap()
+    }
+
+    fn image() -> RepositoryImage {
+        RepositoryImage {
+            alias: "kitchen-repo-acme-foo-bar".to_owned(),
+            repository: 4711,
+            build: "kitchen-repo-acme-foo-bar-20261215-101500".to_owned(),
+            base: "0123456789ab".to_owned(),
+            setup: setup_hash(Some("a"), None),
+            secrets: secrets_hash([("API_KEY", "value")]),
+            siblings: vec!["studio".to_owned(), "docs".to_owned()],
+        }
+    }
+
+    #[test]
+    fn a_description_reads_back_as_the_image_it_was_written_for() {
+        let image = image();
+        assert_eq!(
+            RepositoryImage::parse(&image.alias, &image.description()),
+            Some(image.clone())
+        );
+
+        let alone = RepositoryImage {
+            siblings: Vec::new(),
+            ..image
+        };
+        assert!(alone.description().ends_with(" siblings=-"));
+        assert_eq!(RepositoryImage::parse(&alone.alias, &alone.description()), Some(alone));
+    }
+
+    #[test]
+    fn a_description_that_does_not_parse_is_no_image() {
+        let image = image();
+        let alias = image.alias.as_str();
+        let good = image.description();
+        let without = |key: &str| {
+            good.split(' ')
+                .filter(|word| !word.starts_with(&format!("{key}=")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        for broken in [
+            String::new(),
+            "The Box image Launches start from".to_owned(),
+            good.replacen(MARKER, "kitchen-box-image", 1),
+            without("repository"),
+            without("build"),
+            without("base"),
+            without("setup"),
+            without("secrets"),
+            without("siblings"),
+            good.replace("repository=4711", "repository=x"),
+            good.replace(&image.setup, "abc"),
+            good.replace("siblings=studio,docs", "siblings=studio,,docs"),
+            // A build of another alias: the image would name another repository's disk.
+            good.replace(&image.build, "kitchen-repo-acme-other-20261215-101500"),
+            good.replace(&image.build, "kitchen-repo-acme-foo-bar-latest"),
+            format!("{good} stray"),
+        ] {
+            assert_eq!(RepositoryImage::parse(alias, &broken), None, "{broken}");
+        }
+        // A key a later Kitchen adds is no reason to refuse.
+        assert!(RepositoryImage::parse(alias, &format!("{good} cache=1")).is_some());
+    }
+
+    #[test]
+    fn names_follow_the_repository_in_lower_case() {
+        let repository = acme_foo();
+        assert_eq!(alias_of(&repository), "kitchen-repo-acme-foo-bar");
+        let at = Timestamp::from_second(1_797_330_900).unwrap();
+        assert_eq!(
+            build_of(&alias_of(&repository), at),
+            format!("kitchen-repo-acme-foo-bar-{}", at.strftime("%Y%m%d-%H%M%S"))
+        );
+        assert_eq!(bake_machine(&repository).as_str(), "bake-acme-foo-bar");
+    }
+
+    #[test]
+    fn a_build_belongs_to_its_alias_and_to_no_longer_one() {
+        let alias = "kitchen-repo-acme-foo";
+        assert!(belongs_to(alias, alias));
+        assert!(belongs_to("kitchen-repo-acme-foo-20261215-101500", alias));
+        // The alias of acme/foo-bar starts with acme/foo's.
+        assert!(!belongs_to("kitchen-repo-acme-foo-bar", alias));
+        assert!(!belongs_to("kitchen-repo-acme-foo-bar-20261215-101500", alias));
+        assert!(!belongs_to("kitchen-repo-acme-foo-20261215-10150", alias));
+        assert!(!belongs_to("kitchen-repo-acme-foo-20261215x101500", alias));
+    }
+
+    #[test]
+    fn a_long_bake_machine_name_is_cut_with_a_hash_of_the_repository() {
+        let long: Repository = format!("acme/{}", "x".repeat(70)).parse().unwrap();
+        let other: Repository = format!("acme/{}y", "x".repeat(70)).parse().unwrap();
+        let name = bake_machine(&long);
+
+        assert_eq!(name.as_str().len(), 63);
+        assert!(name.as_str().starts_with("bake-acme-xxx"));
+        assert_ne!(name, bake_machine(&other));
+        // A name that ends in a character that becomes a dash is still a Machine name.
+        assert_eq!(bake_machine(&"acme/foo_".parse().unwrap()).as_str(), "bake-acme-foo");
+    }
+
+    #[test]
+    fn the_hashes_tell_apart_what_moved_and_ignore_the_order_of_secrets() {
+        assert_ne!(setup_hash(Some("ab"), Some("")), setup_hash(Some("a"), Some("b")));
+        assert_eq!(setup_hash(None, None), setup_hash(Some(""), Some("")));
+        assert_eq!(
+            secrets_hash([("A", "1"), ("B", "2")]),
+            secrets_hash([("B", "2"), ("A", "1")])
+        );
+        assert_ne!(secrets_hash([("A", "12")]), secrets_hash([("A1", "2")]));
+        assert_ne!(secrets_hash([("A", "1")]), secrets_hash([("A", "2")]));
+        assert_eq!(secrets_hash([]).len(), 64);
+    }
+}
