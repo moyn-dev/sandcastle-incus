@@ -4967,7 +4967,7 @@ token_file=~/.config/sandcastle/$R/kitchen-token.json
 | **28c1** the link carries the code | `err` has `open $K/cli?code=<code>` and `and approve if it shows the code <code>.`. In a browser signed in to the Kitchen that link shows the form with `<code>` filled in, and the sign-in stays pending until Approve is pressed; `$K/cli?code=junk` shows an empty field. Feature coverage: `tests/cli.rs` `the_link_fills_in_the_code_and_approves_nothing_by_itself`, `a_guest_who_follows_the_link_comes_back_to_the_filled_in_code`, and `go test ./internal/cli -run TheSignInOpensTheLink` |
 | **28d** launch and connect | With kitchen-mock: the job ends `done` and the command prints `issues/7`. With simulated GitHub: it exits 1 with `the launch of Box e2e-kitchen-kitchen-7 failed` and `$K/jobs/<id>` |
 | **28e** a second run connects at once | With kitchen-mock: the same command again prints `issues/7`, and its stderr has no `Sign in` and no `Launching` |
-| **28f** a new Box asks for GitHub access again | `sc c -q $ORG/kitchen -- true 2>err2 &` prints `needs your GitHub access once more` and a new code; `approve err2`. The launch starts with the same token: `$token_file` is unchanged |
+| **28f** a new Box within the hour asks nothing, after it asks for GitHub access again | Within an hour of the approval in 28c: `sc c -q $ORG/kitchen -- true 2>err2` launches the Box with no code on stderr. More than an hour after the last approval: `sc c -q $ORG/kitchen#9 -- true 2>err3 &` prints `needs your GitHub access once more` and a new code; `approve err3`. The launch starts with the same token: `$token_file` is unchanged. Feature coverage: `tests/cli_grant.rs` `a_launch_leaves_the_grant_for_the_next_launch_and_the_reads`, `the_grant_ends_with_its_hour_and_a_launch_and_a_read_then_answer_428` |
 | **28g** a non-member is told why | As a Sandcastle user without Tenant Access to the Kitchen's Shared Tenant: `sc c $ORG/kitchen#7` exits 1, its message names Tenant Access and `$K/go?url=`, and it prints no approval link |
 | **28h** sign-out revokes | `old=$(jq -r .token $token_file); sc kitchen sign-out` prints `Signed out of the Kitchen at $K`; the file is gone; `curl -sS -o /dev/null -w '%{http_code}' -H "Accept: application/json" -H "Authorization: Bearer $old" -X POST -d '{"target":"x/y"}' $K/api/cli/launches` prints `401` |
 | **28i** a bare number in a clone | In a clone whose `origin` is `<GITHUB_URL>/$ORG/kitchen`, `sc c -q 7 -- true` asks the Kitchen for `$ORG/kitchen#7` (with kitchen-mock: connects at once after 28e) |
@@ -5080,8 +5080,8 @@ through the browser, and `sc box launch`, `sc box pair`, `sc box stop` and
 `sc box delete --yes` ran for the repository target `moyn-dev/sandcastle-incus`.
 On 2026-12-07 from 13:29 to 13:45 UTC, on Kitchen `e0a0440` with `sc` built
 at `e0a0440`, only commands that change nothing ran. No Box existed then. A
-new Box needs an approval in a browser, and so does every command that needs
-the person's GitHub grant: `sc kitchen status` answered `"github":"needed"`.
+new Box needs an approval in a browser once the last one is an hour old, and
+so does every command that needs the person's GitHub grant then: `sc kitchen status` answered `"github":"needed"`.
 A step with bob, a reader or a second person needs a second account.
 
 | Step | gutemine | Needs a person |
@@ -5140,13 +5140,10 @@ Feature coverage without an install:
   the same records to each person as its page; every route that is no `GET`
   answers `413` to a body above its limit; no `cli_*` handler decides who may
   see a record.
-- `cargo test --test cli_grant`: a read leaves the grant for the next launch;
-  a launch leaves an access-only copy, encrypted and without a refresh token;
-  the copy ends with the grant's hour, with `sc kitchen sign-out`, and when a
-  renewal brings a new grant. A sign-out in the middle of a launch, or while
-  a renewal is collected, leaves no grant and no copy in the cache, and a
-  launch that began before a renewal does not put its older grant over the
-  renewal's.
+- `cargo test --test cli_grant`: a read and a launch leave the grant for the
+  next launch; the grant ends with its hour, and a launch and a read then
+  answer `428`. A sign-out while a renewal is collected leaves no grant in the
+  cache.
   A refusal of each kind (a plain `404` and `403`, a `403` with its own
   sentence, a policy's `authorize`) has the body `{"error": "<sentence>"}`,
   and a refusal with `Error::context` answers a fixed sentence without the

@@ -11312,3 +11312,23 @@ Alternatives: auto-submit on load (rejected, a link would then approve by itself
 name and start time beside the filled-in code (left out, it would let a `GET` probe which codes are live, and
 the name is the caller's to choose). `url` stays, and `sc` falls back to it and to the old "enter the code"
 sentence when a Kitchen sends no `url_complete`.
+
+## 2026-12-15: a launch from sc keeps the GitHub grant
+
+A launch from `sc` took the CLI token's GitHub grant, so every new Box cost a browser trip. That rule dates from
+before #296, when the Box got the person's refresh token, which GitHub accepts once. Since #296 the Box gets the
+App's installation token and nothing in the Kitchen renews a person's token, so taking the grant protected
+nothing. A launch now reads the grant and leaves it, and asks GitHub and queues its job with the access token
+alone (`Grant::for_reads`), so the refresh token no longer travels in the queue payload either. One approval
+serves every launch and read within the grant's hour.
+
+What went with it: `put_back`, the access-only copy a launch left for reads, and the tests of the races between a
+launch and a sign-out or a renewal. A launch writes nothing to the store now, so those races have no writer. Two
+launches of one Box at once are still told apart by the job's claim (`jobs::start`); two launches of two Boxes
+both start, where one got `428` before. A grant GitHub refuses is dropped unless a renewal replaced it meanwhile
+(`forget_refused`, which compares the access token), so it is not tried again.
+
+Kept: the grant's hour, and `forget_grants` still forgets a copy under `cli-grant:read:`, which a Kitchen from
+before wrote for at most an hour, so a sign-out right after the update leaves none. Alternative left for later:
+keeping the refresh token past the hour and renewing it in the Kitchen (an issue), which would end the hourly
+trip and changes the rule that a person's token is kept at most an hour.
