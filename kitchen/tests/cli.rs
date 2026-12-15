@@ -245,7 +245,7 @@ async fn sc_signs_in_launches_follows_the_job_and_reconnects_without_github(app:
     assert_eq!(rest.len(), lines.len() - one - 1);
     assert_eq!(rest[0]["text"], "line two");
 
-    // The grant went to the Box: what the Box is ready for answers without it, anything else not.
+    // What the Box is ready for answers at once, and the grant stays for the next launch.
     launch(&app, &token, "https://github.com/moyn-dev/kitchen/issues/7")
         .await
         .assert_ok()
@@ -255,11 +255,8 @@ async fn sc_signs_in_launches_follows_the_job_and_reconnects_without_github(app:
             "path": format!("{PROJECT}/bob-kitchen-7"),
             "url": format!("{KITCHEN}/moyn-dev/kitchen/issues/7"),
         }));
-    launch(&app, &token, "moyn-dev/kitchen#8")
-        .await
-        .assert_status(428)
-        .assert_exact_json(json!({ "error": "github_token_needed" }));
-    assert_eq!(creates(&processes), 1);
+    launch(&app, &token, "moyn-dev/kitchen").await.assert_status(202);
+    assert_eq!(creates(&processes), 2);
 
     Ok(())
 }
@@ -300,7 +297,7 @@ async fn busy(kind: JobKind, user: &User, machine: &str, repo: &str) -> laravel:
 }
 
 #[laravel::test(app = simulated_app)]
-async fn one_grant_launches_one_box_when_two_launches_race(app: Application) {
+async fn one_grant_launches_both_boxes_when_two_launches_race(app: Application) {
     let (processes, _) = sc();
     let token = cli_token(&app, "bob").await;
 
@@ -308,8 +305,8 @@ async fn one_grant_launches_one_box_when_two_launches_race(app: Application) {
 
     let mut statuses = [issue.status().as_u16(), repository.status().as_u16()];
     statuses.sort_unstable();
-    assert_eq!(statuses, [202, 428]);
-    assert_eq!(creates(&processes), 1);
+    assert_eq!(statuses, [202, 202]);
+    assert_eq!(creates(&processes), 2);
 }
 
 #[laravel::test(app = simulated_app)]
@@ -440,6 +437,7 @@ async fn a_renewal_keeps_the_token_and_gives_it_a_new_grant(app: Application) {
     let (processes, _) = sc();
     let token = cli_token(&app, "bob").await;
     launch(&app, &token, "kitchen#7").await.assert_status(202);
+    app.travel(61.minutes());
     launch(&app, &token, "kitchen").await.assert_status(428);
 
     let browser = sign_in(&app, "bob").await;
