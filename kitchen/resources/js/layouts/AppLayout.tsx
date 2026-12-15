@@ -9,7 +9,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
     return (
         <div className="mx-auto max-w-3xl px-4 py-10">
-            <header className="mb-4 flex items-center justify-between gap-4 px-1">
+            <header className="mb-4 flex flex-wrap items-center justify-between gap-4 px-1">
                 <nav className="flex items-center gap-4">
                     <Link href="/" className="text-lg font-bold text-fg no-underline">
                         Kitchen
@@ -26,8 +26,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     )}
                 </nav>
                 {user ? (
-                    <span className="flex items-center gap-3 text-sm">
+                    <span className="flex flex-wrap items-center gap-3 text-sm">
                         {user.avatar_url && <img src={user.avatar_url} alt="" className="h-6 w-6 rounded-full" />}
+                        <Link href="/jot">Jot</Link>
                         <Link href="/cleanup">Cleanup</Link>
                         <span>{user.login}</span>
                         <Link href="/sign-out" method="post" as="button" className="px-3 py-1 text-sm">

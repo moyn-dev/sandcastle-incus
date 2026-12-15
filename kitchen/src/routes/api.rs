@@ -7,7 +7,7 @@ use crate::http::handlers::{box_github_token, github_webhook};
 use crate::http::handlers::{
     cli_archive_downloads, cli_archive_sessions, cli_archives, cli_box_deletes, cli_box_pairings, cli_box_sessions,
     cli_box_stops, cli_boxes, cli_cleanup, cli_cleanup_box_runs, cli_cleanup_mode, cli_cleanup_runs, cli_github_app,
-    cli_job_list, cli_jobs, cli_launches, cli_me, cli_own_tokens, cli_repository_secrets, cli_sign_in_polls,
+    cli_job_list, cli_jobs, cli_jot, cli_launches, cli_me, cli_own_tokens, cli_repository_secrets, cli_sign_in_polls,
     cli_sign_ins, cli_token_revocations, cli_tokens,
 };
 
@@ -41,6 +41,14 @@ pub fn routes(route: &mut Router) {
         route.get("/cli/jobs", cli_job_list::index);
         route.get("/cli/jobs/{job}", cli_jobs::show);
         route.get("/cli/me", cli_me::show);
+        route.get("/cli/jot", cli_jot::show);
+        // Allow a 4096-character token even if JSON escapes each character.
+        route
+            .put("/cli/jot", cli_jot::update)
+            .middleware(LimitBody::bytes(32 * 1024));
+        route
+            .delete("/cli/jot", cli_jot::destroy)
+            .middleware(LimitBody::bytes(SMALL_BODY));
         cli_boxes(route);
         cli_archives(route);
         cli_repository_secrets(route);

@@ -50,7 +50,8 @@ FEATURES = ("nesting", "kvm")
 # What a Launch hands every box itself; a repo may not ask for these. The Kitchen refuses them too
 # (kitchen/src/actions/launch/kitchen_setup.rs).
 RESERVED = ("PROXY_API_KEY", "GH_TOKEN", "GH_TOKEN_EXPIRES_AT", "OP_SERVICE_ACCOUNT_TOKEN", "GH_HOST",
-            "GH_ENTERPRISE_TOKEN", "GH_GIT_NAME", "GH_GIT_EMAIL", "GHCR_PULL_USER", "GHCR_PULL_TOKEN")
+            "GH_ENTERPRISE_TOKEN", "GH_GIT_NAME", "GH_GIT_EMAIL", "GHCR_PULL_USER", "GHCR_PULL_TOKEN",
+            "KITCHEN_JOT_TOKEN")
 RESERVED_PREFIXES = ("GH_REFRESH_", "GH_RENEWAL_")
 
 

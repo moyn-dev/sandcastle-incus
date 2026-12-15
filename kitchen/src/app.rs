@@ -42,7 +42,7 @@ pub fn configure() -> ApplicationBuilder {
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
-            // A repository secret's value is kept as it was typed.
+            // A Repository secret or jot token is kept as it was typed.
             middleware.replace(TrimStrings::except(["value"]));
         })
         .with_errors(|errors, _| {
@@ -50,7 +50,7 @@ pub fn configure() -> ApplicationBuilder {
                 cli_json::needs_github(request).or_else(|| github_sign_in::reauthorize(request))
             });
             errors.respond(cli_json::shaped);
-            // A repository secret's value never goes back to the browser, not even as old input.
+            // A Repository secret or jot token never goes back to the browser, not even as old input.
             errors.dont_flash(["value"]);
         })
 }

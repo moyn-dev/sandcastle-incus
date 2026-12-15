@@ -80,10 +80,11 @@ impl JobLog {
         if self.withheld_phase == Some(name) {
             self.withheld.get_or_insert_default();
         }
+        let safe_name = self.secrets.known_values(name, "[redacted]");
         let record = create!(JobPhase {
             job_id: self.job_id,
             number: number,
-            name: name,
+            name: safe_name.as_ref(),
             started_at: laravel::now(),
         })
         .await?;
