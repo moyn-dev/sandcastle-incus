@@ -220,8 +220,10 @@ from the Repository image; the next try is from kitchen-box-latest`.
 An image that is out of date is used anyway: `box.sh` repairs what changed, and only time is lost. After a writer's
 Launch that went well, the Kitchen bakes again when the image is missing, was baked from another
 `kitchen-box-latest`, was baked with other Repository secrets, or when `kitchen-setup.toml` or `mise.toml` on the
-default branch changed. Its log says `Repository image <alias>: up to date` or names the reason and the bake's
-job. `KITCHEN_REPOSITORY_IMAGES=false` in the Kitchen's environment turns bakes and Repository images off.
+default branch changed. The last two count only for a Launch that read `kitchen-setup.toml` from the default
+branch, as the bake does: a branch's file may ask for other secrets, and every Launch of it would bake again. A
+Launch from another branch judges the image by the first two alone. Its log says `Repository image <alias>: up to
+date` or names the reason and the bake's job. `KITCHEN_REPOSITORY_IMAGES=false` in the Kitchen's environment turns bakes and Repository images off.
 
 ## The Box's HTTPS names
 

@@ -292,6 +292,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
                 repository: &target.repository,
                 id: for_box.repository.id(),
                 secrets: &secrets_hash,
+                from: kitchen_setup.2,
                 token,
             };
             if for_box.access == BoxAccess::Write {
@@ -843,6 +844,10 @@ struct Saw<'a> {
     id: u64,
     /// The hash of the Repository secrets this Launch handed.
     secrets: &'a str,
+    /// Where this Launch's `kitchen-setup.toml` came from. A bake reads the default branch's, so
+    /// only a Launch that read it too can tell from its secrets and its files that the image is
+    /// stale. Another branch may ask for other secrets, and every Launch of it would bake again.
+    from: ReadFrom,
     token: &'a Token,
 }
 
@@ -904,10 +909,15 @@ async fn outdated(saw: &Saw<'_>, aliases: Option<Vec<ImageAlias>>) -> laravel::R
         Some(aliases) => aliases,
         None => sc::image_aliases().await?,
     };
-    let image = match repository_image::recorded(&aliases, saw.repository, saw.id, saw.secrets) {
+    let on_the_default_branch = saw.from == ReadFrom::DefaultBranch;
+    let secrets = on_the_default_branch.then_some(saw.secrets);
+    let image = match repository_image::recorded(&aliases, saw.repository, saw.id, secrets) {
         Ok(image) => image,
         Err(outdated) => return Ok(Some(outdated.why())),
     };
+    if !on_the_default_branch {
+        return Ok(None);
+    }
     let kitchen_setup = github::file(saw.token, saw.repository, "kitchen-setup.toml", None).await?;
     let mise = github::file(saw.token, saw.repository, "mise.toml", None).await?;
     if repository_image::setup_hash(kitchen_setup.as_deref(), mise.as_deref()) != image.setup {

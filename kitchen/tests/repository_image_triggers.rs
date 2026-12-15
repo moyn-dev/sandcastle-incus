@@ -333,6 +333,93 @@ async fn a_changed_setup_on_the_default_branch_makes_the_repository_image_stale(
     Ok(())
 }
 
+/// A bake reads the default branch's `kitchen-setup.toml`. A Launch on a branch whose file asks
+/// for other secrets hands another set than the bake did, and that is no reason to bake again:
+/// after every such Launch the next would find the image stale once more.
+#[laravel::test(app = live_app)]
+async fn a_launch_on_a_branch_that_asks_for_other_secrets_finds_the_image_up_to_date(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7",
+            json!({ "ref": "refs/heads/issues/7" }),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml*",
+            |request: &client::Request| {
+                if request.url().contains("ref=issues") {
+                    client::response().body("[secrets.API_KEY]\ndescription = \"x\"\nrequired = true\n")
+                } else {
+                    client::response().status(404)
+                }
+            },
+        )
+        .with("api.github.com/repos/moyn-dev/kitchen/contents/mise.toml*", 404)
+        .prevent_stray_requests();
+    let jobs = queue::fake();
+    let _sc = sc(aliases(Some(&current())));
+    let admin = User::factory().create().await?;
+    create!(RepositorySecret {
+        repository_id: Some(REPOSITORY_ID),
+        owner: "moyn-dev",
+        repo: "kitchen",
+        name: "API_KEY",
+        value: "a-branch-value-12345678",
+        set_by: admin.id,
+        set_at: laravel::now(),
+    })
+    .await?;
+
+    launch(&app).await?;
+
+    let log = stored_log().await?;
+    assert!(log.contains("kitchen-setup.toml: from the branch issues/7"), "{log}");
+    jobs.assert_not_pushed::<BakeRepositoryImage>();
+    assert!(log.contains(&format!("Repository image {ALIAS}: up to date")), "{log}");
+    // Only the Box image says whether it is stale: the default branch's files are not read.
+    assert!(
+        !http
+            .sent()
+            .iter()
+            .any(|request| request.url().contains("/contents/") && !request.url().contains("ref=")),
+        "the default branch's files were read"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_launch_on_a_branch_still_bakes_when_the_box_image_moved(app: Application) -> laravel::Result<()> {
+    let _http = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", a_writer())
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7",
+            json!({ "ref": "refs/heads/issues/7" }),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml*",
+            client::response().body("[tools]\n"),
+        )
+        .prevent_stray_requests();
+    let jobs = queue::fake();
+    let moved = RepositoryImage {
+        base: "0123abcd".to_owned(),
+        ..current()
+    };
+    let _sc = sc(aliases(Some(&moved)));
+
+    launch(&app).await?;
+
+    jobs.assert_pushed_times::<BakeRepositoryImage>(1);
+    assert!(stored_log().await?.contains("the Box image moved since its bake"));
+
+    Ok(())
+}
+
 #[laravel::test(app = live_app)]
 async fn a_second_trigger_while_a_bake_waits_starts_no_second_bake(app: Application) -> laravel::Result<()> {
     let _http = github(a_writer(), None);

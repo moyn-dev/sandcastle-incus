@@ -206,14 +206,14 @@ impl Outdated {
 }
 
 /// The repository's image as recorded, when the aliases tell nothing against it: it is there,
-/// for the repository GitHub numbers `id`, baked from the Box image the Launch Project has now and
-/// with the Repository secrets whose hash is `secrets`. Whether the files on the default branch
-/// changed is the caller's question: it takes GitHub.
+/// for the repository GitHub numbers `id`, baked from the Box image the Launch Project has now and,
+/// when `secrets` is given, with the Repository secrets whose hash it is. Whether the files on the
+/// default branch changed is the caller's question: it takes GitHub.
 pub fn recorded(
     aliases: &[ImageAlias],
     repository: &Repository,
     id: u64,
-    secrets: &str,
+    secrets: Option<&str>,
 ) -> Result<RepositoryImage, Outdated> {
     let alias = alias_of(repository);
     let base_alias = laravel::config().section::<Launch>().box_image.clone();
@@ -227,7 +227,7 @@ pub fn recorded(
     if base.is_some_and(|base| !base.fingerprint.eq_ignore_ascii_case(&image.base)) {
         return Err(Outdated::BoxImageMoved);
     }
-    if image.secrets != secrets {
+    if secrets.is_some_and(|secrets| image.secrets != secrets) {
         return Err(Outdated::SecretsChanged);
     }
 
