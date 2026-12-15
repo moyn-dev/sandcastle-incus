@@ -2558,14 +2558,28 @@ steps `packages`, `dhcp` and `tools` close `already`: every tool
 answers from the image, and nothing was installed. The first promote prints
 `kitchen-box-latest names kitchen-box-<UTC time>`; the second prints
 `names … already`. A promote with an older build moves the alias back
-(`sc incus image alias list` shows the older fingerprint) and never leaves
+(`sc image alias list` shows the older fingerprint) and never leaves
 the project without `kitchen-box-latest`. Clean up with `sc delete box-try
 --yes`.
 
 **Not yet run.** The tasks and the Box scripts are tested against stubs
 (`mise run test:box`, also under `go test ./images/boxtest/`). A live build,
-the alias `PUT` through `sc incus query` with a restricted certificate, and
+the alias move through `sc image alias set` with a restricted certificate, and
 the tools answering on a Machine from the image have not run here.
+
+**`sc image alias` without `incus` (#395).** On the Kitchen's Machine, which
+has no `incus` binary, as the Kitchen's certificate:
+`sc image alias list --project <launch project> --json` prints a JSON array
+of `{"name","fingerprint","description"}` with 64-character fingerprints, one
+entry per alias (`kitchen-box-latest` and the build it names both appear).
+`sc image alias set kitchen-repo-<owner>-<repo> <build> --description x
+--project <launch project>` creates the alias, a second `set` to another build
+moves it, and `sc image alias list` shows the new fingerprint with
+description `x`. **PASS:** both exit 0 and neither prints
+`executable file not found`. Run on the local Kitchen E2E
+(2026-12-15) as the Kitchen's certificate: `list --json` printed both
+`kitchen-box-latest` and its build with the full 64-character fingerprint, and
+`set` created then moved `kitchen-repo-probe` with its description (Phase 42).
 
 ---
 
@@ -4474,6 +4488,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 37 | Repository secrets from 1Password | #379 | none yet (by hand, not yet run) | yes: `SANDCASTLE_E2E_1PASSWORD_TOKEN` and `SANDCASTLE_E2E_1PASSWORD_VAULT`; without both the phase is skipped |
 | 39 | Personal jot access on Boxes | #388 | manual, no live run recorded | two test jot identities for the live check |
 | 40 | agent plugins in every Box | #390 | `40a`, `40c-config`, `40d`, `40g` (written, not yet run); `40b`, `40e` skipped | no; the Box reaches the real GitHub for the plugins' releases |
+| 42 | Repository images | #395 | none yet (by hand; the commands measured on the local Kitchen E2E) | no; a Kitchen with a GitHub App (the mock's will do) |
 
 ### Results of the Kitchen phases
 
@@ -4580,7 +4595,7 @@ sc-adm kitchen deploy --tenant kt --hostname kitchen.$ZONE \
 |---|---|
 | **18a** deploy, unpublished | the command above exits 0 and prints `Kitchen: machine kitchen in project services of tenant kt (Incus project sc2-kt-services)`, `Launch Project: …/kt/boxes (Incus project sc2-kt-boxes)`, `Credential: certificate <12 hex>, restricted to sc2-kt-boxes`, `Health: ok`-style body of `/healthz`, `Not published. …` and a `Changed:` line. stderr carries `WARNING: simulated GitHub mode ENABLED for the Kitchen at kitchen.$ZONE. … DO NOT run this in production.` `incus project list` shows `sc2-kt-services` and `sc2-kt-boxes`. Neither the token nor a client secret appears in stdout or stderr. `incus project get sc2-kt user.sandcastle.v2.kitchen` prints a JSON record with `"project":"services"`, `"machine":"kitchen"`, the hostname, a `fingerprint` and an `sshKey`; `incus project get sc2-kt user.sandcastle.v2.sshkey` is as empty as before the deploy |
 | **18b** `/healthz` | `incus exec --project sc2-kt-services kitchen -- curl -s -o /dev/null -w '%{http_code}' -H "Host: kitchen.$ZONE" http://127.0.0.1:8080/healthz` prints `200`; the same request without the `Host` header prints `400` (production trusted hosts). If the image has no `curl`, `sc-adm kitchen status` reports `Health:` with the body instead |
-| **18c** units | `incus exec --project sc2-kt-services kitchen -- systemctl is-active kitchen-web kitchen-queue kitchen-scheduler.timer` prints `active` three times; `stat -c '%a %U:%G' /etc/kitchen/env /etc/kitchen/app.key` prints `600 root:root` twice and `stat -c '%a %U' /var/lib/kitchen/.config/sandcastle/incus/client.key` prints `600 kitchen`; `journalctl -u kitchen-web` shows no secret |
+| **18c** units | `incus exec --project sc2-kt-services kitchen -- systemctl is-active kitchen-web kitchen-queue kitchen-bake kitchen-scheduler.timer` prints `active` four times, and `systemctl show -p ExecStart --value kitchen-bake` names `queue:work --queue=bakes` (bakes of Repository images have their own worker, so a Launch never waits behind one, #395); `stat -c '%a %U:%G' /etc/kitchen/env /etc/kitchen/app.key` prints `600 root:root` twice and `stat -c '%a %U' /var/lib/kitchen/.config/sandcastle/incus/client.key` prints `600 kitchen`; `journalctl -u kitchen-web` shows no secret |
 | **18d** deploy twice | the same command a second time exits 0 and ends with `Nothing changed.`; `sha256sum /etc/kitchen/app.key /etc/kitchen/env` in the Machine and the certificate fingerprint on the `Credential:` line are the same as after 18a; `systemctl show -p ActiveEnterTimestamp kitchen-web` is unchanged (no restart), although the run did `kitchen migrate --force` and `kitchen secrets:leftovers` (#338) again, and its output has no `Repository secrets` line because no secret is left over; `/etc/kitchen/restart-pending` does not exist |
 | **18e** credential scope, allowed | `incus exec --project sc2-kt-services kitchen -- sudo -u kitchen -H sc list` exits 0 and lists the Launch Project (empty at first); `sudo -u kitchen -H sc create probe` creates a Machine in `sc2-kt-boxes`; `sudo -u kitchen -H sc connect probe -- true` exits 0 (the Kitchen's SSH key is on the Machine); `sudo -u kitchen -H sc delete probe --yes` removes it |
 | **18f** credential scope, refused | `sudo -u kitchen -H sc ls 'services:*'` and `sudo -u kitchen -H sc create services:intruder` both fail with `project services not found in tenant kt` and create nothing (`sc` has no `--project` flag; the Kitchen's credential does not see the services project at all); `incus config trust list --format json` on the host shows the entry `kitchen-sc2-kt` with `restricted: true` and `projects: ["sc2-kt-boxes"]` only; `sc-adm kitchen status` prints `Credential: restricted to sc2-kt-boxes` |
@@ -4588,7 +4603,7 @@ sc-adm kitchen deploy --tenant kt --hostname kitchen.$ZONE \
 | **18h** publish | with a Public DNS Zone covering `kitchen.$ZONE` and the operator logged in, the deploy without `--no-publish` prints `Published: https://kitchen.$ZONE (Machine Tunnel)`; `curl -s https://kitchen.$ZONE/healthz` answers from outside; `sc tunnel list` shows the hostname on `services:kitchen` port `8080`; a further deploy prints `Nothing changed.` and provisions no second tunnel |
 | **18i** publish without a login | on an operator box with no `sc login`, the deploy without `--no-publish` deploys, then exits non-zero with `the Kitchen is deployed and answers /healthz, but is not published: …` and names `--no-publish` |
 | **18j** status | `sc-adm kitchen status` prints the Machine, `running`, the version, the hostname, the Launch Project, `GitHub: SIMULATED. … DO NOT run this in production.` (this phase deploys with the simulate token), the three units, `Health:`, `Machine Tunnel:` and `Credential:` |
-| **18k** update | `sc-adm update --check` lists a `kitchen` row; with a release that carries `kitchen-linux-<arch>.tar.gz`, `sc-adm update --yes` replaces `/usr/local/bin/kitchen` and `/usr/local/bin/sandcastle`, runs `kitchen migrate --force` and `kitchen secrets:leftovers` (#338; with `--verbose` the log has `list the repository secrets from before GitHub's repository id`; the output has no `Repository secrets` line because none is left over, and the update places none), restarts `kitchen-web` and `kitchen-queue` (new `ActiveEnterTimestamp` on both), and `/healthz` answers. With a release that has no Kitchen asset the run prints `FAIL kitchen …`, exits non-zero, updates the other components and leaves the Kitchen serving its old binary |
+| **18k** update | `sc-adm update --check` lists a `kitchen` row; with a release that carries `kitchen-linux-<arch>.tar.gz`, `sc-adm update --yes` replaces `/usr/local/bin/kitchen` and `/usr/local/bin/sandcastle`, runs `kitchen migrate --force` and `kitchen secrets:leftovers` (#338; with `--verbose` the log has `list the repository secrets from before GitHub's repository id`; the output has no `Repository secrets` line because none is left over, and the update places none), writes `kitchen-bake.service` when a Kitchen deployed before it lacks it, restarts `kitchen-web`, `kitchen-queue` and `kitchen-bake` (new `ActiveEnterTimestamp` on each), and `/healthz` answers. With a release that has no Kitchen asset the run prints `FAIL kitchen …`, exits non-zero, updates the other components and leaves the Kitchen serving its old binary |
 | **18l** an install without a Kitchen | on an install where no Kitchen is deployed, `sc-adm update --check` and `sc-adm update --yes` print what they printed before this phase existed: no `kitchen` row, no download of the Kitchen asset |
 | **18m** an interrupted deploy | `incus exec --project sc2-kt-services kitchen -- touch /etc/kitchen/restart-pending` puts the Machine in the state a deploy leaves when it dies after writing a file and before the restart. The deploy command then exits 0 with `Changed: restart of the units`, `ActiveEnterTimestamp` of `kitchen-web` is new and the mark is gone. One more deploy ends with `Nothing changed.` |
 | **18n** one Kitchen per tenant | the deploy with `--machine kitchen2`, and the deploy with `--project tools`, both exit non-zero, name `machine kitchen in project services` and `sc-adm kitchen destroy --tenant kt`, and create nothing (`incus list --project sc2-kt-services` still shows one Machine, no project `sc2-kt-tools`). With the tunnel of 18h published, the deploy with `--hostname cook.$ZONE` exits non-zero and names `sc tunnel unpublish services:kitchen --hostname kitchen.$ZONE` |
@@ -5706,8 +5721,6 @@ branch (`mise run image:box:build-in-project`, then promoted), a Kitchen with a 
 | **40j** no proxy, no Antigravity | Launch `B` with an install without a proxy: `jq .providerInstances.antigravity ~/.t3/userdata/settings.json` prints `null`, and T3's other settings are as before. With `"authMethod": "oauth-personal"` set by hand first, the instance stays |
 | **40k** the sandcastle skill | on `B` after a Launch, `head -3 ~/.claude/skills/sandcastle/SKILL.md` and the same under `~/.codex/skills/` show `name: sandcastle`; `cat ~/.claude/skills/sandcastle/.sc-skill-version` has `version=` and `cli=box.sh`. `echo x >> ~/.codex/skills/sandcastle/SKILL.md`, **Launch again**: the step `skill` closes `done` and `diff -r -x .sc-skill-version ~/.kitchen-setup/box/skills/sandcastle ~/.codex/skills/sandcastle` prints nothing; the Launch after closes it `already`. A Claude Code session asked "do you have a skill named sandcastle?" says yes |
 
----
-
 ## Phase 41 — Kitchen: the git cache on /workspace (#394, ADR-0040) ✅ 41a–41g PASS 2026-12-15 in the Kitchen e2e runner (`scripts/kitchen-e2e.sh run 41`, steps/61-git-cache.sh), against kitchen-mock: pull request 2 and the repository stand in for issues 7 and 9, and the mirror is `/workspace/.kitchen/git/github.default.kt/acme/widgets.git`; 41h and 41i are not automated, and 41h is not yet run; not yet run on a real install
 
 A Launch clones from bare mirrors on the Launch Project's `/workspace` volume. Needs a Kitchen deployed from this
@@ -5728,6 +5741,56 @@ decision 5), so 41b–41e check the wrapper too.
 | **41g** turned off | `sc-adm kitchen deploy --git-cache=false` (the other flags as before): the environment file holds `KITCHEN_GIT_CACHE="false"`. Delete `B9` and Launch issue 9: `grep -x KITCHEN_GIT_CACHE=0 ~/.kitchen-setup/env` matches on the new Box, and `stat -c %Y $M/kitchen-used` is the same as before the Launch. Deploy again without the flag to turn it back on |
 | **41h** every clone on the Box | in a shell on `B7`: `git clone -q https://github.com/$ORG/kitchen.git /tmp/k41` exits 0 and touches `$M/kitchen-used` (`stat -c %Y` is newer than before); `ls /tmp/k41/.git/objects/info/alternates` fails. `git clone -q --bare https://github.com/$ORG/kitchen.git /tmp/k41.git` exits 0 and leaves `$M/kitchen-used` as it was (an option the wrapper does not know is git's alone) |
 | **41i** cleanup | `sc delete $P/<B7> $P/<B9> --yes`. The mirror stays on `/workspace`; the helper removes it after 30 days without a Launch |
+
+---
+
+## Phase 42 — Kitchen: Repository images (#395) ⚠️ in part: the commands a bake needs measured on the local Kitchen E2E (2026-12-15, `dir` storage driver); the bake and the Launch from its image not yet run as steps; gutemine not yet measured
+
+A Repository image is the saved disk of a Box on which the repository's setup already ran
+(`images/box/README.md`, "Repository images"). A writer's new Box starts from it, so phase 4 repairs instead of
+doing the whole setup. Needs a Kitchen with a GitHub App (the mock GitHub of Phase 19's `mock-*` steps, or a real
+one): a bake uses the App alone. With simulated GitHub and no App, every bake fails in its first lines. Needs a
+repository `$ORG/kitchen` with an issue 7, a person `e2e-writer` who can write to it, a person `e2e-reader` who
+can only read it, and the Launch Project `P` (`boxes`). `A=kitchen-repo-<owner>-<repo>` in lower case. Read jobs
+with `sc kitchen job show <n>` (Phase 33f) and aliases with `sc image alias list --project $P --json`.
+
+Unit coverage without an install: `go test ./images/boxtest/` (`generalize` on a set-up Box), `go test
+./internal/cli -run ImageAlias` (`sc image alias`), and in `kitchen/` `cargo test --test repository_images --test
+repository_image_bake --test repository_image_triggers`.
+
+**PASS:** every row. Until a row has a record it counts as not run.
+
+| Step | PASS when |
+|---|---|
+| **42a** generalize leaves nothing of the Launch | on a Box after a Launch with a proxy, `bash ~/.kitchen-setup/box/box.sh generalize` exits 0. None of these is left: `~/.t3/userdata`; in `~/.kitchen-setup` `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `*.new`; Claude Code's `projects`, `sessions`, `history.jsonl`, `todos`, `shell-snapshots`, `statsig`, `.credentials.json` and `~/.claude.json`; Codex's `sessions`, `history.jsonl`, `log`, `auth.json` and `state_*.sqlite`; the bash, zsh, Python, Node and less histories; `~/.config/gh/hosts.yml`. `wc -c ~/.kitchen-setup/env ~/.kitchen-setup/agent.env` prints `0` for both. `git config --global user.name` and `user.email` print nothing. `systemctl --user is-enabled kitchen-t3.service` is not `enabled`. `jq .auths ~/.docker/config.json` prints `null`, and `credHelpers` is still there. The clone, `~/.kitchen-setup/box`, `~/.t3/runtime`, the plugins, the skills and the instructions are still there. A second `generalize` prints `already` for every step and no `removed` line. Launch the Box again afterwards: T3 and its pairing come back. With `sudo` that asks for a password (or a `journalctl` that fails), the step `journal` ends `failed` with a `!!` line and `generalize` exits 1 |
+| **42b** a bake saves a build and moves the alias | after a writer's Launch that ends `done` and finds no image, its log has `Repository image $A: there is none, so the Kitchen bakes it again (job <n>)`. Job `<n>` has kind `bake` and the Machine `bake<owner><repo><8 hex>` (letters and digits only, no dash), ends `done`, and has the phases `machine`, `files`, `secrets`, `box`, `generalize`, `image`, `alias`, `remove`. Its log has `$A names $A-<YYYYMMDD-HHMMSS>, before nothing`. `sc image alias list` shows `$A` and the build with one fingerprint, and `$A`'s description is one line `kitchen-repo-image repository=<GitHub id> build=$A-<time> base=<the fingerprint of kitchen-box-latest> setup=<64 hex> secrets=<64 hex> siblings=-` (or the siblings, comma-separated). No Repository secret's value is in the description or the job's log. The log's last phase ends with `<bake Machine> deleted`, and `sc ls $P` has no bake Machine |
+| **42c** current and previous build stay | a second and a third bake (redeploy with another `kitchen-box-latest`, or change `mise.toml` on the default branch, and Launch as the writer). After the second, the log says `$A names <build 2>, before <build 1>` and both builds are listed. After the third, `<build 1>` is gone, and `<build 2>` and `<build 3>` are listed |
+| **42d** a failed bake leaves the alias | make the bake fail after phase 1 (for example a `mise.toml` whose task `setup` exits 1 on the default branch). The bake ends `failed` with `The bake failed in phase … The Repository image is as it was.` `$A` names the same fingerprint, with the same description, as before. The failed bake's log ends with `<bake Machine> deleted`, and `sc ls $P` has no bake Machine: it held the Repository secrets |
+| **42e** a writer's Launch starts from the image | `post writer $K/$ORG/kitchen/issues/7` for a Box that does not exist. Its phase 1 says `creating from $A (Repository image $A-<time>), with nesting` and the job ends `done`. The `sc create` it ran names `--image <the full fingerprint $A named>`, not `$A` (`journalctl -u kitchen-queue` or a stand-in `sc`). Phase 4's time is compared with a Launch of the same Box from `kitchen-box-latest` in the gutemine table below. At the end the log has `Repository image $A: up to date`, and no bake is queued |
+| **42f** a reader's Launch uses the Box image | `post reader $K/$ORG/kitchen/issues/7`. Its phase 1 says `creating from kitchen-box-latest` and names no Repository image. On that Box `grep -c` of any Repository secret's name in `~/.kitchen-setup/env` prints `0` |
+| **42g** an image this Launch may not use | with an image baked while `kitchen-setup.toml` named a sibling the writer's token does not reach now, the writer's Launch says `Repository image $A: it holds <sibling>, which this launch's token does not reach, so the Box starts from the Box image` and creates from `kitchen-box-latest`. An alias `$A` whose description is changed by hand to `x` (`sc image alias set $A $A --description x --project $P`) gives `its description does not say what it holds` |
+| **42h** fallback on a failed create | make every create from `$A` fail, with a stand-in `sc` whose `create` from `$A`'s fingerprint exits 1 (as `a_create_that_fails_from_the_repository_image_falls_back_to_the_box_image` in `kitchen/tests/repository_images.rs` does). The Launch's phase 1 says `!! no Box from the Repository image; the next try is from kitchen-box-latest`, then `creating from kitchen-box-latest`, and the job ends `done` in the same attempt |
+| **42i** a stale image is baked again | with an image up to date, each of these, one at a time, makes the next writer's Launch say `Repository image $A: <why>, so the Kitchen bakes it again (job <n>)`: a promote of another `kitchen-box-latest` (`the Box image moved since its bake`), a new value of a Repository secret (`a Repository secret changed since its bake`), a change of `kitchen-setup.toml` or `mise.toml` on the default branch (`kitchen-setup.toml or mise.toml changed on the default branch since its bake`). A Launch while that bake runs says `a bake of it is under way` and queues no second one. The Launch itself starts from the stale image. A writer's Launch of an issue whose branch has a `kitchen-setup.toml` that asks for other secrets than the default branch's says `Repository image $A: up to date` and queues no bake |
+| **42j** daily, and Cleanup | a repository with a writer's Launch that ended `done` in the past 14 days and no bake job in the past 24 hours gets a bake job within a minute, started for its newest writer's Launch's starter; a repository with only readers' or failed Launches gets none. With the Kitchen's clock or the job rows moved past 30 days without a Launch, a Cleanup run in act mode ends its summary with `<n> old Repository image(s) removed.`, and `sc image alias list` has no `$A` and no build of it. In report mode it says `would be removed.` and removes nothing. A repository with an unfinished bake keeps its images |
+| **42k** the units | Phase 18c: `systemctl is-active kitchen-web kitchen-queue kitchen-bake kitchen-scheduler.timer` prints `active` four times. A bake job runs under `kitchen-bake` (`journalctl -u kitchen-bake` names it), and a Launch queued while it runs starts at once under `kitchen-queue` |
+| **42l** off | the deploy with `--env-file` holding `KITCHEN_REPOSITORY_IMAGES=false`: a writer's Launch creates from `kitchen-box-latest` and its log has no `Repository image` line, no bake is queued after it or daily, and Cleanup does not look at images |
+
+**Measured on the local Kitchen E2E (2026-12-15, the `dir` storage driver).** As the Kitchen's restricted
+certificate on its Machine, which has no `incus` binary:
+
+- `sc image save` of a 2.1 GB Box took 191 s.
+- `sc image alias set` and `sc image alias list` work, and so does `sc image rm`.
+- `sc create` from the Repository image took 32 s. The `dir` driver makes a full copy, so this says nothing about
+  ZFS. Whether de01 clones an image into an instance with `zfs clone` is still open.
+- `sc image rm <stable alias>` deletes the image and every alias of it. So Cleanup removes each image by one of its
+  names, once.
+
+| Measurement on gutemine | Result |
+|---|---|
+| A new `moyn-dev/7os-home` Box from its Repository image: phase 4, against job 33 (~235 s from `kitchen-box-latest`) | **TODO, not yet measured** |
+| A new `moyn-dev/sandcastle-incus` Box from its Repository image: phase 4, against job 40 (~180 s from `kitchen-box-latest`) | **TODO, not yet measured** |
+| `sc create` from a Repository image on ZFS (de01) | **TODO, not yet measured** |
+| The size of the 7os-home Repository image | **TODO, not yet measured** |
 
 ---
 

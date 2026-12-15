@@ -121,7 +121,10 @@ export SANDCASTLE_PROJECT=$project
 
 # aliases   prints the project's image aliases, "<name>,<fingerprint>" a line. `sc image list` names an image once,
 # so an image that is both a build and kitchen-box-latest would show as one of them only.
-aliases() { "$SC" incus image alias list --format csv --columns af; }
+aliases() {
+  "$SC" image alias list --project "$project" --json |
+    python3 -c 'import json, sys; [print(a["name"] + "," + a["fingerprint"]) for a in json.load(sys.stdin)]'
+}
 builds() { aliases | cut -d, -f1 | { grep -E "$build_name" || true; } | sort; }
 fingerprint() { aliases | { grep "^$1," || true; } | cut -d, -f2; }
 
@@ -200,16 +203,16 @@ before=$(fingerprint "$latest")
 if [ "$before" = "$target" ]; then
   echo "$latest names $image already"
   outcome=already
-elif [ -z "$before" ]; then
-  "$SC" incus image alias create "$latest" "$target"
-  echo "$latest names $image, before nothing"
 else
-  # One PUT moves the alias: a Launch at any moment finds the old image or the new one, never none.
-  # incus query adds no project of its own, so the path names the Incus project: <infra project>-<project>.
-  infra=$("$SC" project list --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["infraProject"])')
-  "$SC" incus query -X PUT "/1.0/images/aliases/$latest?project=$infra-$project" \
-    --data "{\"description\": \"The Box image Launches start from\", \"target\": \"$target\"}" >/dev/null
-  was=$(aliases | grep -E "^kitchen-box-[0-9]{8}-[0-9]{6},$before$" | cut -d, -f1 | tail -1) || true
-  echo "$latest names $image, before ${was:-$before}"
+  # sc image alias set creates the alias or moves it in one update: a Launch at any moment finds the old image
+  # or the new one, never none.
+  "$SC" image alias set "$latest" "$target" --description "The Box image Launches start from" \
+    --project "$project" >/dev/null
+  if [ -z "$before" ]; then
+    echo "$latest names $image, before nothing"
+  else
+    was=$(aliases | grep -E "^kitchen-box-[0-9]{8}-[0-9]{6},$before$" | cut -d, -f1 | tail -1) || true
+    echo "$latest names $image, before ${was:-$before}"
+  fi
 fi
 end

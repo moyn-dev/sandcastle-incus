@@ -131,7 +131,7 @@ secrets_set() {
   same "$(last_line "$out")" 0 "the value on the job page"
   rc_of box e2e-reader-kitchen-7 'grep -c "^API_KEY=" ~/.kitchen-setup/env; grep -c "^MIRROR_TOKEN=" ~/.kitchen-setup/env; grep -c "^API_KEY='"$value"'$" ~/.kitchen-setup/env'
   same "$out" $'1\n0\n1' "the Box's env: API_KEY with its value, no MIRROR_TOKEN"
-  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue --no-pager | grep -c $value || true"
+  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake --no-pager | grep -c $value || true"
   same "$out" 0 "the value in the Kitchen's journal"
 }
 

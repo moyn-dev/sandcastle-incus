@@ -271,6 +271,12 @@ impl Redactor {
         Self::of(repository.as_ref(), given).await
     }
 
+    /// For a bake's log: what the repository's secrets hold now, the model proxy's key and the
+    /// token of the Kitchen's 1Password vault. A bake gives no Box anything.
+    pub async fn of_repository(repository: &Repository) -> laravel::Result<Self> {
+        Self::of(Some(repository), Vec::new()).await
+    }
+
     async fn of(repository: Option<&Repository>, given: Vec<String>) -> laravel::Result<Self> {
         let stored = match repository {
             Some(repository) => repository_secrets::stored_under_name(repository).await?,

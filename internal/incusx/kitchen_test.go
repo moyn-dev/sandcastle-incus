@@ -524,6 +524,11 @@ func TestKitchenStatusReadsTheRecord(t *testing.T) {
 	if !slices.Equal(status.CredentialProjects, []string{"sc2-acme-boxes"}) {
 		t.Fatalf("credential projects = %v", status.CredentialProjects)
 	}
+	for _, unit := range []string{KitchenWebUnit, KitchenQueueUnit, KitchenBakeUnit, KitchenSchedulerTimerUnit} {
+		if _, ok := status.Units[unit]; !ok {
+			t.Errorf("status must report %s: %v", unit, status.Units)
+		}
+	}
 	host.machine.instance = nil
 	if status, err = creator.KitchenStatus(context.Background(), "sc2", "acme"); err != nil || status.State != "missing" {
 		t.Fatalf("a Kitchen whose Machine is gone is reported as missing: %+v, %v", status, err)
@@ -699,7 +704,7 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	if strings.Contains(env, "\nINJECTED=1") {
 		t.Error("a line break in a value must not start a new assignment")
 	}
-	for name, unit := range map[string]string{"web": kitchenWebUnit(), "queue": kitchenQueueUnit(), "scheduler": kitchenSchedulerUnit()} {
+	for name, unit := range map[string]string{"web": kitchenWebUnit(), "queue": kitchenQueueUnit(), "bake": kitchenBakeUnit(), "scheduler": kitchenSchedulerUnit()} {
 		for _, want := range []string{"User=kitchen", "WorkingDirectory=/var/lib/kitchen/app", "EnvironmentFile=/etc/kitchen/env", "EnvironmentFile=/etc/kitchen/app.key"} {
 			if !strings.Contains(unit, want) {
 				t.Errorf("%s unit lacks %s", name, want)
@@ -712,6 +717,11 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	if !strings.Contains(kitchenQueueUnit(), "ExecStart=/usr/local/bin/kitchen queue:work\n") ||
 		!strings.Contains(kitchenSchedulerUnit(), "ExecStart=/usr/local/bin/kitchen schedule:run\n") {
 		t.Error("the queue worker and the scheduler run the framework's commands")
+	}
+	// A bake takes minutes; a Launch must not wait behind it on the one worker.
+	if !strings.Contains(kitchenBakeUnit(), "ExecStart=/usr/local/bin/kitchen queue:work --queue=bakes\n") ||
+		!strings.Contains(kitchenBakeUnit(), "\nKillMode=mixed\n") {
+		t.Errorf("the bakes have a worker of their own:\n%s", kitchenBakeUnit())
 	}
 	appKey := kitchenAppKeyScript("kitchen.example.com")
 	if umask, write := strings.Index(appKey, "umask 077\n"), strings.Index(appKey, "> "+KitchenAppKeyPath); umask < 0 || write < umask {
@@ -801,8 +811,11 @@ func TestUpdateKitchenMigratesBeforeRestartAndStampsTheVersion(t *testing.T) {
 	if machine.files[KitchenBinaryPath] != "new-kitchen" || machine.files[KitchenSandcastlePath] != "new-sc" {
 		t.Fatalf("both binaries must be replaced: %v", machine.writes)
 	}
-	if !slices.Equal(machine.scripts, []string{"migrate", "secret-leftovers", "restart", "restart"}) {
-		t.Fatalf("update must migrate, list the secret leftovers, then restart both units; ran %v", machine.scripts)
+	if !slices.Equal(machine.scripts, []string{"migrate", "secret-leftovers", "restart", "restart", "restart"}) {
+		t.Fatalf("update must migrate, list the secret leftovers, then restart the web server and both workers; ran %v", machine.scripts)
+	}
+	if machine.files["/etc/systemd/system/"+KitchenBakeUnit] != kitchenBakeUnit() {
+		t.Fatalf("a Kitchen deployed before the bake worker must get its unit on update: %v", machine.writes)
 	}
 	if want := strings.Split(strings.TrimSpace(fakeKitchenSecretLeftovers), "\n"); !slices.Equal(leftovers, want) {
 		t.Fatalf("update must return the Kitchen's listing as printed, got %q", leftovers)

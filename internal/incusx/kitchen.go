@@ -71,6 +71,7 @@ const (
 
 	KitchenWebUnit            = "kitchen-web.service"
 	KitchenQueueUnit          = "kitchen-queue.service"
+	KitchenBakeUnit           = "kitchen-bake.service"
 	KitchenSchedulerUnit      = "kitchen-scheduler.service"
 	KitchenSchedulerTimerUnit = "kitchen-scheduler.timer"
 
@@ -617,6 +618,13 @@ func kitchenQueueUnit() string {
 	return strings.Replace(unit, "TimeoutStopSec=30\n", "TimeoutStopSec=30\nKillMode=mixed\n", 1)
 }
 
+// The bakes of Repository images have a worker of their own: a bake takes
+// many minutes, and on the one queue worker a Launch waited for it.
+func kitchenBakeUnit() string {
+	unit := kitchenServiceUnit("Sandcastle Kitchen (bake worker)", KitchenBinaryPath+" queue:work --queue=bakes")
+	return strings.Replace(unit, "TimeoutStopSec=30\n", "TimeoutStopSec=30\nKillMode=mixed\n", 1)
+}
+
 // The framework's scheduler is `schedule:run` once a minute; a timer stands in
 // for the cron entry its deployment guide names.
 func kitchenSchedulerUnit() string {
@@ -830,12 +838,12 @@ func kitchenSetupLink(output, hostname string) string {
 // kitchenRestartScript restarts the units and clears the pending mark, which
 // stays when a unit does not come up.
 func kitchenRestartScript() string {
-	return applianceStartScript(nil, KitchenWebUnit, KitchenQueueUnit, KitchenSchedulerTimerUnit) + "\nrm -f " + kitchenRestartPendingPath
+	return applianceStartScript(nil, KitchenWebUnit, KitchenQueueUnit, KitchenBakeUnit, KitchenSchedulerTimerUnit) + "\nrm -f " + kitchenRestartPendingPath
 }
 
 // kitchenEnsureRunningScript starts what is not running and restarts nothing.
 func kitchenEnsureRunningScript() string {
-	units := []string{KitchenWebUnit, KitchenQueueUnit, KitchenSchedulerTimerUnit}
+	units := []string{KitchenWebUnit, KitchenQueueUnit, KitchenBakeUnit, KitchenSchedulerTimerUnit}
 	lines := []string{"set -e", "systemctl enable --now " + strings.Join(units, " ") + " >/dev/null 2>&1"}
 	for _, unit := range units {
 		lines = append(lines, "systemctl is-active "+unit+" >/dev/null")
@@ -875,6 +883,7 @@ func kitchenFiles(plan kitchenPlan, settings KitchenSettings, binaries KitchenBi
 		{applianceFile{KitchenEnvPath, []byte(kitchenEnv(plan, settings)), 0o600}, true},
 		{applianceFile{"/etc/systemd/system/" + KitchenWebUnit, []byte(kitchenWebUnit()), 0o644}, true},
 		{applianceFile{"/etc/systemd/system/" + KitchenQueueUnit, []byte(kitchenQueueUnit()), 0o644}, true},
+		{applianceFile{"/etc/systemd/system/" + KitchenBakeUnit, []byte(kitchenBakeUnit()), 0o644}, true},
 		{applianceFile{"/etc/systemd/system/" + KitchenSchedulerUnit, []byte(kitchenSchedulerUnit()), 0o644}, true},
 		{applianceFile{"/etc/systemd/system/" + KitchenSchedulerTimerUnit, []byte(kitchenSchedulerTimerUnit()), 0o644}, true},
 		{applianceFile{kitchenSandcastleDir + "/config.yml", []byte(kitchenSandcastleConfig(plan)), 0o600}, false},
@@ -1196,7 +1205,7 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	}
 	result.RepositorySecrets = c.kitchenSecretLeftovers(psrv, plan.Machine)
 	if restart {
-		c.log("restart " + KitchenWebUnit + ", " + KitchenQueueUnit + " and " + KitchenSchedulerTimerUnit)
+		c.log("restart " + KitchenWebUnit + ", " + KitchenQueueUnit + ", " + KitchenBakeUnit + " and " + KitchenSchedulerTimerUnit)
 		if err := execSidecar(psrv, plan.Machine, kitchenRestartScript()); err != nil {
 			return result, fmt.Errorf("start the Kitchen's units: %w", err)
 		}
@@ -1324,7 +1333,7 @@ func (c TenantCreator) ensureKitchenSSHKey(psrv applianceExecServer, plan kitche
 }
 
 // UpdateKitchen is the Kitchen's part of `sc-adm update`: replace both
-// binaries, migrate, restart the web server and the queue worker, stamp the
+// binaries, migrate, restart the web server and the queue workers, stamp the
 // version. The scheduler's next run picks the new binary up by itself. It
 // returns what `kitchen secrets:leftovers` printed, for the operator to read.
 func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenBinaries) ([]string, error) {
@@ -1340,6 +1349,9 @@ func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenB
 	for _, f := range []applianceFile{
 		{KitchenBinaryPath, binaries.Kitchen, 0o755},
 		{KitchenSandcastlePath, binaries.SC, 0o755},
+		// A Kitchen deployed before the bake worker gets it here: without it
+		// no bake the new binary queues would run.
+		{"/etc/systemd/system/" + KitchenBakeUnit, []byte(kitchenBakeUnit()), 0o644},
 	} {
 		if err := writeApplianceFile(psrv, instance, f); err != nil {
 			return nil, fmt.Errorf("push %s into %s/%s: %w", f.path, project, instance, err)
@@ -1350,9 +1362,13 @@ func (c TenantCreator) UpdateKitchen(project, instance string, binaries KitchenB
 		return nil, fmt.Errorf("kitchen migrate --force in %s/%s: %w", project, instance, err)
 	}
 	leftovers := c.kitchenSecretLeftovers(psrv, instance)
-	for _, unit := range []string{KitchenWebUnit, KitchenQueueUnit} {
+	for _, unit := range []string{KitchenWebUnit, KitchenQueueUnit, KitchenBakeUnit} {
 		c.log("restart " + unit + " in " + instance)
-		if err := execSidecar(psrv, instance, restartUnitScript(unit)); err != nil {
+		script := restartUnitScript(unit)
+		if unit == KitchenBakeUnit {
+			script = "systemctl daemon-reload && systemctl enable " + unit + " && " + script
+		}
+		if err := execSidecar(psrv, instance, script); err != nil {
 			return leftovers, fmt.Errorf("restart %s in %s/%s: %w", unit, project, instance, err)
 		}
 	}
@@ -1437,7 +1453,7 @@ func (c TenantCreator) KitchenStatus(ctx context.Context, installPrefix, tenantN
 	if inst.StatusCode != api.Running {
 		return status, nil
 	}
-	units := []string{KitchenWebUnit, KitchenQueueUnit, KitchenSchedulerTimerUnit}
+	units := []string{KitchenWebUnit, KitchenQueueUnit, KitchenBakeUnit, KitchenSchedulerTimerUnit}
 	out, err := execSidecarCapture(psrv, record.Machine, "systemctl is-active "+strings.Join(units, " ")+" 2>/dev/null || true")
 	if err != nil {
 		return status, fmt.Errorf("read the Kitchen's units: %w", err)

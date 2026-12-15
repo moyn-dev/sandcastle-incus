@@ -47,10 +47,10 @@ app_holds() {
   same "$out" "[\"$K/api/github/webhook\"]" "the App at the mock"
   local secrets
   secrets="$(browser "jq -r '.[0].app | .client_secret, .webhook_secret' apps.json")"
-  rc_of kitchen "for s in $(tr '\n' ' ' <<<"$secrets") 'BEGIN RSA PRIVATE KEY'; do cat /var/lib/kitchen/data/kitchen.sqlite* | grep -ac -- \"\$s\"; journalctl -u kitchen-web -u kitchen-queue --no-pager | grep -c -- \"\$s\"; done | tr '\n' ' '"
+  rc_of kitchen "for s in $(tr '\n' ' ' <<<"$secrets") 'BEGIN RSA PRIVATE KEY'; do cat /var/lib/kitchen/data/kitchen.sqlite* | grep -ac -- \"\$s\"; journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake --no-pager | grep -c -- \"\$s\"; done | tr '\n' ' '"
   same "$out" "0 0 0 0 0 0 " "the App's secrets in the database file and the journal, in the clear"
   # The two secrets in any file the Kitchen keeps, and that the journal searched above has lines at all.
-  rc_of kitchen "for s in $(tr '\n' ' ' <<<"$secrets"); do grep -rlaF -- \"\$s\" /etc/kitchen /var/lib/kitchen /var/log 2>/dev/null | wc -l; done | tr '\n' ' '; journalctl -u kitchen-web -u kitchen-queue --no-pager | wc -l"
+  rc_of kitchen "for s in $(tr '\n' ' ' <<<"$secrets"); do grep -rlaF -- \"\$s\" /etc/kitchen /var/lib/kitchen /var/log 2>/dev/null | wc -l; done | tr '\n' ' '; journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake --no-pager | wc -l"
   matches "$out" "^0 0 [1-9][0-9]*\$" "files under /etc/kitchen, /var/lib/kitchen and /var/log with a secret in the clear, and the journal's lines"
   rc_of app_deploy
   same "$(last_line "$out")" "Nothing changed." "a deploy once the App exists"

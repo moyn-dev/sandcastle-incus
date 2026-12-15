@@ -21,6 +21,7 @@ pub mod one_password;
 pub mod pairing;
 pub mod reach;
 pub mod redact;
+pub mod repository_image;
 pub mod repository_secrets;
 pub mod sc;
 pub mod sessions;

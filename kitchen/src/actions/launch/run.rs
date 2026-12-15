@@ -22,8 +22,9 @@ use crate::actions::jobs::{self, Begun, End};
 use crate::actions::one_password::Lacks;
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::redact::{self, Redactor};
+use crate::actions::repository_image::{self, Choice};
 use crate::actions::repository_secrets::{self, Found, Missing};
-use crate::actions::sc::{self, MachineState, ScFailed};
+use crate::actions::sc::{self, ImageAlias, MachineState, ScFailed};
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchResult, PhaseOutcome, User};
 
@@ -46,12 +47,12 @@ const DEADLINE: Duration = Duration::from_secs(27 * 60);
 
 /// A Launch that cannot go on, for a reason the launcher can read. It is the launch that failed,
 /// not the Kitchen, so the queue does not try again.
-struct Stopped {
-    exit: Option<i64>,
-    failure: String,
+pub(super) struct Stopped {
+    pub(super) exit: Option<i64>,
+    pub(super) failure: String,
 }
 
-enum Failure {
+pub(super) enum Failure {
     Stopped(Stopped),
     /// Something unexpected. The queue runs the job again, and every step converges.
     Error(laravel::Error),
@@ -63,7 +64,7 @@ impl<E: Into<laravel::Error>> From<E> for Failure {
     }
 }
 
-fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
+pub(super) fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::Stopped(Stopped {
         exit: None,
         failure: failure.into(),
@@ -190,11 +191,11 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         log,
     )
     .await?;
+    let found = repository_secrets(&for_box, &target.repository, &kitchen_setup.1, &mut secrets, log).await?;
+    let secrets_hash =
+        repository_image::secrets_hash(found.iter().map(|found| (found.name.as_str(), found.value.as_str())));
     let (stored, from_1password): (Vec<Found>, Vec<Found>) =
-        repository_secrets(&for_box, &target.repository, &kitchen_setup.1, &mut secrets, log)
-            .await?
-            .into_iter()
-            .partition(|found| found.from == GivenFrom::Stored);
+        found.into_iter().partition(|found| found.from == GivenFrom::Stored);
     given.extend(stored.into_iter().map(|found| found.value));
     let from_1password: Vec<String> = from_1password.into_iter().map(|found| found.value).collect();
     // Before anything reaches the Box: its summary removes what it was given, also a value that
@@ -209,23 +210,11 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     .await?;
     let state = machine_state(&name, log).await?;
     personal_jot(job, &record, state, &mut secrets, log).await?;
-    machine(&name, state, &kitchen_setup.1, log).await?;
+    let (from, aliases) = images(&for_box, &target.repository, state, log).await?;
+    machine(&name, state, &kitchen_setup.1, &from, log).await?;
 
     log.begin(2, "files").await?;
-    let archive = box_files_archive(kitchen_setup.0.as_deref())?;
-    let sent = run_logged(
-        sc::connect(
-            &name,
-            "mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup",
-        )?
-        .input(archive)
-        .timeout(2.minutes()),
-        log,
-    )
-    .await?;
-    if sent != Some(0) {
-        return stop("The Box files could not be sent to the Box.");
-    }
+    send_files(&name, kitchen_setup.0.as_deref(), log).await?;
 
     let renewal = for_box.offer(&record).await?;
     secrets.set("GH_RENEWAL_SECRET", renewal.as_str());
@@ -300,6 +289,19 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
                 paired_at: laravel::now()
             })
             .await?;
+            let saw = Saw {
+                repository: &target.repository,
+                id: for_box.repository.id(),
+                secrets: &secrets_hash,
+                from: kitchen_setup.2,
+                token,
+            };
+            if for_box.access == BoxAccess::Write {
+                update!(Job::query().filter(Job::id.eq(job.id)) { by_writer: true }).await?;
+                if repository_image::enabled() {
+                    refresh_image(&record, saw, aliases, log).await?;
+                }
+            }
 
             Ok(())
         }
@@ -331,6 +333,26 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
             }))
         }
     }
+}
+
+/// Phase 2: the Box files of this release, and the repository's `kitchen-setup.toml` beside them.
+pub(super) async fn send_files(name: &BoxName, kitchen_setup: Option<&str>, log: &mut JobLog) -> Result<(), Failure> {
+    let archive = box_files_archive(kitchen_setup)?;
+    let sent = run_logged(
+        sc::connect(
+            name,
+            "mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup",
+        )?
+        .input(archive)
+        .timeout(2.minutes()),
+        log,
+    )
+    .await?;
+    if sent != Some(0) {
+        return stop("The Box files could not be sent to the Box.");
+    }
+
+    Ok(())
 }
 
 async fn personal_jot(
@@ -623,7 +645,7 @@ async fn kitchen_setup(
 /// returned. A launcher who cannot write to the repository gets none of them, and the log says
 /// which. A required one without a value stops the Launch here, before the Machine, and says why
 /// 1Password gave none.
-async fn repository_secrets(
+pub(super) async fn repository_secrets(
     for_box: &ForBox,
     repository: &Repository,
     setup: &KitchenSetup,
@@ -729,15 +751,200 @@ async fn machine_state(name: &BoxName, log: &mut JobLog) -> Result<Option<Machin
         .map(|machine| machine.state))
 }
 
+/// An image a Machine is created from.
+pub(super) struct FromImage {
+    alias: String,
+    /// A Repository image as the Launch checked it. `None` for the Box image.
+    checked: Option<Checked>,
+}
+
+/// A Repository image's build, and the full fingerprint its alias named when the Launch checked
+/// it. The Machine is created from the fingerprint, which never moves: a bake can move the alias
+/// between the check and the create, to an image nobody checked.
+struct Checked {
+    build: String,
+    fingerprint: String,
+}
+
+impl FromImage {
+    /// The Box image, `kitchen-box-latest` unless the operator named another.
+    pub(super) fn box_image() -> Self {
+        Self {
+            alias: laravel::config().section::<Launch>().box_image.clone(),
+            checked: None,
+        }
+    }
+
+    /// What `sc create --image` gets.
+    fn source(&self) -> &str {
+        self.checked
+            .as_ref()
+            .map_or(&self.alias, |checked| &checked.fingerprint)
+    }
+
+    pub(super) fn alias(&self) -> &str {
+        &self.alias
+    }
+}
+
+/// What a new Box is created from, in order: the repository's image when this Launch hands the
+/// Box the Repository secrets the image may hold and its token reaches every sibling the image
+/// holds a clone of, then the Box image. A Box that exists is created from nothing. With them, the
+/// image aliases when they were read.
+async fn images(
+    for_box: &ForBox,
+    repository: &Repository,
+    state: Option<MachineState>,
+    log: &mut JobLog,
+) -> Result<(Vec<FromImage>, Option<Vec<ImageAlias>>), Failure> {
+    let mut from = vec![FromImage::box_image()];
+    if state.is_some() || for_box.access != BoxAccess::Write || !repository_image::enabled() {
+        return Ok((from, None));
+    }
+    let aliases = match sc::image_aliases().await {
+        Ok(aliases) => aliases,
+        Err(error) => {
+            let Some(failed) = error.downcast_ref::<ScFailed>() else {
+                return Err(error.into());
+            };
+            log.say(format!("{}, so the Box starts from the Box image", failed.what))
+                .await?;
+            return Ok((from, None));
+        }
+    };
+    let reached: Vec<String> = for_box.token.siblings().reached().map(ToString::to_string).collect();
+    match repository_image::choose(&aliases, repository, for_box.repository.id(), &reached) {
+        Choice::Image(image) => {
+            let Some(fingerprint) = aliases
+                .iter()
+                .find(|found| found.name == image.alias)
+                .map(|found| found.fingerprint.to_ascii_lowercase())
+            else {
+                log.say(format!(
+                    "{} has no fingerprint, so the Box starts from the Box image",
+                    image.alias
+                ))
+                .await?;
+                return Ok((from, Some(aliases)));
+            };
+            from.insert(
+                0,
+                FromImage {
+                    alias: image.alias,
+                    checked: Some(Checked {
+                        build: image.build,
+                        fingerprint,
+                    }),
+                },
+            )
+        }
+        Choice::BoxImage(Some(why)) => log.say(why).await?,
+        Choice::BoxImage(None) => {}
+    }
+
+    Ok((from, Some(aliases)))
+}
+
+/// What a writer's Launch saw that a Repository image records.
+struct Saw<'a> {
+    repository: &'a Repository,
+    /// GitHub's id of the repository, from this Launch's one answer.
+    id: u64,
+    /// The hash of the Repository secrets this Launch handed.
+    secrets: &'a str,
+    /// Where this Launch's `kitchen-setup.toml` came from. A bake reads the default branch's, so
+    /// only a Launch that read it too can tell from its secrets and its files that the image is
+    /// stale. Another branch may ask for other secrets, and every Launch of it would bake again.
+    from: ReadFrom,
+    token: &'a Token,
+}
+
+/// After a writer's Launch: a bake when the repository's image is missing, or stale against what
+/// this Launch saw. A Launch that went well stays so: what fails here is a line in its log.
+async fn refresh_image(
+    record: &BoxRecord,
+    saw: Saw<'_>,
+    aliases: Option<Vec<ImageAlias>>,
+    log: &mut JobLog,
+) -> laravel::Result<()> {
+    let alias = repository_image::alias_of(saw.repository);
+    let why = match outdated(&saw, aliases).await {
+        Ok(None) => {
+            log.say(format!("Repository image {alias}: up to date")).await?;
+            return Ok(());
+        }
+        Ok(Some(why)) => why,
+        Err(error) => {
+            tracing::warn!(repository = %saw.repository, %error, "a Launch could not tell whether the Repository image is up to date");
+            log.say(format!(
+                "Repository image {alias}: the Kitchen could not tell whether it is up to date"
+            ))
+            .await?;
+            return Ok(());
+        }
+    };
+    let Some(launcher) = User::find(record.user_id).await? else {
+        return Ok(());
+    };
+    match repository_image::bake(saw.repository, &launcher).await {
+        Ok(Some(bake)) => {
+            log.say(format!(
+                "Repository image {alias}: {why}, so the Kitchen bakes it again (job {})",
+                bake.id
+            ))
+            .await?
+        }
+        Ok(None) => {
+            log.say(format!("Repository image {alias}: {why}; a bake of it is under way"))
+                .await?
+        }
+        Err(error) => {
+            tracing::warn!(repository = %saw.repository, %error, "a Launch could not start a bake");
+            log.say(format!(
+                "Repository image {alias}: {why}, and the Kitchen could not start a bake"
+            ))
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Why the repository's image needs a bake after this Launch, `None` when it does not. The files
+/// on the default branch are read only when nothing else already says so.
+async fn outdated(saw: &Saw<'_>, aliases: Option<Vec<ImageAlias>>) -> laravel::Result<Option<&'static str>> {
+    let aliases = match aliases {
+        Some(aliases) => aliases,
+        None => sc::image_aliases().await?,
+    };
+    let on_the_default_branch = saw.from == ReadFrom::DefaultBranch;
+    let secrets = on_the_default_branch.then_some(saw.secrets);
+    let image = match repository_image::recorded(&aliases, saw.repository, saw.id, secrets) {
+        Ok(image) => image,
+        Err(outdated) => return Ok(Some(outdated.why())),
+    };
+    if !on_the_default_branch {
+        return Ok(None);
+    }
+    let kitchen_setup = github::file(saw.token, saw.repository, "kitchen-setup.toml", None).await?;
+    let mise = github::file(saw.token, saw.repository, "mise.toml", None).await?;
+    if repository_image::setup_hash(kitchen_setup.as_deref(), mise.as_deref()) != image.setup {
+        return Ok(Some(
+            "kitchen-setup.toml or mise.toml changed on the default branch since its bake",
+        ));
+    }
+
+    Ok(None)
+}
+
 /// Phase 1: the Box's Machine exists, runs and answers.
 async fn machine(
     name: &BoxName,
     state: Option<MachineState>,
     setup: &KitchenSetup,
+    from: &[FromImage],
     log: &mut JobLog,
 ) -> Result<(), Failure> {
-    let config = laravel::config();
-    let image = &config.section::<Launch>().box_image;
     match state {
         Some(MachineState::Running) => {
             log.say("exists").await?;
@@ -750,36 +957,60 @@ async fn machine(
             }
             log.say("started").await?;
         }
-        None => {
-            let attempts = setup.features.host_access();
-            let mut created = false;
-            for (index, access) in attempts.iter().enumerate() {
-                if index > 0 {
-                    log.say(
-                        "!! that failed; kitchen-setup.toml does not require all of it, so the next try asks for less",
-                    )
+        None => create(name, setup, from, log).await?,
+    }
+
+    answer(name).await
+}
+
+/// Creates the Machine from the first image of `from` that makes one, each with the host access
+/// `kitchen-setup.toml` asks for, and then with less where it allows that.
+pub(super) async fn create(
+    name: &BoxName,
+    setup: &KitchenSetup,
+    from: &[FromImage],
+    log: &mut JobLog,
+) -> Result<(), Failure> {
+    let attempts = setup.features.host_access();
+    for (tried, image) in from.iter().enumerate() {
+        if tried > 0 {
+            log.say(format!(
+                "!! no Box from the Repository image; the next try is from {}",
+                image.alias
+            ))
+            .await?;
+        }
+        for (index, access) in attempts.iter().enumerate() {
+            if index > 0 {
+                log.say("!! that failed; kitchen-setup.toml does not require all of it, so the next try asks for less")
                     .await?;
-                }
-                log.say(format!(
-                    "creating from {image}{}{}{}",
-                    if access.nesting { ", with nesting" } else { "" },
-                    if access.kvm { ", with /dev/kvm" } else { "" },
-                    if access.vsock { ", with vsock and vhost-net" } else { "" },
-                ))
-                .await?;
-                if run_logged(sc::create(name, image, *access)?, log).await? == Some(0) {
-                    created = true;
-                    break;
-                }
             }
-            if !created {
-                return stop(format!(
-                    "The Box's Machine could not be created from the image {image}. `mise run image:box:build-in-project` and `image:box:promote` make that image in the Launch Project."
-                ));
+            log.say(format!(
+                "creating from {}{}{}{}{}",
+                image.alias,
+                image
+                    .checked
+                    .as_ref()
+                    .map_or_else(String::new, |checked| format!(" (Repository image {})", checked.build)),
+                if access.nesting { ", with nesting" } else { "" },
+                if access.kvm { ", with /dev/kvm" } else { "" },
+                if access.vsock { ", with vsock and vhost-net" } else { "" },
+            ))
+            .await?;
+            if run_logged(sc::create(name, image.source(), *access)?, log).await? == Some(0) {
+                return Ok(());
             }
         }
     }
 
+    let image = &FromImage::box_image().alias;
+    stop(format!(
+        "The Box's Machine could not be created from the image {image}. `mise run image:box:build-in-project` and `image:box:promote` make that image in the Launch Project."
+    ))
+}
+
+/// Waits until a Machine that was just created or started answers `sc connect`.
+pub(super) async fn answer(name: &BoxName) -> Result<(), Failure> {
     // `sc create` returns during the first boot; `sc connect` waits for it.
     for attempt in 1..=ANSWER_TRIES {
         let answered = sc::connect(name, "true")?.timeout(2.minutes()).run().await;
@@ -795,14 +1026,18 @@ async fn machine(
 }
 
 /// Runs a short command and writes what it printed to the log. `None` when it was stopped.
-async fn run_logged(process: Process, log: &mut JobLog) -> Result<Option<i32>, Failure> {
+pub(super) async fn run_logged(process: Process, log: &mut JobLog) -> Result<Option<i32>, Failure> {
     stream(process, log, |_| {}).await
 }
 
 /// Runs a command and writes its output to the log as it arrives, both streams. `seen` gets each
 /// stored line. Returns the exit code, or `None` when the command was stopped or ran out of
 /// time. Never the output: after the pairing begins it holds a token.
-async fn stream(process: Process, log: &mut JobLog, mut seen: impl FnMut(&str)) -> Result<Option<i32>, Failure> {
+pub(super) async fn stream(
+    process: Process,
+    log: &mut JobLog,
+    mut seen: impl FnMut(&str),
+) -> Result<Option<i32>, Failure> {
     let mut running = match process.quietly().start() {
         Ok(running) => running,
         Err(error) => {

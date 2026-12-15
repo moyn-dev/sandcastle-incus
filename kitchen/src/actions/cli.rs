@@ -380,6 +380,10 @@ pub enum CliLaunch {
     BeingStopped {
         name: BoxName,
     },
+    /// The name is the bake Machine of a Repository image, and a bake runs on it.
+    BeingBaked {
+        name: BoxName,
+    },
     /// The token has no grant, or GitHub no longer accepts it: the person signs in again.
     NeedsGitHub,
     Refused(Refusal),
@@ -437,6 +441,7 @@ fn under_way(job: &Job, name: BoxName, target: LaunchTarget) -> CliLaunch {
         },
         JobKind::Delete => CliLaunch::BeingDeleted { name },
         JobKind::Stop => CliLaunch::BeingStopped { name },
+        JobKind::Bake => CliLaunch::BeingBaked { name },
     }
 }
 

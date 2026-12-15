@@ -423,12 +423,17 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   record, not among the tenant's own keys.
 - On the Machine: `/usr/local/bin/kitchen`, `/usr/local/bin/sc`,
   `/etc/kitchen/env`, `/etc/kitchen/app.key` (generated once, never
-  rewritten), units `kitchen-web`, `kitchen-queue`, `kitchen-scheduler.timer`.
-  Logs: `journalctl -u kitchen-web -u kitchen-queue`.
+  rewritten), units `kitchen-web`, `kitchen-queue`, `kitchen-bake` (bakes of Repository images), `kitchen-scheduler.timer`.
+  Logs: `journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake`.
 - A probe of `/healthz` by address must send the Kitchen's hostname as `Host`,
   or it gets a `400`.
 - `sc-adm update` updates the Kitchen with the other components: both
-  binaries, `kitchen migrate --force`, restart of the web and queue units.
+  binaries, `kitchen migrate --force`, restart of the web, queue and bake
+  units. It writes `kitchen-bake.service` on a Kitchen deployed before it.
+- Repository images (#395) are on by default: the Kitchen bakes
+  `kitchen-repo-<owner>-<repo>` in the Launch Project, and a writer's Launch
+  starts from it. `KITCHEN_REPOSITORY_IMAGES=false` in `--env-file` turns
+  them off. Bakes run under `kitchen-bake` (`journalctl -u kitchen-bake`).
 - `destroy` refuses while the Machine publishes a tunnel and prints the
   command: `sc tunnel unpublish <project>:<machine> --hostname <fqdn>`. It
   needs no running Machine, leaves the tenant's own SSH keys alone, and a

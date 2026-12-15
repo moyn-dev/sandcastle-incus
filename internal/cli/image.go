@@ -22,7 +22,97 @@ func newImageCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.AddCommand(newImageSaveCommand(config, opts))
 	command.AddCommand(newImageListCommand(config, opts))
 	command.AddCommand(newImageRemoveCommand(config, opts))
+	command.AddCommand(newImageAliasCommand(config, opts))
 	return command
+}
+
+// newImageAliasCommand builds `sc image alias` — list a project's image aliases
+// and point one at an image without an `incus` binary.
+func newImageAliasCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	command := &cobra.Command{
+		Use:   "alias",
+		Short: "List image aliases and point one at an image",
+	}
+	command.AddCommand(newImageAliasListCommand(config, opts))
+	command.AddCommand(newImageAliasSetCommand(config, opts))
+	return command
+}
+
+func newImageAliasListCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	var project string
+	command := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List every image alias with its full fingerprint and description",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			summary, err := requireV2Tenant(cmd.Context(), config)
+			if err != nil {
+				return err
+			}
+			incusProject, err := resolveV2ProjectFlag(summary, config, project)
+			if err != nil {
+				return err
+			}
+			aliases, err := config.tenantCreator.ListImageAliasesV2(incusProject)
+			if err != nil {
+				return err
+			}
+			return writeOutput(config.stdout, opts.output, formatImageAliasList(aliases), aliases)
+		},
+	}
+	command.Flags().StringVar(&project, "project", "", "project to list image aliases from (default "+naming.DefaultProjectName+")")
+	return command
+}
+
+func newImageAliasSetCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	var project, description string
+	command := &cobra.Command{
+		Use:   "set alias image",
+		Short: "Create an image alias or move it to another image in one update",
+		Long: "Point alias at image, an existing alias name or a full fingerprint. An\n" +
+			"existing alias moves in one update, so a reader sees the old or the new\n" +
+			"image, never none. Without --description a moved alias keeps its description.",
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			summary, err := requireV2Tenant(cmd.Context(), config)
+			if err != nil {
+				return err
+			}
+			incusProject, err := resolveV2ProjectFlag(summary, config, project)
+			if err != nil {
+				return err
+			}
+			name := strings.TrimSpace(args[0])
+			if err := validateImageName(name); err != nil {
+				return err
+			}
+			var newDescription *string
+			if cmd.Flags().Changed("description") {
+				newDescription = &description
+			}
+			alias, err := config.tenantCreator.SetImageAliasV2(incusProject, name, strings.TrimSpace(args[1]), newDescription)
+			if err != nil {
+				return err
+			}
+			return writeOutput(config.stdout, opts.output, "Image alias "+alias.Name+" -> "+alias.Fingerprint, alias)
+		},
+	}
+	command.Flags().StringVar(&project, "project", "", "project of the image store (default "+naming.DefaultProjectName+")")
+	command.Flags().StringVar(&description, "description", "", "the alias's description")
+	return command
+}
+
+func formatImageAliasList(aliases []incusx.ImageAlias) string {
+	if len(aliases) == 0 {
+		return "No image aliases."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%-30s %-64s %s\n", "ALIAS", "FINGERPRINT", "DESCRIPTION")
+	for _, alias := range aliases {
+		fmt.Fprintf(&b, "%-30s %-64s %s\n", alias.Name, alias.Fingerprint, alias.Description)
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func newImageSaveCommand(config commandConfig, opts *rootOptions) *cobra.Command {

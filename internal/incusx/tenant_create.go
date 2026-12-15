@@ -62,6 +62,8 @@ type TenantResourceServer interface {
 	GetImage(ref string) (*api.Image, string, error)
 	GetImageAlias(name string) (*api.ImageAliasesEntry, string, error)
 	CreateImageAlias(alias api.ImageAliasesPost) error
+	GetImageAliases() ([]api.ImageAliasesEntry, error)
+	UpdateImageAlias(name string, alias api.ImageAliasesEntryPut, ETag string) error
 	CopyImageFrom(source TenantCreateServer, image api.Image, aliases []api.ImageAlias) (incus.RemoteOperation, error)
 	GetImages() ([]api.Image, error)
 	DeleteImage(fingerprint string) (incus.Operation, error)
@@ -384,6 +386,14 @@ func (s sdkResourceServer) GetImageAlias(name string) (*api.ImageAliasesEntry, s
 
 func (s sdkResourceServer) CreateImageAlias(alias api.ImageAliasesPost) error {
 	return s.inner.CreateImageAlias(alias)
+}
+
+func (s sdkResourceServer) GetImageAliases() ([]api.ImageAliasesEntry, error) {
+	return s.inner.GetImageAliases()
+}
+
+func (s sdkResourceServer) UpdateImageAlias(name string, alias api.ImageAliasesEntryPut, ETag string) error {
+	return s.inner.UpdateImageAlias(name, alias, ETag)
 }
 
 func (s sdkResourceServer) CopyImageFrom(source TenantCreateServer, image api.Image, aliases []api.ImageAlias) (incus.RemoteOperation, error) {

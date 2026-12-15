@@ -384,6 +384,57 @@ pub async fn siblings_at_launch(
     Ok(SiblingsNow::of(answers.into_iter().collect::<laravel::Result<_>>()?))
 }
 
+/// At a bake (#395), which has no launcher: which of the sibling repositories the file asks for
+/// the App's installation reaches, asked with the App's token for the metadata of the owner's
+/// repositories. A bake hands its token to no person: what a Box of the repository gets from the
+/// image is decided at each Launch, by that launcher's own siblings. A name GitHub does not
+/// answer about is [`Out::Unknown`] and left out.
+pub async fn siblings_for_bake(own: BoxRepository<'_>, asked: &Siblings) -> SiblingsNow {
+    if asked.is_empty() {
+        return SiblingsNow::default();
+    }
+    let owner = own.name.owner();
+    let reader = match installations::repository_reader(owner).await {
+        Ok(Some(reader)) => reader,
+        Ok(None) => return SiblingsNow::all_unknown(asked),
+        Err(error) => {
+            tracing::warn!(repository = %own.name, %error, "no token to ask about a bake's sibling repositories with");
+            return SiblingsNow::all_unknown(asked);
+        }
+    };
+    let reader = &reader;
+
+    let answers = stream::iter(asked.iter().cloned().collect::<Vec<_>>())
+        .map(|name| async move {
+            let named = async {
+                let sibling: Repository = format!("{owner}/{name}").parse()?;
+                reader.named(&sibling).await
+            };
+            let verdict = match named.await {
+                Ok(Named::Repository(resolved)) if !resolved.repository().owner().eq_ignore_ascii_case(owner) => {
+                    Verdict::Out(Out::Elsewhere)
+                }
+                Ok(Named::Repository(resolved)) if resolved.id() == own.id => Verdict::Out(Out::Own),
+                Ok(Named::Repository(resolved)) => Verdict::In {
+                    id: resolved.id(),
+                    full_name: resolved.repository().to_string(),
+                },
+                Ok(Named::Nothing | Named::Unseen) => Verdict::Out(Out::Hidden),
+                Err(error) => {
+                    tracing::warn!(repository = %own.name, sibling = %name, %error, "GitHub could not be asked about a bake's sibling repository");
+                    Verdict::Out(Out::Unknown)
+                }
+            };
+
+            (name, verdict)
+        })
+        .buffered(AT_ONCE)
+        .collect()
+        .await;
+
+    SiblingsNow::of(answers)
+}
+
 /// The answer for a name that leads to the repository `found`, where the launcher has `theirs`.
 fn verdict(owner: &str, own: u64, access: BoxAccess, id: u64, found: &Repository, theirs: RepositoryAccess) -> Verdict {
     if !found.owner().eq_ignore_ascii_case(owner) {

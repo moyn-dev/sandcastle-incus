@@ -15,6 +15,10 @@ pub struct Launch {
     #[env("KITCHEN_BOX_IMAGE", default = "kitchen-box-latest")]
     pub box_image: String,
 
+    /// Whether the Kitchen bakes Repository images and Launches start from them (#395).
+    #[env("KITCHEN_REPOSITORY_IMAGES", default = true)]
+    pub repository_images: bool,
+
     /// The model proxy's base URL for the agent tools on a Box. Unset: no proxy, and the agents
     /// sign in on their own.
     #[env("KITCHEN_PROXY_URL")]

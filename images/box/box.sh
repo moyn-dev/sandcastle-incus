@@ -13,6 +13,10 @@
 #   box.sh kitchen                                        what ~/.kitchen-setup/kitchen-setup.toml asks for, see
 #                                                         kitchen()
 #   box.sh pair                                           print a T3 pairing link
+#   box.sh generalize                                     take out what the Launch left (its secrets, the launcher's
+#                                                         git name, T3's state, the agents' sessions, histories,
+#                                                         credentials, the journal) before the Box is saved as a
+#                                                         Repository image, see generalize(). Reads no secrets
 #   box.sh secrets                                        stdin: the KEY=value lines a Launch sends:
 #                                                         the tool's own and the ones the repo asks for.
 #                                                         They go to ~/.kitchen-setup/env and, with a renewal
@@ -518,6 +522,155 @@ if [ "${1:-}" = plugins ]; then
   exit 0
 fi
 
+# codex_rest   ~/.codex/config.toml without the Launch's part: every top-level model_provider (a second one makes Codex
+# refuse the file; one inside a table, a profile's, is the user's and stays) and the table [model_providers.proxy]. What
+# Codex wrote there (marketplaces, plugins) is as it was. The Launch puts its key first: TOML takes a top-level key only
+# before the first table.
+codex_rest() {
+  awk '/^\[/ { top = 0; drop = ($0 == "[model_providers.proxy]") }
+    BEGIN { top = 1 }
+    !drop && !(top && /^[ \t]*model_provider[ \t]*=/) { print }' \
+    "$HOME/.codex/config.toml" 2>/dev/null | sed '/./,$!d' || true
+}
+# codex_proxied   whether ~/.codex/config.toml holds what a Launch with a proxy wrote
+codex_proxied() {
+  awk '/^\[/ { top = 0 } BEGIN { top = 1 }
+    top && /^[ \t]*model_provider[ \t]*=[ \t]*"proxy"/ { found = 1 }
+    $0 == "[model_providers.proxy]" { found = 1 }
+    END { exit !found }' "$HOME/.codex/config.toml" 2>/dev/null
+}
+agy_settings=$HOME/.gemini/antigravity-cli/settings.json
+# proxy_out   takes what a Launch with a proxy wrote out of Codex's and agy's settings: it would send the agents to that
+# proxy, with a key the Box no longer has. Codex's own tables stay; the settings file of agy goes when the provider is
+# all it holds. Names what it changed, and sets wrote.
+proxy_out() {
+  local rest
+  if codex_proxied; then
+    rest=$(codex_rest)
+    if [ -n "$rest" ]; then printf '%s\n' "$rest" > "$HOME/.codex/config.toml"; else rm "$HOME/.codex/config.toml"; fi
+    echo "removed the model proxy from $HOME/.codex/config.toml"
+    wrote=1
+  fi
+  if [ "$(jq -r '.modelProvider // ""' "$agy_settings" 2>/dev/null)" = gemini ]; then
+    rest=$(jq -c 'del(.modelProvider)' "$agy_settings")
+    if [ "$rest" = '{}' ]; then rm "$agy_settings"; else jq . <<<"$rest" > "$agy_settings.new" && mv "$agy_settings.new" "$agy_settings"; fi
+    echo "removed the model proxy from $agy_settings"
+    wrote=1
+  fi
+}
+
+# A Repository image is the saved disk of a Box a Launch set up (docs/spec/box-caches.md, part B), and every Box made
+# from it is someone else's. generalize takes out what that Launch left: its secrets and records, the launcher's git
+# name, T3's state, the agents' sessions and sign-ins, the shells' histories, cached credentials, and the journal, which
+# may hold what a program printed. What the setup made stays: the clone, the tools, the plugins, the skills, the
+# instructions. The next Launch sends its own. Reads no secret.
+# gone <path...>   removes each that is there and names it. Sets removed when it removed one.
+gone() {
+  local p
+  for p in "$@"; do
+    [ -e "$p" ] || [ -L "$p" ] || continue
+    rm -rf "$p"
+    echo "removed $p"
+    removed=1
+  done
+}
+# An image keeps what generalize could not take out, so a step that failed fails generalize, and the bake saves no image.
+generalize() {
+  local unit=kitchen-t3.service f before after dconf=$HOME/.docker/config.json failed=''
+  export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+  # First, so T3 and the agents it started write nothing after. Disabled too: a T3 that started at the image's first
+  # boot would have no Launch's environment, and the Launch's step t3 leaves a T3 that answers. Disabled, that step
+  # enables it and starts it with the Launch's environment. A Box without the user's systemd has nothing to stop.
+  step "t3: $unit stopped and disabled, T3's userdata removed; its runtime stays"
+  removed=''
+  if systemctl --user -q is-enabled "$unit" 2>/dev/null || systemctl --user -q is-active "$unit" 2>/dev/null; then
+    systemctl --user -q disable --now "$unit"
+    echo "$unit stopped and disabled"
+    removed=1
+  fi
+  # userdata holds the pairings, threads, sessions, settings, and T3's secret store with the Antigravity key.
+  gone "$HOME/.t3/userdata"
+  [ -n "$removed" ] || already
+
+  step "kitchen-setup: the Launch's secrets and records in $home; box and shell.sh stay"
+  removed=''
+  # env and agent.env stay, empty: shell.sh sources both in every shell, before the next Launch writes them.
+  for f in "$home/env" "$home/agent.env"; do
+    [ -s "$f" ] || continue
+    : > "$f"
+    echo "emptied $f"
+    removed=1
+  done
+  gone "$home"/{github-renewal,github-refresh,jot-token,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
+    "$home"/{kitchen-setup.toml,github-token.lock} "$home"/*.new
+  [ -n "$removed" ] || already
+
+  # The step github sets them only where they are unset, so a name left here would sign every later launcher's commits.
+  step "git: the launcher's user.name and user.email out of git's global config"
+  removed=''
+  for f in user.name user.email; do
+    git config --global "$f" >/dev/null || continue
+    git config --global --unset-all "$f"
+    echo "removed git's $f"
+    removed=1
+  done
+  [ -n "$removed" ] || already
+
+  step "agents: Claude Code's and Codex's sessions, sign-ins and model proxy; plugins, skills and instructions stay"
+  removed=''
+  gone "$HOME"/.claude/{projects,sessions,session-env,history.jsonl,todos,shell-snapshots,statsig,file-history} \
+    "$HOME"/.claude/{paste-cache,debug,plans,backups,.credentials.json} "$HOME/.claude.json" "$HOME"/.claude.json.backup* \
+    "$HOME"/.codex/{sessions,archived_sessions,history.jsonl,log,auth.json,shell_snapshots} \
+    "$HOME"/.codex/{state,logs,memories,goals,queue}_*.sqlite*
+  wrote=''
+  proxy_out
+  [ -n "$removed$wrote" ] || already
+
+  step "history: the shells' and interpreters' histories"
+  removed=''
+  gone "$HOME"/{.bash_history,.zsh_history,.python_history,.node_repl_history,.lesshst,.sqlite_history} \
+    "$HOME"/{.psql_history,.mysql_history,.viminfo} "$HOME/.local/share/fish/fish_history"
+  [ -n "$removed" ] || already
+
+  # github-token.sh caches the token in env and github-renewal, above; gh keeps a token of its own only after a gh
+  # auth login. Docker's credential helpers are configuration and stay; the kitchen helper's login went above.
+  step "credentials: gh's own sign-in and Docker's auths; Docker's credential helpers stay"
+  removed=''
+  gone "$HOME/.config/gh/hosts.yml"
+  if jq -e '(.auths // {}) | length > 0' "$dconf" >/dev/null 2>&1; then
+    jq 'del(.auths)' "$dconf" | put "$dconf"
+    echo "removed the auths of $dconf"
+    removed=1
+  fi
+  [ -n "$removed" ] || already
+
+  # journald kept what the Launch's programs printed. Rotated, every journal is archived, and the vacuum removes the
+  # archives. It is already so when the vacuum leaves the journals as large as they were.
+  step "journal: rotated, and every archived journal removed"
+  if ! sudo -n true 2>/dev/null; then
+    echo "!! sudo asks for a password here, so the journal cannot be emptied"
+    outcome=failed failed=1
+  else
+    before=$(sudo -n journalctl --disk-usage 2>&1 || true)
+    if sudo -n journalctl --rotate && sudo -n journalctl --vacuum-time=1s; then
+      after=$(sudo -n journalctl --disk-usage 2>&1 || true)
+      [ "$before" != "$after" ] || already
+    else
+      echo "!! journalctl could not rotate or vacuum the journal"
+      outcome=failed failed=1
+    fi
+  fi
+  end
+  [ -z "$failed" ]
+}
+
+if [ "${1:-}" = generalize ]; then
+  one_stream
+  # Not in an if: there set -e would let a step's failing command go on.
+  generalize
+  exit 0
+fi
+
 if [ "${1:-}" = secrets ]; then
   umask 077
   secrets=$(cat)
@@ -767,24 +920,6 @@ setup
 cd - >/dev/null
 [ -z "$setup_note" ] || kitchen_note+="${kitchen_note:+ }$setup_note"
 
-# codex_rest   ~/.codex/config.toml without the Launch's part: every top-level model_provider (a second one makes Codex
-# refuse the file; one inside a table, a profile's, is the user's and stays) and the table [model_providers.proxy]. What
-# Codex wrote there (marketplaces, plugins) is as it was. The Launch puts its key first: TOML takes a top-level key only
-# before the first table.
-codex_rest() {
-  awk '/^\[/ { top = 0; drop = ($0 == "[model_providers.proxy]") }
-    BEGIN { top = 1 }
-    !drop && !(top && /^[ \t]*model_provider[ \t]*=/) { print }' \
-    "$HOME/.codex/config.toml" 2>/dev/null | sed '/./,$!d' || true
-}
-# codex_proxied   whether ~/.codex/config.toml holds what a Launch with a proxy wrote
-codex_proxied() {
-  awk '/^\[/ { top = 0 } BEGIN { top = 1 }
-    top && /^[ \t]*model_provider[ \t]*=[ \t]*"proxy"/ { found = 1 }
-    $0 == "[model_providers.proxy]" { found = 1 }
-    END { exit !found }' "$HOME/.codex/config.toml" 2>/dev/null
-}
-agy_settings=$HOME/.gemini/antigravity-cli/settings.json
 # T3's provider instance for Antigravity, which runs `agy acp`. T3 has it off by default. T3 hands agy no
 # GEMINI_API_KEY from its own environment, only the instance's apiKey (T3 0.1.13), so the proxy's key goes into the
 # file. T3 moves it into its secret store and leaves a mask, so the Launch notes a hash of the key it handed over.
@@ -829,16 +964,7 @@ proxy_step() {
   if [ "$proxy" = - ]; then
     step "proxy: none, Claude Code, Codex and agy sign in on their own"
     put "$home/agent.env" </dev/null
-    # What a Launch with a proxy wrote would send the agents to that proxy, with a key the Box no longer has. Codex's
-    # own tables stay; the settings file of agy goes when the provider is all it holds.
-    if codex_proxied; then
-      rest=$(codex_rest)
-      if [ -n "$rest" ]; then printf '%s\n' "$rest" > "$HOME/.codex/config.toml"; else rm "$HOME/.codex/config.toml"; fi
-    fi
-    if [ "$(jq -r '.modelProvider // ""' "$agy_settings" 2>/dev/null)" = gemini ]; then
-      rest=$(jq -c 'del(.modelProvider)' "$agy_settings")
-      if [ "$rest" = '{}' ]; then rm "$agy_settings"; else jq . <<<"$rest" > "$agy_settings.new" && mv "$agy_settings.new" "$agy_settings"; fi
-    fi
+    proxy_out >/dev/null
     # T3's Antigravity instance goes only as the Launch wrote it: one a person changed is theirs.
     if t3_has_antigravity; then
       t3_settings_write 'del(.providerInstances.antigravity) | if .providerInstances == {} then del(.providerInstances) else . end'

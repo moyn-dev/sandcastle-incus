@@ -119,7 +119,7 @@ launch_box_files() {
   same "$out" 403 "a renewal with a secret the Kitchen did not give"
   # The renewal log (#296): the Box, the caller's address as the Kitchen sees it, and which secret it was. The
   # launch log reached phase 4, so the Box's secret is the current one. Never the secret.
-  rc_of kitchen "journalctl -u kitchen-web --no-pager | grep 'a Box renewed its GitHub token' | grep 'box=e2e-kitchen-kitchen-7' | tail -n 1; journalctl -u kitchen-web -u kitchen-queue --no-pager | grep -c kitchen_box_ || true"
+  rc_of kitchen "journalctl -u kitchen-web --no-pager | grep 'a Box renewed its GitHub token' | grep 'box=e2e-kitchen-kitchen-7' | tail -n 1; journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake --no-pager | grep -c kitchen_box_ || true"
   has "$out" 'secret="current"' "the renewal is logged as made with the Box's current secret"
   has "$out" 'client=' "the renewal is logged with the caller's address"
   same "${out##*$'\n'}" 0 "no renewal secret in the Kitchen's log"

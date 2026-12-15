@@ -57,6 +57,12 @@ pub async fn store(
             StatusCode::CONFLICT,
             &format!("Box {name} is being stopped. Try again when it has stopped."),
         ),
+        CliLaunch::BeingBaked { name } => error(
+            StatusCode::CONFLICT,
+            &format!(
+                "{name} is the name the Kitchen bakes a Repository image under, and a bake runs. Try again when it has ended."
+            ),
+        ),
         CliLaunch::NeedsGitHub => (
             StatusCode::PRECONDITION_REQUIRED,
             Json(json!({ "error": "github_token_needed" })),

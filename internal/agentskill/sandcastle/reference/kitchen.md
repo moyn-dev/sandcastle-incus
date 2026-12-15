@@ -173,9 +173,9 @@ sc box archive download 12 -o box.tar.zst    # the Box's own files, a .tar.zst
 
 ## Jobs
 
-Launches, stops and deletes are jobs. `sc kitchen job` shows the jobs the
-Kitchen's job pages show the person: their own, and those in repositories
-they can read.
+Launches, stops, deletes and bakes are jobs. `sc kitchen job` shows the jobs
+the Kitchen's job pages show the person: their own, and those in repositories
+they can read. A bake is the starter's alone.
 
 ```bash
 sc kitchen job list --json            # {"running": [JobRow], "past": [JobRow], "github_error": null|"..."}
@@ -183,7 +183,7 @@ sc kitchen job show 42 --json         # the job with its whole log: id, kind, st
 sc kitchen job show 42 --follow       # log to stderr until the job ends, then the job on stdout
 ```
 
-- A `JobRow` is `id`, `kind` (`launch`, `stop`, `delete`), `state` (`queued`,
+- A `JobRow` is `id`, `kind` (`launch`, `stop`, `delete`, `bake`), `state` (`queued`,
   `running`, `done`, `failed`), `machine`, `repository`, `login`,
   `started_at` and `seconds`. The list looks at the newest 500 jobs.
 - `job show` without `--follow` is a read: a failed job exits 0, with its
@@ -194,6 +194,28 @@ sc kitchen job show 42 --follow       # log to stderr until the job ends, then t
   not see it.` and exits 1.
 - To follow one Box's launch, `sc box log <box> --follow` finds the job for
   you.
+
+## Repository images
+
+A writer's new Box starts from the repository's Repository image,
+`kitchen-repo-<owner>-<repo>` in the Launch Project, when there is one: the
+repository's setup already ran on it, so phase 4 only repairs. A reader's Box,
+and a Box whose image holds a sibling the launch's token does not reach, starts
+from `kitchen-box-latest`. Phase 1 of the launch log names the image:
+`creating from kitchen-repo-acme-foo (Repository image
+kitchen-repo-acme-foo-20261215-101500)`. A line that starts `Repository image`
+says why an image was not used, or whether a bake was queued.
+
+- A bake is a job of kind `bake` on the Machine `bake<owner><repo><8 hex>`, with the
+  phases `machine`, `files`, `secrets`, `box`, `generalize`, `image`, `alias`
+  and `remove`. It runs with the Kitchen's GitHub App, not a person's token.
+  A failed bake leaves the image as it was. Every bake deletes its Machine
+  when it ends.
+- The Kitchen bakes after a writer's launch that finds the image missing or
+  stale, and daily for repositories a writer launched in the past 14 days.
+  Cleanup removes the images of repositories nobody launched for 30 days.
+- No `sc` command starts a bake. `sc image alias list --project <Launch
+  Project>` shows the images and their descriptions.
 
 ## Repository secrets
 

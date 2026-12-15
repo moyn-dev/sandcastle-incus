@@ -269,7 +269,7 @@ mock_brain() {
   rc_of browser "mockctl pages | jq -c '[.[] | {slug, source: .arguments.source_id}] | .[-2:]'; mockctl pages | jq -r '.[-2].content' | grep -c -e '^record: \"box-run\"' -e '$K/archives/$archive'; mockctl pages | jq -r '.[-1].content' | grep -c '\[\[boxes/acme/widgets/$MOCK_BOX-$day\]\]'; mockctl pages | grep -c -e $BRAIN_SECRET -e 10.11.12.13 || true"
   same "$(sed -n 1p <<<"$out")" "[{\"slug\":\"boxes/acme/widgets/$MOCK_BOX-$day\",\"source\":\"sessions\"},{\"slug\":\"repos/acme/widgets\",\"source\":\"sessions\"}]" "the pages the brain got"
   same "$(sed -n 2,4p <<<"$out" | tr '\n' ' ')" "2 1 0 " "the Box's page names its record and archive, the repository's page links it, no secret in either"
-  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue --no-pager | grep -c -e e2e-brain-token -e e2e-model-key -e $BRAIN_SECRET || true"
+  rc_of kitchen "journalctl -u kitchen-web -u kitchen-queue -u kitchen-bake --no-pager | grep -c -e e2e-brain-token -e e2e-model-key -e $BRAIN_SECRET || true"
   same "$out" 0 "secrets in the Kitchen's journal"
 }
 

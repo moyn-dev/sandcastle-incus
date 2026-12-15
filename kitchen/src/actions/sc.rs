@@ -141,6 +141,89 @@ pub fn delete(name: &BoxName) -> laravel::Result<Process> {
     Ok(sc(["delete".to_owned(), path(name)?, "--yes".to_owned()]).timeout(5.minutes()))
 }
 
+/// An image alias of the Launch Project, as `sc image alias list --json` names it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ImageAlias {
+    pub name: String,
+    /// The full fingerprint of the image it names.
+    pub fingerprint: String,
+    pub description: String,
+}
+
+/// The image aliases of the Launch Project: `sc image alias list` there. An image with several
+/// aliases is listed once per alias.
+pub async fn image_aliases() -> laravel::Result<Vec<ImageAlias>> {
+    let result = sc([
+        "image".to_owned(),
+        "alias".to_owned(),
+        "list".to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+        "--json".to_owned(),
+    ])
+    .timeout(30.seconds())
+    .run()
+    .await?;
+    if result.failed() {
+        return Err(ScFailed {
+            what: "Sandcastle did not list the Launch Project's image aliases".to_owned(),
+            output: format!("{}{}", result.output(), result.error_output()),
+        }
+        .into());
+    }
+
+    serde_json::from_str(&result.output()).map_err(|error| {
+        ScFailed {
+            what: format!("`sc image alias list --json` printed no list of aliases: {error}"),
+            output: String::new(),
+        }
+        .into()
+    })
+}
+
+/// `sc image save`: publishes the stopped Machine's disk as an image of the Launch Project under
+/// `image`. An image of that alias is replaced, so a bake saves under a new name each time.
+pub fn save_image(name: &BoxName, image: &str) -> laravel::Result<Process> {
+    Ok(sc(["image".to_owned(), "save".to_owned(), path(name)?, image.to_owned()]).timeout(20.minutes()))
+}
+
+/// `sc image rm`: deletes the Launch Project's image of this alias.
+pub fn remove_image(image: &str) -> laravel::Result<Process> {
+    Ok(sc([
+        "image".to_owned(),
+        "rm".to_owned(),
+        image.to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+    ])
+    .timeout(2.minutes()))
+}
+
+/// `sc image alias set`: points the alias `alias` of the Launch Project at the image `target`,
+/// with `description`. Sandcastle creates the alias or moves it in one update, so a Launch at any
+/// moment finds the old image or the new one, never none.
+pub fn move_alias(alias: &str, target: &str, description: &str) -> laravel::Result<Process> {
+    Ok(sc([
+        "image".to_owned(),
+        "alias".to_owned(),
+        "set".to_owned(),
+        alias.to_owned(),
+        target.to_owned(),
+        "--description".to_owned(),
+        description.to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+    ])
+    .timeout(2.minutes()))
+}
+
+/// The Launch Project's name: the last segment of its Sandcastle Path.
+fn project_name() -> laravel::Result<String> {
+    let project = project()?;
+
+    Ok(project.rsplit('/').next().unwrap_or(&project).to_owned())
+}
+
 /// `sc connect -q <box> -- <command>`: one shell command on the Box as its login user. The
 /// command reaches the Box's shell as written; give stdin with `.input(..)`. With `-q` the
 /// command's stdout is the Box's alone, and `sc`'s own lines are on stderr.

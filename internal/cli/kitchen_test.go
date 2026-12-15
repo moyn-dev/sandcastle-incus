@@ -72,7 +72,7 @@ func (f *fakeKitchenManager) KitchenStatus(_ context.Context, prefix, tenant str
 		Tenant: tenant, IncusProject: prefix + "-" + tenant + "-services", Machine: "kitchen", State: "Running",
 		Hostname: "kitchen.example.com", LaunchPath: "/sc2/acme/boxes", BinaryVersion: "v0.30.0",
 		SimulateGitHub:     f.simulated,
-		Units:              map[string]string{incusx.KitchenWebUnit: "active", incusx.KitchenQueueUnit: "active"},
+		Units:              map[string]string{incusx.KitchenWebUnit: "active", incusx.KitchenQueueUnit: "active", incusx.KitchenBakeUnit: "active"},
 		Health:             `{"status":"ok"}`,
 		CredentialProjects: []string{"sc2-acme-boxes"},
 	}, nil

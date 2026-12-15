@@ -7,7 +7,7 @@ import type { JobState, Target } from '@/types/boxes';
 
 interface Job {
     id: number;
-    kind: 'launch' | 'delete' | 'stop';
+    kind: 'launch' | 'delete' | 'stop' | 'bake';
     state: JobState;
     machine: string;
     login: string;
@@ -46,7 +46,7 @@ interface Props {
     links: Links | null;
 }
 
-const JOB_TITLES: Record<Job['kind'], string> = { launch: 'Launch', delete: 'Delete', stop: 'Stop' };
+const JOB_TITLES: Record<Job['kind'], string> = { launch: 'Launch', delete: 'Delete', stop: 'Stop', bake: 'Bake' };
 
 const OUTCOME_COLORS: Record<NonNullable<Phase['outcome']>, string> = {
     done: 'text-ok',

@@ -36,6 +36,9 @@ fn environment() -> ApplicationBuilder {
         ),
         ("FEATURE_STORE", "memory"),
         ("INERTIA_SSR", "false"),
+        // A test of a Launch fakes each `sc` command it expects. Tests of Repository images turn
+        // them on.
+        ("KITCHEN_REPOSITORY_IMAGES", "false"),
         ("MAIL_MAILER", "log"),
         ("OTEL_SDK_DISABLED", "true"),
         ("QUEUE_CONNECTION", "sync"),
