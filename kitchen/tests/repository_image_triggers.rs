@@ -621,3 +621,35 @@ async fn a_cleanup_run_in_act_mode_removes_the_old_images(_app: Application) -> 
 
     Ok(())
 }
+
+/// A job row whose owner and name are no repository (written by hand, or by an older Kitchen) is
+/// skipped: it must not keep every other repository from its bake or its cleanup.
+#[laravel::test(app = live_app)]
+async fn a_job_whose_repository_does_not_parse_stops_neither_the_daily_bake_nor_the_cleanup(
+    _app: Application,
+) -> laravel::Result<()> {
+    let jobs = queue::fake();
+    let processes = old_images();
+    let alice = User::factory().create().await?;
+    launched("moyn-dev/kitchen", 2, &alice).await?;
+    // Newer, so the daily bake meets it first.
+    launched("moyn-dev/no such name", 1, &alice).await?;
+    launched("moyn-dev/old", 40, &alice).await?;
+    create!(Job {
+        kind: JobKind::Bake,
+        machine: "bakemoyndevnosuchname0000000",
+        user_id: alice.id,
+        owner: "moyn-dev",
+        repo: "no such name",
+        state: JobState::Queued,
+    })
+    .await?;
+
+    repository_image::bake_when_due().await?;
+    jobs.assert_pushed_times::<BakeRepositoryImage>(1);
+
+    assert_eq!(repository_image::remove_unlaunched(true).await?, 3);
+    assert_eq!(removed(&processes).len(), 3);
+
+    Ok(())
+}

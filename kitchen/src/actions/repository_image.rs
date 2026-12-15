@@ -270,7 +270,7 @@ pub async fn bake_when_due() -> laravel::Result<()> {
         .order_by(Job::id.desc())
         .get()
         .await?;
-    for (repository, starter) in by_repository(by_writers)? {
+    for (repository, starter) in by_repository(by_writers) {
         if baked.contains(&repository.to_string().to_ascii_lowercase()) {
             continue;
         }
@@ -300,7 +300,9 @@ pub async fn remove_unlaunched(act: bool) -> laravel::Result<usize> {
         .get()
         .await?
     {
-        kept.push(alias_of(&baking.repository()?));
+        if let Some(repository) = repository_of(&baking) {
+            kept.push(alias_of(&repository));
+        }
     }
 
     // Deleting an image deletes every alias of it, so each image is removed by one of its names.
@@ -336,14 +338,16 @@ async fn launched_since(since: Timestamp) -> laravel::Result<Vec<(Repository, u6
         .get()
         .await?;
 
-    by_repository(launches)
+    Ok(by_repository(launches))
 }
 
 /// The repositories of `launches`, newest first, each once, with who started its newest one.
-fn by_repository(launches: Vec<Job>) -> laravel::Result<Vec<(Repository, u64)>> {
+fn by_repository(launches: Vec<Job>) -> Vec<(Repository, u64)> {
     let mut repositories: Vec<(Repository, u64)> = Vec::new();
     for launch in launches {
-        let repository = launch.repository()?;
+        let Some(repository) = repository_of(&launch) else {
+            continue;
+        };
         let seen = repositories
             .iter()
             .any(|(known, _)| known.to_string().eq_ignore_ascii_case(&repository.to_string()));
@@ -352,7 +356,19 @@ fn by_repository(launches: Vec<Job>) -> laravel::Result<Vec<(Repository, u64)>> 
         }
     }
 
-    Ok(repositories)
+    repositories
+}
+
+/// A job's repository. A row whose owner and name are no repository is skipped with a warning,
+/// so it keeps no other repository from its bake or its cleanup.
+fn repository_of(job: &Job) -> Option<Repository> {
+    match job.repository() {
+        Ok(repository) => Some(repository),
+        Err(error) => {
+            tracing::warn!(job = job.id, %error, "a job's repository does not parse; Repository images skip it");
+            None
+        }
+    }
 }
 
 /// The stable alias of a repository's image: `kitchen-repo-<owner>-<repo>`, lower case, every
