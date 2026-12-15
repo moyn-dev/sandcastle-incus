@@ -146,7 +146,7 @@ cache "$gc_url" >/dev/null
 exact "a mirror no Launch used for 30 days goes" "0" sh -c "ls -d '$gc/cache/git.example.test/owner/repo.git' 2>/dev/null | wc -l"
 check "the one just used stays" "kitchen-used" ls "$gc_mirror.git"
 touch -d '40 days ago' "$gc_mirror.git/kitchen-used"
-cp -r "$gc_mirror.git" "$gc/cache/file/held.git"
+cp -R "$gc_mirror.git" "$gc/cache/file/held.git"
 flock "$gc/cache/file/held.lock" bash -c "cd '$PWD' && KITCHEN_GIT_CACHE=1 KITCHEN_GIT_CACHE_DIR='$gc/cache' images/box/bin/kitchen-git-cache 'file://$gc/origin/owner/missing.git' 2>/dev/null"
 check "an unused mirror another Box holds stays" "kitchen-used" ls "$gc/cache/file/held.git"
 
