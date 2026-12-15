@@ -1,0 +1,4 @@
+# expect: refused: [secrets] GHCR_PULL_TOKEN is the Kitchen's own; a repository may not ask for it
+[secrets.GHCR_PULL_TOKEN]
+description = "d"
+required = false

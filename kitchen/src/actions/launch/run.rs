@@ -153,6 +153,11 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         }
         (None, _) => "-",
     };
+    if let (Some(user), Some(token)) = (&settings.ghcr_pull_user, &settings.ghcr_pull_token) {
+        secrets.tell("GHCR_PULL_USER", user);
+        secrets.set("GHCR_PULL_TOKEN", token);
+        given.push(token.clone());
+    }
     let for_box = github_token(&record, &target, token, &mut secrets, log).await?;
     if let Some(host) = github::enterprise_host() {
         secrets.tell("GH_HOST", host);

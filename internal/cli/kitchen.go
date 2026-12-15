@@ -36,6 +36,10 @@ const (
 // token has no flag of its own: a flag value lands in the shell history.
 const kitchenOnePasswordTokenEnv = "SANDCASTLE_KITCHEN_1PASSWORD_TOKEN"
 
+// kitchenGHCRPullTokenEnv carries the classic token every Box pulls from
+// ghcr.io with.
+const kitchenGHCRPullTokenEnv = "SANDCASTLE_KITCHEN_GHCR_PULL_TOKEN"
+
 // kitchenManager is the Incus side of the Kitchen's commands
 // (incusx.TenantCreator in production; a fake in tests).
 type kitchenManager interface {
@@ -91,6 +95,8 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		cleanupClosedDays, cleanupEveryHours                          float64
 		onePasswordVault, onePasswordTokenFile                        string
 		noOnePassword                                                 bool
+		ghcrPullTokenFile                                             string
+		noGHCRPull                                                    bool
 	)
 	command := &cobra.Command{
 		Use:   "deploy",
@@ -119,6 +125,11 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			"value. The deploy installs op on the Kitchen's Machine and refuses a token that sees another vault, or " +
 			"not this one. It cannot check what the token may do in the vault: give the service account read access " +
 			"to that vault and nothing more. A later run that names neither keeps them; --no-1password drops them.\n\n" +
+			"With --ghcr-pull-token-file (or " + kitchenGHCRPullTokenEnv + "), every Box pulls from ghcr.io with " +
+			"that token, through a Docker credential helper; a `docker login ghcr.io` on the Box wins over it. " +
+			"GHCR refuses the GitHub App's token for an organization's private images. The token must be a " +
+			"classic token whose only scope is read:packages; the deploy asks GitHub and refuses any other. " +
+			"Everyone who can reach a Box can read it. A later run that names none keeps it; --no-ghcr-pull drops it.\n\n" +
 			"Every Tenant Member of the Shared Tenant can reach the Kitchen's Machine as root, and with it " +
 			"everything the Kitchen holds. See the Kitchen section of docs/usage.html.",
 		Args: cobra.NoArgs,
@@ -175,6 +186,19 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			}
 			if err := incusx.ValidateKitchenOnePassword(onePassword); err != nil {
 				return err
+			}
+			ghcrPullToken, err := kitchenSecret("ghcr-pull-token", "", ghcrPullTokenFile, kitchenGHCRPullTokenEnv)
+			if err != nil {
+				return err
+			}
+			var ghcrPullUser string
+			switch {
+			case noGHCRPull && ghcrPullToken != "":
+				return fmt.Errorf("--no-ghcr-pull drops the pull token: give it without --ghcr-pull-token-file and without %s", kitchenGHCRPullTokenEnv)
+			case ghcrPullToken != "":
+				if ghcrPullUser, err = checkGHCRPullToken(ctx, ghcrPullToken); err != nil {
+					return err
+				}
 			}
 			cleanup = strings.ToLower(strings.TrimSpace(cleanup))
 			if !slices.Contains(incusx.KitchenCleanupModes, cleanup) {
@@ -249,6 +273,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					OnePasswordVault:    onePassword.OnePasswordVault,
 					OnePasswordToken:    onePassword.OnePasswordToken,
 					NoOnePassword:       onePassword.NoOnePassword,
+					GHCRPullUser:        ghcrPullUser,
+					GHCRPullToken:       ghcrPullToken,
+					NoGHCRPull:          noGHCRPull,
 					Extra:               extra,
 				},
 				Binaries:       kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
@@ -306,6 +333,8 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.Float64Var(&cleanupEveryHours, "cleanup-every-hours", incusx.KitchenDefaultCleanupEveryHours, "hours between two scheduled runs of Cleanup")
 	flags.StringVar(&onePasswordVault, "1password-vault", "", "1Password vault the Kitchen also reads Repository secrets from, one item per repository titled owner/repo; needs the service account's token from --1password-token-file or "+kitchenOnePasswordTokenEnv)
 	flags.StringVar(&onePasswordTokenFile, "1password-token-file", "", "read the 1Password service account token from this file; the account needs read access to the vault and nothing more")
+	flags.StringVar(&ghcrPullTokenFile, "ghcr-pull-token-file", "", "read the token every Box pulls from ghcr.io with from this file: a classic GitHub token whose only scope is read:packages")
+	flags.BoolVar(&noGHCRPull, "no-ghcr-pull", false, "drop the ghcr.io pull token an earlier deploy gave (a run that names none keeps it)")
 	flags.BoolVar(&noOnePassword, "no-1password", false, "stop reading 1Password: drop the vault and the token an earlier deploy gave (a run that names neither keeps them)")
 	flags.StringVar(&kitchenBinaryPath, "kitchen-binary", "", "local Kitchen binary to install (default: the release asset of this version, verified against checksums.txt)")
 	flags.StringVar(&scBinaryPath, "sc-binary", "", "local sandcastle binary to install as sc (default: this binary when it runs on Linux with the Machine's architecture, else the release asset)")
@@ -634,6 +663,15 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, published, noPublish
 			fmt.Sprintf("1Password: the Kitchen reads Repository secrets from vault %q (%s).", result.OnePasswordVault, how),
 			"  The deploy did not check what the token may do in the vault: op cannot say that for a token.",
 			"  Give its service account read access to this vault and nothing more. Every Tenant Member of "+result.Tenant+" can read the token.")
+	}
+	if result.GHCRPullUser != "" {
+		how := "the token's only scope is read:packages"
+		if result.GHCRPullKept {
+			how = "kept from the earlier deploy; --no-ghcr-pull drops it"
+		}
+		lines = append(lines,
+			fmt.Sprintf("ghcr.io: every Box pulls with the token of %s (%s).", result.GHCRPullUser, how),
+			"  It reads every package "+result.GHCRPullUser+" can read. Everyone who can reach a Box can read the token.")
 	}
 	if result.GitHubAppSetupURL != "" {
 		lines = append(lines,

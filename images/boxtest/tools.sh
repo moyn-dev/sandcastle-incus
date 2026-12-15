@@ -655,9 +655,22 @@ check "the README sends the files as the image build does" "sc connect <machine>
 order=${steps#-- }
 check "the README lists the steps of the main form in order" "${order// -- /\`, \`}" tr '\n' ' ' < images/box/README.md
 mkdir -p "$lb/.docker"
-echo '{"auths":{"ghcr.io":{"auth":"eDp5"}},"credHelpers":{"ghcr.io":"kitchen"}}' > "$lb/.docker/config.json"
+echo '{"auths":{"ghcr.io":{"auth":"eDp5"},"quay.io":{"auth":"cTpy"}},"credsStore":"pass"}' > "$lb/.docker/config.json"
 tools=$(rm "$lb/.kitchen-setup/env"; on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
-exact "box.sh tools takes out the ghcr.io helper an earlier version set, so a docker login counts" '{"auths":{"ghcr.io":{"auth":"eDp5"}}}' jq -c . "$lb/.docker/config.json"
+helper=$lb/.kitchen-setup/box/bin/docker-credential-kitchen
+: > "$lb/.kitchen-setup/env"
+exact "Docker asks the Box's helper for ghcr.io, and the file's other keys stay" '{"auths":{"quay.io":{"auth":"cTpy"}},"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}' jq -c . "$lb/.docker/config.json"
+check "the helper is linked where Docker finds it without box/bin on PATH" "sudo ln -sfn $lb/.kitchen-setup/box/bin/docker-credential-kitchen /usr/local/bin/docker-credential-kitchen" cat "$lb/calls"
+exact "a docker login Docker kept in the file moves into the helper and still wins" '{"ServerURL":"ghcr.io","Username":"x","Secret":"y"}' on_lb bash -c "echo ghcr.io | '$helper' get"
+printf 'GHCR_PULL_USER=moyn-pull\nGHCR_PULL_TOKEN=ghp_PULL\n' > "$lb/.kitchen-setup/env"
+exact "a login wins over the Kitchen's pull token" '{"ServerURL":"ghcr.io","Username":"x","Secret":"y"}' on_lb bash -c "echo ghcr.io | '$helper' get"
+on_lb bash -c "echo ghcr.io | '$helper' erase"
+exact "after docker logout the helper hands out the Kitchen's pull token" '{"ServerURL":"ghcr.io","Username":"moyn-pull","Secret":"ghp_PULL"}' on_lb bash -c "echo ghcr.io | '$helper' get"
+on_lb bash -c "echo '{\"ServerURL\":\"ghcr.io\",\"Username\":\"me\",\"Secret\":\"ghp_MINE\"}' | '$helper' store"
+check "docker login keeps its login in the helper, readable by the user alone" "600 me" on_lb bash -c "stat -c %a '$lb/.kitchen-setup/ghcr-login' | tr '\n' ' '; '$helper' list | jq -r '.[\"ghcr.io\"]'"
+on_lb bash -c "echo ghcr.io | '$helper' erase"
+: > "$lb/.kitchen-setup/env"
+check "without a login or a pull token Docker pulls without credentials" "credentials not found in native keychain" on_lb bash -c "echo ghcr.io | '$helper' get"
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
 check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex node t3 msb docker" echo "$tools"
 if [ -n "$real_sshd" ]; then

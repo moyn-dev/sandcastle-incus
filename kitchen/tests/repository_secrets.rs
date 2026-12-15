@@ -1484,6 +1484,7 @@ async fn a_repository_may_not_ask_for_the_kitchens_own_names(app: Application) -
         "GH_REFRESH_TOKEN",
         "PROXY_API_KEY",
         "OP_SERVICE_ACCOUNT_TOKEN",
+        "GHCR_PULL_TOKEN",
     ] {
         let asks = format!("[secrets.{name}]\ndescription = \"mine\"\nrequired = false\n");
         let alice = sign_in(&app, "alice", "admin", &asks).await;
