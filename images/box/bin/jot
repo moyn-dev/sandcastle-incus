@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Resolve the Box's pin outside the clone. T3 can outlive a Launch, so read the current token on every call.
+set -euo pipefail
+
+real=$(cd "$HOME" && mise which jot)
+export JOT_NO_AUTO_UPDATE=1
+# An explicit server might belong to someone else. Leave its credentials to the caller.
+server=https://jot.moyn.dev
+box_server() {
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --server) [ "${2:-}" = "$server" ] || return 1 ;;
+      --server=*) [ "${1#*=}" = "$server" ] || return 1 ;;
+    esac
+    shift
+  done
+}
+if [ -f "$HOME/.kitchen-setup/jot-token" ] && box_server "$@"; then
+  # shellcheck disable=SC1091 # written by box.sh secrets
+  . "$HOME/.kitchen-setup/jot-token"
+  export JOT_SERVER="$server" JOT_DISABLE_KEYRING=1 JOT_TOKEN="$KITCHEN_JOT_TOKEN"
+fi
+exec "$real" "$@"

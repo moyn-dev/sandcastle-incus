@@ -18,7 +18,7 @@
 #                                                         They go to ~/.kitchen-setup/env and, with a renewal
 #                                                         secret, to ~/.kitchen-setup/github-renewal
 # gh and git get the box's GitHub token through box/bin/gh, which github-token.sh keeps renewed. The token is the
-# Kitchen's GitHub App token for this repository alone; no person's token is on the box.
+# Kitchen's GitHub App token for this repository alone; the Box holds no personal GitHub token.
 set -euo pipefail
 # Ubuntu's 002 leaves what the box makes group-writable, and msb refuses a store under a group-writable directory.
 # T3, its agents and the repo's setup task start from here and keep this.
@@ -91,7 +91,7 @@ apt_install() {
 # v2 run a repository's own services, such as its database.
 packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less docker.io docker-compose-v2'
 # What a box must answer to, image or not.
-commands='git curl jq make python3 mise gh claude codex node t3 msb docker'
+commands='git curl jq make python3 mise gh claude codex node t3 msb jot docker'
 # sshd's penalty for a connection that closes without trying to authenticate, set to nothing. The others stay.
 sshd_set='PerSourcePenalties noauth:0'
 # Before the base image's drop-ins: sshd keeps the first value it reads for each penalty.
@@ -231,6 +231,7 @@ tools() {
   local c missing=''
   for c in $commands; do command -v "$c" >/dev/null || missing+=" $c"; done
   [ -z "$missing" ] || { echo "box.sh: missing on this box:$missing" >&2; exit 1; }
+  jot version >/dev/null
   (cd "$HOME" && mise ls --current --no-header)
   # sshd's whole configuration as it reads it, so a drop-in read earlier that sets the penalty counts too.
   local effective
@@ -255,8 +256,14 @@ if [ "${1:-}" = secrets ]; then
   # github-token.sh takes this lock: a renewal that is under way finishes before the new secrets replace its result.
   exec 9> "$home/github-token.lock"
   flock 9
+  if grep -q '^KITCHEN_JOT_TOKEN=' <<<"$secrets"; then
+    grep '^KITCHEN_JOT_TOKEN=' <<<"$secrets" > "$home/jot-token.new"
+    mv "$home/jot-token.new" "$home/jot-token"
+  else
+    rm -f "$home/jot-token"
+  fi
   # env first: cut short after it, the box keeps the record of the launch before, whose token still works.
-  grep -v '^GH_RENEWAL_\|^GH_TOKEN_EXPIRES_AT=' <<<"$secrets" > "$home/env.new"
+  grep -v '^KITCHEN_JOT_TOKEN=\|^GH_RENEWAL_\|^GH_TOKEN_EXPIRES_AT=' <<<"$secrets" > "$home/env.new"
   mv "$home/env.new" "$home/env"
   # A box launched before the Kitchen handed out its own token holds the launcher's refresh token here.
   rm -f "$home/github-refresh"

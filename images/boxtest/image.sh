@@ -109,6 +109,7 @@ echo "mise $*" >> "$CALLS"
 [ "$1" != latest ] || case $2 in claude) echo 9.9.9 ;; *) awk -F'"' -v t="$2" 'index($0, t " = ") == 1 || index($0, "\"" t "\" = ") == 1 { print $(NF - 1) }' mise.toml ;; esac
 SH
 chmod +x "$tmp/bin/mise"
+check "update includes the public jot release" "github:moyn-dev/homebrew-jot" run $b update --dry-run
 check "update lists the exact pins" "github:superradcompany/microsandbox" run $b update --dry-run
 exact "update leaves node to its major" "0" grep -c "^ *node " <(run $b update --dry-run)
 : > "$CALLS"

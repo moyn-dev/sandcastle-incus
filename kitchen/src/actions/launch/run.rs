@@ -133,6 +133,9 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     let Some(record) = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? else {
         return stop("The Box's record is gone, so there is nothing to launch.");
     };
+    if job.user_id != record.user_id {
+        return stop("This Box belongs to a different launcher.");
+    }
     let target = record.target()?;
     let name = record.name()?;
     let config = laravel::config();
@@ -203,7 +206,9 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         &from_1password,
     )
     .await?;
-    machine(&name, &kitchen_setup.1, log).await?;
+    let state = machine_state(&name, log).await?;
+    personal_jot(job, &record, state, &mut secrets, log).await?;
+    machine(&name, state, &kitchen_setup.1, log).await?;
 
     log.begin(2, "files").await?;
     let archive = box_files_archive(kitchen_setup.0.as_deref())?;
@@ -325,6 +330,42 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
             }))
         }
     }
+}
+
+async fn personal_jot(
+    job: &Job,
+    record: &BoxRecord,
+    state: Option<MachineState>,
+    secrets: &mut BoxSecrets,
+    log: &mut JobLog,
+) -> Result<(), Failure> {
+    let token = match crate::actions::jot::for_launcher(record.user_id).await {
+        Ok(Some(token)) => token,
+        Ok(None) => return Ok(()),
+        Err(error) if redact::undecryptable(&error) => {
+            return stop("The Kitchen cannot decrypt your jot token. Replace it or remove it on the Jot page.");
+        }
+        Err(error) => return Err(error.into()),
+    };
+
+    // Someone with an earlier shell or pairing link may still reach a shared Box.
+    if record.audience().admits_others() {
+        if box_github::held_a_secret(record) || state.is_some() {
+            log.say("jot: this Box was shared. Only a new Box can receive a personal jot token.")
+                .await?;
+            return Ok(());
+        }
+        jobs::keep_for_launcher(job).await?;
+        update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
+            personal_jot: true
+        })
+        .await?;
+    }
+
+    secrets.set("KITCHEN_JOT_TOKEN", &token);
+    log.redact(secrets.values());
+    given_secrets::remember(&record.machine, record.created_at, GivenFrom::Jot, &[token]).await?;
+    Ok(())
 }
 
 /// The Box's GitHub token: the Kitchen's own installation token for the Box's repository, at
@@ -591,11 +632,12 @@ async fn repository_secrets(
     let found = repository_secrets::for_launch(&for_box.repository, for_box.access, &setup.secrets).await?;
     for value in &found.values {
         secrets.set(value.name.as_str(), &value.value);
-        log.say(match value.from {
-            GivenFrom::Stored => format!("secret {}: set", value.name),
-            GivenFrom::OnePassword => format!("secret {}: set, from 1Password", value.name),
-        })
-        .await?;
+        let source = if value.from == GivenFrom::OnePassword {
+            ", from 1Password"
+        } else {
+            ""
+        };
+        log.say(format!("secret {}: set{source}", value.name)).await?;
     }
     log.redact(secrets.values());
     if !found.withheld.is_empty() {
@@ -667,8 +709,7 @@ async fn repository_secrets(
     ))
 }
 
-/// Phase 1: the Box's Machine exists, runs and answers.
-async fn machine(name: &BoxName, setup: &KitchenSetup, log: &mut JobLog) -> Result<(), Failure> {
+async fn machine_state(name: &BoxName, log: &mut JobLog) -> Result<Option<MachineState>, Failure> {
     let machines = match sc::machines().await {
         Ok(machines) => machines,
         Err(error) => {
@@ -681,14 +722,27 @@ async fn machine(name: &BoxName, setup: &KitchenSetup, log: &mut JobLog) -> Resu
         }
     };
 
+    Ok(machines
+        .iter()
+        .find(|machine| machine.name == name.as_str())
+        .map(|machine| machine.state))
+}
+
+/// Phase 1: the Box's Machine exists, runs and answers.
+async fn machine(
+    name: &BoxName,
+    state: Option<MachineState>,
+    setup: &KitchenSetup,
+    log: &mut JobLog,
+) -> Result<(), Failure> {
     let config = laravel::config();
     let image = &config.section::<Launch>().box_image;
-    match machines.iter().find(|machine| machine.name == name.as_str()) {
-        Some(machine) if machine.state == MachineState::Running => {
+    match state {
+        Some(MachineState::Running) => {
             log.say("exists").await?;
             log.outcome(PhaseOutcome::Already);
         }
-        Some(_) => {
+        Some(MachineState::Stopped) => {
             log.say("exists, stopped").await?;
             if run_logged(sc::start(name)?, log).await? != Some(0) {
                 return stop("The Box's Machine could not be started.");

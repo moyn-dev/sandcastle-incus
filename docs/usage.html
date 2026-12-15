@@ -542,6 +542,12 @@ sc kitchen secret unset API_KEY --yes</code></pre>
     </ul>
     <p><strong>A CLI token ends with membership.</strong> Only an active member of the Kitchen's GitHub organization may use the Kitchen. The Kitchen asks GitHub about each person who uses <code>sc</code>, at most once in 5 minutes. When GitHub answers that the person is no active member, the Kitchen revokes all their CLI tokens, ends their browser sessions and answers <code>401</code>; sc then asks them to sign in again, and the sign-in is refused. When GitHub cannot be asked, the last answer counts for 24 hours and nothing is revoked. After that the Kitchen answers <code>403</code> with <code>The Kitchen could not ask GitHub for 24 hours …</code> until GitHub answers again. The Kitchen asks with its own GitHub App. A Kitchen that signs people in with a client registered by hand, and has no App installed on the organization with leave to read its members, cannot ask on its own: there sc sends you through the browser once in 24 hours, and a person who left is out after 24 hours at the latest.</p>
 
+    <h4 id="kitchen-cli-jot">Personal jot login for Boxes</h4>
+    <pre><span class="cmd">sc update-jot-login</span> [<span class="flag">--expires-in</span> 168h | <span class="flag">--status</span> | <span class="flag">--remove</span>] [<span class="flag">--json</span>]</pre>
+    <p>Run <code>sc update-jot-login</code> on a computer signed in to <code>https://jot.moyn.dev</code>. It creates a jot automation token and saves it to your account in the active remote’s Kitchen. The default lifetime is 90 days. Use <code>--expires-in 168h</code> for seven days. The Kitchen’s Jot page manages the same setting.</p>
+    <p>Use <code>--status</code> to check whether a token is saved or <code>--remove</code> to forget it. Neither needs jot installed. <code>--json</code> returns only <code>login</code> and <code>configured</code>. The Kitchen does not check expiry or renew tokens.</p>
+    <p>Only launch code you trust. Repository scripts and members of the Shared Tenant can read the token. New Boxes with a token are private to you. Relaunch existing private Boxes to apply changes. Shared Boxes never receive the token. Revoke old tokens in jot to invalidate existing copies.</p>
+
     <h4 id="kitchen-cli-status">Status, sign-in and the GitHub App</h4>
     <pre><span class="cmd">sc kitchen status</span> [<span class="flag">--json</span>]
 <span class="cmd">sc kitchen sign-in</span> [<span class="flag">--json</span>]

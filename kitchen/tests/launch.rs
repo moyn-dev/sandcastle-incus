@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use app::actions::github::{RepositoryAccess, SimulatedPerson};
 use app::actions::launch::{BoxName, LaunchTarget};
+use app::actions::redact::Redactor;
+use app::actions::{given_secrets, jot};
 use app::jobs::LaunchBox;
 use app::models::{BoxRecord, Job, JobKind, JobLine, JobPhase, JobState, LaunchResult, PhaseOutcome, User};
 use laravel::auth::social::Token;
@@ -14,6 +16,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::{crypt, queue};
 use serde_json::{Value, json};
+use support::cli::{Person, deleted_archive, sign_in, user};
 use support::github_app::*;
 
 const SIMULATE_TOKEN: &str = "e2e-shared-secret";
@@ -91,6 +94,10 @@ fn box_output() -> String {
 /// A fake `sc` for the Launch Project: `create` adds the Machine, and the Box answers `on_box`
 /// to the connection that sets it up.
 fn sc(machines: &Machines, on_box: impl Into<process::FakeHandler>) -> ProcessFake {
+    sc_for(BOX, machines, on_box)
+}
+
+fn sc_for(machine: &'static str, machines: &Machines, on_box: impl Into<process::FakeHandler>) -> ProcessFake {
     let listed = machines.clone();
     let created = machines.clone();
 
@@ -99,10 +106,10 @@ fn sc(machines: &Machines, on_box: impl Into<process::FakeHandler>) -> ProcessFa
             process::result().output(listing(&listed))
         })
         .with("sc create *", move |_: &Invocation| {
-            created.lock().unwrap().push(BOX);
+            created.lock().unwrap().push(machine);
             process::result().output("Machine created.\n")
         })
-        .with(format!("sc connect -q {PROJECT}/{BOX} -- true").as_str(), "")
+        .with(format!("sc connect -q {PROJECT}/{machine} -- true").as_str(), "")
         .with("sc connect -q * tar -x -C *", "")
         .with("sc connect -q *box.sh secrets*", on_box)
         .prevent_stray_processes()
@@ -243,6 +250,7 @@ async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: A
                 && !stdin.contains("PROXY_API_KEY")
                 && !stdin.contains("GHCR_PULL_")
                 && !stdin.contains("GH_HOST")
+                && !stdin.contains("KITCHEN_JOT_TOKEN")
         })
         .assert_ran_where(|process| {
             process.command().contains("tar -x -C") && process.input().is_some_and(|tar| tar.len() > 10_000)
@@ -1112,6 +1120,105 @@ fn handed(processes: &ProcessFake, name: &str) -> Option<String> {
         .lines()
         .find_map(|line| line.strip_prefix(&format!("{name}=")))
         .map(str::to_owned)
+}
+
+#[laravel::test(app = simulated_app)]
+async fn each_launch_of_the_same_repository_gets_only_its_launchers_jot_token(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let bob = sign_in_as_bob(&app).await;
+    let ada = sign_in(
+        &app,
+        &Person::new("ada")
+            .reads("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7"),
+    )
+    .await;
+    let bobs = "first-personal-value";
+    let adas = "second-personal-value";
+    jot::set(&user("bob").await?, bobs).await?.unwrap();
+    jot::set(&user("ada").await?, adas).await?.unwrap();
+
+    for (browser, machine, own, other) in [(&bob, BOX, bobs, adas), (&ada, "ada-kitchen-7", adas, bobs)] {
+        let processes = sc_for(machine, &machines, move |_: &Invocation| {
+            process::result().output(format!("echo {own}\n== 9. {own}\n{}", box_output()))
+        });
+        app.post("/moyn-dev/kitchen/issues/7")
+            .with_cookies_from(browser)
+            .await
+            .assert_redirect();
+
+        assert_eq!(handed(&processes, "KITCHEN_JOT_TOKEN").as_deref(), Some(own));
+        assert!(!secrets_sent(&processes).contains(other));
+        assert!(ran(&processes, own).is_empty());
+        let job = Job::first_where(Job::machine.eq(machine)).await?.expect("a job");
+        assert_eq!(job.state, JobState::Done);
+        assert!(job.launcher_alone);
+        let record = BoxRecord::first_where(BoxRecord::machine.eq(machine))
+            .await?
+            .expect("a Box");
+        assert!(!record.audience().admits_others());
+    }
+
+    let log = stored_log().await?;
+    assert_eq!(log.matches("echo [redacted]").count(), 2);
+    assert_eq!(phase(9).await?.name, "[redacted]");
+    assert!(!log.contains(bobs) && !log.contains(adas));
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn removing_a_jot_token_stops_delivery_but_keeps_the_box_private_and_its_archive_redacted(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let token = "old-personal-value";
+    let bob = sign_in_as_bob(&app).await;
+    jot::set(&user("bob").await?, token).await?.unwrap();
+    {
+        let processes = sc(&machines, box_output());
+        app.post("/moyn-dev/kitchen/issues/7")
+            .with_cookies_from(&bob)
+            .await
+            .assert_redirect();
+        assert_eq!(handed(&processes, "KITCHEN_JOT_TOKEN").as_deref(), Some(token));
+    }
+
+    app.delete("/jot")
+        .with_cookies_from(&sign_in_as_bob(&app).await)
+        .await
+        .assert_redirect_to("/jot");
+    let processes = sc(&machines, box_output());
+    launch_as_bob(&app).await;
+    assert_eq!(ran(&processes, "box.sh secrets").len(), 1);
+    assert_eq!(handed(&processes, "KITCHEN_JOT_TOKEN"), None);
+    let record = the_box().await?;
+    assert!(!record.audience().admits_others());
+    let job = Job::query().order_by(Job::id.desc()).first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Done);
+    assert!(job.launcher_alone);
+
+    let archive = deleted_archive("bob", "kitchen", 7).await?;
+    given_secrets::keep_for(BOX, record.created_at, archive.id).await?;
+    given_secrets::forget_stored(archive.id).await?;
+    assert_eq!(Redactor::of_archive(&archive).await?.text(token), "[secret]");
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_previously_shared_box_does_not_receive_a_new_personal_jot_token(app: Application) -> laravel::Result<()> {
+    let machines = Machines::default();
+    {
+        let _processes = sc(&machines, box_output());
+        launch_as_bob(&app).await;
+        assert!(the_box().await?.audience().admits_others());
+    }
+    jot::set(&user("bob").await?, "new-personal-value").await?.unwrap();
+    let processes = sc(&machines, box_output());
+    launch_as_bob(&app).await;
+    assert_eq!(ran(&processes, "box.sh secrets").len(), 1);
+    assert!(!secrets_sent(&processes).contains("new-personal-value"));
+    assert_eq!(handed(&processes, "KITCHEN_JOT_TOKEN"), None);
+    Ok(())
 }
 
 #[laravel::test(app = live_app)]

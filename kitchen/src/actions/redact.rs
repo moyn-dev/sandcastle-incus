@@ -259,7 +259,7 @@ impl Redactor {
 
     /// For the sessions in an archive: what the Box was given, for as long as the Kitchen keeps
     /// that, which is until the archive's summary is done for a stored value and until the
-    /// archive expires for one from 1Password; what the repository's secrets hold now; the model
+    /// archive expires for 1Password and personal jot tokens; what the repository's secrets hold now; the model
     /// proxy's key and the token of the Kitchen's 1Password vault. After the summary, a stored value that was replaced or removed is not
     /// known any more, and only its shape can still hide it.
     pub async fn of_archive(archive: &Archive) -> laravel::Result<Self> {
