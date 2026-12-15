@@ -13,7 +13,8 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `bin/docker-credential-kitchen` | Docker's credential helper for `ghcr.io`: a `docker login` kept on the Box, else the Kitchen's pull token |
 | `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged. `kitchen.py plugins <plugins.toml> <kitchen-setup.toml>` prints the plugins a Box has, one TAB-separated line each |
 | `plugins.toml` | The agent plugins every Box has, pinned: pstack and mattpocock-skills. See "The agent plugins" |
-| `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh` |
+| `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh`. `agy acp`, which T3 runs, is left as it is: ACP ignores `--model` |
+| `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
 | `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 
@@ -113,7 +114,7 @@ renewal under way finishes first. Exit 0.
 | `<owner>/<repo>` | The repository. It is cloned to `~/<repo>` with `gh repo clone` |
 | `<kind>` | `issues`, `pull` or `repo`. The caller validates it: any word but `pull` and `repo` is read as `issues` |
 | `<n>` | The issue or pull request number; `-` for `repo` |
-| `<proxy-url>` | The model proxy's base URL, for Claude Code (`ANTHROPIC_BASE_URL`), Codex (`<proxy-url>/v1`, the provider written to `~/.codex/config.toml` in front of what Codex keeps there) and agy (`GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY`, and `{"modelProvider": "gemini"}` in `~/.gemini/antigravity-cli/settings.json`). `-` is an install without a model proxy: the agents sign in on their own, `agent.env` is emptied, and what an earlier Launch wrote for a proxy is removed: Codex's provider (its marketplaces and plugins stay), agy's `modelProvider` (its settings file goes when that was all it held) |
+| `<proxy-url>` | The model proxy's base URL, for Claude Code (`ANTHROPIC_BASE_URL`), Codex (`<proxy-url>/v1`, the provider written to `~/.codex/config.toml` in front of what Codex keeps there) and agy (`GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY`, and `{"modelProvider": "gemini"}` in `~/.gemini/antigravity-cli/settings.json`). `-` is an install without a model proxy: the agents sign in on their own, `agent.env` is emptied, and what an earlier Launch wrote for a proxy is removed: Codex's provider (its marketplaces and plugins stay), agy's `modelProvider` (its settings file goes when that was all it held), and T3's Antigravity instance when it is exactly the one a Launch writes. With a proxy and an `agy` on the Box, the step also turns on Antigravity in T3, see "Antigravity in T3" |
 | `<t3-port>` | The port T3 serves on, on every IPv4 address (`0.0.0.0`). kitchen-setup used 3773 |
 
 The branch is `issues/<n>` for an issue (the local one, else origin's, else a new one from the default branch), the
@@ -386,6 +387,37 @@ open-pstack --only agy`, or `git`, which installs a shallow clone of the release
 - **The Kitchen's own Machine** has none of this: it runs no agent.
 - `mise run image:box:update` moves the pins of `plugins.toml` to the latest GitHub release of each.
 
+## Antigravity in T3
+
+With a model proxy, and an `agy` on the Box (one other than `box/bin/agy`), the step `proxy` merges T3's provider
+instance for Antigravity into `~/.t3/userdata/settings.json`:
+
+```json
+{"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true, "config": {"authMethod": "gemini-api-key"}}}}
+```
+
+T3 has the driver off by default. The merge keeps every other key, and a Launch that finds the instance as written
+leaves the file alone. The API key stays out of the file: T3 runs with `shell.sh` sourced, so the `agy acp` it starts
+reads `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` from `agent.env`. A settings file that is not a JSON object is left
+alone, with the line `!! <file> is not a JSON object, so it is left alone and T3 offers no Antigravity until it is
+fixed`, and the Launch goes on. T3 watches the file, so a T3 that runs already offers the provider. A Launch without a
+proxy removes the instance only when it is exactly the one above; one a person changed stays.
+
+In ACP mode agy asks the proxy for its own default model, `gemini-3.1-pro-preview`, or for base names such as
+`gemini-4-neon` with the thinking level apart. ACP ignores `--model` and refuses `gemini-api://` ids in
+`session/set_model` (agy 1.5.31). So a T3 thread answers through Antigravity only once the proxy serves those names.
+
+## The sandcastle skill
+
+The step `skill` installs `box/skills/sandcastle/`, the `sandcastle` skill that teaches an agent to drive `sc` and
+`sc-adm`, where `sc skill install` puts it: `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/sandcastle` and
+`${CODEX_HOME:-~/.codex}/skills/sandcastle`. Each copy has the marker `.sc-skill-version` that `sc skill install`
+writes, with the same content version (`version=<12 hex digits>`, `cli=box.sh`), so an `sc` on the Box reports the
+copy as managed and up to date. A Launch replaces a copy that differs from `box/skills/sandcastle/` or has another
+marker, and is `already` when both copies match. A `sandcastle` directory without the marker is someone's own: it
+stays, with the line `!! <dir> has no .sc-skill-version, so it is someone's own and left as it is`. The step also
+copies the platform payload's `publish-port` skill for Claude Code when the Box has the payload.
+
 ## Exit codes
 
 | Form | 0 | Not 0 |
@@ -512,7 +544,7 @@ Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.t
 `agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
-`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `~/.kitchen-setup/plugins/` (the versions agy was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
+`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/` and `skills/publish-port/` in `~/.claude` and `skills/sandcastle/` in `~/.codex`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `~/.kitchen-setup/plugins/` (the versions agy was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.

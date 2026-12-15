@@ -44,7 +44,7 @@ description = "On a kitchen-setup box only: Incus from Zabbly, Tailscale, and in
 run = "scripts/kitchen-setup.sh"
 
 [tasks."skill:sync"]
-description = "Copy the tracked agent skill (docs/agents/skills/sandcastle) into the embedded copy the binary ships (internal/agentskill/sandcastle)"
+description = "Copy the tracked agent skill (docs/agents/skills/sandcastle) into the embedded copy the binary ships (internal/agentskill/sandcastle) and the copy every Box gets (images/box/skills/sandcastle)"
 run = "make skill-sync"
 
 [tasks."kitchen:build"]

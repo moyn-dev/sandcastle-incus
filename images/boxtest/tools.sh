@@ -678,6 +678,21 @@ if [ -n "$real_sshd" ]; then
 else
   skip "sshd's drop-in, checked by an sshd" "no OpenSSH 9.8 or later on this computer"
 fi
+# Antigravity in T3, with a proxy and agy on the Box.
+t3=$lb/.t3/userdata/settings.json
+exact "T3 gets an Antigravity instance, enabled, signed in with the proxy's Gemini API key" '{"driver":"antigravity","enabled":true,"config":{"authMethod":"gemini-api-key"}}' jq -c .providerInstances.antigravity "$t3"
+exact "the key stays out of T3's settings" "0" grep -c -e apiKey -e '"pk"' "$t3"
+jq '. + {"theme": "dark"} | .providerInstances.mine = {"driver": "codex"}' "$t3" > "$t3.new" && mv "$t3.new" "$t3"
+# The sandcastle skill, where sc skill install puts it, with sc's marker.
+for d in .claude .codex; do
+  check "the sandcastle skill is in $d/skills" "name: sandcastle" head -3 "$lb/$d/skills/sandcastle/SKILL.md"
+  exact "and the same as images/box/skills/sandcastle" "" diff -r -x .sc-skill-version images/box/skills/sandcastle "$lb/$d/skills/sandcastle"
+  if [ -n "${SC_SKILL_VERSION:-}" ]; then
+    check "its marker has the version sc computes for the skill" "version=$SC_SKILL_VERSION" cat "$lb/$d/skills/sandcastle/.sc-skill-version"
+  else
+    check "it has sc's marker" "version=" cat "$lb/$d/skills/sandcastle/.sc-skill-version"
+  fi
+done
 again=$(launch https://proxy.test)
 if [ -n "$real_sshd" ]; then
   check "a second Launch leaves sshd's drop-in alone" "$(printf -- '%s\n   already' "$sshd_step")" echo "$again"
@@ -689,6 +704,9 @@ check "the user's own line stays first" "my own line" head -1 "$lb/.claude/CLAUD
 exact "the Launch's section is there once" "1" grep -c "kitchen-box: begin" "$lb/.claude/CLAUDE.md"
 check "a second Launch prints the thread's path again" "Thread path: /threads/th-1" echo "$again"
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   already')" echo "$again"
+check "T3 keeps its other settings" "dark" jq -r .theme "$t3"
+check "and the person's own provider instances" "codex" jq -r .providerInstances.mine.driver "$t3"
+check "a second Launch leaves the skills alone" "$(printf -- '-- skill: publish-port and sandcastle for Claude Code, sandcastle for Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
 check "a second Launch finds the Box's ports open" "$(printf -- "-- ports: T3's port 3773 and 8000 to 8999 open behind the Box's HTTPS names\n   already")" echo "$again"
 exact "a second Launch opens no port" "1" grep -c "^sc-port open" "$lb/calls"
@@ -727,6 +745,7 @@ check "also written with an equals sign" "agy ran: --model=gemini-api://gemini-3
 check "without a proxy agy is left as it is" "agy ran: -p x" agy_wrapped agy -p x
 check "a command that runs no model gets no model" "agy ran: plugin list" agy_wrapped env GOOGLE_GEMINI_BASE_URL=https://proxy.test agy plugin list
 check "the wrapper says when there is no agy behind it" "no agy on PATH after box/bin" on_lb env PATH="$lb/.kitchen-setup/box/bin:/usr/bin:/bin" "$lb/.kitchen-setup/box/bin/agy" -p x
+check "T3's agy acp gets no model, which ACP ignores" "agy ran: acp" agy_wrapped env GOOGLE_GEMINI_BASE_URL=https://proxy.test agy acp
 
 # A second Launch changes nothing.
 check "a second Launch finds the plugins as they were" "$(printf -- '-- plugins: box/plugins.toml'"'"'s plugins at their latest release, for the agents on this Box\n   already')" echo "$again"
@@ -734,6 +753,8 @@ check "a second Launch finds the plugins as they were" "$(printf -- '-- plugins:
 # A new release: every agent moves to it, and says so.
 calls_before=$(wc -l < "$lb/calls")
 release michael-denyer/pstack-claude pstack 0.9.190
+echo changed >> "$lb/.codex/skills/sandcastle/SKILL.md"
+echo stray > "$lb/.claude/skills/sandcastle/stray.md"
 release mattpocock/skills mattpocock-skills 1.3.3
 newer=$(launch https://proxy.test)
 check "a new release moves Claude Code" "claude: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
@@ -742,6 +763,10 @@ check "and agy" "agy: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
 check "and agy's other plugin, from the new tag" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
 check "and mattpocock-skills in Codex" "codex: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
 check "the step ends done" "   done " plugins_of "$newer"
+check "a Launch repairs a skill that was changed" "$(printf -- '-- skill: publish-port and sandcastle for Claude Code, sandcastle for Codex\n   done')" echo "$newer"
+for d in .claude .codex; do
+  exact "$d/skills/sandcastle is as images/box/skills/sandcastle again" "" diff -r -x .sc-skill-version images/box/skills/sandcastle "$lb/$d/skills/sandcastle"
+done
 check "Claude Code's marketplace goes to the release's tag, not the branch" "claude plugin marketplace add michael-denyer/pstack-claude#v0.9.190" tail -n +"$((calls_before + 1))" "$lb/calls"
 check "Claude Code is told to install the plugin from it" "claude plugin install pstack@pstack-claude" tail -n +"$((calls_before + 1))" "$lb/calls"
 check "Codex's marketplace goes to the tag too" "codex plugin marketplace add michael-denyer/pstack-claude --ref v0.9.190" tail -n +"$((calls_before + 1))" "$lb/calls"
@@ -752,12 +777,17 @@ check "Claude Code's marketplace is at the tag" "v0.9.190" jq -r '.["pstack-clau
 check "the Launch ends well" "rc=0" echo "$newer"
 check "Claude Code holds the new version" "0.9.190" jq -r '.plugins["pstack@pstack-claude"][0].version' "$lb/.claude/plugins/installed_plugins.json"
 
+rm "$lb/.claude/skills/sandcastle/.sc-skill-version"
+echo mine > "$lb/.claude/skills/sandcastle/SKILL.md"
 # A Launch without GitHub: every command fails, and the Launch still ends well.
 release michael-denyer/pstack-claude pstack 0.9.191
 touch "$lb/plugins-down"
 down=$(launch https://proxy.test)
 check "a failed update is a line of its own" "!! claude plugin marketplace remove pstack-claude failed (exit 1): " plugins_of "$down"
 check "agy's failure too" "!! npx open-pstack@0.9.191 --only agy failed (exit 1)" plugins_of "$down"
+check "a sandcastle skill without sc's marker is left as it is, with a line" "!! $lb/.claude/skills/sandcastle has no .sc-skill-version, so it is someone's own and left as it is" echo "$down"
+check "it keeps its own SKILL.md" "mine" cat "$lb/.claude/skills/sandcastle/SKILL.md"
+rm -r "$lb/.claude/skills/sandcastle"
 exact "agy keeps the record of the copy it had" "0.9.190" cat "$lb/.kitchen-setup/plugins/agy-pstack"
 check "the step still ends done" "   done " plugins_of "$down"
 check "the Launch goes on to the thread" "Thread path: /threads/th-1" echo "$down"
@@ -947,17 +977,23 @@ check "and takes the Gemini provider out of agy's settings, which holds nothing 
 exact "and the keys out of agent.env" "0" grep -c GEMINI "$lb/.kitchen-setup/agent.env"
 exact "a Launch without a model proxy leaves agent.env empty" "0" wc -c < "$lb/.kitchen-setup/agent.env"
 check "a Launch without a model proxy still ends well" "rc=0" echo "$none"
+exact "a Launch without a model proxy takes Antigravity out of T3" "null" jq .providerInstances.antigravity "$t3"
+check "and keeps T3's other settings" "dark" jq -r .theme "$t3"
+check "and the person's own instances" "codex" jq -r .providerInstances.mine.driver "$t3"
 none=$(launch -)
 check "a second Launch without a model proxy is skipped too" "$(printf -- '-- proxy: none, Claude Code, Codex and agy sign in on their own\n   skipped')" echo "$none"
 # Codex's own provider and agy's own settings, which the proxy step merges with.
 mkdir -p "$lb/.gemini/antigravity-cli"
 printf 'not json {\n' > "$lb/.gemini/antigravity-cli/settings.json"
+printf 'not json {\n' > "$t3"
 printf 'model_provider = "openai"\nmodel = "x"\n\n[marketplaces.keep]\nsource = "k"\n\n[profiles.p]\nmodel_provider = "proxy"\n' > "$lb/.codex/config.toml"
 merged=$(launch https://proxy.test)
 check "a settings file of agy that is no JSON is a line of the Launch" "!! $lb/.gemini/antigravity-cli/settings.json is not a JSON object, so it is left alone" echo "$merged"
 check "the Launch goes on after it" "-- shells: " echo "$merged"
 check "and ends well" "rc=0" echo "$merged"
 check "the file is as it was" "not json {" cat "$lb/.gemini/antigravity-cli/settings.json"
+check "T3's settings that are no JSON are a line of the Launch" "!! $t3 is not a JSON object, so it is left alone and T3 offers no Antigravity" echo "$merged"
+check "and stay as they were" "not json {" cat "$t3"
 exact "Codex has one top-level model_provider, the proxy's" "model_provider=\"proxy\"" sh -c "awk '/^\\[/ { exit } /^model_provider/' '$lb/.codex/config.toml' | tr -d ' '"
 exact "the user's model_provider = openai is gone" "0" grep -c '"openai"' "$lb/.codex/config.toml"
 exact "a profile's model_provider stays" "1" sh -c "sed -n '/^\\[profiles.p\\]/,\$p' '$lb/.codex/config.toml' | grep -c 'model_provider = \"proxy\"'"
@@ -973,10 +1009,12 @@ exact "and the proxy's table" "0" grep -c '^\[model_providers.proxy\]' "$lb/.cod
 exact "but not a profile's own model_provider" "1" grep -c '^model_provider = "proxy"' "$lb/.codex/config.toml"
 check "and the user's marketplace" "[marketplaces.keep]" cat "$lb/.codex/config.toml"
 rm -f "$lb/.gemini/antigravity-cli/settings.json" "$lb/.codex/config.toml"
+printf '{"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true, "config": {"authMethod": "oauth-personal"}}}}\n' > "$t3"
 repo=$(printf 'GH_TOKEN=gho_LAUNCH\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
   on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo repo - - 3773 2>&1; echo "rc=$?")
 exact "a Launch for the repo starts no thread" "0" grep -c '^-- thread' <<<"$repo"
 check "a Launch for the repo ends after the project" "rc=0" echo "$repo"
+check "a Launch without a proxy leaves an Antigravity instance the person changed" "oauth-personal" jq -r .providerInstances.antigravity.config.authMethod "$t3"
 check "the pairing prints T3's links" "$(printf 'Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x')" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
 check "the pairing is labelled for the Kitchen" 't3 pair --ttl 15m --label Kitchen launch' cat "$lb/calls"
 exact "a pairing prints no router line" "0" grep -c "^Router: " <<<"$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair)"

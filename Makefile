@@ -12,15 +12,19 @@ SC_ADM_ALIAS := $(BIN_DIR)/sc-adm
 .PHONY: build install test e2e-safe clean skill-sync kitchen-build kitchen-test
 
 # The Sandcastle agent skill is tracked at docs/agents/skills/sandcastle and
-# embedded into the binary from internal/agentskill/sandcastle (go:embed
-# cannot reach outside its package). Run this after editing the tracked
-# directory; TestEmbeddedSkillMatchesTrackedSource fails on any drift.
+# copied to two places: internal/agentskill/sandcastle, embedded into the
+# binary (go:embed cannot reach outside its package), and
+# images/box/skills/sandcastle, which the Kitchen sends to every Box with the
+# rest of images/box. Run this after editing the tracked directory;
+# TestEmbeddedSkillMatchesTrackedSource fails on any drift in either copy.
 SKILL_SRC := docs/agents/skills/sandcastle
 SKILL_EMBED := internal/agentskill/sandcastle
+SKILL_BOX := images/box/skills/sandcastle
 skill-sync:
-	rm -rf $(SKILL_EMBED)
-	mkdir -p $(dir $(SKILL_EMBED))
+	rm -rf $(SKILL_EMBED) $(SKILL_BOX)
+	mkdir -p $(dir $(SKILL_EMBED)) $(dir $(SKILL_BOX))
 	cp -R $(SKILL_SRC) $(SKILL_EMBED)
+	cp -R $(SKILL_SRC) $(SKILL_BOX)
 
 # One fat binary; the other names are symlinks that select their role via argv[0]
 # (see cmd/sandcastle/main.go). No separate admin binary is built.

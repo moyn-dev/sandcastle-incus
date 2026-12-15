@@ -777,6 +777,26 @@ codex_proxied() {
     END { exit !found }' "$HOME/.codex/config.toml" 2>/dev/null
 }
 agy_settings=$HOME/.gemini/antigravity-cli/settings.json
+# T3's provider instance for Antigravity, which runs `agy acp`. T3 has it off by default. The key stays out of the
+# file: T3 runs with shell.sh sourced, so agy reads GEMINI_API_KEY and GOOGLE_GEMINI_BASE_URL from agent.env.
+t3_settings=$HOME/.t3/userdata/settings.json
+t3_antigravity='{"driver": "antigravity", "enabled": true, "config": {"authMethod": "gemini-api-key"}}'
+# t3_has_antigravity   whether T3's settings hold the Launch's instance, as written
+t3_has_antigravity() { jq -e --argjson a "$t3_antigravity" '.providerInstances.antigravity == $a' "$t3_settings" >/dev/null 2>&1; }
+# t3_settings_write <jq filter>   T3's settings through the filter, written only when jq succeeds. A file that is not
+# a JSON object is left alone with a warning; the Launch goes on. A result of {} removes the file.
+t3_settings_write() {
+  local new
+  new=$(mktemp)
+  if { cat "$t3_settings" 2>/dev/null || true; } |
+    jq -s --argjson a "$t3_antigravity" '(.[0] // {}) | if type == "object" then . else error("not an object") end | '"$1" > "$new" 2>/dev/null; then
+    if [ "$(jq -c . "$new")" = '{}' ]; then rm -f "$t3_settings"; else mkdir -p "${t3_settings%/*}"; put "$t3_settings" < "$new"; fi
+    wrote=1
+  else
+    echo "!! $t3_settings is not a JSON object, so it is left alone and T3 offers no Antigravity until it is fixed"
+  fi
+  rm -f "$new"
+}
 # A proxy-url of - is an install without a model proxy: the agents sign in on their own, and agent.env stays empty.
 proxy_step() {
   local rest
@@ -793,6 +813,10 @@ proxy_step() {
     if [ "$(jq -r '.modelProvider // ""' "$agy_settings" 2>/dev/null)" = gemini ]; then
       rest=$(jq -c 'del(.modelProvider)' "$agy_settings")
       if [ "$rest" = '{}' ]; then rm "$agy_settings"; else jq . <<<"$rest" > "$agy_settings.new" && mv "$agy_settings.new" "$agy_settings"; fi
+    fi
+    # T3's Antigravity instance goes only as the Launch wrote it: one a person changed is theirs.
+    if t3_has_antigravity; then
+      t3_settings_write 'del(.providerInstances.antigravity) | if .providerInstances == {} then del(.providerInstances) else . end'
     fi
     skipped
     return 0
@@ -827,6 +851,11 @@ TOML
     echo "!! $agy_settings is not a JSON object, so it is left alone and agy will not use the model proxy until it is fixed"
   fi
   rm -f "$rest"
+  # Antigravity in T3, where agy is on the Box: box/bin/agy is the wrapper, so the real one is looked for after it.
+  if PATH=${PATH#"$home/box/bin:"} type -P agy >/dev/null && ! t3_has_antigravity; then
+    # shellcheck disable=SC2016 # $a is jq's
+    t3_settings_write '.providerInstances = ((.providerInstances // {}) + {"antigravity": $a})'
+  fi
   curl -fsS -o /dev/null -m 10 "$proxy" ||
     echo "!! this box cannot reach $proxy. Agents will fail until it can: launch on an install whose network reaches it."
   [ -n "$wrote" ] || already
@@ -854,18 +883,46 @@ if ! grep -qxF "$line" "$HOME/.bashrc"; then
 fi
 [ -n "$wrote" ] || already
 
-# The platform payload's skill that tells an agent how to publish a port (ADR-0037). A box outside Sandcastle has
-# no payload.
-step "skill: publish-port for Claude Code, from the platform payload"
+# skill_version <dir>   the skill's content version as sc computes it (internal/agentskill/embed.go, Version): the
+# first 12 hex digits of SHA-256 over every file sorted by path, each as path NUL size NUL bytes NUL.
+skill_version() {
+  (cd "$1" && find . -type f ! -name .sc-skill-version | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do
+    printf '%s\0%s\0' "$f" "$(wc -c < "$f" | tr -d ' ')"
+    cat "$f"
+    printf '\0'
+  done) | sha256sum | cut -c1-12
+}
+# Two skills. The platform payload's publish-port tells an agent how to publish a port (ADR-0037); a box outside
+# Sandcastle has no payload. The sandcastle skill (docs/agents/skills/sandcastle, sent in box/skills) goes where
+# `sc skill install` puts it, with the same marker, so an sc on the Box later sees a managed copy. A copy without the
+# marker is someone's own and stays.
+step "skill: publish-port and sandcastle for Claude Code, sandcastle for Codex"
+wrote=''
 skill=/.sc/platform/share/skills/publish-port/SKILL.md
-if [ ! -r "$skill" ]; then
-  skipped
-else
-  wrote=''
+if [ -r "$skill" ]; then
   mkdir -p "$HOME/.claude/skills/publish-port"
   copy "$skill" "$HOME/.claude/skills/publish-port/SKILL.md"
-  [ -n "$wrote" ] || already
 fi
+skill=$home/box/skills/sandcastle
+marker=$(mktemp)
+# shellcheck disable=SC2016 # the backticks are text
+printf '# written by box/box.sh, as `sc skill install` writes it; do not edit\nversion=%s\ncli=box.sh\n' "$(skill_version "$skill")" > "$marker"
+for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/sandcastle" "${CODEX_HOME:-$HOME/.codex}/skills/sandcastle"; do
+  if [ -e "$dir" ] && [ ! -f "$dir/.sc-skill-version" ]; then
+    echo "!! $dir has no .sc-skill-version, so it is someone's own and left as it is"
+  elif ! cmp -s "$marker" "$dir/.sc-skill-version" || ! diff -rq -x .sc-skill-version "$skill" "$dir" >/dev/null 2>&1; then
+    mkdir -p "${dir%/*}"
+    new=$(mktemp -d "${dir%/*}/.sandcastle.new-XXXXXX")
+    chmod 755 "$new"
+    cp -R "$skill/." "$new/"
+    cp "$marker" "$new/.sc-skill-version"
+    rm -rf "$dir"
+    mv "$new" "$dir"
+    wrote=1
+  fi
+done
+rm -f "$marker"
+[ -n "$wrote" ] || already
 
 # box/session.md, in the user's own instructions for Claude Code and for Codex, which every session of either reads.
 # The section between the two marks is the Launch's: it replaces it and keeps what is around it.

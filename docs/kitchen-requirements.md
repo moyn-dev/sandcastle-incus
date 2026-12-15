@@ -113,6 +113,12 @@ and the Box keeps the image's copy. A repository turns plugins off, or lists the
 All three agents land on the newest release tag, and the step has a 5-minute budget. Rebuild and promote the Box image after
 `mise run image:box:update` moves the pins.
 
+Every Box also has the `sandcastle` skill for Claude Code and Codex, from `images/box/skills/sandcastle/`, which ships
+with the Kitchen. A Launch installs it and repairs it; nothing is configured. With a model proxy, a Launch also turns
+on Antigravity in T3. A T3 thread answers through it only once the proxy serves the model names agy asks for in ACP
+mode (`gemini-3.1-pro-preview`, and base names such as `gemini-4-neon` without the thinking level); a proxy that
+serves only `gemini-4-neon-xhigh` and its siblings does not. `images/box/README.md`, "Antigravity in T3".
+
 ## Redeploying
 
 `sc-adm kitchen deploy` writes the Kitchen's whole `/etc/kitchen/env` from its

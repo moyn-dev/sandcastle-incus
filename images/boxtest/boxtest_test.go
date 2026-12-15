@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/agentskill"
 )
 
 // readInputs reads every file the scripts test. go test caches a result by the files the test opened, and a
@@ -39,7 +41,10 @@ func runScript(t *testing.T, script string) {
 		}
 	}
 	readInputs(t, script)
-	out, err := exec.Command("bash", script).CombinedOutput()
+	cmd := exec.Command("bash", script)
+	// tools.sh checks the marker box.sh writes against the version sc computes for the same skill.
+	cmd.Env = append(os.Environ(), "SC_SKILL_VERSION="+agentskill.Version())
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s failed: %v\n%s", script, err, out)
 	}

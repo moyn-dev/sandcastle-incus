@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # agy with the model proxy's model. Without --model, agy asks for a model name the proxy does not serve
 # (gemini-3.1-pro-preview), so a Box with a proxy (GOOGLE_GEMINI_BASE_URL, written by box.sh's step proxy) gets
-# the default below. A --model of the caller, and the commands that run no model, are left as they are. Then the
-# real agy: the next one on PATH.
+# the default below. A --model of the caller, and the commands that run no model, are left as they are. So is
+# `agy acp`, which T3 runs: ACP ignores --model, and the client picks the model in the session. Then the real agy: the
+# next one on PATH.
 set -euo pipefail
 
 default=gemini-api://gemini-4-neon-xhigh
@@ -24,7 +25,7 @@ if [ -n "${GOOGLE_GEMINI_BASE_URL:-}" ]; then
     esac
   done
   case ${1:-} in
-    plugin | mcp | login | logout | update | version | help | config | completion) add='' ;;
+    plugin | mcp | login | logout | update | version | help | config | completion | acp) add='' ;;
   esac
 fi
 if [ -n "$add" ]; then exec "$real" --model "$default" "$@"; fi

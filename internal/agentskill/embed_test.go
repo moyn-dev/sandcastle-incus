@@ -40,9 +40,13 @@ func readTree(t *testing.T, root string) map[string][]byte {
 	return out
 }
 
+// boxCopy is the copy the Kitchen sends to every Box with images/box.
+const boxCopy = "../../images/box/skills/sandcastle"
+
 // TestEmbeddedSkillMatchesTrackedSource fails on any drift between the
-// tracked docs/agents/skills/sandcastle and the embedded copy: a file added,
-// removed, or changed by a single byte. Fix with `make skill-sync`.
+// tracked docs/agents/skills/sandcastle and either copy, the embedded one or
+// the Box's: a file added, removed, or changed by a single byte. Fix with
+// `make skill-sync`.
 func TestEmbeddedSkillMatchesTrackedSource(t *testing.T) {
 	tracked := readTree(t, trackedSource)
 	if len(tracked) == 0 {
@@ -52,11 +56,27 @@ func TestEmbeddedSkillMatchesTrackedSource(t *testing.T) {
 	for _, f := range Files() {
 		embeddedFiles[f.Path] = f.Data
 	}
+	copies := []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{"the embedded copy", embeddedFiles},
+		{"the Box copy " + boxCopy, readTree(t, boxCopy)},
+	}
+	for _, c := range copies {
+		if drift := treeDrift(tracked, c.files, c.name); len(drift) > 0 {
+			t.Errorf("%s drifted from %s; run `make skill-sync`:\n  %s", c.name, trackedSource, strings.Join(drift, "\n  "))
+		}
+	}
+}
+
+// treeDrift names every file that differs between tracked and other.
+func treeDrift(tracked, other map[string][]byte, otherName string) []string {
 	var names []string
 	for name := range tracked {
 		names = append(names, name)
 	}
-	for name := range embeddedFiles {
+	for name := range other {
 		if _, ok := tracked[name]; !ok {
 			names = append(names, name)
 		}
@@ -65,19 +85,17 @@ func TestEmbeddedSkillMatchesTrackedSource(t *testing.T) {
 	var drift []string
 	for _, name := range names {
 		want, inTracked := tracked[name]
-		got, inEmbedded := embeddedFiles[name]
+		got, inOther := other[name]
 		switch {
 		case !inTracked:
-			drift = append(drift, name+": only in the embedded copy")
-		case !inEmbedded:
-			drift = append(drift, name+": missing from the embedded copy")
+			drift = append(drift, name+": only in "+otherName)
+		case !inOther:
+			drift = append(drift, name+": missing from "+otherName)
 		case !bytes.Equal(want, got):
 			drift = append(drift, name+": content differs")
 		}
 	}
-	if len(drift) > 0 {
-		t.Fatalf("embedded skill drifted from %s; run `make skill-sync`:\n  %s", trackedSource, strings.Join(drift, "\n  "))
-	}
+	return drift
 }
 
 func TestFilesAndVersion(t *testing.T) {
