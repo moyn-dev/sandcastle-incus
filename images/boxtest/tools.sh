@@ -590,7 +590,8 @@ esac'
   stub gh 'case "$1 $2" in
   # What GitHub answers an installation token, which is all a box holds.
   "api user") echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
-  "repo clone") echo "gh $*" >> "$HOME/calls"; git clone -q "${@:6}" "$HOME/origin.git" "$4" ;;
+  # gh runs git from PATH, with its own credential helper, as gh 2.x does.
+  "repo clone") echo "gh $*" >> "$HOME/calls"; git -c credential.helper= clone -q "${@:6}" "https://github.com/$3.git" "$4" ;;
   *) echo "gh $* with $GH_TOKEN, for another host ${GH_ENTERPRISE_TOKEN:-none}" >> "$HOME/calls" ;;
 esac'
   stub jot '[ "$JOT_NO_AUTO_UPDATE" = 1 ] || exit 1
@@ -630,7 +631,9 @@ launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/
 # installed_plugins.json and known_marketplaces.json, Codex's config.toml and plugins/cache. The newest release of each
 # plugin is in $HOME/upstream/<plugin>; a marketplace added with a tag has that version, else the newest. With
 # $HOME/plugins-down every command fails, as without GitHub. Each notes its call in calls.
-mkdir -p "$lb/upstream"
+mkdir -p "$lb/upstream/moyn-dev"
+# The repository the Launches clone: https://github.com/moyn-dev/foo is $lb/origin.git.
+ln -s "$lb/origin.git" "$lb/upstream/moyn-dev/foo.git"
 # shellcheck disable=SC2016 # the scripts expand them
 fake_lib='
 latest() { cat "$HOME/upstream/$1"; }
@@ -1197,18 +1200,22 @@ check "a Launch moves a pinned Claude Code to the newest release" "claude: pstac
 check "by moving the marketplace to the newest tag" "claude plugin marketplace add michael-denyer/pstack-claude#v0.9.191" tail -n +"$((calls_before + 1))" "$lb/calls"
 exact "Codex's marketplaces are on the newest tag too" "2" grep -c '^ref = "v' "$lb/.codex/config.toml"
 check "agy's pinned plugin moves too" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$moved"
-# The git cache at a Launch: github.com is $lb/upstream for git, so the mirror's origin is a copy of origin.git.
+# The git cache at a Launch: gh's git clone goes through box/bin/git, which takes the mirror.
 exact "a Launch without KITCHEN_GIT_CACHE clones as before" "1" grep -cxF "gh repo clone moyn-dev/foo $lb/foo" "$lb/calls"
-git clone -q --bare "$lb/origin.git" "$lb/upstream/moyn-dev/foo.git"
 rm -rf "$lb/foo"
+# git, after box/bin/git on the Launch's PATH: notes every clone in git-clones.
+stub git "case \" \$* \" in *' clone '*) echo \"git \$*\" >> \"\$HOME/git-clones\" ;; esac
+exec $(printf %q "$real_git") \"\$@\""
 cached=$(printf 'PROXY_API_KEY=pk\nGH_TOKEN=ghs_LAUNCH\nGH_GIT_NAME=t\nGH_GIT_EMAIL=t@t\nKITCHEN_GIT_CACHE=1\nKITCHEN_GIT_CACHE_DIR=%s\n' "$lb/workspace-git" |
   on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
   on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 https://proxy.test 3773 2>&1
   echo "rc=$?")
 exact "a Launch with KITCHEN_GIT_CACHE=1 exits 0" "rc=0" tail -1 <<<"$cached"
-check "and clones the repo with the Launch Project's mirror as its reference" "gh repo clone moyn-dev/foo $lb/foo -- --reference-if-able $lb/workspace-git/github.com/moyn-dev/foo.git --dissociate" cat "$lb/calls"
+check "and gh clones the repo as before" "gh repo clone moyn-dev/foo $lb/foo" tail -n 30 "$lb/calls"
+check "where git clones it with the Launch Project's mirror as its reference" "git -c credential.helper= clone --reference-if-able $lb/workspace-git/github.com/moyn-dev/foo.git --dissociate -q https://github.com/moyn-dev/foo.git $lb/foo" cat "$lb/git-clones"
 check "the clone is on the issue's branch" "issues/12" git -C "$lb/foo" rev-parse --abbrev-ref HEAD
 exact "and does not depend on the mirror" "0" sh -c "ls '$lb/foo/.git/objects/info/alternates' 2>/dev/null | wc -l"
+rm "$lb/stub/git"
 rm -rf "$lb/.claude/plugins" "$lb/.codex" "$lb/.kitchen-setup/plugins"
 touch "$lb/plugins-down"
 image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")

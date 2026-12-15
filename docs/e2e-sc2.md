@@ -5710,12 +5710,14 @@ branch (`mise run image:box:build-in-project`, then promoted), a Kitchen with a 
 
 ---
 
-## Phase 41 — Kitchen: the git cache on /workspace (#394, ADR-0040) ✅ 41a–41g PASS 2026-12-15 in the Kitchen e2e runner (`scripts/kitchen-e2e.sh run 41`, steps/61-git-cache.sh), against kitchen-mock: pull request 2 and the repository stand in for issues 7 and 9, and the mirror is `/workspace/.kitchen/git/github.default.kt/acme/widgets.git`; 41h is not automated; not yet run on a real install
+## Phase 41 — Kitchen: the git cache on /workspace (#394, ADR-0040) ✅ 41a–41g PASS 2026-12-15 in the Kitchen e2e runner (`scripts/kitchen-e2e.sh run 41`, steps/61-git-cache.sh), against kitchen-mock: pull request 2 and the repository stand in for issues 7 and 9, and the mirror is `/workspace/.kitchen/git/github.default.kt/acme/widgets.git`; 41h and 41i are not automated, and 41h is not yet run; not yet run on a real install
 
 A Launch clones from bare mirrors on the Launch Project's `/workspace` volume. Needs a Kitchen deployed from this
 branch, a Box image built from it (`mise run image:box:build-in-project`, then promoted), and a repository
 `$ORG/kitchen` with issues 7 and 9. `P` is the Launch Project's Sandcastle Path, `B7` and `B9` the Boxes of the two
-issues, `M` the mirror `/workspace/.kitchen/git/github.com/$ORG/kitchen.git`.
+issues, `M` the mirror `/workspace/.kitchen/git/github.com/$ORG/kitchen.git`. The step `repo` runs a plain
+`gh repo clone`; its `git clone` takes the mirror through `box/bin/git`, the Box's `git` wrapper (ADR-0040,
+decision 5), so 41b–41e check the wrapper too.
 
 | Step | PASS when |
 |---|---|
@@ -5726,7 +5728,8 @@ issues, `M` the mirror `/workspace/.kitchen/git/github.com/$ORG/kitchen.git`.
 | **41e** a broken mirror costs nothing | on `B7`, `echo x > $M/HEAD`; delete `B9` and Launch issue 9 again: the job ends `done`, and `git --git-dir=$M rev-parse HEAD` works again (the mirror was made again) |
 | **41f** the repository's setup can use it | in a shell on `B7`, `kitchen-git-cache https://github.com/$ORG/kitchen.git` prints `$M`; `KITCHEN_GIT_CACHE=0 kitchen-git-cache https://github.com/$ORG/kitchen.git` prints nothing and exits 0 |
 | **41g** turned off | `sc-adm kitchen deploy --git-cache=false` (the other flags as before): the environment file holds `KITCHEN_GIT_CACHE="false"`. Delete `B9` and Launch issue 9: `grep -x KITCHEN_GIT_CACHE=0 ~/.kitchen-setup/env` matches on the new Box, and `stat -c %Y $M/kitchen-used` is the same as before the Launch. Deploy again without the flag to turn it back on |
-| **41h** cleanup | `sc delete $P/<B7> $P/<B9> --yes`. The mirror stays on `/workspace`; the helper removes it after 30 days without a Launch |
+| **41h** every clone on the Box | in a shell on `B7`: `git clone -q https://github.com/$ORG/kitchen.git /tmp/k41` exits 0 and touches `$M/kitchen-used` (`stat -c %Y` is newer than before); `ls /tmp/k41/.git/objects/info/alternates` fails. `git clone -q --bare https://github.com/$ORG/kitchen.git /tmp/k41.git` exits 0 and leaves `$M/kitchen-used` as it was (an option the wrapper does not know is git's alone) |
+| **41i** cleanup | `sc delete $P/<B7> $P/<B9> --yes`. The mirror stays on `/workspace`; the helper removes it after 30 days without a Launch |
 
 ---
 
