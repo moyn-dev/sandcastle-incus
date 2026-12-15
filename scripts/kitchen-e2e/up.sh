@@ -131,7 +131,7 @@ vm_client() {
       id $OPERATOR >/dev/null 2>&1 || useradd -m -u $E2E_OPERATOR_UID -s /bin/bash $OPERATOR
       id $MEMBER >/dev/null 2>&1 || useradd -m -u $E2E_MEMBER_UID -s /bin/bash $MEMBER
       grep -q \" $AUTH_HOST\$\" /etc/hosts || echo \"$E2E_VM_GATEWAY $AUTH_HOST\" >>/etc/hosts
-      # sc login enrols the Incus remote under the host's name. Without this line each API call waits 8 s on DNS.
+      # sc login enrols the Incus remote under the host name. Without this line each API call waits 8 s on DNS.
       grep -q \" $E2E_VM\$\" /etc/hosts || echo \"$E2E_VM_GATEWAY $E2E_VM\" >>/etc/hosts
     '
   "
