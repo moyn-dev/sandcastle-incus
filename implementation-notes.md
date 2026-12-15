@@ -5,6 +5,91 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-15 — a `git` wrapper takes the git cache for every clone (#394, ADR-0040 decision 5)
+
+**The wrapper replaces the per-repository opt-in.** The user decided that
+every `git clone` on a Box takes the cache with no change in any repository
+(7os-home, 7os-studio, ...). `box/bin/git`, first on `PATH`, adds
+`--reference-if-able <mirror> --dissociate` after `clone`, and the step
+`repo` lost its explicit `kitchen-git-cache` call: `gh repo clone` runs git
+from `PATH`. Considered: keep the opt-in and change each repository's setup
+(7os-home's `cmd/home`), which the draft proposed; rejected by the user.
+
+**The pass-through rule.** The wrapper rewrites a clone only when it
+understands all of it: `KITCHEN_GIT_CACHE=1`, no option before `clone` but
+`-c` and `-C`, only the clone options it lists, one network URL
+(`https://`, `http://`, `ssh://`, `user@host:path`) and at most one
+directory, and a target that is not there or is an empty directory. Anything
+else is an `exec` of the real git with its arguments as they were, before any
+other work. Retrying a failed clone without the mirror happens only for a
+target the wrapper saw absent, so it never removes what it did not make.
+
+**The real git is the next one on `PATH` after the wrapper**, not the next
+that is not the wrapper as `box/bin/gh` finds gh. Two copies of the wrapper on
+`PATH` (a Box's `~/.kitchen-setup/box/bin` and a checkout's `images/box/bin`
+in a test, both on a Kitchen Box) would otherwise run each other forever; the
+test "a copy of it before it too" checks this. `KITCHEN_GIT_WRAPPED=1` on the
+helper and on the clone makes any wrapper step aside at once.
+
+**The helper's stderr goes nowhere**, so a clone's stderr is git's. The one
+line the wrapper adds is the fallback's, `box/bin/git: the clone with the git
+cache's <mirror> failed; cloning without it`, so the doubled git output on
+that path has a reason. Cost: a lock held too long or an origin that does not
+answer no longer says so; the clone simply runs without the mirror.
+
+**No `file://` knob for the tests.** The wrapper sends only network URLs to
+the cache. The tests use `https://git.example.test/...` and a `-c
+url.file://<dir>/.insteadOf=https://git.example.test/`, which both the helper
+and the clone follow. That needs nothing test-only in the wrapper, and the
+mirror appears only when the `-c` reached the helper. A broken mirror cannot
+be made with the real helper (it mends one), so the fallback test puts a
+helper beside a copy of the wrapper that offers a file as the mirror.
+
+## 2026-12-15 — the git cache: what differs from the draft (#394, ADR-0040)
+
+**The helper prunes unused mirrors itself, not a Kitchen Cleanup rule.** The
+design draft had a Kitchen Cleanup rule remove mirrors unused for 30 days. The
+Kitchen reaches Boxes only through `sc` and never mounts `/workspace`, so the
+rule would have needed a Box to run on. Instead, each call of
+`kitchen-git-cache` removes every mirror whose `kitchen-used` is older than
+`KITCHEN_GIT_CACHE_DAYS` (30). It takes each mirror's lock with `flock -n`
+first and skips a mirror that is held. Cost: a Launch Project with no Launch
+for a month keeps its mirrors until the next Launch.
+
+**Heads and tags only, not `git clone --mirror`.** The mirror fetches
+`+refs/heads/*` and `+refs/tags/*`. `--mirror` would also copy GitHub's
+`refs/pull/*`, which is every pull request's head, and a clone never needs
+them. Create and update are one code path: `git init --bare` with
+`gc.auto=0` and a user-info-free `remote.origin.url`, then the same fetch. The
+fetch is given the URL as the caller gave it, so the config never needs the
+credential. HEAD is set from `git ls-remote --symref`, best effort.
+
+**A mirror that cannot be updated is rebuilt.** A failed fetch into an
+existing mirror (corrupt, half-deleted by another Box) builds a new one beside
+it and swaps it in. If origin cannot give a new one either, the old mirror
+stays and the call prints nothing, so a temporary outage does not throw away a
+large mirror. Alternatives: delete it at once (loses the mirror in an outage),
+or keep failing (a broken mirror stays broken forever).
+
+**`KITCHEN_GIT_CACHE` travels as a Launch setting in
+`~/.kitchen-setup/env`.** The Kitchen tells every Launch `KITCHEN_GIT_CACHE=1`
+or `0` with `BoxSecrets::tell` (a setting, not a secret) from its own
+`KITCHEN_GIT_CACHE` (default true). So turning the cache off at deploy reaches
+every Box at its next Launch, and the repository's `mise run setup` inherits
+the variable through `box.sh`'s `set -a`. The name is reserved in both
+`kitchen-setup.toml` readers, so a Repository secret cannot override it.
+Considered: baking it into the Box image (the operator could not turn it off
+without a new image).
+
+**The deploy field is `NoGitCache`.** The cache is on by default, so a zero
+`KitchenSettings` must mean "on". The flag is `--git-cache` (default true),
+and `--git-cache=false` sets the field.
+
+**The step `repo` only uses the cache for a path that does not exist.** When
+`~/<repo>` exists and is not a clone, `box.sh` clones as before. The fallback
+after a failed clone through the mirror removes the directory, and that
+directory must not hold anything a person put there.
+
 ## 2026-12-12 — the SSH Config File: what the issue left open (#366)
 
 **Entry identity is (install, tenant, project, machine), with the install as
@@ -11261,3 +11346,35 @@ the operator was asked and authorised the change: an updated Kitchen installs `k
 repository and starts writers' new Boxes from Repository images without further action. Alternative considered:
 default off, so existing Kitchens behave as before until an operator turns it on. `KITCHEN_REPOSITORY_IMAGES=false`
 turns it off.
+## 2026-12-15: sc's sign-in link carries the code
+
+The Kitchen's `POST /api/cli/sign-ins` adds `url_complete` (`<APP_URL>/cli?code=<code>`), `sc` opens it, and
+`GET /cli?code=` fills in the form, so one click approves. This reverses the earlier rule that the link carries
+no code, on the user's request. The cost is RFC 8628 section 5.4's: a link someone else sends shows their code
+ready to approve, where before the person had to type a code. Kept from before: the link approves nothing by
+itself (the `POST` with the CSRF token still does that), the page tells the person to check the code against
+their terminal, and the code is not looked up on `GET`, so the page does not confirm that a code is live.
+Alternatives: auto-submit on load (rejected, a link would then approve by itself); showing the waiting sign-in's
+name and start time beside the filled-in code (left out, it would let a `GET` probe which codes are live, and
+the name is the caller's to choose). `url` stays, and `sc` falls back to it and to the old "enter the code"
+sentence when a Kitchen sends no `url_complete`.
+
+## 2026-12-15: a launch from sc keeps the GitHub grant
+
+A launch from `sc` took the CLI token's GitHub grant, so every new Box cost a browser trip. That rule dates from
+before #296, when the Box got the person's refresh token, which GitHub accepts once. Since #296 the Box gets the
+App's installation token and nothing in the Kitchen renews a person's token, so taking the grant protected
+nothing. A launch now reads the grant and leaves it, and asks GitHub and queues its job with the access token
+alone (`Grant::for_reads`), so the refresh token no longer travels in the queue payload either. One approval
+serves every launch and read within the grant's hour.
+
+What went with it: `put_back`, the access-only copy a launch left for reads, and the tests of the races between a
+launch and a sign-out or a renewal. A launch writes nothing to the store now, so those races have no writer. Two
+launches of one Box at once are still told apart by the job's claim (`jobs::start`); two launches of two Boxes
+both start, where one got `428` before. A grant GitHub refuses is dropped unless a renewal replaced it meanwhile
+(`forget_refused`, which compares the access token), so it is not tried again.
+
+Kept: the grant's hour, and `forget_grants` still forgets a copy under `cli-grant:read:`, which a Kitchen from
+before wrote for at most an hour, so a sign-out right after the update leaves none. Alternative left for later:
+keeping the refresh token past the hour and renewing it in the Kitchen (an issue), which would end the hourly
+trip and changes the rule that a person's token is kept at most an hour.

@@ -1,5 +1,5 @@
-//! The GitHub token `sc`'s reads ask GitHub with (#302): the CLI token's grant, read where it is,
-//! and after a launch the access-only copy the launch leaves.
+//! The GitHub token `sc`'s reads and launches ask GitHub with (#302): the CLI token's grant, read
+//! where it is and left there for the next one.
 
 mod support;
 
@@ -10,14 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
-use laravel::auth::social::Token;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use laravel::time::Timestamp;
-use laravel::{cache, crypt, db};
-use serde::Deserialize;
+use laravel::{cache, db};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use support::cli::*;
 
 fn alice() -> Person {
@@ -60,14 +56,8 @@ async fn a_read_leaves_the_grant_for_the_next_launch(app: Application) -> larave
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct Kept {
-    token: Token,
-    until: Timestamp,
-}
-
 #[laravel::test(app = simulated_app)]
-async fn a_launch_leaves_an_access_only_copy_that_reads_use_and_no_launch_can(app: Application) -> laravel::Result<()> {
+async fn a_launch_leaves_the_grant_for_the_next_launch_and_the_reads(app: Application) -> laravel::Result<()> {
     let machines: Machines = Arc::new(Mutex::new(Vec::new()));
     let _processes = launch_project(&machines).prevent_stray_processes();
     let job = bobs_job(&app).await;
@@ -75,30 +65,18 @@ async fn a_launch_leaves_an_access_only_copy_that_reads_use_and_no_launch_can(ap
 
     launch(&app, &alice, "kitchen#7").await.assert_status(202);
 
-    assert!(!grant_kept(&alice).await?, "the grant went to the Box");
+    assert!(grant_kept(&alice).await?, "the launch used up the grant");
     get(&app, &alice, &format!("/api/cli/jobs/{job}")).await.assert_ok();
     launch(&app, &alice, "kitchen#9")
         .await
-        .assert_status(428)
-        .assert_exact_json(json!({ "error": "github_token_needed" }));
-
-    let hash: String = Sha256::digest(&alice)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let stored: String = cache::store("database")?
-        .get(&format!("cli-grant:read:{hash}"))
-        .await?
-        .expect("the access-only copy");
-    assert!(!stored.contains("simulated_refresh_token"), "the copy is not encrypted");
-    let kept: Kept = crypt::decrypt(&stored)?;
-    assert!(kept.token.refresh.is_none(), "the copy holds a refresh token");
+        .assert_status(202)
+        .assert_json(json!({ "state": "launching", "machine": "alice-kitchen-9" }));
 
     Ok(())
 }
 
 #[laravel::test(app = simulated_app)]
-async fn the_copy_ends_with_the_grants_hour_and_a_read_then_answers_428(app: Application) -> laravel::Result<()> {
+async fn the_grant_ends_with_its_hour_and_a_launch_and_a_read_then_answer_428(app: Application) -> laravel::Result<()> {
     let machines: Machines = Arc::new(Mutex::new(Vec::new()));
     let _processes = launch_project(&machines).prevent_stray_processes();
     let job = bobs_job(&app).await;
@@ -107,60 +85,15 @@ async fn the_copy_ends_with_the_grants_hour_and_a_read_then_answers_428(app: App
 
     app.travel(61.minutes());
 
+    launch(&app, &alice, "kitchen#9")
+        .await
+        .assert_status(428)
+        .assert_exact_json(json!({ "error": "github_token_needed" }));
     get(&app, &alice, &format!("/api/cli/jobs/{job}"))
         .await
         .assert_status(428)
         .assert_exact_json(json!({ "error": "github_token_needed" }));
-    assert!(!read_copy_kept(&alice).await?, "the copy outlived the grant's hour");
-
-    Ok(())
-}
-
-#[laravel::test(app = simulated_app)]
-async fn signing_out_drops_the_copy(app: Application) -> laravel::Result<()> {
-    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
-    let _processes = launch_project(&machines).prevent_stray_processes();
-    let alice = cli_token(&app, &alice()).await;
-    launch(&app, &alice, "kitchen#7").await.assert_status(202);
-    assert!(read_copy_kept(&alice).await?);
-
-    delete(&app, &alice, "/api/cli/token").await.assert_no_content();
-
-    assert!(!read_copy_kept(&alice).await?, "the copy outlived its CLI token");
-
-    Ok(())
-}
-
-#[laravel::test(app = simulated_app)]
-async fn a_renewal_replaces_the_copy_with_the_new_grant(app: Application) -> laravel::Result<()> {
-    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
-    let _processes = launch_project(&machines).prevent_stray_processes();
-    let browser = sign_in(&app, &alice()).await;
-    let alice_token = cli_token_approved_by(&app, &browser).await;
-    launch(&app, &alice_token, "kitchen#7").await.assert_status(202);
-
-    let browser = sign_in(&app, &alice()).await;
-    let started = app
-        .post("/api/cli/sign-ins")
-        .token(&alice_token)
-        .json(json!({ "name": "sc" }))
-        .await
-        .json();
-    app.post("/cli")
-        .with_cookies_from(&browser)
-        .form([("code", started["user_code"].as_str().unwrap())])
-        .await
-        .assert_ok();
-    app.post("/api/cli/sign-ins/poll")
-        .json(json!({ "secret": started["secret"] }))
-        .await
-        .assert_ok();
-
-    assert!(grant_kept(&alice_token).await?);
-    assert!(
-        !read_copy_kept(&alice_token).await?,
-        "an old copy stayed beside the new grant"
-    );
+    assert!(!grant_kept(&alice).await?, "the grant outlived its hour");
 
     Ok(())
 }
@@ -303,21 +236,6 @@ where
     }
 }
 
-async fn grant_taken(token: &str) -> laravel::Result<bool> {
-    Ok(!grant_kept(token).await?)
-}
-
-/// When the grant stored for the token ends.
-async fn grant_until(token: &str) -> laravel::Result<Timestamp> {
-    let stored: String = cache::store("database")?
-        .get(&grant_key(token))
-        .await?
-        .expect("a grant");
-    let kept: Kept = crypt::decrypt(&stored)?;
-
-    Ok(kept.until)
-}
-
 /// A renewal of `token` up to its approval: what the CLI polls with.
 async fn approved_renewal(app: &Application, person: &Person, token: &str) -> String {
     let browser = sign_in(app, person).await;
@@ -342,56 +260,6 @@ async fn collect(app: &Application, secret: &str) -> TestResponse {
         .await
 }
 
-/// A launch that starts no Box puts its grant back. The person signs out while the launch has
-/// the grant: the grant, with its refresh token, must not come back for a token that is gone.
-#[laravel::test(app = committing_app)]
-async fn a_sign_out_during_a_launch_leaves_no_grant_at_rest(app: Application) -> laravel::Result<()> {
-    let _database = OwnDatabase::migrated(&app).await?;
-    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
-    let _processes = launch_project(&machines).prevent_stray_processes();
-    let alice = cli_token(&app, &alice()).await;
-
-    let mut refused = pin!(launch(&app, &alice, "kitchen#99"));
-    hold(&mut refused, || grant_taken(&alice)).await;
-    delete(&app, &alice, "/api/cli/token").await.assert_no_content();
-    refused.await.assert_status(422);
-
-    assert!(
-        !grant_kept(&alice).await?,
-        "the launch put the grant back after the sign-out"
-    );
-
-    Ok(())
-}
-
-/// The sign-out is held where it has removed the access-only copy, and a launch that had the
-/// grant already starts its Box then. Its copy must not outlive the sign-out.
-#[laravel::test(app = committing_app)]
-async fn a_launch_during_a_sign_out_leaves_no_copy_at_rest(app: Application) -> laravel::Result<()> {
-    let _database = OwnDatabase::migrated(&app).await?;
-    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
-    let _processes = launch_project(&machines).prevent_stray_processes();
-    let alice = cli_token(&app, &alice()).await;
-    // Something under the copy's key, so the test sees the sign-out remove it.
-    cache::store("database")?
-        .put(&read_copy_key(&alice), "an earlier copy".to_owned(), 1.hour())
-        .await?;
-
-    let mut launching = pin!(launch(&app, &alice, "kitchen#7"));
-    hold(&mut launching, || grant_taken(&alice)).await;
-    let mut leaving = pin!(delete(&app, &alice, "/api/cli/token"));
-    hold(&mut leaving, || async { Ok(!read_copy_kept(&alice).await?) }).await;
-    launching.await.assert_status(202);
-    leaving.await.assert_no_content();
-
-    assert!(
-        !read_copy_kept(&alice).await?,
-        "the launch left a copy for a token that is gone"
-    );
-
-    Ok(())
-}
-
 /// A renewal's grant moves to the token when the CLI collects it. The person signs out in
 /// between: the new grant must not land under a token that is gone.
 #[laravel::test(app = committing_app)]
@@ -413,32 +281,6 @@ async fn a_sign_out_while_a_renewal_is_collected_leaves_no_grant_at_rest(app: Ap
     assert!(
         !grant_kept(&token).await?,
         "the renewal's grant was kept for a token that is gone"
-    );
-
-    Ok(())
-}
-
-/// A launch takes the grant, the person renews, and the launch is refused and puts its grant
-/// back. The renewal's grant is the newer one and stays.
-#[laravel::test(app = committing_app)]
-async fn a_launch_does_not_put_its_grant_back_over_a_renewals(app: Application) -> laravel::Result<()> {
-    let _database = OwnDatabase::migrated(&app).await?;
-    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
-    let _processes = launch_project(&machines).prevent_stray_processes();
-    let token = cli_token(&app, &alice()).await;
-
-    let mut refused = pin!(launch(&app, &token, "kitchen#99"));
-    hold(&mut refused, || grant_taken(&token)).await;
-    app.travel(10.minutes());
-    let secret = approved_renewal(&app, &alice(), &token).await;
-    collect(&app, &secret).await.assert_ok();
-    let renewed_until = grant_until(&token).await?;
-    refused.await.assert_status(422);
-
-    assert_eq!(
-        grant_until(&token).await?,
-        renewed_until,
-        "the older grant replaced the renewal's"
     );
 
     Ok(())

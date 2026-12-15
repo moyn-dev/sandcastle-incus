@@ -602,6 +602,19 @@ func TestKitchenEnvironmentCarriesHerdrLinks(t *testing.T) {
 	}
 }
 
+func TestKitchenEnvironmentCarriesTheGitCache(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{}); !strings.Contains(env, "KITCHEN_GIT_CACHE=\"true\"\n") {
+		t.Errorf("the git cache is not on by default:\n%s", env)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{NoGitCache: true}); !strings.Contains(env, "KITCHEN_GIT_CACHE=\"false\"\n") {
+		t.Errorf("the git cache is not off:\n%s", env)
+	}
+}
+
 func TestKitchenEnvironmentCarriesCleanup(t *testing.T) {
 	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
 	if err != nil {

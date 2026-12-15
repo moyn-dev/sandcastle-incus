@@ -36,4 +36,9 @@ pub struct Launch {
     /// it: GHCR refuses the App's installation token for an organization's private images (#381).
     #[env("KITCHEN_GHCR_PULL_TOKEN")]
     pub ghcr_pull_token: Option<String>,
+
+    /// Boxes clone from bare mirrors on the Launch Project's `/workspace` volume, which every Box
+    /// of the Launch Project can read (docs/adr/0040-git-cache-on-the-workspace-volume.md).
+    #[env("KITCHEN_GIT_CACHE", default = true)]
+    pub git_cache: bool,
 }

@@ -23,6 +23,9 @@
 #                                                         secret, to ~/.kitchen-setup/github-renewal
 # gh and git get the box's GitHub token through box/bin/gh, which github-token.sh keeps renewed. The token is the
 # Kitchen's GitHub App token for this repository alone; the Box holds no personal GitHub token.
+# KITCHEN_GIT_CACHE=1, a setting of the Launch in ~/.kitchen-setup/env, makes every git clone on the Box, the repo's
+# and those of its setup task, take the Launch Project's git cache: box/bin/git, first on PATH, asks
+# box/bin/kitchen-git-cache for a mirror.
 set -euo pipefail
 # Ubuntu's 002 leaves what the box makes group-writable, and msb refuses a store under a group-writable directory.
 # T3, its agents and the repo's setup task start from here and keep this.
@@ -892,7 +895,12 @@ step "repo: $slug in $work, its branch and its mise tools"
 # The branch and its commit, also of a clone without a commit. A fetch alone is no change to the clone.
 at() { echo "$(git symbolic-ref -q --short HEAD || true) $(git rev-parse -q --verify HEAD || true)"; }
 before=''
-if [ -d "$work/.git" ]; then before=$(cd "$work" && at); else gh repo clone "$slug" "$work"; fi
+if [ -d "$work/.git" ]; then
+  before=$(cd "$work" && at)
+else
+  # gh's git clone is box/bin/git's, which takes the git cache when the Launch turns it on.
+  gh repo clone "$slug" "$work"
+fi
 cd "$work"
 # Before branch(): git's credential helper is gh through mise's shim, which stops in a directory it does not trust.
 mise trust -q

@@ -44,6 +44,8 @@ type fakeKitchen struct {
 	// revokeOnSignIn revokes this token when a sign-in starts with it, so the
 	// Kitchen treats the sign-in as a new one.
 	revokeOnSignIn string
+	// withoutCodeLink answers a sign-in as a Kitchen from before url_complete.
+	withoutCodeLink bool
 	// faults are answered first, in order, per route ("launch", "job",
 	// "sign-in-poll"): a status, or 0 to drop the connection without an answer.
 	faults map[string][]int
@@ -161,7 +163,11 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 		k.signIns = append(k.signIns, renew)
 		secret := fmt.Sprintf("secret-%d", len(k.signIns))
 		k.pending[secret] = renew
-		answer(201, map[string]any{"user_code": "ABCD-EFGH", "secret": secret, "url": k.server.URL + "/cli", "interval": 0, "expires_in": 600})
+		started := map[string]any{"user_code": "ABCD-EFGH", "secret": secret, "url": k.server.URL + "/cli", "interval": 0, "expires_in": 600}
+		if !k.withoutCodeLink {
+			started["url_complete"] = k.server.URL + "/cli?code=ABCD-EFGH"
+		}
+		answer(201, started)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/cli/sign-ins/poll":
 		if k.throttle > 0 {
 			k.throttle--

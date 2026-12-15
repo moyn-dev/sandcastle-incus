@@ -11,7 +11,8 @@ what belongs to one Box. `sc kitchen` holds what belongs to the whole Kitchen.
   request, for a Box, a session and a secret.
 - A command finds the Kitchen as `sc connect <target>` does. It signs in
   through the browser on first use: it prints a link and a code on stderr, and
-  waits until a person types the code into the Kitchen's page. An agent
+  waits until a person approves the code on the Kitchen's page (the link has it
+  filled in). An agent
   without a person at a browser cannot complete that step.
 - When the Kitchen needs the person's GitHub access again, sc prints
   `The Kitchen needs your GitHub access once more.` and waits for the same
@@ -89,6 +90,26 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
   `the Kitchen answered 403`, anyone else `404`.
 - Do not use `sc stop`/`sc delete <machine>` for a Box: they skip the work
   check and the archive.
+
+## The git cache on a Box
+
+- A Kitchen deployed with the git cache, which is the default
+  (`sc-adm kitchen deploy --git-cache=false` turns it off), sets
+  `KITCHEN_GIT_CACHE=1` in the Box's `~/.kitchen-setup/env`. Every
+  `git clone` on the Box then uses a bare mirror on the Launch Project's
+  `/workspace` volume, under `/workspace/.kitchen/git/<host>/<path>.git`:
+  the Launch's own clone, the repository's setup, an agent's, yours.
+- `git` on the Box is `~/.kitchen-setup/box/bin/git`, a wrapper. For a
+  plain `git clone <https or ssh url> [<dir>]` it asks
+  `kitchen-git-cache` for the mirror and adds
+  `--reference-if-able <mirror> --dissociate`; the clone keeps nothing of
+  the mirror. Any other command, an unusual option (`--bare`, `--mirror`,
+  `--reference`, `--recurse-submodules`, ...), or a local path goes to the
+  real git untouched. Pass a credential with `-c`: it reaches the mirror's
+  fetch but is never written into the mirror.
+- `KITCHEN_GIT_CACHE=0 git clone ...` clones without the cache.
+- Every Box of the Launch Project can read every mirror. A mirror that no
+  Launch used for 30 days is removed.
 
 ## Pairing
 

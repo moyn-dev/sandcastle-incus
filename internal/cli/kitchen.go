@@ -85,6 +85,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		noPublish                                                     bool
 		archiveDays                                                   int
 		herdrLinks                                                    bool
+		gitCache                                                      bool
 		launchDomain                                                  string
 		ownGitHubApp                                                  bool
 		brainURL, brainToken, brainTokenFile, brainPageURL            string
@@ -257,6 +258,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					BoxImage:            boxImage,
 					ArchiveDays:         archiveDays,
 					HerdrLinks:          herdrLinks,
+					NoGitCache:          !gitCache,
 					OwnGitHubApp:        ownGitHubApp,
 					BrainURL:            brain.BrainURL,
 					BrainToken:          brain.BrainToken,
@@ -344,6 +346,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&envFile, "env-file", "", "file of KEY=value lines for Kitchen settings this command has no flag for, such as KITCHEN_PROXY_URL; added to the environment file")
 	flags.BoolVar(&noPublish, "no-publish", false, "leave the Kitchen unpublished: no Machine Tunnel for its hostname")
 	flags.BoolVar(&herdrLinks, "herdr-links", false, "show a link on each running Box that adds it to herdr, and serve the herdr-add handler")
+	flags.BoolVar(&gitCache, "git-cache", true, "let Boxes clone from bare mirrors on the Launch Project's /workspace volume, which every Box of the project can read; --git-cache=false turns it off")
 	flags.StringVar(&launchDomain, "launch-domain", "", "Project Domain the Launch Project claims, so each Box gets the public hostname <box>.<domain> (needs a Public DNS Zone covering it and `sc login`)")
 	return command
 }

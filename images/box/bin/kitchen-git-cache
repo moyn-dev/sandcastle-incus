@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# kitchen-git-cache [-c <git config>]... <url>
+# Runs on the Box: brings the Launch Project's bare mirror of <url> up to date, creating it when there is none, and
+# prints its path, for git clone --reference-if-able <path> --dissociate. Prints nothing when it has no mirror to
+# offer: the cache is off (KITCHEN_GIT_CACHE is not 1), the URL is not one it caches, another Box holds the mirror
+# too long, or origin does not answer. It always exits 0, so the cache can make a clone faster and never stop one.
+# The mirrors live on /workspace, which every Box of the Launch Project mounts (docs/spec/box-caches.md, part A):
+#   <root>/<host>/<path>.git    the mirror: origin's branches and tags, no credential, no user info in its config
+#   <root>/<host>/<path>.lock   flock: one Box updates a mirror at a time
+# Credentials come from the -c arguments, which reach git's command line and never the mirror, or from the caller's
+# own git config: on a Box, box/bin/gh for GitHub.
+set -uo pipefail
+# A credential git cannot find fails the fetch: a prompt would hold the Launch.
+export GIT_TERMINAL_PROMPT=0
+
+[ "${KITCHEN_GIT_CACHE:-0}" = 1 ] || exit 0
+root=${KITCHEN_GIT_CACHE_DIR:-/workspace/.kitchen/git}
+wait=${KITCHEN_GIT_CACHE_WAIT:-600}
+days=${KITCHEN_GIT_CACHE_DAYS:-30}
+
+configs=()
+while [ $# -gt 2 ] && [ "$1" = -c ]; do
+  configs+=(-c "$2")
+  shift 2
+done
+[ $# = 1 ] || { echo "usage: kitchen-git-cache [-c <git config>]... <url>" >&2; exit 0; }
+url=$1
+
+# The mirror's place, from the URL: https://[user@]host[:port]/path, [user@]host:path as ssh takes it, or file:///path.
+# The user info goes: it can hold a token, and the same repository is one mirror whoever fetches it.
+case $url in
+  file:///*) host=file path=${url#file://} clean=$url ;;
+  https://*)
+    rest=${url#https://}
+    authority=${rest%%/*}
+    path=/${rest#*/}
+    [ "$rest" != "$authority" ] || exit 0
+    authority=${authority##*@}
+    host=${authority/:/_}
+    clean=https://$authority$path
+    ;;
+  *://*) exit 0 ;;
+  *:*)
+    authority=${url%%:*}
+    path=/${url#*:}
+    [[ $authority != */* ]] || exit 0
+    authority=${authority##*@}
+    host=$authority
+    clean=$authority:${url#*:}
+    ;;
+  *) exit 0 ;;
+esac
+host=${host,,}
+path=${path%/}
+path=${path%.git}
+# Every part a plain name: none climbs out of the root, and none ends like a mirror or a lock, so a mirror never lies
+# inside another.
+IFS=/ read -r -a parts <<<"${path#/}"
+[ ${#parts[@]} -gt 0 ] || exit 0
+for part in "$host" "${parts[@]}"; do
+  [[ $part =~ ^[A-Za-z0-9._-]+$ ]] && [ "$part" != . ] && [ "$part" != .. ] || exit 0
+  case $part in *.git | *.lock) exit 0 ;; esac
+done
+base=$root/$host${path}
+mirror=$base.git
+
+# git's own output goes to stderr: stdout is the mirror's path alone.
+fetch() { # fetch <mirror>: origin's branches and tags, not GitHub's refs/pull/*
+  git "${configs[@]}" --git-dir="$1" fetch -q --prune "$url" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' >&2
+}
+build() { # build <empty dir>: a mirror made from nothing
+  git init -q --bare "$1" >&2 &&
+    git --git-dir="$1" config gc.auto 0 &&
+    git --git-dir="$1" config remote.origin.url "$clean" || return 1
+  # Origin's default branch, so a clone from the mirror alone would start where one from origin starts. Best effort.
+  local head
+  head=$(git "${configs[@]}" ls-remote --symref "$url" HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\(.*\)\tHEAD$|\1|p')
+  [ -z "$head" ] || git --git-dir="$1" symbolic-ref HEAD "refs/heads/$head"
+  fetch "$1"
+}
+# Mirrors no Launch has used for $days days go, each under its lock; one another Box holds stays for the next call.
+prune() {
+  local m fd
+  while IFS= read -r -d '' m; do
+    [ -n "$(find "$m/kitchen-used" -mmin "+$((days * 1440))" 2>/dev/null)" ] || continue
+    exec {fd}>>"${m%.git}.lock" || continue
+    flock -n "$fd" && rm -rf "$m"
+    exec {fd}>&-
+  done < <(find "$root" -type d -name '*.git' -prune -print0 2>/dev/null)
+}
+trap prune EXIT
+
+mkdir -p "${mirror%/*}" 2>/dev/null || exit 0
+exec {lock}>>"$base.lock" || exit 0
+if ! flock -w "$wait" "$lock"; then
+  echo "kitchen-git-cache: another Box has held $mirror for ${wait}s; going on without it" >&2
+  exit 0
+fi
+# Left by a call that was killed: only the holder of the lock makes them.
+rm -rf "$base".new.* "$base".old.*
+if ! { [ -d "$mirror" ] && fetch "$mirror"; }; then
+  # No mirror, or one that cannot be updated: a new one, made aside and swapped in whole, so no Box sees half of it.
+  # When origin cannot give a new one either, the old one stays for later and this clone goes without.
+  new=$(mktemp -d "$base.new.XXXXXX") && chmod 755 "$new" || exit 0
+  if ! build "$new"; then
+    rm -rf "$new"
+    exit 0
+  fi
+  [ ! -e "$mirror" ] || mv "$mirror" "$base.old.$$" || { rm -rf "$new"; exit 0; }
+  mv "$new" "$mirror" || exit 0
+  rm -rf "$base.old.$$"
+fi
+touch "$mirror/kitchen-used"
+printf '%s\n' "$mirror"

@@ -1,16 +1,16 @@
 //! `sc`'s way into the Kitchen. A CLI sign-in is approved by its person in the browser and yields
 //! a CLI token. The approval also takes the person's GitHub token out of their session and keeps
-//! it as the token's grant, for one launch: GitHub accepts a refresh token once, so each new Box
-//! needs a grant of its own.
+//! it as the token's grant.
 //!
 //! A grant is kept encrypted in the `database` cache store for at most an hour and never past
 //! GitHub's own expiry, keyed by the hash of the sign-in's secret and then of the CLI token, so a
 //! key is never reused by another sign-in or token.
 //!
-//! `sc`'s reads ask GitHub too (who may see another person's Box), and a read must not use up the
-//! grant. So a read reads the grant where it is ([`github_token`]). A launch hands the grant to
-//! the Box and leaves an access-only copy, without the refresh token, kept the same way under the
-//! token's hash for the time the grant had left. The copy cannot renew itself or anything else.
+//! Launches and reads use the grant where it is and leave it, so one browser trip serves every
+//! launch within its hour. Neither hands on the refresh token: a Box gets the Kitchen App's
+//! installation token, not the person's (#296), and nothing in the Kitchen renews a person's
+//! token. Before that a launch took the grant, because the Box got the refresh token and GitHub
+//! accepts one once.
 
 use laravel::auth::social::Token;
 use laravel::model::{create, update};
@@ -81,16 +81,23 @@ pub async fn begin(name: &str, renewing: Option<&CliToken>) -> laravel::Result<B
 
 /// The sign-in whose code a person typed, in any case, with or without the dash.
 pub async fn by_code(code: &str) -> laravel::Result<Option<CliSignIn>> {
+    let Some(code) = normalized(code) else {
+        return Ok(None);
+    };
+
+    CliSignIn::first_where(CliSignIn::user_code.eq(code)).await
+}
+
+/// A code as typed or as a link carries it, in any case and with or without the dash, written
+/// as `BCDF-GHJK`; `None` when it is not eight of the code's letters.
+pub fn normalized(code: &str) -> Option<String> {
     let letters: String = code
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    if letters.len() != 8 {
-        return Ok(None);
-    }
-
-    CliSignIn::first_where(CliSignIn::user_code.eq(format!("{}-{}", &letters[..4], &letters[4..]))).await
+    let possible = letters.len() == 8 && letters.chars().all(|c| CODE_LETTERS.contains(c));
+    possible.then(|| format!("{}-{}", &letters[..4], &letters[4..]))
 }
 
 pub enum Approval {
@@ -245,8 +252,6 @@ pub async fn poll(secret: &str) -> laravel::Result<Poll> {
     };
     if let Some(grant) = take(&sign_in_key(&sign_in)).await? {
         keep(&token_key(&token), &grant).await?;
-        // The new grant answers the reads from now on.
-        forget(&read_key(&token)).await?;
         forget_if_revoked(&token).await?;
     }
 
@@ -304,13 +309,9 @@ pub async fn github_token(token: &CliToken, user: &User) -> laravel::Result<Toke
     if token.user_id != user.id {
         return Err(GitHubTokenNeeded.into());
     }
-    for key in [token_key(token), read_key(token)] {
-        if let Some(grant) = read(&key).await? {
-            return Ok(grant.for_reads().token);
-        }
-    }
+    let grant = read(&token_key(token)).await?.ok_or(GitHubTokenNeeded)?;
 
-    Err(GitHubTokenNeeded.into())
+    Ok(grant.for_reads().token)
 }
 
 /// Ends a token, its grant, its access-only copy and a renewal of it that is under way, with the
@@ -354,6 +355,8 @@ async fn forget_if_revoked(token: &CliToken) -> laravel::Result<()> {
 
 async fn forget_grants(token: &CliToken) -> laravel::Result<()> {
     forget(&token_key(token)).await?;
+    // The access-only copy a launch left before launches kept the grant; it lasts an hour at
+    // most, so this line can go once no Kitchen from before runs.
     forget(&read_key(token)).await
 }
 
@@ -387,64 +390,46 @@ pub enum CliLaunch {
 }
 
 /// Launches a Box for `target` with the token's grant, unless the person's Box for it is ready
-/// or under way already. Taking the grant is the claim: of two launches at once, one has it. It
-/// goes back when no Box was started ([`put_back`]), unless GitHub refused it.
+/// or under way already. The grant stays for the next launch, and the launch writes nothing to
+/// the store, so a sign-out or a renewal beside it needs no care. Two launches of one Box at once
+/// are told apart by the job's claim (`jobs::start`), not by the grant.
 pub async fn launch(user: &User, token: &CliToken, target: LaunchTarget) -> laravel::Result<CliLaunch> {
     if let Some(launched) = launched(user, &target).await? {
         return Ok(launched);
     }
-    let Some(grant) = take(&token_key(token)).await? else {
+    let Some(grant) = read(&token_key(token)).await? else {
         return Ok(CliLaunch::NeedsGitHub);
     };
+    let github = grant.for_reads().token;
 
-    let checked = match check(&grant.token, user, target).await {
+    let checked = match check(&github, user, target).await {
         Ok(Ok(checked)) => checked,
-        Ok(Err(refusal)) => {
-            put_back(token, &grant).await?;
-            return Ok(CliLaunch::Refused(refusal));
+        Ok(Err(refusal)) => return Ok(CliLaunch::Refused(refusal)),
+        Err(error) if error.is::<GitHubTokenNeeded>() => {
+            forget_refused(token, &grant).await?;
+            return Ok(CliLaunch::NeedsGitHub);
         }
-        Err(error) if error.is::<GitHubTokenNeeded>() => return Ok(CliLaunch::NeedsGitHub),
-        Err(error) => {
-            put_back(token, &grant).await?;
-            return Err(error);
-        }
+        Err(error) => return Err(error),
     };
 
-    let job = match launch::start(user, &grant.token, &checked).await {
-        Ok(Started::Launched(job)) => {
-            // The Box owns the grant now. A copy that could not be kept costs a browser trip at
-            // the next read, not the launch.
-            if let Err(error) = keep(&read_key(token), &grant.for_reads()).await {
-                tracing::warn!(token = token.id, %error, "the access-only copy of a CLI grant was not kept");
-            }
-            forget_if_revoked(token).await?;
-            job
-        }
-        Ok(Started::Busy(job)) => {
-            put_back(token, &grant).await?;
-            job
-        }
-        Err(error) => {
-            put_back(token, &grant).await?;
-            return Err(error);
-        }
+    let job = match launch::start(user, &github, &checked).await? {
+        Started::Launched(job) | Started::Busy(job) => job,
     };
 
     Ok(under_way(&job, checked.name, checked.target))
 }
 
-/// Puts the grant of a launch that started no Box back for the next launch. Two things may have
-/// happened while the launch had it. The person renewed: the renewal's grant is the newer one,
-/// so this one is stored only where none is (`add`). The person signed out: then nothing stays.
-async fn put_back(token: &CliToken, grant: &Grant) -> laravel::Result<()> {
-    let seconds = grant.seconds_left();
-    if seconds > 0 {
-        cache::store(STORE)?
-            .add(&token_key(token), crypt::encrypt(grant)?, seconds.seconds())
-            .await?;
+/// Drops a grant GitHub refused, so it is not tried again, unless a renewal replaced it meanwhile.
+async fn forget_refused(token: &CliToken, refused: &Grant) -> laravel::Result<()> {
+    let key = token_key(token);
+    if read(&key)
+        .await?
+        .is_some_and(|stored| stored.token.access == refused.token.access)
+    {
+        forget(&key).await?;
     }
 
-    forget_if_revoked(token).await
+    Ok(())
 }
 
 fn under_way(job: &Job, name: BoxName, target: LaunchTarget) -> CliLaunch {
@@ -529,8 +514,8 @@ impl Grant {
         Self { token, until }
     }
 
-    /// The grant as a read may use it: the access token until the same end, and no refresh
-    /// token, so it renews nothing.
+    /// The grant as a read or a launch may use it: the access token until the same end, and no
+    /// refresh token, so it renews nothing.
     fn for_reads(&self) -> Self {
         let mut token = self.token.clone();
         token.refresh = None;

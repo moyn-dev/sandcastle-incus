@@ -80,9 +80,17 @@ ct_restart() {
   local since n=0
   since="$(kitchen "date '+%F %T'" 9>/dev/null)"
   cli_start restart "c -q \"$MOCK_REPO#4\" -- \"git -C ~/widgets rev-parse --abbrev-ref HEAD\""
-  # A launch of a new Box asks for the person's GitHub access again, signed in or not: alice types the code.
-  rc_of cli_approve restart
-  matches "$out" "^200 " "typing the code as alice"
+  # A new Box asks for the person's GitHub access only when the grant from the last approval is over an hour old.
+  local asked n_asked=0
+  until asked="$(client "grep -m1 -oE '^== 1\. |[A-Z0-9]{4}-[A-Z0-9]{4}' cli-restart.err || true" 9>/dev/null)"; [ -n "$asked" ]; do
+    n_asked=$((n_asked + 1))
+    [ "$n_asked" -lt 60 ] || fail "the launch neither asked for a code nor began: $(client "tail -n 5 cli-restart.err")"
+    sleep 1
+  done
+  if [ "$asked" != "== 1. " ]; then
+    rc_of cli_approve restart
+    matches "$out" "^200 " "typing the code as alice"
+  fi
   until client "grep -q '^== 2\. ' cli-restart.err" 9>/dev/null; do
     n=$((n + 1))
     [ "$n" -lt 200 ] || fail "the launch did not reach its second phase: $(client "tail -n 5 cli-restart.err")"

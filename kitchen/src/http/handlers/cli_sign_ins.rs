@@ -34,6 +34,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
             "user_code": sign_in.user_code,
             "secret": begun.secret,
             "url": format!("{app_url}/cli"),
+            "url_complete": format!("{app_url}/cli?code={}", sign_in.user_code),
             "interval": INTERVAL,
             "expires_in": expires_in,
         })),

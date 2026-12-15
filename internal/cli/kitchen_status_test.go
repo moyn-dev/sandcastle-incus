@@ -36,6 +36,36 @@ func TestKitchenStatusSignsInOnFirstUseAndSaysWhoYouAre(t *testing.T) {
 	}
 }
 
+func TestTheSignInOpensTheLinkWithTheCodeFilledIn(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		withoutCodeLink bool
+		opens, says     string
+	}{
+		{"code in the link", false, "/cli?code=ABCD-EFGH", "and approve if it shows the code ABCD-EFGH."},
+		{"Kitchen from before the link", true, "/cli", "and enter the code ABCD-EFGH."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kitchen := newFakeKitchen(t)
+			kitchen.withoutCodeLink = tc.withoutCodeLink
+			meRoute(kitchen)
+			run := newKitchenRun(t, kitchen)
+
+			_, stderr, err := run.sc("kitchen", "status")
+			if err != nil {
+				t.Fatalf("status: %v\n%s", err, stderr)
+			}
+			link := kitchen.server.URL + tc.opens
+			if !reflect.DeepEqual(run.opened, []string{link}) {
+				t.Fatalf("opened %q, want %q", run.opened, link)
+			}
+			if want := "open " + link + "\n" + tc.says; !strings.Contains(stderr, want) {
+				t.Errorf("stderr lacks %q:\n%s", want, stderr)
+			}
+		})
+	}
+}
+
 func TestKitchenStatusJSONIsTheKitchensAnswer(t *testing.T) {
 	kitchen := newFakeKitchen(t)
 	meRoute(kitchen)
