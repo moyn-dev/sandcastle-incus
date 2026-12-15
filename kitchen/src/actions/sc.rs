@@ -141,26 +141,26 @@ pub fn delete(name: &BoxName) -> laravel::Result<Process> {
     Ok(sc(["delete".to_owned(), path(name)?, "--yes".to_owned()]).timeout(5.minutes()))
 }
 
-/// An image alias of the Launch Project, as `incus image alias list` names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An image alias of the Launch Project, as `sc image alias list --json` names it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ImageAlias {
     pub name: String,
+    /// The full fingerprint of the image it names.
     pub fingerprint: String,
     pub description: String,
 }
 
-/// The image aliases of the Launch Project: `sc incus image alias list` there.
+/// The image aliases of the Launch Project: `sc image alias list` there. An image with several
+/// aliases is listed once per alias.
 pub async fn image_aliases() -> laravel::Result<Vec<ImageAlias>> {
-    let result = in_project(sc([
-        "incus",
-        "image",
-        "alias",
-        "list",
-        "--format",
-        "csv",
-        "--columns",
-        "afd",
-    ]))?
+    let result = sc([
+        "image".to_owned(),
+        "alias".to_owned(),
+        "list".to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+        "--json".to_owned(),
+    ])
     .timeout(30.seconds())
     .run()
     .await?;
@@ -172,26 +172,12 @@ pub async fn image_aliases() -> laravel::Result<Vec<ImageAlias>> {
         .into());
     }
 
-    Ok(result.output().lines().filter_map(image_alias).collect())
-}
-
-/// One line of `--format csv --columns afd`. Neither an alias nor a fingerprint holds a comma;
-/// a description that does is quoted, with `""` for a quote.
-fn image_alias(line: &str) -> Option<ImageAlias> {
-    let (name, rest) = line.split_once(',')?;
-    let (fingerprint, description) = rest.split_once(',').unwrap_or((rest, ""));
-    let description = match description
-        .strip_prefix('"')
-        .and_then(|quoted| quoted.strip_suffix('"'))
-    {
-        Some(quoted) => quoted.replace("\"\"", "\""),
-        None => description.to_owned(),
-    };
-
-    (!name.is_empty()).then(|| ImageAlias {
-        name: name.to_owned(),
-        fingerprint: fingerprint.to_owned(),
-        description,
+    serde_json::from_str(&result.output()).map_err(|error| {
+        ScFailed {
+            what: format!("`sc image alias list --json` printed no list of aliases: {error}"),
+            output: String::new(),
+        }
+        .into()
     })
 }
 
@@ -213,68 +199,22 @@ pub fn remove_image(image: &str) -> laravel::Result<Process> {
     .timeout(2.minutes()))
 }
 
-/// Points the alias `alias` of the Launch Project at the image `target` in one change, with
-/// `description`: a `PUT` of the alias when it exists, else a `POST` that makes it. A Launch at
-/// any moment finds the old image or the new one, never none. `incus query` adds no project, so
-/// the path names the Incus project: the tenant's infra project, a dash, the project.
-pub async fn move_alias(alias: &str, target: &str, description: &str, exists: bool) -> laravel::Result<Process> {
-    let project = format!("{}-{}", infra_project().await?, project_name()?);
-    let (method, path, body) = if exists {
-        (
-            "PUT",
-            format!("/1.0/images/aliases/{alias}?project={project}"),
-            serde_json::json!({ "target": target, "description": description }),
-        )
-    } else {
-        (
-            "POST",
-            format!("/1.0/images/aliases?project={project}"),
-            serde_json::json!({ "name": alias, "target": target, "description": description }),
-        )
-    };
-
-    Ok(in_project(sc([
-        "incus".to_owned(),
-        "query".to_owned(),
-        "-X".to_owned(),
-        method.to_owned(),
-        path,
-        "--data".to_owned(),
-        body.to_string(),
-    ]))?
+/// `sc image alias set`: points the alias `alias` of the Launch Project at the image `target`,
+/// with `description`. Sandcastle creates the alias or moves it in one update, so a Launch at any
+/// moment finds the old image or the new one, never none.
+pub fn move_alias(alias: &str, target: &str, description: &str) -> laravel::Result<Process> {
+    Ok(sc([
+        "image".to_owned(),
+        "alias".to_owned(),
+        "set".to_owned(),
+        alias.to_owned(),
+        target.to_owned(),
+        "--description".to_owned(),
+        description.to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+    ])
     .timeout(2.minutes()))
-}
-
-/// The tenant's infra project, as `sc project list --json` names it.
-async fn infra_project() -> laravel::Result<String> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Payload {
-        infra_project: String,
-    }
-
-    let result = in_project(sc(["project", "list", "--json"]))?
-        .timeout(30.seconds())
-        .run()
-        .await?;
-    if result.failed() {
-        return Err(ScFailed {
-            what: "Sandcastle did not list the tenant's projects".to_owned(),
-            output: format!("{}{}", result.output(), result.error_output()),
-        }
-        .into());
-    }
-    let payload: Payload = serde_json::from_str(&result.output()).map_err(|error| ScFailed {
-        what: format!("`sc project list --json` did not name the infra project: {error}"),
-        output: String::new(),
-    })?;
-
-    Ok(payload.infra_project)
-}
-
-/// A command that names no Machine runs in the Launch Project.
-fn in_project(process: Process) -> laravel::Result<Process> {
-    Ok(process.env("SANDCASTLE_PROJECT", project_name()?))
 }
 
 /// The Launch Project's name: the last segment of its Sandcastle Path.
@@ -370,30 +310,4 @@ pub fn shell(name: &BoxName) -> laravel::Result<Shell> {
         arguments: vec!["connect".to_owned(), path(name)?],
         environment,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ImageAlias, image_alias};
-
-    #[test]
-    fn an_alias_line_keeps_a_quoted_description_whole() {
-        assert_eq!(
-            image_alias(r#"kitchen-repo-a-b,0123abcd,"x siblings=a,b ""q""""#),
-            Some(ImageAlias {
-                name: "kitchen-repo-a-b".to_owned(),
-                fingerprint: "0123abcd".to_owned(),
-                description: r#"x siblings=a,b "q""#.to_owned(),
-            })
-        );
-        assert_eq!(
-            image_alias("kitchen-box-latest,feed,"),
-            Some(ImageAlias {
-                name: "kitchen-box-latest".to_owned(),
-                fingerprint: "feed".to_owned(),
-                description: String::new(),
-            })
-        );
-        assert_eq!(image_alias(""), None);
-    }
 }

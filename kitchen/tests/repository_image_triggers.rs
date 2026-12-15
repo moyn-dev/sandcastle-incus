@@ -61,16 +61,26 @@ fn current() -> RepositoryImage {
     }
 }
 
+/// `sc image alias list --json` of `(name, fingerprint, description)`.
+fn listed(aliases: &[(&str, &str, &str)]) -> String {
+    aliases
+        .iter()
+        .map(|(name, fingerprint, description)| {
+            json!({ "name": name, "fingerprint": fingerprint, "description": description })
+        })
+        .collect::<Value>()
+        .to_string()
+}
+
 fn aliases(image: Option<&RepositoryImage>) -> String {
-    let mut listed = "kitchen-box-latest,feedface,\n".to_owned();
-    if let Some(image) = image {
-        listed.push_str(&format!(
-            "{BUILD},beefcafe,\n{ALIAS},beefcafe,\"{}\"\n",
-            image.description()
-        ));
+    let description = image.map(RepositoryImage::description);
+    let mut aliases = vec![("kitchen-box-latest", "feedface", "")];
+    if let Some(description) = &description {
+        aliases.push((BUILD, "beefcafe", ""));
+        aliases.push((ALIAS, "beefcafe", description));
     }
 
-    listed
+    listed(&aliases)
 }
 
 type Machines = Arc<Mutex<Vec<&'static str>>>;
@@ -90,7 +100,7 @@ fn sc(aliases: String) -> ProcessFake {
                 .collect();
             process::result().output(json!({ "listings": [{ "path": PROJECT, "entries": entries }] }).to_string())
         })
-        .with("sc incus image alias list *", process::result().output(aliases))
+        .with("sc image alias list *", process::result().output(aliases))
         .with("sc create *", move |_: &Invocation| {
             created.lock().unwrap().push(BOX);
             process::result().output("Machine created.\n")
@@ -240,7 +250,7 @@ async fn a_readers_launch_queues_no_bake(app: Application) -> laravel::Result<()
     launch(&app).await?;
 
     jobs.assert_not_pushed::<BakeRepositoryImage>();
-    processes.assert_not_ran("sc incus *");
+    processes.assert_not_ran("sc image alias *");
 
     Ok(())
 }
@@ -458,16 +468,16 @@ async fn a_readers_launch_does_not_count_for_the_daily_bake(app: Application) ->
 fn old_images() -> ProcessFake {
     process::fake()
         .with(
-            "sc incus image alias list *",
-            process::result().output(
-                "kitchen-box-latest,feedface,\n\
-                 kitchen-repo-moyn-dev-kitchen,aaa,x\n\
-                 kitchen-repo-moyn-dev-kitchen-20261215-101500,aaa,\n\
-                 kitchen-repo-moyn-dev-old,bbb,x\n\
-                 kitchen-repo-moyn-dev-old-20261101-000000,bbb,\n\
-                 kitchen-repo-moyn-dev-old-20261001-000000,ccc,\n\
-                 kitchen-repo-moyn-dev-kitchen-extra-20261001-000000,ddd,\n",
-            ),
+            "sc image alias list *",
+            process::result().output(listed(&[
+                ("kitchen-box-latest", "feedface", ""),
+                ("kitchen-repo-moyn-dev-kitchen", "aaa", "x"),
+                ("kitchen-repo-moyn-dev-kitchen-20261215-101500", "aaa", ""),
+                ("kitchen-repo-moyn-dev-old", "bbb", "x"),
+                ("kitchen-repo-moyn-dev-old-20261101-000000", "bbb", ""),
+                ("kitchen-repo-moyn-dev-old-20261001-000000", "ccc", ""),
+                ("kitchen-repo-moyn-dev-kitchen-extra-20261001-000000", "ddd", ""),
+            ])),
         )
         .with("sc image rm *", "")
         .with("sc ls --json *", r#"{"listings":[{"entries":[]}]}"#)

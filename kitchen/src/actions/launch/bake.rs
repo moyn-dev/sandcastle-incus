@@ -164,7 +164,7 @@ async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
             .map(|sibling| sibling.as_str().to_ascii_lowercase())
             .collect(),
     };
-    let moved = sc::move_alias(&alias, &target, &image.description(), before.is_some()).await?;
+    let moved = sc::move_alias(&alias, &target, &image.description())?;
     if run::run_logged(moved, log).await? != Some(0) {
         return stop(format!(
             "{alias} could not be moved to {build}. The Repository image is as it was."

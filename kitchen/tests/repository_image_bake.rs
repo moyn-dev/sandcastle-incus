@@ -79,15 +79,17 @@ impl Project {
             .push((name.to_owned(), fingerprint.to_owned(), description.to_owned()));
     }
 
-    fn csv(&self) -> String {
+    /// `sc image alias list --json`.
+    fn listed(&self) -> String {
         self.aliases
             .lock()
             .unwrap()
             .iter()
             .map(|(name, fingerprint, description)| {
-                format!("{name},{fingerprint},\"{}\"\n", description.replace('"', "\"\""))
+                json!({ "name": name, "fingerprint": fingerprint, "description": description })
             })
-            .collect()
+            .collect::<Value>()
+            .to_string()
     }
 
     fn listing(&self) -> String {
@@ -129,8 +131,8 @@ fn sc(project: &Project, on_box: impl Into<process::FakeHandler>, failing: &[&st
     fake.with("sc ls --json *", move |_: &Invocation| {
         process::result().output(listed.listing())
     })
-    .with("sc incus image alias list *", move |_: &Invocation| {
-        process::result().output(aliased.csv())
+    .with("sc image alias list *", move |_: &Invocation| {
+        process::result().output(aliased.listed())
     })
     .with("sc create *", move |_: &Invocation| {
         created.machines.lock().unwrap().push(BAKE.to_owned());
@@ -145,8 +147,7 @@ fn sc(project: &Project, on_box: impl Into<process::FakeHandler>, failing: &[&st
         saved.alias(&build, "0new", "");
         process::result().output("Saved image\n")
     })
-    .with("sc project list --json", r#"{"infraProject":"acme-infra"}"#)
-    .with("sc incus query *", "{}")
+    .with("sc image alias set *", "")
     .with("sc image rm *", "")
     .with("sc delete *", move |_: &Invocation| {
         deleted.machines.lock().unwrap().clear();
@@ -229,8 +230,8 @@ async fn a_bake_saves_the_repository_image_and_moves_its_alias(_app: Application
     assert!(at("sc create") < at("box.sh secrets"));
     assert!(at("box.sh secrets") < at("sc stop"));
     assert!(at("sc stop") < at("sc image save"));
-    assert!(at("sc image save") < at("sc incus query"));
-    assert!(at("sc incus query") < at("sc image rm"));
+    assert!(at("sc image save") < at("sc image alias set"));
+    assert!(at("sc image alias set") < at("sc image rm"));
     assert!(at("sc image rm") < at(&format!("sc delete {PROJECT}/{BAKE}")));
     assert_eq!(
         ran[at("sc create")],
@@ -261,35 +262,32 @@ async fn a_bake_saves_the_repository_image_and_moves_its_alias(_app: Application
     let build = save.rsplit(' ').next().unwrap().to_owned();
     assert!(repository_image::is_build_of(&build, ALIAS), "{save}");
     assert_eq!(save, &format!("sc image save {PROJECT}/{BAKE} {build}"));
-    let query = processes
+    let set = processes
         .ran()
         .iter()
-        .find(|process| process.command().starts_with("sc incus query"))
+        .find(|process| process.command().starts_with("sc image alias set"))
         .cloned()
         .unwrap();
-    let arguments: Vec<String> = query
+    let arguments: Vec<String> = set
         .arguments()
         .iter()
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
+    assert_eq!(arguments.len(), 9, "{arguments:?}");
     assert_eq!(
-        arguments[..6],
+        [&arguments[..6], &arguments[7..]].concat(),
         [
-            "incus".to_owned(),
-            "query".to_owned(),
-            "-X".to_owned(),
-            "PUT".to_owned(),
-            format!("/1.0/images/aliases/{ALIAS}?project=acme-infra-boxes"),
-            "--data".to_owned(),
+            "image",
+            "alias",
+            "set",
+            ALIAS,
+            "0new",
+            "--description",
+            "--project",
+            "boxes"
         ]
     );
-    assert_eq!(
-        query.env("SANDCASTLE_PROJECT").and_then(|value| value.to_str()),
-        Some("boxes")
-    );
-    let body: Value = serde_json::from_str(&arguments[6])?;
-    assert_eq!(body["target"], "0new");
-    let image = RepositoryImage::parse(ALIAS, body["description"].as_str().unwrap()).expect("a description");
+    let image = RepositoryImage::parse(ALIAS, &arguments[6]).expect("a description");
     assert_eq!(image.build, build);
     assert_eq!(image.repository, REPOSITORY_ID);
     assert_eq!(image.base, "feedface");
@@ -335,7 +333,7 @@ async fn a_bake_that_fails_on_the_box_leaves_the_alias_as_it_was(_app: Applicati
     assert!(failure.contains("The Repository image is as it was"), "{failure}");
     assert!(failure.contains("4. box"), "{failure}");
     processes.assert_not_ran("sc image save *");
-    processes.assert_not_ran("sc incus query *");
+    processes.assert_not_ran("sc image alias set *");
     processes.assert_not_ran("sc image rm *");
 
     Ok(())
@@ -351,7 +349,7 @@ async fn a_bake_whose_image_save_fails_leaves_the_alias_as_it_was(_app: Applicat
     assert_eq!(job.state, JobState::Failed);
     let failure = job.failure.unwrap_or_default();
     assert!(failure.contains("The Repository image is as it was"), "{failure}");
-    processes.assert_not_ran("sc incus query *");
+    processes.assert_not_ran("sc image alias set *");
 
     Ok(())
 }
@@ -365,9 +363,9 @@ async fn a_bake_makes_the_alias_of_a_repository_that_has_none(_app: Application)
 
     assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
     processes.assert_ran_where(|process| {
-        process.command().starts_with("sc incus query")
-            && process.arguments()[3] == "POST"
-            && process.arguments()[4] == "/1.0/images/aliases?project=acme-infra-boxes"
+        process
+            .command()
+            .starts_with(&format!("sc image alias set {ALIAS} 0new --description "))
     });
     processes.assert_not_ran("sc image rm *");
     assert!(stored_log().await?.contains("before nothing"));

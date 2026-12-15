@@ -53,18 +53,18 @@ fn image(siblings: &[&str]) -> RepositoryImage {
     }
 }
 
-/// `incus image alias list --format csv --columns afd` of a Launch Project with the Box image
-/// and, when there is one, the repository's image.
+/// `sc image alias list --json` of a Launch Project with the Box image and, when there is one,
+/// the repository's image.
 fn aliases(image: Option<&RepositoryImage>) -> String {
-    let mut listed = "kitchen-box-latest,feedface,The Box image Launches start from\n".to_owned();
+    let mut listed = vec![
+        json!({ "name": "kitchen-box-latest", "fingerprint": "feedface", "description": "The Box image Launches start from" }),
+    ];
     if let Some(image) = image {
-        listed.push_str(&format!(
-            "{BUILD},beefcafe,\n{ALIAS},beefcafe,\"{}\"\n",
-            image.description()
-        ));
+        listed.push(json!({ "name": BUILD, "fingerprint": "beefcafe", "description": "" }));
+        listed.push(json!({ "name": ALIAS, "fingerprint": "beefcafe", "description": image.description() }));
     }
 
-    listed
+    Value::Array(listed).to_string()
 }
 
 type Machines = Arc<Mutex<Vec<&'static str>>>;
@@ -98,7 +98,7 @@ fn sc(machines: &Machines, aliases: String, image_creates: bool) -> ProcessFake 
         .with("sc ls --json *", move |_: &Invocation| {
             process::result().output(listing(&listed))
         })
-        .with("sc incus image alias list *", process::result().output(aliases))
+        .with("sc image alias list *", process::result().output(aliases))
         .with(
             format!("sc create * --image {ALIAS} *").as_str(),
             move |_: &Invocation| {
@@ -231,7 +231,7 @@ async fn a_launcher_who_can_only_read_gets_a_box_from_the_box_image(app: Applica
     assert_eq!(job.state, JobState::Done, "{:?} {}", job.failure, stored_log().await?);
     assert_eq!(created(&processes), [create_from("kitchen-box-latest")]);
     // A reader's Launch does not even look: the image may hold what a reader may not have.
-    processes.assert_not_ran("sc incus *");
+    processes.assert_not_ran("sc image alias *");
     let log = stored_log().await?;
     assert!(
         log.contains("creating from kitchen-box-latest, with nesting, with /dev/kvm\n"),
