@@ -1,0 +1,4 @@
+# expect: accepted
+# warns: [agents] skills is unknown to this version and left out
+[agents]
+skills = ["x"]

@@ -21,6 +21,9 @@ pub struct KitchenSetup {
     pub siblings: Siblings,
     /// `[github] packages`: whether the Box's token reads the owner's container packages.
     pub packages: Packages,
+    /// `[agents] plugins`: which of the Box's agent plugins (`images/box/plugins.toml`) it has.
+    /// `None` without the key: all of them. `Some` of none: none.
+    pub plugins: Option<Vec<String>>,
 }
 
 /// What a `kitchen-setup.toml` asks of the Box's token for the owner's container packages (GHCR).
@@ -310,7 +313,7 @@ impl LeftOut {
     }
 }
 
-const TOP: &[&str] = &["features", "setup", "secrets", "github"];
+const TOP: &[&str] = &["features", "setup", "secrets", "github", "agents"];
 const FEATURES: &[&str] = &["nesting", "kvm"];
 
 impl KitchenSetup {
@@ -336,7 +339,8 @@ impl KitchenSetup {
         let (apt, in_setup) = apt(file.get("setup"))?;
         let (secrets, in_secrets) = secrets(file.get("secrets"))?;
         let (siblings, packages, in_github) = github(file.get("github"))?;
-        let mut within = [in_features, in_setup, in_secrets, in_github];
+        let (plugins, in_agents) = agents(file.get("agents"))?;
+        let mut within = [in_features, in_setup, in_secrets, in_github, in_agents];
         let left_out = file
             .iter()
             .flat_map(|(key, value)| match TOP.iter().position(|known| known == key) {
@@ -352,6 +356,7 @@ impl KitchenSetup {
                 secrets,
                 siblings,
                 packages,
+                plugins,
             },
             left_out,
         })
@@ -414,6 +419,33 @@ fn apt(setup: Option<&Value>) -> Result<(Vec<String>, Vec<LeftOut>), InvalidKitc
         })?;
 
     Ok((packages, left_out))
+}
+
+fn agents(agents: Option<&Value>) -> Result<(Option<Vec<String>>, Vec<LeftOut>), InvalidKitchenSetup> {
+    let Some(agents) = agents else {
+        return Ok((None, Vec::new()));
+    };
+    let agents = table_of(agents, "[agents]")?;
+    let left_out = unknown(agents, &["plugins"], "[agents]");
+    let Some(plugins) = agents.get("plugins") else {
+        return Ok((None, left_out));
+    };
+
+    let names = plugins
+        .as_array()
+        .and_then(|list| {
+            list.iter()
+                .map(|name| name.as_str().filter(|name| is_plugin_name(name)).map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| {
+            InvalidKitchenSetup(format!(
+                "[agents] plugins must be a list of plugin names, got {}",
+                shown(plugins)
+            ))
+        })?;
+
+    Ok((Some(names), left_out))
 }
 
 fn secrets(table: Option<&Value>) -> Result<(Vec<SecretAsk>, Vec<LeftOut>), InvalidKitchenSetup> {
@@ -587,6 +619,13 @@ fn python_repr(text: &str) -> String {
     repr.push(quote);
 
     repr
+}
+
+/// `[A-Za-z0-9][A-Za-z0-9._-]*`, as `kitchen.py` checks a plugin name.
+fn is_plugin_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// `[a-z0-9][a-z0-9.+-]*`, as `kitchen.py` checks a package name.
