@@ -1065,7 +1065,7 @@ check "generalize names what it removed" "removed $lb/.kitchen-setup/github-rene
 check "generalize empties the journal, with sudo" "sudo -n journalctl --vacuum-time=1s" cat "$lb/calls"
 # Every path a Launch, T3, the agents or the shells left that names the launcher or holds a secret.
 left=''
-for f in .kitchen-setup/env .kitchen-setup/agent.env .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
+for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
   .kitchen-setup/jot-token .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
   .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
@@ -1074,6 +1074,7 @@ for f in .kitchen-setup/env .kitchen-setup/agent.env .kitchen-setup/github-renew
   [ ! -e "$lb/$f" ] || left+=" $f"
 done
 exact "generalize leaves none of the Launch's secrets, records, sessions or histories" "" echo "$left"
+exact "env and agent.env stay for shell.sh, empty" "00" sh -c "echo \$(wc -c < '$lb/.kitchen-setup/env') \$(wc -c < '$lb/.kitchen-setup/agent.env')"
 exact "nor the launcher's git name" "" git config -f "$lb/.gitconfig" user.name
 exact "nor their git address" "" git config -f "$lb/.gitconfig" user.email
 check "git still asks box/bin/gh for the token" "auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper

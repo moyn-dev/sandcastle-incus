@@ -590,7 +590,14 @@ generalize() {
 
   step "kitchen-setup: the Launch's secrets and records in $home; box and shell.sh stay"
   removed=''
-  gone "$home"/{env,agent.env,github-renewal,github-refresh,jot-token,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
+  # env and agent.env stay, empty: shell.sh sources both in every shell, before the next Launch writes them.
+  for f in "$home/env" "$home/agent.env"; do
+    [ -s "$f" ] || continue
+    : > "$f"
+    echo "emptied $f"
+    removed=1
+  done
+  gone "$home"/{github-renewal,github-refresh,jot-token,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
     "$home"/{kitchen-setup.toml,github-token.lock} "$home"/*.new
   [ -n "$removed" ] || already
 
