@@ -315,6 +315,8 @@ async fn github_token(
     if let Some(host) = github::enterprise_host() {
         secrets.tell("GH_HOST", host);
     }
+    // As a Launch does: the git cache clones with --dissociate, so the image holds no link to /workspace.
+    secrets.tell("KITCHEN_GIT_CACHE", if settings.git_cache { "1" } else { "0" });
     if let (Some(user), Some(pull)) = (&settings.ghcr_pull_user, &settings.ghcr_pull_token) {
         secrets.tell("GHCR_PULL_USER", user);
         secrets.set("GHCR_PULL_TOKEN", pull);
