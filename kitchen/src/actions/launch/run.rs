@@ -22,6 +22,7 @@ use crate::actions::jobs::{self, Begun, End};
 use crate::actions::one_password::Lacks;
 use crate::actions::pairing::{self, PairingLinks};
 use crate::actions::redact::{self, Redactor};
+use crate::actions::repository_image::{self, Choice};
 use crate::actions::repository_secrets::{self, Found, Missing};
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::config::launch::Launch;
@@ -46,12 +47,12 @@ const DEADLINE: Duration = Duration::from_secs(27 * 60);
 
 /// A Launch that cannot go on, for a reason the launcher can read. It is the launch that failed,
 /// not the Kitchen, so the queue does not try again.
-struct Stopped {
-    exit: Option<i64>,
-    failure: String,
+pub(super) struct Stopped {
+    pub(super) exit: Option<i64>,
+    pub(super) failure: String,
 }
 
-enum Failure {
+pub(super) enum Failure {
     Stopped(Stopped),
     /// Something unexpected. The queue runs the job again, and every step converges.
     Error(laravel::Error),
@@ -63,7 +64,7 @@ impl<E: Into<laravel::Error>> From<E> for Failure {
     }
 }
 
-fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
+pub(super) fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::Stopped(Stopped {
         exit: None,
         failure: failure.into(),
@@ -208,7 +209,8 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     .await?;
     let state = machine_state(&name, log).await?;
     personal_jot(job, &record, state, &mut secrets, log).await?;
-    machine(&name, state, &kitchen_setup.1, log).await?;
+    let from = images(&for_box, &target.repository, state, log).await?;
+    machine(&name, state, &kitchen_setup.1, &from, log).await?;
 
     log.begin(2, "files").await?;
     let archive = box_files_archive(kitchen_setup.0.as_deref())?;
@@ -728,15 +730,71 @@ async fn machine_state(name: &BoxName, log: &mut JobLog) -> Result<Option<Machin
         .map(|machine| machine.state))
 }
 
+/// An image a Machine is created from.
+pub(super) struct FromImage {
+    alias: String,
+    /// The build a Repository image's alias names. `None` for the Box image.
+    build: Option<String>,
+}
+
+impl FromImage {
+    /// The Box image, `kitchen-box-latest` unless the operator named another.
+    pub(super) fn box_image() -> Self {
+        Self {
+            alias: laravel::config().section::<Launch>().box_image.clone(),
+            build: None,
+        }
+    }
+}
+
+/// What a new Box is created from, in order: the repository's image when this Launch hands the
+/// Box the Repository secrets the image may hold and its token reaches every sibling the image
+/// holds a clone of, then the Box image. A Box that exists is created from nothing.
+async fn images(
+    for_box: &ForBox,
+    repository: &Repository,
+    state: Option<MachineState>,
+    log: &mut JobLog,
+) -> Result<Vec<FromImage>, Failure> {
+    let mut from = vec![FromImage::box_image()];
+    if state.is_some() || for_box.access != BoxAccess::Write || !repository_image::enabled() {
+        return Ok(from);
+    }
+    let aliases = match sc::image_aliases().await {
+        Ok(aliases) => aliases,
+        Err(error) => {
+            let Some(failed) = error.downcast_ref::<ScFailed>() else {
+                return Err(error.into());
+            };
+            log.say(format!("{}, so the Box starts from the Box image", failed.what))
+                .await?;
+            return Ok(from);
+        }
+    };
+    let reached: Vec<String> = for_box.token.siblings().reached().map(ToString::to_string).collect();
+    match repository_image::choose(&aliases, repository, for_box.repository.id(), &reached) {
+        Choice::Image(image) => from.insert(
+            0,
+            FromImage {
+                alias: image.alias,
+                build: Some(image.build),
+            },
+        ),
+        Choice::BoxImage(Some(why)) => log.say(why).await?,
+        Choice::BoxImage(None) => {}
+    }
+
+    Ok(from)
+}
+
 /// Phase 1: the Box's Machine exists, runs and answers.
 async fn machine(
     name: &BoxName,
     state: Option<MachineState>,
     setup: &KitchenSetup,
+    from: &[FromImage],
     log: &mut JobLog,
 ) -> Result<(), Failure> {
-    let config = laravel::config();
-    let image = &config.section::<Launch>().box_image;
     match state {
         Some(MachineState::Running) => {
             log.say("exists").await?;
@@ -749,36 +807,60 @@ async fn machine(
             }
             log.say("started").await?;
         }
-        None => {
-            let attempts = setup.features.host_access();
-            let mut created = false;
-            for (index, access) in attempts.iter().enumerate() {
-                if index > 0 {
-                    log.say(
-                        "!! that failed; kitchen-setup.toml does not require all of it, so the next try asks for less",
-                    )
+        None => create(name, setup, from, log).await?,
+    }
+
+    answer(name).await
+}
+
+/// Creates the Machine from the first image of `from` that makes one, each with the host access
+/// `kitchen-setup.toml` asks for, and then with less where it allows that.
+pub(super) async fn create(
+    name: &BoxName,
+    setup: &KitchenSetup,
+    from: &[FromImage],
+    log: &mut JobLog,
+) -> Result<(), Failure> {
+    let attempts = setup.features.host_access();
+    for (tried, image) in from.iter().enumerate() {
+        if tried > 0 {
+            log.say(format!(
+                "!! no Box from the Repository image; the next try is from {}",
+                image.alias
+            ))
+            .await?;
+        }
+        for (index, access) in attempts.iter().enumerate() {
+            if index > 0 {
+                log.say("!! that failed; kitchen-setup.toml does not require all of it, so the next try asks for less")
                     .await?;
-                }
-                log.say(format!(
-                    "creating from {image}{}{}{}",
-                    if access.nesting { ", with nesting" } else { "" },
-                    if access.kvm { ", with /dev/kvm" } else { "" },
-                    if access.vsock { ", with vsock and vhost-net" } else { "" },
-                ))
-                .await?;
-                if run_logged(sc::create(name, image, *access)?, log).await? == Some(0) {
-                    created = true;
-                    break;
-                }
             }
-            if !created {
-                return stop(format!(
-                    "The Box's Machine could not be created from the image {image}. `mise run image:box:build-in-project` and `image:box:promote` make that image in the Launch Project."
-                ));
+            log.say(format!(
+                "creating from {}{}{}{}{}",
+                image.alias,
+                image
+                    .build
+                    .as_ref()
+                    .map_or_else(String::new, |build| format!(" (Repository image {build})")),
+                if access.nesting { ", with nesting" } else { "" },
+                if access.kvm { ", with /dev/kvm" } else { "" },
+                if access.vsock { ", with vsock and vhost-net" } else { "" },
+            ))
+            .await?;
+            if run_logged(sc::create(name, &image.alias, *access)?, log).await? == Some(0) {
+                return Ok(());
             }
         }
     }
 
+    let image = &FromImage::box_image().alias;
+    stop(format!(
+        "The Box's Machine could not be created from the image {image}. `mise run image:box:build-in-project` and `image:box:promote` make that image in the Launch Project."
+    ))
+}
+
+/// Waits until a Machine that was just created or started answers `sc connect`.
+pub(super) async fn answer(name: &BoxName) -> Result<(), Failure> {
     // `sc create` returns during the first boot; `sc connect` waits for it.
     for attempt in 1..=ANSWER_TRIES {
         let answered = sc::connect(name, "true")?.timeout(2.minutes()).run().await;

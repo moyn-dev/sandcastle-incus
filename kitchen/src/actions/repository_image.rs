@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::github::Repository;
 use crate::actions::launch::BoxName;
+use crate::actions::sc::ImageAlias;
+use crate::config::launch::Launch;
 
 /// The first word of a Repository image's description, so no other alias passes for one.
 const MARKER: &str = "kitchen-repo-image";
@@ -109,6 +111,57 @@ impl RepositoryImage {
             self.repository, self.build, self.base, self.setup, self.secrets
         )
     }
+}
+
+/// Whether the Kitchen bakes Repository images and Launches start from them.
+pub fn enabled() -> bool {
+    laravel::config().section::<Launch>().repository_images
+}
+
+/// What a Launch of a launcher who gets the Repository secrets may start its Box from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    /// The repository's image.
+    Image(RepositoryImage),
+    /// The Box image, with a line for the log when the repository has an image this Launch may
+    /// not use.
+    BoxImage(Option<String>),
+}
+
+/// The repository's image, when its alias is among `aliases`, its description parses, it was
+/// baked for the repository GitHub numbers `id`, and every sibling repository it holds a clone
+/// of is among `reached`, the siblings this Launch's own token reaches.
+pub fn choose(aliases: &[ImageAlias], repository: &Repository, id: u64, reached: &[String]) -> Choice {
+    let alias = alias_of(repository);
+    let Some(found) = aliases.iter().find(|found| found.name == alias) else {
+        return Choice::BoxImage(None);
+    };
+    let Some(image) = RepositoryImage::parse(&alias, &found.description) else {
+        return Choice::BoxImage(Some(format!(
+            "Repository image {alias}: its description does not say what it holds, so the Box starts from the Box image"
+        )));
+    };
+    if image.repository != id {
+        return Choice::BoxImage(Some(format!(
+            "Repository image {alias}: it was baked for another repository of a similar name, so the Box starts from \
+             the Box image"
+        )));
+    }
+    let unreached: Vec<&str> = image
+        .siblings
+        .iter()
+        .filter(|sibling| !reached.iter().any(|reached| reached.eq_ignore_ascii_case(sibling)))
+        .map(String::as_str)
+        .collect();
+    if !unreached.is_empty() {
+        return Choice::BoxImage(Some(format!(
+            "Repository image {alias}: it holds {}, which this launch's token does not reach, so the Box starts from \
+             the Box image",
+            unreached.join(", ")
+        )));
+    }
+
+    Choice::Image(image)
 }
 
 /// The stable alias of a repository's image: `kitchen-repo-<owner>-<repo>`, lower case, every
@@ -275,6 +328,54 @@ mod tests {
         }
         // A key a later Kitchen adds is no reason to refuse.
         assert!(RepositoryImage::parse(alias, &format!("{good} cache=1")).is_some());
+    }
+
+    fn listed(image: &RepositoryImage) -> Vec<ImageAlias> {
+        vec![
+            ImageAlias {
+                name: "kitchen-box-latest".to_owned(),
+                fingerprint: "feed".to_owned(),
+                description: String::new(),
+            },
+            ImageAlias {
+                name: image.alias.clone(),
+                fingerprint: "beef".to_owned(),
+                description: image.description(),
+            },
+        ]
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_launch_takes_the_image_only_when_its_token_reaches_every_sibling_the_image_holds() {
+        let image = image();
+        let repository = acme_foo();
+
+        assert_eq!(
+            choose(&listed(&image), &repository, 4711, &names(&["Studio", "docs", "more"])),
+            Choice::Image(image.clone())
+        );
+        let Choice::BoxImage(Some(why)) = choose(&listed(&image), &repository, 4711, &names(&["studio"])) else {
+            panic!("a sibling the launch does not reach leaves the image out");
+        };
+        assert!(why.contains("it holds docs, which"), "{why}");
+        assert!(matches!(
+            choose(&listed(&image), &repository, 4712, &names(&["studio", "docs"])),
+            Choice::BoxImage(Some(_))
+        ));
+        assert_eq!(
+            choose(&listed(&image)[..1], &repository, 4711, &names(&["studio", "docs"])),
+            Choice::BoxImage(None)
+        );
+        let mut garbled = listed(&image);
+        garbled[1].description = "kitchen-repo-image build=nothing".to_owned();
+        assert!(matches!(
+            choose(&garbled, &repository, 4711, &names(&["studio", "docs"])),
+            Choice::BoxImage(Some(_))
+        ));
     }
 
     #[test]
