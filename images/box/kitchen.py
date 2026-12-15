@@ -63,7 +63,7 @@ FEATURES = ("nesting", "kvm")
 # (kitchen/src/actions/launch/kitchen_setup.rs).
 RESERVED = ("PROXY_API_KEY", "GH_TOKEN", "GH_TOKEN_EXPIRES_AT", "OP_SERVICE_ACCOUNT_TOKEN", "GH_HOST",
             "GH_ENTERPRISE_TOKEN", "GH_GIT_NAME", "GH_GIT_EMAIL", "GHCR_PULL_USER", "GHCR_PULL_TOKEN",
-            "KITCHEN_JOT_TOKEN")
+            "KITCHEN_JOT_TOKEN", "KITCHEN_GIT_CACHE")
 RESERVED_PREFIXES = ("GH_REFRESH_", "GH_RENEWAL_")
 
 
