@@ -39,7 +39,8 @@ GitHub is fast. `git.moyn.dev` is the bottleneck: about 1.8 MB/s. The cache turn
 > Implemented as designed below, with these changes (`implementation-notes.md`, 2026-12-15): the mirror holds
 > origin's branches and tags only, not `--mirror`'s every ref; a mirror that cannot be updated is made again; the
 > helper removes unused mirrors itself instead of a Kitchen Cleanup rule; and the cache is **on by default**, not
-> off. `images/box/README.md`, "The git cache", describes the helper as built.
+> off. Then a `git` wrapper on the Box's `PATH` replaced the per-repository opt-in below ("Who calls it"), so no
+> repository changes. `images/box/README.md`, "The git cache", describes the helper and the wrapper as built.
 
 ### Facts it rests on
 
@@ -48,7 +49,7 @@ GitHub is fast. `git.moyn.dev` is the bottleneck: about 1.8 MB/s. The cache turn
 - Every Box has the same login user, `moyn`, uid 2000. File modes cannot keep one Box out of another's files.
 - The repository's clone is `box.sh`'s (step `repo`, `gh repo clone`). Siblings and upstreams are cloned by the
   repository's own setup, for 7os-home by `cmd/home` (`git clone --quiet [--filter=blob:none] [-c <credential>]`).
-  `box.sh` cannot reach those clones without the repository's help.
+  `box.sh` cannot reach those clones except through the `git` on `PATH`.
 - 7os-home keeps a credential in each upstream clone's `.git/config` (`credential.https://git.moyn.dev.helper`).
 
 ### Layout
@@ -82,13 +83,17 @@ mirror that another Box damages or prunes would break this Box's clone.
 
 ### Who calls it
 
-| Clone | Change |
-|---|---|
-| The repository (`box.sh` step `repo`) | `box.sh` calls the helper, then `gh repo clone <slug> <dir> -- --reference-if-able "$ref" --dissociate` |
-| GitHub siblings and upstreams cloned by the repository's setup | The repository opts in: `box.sh` exports `KITCHEN_GIT_CACHE=1` and puts the helper on `PATH`. 7os-home's `cmd/home` `clone()` adds two lines |
+`box/bin/git`, a wrapper first on the Box's `PATH`, calls it for every `git clone` of a network URL, and adds
+`--reference-if-able "$ref" --dissociate` after `clone`. No repository changes.
 
-A wrapper `git` on `PATH` that adds `--reference` to every `git clone` would need no change in repositories. It
-is not proposed: it rewrites the arguments of every program's git, which no repository expects.
+| Clone | How it takes the cache |
+|---|---|
+| The repository (`box.sh` step `repo`) | `gh repo clone <slug> <dir>` as before: gh runs git from `PATH`, which is the wrapper |
+| GitHub siblings and upstreams cloned by the repository's setup (7os-home's `cmd/home`) | Its `git clone --quiet [--filter=blob:none] [-c <credential>]` goes through the wrapper; the `-c` reaches the helper too |
+
+This draft first had each repository opt in, and rejected the wrapper because it rewrites the arguments of every
+program's git. The user decided for the wrapper (ADR-0040, decision 5). It rewrites only a clone it fully
+understands and passes everything else to the real git untouched (`images/box/README.md`, "The git cache").
 
 ### The decision this needs: who may read the cache
 

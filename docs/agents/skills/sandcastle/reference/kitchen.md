@@ -94,14 +94,19 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
 
 - A Kitchen deployed with the git cache, which is the default
   (`sc-adm kitchen deploy --git-cache=false` turns it off), sets
-  `KITCHEN_GIT_CACHE=1` in the Box's `~/.kitchen-setup/env`. The Launch then
-  clones the repository from a bare mirror on the Launch Project's
-  `/workspace` volume, under `/workspace/.kitchen/git/<host>/<path>.git`.
-- On the Box, `kitchen-git-cache [-c <git config>]... <url>` updates or
-  creates the mirror of `<url>` and prints its path, or prints nothing. It
-  always exits 0. Clone with
-  `git clone ${ref:+--reference-if-able "$ref" --dissociate} <url> <dir>`.
-  Pass a credential with `-c`: it is never written into the mirror.
+  `KITCHEN_GIT_CACHE=1` in the Box's `~/.kitchen-setup/env`. Every
+  `git clone` on the Box then uses a bare mirror on the Launch Project's
+  `/workspace` volume, under `/workspace/.kitchen/git/<host>/<path>.git`:
+  the Launch's own clone, the repository's setup, an agent's, yours.
+- `git` on the Box is `~/.kitchen-setup/box/bin/git`, a wrapper. For a
+  plain `git clone <https or ssh url> [<dir>]` it asks
+  `kitchen-git-cache` for the mirror and adds
+  `--reference-if-able <mirror> --dissociate`; the clone keeps nothing of
+  the mirror. Any other command, an unusual option (`--bare`, `--mirror`,
+  `--reference`, `--recurse-submodules`, ...), or a local path goes to the
+  real git untouched. Pass a credential with `-c`: it reaches the mirror's
+  fetch but is never written into the mirror.
+- `KITCHEN_GIT_CACHE=0 git clone ...` clones without the cache.
 - Every Box of the Launch Project can read every mirror. A mirror that no
   Launch used for 30 days is removed.
 

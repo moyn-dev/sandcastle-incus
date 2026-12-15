@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Runs on the Box, first on PATH: git, with the Launch Project's git cache for a clone (images/box/README.md, "The
+# git cache"). With KITCHEN_GIT_CACHE=1, `git clone <network url> [<dir>]` whose every option this knows gets
+# --reference-if-able <mirror> --dissociate from kitchen-git-cache. Every other command, and a clone with an option
+# this does not know, is the real git's with its arguments as they were. A clone that fails with the mirror, into a
+# path that did not exist, runs once more without it.
+# The real git is the next on PATH after this one that is not mise's shim, else /usr/bin/git. After, not any other:
+# two copies of this script on PATH (a Box's and a checkout's) would otherwise run each other forever.
+set -uo pipefail
+
+real='' first='' found=''
+IFS=: read -r -a dirs <<<"$PATH"
+for dir in "${dirs[@]}"; do
+  [ -n "$dir" ] && [ -f "$dir/git" ] && [ -x "$dir/git" ] || continue
+  if [ "$dir/git" -ef "$0" ]; then
+    found=1
+  elif [ ! "$dir" -ef "${HOME:-/nonexistent}/.local/share/mise/shims" ]; then
+    [ -z "$found" ] || { real=$dir/git; break; }
+    first=${first:-$dir/git}
+  fi
+done
+# Run by its path, not from PATH: the first git on PATH.
+[ -n "$found" ] || real=$first
+: "${real:=/usr/bin/git}"
+[ ! "$real" -ef "$0" ] || { echo "box/bin/git: no git on PATH besides $0" >&2; exit 1; }
+# KITCHEN_GIT_WRAPPED: the git that kitchen-git-cache and the clone itself run, which is never to be wrapped again.
+[ "${KITCHEN_GIT_CACHE:-0}" = 1 ] && [ -z "${KITCHEN_GIT_WRAPPED:-}" ] || exec "$real" "$@"
+
+args=("$@")
+n=$#
+as_given() { exec "$real" "${args[@]}"; }
+
+# git's own options before the subcommand: -c, which kitchen-git-cache gets too, and -C, which the target is in.
+configs=()
+cdir=''
+i=0
+while [ "$i" -lt "$n" ]; do
+  case ${args[i]} in
+    -c) [ $((i + 1)) -lt "$n" ] || as_given; configs+=(-c "${args[i + 1]}"); i=$((i + 2)) ;;
+    -C)
+      [ $((i + 1)) -lt "$n" ] || as_given
+      case ${args[i + 1]} in '') ;; /*) cdir=${args[i + 1]} ;; *) cdir=${cdir:+$cdir/}${args[i + 1]} ;; esac
+      i=$((i + 2))
+      ;;
+    clone) break ;;
+    *) as_given ;;
+  esac
+done
+[ "$i" -lt "$n" ] || as_given
+
+# clone's options: only those a clone through the mirror keeps the meaning of. --reference, --mirror, --bare,
+# --shared, --local, --separate-git-dir, --recurse-submodules and anything else are the real git's alone.
+pos=()
+j=$((i + 1))
+while [ "$j" -lt "$n" ]; do
+  a=${args[j]}
+  if [ "$a" = -- ]; then
+    pos+=("${args[@]:j+1}")
+    break
+  fi
+  case $a in
+    -q | --quiet | -v | --verbose | --progress | -n | --no-checkout | --single-branch | --no-single-branch | --no-tags) ;;
+    -b | --branch | -o | --origin | --depth | --shallow-since | --filter | --template | -j | --jobs)
+      [ $((j + 1)) -lt "$n" ] || as_given
+      j=$((j + 1))
+      ;;
+    -c | --config)
+      [ $((j + 1)) -lt "$n" ] || as_given
+      j=$((j + 1))
+      configs+=(-c "${args[j]}")
+      ;;
+    --config=*) configs+=(-c "${a#--config=}") ;;
+    --branch=* | --origin=* | --depth=* | --shallow-since=* | --filter=* | --template=* | --jobs=*) ;;
+    -*) as_given ;;
+    *) pos+=("$a") ;;
+  esac
+  j=$((j + 1))
+done
+[ ${#pos[@]} = 1 ] || [ ${#pos[@]} = 2 ] || as_given
+
+# Network URLs only: a local path or file:// is a copy on this disk already.
+url=${pos[0]}
+case $url in
+  https://* | http://* | ssh://*) ;;
+  *) [[ $url =~ ^[^/:@]+@[^/:]+: ]] || as_given ;;
+esac
+
+# The target as git names it: the given one, else the URL's last part without .git, both under -C.
+if [ ${#pos[@]} = 2 ]; then
+  target=${pos[1]}
+else
+  target=$url
+  while [ "${target%/}" != "$target" ]; do target=${target%/}; done
+  target=${target%/.git}
+  target=${target%.git}
+  target=${target##*/}
+  target=${target##*:}
+fi
+[ -n "$target" ] || as_given
+case $target in /*) ;; *) target=${cdir:+$cdir/}$target ;; esac
+# A path that is there and not an empty directory: git refuses it, with or without the mirror.
+new=1
+if [ -e "$target" ] || [ -L "$target" ]; then
+  [ -d "$target" ] && [ ! -L "$target" ] && [ -z "$(ls -A "$target")" ] || as_given
+  new=''
+fi
+
+self=$(readlink -f "$0")
+ref=$(KITCHEN_GIT_WRAPPED=1 "${self%/*}/kitchen-git-cache" "${configs[@]}" "$url" 2>/dev/null)
+[ -n "$ref" ] || as_given
+KITCHEN_GIT_WRAPPED=1 "$real" "${args[@]:0:i+1}" --reference-if-able "$ref" --dissociate "${args[@]:i+1}"
+rc=$?
+[ "$rc" != 0 ] && [ -n "$new" ] || exit "$rc"
+rm -rf "$target"
+echo "box/bin/git: the clone with the git cache's $ref failed; cloning without it" >&2
+as_given

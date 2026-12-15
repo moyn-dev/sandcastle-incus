@@ -230,7 +230,7 @@ run = "bash scripts/box-image.sh update"
 [tasks."test:box"]
 description = "Lint the Box's scripts and their tests with shellcheck, then run the tests (images/boxtest)"
 run = [
-  "mise x shellcheck@0.11 -- shellcheck -x -s bash images/box/box.sh images/box/github-token.sh images/box/bin/gh images/box/bin/agy scripts/box-image.sh images/boxtest/tools.sh images/boxtest/image.sh",
+  "mise x shellcheck@0.11 -- shellcheck -x -s bash images/box/box.sh images/box/github-token.sh images/box/bin/gh images/box/bin/agy images/box/bin/git images/box/bin/kitchen-git-cache scripts/box-image.sh images/boxtest/tools.sh images/boxtest/image.sh",
   "bash images/boxtest/tools.sh",
   "bash images/boxtest/image.sh",
 ]

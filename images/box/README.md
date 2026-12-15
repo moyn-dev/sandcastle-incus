@@ -10,6 +10,8 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `github-token.sh` | Hands out the Box's GitHub token and renews it shortly before it expires |
 | `bin/gh` | `gh` with the token of the moment. First on `PATH` on the Box, and git's credential helper |
 | `bin/jot` | Runs the Box's pinned jot with the current launcher's automation token when configured |
+| `bin/git` | git, first on `PATH`. With the git cache on, a `git clone` of a network URL takes the Launch Project's mirror; every other command is the real git's, untouched. See "The git cache" |
+| `bin/kitchen-git-cache` | Makes or updates the mirror of a URL and prints its path, for `bin/git`. See "The git cache" |
 | `bin/docker-credential-kitchen` | Docker's credential helper for `ghcr.io`: a `docker login` kept on the Box, else the Kitchen's pull token |
 | `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged. `kitchen.py plugins <plugins.toml> <kitchen-setup.toml>` prints the plugins a Box has, one TAB-separated line each |
 | `plugins.toml` | The agent plugins every Box has, pinned: pstack and mattpocock-skills. See "The agent plugins" |
@@ -112,7 +114,7 @@ renewal under way finishes first. Exit 0.
 
 | Argument | |
 |---|---|
-| `<owner>/<repo>` | The repository. It is cloned to `~/<repo>` with `gh repo clone`, through the git cache when the Launch turns it on |
+| `<owner>/<repo>` | The repository. It is cloned to `~/<repo>` with `gh repo clone`, whose `git clone` takes the git cache when the Launch turns it on |
 | `<kind>` | `issues`, `pull` or `repo`. The caller validates it: any word but `pull` and `repo` is read as `issues` |
 | `<n>` | The issue or pull request number; `-` for `repo` |
 | `<proxy-url>` | The model proxy's base URL, for Claude Code (`ANTHROPIC_BASE_URL`), Codex (`<proxy-url>/v1`, the provider written to `~/.codex/config.toml` in front of what Codex keeps there) and agy (`GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY`, and `{"modelProvider": "gemini"}` in `~/.gemini/antigravity-cli/settings.json`). `-` is an install without a model proxy: the agents sign in on their own, `agent.env` is emptied, and what an earlier Launch wrote for a proxy is removed: Codex's provider (its marketplaces and plugins stay), agy's `modelProvider` (its settings file goes when that was all it held), and T3's Antigravity instance when it is exactly the one a Launch writes. With a proxy and an `agy` on the Box, the step also turns on Antigravity in T3, see "Antigravity in T3" |
@@ -432,12 +434,37 @@ Bare mirrors on the Launch Project's `/workspace` volume, which every Box of the
 seconds. The Kitchen turns the cache on by default; `sc-adm kitchen deploy --git-cache=false` turns it off. Every Box
 of the Launch Project can read every mirror, so the cache is for a Launch Project that one team uses (ADR-0040).
 
+Every `git clone` on the Box takes the cache, with no change in the repository: the step `repo`'s (`gh repo clone`
+runs git from `PATH`) and every clone the repository's setup task or a person runs. `box/bin/git` is first on
+`PATH` (box.sh's and every shell's, through `~/.kitchen-setup/shell.sh`), and runs the real git, the next `git` on
+`PATH` after itself that is not mise's shim, else `/usr/bin/git`. With `KITCHEN_GIT_CACHE=1` it turns
+
 ```sh
-ref=$(kitchen-git-cache [-c <git config>]... <url>)   # the mirror's path, or nothing
-git clone ${ref:+--reference-if-able "$ref" --dissociate} <url> <dir>
+git [-c <k=v>]... [-C <dir>]... clone [<options>] <url> [<dir>]
+# into
+git [-c <k=v>]... [-C <dir>]... clone --reference-if-able <mirror> --dissociate [<options>] <url> [<dir>]
 ```
 
-`box/bin/kitchen-git-cache` is first on `PATH`. It prints nothing unless `KITCHEN_GIT_CACHE` is `1`, and it always
+with the mirror from `kitchen-git-cache [-c <k=v>]... <url>`, given every `-c` before and after `clone`. It passes
+the command to the real git with its arguments as they were, and asks for no mirror, when anything is unusual:
+
+- `KITCHEN_GIT_CACHE` is not `1`, or the command is not `clone`.
+- An option before `clone` other than `-c` and `-C`.
+- A clone option other than `-q`, `--quiet`, `-v`, `--verbose`, `--progress`, `-n`, `--no-checkout`, `-b`,
+  `--branch`, `-o`, `--origin`, `--depth`, `--shallow-since`, `--single-branch`, `--no-single-branch`, `--no-tags`,
+  `--filter`, `-c`, `--config`, `--template`, `-j`, `--jobs` and `--`. So `--reference`, `--mirror`, `--bare`,
+  `--shared`, `--local`, `--separate-git-dir` and `--recurse-submodules` are git's alone.
+- Not exactly one URL and at most one directory, or a URL that is not `https://`, `http://`, `ssh://` or
+  `user@host:path`: a local path or `file://` is on this disk already.
+- A target that is there and is not an empty directory: git refuses it either way.
+- No mirror from the helper.
+
+A clone that fails with the mirror, into a target that was not there, is removed and run once more as given, after
+the line `box/bin/git: the clone with the git cache's <mirror> failed; cloning without it`. Into an empty directory
+that was there, the failure is git's. The helper's own output goes nowhere, so stdout, stderr and the exit code are
+git's. The helper and the clone run with `KITCHEN_GIT_WRAPPED=1`, which makes the wrapper step aside at once.
+
+`box/bin/kitchen-git-cache` is the engine. It prints nothing unless `KITCHEN_GIT_CACHE` is `1`, and it always
 exits 0, so a clone without a mirror runs as before. It:
 
 1. Finds the mirror from the URL: `https://[user@]host[:port]/path`, `[user@]host:path` or `file:///path` becomes
@@ -456,11 +483,8 @@ exits 0, so a clone without a mirror runs as before. It:
 
 The mirror's config holds origin's URL without user info and `gc.auto=0`, and never a credential. Credentials come
 from the `-c` arguments, which reach git's command line only, or from the caller's own git config: on a Box,
-`box/bin/gh` for GitHub. The step `repo` clones a new clone through the cache:
-`gh repo clone <slug> <dir> -- --reference-if-able <mirror> --dissociate`, then once more without the mirror when
-that fails. `--dissociate` copies what the clone needs, so the clone does not depend on the mirror afterwards. The
-repository's own setup task inherits `KITCHEN_GIT_CACHE` from `~/.kitchen-setup/env` and can call the helper for
-the repositories it clones.
+`box/bin/gh` for GitHub; `gh repo clone` hands git its own credential helper as a `-c`, which reaches the helper
+too. `--dissociate` copies what the clone needs, so the clone does not depend on the mirror afterwards.
 
 ## Exit codes
 
@@ -593,5 +617,5 @@ started), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on th
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.
 The step `ports` adds a file per open port to `/etc/sandcastle/ports.d/`, through `sc-port`.
-With the git cache on, the step `repo` writes mirrors and their locks under `/workspace/.kitchen/git/`, which the
-Box shares with every other Box of the Launch Project.
+With the git cache on, every `git clone` on the Box, the step `repo`'s first, writes mirrors and their locks under
+`/workspace/.kitchen/git/`, which the Box shares with every other Box of the Launch Project.

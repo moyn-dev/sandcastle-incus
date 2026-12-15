@@ -25,6 +25,8 @@ exact() {
   if [ "${out//[[:space:]]/}" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name"; echo "     want $want, got $out"; bad=1; fi
 }
 skip() { echo "skip $1: $2"; }
+# git itself, never a Box's box/bin/git: the scripts that stand in for git run it.
+real_git=$(PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin command -v git)
 
 # kitchen-setup.toml, read by images/box/kitchen.py.
 kt=$(mktemp -d)
@@ -149,6 +151,81 @@ touch -d '40 days ago' "$gc_mirror.git/kitchen-used"
 cp -R "$gc_mirror.git" "$gc/cache/file/held.git"
 flock "$gc/cache/file/held.lock" bash -c "cd '$PWD' && KITCHEN_GIT_CACHE=1 KITCHEN_GIT_CACHE_DIR='$gc/cache' images/box/bin/kitchen-git-cache 'file://$gc/origin/owner/missing.git' 2>/dev/null"
 check "an unused mirror another Box holds stays" "kitchen-used" ls "$gc/cache/file/held.git"
+
+# box/bin/git, the wrapper: with KITCHEN_GIT_CACHE=1 a clone takes its mirror from kitchen-git-cache. Origin is
+# https://git.example.test/owner/repo.git, which only the -c of $w_to turns into $gc/origin: a mirror made shows that
+# the -c reached the helper. The real git is $gc/rec/git, after the wrapper on PATH, which notes what it was asked.
+wbin=$PWD/images/box/bin
+mkdir -p "$gc/rec" "$gc/w"
+printf '#!/usr/bin/env bash\necho "$*" >> %q\nexec %q "$@"\n' "$gc/ran" "$real_git" > "$gc/rec/git"
+chmod +x "$gc/rec/git"
+git -C "$gc/work" push -q origin trunk:side
+w_url=https://git.example.test/owner/repo.git
+w_to=url.file://$gc/origin/.insteadOf=https://git.example.test/
+w_mirror=$gc/wcache/git.example.test/owner/repo.git
+# shellcheck disable=SC2329 # check calls it
+# wgit <args>: git on a Box with the cache on (WCACHE=0 turns it off), from $gc/w; WBIN is the wrapper's directory.
+wgit() {
+  (cd "$gc/w" && env PATH="${WBIN:-$wbin}:$gc/rec:$PATH" KITCHEN_GIT_CACHE="${WCACHE:-1}" KITCHEN_GIT_CACHE_DIR="$gc/wcache" \
+    KITCHEN_GIT_CACHE_WAIT=1 timeout 60 git "$@")
+  echo "rc=$?"
+}
+# shellcheck disable=SC2329 # check calls them
+wgit_off() { local WCACHE=0; wgit "$@"; }
+# shellcheck disable=SC2329
+in_bin() { local WBIN=$1; shift; wgit "$@"; }
+# shellcheck disable=SC2329 # exact calls it
+# by_mirror: how many clones the real git ran with the mirror as their reference since the last fresh
+by_mirror() { grep -c -- "clone --reference-if-able $w_mirror --dissociate" "$gc/ran"; }
+fresh() { rm -rf "$gc/wcache" "$gc/ran"; : > "$gc/ran"; }
+fresh
+check "a clone through the wrapper exits as git does" "rc=0" wgit -c "$w_to" clone -q "$w_url"
+exact "and the real git cloned with the mirror as its reference" "1" by_mirror
+check "the mirror is made from the -c before clone" "$second_commit" git --git-dir="$w_mirror" rev-parse trunk
+check "the clone is in git's own target, with origin's commit" "$second_commit" git -C "$gc/w/repo" rev-parse HEAD
+exact "and does not depend on the mirror afterwards" "0" sh -c "ls '$gc/w/repo/.git/objects/info/alternates' 2>/dev/null | wc -l"
+check "--filter keeps the mirror" "rc=0" wgit -c "$w_to" clone -q --filter=blob:none "$w_url" filtered
+check "--depth too" "rc=0" wgit -c "$w_to" clone -q --depth 1 "$w_url" shallow
+exact "and the clone is shallow" "1" sh -c "git -C '$gc/w/shallow' rev-list --count HEAD"
+check "-b <branch> too" "rc=0" wgit -c "$w_to" clone -q -b side "$w_url" side
+check "and the clone is on that branch" "side" git -C "$gc/w/side" rev-parse --abbrev-ref HEAD
+exact "each of them with the mirror as its reference" "4" by_mirror
+fresh
+check "a -c after clone reaches the helper too" "rc=0" wgit clone -q -c "$w_to" -c 'credential.helper=!echo password=HELPERSECRET' "$w_url" after
+exact "so the mirror is made and used" "1" by_mirror
+exact "and it holds no credential" "0" sh -c "grep -rl SECRET '$gc/wcache' | wc -l"
+check "-C names the directory the clone goes in" "rc=0" wgit -C after -c "$w_to" clone -q "$w_url" inner
+check "and git's own target is under it" "$second_commit" git -C "$gc/w/after/inner" rev-parse HEAD
+fresh
+check "an option the wrapper does not know is git's alone" "rc=0" wgit -c "$w_to" clone -q --no-hardlinks "$w_url" unknown
+exact "so no mirror is made" "0" sh -c "ls -d '$w_mirror' 2>/dev/null | wc -l"
+exact "and git ran as given" "1" grep -cxF -- "-c $w_to clone -q --no-hardlinks $w_url unknown" "$gc/ran"
+check "with KITCHEN_GIT_CACHE=0 a clone is git's alone" "rc=0" wgit_off -c "$w_to" clone -q "$w_url" off
+exact "and makes no mirror" "0" sh -c "ls -d '$w_mirror' 2>/dev/null | wc -l"
+check "a local path is git's alone" "rc=0" wgit clone -q "$gc/origin/owner/repo.git" local
+check "and file:// too" "rc=0" wgit clone -q "file://$gc/origin/owner/repo.git" file
+exact "neither makes a mirror" "0" sh -c "ls -d '$w_mirror' 2>/dev/null | wc -l"
+check "a command other than clone is git's" "git version" wgit --version
+check "-C before another command too" "rc=0" wgit -C repo status --short
+mkdir "$gc/w/full"
+echo mine > "$gc/w/full/keep"
+check "a clone into a directory that is not empty fails as git's does" "$(printf "already exists and is not an empty directory.\nrc=128")" wgit -c "$w_to" clone -q "$w_url" full
+check "and leaves it as it was" "mine" cat "$gc/w/full/keep"
+check "the wrapper twice on PATH runs git once" "rc=0" in_bin "$wbin:$wbin" -c "$w_to" clone -q "$w_url" twice
+mkdir -p "$gc/copy"
+cp "$wbin/git" "$wbin/kitchen-git-cache" "$gc/copy/"
+check "and a copy of it before it too" "rc=0" in_bin "$gc/copy:$wbin" -c "$w_to" clone -q "$w_url" copied
+# A mirror that fails the clone: kitchen-git-cache mends a broken one, so a helper here offers a file instead.
+mkdir -p "$gc/broken"
+cp "$wbin/git" "$gc/broken/"
+printf '#!/usr/bin/env bash\necho %q\n' "$gc/not-a-mirror" > "$gc/broken/kitchen-git-cache"
+chmod +x "$gc/broken/kitchen-git-cache"
+echo x > "$gc/not-a-mirror"
+check "a clone the mirror fails is cloned again without it" "$(printf "cloning without it\nrc=0")" in_bin "$gc/broken" -c "$w_to" clone -q "$w_url" mended
+check "and has origin's commit" "$second_commit" git -C "$gc/w/mended" rev-parse HEAD
+mkdir "$gc/w/empty"
+check "into an empty directory that was there, the failure is git's" "rc=128" in_bin "$gc/broken" -c "$w_to" clone -q "$w_url" empty
+exact "and the directory stays" "1" sh -c "ls -d '$gc/w/empty' | wc -l"
 
 box=$(mktemp -d)
 trap 'rm -rf "$box" "$kt"' EXIT
