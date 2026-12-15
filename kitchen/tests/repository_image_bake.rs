@@ -5,7 +5,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use app::actions::repository_image::{self, RepositoryImage};
-use app::models::{BoxRecord, Job, JobKind, JobLine, JobState, RepositorySecret, User};
+use app::models::{Job, JobKind, JobLine, JobState, RepositorySecret, User};
 use laravel::http::client;
 use laravel::model::create;
 use laravel::process::{self, Invocation, ProcessFake};
@@ -15,7 +15,8 @@ use support::github_app::*;
 
 const PROJECT: &str = "/sc/acme/boxes";
 const ALIAS: &str = "kitchen-repo-moyn-dev-kitchen";
-const BAKE: &str = "bake-moyn-dev-kitchen";
+/// `repository_image::bake_machine` of `moyn-dev/kitchen`: no dash, so no Box has the name.
+const BAKE: &str = "bakemoyndevkitchen6797f9cc";
 const PREVIOUS: &str = "kitchen-repo-moyn-dev-kitchen-20261201-000000";
 const OLDER: &str = "kitchen-repo-moyn-dev-kitchen-20261101-000000";
 const API_KEY: &str = "api-key-value-12345678";
@@ -340,6 +341,49 @@ async fn a_bake_that_fails_on_the_box_leaves_the_alias_as_it_was(_app: Applicati
 }
 
 #[laravel::test(app = live_app)]
+async fn a_bake_that_fails_deletes_its_machine_which_holds_the_repository_secrets(
+    _app: Application,
+) -> laravel::Result<()> {
+    let _http = github();
+    let project = Project::with_an_image();
+    let processes = sc(
+        &project,
+        process::result()
+            .output("== 4. box\n!! mise run setup failed\n")
+            .exit_code(1),
+        &[],
+    );
+
+    let job = bake().await?;
+
+    assert_eq!(job.state, JobState::Failed);
+    processes.assert_ran(&format!("sc delete {PROJECT}/{BAKE} --yes"));
+    assert!(project.machines.lock().unwrap().is_empty());
+    let log = stored_log().await?;
+    assert!(log.contains(&format!("{BAKE} deleted")), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_bake_machine_that_cannot_be_deleted_is_a_line_in_the_log(_app: Application) -> laravel::Result<()> {
+    let _http = github();
+    let processes = sc(&Project::with_an_image(), baked(), &["sc delete *"]);
+
+    let job = bake().await?;
+
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    processes.assert_ran(&format!("sc delete {PROJECT}/{BAKE} --yes"));
+    let log = stored_log().await?;
+    assert!(
+        log.contains(&format!("!! {BAKE} stays; the next bake deletes it first")),
+        "{log}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
 async fn a_bake_whose_image_save_fails_leaves_the_alias_as_it_was(_app: Application) -> laravel::Result<()> {
     let _http = github();
     let processes = sc(&Project::with_an_image(), baked(), &["sc image save *"]);
@@ -390,31 +434,6 @@ async fn a_bake_deletes_the_machine_an_earlier_bake_left_first(_app: Application
         .expect("the leftover is deleted");
     let created = ran.iter().position(|command| command.starts_with("sc create")).unwrap();
     assert!(deleted < created, "{ran:#?}");
-
-    Ok(())
-}
-
-#[laravel::test(app = live_app)]
-async fn a_bake_never_runs_on_a_box_of_the_same_name(_app: Application) -> laravel::Result<()> {
-    let _http = github();
-    let processes = sc(&Project::with_an_image(), baked(), &[]);
-    let launcher = User::factory().create().await?;
-    create!(BoxRecord {
-        machine: BAKE,
-        user_id: launcher.id,
-        owner: "moyn-dev",
-        repo: "moyn-dev-kitchen",
-        kind: "repo",
-        branch: "main",
-        launched_at: laravel::now(),
-    })
-    .await?;
-
-    let job = bake().await?;
-
-    assert_eq!(job.state, JobState::Failed);
-    processes.assert_not_ran("sc delete *");
-    processes.assert_not_ran("sc create *");
 
     Ok(())
 }

@@ -3,8 +3,9 @@
 //! saved as the repository's Repository image. It runs the phases of a Launch with the App alone,
 //! so a scheduled bake needs nobody.
 //!
-//! The stable alias moves in one change at the end. Every failure before that leaves it as it was,
-//! and the bake Machine stays until the next bake deletes it first.
+//! The stable alias moves in one change at the end. Every failure before that leaves it as it was.
+//! The bake Machine holds the Repository secrets, so it is deleted whenever a bake ends, and one
+//! that could not be deleted is deleted first by the next bake.
 
 use std::time::Duration;
 
@@ -22,10 +23,11 @@ use crate::actions::redact::{self, Redactor};
 use crate::actions::repository_image::{self, RepositoryImage};
 use crate::actions::sc::{self, ImageAlias, ScFailed};
 use crate::config::launch::Launch;
-use crate::models::{BoxRecord, Job, PhaseOutcome};
+use crate::models::{Job, PhaseOutcome};
 
-/// One attempt's time, under the queued job's own limit (`jobs::BakeRepositoryImage`).
-const DEADLINE: Duration = Duration::from_secs(27 * 60);
+/// One attempt's time. With the delete of the bake Machine after it (`sc ls` and `sc delete`, five
+/// and a half minutes at most), it is under the queued job's own limit (`jobs::BakeRepositoryImage`).
+const DEADLINE: Duration = Duration::from_secs(24 * 60);
 
 /// Who a bake's commits would be by. `box.sh` sets git's identity only when none is set, and
 /// `generalize` removes it, so no Box from the image commits under it.
@@ -54,6 +56,9 @@ pub async fn bake(job: Job) -> laravel::Result<()> {
             ))
         }
     };
+    if let Err(error) = delete_machine(&job.machine, &mut log).await {
+        tracing::warn!(machine = %job.machine, %error, "a bake could not delete its Machine");
+    }
     match baked {
         Ok(()) => {
             log.end(PhaseOutcome::Done).await?;
@@ -76,15 +81,6 @@ pub async fn bake(job: Job) -> laravel::Result<()> {
 async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
     let repository = job.repository()?;
     let name: BoxName = job.machine.parse()?;
-    // `<login>-<repo>` can come to a bake Machine's name. A Box is never deleted for a bake.
-    if BoxRecord::first_where(BoxRecord::machine.eq(name.as_str()))
-        .await?
-        .is_some()
-    {
-        return stop(format!(
-            "{name} is the name of a Box, so the Kitchen does not bake {repository}'s Repository image on it."
-        ));
-    }
     match Redactor::of_repository(&repository).await {
         Ok(known) => log.redact_known(known),
         Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
@@ -194,12 +190,29 @@ async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
                 .await?;
         }
     }
-    if run::run_logged(sc::delete(&name)?, log).await? != Some(0) {
-        log.say(format!("!! {name} stays; the next bake deletes it first"))
-            .await?;
-    }
 
     Ok(())
+}
+
+/// Deletes the bake Machine when it is there, after a bake that went well or not: it holds the
+/// Repository secrets. One that stays is a line in the log, and the next bake deletes it first.
+async fn delete_machine(machine: &str, log: &mut JobLog) -> laravel::Result<()> {
+    let name: BoxName = machine.parse()?;
+    let there = match sc::machines().await {
+        Ok(machines) => machines.iter().any(|machine| machine.name == name.as_str()),
+        Err(_) => true,
+    };
+    if !there {
+        return Ok(());
+    }
+    match run::run_logged(sc::delete(&name)?, log).await {
+        Ok(Some(0)) => log.say(format!("{name} deleted")).await,
+        Ok(_) | Err(Failure::Stopped(_)) => {
+            log.say(format!("!! {name} stays; the next bake deletes it first"))
+                .await
+        }
+        Err(Failure::Error(error)) => Err(error),
+    }
 }
 
 /// What the repository's default branch says, read with the Kitchen's own App.

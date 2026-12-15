@@ -185,10 +185,11 @@ from `kitchen-box-latest`. Phase 1 of the launch log names the image:
 kitchen-repo-acme-foo-20261215-101500)`. A line that starts `Repository image`
 says why an image was not used, or whether a bake was queued.
 
-- A bake is a job of kind `bake` on the Machine `bake-<owner>-<repo>`, with the
+- A bake is a job of kind `bake` on the Machine `bake<owner><repo><8 hex>`, with the
   phases `machine`, `files`, `secrets`, `box`, `generalize`, `image`, `alias`
   and `remove`. It runs with the Kitchen's GitHub App, not a person's token.
-  A failed bake leaves the image as it was.
+  A failed bake leaves the image as it was. Every bake deletes its Machine
+  when it ends.
 - The Kitchen bakes after a writer's launch that finds the image missing or
   stale, and daily for repositories a writer launched in the past 14 days.
   Cleanup removes the images of repositories nobody launched for 30 days.

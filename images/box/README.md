@@ -149,8 +149,10 @@ with a bake, a job of its own (`kitchen/src/actions/launch/bake.rs`).
 
 ### A bake
 
-A bake runs on the Machine `bake-<owner>-<repo>` in the Launch Project. A name over 63 characters is cut and ends
-in eight hex digits of the repository's name. It is no person's Launch: it uses the Kitchen's GitHub App alone, so
+A bake runs on the Machine `bake<owner><repo><hash>` in the Launch Project: `bake`, the letters and digits of
+`<owner>-<repo>` in lower case, and eight hex digits of the repository's lower-case name, at most 63 characters
+(`bakeacmefoo1a2b3c4d`). The name has no dash, and every Box's name has one between the login and the repository,
+so no Launch names a bake Machine or reuses one. It is no person's Launch: it uses the Kitchen's GitHub App alone, so
 the daily bake needs nobody online.
 
 - It creates the Machine from `kitchen-box-latest`, sends the files and the repository's `kitchen-setup.toml` from
@@ -164,12 +166,12 @@ the daily bake needs nobody online.
 - Then `sc stop`, and `sc image save` under a new build, `kitchen-repo-<owner>-<repo>-<YYYYMMDD-HHMMSS>` (UTC).
 - Then one `sc image alias set kitchen-repo-<owner>-<repo> <fingerprint> --description …` moves the stable alias
   to the build. The log says `<alias> names <build>, before <previous build>`.
-- Last, it removes every build of the repository but the new one and the one the alias named before, and deletes
-  the bake Machine.
+- Last, it removes every build of the repository but the new one and the one the alias named before.
 
-A failure before the alias move leaves the alias as it was: the log says `The Repository image is as it was.` A
-bake Machine left by a failed bake stays until the next bake deletes it first. A bake never runs on a Machine
-whose name a Box's record holds.
+A failure before the alias move leaves the alias as it was: the log says `The Repository image is as it was.`
+The bake Machine holds the Repository secrets, so a bake deletes it whenever it ends, done or failed, and logs
+`<machine> deleted`. A delete that fails is the line `!! <machine> stays; the next bake deletes it first`, and the
+next bake does.
 
 The stable alias's description is the image's metadata, one line:
 `kitchen-repo-image repository=<GitHub id> build=<build> base=<fingerprint of kitchen-box-latest> setup=<hash of

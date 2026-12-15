@@ -206,7 +206,10 @@ async fn a_writers_launch_of_a_repository_without_an_image_queues_a_bake(app: Ap
     jobs.assert_not_pushed_where::<LaunchBox>(|pushed| pushed.queue() == "bakes");
     let bakes = bakes().await?;
     assert_eq!(bakes.len(), 1);
-    assert_eq!(bakes[0].machine, "bake-moyn-dev-kitchen");
+    assert_eq!(
+        bakes[0].machine,
+        repository_image::bake_machine(&"moyn-dev/kitchen".parse()?).as_str()
+    );
     assert_eq!(
         (bakes[0].owner.as_str(), bakes[0].repo.as_str()),
         ("moyn-dev", "kitchen")
@@ -392,7 +395,7 @@ async fn every_repository_a_writer_launched_well_in_the_past_14_days_is_baked_on
     // studio was baked two hours ago.
     create!(Job {
         kind: JobKind::Bake,
-        machine: "bake-moyn-dev-studio",
+        machine: repository_image::bake_machine(&"moyn-dev/studio".parse()?).as_str(),
         user_id: alice.id,
         owner: "moyn-dev",
         repo: "studio",

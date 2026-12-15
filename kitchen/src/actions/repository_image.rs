@@ -386,21 +386,22 @@ pub fn belongs_to(name: &str, alias: &str) -> bool {
     name == alias || is_build_of(name, alias)
 }
 
-/// The Machine a bake runs on: `bake-<owner>-<repo>`. A name over 63 characters is cut and ends
-/// in eight hex digits of the repository's name, so two long names stay two Machines.
+/// The Machine a bake runs on: `bake`, the letters and digits of `<owner>-<repo>` in lower case,
+/// cut to fit 63 characters, and eight hex digits of the repository's lower-case name, so two
+/// repositories of similar names stay two Machines: `bakeacmefoobar1a2b3c4d`. It has no dash, and
+/// every Box name has one (`BoxName::of` joins the login and the repository with it), so no Launch
+/// names a bake Machine, and none adopts one that a bake left.
 pub fn bake_machine(repository: &Repository) -> BoxName {
-    let full = format!("bake-{}", slug(repository));
-    let trimmed = full.trim_end_matches('-');
-    let name = if trimmed.len() <= MACHINE_NAME {
-        trimmed.to_owned()
-    } else {
-        let digest = hex(&Sha256::digest(repository.to_string().to_ascii_lowercase()));
-        let kept = trimmed[..MACHINE_NAME - 9].trim_end_matches('-');
-        format!("{kept}-{}", &digest[..8])
-    };
+    let digest = hex(&Sha256::digest(repository.to_string().to_ascii_lowercase()));
+    let letters: String = slug(repository)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(MACHINE_NAME - "bake".len() - 8)
+        .collect();
 
-    name.parse()
-        .expect("bake- and letters, digits and dashes, cut to 63, is a Machine name")
+    format!("bake{letters}{}", &digest[..8])
+        .parse()
+        .expect("bake, letters, digits and hex, at most 63, is a Machine name")
 }
 
 /// The hash of what a repository's setup reads on the default branch: `kitchen-setup.toml`, a
@@ -578,7 +579,7 @@ mod tests {
             build_of(&alias_of(&repository), at),
             format!("kitchen-repo-acme-foo-bar-{}", at.strftime("%Y%m%d-%H%M%S"))
         );
-        assert_eq!(bake_machine(&repository).as_str(), "bake-acme-foo-bar");
+        assert!(bake_machine(&repository).as_str().starts_with("bakeacmefoobar"));
     }
 
     #[test]
@@ -594,16 +595,43 @@ mod tests {
     }
 
     #[test]
-    fn a_long_bake_machine_name_is_cut_with_a_hash_of_the_repository() {
+    fn a_bake_machine_name_is_cut_and_ends_with_a_hash_of_the_repository() {
         let long: Repository = format!("acme/{}", "x".repeat(70)).parse().unwrap();
         let other: Repository = format!("acme/{}y", "x".repeat(70)).parse().unwrap();
         let name = bake_machine(&long);
 
         assert_eq!(name.as_str().len(), 63);
-        assert!(name.as_str().starts_with("bake-acme-xxx"));
+        assert!(name.as_str().starts_with("bakeacmexxx"));
         assert_ne!(name, bake_machine(&other));
-        // A name that ends in a character that becomes a dash is still a Machine name.
-        assert_eq!(bake_machine(&"acme/foo_".parse().unwrap()).as_str(), "bake-acme-foo");
+        // Names whose letters are the same are two Machines.
+        assert_ne!(
+            bake_machine(&"acme/foo-bar".parse().unwrap()),
+            bake_machine(&"acme/foobar".parse().unwrap())
+        );
+        assert_eq!(
+            bake_machine(&"Acme/Foo".parse().unwrap()),
+            bake_machine(&"acme/foo".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn no_box_name_is_a_bake_machine_name() {
+        use crate::actions::launch::LaunchTarget;
+
+        // `BoxName::of` joins the login and the repository with a dash, whatever either is.
+        for (login, repository) in [
+            ("bake", "acme-foo"),
+            ("bake-acme", "foo"),
+            ("bake", ".acme-foo"),
+            ("b", "x"),
+        ] {
+            let target = LaunchTarget::from_words(format!("acme/{repository}").parse().unwrap(), "repo", None).unwrap();
+            assert!(BoxName::of(login, &target).unwrap().as_str().contains('-'));
+        }
+        for repository in ["acme/foo", "bake-acme/foo", "acme/.foo", "Acme/foo.bar"] {
+            let name = bake_machine(&repository.parse().unwrap());
+            assert!(!name.as_str().contains('-'), "{name}");
+        }
     }
 
     #[test]

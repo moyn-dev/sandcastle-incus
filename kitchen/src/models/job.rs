@@ -53,8 +53,8 @@ pub enum JobKind {
     Launch,
     Delete,
     Stop,
-    /// A bake of a Repository image (#395). Its `machine` is the bake Machine,
-    /// `bake-<owner>-<repo>`, no Box's.
+    /// A bake of a Repository image (#395). Its `machine` is the bake Machine
+    /// (`repository_image::bake_machine`), a name no Box can have.
     Bake,
 }
 
