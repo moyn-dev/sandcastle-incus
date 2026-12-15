@@ -50,7 +50,8 @@ done
 
 if [ "$command" = update ]; then
   cd images/box
-  pinned=$(sed -nE 's/^"?([^" =]+)"? = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1 \2/p' mise.toml)
+  # A pin is a version, or a table whose version is one: { version = "1.2.3", rename_exe = "agy" }.
+  pinned=$(sed -nE 's/^"?([^" =]+)"? = (\{ *version = )?"([0-9]+\.[0-9]+\.[0-9]+)"( *,.*\})?$/\1 \3/p' mise.toml)
   indent='               '
   cat <<PLAN
 plan

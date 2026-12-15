@@ -106,7 +106,7 @@ check "promote plans without acting" "kitchen-box-latest names $old, in one chan
 cat > "$tmp/bin/mise" <<'SH'
 #!/usr/bin/env bash
 echo "mise $*" >> "$CALLS"
-[ "$1" != latest ] || case $2 in claude) echo 9.9.9 ;; *) awk -F'"' -v t="$2" 'index($0, t " = ") == 1 || index($0, "\"" t "\" = ") == 1 { print $(NF - 1) }' mise.toml ;; esac
+[ "$1" != latest ] || case $2 in claude) echo 9.9.9 ;; *) awk -v t="$2" 'index($0, t " = ") == 1 || index($0, "\"" t "\" = ") == 1 { match($0, /"[0-9]+\.[0-9]+\.[0-9]+"/); print substr($0, RSTART + 1, RLENGTH - 2) }' mise.toml ;; esac
 SH
 chmod +x "$tmp/bin/mise"
 check "update lists the exact pins" "github:superradcompany/microsandbox" run $b update --dry-run
@@ -115,6 +115,7 @@ exact "update leaves node to its major" "0" grep -c "^ *node " <(run $b update -
 out=$(run $b update)
 check "update says what moves" "claude 2.1.336 -> 9.9.9" echo "$out"
 check "update says what stays" "gh 2.106.0" echo "$out"
+check "update reads a pin written as a table, agy's" "github:google-antigravity/antigravity-cli 1.5.31" echo "$out"
 check "update locks the moves for both platforms" "mise lock --platform linux-x64,macos-arm64 claude@9.9.9" cat "$CALLS"
 exact "update locks nothing else by name" "1" grep -c "@" "$CALLS"
 check "update then bumps the lock within every pin" "mise lock --bump --platform linux-x64,macos-arm64" cat "$CALLS"
