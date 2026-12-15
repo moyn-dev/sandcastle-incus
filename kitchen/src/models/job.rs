@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::actions::boxes::Audience;
 use crate::actions::github::Repository;
 
-/// One piece of background work on a Box: a launch, a delete or a stop. Not the queue's job: that is
+/// One piece of background work on a Box: a launch, a delete or a stop, or a bake of a Repository
+/// image. Not the queue's job: that is
 /// the envelope a `Job` runs in, and it is gone when the work ends. This record stays.
 ///
 /// At most one unfinished job exists per Machine name; a unique index enforces it. Start one
@@ -47,6 +48,9 @@ pub enum JobKind {
     Launch,
     Delete,
     Stop,
+    /// A bake of a Repository image (#395). Its `machine` is the bake Machine,
+    /// `bake-<owner>-<repo>`, no Box's.
+    Bake,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]

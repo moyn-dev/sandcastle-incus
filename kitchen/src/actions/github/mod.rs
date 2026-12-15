@@ -309,6 +309,33 @@ pub(crate) async fn resolve_for_app(
     Ok(Some(response.json::<Repo>()?.resolved()?))
 }
 
+/// A file on the repository's default branch, read with a token of the Kitchen's own App for
+/// work that has no person behind it, such as a bake. `None` when GitHub answers `404`: the file
+/// is not there.
+pub(crate) async fn file_for_app(
+    installation_token: &str,
+    repository: &Repository,
+    name: &str,
+) -> laravel::Result<Option<String>> {
+    let response = client::get(format!("{}/repos/{repository}/contents/{name}", api_url()))
+        .token(installation_token)
+        .accept("application/vnd.github.raw")
+        .header("x-github-api-version", "2022-11-28")
+        .user_agent(&laravel::config().app.name)
+        .await?;
+    if response.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    if hidden(&response)? {
+        return Err(laravel::Error::msg(format!(
+            "GitHub answered HTTP {} to the Kitchen's App for {name} of {repository}",
+            response.status().as_u16()
+        )));
+    }
+
+    Ok(Some(response.text().into_owned()))
+}
+
 pub async fn can_read(token: &Token, repository: &Repository) -> laravel::Result<bool> {
     Ok(repository_access(token, repository).await? >= RepositoryAccess::Read)
 }

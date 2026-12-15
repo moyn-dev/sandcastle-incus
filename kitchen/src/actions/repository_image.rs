@@ -12,9 +12,12 @@ use laravel::time::Timestamp;
 use sha2::{Digest, Sha256};
 
 use crate::actions::github::Repository;
+use crate::actions::jobs::{self, End, Start};
 use crate::actions::launch::BoxName;
 use crate::actions::sc::ImageAlias;
 use crate::config::launch::Launch;
+use crate::jobs::BakeRepositoryImage;
+use crate::models::{Job, JobKind, User};
 
 /// The first word of a Repository image's description, so no other alias passes for one.
 const MARKER: &str = "kitchen-repo-image";
@@ -116,6 +119,24 @@ impl RepositoryImage {
 /// Whether the Kitchen bakes Repository images and Launches start from them.
 pub fn enabled() -> bool {
     laravel::config().section::<Launch>().repository_images
+}
+
+/// Starts a bake of the repository's image on behalf of `by`, whose job it is. `None` when a
+/// bake of the repository, or another job on its bake Machine, is under way. The job and its log
+/// are `by`'s alone: the log names the sibling repositories the image holds.
+pub async fn bake(repository: &Repository, by: &User) -> laravel::Result<Option<Job>> {
+    let name = bake_machine(repository);
+    let job = match jobs::start(JobKind::Bake, &name, repository.owner(), repository.name(), by).await? {
+        Start::Started(job) => job,
+        Start::Busy(_) => return Ok(None),
+    };
+    jobs::keep_for_launcher(&job).await?;
+    if let Err(error) = (BakeRepositoryImage { job: job.clone() }).dispatch().await {
+        jobs::end(&job, End::failed(None, "The Kitchen could not queue the bake.")).await?;
+        return Err(error);
+    }
+
+    Ok(Some(job))
 }
 
 /// What a Launch of a launcher who gets the Repository secrets may start its Box from.

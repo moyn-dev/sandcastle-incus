@@ -213,20 +213,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     machine(&name, state, &kitchen_setup.1, &from, log).await?;
 
     log.begin(2, "files").await?;
-    let archive = box_files_archive(kitchen_setup.0.as_deref())?;
-    let sent = run_logged(
-        sc::connect(
-            &name,
-            "mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup",
-        )?
-        .input(archive)
-        .timeout(2.minutes()),
-        log,
-    )
-    .await?;
-    if sent != Some(0) {
-        return stop("The Box files could not be sent to the Box.");
-    }
+    send_files(&name, kitchen_setup.0.as_deref(), log).await?;
 
     let renewal = for_box.offer(&record).await?;
     secrets.set("GH_RENEWAL_SECRET", renewal.as_str());
@@ -332,6 +319,26 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
             }))
         }
     }
+}
+
+/// Phase 2: the Box files of this release, and the repository's `kitchen-setup.toml` beside them.
+pub(super) async fn send_files(name: &BoxName, kitchen_setup: Option<&str>, log: &mut JobLog) -> Result<(), Failure> {
+    let archive = box_files_archive(kitchen_setup)?;
+    let sent = run_logged(
+        sc::connect(
+            name,
+            "mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup",
+        )?
+        .input(archive)
+        .timeout(2.minutes()),
+        log,
+    )
+    .await?;
+    if sent != Some(0) {
+        return stop("The Box files could not be sent to the Box.");
+    }
+
+    Ok(())
 }
 
 async fn personal_jot(
@@ -624,7 +631,7 @@ async fn kitchen_setup(
 /// returned. A launcher who cannot write to the repository gets none of them, and the log says
 /// which. A required one without a value stops the Launch here, before the Machine, and says why
 /// 1Password gave none.
-async fn repository_secrets(
+pub(super) async fn repository_secrets(
     for_box: &ForBox,
     repository: &Repository,
     setup: &KitchenSetup,
@@ -744,6 +751,10 @@ impl FromImage {
             alias: laravel::config().section::<Launch>().box_image.clone(),
             build: None,
         }
+    }
+
+    pub(super) fn alias(&self) -> &str {
+        &self.alias
     }
 }
 
@@ -876,14 +887,18 @@ pub(super) async fn answer(name: &BoxName) -> Result<(), Failure> {
 }
 
 /// Runs a short command and writes what it printed to the log. `None` when it was stopped.
-async fn run_logged(process: Process, log: &mut JobLog) -> Result<Option<i32>, Failure> {
+pub(super) async fn run_logged(process: Process, log: &mut JobLog) -> Result<Option<i32>, Failure> {
     stream(process, log, |_| {}).await
 }
 
 /// Runs a command and writes its output to the log as it arrives, both streams. `seen` gets each
 /// stored line. Returns the exit code, or `None` when the command was stopped or ran out of
 /// time. Never the output: after the pairing begins it holds a token.
-async fn stream(process: Process, log: &mut JobLog, mut seen: impl FnMut(&str)) -> Result<Option<i32>, Failure> {
+pub(super) async fn stream(
+    process: Process,
+    log: &mut JobLog,
+    mut seen: impl FnMut(&str),
+) -> Result<Option<i32>, Failure> {
     let mut running = match process.quietly().start() {
         Ok(running) => running,
         Err(error) => {

@@ -1,5 +1,6 @@
 //! A Launch: making a Box for a Launch Target, or bringing its Box up to date.
 
+mod bake;
 mod box_files;
 mod kitchen_setup;
 mod pasted;
@@ -9,6 +10,7 @@ mod start;
 mod target;
 mod toml_1_0;
 
+pub use self::bake::bake;
 pub use self::box_files::archive as box_files_archive;
 pub use self::kitchen_setup::{
     Features, HostAccess, InvalidKitchenSetup, InvalidSiblings, KitchenSetup, LeftOut, MAX_SIBLINGS, Need, Packages,

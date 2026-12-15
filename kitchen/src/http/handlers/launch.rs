@@ -145,5 +145,6 @@ fn job_kind(job: &Job) -> &'static str {
         crate::models::JobKind::Launch => "launch",
         crate::models::JobKind::Delete => "delete",
         crate::models::JobKind::Stop => "stop",
+        crate::models::JobKind::Bake => "bake",
     }
 }
