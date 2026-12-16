@@ -139,6 +139,20 @@ pub async fn compact(now: Timestamp) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Removes every sample of a Box, usage and activity: its archive expired.
+pub async fn forget(box_id: u64) -> laravel::Result<()> {
+    BoxUsageSample::query()
+        .filter(BoxUsageSample::box_id.eq(box_id))
+        .delete()
+        .await?;
+    crate::models::BoxActivitySample::query()
+        .filter(crate::models::BoxActivitySample::box_id.eq(box_id))
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
 /// Minutes a compacted row stands for.
 pub const BUCKET_MINUTES: i64 = 15;
 /// Minute rows are kept this long.
