@@ -3,10 +3,11 @@ import { useCallback, useEffect, useReducer, useState, type ReactNode } from 're
 
 import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
-import type { ListedBox, PullStatus } from '@/types/lists';
+import type { BoxUsage, ListedBox, PullStatus } from '@/types/lists';
 import BoxButtons from './BoxButtons';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
+import Sparkline from './Sparkline';
 import T3Sheet from './T3Sheet';
 import { remaining, useT3, type T3 } from './useT3';
 import When from './When';
@@ -25,7 +26,7 @@ const reviews = {
     changes_requested: ['changes requested', 'text-bad'],
     required: ['review required', 'text-muted'],
 } as const;
-const columns = 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_7rem_14rem_8rem_13.75rem] lg:items-center';
+const columns = 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_10rem_14rem_8rem_13.75rem] lg:items-center';
 const flame = 'bg-orange-500/15 text-orange-800 dark:text-orange-300';
 
 interface Counts {
@@ -70,6 +71,54 @@ function PullLine({ pull }: { pull: PullStatus }) {
             {ongoing && check && <span className={check[1]}>{check[0]}</span>}
             {ongoing && <span className={review[1]}>{review[0]}</span>}
             {ongoing && pull.mergeable === 'conflicts' && <span className="text-bad">conflicts</span>}
+        </div>
+    );
+}
+
+const GIB = 1024 ** 3;
+
+function gib(bytes: number): string {
+    return (bytes / GIB).toFixed(1);
+}
+
+/** A running Box's CPU and memory over the last hour, dimmed and marked when the numbers are old. */
+function UsageLines({ usage, stale }: { usage: BoxUsage; stale: boolean }) {
+    const newest = usage.points[usage.points.length - 1];
+    const cpu = usage.points.map((p) => p.cpu_percent);
+    const memory = usage.points.map((p) => p.memory_bytes);
+    const times = usage.points.map((p) =>
+        new Date(p.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    );
+    const limit = usage.memory_limit_bytes;
+    const used = limit > 0 ? `${gib(newest.memory_bytes)} / ${gib(limit)} GiB` : `${gib(newest.memory_bytes)} GiB`;
+    return (
+        <div
+            className={`space-y-0.5 text-xs tabular-nums ${stale ? 'opacity-60' : ''}`}
+            title={stale ? `Last sample taken ${new Date(usage.sampled_at).toLocaleString()}` : undefined}
+        >
+            <div className="flex items-center justify-between gap-2">
+                <span>CPU {newest.cpu_percent === null ? '–' : `${Math.round(newest.cpu_percent)}%`}</span>
+                <Sparkline
+                    values={cpu}
+                    max={Math.max(100, ...cpu.map((v) => v ?? 0))}
+                    labels={cpu.map((v, i) => `${times[i]}: CPU ${v === null ? 'not known' : `${Math.round(v)}%`}`)}
+                    label="CPU over the last hour"
+                />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+                <span>{used}</span>
+                <Sparkline
+                    values={memory}
+                    max={Math.max(limit, ...memory)}
+                    labels={memory.map((v, i) => `${times[i]}: ${gib(v)} GiB`)}
+                    label="Memory over the last hour"
+                />
+            </div>
+            {stale && (
+                <div className="text-muted italic">
+                    stale · <When at={usage.sampled_at} />
+                </div>
+            )}
         </div>
     );
 }
@@ -162,6 +211,9 @@ function Row({
                             {box.job.kind} <JobStateTag state={box.job.state} />
                         </Link>
                     </div>
+                )}
+                {box.state === 'running' && github.status?.usage && (
+                    <UsageLines usage={github.status.usage} stale={github.failed || github.status.usage.stale} />
                 )}
                 {box.work && (
                     <div className="text-xs text-muted">

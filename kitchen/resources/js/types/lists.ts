@@ -76,4 +76,24 @@ export interface BoxStatus {
     /** GitHub did not answer now: this is the last status known. */
     stale: boolean;
     checked_at: string | null;
+    /** The Box's CPU and memory over the last hour; `null` when the Kitchen has no sample of it. */
+    usage: BoxUsage | null;
+}
+
+/** A running Box's CPU and memory from the Kitchen's samples, one a minute for the last hour. */
+export interface BoxUsage {
+    /** Oldest first. */
+    points: UsagePoint[];
+    memory_limit_bytes: number;
+    /** When the newest sample was taken. */
+    sampled_at: string;
+    /** No sample for over three minutes: sampling failed since. */
+    stale: boolean;
+}
+
+export interface UsagePoint {
+    at: string;
+    /** Share of the Box's CPU allowance; `null` for the first point and after a restart. */
+    cpu_percent: number | null;
+    memory_bytes: number;
 }

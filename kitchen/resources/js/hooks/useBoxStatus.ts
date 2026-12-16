@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import type { BoxStatus, PullStatus } from '@/types/lists';
+import type { BoxStatus, BoxUsage, PullStatus, UsagePoint } from '@/types/lists';
 
 const EVERY_MS = 45_000;
 
@@ -26,21 +26,44 @@ function pull(value: unknown): value is PullStatus {
     );
 }
 
+function point(value: unknown): value is UsagePoint {
+    return (
+        record(value) &&
+        typeof value.at === 'string' &&
+        (value.cpu_percent === null || typeof value.cpu_percent === 'number') &&
+        typeof value.memory_bytes === 'number'
+    );
+}
+
+function usage(value: unknown): value is BoxUsage {
+    return (
+        record(value) &&
+        Array.isArray(value.points) &&
+        value.points.length > 0 &&
+        value.points.every(point) &&
+        typeof value.memory_limit_bytes === 'number' &&
+        typeof value.sampled_at === 'string' &&
+        typeof value.stale === 'boolean'
+    );
+}
+
 function parse(value: unknown): BoxStatus | null {
     if (
         !record(value) ||
+        !(value.usage === undefined || value.usage === null || usage(value.usage)) ||
         !(value.pull === null || pull(value.pull)) ||
         !(value.issue_state === null || oneOf(value.issue_state, ['open', 'closed', 'merged'])) ||
         !(value.title === null || typeof value.title === 'string') ||
         typeof value.stale !== 'boolean'
     )
         return null;
-    return value as unknown as BoxStatus;
+    return { ...(value as unknown as BoxStatus), usage: (value.usage ?? null) as BoxUsage | null };
 }
 
 /**
  * Where the Box's issue and pull request stand on GitHub, asked once the row is shown and every
- * 45 seconds while the tab is visible. A failed ask keeps the last answer and sets `failed`.
+ * 45 seconds while the tab is visible, with the Box's CPU and memory from the Kitchen's samples. A failed ask keeps
+ * the last answer and sets `failed`.
  */
 export default function useBoxStatus(machine: string) {
     const [status, setStatus] = useState<BoxStatus | null>(null);
@@ -88,5 +111,5 @@ export default function useBoxStatus(machine: string) {
         };
     }, [machine]);
 
-    return { status, stale: failed || !!status?.stale };
+    return { status, stale: failed || !!status?.stale, failed };
 }
