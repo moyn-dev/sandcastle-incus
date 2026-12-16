@@ -605,7 +605,7 @@ func TestKitchenDeployTakesTheBoxToken(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}
-	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	config := commandConfig{kitchen: manager, kitchenHostnames: sidecarRoutedServices()}
 	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
 
 	for _, given := range []struct{ flag, want string }{{"", ""}, {" Launcher ", "launcher"}, {"APP", "app"}} {
