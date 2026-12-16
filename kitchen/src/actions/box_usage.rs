@@ -6,6 +6,7 @@ use laravel::model::row;
 use laravel::time::{SignedDuration, Timestamp};
 use serde::Serialize;
 
+use crate::actions::box_activity;
 use crate::actions::sc::{self, InstanceUsage};
 use crate::models::BoxUsageSample;
 
@@ -39,10 +40,16 @@ pub struct UsagePoint {
 
 /// One `sc stats` of the Launch Project, written as one sample per running instance, all at
 /// the same time. Only a sample that worked prunes, so when `sc` fails the last samples stay
-/// and turn stale, and nothing grows.
+/// and turn stale, and nothing grows. Then the agents' activity of each running Box, which
+/// skips a Box it cannot read and never undoes the usage written before it.
 pub async fn sample() -> laravel::Result<()> {
     let instances = sc::usage().await?;
     let now = Timestamp::from(laravel::now());
+    let running: Vec<String> = instances
+        .iter()
+        .filter(|instance| instance.state == "running")
+        .map(|instance| instance.name.clone())
+        .collect();
     let rows: Vec<_> = instances
         .iter()
         .filter_map(Reading::of)
@@ -64,8 +71,9 @@ pub async fn sample() -> laravel::Result<()> {
         .filter(BoxUsageSample::sampled_at.lt(now - HISTORY))
         .delete()
         .await?;
+    box_activity::prune(now).await?;
 
-    Ok(())
+    box_activity::sample(running, now).await
 }
 
 /// The Box's CPU and memory over the last hour, from the stored samples alone. `None` when the

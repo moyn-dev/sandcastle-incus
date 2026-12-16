@@ -1,0 +1,337 @@
+//! What the agents on a running Box do, on the Box list (#423): the sampler beside the usage
+//! sampler, redaction before storage, pruning, and what `/boxes/{machine}/status` answers.
+
+use app::actions::box_usage;
+use app::models::{BoxActivitySample, BoxRecord, BoxUsageSample, User};
+use laravel::model::create;
+use laravel::process::{self, ProcessFake};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::{Value, json};
+
+const SIMULATE_TOKEN: &str = "e2e-shared-secret";
+const PROJECT: &str = "/sc/acme/boxes";
+const GIB: i64 = 1 << 30;
+const STATS: &str = "sc stats --project boxes --json";
+const SECRET_VALUE: &str = "correct horse battery staple";
+
+fn simulated_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://kitchen.example.dev"),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+        ])
+        .create()
+}
+
+async fn sign_in(app: &Application, login: &str) -> TestResponse {
+    app.post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", login),
+            ("write", "moyn-dev/kitchen"),
+            ("issues", "moyn-dev/kitchen#7,moyn-dev/kitchen#8"),
+        ])
+        .await
+}
+
+/// The record of a Box launched by `user` for issue `number`.
+async fn recorded(user: &User, number: u64) -> laravel::Result<BoxRecord> {
+    let machine = format!("{}-kitchen-{number}", user.login);
+    create!(BoxRecord {
+        machine: &machine,
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: number,
+        branch: format!("issues/{number}"),
+        title: format!("Recorded title {number}"),
+        launched_at: laravel::now(),
+    })
+    .await
+}
+
+async fn someone() -> laravel::Result<User> {
+    create!(User::factory() { login: "carol" }).await
+}
+
+fn running(name: &str) -> Value {
+    json!({
+        "name": name,
+        "state": "running",
+        "cpuUsageNs": 0,
+        "cpuAllowanceNs": 1_000_000_000_i64,
+        "memoryUsageBytes": GIB,
+        "memoryPeakBytes": GIB,
+        "memoryLimitBytes": 4 * GIB,
+    })
+}
+
+fn stats(instances: Value) -> process::FakeResult {
+    process::result().output(instances.to_string())
+}
+
+fn connect(machine: &str) -> String {
+    format!("sc connect -q */{machine} -- *python3 -*")
+}
+
+/// What `activity.py` prints for a Box whose agents used `tokens` input tokens and made
+/// `tool_calls` tool calls.
+fn activity(tokens: i64, tool_calls: i64, prompt: &str) -> process::FakeResult {
+    process::result().output(
+        json!({
+            "agents": {
+                "claude": { "input": tokens, "output": tokens / 10 },
+                "codex": { "input": 0, "output": 0 },
+            },
+            "tool_calls": tool_calls,
+            "tool_errors": 1,
+            "prompts": 2,
+            "last_prompt": { "at": "2026-12-16T19:13:06.671Z", "text": prompt },
+            "last_tool": {
+                "at": "2026-12-16T19:35:27.281Z",
+                "kind": "command_execution",
+                "text": "cargo test",
+                "failed": true,
+            },
+        })
+        .to_string(),
+    )
+}
+
+fn connect_fails() -> process::FakeResult {
+    process::result().error_output("the Box did not answer\n").exit_code(1)
+}
+
+fn ran(processes: &ProcessFake, part: &str) -> Vec<String> {
+    processes
+        .ran()
+        .iter()
+        .map(|process| process.command().to_owned())
+        .filter(|command| command.contains(part))
+        .collect()
+}
+
+async fn activity_rows() -> laravel::Result<Vec<BoxActivitySample>> {
+    BoxActivitySample::query()
+        .order_by(BoxActivitySample::machine)
+        .order_by(BoxActivitySample::sampled_at)
+        .get()
+        .await
+}
+
+fn machines(rows: &[BoxActivitySample]) -> Vec<&str> {
+    rows.iter().map(|row| row.machine.as_str()).collect()
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_sample_reads_the_activity_of_each_running_box_the_kitchen_launched(
+    _app: Application,
+) -> laravel::Result<()> {
+    let user = someone().await?;
+    let seven = recorded(&user, 7).await?.machine;
+    let eight = recorded(&user, 8).await?.machine;
+    let processes = process::fake()
+        .with(
+            STATS,
+            stats(json!([
+                running(&seven),
+                { "name": eight, "state": "stopped" },
+                running("not-a-box"),
+            ])),
+        )
+        .with(&connect(&seven), activity(1_000, 30, "fix the flaky test"))
+        .prevent_stray_processes();
+
+    box_usage::sample().await?;
+
+    processes.assert_ran_times(STATS, 1);
+    assert_eq!(
+        ran(&processes, "sc connect"),
+        [format!("sc connect -q {PROJECT}/{seven} -- 'python3 -'")]
+    );
+    processes.assert_ran_where(|process| {
+        process.command().starts_with("sc connect")
+            && process.input() == Some(include_bytes!("../src/actions/activity.py").as_slice())
+    });
+    let rows = activity_rows().await?;
+    assert_eq!(machines(&rows), [seven.as_str()]);
+    let row = &rows[0];
+    assert_eq!((row.input_tokens, row.output_tokens), (1_000, 100));
+    assert_eq!((row.tool_calls, row.tool_errors, row.prompts), (30, 1, 2));
+    assert_eq!(row.last_prompt.as_deref(), Some("fix the flaky test"));
+    assert_eq!(row.last_tool.as_deref(), Some("cargo test"));
+    assert_eq!(row.last_tool_kind.as_deref(), Some("command_execution"));
+    assert!(row.last_tool_failed);
+    let usage = BoxUsageSample::all().await?;
+    assert_eq!(usage.len(), 2);
+    assert_eq!(usage[0].sampled_at, row.sampled_at);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_value_the_kitchen_holds_is_stored_redacted(_app: Application) -> laravel::Result<()> {
+    let user = someone().await?;
+    let machine = recorded(&user, 7).await?.machine;
+    app::actions::repository_secrets::set(
+        &app::testing::repository("moyn-dev/kitchen"),
+        &app::actions::launch::SecretName::parse("DEPLOY_PHRASE").unwrap(),
+        SECRET_VALUE,
+        &user,
+    )
+    .await?;
+    let _processes = process::fake()
+        .with(STATS, stats(json!([running(&machine)])))
+        .with(
+            &connect(&machine),
+            activity(
+                1,
+                1,
+                &format!("deploy with {SECRET_VALUE} and ghp_0123456789abcdefghijABCDEFGHIJ"),
+            ),
+        )
+        .prevent_stray_processes();
+
+    box_usage::sample().await?;
+
+    let rows = activity_rows().await?;
+    let prompt = rows[0].last_prompt.as_deref().expect("a prompt");
+    assert!(!prompt.contains(SECRET_VALUE), "{prompt}");
+    assert!(!prompt.contains("ghp_"), "{prompt}");
+    assert_eq!(prompt, "deploy with [secret] and [secret]");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_that_cannot_be_read_still_gets_its_usage_and_holds_up_no_other(
+    _app: Application,
+) -> laravel::Result<()> {
+    let user = someone().await?;
+    let seven = recorded(&user, 7).await?.machine;
+    let eight = recorded(&user, 8).await?.machine;
+    let _processes = process::fake()
+        .with(STATS, stats(json!([running(&seven), running(&eight)])))
+        .with(&connect(&seven), connect_fails())
+        .with(&connect(&eight), activity(10, 1, "go"))
+        .prevent_stray_processes();
+
+    box_usage::sample().await?;
+
+    let usage: Vec<String> = BoxUsageSample::query()
+        .order_by(BoxUsageSample::machine)
+        .pluck(BoxUsageSample::machine)
+        .await?;
+    assert_eq!(usage, [seven.clone(), eight.clone()]);
+    assert_eq!(machines(&activity_rows().await?), [eight.as_str()]);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn activity_older_than_an_hour_goes_only_after_a_usage_sample_that_worked(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = someone().await?;
+    let machine = recorded(&user, 7).await?.machine;
+    let _processes = process::fake()
+        .with(
+            STATS,
+            process::sequence(vec![
+                stats(json!([running(&machine)])),
+                process::result()
+                    .error_output("the remote did not answer\n")
+                    .exit_code(1),
+                stats(json!([running(&machine)])),
+            ]),
+        )
+        .with(
+            &connect(&machine),
+            process::sequence(vec![activity(10, 1, "first"), activity(20, 2, "second")]),
+        )
+        .prevent_stray_processes();
+    app.freeze_second();
+    box_usage::sample().await?;
+
+    app.travel(61.minutes());
+    assert!(box_usage::sample().await.is_err());
+    app.assert_database_count("box_activity_samples", 1).await;
+
+    box_usage::sample().await?;
+
+    let rows = activity_rows().await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].last_prompt.as_deref(), Some("second"));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_status_of_a_running_box_carries_its_activity_and_runs_no_sc(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let user = User::first_where(User::login.eq("bob")).await?.expect("signed in");
+    let sampled = recorded(&user, 7).await?.machine;
+    let never = recorded(&user, 8).await?.machine;
+    let sampling = process::fake()
+        .with(STATS, stats(json!([running(&sampled)])))
+        .with(
+            &connect(&sampled),
+            process::sequence(vec![activity(1_000, 10, "first"), activity(3_000, 25, "second")]),
+        )
+        .prevent_stray_processes();
+    app.freeze_second();
+    box_usage::sample().await?;
+    app.travel(1.minute());
+    box_usage::sample().await?;
+    drop(sampling);
+
+    let processes = process::fake().prevent_stray_processes();
+    app.get(format!("/boxes/{sampled}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "activity": {
+                "points": [
+                    { "tokens": null, "tool_calls": null, "tool_errors": null },
+                    { "tokens": 2_200, "tool_calls": 15, "tool_errors": 0 },
+                ],
+                "hour": {
+                    "tokens": 2_200,
+                    "input_tokens": 2_000,
+                    "output_tokens": 200,
+                    "tool_calls": 15,
+                    "tool_errors": 0,
+                    "prompts": 0,
+                },
+                "total": {
+                    "input_tokens": 3_000,
+                    "output_tokens": 300,
+                    "tool_calls": 25,
+                    "tool_errors": 1,
+                    "prompts": 2,
+                    "agents": {
+                        "claude": { "input": 3_000, "output": 300 },
+                        "codex": { "input": 0, "output": 0 },
+                    },
+                },
+                "last_prompt": { "text": "second" },
+                "last_tool": { "kind": "command_execution", "text": "cargo test", "failed": true },
+                "stale": false,
+            },
+        }));
+    app.get(format!("/boxes/{never}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "activity": null }));
+
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
