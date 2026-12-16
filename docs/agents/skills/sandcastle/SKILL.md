@@ -39,12 +39,14 @@ where it is absent and `fields` holds the columns. Both shapes carry
 result rather than assuming: an install's project prefix, DNS suffix, and remote
 name are all operator-chosen and differ per deployment.
 
-`sc stats [--project <name>] --json` gives each machine's CPU and memory in
-one Incus call: `[{name, state, cpuUsageNs, cpuAllowanceNs,
-memoryUsageBytes, memoryPeakBytes, memoryLimitBytes}]`, sorted by name. The
-five numbers are present only for a running machine, never zeroed for a
-stopped one. `cpuUsageNs` is cumulative, so take a CPU share from two
-readings.
+`sc stats [--project <name>] --json` gives each machine's CPU, memory, disk
+and network I/O and process count: `[{name, state, cpuUsageNs,
+cpuAllowanceNs, memoryUsageBytes, memoryPeakBytes, memoryLimitBytes,
+diskReadBytes, diskWriteBytes, networkRxBytes, networkTxBytes, processes}]`,
+sorted by name. The numbers are present only for a running machine, never
+zeroed for a stopped one; the disk keys are also absent when Incus's metrics
+cannot be read. The CPU, disk and network counters are cumulative since the
+machine started, so take a rate from two readings.
 
 Switch context with `sc remote switch <name>` (install), `sc tenant switch
 <name>` (`sc t sw`), `sc project switch <name>`. Every switch writes the nearest

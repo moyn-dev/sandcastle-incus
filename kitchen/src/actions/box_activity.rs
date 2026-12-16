@@ -6,11 +6,11 @@
 use std::collections::BTreeMap;
 
 use futures_util::{StreamExt, stream};
-use laravel::model::row;
+use laravel::model::{row, update};
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
-use crate::actions::box_usage::{HISTORY, STALE_AFTER};
+use crate::actions::box_usage::{self, HISTORY, STALE_AFTER};
 use crate::actions::redact::Redactor;
 use crate::actions::sc;
 use crate::models::{BoxActivitySample, BoxRecord};
@@ -21,6 +21,9 @@ const SCRIPT: &str = include_str!("activity.py");
 const CONCURRENT: usize = 8;
 /// The most of a prompt or a tool call's text that is kept, after redaction.
 const TEXT_CHARS: usize = 300;
+/// A thread's title, after redaction.
+const THREAD_TITLE_CHARS: usize = 120;
+const TOOL_NAME_CHARS: usize = 100;
 
 /// What the Box list shows of the agents on a Box.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -105,6 +108,46 @@ pub struct Sample {
     pub last_tool: Option<LastTool>,
 }
 
+/// Cumulative tokens of one model of one agent. `input` includes the cached part.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelTokens {
+    pub input: i64,
+    pub output: i64,
+    pub cached: i64,
+}
+
+/// Agent, then model.
+pub type Models = BTreeMap<String, BTreeMap<String, ModelTokens>>;
+
+/// One T3 thread as stored: the title is redacted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Thread {
+    pub title: String,
+    pub agent: Option<String>,
+    pub tool_calls: i64,
+    pub tool_errors: i64,
+    pub prompts: i64,
+    pub last_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolCount {
+    pub calls: i64,
+    pub errors: i64,
+}
+
+/// A failed tool call. Never its input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedTool {
+    pub at: Timestamp,
+    pub tool: String,
+    #[serde(default)]
+    pub thread: Option<String>,
+}
+
 /// What `activity.py` prints.
 #[derive(Debug, Deserialize)]
 struct Reading {
@@ -114,6 +157,14 @@ struct Reading {
     prompts: i64,
     last_prompt: Option<LastPrompt>,
     last_tool: Option<LastTool>,
+    #[serde(default)]
+    models: Models,
+    #[serde(default)]
+    threads: BTreeMap<String, Thread>,
+    #[serde(default)]
+    tools: BTreeMap<String, ToolCount>,
+    #[serde(default)]
+    errors: Vec<FailedTool>,
 }
 
 /// Reads each of `machines` that has a record, at most [`CONCURRENT`] at once, and writes one
@@ -137,7 +188,11 @@ pub async fn sample(machines: Vec<String>, now: Timestamp) -> laravel::Result<()
                     return None;
                 }
             };
-            Some(stored(&record.machine, now, reading, &redactor))
+            let previous = newest_details(record.id).await.unwrap_or_else(|error| {
+                tracing::warn!(machine = %record.machine, %error, "storing the whole activity detail: the newest one was not read");
+                None
+            });
+            Some(stored(&record, now, reading, &redactor, previous.as_ref()))
         })
         .buffer_unordered(CONCURRENT)
         .filter_map(|row| async move { row })
@@ -150,11 +205,50 @@ pub async fn sample(machines: Vec<String>, now: Timestamp) -> laravel::Result<()
     Ok(())
 }
 
-/// Removes the samples older than [`HISTORY`] at `now`. The usage sampler calls it only after a
-/// sample that worked, as it prunes its own.
-pub async fn prune(now: Timestamp) -> laravel::Result<()> {
+/// The retention of [`box_usage::compact`] for the activity samples: a bucket's rows become its
+/// last one, whose counters and snapshots are the bucket's, standing for 15 minutes. The kept row
+/// takes the newest threads, tools and errors that a row of its bucket stored, so deleting the
+/// row that stored a change does not lose it. The usage sampler calls it only after a sample that
+/// worked.
+pub async fn compact(now: Timestamp) -> laravel::Result<()> {
     BoxActivitySample::query()
-        .filter(BoxActivitySample::sampled_at.lt(now - HISTORY))
+        .filter(BoxActivitySample::box_id.is_null() & BoxActivitySample::sampled_at.lt(now - HISTORY))
+        .delete()
+        .await?;
+    let rows = BoxActivitySample::query()
+        .filter(
+            BoxActivitySample::sampled_at.lt(box_usage::compaction_cutoff(now))
+                & BoxActivitySample::minutes.lt(box_usage::BUCKET_MINUTES),
+        )
+        .order_by(BoxActivitySample::box_id)
+        .order_by(BoxActivitySample::sampled_at)
+        .order_by(BoxActivitySample::id)
+        .get()
+        .await?;
+    for mut bucket in box_usage::by_bucket(rows, |row| (row.box_id, row.sampled_at)) {
+        let Some(last) = bucket.pop() else { continue };
+        update!(BoxActivitySample::query().filter(BoxActivitySample::id.eq(last.id)) {
+            minutes: box_usage::BUCKET_MINUTES,
+        })
+        .await?;
+        if last.threads.is_none()
+            && let Some(changed) = bucket.iter().rev().find_map(StoredDetails::of)
+        {
+            update!(BoxActivitySample::query().filter(BoxActivitySample::id.eq(last.id)) {
+                threads: Some(changed.threads),
+                tools: Some(changed.tools),
+                errors: Some(changed.errors),
+            })
+            .await?;
+        }
+        let others: Vec<u64> = bucket.iter().map(|row| row.id).collect();
+        BoxActivitySample::query()
+            .filter(BoxActivitySample::id.is_in(others))
+            .delete()
+            .await?;
+    }
+    BoxActivitySample::query()
+        .filter(BoxActivitySample::sampled_at.lt(now - box_usage::KEEP))
         .delete()
         .await?;
 
@@ -178,17 +272,85 @@ async fn read(record: &BoxRecord) -> Option<Reading> {
     serde_json::from_str(result.output().trim()).ok()
 }
 
-fn stored(machine: &str, now: Timestamp, reading: Reading, redactor: &Redactor) -> crate::models::BoxActivitySampleRow {
+/// The threads, tools and failed tool calls of a sample as stored, which are stored together and
+/// only when they differ from the Box's newest stored ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredDetails {
+    threads: String,
+    tools: String,
+    errors: String,
+}
+
+impl StoredDetails {
+    /// What the row stored, `None` for a row that left it unchanged.
+    fn of(row: &BoxActivitySample) -> Option<Self> {
+        Some(Self {
+            threads: row.threads.clone()?,
+            tools: row.tools.clone().unwrap_or_else(|| "{}".to_owned()),
+            errors: row.errors.clone().unwrap_or_else(|| "[]".to_owned()),
+        })
+    }
+}
+
+/// The details the Box's newest row that stored them holds, which every row after it without
+/// its own repeats.
+async fn newest_details(box_id: u64) -> laravel::Result<Option<StoredDetails>> {
+    let row = BoxActivitySample::query()
+        .filter(BoxActivitySample::box_id.eq(box_id) & BoxActivitySample::threads.is_not_null())
+        .order_by(BoxActivitySample::sampled_at.desc())
+        .order_by(BoxActivitySample::id.desc())
+        .first()
+        .await?;
+
+    Ok(row.as_ref().and_then(StoredDetails::of))
+}
+
+fn stored(
+    record: &BoxRecord,
+    now: Timestamp,
+    reading: Reading,
+    redactor: &Redactor,
+    previous: Option<&StoredDetails>,
+) -> crate::models::BoxActivitySampleRow {
     let (input_tokens, output_tokens) = reading.agents.values().fold((0, 0), |(input, output), agent| {
         (input + agent.input, output + agent.output)
     });
     let text = |text: &str| redactor.text(text).chars().take(TEXT_CHARS).collect::<String>();
     let agents = serde_json::to_string(&reading.agents).unwrap_or_else(|_| "{}".to_owned());
+    let models = serde_json::to_string(&reading.models).unwrap_or_else(|_| "{}".to_owned());
+    let threads: BTreeMap<String, Thread> = reading
+        .threads
+        .into_iter()
+        .map(|(id, mut thread)| {
+            thread.title = redactor.text(&thread.title).chars().take(THREAD_TITLE_CHARS).collect();
+            (id, thread)
+        })
+        .collect();
+    let threads = serde_json::to_string(&threads).unwrap_or_else(|_| "{}".to_owned());
+    let name = |name: String| name.chars().take(TOOL_NAME_CHARS).collect::<String>();
+    let tools: BTreeMap<String, ToolCount> = reading
+        .tools
+        .into_iter()
+        .map(|(tool, count)| (name(tool), count))
+        .collect();
+    let tools = serde_json::to_string(&tools).unwrap_or_else(|_| "{}".to_owned());
+    let errors: Vec<FailedTool> = reading
+        .errors
+        .into_iter()
+        .map(|failed| FailedTool {
+            tool: name(failed.tool),
+            ..failed
+        })
+        .collect();
+    let errors = serde_json::to_string(&errors).unwrap_or_else(|_| "[]".to_owned());
+    let details = StoredDetails { threads, tools, errors };
+    let changed = (previous != Some(&details)).then_some(details);
     let last_prompt = reading.last_prompt;
     let last_tool = reading.last_tool;
 
     row!(BoxActivitySample {
-        machine: machine,
+        machine: &record.machine,
+        box_id: Some(record.id),
         sampled_at: now,
         input_tokens: input_tokens,
         output_tokens: output_tokens,
@@ -202,21 +364,26 @@ fn stored(machine: &str, now: Timestamp, reading: Reading, redactor: &Redactor) 
         last_tool_kind: last_tool.as_ref().map(|tool| tool.kind.clone()),
         last_tool: last_tool.as_ref().map(|tool| text(&tool.text)),
         last_tool_failed: last_tool.as_ref().is_some_and(|tool| tool.failed),
+        models: models,
+        threads: changed.as_ref().map(|details| details.threads.clone()),
+        tools: changed.as_ref().map(|details| details.tools.clone()),
+        errors: changed.map(|details| details.errors),
     })
 }
 
 /// The Box's activity over the last hour and since it was made, from the stored samples alone.
 /// `None` when the Box has none.
-pub async fn of(machine: &str) -> laravel::Result<Option<BoxActivity>> {
+pub async fn of(box_id: u64) -> laravel::Result<Option<BoxActivity>> {
+    let now = Timestamp::from(laravel::now());
     let samples = BoxActivitySample::query()
-        .filter(BoxActivitySample::machine.eq(machine))
+        .filter(BoxActivitySample::box_id.eq(box_id) & BoxActivitySample::sampled_at.ge(now - HISTORY))
         .order_by(BoxActivitySample::sampled_at)
         .order_by(BoxActivitySample::id)
         .get()
         .await?;
     let samples: Vec<Sample> = samples.iter().map(Sample::from).collect();
 
-    Ok(summarize(&samples, Timestamp::from(laravel::now())))
+    Ok(summarize(&samples, now))
 }
 
 /// The activity that `samples`, oldest first, show at `now`.

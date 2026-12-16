@@ -312,7 +312,13 @@ function Row({
                     </div>
                 )}
                 {box.state === 'running' && github.status?.usage && (
-                    <UsageLines usage={github.status.usage} stale={github.failed || github.status.usage.stale} />
+                    <Link
+                        href={`/boxes/${box.machine}/stats`}
+                        className="block text-inherit no-underline"
+                        aria-label={`Statistics of ${box.machine}`}
+                    >
+                        <UsageLines usage={github.status.usage} stale={github.failed || github.status.usage.stale} />
+                    </Link>
                 )}
                 {box.work && (
                     <div className="text-xs text-muted">
@@ -344,10 +350,16 @@ function Row({
                     </span>
                 )}
                 {box.state === 'running' && github.status?.activity && (
-                    <ActivityLines
-                        activity={github.status.activity}
-                        stale={github.failed || github.status.activity.stale}
-                    />
+                    <Link
+                        href={`/boxes/${box.machine}/stats`}
+                        className="block text-inherit no-underline"
+                        aria-label={`Agent statistics of ${box.machine}`}
+                    >
+                        <ActivityLines
+                            activity={github.status.activity}
+                            stale={github.failed || github.status.activity.stale}
+                        />
+                    </Link>
                 )}
             </div>
             <div className="col-start-2 row-start-2 lg:col-start-auto lg:row-start-auto">

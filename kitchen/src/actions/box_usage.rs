@@ -2,15 +2,17 @@
 //! `sc stats` a minute and keeps an hour of samples; the Box list reads only the samples, so no
 //! page waits for or fails on Sandcastle.
 
-use laravel::model::row;
+use std::collections::HashMap;
+
+use laravel::model::{row, update};
 use laravel::time::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 use crate::actions::box_activity;
 use crate::actions::sc::{self, InstanceUsage};
-use crate::models::BoxUsageSample;
+use crate::models::{BoxRecord, BoxUsageSample};
 
-/// How long samples are kept: the sparkline's span.
+/// How far back the Box list reads: the sparkline's span.
 pub const HISTORY: SignedDuration = SignedDuration::from_mins(60);
 /// A Box whose newest sample is older than this is shown as stale.
 pub const STALE_AFTER: SignedDuration = SignedDuration::from_mins(3);
@@ -39,8 +41,8 @@ pub struct UsagePoint {
 }
 
 /// One `sc stats` of the Launch Project, written as one sample per running instance, all at
-/// the same time. Only a sample that worked prunes, so when `sc` fails the last samples stay
-/// and turn stale, and nothing grows. Then the agents' activity of each running Box, which
+/// the same time, for the Boxes that have a record. Only a sample that worked compacts, so when
+/// `sc` fails the last samples stay and turn stale, and nothing grows. Then the agents' activity of each running Box, which
 /// skips a Box it cannot read and never undoes the usage written before it.
 pub async fn sample() -> laravel::Result<()> {
     let instances = sc::usage().await?;
@@ -50,44 +52,202 @@ pub async fn sample() -> laravel::Result<()> {
         .filter(|instance| instance.state == "running")
         .map(|instance| instance.name.clone())
         .collect();
+    let ids: HashMap<String, u64> = if running.is_empty() {
+        HashMap::new()
+    } else {
+        BoxRecord::query()
+            .filter(BoxRecord::machine.is_in(running.clone()))
+            .get()
+            .await?
+            .into_iter()
+            .map(|record| (record.machine, record.id))
+            .collect()
+    };
     let rows: Vec<_> = instances
         .iter()
         .filter_map(Reading::of)
-        .map(|reading| {
+        .filter_map(|reading| Some((*ids.get(&reading.machine)?, reading)))
+        .map(|(box_id, reading)| {
             row!(BoxUsageSample {
                 machine: reading.machine,
+                box_id: Some(box_id),
                 sampled_at: now,
                 cpu_ns: reading.cpu_ns,
                 cpu_allowance_ns: reading.cpu_allowance_ns,
                 memory_bytes: reading.memory_bytes,
                 memory_limit_bytes: reading.memory_limit_bytes,
+                memory_min_bytes: Some(reading.memory_bytes),
+                memory_max_bytes: Some(reading.memory_bytes),
+                memory_peak_bytes: reading.memory_peak_bytes,
+                processes: reading.processes,
+                disk_read_bytes: reading.disk_read_bytes,
+                disk_write_bytes: reading.disk_write_bytes,
+                net_rx_bytes: reading.net_rx_bytes,
+                net_tx_bytes: reading.net_tx_bytes,
             })
         })
         .collect();
     if !rows.is_empty() {
         BoxUsageSample::insert(rows).await?;
     }
-    BoxUsageSample::query()
-        .filter(BoxUsageSample::sampled_at.lt(now - HISTORY))
-        .delete()
-        .await?;
-    box_activity::prune(now).await?;
+    compact(now).await?;
+    box_activity::compact(now).await?;
 
     box_activity::sample(running, now).await
 }
 
+/// The retention, run only after a sample that worked: minute rows stay for [`MINUTE_ROWS`];
+/// older ones become one row per Box per 15-minute bucket (aligned to the epoch, only buckets
+/// wholly before the cutoff), kept for [`KEEP`]. A bucket that is one 15-minute row already is
+/// not touched, so a second run changes nothing. Counters keep the bucket's last row, memory its
+/// minimum, maximum and average weighted by `minutes`, the peak its maximum.
+pub async fn compact(now: Timestamp) -> laravel::Result<()> {
+    BoxUsageSample::query()
+        .filter(BoxUsageSample::box_id.is_null() & BoxUsageSample::sampled_at.lt(now - HISTORY))
+        .delete()
+        .await?;
+    let rows = BoxUsageSample::query()
+        .filter(BoxUsageSample::sampled_at.lt(compaction_cutoff(now)) & BoxUsageSample::minutes.lt(BUCKET_MINUTES))
+        .order_by(BoxUsageSample::box_id)
+        .order_by(BoxUsageSample::sampled_at)
+        .order_by(BoxUsageSample::id)
+        .get()
+        .await?;
+    for mut bucket in by_bucket(rows, |row| (row.box_id, row.sampled_at)) {
+        let merged = merge(&bucket.iter().map(Gauges::from).collect::<Vec<_>>());
+        let Some(last) = bucket.pop() else { continue };
+        update!(BoxUsageSample::query().filter(BoxUsageSample::id.eq(last.id)) {
+            minutes: BUCKET_MINUTES,
+            memory_bytes: merged.memory_bytes,
+            memory_min_bytes: Some(merged.memory_min_bytes),
+            memory_max_bytes: Some(merged.memory_max_bytes),
+            memory_peak_bytes: merged.memory_peak_bytes,
+            processes: merged.processes,
+        })
+        .await?;
+        let others: Vec<u64> = bucket.iter().map(|row| row.id).collect();
+        BoxUsageSample::query()
+            .filter(BoxUsageSample::id.is_in(others))
+            .delete()
+            .await?;
+    }
+    BoxUsageSample::query()
+        .filter(BoxUsageSample::sampled_at.lt(now - KEEP))
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+/// Removes every sample of a Box, usage and activity: its archive expired.
+pub async fn forget(box_id: u64) -> laravel::Result<()> {
+    BoxUsageSample::query()
+        .filter(BoxUsageSample::box_id.eq(box_id))
+        .delete()
+        .await?;
+    crate::models::BoxActivitySample::query()
+        .filter(crate::models::BoxActivitySample::box_id.eq(box_id))
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+/// Minutes a compacted row stands for.
+pub const BUCKET_MINUTES: i64 = 15;
+/// Minute rows are kept this long.
+pub const MINUTE_ROWS: SignedDuration = SignedDuration::from_hours(24);
+/// Compacted rows are kept this long.
+pub const KEEP: SignedDuration = SignedDuration::from_hours(24 * 30);
+
+/// Rows before this are compacted: a bucket boundary at or before `now - MINUTE_ROWS`, so only
+/// buckets wholly older than that are touched.
+pub fn compaction_cutoff(now: Timestamp) -> Timestamp {
+    let width = BUCKET_MINUTES * 60;
+    let at = (now - MINUTE_ROWS).as_second();
+
+    Timestamp::from_second(at.div_euclid(width) * width).unwrap_or(now)
+}
+
+/// `rows`, which are ordered by Box and time, split into one group per Box and 15-minute bucket.
+pub fn by_bucket<T>(rows: Vec<T>, key: impl Fn(&T) -> (Option<u64>, Timestamp)) -> Vec<Vec<T>> {
+    let width = BUCKET_MINUTES * 60;
+    type Group<T> = ((Option<u64>, i64), Vec<T>);
+    let mut groups: Vec<Group<T>> = Vec::new();
+    for row in rows {
+        let (box_id, at) = key(&row);
+        let wanted = (box_id, at.as_second().div_euclid(width));
+        match groups.last_mut() {
+            Some((have, group)) if *have == wanted => group.push(row),
+            _ => groups.push((wanted, vec![row])),
+        }
+    }
+
+    groups.into_iter().map(|(_, group)| group).collect()
+}
+
+/// The gauges of one row, for [`merge`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gauges {
+    pub minutes: i64,
+    pub memory_bytes: i64,
+    pub memory_min_bytes: i64,
+    pub memory_max_bytes: i64,
+    pub memory_peak_bytes: Option<i64>,
+    pub processes: Option<i64>,
+}
+
+impl From<&BoxUsageSample> for Gauges {
+    fn from(row: &BoxUsageSample) -> Self {
+        Self {
+            minutes: row.minutes.max(1),
+            memory_bytes: row.memory_bytes,
+            memory_min_bytes: row.memory_min_bytes.unwrap_or(row.memory_bytes),
+            memory_max_bytes: row.memory_max_bytes.unwrap_or(row.memory_bytes),
+            memory_peak_bytes: row.memory_peak_bytes,
+            processes: row.processes,
+        }
+    }
+}
+
+/// One bucket's gauges: the average weighted by `minutes`, the extremes, the peak's maximum.
+pub fn merge(rows: &[Gauges]) -> Gauges {
+    let weighted = |value: fn(&Gauges) -> Option<i64>| {
+        let (sum, weight) = rows
+            .iter()
+            .filter_map(|row| {
+                Some((
+                    i128::from(value(row)?) * i128::from(row.minutes),
+                    i128::from(row.minutes),
+                ))
+            })
+            .fold((0, 0), |(sum, weight), (add, minutes)| (sum + add, weight + minutes));
+        (weight > 0).then(|| ((sum + weight / 2) / weight) as i64)
+    };
+
+    Gauges {
+        minutes: BUCKET_MINUTES,
+        memory_bytes: weighted(|row| Some(row.memory_bytes)).unwrap_or_default(),
+        memory_min_bytes: rows.iter().map(|row| row.memory_min_bytes).min().unwrap_or_default(),
+        memory_max_bytes: rows.iter().map(|row| row.memory_max_bytes).max().unwrap_or_default(),
+        memory_peak_bytes: rows.iter().filter_map(|row| row.memory_peak_bytes).max(),
+        processes: weighted(|row| row.processes),
+    }
+}
+
 /// The Box's CPU and memory over the last hour, from the stored samples alone. `None` when the
 /// Box has none.
-pub async fn of(machine: &str) -> laravel::Result<Option<BoxUsage>> {
+pub async fn of(box_id: u64) -> laravel::Result<Option<BoxUsage>> {
+    let now = Timestamp::from(laravel::now());
     let samples = BoxUsageSample::query()
-        .filter(BoxUsageSample::machine.eq(machine))
+        .filter(BoxUsageSample::box_id.eq(box_id) & BoxUsageSample::sampled_at.ge(now - HISTORY))
         .order_by(BoxUsageSample::sampled_at)
         .order_by(BoxUsageSample::id)
         .get()
         .await?;
     let samples: Vec<Sample> = samples.iter().map(Sample::from).collect();
 
-    Ok(summarize(&samples, Timestamp::from(laravel::now())))
+    Ok(summarize(&samples, now))
 }
 
 /// The usage that `samples`, oldest first, show at `now`.
@@ -159,6 +319,12 @@ struct Reading {
     cpu_allowance_ns: i64,
     memory_bytes: i64,
     memory_limit_bytes: i64,
+    memory_peak_bytes: Option<i64>,
+    processes: Option<i64>,
+    disk_read_bytes: Option<i64>,
+    disk_write_bytes: Option<i64>,
+    net_rx_bytes: Option<i64>,
+    net_tx_bytes: Option<i64>,
 }
 
 impl Reading {
@@ -173,6 +339,12 @@ impl Reading {
             cpu_allowance_ns: instance.cpu_allowance_ns.unwrap_or(0),
             memory_bytes: instance.memory_usage_bytes?,
             memory_limit_bytes: instance.memory_limit_bytes?,
+            memory_peak_bytes: instance.memory_peak_bytes,
+            processes: instance.processes,
+            disk_read_bytes: instance.disk_read_bytes,
+            disk_write_bytes: instance.disk_write_bytes,
+            net_rx_bytes: instance.network_rx_bytes,
+            net_tx_bytes: instance.network_tx_bytes,
         })
     }
 }
@@ -243,6 +415,65 @@ mod tests {
 
         assert!(!summarize(&samples, at(180)).expect("usage").stale);
         assert!(summarize(&samples, at(181)).expect("usage").stale);
+    }
+
+    fn gauges(minutes: i64, memory: i64, processes: Option<i64>) -> Gauges {
+        Gauges {
+            minutes,
+            memory_bytes: memory,
+            memory_min_bytes: memory,
+            memory_max_bytes: memory,
+            memory_peak_bytes: Some(memory + 5),
+            processes,
+        }
+    }
+
+    #[test]
+    fn a_bucket_keeps_the_extremes_and_the_average_weighted_by_minutes() {
+        let merged = merge(&[
+            gauges(1, 100, Some(10)),
+            gauges(1, 300, None),
+            Gauges {
+                memory_min_bytes: 50,
+                ..gauges(2, 200, Some(20))
+            },
+        ]);
+
+        assert_eq!(merged.minutes, 15);
+        assert_eq!(merged.memory_bytes, 200);
+        assert_eq!(merged.memory_min_bytes, 50);
+        assert_eq!(merged.memory_max_bytes, 300);
+        assert_eq!(merged.memory_peak_bytes, Some(305));
+        assert_eq!(merged.processes, Some(17));
+    }
+
+    #[test]
+    fn merging_what_is_merged_changes_nothing() {
+        let once = merge(&[gauges(1, 100, Some(4)), gauges(1, 300, Some(8))]);
+
+        assert_eq!(merge(&[once]), once);
+    }
+
+    #[test]
+    fn rows_group_by_box_and_fifteen_minute_bucket_aligned_to_the_epoch() {
+        let at = |minute: i64| Timestamp::from_second(minute * 60).unwrap();
+        let rows = vec![(1, at(14)), (1, at(15)), (1, at(29)), (2, at(29)), (2, at(30))];
+        let groups = by_bucket(rows, |(id, at)| (Some(*id), *at));
+
+        let minutes: Vec<Vec<i64>> = groups
+            .iter()
+            .map(|group| group.iter().map(|(_, at)| at.as_second() / 60).collect())
+            .collect();
+        assert_eq!(minutes, [vec![14], vec![15, 29], vec![29], vec![30]]);
+    }
+
+    #[test]
+    fn the_cutoff_is_a_bucket_boundary_on_or_before_a_day_ago() {
+        let cutoff = compaction_cutoff(Timestamp::from_second(1_800_000_000 + 7 * 60).unwrap());
+
+        assert_eq!(cutoff.as_second() % 900, 0);
+        assert!(cutoff.as_second() <= 1_800_000_000 + 7 * 60 - 86_400);
+        assert!(cutoff.as_second() > 1_800_000_000 + 7 * 60 - 86_400 - 900);
     }
 
     #[test]

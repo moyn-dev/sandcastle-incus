@@ -96,53 +96,67 @@ async fn machines_sampled() -> laravel::Result<Vec<String>> {
 }
 
 #[laravel::test(app = simulated_app)]
-async fn a_sample_keeps_one_row_for_each_running_instance(_app: Application) -> laravel::Result<()> {
+async fn a_sample_keeps_one_row_for_each_running_box_with_a_record(app: Application) -> laravel::Result<()> {
+    sign_in(&app, "bob").await;
+    sign_in(&app, "carol").await;
+    let bob_machine = boxed("bob", 7).await?;
+    let carol_machine = boxed("carol", 9).await?;
+    let mut bob_reading = running(&bob_machine, 3_637_691_016, 70 * 1024 * 1024);
+    bob_reading["processes"] = json!(42);
+    bob_reading["diskReadBytes"] = json!(1000);
+    bob_reading["networkRxBytes"] = json!(2000);
     let processes = sc_stats(vec![stats(json!([
-        running("bob-kitchen-7", 3_637_691_016, 70 * 1024 * 1024),
+        bob_reading,
         stopped("bob-kitchen-8"),
-        running("carol-kitchen-9", 1_000, GIB),
+        running(&carol_machine, 1_000, GIB),
+        running("ghost-kitchen-1", 1_000, GIB),
     ]))]);
 
     box_usage::sample().await?;
 
     processes.assert_ran_times("sc stats --project boxes --json", 1);
-    assert_eq!(machines_sampled().await?, ["bob-kitchen-7", "carol-kitchen-9"]);
+    assert_eq!(machines_sampled().await?, [bob_machine.clone(), carol_machine]);
     let rows = BoxUsageSample::all().await?;
     assert_eq!(rows[0].sampled_at, rows[1].sampled_at);
-    let bob = rows
-        .iter()
-        .find(|row| row.machine == "bob-kitchen-7")
-        .expect("bob's row");
+    let bob = rows.iter().find(|row| row.machine == bob_machine).expect("bob's row");
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(&bob_machine))
+        .await?
+        .expect("record");
+    assert_eq!(bob.box_id, Some(record.id));
+    assert_eq!(bob.minutes, 1);
     assert_eq!(bob.cpu_ns, 3_637_691_016);
     assert_eq!(bob.cpu_allowance_ns, 2_000_000_000);
     assert_eq!(bob.memory_bytes, 70 * 1024 * 1024);
     assert_eq!(bob.memory_limit_bytes, 4 * GIB);
+    assert_eq!(bob.memory_min_bytes, Some(70 * 1024 * 1024));
+    assert_eq!(bob.memory_peak_bytes, Some(70 * 1024 * 1024));
+    assert_eq!(bob.processes, Some(42));
+    assert_eq!(bob.disk_read_bytes, Some(1000));
+    assert_eq!(bob.disk_write_bytes, None);
+    assert_eq!(bob.net_rx_bytes, Some(2000));
 
     Ok(())
 }
 
 #[laravel::test(app = simulated_app)]
-async fn a_sample_removes_the_samples_older_than_an_hour(app: Application) -> laravel::Result<()> {
+async fn the_status_reads_only_the_last_hour(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let machine = boxed("bob", 7).await?;
     let _processes = sc_stats(vec![
-        stats(json!([
-            running("bob-kitchen-7", 0, GIB),
-            running("bob-kitchen-8", 0, GIB)
-        ])),
-        stats(json!([running("bob-kitchen-7", 60_000_000_000, GIB)])),
-        stats(json!([running("bob-kitchen-7", 120_000_000_000, GIB)])),
+        stats(json!([running(&machine, 0, GIB)])),
+        stats(json!([running(&machine, 60_000_000_000, GIB)])),
     ]);
     app.freeze_second();
     box_usage::sample().await?;
-
-    app.travel(59.minutes());
-    box_usage::sample().await?;
-    app.assert_database_count("box_usage_samples", 3).await;
-
-    app.travel(2.minutes());
+    app.travel(61.minutes());
     box_usage::sample().await?;
 
+    app.get(format!("/boxes/{machine}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_json_path("usage.points.0.memory_bytes", GIB);
     app.assert_database_count("box_usage_samples", 2).await;
-    assert_eq!(machines_sampled().await?, ["bob-kitchen-7", "bob-kitchen-7"]);
 
     Ok(())
 }
@@ -158,7 +172,7 @@ async fn a_failed_sample_keeps_the_last_samples_and_the_status_marks_them_stale(
 
     app.travel(4.minutes());
     assert!(box_usage::sample().await.is_err());
-    app.travel(60.minutes());
+    app.travel(50.minutes());
     assert!(box_usage::sample().await.is_err());
 
     app.assert_database_count("box_usage_samples", 1).await;

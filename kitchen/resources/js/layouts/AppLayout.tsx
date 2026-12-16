@@ -19,6 +19,9 @@ export default function AppLayout({ children, wide = false }: { children: ReactN
                             <Link href="/boxes" className="text-sm">
                                 Boxes
                             </Link>
+                            <Link href="/stats" className="text-sm">
+                                Stats
+                            </Link>
                             <Link href="/jobs" className="text-sm">
                                 Jobs{running_jobs ? ` · ${running_jobs} running` : ''}
                             </Link>

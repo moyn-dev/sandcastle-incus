@@ -13,6 +13,7 @@ use tokio::runtime::Handle;
 
 use laravel::auth::social::Token;
 
+use crate::actions::box_usage;
 use crate::actions::boxes::{self, Access};
 use crate::actions::github::{self, GitHubSource, RepositoryAccess};
 use crate::actions::given_secrets;
@@ -237,6 +238,9 @@ pub async fn expire() -> laravel::Result<u64> {
     for archive in expired {
         storage::delete(&archive.path()).await?;
         given_secrets::forget_archive(archive.id).await?;
+        if let Some(box_id) = archive.box_id {
+            box_usage::forget(box_id).await?;
+        }
         archive.delete().await?;
         removed += 1;
     }
