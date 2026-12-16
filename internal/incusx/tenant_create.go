@@ -51,6 +51,7 @@ type TenantResourceServer interface {
 	GetInstance(name string) (*api.Instance, string, error)
 	GetInstanceNames(instanceType api.InstanceType) ([]string, error)
 	GetInstances(instanceType api.InstanceType) ([]api.Instance, error)
+	GetInstancesFull(instanceType api.InstanceType) ([]api.InstanceFull, error)
 	GetInstanceState(name string) (*api.InstanceState, string, error)
 	GetInstanceFile(instanceName string, filePath string) (io.ReadCloser, *incus.InstanceFileResponse, error)
 	CreateInstance(instance api.InstancesPost) (incus.Operation, error)
@@ -326,6 +327,10 @@ func (s sdkResourceServer) GetInstanceNames(instanceType api.InstanceType) ([]st
 
 func (s sdkResourceServer) GetInstances(instanceType api.InstanceType) ([]api.Instance, error) {
 	return s.inner.GetInstances(instanceType)
+}
+
+func (s sdkResourceServer) GetInstancesFull(instanceType api.InstanceType) ([]api.InstanceFull, error) {
+	return s.inner.GetInstancesFull(instanceType)
 }
 
 func (s sdkResourceServer) GetInstanceFile(instanceName string, filePath string) (io.ReadCloser, *incus.InstanceFileResponse, error) {
