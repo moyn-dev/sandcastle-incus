@@ -32,6 +32,39 @@ point at the normal rate, not as a spike.
 is about the agents, as the T3 column is, and on a phone that column already
 spans the full width. It does not ask `reach`: the texts are redacted, and
 `find_box` admits only people who may read the Box's sessions anyway.
+## 2026-12-16 — A Box's agent activity script (#423)
+
+`kitchen/src/actions/activity.py` prints a Box's tokens per agent and T3's tool
+calls, errors, prompts and last action. Decisions the brief left open or that
+differ from it:
+
+**agy's input is field 2 plus field 5.** In `gen_metadata`, field 1 then 4, field 2
+is uncached input only: the second call of the probe conversation has 2217 there
+and 13932 in field 5 (cache read), and the two add up to about the size of the
+first call's prompt plus its reply. agy's own summary (`input_tokens` 18206) is the sum of field 2
+alone, which the decoder reproduces. The contract says input counts cached input
+too, as it does for Claude and Codex, so the script reports 32138 for that
+conversation. Reporting 18206 would have made agy's number mean something else.
+
+**A `subagent` item is a tool call.** It is the agent calling its Agent tool;
+the subagent's own commands are separate items in the child thread.
+
+**A prompt is a `user_message` not created by an agent.** T3 also records a
+subagent's task prompt as a `user_message` with `createdBy: agent`. On this Box
+six of seven were such. Counting them would count each subagent twice (its
+`subagent` item already counts) and make `last_prompt` a prompt no person wrote.
+
+**Tool calls exclude `error`, `run_interrupt_request` and `link_request`** as
+well as the brief's list. T3's indexes name these types; none is a tool call.
+
+**Fixtures are SQL text, built into SQLite by the test.** The agy fixture is
+the real rows with the prompt, tool schemas and history (every length-delimited
+field over 300 bytes) pruned; the usage message is the real bytes. Text keeps
+the fixtures reviewable and private content out of the repository.
+
+**Claude dedupe keeps the 64 newest ids per transcript with their counted
+usage.** Records of one message are adjacent, and a repeated id adds only what
+grew, should a later block carry a larger usage.
 
 ## 2026-12-16 — Each Box's CPU and memory on the Box list (#423)
 
