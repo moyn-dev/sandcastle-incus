@@ -89,7 +89,7 @@ mirror that another Box damages or prunes would break this Box's clone.
 | Clone | How it takes the cache |
 |---|---|
 | The repository (`box.sh` step `repo`) | `gh repo clone <slug> <dir>` as before: gh runs git from `PATH`, which is the wrapper |
-| GitHub siblings and upstreams cloned by the repository's setup (7os-home's `cmd/home`) | Its full `git clone --quiet [-c <credential>]` goes through the wrapper; the `-c` reaches the helper too. A `--filter=blob:none` clone goes to origin as before: through the full mirror it cost more than it saved (see "Measured" below) |
+| GitHub siblings and upstreams cloned by the repository's setup (7os-home's `cmd/home`) | Its `git clone --quiet [--filter=blob:none] [-c <credential>]` goes through the wrapper; the `-c` reaches the helper too |
 
 This draft first had each repository opt in, and rejected the wrapper because it rewrites the arguments of every
 program's git. The user decided for the wrapper (ADR-0040, decision 5). It rewrites only a clone it fully
@@ -129,11 +129,12 @@ is the path if that changes.
 - **Concurrency.** The lock serialises updates of one mirror. Clones read during an update. Git updates refs
   atomically, so a reader sees the old or the new refs.
 - **Measured, 2026-12-15 (7os-home on gutemine).** The setup step took 296 s before the cache, 989 s on the first
-  Launch with an empty cache, and 109 s and 121 s with the cache full. The partial clones of the read-only
-  upstreams made the empty-cache Launch slow: their mirrors are full (`educa` 4.0 GB, `educa-notenverwaltung`
-  925 MB, `fox` 849 MB, `sdui-monorepo` 727 MB), and `--dissociate` copied every blob into each Box. So partial
-  clones bypass the cache. A partial mirror for them is possible, but a full clone through a partial mirror fails
-  (`unable to read <blob>`, `cannot repack to clean up`), so it would need a second mirror per repository.
+  Launch with an empty cache, and 109 s and 121 s with the cache full. Sending partial clones past the cache
+  (v0.38.2, #405) made it 366 s on every Launch, so that was reverted (v0.38.3): the mirror fill is paid once per
+  repository, and the full cache saves about 4 minutes on every Launch after it. The price is disk on each Box:
+  `--dissociate` copies the full mirror's objects into a partial clone (`fox` 846 MB instead of 311 MB). A partial
+  mirror for partial clones would avoid that, but a full clone through a partial mirror fails (`unable to read
+  <blob>`), so it needs a second mirror per repository.
 - **Disk.** Mirrors are full: `fox` is 845 MB as a mirror and 311 MB as a partial clone. 7os-home's set is about
   3 GB. `/workspace` has a quota of 3.2 TB. A Kitchen Cleanup rule can remove mirrors that no Launch has used for 30
   days (the helper touches `<repo>.git/kitchen-used`).
