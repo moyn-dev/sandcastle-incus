@@ -200,6 +200,13 @@ pub struct InstanceUsage {
     pub cpu_allowance_ns: Option<i64>,
     pub memory_usage_bytes: Option<i64>,
     pub memory_limit_bytes: Option<i64>,
+    pub memory_peak_bytes: Option<i64>,
+    /// Absent where Sandcastle did not know them (#427).
+    pub processes: Option<i64>,
+    pub disk_read_bytes: Option<i64>,
+    pub disk_write_bytes: Option<i64>,
+    pub network_rx_bytes: Option<i64>,
+    pub network_tx_bytes: Option<i64>,
 }
 
 /// CPU and memory of every instance of the Launch Project: one `sc stats` there.

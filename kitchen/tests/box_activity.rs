@@ -91,6 +91,10 @@ fn activity(tokens: i64, tool_calls: i64, prompt: &str) -> process::FakeResult {
             "tool_calls": tool_calls,
             "tool_errors": 1,
             "prompts": 2,
+            "models": { "claude": { "claude-opus-5-5": { "input": tokens, "output": tokens / 10, "cached": 5 } } },
+            "threads": { "t-1": { "title": format!("Thread about {prompt}"), "agent": "claudeAgent", "tool_calls": 3, "tool_errors": 1, "prompts": 1, "last_at": "2026-12-16T19:35:27.281Z" } },
+            "tools": { "Read": { "calls": 4, "errors": 1 } },
+            "errors": [{ "at": "2026-12-16T19:35:27.281Z", "tool": "Read", "thread": "t-1" }],
             "last_prompt": { "at": "2026-12-16T19:13:06.671Z", "text": prompt },
             "last_tool": {
                 "at": "2026-12-16T19:35:27.281Z",
@@ -168,8 +172,19 @@ async fn a_sample_reads_the_activity_of_each_running_box_the_kitchen_launched(
     assert_eq!(row.last_tool_kind.as_deref(), Some("command_execution"));
     assert!(row.last_tool_failed);
     let usage = BoxUsageSample::all().await?;
-    assert_eq!(usage.len(), 2);
+    assert_eq!(usage.len(), 1);
     assert_eq!(usage[0].sampled_at, row.sampled_at);
+    assert_eq!(row.box_id, usage[0].box_id);
+    assert_eq!(row.minutes, 1);
+    assert!(row.box_id.is_some());
+    let threads: Value = serde_json::from_str(&row.threads).expect("threads json");
+    assert_eq!(threads["t-1"]["tool_calls"], 3);
+    let tools: Value = serde_json::from_str(&row.tools).expect("tools json");
+    assert_eq!(tools["Read"], json!({"calls": 4, "errors": 1}));
+    let models: Value = serde_json::from_str(&row.models).expect("models json");
+    assert_eq!(models["claude"]["claude-opus-5-5"]["cached"], 5);
+    let errors: Value = serde_json::from_str(&row.errors).expect("errors json");
+    assert_eq!(errors[0]["tool"], "Read");
 
     Ok(())
 }
@@ -204,6 +219,13 @@ async fn a_value_the_kitchen_holds_is_stored_redacted(_app: Application) -> lara
     assert!(!prompt.contains(SECRET_VALUE), "{prompt}");
     assert!(!prompt.contains("ghp_"), "{prompt}");
     assert_eq!(prompt, "deploy with [secret] and [secret]");
+    let stored = format!("{} {} {}", rows[0].threads, rows[0].tools, rows[0].errors);
+    assert!(!stored.contains(SECRET_VALUE), "{stored}");
+    assert!(!stored.contains("ghp_"), "{stored}");
+    assert!(
+        stored.contains("Thread about deploy with [secret] and [secret]"),
+        "{stored}"
+    );
 
     Ok(())
 }
@@ -234,9 +256,7 @@ async fn a_box_that_cannot_be_read_still_gets_its_usage_and_holds_up_no_other(
 }
 
 #[laravel::test(app = simulated_app)]
-async fn activity_older_than_an_hour_goes_only_after_a_usage_sample_that_worked(
-    app: Application,
-) -> laravel::Result<()> {
+async fn compaction_runs_only_after_a_usage_sample_that_worked(app: Application) -> laravel::Result<()> {
     let user = someone().await?;
     let machine = recorded(&user, 7).await?.machine;
     let _processes = process::fake()
@@ -258,15 +278,16 @@ async fn activity_older_than_an_hour_goes_only_after_a_usage_sample_that_worked(
     app.freeze_second();
     box_usage::sample().await?;
 
-    app.travel(61.minutes());
+    app.travel(26.hours());
     assert!(box_usage::sample().await.is_err());
-    app.assert_database_count("box_activity_samples", 1).await;
+    let rows = activity_rows().await?;
+    assert_eq!(rows.iter().map(|row| row.minutes).collect::<Vec<_>>(), [1]);
 
     box_usage::sample().await?;
 
     let rows = activity_rows().await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].last_prompt.as_deref(), Some("second"));
+    assert_eq!(rows.iter().map(|row| row.minutes).collect::<Vec<_>>(), [15, 1]);
+    assert_eq!(rows[0].last_prompt.as_deref(), Some("first"));
 
     Ok(())
 }

@@ -34,7 +34,7 @@ pub async fn show(
 
     Ok(Json(RowStatus {
         status: pull_status::of(&mut viewer, &record).await?,
-        usage: box_usage::of(&record.machine).await?,
-        activity: box_activity::of(&record.machine).await?,
+        usage: box_usage::of(record.id).await?,
+        activity: box_activity::of(record.id).await?,
     }))
 }
