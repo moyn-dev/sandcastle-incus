@@ -103,13 +103,39 @@ impl Drop for Home {
     }
 }
 
-fn of_a_box(claude: (u64, u64), codex: (u64, u64)) -> Value {
+type Model = (&'static str, (u64, u64, u64));
+
+fn models(rows: &[Model]) -> Value {
+    Value::Object(
+        rows.iter()
+            .map(|(name, (input, output, cached))| {
+                (
+                    name.to_string(),
+                    json!({"input": input, "output": output, "cached": cached}),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn agent_total(rows: &[Model]) -> Value {
+    json!({"input": rows.iter().map(|r| r.1.0).sum::<u64>(), "output": rows.iter().map(|r| r.1.1).sum::<u64>()})
+}
+
+const AGY: [Model; 2] = [
+    ("gemini-4-neon-xhigh", (15989, 112, 0)),
+    ("unknown", (16149, 23, 13932)),
+];
+
+/// What the fixture Box reports, the T3 part always the same.
+fn of_a_box(claude: &[Model], codex: &[Model]) -> Value {
     json!({
         "agents": {
-            "claude": {"input": claude.0, "output": claude.1},
-            "codex": {"input": codex.0, "output": codex.1},
-            "agy": {"input": 32138, "output": 135},
+            "claude": agent_total(claude),
+            "codex": agent_total(codex),
+            "agy": agent_total(&AGY),
         },
+        "models": {"claude": models(claude), "codex": models(codex), "agy": models(&AGY)},
         "tool_calls": 5,
         "tool_errors": 2,
         "prompts": 1,
@@ -120,7 +146,45 @@ fn of_a_box(claude: (u64, u64), codex: (u64, u64)) -> Value {
             "text": "cd /work && cargo clippy --all-targets -- -D warnings",
             "failed": true,
         },
+        "threads": {
+            "thr-a": {"title": "Fix the build", "agent": "claudeAgent", "tool_calls": 3, "tool_errors": 1, "prompts": 1, "last_at": "2026-12-16T19:00:04.000Z"},
+            "thr-b": {"title": "Review the diff", "agent": "codex", "tool_calls": 1, "tool_errors": 0, "prompts": 0, "last_at": "2026-12-16T19:00:10.000Z"},
+            "thr-gone": {"title": "", "agent": null, "tool_calls": 1, "tool_errors": 1, "prompts": 0, "last_at": "2026-12-16T19:00:12.000Z"},
+        },
+        "tools": {
+            "command_execution": {"calls": 2, "errors": 1},
+            "Read": {"calls": 1, "errors": 1},
+            "file_change": {"calls": 1, "errors": 0},
+            "subagent": {"calls": 1, "errors": 0},
+        },
+        "errors": [
+            {"at": "2026-12-16T19:00:11.000Z", "tool": "command_execution", "thread": "thr-gone"},
+            {"at": "2026-12-16T19:00:04.000Z", "tool": "Read", "thread": "thr-a"},
+        ],
     })
+}
+
+const CLAUDE: [Model; 3] = [
+    ("claude-opus-5-5", (1110, 5, 1000)),
+    ("claude-sonnet-5-5", (1112, 7, 1110)),
+    ("unknown", (23, 4, 0)),
+];
+const CODEX: [Model; 1] = [("gpt-5.5", (31554, 44, 15719))];
+
+fn claude_after_d() -> [Model; 3] {
+    [
+        ("claude-opus-5-5", (1110 + 2001, 5 + 9, 1000 + 2000)),
+        ("claude-sonnet-5-5", (1112, 7, 1110)),
+        ("unknown", (23, 4, 0)),
+    ]
+}
+
+/// The appended rollout switches to another model, so only its growth belongs to it.
+fn codex_after_append() -> [Model; 2] {
+    [
+        ("gpt-5.5", (31554, 44, 15719)),
+        ("gpt-5.5-mini", (40000 - 31554, 60 - 44, 31000 - 15719)),
+    ]
 }
 
 #[test]
@@ -129,13 +193,13 @@ fn a_box_that_used_every_agent_reports_each_agents_tokens_and_t3s_activity() {
 
     // Claude: msg_A once although written twice, msg_B, and the subagent's msg_C.
     // agy: 18206 uncached and 13932 read from the cache, as agy's own summary has it.
-    assert_eq!(home.activity(), of_a_box((2245, 16), (31554, 44)));
+    assert_eq!(home.activity(), of_a_box(&CLAUDE, &CODEX));
 }
 
 #[test]
 fn a_second_run_counts_only_what_was_appended() {
     let home = Home::of_a_box("appended");
-    assert_eq!(home.activity(), of_a_box((2245, 16), (31554, 44)));
+    assert_eq!(home.activity(), of_a_box(&CLAUDE, &CODEX));
 
     // msg_B again, which is counted already, msg_D, and half of msg_E's line.
     let appended = fs::read_to_string(Path::new(FIXTURES).join("claude-session-appended.jsonl")).unwrap();
@@ -146,11 +210,13 @@ fn a_second_run_counts_only_what_was_appended() {
         CODEX_ROLLOUT,
         &fs::read_to_string(Path::new(FIXTURES).join("codex-rollout-appended.jsonl")).unwrap(),
     );
-    assert_eq!(home.activity(), of_a_box((2245 + 2001, 16 + 9), (40000, 60)));
+    assert_eq!(home.activity(), of_a_box(&claude_after_d(), &codex_after_append()));
 
     home.append(CLAUDE_SESSION, &format!("{second_half}\n"));
-    assert_eq!(home.activity(), of_a_box((2245 + 2001 + 5, 16 + 9 + 1), (40000, 60)));
-    assert_eq!(home.activity(), of_a_box((2245 + 2001 + 5, 16 + 9 + 1), (40000, 60)));
+    let mut claude = claude_after_d();
+    claude[2].1 = (23 + 5, 4 + 1, 0);
+    assert_eq!(home.activity(), of_a_box(&claude, &codex_after_append()));
+    assert_eq!(home.activity(), of_a_box(&claude, &codex_after_append()));
 }
 
 #[test]
@@ -164,7 +230,10 @@ fn a_transcript_written_anew_is_read_from_its_start() {
         fs::read_to_string(Path::new(FIXTURES).join("codex-rollout-appended.jsonl")).unwrap(),
     )
     .unwrap();
-    assert_eq!(home.activity(), of_a_box((2245, 16), (40000, 60)));
+    assert_eq!(
+        home.activity(),
+        of_a_box(&CLAUDE, &[("gpt-5.5-mini", (40000, 60, 31000))])
+    );
 }
 
 #[test]
@@ -172,11 +241,11 @@ fn a_corrupt_cache_is_rebuilt() {
     let home = Home::of_a_box("corrupt-cache");
     fs::write(
         home.file(".cache/kitchen/activity.json"),
-        "{\"version\": 1, \"claude\": [",
+        "{\"version\": 2, \"claude\": [",
     )
     .unwrap();
-    assert_eq!(home.activity(), of_a_box((2245, 16), (31554, 44)));
-    assert_eq!(home.activity(), of_a_box((2245, 16), (31554, 44)));
+    assert_eq!(home.activity(), of_a_box(&CLAUDE, &CODEX));
+    assert_eq!(home.activity(), of_a_box(&CLAUDE, &CODEX));
 }
 
 #[test]
@@ -186,11 +255,49 @@ fn a_box_without_any_source_reports_zeros() {
         home.activity(),
         json!({
             "agents": {},
+            "models": {},
             "tool_calls": 0,
             "tool_errors": 0,
             "prompts": 0,
             "last_prompt": null,
             "last_tool": null,
+            "threads": {},
+            "tools": {},
+            "errors": [],
         })
     );
+}
+
+#[test]
+fn models_split_each_agent_and_sum_to_its_total() {
+    let report = Home::of_a_box("models-sum").activity();
+    for (agent, total) in report["agents"].as_object().unwrap() {
+        for key in ["input", "output"] {
+            let sum: u64 = report["models"][agent]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|m| m[key].as_u64().unwrap())
+                .sum();
+            assert_eq!(sum, total[key].as_u64().unwrap(), "{agent} {key}");
+        }
+    }
+}
+
+#[test]
+fn an_old_cache_is_rebuilt_not_trusted() {
+    let home = Home::of_a_box("old-cache");
+    fs::write(
+        home.file(".cache/kitchen/activity.json"),
+        r#"{"version":1,"claude":{}}"#,
+    )
+    .unwrap();
+    assert_eq!(home.activity(), of_a_box(&CLAUDE, &CODEX));
+}
+
+#[test]
+fn errors_name_time_tool_and_thread_and_never_input() {
+    let report = Home::of_a_box("errors").activity();
+    assert!(!report.to_string().contains("ghp_"), "{report}");
+    assert_eq!(report["errors"].as_array().unwrap().len(), 2);
 }
