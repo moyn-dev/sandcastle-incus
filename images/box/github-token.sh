@@ -3,8 +3,9 @@
 #   github-token.sh get     print the token; renew it first when it expires within 10 minutes. box/bin/gh calls this
 #   github-token.sh renew   renew it now
 #
-# The token is the Kitchen's GitHub App token for this box's repository alone, and lives an hour. The box renews it
-# from the Kitchen with its renewal secret, which GitHub does not know.
+# The token is the Kitchen's GitHub App token for this box's repository alone (ghs_, an hour), or, in the Kitchen's
+# launcher mode, its launcher's own GitHub user token (ghu_, up to 8 hours). The box renews it from the Kitchen with
+# its renewal secret, which GitHub does not know.
 #
 # Reads ~/.kitchen-setup/env (GH_TOKEN) and ~/.kitchen-setup/github-renewal (GH_TOKEN, GH_RENEWAL_SECRET,
 # GH_RENEWAL_URL, GH_TOKEN_EXPIRES_AT), both written by `box.sh secrets` at a Launch. A box launched without a

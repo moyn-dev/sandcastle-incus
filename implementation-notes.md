@@ -11488,3 +11488,11 @@ it. Nothing wins over `KITCHEN_BOX_TOKEN`, so a plain upgrade would silently tur
 `app`. The flag defaults to empty instead, and `keepKitchenSettings` reads the value from the Kitchen's
 environment file when the run names none, as it does for sign-in, 1Password and the GHCR pull token. A fresh
 Kitchen gets `app`. `sc-adm update` replaces only the binaries and never rewrites the file.
+
+## 2026-12-16: a new grant row never reuses a generation (#409 review)
+
+- **The bug.** Review found that a refresh which read a grant could write over a newer one. The sequence: the person signs out (the row goes), then signs in again (a new row). Both rows started at `generation` 0, so the refresh's conditional write still matched.
+- **The fix.** A new row now starts at the current time in microseconds, so it never repeats a generation the person's earlier row had. `a_refresh_of_a_forgotten_grant_does_not_write_over_the_next_sign_in` fails without it.
+- **The rejected alternative** was keeping the row on sign-out and clearing its tokens. Sign-out would then leave a row behind for every person who ever signed in, and "forget" would no longer mean the row is gone.
+- **Missing refresh token.** `keep` now logs a warning when a sign-in token has no refresh token or no end. That happens with an OAuth App client, or a GitHub App with expiring user tokens turned off. Before, a launcher-mode Launch would just ask the person to sign in again, and signing in again could not help.
+- **Kept as the issue asks.** A CLI token revoked for 30 days without use still forgets the person's grant, though a stale device can then end every Box's renewal. The issue's acceptance criteria list that path, so changing it is the issue owner's call.

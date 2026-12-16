@@ -75,6 +75,10 @@ pub enum GrantRefused {
 /// simulated GitHub the grant is a simulated user token that reaches nothing.
 pub async fn keep(user: &User, token: &Token) -> laravel::Result<()> {
     let (Some(refresh), Some(expires_at)) = (&token.refresh, token.expires_at) else {
+        tracing::warn!(
+            user = user.id,
+            "a sign-in's GitHub token has no refresh token or no end, so no grant is kept and launcher-mode Launches stop: the sign-in client must be a GitHub App that expires user tokens"
+        );
         return Ok(());
     };
     let pair = if github::is_simulated() {
@@ -109,7 +113,9 @@ pub async fn keep(user: &User, token: &Token) -> laravel::Result<()> {
             refresh_token: &pair.refresh,
             expires_at: pair.expires_at,
             refresh_expires_at: pair.refresh_expires_at,
-            generation: 0_u64,
+            // Never a generation an earlier row of the person had: a refresh that read a row
+            // which was then forgotten must not write over the next sign-in's row.
+            generation: first_generation(),
         })
         .await?;
     }
@@ -187,6 +193,10 @@ pub async fn refresh_as_read(read: &GitHubGrant) -> laravel::Result<Option<Resul
 /// another writer ran.
 pub async fn read(user_id: u64) -> laravel::Result<Option<GitHubGrant>> {
     GitHubGrant::first_where(GitHubGrant::user_id.eq(user_id)).await
+}
+
+fn first_generation() -> u64 {
+    u64::try_from(Timestamp::from(laravel::now()).as_microsecond()).unwrap_or_default()
 }
 
 fn due(grant: &GitHubGrant) -> bool {

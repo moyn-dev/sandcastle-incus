@@ -185,6 +185,24 @@ async fn a_refresh_that_a_sign_in_overtook_reads_again(_app: Application) -> lar
 }
 
 #[laravel::test(app = live_app)]
+async fn a_refresh_of_a_forgotten_grant_does_not_write_over_the_next_sign_in(_app: Application) -> laravel::Result<()> {
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let _http = github_refreshes(&refreshes);
+    let lena = lena().await?;
+    github_grant::keep(&lena, &token(OLD, OLD_REFRESH, 5.minutes())).await?;
+    let read = github_grant::read(lena.id).await?.expect("a grant");
+
+    // Lena signs out and in again while the refresh asks GitHub.
+    github_grant::forget(lena.id).await?;
+    github_grant::keep(&lena, &token(SIGNED_IN, "ghr_SignedInAgain1234567890", 8.hours())).await?;
+
+    assert!(github_grant::refresh_as_read(&read).await?.is_none());
+    assert_eq!(granted(&lena).await?, SIGNED_IN);
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
 async fn a_refresh_token_github_ended_forgets_the_grant(app: Application) -> laravel::Result<()> {
     let http = client::fake().with(
         REFRESH_PATH,
