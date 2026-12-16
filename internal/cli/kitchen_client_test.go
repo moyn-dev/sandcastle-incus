@@ -279,7 +279,7 @@ var kitchenCommandTree = map[string][]string{
 	"box launch":           {"detach"},
 	"box stop":             {"detach"},
 	"box delete":           {"yes", "detach"},
-	"box pair":             {},
+	"box pair":             {"qr"},
 	"box session list":     {},
 	"box session show":     {"follow", "from"},
 	"box archive show":     {},
