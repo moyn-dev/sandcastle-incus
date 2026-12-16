@@ -418,3 +418,27 @@ async fn an_app_kitchen_renews_a_launcher_token_box_with_the_apps_token(app: App
 
     Ok(())
 }
+
+/// What the e2e does for rotation: a short simulated sign-in makes the grant due, and the next
+/// renewal rotates it.
+#[laravel::test(app = launcher_app)]
+async fn a_short_simulated_sign_in_lets_the_next_renewal_rotate(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let secret = launched_for_lena(&app, &processes).await;
+
+    sign_in(&app, &lena().with("token_minutes", "5"))
+        .await
+        .assert_redirect();
+    let short = grant_of("lena").await?;
+    let answer = renew(&app, &secret).await;
+
+    let rotated = renewed(answer.assert_ok());
+    assert_ne!(rotated, short.access_token.as_str());
+    assert_eq!(rotated, grant_of("lena").await?.access_token.as_str());
+    sign_in(&app, &lena().with("token_minutes", "481"))
+        .await
+        .assert_unprocessable();
+
+    Ok(())
+}
