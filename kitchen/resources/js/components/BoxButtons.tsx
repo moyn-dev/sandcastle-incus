@@ -53,6 +53,24 @@ export default function BoxButtons({ box, busy, unused, waiting, open, from }: P
                     )}
                 </button>
             )}
+            {box.reach &&
+                (running && !busy ? (
+                    // A plain link: the Kitchen answers with a redirect to the Box's T3, already paired (#424).
+                    <a
+                        href={`${path}/t3/open`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open in T3"
+                        aria-label="Open in T3"
+                        className={iconButton}
+                    >
+                        <BoxIcon name="open" />
+                    </a>
+                ) : (
+                    <button disabled title="Open in T3" aria-label="Open in T3" className={iconButton}>
+                        <BoxIcon name="open" />
+                    </button>
+                ))}
             {box.mine && (
                 <>
                     <span className="mx-1 h-5 border-l border-border" />

@@ -40,6 +40,11 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
         }
         "pair_link" => {
             let record = reach::find_box(SOURCE, user, machine).await?;
+            let open_url = format!(
+                "{}/boxes/{}/t3/open",
+                laravel::config().app.url.trim_end_matches('/'),
+                record.machine
+            );
             let links = pairing::ask(record, user)
                 .await?
                 .map_err(|refusal| laravel::abort_with(409, refusal.message(machine)))?;
@@ -47,6 +52,7 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
                 "pairing_url": links.pairing_url,
                 "app_link": links.app_link,
                 "minutes_left": links.minutes_left(),
+                "open_url": open_url,
             }))
         }
         "stop_box" | "delete_box" => {

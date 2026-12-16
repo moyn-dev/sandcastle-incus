@@ -755,8 +755,10 @@ if [ "${1:-}" = pair ]; then
   # T3's own words can hold a link, so the Kitchen keeps none of them in a launch's log: this line it keeps.
   # On a line of its own, whatever T3 left unfinished.
   # Other people can pair at the same time. Match this invitation by its unique label.
-  label="Kitchen launch $(cat /proc/sys/kernel/random/uuid)"
-  t3 pair --ttl 15m --label "$label" || { rc=$?; printf '\n!! t3 pair failed (exit %s)\n' "$rc"; exit "$rc"; }
+  # box.sh pair [<ttl> [<label>]]: the Kitchen's "Open in T3" asks for a short one with its own label.
+  ttl=${2:-15m}
+  label="${3:-Kitchen launch} $(cat /proc/sys/kernel/random/uuid)"
+  t3 pair --ttl "$ttl" --label "$label" || { rc=$?; printf '\n!! t3 pair failed (exit %s)\n' "$rc"; exit "$rc"; }
   t3 auth pairing list --json | jq -er --arg label "$label" '
     .[] | select(.label == $label) | "Pairing id: " + .id'
   exit 0

@@ -173,7 +173,32 @@ impl Refusal {
 
 /// Asks a running Box for a new pairing link for `user`, whom the caller found able to reach it.
 /// The links are kept for that person alone and the Box notes when it was paired.
-pub async fn ask(mut record: BoxRecord, user: &User) -> laravel::Result<Result<PairingLinks, Refusal>> {
+pub async fn ask(record: BoxRecord, user: &User) -> laravel::Result<Result<PairingLinks, Refusal>> {
+    let machine = record.machine.clone();
+    let links = match invite(record, &format!("{VALID_MINUTES}m"), "Kitchen launch").await? {
+        Ok(links) => links,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    keep_asked(&machine, user.id, &links).await?;
+
+    Ok(Ok(links))
+}
+
+/// T3 accepts the link "Open in T3" asks for for this long: long enough to follow the redirect.
+const OPEN_TTL: &str = "2m";
+
+/// Asks a running Box for a short pairing link for `user`, whom the caller found able to reach it,
+/// for their browser to follow at once (#424). Nothing keeps it: the caller hands it on and drops
+/// it. Its label names the person and the time, so the Box's list of devices says who it was.
+pub async fn open(record: BoxRecord, user: &User) -> laravel::Result<Result<PairingLinks, Refusal>> {
+    let now = Timestamp::from(laravel::now()).as_second();
+    let at = Timestamp::from_second(now).map_err(|error| laravel::Error::msg(error.to_string()))?;
+    invite(record, OPEN_TTL, &format!("Kitchen open {} {at}", user.login)).await
+}
+
+/// A new pairing link from a running Box, valid for `ttl` and labelled `label`. The Box notes when
+/// it was paired; the caller decides who keeps the links.
+async fn invite(mut record: BoxRecord, ttl: &str, label: &str) -> laravel::Result<Result<PairingLinks, Refusal>> {
     let name = record.name()?;
     if let Some(job) = jobs::unfinished(&record.machine).await? {
         return Ok(Err(Refusal::Unfinished {
@@ -193,7 +218,7 @@ pub async fn ask(mut record: BoxRecord, user: &User) -> laravel::Result<Result<P
 
     // Neither the output nor an error of the command leaves this function: both may hold the
     // link's token.
-    let links = match sc::pair(&name)?.run().await {
+    let links = match sc::pair(&name, ttl, label)?.run().await {
         Ok(result) if result.successful() => {
             PairingLinks::find(None, result.output().lines(), boxes::t3_origin(&listed).as_deref())
         }
@@ -209,7 +234,6 @@ pub async fn ask(mut record: BoxRecord, user: &User) -> laravel::Result<Result<P
         return Ok(Err(Refusal::NoLink));
     }
     t3::forget(&record.machine).await?;
-    keep_asked(&record.machine, user.id, &links).await?;
     update!(record {
         paired_at: laravel::now()
     })
