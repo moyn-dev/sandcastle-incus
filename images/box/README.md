@@ -128,8 +128,10 @@ none.
 
 #### `box.sh pair`
 
-Prints a new T3 pairing link, valid 15 minutes. It needs `~/.kitchen-setup/env`, so it runs after `secrets` at
-least once. It changes nothing else on the Box.
+`box.sh pair [<ttl> [<label>]]` prints a new T3 pairing link, valid for `<ttl>` (T3's form, default `15m`) and
+labelled `<label>` (default `Kitchen launch`) followed by a unique uuid. The Kitchen's "Open in T3" asks for `2m` and
+`Kitchen open <login> <UTC time>` (#424); a script from before that ignores both. It needs `~/.kitchen-setup/env`,
+so it runs after `secrets` at least once. It changes nothing else on the Box.
 
 ### Other forms
 

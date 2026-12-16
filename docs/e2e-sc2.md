@@ -5553,6 +5553,22 @@ last launch time links to the launch log. Check the T3 totals against the rows.
 4. A second writer sees only their own link. A reader sees no sheet and
    gets 404 from both endpoints. Check that the CLI status, Box list and
    launch log contain no pairing URL or session credentials.
+5. **Open in T3 (#424).** On the running Box's row, click **Open in T3**. PASS:
+   a new tab opens the Box's T3 at `https://<box>.<domain>/` (or its private
+   address), already paired, with no QR code or token to copy; the Kitchen tab
+   stays on its list. `curl -sS -b <jar> -o /dev/null -w '%{http_code}\n'
+   -D - $K/boxes/<box>/t3/open` as the launcher or a writer prints `302`,
+   `Cache-Control: private, no-store` and a `Location` ending in
+   `/pair#token=…` (do not record it). On the Box,
+   `t3 auth pairing list --json` shows the unused invitation labelled
+   `Kitchen open <login> <UTC time> <uuid>`, gone after two minutes; once a
+   browser follows it, the device shows on the T3 links sheet. A reader and a
+   stranger get `404` and the Box gets no invitation. On the stopped Box the
+   button is disabled; the URL itself answers `302` to `/boxes` with
+   `<box> is not running. Launch it again to start it.` The pairing sheet, the
+   Box list, the launch log and the Kitchen's journal contain no token from
+   it. The MCP tool `pair_link` answers `open_url`,
+   `$K/boxes/<box>/t3/open`.
 
 ### 33m — Kitchen MCP (#415)
 

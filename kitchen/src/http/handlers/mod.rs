@@ -9,6 +9,7 @@ pub mod box_sessions;
 pub mod box_statuses;
 pub mod box_stops;
 pub mod box_t3;
+pub mod box_t3_opens;
 pub mod boxes;
 pub mod cleanup;
 pub mod cleanup_box_runs;

@@ -244,10 +244,21 @@ pub fn connect(name: &BoxName, command: &str) -> laravel::Result<Process> {
     ]))
 }
 
-/// `box.sh pair` on the Box: prints a new T3 pairing link, valid 15 minutes, and changes nothing
-/// else. Its output holds the link's token.
-pub fn pair(name: &BoxName) -> laravel::Result<Process> {
-    Ok(connect(name, "bash ~/.kitchen-setup/box/box.sh pair 2>&1")?.timeout(2.minutes()))
+/// `box.sh pair` on the Box: prints a new T3 pairing link, valid for `ttl` (T3's form, such as
+/// `15m`) and labelled `label` and a unique suffix, and changes nothing else. Its output holds the
+/// link's token. A Box script older than #424 ignores both and gives a 15-minute link.
+pub fn pair(name: &BoxName, ttl: &str, label: &str) -> laravel::Result<Process> {
+    let command = format!(
+        "bash ~/.kitchen-setup/box/box.sh pair {} {} 2>&1",
+        single_quoted(ttl),
+        single_quoted(label)
+    );
+    Ok(connect(name, &command)?.timeout(2.minutes()))
+}
+
+/// `word` as one word of the Box's shell, whatever it holds.
+fn single_quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 /// The Box's Sandcastle Path, which is how every `sc` command names it.

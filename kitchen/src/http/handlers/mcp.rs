@@ -63,7 +63,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "pair_link",
-        "Create a private T3 pairing link. Share it only with the caller.",
+        "Create a private T3 pairing link. Share it only with the caller. open_url is a stable Kitchen link that opens the Box's T3 already paired for whoever signs in and may reach the Box.",
         &["box"],
         &[],
     ),
