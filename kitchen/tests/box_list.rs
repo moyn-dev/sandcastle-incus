@@ -353,9 +353,10 @@ fn pairing_sc(running: &'static [&'static str]) -> ProcessFake {
         .with(
             "sc connect -q *box.sh pair*",
             format!(
-                "Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
+                "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
             ),
         )
+        .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))
         .prevent_stray_processes()
 }
 
@@ -479,7 +480,7 @@ async fn a_box_that_is_stopped_or_busy_gives_no_pairing_link(app: Application) -
         .with("sc ls --json *", stopped)
         .with(
             "sc connect -q *box.sh pair*",
-            "Pairing URL: http://0.0.0.0:3773/pair#token=x\nApp link: t3code://pair\n",
+            "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token=x\nApp link: t3code://pair\n",
         )
         .prevent_stray_processes();
     let (bob, _, _) = everyones_boxes(&app).await?;
@@ -915,10 +916,11 @@ async fn a_pairing_link_asked_for_later_is_on_the_boxs_hostname_when_it_has_one(
         .with(
             "sc connect -q *box.sh pair*",
             format!(
-                "Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?pairingUrl=http%3A%2F%2F0.0.0.0%3A3773%2Fpair%23token%3D{PAIRING_TOKEN}\n"
+                "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?pairingUrl=http%3A%2F%2F0.0.0.0%3A3773%2Fpair%23token%3D{PAIRING_TOKEN}\n"
             )
             .as_str(),
         )
+        .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))
         .prevent_stray_processes();
     let (bob, _, _) = everyones_boxes(&app).await?;
 

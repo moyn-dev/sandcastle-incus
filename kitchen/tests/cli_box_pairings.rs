@@ -21,12 +21,13 @@ fn box_sc(state: &str, pair: FakeResult) -> ProcessFake {
     process::fake()
         .with("sc ls --json *", listing(state))
         .with("sc connect -q *box.sh pair*", pair)
+        .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))
         .prevent_stray_processes()
 }
 
 fn pairs() -> FakeResult {
     process::result().output(format!(
-        "Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
+        "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
     ))
 }
 

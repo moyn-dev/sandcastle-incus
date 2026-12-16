@@ -1,0 +1,3 @@
+Pairings: [{"id":"pair-123","scopes":["*"],"createdAt":"2099-01-01T10:00:00Z","expiresAt":"2099-01-01T10:15:00Z"}]
+Devices: []
+Threads: {"threads":[]}

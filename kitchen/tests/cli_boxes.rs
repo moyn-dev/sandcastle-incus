@@ -219,7 +219,9 @@ async fn a_box_says_what_its_last_work_check_found(app: Application) -> laravel:
 #[laravel::test(app = simulated_app)]
 async fn pairing_links_are_shown_only_to_the_reaching_person_who_asked(app: Application) -> laravel::Result<()> {
     let machines_running: Machines = Default::default();
-    let _processes = launch_project(&machines_running).prevent_stray_processes();
+    let _processes = launch_project(&machines_running)
+        .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))
+        .prevent_stray_processes();
     let lena_token = cli_token(&app, &lena()).await;
     let (record, _) = launched_box("lena", "kitchen", 7).await?;
     machines_running.lock().unwrap().push(record.machine.clone());
@@ -228,6 +230,7 @@ async fn pairing_links_are_shown_only_to_the_reaching_person_who_asked(app: Appl
     let links = PairingLinks::find(
         None,
         [
+            "Pairing id: pair-123",
             "Pairing URL: http://0.0.0.0:3773/pair#token=w",
             "App link: t3code://pair?token=w",
         ],

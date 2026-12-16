@@ -167,7 +167,7 @@ async fn another_writer_cannot_reach_a_box_with_the_launchers_token(app: Applica
     let _processes = launch_project(&machines)
         .with(
             "sc connect -q *box.sh pair*",
-            "Pairing URL: http://0.0.0.0:3773/pair#token=abc\nApp link: t3code://pair?token=abc\n",
+            "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token=abc\nApp link: t3code://pair?token=abc\n",
         )
         .prevent_stray_processes();
     let lena = cli_token(&app, &lena()).await;
