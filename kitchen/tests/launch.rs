@@ -1178,6 +1178,7 @@ async fn each_launch_of_the_same_repository_gets_only_its_launchers_jot_token(ap
     .await;
     let bobs = "first-personal-value";
     let adas = "second-personal-value";
+    let _jot = support::jot::identities(["bob", "ada"]);
     jot::set(&user("bob").await?, bobs).await?.unwrap();
     jot::set(&user("ada").await?, adas).await?.unwrap();
 
@@ -1216,6 +1217,7 @@ async fn removing_a_jot_token_stops_delivery_but_keeps_the_box_private_and_its_a
     let machines = Machines::default();
     let token = "old-personal-value";
     let bob = sign_in_as_bob(&app).await;
+    let _jot = support::jot::identities(["bob"]);
     jot::set(&user("bob").await?, token).await?.unwrap();
     {
         let processes = sc(&machines, box_output());
@@ -1255,6 +1257,7 @@ async fn a_previously_shared_box_does_not_receive_a_new_personal_jot_token(app: 
         launch_as_bob(&app).await;
         assert!(the_box().await?.audience().admits_others());
     }
+    let _jot = support::jot::identities(["bob"]);
     jot::set(&user("bob").await?, "new-personal-value").await?.unwrap();
     let processes = sc(&machines, box_output());
     launch_as_bob(&app).await;

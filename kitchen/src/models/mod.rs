@@ -6,6 +6,7 @@ mod github_app;
 mod github_grant;
 mod given_secret;
 mod job;
+mod jot_identity;
 mod jot_token;
 mod repository_secret;
 mod summary;
@@ -19,6 +20,7 @@ pub use github_app::{Events, GitHubApp, GitHubInstallation, Permissions, Reposit
 pub use github_grant::GitHubGrant;
 pub use given_secret::{GivenFrom, GivenSecret};
 pub use job::{Job, JobKind, JobLine, JobPhase, JobState, PhaseOutcome};
+pub use jot_identity::JotIdentity;
 pub use jot_token::JotToken;
 pub use repository_secret::RepositorySecret;
 pub use summary::{Summary, SummaryState};

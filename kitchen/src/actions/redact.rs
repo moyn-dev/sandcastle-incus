@@ -107,7 +107,7 @@ const RULES: &[Rule] = &[
     // installation token is `GHS`, the shape `InstallationToken` takes from GitHub, so a token
     // the Kitchen handed a Box goes whole, to its last character.
     Rule {
-        pattern: r"(?:GHS|gh[pousr]_[A-Za-z0-9]{20,}|kitchen_box_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|tskey-[A-Za-z0-9-]{20,})",
+        pattern: r"(?:jot_at_[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+|GHS|gh[pousr]_[A-Za-z0-9]{20,}|kitchen_box_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|tskey-[A-Za-z0-9-]{20,})",
         replacement: "[secret]",
     },
     // Model providers: OpenAI (`sk-..`), Google (`AIza..`), xAI, Hugging Face; npm.

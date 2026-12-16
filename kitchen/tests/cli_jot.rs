@@ -11,6 +11,7 @@ const JOT: &str = "/api/cli/jot";
 async fn sc_manages_only_the_callers_jot_token_and_never_reads_it_back(app: Application) -> laravel::Result<()> {
     let alice = cli_token(&app, &Person::new("alice")).await;
     let bob = cli_token(&app, &Person::new("bob")).await;
+    let _jot = support::jot::identities(["alice", "alice"]);
     let owner = user("alice").await?;
     let other = user("bob").await?;
     drop_grant(&alice).await?;
@@ -57,6 +58,7 @@ async fn sc_manages_only_the_callers_jot_token_and_never_reads_it_back(app: Appl
 #[laravel::test(app = simulated_app)]
 async fn a_refused_jot_update_keeps_the_saved_value_and_echoes_neither_token(app: Application) -> laravel::Result<()> {
     let alice = cli_token(&app, &Person::new("alice")).await;
+    let _jot = support::jot::identities(["alice"]);
     let original = "a".repeat(4096);
     put(&app, &alice, JOT, json!({ "value": original })).await.assert_ok();
 

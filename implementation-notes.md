@@ -11552,3 +11552,19 @@ fixtures assumed `t3code://pair?token=…`, which holds no address, so the deskt
 the Box's private address. `find` now sets `pairingUrl` to the browser's link after the origin swap, encoded as
 T3 encodes it (all but the unreserved characters). An app link without `pairingUrl` is kept as it is. A
 dependency (`url`, `percent-encoding`) was not added for one parameter.
+
+## 2026-12-16 · Kitchen MCP and jot identity checks (#415)
+
+A live call to `https://jot.moyn.dev/_api/whoami` with a disposable automation token returned 401.
+Posting `{"token":"…"}` to `/_api/auth/automation-token` returned 200. Presenting the resulting
+`access_token` as the bearer to `/_api/whoami` returned 200 with a string `id`. An invalid token
+returned 401 at exchange. The operator skipped the live revocation check. The fake covers a revoked
+token after the cache expires. Cache the verified identity for 60 seconds by token digest. Never reuse
+the exchanged access token. Jot's `internal/server/automation_tokens_test.go` shows it can outlive
+revocation of its parent.
+
+Saving a token binds one Kitchen user to one jot identity. Existing users save once after upgrading.
+Removing the Box token keeps the link. Comparing only the current token would allow a Box to use
+an older copy after rotation. The migration hashes both saved tokens and retained jot values given
+to Boxes. It needs the corresponding encryption keys. Every subsequent save records the digest too.
+The check identifies a credential. It cannot identify a Box that someone gives a separate MCP token.

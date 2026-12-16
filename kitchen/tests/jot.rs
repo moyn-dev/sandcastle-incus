@@ -1,3 +1,5 @@
+mod support;
+
 use app::actions::jot;
 use app::models::{JotToken, User};
 use laravel::testing::prelude::*;
@@ -9,6 +11,7 @@ const TOKEN: &str = "alice-example-automation-token";
 async fn only_the_owner_can_set_replace_or_remove_their_jot_token(app: Application) -> laravel::Result<()> {
     let alice = User::factory().create().await?;
     let bob = User::factory().create().await?;
+    let _jot = support::jot::identities(["alice", "bob", "alice"]);
 
     app.put("/jot")
         .acting_as(&alice)
@@ -53,6 +56,7 @@ async fn only_the_owner_can_set_replace_or_remove_their_jot_token(app: Applicati
 #[laravel::test]
 async fn a_refused_jot_token_never_returns_as_old_input(app: Application) -> laravel::Result<()> {
     let alice = User::factory().create().await?;
+    let _jot = support::jot::identities(["alice"]);
     jot::set(&alice, TOKEN).await?.unwrap();
     for value in [
         "",
@@ -80,4 +84,44 @@ async fn guests_cannot_manage_jot_tokens(app: Application) {
     app.put("/jot").form([("value", TOKEN)]).await.assert_redirect_to("/");
     app.delete("/jot").await.assert_redirect_to("/");
     app.assert_database_count("jot_tokens", 0).await;
+}
+
+#[laravel::test]
+async fn saving_verifies_ownership_and_removal_preserves_the_link(app: Application) -> laravel::Result<()> {
+    let alice = User::factory().create().await?;
+    let bob = User::factory().create().await?;
+    let http = support::jot::identities(["alice-id", "bob-id", "alice-id"]);
+    app.put("/jot")
+        .acting_as(&alice)
+        .form([("value", TOKEN)])
+        .await
+        .assert_redirect_to("/jot");
+    http.assert_sent(|request| {
+        request.method() == "POST" && request.json::<serde_json::Value>().unwrap() == json!({"token": TOKEN})
+    });
+    http.assert_sent(|request| request.method() == "GET" && request.has_header("authorization", "Bearer jot-access"));
+    app.assert_database_has(
+        "jot_identities",
+        json!({"user_id": alice.id, "identity_id": "alice-id"}),
+    )
+    .await;
+    app.put("/jot")
+        .acting_as(&alice)
+        .form([("value", "bob-automation-token")])
+        .await
+        .assert_invalid(&["value"]);
+    assert_eq!(jot::for_launcher(alice.id).await?.as_deref(), Some(TOKEN));
+    app.delete("/jot").acting_as(&alice).await.assert_redirect_to("/jot");
+    app.put("/jot")
+        .acting_as(&bob)
+        .form([("value", TOKEN)])
+        .await
+        .assert_invalid(&["value"]);
+    app.assert_database_has(
+        "jot_identities",
+        json!({"user_id": alice.id, "identity_id": "alice-id"}),
+    )
+    .await;
+    app.assert_database_count("jot_tokens", 0).await;
+    Ok(())
 }

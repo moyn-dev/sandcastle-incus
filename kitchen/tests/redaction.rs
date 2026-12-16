@@ -8,6 +8,11 @@ use app::actions::transcript::EntryKind;
 /// `(what, input, expected)`. Each secret in an input must be gone from the output.
 const CASES: &[(&str, &str, &str)] = &[
     (
+        "jot automation token",
+        "use jot_at_abc-12.random_secret_here",
+        "use [secret]",
+    ),
+    (
         "GitHub personal token",
         "push with ghp_0123456789abcdefghijABCDEFGHIJ0123 now",
         "push with [secret] now",

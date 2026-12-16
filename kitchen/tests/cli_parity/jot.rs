@@ -17,7 +17,11 @@ pub fn rows() -> Vec<Row> {
             web: |_| Call::put("/jot").with(json!({ "value": "a-test-automation-token" })),
             api: |_| Call::put("/api/cli/jot").with(json!({ "value": "a-test-automation-token" })),
             sc: None,
-            fakes: None,
+            fakes: Some(|| {
+                Box::new(crate::support::jot::identities(
+                    super::Who::ALL.into_iter().flat_map(|who| [who.person().login; 2]),
+                ))
+            }),
             records: &[],
         },
         Row {
