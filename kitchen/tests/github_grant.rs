@@ -187,7 +187,7 @@ async fn a_refresh_github_does_not_answer_keeps_the_grant_and_hands_no_ended_tok
     let lena = lena().await?;
     github_grant::keep(&lena, &token(OLD, OLD_REFRESH, 5.minutes())).await?;
 
-    for answer in [client::FakeHandler::from(502), client::failed_connection().into()] {
+    for answer in [client::FakeHandler::from(502), client::failed_connection()] {
         let _http = client::fake().with(REFRESH_PATH, answer);
         assert_eq!(
             github_grant::current(&lena).await?.unwrap_err(),

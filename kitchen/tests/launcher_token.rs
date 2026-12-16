@@ -3,13 +3,79 @@
 
 mod support;
 
+use std::sync::{Arc, Mutex};
+
+use app::actions::github_grant;
+use app::models::{BoxRecord, GitHubGrant, Job, JobLine, JobState};
+use laravel::process::ProcessFake;
 use laravel::testing::prelude::*;
+use serde_json::json;
 use support::cli::*;
+
+const BOX: &str = "lena-kitchen-7";
 
 fn launcher_app() -> Application {
     kitchen()
         .with_envs([("KITCHEN_BOX_TOKEN", "launcher"), ("KITCHEN_ADMINS", "ada")])
         .create()
+}
+
+fn lena() -> Person {
+    Person::new("lena")
+        .writes("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7")
+}
+
+/// Another writer of the Box's repository, who could reach a shared Box.
+fn ada() -> Person {
+    Person::new("ada")
+        .administers("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7")
+}
+
+/// What the Launch Project's `sc` saw on the stdin of `box.sh secrets`, every time.
+fn secrets_sent(processes: &ProcessFake) -> String {
+    processes
+        .ran()
+        .iter()
+        .filter(|process| process.command().contains("box.sh secrets"))
+        .map(|process| String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned())
+        .collect()
+}
+
+/// The value of `name` the last `box.sh secrets` was handed.
+fn handed(processes: &ProcessFake, name: &str) -> Option<String> {
+    let invocations = processes.ran();
+    let stdin = invocations
+        .iter()
+        .rev()
+        .find(|process| process.command().contains("box.sh secrets"))
+        .map(|process| String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned())?;
+
+    stdin
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{name}=")))
+        .map(str::to_owned)
+}
+
+async fn stored_log() -> laravel::Result<String> {
+    let lines = JobLine::query().order_by(JobLine::id.asc()).get().await?;
+
+    Ok(lines.into_iter().map(|line| line.text + "\n").collect())
+}
+
+async fn grant_of(login: &str) -> laravel::Result<GitHubGrant> {
+    Ok(github_grant::read(user(login).await?.id).await?.expect("a grant"))
+}
+
+async fn the_box() -> laravel::Result<BoxRecord> {
+    Ok(BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box"))
+}
+
+async fn the_last_job() -> laravel::Result<Job> {
+    Ok(Job::query().order_by(Job::id.desc()).first().await?.expect("a job"))
 }
 
 #[laravel::test(app = launcher_app)]
@@ -53,4 +119,159 @@ fn a_mode_the_kitchen_does_not_know_is_refused() {
     for unknown in ["", "App", "user", "launcher "] {
         assert!(unknown.parse::<BoxTokenMode>().is_err(), "{unknown:?}");
     }
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_launch_hands_the_launchers_own_token_and_never_the_refresh_token(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let lena = cli_token(&app, &lena()).await;
+
+    launch(&app, &lena, "kitchen#7").await.assert_status(202);
+
+    let job = the_last_job().await?;
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    let grant = grant_of("lena").await?;
+    let token = handed(&processes, "GH_TOKEN").expect("a GitHub token");
+    assert_eq!(token, grant.access_token.as_str());
+    assert!(token.starts_with("ghu_"), "{token}");
+    assert_eq!(
+        handed(&processes, "GH_TOKEN_EXPIRES_AT"),
+        Some(grant.expires_at.as_second().to_string())
+    );
+    assert_eq!(
+        handed(&processes, "GH_RENEWAL_URL").as_deref(),
+        Some("https://kitchen.example.dev/api/github-token")
+    );
+    assert!(handed(&processes, "GH_RENEWAL_SECRET").is_some_and(|secret| secret.starts_with("kitchen_box_")));
+    assert_eq!(handed(&processes, "GH_GIT_NAME").as_deref(), Some("lena"));
+    let sent = secrets_sent(&processes);
+    assert!(!sent.contains(grant.refresh_token.as_str()) && !sent.contains("ghr_") && !sent.contains("GH_REFRESH"));
+    let log = stored_log().await?;
+    assert!(log.contains("github: lena's own GitHub token."), "{log}");
+    assert!(!log.contains(grant.access_token.as_str()) && !log.contains(grant.refresh_token.as_str()));
+
+    let record = the_box().await?;
+    assert!(record.launcher_token);
+    assert!(!record.audience().admits_others());
+    assert!(job.launcher_alone);
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn another_writer_cannot_reach_a_box_with_the_launchers_token(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let _processes = launch_project(&machines)
+        .with(
+            "sc connect -q *box.sh pair*",
+            "Pairing URL: http://0.0.0.0:3773/pair#token=abc\nApp link: t3code://pair?token=abc\n",
+        )
+        .prevent_stray_processes();
+    let lena = cli_token(&app, &lena()).await;
+    let ada_cli = cli_token(&app, &ada()).await;
+    let ada_browser = sign_in(&app, &ada()).await;
+    launch(&app, &lena, "kitchen#7").await.assert_status(202);
+    let job = the_last_job().await?;
+
+    get(&app, &lena, &format!("/api/cli/boxes/{BOX}")).await.assert_ok();
+    get(&app, &ada_cli, &format!("/api/cli/boxes/{BOX}"))
+        .await
+        .assert_not_found();
+    post(&app, &ada_cli, &format!("/api/cli/boxes/{BOX}/pairing"), json!({}))
+        .await
+        .assert_not_found();
+    get(&app, &ada_cli, &format!("/api/cli/jobs/{}", job.id))
+        .await
+        .assert_not_found();
+    for path in [format!("/boxes/{BOX}/terminal"), format!("/jobs/{}", job.id)] {
+        app.get(&path).with_cookies_from(&ada_browser).await.assert_not_found();
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_shared_box_launched_again_keeps_the_apps_token(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(vec![BOX.to_owned()]));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let lena = cli_token(&app, &lena()).await;
+    // A Box of before launcher mode: shared with every writer, and its Machine is there.
+    launched_box("lena", "kitchen", 7).await?;
+
+    launch(&app, &lena, "kitchen#7").await.assert_status(202);
+
+    let job = the_last_job().await?;
+    assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
+    assert!(handed(&processes, "GH_TOKEN").is_some_and(|token| token.starts_with("ghs_")));
+    assert!(!secrets_sent(&processes).contains(grant_of("lena").await?.access_token.as_str()));
+    let log = stored_log().await?;
+    assert!(
+        log.contains(&format!(
+            "github: {BOX} keeps the Kitchen's GitHub App token for moyn-dev/kitchen"
+        )),
+        "{log}"
+    );
+    assert!(log.contains("Delete the Box and launch again to give it your own GitHub token."));
+    let record = the_box().await?;
+    assert!(!record.launcher_token);
+    assert!(record.audience().admits_others());
+    assert!(!job.launcher_alone);
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_launch_without_a_grant_stops_before_anything_is_made(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let lena = cli_token(&app, &lena()).await;
+    github_grant::forget(user("lena").await?.id).await?;
+
+    launch(&app, &lena, "kitchen#7").await.assert_status(202);
+
+    let job = the_last_job().await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(
+        failure.contains("Sign in to the Kitchen again, then launch again."),
+        "{failure}"
+    );
+    assert!(failure.ends_with("Nothing was created or changed."), "{failure}");
+    assert!(
+        processes
+            .ran()
+            .iter()
+            .all(|process| !process.command().starts_with("sc create"))
+    );
+    assert!(!the_box().await?.launcher_token);
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn sibling_repositories_are_not_asked_for(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let lena = cli_token(
+        &app,
+        &lena()
+            .writes("moyn-dev/kitchen,moyn-dev/studio")
+            .with("kitchen_setup", "[github]\nrepositories = [\"studio\"]\n"),
+    )
+    .await;
+
+    launch(&app, &lena, "kitchen#7").await.assert_status(202);
+
+    assert_eq!(the_last_job().await?.state, JobState::Done);
+    assert!(handed(&processes, "GH_TOKEN").is_some_and(|token| token.starts_with("ghu_")));
+    let log = stored_log().await?;
+    assert!(
+        log.contains("github: the sibling repositories of kitchen-setup.toml are not asked for"),
+        "{log}"
+    );
+    assert!(!log.contains("github: it also reaches"));
+    assert!(the_box().await?.github_siblings.is_none());
+
+    Ok(())
 }
