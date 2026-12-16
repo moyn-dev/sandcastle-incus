@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,7 +44,7 @@ func formatInstanceUsage(usage []incusx.InstanceUsage) string {
 		return "No machines."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%-30s %-10s %-12s %s\n", "NAME", "STATE", "CPU TIME", "MEMORY")
+	fmt.Fprintf(&b, "%-30s %-10s %-12s %-20s %-10s %-10s %-10s %-10s %s\n", "NAME", "STATE", "CPU TIME", "MEMORY", "DISK READ", "DISK WRITE", "NET RX", "NET TX", "PROCS")
 	for _, u := range usage {
 		cpu, memory := "-", "-"
 		if u.CPUUsageNs != nil {
@@ -52,7 +53,22 @@ func formatInstanceUsage(usage []incusx.InstanceUsage) string {
 		if u.MemoryUsageBytes != nil && u.MemoryLimitBytes != nil {
 			memory = humanBytes(*u.MemoryUsageBytes) + " / " + humanBytes(*u.MemoryLimitBytes)
 		}
-		fmt.Fprintf(&b, "%-30s %-10s %-12s %s\n", u.Name, u.State, cpu, memory)
+		fmt.Fprintf(&b, "%-30s %-10s %-12s %-20s %-10s %-10s %-10s %-10s %s\n", u.Name, u.State, cpu, memory,
+			bytesOrDash(u.DiskReadBytes), bytesOrDash(u.DiskWriteBytes), bytesOrDash(u.NetworkRxBytes), bytesOrDash(u.NetworkTxBytes), countOrDash(u.Processes))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func bytesOrDash(n *int64) string {
+	if n == nil {
+		return "-"
+	}
+	return humanBytes(*n)
+}
+
+func countOrDash(n *int64) string {
+	if n == nil {
+		return "-"
+	}
+	return strconv.FormatInt(*n, 10)
 }

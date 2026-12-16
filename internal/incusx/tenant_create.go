@@ -53,6 +53,8 @@ type TenantResourceServer interface {
 	GetInstances(instanceType api.InstanceType) ([]api.Instance, error)
 	GetInstancesFull(instanceType api.InstanceType) ([]api.InstanceFull, error)
 	GetInstanceState(name string) (*api.InstanceState, string, error)
+	// GetMetrics returns the Prometheus text of the project's instance metrics.
+	GetMetrics() (string, error)
 	GetInstanceFile(instanceName string, filePath string) (io.ReadCloser, *incus.InstanceFileResponse, error)
 	CreateInstance(instance api.InstancesPost) (incus.Operation, error)
 	DeleteInstance(name string) (incus.Operation, error)
@@ -355,6 +357,10 @@ func (s sdkResourceServer) GetInstance(name string) (*api.Instance, string, erro
 
 func (s sdkResourceServer) GetInstanceState(name string) (*api.InstanceState, string, error) {
 	return s.inner.GetInstanceState(name)
+}
+
+func (s sdkResourceServer) GetMetrics() (string, error) {
+	return s.inner.GetMetrics()
 }
 
 func (s sdkResourceServer) CreateInstance(instance api.InstancesPost) (incus.Operation, error) {
