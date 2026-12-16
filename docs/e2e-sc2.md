@@ -1278,6 +1278,14 @@ created with `--home-share`.
 > machine at any time.
 > **FAIL:** `sc login` ends with `524`, or the approving poll's `dur=` grows
 > with the number of machines.
+> **PASS (`--no-ssh-key`):** `sc login <auth> --force --no-ssh-key` prints no
+> `SSH key:` line, creates no `~/.ssh/sandcastle_ed25519`, and the journal has
+> no `login.ssh_key_distribution` span for that login; enrollment completes.
+> `sc fix <m> --only ssh-key` then puts the CLI's key on `<m>` and
+> `sc c <m> -- true` works. With `--ssh-public-key` as well, `sc login` refuses
+> before it starts a device login. This is how a client signs in to an Auth App
+> from before the token-first poll, which writes the key while the poll waits
+> and so ends in `524` behind Cloudflare once the user reaches enough machines.
 >
 > **And best-effort is per-project, not first-failure-aborts.** A project whose
 > running machines all lack the login user must not block key distribution to

@@ -544,6 +544,7 @@ func isIncusConfigFile(path string) bool {
 func newLoginCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var maxPolls int
 	var sshPublicKeyPath string
+	var noSSHKey bool
 	var skipSetup bool
 	var tailscaleAuthKey string
 	var dnsSuffix string
@@ -598,21 +599,27 @@ func newLoginCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 					return err
 				}
 			}
+			// --no-ssh-key sends no key, so the Auth App writes none to the tenant's machines while the
+			// login waits. An Auth App before the Tenant Authorized Keys volume writes it into every
+			// machine of every tenant the user belongs to, which can outlast a proxy's timeout; the key
+			// then goes to a machine later with `sc fix <machine> --only ssh-key`.
 			var sshKey loginSSHKeyResult
-			if err := steps.run("prepare SSH key", func() error {
-				var err error
-				sshKey, err = prepareLoginSSHKey(loginSSHKeyRequest{
-					PublicKeyPath: sshPublicKeyPath,
-					ExplicitPath:  cmd.Flags().Changed("ssh-public-key"),
-				})
-				return err
-			}); err != nil {
-				return err
+			if !noSSHKey {
+				if err := steps.run("prepare SSH key", func() error {
+					var err error
+					sshKey, err = prepareLoginSSHKey(loginSSHKeyRequest{
+						PublicKeyPath: sshPublicKeyPath,
+						ExplicitPath:  cmd.Flags().Changed("ssh-public-key"),
+					})
+					return err
+				}); err != nil {
+					return err
+				}
+				if sshKey.PublicKeyPath != "" {
+					verbosef("ssh public key=%s", sshKey.PublicKeyPath)
+				}
+				fmt.Fprintf(config.stdout, "SSH key: %s\n", sshKey.Fingerprint)
 			}
-			if sshKey.PublicKeyPath != "" {
-				verbosef("ssh public key=%s", sshKey.PublicKeyPath)
-			}
-			fmt.Fprintf(config.stdout, "SSH key: %s\n", sshKey.Fingerprint)
 			client := config.authDevice
 			if client == nil {
 				client = authapp.DeviceClient{BaseURL: args[0]}
@@ -916,6 +923,8 @@ func newLoginCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.Flags().IntVar(&maxPolls, "max-polls", 300, "maximum device login poll attempts")
 	command.Flags().BoolVar(&force, "force", false, "re-authenticate even when the saved login for this auth host still works")
 	command.Flags().StringVar(&sshPublicKeyPath, "ssh-public-key", "", "SSH public key path to authorize for Machine SSH Access")
+	command.Flags().BoolVar(&noSSHKey, "no-ssh-key", false, "register no SSH public key, so the login writes none to the tenant's machines; add it to a machine later with: sc fix <machine> --only ssh-key")
+	command.MarkFlagsMutuallyExclusive("no-ssh-key", "ssh-public-key")
 	command.Flags().BoolVar(&skipSetup, "skip-setup", false, "skip automatic DNS and Tailscale setup after enrollment")
 	command.Flags().StringVar(&tailscaleAuthKey, "tailscale-auth-key", "", "Tailscale auth key for unattended post-login attachment")
 	command.Flags().StringVar(&dnsSuffix, "dns-suffix", "", "Tenant DNS Suffix for first-login provisioning — the single-label final part of machine hostnames <machine>.<project>.<suffix> (default: your tenant name; immutable once created)")
