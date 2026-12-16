@@ -1,0 +1,147 @@
+import type { Target } from '@/types/boxes';
+
+export type StatsRange = '1h' | '6h' | '24h' | '7d' | '30d';
+
+/** One step of a Box's history. A `null` is a gap (no sample, or a counter reset), never zero. */
+export interface StatsBucket {
+    /** The start of the bucket. */
+    at: string;
+    cpu_percent: number | null;
+    memory_bytes: number | null;
+    memory_min_bytes: number | null;
+    memory_max_bytes: number | null;
+    processes: number | null;
+    disk_read_bps: number | null;
+    disk_write_bps: number | null;
+    net_rx_bps: number | null;
+    net_tx_bps: number | null;
+    /** `agent/model` to the tokens in the bucket. */
+    tokens: Record<string, number> | null;
+    tool_calls: number | null;
+    tool_errors: number | null;
+}
+
+export interface StatsTotals {
+    cpu_percent: number | null;
+    memory_bytes: number | null;
+    disk_read_bytes: number;
+    disk_write_bytes: number;
+    net_rx_bytes: number;
+    net_tx_bytes: number;
+    input_tokens: number;
+    output_tokens: number;
+    cached_tokens: number;
+    tokens: number;
+    tool_calls: number;
+    tool_errors: number;
+    prompts: number;
+}
+
+export interface AgentStats {
+    agent: string;
+    input_tokens: number;
+    output_tokens: number;
+    cached_tokens: number;
+    tool_calls: number;
+    tool_errors: number;
+    prompts: number;
+    threads: number;
+}
+
+export interface ModelStats {
+    agent: string;
+    model: string;
+    input_tokens: number;
+    output_tokens: number;
+    cached_tokens: number;
+}
+
+export interface ThreadStats {
+    id: string;
+    title: string;
+    agent: string | null;
+    tool_calls: number;
+    tool_errors: number;
+    prompts: number;
+    last_at: string | null;
+}
+
+export interface ToolStats {
+    name: string;
+    calls: number;
+    errors: number;
+}
+
+export interface ErrorStats {
+    at: string;
+    tool: string;
+    thread_id: string | null;
+    thread_title: string | null;
+}
+
+export interface BoxStats {
+    from: string;
+    to: string;
+    /** Oldest first, one per step. */
+    buckets: StatsBucket[];
+    memory_limit_bytes: number | null;
+    memory_peak_bytes: number | null;
+    sampled_at: string | null;
+    stale: boolean;
+    totals: StatsTotals;
+    agents: AgentStats[];
+    models: ModelStats[];
+    threads: ThreadStats[];
+    tools: ToolStats[];
+    errors: ErrorStats[];
+}
+
+/** `GET /boxes/{machine}/stats`. */
+export interface BoxStatsPage {
+    machine: string;
+    box_id: string | null;
+    title: string | null;
+    target: Target;
+    /** `deleted`: read through the archive. */
+    state: 'live' | 'deleted';
+    archive: number | null;
+    /** Whether the person may open T3. */
+    reach: boolean;
+    range: StatsRange;
+    ranges: StatsRange[];
+    step_seconds: number;
+    stats: BoxStats;
+}
+
+/** One Box in `GET /stats`. */
+export interface StatsRow {
+    machine: string;
+    box_id: string | null;
+    title: string | null;
+    launcher: string | null;
+    mine: boolean;
+    state: 'live' | 'deleted';
+    href: string;
+    cpu_percent: number | null;
+    memory_bytes: number | null;
+    memory_limit_bytes: number | null;
+    /** Disk read and write plus network received and sent in the range. */
+    io_bytes: number;
+    tokens: number;
+    tool_calls: number;
+    tool_errors: number;
+    sampled_at: string | null;
+    stale: boolean;
+}
+
+/** `GET /stats`. */
+export interface StatsIndexPage {
+    range: StatsRange;
+    ranges: StatsRange[];
+    /** The list covers every launcher's Boxes. */
+    everyone: boolean;
+    boxes: StatsRow[];
+    models: ModelStats[];
+    agents: AgentStats[];
+    github_error: string | null;
+}
