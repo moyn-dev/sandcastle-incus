@@ -425,6 +425,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `   <outcome> <n>s` | Three spaces: the step before ends. `<outcome>` is `done`, `already` (it was there and is unchanged), `skipped` (nothing asked for it) or `failed` (it failed and the Box goes on) |
 | `!! <text>` | A warning. The Launch goes on |
 | `Thread path: <path>` | The path of the thread's T3 page, such as `/threads/<id>`, relative to the T3 origin. `-` when T3's link is not a URL. Empty when T3 lists no such thread or cannot list its threads; the step then starts a thread. Printed for `issues` and `pull` only |
+| `Pairing id: <id>` | The ID of this invitation in `t3 auth pairing list --json`. A unique label distinguishes simultaneous requests. Older scripts print only T3’s `Expires:` timestamp for matching |
 | `Pairing URL: <url>` | From T3, after `== 5. pairing`: the browser's pairing link. Its origin is the address T3 listens on; put the Box's HTTPS origin in front of its path and fragment |
 | `App link: t3code://...` | From T3, after `== 5. pairing`: the link that adds the Box to the T3 desktop app |
 | `!! t3 pair failed (exit <n>)` | On a line of its own: the pairing failed |
@@ -445,7 +446,7 @@ first because connecting starts a stopped Box. Each answer occupies one line of 
 | Line | Contents |
 | --- | --- |
 | `Pairings: [...]` | Active, unused pairing IDs and their `expiresAt` times from `t3 auth pairing list --json` |
-| `Devices: [...]` | Session IDs, client labels and device types, issue times, connection flags and last connection times from `t3 auth session list --json` |
+| `Devices: [...]` | Session IDs, client labels, device types, operating systems, browsers, issue times, connection flags and last connection times from `t3 auth session list --json` |
 | `Threads: {"threads":[...]}` | Thread IDs, titles, run status, waits and proposed plan flags from `GET /api/orchestration/shell` |
 
 The five-minute `orchestration:read` token stays on the Box. The Kitchen excludes its own `Kitchen cleanup` and
