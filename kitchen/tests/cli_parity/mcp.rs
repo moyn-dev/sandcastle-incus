@@ -40,7 +40,7 @@ async fn tool(app: &Application, bearer: &str, name: &str, args: Value) -> Value
 async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> laravel::Result<()> {
     let machines = Machines::default();
     let _processes = launch_project(&machines)
-        .with("sc connect -q * -- *bash -s*", "Sessions: 0\nT3: down\n")
+        .with("sc connect -q * -- *bash -s*", include_str!("../fixtures/t3-unused.txt"))
         .with(
             "sc connect -q * -- *sort -k2,2nr*",
             format!("120 1765000000 -home-dev-kitchen/{SESSION}.jsonl\n"),
@@ -48,7 +48,7 @@ async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> larav
         .with("sc connect -q * -- *stat -c*", "0 0\n")
         .with(
             "sc connect -q *box.sh pair*",
-            "Pairing URL: http://0.0.0.0:3773/pair#token=parity\nApp link: t3code://pair?token=parity\n",
+            "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token=parity\nApp link: t3code://pair?token=parity\n",
         )
         .prevent_stray_processes();
     let _held = laravel::queue::fake();

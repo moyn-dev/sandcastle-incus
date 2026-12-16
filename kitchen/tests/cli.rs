@@ -75,8 +75,9 @@ fn sc() -> (ProcessFake, Arc<Mutex<Vec<String>>>) {
         .with(
             "sc connect -q *box.sh secrets*",
             "== 4. box\n-- repo: clone moyn-dev/kitchen\n   done 3s\nline one\nline two\n== 5. pairing\n\
-             Pairing URL: http://0.0.0.0:3773/pair#token=abc\nApp link: t3code://pair?token=abc\n",
+             Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token=abc\nApp link: t3code://pair?token=abc\n",
         )
+        .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))
         .prevent_stray_processes();
 
     (processes, machines)

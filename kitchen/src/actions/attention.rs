@@ -3,9 +3,9 @@ use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions::cleanup::activity;
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
+use crate::actions::t3::{self, ThreadState};
 use crate::actions::{reach, sc};
 use crate::models::{BoxRecord, User};
 
@@ -22,7 +22,7 @@ struct Snapshot {
     waiting: Vec<Question>,
     working: usize,
     settled: usize,
-    linked_devices: Option<usize>,
+    linked_devices: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,70 +117,31 @@ pub async fn summary(user: &User, machine: &str, state: &Value) -> laravel::Resu
 
 async fn read(record: &BoxRecord) -> laravel::Result<State> {
     let known = Redactor::of_box(record).await?;
-    let result = sc::connect(&record.name()?, "bash -s")?
-        .input(format!("devices=yes\n{}", activity::SCRIPT))
-        .timeout(45.seconds())
-        .run()
-        .await;
-    Ok(match result {
-        Ok(result) if result.successful() => parse(&result.output(), &known).map_or(State::Unknown, State::Running),
-        _ => State::Unknown,
-    })
-}
-
-fn parse(output: &str, known: &Redactor) -> Option<Snapshot> {
-    let (header, body) = output.split_once("T3: threads\n")?;
-    let devices = header
-        .lines()
-        .find_map(|line| line.strip_prefix("Devices: "))
-        .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok());
+    let Some(state) = t3::fetch(&record.machine, true).await? else {
+        return Ok(State::Unknown);
+    };
     let mut snapshot = Snapshot {
         waiting: vec![],
         working: 0,
         settled: 0,
-        linked_devices: devices.map(|devices| {
-            devices
-                .iter()
-                .filter(|d| d["client"]["label"] != "Kitchen cleanup")
-                .count()
-        }),
+        linked_devices: state.devices.len(),
     };
-    for thread in activity::shell_threads(body)? {
-        let request = &thread["pendingRuntimeRequest"];
-        let status = thread["status"].as_str()?;
-        let plan = thread["hasActionableProposedPlan"] == true;
-        let blocked = thread["blockedOnThreadWait"] == true;
-        let waiting = status == "waiting" || thread["activityRunStatus"] == "waiting";
-        if request.is_object() || plan || (waiting && !blocked) {
-            let latest = &thread["latestVisibleMessage"];
-            let asks = if plan && request.is_null() {
-                "Review the proposed plan."
-            } else if request["kind"] == "approval" {
-                "Review the pending approval in T3."
-            } else if latest["role"] == "assistant" {
-                latest["text"].as_str()?
-            } else {
-                "Open the thread in T3 to answer the pending request."
-            };
-            snapshot.waiting.push(Question {
-                thread: known.text(thread["id"].as_str()?),
-                title: known.text(thread["title"].as_str().unwrap_or_default()),
-                asks: known.text(asks),
-                since: request["createdAt"]
-                    .as_str()
-                    .or_else(|| thread["updatedAt"].as_str())
-                    .map(|s| known.text(s)),
-            });
-        } else if blocked
-            || activity::WORKING.contains(&status)
-            || thread["activityRunStatus"]
-                .as_str()
-                .is_some_and(|s| activity::WORKING.contains(&s))
-        {
-            snapshot.working += 1;
-        } else {
-            snapshot.settled += 1;
+    for thread in state.threads {
+        match thread.state {
+            ThreadState::Waiting => snapshot.waiting.push(Question {
+                thread: known.text(&thread.id),
+                title: known.text(&thread.title),
+                asks: known.text(
+                    thread
+                        .request
+                        .as_deref()
+                        .unwrap_or("Open the thread in T3 to answer the pending request."),
+                ),
+                since: thread.since.map(|s| known.text(&s)),
+            }),
+            ThreadState::Working => snapshot.working += 1,
+            ThreadState::Settled => snapshot.settled += 1,
         }
     }
-    Some(snapshot)
+    Ok(State::Running(snapshot))
 }

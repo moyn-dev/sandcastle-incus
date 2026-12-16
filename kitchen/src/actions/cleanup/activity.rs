@@ -2,7 +2,6 @@
 
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::actions::launch::BoxName;
@@ -11,16 +10,10 @@ use crate::actions::sc;
 /// Prints when an agent transcript was last written, then asks the Box's own T3 for its threads
 /// with a token that may only read them and is valid five minutes. The token never leaves the
 /// Box. Run with `bash -s`: the script is on stdin, so no command in it may read stdin.
-pub(crate) const SCRIPT: &str = r#"[ -r "$HOME/.kitchen-setup/shell.sh" ] && . "$HOME/.kitchen-setup/shell.sh"
+const SCRIPT: &str = r#"[ -r "$HOME/.kitchen-setup/shell.sh" ] && . "$HOME/.kitchen-setup/shell.sh"
 port=3773
-if [ "${devices:-}" = yes ]; then
-  printf 'Devices: '
-  t3 auth session list --json 2>/dev/null </dev/null | tr -d '\n'
-  echo
-else
-  newest=$(find "$HOME/.claude/projects" "$HOME/.codex/sessions" -type f -name '*.jsonl' -printf '%T@\n' 2>/dev/null | sort -n | tail -1)
-  echo "Sessions: ${newest%%.*}"
-fi
+newest=$(find "$HOME/.claude/projects" "$HOME/.codex/sessions" -type f -name '*.jsonl' -printf '%T@\n' 2>/dev/null | sort -n | tail -1)
+echo "Sessions: ${newest%%.*}"
 curl -s -o /dev/null -m 5 "http://127.0.0.1:$port" </dev/null
 case $? in
   0) ;;
@@ -39,7 +32,7 @@ esac
 
 /// A thread's states in which an agent works. `waiting` is not one: that thread waits for a
 /// person, who may not come.
-pub(crate) const WORKING: [&str; 4] = ["queued", "preparing", "starting", "running"];
+const WORKING: [&str; 4] = ["queued", "preparing", "starting", "running"];
 
 /// The times of a thread that say a person or an agent did something there.
 const STAMPS: [&str; 5] = [
@@ -121,11 +114,12 @@ pub fn parse(output: &str) -> Seen {
 /// answer is not T3's, or when it lists threads and not one of their times can be read: then
 /// nothing is known of when they were used.
 fn threads(answer: &str) -> Option<(bool, Option<Timestamp>)> {
-    let threads = shell_threads(answer)?;
+    let shell: Value = serde_json::from_str(answer).ok()?;
+    let threads = shell.get("threads")?.as_array()?;
 
     let mut working = false;
     let mut last: Option<Timestamp> = None;
-    for thread in &threads {
+    for thread in threads {
         working |= thread
             .get("status")
             .and_then(Value::as_str)
@@ -144,12 +138,4 @@ fn threads(answer: &str) -> Option<(bool, Option<Timestamp>)> {
     }
 
     Some((working, last))
-}
-
-pub(crate) fn shell_threads(answer: &str) -> Option<Vec<Value>> {
-    #[derive(Deserialize)]
-    struct Shell {
-        threads: Vec<Value>,
-    }
-    Some(serde_json::from_str::<Shell>(answer).ok()?.threads)
 }

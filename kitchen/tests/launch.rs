@@ -86,7 +86,7 @@ fn listing(machines: &Machines) -> String {
 fn box_output() -> String {
     format!(
         "-- packages: apt\n   already 0s\n== 4. box\n-- repo: clone moyn-dev/kitchen\n   done 3s\n\
-         Thread path: /threads/abc\n== 5. pairing\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\n\
+         Thread path: /threads/abc\n== 5. pairing\nPairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\n\
          App link: t3code://pair?token={PAIRING_TOKEN}\n"
     )
 }
@@ -112,6 +112,7 @@ fn sc_for(machine: &'static str, machines: &Machines, on_box: impl Into<process:
         .with(format!("sc connect -q {PROJECT}/{machine} -- true").as_str(), "")
         .with("sc connect -q * tar -x -C *", "")
         .with("sc connect -q *box.sh secrets*", on_box)
+        .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))
         .prevent_stray_processes()
 }
 
@@ -653,7 +654,7 @@ async fn a_pairing_that_fails_leaves_none_of_its_output_in_the_log(app: Applicat
         &machines,
         process::result()
             .output(format!(
-                "== 4. box\n== 5. pairing\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\n\
+                "== 4. box\n== 5. pairing\nPairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\n\
                  token {PAIRING_TOKEN}\n!! t3 pair failed (exit 3)\n"
             ))
             .error_output(format!("sc: {PAIRING_TOKEN}\n"))
@@ -1139,6 +1140,7 @@ async fn the_last_pairing_link_the_box_printed_is_the_one(_app: Application) {
         [
             "Pairing URL: http://evil.example/pair#token=x",
             "App link: t3code://evil.example",
+            "Pairing id: pair-123",
             "Pairing URL: http://0.0.0.0:3773/pair#token=real",
             "App link: t3code://pair?token=real",
         ],

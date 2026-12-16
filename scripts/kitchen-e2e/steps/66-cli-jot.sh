@@ -41,7 +41,7 @@ chmod +x '$bin/jot'"
 }
 step cli-jot-a "sc update-jot-login saves and removes alice's token and refuses bob without a jot login" cli_jot
 
-# Phase 33l. Alice's identity stays linked after cli-jot-a removes the Box token.
+# Phase 33m. Alice's identity stays linked after cli-jot-a removes the Box token.
 cli_mcp() {
   local request='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami"}}'
   rc_of client "curl -fsS -H 'Authorization: Bearer alice-mcp-415' -H 'Content-Type: application/json' --data '$request' '$K/mcp'"

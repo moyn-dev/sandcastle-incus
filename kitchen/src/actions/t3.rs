@@ -1,205 +1,239 @@
-use laravel::prelude::*;
-use laravel::process::ProcessTimedOut;
-use serde_json::{Value, json};
+//! T3 on a Box the caller has checked is running. Connecting starts a stopped Box.
 
-use crate::actions::redact::Redactor;
+use laravel::cache;
+use laravel::time::ToSpan;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
 use crate::actions::sc;
-use crate::actions::sessions::BoxState;
-use crate::models::BoxRecord;
 
-pub async fn call(record: &BoxRecord, name: &str, args: &Value) -> laravel::Result<Value> {
-    match BoxState::of(record).await {
-        BoxState::Running => {}
-        BoxState::Stopped => return Err(laravel::abort_with(409, "The Box is stopped.")),
-        BoxState::Absent => return Err(laravel::abort_with(404, "The Box is absent.")),
-        BoxState::Unknown => return Err(laravel::abort_with(503, "Sandcastle did not answer.")),
-    }
-
-    let known = Redactor::of_box(record).await?;
-    let thread = || {
-        required(args, "thread").and_then(|id| {
-            if id.starts_with('-') {
-                return Err(laravel::abort_with(422, "Give a thread id."));
-            }
-            Ok(id)
-        })
-    };
-    let command = match name {
-        "list_threads" => list(),
-        "show_thread" => show(thread()?),
-        "start_thread" => start(args),
-        "send" => send(thread()?, args),
-        _ => return Err(laravel::abort_with(422, "Unknown thread command.")),
-    };
-    let mut input = String::new();
-    if name == "send"
-        && let Some(schema) = args.get("schema")
-    {
-        if !schema.is_object() {
-            return Err(laravel::abort_with(422, "Give a JSON Schema object."));
-        }
-        input.push_str(&schema.to_string());
-        input.push('\n');
-    }
-    if matches!(name, "send" | "start_thread") {
-        input.push_str(required(args, "message")?);
-    }
-    let wait = name == "send" && args["wait"] == true;
-    let mut answer = run(record, &command, input, wait, &known).await?;
-    // T3 0.1.13 prints a null reply when a run needs input.
-    if name == "send"
-        && answer["state"] == "waiting_for_you"
-        && answer["reply"].is_null()
-        && answer["question"].is_null()
-        && BoxState::of(record).await == BoxState::Running
-        && let Ok(latest) = run(record, &show(thread()?), String::new(), false, &known).await
-    {
-        answer["latest"] = latest;
-    }
-    Ok(answer)
+#[derive(Serialize, Deserialize)]
+pub struct State {
+    pub devices: Vec<Device>,
+    pub threads: Vec<Thread>,
+    pub pairings: Vec<Pairing>,
 }
 
-fn required<'a>(args: &'a Value, key: &str) -> laravel::Result<&'a str> {
-    args[key]
-        .as_str()
-        .filter(|v| !v.trim().is_empty())
-        .ok_or_else(|| laravel::abort_with(422, format!("Give a {key}.")))
+#[derive(Serialize, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub label: String,
+    pub device_type: String,
+    pub linked_at: String,
+    pub connected: bool,
+    pub last_active_at: Option<String>,
 }
 
-fn list() -> String {
-    "t3 thread list".to_owned()
+#[derive(Serialize, Deserialize)]
+pub struct Thread {
+    pub id: String,
+    pub title: String,
+    pub state: ThreadState,
+    #[serde(skip)]
+    pub request: Option<String>,
+    #[serde(skip)]
+    pub since: Option<String>,
 }
 
-fn show(thread: &str) -> String {
-    format!("t3 thread show {}", quoted(thread))
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThreadState {
+    Waiting,
+    Working,
+    Settled,
 }
 
-fn start(args: &Value) -> String {
-    const LAUNCH_MODEL: &str = "claude-opus-5-5";
-    let model = args["model"].as_str().unwrap_or(LAUNCH_MODEL);
-    let (provider, model) = model.split_once('/').unwrap_or_else(|| {
-        (
-            if model.starts_with("gpt-") {
-                "codex"
-            } else {
-                "claudeAgent"
-            },
-            model,
-        )
-    });
-    let mut command = format!(
-        "t3 thread start . - --provider {} --model {}",
-        quoted(provider),
-        quoted(model)
-    );
-    if let Some(title) = args["title"].as_str() {
-        command.push_str(&format!(" --title {}", quoted(title)));
+#[derive(Serialize, Deserialize)]
+pub struct Pairing {
+    pub id: String,
+    #[serde(alias = "expiresAt")]
+    pub expires_at: String,
+}
+
+pub enum Kind {
+    Session,
+    Pairing,
+}
+
+/// The list reuses even a failed read. The open sheet always asks the Box.
+pub async fn read(machine: &str, fresh: bool) -> laravel::Result<Option<State>> {
+    let store = cache::store("database")?;
+    let key = format!("t3:{machine}");
+    if !fresh && let Some(state) = store.get::<Option<State>>(&key).await? {
+        return Ok(state);
     }
-    command
+
+    let state = fetch(machine, false).await?;
+    store.put(&key, &state, 30.seconds()).await?;
+    Ok(state)
 }
 
-fn send(thread: &str, args: &Value) -> String {
-    let mut command = format!("t3 thread send {} -", quoted(thread));
-    if args["wait"] == true {
-        command.push_str(" --wait");
-    }
-    if args.get("schema").is_some() {
-        // Only the first line is the compact schema. T3 reads the remaining stdin unchanged.
-        command = format!(
-            r#"schema=$(mktemp) || exit 1
-trap 'rm -f "$schema"' EXIT
-IFS= read -r line && printf '%s' "$line" > "$schema" || exit 1
-{command} --output-schema "$schema""#
-        );
-    }
-    command
-}
-
-fn quoted(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
-}
-
-async fn run(record: &BoxRecord, command: &str, input: String, wait: bool, known: &Redactor) -> laravel::Result<Value> {
-    // sc collapses nonzero remote statuses. Keep T3's status on its own final line.
-    let script = format!(
-        "if [ -r ~/.kitchen-setup/shell.sh ]; then . ~/.kitchen-setup/shell.sh; fi\ncd \"$HOME\"/{} || exit 1\n{command} --json 2>&1\nprintf '\\n%s\\n' \"$?\"",
-        quoted(&record.repo)
-    );
-    let process = sc::connect(&record.name()?, &script)?.input(input);
-    let result = process
-        .timeout(if wait { 120.seconds() } else { 30.seconds() })
+pub(crate) async fn fetch(machine: &str, questions: bool) -> laravel::Result<Option<State>> {
+    let script = include_str!("t3.sh");
+    let result = sc::connect(&machine.parse()?, "bash -s")?
+        .input(format!("questions={questions}\n{script}"))
+        .timeout(15.seconds())
         .run()
         .await;
-    match result {
-        Ok(result) if result.successful() => parse(&result.output(), known),
-        Err(error) if wait && error.is::<ProcessTimedOut>() => Ok(json!({"state": "working"})),
-        _ => Err(laravel::abort_with(502, "The Box did not answer the T3 command.")),
-    }
+    Ok(match result {
+        Ok(result) if result.successful() => parse(&result.output()),
+        _ => None,
+    })
 }
 
-fn parse(output: &str, known: &Redactor) -> laravel::Result<Value> {
-    let invalid = || laravel::abort_with(502, "T3 did not return a thread result.");
-    let (body, code) = output.trim_end().rsplit_once('\n').ok_or_else(invalid)?;
-    // A failed run prints one JSON line followed by a diagnostic.
-    let value = serde_json::from_str(body)
-        .ok()
-        .or_else(|| body.lines().find_map(|line| serde_json::from_str(line).ok()));
-    let mut value = match (code, value) {
-        ("0", Some(value)) => value,
-        ("1" | "2", value) => {
-            let mut answer = match value {
-                Some(object @ Value::Object(_)) => object,
-                _ if code == "2" => json!({"question":body.trim()}),
-                _ => json!({"error":body.trim()}),
-            };
-            answer["state"] = if code == "2" {
-                json!("waiting_for_you")
-            } else {
-                json!("failed")
-            };
-            answer
-        }
-        _ => return Err(invalid()),
+pub async fn forget(machine: &str) -> laravel::Result<()> {
+    cache::store("database")?.forget(&format!("t3:{machine}")).await?;
+    Ok(())
+}
+
+pub async fn revoke(machine: &str, kind: Kind, id: &str) -> laravel::Result<bool> {
+    if !valid_id(id) {
+        return Ok(false);
+    }
+    let kind = match kind {
+        Kind::Session => "session",
+        Kind::Pairing => "pairing",
     };
-    redact(&mut value, known);
-    Ok(value)
+    let command = format!(". ~/.kitchen-setup/shell.sh && t3 auth {kind} revoke {id}");
+    let result = sc::connect(&machine.parse()?, &command)?
+        .timeout(15.seconds())
+        .run()
+        .await;
+    forget(machine).await?;
+    Ok(result.is_ok_and(|result| result.successful()))
 }
 
-fn redact(value: &mut Value, known: &Redactor) {
-    match value {
-        Value::String(text) => *text = known.text(text),
-        Value::Array(values) => values.iter_mut().for_each(|v| redact(v, known)),
-        Value::Object(fields) => {
-            for (key, mut v) in std::mem::take(fields) {
-                let lower = key.to_ascii_lowercase();
-                if lower.ends_with("token") || lower.ends_with("password") || lower.ends_with("secret") {
-                    v = json!("[secret]");
-                } else {
-                    redact(&mut v, known);
-                }
-                fields.insert(known.text(&key), v);
-            }
+fn valid_id(id: &str) -> bool {
+    id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn parse(output: &str) -> Option<State> {
+    let line = |prefix| output.lines().find_map(|line| line.strip_prefix(prefix));
+    let pairings = serde_json::from_str(line("Pairings: ")?).ok()?;
+    let sessions: Vec<Value> = serde_json::from_str(line("Devices: ")?).ok()?;
+    let shell: Value = serde_json::from_str(line("Threads: ")?).ok()?;
+
+    let mut devices = Vec::new();
+    for session in sessions {
+        let client = &session["client"];
+        let label = client["label"].as_str().unwrap_or("Unknown device");
+        if matches!(label, "Kitchen cleanup" | "Kitchen T3") {
+            continue;
         }
-        _ => {}
+        devices.push(Device {
+            id: session["sessionId"].as_str()?.to_owned(),
+            label: device_label(client, label),
+            device_type: client["deviceType"].as_str().unwrap_or("unknown").to_owned(),
+            linked_at: session["issuedAt"].as_str()?.to_owned(),
+            connected: session["connected"].as_bool()?,
+            last_active_at: session["lastConnectedAt"].as_str().map(str::to_owned),
+        });
     }
+
+    let mut threads = Vec::new();
+    for thread in shell["threads"].as_array()? {
+        threads.push(Thread {
+            id: thread["id"].as_str()?.to_owned(),
+            title: thread["title"].as_str()?.to_owned(),
+            state: thread_state(thread)?,
+            request: thread["request"].as_str().map(str::to_owned),
+            since: thread["since"].as_str().map(str::to_owned),
+        });
+    }
+    Some(State {
+        devices,
+        threads,
+        pairings,
+    })
+}
+
+fn device_label(client: &Value, label: &str) -> String {
+    if label != "Unknown device" && label != "Kitchen launch" && !label.starts_with("Kitchen launch ") {
+        return label.to_owned();
+    }
+    match (client["browser"].as_str(), client["os"].as_str()) {
+        (Some(browser), Some(os)) => format!("{browser} on {os}"),
+        (Some(browser), None) => browser.to_owned(),
+        (None, Some(os)) => format!("T3 app on {os}"),
+        (None, None) => "Unknown device".to_owned(),
+    }
+}
+
+fn thread_state(thread: &Value) -> Option<ThreadState> {
+    let status = thread["status"].as_str()?;
+    if !thread["pendingRuntimeRequest"].is_null() || thread["hasActionableProposedPlan"] == true {
+        return Some(ThreadState::Waiting);
+    }
+    // A parent blocked on another thread needs no answer from the person.
+    let activity = thread["activityRunStatus"].as_str().unwrap_or(status);
+    Some(match activity {
+        "waiting" if thread["blockedOnThreadWait"] != true => ThreadState::Waiting,
+        "queued" | "preparing" | "starting" | "running" | "waiting" => ThreadState::Working,
+        _ => ThreadState::Settled,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn reads_the_json_before_a_run_diagnostic_and_redacts_decoded_fields() {
-        let known = Redactor::knowing(["sensitive value".to_owned()]);
-        let answer = parse(
-            "{\"error\":\"sensitive\\u0020value\",\"output\":[{\"token\":\"opaque\"}]}\nRun failed.\n\n1\n",
-            &known,
-        )
-        .unwrap();
-        assert_eq!(
-            answer,
-            json!({"state":"failed","error":"[secret]","output":[{"token":"[secret]"}]})
-        );
-        assert!(parse("sensitive value\n0\n", &known).is_err());
+    fn keeps_only_device_and_pairing_metadata() {
+        let state = parse(r#"Pairings: [{"id":"p","expiresAt":"2026-12-16T15:19:30.475Z","token":"hidden"}]
+Devices: [{"client":{"label":"Kitchen cleanup"}},{"client":{"label":"Kitchen T3"}},{"sessionId":"s","client":{"label":"Phone","deviceType":"mobile","ipAddress":"hidden"},"connected":true,"issuedAt":"start","lastConnectedAt":"last"},{"sessionId":"d","client":{"label":"Kitchen launch example","os":"Linux","browser":"Chrome"},"connected":false,"issuedAt":"then","lastConnectedAt":null}]
+Threads: {"threads":[]}"#).unwrap();
+
+        assert_eq!(state.pairings[0].id, "p");
+        assert_eq!(state.pairings[0].expires_at, "2026-12-16T15:19:30.475Z");
+        assert_eq!(state.devices.len(), 2);
+        assert!(state.devices[0].connected);
+        assert_eq!(state.devices[0].last_active_at.as_deref(), Some("last"));
+        assert_eq!(state.devices[1].label, "Chrome on Linux");
+        assert!(!state.devices[1].connected);
+        assert!(state.devices[1].last_active_at.is_none());
+        assert!(!serde_json::to_string(&state).unwrap().contains("hidden"));
+    }
+
+    #[test]
+    fn requests_and_plans_take_precedence_over_run_status() {
+        use ThreadState::*;
+        for (fields, expected) in [
+            (
+                json!({"status":"running","pendingRuntimeRequest":{"kind":"approval"}}),
+                Waiting,
+            ),
+            (json!({"status":"completed","hasActionableProposedPlan":true}), Waiting),
+            (
+                json!({"status":"waiting","pendingRuntimeRequest":{"kind":"user_input"}}),
+                Waiting,
+            ),
+            (json!({"status":"running","blockedOnThreadWait":true}), Working),
+            (json!({"status":"idle","activityRunStatus":"running"}), Working),
+            (json!({"status":"queued"}), Working),
+            (json!({"status":"completed","settledAt":null}), Settled),
+            (json!({"status":"idle"}), Settled),
+        ] {
+            assert_eq!(thread_state(&fields), Some(expected), "{fields}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_no_links_from_an_incomplete_read() {
+        let output = "Pairings: []\nDevices: []\nThreads: {\"threads\":[]}";
+        assert!(parse(output).unwrap().pairings.is_empty());
+        assert!(parse("Devices: []\nThreads: {}").is_none());
+        assert!(parse(&output.replace("[]", "broken")).is_none());
+    }
+
+    #[test]
+    fn revoke_accepts_only_one_non_option_shell_word() {
+        assert!(valid_id("1388f8e9-ef9a-440e-adff-95a827a4b830"));
+        for id in ["", "--help", "a b", "a;echo", "a\nb", "$(id)"] {
+            assert!(!valid_id(id));
+        }
     }
 }

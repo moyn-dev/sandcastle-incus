@@ -115,7 +115,7 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
 
 `sc box pair <box>` asks a running Box for a new T3 pairing link, as the
 Box's pairing page does. It prints the browser link and the `t3code://` app
-link, valid for 15 minutes; `--json` prints
+link, valid for one use within 15 minutes; `--json` prints
 `{"pairing_url", "app_link", "minutes_left"}`. `--qr` also prints the browser
 link as a terminal QR code to scan with an iPhone on the tailnet; with
 `--json` it changes nothing.
@@ -129,6 +129,16 @@ link as a terminal QR code to scan with an iPhone on the tailnet; with
   time the Kitchen gives the Box.
 - The link holds a secret token. Hand it to the person who asked; never write
   it to a log, a file in a repository, an issue or a PR.
+
+On the Box list, open **T3 links** to create or revoke your unused link,
+disconnect a device or check which threads need an answer. The sheet polls
+while open. Pairing removes the QR code on the next poll. Disconnecting a
+device makes it pair again.
+
+The Kitchen CLI API exposes `GET /api/cli/boxes/{box}/t3` for devices, thread
+states and your unused link’s expiry. It omits the link itself. Use
+`DELETE /api/cli/boxes/{box}/t3/sessions/{id}` to disconnect one device.
+Both require the same access as pairing and a running Box.
 
 ## Live sessions
 

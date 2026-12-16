@@ -1,4 +1,4 @@
-import type { JobState, JobSummary, Target, Work } from '@/types/boxes';
+import type { JobState, JobSummary, MachineState, Target, Work } from '@/types/boxes';
 
 /** Where an issue or a pull request stands on GitHub. */
 export type IssueState = 'open' | 'closed' | 'merged';
@@ -18,8 +18,9 @@ export interface ListedBox {
     /** Whether the person reaches the Box: its launcher, or someone who can write to its repository. */
     reach: boolean;
     /** What Sandcastle says: `running`, `stopped`, `absent` when it lists no such Machine, or `unknown`. */
-    state: 'running' | 'stopped' | 'absent' | 'unknown';
+    state: MachineState;
     launched_at: string;
+    launch_job: number | null;
     last_launch: 'done' | 'failed' | null;
     paired_at: string | null;
     /** The newest job of the Box. */

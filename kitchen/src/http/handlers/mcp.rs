@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
-use crate::actions::{attention, reach, redact, t3};
+use crate::actions::{attention, reach, redact, threads};
 use crate::http::guards::JotTokens;
 use crate::models::User;
 
@@ -149,7 +149,7 @@ impl Tool {
             "attention" => attention::waiting(user).await,
             "list_threads" | "show_thread" | "start_thread" | "send" => {
                 let record = reach::find_box(GitHubSource::Mcp, user, args["box"].as_str().unwrap()).await?;
-                t3::call(&record, self.name, args).await
+                threads::call(&record, self.name, args).await
             }
             name => {
                 let mut answer = boxes::call(user, name, args).await?;

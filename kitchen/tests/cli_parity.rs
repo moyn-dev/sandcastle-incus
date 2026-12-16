@@ -36,6 +36,8 @@ mod box_lifecycle;
 mod box_pairings;
 #[path = "cli_parity/box_sessions.rs"]
 mod box_sessions;
+#[path = "cli_parity/box_t3.rs"]
+mod box_t3;
 #[path = "cli_parity/boxes.rs"]
 mod boxes;
 #[path = "cli_parity/cleanup.rs"]
@@ -286,6 +288,7 @@ fn rows() -> Vec<Row> {
     rows.extend(box_lifecycle::rows());
     rows.extend(box_pairings::rows());
     rows.extend(box_sessions::rows());
+    rows.extend(box_t3::rows());
     rows.extend(archives::rows());
     rows.extend(job_list::rows());
     rows.extend(repository_secrets::rows());
@@ -423,6 +426,12 @@ const CONTRACT: &[(&str, &str, &str)] = &[
         "/cli/boxes/{box}/pairing",
         "/cli/boxes/nobody-nothing-1/pairing",
     ),
+    ("GET", "/cli/boxes/{box}/t3", "/cli/boxes/nobody-nothing-1/t3"),
+    (
+        "DELETE",
+        "/cli/boxes/{box}/t3/sessions/{id}",
+        "/cli/boxes/nobody-nothing-1/t3/sessions/5f0c1d2e-aaaa-bbbb-cccc-0123456789ab",
+    ),
     (
         "GET",
         "/cli/boxes/{box}/sessions",
@@ -538,7 +547,7 @@ async fn every_route_that_is_no_get_limits_its_body(app: Application) {
         asked += 1;
     }
     assert_eq!(
-        asked, 16,
+        asked, 17,
         "a route that is no GET was added or removed: check its limit"
     );
 }

@@ -3,7 +3,7 @@ mod support;
 use std::os::unix::fs::PermissionsExt;
 use std::{env, fs, process as os};
 
-use app::actions::t3;
+use app::actions::threads;
 use laravel::process;
 use laravel::testing::prelude::*;
 use serde_json::json;
@@ -67,15 +67,15 @@ async fn thread_commands_run_in_the_project_and_keep_the_message_on_stdin(app: A
     let (record, _) = launched_box("bob", "kitchen", 7).await?;
     let dir = env::temp_dir().join(format!("kitchen-threads-{}", os::id()));
     let read = |file: &str| fs::read_to_string(dir.join(file)).unwrap();
-    let list = t3::call(&record, "list_threads", &json!({})).await?;
+    let list = threads::call(&record, "list_threads", &json!({})).await?;
     assert_eq!(list, json!([{"threadId":"abc"}]));
-    let show = t3::call(&record, "show_thread", &json!({"thread":"abc"})).await?;
+    let show = threads::call(&record, "show_thread", &json!({"thread":"abc"})).await?;
     assert_eq!(show["messages"][0]["text"], "Proceed? [secret]");
 
     let title = "Bob's $(date)";
     let message = "What's next?\n  $(date)\n";
     let args = json!({"title":title,"message":message,"model":"codex/gpt-5"});
-    assert_eq!(t3::call(&record, "start_thread", &args).await?["threadId"], "new");
+    assert_eq!(threads::call(&record, "start_thread", &args).await?["threadId"], "new");
     assert_eq!(read("input"), message);
     assert_eq!(
         read("args"),
@@ -83,21 +83,21 @@ async fn thread_commands_run_in_the_project_and_keep_the_message_on_stdin(app: A
     );
 
     let mut args = json!({"thread":"abc","message":message});
-    assert_eq!(t3::call(&record, "send", &args).await?["status"], "queued");
+    assert_eq!(threads::call(&record, "send", &args).await?["status"], "queued");
     args["wait"] = json!(true);
     args["schema"] = json!({"type":"object","description":"It's\nmultiline"});
-    assert_eq!(t3::call(&record, "send", &args).await?["output"]["ok"], true);
+    assert_eq!(threads::call(&record, "send", &args).await?["output"]["ok"], true);
     assert_eq!(read("input"), message);
     assert_eq!(read("schema"), args["schema"].to_string());
     assert!(!std::path::Path::new(read("path").trim()).exists());
 
     let args = json!({"thread":"abc","message":"failure","wait":true});
     assert_eq!(
-        t3::call(&record, "send", &args).await?,
+        threads::call(&record, "send", &args).await?,
         json!({"state":"failed","error":"run failed"})
     );
     let args = json!({"thread":"abc","message":"ask","wait":true});
-    let waiting = t3::call(&record, "send", &args).await?;
+    let waiting = threads::call(&record, "send", &args).await?;
     assert_eq!(waiting["state"], "waiting_for_you");
     assert_eq!(waiting["latest"], show);
     fs::remove_dir_all(dir)?;
@@ -112,12 +112,12 @@ async fn wait_stops_after_two_minutes_and_a_stopped_box_never_connects(app: Appl
     let running = process::fake()
         .with("sc ls*", RUNNING)
         .with("sc connect*", process::result().timed_out());
-    assert_eq!(t3::call(&record, "send", &args).await?, json!({"state":"working"}));
+    assert_eq!(threads::call(&record, "send", &args).await?, json!({"state":"working"}));
     running.assert_ran_where(|cmd| cmd.command().contains("connect") && cmd.timeout().unwrap().as_secs() == 120);
     drop(running);
 
     let stopped = process::fake().with("sc ls*", RUNNING.replace("running", "stopped"));
-    assert_eq!(t3::call(&record, "send", &args).await.unwrap_err().status(), 409);
+    assert_eq!(threads::call(&record, "send", &args).await.unwrap_err().status(), 409);
     assert!(stopped.ran().iter().all(|cmd| cmd.command().starts_with("sc ls ")));
     Ok(())
 }

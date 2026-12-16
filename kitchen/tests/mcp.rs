@@ -97,22 +97,22 @@ async fn attention_caches_only_redacted_snapshots_and_respects_reach(app: Applic
     entries.push(json!({"name":"bob-restricted-1","kind":"machine","state":"running"}));
     let shell = json!({"threads":[
         {"id":"plan","status":"completed","hasActionableProposedPlan":true,"title":"Review"},
-        {"id":"ask","status":"running","pendingRuntimeRequest":{"kind":"user_input","id":"request","createdAt":"2026-12-01T10:00:00Z"},"latestVisibleMessage":{"role":"assistant","text":"Allow ghp_0123456789abcdefghijABCDEFGHIJ0123?"}},
-        {"id":"parent","status":"waiting","blockedOnThreadWait":true},{"id":"run","status":"running"},{"id":"done","status":"idle"}
+        {"id":"ask","status":"running","pendingRuntimeRequest":{"kind":"user_input","id":"request","blocking":true},"title":"Ask","since":"2026-12-01T10:00:00Z","request":"Allow ghp_0123456789abcdefghijABCDEFGHIJ0123?"},
+        {"id":"parent","title":"parent","status":"waiting","blockedOnThreadWait":true},{"id":"run","title":"run","status":"running"},{"id":"done","title":"done","status":"idle"}
     ]});
     let processes = process::fake()
         .with("sc ls --json *", json!({"listings":[{"entries":entries}]}).to_string())
         .with(
             "sc connect -q */ada-demo-1 -- *bash -s*",
             format!(
-                "Devices: [{},{}]\nT3: threads\n{shell}",
+                "Pairings: []\nDevices: [{},{}]\nThreads: {shell}",
                 json!({"client":{"label":"Kitchen cleanup"}}),
-                json!({"client":{"label":"Laptop"}})
+                json!({"sessionId":"device","issuedAt":"now","connected":true,"client":{"label":"Laptop"}})
             ),
         )
         .with(
             "sc connect -q */ada-demo-2 -- *bash -s*",
-            "T3: threads\n{\"threads\":[{\"id\":\"busy\",\"status\":\"running\"}]}",
+            "Pairings: []\nDevices: []\nThreads: {\"threads\":[{\"title\":\"Busy\",\"id\":\"busy\",\"status\":\"running\"}]}",
         )
         .with("sc connect -q */ada-demo-3 -- *bash -s*", "T3: unknown\n")
         .prevent_stray_processes();

@@ -57,7 +57,14 @@ case "\$1" in
         echo 'Thread path: /threads/smoke'
         echo '== 5. pairing'
         echo 'Pairing URL: http://0.0.0.0:3773/pair#token=smokepairingtoken'
-        echo 'App link: t3code://pair?token=smokepairingtoken' ;;
+        echo 'App link: t3code://pair?token=smokepairingtoken'
+        echo 'Pairing id: smoke-pairing' ;;
+      # The Kitchen's read of T3 (actions/t3.sh): the launch's pairing is still unused.
+      'bash -s')
+        "$cat_bin" >/dev/null
+        echo 'Pairings: [{"id":"smoke-pairing","expiresAt":"2099-01-01T00:00:00Z"}]'
+        echo 'Devices: []'
+        echo 'Threads: {"threads":[]}' ;;
       *) echo "sc stand-in: unexpected command: \$*" >&2; exit 2 ;;
     esac ;;
   *) echo "sc stand-in: unexpected command: \$*" >&2; exit 2 ;;
