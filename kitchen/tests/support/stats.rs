@@ -54,13 +54,49 @@ pub async fn seed(box_id: u64, scale: i64) -> laravel::Result<()> {
                 last_tool: None::<String>,
                 last_tool_failed: false,
                 models: json!({"claude": {"claude-opus-5-5": {"input": tokens, "output": tokens / 10, "cached": tokens / 2}}}).to_string(),
-                threads: json!({"t-1": {"title": THREAD_TITLE, "agent": "claudeAgent", "tool_calls": calls, "tool_errors": n, "prompts": n, "last_at": now.to_string()}}).to_string(),
-                tools: json!({"Read": {"calls": calls, "errors": n}}).to_string(),
-                errors: json!([{"at": now.to_string(), "tool": "Read", "thread": "t-1"}]).to_string(),
+                threads: Some(json!({"t-1": {"title": THREAD_TITLE, "agent": "claudeAgent", "tool_calls": calls, "tool_errors": n, "prompts": n, "last_at": now.to_string()}}).to_string()),
+                tools: Some(json!({"Read": {"calls": calls, "errors": n}}).to_string()),
+                errors: Some(json!([{"at": now.to_string(), "tool": "Read", "thread": "t-1"}]).to_string()),
             })
         })
         .collect();
     BoxActivitySample::insert(activity).await?;
+
+    Ok(())
+}
+
+/// A Box whose agents changed nothing for two hours: the one row that stored its threads, tools
+/// and errors is 2 hours old, and the three minute rows that follow it store none (NULL, which
+/// means unchanged), each with the same counters, so a range of an hour starts after the change.
+pub async fn seed_unchanged(box_id: u64) -> laravel::Result<()> {
+    let now = Timestamp::from(laravel::now());
+    let rows: Vec<_> = [(120_i64, true), (3, false), (2, false), (1, false)]
+        .into_iter()
+        .map(|(minutes_ago, stores)| {
+            row!(BoxActivitySample {
+                machine: format!("box-{box_id}"),
+                box_id: Some(box_id),
+                sampled_at: now - SignedDuration::from_mins(minutes_ago),
+                input_tokens: 0_i64,
+                output_tokens: 0_i64,
+                tool_calls: 7_i64,
+                tool_errors: 0_i64,
+                prompts: 0_i64,
+                agents: "{}",
+                last_prompt_at: None::<Timestamp>,
+                last_prompt: None::<String>,
+                last_tool_at: None::<Timestamp>,
+                last_tool_kind: None::<String>,
+                last_tool: None::<String>,
+                last_tool_failed: false,
+                models: "{}",
+                threads: stores.then(|| json!({"t-1": {"title": THREAD_TITLE, "agent": "claudeAgent", "tool_calls": 7, "tool_errors": 0, "prompts": 0, "last_at": now.to_string()}}).to_string()),
+                tools: stores.then(|| json!({"Read": {"calls": 7, "errors": 0}}).to_string()),
+                errors: stores.then(|| json!([{"at": now.to_string(), "tool": "Read", "thread": "t-1"}]).to_string()),
+            })
+        })
+        .collect();
+    BoxActivitySample::insert(rows).await?;
 
     Ok(())
 }

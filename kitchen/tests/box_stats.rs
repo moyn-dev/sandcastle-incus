@@ -10,7 +10,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 use support::cli::*;
-use support::stats::{THREAD_TITLE, seed};
+use support::stats::{THREAD_TITLE, seed, seed_unchanged};
 
 fn admin_app() -> Application {
     kitchen().with_env("KITCHEN_ADMINS", "ada").create()
@@ -366,7 +366,7 @@ async fn a_secret_in_a_thread_title_and_a_tool_input_reach_no_row_and_no_prop(ap
     let activity = app::models::BoxActivitySample::all().await?;
     assert_eq!(activity.len(), 1);
     let stored = format!(
-        "{} {} {} {}",
+        "{:?} {:?} {:?} {}",
         activity[0].threads, activity[0].tools, activity[0].errors, activity[0].models
     );
     assert!(!stored.contains(SECRET), "{stored}");
@@ -409,6 +409,30 @@ async fn an_expired_archive_takes_its_boxs_samples_with_it(app: Application) -> 
         .collect();
     assert!(left.iter().all(|id| *id == kept.id) && left.len() == 3, "{left:?}");
     assert_eq!(app::models::BoxActivitySample::all().await?.len(), 3);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_range_that_starts_after_the_last_change_still_shows_the_threads_tools_and_errors(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    app.freeze_second();
+    seed_unchanged(record.id).await?;
+
+    let page = app
+        .get("/boxes/lena-kitchen-7/stats?range=1h")
+        .with_cookies_from(&lena)
+        .await;
+
+    let stats = stats_of(&page);
+    assert_eq!(stats["threads"].as_array().map(Vec::len), Some(1), "{stats}");
+    assert_eq!(stats["threads"][0]["title"], THREAD_TITLE);
+    assert_eq!(stats["errors"][0]["thread_title"], THREAD_TITLE);
+    assert_eq!(stats["totals"]["tool_calls"], 0);
+    assert_eq!(stats["tools"], serde_json::json!([]));
 
     Ok(())
 }

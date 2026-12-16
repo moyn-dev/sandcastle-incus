@@ -33,13 +33,13 @@ pub struct BoxActivitySample {
     /// JSON: agent, then model, then its `input`, `output` and `cached` tokens.
     #[default]
     pub models: String,
-    /// JSON: thread id, then its title (redacted), agent and counters.
-    #[default]
-    pub threads: String,
+    /// JSON: thread id, then its title (redacted), agent and counters. `threads`, `tools` and
+    /// `errors` are stored together and only when one of them differs from the Box's newest
+    /// stored value; `None` means unchanged, read it from the newest row before this one that
+    /// has it (`box_stats`).
+    pub threads: Option<String>,
     /// JSON: tool name, then its `calls` and `errors`.
-    #[default]
-    pub tools: String,
+    pub tools: Option<String>,
     /// JSON: the newest failed tool calls, newest first.
-    #[default]
-    pub errors: String,
+    pub errors: Option<String>,
 }

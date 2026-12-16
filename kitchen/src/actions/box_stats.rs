@@ -7,6 +7,7 @@
 //! It is never zero.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use laravel::time::{SignedDuration, Timestamp};
 use serde::Serialize;
@@ -173,9 +174,66 @@ pub struct ActivityRow {
     /// tokens that no model accounts for, and no delta may start from it.
     pub models_known: bool,
     pub models: BTreeMap<(String, String), crate::actions::box_activity::ModelTokens>,
+    /// What the row stored of the threads, tools and failed tool calls, `None` for a row that
+    /// left them unchanged: they are those of the row before that has them ([`compute`]).
+    pub detail: Option<Arc<Detail>>,
+}
+
+/// The threads, tools and failed tool calls of a Box, which a sample stores only when they
+/// change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Detail {
     pub threads: BTreeMap<String, Thread>,
     pub tools: BTreeMap<String, ToolCount>,
     pub errors: Vec<FailedTool>,
+}
+
+impl Detail {
+    fn of(row: &BoxActivitySample) -> Option<Arc<Self>> {
+        let threads = row.threads.as_deref()?;
+        Some(Arc::new(Self {
+            threads: serde_json::from_str(threads).unwrap_or_default(),
+            tools: row
+                .tools
+                .as_deref()
+                .and_then(|tools| serde_json::from_str(tools).ok())
+                .unwrap_or_default(),
+            errors: row
+                .errors
+                .as_deref()
+                .and_then(|errors| serde_json::from_str(errors).ok())
+                .unwrap_or_default(),
+        }))
+    }
+}
+
+/// `activity` with every row's detail, a row that stored none taking the one before it (none
+/// before any row that has one is empty).
+fn carry_forward(activity: &[ActivityRow]) -> Vec<ActivityRow> {
+    let mut carried: Arc<Detail> = Arc::default();
+    activity
+        .iter()
+        .map(|row| {
+            carried = row.detail.clone().unwrap_or(carried.clone());
+            ActivityRow {
+                detail: Some(carried.clone()),
+                ..row.clone()
+            }
+        })
+        .collect()
+}
+
+impl ActivityRow {
+    /// The row's detail; empty for a row that has none and none before it.
+    fn detail(&self) -> &Detail {
+        static NONE: Detail = Detail {
+            threads: BTreeMap::new(),
+            tools: BTreeMap::new(),
+            errors: Vec::new(),
+        };
+
+        self.detail.as_deref().unwrap_or(&NONE)
+    }
 }
 
 impl From<&BoxActivitySample> for ActivityRow {
@@ -196,9 +254,7 @@ impl From<&BoxActivitySample> for ActivityRow {
                         .map(move |(model, tokens)| ((agent.clone(), model), tokens))
                 })
                 .collect(),
-            threads: serde_json::from_str(&row.threads).unwrap_or_default(),
-            tools: serde_json::from_str(&row.tools).unwrap_or_default(),
-            errors: serde_json::from_str(&row.errors).unwrap_or_default(),
+            detail: Detail::of(row),
         }
     }
 }
@@ -338,7 +394,24 @@ pub async fn of(box_id: u64, range: Range) -> laravel::Result<BoxStats> {
         .get()
         .await?;
     let usage: Vec<UsageRow> = usage.iter().map(UsageRow::from).collect();
-    let activity: Vec<ActivityRow> = activity.iter().map(ActivityRow::from).collect();
+    let mut activity: Vec<ActivityRow> = activity.iter().map(ActivityRow::from).collect();
+    if let Some(first) = activity.first_mut()
+        && first.detail.is_none()
+        && let Some(at) = first.at
+    {
+        first.detail = BoxActivitySample::query()
+            .filter(
+                BoxActivitySample::box_id.eq(box_id)
+                    & BoxActivitySample::threads.is_not_null()
+                    & BoxActivitySample::sampled_at.le(at),
+            )
+            .order_by(BoxActivitySample::sampled_at.desc())
+            .order_by(BoxActivitySample::id.desc())
+            .first()
+            .await?
+            .as_ref()
+            .and_then(Detail::of);
+    }
 
     Ok(compute(&window, &usage, &activity, now))
 }
@@ -497,8 +570,11 @@ struct Totals {
     tools: BTreeMap<String, (i64, i64)>,
 }
 
-/// The statistics that `usage` and `activity`, both oldest first, show for `window` at `now`.
+/// The statistics that `usage` and `activity`, both oldest first, show for `window` at `now`. A
+/// row of `activity` without a detail repeats the one before it; the first row of a range has
+/// the one the Box last stored before it (`of` reads it).
 pub fn compute(window: &Window, usage: &[UsageRow], activity: &[ActivityRow], now: Timestamp) -> BoxStats {
+    let activity = &carry_forward(activity)[..];
     let mut gauges = vec![Gauges::default(); window.buckets];
     let mut sums = vec![Usage::default(); window.buckets];
     let mut counted = vec![Activity::default(); window.buckets];
@@ -549,8 +625,9 @@ pub fn compute(window: &Window, usage: &[UsageRow], activity: &[ActivityRow], no
                 }
             }
         }
-        for (id, thread) in &after.threads {
-            let was = before.threads.get(id).cloned().unwrap_or_default();
+        let (before_detail, after_detail) = (before.detail(), after.detail());
+        for (id, thread) in &after_detail.threads {
+            let was = before_detail.threads.get(id).cloned().unwrap_or_default();
             let sum = totals.threads.entry(id.clone()).or_default();
             *sum = (
                 sum.0 + (thread.tool_calls - was.tool_calls).max(0),
@@ -558,8 +635,8 @@ pub fn compute(window: &Window, usage: &[UsageRow], activity: &[ActivityRow], no
                 sum.2 + (thread.prompts - was.prompts).max(0),
             );
         }
-        for (name, tool) in &after.tools {
-            let was = before.tools.get(name).copied().unwrap_or_default();
+        for (name, tool) in &after_detail.tools {
+            let was = before_detail.tools.get(name).copied().unwrap_or_default();
             let sum = totals.tools.entry(name.clone()).or_default();
             *sum = (
                 sum.0 + (tool.calls - was.calls).max(0),
@@ -591,7 +668,8 @@ pub fn compute(window: &Window, usage: &[UsageRow], activity: &[ActivityRow], no
     let titles: BTreeMap<&str, &str> = newest_activity
         .into_iter()
         .flat_map(|row| {
-            row.threads
+            row.detail()
+                .threads
                 .iter()
                 .map(|(id, thread)| (id.as_str(), thread.title.as_str()))
         })
@@ -652,7 +730,7 @@ pub fn compute(window: &Window, usage: &[UsageRow], activity: &[ActivityRow], no
 fn thread_stats(window: &Window, newest: Option<&ActivityRow>, totals: &Totals) -> Vec<ThreadStats> {
     let mut threads: Vec<ThreadStats> = newest
         .into_iter()
-        .flat_map(|row| row.threads.iter())
+        .flat_map(|row| row.detail().threads.iter())
         .filter_map(|(id, thread)| {
             let (tool_calls, tool_errors, prompts) = totals.threads.get(id).copied().unwrap_or_default();
             let active = tool_calls + tool_errors + prompts > 0 || thread.last_at.is_some_and(|at| at >= window.from);
@@ -725,7 +803,7 @@ fn tool_stats(totals: &Totals) -> Vec<ToolStats> {
 fn error_stats(window: &Window, newest: Option<&ActivityRow>, titles: &BTreeMap<&str, &str>) -> Vec<ErrorStats> {
     let mut errors: Vec<ErrorStats> = newest
         .into_iter()
-        .flat_map(|row| row.errors.iter())
+        .flat_map(|row| row.detail().errors.iter())
         .filter(|failed| failed.at >= window.from)
         .map(|failed| ErrorStats {
             at: failed.at,
@@ -959,13 +1037,15 @@ mod tests {
             last_at: Some(at(12)),
         };
         let mut before = activity(10, 0, 0);
-        before.threads.insert("t1".to_owned(), thread(1, 0, 1));
-        before
-            .tools
-            .insert("Read".to_owned(), ToolCount { calls: 1, errors: 0 });
+        before.detail = Some(Arc::new(Detail {
+            threads: BTreeMap::from([("t1".to_owned(), thread(1, 0, 1))]),
+            tools: BTreeMap::from([("Read".to_owned(), ToolCount { calls: 1, errors: 0 })]),
+            errors: Vec::new(),
+        }));
         let mut after = activity(12, 0, 0);
-        after.threads.insert("t1".to_owned(), thread(4, 1, 2));
-        after.threads.insert(
+        let mut detail = Detail::default();
+        detail.threads.insert("t1".to_owned(), thread(4, 1, 2));
+        detail.threads.insert(
             "t2".to_owned(),
             Thread {
                 agent: None,
@@ -973,9 +1053,13 @@ mod tests {
                 ..thread(0, 0, 0)
             },
         );
-        after.tools.insert("Read".to_owned(), ToolCount { calls: 4, errors: 1 });
-        after.tools.insert("Bash".to_owned(), ToolCount { calls: 2, errors: 0 });
-        after.errors = vec![
+        detail
+            .tools
+            .insert("Read".to_owned(), ToolCount { calls: 4, errors: 1 });
+        detail
+            .tools
+            .insert("Bash".to_owned(), ToolCount { calls: 2, errors: 0 });
+        detail.errors = vec![
             FailedTool {
                 at: at(11),
                 tool: "Read".to_owned(),
@@ -987,6 +1071,7 @@ mod tests {
                 thread: None,
             },
         ];
+        after.detail = Some(Arc::new(detail));
         let stats = compute_at(&[], &[before, after]);
 
         assert_eq!(stats.threads.len(), 1);
@@ -1016,6 +1101,64 @@ mod tests {
         );
         assert_eq!(stats.errors.len(), 1);
         assert_eq!(stats.errors[0].thread_title.as_deref(), Some("Fix"));
+    }
+
+    fn detail_of(calls: i64, title: &str) -> Option<Arc<Detail>> {
+        Some(Arc::new(Detail {
+            threads: BTreeMap::from([(
+                "t1".to_owned(),
+                Thread {
+                    title: title.to_owned(),
+                    agent: Some("claudeAgent".to_owned()),
+                    tool_calls: calls,
+                    last_at: Some(at(12)),
+                    ..Thread::default()
+                },
+            )]),
+            tools: BTreeMap::from([("Read".to_owned(), ToolCount { calls, errors: 0 })]),
+            errors: vec![FailedTool {
+                at: at(11),
+                tool: "Read".to_owned(),
+                thread: Some("t1".to_owned()),
+            }],
+        }))
+    }
+
+    #[test]
+    fn a_row_that_stored_no_detail_repeats_the_one_before_it() {
+        let mut rows: Vec<_> = (10..14).map(|minute| activity(minute, 0, 0)).collect();
+        rows[0].detail = detail_of(1, "Fix");
+        rows[3].detail = detail_of(5, "Fix");
+        let stats = compute_at(&[], &rows);
+
+        assert_eq!(stats.threads.len(), 1);
+        assert_eq!(stats.threads[0].tool_calls, 4);
+        assert_eq!(stats.tools[0].calls, 4);
+    }
+
+    #[test]
+    fn the_newest_row_without_detail_still_names_the_threads_and_errors_of_the_one_before() {
+        let mut rows: Vec<_> = (10..13).map(|minute| activity(minute, 0, 0)).collect();
+        rows[0].detail = detail_of(1, "Fix");
+        let stats = compute_at(&[], &rows);
+
+        assert_eq!(
+            stats.threads.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["Fix"]
+        );
+        assert_eq!(stats.threads[0].tool_calls, 0);
+        assert_eq!(stats.errors.len(), 1);
+        assert_eq!(stats.errors[0].thread_title.as_deref(), Some("Fix"));
+    }
+
+    #[test]
+    fn a_range_whose_first_row_has_no_detail_and_no_carried_one_has_none() {
+        let rows: Vec<_> = (10..13).map(|minute| activity(minute, 0, 0)).collect();
+        let stats = compute_at(&[], &rows);
+
+        assert!(stats.threads.is_empty());
+        assert!(stats.tools.is_empty());
+        assert!(stats.errors.is_empty());
     }
 
     #[test]

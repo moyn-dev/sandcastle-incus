@@ -177,13 +177,13 @@ async fn a_sample_reads_the_activity_of_each_running_box_the_kitchen_launched(
     assert_eq!(row.box_id, usage[0].box_id);
     assert_eq!(row.minutes, 1);
     assert!(row.box_id.is_some());
-    let threads: Value = serde_json::from_str(&row.threads).expect("threads json");
+    let threads: Value = serde_json::from_str(row.threads.as_deref().expect("threads")).expect("threads json");
     assert_eq!(threads["t-1"]["tool_calls"], 3);
-    let tools: Value = serde_json::from_str(&row.tools).expect("tools json");
+    let tools: Value = serde_json::from_str(row.tools.as_deref().expect("tools")).expect("tools json");
     assert_eq!(tools["Read"], json!({"calls": 4, "errors": 1}));
     let models: Value = serde_json::from_str(&row.models).expect("models json");
     assert_eq!(models["claude"]["claude-opus-5-5"]["cached"], 5);
-    let errors: Value = serde_json::from_str(&row.errors).expect("errors json");
+    let errors: Value = serde_json::from_str(row.errors.as_deref().expect("errors")).expect("errors json");
     assert_eq!(errors[0]["tool"], "Read");
 
     Ok(())
@@ -219,7 +219,7 @@ async fn a_value_the_kitchen_holds_is_stored_redacted(_app: Application) -> lara
     assert!(!prompt.contains(SECRET_VALUE), "{prompt}");
     assert!(!prompt.contains("ghp_"), "{prompt}");
     assert_eq!(prompt, "deploy with [secret] and [secret]");
-    let stored = format!("{} {} {}", rows[0].threads, rows[0].tools, rows[0].errors);
+    let stored = format!("{:?} {:?} {:?}", rows[0].threads, rows[0].tools, rows[0].errors);
     assert!(!stored.contains(SECRET_VALUE), "{stored}");
     assert!(!stored.contains("ghp_"), "{stored}");
     assert!(
@@ -288,6 +288,53 @@ async fn compaction_runs_only_after_a_usage_sample_that_worked(app: Application)
     let rows = activity_rows().await?;
     assert_eq!(rows.iter().map(|row| row.minutes).collect::<Vec<_>>(), [15, 1]);
     assert_eq!(rows[0].last_prompt.as_deref(), Some("first"));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn threads_tools_and_errors_are_stored_only_when_they_differ_from_the_boxs_previous(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = someone().await?;
+    let machine = recorded(&user, 7).await?.machine;
+    let _processes = process::fake()
+        .with(STATS, stats(json!([running(&machine)])))
+        .with(
+            &connect(&machine),
+            process::sequence(vec![
+                activity(10, 1, "same"),
+                activity(20, 2, "same"),
+                activity(30, 3, "same"),
+                activity(40, 4, "changed"),
+                activity(50, 5, "changed"),
+            ]),
+        )
+        .prevent_stray_processes();
+    app.freeze_second();
+
+    for _ in 0..5 {
+        box_usage::sample().await?;
+        app.travel(1.minute());
+    }
+
+    let rows = activity_rows().await?;
+    let stored: Vec<_> = rows.iter().map(|row| row.threads.is_some()).collect();
+    assert_eq!(stored, [true, false, false, true, false]);
+    assert!(
+        rows.iter()
+            .all(|row| row.threads.is_some() == row.tools.is_some() && row.tools.is_some() == row.errors.is_some())
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.input_tokens).collect::<Vec<_>>(),
+        [10, 20, 30, 40, 50]
+    );
+    assert!(
+        rows[3]
+            .threads
+            .as_deref()
+            .is_some_and(|t| t.contains("Thread about changed"))
+    );
 
     Ok(())
 }

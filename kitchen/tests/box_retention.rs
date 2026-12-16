@@ -57,6 +57,30 @@ fn activity(box_id: u64, at: Timestamp, tokens: i64) -> app::models::BoxActivity
     })
 }
 
+/// An activity row that stores `threads` (with tools and errors), or none: unchanged.
+fn detailed(box_id: u64, at: Timestamp, tokens: i64, threads: Option<&str>) -> app::models::BoxActivitySampleRow {
+    row!(BoxActivitySample {
+        machine: format!("box-{box_id}"),
+        box_id: Some(box_id),
+        sampled_at: at,
+        input_tokens: tokens,
+        output_tokens: 0_i64,
+        tool_calls: tokens,
+        tool_errors: 0_i64,
+        prompts: 0_i64,
+        agents: "{}",
+        last_prompt_at: None::<Timestamp>,
+        last_prompt: None::<String>,
+        last_tool_at: None::<Timestamp>,
+        last_tool_kind: None::<String>,
+        last_tool: None::<String>,
+        last_tool_failed: false,
+        threads: threads.map(str::to_owned),
+        tools: threads.map(|_| "{}".to_owned()),
+        errors: threads.map(|_| "[]".to_owned()),
+    })
+}
+
 /// The start of a bucket that lies wholly before the cutoff.
 fn old_bucket() -> Timestamp {
     box_usage::compaction_cutoff(now()) - SignedDuration::from_mins(30)
@@ -195,6 +219,58 @@ async fn activity_keeps_the_last_row_of_a_bucket_and_a_second_run_changes_nothin
         [(114, 15), (7, 1)]
     );
     assert_eq!(first, keys().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn compaction_keeps_the_newest_stored_detail_of_a_bucket_on_the_row_it_keeps(
+    app: Application,
+) -> laravel::Result<()> {
+    app.freeze_second();
+    let start = old_bucket();
+    let mut rows: Vec<_> = (0..15)
+        .map(|m| {
+            let threads = match m {
+                3 => Some(r#"{"early":{}}"#),
+                9 => Some(r#"{"late":{}}"#),
+                _ => None,
+            };
+            detailed(1, minute(start, m), m, threads)
+        })
+        .collect();
+    let next = minute(start, 15);
+    rows.extend((0..15).map(|m| detailed(1, minute(next, m), 100 + m, None)));
+    let own = minute(start, -30);
+    rows.extend((0..15).map(|m| detailed(2, minute(own, m), m, (m == 14).then_some(r#"{"own":{}}"#))));
+    rows.extend((0..15).map(|m| detailed(2, minute(own, 15 + m), m, (m == 0).then_some(r#"{"newer":{}}"#))));
+    BoxActivitySample::insert(rows).await?;
+
+    box_activity::compact(now()).await?;
+    let kept = |box_id: u64| async move {
+        Ok::<_, laravel::Error>(
+            BoxActivitySample::query()
+                .filter(BoxActivitySample::box_id.eq(box_id))
+                .order_by(BoxActivitySample::sampled_at)
+                .get()
+                .await?
+                .into_iter()
+                .map(|row| (row.minutes, row.input_tokens, row.threads))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let first = (kept(1).await?, kept(2).await?);
+    box_activity::compact(now()).await?;
+
+    assert_eq!(first.0, [(15, 14, Some(r#"{"late":{}}"#.to_owned())), (15, 114, None),]);
+    assert_eq!(
+        first.1,
+        [
+            (15, 14, Some(r#"{"own":{}}"#.to_owned())),
+            (15, 14, Some(r#"{"newer":{}}"#.to_owned())),
+        ]
+    );
+    assert_eq!((kept(1).await?, kept(2).await?), first);
 
     Ok(())
 }

@@ -11891,3 +11891,20 @@ jobs started after an unfinished one.
 
 **Home's "Last launch" column** now shows the last launch's outcome with a link to its log; the newest job moved
 to the State column (`BoxJobState`), as on `/boxes`, so a row does not show its job twice.
+
+## 2026-12-16: Box activity samples store threads, tools and errors only on change (#427)
+
+**What.** `box_activity_samples.threads`, `tools` and `errors` are nullable. The sampler stores all three when
+any differs from the Box's newest stored ones (compared as the JSON text it would store), else NULL, which means
+"unchanged". `box_stats::of` fetches the newest stored detail at or before its first row with one query, and
+`compute` carries it forward over NULL rows. Compaction puts the newest stored detail of a bucket on the row it
+keeps. The sum of positive deltas is as before.
+
+**Alternatives.** Per-column NULLs would save a few bytes more but need one lookup per column at a range's start
+and per column in compaction; the three change together nearly always (every tool call changes all of them), so
+they are stored as one unit. Deleting the minute rows' details without a marker was rejected: a NULL must mean
+"same as before", never "none".
+
+**Limits.** A detail older than the 30 days kept is gone with its row; a Box idle that long stores it again at
+its next sample. The migration changes the three columns with `.change()` (SQLite rebuilds the table) and drops
+their `'{}'` and `'[]'` defaults, so a row written without them is NULL, not empty.

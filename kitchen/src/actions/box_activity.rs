@@ -188,7 +188,11 @@ pub async fn sample(machines: Vec<String>, now: Timestamp) -> laravel::Result<()
                     return None;
                 }
             };
-            Some(stored(&record, now, reading, &redactor))
+            let previous = newest_details(record.id).await.unwrap_or_else(|error| {
+                tracing::warn!(machine = %record.machine, %error, "storing the whole activity detail: the newest one was not read");
+                None
+            });
+            Some(stored(&record, now, reading, &redactor, previous.as_ref()))
         })
         .buffer_unordered(CONCURRENT)
         .filter_map(|row| async move { row })
@@ -202,8 +206,10 @@ pub async fn sample(machines: Vec<String>, now: Timestamp) -> laravel::Result<()
 }
 
 /// The retention of [`box_usage::compact`] for the activity samples: a bucket's rows become its
-/// last one, whose counters and snapshots are the bucket's, standing for 15 minutes. The usage
-/// sampler calls it only after a sample that worked.
+/// last one, whose counters and snapshots are the bucket's, standing for 15 minutes. The kept row
+/// takes the newest threads, tools and errors that a row of its bucket stored, so deleting the
+/// row that stored a change does not lose it. The usage sampler calls it only after a sample that
+/// worked.
 pub async fn compact(now: Timestamp) -> laravel::Result<()> {
     BoxActivitySample::query()
         .filter(BoxActivitySample::box_id.is_null() & BoxActivitySample::sampled_at.lt(now - HISTORY))
@@ -225,6 +231,16 @@ pub async fn compact(now: Timestamp) -> laravel::Result<()> {
             minutes: box_usage::BUCKET_MINUTES,
         })
         .await?;
+        if last.threads.is_none()
+            && let Some(changed) = bucket.iter().rev().find_map(StoredDetails::of)
+        {
+            update!(BoxActivitySample::query().filter(BoxActivitySample::id.eq(last.id)) {
+                threads: Some(changed.threads),
+                tools: Some(changed.tools),
+                errors: Some(changed.errors),
+            })
+            .await?;
+        }
         let others: Vec<u64> = bucket.iter().map(|row| row.id).collect();
         BoxActivitySample::query()
             .filter(BoxActivitySample::id.is_in(others))
@@ -256,11 +272,45 @@ async fn read(record: &BoxRecord) -> Option<Reading> {
     serde_json::from_str(result.output().trim()).ok()
 }
 
+/// The threads, tools and failed tool calls of a sample as stored, which are stored together and
+/// only when they differ from the Box's newest stored ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredDetails {
+    threads: String,
+    tools: String,
+    errors: String,
+}
+
+impl StoredDetails {
+    /// What the row stored, `None` for a row that left it unchanged.
+    fn of(row: &BoxActivitySample) -> Option<Self> {
+        Some(Self {
+            threads: row.threads.clone()?,
+            tools: row.tools.clone().unwrap_or_else(|| "{}".to_owned()),
+            errors: row.errors.clone().unwrap_or_else(|| "[]".to_owned()),
+        })
+    }
+}
+
+/// The details the Box's newest row that stored them holds, which every row after it without
+/// its own repeats.
+async fn newest_details(box_id: u64) -> laravel::Result<Option<StoredDetails>> {
+    let row = BoxActivitySample::query()
+        .filter(BoxActivitySample::box_id.eq(box_id) & BoxActivitySample::threads.is_not_null())
+        .order_by(BoxActivitySample::sampled_at.desc())
+        .order_by(BoxActivitySample::id.desc())
+        .first()
+        .await?;
+
+    Ok(row.as_ref().and_then(StoredDetails::of))
+}
+
 fn stored(
     record: &BoxRecord,
     now: Timestamp,
     reading: Reading,
     redactor: &Redactor,
+    previous: Option<&StoredDetails>,
 ) -> crate::models::BoxActivitySampleRow {
     let (input_tokens, output_tokens) = reading.agents.values().fold((0, 0), |(input, output), agent| {
         (input + agent.input, output + agent.output)
@@ -293,6 +343,8 @@ fn stored(
         })
         .collect();
     let errors = serde_json::to_string(&errors).unwrap_or_else(|_| "[]".to_owned());
+    let details = StoredDetails { threads, tools, errors };
+    let changed = (previous != Some(&details)).then_some(details);
     let last_prompt = reading.last_prompt;
     let last_tool = reading.last_tool;
 
@@ -313,9 +365,9 @@ fn stored(
         last_tool: last_tool.as_ref().map(|tool| text(&tool.text)),
         last_tool_failed: last_tool.as_ref().is_some_and(|tool| tool.failed),
         models: models,
-        threads: threads,
-        tools: tools,
-        errors: errors,
+        threads: changed.as_ref().map(|details| details.threads.clone()),
+        tools: changed.as_ref().map(|details| details.tools.clone()),
+        errors: changed.map(|details| details.errors),
     })
 }
 
