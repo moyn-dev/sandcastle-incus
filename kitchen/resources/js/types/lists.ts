@@ -76,4 +76,64 @@ export interface BoxStatus {
     /** GitHub did not answer now: this is the last status known. */
     stale: boolean;
     checked_at: string | null;
+    /** The Box's CPU and memory over the last hour; `null` when the Kitchen has no sample of it. */
+    usage: BoxUsage | null;
+    /** What the agents on the Box did; `null` when the Kitchen has no sample of it. */
+    activity: BoxActivity | null;
+}
+
+/** A running Box's CPU and memory from the Kitchen's samples, one a minute for the last hour. */
+export interface BoxUsage {
+    /** Oldest first. */
+    points: UsagePoint[];
+    memory_limit_bytes: number;
+    /** When the newest sample was taken. */
+    sampled_at: string;
+    /** No sample for over three minutes: sampling failed since. */
+    stale: boolean;
+}
+
+export interface UsagePoint {
+    at: string;
+    /** Share of the Box's CPU allowance; `null` for the first point and after a restart. */
+    cpu_percent: number | null;
+    memory_bytes: number;
+}
+
+/** What the agents on a running Box did, from the Kitchen's samples, one a minute for the last hour. */
+export interface BoxActivity {
+    /** Oldest first. */
+    points: ActivityPoint[];
+    /** Sums over the stored hour. */
+    hour: {
+        tokens: number;
+        input_tokens: number;
+        output_tokens: number;
+        tool_calls: number;
+        tool_errors: number;
+        prompts: number;
+    };
+    /** Since the Box was made, earlier Launches of it included. */
+    total: {
+        input_tokens: number;
+        output_tokens: number;
+        tool_calls: number;
+        tool_errors: number;
+        prompts: number;
+        agents: Record<string, { input: number; output: number }>;
+    };
+    /** Redacted before the Kitchen stored it. */
+    last_prompt: { at: string; text: string } | null;
+    last_tool: { at: string; kind: string; text: string; failed: boolean } | null;
+    sampled_at: string;
+    /** No sample for over three minutes: reading the Box failed since. */
+    stale: boolean;
+}
+
+export interface ActivityPoint {
+    at: string;
+    /** What grew since the point before; `null` for the first point and where a counter went down. */
+    tokens: number | null;
+    tool_calls: number | null;
+    tool_errors: number | null;
 }

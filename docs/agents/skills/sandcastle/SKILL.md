@@ -39,6 +39,13 @@ where it is absent and `fields` holds the columns. Both shapes carry
 result rather than assuming: an install's project prefix, DNS suffix, and remote
 name are all operator-chosen and differ per deployment.
 
+`sc stats [--project <name>] --json` gives each machine's CPU and memory in
+one Incus call: `[{name, state, cpuUsageNs, cpuAllowanceNs,
+memoryUsageBytes, memoryPeakBytes, memoryLimitBytes}]`, sorted by name. The
+five numbers are present only for a running machine, never zeroed for a
+stopped one. `cpuUsageNs` is cumulative, so take a CPU share from two
+readings.
+
 Switch context with `sc remote switch <name>` (install), `sc tenant switch
 <name>` (`sc t sw`), `sc project switch <name>`. Every switch writes the nearest
 `.sandcastle.yml` (remote, project AND tenant), searching the current directory

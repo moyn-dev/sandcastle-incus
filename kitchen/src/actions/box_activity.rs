@@ -1,0 +1,422 @@
+//! What the agents on the running Boxes do (#423): tokens, tool calls, errors and the newest
+//! prompt and tool call. The usage sampler runs `activity.py` on each running Box in the same
+//! scheduled run and keeps an hour of samples; the Box list reads only the samples, so no page
+//! waits for or fails on a Box.
+
+use std::collections::BTreeMap;
+
+use futures_util::{StreamExt, stream};
+use laravel::model::row;
+use laravel::time::{Timestamp, ToSpan};
+use serde::{Deserialize, Serialize};
+
+use crate::actions::box_usage::{HISTORY, STALE_AFTER};
+use crate::actions::redact::Redactor;
+use crate::actions::sc;
+use crate::models::{BoxActivitySample, BoxRecord};
+
+/// The script that reads the agents' files on a Box and prints one [`Reading`].
+const SCRIPT: &str = include_str!("activity.py");
+/// How many Boxes are read at once.
+const CONCURRENT: usize = 8;
+/// The most of a prompt or a tool call's text that is kept, after redaction.
+const TEXT_CHARS: usize = 300;
+
+/// What the Box list shows of the agents on a Box.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BoxActivity {
+    /// Oldest first, about one a minute for the last hour.
+    pub points: Vec<ActivityPoint>,
+    /// What the agents did over the stored hour.
+    pub hour: HourActivity,
+    /// Since the Box was made, earlier Launches of it included.
+    pub total: TotalActivity,
+    pub last_prompt: Option<LastPrompt>,
+    pub last_tool: Option<LastTool>,
+    pub sampled_at: Timestamp,
+    /// The newest sample is older than `STALE_AFTER`: reading the Box has failed since.
+    pub stale: bool,
+}
+
+/// What happened between a sample and the one before it. `None` for the first sample, for no
+/// time between them, or where the counter went down (the agents' files were removed).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ActivityPoint {
+    pub at: Timestamp,
+    pub tokens: Option<i64>,
+    pub tool_calls: Option<i64>,
+    pub tool_errors: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct HourActivity {
+    pub tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub tool_calls: i64,
+    pub tool_errors: i64,
+    pub prompts: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TotalActivity {
+    #[serde(flatten)]
+    pub counters: Counters,
+    pub agents: BTreeMap<String, AgentTokens>,
+}
+
+/// The cumulative counters of one sample.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Counters {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub tool_calls: i64,
+    pub tool_errors: i64,
+    pub prompts: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTokens {
+    pub input: i64,
+    pub output: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastPrompt {
+    pub at: Timestamp,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastTool {
+    pub at: Timestamp,
+    pub kind: String,
+    pub text: String,
+    pub failed: bool,
+}
+
+/// One stored sample of a Box, as the reading works with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sample {
+    pub sampled_at: Timestamp,
+    pub counters: Counters,
+    pub agents: BTreeMap<String, AgentTokens>,
+    pub last_prompt: Option<LastPrompt>,
+    pub last_tool: Option<LastTool>,
+}
+
+/// What `activity.py` prints.
+#[derive(Debug, Deserialize)]
+struct Reading {
+    agents: BTreeMap<String, AgentTokens>,
+    tool_calls: i64,
+    tool_errors: i64,
+    prompts: i64,
+    last_prompt: Option<LastPrompt>,
+    last_tool: Option<LastTool>,
+}
+
+/// Reads each of `machines` that has a record, at most [`CONCURRENT`] at once, and writes one
+/// sample per Box that answered, all at `now`. A Box that fails, times out or prints something
+/// else gets no sample this time and holds up no other.
+pub async fn sample(machines: Vec<String>, now: Timestamp) -> laravel::Result<()> {
+    if machines.is_empty() {
+        return Ok(());
+    }
+    let records = BoxRecord::query()
+        .filter(BoxRecord::machine.is_in(machines))
+        .get()
+        .await?;
+    let rows: Vec<_> = stream::iter(records)
+        .map(|record| async move {
+            let reading = read(&record).await?;
+            let redactor = match Redactor::of_box(&record).await {
+                Ok(redactor) => redactor,
+                Err(error) => {
+                    tracing::warn!(machine = %record.machine, %error, "no activity sample: its redaction failed");
+                    return None;
+                }
+            };
+            Some(stored(&record.machine, now, reading, &redactor))
+        })
+        .buffer_unordered(CONCURRENT)
+        .filter_map(|row| async move { row })
+        .collect()
+        .await;
+    if !rows.is_empty() {
+        BoxActivitySample::insert(rows).await?;
+    }
+
+    Ok(())
+}
+
+/// Removes the samples older than [`HISTORY`] at `now`. The usage sampler calls it only after a
+/// sample that worked, as it prunes its own.
+pub async fn prune(now: Timestamp) -> laravel::Result<()> {
+    BoxActivitySample::query()
+        .filter(BoxActivitySample::sampled_at.lt(now - HISTORY))
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+/// One run of the script on the Box. Its output is never logged.
+async fn read(record: &BoxRecord) -> Option<Reading> {
+    let name = record.machine.parse().ok()?;
+    let result = sc::connect(&name, "python3 -")
+        .ok()?
+        .input(SCRIPT)
+        .timeout(20.seconds())
+        .run()
+        .await
+        .ok()?;
+    if !result.successful() {
+        return None;
+    }
+
+    serde_json::from_str(result.output().trim()).ok()
+}
+
+fn stored(machine: &str, now: Timestamp, reading: Reading, redactor: &Redactor) -> crate::models::BoxActivitySampleRow {
+    let (input_tokens, output_tokens) = reading.agents.values().fold((0, 0), |(input, output), agent| {
+        (input + agent.input, output + agent.output)
+    });
+    let text = |text: &str| redactor.text(text).chars().take(TEXT_CHARS).collect::<String>();
+    let agents = serde_json::to_string(&reading.agents).unwrap_or_else(|_| "{}".to_owned());
+    let last_prompt = reading.last_prompt;
+    let last_tool = reading.last_tool;
+
+    row!(BoxActivitySample {
+        machine: machine,
+        sampled_at: now,
+        input_tokens: input_tokens,
+        output_tokens: output_tokens,
+        tool_calls: reading.tool_calls,
+        tool_errors: reading.tool_errors,
+        prompts: reading.prompts,
+        agents: agents,
+        last_prompt_at: last_prompt.as_ref().map(|prompt| prompt.at),
+        last_prompt: last_prompt.as_ref().map(|prompt| text(&prompt.text)),
+        last_tool_at: last_tool.as_ref().map(|tool| tool.at),
+        last_tool_kind: last_tool.as_ref().map(|tool| tool.kind.clone()),
+        last_tool: last_tool.as_ref().map(|tool| text(&tool.text)),
+        last_tool_failed: last_tool.as_ref().is_some_and(|tool| tool.failed),
+    })
+}
+
+/// The Box's activity over the last hour and since it was made, from the stored samples alone.
+/// `None` when the Box has none.
+pub async fn of(machine: &str) -> laravel::Result<Option<BoxActivity>> {
+    let samples = BoxActivitySample::query()
+        .filter(BoxActivitySample::machine.eq(machine))
+        .order_by(BoxActivitySample::sampled_at)
+        .order_by(BoxActivitySample::id)
+        .get()
+        .await?;
+    let samples: Vec<Sample> = samples.iter().map(Sample::from).collect();
+
+    Ok(summarize(&samples, Timestamp::from(laravel::now())))
+}
+
+/// The activity that `samples`, oldest first, show at `now`.
+pub fn summarize(samples: &[Sample], now: Timestamp) -> Option<BoxActivity> {
+    let newest = samples.last()?;
+    let first = samples.first().map(|sample| ActivityPoint {
+        at: sample.sampled_at,
+        tokens: None,
+        tool_calls: None,
+        tool_errors: None,
+    });
+    let mut hour = HourActivity::default();
+    let mut points: Vec<_> = first.into_iter().collect();
+    for pair in samples.windows(2) {
+        let change = |counter: fn(&Counters) -> i64| change(&pair[0], &pair[1], counter);
+        let input_tokens = change(|c| c.input_tokens);
+        let output_tokens = change(|c| c.output_tokens);
+        let tokens = change(|c| c.input_tokens + c.output_tokens);
+        let tool_calls = change(|c| c.tool_calls);
+        let tool_errors = change(|c| c.tool_errors);
+        hour.tokens += tokens.unwrap_or(0);
+        hour.input_tokens += input_tokens.unwrap_or(0);
+        hour.output_tokens += output_tokens.unwrap_or(0);
+        hour.tool_calls += tool_calls.unwrap_or(0);
+        hour.tool_errors += tool_errors.unwrap_or(0);
+        hour.prompts += change(|c| c.prompts).unwrap_or(0);
+        points.push(ActivityPoint {
+            at: pair[1].sampled_at,
+            tokens,
+            tool_calls,
+            tool_errors,
+        });
+    }
+
+    Some(BoxActivity {
+        points,
+        hour,
+        total: TotalActivity {
+            counters: newest.counters,
+            agents: newest.agents.clone(),
+        },
+        last_prompt: newest.last_prompt.clone(),
+        last_tool: newest.last_tool.clone(),
+        sampled_at: newest.sampled_at,
+        stale: now.duration_since(newest.sampled_at) > STALE_AFTER,
+    })
+}
+
+/// How much a counter grew between two samples: `None` for no time between them or a counter
+/// that went down.
+fn change(before: &Sample, after: &Sample, counter: fn(&Counters) -> i64) -> Option<i64> {
+    let grown = counter(&after.counters) - counter(&before.counters);
+    (after.sampled_at > before.sampled_at && grown >= 0).then_some(grown)
+}
+
+impl From<&BoxActivitySample> for Sample {
+    fn from(row: &BoxActivitySample) -> Self {
+        Self {
+            sampled_at: row.sampled_at,
+            counters: Counters {
+                input_tokens: row.input_tokens,
+                output_tokens: row.output_tokens,
+                tool_calls: row.tool_calls,
+                tool_errors: row.tool_errors,
+                prompts: row.prompts,
+            },
+            agents: serde_json::from_str(&row.agents).unwrap_or_default(),
+            last_prompt: row.last_prompt_at.map(|at| LastPrompt {
+                at,
+                text: row.last_prompt.clone().unwrap_or_default(),
+            }),
+            last_tool: row.last_tool_at.map(|at| LastTool {
+                at,
+                kind: row.last_tool_kind.clone().unwrap_or_default(),
+                text: row.last_tool.clone().unwrap_or_default(),
+                failed: row.last_tool_failed,
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + second).unwrap()
+    }
+
+    fn sample(second: i64, tokens: i64, tool_calls: i64, tool_errors: i64) -> Sample {
+        Sample {
+            sampled_at: at(second),
+            counters: Counters {
+                input_tokens: tokens,
+                output_tokens: tokens / 10,
+                tool_calls,
+                tool_errors,
+                prompts: tool_calls / 10,
+            },
+            agents: BTreeMap::new(),
+            last_prompt: None,
+            last_tool: None,
+        }
+    }
+
+    #[test]
+    fn each_point_is_what_grew_since_the_sample_before_and_the_hour_is_their_sum() {
+        let activity = summarize(
+            &[
+                sample(0, 1_000, 10, 1),
+                sample(60, 3_000, 30, 1),
+                sample(120, 4_000, 50, 3),
+            ],
+            at(120),
+        )
+        .expect("activity");
+
+        let tokens: Vec<_> = activity.points.iter().map(|p| p.tokens).collect();
+        let tools: Vec<_> = activity.points.iter().map(|p| p.tool_calls).collect();
+        let errors: Vec<_> = activity.points.iter().map(|p| p.tool_errors).collect();
+        assert_eq!(tokens, [None, Some(2_200), Some(1_100)]);
+        assert_eq!(tools, [None, Some(20), Some(20)]);
+        assert_eq!(errors, [None, Some(0), Some(2)]);
+        assert_eq!(
+            activity.hour,
+            HourActivity {
+                tokens: 3_300,
+                input_tokens: 3_000,
+                output_tokens: 300,
+                tool_calls: 40,
+                tool_errors: 2,
+                prompts: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn a_counter_that_went_down_gives_no_point_and_adds_nothing_to_the_hour() {
+        let activity = summarize(
+            &[
+                sample(0, 5_000, 100, 9),
+                sample(60, 1_000, 120, 2),
+                sample(120, 1_500, 130, 2),
+            ],
+            at(120),
+        )
+        .expect("activity");
+
+        assert_eq!(activity.points[1].tokens, None);
+        assert_eq!(activity.points[1].tool_calls, Some(20));
+        assert_eq!(activity.points[1].tool_errors, None);
+        assert_eq!(activity.points[2].tokens, Some(550));
+        assert_eq!(activity.hour.tokens, 550);
+        assert_eq!(activity.hour.tool_calls, 30);
+        assert_eq!(activity.hour.tool_errors, 0);
+    }
+
+    #[test]
+    fn two_samples_at_one_time_give_no_point() {
+        let activity = summarize(&[sample(60, 0, 0, 0), sample(60, 100, 1, 0)], at(60)).expect("activity");
+
+        assert_eq!(activity.points[1].tokens, None);
+        assert_eq!(activity.hour, HourActivity::default());
+    }
+
+    #[test]
+    fn the_totals_and_the_last_action_are_the_newest_samples() {
+        let mut newest = sample(60, 9_000, 70, 4);
+        newest.agents.insert(
+            "codex".to_owned(),
+            AgentTokens {
+                input: 9_000,
+                output: 900,
+            },
+        );
+        newest.last_tool = Some(LastTool {
+            at: at(50),
+            kind: "command_execution".to_owned(),
+            text: "cargo test".to_owned(),
+            failed: true,
+        });
+        let activity = summarize(&[sample(0, 1, 1, 1), newest.clone()], at(60)).expect("activity");
+
+        assert_eq!(activity.total.counters, newest.counters);
+        assert_eq!(activity.total.agents, newest.agents);
+        assert_eq!(activity.last_tool, newest.last_tool);
+        assert_eq!(activity.last_prompt, None);
+        assert_eq!(activity.sampled_at, at(60));
+    }
+
+    #[test]
+    fn activity_is_stale_once_the_newest_sample_is_older_than_three_minutes() {
+        let samples = [sample(0, 0, 0, 0)];
+
+        assert!(!summarize(&samples, at(180)).expect("activity").stale);
+        assert!(summarize(&samples, at(181)).expect("activity").stale);
+    }
+
+    #[test]
+    fn a_box_without_samples_has_no_activity() {
+        assert_eq!(summarize(&[], at(0)), None);
+    }
+}

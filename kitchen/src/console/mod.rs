@@ -8,6 +8,11 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(expire_archives).hourly();
     schedule.call(cleanup_when_due).every_minute();
     schedule.call(bake_when_due).every_minute();
+    schedule.call(sample_box_usage).every_minute();
+}
+
+async fn sample_box_usage() -> laravel::Result<()> {
+    crate::actions::box_usage::sample().await
 }
 
 async fn bake_when_due() -> laravel::Result<()> {

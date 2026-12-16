@@ -1,5 +1,7 @@
 mod archive;
+mod box_activity_sample;
 mod box_record;
+mod box_usage_sample;
 mod cleanup;
 mod cli_token;
 mod github_app;
@@ -13,7 +15,9 @@ mod summary;
 mod user;
 
 pub use archive::Archive;
+pub use box_activity_sample::{BoxActivitySample, BoxActivitySampleRow};
 pub use box_record::{BoxId, BoxPolicy, BoxRecord, LaunchResult, PendingSecret, StoredSiblings, TargetState, Work};
+pub use box_usage_sample::BoxUsageSample;
 pub use cleanup::{Activity, BoxWatch, CleanupMode, CleanupNote, CleanupRun, NoteKind, RunState, Setting};
 pub use cli_token::{CliSignIn, CliToken, SignInState};
 pub use github_app::{Events, GitHubApp, GitHubInstallation, Permissions, RepositoryNames, RepositorySelection};

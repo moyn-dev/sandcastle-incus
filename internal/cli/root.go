@@ -476,6 +476,7 @@ func NewRootCommand(config commandConfig) *cobra.Command {
 	root.AddCommand(newPwdCommand(config, opts))
 	root.AddCommand(newMkdirCommand(config, opts))
 	root.AddCommand(newStatusCommand(config, opts))
+	root.AddCommand(newStatsCommand(config, opts))
 	root.AddCommand(newInfoCommand(config, opts))
 	root.AddCommand(newCreateCommand(config, opts))
 	root.AddCommand(newImageCommand(config, opts))
