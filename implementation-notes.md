@@ -11552,3 +11552,33 @@ fixtures assumed `t3code://pair?token=…`, which holds no address, so the deskt
 the Box's private address. `find` now sets `pairingUrl` to the browser's link after the origin swap, encoded as
 T3 encodes it (all but the unreserved characters). An app link without `pairingUrl` is kept as it is. A
 dependency (`url`, `percent-encoding`) was not added for one parameter.
+
+## 2026-12-16: launch and delete from a Box list stay on the list (#413)
+
+**Where the request came from is a field, `return`, parsed into `ListPage`.** The issue suggested a field over the
+referrer. Only `/` and `/boxes` parse; anything else is a validation error, so the field can never be an open
+redirect. Without the field every answer is as before, so `/go`, the launch pages and `/api/cli` did not change.
+Considered: answering the list page directly from the POST (the issue's wording); a `303` back to the list is the
+Inertia way after a POST or DELETE, keeps one handler per page, and the browser's URL stays the list's.
+
+**Stop stays in place too.** The issue names launch and delete. Stop is the third button on the same row, and
+going to a job page for it alone would be the odd one out.
+
+**"Launch again" is new.** The lists had no launch button, so "a launched Box shows up as launching" had no
+action on the list to start it. Own rows get the button (both pages), which posts to the Box's launch target with
+`return`. A launch needs the person's GitHub token, and a launch takes it out of the session, so a second
+Launch again goes through GitHub first, as the launch page's button does.
+
+**Refusals.** A busy Box and a `launch::check` refusal come back as the `status` flash. The busy sentence drops
+"This is it." on the list, which named the job page. `launchers_box`'s `403` and `404` become a flash on the list
+(`Error::status()` exposes the status). `Refusal::NotFound` (a repository the person cannot read) stays a `404`
+and `IsPullRequest` stays a redirect to the pull request's page: neither is about a row.
+
+**The running count never needs a token.** `running_jobs` is on every page. A token-less request (every page
+after a launch, until the next GitHub round trip) counts only the person's own jobs, which need no GitHub, instead
+of failing every page or sending it through GitHub. It then can be lower than `/jobs`, which asks for a token. It
+looks at the newest 500 unfinished jobs, where `/jobs` looks at the newest 500 jobs; they differ only with 500
+jobs started after an unfinished one.
+
+**Home's "Last launch" column** now shows the last launch's outcome with a link to its log; the newest job moved
+to the State column (`BoxJobState`), as on `/boxes`, so a row does not show its job twice.

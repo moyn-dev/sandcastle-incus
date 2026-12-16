@@ -1,5 +1,6 @@
-import { Link, router } from '@inertiajs/react';
+import { router } from '@inertiajs/react';
 
+import type { ListPage } from '@/types/boxes';
 import type { ListedBox } from '@/types/lists';
 import BoxIcon, { iconButton } from './BoxIcon';
 import SessionsLink from './SessionsLink';
@@ -11,11 +12,14 @@ interface Props {
     unused: boolean;
     waiting: boolean;
     open: () => void;
+    /** The list the buttons are on; a launch, stop or delete returns there (#413). */
+    from: ListPage;
 }
 
-export default function BoxButtons({ box, busy, unused, waiting, open }: Props) {
+export default function BoxButtons({ box, busy, unused, waiting, open, from }: Props) {
     const running = box.state === 'running';
     const path = `/boxes/${box.machine}`;
+    const back = { return: from };
 
     return (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -58,21 +62,20 @@ export default function BoxButtons({ box, busy, unused, waiting, open }: Props) 
                             aria-label="Stop Box"
                             className={iconButton}
                             disabled={busy}
-                            onClick={() => router.post(`${path}/stop`)}
+                            onClick={() => router.post(`${path}/stop`, back, { preserveScroll: true })}
                         >
                             <BoxIcon name="stop" />
                         </button>
                     )}
-                    {box.state === 'stopped' && (
-                        <Link
-                            title="Start Box via Launch"
-                            aria-label="Start Box"
-                            className={iconButton}
-                            href={box.target.path}
-                        >
-                            <BoxIcon name="start" />
-                        </Link>
-                    )}
+                    <button
+                        title={running ? 'Launch again' : 'Start Box (launch again)'}
+                        aria-label={running ? 'Launch again' : 'Start Box'}
+                        className={iconButton}
+                        disabled={busy}
+                        onClick={() => router.post(box.target.path, back, { preserveScroll: true })}
+                    >
+                        <BoxIcon name="start" />
+                    </button>
                     <button
                         title="Delete Box"
                         aria-label="Delete Box"
@@ -84,7 +87,7 @@ export default function BoxButtons({ box, busy, unused, waiting, open }: Props) 
                                     `Delete ${box.machine}? Its agent sessions are archived first. Commits that are not pushed are lost.`,
                                 )
                             ) {
-                                router.delete(path);
+                                router.delete(path, { data: back, preserveScroll: true });
                             }
                         }}
                     >

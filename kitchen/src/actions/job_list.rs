@@ -4,7 +4,7 @@
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::actions::github::GitHubSource;
+use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::visibility::Viewer;
 use crate::models::{Job, JobKind, JobState, User};
 
@@ -76,4 +76,28 @@ pub async fn seen(source: GitHubSource<'_>, user: &User) -> laravel::Result<JobL
         past: past.into_iter().map(row).collect(),
         github_error: viewer.github_error(),
     })
+}
+
+/// How many unfinished jobs the person sees: the length of [`JobList::running`]. It is on every
+/// page, so it never sends the person through GitHub: without a token it counts only the jobs
+/// whose answer needs none, the person's own.
+pub async fn running(source: GitHubSource<'_>, user: &User) -> laravel::Result<usize> {
+    let mut viewer = Viewer::new(source, user);
+    let jobs = Job::query()
+        .filter(Job::state.is_in(JobState::UNFINISHED))
+        .order_by(Job::id.desc())
+        .limit(NEWEST)
+        .get()
+        .await?;
+    let mut count = 0;
+    for job in jobs {
+        match viewer.lists(job.user_id, job.audience(), &job.repository()?).await {
+            Ok(access) if access.can_see() => count += 1,
+            Ok(_) => {}
+            Err(error) if error.is::<GitHubTokenNeeded>() => {}
+            Err(error) => return Err(error),
+        }
+    }
+
+    Ok(count)
 }

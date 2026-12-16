@@ -1,10 +1,13 @@
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 
+import { unfinished } from '@/components/BoxJobState';
 import BoxList from '@/components/BoxList';
 import DeletedArchives from '@/components/DeletedArchives';
+import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary } from '@/types/boxes';
 import type { ListedBox } from '@/types/lists';
+import type { SharedProps } from '@/types/shared';
 
 type View = 'mine' | 'others' | 'deleted';
 
@@ -38,10 +41,22 @@ function tenantPath(boxes: ListedBox[]): string | null {
 
 export default function Index({ view, boxes, archives, sandcastle_error, github_error, herdr }: Props) {
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
+    const { running_jobs } = usePage<SharedProps>().props;
+    usePollWhile(
+        boxes.some((box) => unfinished(box.job)),
+        ['boxes', 'archives', 'sandcastle_error', 'github_error', 'running_jobs', 'status'],
+    );
 
     return (
         <AppLayout wide>
-            <BoxList boxes={view === 'deleted' ? [] : boxes} heading={<h1>Boxes</h1>}>
+            <BoxList boxes={view === 'deleted' ? [] : boxes} from="/boxes" heading={<h1>Boxes</h1>}>
+                {!!running_jobs && (
+                    <p>
+                        <Link href="/jobs">
+                            {running_jobs} {running_jobs === 1 ? 'job' : 'jobs'} running
+                        </Link>
+                    </p>
+                )}
                 <nav aria-label="Views" className="mb-4 flex gap-4">
                     {VIEWS.map((entry) => (
                         <Link

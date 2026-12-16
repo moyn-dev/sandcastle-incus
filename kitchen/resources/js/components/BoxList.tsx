@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { useCallback, useEffect, useReducer, useState, type ReactNode } from 'react';
 
+import type { ListPage } from '@/types/boxes';
 import type { ListedBox } from '@/types/lists';
 import BoxButtons from './BoxButtons';
 import BoxIcon from './BoxIcon';
@@ -43,7 +44,15 @@ function DeviceLine({ devices, connected }: { devices: T3['devices']; connected:
     );
 }
 
-function Row({ box, report }: { box: ListedBox; report: (machine: string, counts: Counts | null) => void }) {
+function Row({
+    box,
+    from,
+    report,
+}: {
+    box: ListedBox;
+    from: ListPage;
+    report: (machine: string, counts: Counts | null) => void;
+}) {
     const [open, setOpen] = useState(false);
     const [, tick] = useReducer((n: number) => n + 1, 0);
     const busy = box.job?.state === 'queued' || box.job?.state === 'running';
@@ -162,6 +171,7 @@ function Row({ box, report }: { box: ListedBox; report: (machine: string, counts
                     busy={busy}
                     unused={!!countdown}
                     waiting={waiting > 0}
+                    from={from}
                     open={() => {
                         t3.reset();
                         setOpen(true);
@@ -185,10 +195,12 @@ function Row({ box, report }: { box: ListedBox; report: (machine: string, counts
 
 export default function BoxList({
     boxes,
+    from,
     heading,
     children,
 }: {
     boxes: ListedBox[];
+    from: ListPage;
     heading: ReactNode;
     children?: ReactNode;
 }) {
@@ -237,7 +249,7 @@ export default function BoxList({
                         <span>Actions</span>
                     </div>
                     {boxes.map((box) => (
-                        <Row key={box.machine} box={box} report={report} />
+                        <Row key={box.machine} box={box} from={from} report={report} />
                     ))}
                 </div>
             )}

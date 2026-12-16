@@ -1,8 +1,10 @@
 import { usePage } from '@inertiajs/react';
 
+import { unfinished } from '@/components/BoxJobState';
 import BoxList from '@/components/BoxList';
 import DeletedArchives from '@/components/DeletedArchives';
 import GoForm from '@/components/GoForm';
+import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary, JobSummary, Target, Work } from '@/types/boxes';
 import type { ListedBox } from '@/types/lists';
@@ -38,6 +40,10 @@ interface Props {
 
 export default function Home({ version, org, simulated, boxes, sandcastle_error, deleted }: Props) {
     const { user } = usePage<SharedProps>().props;
+    usePollWhile(
+        (boxes ?? []).some((box) => unfinished(box.job)),
+        ['boxes', 'deleted', 'sandcastle_error', 'running_jobs', 'status'],
+    );
 
     return (
         <AppLayout wide={!!user}>
@@ -57,6 +63,7 @@ export default function Home({ version, org, simulated, boxes, sandcastle_error,
                         <GoForm />
                     </section>
                     <BoxList
+                        from="/"
                         heading={<h2>Your Boxes</h2>}
                         boxes={(boxes ?? []).map((box): ListedBox => ({
                             ...box,

@@ -2,7 +2,8 @@ use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::actions::job_toast;
+use crate::actions::github::GitHubSource;
+use crate::actions::{job_list, job_toast};
 use crate::models::User;
 
 pub struct HandleInertiaRequests;
@@ -12,6 +13,8 @@ impl inertia::Middleware for HandleInertiaRequests {
         let user: Option<User> = request.user().await?;
         let toast_session = request.session().ok().cloned();
         let toast_user = user.as_ref().map(|user| user.id);
+        let counted_session = toast_session.clone();
+        let counted_user = user.clone();
 
         Ok(props! {
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
@@ -25,6 +28,12 @@ impl inertia::Middleware for HandleInertiaRequests {
                     return Ok(None);
                 };
                 Ok(job_toast::followed(&session, user).await?.as_ref().map(job_toast::props))
+            }),
+            running_jobs => inertia::lazy(async move || -> laravel::Result<Option<usize>> {
+                let (Some(session), Some(user)) = (counted_session, counted_user) else {
+                    return Ok(None);
+                };
+                Ok(Some(job_list::running(GitHubSource::Session(&session), &user).await?))
             }),
         })
     }
