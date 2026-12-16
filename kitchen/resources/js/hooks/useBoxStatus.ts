@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import type { BoxStatus, BoxUsage, PullStatus, UsagePoint } from '@/types/lists';
+import type { ActivityPoint, BoxActivity, BoxStatus, BoxUsage, PullStatus, UsagePoint } from '@/types/lists';
 
 const EVERY_MS = 45_000;
 
@@ -47,22 +47,79 @@ function usage(value: unknown): value is BoxUsage {
     );
 }
 
+function count(value: unknown): value is number | null {
+    return value === null || typeof value === 'number';
+}
+
+function numbers(value: unknown, keys: string[]): boolean {
+    return record(value) && keys.every((key) => typeof value[key] === 'number');
+}
+
+function activityPoint(value: unknown): value is ActivityPoint {
+    return (
+        record(value) &&
+        typeof value.at === 'string' &&
+        count(value.tokens) &&
+        count(value.tool_calls) &&
+        count(value.tool_errors)
+    );
+}
+
+function lastPrompt(value: unknown): boolean {
+    return value === null || (record(value) && typeof value.at === 'string' && typeof value.text === 'string');
+}
+
+function lastTool(value: unknown): boolean {
+    return (
+        value === null ||
+        (record(value) &&
+            typeof value.at === 'string' &&
+            typeof value.kind === 'string' &&
+            typeof value.text === 'string' &&
+            typeof value.failed === 'boolean')
+    );
+}
+
+function activity(value: unknown): value is BoxActivity {
+    return (
+        record(value) &&
+        Array.isArray(value.points) &&
+        value.points.length > 0 &&
+        value.points.every(activityPoint) &&
+        numbers(value.hour, ['tokens', 'input_tokens', 'output_tokens', 'tool_calls', 'tool_errors', 'prompts']) &&
+        numbers(value.total, ['input_tokens', 'output_tokens', 'tool_calls', 'tool_errors', 'prompts']) &&
+        record((value.total as Record<string, unknown>).agents) &&
+        Object.values((value.total as Record<string, unknown>).agents as object).every((agent) =>
+            numbers(agent, ['input', 'output']),
+        ) &&
+        lastPrompt(value.last_prompt) &&
+        lastTool(value.last_tool) &&
+        typeof value.sampled_at === 'string' &&
+        typeof value.stale === 'boolean'
+    );
+}
+
 function parse(value: unknown): BoxStatus | null {
     if (
         !record(value) ||
         !(value.usage === undefined || value.usage === null || usage(value.usage)) ||
+        !(value.activity === undefined || value.activity === null || activity(value.activity)) ||
         !(value.pull === null || pull(value.pull)) ||
         !(value.issue_state === null || oneOf(value.issue_state, ['open', 'closed', 'merged'])) ||
         !(value.title === null || typeof value.title === 'string') ||
         typeof value.stale !== 'boolean'
     )
         return null;
-    return { ...(value as unknown as BoxStatus), usage: (value.usage ?? null) as BoxUsage | null };
+    return {
+        ...(value as unknown as BoxStatus),
+        usage: (value.usage ?? null) as BoxUsage | null,
+        activity: (value.activity ?? null) as BoxActivity | null,
+    };
 }
 
 /**
  * Where the Box's issue and pull request stand on GitHub, asked once the row is shown and every
- * 45 seconds while the tab is visible, with the Box's CPU and memory from the Kitchen's samples. A failed ask keeps
+ * 45 seconds while the tab is visible, with the Box's CPU and memory and its agents' activity from the Kitchen's samples. A failed ask keeps
  * the last answer and sets `failed`.
  */
 export default function useBoxStatus(machine: string) {

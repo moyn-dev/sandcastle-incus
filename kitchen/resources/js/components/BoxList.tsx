@@ -3,7 +3,7 @@ import { useCallback, useEffect, useReducer, useState, type ReactNode } from 're
 
 import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
-import type { BoxUsage, ListedBox, PullStatus } from '@/types/lists';
+import type { ActivityPoint, BoxActivity, BoxUsage, ListedBox, PullStatus } from '@/types/lists';
 import BoxButtons from './BoxButtons';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
@@ -117,6 +117,105 @@ function UsageLines({ usage, stale }: { usage: BoxUsage; stale: boolean }) {
             {stale && (
                 <div className="text-muted italic">
                     stale · <When at={usage.sampled_at} />
+                </div>
+            )}
+        </div>
+    );
+}
+
+/** 1234 as 1.2k, 3456789 as 3.5M. */
+function compact(n: number): string {
+    const short = (value: number, unit: string) => `${value.toFixed(value < 10 ? 1 : 0).replace(/\.0$/, '')}${unit}`;
+    if (n < 1000) return String(n);
+    if (n < 1_000_000) return short(n / 1000, 'k');
+    return short(n / 1_000_000, 'M');
+}
+
+function clock(at: string): string {
+    return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** Each point's growth per minute: a gap after a missed sample does not show as a spike. */
+function perMinute(points: ActivityPoint[], key: 'tokens' | 'tool_calls'): (number | null)[] {
+    return points.map((p, i) => {
+        const grown = p[key];
+        if (grown === null || i === 0) return null;
+        const minutes = (Date.parse(p.at) - Date.parse(points[i - 1].at)) / 60_000;
+        return minutes > 0 ? grown / minutes : null;
+    });
+}
+
+/**
+ * What the agents on a running Box did: tokens and tool calls over the last hour with a line per minute, errors,
+ * the totals since the Box was made, and the newest tool call and prompt. Dimmed and marked when the numbers are old.
+ */
+function ActivityLines({ activity, stale }: { activity: BoxActivity; stale: boolean }) {
+    const { hour, total, last_tool: tool, last_prompt: prompt } = activity;
+    const times = activity.points.map((p) => clock(p.at));
+    const tokens = perMinute(activity.points, 'tokens');
+    const tools = perMinute(activity.points, 'tool_calls');
+    const labelled = (values: (number | null)[], what: string) =>
+        values.map((v, i) => `${times[i]}: ${v === null ? 'not known' : `${compact(Math.round(v))} ${what} a minute`}`);
+    const agents = Object.entries(total.agents)
+        .map(([name, t]) => `${name}: ${compact(t.input)} in, ${compact(t.output)} out`)
+        .join('\n');
+    return (
+        <div
+            className={`mt-2 min-w-0 space-y-0.5 text-xs tabular-nums ${stale ? 'opacity-60' : ''}`}
+            aria-label="agent activity"
+            title={stale ? `Last read ${new Date(activity.sampled_at).toLocaleString()}` : undefined}
+        >
+            <div className="flex items-center justify-between gap-2">
+                <span>{compact(hour.tokens)} tokens/h</span>
+                <Sparkline
+                    values={tokens}
+                    max={Math.max(1, ...tokens.map((v) => v ?? 0))}
+                    labels={labelled(tokens, 'tokens')}
+                    label="Tokens a minute over the last hour"
+                />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+                <span>{compact(hour.tool_calls)} tool calls/h</span>
+                <Sparkline
+                    values={tools}
+                    max={Math.max(1, ...tools.map((v) => v ?? 0))}
+                    labels={labelled(tools, 'tool calls')}
+                    label="Tool calls a minute over the last hour"
+                />
+            </div>
+            <div className={hour.tool_errors > 0 ? 'text-bad' : 'text-muted'}>
+                {compact(hour.tool_errors)} {hour.tool_errors === 1 ? 'error' : 'errors'}/h
+            </div>
+            <div
+                className="truncate text-muted"
+                title={`Since the Box was made, earlier launches included\n${agents}`.trim()}
+            >
+                total {compact(total.input_tokens + total.output_tokens)} tok · {compact(total.tool_calls)} tools ·{' '}
+                {compact(total.tool_errors)} err
+            </div>
+            {tool && (
+                <div className="flex min-w-0 items-baseline gap-1" title={`${tool.kind}: ${tool.text}`}>
+                    <span className="shrink-0 text-muted">Last:</span>
+                    <span className="shrink-0">{tool.kind}</span>
+                    <code className="min-w-0 truncate">{tool.text}</code>
+                    {tool.failed && <span className="shrink-0 text-bad">failed</span>}
+                    <span className="shrink-0 text-muted">
+                        <When at={tool.at} />
+                    </span>
+                </div>
+            )}
+            {prompt && (
+                <div className="flex min-w-0 items-baseline gap-1" title={prompt.text}>
+                    <span className="shrink-0 text-muted">Prompt:</span>
+                    <span className="min-w-0 truncate">“{prompt.text}”</span>
+                    <span className="shrink-0 text-muted">
+                        <When at={prompt.at} />
+                    </span>
+                </div>
+            )}
+            {stale && (
+                <div className="text-muted italic">
+                    stale · <When at={activity.sampled_at} />
                 </div>
             )}
         </div>
@@ -243,6 +342,12 @@ function Row({
                                 ? 'T3 unavailable'
                                 : 'Checking T3…'}
                     </span>
+                )}
+                {box.state === 'running' && github.status?.activity && (
+                    <ActivityLines
+                        activity={github.status.activity}
+                        stale={github.failed || github.status.activity.stale}
+                    />
                 )}
             </div>
             <div className="col-start-2 row-start-2 lg:col-start-auto lg:row-start-auto">
