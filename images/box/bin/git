@@ -50,8 +50,6 @@ done
 
 # clone's options: only those a clone through the mirror keeps the meaning of. --reference, --mirror, --bare,
 # --shared, --local, --separate-git-dir, --recurse-submodules and anything else are the real git's alone.
-# --filter too: the mirror is full, so a partial clone through it would build that whole mirror first and then
-# copy every blob in (--dissociate), where origin alone sends a fraction. A full clone cannot use a partial mirror.
 pos=()
 j=$((i + 1))
 while [ "$j" -lt "$n" ]; do
@@ -62,7 +60,7 @@ while [ "$j" -lt "$n" ]; do
   fi
   case $a in
     -q | --quiet | -v | --verbose | --progress | -n | --no-checkout | --single-branch | --no-single-branch | --no-tags) ;;
-    -b | --branch | -o | --origin | --depth | --shallow-since | --template | -j | --jobs)
+    -b | --branch | -o | --origin | --depth | --shallow-since | --filter | --template | -j | --jobs)
       [ $((j + 1)) -lt "$n" ] || as_given
       j=$((j + 1))
       ;;
@@ -72,7 +70,7 @@ while [ "$j" -lt "$n" ]; do
       configs+=(-c "${args[j]}")
       ;;
     --config=*) configs+=(-c "${a#--config=}") ;;
-    --branch=* | --origin=* | --depth=* | --shallow-since=* | --template=* | --jobs=*) ;;
+    --branch=* | --origin=* | --depth=* | --shallow-since=* | --filter=* | --template=* | --jobs=*) ;;
     -*) as_given ;;
     *) pos+=("$a") ;;
   esac

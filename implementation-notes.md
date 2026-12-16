@@ -11379,13 +11379,12 @@ before wrote for at most an hour, so a sign-out right after the update leaves no
 keeping the refresh token past the hour and renewing it in the Kitchen (an issue), which would end the hourly
 trip and changes the rule that a person's token is kept at most an hour.
 
-## 2026-12-15: partial clones bypass the git cache
+## 2026-12-16: partial clones take the git cache again (revert of #405)
 
-`box/bin/git` passes a clone with `--filter` to git as given. 7os-home's setup clones its read-only upstreams with
-`--filter=blob:none`. Through the cache those clones first built full mirrors (about 7 GB for 7os-home's set) and
-then copied every blob into the Box with `--dissociate`, so the first Launch with an empty cache took 989 s in its
-setup step where it took 296 s before the cache, and each Box held all of `fox`'s 846 MB. Alternatives: a partial
-mirror (`--filter=blob:none` on the mirror). A partial clone through it works, but a full clone through it fails
-(`fatal: unable to read <blob>`, `cannot repack to clean up`, git 2.56.1, tried locally), and the wrapper would then
-clone a second time from origin. Doing it right needs a partial and a full mirror per repository; left for later,
-if the partial clones turn out to be the slow part. Full clones keep the full mirror.
+#405 (v0.38.2) sent `git clone --filter` past the git cache, to spare the first Launch the full mirror fill (989 s
+for 7os-home) and each Box the full objects (`fox` 846 MB instead of 311 MB). Measured on the next Launch (#55, job
+58): the setup step took 366 s, against 109 s and 121 s with the full cache, because 7os-home's partial clones of
+its upstreams are most of that step. A mirror is filled once and kept 30 days after its last use, so the full
+cache wins on every Launch but the first. Reverted in v0.38.3. The disk per Box is the price kept. A partial mirror
+beside the full one (partial clones read the partial one, full clones the full one) would have both; it is left
+for later. A full clone through a partial mirror alone fails (`unable to read <blob>`, git 2.56.1).
