@@ -116,7 +116,9 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
 `sc box pair <box>` asks a running Box for a new T3 pairing link, as the
 Box's pairing page does. It prints the browser link and the `t3code://` app
 link, valid for 15 minutes; `--json` prints
-`{"pairing_url", "app_link", "minutes_left"}`.
+`{"pairing_url", "app_link", "minutes_left"}`. `--qr` also prints the browser
+link as a terminal QR code to scan with an iPhone on the tailnet; with
+`--json` it changes nothing.
 
 - Who may: the launcher, and anyone who can write to the Box's repository.
   Anyone else gets `404`. Your own Box needs no GitHub access.

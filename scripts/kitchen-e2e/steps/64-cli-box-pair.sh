@@ -36,3 +36,19 @@ cli_pair_reader() {
   same "$(last_line "$out")" 404 "the page's button for a reader"
 }
 step cli-pair-b "sc box pair refuses a person who reads the repository, as the page does" cli_pair_reader
+
+cli_pair_qr() {
+  cli_as alice
+  cli_sc pair-qr alice "box pair $MOCK_BOX --qr" >/dev/null
+  rc_of client "echo rc=\$(cat cli-pair-qr.rc) caption=\$(grep -c 'Scan with your iPhone (it must be on the tailnet)' cli-pair-qr.out) qr=\$(grep -q '▀' cli-pair-qr.out && echo yes)"
+  same "$(last_line "$out")" "rc=0 caption=1 qr=yes" "the QR code and its caption sc printed"
+  cli_sc pair alice "box pair $MOCK_BOX --json" >/dev/null
+  rc_of cli_pair_facts pair
+  local plain
+  plain="$(sed -n 1,2p <<<"$out")"
+  cli_sc pair alice "box pair $MOCK_BOX --qr --json" >/dev/null
+  rc_of cli_pair_facts pair
+  client "rm -f cli-pair.* cli-pair-qr.*"
+  same "$(sed -n 1,2p <<<"$out")" "$plain" "sc box pair --qr --json against --json"
+}
+step cli-pair-qr "sc box pair --qr prints the pairing link as a QR code, and --json stays the same" cli_pair_qr

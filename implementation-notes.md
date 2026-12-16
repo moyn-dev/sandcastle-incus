@@ -11496,3 +11496,31 @@ Kitchen gets `app`. `sc-adm update` replaces only the binaries and never rewrite
 - **The rejected alternative** was keeping the row on sign-out and clearing its tokens. Sign-out would then leave a row behind for every person who ever signed in, and "forget" would no longer mean the row is gone.
 - **Missing refresh token.** `keep` now logs a warning when a sign-in token has no refresh token or no end. That happens with an OAuth App client, or a GitHub App with expiring user tokens turned off. Before, a launcher-mode Launch would just ask the person to sign in again, and signing in again could not help.
 - **Kept as the issue asks.** A CLI token revoked for 30 days without use still forgets the person's grant, though a stale device can then end every Box's renewal. The issue's acceptance criteria list that path, so changing it is the issue owner's call.
+## 2026-12-16: the pairing QR code encodes the pairing URL (#410)
+
+**What the phone needs.** `t3 pair` (T3 v0.1.13) prints a terminal QR code. Decoded (jsQR, on a token minted
+with `--ttl 1m --scope access:read`), its payload is the browser's pairing URL, `http://<listen>/pair#token=…`,
+not the `App link: t3code://pair?pairingUrl=<the same URL, escaped>`. An iPhone's camera opens such a URL in
+Safari, and T3's web app pairs from it. So the Kitchen encodes `links.pairing_url` as it is, already on the Box's
+origin. `PairingLinks` parses nothing new and the props of both pages are unchanged; the feature tests that
+assert `links.pairing_url` (`tests/box_hostnames.rs`, `tests/box_list.rs`) are the tests of the code's payload.
+
+**Drawn in the browser.** `uqr` 0.1.3 (no dependencies, typed, ESM), pinned exactly, loaded by a dynamic import
+from `components/PairingQrCode.tsx`, which only the pairing page and the job page use. It gives a module matrix
+that React draws as one SVG path, so no HTML string is injected. Considered: `qrcode` and `qrcode-generator`
+(larger, and they hand back a data URL or markup); drawing on the server (a route that would hold the token).
+
+**Gone at expiry without a reload.** The pairing page does not poll and the job page stops when the job ends,
+so a page left open would keep a dead code. The component reloads `links` when `minutes_left` has passed; the
+server answers `null` then, and links and code go together. `minutes_left` is rounded up, so a reload up to a
+minute early gets the links again and waits once more.
+
+**`sc box pair --qr`** draws with `rsc.io/qr` v0.2.0 (pure Go), two modules per line with `▀`, and sets black and
+white with ANSI colours, so the code scans on a dark and a light terminal alike. `--json` ignores the flag.
+
+**The app link moves to the Box's origin too.** T3 v0.1.13's app link is `t3code://pair?pairingUrl=<the browser's
+link, percent-encoded>`, on T3's listen address. `PairingLinks::find` had copied it unchanged, because the
+fixtures assumed `t3code://pair?token=…`, which holds no address, so the desktop app paired over plain HTTP with
+the Box's private address. `find` now sets `pairingUrl` to the browser's link after the origin swap, encoded as
+T3 encodes it (all but the unreserved characters). An app link without `pairingUrl` is kept as it is. A
+dependency (`url`, `percent-encoding`) was not added for one parameter.
