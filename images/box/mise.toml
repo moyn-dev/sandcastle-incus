@@ -14,3 +14,9 @@ gh = "2.106.0"
 # T3 and the Node it runs on.
 node = "24"
 "npm:t3" = "0.1.13"
+# Sandcastle's own CLI, from this repository's public release, for an infra Box that runs sc-adm against other installs
+# (README.md, "An infra Box"). The release also carries the Kitchen's tarballs: matching picks the CLI's. box/bin/sc and
+# box/bin/sc-adm run it under the name that picks its role.
+"github:moyn-dev/sandcastle-incus" = { version = "0.44.0", matching = "sandcastle" }
+# 1Password's CLI, for a repository that declares [secrets.OP_SERVICE_ACCOUNT_TOKEN].
+"aqua:1password/cli" = "2.43.0"

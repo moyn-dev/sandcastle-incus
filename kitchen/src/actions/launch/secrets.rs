@@ -91,7 +91,9 @@ fn bash_quote(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::bash_quote;
+    use super::{BoxSecrets, bash_quote};
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn a_quoted_value_is_one_line_that_bash_reads_back() {
@@ -104,5 +106,49 @@ mod tests {
             bash_quote(r#"simulated:{"login":"bob"}"#),
             r#"'simulated:{"login":"bob"}'"#
         );
+    }
+
+    /// An infra repository's Incus client certificate and key are PEM, several lines each
+    /// (`images/box/README.md`, "An infra Box"). They reach the Box's shells byte for byte.
+    #[test]
+    fn a_pem_value_survives_box_sh_secrets() {
+        // box.sh secrets takes its lock with flock, which macOS lacks; images/boxtest skips the same way.
+        if Command::new("flock").arg("-V").output().is_err() {
+            eprintln!("skipped: flock not found on PATH");
+            return;
+        }
+        let key = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIBx+/aZ'9$HOME`x`\\n\n-----END EC PRIVATE KEY-----\n";
+        let mut secrets = BoxSecrets::default();
+        secrets.set("INCUS_CLIENT_KEY", key);
+        secrets.tell("AFTER", "next-line");
+
+        let home = std::env::temp_dir().join(format!("kitchen-pem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".kitchen-setup")).unwrap();
+        let box_sh = concat!(env!("CARGO_MANIFEST_DIR"), "/../images/box/box.sh");
+        let mut written = Command::new("bash")
+            .args([box_sh, "secrets"])
+            .env("HOME", &home)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        written
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(secrets.stdin().as_bytes())
+            .unwrap();
+        assert!(written.wait().unwrap().success());
+
+        let read = Command::new("bash")
+            .args([
+                "-c",
+                r#"set -a; . "$HOME/.kitchen-setup/env"; printf '%s|%s' "$INCUS_CLIENT_KEY" "$AFTER""#,
+            ])
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(String::from_utf8(read.stdout).unwrap(), format!("{key}|next-line"));
     }
 }

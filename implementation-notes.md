@@ -11840,3 +11840,33 @@ jobs started after an unfinished one.
 
 **Home's "Last launch" column** now shows the last launch's outcome with a link to its log; the newest job moved
 to the State column (`BoxJobState`), as on `/boxes`, so a row does not show its job twice.
+
+## 2026-12-16: an infra Box with the Incus admin certificate from its secrets (#429)
+
+**`sc` and `sc-adm` are two wrappers in `box/bin`, not symlinks from mise.** The `sandcastle` binary picks its role
+from `argv[0]`, and mise installs it as `sandcastle` only. `box/bin/sc` and `box/bin/sc-adm` run
+`mise which sandcastle` (from `$HOME`, as `box/bin/jot` does) with `exec -a <name>`. Considered: symlinks made by a
+`box.sh` step into `~/.local/bin`, which go stale when the pin moves; a mise `postinstall` hook, whose links mise's
+shims may not see; one script plus a git symlink, which the Kitchen's `build.rs` embeds as a second copy anyway.
+Two files of four lines each keep the version in `mise.toml` alone.
+
+**The pin uses `matching = "sandcastle"`, not `asset_pattern`.** The release carries the Kitchen's tarballs as well.
+Without an option mise locked `kitchen-linux-amd64.tar.gz` for linux-x64; `asset_pattern = "sandcastle-*"` locked
+the Linux tarball for macos-arm64 too. `matching` locked `sandcastle-linux-amd64` and `sandcastle-darwin-arm64`.
+
+**`op` is `aqua:1password/cli`, not the registry's `op`.** The short name resolves to a vfox plugin first, which
+failed to load under mise 2026.12.8. The aqua backend locks the same 2.43.0 the Kitchen's deploy pins.
+
+**`incus-client` joins the image's apt packages** rather than each infra repository's `[setup] apt`, as the issue
+proposed: every Box gets it, and the check step proves it.
+
+**The credential install stays in the infra repository's setup**, as a documented script, per the issue. The script
+checks that each PEM value has its line breaks, because a value pasted into one line would otherwise give `incus` an
+unreadable key with no clear error. It runs `incus remote set-url` for a remote that exists, so a second Launch
+converges instead of failing on `incus remote add`.
+
+**The PEM test runs the real `box.sh secrets`** from a unit test in `launch/secrets.rs`: `BoxSecrets::stdin()`
+goes through the script into a temporary `HOME`, and a bash that sources `env` reads the value back byte for byte.
+A test of `bash_quote` alone would not prove that `box.sh secrets` keeps a value of several quoted lines whole.
+Replacing the quote with the raw value makes it fail.
+

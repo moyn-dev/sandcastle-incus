@@ -582,7 +582,7 @@ case "$*" in
 esac'
   # No test waits a second for a unit: each sleep is a line.
   stub sleep 'echo sleep >> "$HOME/sleeps"'
-  for c in claude codex agy msb make docker; do stub "$c" 'exit 0'; done
+  for c in claude codex agy msb make docker incus op; do stub "$c" 'exit 0'; done
   # The step docker writes /etc/docker/daemon.json with jq.
   command -v jq >/dev/null || stub jq 'exit 0'
   # sc-port keeps its open list in $HOME/ports.d and notes each open on one line in calls. With
@@ -820,7 +820,7 @@ if [ -n "$real_sshd" ]; then
   penalties=$("$real_sshd" -T -f /dev/null -h "$lb/hostkey" | grep -i '^persourcepenalties ' | sed -E 's/noauth:1(\.0+)?( |$)/noauth:0\1\2/')
   exact "sshd's drop-in sets the noauth penalty to nothing, and no other" "PerSourcePenaltiesnoauth:0" cat "$dropin"
   check "sshd is reloaded, not restarted, so the Launch's own connection stays" "sudo systemctl try-reload-or-restart ssh" cat "$lb/calls"
-  check "the check shows the penalties in effect, as $real_sshd reads the drop-in: noauth none, the others as they were" "$(printf -- '-- check: %s\ngh 2.106.0\n%s\n' "$(grep -o 'git curl jq .* docker$' <<<"$first")" "$penalties")" echo "$first"
+  check "the check shows the penalties in effect, as $real_sshd reads the drop-in: noauth none, the others as they were" "$(printf -- '-- check: %s\ngh 2.106.0\n%s\n' "$(grep -o 'git curl jq .* sc-adm op$' <<<"$first")" "$penalties")" echo "$first"
   check "this computer's sshd takes the drop-in" "rc=0" sh -c "'$real_sshd' -t -f '$lb/sshd_config' -h '$lb/hostkey'; echo rc=\$?"
 else
   skip "sshd's drop-in, checked by an sshd" "no OpenSSH 9.8 or later on this computer"
@@ -1189,12 +1189,14 @@ check "the README lists the steps of the main form in order" "${order// -- /\`, 
 # have used the Box, and generalize leaves nothing of that Launch or its launcher.
 launch https://proxy.test >/dev/null
 mkdir -p "$lb/.claude/projects/foo" "$lb/.claude/todos" "$lb/.claude/shell-snapshots" "$lb/.claude/statsig" \
-  "$lb/.codex/sessions/2026" "$lb/.codex/log" "$lb/.t3/runtime/versions" "$lb/.config/gh" "$lb/.docker"
+  "$lb/.codex/sessions/2026" "$lb/.codex/log" "$lb/.t3/runtime/versions" "$lb/.config/gh" "$lb/.docker" \
+  "$lb/.config/incus/servercerts"
 for f in .claude/projects/foo/s.jsonl .claude/history.jsonl .claude/todos/t.json .claude/shell-snapshots/s.sh \
   .claude/statsig/s .claude.json .claude/.credentials.json .codex/sessions/2026/s.jsonl .codex/history.jsonl \
   .codex/log/codex.log .codex/auth.json .codex/state_5.sqlite .bash_history .zsh_history .python_history \
   .node_repl_history .lesshst .config/gh/hosts.yml .t3/runtime/versions/v .kitchen-setup/github-refresh \
-  .kitchen-setup/ghcr-login .kitchen-setup/env.new .kitchen-setup/github-renewal .kitchen-setup/jot-token; do
+  .kitchen-setup/ghcr-login .kitchen-setup/env.new .kitchen-setup/github-renewal .kitchen-setup/jot-token \
+  .config/incus/client.crt .config/incus/client.key .config/incus/config.yml .config/incus/servercerts/other.crt; do
   echo secret > "$lb/$f"
 done
 cp "$lb/.kitchen-setup/env" "$lb/.kitchen-setup/kitchen-setup.toml"
@@ -1215,10 +1217,12 @@ for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
   .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \
-  .codex/state_5.sqlite .bash_history .zsh_history .python_history .node_repl_history .lesshst .config/gh/hosts.yml; do
+  .codex/state_5.sqlite .bash_history .zsh_history .python_history .node_repl_history .lesshst .config/gh/hosts.yml \
+  .config/incus; do
   [ ! -e "$lb/$f" ] || left+=" $f"
 done
 exact "generalize leaves none of the Launch's secrets, records, sessions or histories" "" echo "$left"
+check "nor the Incus client key an infra repository's setup wrote" "removed $lb/.config/incus" echo "$gen"
 exact "env and agent.env stay for shell.sh, empty" "00" sh -c "echo \$(wc -c < '$lb/.kitchen-setup/env') \$(wc -c < '$lb/.kitchen-setup/agent.env')"
 exact "nor the launcher's git name" "" git config -f "$lb/.gitconfig" user.name
 exact "nor their git address" "" git config -f "$lb/.gitconfig" user.email
@@ -1311,7 +1315,7 @@ on_lb bash -c "echo ghcr.io | '$helper' erase"
 : > "$lb/.kitchen-setup/env"
 check "without a login or a pull token Docker pulls without credentials" "credentials not found in native keychain" on_lb bash -c "printf ghcr.io | '$helper' get"
 check "box.sh tools needs no secrets" "rc=0" echo "$tools"
-check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb jot docker" echo "$tools"
+check "box.sh tools ends on the check of every pinned tool" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op" echo "$tools"
 if [ -n "$real_sshd" ]; then
   # A Box launched by an earlier version has the exempt list in the drop-in. The same file is written again.
   echo "PerSourcePenaltyExemptList 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7" > "$dropin"

@@ -95,10 +95,11 @@ apt_install() {
 }
 
 # The image's packages: the slow ones, from the distribution. python3 runs box/kitchen.py. Docker Engine and Compose
-# v2 run a repository's own services, such as its database.
-packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less docker.io docker-compose-v2'
+# v2 run a repository's own services, such as its database. incus-client gives an infra Box incus (README.md, "An infra
+# Box").
+packages='git curl ca-certificates gnupg python3 build-essential jq file tmux unzip xz-utils zstd ripgrep sqlite3 acl less docker.io docker-compose-v2 incus-client'
 # What a box must answer to, image or not.
-commands='git curl jq make python3 mise gh claude codex agy node t3 msb jot docker'
+commands='git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op'
 # sshd's penalty for a connection that closes without trying to authenticate, set to nothing. The others stay.
 sshd_set='PerSourcePenalties noauth:0'
 # Before the base image's drop-ins: sshd keeps the first value it reads for each penalty.
@@ -634,9 +635,11 @@ generalize() {
 
   # github-token.sh caches the token in env and github-renewal, above; gh keeps a token of its own only after a gh
   # auth login. Docker's credential helpers are configuration and stay; the kitchen helper's login went above.
-  step "credentials: gh's own sign-in and Docker's auths; Docker's credential helpers stay"
+  step "credentials: gh's own sign-in, Incus's client certificate and remotes, and Docker's auths; Docker's credential helpers stay"
   removed=''
   gone "$HOME/.config/gh/hosts.yml"
+  # An infra repository's setup writes the Incus admin client certificate and key here (README.md, "An infra Box").
+  gone "$HOME/.config/incus"
   if jq -e '(.auths // {}) | length > 0' "$dconf" >/dev/null 2>&1; then
     jq 'del(.auths)' "$dconf" | put "$dconf"
     echo "removed the auths of $dconf"

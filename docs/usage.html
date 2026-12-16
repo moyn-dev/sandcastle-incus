@@ -372,6 +372,21 @@ required = true</code></pre>
     </table>
   </div>
 
+  <div class="step" id="kitchen-infra-box">
+    <h3>An infra Box: deploy to other installs from a Box</h3>
+    <p>A Box can run <code>sc-adm</code> and <code>incus</code> against other Sandcastle installs, such as <code>sc-adm kitchen deploy</code> or <code>sc-adm install</code> (#429). The Box image has <code>incus</code>, <code>sc</code>, <code>sc-adm</code> and <code>op</code>, and no credential. The infra repository brings the credential, the Incus client certificate that each target trusts as admin, as two Repository secrets:</p>
+    <pre><code>[secrets.INCUS_CLIENT_CRT]
+description = "PEM client certificate trusted as admin on the target Incus remotes"
+required = true
+
+[secrets.INCUS_CLIENT_KEY]
+description = "its private key, PEM"
+required = true</code></pre>
+    <p>Put both values, each the whole PEM with its line breaks, in the item <code>&lt;owner&gt;/&lt;repo&gt;</code> of the Kitchen's <a href="#kitchen-1password">1Password vault</a>, or set them on the repository's secrets page. The repository's own <code>mise run setup</code> writes <code>~/.config/incus/client.crt</code> and <code>client.key</code> (mode 0600) and runs <code>incus remote add &lt;name&gt; &lt;url&gt; --accept-certificate --auth-type tls</code> for each target. <code>images/box/README.md</code>, "An infra Box", has a setup script to copy. Then <code>SANDCASTLE_REMOTE=&lt;name&gt; sc-adm …</code> works on the Box. The Box must reach each target's Incus API, and a target on the tailnet only needs the Box to join the tailnet.</p>
+    <p><code>box.sh generalize</code> removes <code>~/.config/incus</code>, so a <a href="#kitchen-repository-images">Repository image</a> baked from an infra Box holds no key.</p>
+    <p><strong>Who can read the certificate.</strong> It is admin on every target, which is root on those hosts in effect. On the Box it is readable by every member of the Shared Tenant, who can <code>sc incus exec</code> into any Box as root (<a href="https://github.com/moyn-dev/sandcastle-incus/issues/278">#278</a>), and every launcher who can write to the infra repository gets it on their Box. Deleting the Box does not revoke it, because every infra Box holds the same certificate. To revoke it, remove its fingerprint from each target (<code>incus config trust remove &lt;remote&gt;:&lt;fingerprint&gt;</code>) and put a new certificate in the vault. This is accepted for internal tooling. An operator-only project (#278) narrows who can read it.</p>
+  </div>
+
   <div class="step">
     <h3>Delete a Box, and read its archive</h3>
     <p>The launcher deletes their Box with <strong>Delete</strong> on its row of the home page (<code>DELETE &lt;APP_URL&gt;/boxes/&lt;box&gt;</code>). Anyone else who can read the repository gets a 403; a person who cannot read it gets a 404. The delete runs as a queued job with six phases on its job page: <code>machine</code> (a stopped Box is started, because its sessions are read from a running Box), <code>pack</code> (the Box writes <code>~/.claude/projects</code>, <code>~/.codex/sessions</code> and a copy of T3's <code>~/.t3/userdata/statev2.sqlite</code> made with SQLite's backup into <code>~/.kitchen-archive.tar</code>, and prints its sha256 and size), <code>fetch</code> (<code>sc connect -q &lt;box&gt; -- cat ~/.kitchen-archive.tar</code>, compressed with zstd as it arrives and checked against the sha256 and size, three tries), <code>verify</code> (the stored file is decompressed and must give the Box's tar back), <code>keep</code> and <code>delete</code> (<code>sc delete --yes</code>). No verified archive, no delete: when any check fails the Box stays, with its sessions. A delete that was interrupted at any step, or deleting again after one failed, finishes the delete. The Kitchen's machine needs neither <code>tar</code> nor <code>zstd</code>: the Kitchen does both itself.</p>

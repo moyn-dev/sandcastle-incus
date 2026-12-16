@@ -4490,6 +4490,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 40 | agent plugins in every Box | #390 | `40a`, `40c-config`, `40d`, `40g` (written, not yet run); `40b`, `40e` skipped | no; the Box reaches the real GitHub for the plugins' releases |
 | 42 | Repository images | #395 | none yet (by hand; the commands measured on the local Kitchen E2E) | no; a Kitchen with a GitHub App (the mock's will do) |
 | 43 | Boxes act as their launcher on GitHub (`--box-token launcher`) | #409 | none yet (by hand, not yet run) | no, except 43h (a real GitHub App installed on two owners) |
+| 44 | an infra Box deploys to a second install | #429 | none yet (by hand, not yet run) | a second install whose Incus trusts a test client certificate; simulated GitHub |
 
 ### Results of the Kitchen phases
 
@@ -5916,6 +5917,46 @@ refresh a sign-in overtook, GitHub ending or failing a refresh, forget), and
 `images/boxtest/tools.sh` (`a launcher's user token is taken whole`).
 
 ---
+
+## Phase 44 — Kitchen: an infra Box deploys to a second install with the Incus client certificate from its secrets (#429) ⚠️ written, not yet run: no runner step and no install has these steps
+
+A Box of an infra repository gets the Incus admin client certificate as two
+Repository secrets and reaches a second Sandcastle install with `incus` and
+`sc-adm` (`images/box/README.md`, "An infra Box"). Sign in with simulated
+GitHub, never real GitHub OAuth. `$K` is the Kitchen's URL, `$P` the Launch
+Project, `$ORG` the organization, `$T` the second install's Incus API URL,
+and `e2e-infra` a person signed in with `write=$ORG/infra`,
+`kitchen_setup=` the `kitchen-setup.toml` below. The fixture repository
+`$ORG/infra` has that file, `incus-remotes` with the line `target $T`, and the
+README's example setup script as its `mise run setup`. Make a test client
+certificate and trust it on the second install only:
+`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes
+-keyout infra.key -out infra.crt -subj /CN=e2e-infra -days 2` and
+`incus config trust add-certificate <second>: infra.crt`.
+
+```toml
+[secrets.INCUS_CLIENT_CRT]
+description = "PEM client certificate trusted as admin on the target Incus remotes"
+required = true
+[secrets.INCUS_CLIENT_KEY]
+description = "its private key, PEM"
+required = true
+```
+
+| Step | Do, and what must be observed |
+|---|---|
+| **44a** the clients are in the Box image (not scripted, not yet run) | on any Box from `kitchen-box-latest`: `box.sh tools` names `incus sc sc-adm op` in its `check` step; `sc version`, `sc-adm --help` (its first line is `Manage Sandcastle shared infrastructure and user accounts`), `incus version` and `op --version` answer |
+| **44b** the secrets reach the Box as PEM (not scripted, not yet run) | set both values with `sc kitchen secret set INCUS_CLIENT_CRT --repo $ORG/infra --from-file infra.crt` and the same for `INCUS_CLIENT_KEY` with `infra.key` (or as fields of the vault item `$ORG/infra`, Phase 37), and launch `$ORG/infra` as `e2e-infra`. The job ends as done, the log has `secret INCUS_CLIENT_CRT: set` and no line of either PEM. On the Box, `~/.config/incus/client.crt` and `client.key` are mode `600` and byte-identical to `infra.crt` and `infra.key` |
+| **44c** the Box reaches the second install (not scripted, not yet run) | on the Box: `incus info target:` exits 0 and names the second install's server, and `incus remote list` lists `target` at `$T`. `SANDCASTLE_REMOTE=target sc-adm tenant list` answers from the second install |
+| **44d** the setup runs again cleanly (not scripted, not yet run) | launch `$ORG/infra` again: the setup sets the URL of `target` again instead of failing on an existing remote, and 44c still holds |
+| **44e** a Repository image holds no key (not scripted, not yet run) | bake `$ORG/infra` (Phase 42). The bake's `generalize` phase prints `removed /home/<user>/.config/incus`. On a Machine created from the new build, `~/.config/incus` does not exist until a Launch runs the setup |
+| **44f** the risk is as documented (not scripted, not yet run) | as a second member of the Shared Tenant, `sc incus exec` into the Box reads `client.key` (#278, accepted); deleting the Box leaves the certificate trusted on the second install, and `incus config trust remove <second>:<fingerprint>` ends it |
+
+Unit coverage: `images/boxtest/tools.sh` (generalize removes
+`~/.config/incus`, the check step names the new commands) and
+`a_pem_value_survives_box_sh_secrets` in
+`kitchen/src/actions/launch/secrets.rs` (the Launch's quoting and the real
+`box.sh secrets` carry a PEM value byte for byte).
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

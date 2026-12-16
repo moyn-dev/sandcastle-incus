@@ -39,6 +39,8 @@ writer's Launch may start from the repository's own image instead, see "Reposito
   same login user, which machines of one project have. Do not create a Box with `sc create --home-share`: the
   project's shared home would hide the image's.
 - The image's sshd does not penalise connections that never authenticate, which `sc connect` makes. See "sshd" below.
+- The image has `incus` (apt `incus-client`), `sc` and `sc-adm` (the `sandcastle` binary of this repository's
+  release, pinned in `mise.toml`), and `op` (the 1Password CLI). They hold no credential; see "An infra Box".
 
 ## A Launch, in order
 
@@ -197,7 +199,7 @@ step skips what is already gone, so a second run finds every step `already`. It 
 | `git` | `user.name` and `user.email` in git's global config. The step `github` sets them only where they are unset, so a name left here would sign every later launcher's commits | The rest of git's config, the credential helper `box/bin/gh` among it |
 | `agents` | Claude Code's sessions, projects, history, todos, shell snapshots, statsig, file history, paste cache, debug, plans, backups, `.credentials.json` and `~/.claude.json`. Codex's sessions, archived sessions, history, log, `auth.json`, shell snapshots and its state, log, memory, goal and queue databases. The model proxy, as a Launch without a proxy removes it | Plugins, skills, instructions, `pstack-models.md`, Codex's other tables and agy's other settings |
 | `history` | The histories of bash, zsh, fish, Python, Node, less, sqlite, psql, mysql and vim | |
-| `credentials` | `~/.config/gh/hosts.yml`, and `auths` in `~/.docker/config.json` | Docker's `credsStore` and `credHelpers` |
+| `credentials` | `~/.config/gh/hosts.yml`, `~/.config/incus` (an infra repository's client certificate and key, and its remotes, see "An infra Box"), and `auths` in `~/.docker/config.json` | Docker's `credsStore` and `credHelpers` |
 | `journal` | The journal is rotated and every archive removed, because it may hold what a program printed. When `sudo` asks for a password, or `journalctl` fails, the step fails with a `!!` line | |
 
 What the setup made stays: the clone `~/<repo>`, what the repository's setup made, the tools, the plugins, the skills and
@@ -531,6 +533,91 @@ copy as managed and up to date. A Launch replaces a copy that differs from `box/
 marker, and is `already` when both copies match. A `sandcastle` directory without the marker is someone's own: it
 stays, with the line `!! <dir> has no .sc-skill-version, so it is someone's own and left as it is`. The step also
 copies the platform payload's `publish-port` skill for Claude Code when the Box has the payload.
+
+## An infra Box
+
+An infra repository deploys to other Sandcastle installs from a Box, with `sc-adm` and `incus` (#429). The Box image
+has the clients: `incus` from apt, `op` from mise, and `sc` and `sc-adm` from the `sandcastle` release pinned in
+`mise.toml` (`github:moyn-dev/sandcastle-incus`, with `matching = "sandcastle"`, because the release also carries
+the Kitchen's tarballs). `box/bin/sc` and `box/bin/sc-adm` run that binary under their own name, which is how it
+picks its role. The Kitchen adds nothing else: the credential is two Repository secrets, and the repository's own
+setup task installs them.
+
+1. The repository's `kitchen-setup.toml` asks for the Incus admin client certificate, by name:
+
+   ```toml
+   [secrets.INCUS_CLIENT_CRT]
+   description = "PEM client certificate trusted as admin on the target Incus remotes"
+   required = true
+
+   [secrets.INCUS_CLIENT_KEY]
+   description = "its private key, PEM"
+   required = true
+   ```
+
+2. The values come from the Kitchen's 1Password vault (kitchen ADR-0002): the item titled `<owner>/<repo>`, with
+   the field `github-repository-id` and one field per secret, labelled `INCUS_CLIENT_CRT` and `INCUS_CLIENT_KEY`.
+   A stored value on the repository's secrets page works too. Each value is the whole PEM, line breaks included. A
+   Launch quotes a value of several lines as one bash word (`kitchen/src/actions/launch/secrets.rs`), and
+   `box.sh secrets` writes it to `~/.kitchen-setup/env` unchanged; the test
+   `a_pem_value_survives_box_sh_secrets` runs the real `box.sh secrets` on one.
+
+3. The repository's `mise run setup` writes `~/.config/incus` from the two variables and adds the remotes it
+   deploys to. The setup task runs with the Launch's secrets, after the clone. An example, `mise-tasks/setup` with
+   a file `incus-remotes` beside `mise.toml` (one `<name> <url>` a line):
+
+   ```bash
+   #!/usr/bin/env bash
+   #MISE description="Install the Incus admin client certificate from the Launch's secrets and add the remotes"
+   set -euo pipefail
+   : "${INCUS_CLIENT_CRT:?kitchen-setup.toml asks for INCUS_CLIENT_CRT; the Launch did not send it}"
+   : "${INCUS_CLIENT_KEY:?kitchen-setup.toml asks for INCUS_CLIENT_KEY; the Launch did not send it}"
+   for pem in "$INCUS_CLIENT_CRT" "$INCUS_CLIENT_KEY"; do
+     # 1Password keeps a field's line breaks; a value pasted as one line lost them.
+     [ "$(printf '%s\n' "$pem" | wc -l)" -ge 3 ] || { echo "setup: a PEM value is one line; store it with its line breaks" >&2; exit 1; }
+   done
+
+   conf=${INCUS_CONF:-$HOME/.config/incus}
+   umask 077
+   mkdir -p "$conf"
+   chmod 700 "$conf"
+   printf '%s\n' "$INCUS_CLIENT_CRT" > "$conf/client.crt"
+   printf '%s\n' "$INCUS_CLIENT_KEY" > "$conf/client.key"
+   chmod 600 "$conf/client.crt" "$conf/client.key"
+
+   # The certificate is trusted on each remote already, so no token is asked for. Run again, it moves a URL.
+   while read -r name url; do
+     case $name in '' | '#'*) continue ;; esac
+     if incus remote list --format json | jq -e --arg n "$name" 'has($n)' >/dev/null; then
+       incus remote set-url "$name" "$url"
+     else
+       incus remote add "$name" "$url" --accept-certificate --auth-type tls
+     fi
+     incus info "$name:" >/dev/null
+     echo "incus remote $name: $url"
+   done < incus-remotes
+   ```
+
+   Then `incus list <name>:` works, and `sc-adm` takes the remote from `SANDCASTLE_REMOTE` (or `admin_remote` in
+   `~/.config/sandcastle/config.yml`): `SANDCASTLE_REMOTE=<name> sc-adm kitchen deploy ...`. `sc-adm` uses the
+   global `~/.config/incus`, the user `sc` its own per-remote directory. A later built-in step of `box.sh` can do this
+   when a second infra repository appears; until then there is no new `kitchen-setup.toml` table for it.
+
+4. The Box must reach each target's Incus API, and its Auth App for an `sc-adm` command that calls it. A target on
+   the tailnet only needs the Box to be a tailnet node (`TAILSCALE_AUTH_KEY`). A Machine cannot reach the sidecar of
+   its own tenant through the host route, so check the reach of a target in the Box's own install before relying on
+   it.
+
+`box.sh generalize` removes `~/.config/incus`, so a Repository image baked from an infra Box holds no key. The next
+Launch's setup writes it again.
+
+**Accepted risk.** The certificate is admin on every target: root on those hosts, in effect. Every member of the
+Shared Tenant can `sc incus exec` into any Box as root and read it (#278), and anyone who can write to the
+repository gets it on their Box. Deleting the Box does not revoke it, because it is the one shared certificate: to
+revoke it, remove it from each target's trust store (`incus config trust remove <remote>:<fingerprint>`) and put a
+new one in the vault. This is accepted for internal tooling, as kitchen ADR-0003 accepted launcher tokens. Closing
+#278 part 1 (an operator-only project) narrows it. Federation, a certificate per Box and a narrower deploy role are
+out of scope.
 
 ## The git cache
 
