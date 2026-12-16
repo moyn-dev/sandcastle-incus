@@ -47,7 +47,17 @@ function repositories(installation: Installation): string {
     return [...installation.repositories, rest].join(', ');
 }
 
-export default function Show({ sign_in, org, app, installations, missing, github_error, webhook_url, reviews, box_token }: Props) {
+export default function Show({
+    sign_in,
+    org,
+    app,
+    installations,
+    missing,
+    github_error,
+    webhook_url,
+    reviews,
+    box_token,
+}: Props) {
     return (
         <AppLayout>
             <h1>GitHub App</h1>
