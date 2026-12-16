@@ -11411,5 +11411,9 @@ minute early gets the links again and waits once more.
 **`sc box pair --qr`** draws with `rsc.io/qr` v0.2.0 (pure Go), two modules per line with `▀`, and sets black and
 white with ANSI colours, so the code scans on a dark and a light terminal alike. `--json` ignores the flag.
 
-**Left as it was:** the `t3code://` app link carries T3's listen address inside `pairingUrl`; `PairingLinks::find`
-puts the Box's origin into the browser's link only.
+**The app link moves to the Box's origin too.** T3 v0.1.13's app link is `t3code://pair?pairingUrl=<the browser's
+link, percent-encoded>`, on T3's listen address. `PairingLinks::find` had copied it unchanged, because the
+fixtures assumed `t3code://pair?token=…`, which holds no address, so the desktop app paired over plain HTTP with
+the Box's private address. `find` now sets `pairingUrl` to the browser's link after the origin swap, encoded as
+T3 encodes it (all but the unreserved characters). An app link without `pairingUrl` is kept as it is. A
+dependency (`url`, `percent-encoding`) was not added for one parameter.
