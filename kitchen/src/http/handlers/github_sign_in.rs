@@ -7,7 +7,9 @@ use laravel::prelude::*;
 
 use crate::actions::github::{self, Person, RateLimited};
 use crate::actions::github_app::{self, CallbackFailed};
+use crate::actions::github_grant;
 use crate::actions::sign_in::{SignIn, sign_in};
+use crate::config::box_token::BoxTokenMode;
 use crate::config::github::GitHub;
 use crate::http::handlers::home;
 use crate::models::User;
@@ -69,6 +71,9 @@ pub async fn finish(auth: Auth<User>, session: Session, person: &Person, token: 
     };
 
     auth.login(&user).await?;
+    if BoxTokenMode::now() == BoxTokenMode::Launcher {
+        github_grant::keep(&user, &token).await?;
+    }
     github::remember_token(&session, &user, token)?;
 
     Ok(Redirect::intended(home::show, ()).into_response())

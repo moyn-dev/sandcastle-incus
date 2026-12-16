@@ -5,6 +5,97 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-16 — Boxes act as their launcher on GitHub in launcher mode (#409, Kitchen side)
+
+`kitchen/docs/adr/0003-launcher-token-boxes.md` has the decisions. These are the
+choices the issue did not settle.
+
+**A lock before the refresh, beside the generation counter.** The issue asked for
+a conditional `UPDATE … WHERE refresh_token = <read>` and "the loser re-reads".
+That alone lets two renewals both send a refresh to GitHub: both read the row
+before either writes. `tests/github_grant.rs`,
+`two_renewals_at_once_cause_one_refresh_and_get_the_same_token`, sent two
+refreshes with the conditional write alone. So a refresh runs under a lock per
+person in the `database` cache store (`github-grant:refresh:<user id>`, held 30
+seconds, waited for 15), which the server and the queue worker share, and the
+caller that waited reads what the refresh wrote. The conditional write stays,
+for a sign-in that writes beside a refresh and for a lock that ran out. A lock
+not free in time is `GitHubFailed`, `503` at renewal. Considered: an in-process
+mutex (misses the queue worker), a lease column on `github_grants` (a second
+lock mechanism beside the framework's).
+
+**A generation counter, not the refresh token, in the conditional write.** Both
+tokens are `Encrypted<String>`: each write makes new ciphertext, so SQL cannot
+compare them. `github_grants.generation` goes up at every write (`keep` and a
+refresh), and a refresh writes `WHERE generation = <read>`. A refresh that loses
+reads again (`refresh_as_read` answers `None`); a `bad_refresh_token` that
+loses also reads again, since the newer row's refresh token is not the one
+GitHub refused.
+
+**App mode stores nothing new.** `keep` runs at the web sign-in and at
+`cli::approve` only when `KITCHEN_BOX_TOKEN=launcher`. `forget` runs in every
+mode, since a row left from launcher mode must still end at sign-out. #403 may
+widen who keeps a grant; it shares this table.
+
+**A token is kept only when it is shaped like a user token** (`ghs_` or `ghu_`,
+`InstallationToken::shaped`) and has a refresh token and an end. A client
+registered by hand as an OAuth App gives `gho_` tokens without a refresh token:
+nothing is kept, and a launcher-mode Launch asks the person to sign in again.
+Launcher mode needs a GitHub App with user-token expiry on, which is GitHub's
+default.
+
+**`box_token` in JSON only in launcher mode.** `GET /api/cli/me` and the GitHub
+App status (page props and `GET /api/cli/admin/github-app`) carry
+`box_token: "launcher"` and leave the key out in app mode. Two existing tests
+pin the exact keys of those answers (`status_names_the_person_and_their_grant`,
+`the_github_app_status_is_the_page_and_a_setup_link`), and the brief required
+every existing test to pass unchanged. A client reads a missing key as `app`.
+The page shows one line in either mode.
+
+**`GrantRefused` has two variants.** `Gone` covers "no grant" and "GitHub ended
+it": both need the same thing from the person, a sign-in. `GitHubFailed` is for
+now. At a Launch `Gone` is `LaunchRefused::NoGrant` (stop, "Nothing was created
+or changed.") and `GitHubFailed` is an error the queue tries again, like any
+GitHub outage before phase 1. At renewal they are `RenewalRefused::NoGrant`
+(`403`) and the existing `GitHubFailed` (`503`).
+
+**The renewal's `403` sentence says that signing in is enough.** "The Kitchen
+no longer holds a GitHub sign-in of lena, so the Box they launched gets no
+GitHub token. lena can launch the Box again after signing in to the Kitchen."
+The renewal reads the grant by person, so after a new sign-in the Box's next
+renewal works without a Launch. The sentence keeps the issue's words.
+
+**The 30-day expiry of one CLI token forgets the whole grant**, as the brief
+listed it, though the person may be signed in elsewhere. Their Boxes renew
+again at their next sign-in.
+
+**Which Box gets the launcher's token.** `run.rs` `box_token_for`: app mode
+gives the App's; a record that is launcher-alone already (personal jot,
+siblings, or an earlier launcher token) gets the launcher's; a record that is
+not, whose Box exists (`held_a_secret` or a Machine in `sc ls`, the test of
+`with_siblings`), keeps the App's with one log line; any other gets the
+launcher's. The `sc ls` call is on the launcher-mode path only. The Launch sets
+`boxes.launcher_token` and calls `jobs::keep_for_launcher` before its line about
+the token, and updates the record it holds so the personal jot step sees the
+Box as launcher-alone.
+
+**Repository images and the launcher's token.** `repository_image::choose`
+lets a Box take an image that holds sibling clones only when its token reaches
+those siblings. A launcher's token is passed as reaching none, so such a Box
+starts from an image without sibling clones. The token may well reach them, but
+the Kitchen does not ask GitHub per sibling in this mode.
+
+**A launcher-token record in an app-mode Kitchen renews the App's token**, as
+the brief said. Its audience stays launcher-alone, which is fixed when the Box
+is made.
+
+**Simulated GitHub.** `keep` stores a simulated pair (`ghu_` and 36, `ghr_` and
+76) with the sign-in's end, and a refresh mints a new pair of eight hours. So
+the e2e can make a grant that is due, `POST /auth/simulate` takes
+`token_minutes`, the life of the simulated sign-in's token (1 to 480).
+
+**Not touched:** Go (`--box-token` is the other worker's), `docs/usage.html`.
+
 ## 2026-12-15 — a `git` wrapper takes the git cache for every clone (#394, ADR-0040 decision 5)
 
 **The wrapper replaces the per-repository opt-in.** The user decided that
@@ -11417,3 +11508,47 @@ Decisions:
 
 gutemine was moved by hand the same day (`sc tunnel unpublish`, wait for the DNS record, `sc hostname add
 services:kitchen gutemine-kitchen.moyn.dev --port 8080`). That is the end state a deploy now converges on.
+## 2026-12-16: `--box-token` is kept across deploys, unlike `--cleanup`
+
+`sc-adm kitchen deploy --box-token app|launcher` writes `KITCHEN_BOX_TOKEN` (#409). `--cleanup` defaults to
+`off` and every deploy re-renders it from the flag; that is safe because the mode a Kitchen admin sets wins over
+it. Nothing wins over `KITCHEN_BOX_TOKEN`, so a plain upgrade would silently turn a `launcher` Kitchen back to
+`app`. The flag defaults to empty instead, and `keepKitchenSettings` reads the value from the Kitchen's
+environment file when the run names none, as it does for sign-in, 1Password and the GHCR pull token. A fresh
+Kitchen gets `app`. `sc-adm update` replaces only the binaries and never rewrites the file.
+
+## 2026-12-16: a new grant row never reuses a generation (#409 review)
+
+- **The bug.** Review found that a refresh which read a grant could write over a newer one. The sequence: the person signs out (the row goes), then signs in again (a new row). Both rows started at `generation` 0, so the refresh's conditional write still matched.
+- **The fix.** A new row now starts at the current time in microseconds, so it never repeats a generation the person's earlier row had. `a_refresh_of_a_forgotten_grant_does_not_write_over_the_next_sign_in` fails without it.
+- **The rejected alternative** was keeping the row on sign-out and clearing its tokens. Sign-out would then leave a row behind for every person who ever signed in, and "forget" would no longer mean the row is gone.
+- **Missing refresh token.** `keep` now logs a warning when a sign-in token has no refresh token or no end. That happens with an OAuth App client, or a GitHub App with expiring user tokens turned off. Before, a launcher-mode Launch would just ask the person to sign in again, and signing in again could not help.
+- **Kept as the issue asks.** A CLI token revoked for 30 days without use still forgets the person's grant, though a stale device can then end every Box's renewal. The issue's acceptance criteria list that path, so changing it is the issue owner's call.
+## 2026-12-16: the pairing QR code encodes the pairing URL (#410)
+
+**What the phone needs.** `t3 pair` (T3 v0.1.13) prints a terminal QR code. Decoded (jsQR, on a token minted
+with `--ttl 1m --scope access:read`), its payload is the browser's pairing URL, `http://<listen>/pair#token=…`,
+not the `App link: t3code://pair?pairingUrl=<the same URL, escaped>`. An iPhone's camera opens such a URL in
+Safari, and T3's web app pairs from it. So the Kitchen encodes `links.pairing_url` as it is, already on the Box's
+origin. `PairingLinks` parses nothing new and the props of both pages are unchanged; the feature tests that
+assert `links.pairing_url` (`tests/box_hostnames.rs`, `tests/box_list.rs`) are the tests of the code's payload.
+
+**Drawn in the browser.** `uqr` 0.1.3 (no dependencies, typed, ESM), pinned exactly, loaded by a dynamic import
+from `components/PairingQrCode.tsx`, which only the pairing page and the job page use. It gives a module matrix
+that React draws as one SVG path, so no HTML string is injected. Considered: `qrcode` and `qrcode-generator`
+(larger, and they hand back a data URL or markup); drawing on the server (a route that would hold the token).
+
+**Gone at expiry without a reload.** The pairing page does not poll and the job page stops when the job ends,
+so a page left open would keep a dead code. The component reloads `links` when `minutes_left` has passed; the
+server answers `null` then, and links and code go together. `minutes_left` is rounded up, so a reload up to a
+minute early gets the links again and waits once more.
+
+**`sc box pair --qr`** draws with `rsc.io/qr` v0.2.0 (pure Go), two modules per line with `▀`, and sets black and
+white with ANSI colours, so the code scans on a dark and a light terminal alike. `--json` ignores the flag.
+
+**The app link moves to the Box's origin too.** T3 v0.1.13's app link is `t3code://pair?pairingUrl=<the browser's
+link, percent-encoded>`, on T3's listen address. `PairingLinks::find` had copied it unchanged, because the
+fixtures assumed `t3code://pair?token=…`, which holds no address, so the desktop app paired over plain HTTP with
+the Box's private address. `find` now sets `pairingUrl` to the browser's link after the origin swap, encoded as
+T3 encodes it (all but the unreserved characters). An app link without `pairingUrl` is kept as it is. A
+dependency (`url`, `percent-encoding`) was not added for one parameter.

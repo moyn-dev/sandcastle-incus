@@ -601,6 +601,35 @@ func TestKitchenDeployTakesCleanupsModeAndWaits(t *testing.T) {
 	}
 }
 
+func TestKitchenDeployTakesTheBoxToken(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	for _, given := range []struct{ flag, want string }{{"", ""}, {" Launcher ", "launcher"}, {"APP", "app"}} {
+		args := base
+		if given.flag != "" {
+			args = append(slices.Clone(base), "--box-token", given.flag)
+		}
+		if _, err := executeAdminForTestWithConfig(t, config, args...); err != nil {
+			t.Fatal(err)
+		}
+		if got := manager.deploys[len(manager.deploys)-1].Settings.BoxToken; got != given.want {
+			t.Fatalf("--box-token %q gave %q, want %q", given.flag, got, given.want)
+		}
+	}
+
+	_, err := executeAdminForTestWithConfig(t, config, append(slices.Clone(base), "--box-token", "user")...)
+	if err == nil || !strings.Contains(err.Error(), "--box-token must be app or launcher") {
+		t.Fatalf("err = %v, want --box-token refused", err)
+	}
+	if len(manager.deploys) != 3 {
+		t.Fatalf("a refused --box-token deployed: %d deploys", len(manager.deploys))
+	}
+}
+
 func TestKitchenDeployTakesTheArchiveKeepTime(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)

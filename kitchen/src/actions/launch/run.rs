@@ -12,7 +12,7 @@ use laravel::stream::StreamExt;
 use super::{
     BoxName, BoxSecrets, KitchenSetup, LaunchTarget, Packages, SiblingName, Siblings, TargetKind, box_files_archive,
 };
-use crate::actions::box_github::{self, ForBox};
+use crate::actions::box_github::{self, BoxGitHubToken, ForBox};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
 use crate::actions::github_app::BoxAccess;
@@ -25,6 +25,7 @@ use crate::actions::redact::{self, Redactor};
 use crate::actions::repository_image::{self, Choice};
 use crate::actions::repository_secrets::{self, Found, Missing};
 use crate::actions::sc::{self, ImageAlias, MachineState, ScFailed};
+use crate::config::box_token::BoxTokenMode;
 use crate::config::launch::Launch;
 use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchResult, PhaseOutcome, User};
 
@@ -131,7 +132,7 @@ pub async fn conclude(job: &Job, end: End) -> laravel::Result<()> {
 }
 
 async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failure> {
-    let Some(record) = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? else {
+    let Some(mut record) = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? else {
         return stop("The Box's record is gone, so there is nothing to launch.");
     };
     if job.user_id != record.user_id {
@@ -163,7 +164,8 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
         given.push(token.clone());
     }
     secrets.tell("KITCHEN_GIT_CACHE", if settings.git_cache { "1" } else { "0" });
-    let for_box = github_token(&record, &target, token, &mut secrets, log).await?;
+    let for_box = github_token(job, &record, &name, &target, token, &mut secrets, log).await?;
+    record.launcher_token |= matches!(for_box.token, BoxGitHubToken::Launcher(_));
     if let Some(host) = github::enterprise_host() {
         secrets.tell("GH_HOST", host);
     }
@@ -392,10 +394,13 @@ async fn personal_jot(
 }
 
 /// The Box's GitHub token: the Kitchen's own installation token for the Box's repository, at
-/// what the launcher may do there. Without it the Launch stops: a Box never gets the launcher's
-/// token in its place.
+/// what the launcher may do there. Without it the Launch stops: in `app` mode a Box never gets
+/// the launcher's token in its place. In `launcher` mode a Box its launcher alone can reach gets
+/// the launcher's own token from their grant ([`box_token_for`]).
 async fn github_token(
+    job: &Job,
     record: &BoxRecord,
+    name: &BoxName,
     target: &LaunchTarget,
     token: &Token,
     secrets: &mut BoxSecrets,
@@ -404,22 +409,40 @@ async fn github_token(
     let Some(launcher) = User::find(record.user_id).await? else {
         return stop("The Box's launcher is gone, so there is nothing to launch.");
     };
-    let for_box = match box_github::for_launch(&launcher, token, &target.repository).await {
-        // The App's secrets are `Encrypted` too, and they are read before any value of the Box.
+    let hands = box_token_for(record, name, &target.repository, log).await?;
+    let for_box = match box_github::for_launch(&launcher, token, &target.repository, hands).await {
+        // The App's secrets and the grant are `Encrypted` too, and they are read before any
+        // value of the Box.
         Err(error) if redact::undecryptable(&error) => return stop(UNREADABLE_VALUE),
         answered => answered?,
     };
     match for_box {
         Ok(for_box) => {
-            log.say(format!(
-                "github: the Kitchen's GitHub App token for {}, {} access",
-                target.repository,
-                match for_box.access {
-                    BoxAccess::Write => "write",
-                    BoxAccess::Read => "read",
+            match &for_box.token {
+                BoxGitHubToken::Installation(_) => {
+                    log.say(format!(
+                        "github: the Kitchen's GitHub App token for {}, {} access",
+                        target.repository,
+                        match for_box.access {
+                            BoxAccess::Write => "write",
+                            BoxAccess::Read => "read",
+                        }
+                    ))
+                    .await?;
                 }
-            ))
-            .await?;
+                BoxGitHubToken::Launcher(_) => {
+                    // Before a word about the token is in the log: from here on the Box, this
+                    // job and its log are the launcher's alone.
+                    jobs::keep_for_launcher(job).await?;
+                    box_github::note_launcher_token(record).await?;
+                    log.say(format!(
+                        "github: {login}'s own GitHub token. The Box acts as {login} on every repository {login} \
+                         can reach where the Kitchen's GitHub App is installed.",
+                        login = launcher.login
+                    ))
+                    .await?;
+                }
+            }
             for_box.hand_over(&launcher, secrets);
             Ok(for_box)
         }
@@ -428,6 +451,33 @@ async fn github_token(
             stop(format!("{refused} Nothing was created or changed."))
         }
     }
+}
+
+/// Which token this Launch hands the Box. In `launcher` mode the launcher's own, unless the Box
+/// exists and others could reach it: a shared Box never becomes its launcher's alone, because
+/// who could write to its repository may keep an open terminal or a copied renewal secret. That
+/// Box keeps the App's token, with one line in the log; a new Box gets the launcher's.
+async fn box_token_for(
+    record: &BoxRecord,
+    name: &BoxName,
+    repository: &Repository,
+    log: &mut JobLog,
+) -> Result<BoxTokenMode, Failure> {
+    let mode = BoxTokenMode::now();
+    if mode == BoxTokenMode::App || !record.audience().admits_others() {
+        return Ok(mode);
+    }
+    if box_github::held_a_secret(record) || has_a_machine(name).await? {
+        log.say(format!(
+            "github: {name} keeps the Kitchen's GitHub App token for {repository}: it was made with that token, and \
+             everyone who can write to {repository} could reach it. Delete the Box and launch again to give it your \
+             own GitHub token."
+        ))
+        .await?;
+        return Ok(BoxTokenMode::App);
+    }
+
+    Ok(BoxTokenMode::Launcher)
 }
 
 /// The audience of a Box is fixed when the Box is made (`with_siblings`).
@@ -474,6 +524,16 @@ async fn with_siblings(
     let (_, setup, from) = read;
     let repository = &target.repository;
     box_github::note_packages(record, setup.packages).await?;
+    if let BoxGitHubToken::Launcher(_) = for_box.token {
+        if !setup.siblings.is_empty() {
+            log.say(
+                "github: the sibling repositories of kitchen-setup.toml are not asked for: the Box holds its \
+                 launcher's own GitHub token, which reaches them where the Kitchen's GitHub App is installed.",
+            )
+            .await?;
+        }
+        return Ok(for_box);
+    }
     let asked = if setup.siblings.is_empty() || *from == ReadFrom::DefaultBranch {
         setup.siblings.clone()
     } else {
@@ -535,12 +595,10 @@ async fn with_siblings(
     };
     match wider {
         Ok(for_box) => {
-            for line in for_box
-                .token
-                .siblings()
-                .launch_lines(for_box.access, repository.owner())
-            {
-                log.say(line).await?;
+            if let Some(siblings) = for_box.token.siblings() {
+                for line in siblings.launch_lines(for_box.access, repository.owner()) {
+                    log.say(line).await?;
+                }
             }
             if setup.packages == Packages::Default {
                 packages_line(&for_box, repository, log).await?;
@@ -560,7 +618,9 @@ async fn with_siblings(
 /// installation has not granted `packages: read`, so the Box pulls no private container image
 /// of the owner. A token that has them, or a file that said `packages`, gets no line.
 async fn packages_line(for_box: &ForBox, repository: &Repository, log: &mut JobLog) -> Result<(), Failure> {
-    if !for_box.token.packages {
+    if let BoxGitHubToken::Installation(token) = &for_box.token
+        && !token.packages
+    {
         log.say(format!(
             "github: the token reads no container packages: the Kitchen's GitHub App installation on {} has not \
              granted packages: read",
@@ -812,7 +872,13 @@ async fn images(
             return Ok((from, None));
         }
     };
-    let reached: Vec<String> = for_box.token.siblings().reached().map(ToString::to_string).collect();
+    // A launcher's own token is said to reach no sibling: an image that holds one is not taken.
+    let reached: Vec<String> = for_box
+        .token
+        .siblings()
+        .into_iter()
+        .flat_map(|siblings| siblings.reached().map(ToString::to_string))
+        .collect();
     match repository_image::choose(&aliases, repository, for_box.repository.id(), &reached) {
         Choice::Image(image) => {
             let Some(fingerprint) = aliases

@@ -648,6 +648,50 @@ func TestKitchenEnvironmentCarriesCleanup(t *testing.T) {
 	}
 }
 
+func TestKitchenEnvironmentCarriesTheBoxToken(t *testing.T) {
+	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{}); !strings.Contains(env, "KITCHEN_BOX_TOKEN=\"app\"\n") {
+		t.Errorf("a Box does not get the App's token by default:\n%s", env)
+	}
+	if env := kitchenEnv(plan, KitchenSettings{BoxToken: " Launcher "}); !strings.Contains(env, "KITCHEN_BOX_TOKEN=\"launcher\"\n") {
+		t.Errorf("a Box does not get its launcher's token:\n%s", env)
+	}
+	if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{"KITCHEN_BOX_TOKEN", "launcher"}}); err == nil {
+		t.Error("--env-file sets KITCHEN_BOX_TOKEN past --box-token")
+	}
+}
+
+func TestDeployKitchenKeepsTheBoxTokenUntilTheOperatorNamesAnother(t *testing.T) {
+	host := newFakeKitchenHost()
+	creator, machine := TenantCreator{Server: host}, host.machine
+	req := kitchenTestRequest("s3cret")
+	req.Settings.BoxToken = "launcher"
+	if _, err := creator.DeployKitchen(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	env := machine.files[KitchenEnvPath]
+	if !strings.Contains(env, "KITCHEN_BOX_TOKEN=\"launcher\"\n") {
+		t.Fatalf("launcher mode is not written:\n%s", env)
+	}
+
+	kept, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
+	if err != nil || len(kept.Changed) != 0 || machine.files[KitchenEnvPath] != env {
+		t.Fatalf("a deploy that names no box token keeps launcher: err %v, changed %v\n%s", err, kept.Changed, machine.files[KitchenEnvPath])
+	}
+
+	back := kitchenTestRequest("s3cret")
+	back.Settings.BoxToken = "app"
+	if _, err := creator.DeployKitchen(context.Background(), back); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(machine.files[KitchenEnvPath], "KITCHEN_BOX_TOKEN=\"app\"\n") {
+		t.Fatalf("--box-token app does not go back:\n%s", machine.files[KitchenEnvPath])
+	}
+}
+
 func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
 	if err != nil {

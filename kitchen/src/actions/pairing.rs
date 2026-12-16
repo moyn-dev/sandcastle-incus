@@ -23,7 +23,7 @@ pub struct PairingLinks {
     pub pairing_url: String,
     /// The T3 page of the thread for the issue or pull request.
     pub thread_url: Option<String>,
-    /// The `t3code://` link that adds the Box to the T3 desktop app.
+    /// The `t3code://` link that adds the Box to the T3 desktop app. It carries `pairing_url`.
     pub app_link: String,
     pub until: Timestamp,
     /// The Box's own HTTPS hostname, which the links are on. Without one they are on its private
@@ -57,6 +57,7 @@ impl PairingLinks {
             Some(origin) => over(origin, pairing_url?),
             None => pairing_url?.to_owned(),
         };
+        let app_link = with_pairing_url(app_link?, &pairing_url);
         let thread_url = thread_path
             .filter(|path| path.starts_with("/threads/"))
             .map(|path| over(&pairing_url, path));
@@ -64,7 +65,7 @@ impl PairingLinks {
         Some(Self {
             pairing_url,
             thread_url,
-            app_link: app_link?.to_owned(),
+            app_link,
             until: Timestamp::from(laravel::now()) + VALID_MINUTES.minutes(),
             hostname: None,
         })
@@ -216,6 +217,33 @@ fn is_http(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
+/// `link` with its `pairingUrl` set to `pairing_url`. T3 nests the browser's link, on the address it
+/// listens on, in the app link (`t3code://pair?pairingUrl=…`, T3 v0.1.13).
+fn with_pairing_url(link: &str, pairing_url: &str) -> String {
+    let Some((head, query)) = link.split_once('?') else {
+        return link.to_owned();
+    };
+    let query: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some(("pairingUrl", _)) => format!("pairingUrl={}", encode_component(pairing_url)),
+            _ => pair.to_owned(),
+        })
+        .collect();
+
+    format!("{head}?{}", query.join("&"))
+}
+
+/// Percent-encodes all but the unreserved characters, as T3 encodes `pairingUrl`.
+fn encode_component(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
 /// `url`'s path, query and fragment on the origin of `origin`. `url` may be a path alone.
 fn over(origin: &str, url: &str) -> String {
     let scheme_end = origin.find("://").map_or(0, |at| at + 3);
@@ -234,7 +262,7 @@ fn over(origin: &str, url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::over;
+    use super::{over, with_pairing_url};
 
     #[test]
     fn a_link_moves_to_another_origin_and_keeps_its_token() {
@@ -249,6 +277,24 @@ mod tests {
         assert_eq!(
             over("http://10.1.2.3:3773", "http://0.0.0.0:3773"),
             "http://10.1.2.3:3773"
+        );
+    }
+
+    #[test]
+    fn the_app_link_carries_the_browsers_link_on_the_boxs_origin() {
+        assert_eq!(
+            with_pairing_url(
+                "t3code://pair?pairingUrl=http%3A%2F%2F10.0.0.5%3A3773%2Fpair%23token%3Dabc",
+                "https://box.example.dev/pair#token=abc"
+            ),
+            "t3code://pair?pairingUrl=https%3A%2F%2Fbox.example.dev%2Fpair%23token%3Dabc"
+        );
+        assert_eq!(
+            with_pairing_url(
+                "t3code://pair?token=abc&host=x",
+                "https://box.example.dev/pair#token=abc"
+            ),
+            "t3code://pair?token=abc&host=x"
         );
     }
 }

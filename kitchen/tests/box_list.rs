@@ -915,7 +915,7 @@ async fn a_pairing_link_asked_for_later_is_on_the_boxs_hostname_when_it_has_one(
         .with(
             "sc connect -q *box.sh pair*",
             format!(
-                "Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
+                "Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?pairingUrl=http%3A%2F%2F0.0.0.0%3A3773%2Fpair%23token%3D{PAIRING_TOKEN}\n"
             )
             .as_str(),
         )
@@ -933,6 +933,13 @@ async fn a_pairing_link_asked_for_later_is_on_the_boxs_hostname_when_it_has_one(
             .await
             .assert_inertia()
             .equals("links.pairing_url", format!("{origin}/pair#token={PAIRING_TOKEN}"))
+            .equals(
+                "links.app_link",
+                format!(
+                    "t3code://pair?pairingUrl={}%2Fpair%23token%3D{PAIRING_TOKEN}",
+                    origin.replace(':', "%3A").replace('/', "%2F")
+                ),
+            )
             .etc();
     }
 

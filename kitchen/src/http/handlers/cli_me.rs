@@ -2,6 +2,7 @@ use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::config::box_token::BoxTokenMode;
 use crate::config::github::GitHub;
 use crate::http::cli_json;
 use crate::models::{KitchenPolicy, User};
@@ -17,12 +18,18 @@ pub async fn show(Authenticated(user): Authenticated<User>, request: Request) ->
         "needed"
     };
 
-    Ok(Json(json!({
+    let mut answer = json!({
         "login": user.login,
         "kitchen_admin": user.can(KitchenPolicy::administer, ()).await?,
         "github": github,
         "version": crate::build::VERSION,
         "org": laravel::config().section::<GitHub>().org.clone(),
-    }))
-    .into_response())
+    });
+    // Only in `launcher` mode: an `app` Kitchen answers as it did before #409.
+    let mode = BoxTokenMode::now();
+    if !mode.is_app() {
+        answer["box_token"] = json!(mode);
+    }
+
+    Ok(Json(answer).into_response())
 }

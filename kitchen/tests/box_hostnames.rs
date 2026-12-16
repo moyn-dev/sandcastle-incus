@@ -65,7 +65,7 @@ fn sc(public_hostnames: &'static [&'static str], default_port: u16) -> ProcessFa
             "sc connect -q *box.sh secrets*",
             format!(
                 "== 4. box\nThread path: /threads/abc\n== 5. pairing\n\
-                 Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
+                 Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?pairingUrl=http%3A%2F%2F0.0.0.0%3A3773%2Fpair%23token%3D{PAIRING_TOKEN}\n"
             ),
         )
         .prevent_stray_processes()
@@ -106,6 +106,10 @@ async fn the_launcher_lands_on_the_boxs_own_https_hostname(app: Application) -> 
             format!("https://{HOSTNAME}/pair#token={PAIRING_TOKEN}"),
         )
         .equals("links.thread_url", format!("https://{HOSTNAME}/threads/abc"))
+        .equals(
+            "links.app_link",
+            format!("t3code://pair?pairingUrl=https%3A%2F%2F{HOSTNAME}%2Fpair%23token%3D{PAIRING_TOKEN}"),
+        )
         .equals("links.hostname", HOSTNAME)
         .etc();
 

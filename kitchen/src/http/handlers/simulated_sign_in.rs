@@ -1,7 +1,7 @@
 use laravel::auth::Auth;
 use laravel::config::Section;
 use laravel::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 use subtle::ConstantTimeEq;
 
 use crate::actions::github::{self, Repository, RepositoryAccess, SimulatedPerson};
@@ -24,6 +24,8 @@ use crate::models::User;
 /// the three counts for a repository.
 /// `member` also tells simulated GitHub whether the login is a member from now on: `false` is how
 /// a person leaves the organization, and what the Kitchen then hears when it asks about them.
+/// `token_minutes` (1 to 480) is how long the simulated sign-in's token lives, eight hours
+/// without it: a short one makes a launcher-mode grant due for a refresh (#409).
 #[laravel::input]
 pub struct SimulatedSignIn {
     token: String,
@@ -42,6 +44,7 @@ pub struct SimulatedSignIn {
     created: Option<String>,
     /// A CLI sign-in to approve as this person once they are signed in.
     cli_code: Option<String>,
+    token_minutes: Option<i64>,
 }
 
 /// Signs a caller in as a named GitHub login without GitHub, given the shared simulate token.
@@ -61,7 +64,13 @@ pub async fn store(
     }
 
     let person = simulated_person(&input).map_err(|message| laravel::abort_with(422, message))?;
-    let token = person.token()?;
+    let mut token = person.token()?;
+    if let Some(minutes) = input.token_minutes {
+        if !(1..=480).contains(&minutes) {
+            return Err(laravel::abort_with(422, "token_minutes is from 1 to 480."));
+        }
+        token.expires_at = Some(Timestamp::from(laravel::now()) + minutes.minutes());
+    }
     github::set_simulated_member(&person.login, person.member).await?;
 
     let signed_in = github_sign_in::finish(auth.clone(), session.clone(), &person.person(), token).await?;

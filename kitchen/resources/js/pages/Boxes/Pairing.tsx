@@ -1,5 +1,6 @@
 import { Form, Link } from '@inertiajs/react';
 
+import PairingQrCode, { useReloadWhenExpired } from '@/components/PairingQrCode';
 import AppLayout from '@/layouts/AppLayout';
 import type { Target } from '@/types/boxes';
 
@@ -10,6 +11,8 @@ interface Props {
 }
 
 export default function Pairing({ box, links }: Props) {
+    useReloadWhenExpired(links);
+
     return (
         <AppLayout>
             <h1>Pair with {box.machine}</h1>
@@ -30,6 +33,7 @@ export default function Pairing({ box, links }: Props) {
                     <p>
                         Or <a href={links.app_link}>add the Box to the T3 desktop app</a>.
                     </p>
+                    <PairingQrCode url={links.pairing_url} />
                 </section>
             ) : (
                 <p className="text-muted">A pairing link is valid for 15 minutes. Ask the Box for a new one.</p>

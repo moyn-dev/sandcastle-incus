@@ -326,6 +326,10 @@ not_a_token "a token with a quote in it" 'access_token=ghs_16C7e42F292c6912E771"
 not_a_token "a token of fewer than 20 characters" "access_token=ghs_16C7e42F292c"
 answer 200 $'access_token=ghs_9001_abcDEF0123+abcDEF0123/abcDEF0123==\nexpires_at=4000000000\n'
 check "a token with the rest of base64 in it is taken whole" "ghs_9001_abcDEF0123+abcDEF0123/abcDEF0123==" token get
+# A Kitchen in launcher mode renews with its launcher's GitHub App user token (#409).
+secrets PROXY_API_KEY=pk GH_TOKEN=ghu_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
+answer 200 $'access_token=ghu_16C7e42F292c6912E7710c838347Ae178B4a\nexpires_at=4000000000\n'
+check "a launcher's user token is taken whole" "ghu_16C7e42F292c6912E7710c838347Ae178B4a" token get
 secrets PROXY_API_KEY=pk GH_TOKEN=ghs_OLD GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 60))"
 not_a_token "a token of 5000 characters" "access_token=ghs_$(printf 'a%.0s' $(seq 5000))"
 answer 200 $'access_token='"$short_token"$'\nexpires_at=soon\n'

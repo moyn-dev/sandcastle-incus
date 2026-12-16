@@ -4489,6 +4489,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 39 | Personal jot access on Boxes | #388 | manual, no live run recorded | two test jot identities for the live check |
 | 40 | agent plugins in every Box | #390 | `40a`, `40c-config`, `40d`, `40g` (written, not yet run); `40b`, `40e` skipped | no; the Box reaches the real GitHub for the plugins' releases |
 | 42 | Repository images | #395 | none yet (by hand; the commands measured on the local Kitchen E2E) | no; a Kitchen with a GitHub App (the mock's will do) |
+| 43 | Boxes act as their launcher on GitHub (`--box-token launcher`) | #409 | none yet (by hand, not yet run) | no, except 43h (a real GitHub App installed on two owners) |
 
 ### Results of the Kitchen phases
 
@@ -5085,8 +5086,9 @@ Continues Phases 20 to 30 on the same Kitchen. **PASS:** every row.
 | **32c** a scheduled Cleanup run learns a closed issue | on a Kitchen with its own GitHub App installed on `$ORG` (Phase 30) and Cleanup in `act` with `--cleanup-every-hours 0.01`: stop a clean Box as in 26e, close its issue on the mock GitHub, and wait for a run with `"by":null`. With `--cleanup-closed-days` over, that run has `"what":"delete started"` for `$B` with a `why` naming the closed issue. On a Kitchen without an App the same scheduled run leaves the Box (Cleanup's 26e) |
 | **32d** a GitHub that fails hides other people's rows | against the mock GitHub, signed in as `bob`, with a Box of `alice` in a repository `bob` reads: make the mock answer `502` for `/repos/…`. `page $K/boxes?view=others` and `page $K/jobs` are `200`, hold no row of `alice`, and have `"github_error":"GitHub did not answer, so what other people launched in some repositories is not shown."`. `page $K/boxes` still lists `bob`'s own Boxes with `"github_error":null` |
 | **32e** my Boxes need no GitHub token | with simulated GitHub, launch a Box (the launch takes the token out of the session), then `page $K/boxes` is `200` with the Box and is no redirect. `page $K/boxes?view=deleted` is `200` while every archive is the person's own |
-| **32f** a later pairing link is on the Box's hostname | on a Box whose hostname answers (Phase 27), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`. The hostname is used because the Box's default port is T3's 3773 (`sc ls --json` lists `defaultPort` `3773`). On a Box whose default port is another, as on a Box created before the Kitchen passed `--port` (or after `incus config set <box> user.sandcastle.v2.default-port 3000` as admin), the next link is `http://<private IP>:3773/pair#token=…` |
+| **32f** a later pairing link is on the Box's hostname | on a Box whose hostname answers (Phase 27), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`, and its `"app_link"` is `t3code://pair?pairingUrl=https%3A%2F%2F$B.<Project Domain>%2Fpair%23token%3D…`, the same link (#410). The hostname is used because the Box's default port is T3's 3773 (`sc ls --json` lists `defaultPort` `3773`). On a Box whose default port is another, as on a Box created before the Kitchen passed `--port` (or after `incus config set <box> user.sandcastle.v2.default-port 3000` as admin), the next link is `http://<private IP>:3773/pair#token=…` |
 | **32g** Cleanup's delete keeps a Box it cannot read | stop a clean Box as in Phase 26 and let its wait pass. Before the run that deletes it, make its T3 port answer something that is not T3 at boot (`sc connect -q $P/$B -- 'systemctl --user disable --now t3 2>/dev/null; printf "[Unit]\n[Service]\nExecStart=python3 -m http.server 3773\n[Install]\nWantedBy=default.target\n" > ~/.config/systemd/user/not-t3.service; systemctl --user enable not-t3'`, then `sc stop`). The run has `"what":"delete started"`; the delete job ends `failed` with `The Box's activity could not be read, so Cleanup did not delete it`, its log has `its activity could not be read:`, `sc ls` shows `$B` `stopped`, and no archive was made |
+| **32h** a QR code for a phone (#410) | by hand, in a browser, on a Box whose hostname answers (Phase 27): press **New pairing link** on `$K/boxes/$B/pairing`, and launch a Box and stay on its job page as the launcher. Both pages show a QR code beside the links, captioned "Scan with your iPhone (it must be on the tailnet)". The browser's network panel shows no request carrying the link while the code is drawn; the QR library (`uqr`) is a chunk of its own, fetched from the Kitchen on those two pages only. Scan it with the camera of an iPhone whose Tailscale app is connected to the tenant's tailnet: Safari opens `https://$B.<Project Domain>/pair#token=…` and T3 pairs with that Box. Leave the page open: after the minutes it named, the links and the code are gone without a reload. As a person who sees the Box and does not reach it (23h), the page shows neither. **PASS without an install:** `cargo test --test box_list --test box_hostnames` (the `links.pairing_url` the code is drawn from), `npm run types:check` and `npm run check` in `kitchen/` |
 
 ## Phase 33 — Kitchen: `sc` commands for the web pages (#302) ⚠️ not run on the runner; ⚠️ gutemine by hand, in part (2026-12-06, 2026-12-07); the rest needs a person
 
@@ -5113,6 +5115,7 @@ A step with bob, a reader or a second person needs a second account.
 | `cli-life-d` | 2026-12-06: `sc box delete --yes` ran job 8, six phases all `done`, and left archive 3. 2026-12-07: `sc box delete no-such-box </dev/null` exit 1 with `refusing to delete Box no-such-box without --yes` | |
 | `cli-pair-a` | 2026-12-06: `sc box pair` ran. Its result is not recorded | a Box |
 | `cli-pair-b` | 2026-12-07: `sc box pair no-such-box` exit 1 with the Kitchen's `404`. Not bob's refusal | bob |
+| `cli-pair-qr` | not run | a Box, and a phone on the tailnet to scan the code |
 | `cli-sess-a` to `cli-sess-c` | 2026-12-07: `sc box session list no-such-box` exit 1 with the Kitchen's `404` | a running Box with a session |
 | `cli-sess-d` | not run | bob |
 | `cli-arch-a` | 2026-12-07, as the launcher: `sc box archive show 3 --json` exit 0, `"download":true`, no sessions. `sc box archive show 2` has two sessions. `sc box archive session 2 <session> --json` exit 0 with three entries (`prompt`, `reply`, `cost`) and no GitHub token shape. `sc box archive show 999999` exit 1 with `there is no such archive or session, or it is not yours to read or download`. The download did not run: it writes the unredacted archive to disk | the download, and an archive with a planted token |
@@ -5256,6 +5259,18 @@ sc box pair alice-widgets-1
 **PASS:** exit 1 with the Kitchen's `404` and nothing on stdout. The page's
 `POST /boxes/alice-widgets-1/pairing` answers bob `404` too.
 
+**cli-pair-qr, as alice:**
+
+```bash
+sc box pair alice-widgets-1 --qr
+sc box pair alice-widgets-1 --qr --json
+```
+
+**PASS:** exit 0. The text output has the links, a QR code drawn with `▀`, and
+"Scan with your iPhone (it must be on the tailnet)". With `--json` the output
+has the same shape as without `--qr`. By hand: an iPhone on the tailnet scans
+the code from the terminal and pairs T3 with the Box.
+
 **PASS without an install:** `cargo test --test cli_box_pairings` (`201` with
 the links for the launcher and for a writer, kept for that person alone and
 not in `job_lines`; `404` for a reader, a stranger and an unknown Box; `428`
@@ -5263,7 +5278,8 @@ for a writer without a grant and none for the launcher; `409` for a stopped
 Box and for one with an unfinished job, which names the job; `502` with none
 of the Box's output; `503` when `sc ls` fails), `cargo test --test
 cli_parity` (the row `POST /cli/boxes/{box}/pairing`), `cargo test --test
-box_list` (the page unchanged), and `go test ./internal/cli -run BoxPair`.
+box_list` (the page unchanged), and `go test ./internal/cli -run BoxPair`
+(`--qr` included).
 
 ### 33d — Live sessions (`sc box session list, show`)
 
@@ -5793,6 +5809,42 @@ certificate on its Machine, which has no `incus` binary:
 | A new `moyn-dev/sandcastle-incus` Box from its Repository image: phase 4, against job 40 (~180 s from `kitchen-box-latest`) | **TODO, not yet measured** |
 | `sc create` from a Repository image on ZFS (de01) | **TODO, not yet measured** |
 | The size of the 7os-home Repository image | **TODO, not yet measured** |
+
+---
+
+## Phase 43 — Kitchen: Boxes act as their launcher on GitHub (#409, `kitchen/docs/adr/0003-launcher-token-boxes.md`) ⚠️ written, not yet run: no runner step and no install has these steps
+
+A Kitchen deployed with `KITCHEN_BOX_TOKEN=launcher` (`sc-adm kitchen deploy
+--box-token launcher`) hands a new Box its launcher's own GitHub App user token
+and keeps the refresh token itself. The default, `app`, is every phase above,
+unchanged. These steps run with simulated GitHub, whose tokens reach nothing:
+they prove what the Kitchen hands, when it refreshes and who it lets in. 43g
+needs a GitHub that mints user tokens. `$K` is the Kitchen's URL, `$P` the
+Launch Project, `$ORG` the organization, and `e2e-launcher` a person signed in
+with `write=$ORG/kitchen`, `issues=$ORG/kitchen#7,$ORG/kitchen#8`. Read the
+Box's token on the Box with `sc connect -q $P/e2e-launcher-kitchen-7 -- 'bash
+~/.kitchen-setup/box/github-token.sh get'`, and renew it by hand with `curl
+-sS -w '\n%{http_code}' --data-urlencode secret=<GH_RENEWAL_SECRET of the
+Box's ~/.kitchen-setup/github-renewal> $K/api/github-token`. **PASS:** every
+row. Until a row has a record it counts as not run.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **43a** the mode shows (not scripted, not yet run) | on a Kitchen deployed with `--box-token launcher`: `sc kitchen status --json` has `"box_token": "launcher"`, and `sc kitchen github-app --json` for a Kitchen admin has the same key; the admin page `/admin/github-app` reads `Box token: launcher.`. On a Kitchen deployed without the flag both answers have no `box_token` key and the page reads `Box token: app.` |
+| **43b** a launch hands the launcher's token (not scripted, not yet run) | launch `$ORG/kitchen#7` as `e2e-launcher`. The job ends as done, and its log has `github: e2e-launcher's own GitHub token.`. On the Box, `github-token.sh get` prints `ghu_` and 36 letters and digits, and `grep -c '^GH_REFRESH\|ghr_' ~/.kitchen-setup/env ~/.kitchen-setup/github-renewal` prints `0` for both files. The job's log has no `ghu_` and no `ghr_` |
+| **43c** the Box is its launcher's alone (not scripted, not yet run) | as `e2e-admin`, signed in with `admin=$ORG/kitchen`: the job's page, `/boxes/e2e-launcher-kitchen-7/terminal` and `sc box pair e2e-launcher-kitchen-7` answer `404`. `e2e-launcher` gets `200` on the job's page and the terminal |
+| **43d** a renewal answers the same token until it nears its end (not scripted, not yet run) | the renewal `curl` answers `200` with `access_token=` the token of 43b and `expires_at=` about eight hours after the sign-in. A second renewal answers the same |
+| **43e** rotation (not scripted, not yet run) | sign `e2e-launcher` in again with `token_minutes=5` added to `/auth/simulate`, and launch `$ORG/kitchen#8`. Renew the Box of `#7`, then the Box of `#8`: both answer `200` with one and the same new `ghu_` token, different from the one of 43b, and `expires_at` about eight hours ahead. A third renewal answers that token again |
+| **43f** sign-out ends the renewals (not scripted, not yet run) | sign `e2e-launcher` out in the browser (`POST /sign-out`). The renewal answers `403` and its body holds `launch the Box again after signing in to the Kitchen.`. Sign in again: the renewal answers `200` with the new sign-in's token. The same `403` follows `sc kitchen sign-out` as `e2e-launcher`, and `sc kitchen token revoke --login e2e-launcher --yes` as a Kitchen admin |
+| **43g** a shared Box keeps the App's token (not scripted, not yet run) | on a Kitchen first deployed in app mode, launch `$ORG/kitchen#7` as `e2e-launcher`, redeploy with `--box-token launcher` and launch it again. The job ends as done, its log has `keeps the Kitchen's GitHub App token` and `Delete the Box and launch again to give it your own GitHub token.`, `github-token.sh get` prints `ghs_`, and `e2e-admin` still gets `200` on its terminal. After `sc box delete e2e-launcher-kitchen-7 --yes` the same launch hands a `ghu_` token and `e2e-admin` gets `404` |
+| **43h** the token reaches another owner (not scripted, not yet run; needs a real GitHub App installed on two owners) | with the App installed on `$ORG` and on a second owner, launch a Box of `$ORG/kitchen`. On the Box `git clone https://github.com/<second owner>/<repository> /tmp/o && echo cloned` prints `cloned`, a `git push` of a branch there works, and `gh pr create` opens a pull request whose author is the launcher |
+
+Feature coverage (`mise run kitchen:test`): `tests/launcher_token.rs` (the
+mode, the Launch, who is let in, a shared Box, no grant, siblings, renewal,
+rotation, sign-out, revocation, the 30-day expiry, back in app mode),
+`tests/github_grant.rs` (keep, refresh, one refresh for two renewals at once, a
+refresh a sign-in overtook, GitHub ending or failing a refresh, forget), and
+`images/boxtest/tools.sh` (`a launcher's user token is taken whole`).
 
 ---
 
