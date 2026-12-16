@@ -50,6 +50,12 @@ const TOOLS: &[Tool] = &[
         &[],
     ),
     tool(
+        "box_stats",
+        "Show a Box's statistics over a range (1h, 6h, 24h, 7d or 30d, default 24h): CPU, memory, disk and network I/O, tokens per model, tool calls, threads and failed tool calls, as buckets with gaps as null and totals. Reads stored samples only.",
+        &["box"],
+        &["range"],
+    ),
+    tool(
         "launch_box",
         "Launch a repository, issue or pull request. Optionally wait for the job.",
         &["target"],
@@ -115,6 +121,7 @@ impl Tool {
                     "job" | "after" | "from" => json!({"type":"integer","minimum":0}),
                     "schema" => json!({"type":"object"}),
                     "view" => json!({"type":"string","enum":["mine","others","deleted"]}),
+                    "range" => json!({"type":"string","enum":["1h","6h","24h","7d","30d"]}),
                     "box" => json!({"type":"string","minLength":1,"description":"The Box's machine name or its ID, such as B-42."}),
                     _ => json!({"type":"string","minLength":1}),
                 };

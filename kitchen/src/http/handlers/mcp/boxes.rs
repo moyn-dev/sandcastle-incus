@@ -4,16 +4,18 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::box_list::{self, View};
+use crate::actions::box_stats::Range;
 use crate::actions::boxes::launchers_box;
 use crate::actions::delete::{self, Started};
 use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::sessions::{self, BoxState, SessionId};
+use crate::actions::stats_view;
 use crate::actions::visibility::Viewer;
 use crate::actions::{jobs, pairing, reach, stop};
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
 use crate::http::handlers::{box_list::listing, cli_jobs, cli_launches, cli_me};
-use crate::models::{JobState, User};
+use crate::models::{Archive, BoxId, JobState, User};
 
 const SOURCE: GitHubSource<'static> = GitHubSource::Mcp;
 
@@ -31,6 +33,28 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
             let mut shown = box_list::shown(&mut viewer, machine, herdr).await?;
             shown.pairing = None;
             Ok(json!(shown))
+        }
+        "box_stats" => {
+            let range = Range::named(args["range"].as_str());
+            // A deleted Box has no record, so its ID names its archive.
+            let archive = match machine.parse::<BoxId>() {
+                Ok(BoxId(id)) => {
+                    Archive::first_where(Archive::box_id.eq(id) & Archive::deleted_at.is_not_null()).await?
+                }
+                Err(()) => None,
+            };
+            let subject = match &archive {
+                Some(archive) => stats_view::find(SOURCE, user, &archive.machine, Some(archive.id)).await?,
+                None => stats_view::find(SOURCE, user, machine, None).await?,
+            };
+            let stats = stats_view::stats_of(&subject, range).await?;
+            Ok(json!({
+                "machine": subject.machine,
+                "box_id": subject.id(),
+                "state": subject.state,
+                "range": range.as_str(),
+                "stats": stats,
+            }))
         }
         "launch_box" => launch(user, args).await,
         "job_log" => {
