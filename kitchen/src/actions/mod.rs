@@ -28,5 +28,6 @@ pub mod sc;
 pub mod sessions;
 pub mod sign_in;
 pub mod stop;
+pub mod t3;
 pub mod transcript;
 pub mod visibility;

@@ -7,7 +7,7 @@ set -eo pipefail
   pairings=$(t3 auth pairing list --json | jq -ce 'map({id, expiresAt})')
   devices=$(t3 auth session list --json | jq -ce 'map({
     sessionId, issuedAt, connected, lastConnectedAt,
-    client: (.client | {label, deviceType})
+    client: (.client | {label, deviceType, os, browser})
   })')
   token=$(t3 auth session issue --scope orchestration:read --ttl 5m --label 'Kitchen T3' --token-only | grep -v '^[[:space:]]*$' | tail -1)
   [[ $token =~ ^[A-Za-z0-9._~+/=-]{20,}$ ]]

@@ -9,7 +9,7 @@ use laravel::{cache, crypt};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::sc::{self, MachineState};
-use crate::actions::{boxes, jobs};
+use crate::actions::{box_list, boxes, jobs, t3};
 use crate::models::{BoxRecord, JobKind, User};
 
 /// T3 accepts a pairing link for 15 minutes (`images/box/README.md`, "`box.sh pair`").
@@ -25,6 +25,8 @@ pub struct PairingLinks {
     pub thread_url: Option<String>,
     /// The `t3code://` link that adds the Box to the T3 desktop app. It carries `pairing_url`.
     pub app_link: String,
+    #[serde(default)]
+    pub(super) id: Option<String>,
     pub until: Timestamp,
     /// The Box's own HTTPS hostname, which the links are on. Without one they are on its private
     /// address.
@@ -33,8 +35,7 @@ pub struct PairingLinks {
 }
 
 impl PairingLinks {
-    /// Reads the links out of what the Box printed. `before` is the output up to the pairing,
-    /// which may name the thread; `pairing` is what followed `== 5. pairing`. T3 prints its URLs
+    /// Reads the links out of what the Box printed after `== 5. pairing`. T3 prints its URLs
     /// with the address it listens on, so `origin`, where a browser reaches the Box's T3, replaces
     /// that. `box.sh pair` runs last, so the last link of each kind is its own: a repository's
     /// setup task that printed a link earlier does not get to choose where the launcher lands.
@@ -43,9 +44,17 @@ impl PairingLinks {
         pairing: impl IntoIterator<Item = &'a str>,
         origin: Option<&str>,
     ) -> Option<Self> {
+        let mut id = None;
+        let mut expires = None;
         let mut pairing_url = None;
         let mut app_link = None;
         for line in pairing {
+            if let Some(value) = first_word(line, "Pairing id: ") {
+                id = Some(value.to_owned());
+            }
+            if let Some(value) = first_word(line, "Expires: ") {
+                expires = value.parse::<Timestamp>().ok();
+            }
             if let Some(url) = first_word(line, "Pairing URL: ").filter(|url| is_http(url)) {
                 pairing_url = Some(url);
             }
@@ -66,9 +75,20 @@ impl PairingLinks {
             pairing_url,
             thread_url,
             app_link,
-            until: Timestamp::from(laravel::now()) + VALID_MINUTES.minutes(),
+            id,
+            until: expires.unwrap_or_else(|| Timestamp::from(laravel::now()) + VALID_MINUTES.minutes()),
             hostname: None,
         })
+    }
+
+    /// Older Box scripts print T3's exact expiry but no credential id.
+    pub fn active<'a>(&self, state: &'a t3::State) -> Option<&'a t3::Pairing> {
+        let mut matches = state.pairings.iter().filter(|entry| match &self.id {
+            Some(id) => entry.id == *id,
+            None => entry.expires_at.parse::<Timestamp>().ok() == Some(self.until),
+        });
+        let entry = matches.next()?;
+        matches.next().is_none().then_some(entry)
     }
 
     /// The links as the job page and `sc` show them.
@@ -99,8 +119,19 @@ pub async fn keep(job_id: u64, links: &PairingLinks) -> laravel::Result<()> {
     keep_under(&format!("pairing-links:{job_id}"), links).await
 }
 
-pub async fn kept(job_id: u64) -> laravel::Result<Option<PairingLinks>> {
-    kept_under(&format!("pairing-links:{job_id}")).await
+pub async fn kept(job_id: u64, machine: &str) -> laravel::Result<Option<PairingLinks>> {
+    live(machine, kept_under(&format!("pairing-links:{job_id}")).await?).await
+}
+
+async fn live(machine: &str, links: Option<PairingLinks>) -> laravel::Result<Option<PairingLinks>> {
+    let Some(links) = links else { return Ok(None) };
+    if !sc::running(machine).await.unwrap_or(false) {
+        return Ok(None);
+    }
+    Ok(t3::read(machine, true)
+        .await?
+        .filter(|state| links.active(state).is_some())
+        .map(|_| links))
 }
 
 /// Why a Box gave no new pairing link. The page shows [`Refusal::message`]; `sc` gets it with a
@@ -172,6 +203,12 @@ pub async fn ask(mut record: BoxRecord, user: &User) -> laravel::Result<Result<P
         return Ok(Err(Refusal::NoLink));
     };
 
+    // Current box.sh prints the id only after finding it in T3's unused list.
+    // Older scripts need the same check here before the CLI can print a link.
+    if links.id.is_none() && live(&record.machine, Some(links.clone())).await?.is_none() {
+        return Ok(Err(Refusal::NoLink));
+    }
+    t3::forget(&record.machine).await?;
     keep_asked(&record.machine, user.id, &links).await?;
     update!(record {
         paired_at: laravel::now()
@@ -187,6 +224,30 @@ pub async fn keep_asked(machine: &str, user_id: u64, links: &PairingLinks) -> la
 }
 
 pub async fn kept_asked(machine: &str, user_id: u64) -> laravel::Result<Option<PairingLinks>> {
+    live(machine, cached(machine, user_id).await?).await
+}
+
+/// An explicit request takes precedence over a Launch link. Only the starter can
+/// retrieve the latter, even when several writers reach this Box.
+pub async fn for_viewer<'a>(
+    record: &BoxRecord,
+    user: &User,
+    state: &'a t3::State,
+) -> laravel::Result<Option<(PairingLinks, &'a t3::Pairing)>> {
+    if state.pairings.is_empty() {
+        return Ok(None);
+    }
+    let active = |links: PairingLinks| links.active(state).map(|entry| (links, entry));
+    if let Some(pair) = cached(&record.machine, user.id).await?.and_then(active) {
+        return Ok(Some(pair));
+    }
+    let Some(job) = box_list::launch_job(record).await?.filter(|job| job.user_id == user.id) else {
+        return Ok(None);
+    };
+    Ok(kept_under(&format!("pairing-links:{}", job.id)).await?.and_then(active))
+}
+
+async fn cached(machine: &str, user_id: u64) -> laravel::Result<Option<PairingLinks>> {
     kept_under(&asked_key(machine, user_id)).await
 }
 

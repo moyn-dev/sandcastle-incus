@@ -72,6 +72,11 @@ pub async fn read(machine: &str, fresh: bool) -> laravel::Result<Option<State>> 
     Ok(state)
 }
 
+pub async fn forget(machine: &str) -> laravel::Result<()> {
+    cache::store("database")?.forget(&format!("t3:{machine}")).await?;
+    Ok(())
+}
+
 pub async fn revoke(machine: &str, kind: Kind, id: &str) -> laravel::Result<bool> {
     if !valid_id(id) {
         return Ok(false);
@@ -80,12 +85,12 @@ pub async fn revoke(machine: &str, kind: Kind, id: &str) -> laravel::Result<bool
         Kind::Session => "session",
         Kind::Pairing => "pairing",
     };
-    let command = format!("t3 auth {kind} revoke {id}");
+    let command = format!(". ~/.kitchen-setup/shell.sh && t3 auth {kind} revoke {id}");
     let result = sc::connect(&machine.parse()?, &command)?
         .timeout(15.seconds())
         .run()
         .await;
-    cache::store("database")?.forget(&format!("t3:{machine}")).await?;
+    forget(machine).await?;
     Ok(result.is_ok_and(|result| result.successful()))
 }
 
@@ -111,7 +116,7 @@ fn parse(output: &str) -> Option<State> {
         }
         devices.push(Device {
             id: session["sessionId"].as_str()?.to_owned(),
-            label: label.to_owned(),
+            label: device_label(client, label),
             device_type: client["deviceType"].as_str().unwrap_or("unknown").to_owned(),
             linked_at: session["issuedAt"].as_str()?.to_owned(),
             connected: session["connected"].as_bool()?,
@@ -132,6 +137,18 @@ fn parse(output: &str) -> Option<State> {
         threads,
         pairings,
     })
+}
+
+fn device_label(client: &Value, label: &str) -> String {
+    if label != "Unknown device" && label != "Kitchen launch" && !label.starts_with("Kitchen launch ") {
+        return label.to_owned();
+    }
+    match (client["browser"].as_str(), client["os"].as_str()) {
+        (Some(browser), Some(os)) => format!("{browser} on {os}"),
+        (Some(browser), None) => browser.to_owned(),
+        (None, Some(os)) => format!("T3 app on {os}"),
+        (None, None) => "Unknown device".to_owned(),
+    }
 }
 
 fn thread_state(thread: &Value) -> Option<ThreadState> {
@@ -156,7 +173,7 @@ mod tests {
     #[test]
     fn keeps_only_device_and_pairing_metadata() {
         let state = parse(r#"Pairings: [{"id":"p","expiresAt":"2026-12-16T15:19:30.475Z","token":"hidden"}]
-Devices: [{"client":{"label":"Kitchen cleanup"}},{"client":{"label":"Kitchen T3"}},{"sessionId":"s","client":{"label":"Phone","deviceType":"mobile","ipAddress":"hidden"},"connected":true,"issuedAt":"start","lastConnectedAt":"last"},{"sessionId":"d","client":{},"connected":false,"issuedAt":"then","lastConnectedAt":null}]
+Devices: [{"client":{"label":"Kitchen cleanup"}},{"client":{"label":"Kitchen T3"}},{"sessionId":"s","client":{"label":"Phone","deviceType":"mobile","ipAddress":"hidden"},"connected":true,"issuedAt":"start","lastConnectedAt":"last"},{"sessionId":"d","client":{"label":"Kitchen launch example","os":"Linux","browser":"Chrome"},"connected":false,"issuedAt":"then","lastConnectedAt":null}]
 Threads: {"threads":[]}"#).unwrap();
 
         assert_eq!(state.pairings[0].id, "p");
@@ -164,6 +181,7 @@ Threads: {"threads":[]}"#).unwrap();
         assert_eq!(state.devices.len(), 2);
         assert!(state.devices[0].connected);
         assert_eq!(state.devices[0].last_active_at.as_deref(), Some("last"));
+        assert_eq!(state.devices[1].label, "Chrome on Linux");
         assert!(!state.devices[1].connected);
         assert!(state.devices[1].last_active_at.is_none());
         assert!(!serde_json::to_string(&state).unwrap().contains("hidden"));
