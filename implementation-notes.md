@@ -5,6 +5,46 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-16 — Live pull request status on the Box list (#419)
+
+**The pull request of an issue Box is found by its branch, not its transcript.**
+The issue pointed at the transcript's `pr-link` entries. Reading a transcript
+needs the Box to run and `sc connect`, so the list would depend on Sandcastle as
+well as GitHub. `GET /repos/{repo}/pulls?head={owner}:{branch}&state=all` asks
+GitHub alone, and the Box's branch is on its record. The newest pull request
+from the branch counts. A pull request opened from a fork or another branch is
+not found. The listed pull request is then asked for by number, because the list
+leaves out `mergeable`. So an issue Box's refresh costs three requests: the
+issue, the list and the pull request.
+
+**`sc box list` and `sc box show` keep their live lookup.** The page no longer
+asks GitHub per row (`ask_github: false` on `box_list::listed`). The CLI and the
+MCP tool pass `true` and answer as before, under the compatibility rule.
+`tests/cli_boxes.rs` now compares the CLI's rows with the page's rows without
+`issue_state` and `title`.
+
+**The viewer's token, never the App's.** No App permission is added, so
+`checks: read` and `statuses: read` are not requested. A `403` or `404` on the
+commit status or the check runs gives `checks: none`, not an error. A person
+with no token at hand gets the last known status, marked stale. This covers the
+hour after a Launch, which takes the token out of the session. The App's token
+would avoid this, but it would need the new permissions on every installation.
+
+**Caching.** Everything is in the `database` cache store.
+`box-status:<machine>:<target>` holds the last answer for 7 days and is given
+again without asking GitHub when it is younger than 20 seconds, so several open
+tabs share one lookup. It is also the stale fallback. A Box's status is read
+from the cache only after `Viewer::find_box`.
+`pull-checks:<repo>#<n>:<head sha>:<updated_at>` holds the checks and the review
+for 10 minutes and is used again unless the checks were pending. A check that
+is run again does not change the pull request's `updated_at`, so the 10 minutes
+bound how long a change can go unseen.
+
+**No webhooks.** Polling every 45 seconds while the tab is visible meets the
+acceptance criteria. The `pull_request`, `check_suite` and
+`pull_request_review` webhooks are left as a follow-up. They would need new App
+events and permissions.
+
 ## 2026-12-16 — Boxes act as their launcher on GitHub in launcher mode (#409, Kitchen side)
 
 `kitchen/docs/adr/0003-launcher-token-boxes.md` has the decisions. These are the
