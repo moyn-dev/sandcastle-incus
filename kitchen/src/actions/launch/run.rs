@@ -285,6 +285,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     .map(|links| PairingLinks { hostname, ..links });
     match (exit, links) {
         (Some(0), Some(links)) => {
+            crate::actions::t3::forget(&record.machine).await?;
             pairing::keep(job.id, &links).await?;
             let mut record = record;
             update!(record {

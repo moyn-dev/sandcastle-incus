@@ -101,7 +101,13 @@ async fn the_grant_ends_with_its_hour_and_a_launch_and_a_read_then_answer_428(ap
 #[laravel::test(app = simulated_app)]
 async fn the_starter_of_a_launch_gets_its_links_and_nobody_else_does(app: Application) -> laravel::Result<()> {
     let machines: Machines = Arc::new(Mutex::new(Vec::new()));
-    let _processes = launch_project(&machines).prevent_stray_processes();
+    let unused = include_str!("fixtures/t3-unused.txt");
+    let _processes = launch_project(&machines)
+        .with(
+            "sc connect -q *bash -s*",
+            laravel::process::sequence([unused.to_owned(), unused.replace("pair-123", "another-pairing")]),
+        )
+        .prevent_stray_processes();
     let bob_token = cli_token(&app, &bob()).await;
     let job = launch(&app, &bob_token, "kitchen#7").await.json()["job"]
         .as_u64()
@@ -115,6 +121,12 @@ async fn the_starter_of_a_launch_gets_its_links_and_nobody_else_does(app: Applic
     get(&app, &alice, &format!("/api/cli/jobs/{job}"))
         .await
         .assert_ok()
+        .assert_json_missing_path("links");
+
+    get(&app, &bob_token, &format!("/api/cli/jobs/{job}"))
+        .await
+        .assert_ok()
+        .assert_dont_see("token=abc")
         .assert_json_missing_path("links");
 
     Ok(())

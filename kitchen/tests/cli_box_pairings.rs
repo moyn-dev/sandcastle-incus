@@ -21,12 +21,13 @@ fn box_sc(state: &str, pair: FakeResult) -> ProcessFake {
     process::fake()
         .with("sc ls --json *", listing(state))
         .with("sc connect -q *box.sh pair*", pair)
+        .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))
         .prevent_stray_processes()
 }
 
 fn pairs() -> FakeResult {
     process::result().output(format!(
-        "Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
+        "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\n"
     ))
 }
 
@@ -208,5 +209,31 @@ async fn sandcastle_that_does_not_answer_is_unavailable(app: Application) -> lar
         }));
     assert_eq!(pairings_asked(&processes), 0);
 
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_older_box_must_still_list_the_link_before_sc_can_print_it(app: Application) -> laravel::Result<()> {
+    let output = format!(
+        "Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?token={PAIRING_TOKEN}\nExpires: 2099-01-01T10:15:00Z\n"
+    );
+    let _processes = process::fake()
+        .with("sc ls --json *", listing("running"))
+        .with("sc connect -q *box.sh pair*", output)
+        .with(
+            "sc connect -q *bash -s*",
+            process::sequence([
+                include_str!("fixtures/t3-unused.txt"),
+                "Pairings: []\nDevices: []\nThreads: {\"threads\":[]}\n",
+            ]),
+        )
+        .prevent_stray_processes();
+    let lena = lenas_box(&app).await?;
+    let route = "/api/cli/boxes/lena-kitchen-7/pairing";
+    post(&app, &lena, route, json!({})).await.assert_created();
+    post(&app, &lena, route, json!({}))
+        .await
+        .assert_status(502)
+        .assert_dont_see(PAIRING_TOKEN);
     Ok(())
 }

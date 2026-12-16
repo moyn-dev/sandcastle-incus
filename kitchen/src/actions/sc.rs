@@ -44,6 +44,13 @@ pub struct ScFailed {
     pub output: String,
 }
 
+pub async fn running(machine: &str) -> laravel::Result<bool> {
+    Ok(machines()
+        .await?
+        .iter()
+        .any(|item| item.name == machine && item.state == MachineState::Running))
+}
+
 /// The Machines of the Launch Project.
 pub async fn machines() -> laravel::Result<Vec<Machine>> {
     #[derive(Deserialize)]

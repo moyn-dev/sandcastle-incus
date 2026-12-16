@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { usePoll } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 /** The pairing URL as a QR code, drawn in the browser so the token never leaves the page. */
@@ -45,16 +45,10 @@ export default function PairingQrCode({ url }: { url: string }) {
     );
 }
 
-/** Reloads the links when they expire, so a page left open stops showing them. */
-export function useReloadWhenExpired(links: { minutes_left: number } | null) {
+export function usePairingPoll(active: boolean) {
+    const { start, stop } = usePoll(5000, { only: ['links'] }, { autoStart: false });
     useEffect(() => {
-        if (!links) {
-            return;
-        }
-        // Neither page polls while its links run out. The server answers null once they expired; it rounds
-        // minutes_left up, so a reload that still gets links re-arms this timer with the new links.
-        const timer = window.setTimeout(() => router.reload({ only: ['links'] }), links.minutes_left * 60_000);
-
-        return () => window.clearTimeout(timer);
-    }, [links]);
+        if (active) start();
+        else stop();
+    }, [active, start, stop]);
 }
