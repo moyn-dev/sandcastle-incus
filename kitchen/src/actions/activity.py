@@ -248,15 +248,18 @@ def agy_usage(blob):
 def agy_db(path):
     conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
     try:
-        models = {}
-        for (blob,) in conn.execute("SELECT data FROM gen_metadata"):
+        # agy names the model only in a conversation's first call, so a call without one
+        # is the model named before it.
+        models, model = {}, None
+        for (blob,) in conn.execute("SELECT data FROM gen_metadata ORDER BY rowid"):
             if isinstance(blob, bytes):
                 try:
                     usage = agy_usage(blob)
                 except (ValueError, IndexError):
                     continue
                 found = AGY_MODEL.search(blob)
-                add_tokens(models, found.group(1).decode() if found else None, *usage)
+                model = found.group(1).decode() if found else model
+                add_tokens(models, model, *usage)
         return models
     finally:
         conn.close()

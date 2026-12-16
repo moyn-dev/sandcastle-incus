@@ -122,10 +122,8 @@ fn agent_total(rows: &[Model]) -> Value {
     json!({"input": rows.iter().map(|r| r.1.0).sum::<u64>(), "output": rows.iter().map(|r| r.1.1).sum::<u64>()})
 }
 
-const AGY: [Model; 2] = [
-    ("gemini-4-neon-xhigh", (15989, 112, 0)),
-    ("unknown", (16149, 23, 13932)),
-];
+/// agy names the model in the first call only; the second call is the same model.
+const AGY: [Model; 1] = [("gemini-4-neon-xhigh", (15989 + 16149, 112 + 23, 13932))];
 
 /// What the fixture Box reports, the T3 part always the same.
 fn of_a_box(claude: &[Model], codex: &[Model]) -> Value {
