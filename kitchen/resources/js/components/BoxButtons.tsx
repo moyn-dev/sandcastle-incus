@@ -1,11 +1,13 @@
 import { router } from '@inertiajs/react';
 
-import type { JobSummary, Work } from '@/types/boxes';
+import { unfinished } from '@/components/BoxJobState';
+import type { JobSummary, ListPage, MachineState, Target, Work } from '@/types/boxes';
 
 /** What the buttons need to know of a Box. */
 export interface ButtonBox {
     machine: string;
-    state: 'running' | 'stopped' | 'absent' | 'unknown';
+    target: Target;
+    state: MachineState;
     /** The newest job of the Box. */
     job: JobSummary | null;
     /** What the last stop through the Kitchen found. */
@@ -17,14 +19,26 @@ const WORK_WORDS: Record<Work, string> = {
     not_pushed: 'work not pushed',
 };
 
-/** Stop and Delete, for the Box's launcher. */
-export default function BoxButtons({ box }: { box: ButtonBox }) {
-    const busy = box.job !== null && (box.job.state === 'queued' || box.job.state === 'running');
+/** Launch again, Stop and Delete, for the Box's launcher. Each starts a job and stays on `from`, whose row shows it. */
+export default function BoxButtons({ box, from }: { box: ButtonBox; from: ListPage }) {
+    const busy = unfinished(box.job);
+    const data = { return: from };
 
     return (
         <div className="flex flex-wrap items-center gap-2">
+            <button
+                type="button"
+                disabled={busy}
+                onClick={() => router.post(box.target.path, data, { preserveScroll: true })}
+            >
+                Launch again
+            </button>
             {box.state === 'running' && (
-                <button type="button" disabled={busy} onClick={() => router.post(`/boxes/${box.machine}/stop`)}>
+                <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => router.post(`/boxes/${box.machine}/stop`, data, { preserveScroll: true })}
+                >
                     Stop
                 </button>
             )}
@@ -37,7 +51,7 @@ export default function BoxButtons({ box }: { box: ButtonBox }) {
                             `Delete ${box.machine}? Its agent sessions are archived first. Commits that are not pushed are lost.`,
                         )
                     ) {
-                        router.delete(`/boxes/${box.machine}`);
+                        router.delete(`/boxes/${box.machine}`, { data, preserveScroll: true });
                     }
                 }}
             >

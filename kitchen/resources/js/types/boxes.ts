@@ -6,6 +6,12 @@ export interface JobSummary {
     state: JobState;
 }
 
+/** What Sandcastle says of a Box's Machine: `absent` when it lists no such Machine, `unknown` when it did not answer. */
+export type MachineState = 'running' | 'stopped' | 'absent' | 'unknown';
+
+/** A page that lists Boxes: a launch, stop or delete started there sends it as `return` and comes back to it. */
+export type ListPage = '/' | '/boxes';
+
 /** A Launch Target as the Kitchen shows it. `path` is its launch page, and its path on GitHub. */
 export interface Target {
     label: string;

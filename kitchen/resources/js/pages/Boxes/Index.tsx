@@ -1,14 +1,16 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form, Link, usePage } from '@inertiajs/react';
 
 import BoxButtons from '@/components/BoxButtons';
+import BoxJobState, { unfinished } from '@/components/BoxJobState';
 import DeletedArchives from '@/components/DeletedArchives';
-import JobStateTag from '@/components/JobStateTag';
 import SessionsLink from '@/components/SessionsLink';
 import TerminalLink from '@/components/TerminalLink';
 import When from '@/components/When';
+import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary } from '@/types/boxes';
 import type { IssueState, ListedBox } from '@/types/lists';
+import type { SharedProps } from '@/types/shared';
 
 type View = 'mine' | 'others' | 'deleted';
 
@@ -30,34 +32,11 @@ const VIEWS: { view: View; label: string; empty: string }[] = [
     { view: 'deleted', label: 'Deleted', empty: 'No deleted Boxes.' },
 ];
 
-const STATE_WORDS: Record<ListedBox['state'], string> = {
-    running: 'running',
-    stopped: 'stopped',
-    absent: 'not on Sandcastle',
-    unknown: 'unknown',
-};
-
 const ISSUE_COLORS: Record<IssueState, string> = {
     open: 'text-ok',
     closed: 'text-bad',
     merged: 'text-accent',
 };
-
-function busy(box: ListedBox): boolean {
-    return box.job !== null && (box.job.state === 'queued' || box.job.state === 'running');
-}
-
-function State({ box }: { box: ListedBox }) {
-    if (box.job && busy(box)) {
-        return (
-            <Link href={`/jobs/${box.job.id}`}>
-                {box.job.kind} <JobStateTag state={box.job.state} />
-            </Link>
-        );
-    }
-
-    return <span>{STATE_WORDS[box.state]}</span>;
-}
 
 /**
  * The ways into a running Box and what may be done with it. The sessions (#263) and the Box's hostname (#260) add
@@ -66,7 +45,7 @@ function State({ box }: { box: ListedBox }) {
 function BoxActions({ box }: { box: ListedBox }) {
     return (
         <div className="flex flex-col gap-1 text-sm">
-            {box.reach && box.state === 'running' && !busy(box) && (
+            {box.reach && box.state === 'running' && !unfinished(box.job) && (
                 <Form action={`/boxes/${box.machine}/pairing`} method="post">
                     {({ processing }) => (
                         <button type="submit" disabled={processing} className="px-2 py-0.5 text-sm">
@@ -83,7 +62,7 @@ function BoxActions({ box }: { box: ListedBox }) {
             )}
             {box.herdr_link && <a href={box.herdr_link}>Add to herdr</a>}
             <code className="text-xs">sc connect {box.path}</code>
-            {box.mine && <BoxButtons box={box} />}
+            {box.mine && <BoxButtons box={box} from="/boxes" />}
         </div>
     );
 }
@@ -119,7 +98,7 @@ function BoxTable({ boxes }: { boxes: ListedBox[] }) {
                             {box.title && <div className="text-sm">{box.title}</div>}
                         </td>
                         <td>
-                            <State box={box} />
+                            <BoxJobState box={box} />
                             <div className="text-sm text-muted">
                                 launched <When at={box.launched_at} />
                                 {box.last_launch === 'failed' && ', failed'} (
@@ -153,10 +132,22 @@ function tenantPath(boxes: ListedBox[]): string | null {
 
 export default function Index({ view, boxes, archives, sandcastle_error, github_error, herdr }: Props) {
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
+    const { running_jobs } = usePage<SharedProps>().props;
+    usePollWhile(
+        boxes.some((box) => unfinished(box.job)),
+        ['boxes', 'archives', 'sandcastle_error', 'github_error', 'running_jobs', 'status'],
+    );
 
     return (
         <AppLayout>
             <h1>Boxes</h1>
+            {!!running_jobs && (
+                <p>
+                    <Link href="/jobs">
+                        {running_jobs} {running_jobs === 1 ? 'job' : 'jobs'} running
+                    </Link>
+                </p>
+            )}
             <nav aria-label="Views" className="mb-4 flex gap-4">
                 {VIEWS.map((entry) => (
                     <Link

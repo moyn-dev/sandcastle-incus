@@ -1,8 +1,8 @@
-import { Link, usePoll } from '@inertiajs/react';
-import { useEffect } from 'react';
+import { Link } from '@inertiajs/react';
 
 import JobStateTag from '@/components/JobStateTag';
 import PairingQrCode, { useReloadWhenExpired } from '@/components/PairingQrCode';
+import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
 import type { JobState, Target } from '@/types/boxes';
 
@@ -58,15 +58,7 @@ const OUTCOME_COLORS: Record<NonNullable<Phase['outcome']>, string> = {
 
 export default function Show({ job, target, phases, notes, links }: Props) {
     const unfinished = job.state === 'queued' || job.state === 'running';
-    const { start, stop } = usePoll(3000, { only: ['job', 'phases', 'notes', 'links'] }, { autoStart: false });
-
-    useEffect(() => {
-        if (unfinished) {
-            start();
-        } else {
-            stop();
-        }
-    }, [unfinished, start, stop]);
+    usePollWhile(unfinished, ['job', 'phases', 'notes', 'links']);
     useReloadWhenExpired(links);
 
     return (

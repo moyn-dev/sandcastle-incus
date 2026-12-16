@@ -5,7 +5,7 @@ import JobToast from '@/components/JobToast';
 import type { SharedProps } from '@/types/shared';
 
 export default function AppLayout({ children }: { children: ReactNode }) {
-    const { status, user, job_toast } = usePage<SharedProps>().props;
+    const { status, user, job_toast, running_jobs } = usePage<SharedProps>().props;
 
     return (
         <div className="mx-auto max-w-3xl px-4 py-10">
@@ -20,7 +20,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                                 Boxes
                             </Link>
                             <Link href="/jobs" className="text-sm">
-                                Jobs
+                                Jobs{running_jobs ? ` · ${running_jobs} running` : ''}
                             </Link>
                         </>
                     )}
