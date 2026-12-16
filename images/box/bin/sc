@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The Box's sandcastle binary, pinned in box/mise.toml, under this script's name: it picks its role (sc or sc-adm)
+# from argv[0], and mise installs it as sandcastle alone. Resolved outside the clone, whose mise.toml may pin another.
+set -euo pipefail
+
+real=$(cd "$HOME" && mise which sandcastle)
+exec -a "${0##*/}" "$real" "$@"

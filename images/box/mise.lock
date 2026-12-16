@@ -2,6 +2,19 @@
 
 lockfile_version = 4
 
+[[tools."aqua:1password/cli"]]
+version = "2.43.0"
+backend = "aqua:1password/cli"
+specifiers = ["2.43.0"]
+
+[tools."aqua:1password/cli"."platforms.linux-x64"]
+checksum = "sha256:bf8618bc435d44f024459f31c7e6c55f7497dcc4f05caf0168c59edd1facc751"
+url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.43.0/op_linux_amd64_v2.43.0.zip"
+
+[tools."aqua:1password/cli"."platforms.macos-arm64"]
+checksum = "sha256:daa3d58fd20852a40607c1f0f7b4e1cc982c266e0894568d7ac3fdc8e70b9a3e"
+url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.43.0/op_darwin_arm64_v2.43.0.zip"
+
 [[tools.claude]]
 version = "2.1.336"
 backend = "aqua:anthropics/claude-code"
@@ -86,6 +99,26 @@ checksum = "sha256:2dc84585510f067a6991c6187217d665ad78b630be043dbe0ca44460176ba
 checksum_source = "mise-versions"
 url = "https://github.com/moyn-dev/homebrew-jot/releases/download/v0.7.1/jot-darwin-arm64"
 url_api = "https://api.github.com/repos/moyn-dev/homebrew-jot/releases/assets/792066697"
+
+[[tools."github:moyn-dev/sandcastle-incus"]]
+version = "0.44.0"
+backend = "github:moyn-dev/sandcastle-incus"
+specifiers = ["0.44.0"]
+
+[tools."github:moyn-dev/sandcastle-incus".options]
+matching = "sandcastle"
+
+[tools."github:moyn-dev/sandcastle-incus"."platforms.linux-x64"]
+checksum = "sha256:8e330196dba2fb07d477344fb2d36e98c594dab3afb468732101aa225f6e4a26"
+checksum_source = "mise-versions"
+url = "https://github.com/moyn-dev/sandcastle-incus/releases/download/v0.44.0/sandcastle-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/moyn-dev/sandcastle-incus/releases/assets/892291198"
+
+[tools."github:moyn-dev/sandcastle-incus"."platforms.macos-arm64"]
+checksum = "sha256:3c6a991b281b34d472af94fda68a799fe00f0813fa3aea2b3eb79053408bd32f"
+checksum_source = "mise-versions"
+url = "https://github.com/moyn-dev/sandcastle-incus/releases/download/v0.44.0/sandcastle-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/moyn-dev/sandcastle-incus/releases/assets/892291201"
 
 [[tools."github:superradcompany/microsandbox"]]
 version = "0.8.4"
