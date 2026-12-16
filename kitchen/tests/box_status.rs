@@ -127,7 +127,7 @@ async fn an_issue_box_shows_the_pull_request_opened_from_its_branch(app: Applica
     app.get(format!("/boxes/{without}/status"))
         .with_cookies_from(&bob)
         .await
-        .assert_json(json!({ "pull": null, "issue_state": "open", "stale": false }));
+        .assert_json(json!({ "pull": null, "issue_state": "open", "stale": false, "usage": null }));
 
     Ok(())
 }

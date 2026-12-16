@@ -188,6 +188,49 @@ pub async fn image_aliases() -> laravel::Result<Vec<ImageAlias>> {
     })
 }
 
+/// An instance of the Launch Project and what it uses now, as `sc stats --json` reports it. The
+/// numbers are absent for an instance that does not run.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceUsage {
+    pub name: String,
+    pub state: String,
+    pub cpu_usage_ns: Option<i64>,
+    /// CPU time available per second, in nanoseconds; 0 when Incus does not say.
+    pub cpu_allowance_ns: Option<i64>,
+    pub memory_usage_bytes: Option<i64>,
+    pub memory_limit_bytes: Option<i64>,
+}
+
+/// CPU and memory of every instance of the Launch Project: one `sc stats` there.
+pub async fn usage() -> laravel::Result<Vec<InstanceUsage>> {
+    let project = project_name()?;
+    let result = sc([
+        "stats".to_owned(),
+        "--project".to_owned(),
+        project.clone(),
+        "--json".to_owned(),
+    ])
+    .timeout(30.seconds())
+    .run()
+    .await?;
+    if result.failed() {
+        return Err(ScFailed {
+            what: format!("Sandcastle did not answer `sc stats --project {project} --json`"),
+            output: format!("{}{}", result.output(), result.error_output()),
+        }
+        .into());
+    }
+
+    serde_json::from_str(&result.output()).map_err(|error| {
+        ScFailed {
+            what: format!("`sc stats --json` did not print the usage the Kitchen reads: {error}"),
+            output: String::new(),
+        }
+        .into()
+    })
+}
+
 /// `sc image save`: publishes the stopped Machine's disk as an image of the Launch Project under
 /// `image`. An image of that alias is replaced, so a bake saves under a new name each time.
 pub fn save_image(name: &BoxName, image: &str) -> laravel::Result<Process> {
