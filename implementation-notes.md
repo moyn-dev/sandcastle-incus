@@ -5,6 +5,57 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17 — Statistics per Box and across Boxes (#427)
+
+**Disk I/O comes from Incus's metrics endpoint, not the instance state.**
+`api.InstanceState` carries network counters and the process count but no disk
+I/O. `sc stats` reads `/1.0/metrics` once for the project and sums
+`incus_disk_read_bytes_total` and `incus_disk_written_bytes_total` over the
+instance's devices. A restricted certificate may read it. When it fails, the
+disk keys are absent and the command still succeeds, so a metrics outage
+costs one chart and nothing else. The Prometheus text is parsed by hand for
+the two names: a parser dependency for two lines was not worth it.
+
+**Samples are keyed by the Box record's id, not the machine name.** A machine
+name comes back with the next Launch of the same target after a delete, and
+the history now outlives a Box until its archive expires. `box_id` is
+backfilled from `boxes.machine`. The Box page takes `?archive=<id>` so an
+archive page opens its own Box's history, also while a newer Box has the name.
+
+**Compaction runs in place.** A 15-minute bucket keeps its last row, updated
+with the merged gauges, and the others are deleted. Counters need only the
+last value, so no new table was needed, and a second run finds one row per
+bucket and changes nothing. Processes keep only the weighted average: a min
+and max for them had no chart that needed it.
+
+**`threads`, `tools` and `errors` are stored only when they change.** Storing
+up to 200 thread titles on every minute row came to hundreds of MB for a busy
+Box over 30 days, and `/stats` at 30 days read all of it. A `NULL` means
+"unchanged", the reader carries the last value forward, and compaction keeps
+the newest value of a bucket on the row it keeps.
+
+**A Kitchen admin's `/stats` lists only Boxes the admin sees.** The issue asks
+for "the same across all launchers". But a Kitchen admin is no reader of every
+repository (the GitHub App status page already names no repository an admin
+cannot read), and a launcher-alone Box does not exist to anyone but its
+launcher. So other Boxes that admit others count in the totals and in an
+`others` number, without a row or a name, and launcher-alone Boxes of others
+count nowhere.
+
+**An agy call without a model name counts for the model named before it.**
+agy writes `gemini-api://<model>` only in a conversation's first call. Calling
+the rest "unknown" split one conversation into two models.
+
+**Codex's model is the newest `turn_context` record's `payload.model`.** No
+Codex rollout was on the development machine to confirm the shape. Tokens
+before any `turn_context` count as `unknown`. Each `token_count` total is
+attributed by its growth over the one before, so a model switch mid-session
+splits correctly.
+
+**A gap is `null`, never zero.** An interval counts only when its samples are
+at most three times the later row's span apart and the counter did not go down.
+A restart, a failed read or an older row without the new columns is a gap.
+
 ## 2026-12-16 — Each Box's agent activity on the Box list (#423)
 
 **The activity is read in the usage sampler's run, after usage is written.**
