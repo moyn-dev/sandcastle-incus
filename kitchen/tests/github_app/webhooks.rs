@@ -236,7 +236,18 @@ async fn an_event_the_kitchen_has_no_use_for_is_accepted_and_a_broken_payload_is
     Ok(())
 }
 
-#[laravel::test(app = fresh_kitchen)]
+/// The Dashboard lists a Box by its Sandcastle Path, so it needs the Launch Project.
+fn kitchen_with_a_launch_project() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("KITCHEN_GITHUB_ORG", ORG),
+            ("KITCHEN_ADMINS", "alice"),
+            ("KITCHEN_LAUNCH_PROJECT", "/sc/acme/boxes"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = kitchen_with_a_launch_project)]
 async fn the_launcher_sees_on_their_boxes_that_the_issue_was_closed(app: Application) -> laravel::Result<()> {
     let _sc = laravel::process::fake().with("*", "[]");
     stored_app().await?;
@@ -247,13 +258,14 @@ async fn the_launcher_sees_on_their_boxes_that_the_issue_was_closed(app: Applica
         .await
         .assert_ok();
 
-    app.get("/")
+    app.get("/?view=mine")
         .acting_as(&alice)
         .await
         .assert_ok()
         .assert_inertia()
         .equals("boxes.0.title", "The new title")
-        .equals("boxes.0.target_state", "closed");
+        .equals("boxes.0.issue_state", "closed")
+        .etc();
 
     Ok(())
 }

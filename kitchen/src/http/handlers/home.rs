@@ -2,84 +2,103 @@ use laravel::auth::Auth;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use serde_json::{Value, json};
+use serde::Serialize;
 
-use crate::actions::sc::{self, Machine, MachineState};
-use crate::actions::{archives, github};
+use crate::actions::box_list::{self, BoxRow, View};
+use crate::actions::github::GitHubSource;
+use crate::actions::sc::{Machine, MachineState};
+use crate::actions::visibility::Viewer;
 use crate::config::github::GitHub;
+use crate::config::herdr::Herdr;
 use crate::http::handlers::archives::summary;
-use crate::http::handlers::launch::{job_summary, target_props};
-use crate::models::{BoxRecord, Job, User};
+use crate::models::User;
 
-/// The home page, and where a guest is sent to sign in. A signed-in person sees their Boxes.
-#[laravel::auth::page(login)]
-pub async fn show(auth: Auth<User>, session: Session, github: Section<GitHub>) -> laravel::Result<Page> {
-    let (boxes, sandcastle_error, deleted) = match auth.user().await? {
-        Some(user) => {
-            let (boxes, error) = boxes_of(&user).await?;
-            (Some(boxes), error, Some(deleted_boxes(&session, &user).await?))
-        }
-        None => (None, None, None),
-    };
-
-    Ok(inertia::render(
-        "Home",
-        props! {
-            version => crate::build::VERSION,
-            org => github.org.clone(),
-            simulated => github.simulate_token.is_some(),
-            boxes => boxes,
-            sandcastle_error => sandcastle_error,
-            deleted => deleted,
-        },
-    ))
+#[laravel::query]
+pub struct DashboardQuery {
+    pub view: Option<String>,
 }
 
-/// The person's Boxes, newest launch first, each with what Sandcastle says of its Machine and
-/// with its newest job. When Sandcastle does not answer, the states are unknown and the second
-/// value says so.
-async fn boxes_of(user: &User) -> laravel::Result<(Vec<Value>, Option<String>)> {
-    let records = BoxRecord::query()
-        .filter(BoxRecord::user_id.eq(user.id))
-        .order_by(BoxRecord::launched_at.desc())
-        .get()
-        .await?;
-    if records.is_empty() {
-        return Ok((Vec::new(), None));
-    }
+/// How many Boxes each of the Dashboard's views holds. Others' Boxes and deleted ones are counted
+/// only with a GitHub token at hand: the Dashboard never sends a person through GitHub to count.
+#[derive(Debug, Serialize)]
+pub struct Counts {
+    pub active: usize,
+    pub mine: usize,
+    pub others: Option<usize>,
+    pub deleted: Option<usize>,
+}
 
-    let (machines, error) = match sc::machines().await {
-        Ok(machines) => (Some(machines), None),
-        Err(_) => (
-            None,
-            Some("Sandcastle did not answer, so the states of the Boxes are unknown.".to_owned()),
-        ),
+/// The Dashboard for a signed-in person (#428): their Boxes in the view of `?view=`, their active
+/// Boxes without one. A guest sees how to sign in.
+#[laravel::auth::page(login)]
+pub async fn show(
+    auth: Auth<User>,
+    session: Session,
+    github: Section<GitHub>,
+    herdr: Section<Herdr>,
+    Query(query): Query<DashboardQuery>,
+) -> laravel::Result<Page> {
+    let Some(user) = auth.user().await? else {
+        return Ok(inertia::render(
+            "Home",
+            props! {
+                version => crate::build::VERSION,
+                org => github.org.clone(),
+                simulated => github.simulate_token.is_some(),
+            },
+        ));
     };
-    let names: Vec<&str> = records.iter().map(|record| record.machine.as_str()).collect();
-    let jobs = Job::query()
-        .filter(Job::machine.is_in(names))
-        .order_by(Job::id.desc())
-        .get()
-        .await?;
 
-    let mut boxes = Vec::new();
-    for record in &records {
-        let job = jobs.iter().find(|job| job.machine == record.machine);
-        boxes.push(json!({
-            "id": record.box_id(),
-            "machine": record.machine,
-            "target": target_props(&record.target()?),
-            "title": record.title,
-            "target_state": record.target_state,
-            "state": state(machines.as_deref(), &record.machine),
-            "launched_at": record.launched_at.to_string(),
-            "last_launch": record.last_launch,
-            "work": record.work_since_launch(),
-            "job": job.map(job_summary),
-        }));
+    let view = query.view.as_deref().map_or(View::Active, |word| View::of(Some(word)));
+    let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
+    let (mine, mine_error) = box_list::listed(&mut viewer, View::Mine, herdr.links, false).await?;
+    let mut counts = Counts {
+        active: mine.iter().filter(|row| row.active()).count(),
+        mine: mine.len(),
+        others: None,
+        deleted: None,
+    };
+    let (boxes, sandcastle_error): (Vec<BoxRow>, _) = match view {
+        View::Active => (mine.into_iter().filter(BoxRow::active).collect(), mine_error),
+        View::Mine => (mine, mine_error),
+        View::Others => box_list::listed(&mut viewer, View::Others, herdr.links, false).await?,
+        View::Deleted => (Vec::new(), None),
+    };
+    let mut archives = Vec::new();
+    if view == View::Deleted {
+        for (archive, access) in box_list::deleted(&mut viewer).await? {
+            archives.push(summary(&archive, access).await?);
+        }
+    }
+    // A viewer of its own, so that GitHub failing while counting says nothing on a view of the
+    // person's own Boxes. A count GitHub left out is no count.
+    let mut counter = Viewer::new(GitHubSource::Session(&session), &user);
+    if counter.token().await.is_ok() {
+        counts.others = match view {
+            View::Others => viewer.github_error().is_none().then_some(boxes.len()),
+            _ => Some(box_list::seen(&mut counter, View::Others).await?.len()),
+        };
+        counts.deleted = Some(match view {
+            View::Deleted => archives.len(),
+            _ => box_list::deleted(&mut counter).await?.len(),
+        });
+        if counter.github_error().is_some() {
+            counts.others = None;
+        }
     }
 
-    Ok((boxes, error))
+    Ok(inertia::render(
+        "Dashboard",
+        props! {
+            view => view,
+            counts => counts,
+            boxes => boxes,
+            archives => archives,
+            sandcastle_error => sandcastle_error,
+            github_error => viewer.github_error(),
+            herdr => herdr.links,
+        },
+    ))
 }
 
 pub fn state(machines: Option<&[Machine]>, name: &str) -> &'static str {
@@ -91,16 +110,4 @@ pub fn state(machines: Option<&[Machine]>, name: &str) -> &'static str {
         Some(_) => "stopped",
         None => "absent",
     }
-}
-
-/// The deleted Boxes whose archives the person may read. Without a token the home page does not
-/// send them through GitHub; another page that needs it does.
-async fn deleted_boxes(session: &Session, user: &User) -> laravel::Result<Vec<Value>> {
-    let token = github::token(session, user).ok();
-    let mut shown = Vec::new();
-    for (archive, access) in archives::readable_by(user, token.as_ref()).await? {
-        shown.push(summary(&archive, access).await?);
-    }
-
-    Ok(shown)
 }

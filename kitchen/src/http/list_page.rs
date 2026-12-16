@@ -1,5 +1,6 @@
-//! Where a launch, stop or delete started from a list of Boxes goes back to (#413). The list's
-//! forms send `return`; a request without it goes to the job's page as before.
+//! Where a launch, stop or delete started from a page of the Kitchen goes back to (#413, #428).
+//! The Dashboard's buttons and the header's launch field send `return`; a request without it goes
+//! to the job's page as before.
 
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -9,11 +10,23 @@ use crate::actions::github::GitHubSource;
 use crate::http::handlers::jobs as job_pages;
 use crate::models::{BoxRecord, Job, User};
 
-/// A page that lists Boxes and starts their jobs in place. Nothing else is a `return` target.
+/// A page that starts jobs in place: the Dashboard in each of its views, and the pages the header's
+/// launch field stays on. `/boxes` is the list from before #428, which redirects to the Dashboard.
+/// Nothing else is a `return` target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 pub enum ListPage {
     #[serde(rename = "/")]
     Home,
+    #[serde(rename = "/?view=mine")]
+    HomeMine,
+    #[serde(rename = "/?view=others")]
+    HomeOthers,
+    #[serde(rename = "/?view=deleted")]
+    HomeDeleted,
+    #[serde(rename = "/jobs")]
+    Jobs,
+    #[serde(rename = "/settings")]
+    Settings,
     #[serde(rename = "/boxes")]
     Boxes,
 }
@@ -22,6 +35,11 @@ impl ListPage {
     pub fn path(self) -> &'static str {
         match self {
             Self::Home => "/",
+            Self::HomeMine => "/?view=mine",
+            Self::HomeOthers => "/?view=others",
+            Self::HomeDeleted => "/?view=deleted",
+            Self::Jobs => "/jobs",
+            Self::Settings => "/settings",
             Self::Boxes => "/boxes",
         }
     }

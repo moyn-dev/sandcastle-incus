@@ -46,7 +46,7 @@ export default function Pairing({ box, links }: Props) {
                 )}
             </Form>
             <p>
-                <Link href="/boxes">Back to the Boxes</Link>
+                <Link href="/">Back to the Dashboard</Link>
             </p>
         </AppLayout>
     );

@@ -80,9 +80,8 @@ async fn a_simulated_member_signs_in_without_github(app: Application) -> laravel
         .with_cookies_from(&response)
         .await
         .assert_inertia()
-        .component("Home")
-        .equals("user.login", "bob")
-        .equals("simulated", true);
+        .component("Dashboard")
+        .equals("user.login", "bob");
 
     http.assert_nothing_sent();
 

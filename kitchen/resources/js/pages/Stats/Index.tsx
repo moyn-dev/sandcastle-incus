@@ -191,7 +191,7 @@ export default function Index({
             )}
 
             <p className="mt-6">
-                <Link href="/boxes">Back to the Boxes</Link>
+                <Link href="/">Back to the Dashboard</Link>
             </p>
         </AppLayout>
     );

@@ -4,7 +4,7 @@ pub fn rows() -> Vec<Row> {
     vec![
         Row {
             endpoint: "GET /cli/boxes",
-            web: |_| Call::get("/boxes"),
+            web: |_| Call::get("/?view=mine"),
             api: |_| Call::get("/api/cli/boxes"),
             sc: None,
             fakes: None,
@@ -12,7 +12,7 @@ pub fn rows() -> Vec<Row> {
         },
         Row {
             endpoint: "GET /cli/boxes",
-            web: |_| Call::get("/boxes?view=others"),
+            web: |_| Call::get("/?view=others"),
             api: |_| Call::get("/api/cli/boxes?view=others"),
             sc: None,
             fakes: None,
@@ -20,7 +20,7 @@ pub fn rows() -> Vec<Row> {
         },
         Row {
             endpoint: "GET /cli/boxes",
-            web: |_| Call::get("/boxes?view=deleted"),
+            web: |_| Call::get("/?view=deleted"),
             api: |_| Call::get("/api/cli/boxes?view=deleted"),
             sc: None,
             fakes: None,

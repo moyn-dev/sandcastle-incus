@@ -8,7 +8,7 @@ use crate::models::User;
 /// "Open in T3" (#424): a new two-minute pairing link for a person who reaches the Box, and a
 /// redirect to it, so their new tab opens T3 already paired. The token is in the redirect's
 /// fragment alone: nothing keeps the link, logs it or shows it. A Box that gives no link sends the
-/// person to the Box list with the reason.
+/// person to the Dashboard with the reason.
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -23,7 +23,7 @@ pub async fn show(
             Redirect::to(links.pairing_url),
         )
             .into_response(),
-        Err(refusal) => Redirect::to("/boxes")
+        Err(refusal) => Redirect::to("/")
             .with("status", refusal.message(&machine))
             .into_response(),
     })

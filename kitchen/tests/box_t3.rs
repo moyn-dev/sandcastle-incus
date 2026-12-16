@@ -189,7 +189,7 @@ async fn a_reader_can_see_the_box_but_cannot_reach_t3(app: Application) -> larav
     let processes = project("running").prevent_stray_processes();
     launcher(&app).await?;
     let reader = sign_in(&app, &Person::new("rita").reads("moyn-dev/kitchen")).await;
-    app.get("/boxes?view=others")
+    app.get("/?view=others")
         .with_cookies_from(&reader)
         .await
         .assert_ok()

@@ -115,8 +115,8 @@ export default function Show({ job, target, phases, notes, links }: Props) {
             )}
             {job.kind === 'launch' && job.state === 'done' && !links && (
                 <p className="text-muted">
-                    Pairing links work once and expire after 15 minutes. Open <Link href="/boxes">Boxes</Link> to create
-                    a new link.
+                    Pairing links work once and expire after 15 minutes. Open the <Link href="/">Dashboard</Link> to
+                    create a new link.
                 </p>
             )}
 

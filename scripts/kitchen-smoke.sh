@@ -121,6 +121,13 @@ curl -fsS -c jar -o /dev/null -d token=smoke-simulate-token -d login=Smoke-User 
 curl -fsS -b jar "$base/" >signed-in.html
 grep -q '&quot;login&quot;:&quot;smoke-user&quot;\|"login":"smoke-user"' signed-in.html || fail "the home page does not name the signed-in login"
 echo "signed in as smoke-user through simulated GitHub"
+grep -q '&quot;component&quot;:&quot;Dashboard&quot;\|"component":"Dashboard"' signed-in.html || fail "a signed-in person's home page is not the Dashboard"
+grep -q '&quot;view&quot;:&quot;active&quot;\|"view":"active"' signed-in.html || fail "the Dashboard does not open on the active Boxes"
+curl -fsS -b jar "$base/settings" | sed 's/&quot;/"/g; s|\\/|/|g' >settings.html
+grep -q '"component":"Settings/Show"' settings.html || fail "/settings did not render the Settings page"
+moved="$(curl -sS -b jar -o /dev/null -w '%{http_code} %{redirect_url}' "$base/boxes?view=others")"
+[ "$moved" = "302 $base/?view=others" ] || fail "/boxes?view=others answered $moved, not a redirect to /?view=others"
+echo "the Dashboard, Settings and the /boxes redirect answer"
 
 "${clean[@]}" APP_KEY="$key" "$bin" queue:work >worker.log 2>&1 &
 worker=$!

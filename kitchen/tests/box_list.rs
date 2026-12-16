@@ -125,10 +125,10 @@ async fn a_person_sees_their_boxes_and_others_in_repositories_they_can_read_and_
     let _processes = sc_listing(&["bob-kitchen-7", "carol-kitchen-9", "dave-secret-1"]);
     let (bob, _carol, dave) = everyones_boxes(&app).await?;
 
-    let mine = app.get("/boxes").with_cookies_from(&bob).await;
+    let mine = app.get("/?view=mine").with_cookies_from(&bob).await;
     assert_eq!(machines_of(&mine), ["bob-kitchen-7"]);
     mine.assert_inertia()
-        .component("Boxes/Index")
+        .component("Dashboard")
         .equals("view", "mine")
         .equals("boxes.0.state", "running")
         .equals("boxes.0.issue_state", Value::Null)
@@ -138,7 +138,7 @@ async fn a_person_sees_their_boxes_and_others_in_repositories_they_can_read_and_
         .equals("boxes.0.herdr_link", Value::Null)
         .etc();
 
-    let others = app.get("/boxes?view=others").with_cookies_from(&bob).await;
+    let others = app.get("/?view=others").with_cookies_from(&bob).await;
     assert_eq!(machines_of(&others), ["carol-kitchen-9"]);
     others
         .assert_inertia()
@@ -155,11 +155,11 @@ async fn a_person_sees_their_boxes_and_others_in_repositories_they_can_read_and_
         .await
         .assert_json(json!({ "issue_state": "closed", "stale": false }));
 
-    let others = app.get("/boxes?view=others").with_cookies_from(&dave).await;
+    let others = app.get("/?view=others").with_cookies_from(&dave).await;
     assert!(machines_of(&others).is_empty());
     others.assert_dont_see("kitchen-7").assert_dont_see("kitchen-9");
 
-    let deleted = app.get("/boxes?view=deleted").with_cookies_from(&bob).await;
+    let deleted = app.get("/?view=deleted").with_cookies_from(&bob).await;
     assert!(machines_of(&deleted).is_empty());
 
     Ok(())
@@ -175,7 +175,7 @@ async fn the_list_says_so_when_sandcastle_does_not_answer(app: Application) -> l
         .prevent_stray_processes();
     let (bob, _, _) = everyones_boxes(&app).await?;
 
-    app.get("/boxes")
+    app.get("/?view=mine")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
@@ -280,7 +280,7 @@ async fn the_toast_follows_a_running_job_and_says_once_how_it_ended(app: Applica
     let (bob, carol, _) = everyones_boxes(&app).await?;
     let mut running = launched_again("bob-kitchen-7").await?;
 
-    for page in ["/", "/boxes?view=deleted", "/jobs"] {
+    for page in ["/", "/?view=deleted", "/jobs"] {
         app.get(page)
             .with_cookies_from(&bob)
             .await
@@ -451,13 +451,13 @@ async fn the_list_offers_the_terminal_and_pairing_only_to_those_who_reach_the_bo
     let _processes = sc_listing(&["bob-kitchen-7", "carol-kitchen-9"]);
     let (bob, carol, _dave) = everyones_boxes(&app).await?;
 
-    let writes = app.get("/boxes?view=others").with_cookies_from(&carol).await;
+    let writes = app.get("/?view=others").with_cookies_from(&carol).await;
     assert_eq!(machines_of(&writes), ["bob-kitchen-7"]);
     writes.assert_inertia().equals("boxes.0.reach", true).etc();
 
     // Bob only reads the repository: he sees Carol's Box, its log and its sessions link, and no
     // way into it.
-    let reads = app.get("/boxes?view=others").with_cookies_from(&bob).await;
+    let reads = app.get("/?view=others").with_cookies_from(&bob).await;
     assert_eq!(machines_of(&reads), ["carol-kitchen-9"]);
     reads
         .assert_inertia()
@@ -469,7 +469,7 @@ async fn the_list_offers_the_terminal_and_pairing_only_to_those_who_reach_the_bo
         .await
         .assert_redirect();
 
-    let own = app.get("/boxes").with_cookies_from(&bob).await;
+    let own = app.get("/?view=mine").with_cookies_from(&bob).await;
     assert_eq!(machines_of(&own), ["bob-kitchen-7"]);
     own.assert_inertia().equals("boxes.0.reach", true).etc();
     let home = app.get("/").with_cookies_from(&bob).await;
@@ -552,7 +552,7 @@ async fn with_herdr_links_on_a_running_box_has_one_and_the_handler_is_served(app
     let _processes = sc_listing(&["bob-kitchen-7"]);
     let (bob, _, _) = everyones_boxes(&app).await?;
 
-    app.get("/boxes")
+    app.get("/?view=mine")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
@@ -573,7 +573,7 @@ async fn without_herdr_links_there_is_no_link_and_no_handler(app: Application) -
     let _processes = sc_listing(&["bob-kitchen-7"]);
     let (bob, _, _) = everyones_boxes(&app).await?;
 
-    app.get("/boxes")
+    app.get("/?view=mine")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
@@ -625,14 +625,14 @@ async fn a_launcher_sees_their_own_box_without_read_access_and_nobody_else_does(
     let (bob, carol, _) = everyones_boxes(&app).await?;
     let launch = launched("bob", "secret", 1).await?;
 
-    let mine = app.get("/boxes").with_cookies_from(&bob).await;
+    let mine = app.get("/?view=mine").with_cookies_from(&bob).await;
     assert_eq!(machines_of(&mine), ["bob-secret-1", "bob-kitchen-7"]);
     app.get("/boxes/bob-secret-1/log")
         .with_cookies_from(&bob)
         .await
         .assert_redirect_to(format!("/jobs/{}", launch.id));
 
-    let others = app.get("/boxes?view=others").with_cookies_from(&carol).await;
+    let others = app.get("/?view=others").with_cookies_from(&carol).await;
     assert_eq!(machines_of(&others), ["bob-kitchen-7"]);
     app.get("/boxes/bob-secret-1/log")
         .with_cookies_from(&carol)
@@ -719,11 +719,11 @@ async fn a_github_that_fails_hides_other_peoples_rows_says_so_and_never_allows(
     .await?;
     const SAID: &str = "GitHub did not answer, so what other people launched in some repositories is not shown.";
 
-    let others = app.get("/boxes?view=others").with_cookies_from(&alice).await;
+    let others = app.get("/?view=others").with_cookies_from(&alice).await;
     assert!(machines_of(&others).is_empty());
     others
         .assert_inertia()
-        .component("Boxes/Index")
+        .component("Dashboard")
         .equals("github_error", SAID)
         .etc();
 
@@ -737,7 +737,7 @@ async fn a_github_that_fails_hides_other_peoples_rows_says_so_and_never_allows(
         .equals("github_error", SAID)
         .etc();
 
-    let own = app.get("/boxes").with_cookies_from(&alice).await;
+    let own = app.get("/?view=mine").with_cookies_from(&alice).await;
     assert_eq!(machines_of(&own), ["alice-kitchen-7"]);
     own.assert_inertia()
         .equals("github_error", Value::Null)
@@ -816,7 +816,7 @@ async fn github_says_who_may_reach_a_box_and_its_failure_never_allows(app: Appli
         .assert_server_error();
     assert_eq!(pairings_asked(&processes), 1);
 
-    let others = app.get("/boxes?view=others").with_cookies_from(&alice).await;
+    let others = app.get("/?view=others").with_cookies_from(&alice).await;
     let reach: Vec<(String, bool)> = others
         .assert_inertia()
         .prop("boxes")
@@ -876,26 +876,26 @@ async fn a_persons_own_boxes_and_deleted_boxes_need_no_github_token(app: Applica
     // A token is kept for an hour; a launch takes it sooner.
     app.travel(61.minutes());
 
-    let mine = app.get("/boxes").with_cookies_from(&bob).await;
+    let mine = app.get("/?view=mine").with_cookies_from(&bob).await;
     assert_eq!(machines_of(&mine), ["bob-kitchen-7"]);
     mine.assert_inertia()
         .equals("boxes.0.issue_state", "merged")
         .equals("boxes.0.title", "Recorded title 7")
         .etc();
-    app.get("/boxes?view=deleted")
+    app.get("/?view=deleted")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
-        .component("Boxes/Index")
+        .component("Dashboard")
         .has_count("archives", 1)
         .etc();
 
-    app.get("/boxes?view=others")
+    app.get("/?view=others")
         .with_cookies_from(&bob)
         .await
         .assert_redirect_to("/");
     archive(&user("carol").await?, "carol.tar.zst").await?;
-    app.get("/boxes?view=deleted")
+    app.get("/?view=deleted")
         .with_cookies_from(&bob)
         .await
         .assert_redirect_to("/");
@@ -951,6 +951,111 @@ async fn a_pairing_link_asked_for_later_is_on_the_boxs_hostname_when_it_has_one(
                 ),
             )
             .etc();
+    }
+
+    Ok(())
+}
+
+/// The Dashboard's views (#428): Bob's running Box and the one he is launching are active, his
+/// stopped Box is only among all of his, Carol's is among others', and his archive is deleted.
+#[laravel::test(app = simulated_app)]
+async fn each_dashboard_view_lists_its_boxes_with_a_count_per_view(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing(&["bob-kitchen-7", "carol-kitchen-9"]);
+    let (bob, _carol, _dave) = everyones_boxes(&app).await?;
+    let stopped = launched("bob", "kitchen", 9).await?;
+    let mut launching = launched("bob", "kitchen", 8).await?;
+    update!(launching {
+        state: JobState::Running
+    })
+    .await?;
+    let bob_user = user("bob").await?;
+    create!(Archive {
+        file: "bob.tar.zst",
+        machine: "bob-kitchen-1",
+        user_id: bob_user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 1_u64,
+        branch: "issues/1",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        deleted_at: laravel::now(),
+    })
+    .await?;
+    let counts = json!({ "active": 2, "mine": 3, "others": 1, "deleted": 1 });
+
+    let active = app.get("/").with_cookies_from(&bob).await;
+    let mut shown = machines_of(&active);
+    shown.sort();
+    assert_eq!(shown, ["bob-kitchen-7", "bob-kitchen-8"]);
+    active
+        .assert_inertia()
+        .component("Dashboard")
+        .equals("view", "active")
+        .equals("counts", counts.clone())
+        .etc();
+    let named = app.get("/?view=active").with_cookies_from(&bob).await;
+    assert_eq!(machines_of(&named).len(), 2);
+
+    let mine = app.get("/?view=mine").with_cookies_from(&bob).await;
+    let mut shown = machines_of(&mine);
+    shown.sort();
+    assert_eq!(shown, ["bob-kitchen-7", "bob-kitchen-8", stopped.machine.as_str()]);
+    mine.assert_inertia().equals("counts", counts.clone()).etc();
+
+    let others = app.get("/?view=others").with_cookies_from(&bob).await;
+    assert_eq!(machines_of(&others), ["carol-kitchen-9"]);
+    others.assert_inertia().equals("counts", counts.clone()).etc();
+
+    let deleted = app.get("/?view=deleted").with_cookies_from(&bob).await;
+    assert!(machines_of(&deleted).is_empty());
+    deleted
+        .assert_inertia()
+        .equals("view", "deleted")
+        .equals("archives.0.machine", "bob-kitchen-1")
+        .equals("counts", counts)
+        .etc();
+
+    Ok(())
+}
+
+/// Without a GitHub token the Dashboard still renders the person's own Boxes, and does not count
+/// what only GitHub could tell.
+#[laravel::test(app = simulated_app)]
+async fn the_dashboard_counts_others_only_with_a_github_token(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing(&["bob-kitchen-7"]);
+    let (bob, _carol, _dave) = everyones_boxes(&app).await?;
+    drop(bob);
+    let user = user("bob").await?;
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Dashboard")
+        .equals(
+            "counts",
+            json!({ "active": 1, "mine": 1, "others": null, "deleted": null }),
+        )
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_old_box_list_redirects_to_the_dashboard_with_its_view(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    for (old, new) in [
+        ("/boxes", "/?view=mine"),
+        ("/boxes?view=others", "/?view=others"),
+        ("/boxes?view=deleted", "/?view=deleted"),
+        ("/boxes?view=nonsense", "/?view=mine"),
+    ] {
+        app.get(old).with_cookies_from(&bob).await.assert_redirect_to(new);
     }
 
     Ok(())

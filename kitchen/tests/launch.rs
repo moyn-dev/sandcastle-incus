@@ -338,7 +338,7 @@ async fn a_member_with_read_access_launches_a_box_and_gets_a_pairing_link(app: A
         .with_cookies_from(&launched)
         .await
         .assert_inertia()
-        .component("Home")
+        .component("Dashboard")
         .has_count("boxes", 1)
         .equals("boxes.0.machine", BOX)
         .equals("boxes.0.state", "running")
@@ -2146,7 +2146,7 @@ async fn with_simulated_github_a_launch_names_the_siblings_and_the_box_is_its_la
         .with_cookies_from(&ada)
         .await
         .assert_not_found();
-    app.get("/boxes?view=others")
+    app.get("/?view=others")
         .with_cookies_from(&ada)
         .await
         .assert_ok()

@@ -39,7 +39,7 @@ async fn a_launch_from_a_list_goes_back_to_it_and_its_row_shows_the_launch(app: 
     let _processes = launch_project(&machines).prevent_stray_processes();
     let _queue = queue::fake();
 
-    for (page, component) in [("/boxes", "Boxes/Index"), ("/", "Home")] {
+    for (page, component) in [("/?view=mine", "Dashboard"), ("/", "Dashboard")] {
         let browser = sign_in(&app, &lena()).await;
         app.post("/moyn-dev/kitchen/issues/7")
             .form([("return", page)])
@@ -89,7 +89,7 @@ async fn a_return_that_is_not_a_list_is_refused_and_not_followed(app: Applicatio
     let _queue = queue::fake();
     let browser = sign_in(&app, &lena()).await;
 
-    for elsewhere in ["https://evil.example", "/jobs", "//evil.example/boxes"] {
+    for elsewhere in ["https://evil.example", "/stats", "/?view=evil", "//evil.example/boxes"] {
         app.post("/moyn-dev/kitchen/issues/7")
             .form([("return", elsewhere)])
             .from("/boxes")
@@ -176,7 +176,7 @@ async fn a_stop_and_a_delete_from_a_list_go_back_to_it(app: Application) -> lara
         .assert_status(303)
         .assert_redirect_to("/boxes");
     let delete = newest_job().await?;
-    let list = app.get("/boxes").with_cookies_from(&browser).await;
+    let list = app.get("/?view=mine").with_cookies_from(&browser).await;
     assert_eq!(
         job_of(&list, BOX),
         json!({ "id": delete.id, "kind": "delete", "state": "queued" })
@@ -240,7 +240,7 @@ async fn a_link_pasted_on_a_list_launches_and_stays_on_the_list(app: Application
     let _processes = launch_project(&machines).prevent_stray_processes();
     let _queue = queue::fake();
 
-    for (page, component) in [("/boxes", "Boxes/Index"), ("/", "Home")] {
+    for (page, component) in [("/?view=mine", "Dashboard"), ("/", "Dashboard")] {
         let browser = sign_in(&app, &lena()).await;
         paste(&app, &browser, "https://github.com/moyn-dev/kitchen/issues/7", page)
             .await
@@ -349,6 +349,62 @@ async fn a_relaunch_keeps_the_box_id_and_a_launch_after_a_delete_gets_a_new_one(
 
     assert_eq!(ids[0], ids[1], "a relaunch keeps the ID");
     assert!(ids[2] > ids[1], "a launch after a delete gets a new ID: {ids:?}");
+
+    Ok(())
+}
+
+/// The header's launch field (#428) sends the page it is on as `return`: the person stays there,
+/// and the Dashboard shows the new row with its job.
+#[laravel::test(app = simulated_app)]
+async fn a_launch_from_the_header_returns_to_the_page_it_came_from(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Default::default();
+    let _processes = launch_project(&machines).prevent_stray_processes();
+    let _queue = queue::fake();
+
+    for page in ["/", "/?view=mine", "/jobs", "/settings"] {
+        let browser = sign_in(&app, &lena()).await;
+        paste(&app, &browser, "moyn-dev/kitchen#7", page)
+            .await
+            .assert_status(303)
+            .assert_redirect_to(page);
+        let mut job = newest_job().await?;
+        assert_eq!((job.kind, job.state), (JobKind::Launch, JobState::Queued));
+
+        let back = app.get(page).with_cookies_from(&browser).await;
+        back.assert_ok();
+        assert_eq!(back.assert_inertia().prop("running_jobs"), Some(&json!(1)), "{page}");
+        let dashboard = app.get("/").with_cookies_from(&browser).await;
+        assert_eq!(
+            job_of(&dashboard, BOX),
+            json!({ "id": job.id, "kind": "launch", "state": "queued" })
+        );
+
+        laravel::model::update!(job { state: JobState::Done }).await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_refused_launch_from_the_header_is_the_flash_of_its_page(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Default::default();
+    let _processes = launch_project(&machines).prevent_stray_processes();
+    let _queue = queue::fake();
+    let browser = sign_in(&app, &lena()).await;
+
+    for page in ["/jobs", "/settings", "/?view=others"] {
+        let refused = paste(&app, &browser, "elsewhere/kitchen#7", page).await;
+        refused
+            .assert_redirect_to(page)
+            .assert_session_has("status", "elsewhere/kitchen#7 was not found, or you cannot read it.");
+        app.get(page)
+            .with_cookies_from(&refused)
+            .await
+            .assert_inertia()
+            .equals("status", "elsewhere/kitchen#7 was not found, or you cannot read it.")
+            .etc();
+    }
+    assert_eq!(Job::query().count().await?, 0, "no refusal started a job");
 
     Ok(())
 }

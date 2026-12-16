@@ -36,7 +36,7 @@ async fn the_list_is_the_rows_the_page_shows(app: Application) -> laravel::Resul
     machines_running.lock().unwrap().push(record.machine.clone());
 
     let answer = get(&app, &token, "/api/cli/boxes").await.assert_ok().json();
-    let page = app.get("/boxes").with_cookies_from(&browser).await;
+    let page = app.get("/?view=mine").with_cookies_from(&browser).await;
 
     // `sc` asks GitHub for the issue's state and title; the page loads them later (#419).
     let without_live = |rows: &Value| {

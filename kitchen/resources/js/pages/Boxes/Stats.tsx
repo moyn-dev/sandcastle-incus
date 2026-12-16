@@ -319,7 +319,7 @@ export default function Stats({
             </div>
 
             <p className="mt-6 flex flex-wrap gap-4">
-                <Link href="/boxes">Back to the Boxes</Link>
+                <Link href="/">Back to the Dashboard</Link>
                 <Link href={`/stats?range=${range}`}>All Boxes</Link>
                 {state === 'deleted' && archive !== null && <Link href={`/archives/${archive}`}>The archive</Link>}
             </p>

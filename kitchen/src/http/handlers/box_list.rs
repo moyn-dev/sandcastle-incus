@@ -1,6 +1,3 @@
-use laravel::auth::Authenticated;
-use laravel::config::Section;
-use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
@@ -8,7 +5,6 @@ use serde_json::Value;
 use crate::actions::box_list::{self, BoxRow, View};
 use crate::actions::github::GitHubSource;
 use crate::actions::visibility::Viewer;
-use crate::config::herdr::Herdr;
 use crate::http::handlers::archives::summary;
 use crate::models::User;
 
@@ -27,40 +23,14 @@ pub struct Listing {
     pub github_error: Option<&'static str>,
 }
 
-/// The Box list: the person's Boxes, other people's Boxes in repositories the person can read,
-/// or deleted Boxes. A row says whether the person reaches the Box (`reach`): only then the page
-/// offers its terminal and a pairing link. A person's own rows need no GitHub, so their token is asked for only when
-/// a row of someone else is in the view.
-pub async fn index(
-    Authenticated(user): Authenticated<User>,
-    session: Session,
-    Query(query): Query<BoxListQuery>,
-    herdr: Section<Herdr>,
-) -> laravel::Result<Page> {
-    let listing = listing(
-        GitHubSource::Session(&session),
-        &user,
-        View::of(query.view.as_deref()),
-        herdr.links,
-        false,
-    )
-    .await?;
-
-    Ok(inertia::render(
-        "Boxes/Index",
-        props! {
-            view => listing.view,
-            boxes => listing.boxes,
-            archives => listing.archives,
-            sandcastle_error => listing.sandcastle_error,
-            github_error => listing.github_error,
-            herdr => herdr.links,
-        },
-    ))
+/// The Box list from before #428 is the Dashboard now: `/boxes` keeps its links working by
+/// sending them there with the same view, `Mine` when none was named.
+pub async fn index(Query(query): Query<BoxListQuery>) -> Redirect {
+    Redirect::to(format!("/?view={}", View::of(query.view.as_deref()).word()))
 }
 
-/// The page passes `ask_github: false`: it renders without waiting for GitHub and loads each
-/// Box's live status from `/boxes/{machine}/status`. `sc` and the MCP endpoint ask GitHub inline.
+/// What `sc box list` and the MCP tool list. They ask GitHub for each row's issue state inline
+/// (`ask_github`); the Dashboard loads each Box's live status from `/boxes/{machine}/status`.
 pub async fn listing(
     source: GitHubSource<'_>,
     user: &User,
