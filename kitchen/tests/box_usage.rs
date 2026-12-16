@@ -89,10 +89,10 @@ fn sc_fails() -> process::FakeResult {
 }
 
 async fn machines_sampled() -> laravel::Result<Vec<String>> {
-    Ok(BoxUsageSample::query()
+    BoxUsageSample::query()
         .order_by(BoxUsageSample::machine)
         .pluck(BoxUsageSample::machine)
-        .await?)
+        .await
 }
 
 #[laravel::test(app = simulated_app)]
