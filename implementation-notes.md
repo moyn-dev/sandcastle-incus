@@ -5,6 +5,34 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-16 — Each Box's agent activity on the Box list (#423)
+
+**The activity is read in the usage sampler's run, after usage is written.**
+The usage rows and their pruning come first, so a Box that cannot be read
+costs only its own activity row. A second scheduled task would need its own
+`sc stats` to know which Boxes run. Each Box gets its own 20-second timeout and
+eight run at once, so a Box that hangs does not hold up the others.
+
+**Prompt and tool texts are cut at 300 characters after redaction.** The
+script prints the first line of the newest prompt, but a line can still be
+long. Cutting after redaction keeps a token from losing its shape before the
+Redactor sees it, the rule the session pages follow.
+
+**A Box whose Redactor cannot be built gets no activity row.** That happens
+when a stored value cannot be decrypted (`APP_PREVIOUS_KEYS`). Storing the text
+with only the shape rules would let a known value through. Storing the counters
+without the texts would add a second kind of row.
+
+**The sparklines plot growth per minute, not growth per sample.** The server
+answers each interval's growth, as agreed. The list divides it by the minutes
+since the point before, so a sample missed after a failed read shows as one
+point at the normal rate, not as a spike.
+
+**The activity sits in the T3 column, shown to everyone who sees the row.** It
+is about the agents, as the T3 column is, and on a phone that column already
+spans the full width. It does not ask `reach`: the texts are redacted, and
+`find_box` admits only people who may read the Box's sessions anyway.
+
 ## 2026-12-16 — Each Box's CPU and memory on the Box list (#423)
 
 **A new command `sc stats`, not a flag on `sc ls`.** The Kitchen reads `sc ls
