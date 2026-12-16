@@ -437,6 +437,21 @@ A step that stops the script has no closing line. The steps of the main form, in
 Everything T3 prints after `== 5. pairing` can hold a pairing token, as words or as a QR code. Keep none of it in a
 log, except the `!! t3 pair failed` line.
 
+## Reading T3 on a running Box
+
+The Kitchen sends `kitchen/src/actions/t3.sh` to `bash -s` over one `sc connect`. Check that the Box is running
+first because connecting starts a stopped Box. Each answer occupies one line of compact JSON.
+
+| Line | Contents |
+| --- | --- |
+| `Pairings: [...]` | Active, unused pairing IDs and their `expiresAt` times from `t3 auth pairing list --json` |
+| `Devices: [...]` | Session IDs, client labels and device types, issue times, connection flags and last connection times from `t3 auth session list --json` |
+| `Threads: {"threads":[...]}` | Thread IDs, titles, run status, waits and proposed plan flags from `GET /api/orchestration/shell` |
+
+The five-minute `orchestration:read` token stays on the Box. The Kitchen excludes its own `Kitchen cleanup` and
+`Kitchen T3` sessions from the device list. A failed command or an incomplete reply means T3 state is unavailable.
+The Box list caches that result or the parsed state for 30 seconds. The open T3 sheet requests fresh state on each poll.
+
 ## The agent plugins
 
 Every Box has pstack (the poteto-mode skills, `michael-denyer/pstack-claude`) and mattpocock-skills
