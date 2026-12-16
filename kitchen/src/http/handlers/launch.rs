@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::actions::github::{self, Repository};
 use crate::actions::jobs;
 use crate::actions::launch::{self, Checked, LaunchTarget, Refusal, Started};
-use crate::http::handlers::jobs as job_pages;
+use crate::http::list_page::{self, FromList, ListPage};
 use crate::models::{Job, User};
 
 /// The launch page of an issue: what a Box for it would be, and the button.
@@ -23,8 +23,9 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     session: Session,
     Params((owner, repo, number)): Params<(String, String, u64)>,
+    Valid(form): Valid<FromList>,
 ) -> laravel::Result<Response> {
-    launch(&user, &session, numbered(&owner, &repo, "issues", number)?).await
+    launch(&user, &session, numbered(&owner, &repo, "issues", number)?, form.page).await
 }
 
 /// A Launch Target's launch page: what a Box for it would be, and the button.
@@ -79,8 +80,15 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
     Ok(page)
 }
 
-/// Launches a Box for a Launch Target, or brings the person's Box for it up to date.
-pub async fn launch(user: &User, session: &Session, target: LaunchTarget) -> laravel::Result<Response> {
+/// Launches a Box for a Launch Target, or brings the person's Box for it up to date. From a list
+/// (`back`) the person stays on the list, whose row shows the job; from anywhere else they go to
+/// the job's page.
+pub async fn launch(
+    user: &User,
+    session: &Session,
+    target: LaunchTarget,
+    back: Option<ListPage>,
+) -> laravel::Result<Response> {
     let token = github::token(session, user)?;
 
     let checked: Checked = match launch::check(&token, user, target.clone()).await? {
@@ -89,31 +97,26 @@ pub async fn launch(user: &User, session: &Session, target: LaunchTarget) -> lar
         // The person saw the issue's page, not the pull request's head branch: they see it first.
         Err(Refusal::IsPullRequest(pull)) => return Ok(Redirect::to(pull.path()).status(303).into_response()),
         Err(refusal) => {
-            return Ok(Redirect::to(target.path())
-                .with("status", refusal.to_string())
-                .into_response());
+            let to = back.map_or_else(|| Redirect::to(target.path()), ListPage::back);
+            return Ok(to.with("status", refusal.to_string()).into_response());
         }
     };
 
-    match launch::start(user, &token, &checked).await? {
+    let redirect = match launch::start(user, &token, &checked).await? {
         Started::Launched(job) => {
             // The token is the Box's now. A refresh token works once, so a grant shared with the
             // session, or with a second Box, would break at the first renewal.
             github::forget_token(session);
 
-            Ok(redirect!(job_pages::show, job.id).into_response())
+            list_page::after_start(back, &job, None)
         }
-        Started::Busy(job) => Ok(redirect!(job_pages::show, job.id)
-            .with(
-                "status",
-                format!(
-                    "{} has an unfinished {} already. This is it.",
-                    job.machine,
-                    job_kind(&job)
-                ),
-            )
-            .into_response()),
-    }
+        Started::Busy(job) => list_page::after_start(
+            back,
+            &job,
+            Some(format!("{} has an unfinished {} already.", job.machine, job_kind(&job))),
+        ),
+    };
+    Ok(redirect.into_response())
 }
 
 /// The target a path names, `issues` or `pull` and a number. A path that names none is a 404.
