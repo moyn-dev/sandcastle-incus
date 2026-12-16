@@ -42,6 +42,7 @@ pub async fn index(
         &user,
         View::of(query.view.as_deref()),
         herdr.links,
+        false,
     )
     .await?;
 
@@ -58,9 +59,17 @@ pub async fn index(
     ))
 }
 
-pub async fn listing(source: GitHubSource<'_>, user: &User, view: View, herdr: bool) -> laravel::Result<Listing> {
+/// The page passes `ask_github: false`: it renders without waiting for GitHub and loads each
+/// Box's live status from `/boxes/{machine}/status`. `sc` and the MCP endpoint ask GitHub inline.
+pub async fn listing(
+    source: GitHubSource<'_>,
+    user: &User,
+    view: View,
+    herdr: bool,
+    ask_github: bool,
+) -> laravel::Result<Listing> {
     let mut viewer = Viewer::new(source, user);
-    let (boxes, sandcastle_error) = box_list::listed(&mut viewer, view, herdr).await?;
+    let (boxes, sandcastle_error) = box_list::listed(&mut viewer, view, herdr, ask_github).await?;
     let mut archives = Vec::new();
     if view == View::Deleted {
         for (archive, access) in box_list::deleted(&mut viewer).await? {

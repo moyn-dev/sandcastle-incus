@@ -41,7 +41,8 @@ pub struct BoxRow {
     pub path: String,
     pub target: Value,
     pub title: Option<String>,
-    /// Asked live when the person's token is at hand, else as the App's webhooks last said.
+    /// For `sc`, asked live when the person's token is at hand; else, and always on the page, as
+    /// the App's webhooks last said. The page loads the live state later from `/boxes/{machine}/status`.
     pub issue_state: Option<IssueState>,
     pub launcher: Option<String>,
     pub mine: bool,
@@ -79,11 +80,13 @@ pub struct ShownBox {
 const SANDCASTLE_SILENT: &str = "Sandcastle did not answer, so the states of the Boxes are unknown.";
 
 /// The Boxes of a view that the person sees, newest launch first, and the line to show when
-/// Sandcastle did not answer. The deleted view lists no Box: its rows are [`deleted`].
+/// Sandcastle did not answer. The deleted view lists no Box: its rows are [`deleted`]. With
+/// `ask_github` a row's issue state and title are GitHub's live answer.
 pub async fn listed(
     viewer: &mut Viewer<'_>,
     view: View,
     herdr: bool,
+    ask_github: bool,
 ) -> laravel::Result<(Vec<BoxRow>, Option<String>)> {
     if view == View::Deleted {
         return Ok((Vec::new(), None));
@@ -107,7 +110,7 @@ pub async fn listed(
         }
     }
 
-    rows(viewer, seen, herdr).await
+    rows(viewer, seen, herdr, ask_github).await
 }
 
 /// The deleted Boxes whose archives the person may read. The person's token is needed only when
@@ -140,7 +143,7 @@ pub async fn shown(viewer: &mut Viewer<'_>, machine: &str, herdr: bool) -> larav
             }),
         false => None,
     };
-    let (mut rows, _) = rows(viewer, vec![(record, access)], herdr).await?;
+    let (mut rows, _) = rows(viewer, vec![(record, access)], herdr, true).await?;
 
     Ok(ShownBox {
         row: rows.remove(0),
@@ -163,11 +166,12 @@ pub async fn launch_job(record: &BoxRecord) -> laravel::Result<Option<Job>> {
 }
 
 /// The rows of Boxes the person sees, with what Sandcastle says of each Machine, the newest job,
-/// and where the issue or pull request stands on GitHub.
+/// and where the issue or pull request stands: on GitHub with `ask_github`, else as stored.
 async fn rows(
     viewer: &mut Viewer<'_>,
     seen: Vec<(BoxRecord, Access)>,
     herdr: bool,
+    ask_github: bool,
 ) -> laravel::Result<(Vec<BoxRow>, Option<String>)> {
     if seen.is_empty() {
         return Ok((Vec::new(), None));
@@ -192,8 +196,11 @@ async fn rows(
         let target = record.target()?;
         // Where the issue stands is a detail of the row: GitHub failing to say must not fail
         // the list.
-        let issue = match (target.number(), viewer.token().await) {
-            (Some(number), Ok(token)) => github::issue(token, &target.repository, number).await.unwrap_or(None),
+        let issue = match target.number() {
+            Some(number) if ask_github => match viewer.token().await {
+                Ok(token) => github::issue(token, &target.repository, number).await.unwrap_or(None),
+                Err(_) => None,
+            },
             _ => None,
         };
         let state = home::state(machines.as_deref(), &record.machine);

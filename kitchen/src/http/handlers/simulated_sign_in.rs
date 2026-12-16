@@ -20,6 +20,11 @@ use crate::models::User;
 /// `created` holds `owner/name=time`: when GitHub says the repository was created, as an RFC 3339
 /// time such as `2026-09-01T00:00:00Z`. Without it the repository is older than every secret.
 /// `closed` and `merged` say where an issue or pull request stands; the rest are open.
+/// `drafts`, `failing`, `pending`, `approved`, `changes_requested` and `conflicts` hold
+/// `owner/name#number` and say where a pull request stands (#419): the rest are ready, their checks
+/// passed, they wait for a review and merge cleanly. `heads` holds `owner/name#number=branch`, a
+/// pull request's head branch, which is `simulated/<number>` without it; an issue's Box finds the
+/// pull request opened from its branch by it. Each of these makes the number a pull request.
 /// `read` is read-only: the person may push only to what `write` or `admin` names. The highest of
 /// the three counts for a repository.
 /// `member` also tells simulated GitHub whether the login is a member from now on: `false` is how
@@ -40,6 +45,13 @@ pub struct SimulatedSignIn {
     kitchen_setup: Option<String>,
     closed: Option<String>,
     merged: Option<String>,
+    drafts: Option<String>,
+    failing: Option<String>,
+    pending: Option<String>,
+    approved: Option<String>,
+    changes_requested: Option<String>,
+    conflicts: Option<String>,
+    heads: Option<String>,
     ids: Option<String>,
     created: Option<String>,
     /// A CLI sign-in to approve as this person once they are signed in.
@@ -111,6 +123,12 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
         (&input.forks, &mut person.forks),
         (&input.closed, &mut person.closed),
         (&input.merged, &mut person.merged),
+        (&input.drafts, &mut person.drafts),
+        (&input.failing, &mut person.failing),
+        (&input.pending, &mut person.pending),
+        (&input.approved, &mut person.approved),
+        (&input.changes_requested, &mut person.changes_requested),
+        (&input.conflicts, &mut person.conflicts),
     ] {
         for item in items(list) {
             let parsed = item
@@ -121,6 +139,17 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
             };
             numbers.insert(numbered);
         }
+    }
+
+    for item in items(&input.heads) {
+        let parsed = item.split_once('=').and_then(|(pull, branch)| {
+            let (name, number) = pull.split_once('#')?;
+            Some((name.parse::<Repository>().ok()?, number.parse::<u64>().ok()?, branch))
+        });
+        let Some((repository, number, branch)) = parsed.filter(|(_, _, branch)| !branch.is_empty()) else {
+            return Err(format!("{item:?} is not of the form owner/name#number=branch."));
+        };
+        person.heads.insert((repository, number, branch.to_owned()));
     }
 
     for item in items(&input.ids) {
@@ -144,6 +173,22 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
     }
 
     person.pulls.extend(person.forks.iter().cloned());
+    for marked in [
+        &person.drafts,
+        &person.failing,
+        &person.pending,
+        &person.approved,
+        &person.changes_requested,
+        &person.conflicts,
+    ] {
+        person.pulls.extend(marked.iter().cloned());
+    }
+    person.pulls.extend(
+        person
+            .heads
+            .iter()
+            .map(|(repository, number, _)| (repository.clone(), *number)),
+    );
 
     Ok(person)
 }

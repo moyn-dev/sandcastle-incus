@@ -6,6 +6,7 @@ pub mod box_list;
 pub mod box_logs;
 pub mod box_pairings;
 pub mod box_sessions;
+pub mod box_statuses;
 pub mod box_stops;
 pub mod box_t3;
 pub mod boxes;

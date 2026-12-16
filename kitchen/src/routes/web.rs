@@ -3,10 +3,10 @@ use laravel::prelude::*;
 
 use crate::http::handlers::cli_approval;
 use crate::http::handlers::{
-    archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_stops, box_t3,
-    boxes, cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs, fallback, github_app, github_app_setup,
-    github_sign_in, go, herdr_add, home, job_list, job_states, jobs, jot, launch, pull_launch, repository_launch,
-    repository_secrets, sign_out, simulated_sign_in,
+    archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_statuses,
+    box_stops, box_t3, boxes, cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs, fallback, github_app,
+    github_app_setup, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, jot, launch, pull_launch,
+    repository_launch, repository_secrets, sign_out, simulated_sign_in,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -38,6 +38,7 @@ pub fn routes(route: &mut Router) {
 
     route.get("/boxes", box_list::index);
     route.get("/boxes/{machine}/log", box_logs::show);
+    route.get("/boxes/{machine}/status", box_statuses::show);
     route.get("/boxes/{machine}/t3", box_t3::show);
     route
         .post("/boxes/{machine}/t3/pairing", box_t3::create)

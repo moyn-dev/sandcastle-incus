@@ -24,7 +24,7 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
         "whoami" => cli_me::status(user, SOURCE).await,
         "list_boxes" => {
             let view = View::of(args["view"].as_str());
-            Ok(json!(listing(SOURCE, user, view, herdr).await?))
+            Ok(json!(listing(SOURCE, user, view, herdr, true).await?))
         }
         "box_status" => {
             let mut viewer = Viewer::new(SOURCE, user);
