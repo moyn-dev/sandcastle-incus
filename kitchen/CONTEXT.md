@@ -19,8 +19,9 @@ _Avoid_: kitchen-setup (the predecessor's name), "the service".
 
 A Machine launched by the Kitchen for one Launch Target, in a Launch Project. It
 holds a checkout of the repository on the right branch, the repository's tools,
-the agent tools, and a **Box token**: the Kitchen's GitHub App token for that
-one repository, never a person's token. A Box belongs to the person
+the agent tools, and a **Box token**: by default the Kitchen's GitHub App token
+for that one repository, never a person's token, and in a Kitchen in launcher
+mode its launcher's own GitHub token. A Box belongs to the person
 who launched it, the **launcher**. Everyone who can read the repository on GitHub
 can **see** it: its row in the lists, its jobs and launch log, its agent sessions
 with the secrets removed. To **reach** a Box is to get a shell on it, through the
@@ -120,8 +121,8 @@ another person's Box takes write access to the repository. A Box holds its Box
 token and the repository's secrets, and a shell on it reads both, so a person
 with write access who opens another person's Box can act on that one repository
 as the Kitchen's App, which they could do with their own access already, and on
-no other. A Box that asked for a sibling repository is the exception: it is its
-launcher's alone, and nobody else sees or reaches it, its jobs, its sessions or
+no other. A Box that asked for a sibling repository, or holds its launcher's
+own Box token, is the exception: it is its launcher's alone, and nobody else sees or reaches it, its jobs, its sessions or
 its archive, whatever GitHub says of them. A launcher does not need to be a
 Sandcastle user.
 One who is, and is a member of the Shared Tenant, also reaches every Box with
@@ -136,7 +137,10 @@ without one is reached at its private address.
 
 ## Box token
 
-The token a Box acts on GitHub with: an installation token of the Kitchen's
+The token a Box acts on GitHub with. A Kitchen hands one of two kinds, as its
+operator chose at deploy (`app` or `launcher`); `app` is the default.
+
+In **app mode** it is an installation token of the Kitchen's
 GitHub App, for the Box's repository, and for the sibling repositories the
 repository asks for where the launcher may use them, living an hour. It may write when
 the launcher can write to the repository, and only read when the launcher can
@@ -148,7 +152,20 @@ before it, unless a secret was still pending from a Launch that broke off:
 then the Launch after it does. Commits on the Box are the launcher's;
 pushes and pull requests are the App's, so on GitHub the App is a second
 identity beside the launcher.
-_Avoid_: the launcher's token, the Box's GitHub grant.
+
+In **launcher mode** it is the launcher's own GitHub App user token, living
+eight hours, which reaches every repository the launcher can reach where the
+Kitchen's GitHub App is installed. Pushes and pull requests are the launcher's.
+The Kitchen keeps the launcher's **GitHub grant** (that token and its refresh
+token) from their newest sign-in, and the Box renews from the Kitchen as in app
+mode; the refresh token never leaves the Kitchen. All of a person's Boxes share
+the one grant, so a renewal near the end refreshes it once for all of them.
+Signing out, a cut-off, and a CLI token that ends unused end the grant, and the
+Boxes renew nothing until the launcher signs in again. Only a new Box, or one
+that is its launcher's alone already, gets this token: a Box others could reach
+keeps the App's token.
+_Avoid_: the Box's GitHub grant (the grant is the person's, not the Box's), user
+token (say the launcher's token).
 
 ## Sibling repository
 

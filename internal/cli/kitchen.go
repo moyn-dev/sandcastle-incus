@@ -94,6 +94,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		cleanup                                                       string
 		cleanupIdleDays, cleanupStoppedDays                           float64
 		cleanupClosedDays, cleanupEveryHours                          float64
+		boxToken                                                      string
 		onePasswordVault, onePasswordTokenFile                        string
 		noOnePassword                                                 bool
 		ghcrPullTokenFile                                             string
@@ -131,6 +132,9 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			"GHCR refuses the GitHub App's token for an organization's private images. The token must be a " +
 			"classic token whose only scope is read:packages; the deploy asks GitHub and refuses any other. " +
 			"Everyone who can reach a Box can read it. A later run that names none keeps it; --no-ghcr-pull drops it.\n\n" +
+			"--box-token launcher gives every Box its launcher's GitHub user token instead of the GitHub App's: " +
+			"anyone who reaches the Box acts on GitHub as the launcher, for up to 8 hours. A later run that names " +
+			"no --box-token keeps the mode; --box-token app goes back to the App's token.\n\n" +
 			"Every Tenant Member of the Shared Tenant can reach the Kitchen's Machine as root, and with it " +
 			"everything the Kitchen holds. See the Kitchen section of docs/usage.html.",
 		Args: cobra.NoArgs,
@@ -205,6 +209,10 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			if !slices.Contains(incusx.KitchenCleanupModes, cleanup) {
 				return fmt.Errorf("--cleanup must be off, report or act, got %q", cleanup)
 			}
+			boxToken = strings.ToLower(strings.TrimSpace(boxToken))
+			if boxToken != "" && !slices.Contains(incusx.KitchenBoxTokenModes, boxToken) {
+				return fmt.Errorf("--box-token must be app or launcher, got %q", boxToken)
+			}
 			for _, wait := range []struct {
 				flag    string
 				value   float64
@@ -271,6 +279,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					CleanupStoppedDays:  cleanupStoppedDays,
 					CleanupClosedDays:   cleanupClosedDays,
 					CleanupEveryHours:   cleanupEveryHours,
+					BoxToken:            boxToken,
 					GitHubURL:           githubURL,
 					OnePasswordVault:    onePassword.OnePasswordVault,
 					OnePasswordToken:    onePassword.OnePasswordToken,
@@ -333,6 +342,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.Float64Var(&cleanupStoppedDays, "cleanup-stopped-days", incusx.KitchenDefaultCleanupStoppedDays, "days a stopped Box with all work pushed stays before Cleanup archives and deletes it")
 	flags.Float64Var(&cleanupClosedDays, "cleanup-closed-days", incusx.KitchenDefaultCleanupClosedDays, "the same wait when the Box's issue or pull request is closed or merged")
 	flags.Float64Var(&cleanupEveryHours, "cleanup-every-hours", incusx.KitchenDefaultCleanupEveryHours, "hours between two scheduled runs of Cleanup")
+	flags.StringVar(&boxToken, "box-token", "", "the GitHub token a Box gets: app (the Kitchen's GitHub App) or launcher (the launcher's own GitHub user token; anyone who reaches the Box acts as the launcher for up to 8 hours); default app, and a run that names none keeps what the Kitchen has")
 	flags.StringVar(&onePasswordVault, "1password-vault", "", "1Password vault the Kitchen also reads Repository secrets from, one item per repository titled owner/repo; needs the service account's token from --1password-token-file or "+kitchenOnePasswordTokenEnv)
 	flags.StringVar(&onePasswordTokenFile, "1password-token-file", "", "read the 1Password service account token from this file; the account needs read access to the vault and nothing more")
 	flags.StringVar(&ghcrPullTokenFile, "ghcr-pull-token-file", "", "read the token every Box pulls from ghcr.io with from this file: a classic GitHub token whose only scope is read:packages")

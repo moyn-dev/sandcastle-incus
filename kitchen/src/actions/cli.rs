@@ -22,7 +22,8 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::github::{self, GitHubTokenNeeded, RateLimited};
 use crate::actions::launch::{self, BoxName, Checked, LaunchTarget, Refusal, Started, TargetKind};
-use crate::actions::{jobs, membership, sc};
+use crate::actions::{github_grant, jobs, membership, sc};
+use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, CliSignIn, CliToken, Job, JobKind, LaunchResult, SignInState, User};
 
 const STORE: &str = "database";
@@ -154,6 +155,9 @@ pub async fn approve(session: &Session, user: &User, sign_in: &CliSignIn) -> lar
         return Ok(Approval::NotMember { reason });
     }
     membership::confirmed(user).await;
+    if BoxTokenMode::now() == BoxTokenMode::Launcher {
+        github_grant::keep(user, &token).await?;
+    }
     let grant = Grant::new(token);
     let seconds = grant.seconds_left();
     if seconds <= 0 {
@@ -262,7 +266,7 @@ pub async fn poll(secret: &str) -> laravel::Result<Poll> {
 }
 
 /// The CLI token in the request's `Authorization: Bearer` header, if it is one. A token unused
-/// for `UNUSED_DAYS` is revoked when it is found.
+/// for `UNUSED_DAYS` is revoked when it is found, and its person's GitHub grant goes with it.
 pub async fn presented(request: &Request) -> laravel::Result<Option<CliToken>> {
     let Some(bearer) = request.bearer_token() else {
         return Ok(None);
@@ -274,6 +278,7 @@ pub async fn presented(request: &Request) -> laravel::Result<Option<CliToken>> {
     let used = token.last_used_at.unwrap_or(token.created_at);
     if used + (UNUSED_DAYS * 24).hours() <= Timestamp::from(laravel::now()) {
         revoke(&token).await?;
+        github_grant::forget(token.user_id).await?;
         return Ok(None);
     }
 

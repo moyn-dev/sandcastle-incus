@@ -13,6 +13,8 @@ interface Props {
     github_error: string | null;
     webhook_url: string;
     reviews: string;
+    /** Set only when a Box gets its launcher's own GitHub token (`KITCHEN_BOX_TOKEN=launcher`). */
+    box_token?: 'launcher';
 }
 
 const SIGN_IN_WORDS: Record<Props['sign_in'], string> = {
@@ -20,6 +22,11 @@ const SIGN_IN_WORDS: Record<Props['sign_in'], string> = {
     configured: 'People sign in through the client ID and secret given at deploy, not through a stored App.',
     simulated: 'GitHub is simulated here. Nobody signs in through GitHub.',
     missing: 'Nobody can sign in through GitHub yet.',
+};
+
+const BOX_TOKEN_WORDS = {
+    app: 'Box token: app. A Box acts on GitHub as this App, for its own repository.',
+    launcher: "Box token: launcher. A Box acts on GitHub as the person who launched it, with that person's token.",
 };
 
 function repositories(installation: Installation): string {
@@ -40,11 +47,22 @@ function repositories(installation: Installation): string {
     return [...installation.repositories, rest].join(', ');
 }
 
-export default function Show({ sign_in, org, app, installations, missing, github_error, webhook_url, reviews }: Props) {
+export default function Show({
+    sign_in,
+    org,
+    app,
+    installations,
+    missing,
+    github_error,
+    webhook_url,
+    reviews,
+    box_token,
+}: Props) {
     return (
         <AppLayout>
             <h1>GitHub App</h1>
             <p>{SIGN_IN_WORDS[sign_in]}</p>
+            <p>{box_token === 'launcher' ? BOX_TOKEN_WORDS.launcher : BOX_TOKEN_WORDS.app}</p>
             {github_error && <p role="alert">{github_error}</p>}
 
             {app ? (

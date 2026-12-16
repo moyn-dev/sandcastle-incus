@@ -74,6 +74,11 @@ pub struct BoxRecord {
     #[default]
     #[serde(skip)]
     pub personal_jot: bool,
+    /// A Launch handed the Box its launcher's own GitHub token (`launcher` mode, #409). Stays
+    /// true: the Box's sessions and a copied token may act as the launcher.
+    #[default]
+    #[serde(skip)]
+    pub launcher_token: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -175,10 +180,11 @@ impl BoxRecord {
         Packages::from_stored(self.github_packages.as_deref())
     }
 
-    /// Who besides its launcher the Box is for. Personal credentials and sibling access both
-    /// restrict the Box permanently, including after a relaunch without them.
+    /// Who besides its launcher the Box is for. Personal credentials, sibling access and the
+    /// launcher's own GitHub token each restrict the Box permanently, including after a relaunch
+    /// without them.
     pub fn audience(&self) -> Audience {
-        Audience::alone(self.personal_jot || self.github_siblings.is_some())
+        Audience::alone(self.personal_jot || self.github_siblings.is_some() || self.launcher_token)
     }
 
     pub fn name(&self) -> laravel::Result<BoxName> {

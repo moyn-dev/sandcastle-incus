@@ -142,6 +142,14 @@ type kitchenGitHubApp struct {
 	// Reviews says what a Box's token means for required reviews. A Kitchen from
 	// before it sends none.
 	Reviews string `json:"reviews"`
+	// BoxToken is the token a Box gets: "app" or "launcher". A Kitchen from
+	// before it sends none.
+	BoxToken string `json:"box_token"`
+}
+
+var kitchenBoxTokens = map[string]string{
+	"app":      "the GitHub App's token",
+	"launcher": "the launcher's own GitHub user token",
 }
 
 var kitchenSignInClients = map[string]string{
@@ -170,6 +178,9 @@ func (s kitchenGitHubApp) text() string {
 	line("Sign-in:        %s", firstNonEmptyString(kitchenSignInClients[s.SignIn], s.SignIn))
 	if s.Org != nil {
 		line("Organization:   %s", *s.Org)
+	}
+	if s.BoxToken != "" {
+		line("Box token:      %s", firstNonEmptyString(kitchenBoxTokens[s.BoxToken], s.BoxToken))
 	}
 	line("Webhook:        %s", s.WebhookURL)
 	if s.GitHubError != nil {

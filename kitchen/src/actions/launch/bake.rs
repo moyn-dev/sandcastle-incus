@@ -13,7 +13,7 @@ use laravel::prelude::*;
 
 use super::run::{self, Failure, FromImage, Stopped, UNREADABLE_VALUE, stop};
 use super::{BoxName, BoxSecrets, KitchenSetup};
-use crate::actions::box_github::ForBox;
+use crate::actions::box_github::{BoxGitHubToken, ForBox};
 use crate::actions::boxes::T3_PORT;
 use crate::actions::github::{self, Repository, ResolvedRepository};
 use crate::actions::github_app::{self, BoxAccess, BoxRepository, Named};
@@ -156,8 +156,8 @@ async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
         siblings: for_box
             .token
             .siblings()
-            .reached()
-            .map(|sibling| sibling.as_str().to_ascii_lowercase())
+            .into_iter()
+            .flat_map(|siblings| siblings.reached().map(|sibling| sibling.as_str().to_ascii_lowercase()))
             .collect(),
     };
     let moved = sc::move_alias(&alias, &target, &image.description())?;
@@ -324,7 +324,7 @@ async fn github_token(
 
     // The token and the secrets follow GitHub's one answer about which repository the name means.
     Ok(ForBox {
-        token,
+        token: BoxGitHubToken::Installation(token),
         access: BoxAccess::Write,
         repository: resolved,
     })

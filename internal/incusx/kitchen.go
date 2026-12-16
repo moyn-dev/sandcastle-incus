@@ -47,6 +47,10 @@ const (
 	// hundred years. An operator who wants "never" leaves Cleanup off.
 	KitchenLongestCleanupDays = 36500.0
 
+	// KitchenDefaultBoxToken is the GitHub token a Box gets on a fresh deploy:
+	// the Kitchen's GitHub App token.
+	KitchenDefaultBoxToken = "app"
+
 	// KitchenPort is where the web server listens inside its Machine. It
 	// binds loopback only: the Machine Tunnel's connector runs beside it.
 	KitchenPort = 8080
@@ -129,6 +133,10 @@ type KitchenSettings struct {
 	CleanupStoppedDays float64
 	CleanupClosedDays  float64
 	CleanupEveryHours  float64
+	// BoxToken is the GitHub token a Box gets: "app" (the Kitchen's GitHub
+	// App) or "launcher" (the user token of the person who launched it). ""
+	// keeps what the Kitchen was deployed with, else app.
+	BoxToken string
 	// The Kitchen reads Repository secrets from this 1Password vault with
 	// this service account token (kitchen ADR-0002). Both or neither: with
 	// neither, a deploy of an existing Kitchen keeps the pair it has, and
@@ -221,6 +229,11 @@ func (s KitchenSettings) namesGHCRPull() bool {
 	return s.NoGHCRPull || strings.TrimSpace(s.GHCRPullToken) != ""
 }
 
+// namesBoxToken reports whether the operator said which token a Box gets.
+func (s KitchenSettings) namesBoxToken() bool {
+	return strings.TrimSpace(s.BoxToken) != ""
+}
+
 // readsOnePassword reports whether the Kitchen reads 1Password with these settings.
 func (s KitchenSettings) readsOnePassword() bool {
 	return strings.TrimSpace(s.OnePasswordVault) != "" && strings.TrimSpace(s.OnePasswordToken) != ""
@@ -244,6 +257,11 @@ func ValidateKitchenOnePassword(s KitchenSettings) error {
 
 // KitchenCleanupModes are the values `--cleanup` takes.
 var KitchenCleanupModes = []string{"off", "report", "act"}
+
+// KitchenBoxTokenModes are the values `--box-token` takes.
+var KitchenBoxTokenModes = []string{"app", "launcher"}
+
+const kitchenBoxTokenEnv = "KITCHEN_BOX_TOKEN"
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
 type KitchenBinaries struct {
@@ -502,6 +520,9 @@ func keepKitchenSettings(server applianceExecServer, instance string, settings K
 		settings.GHCRPullUser = values[kitchenGHCRPullUserEnv]
 		settings.GHCRPullToken = values[kitchenGHCRPullTokenEnv]
 	}
+	if !settings.namesBoxToken() {
+		settings.BoxToken = values[kitchenBoxTokenEnv]
+	}
 	return settings, nil
 }
 
@@ -560,6 +581,7 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_CLEANUP_STOPPED_DAYS", kitchenWait(settings.CleanupStoppedDays, KitchenDefaultCleanupStoppedDays)},
 		{"KITCHEN_CLEANUP_CLOSED_DAYS", kitchenWait(settings.CleanupClosedDays, KitchenDefaultCleanupClosedDays)},
 		{"KITCHEN_CLEANUP_EVERY_HOURS", kitchenWait(settings.CleanupEveryHours, KitchenDefaultCleanupEveryHours)},
+		{kitchenBoxTokenEnv, orDefaultStr(strings.ToLower(strings.TrimSpace(settings.BoxToken)), KitchenDefaultBoxToken)},
 	}
 	// Left out when empty: an empty GITHUB_URL is not github.com to the framework.
 	if githubURL := strings.TrimSpace(settings.GitHubURL); githubURL != "" {
@@ -1126,7 +1148,7 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 
 	givenOnePassword := settings.readsOnePassword()
 	givenGHCRPull := settings.namesGHCRPull()
-	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword() && settings.namesGHCRPull()) {
+	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword() && settings.namesGHCRPull() && settings.namesBoxToken()) {
 		if settings, err = keepKitchenSettings(psrv, plan.Machine, settings); err != nil {
 			return result, err
 		}

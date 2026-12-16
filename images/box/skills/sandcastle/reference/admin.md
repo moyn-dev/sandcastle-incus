@@ -340,6 +340,7 @@ sc-adm kitchen deploy ... --1password-vault VAULT --1password-token-file F   # a
 sc-adm kitchen deploy ... --no-1password   # stop reading 1Password
 sc-adm kitchen deploy ... --ghcr-pull-token-file F   # every Box pulls from ghcr.io with this classic read:packages token
 sc-adm kitchen deploy ... --no-ghcr-pull   # drop the pull token
+sc-adm kitchen deploy ... --box-token launcher   # a Box gets its launcher's GitHub token (default: app)
 sc-adm kitchen deploy ... --cleanup report   # Cleanup of idle Boxes: off (default), report or act
 sc-adm kitchen deploy ... --cleanup-idle-days 3 --cleanup-stopped-days 30 --cleanup-closed-days 7 --cleanup-every-hours 24
 sc-adm kitchen status                      # units, /healthz, hostname, credential scope
@@ -393,6 +394,10 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   Box, Docker's helper for ghcr.io uses it unless a `docker login ghcr.io`
   was made there. Everyone who can reach a Box can read it. A deploy that
   names none keeps it; `--no-ghcr-pull` drops it.
+- `--box-token launcher` gives every Box its launcher's GitHub user token
+  instead of the App's: anyone who reaches the Box acts on GitHub as the
+  launcher for up to 8 hours. A deploy that names none keeps the mode;
+  `--box-token app` (the default) goes back.
 - Cleanup of idle Boxes is `off` on a fresh deploy. `--cleanup report` notes
   what it would stop and delete and changes nothing; `--cleanup act` does it. A
   Kitchen admin (`--admins`) changes the mode on the Kitchen's `/cleanup` page,

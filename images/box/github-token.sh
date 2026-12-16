@@ -3,8 +3,9 @@
 #   github-token.sh get     print the token; renew it first when it expires within 10 minutes. box/bin/gh calls this
 #   github-token.sh renew   renew it now
 #
-# The token is the Kitchen's GitHub App token for this box's repository alone, and lives an hour. The box renews it
-# from the Kitchen with its renewal secret, which GitHub does not know.
+# The token is the Kitchen's GitHub App token for this box's repository alone (ghs_, an hour), or, in the Kitchen's
+# launcher mode, its launcher's own GitHub user token (ghu_, up to 8 hours). The box renews it from the Kitchen with
+# its renewal secret, which GitHub does not know.
 #
 # Reads ~/.kitchen-setup/env (GH_TOKEN) and ~/.kitchen-setup/github-renewal (GH_TOKEN, GH_RENEWAL_SECRET,
 # GH_RENEWAL_URL, GH_TOKEN_EXPIRES_AT), both written by `box.sh secrets` at a Launch. A box launched without a
@@ -47,13 +48,14 @@ renewable() { [ -n "$GH_RENEWAL_SECRET" ]; }
 due() { [ "$(date +%s)" -ge $((GH_TOKEN_EXPIRES_AT - margin)) ]; }
 
 # A GitHub installation token, in either of GitHub's formats: `ghs_` and 36 letters and digits, or, since 2026,
-# `ghs_<app id>_<JWT>` of about 520 characters with `.`, `-` and `_` in it. GitHub says to treat it as opaque, so
-# the rule fixes no length: the prefix, 20 or more characters of base64 and of a JWT, at most 4096 in all. It is
-# the Kitchen's rule (InstallationToken::PATTERN), which is also what the Kitchen removes from a transcript: an
-# error page, an empty answer, two words or a token with a quote in it is none.
+# `ghs_<app id>_<JWT>` of about 520 characters with `.`, `-` and `_` in it. A Kitchen in launcher mode hands its
+# launcher's GitHub App user token instead, `ghu_` and 36 letters and digits. GitHub says to treat a token as
+# opaque, so the rule fixes no length: the prefix, 20 or more characters of base64 and of a JWT, at most 4096 in
+# all. It is the Kitchen's rule (InstallationToken::PATTERN), which is also what the Kitchen removes from a
+# transcript: an error page, an empty answer, two words or a token with a quote in it is none.
 token_shaped() {
   local LC_ALL=C
-  [[ ${#1} -le 4096 && $1 =~ ^ghs_[A-Za-z0-9._~+/=-]{20,}$ ]]
+  [[ ${#1} -le 4096 && $1 =~ ^gh[su]_[A-Za-z0-9._~+/=-]{20,}$ ]]
 }
 
 # The Kitchen answers 200 with two lines: access_token=, expires_at=. It answers 503 when it could not ask GitHub

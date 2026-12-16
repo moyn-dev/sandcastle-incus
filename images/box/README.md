@@ -100,7 +100,7 @@ renewal under way finishes first. Exit 0.
 
 | Key | |
 |---|---|
-| `GH_TOKEN` | Required. The Kitchen's GitHub App installation token (`ghs_`) for this Box's repository alone, which lives an hour. The Box clones, pushes and runs `gh` with it. It is never a person's token |
+| `GH_TOKEN` | Required. The Kitchen's GitHub App installation token (`ghs_`) for this Box's repository alone, which lives an hour. The Box clones, pushes and runs `gh` with it. It is never a person's token, except in a Kitchen in launcher mode (below) |
 | `KITCHEN_JOT_TOKEN` | Optional. The launcher's jot automation token. Only `bin/jot` loads it from `~/.kitchen-setup/jot-token` (mode 0600). A Launch without this key removes the file |
 | `PROXY_API_KEY` | Required when `<proxy-url>` is not `-`. The key for the model proxy |
 | `GH_RENEWAL_SECRET`, `GH_RENEWAL_URL`, `GH_TOKEN_EXPIRES_AT` | Optional, all three or none. With them the Box renews `GH_TOKEN` itself (below). The secret is worth nothing at GitHub: only the Kitchen that made it renews with it. `GH_TOKEN_EXPIRES_AT` is seconds since 1970. Without them the Box keeps `GH_TOKEN` as sent, and a renewal secret of an earlier Launch is removed |
@@ -629,6 +629,16 @@ cannot tell which of them the token reaches; the launch log does. A sibling the 
 the Kitchen, and that is fixed when the Box is made: a Box that was made without siblings gets no token for
 them, and its next Launch says to delete it and launch again (`docs/usage.html`, "Sibling repositories").
 
+In a Kitchen in launcher mode (`KITCHEN_BOX_TOKEN=launcher`, #409, `kitchen/docs/adr/0003-launcher-token-boxes.md`)
+a new Box gets its launcher's own GitHub App user token (`ghu_`, eight hours) as `GH_TOKEN` instead. It reaches
+every repository the launcher can reach where the Kitchen's App is installed, and pushes and pull requests are the
+launcher's. The Box gets no refresh token: the Kitchen keeps it, and the Box renews as below, with the same renewal
+secret and the same two-line answer. All of a launcher's Boxes share one grant, so when it nears its end the first
+renewal refreshes it at GitHub and every Box moves to the new token; a process that read the old token right before
+fails once. After the launcher signs out or is cut off, a renewal answers `403` until they sign in again. Such a Box
+is open to its launcher only in the Kitchen. A Box that existed before, and that others could reach, keeps the
+App's token until it is deleted and launched again. `[github] repositories` is not needed and is ignored.
+
 `git` and `gh` on the Box ask `bin/gh`, which asks `github-token.sh get`. With a renewal secret, `get` renews 10
 minutes before `GH_TOKEN_EXPIRES_AT`: it POSTs `secret=<secret>` (form-encoded) to `GH_RENEWAL_URL`. The Kitchen
 answers 2xx with two lines, `access_token=<token>` and `expires_at=<seconds since 1970>`. Any other answer leaves
@@ -636,8 +646,8 @@ the files as they were; a non-2xx answer's body is printed. The renewal rewrites
 in `env`. A renewal does not end the token before it.
 
 What counts as a token is one rule, the same in the script (`token_shaped`) and in the Kitchen
-(`InstallationToken::PATTERN`, which is also what the Kitchen removes from a transcript): it starts with `ghs_`,
-has 20 or more characters after that from `A-Z a-z 0-9 . _ ~ + / = -` (base64 and a JWT), and is at most 4096
+(`InstallationToken::PATTERN`, which is also what the Kitchen removes from a transcript): it starts with `ghs_`, or
+`ghu_` for a launcher's token, has 20 or more characters after that from `A-Z a-z 0-9 . _ ~ + / = -` (base64 and a JWT), and is at most 4096
 characters long. The rule fixes no length, because GitHub changed it: a token was 40 characters of
 `[A-Za-z0-9_]`, and since 2026 it is `ghs_<app id>_<JWT>`, about 520 characters with `.` and `-` in it. Both pass.
 An empty answer, an error page, a value with a line break or a quote in it do not. Never compare a token's length
