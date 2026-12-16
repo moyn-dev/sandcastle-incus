@@ -92,7 +92,7 @@ async fn a_member_signs_in_and_sees_their_login(app: Application) -> laravel::Re
         .await
         .assert_ok()
         .assert_inertia()
-        .component("Home")
+        .component("Dashboard")
         .equals("user.login", "alice");
 
     http.assert_sent(|request| {

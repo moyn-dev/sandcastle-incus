@@ -55,7 +55,7 @@ async fn the_running_count_is_what_jobs_lists_as_running(app: Application) -> la
 
     // The launch took the launcher's token: her own job is counted without one, and the list's
     // poll asks for the count again.
-    let list = app.get("/boxes").with_cookies_from(&launcher).await;
+    let list = app.get("/?view=mine").with_cookies_from(&launcher).await;
     assert_eq!(running_jobs(&list), json!(1));
     list.assert_inertia()
         .reload_only(&["boxes", "running_jobs"])

@@ -272,9 +272,9 @@ async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
     let alice = alice_through_github(&app).await;
     let machine = boxed("alice", "issues", 7, "issues/7").await?;
 
-    let page = app.get("/boxes").with_cookies_from(&alice).await;
+    let page = app.get("/?view=mine").with_cookies_from(&alice).await;
     page.assert_inertia()
-        .component("Boxes/Index")
+        .component("Dashboard")
         .equals("boxes.0.machine", machine.as_str())
         .equals("boxes.0.title", "Recorded title 7")
         .etc();
@@ -322,7 +322,7 @@ async fn a_github_that_fails_gives_a_stale_status_not_an_error(app: Application)
     let alice = alice_through_github(&app).await;
     let machine = boxed("alice", "pull", 21, "fix").await?;
 
-    app.get("/boxes").with_cookies_from(&alice).await.assert_ok();
+    app.get("/?view=mine").with_cookies_from(&alice).await.assert_ok();
     app.get(format!("/boxes/{machine}/status"))
         .with_cookies_from(&alice)
         .await

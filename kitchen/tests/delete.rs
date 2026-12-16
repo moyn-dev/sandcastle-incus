@@ -281,7 +281,7 @@ async fn the_launcher_deletes_a_box_after_its_sessions_are_archived(app: Applica
     );
     // The Box's ID outlives its record (#421).
     assert_eq!(archive.box_id, Some(record.id));
-    app.get("/boxes?view=deleted")
+    app.get("/?view=deleted")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
@@ -564,21 +564,11 @@ async fn readers_read_the_archive_writers_download_it_and_others_find_none(app: 
     let archive = Archive::query().first().await?.expect("an archive");
 
     for reader in [&bob, &carol] {
-        app.get("/")
+        app.get("/?view=deleted")
             .with_cookies_from(reader)
             .await
             .assert_inertia()
-            .has_count("deleted", 1)
-            .equals("deleted.0.machine", BOX)
-            .equals("deleted.0.login", "bob")
-            .equals("deleted.0.target.label", "moyn-dev/kitchen#7")
-            .etc();
-
-        app.get("/boxes?view=deleted")
-            .with_cookies_from(reader)
-            .await
-            .assert_inertia()
-            .component("Boxes/Index")
+            .component("Dashboard")
             .has_count("archives", 1)
             .equals("archives.0.id", archive.id)
             .equals("archives.0.machine", BOX)
@@ -646,13 +636,7 @@ async fn readers_read_the_archive_writers_download_it_and_others_find_none(app: 
         .await
         .assert_not_found();
     for (person, download) in [(&bob, true), (&wanda, true), (&carol, false)] {
-        app.get("/")
-            .with_cookies_from(person)
-            .await
-            .assert_inertia()
-            .equals("deleted.0.download", download)
-            .etc();
-        app.get("/boxes?view=deleted")
+        app.get("/?view=deleted")
             .with_cookies_from(person)
             .await
             .assert_inertia()
@@ -666,13 +650,7 @@ async fn readers_read_the_archive_writers_download_it_and_others_find_none(app: 
             .etc();
     }
 
-    app.get("/")
-        .with_cookies_from(&dave)
-        .await
-        .assert_inertia()
-        .has_count("deleted", 0)
-        .etc();
-    app.get("/boxes?view=deleted")
+    app.get("/?view=deleted")
         .with_cookies_from(&dave)
         .await
         .assert_inertia()
@@ -962,13 +940,7 @@ async fn a_work_note_from_before_the_last_launch_is_not_shown(app: Application) 
     let _processes = sc(&project, OnBox::honest(), &[]);
     let (bob, _, _) = people(&app).await?;
     app.post(format!("/boxes/{BOX}/stop")).with_cookies_from(&bob).await;
-    app.get("/")
-        .with_cookies_from(&bob)
-        .await
-        .assert_inertia()
-        .equals("boxes.0.work", "clean")
-        .etc();
-    app.get("/boxes")
+    app.get("/?view=mine")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
@@ -984,7 +956,7 @@ async fn a_work_note_from_before_the_last_launch_is_not_shown(app: Application) 
     })
     .await?;
 
-    app.get("/")
+    app.get("/?view=mine")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()
@@ -1011,14 +983,7 @@ async fn the_launcher_opens_their_archive_whose_repository_is_no_name_any_more(
         format!("/archives/{}/download", archive.id),
     ];
 
-    app.get("/")
-        .with_cookies_from(&bob)
-        .await
-        .assert_inertia()
-        .has_count("deleted", 1)
-        .equals("deleted.0.target.label", "moyn-dev/no name")
-        .etc();
-    app.get("/boxes?view=deleted")
+    app.get("/?view=deleted")
         .with_cookies_from(&bob)
         .await
         .assert_inertia()

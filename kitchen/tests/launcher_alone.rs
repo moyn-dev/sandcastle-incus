@@ -86,7 +86,7 @@ async fn the_box_list_names_it_to_its_launcher_alone(app: Application) -> larave
     let ada_cli = cli_token_approved_by(&app, &sign_in(&app, &ada()).await).await;
     lenas_boxes().await?;
 
-    let mine = app.get("/boxes").with_cookies_from(&lena_browser).await;
+    let mine = app.get("/?view=mine").with_cookies_from(&lena_browser).await;
     assert_eq!(listed(&mine, "boxes"), [SHARED, ALONE], "newest launch first");
     let mine = get(&app, &lena_cli, "/api/cli/boxes?view=mine").await.json();
     assert_eq!(machines(&mine["boxes"]), [SHARED, ALONE]);
@@ -94,7 +94,7 @@ async fn the_box_list_names_it_to_its_launcher_alone(app: Application) -> larave
         .await
         .assert_ok();
 
-    let others = app.get("/boxes?view=others").with_cookies_from(&ada_browser).await;
+    let others = app.get("/?view=others").with_cookies_from(&ada_browser).await;
     assert_eq!(listed(&others, "boxes"), [SHARED]);
     others.assert_dont_see(ALONE);
     let others = get(&app, &ada_cli, "/api/cli/boxes?view=others").await;
@@ -292,7 +292,7 @@ async fn its_archive_is_read_and_downloaded_by_its_launcher_alone(app: Applicati
         get(&app, &ada_cli, &path).await.assert_ok();
     }
 
-    let deleted = app.get("/boxes?view=deleted").with_cookies_from(&ada_browser).await;
+    let deleted = app.get("/?view=deleted").with_cookies_from(&ada_browser).await;
     deleted.assert_ok().assert_see(SHARED).assert_dont_see(ALONE);
     get(&app, &ada_cli, "/api/cli/boxes?view=deleted")
         .await
@@ -303,7 +303,7 @@ async fn its_archive_is_read_and_downloaded_by_its_launcher_alone(app: Applicati
         .with_cookies_from(&ada_browser)
         .await
         .assert_dont_see(ALONE);
-    app.get("/boxes?view=deleted")
+    app.get("/?view=deleted")
         .with_cookies_from(&lena_browser)
         .await
         .assert_see(ALONE);
@@ -324,7 +324,7 @@ async fn a_box_that_asks_for_no_sibling_any_more_stays_its_launchers_alone(app: 
 
     box_github::note_asked(&record, &Siblings::default()).await?;
 
-    let others = app.get("/boxes?view=others").with_cookies_from(&ada_browser).await;
+    let others = app.get("/?view=others").with_cookies_from(&ada_browser).await;
     assert_eq!(listed(&others, "boxes"), [SHARED]);
     app.get(format!("/boxes/{ALONE}/terminal"))
         .with_cookies_from(&ada_browser)

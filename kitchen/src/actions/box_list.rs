@@ -14,10 +14,13 @@ use crate::http::handlers::home;
 use crate::http::handlers::launch::{job_summary, target_props};
 use crate::models::{Archive, BoxId, BoxRecord, Job, JobKind, LaunchResult, TargetState, User, Work};
 
-/// Which Boxes a list shows. An unknown word is the person's own Boxes, as the page has it.
+/// Which Boxes a list shows. An unknown word is the person's own Boxes. The Dashboard without a
+/// word shows `Active`; `sc box list` and the MCP tool, `Mine`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum View {
+    /// The person's Boxes that run, are being launched, or whose state Sandcastle did not say.
+    Active,
     Mine,
     Others,
     Deleted,
@@ -26,9 +29,19 @@ pub enum View {
 impl View {
     pub fn of(word: Option<&str>) -> Self {
         match word {
+            Some("active") => Self::Active,
             Some("others") => Self::Others,
             Some("deleted") => Self::Deleted,
             _ => Self::Mine,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Mine => "mine",
+            Self::Others => "others",
+            Self::Deleted => "deleted",
         }
     }
 }
@@ -60,6 +73,17 @@ pub struct BoxRow {
     /// The Box's newest job.
     pub job: Option<Value>,
     pub herdr_link: Option<String>,
+    /// Whether the Box's newest job is a launch that has not finished.
+    #[serde(skip)]
+    pub launching: bool,
+}
+
+impl BoxRow {
+    /// A row of the `Active` view. A state Sandcastle did not say keeps the row: not knowing is
+    /// not stopped.
+    pub fn active(&self) -> bool {
+        self.launching || matches!(self.state, "running" | "unknown")
+    }
 }
 
 /// The pairing links a person asked a Box for, while they are valid.
@@ -90,11 +114,23 @@ pub async fn listed(
     herdr: bool,
     ask_github: bool,
 ) -> laravel::Result<(Vec<BoxRow>, Option<String>)> {
+    let seen = seen(viewer, view).await?;
+    let (mut rows, error) = rows(viewer, seen, herdr, ask_github).await?;
+    if view == View::Active {
+        rows.retain(BoxRow::active);
+    }
+
+    Ok((rows, error))
+}
+
+/// The records of a view that the person sees, newest launch first, before Sandcastle is asked
+/// about them: `Active` is still all of the person's own.
+pub async fn seen(viewer: &mut Viewer<'_>, view: View) -> laravel::Result<Vec<(BoxRecord, Access)>> {
     if view == View::Deleted {
-        return Ok((Vec::new(), None));
+        return Ok(Vec::new());
     }
     let records = BoxRecord::query()
-        .filter(if view == View::Mine {
+        .filter(if matches!(view, View::Active | View::Mine) {
             BoxRecord::user_id.eq(viewer.user.id)
         } else {
             BoxRecord::user_id.ne(viewer.user.id)
@@ -112,7 +148,7 @@ pub async fn listed(
         }
     }
 
-    rows(viewer, seen, herdr, ask_github).await
+    Ok(seen)
 }
 
 /// The deleted Boxes whose archives the person may read. The person's token is needed only when
@@ -206,6 +242,7 @@ async fn rows(
             _ => None,
         };
         let state = home::state(machines.as_deref(), &record.machine);
+        let newest = jobs.iter().find(|job| job.machine == record.machine);
         let work = record.work_since_launch();
         boxes.push(BoxRow {
             id: record.box_id(),
@@ -236,7 +273,8 @@ async fn rows(
             last_launch: record.last_launch,
             paired_at: record.paired_at.map(|at| at.to_string()),
             work,
-            job: jobs.iter().find(|job| job.machine == record.machine).map(job_summary),
+            job: newest.map(job_summary),
+            launching: newest.is_some_and(|job| job.kind == JobKind::Launch && job.state.is_unfinished()),
             herdr_link: (herdr && state == "running")
                 .then(|| format!("herdr-add://sc/{}/{}", project.trim_start_matches('/'), record.machine)),
             machine: record.machine,

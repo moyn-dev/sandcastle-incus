@@ -5,6 +5,58 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-16 — Dashboard, Jobs and Settings under one header (#428)
+
+**A launch from the header stays on Dashboard, Jobs and Settings, and goes to
+the Dashboard from any other page.** The issue asks for "stays on the current
+page" and also "a launch from another page goes to the Dashboard". `return`
+must be one of `ListPage`'s closed set, so it can never become an open
+redirect. A Box's terminal, job or archive page is not in it. Adding every
+page with a path parameter to the set would turn the enum into a URL parser.
+So `/jobs` and `/settings` joined the Dashboard's views, and the field sends
+`/` from every other page.
+
+**"Active" keeps a Box whose state Sandcastle did not say.** The issue
+defines active as running or with an unfinished launch. When `sc ls` fails
+every state is `unknown`, and a strict filter would show an empty Dashboard
+beside "Sandcastle did not answer". Showing the rows with the unknown state
+follows Cleanup's rule that not knowing is not stopped.
+
+**The page defaults to `active`, the API to `mine`.** `View::of` (the word
+`sc box list` and the MCP tool send) still answers Mine for no word, so the
+CLI's output does not change. The Dashboard alone defaults to Active.
+`active` is a new word they also take.
+
+**Counts for Others and Deleted need a GitHub token.** Counting them asks
+GitHub per repository, and the Dashboard must render after a launch took the
+session's token. Without a token those two counts are `null` and the dropdown
+shows no number. They are counted with a second `Viewer`, so a GitHub failure
+during the count does not put "what other people launched is not shown" on a
+view of the person's own Boxes. A count GitHub left out is `null`, not a
+wrong number. The cost is the per-repository GitHub reads on each Dashboard
+load and poll, the same as `running_jobs` already pays on every page.
+
+**Settings sends its links as a prop.** "Settings links to every page the
+header linked to" is a claim about the rendered page, which a Rust test
+cannot read. `links` makes the server the owner of where Settings points, so
+`tests/home.rs` checks it and the page renders from it.
+
+**No web page for CLI tokens, and no jot token expiry.** The issue's
+Settings card lists both. There is no web page for CLI tokens (`sc kitchen
+token list|revoke` manages them), so Settings shows how many there are, their
+names and those commands. The Kitchen does not store when a jot token
+expires, so Settings shows whether a token is saved and the linked identity
+instead of an expiry date.
+
+**The Box list's columns stay `BoxList`'s grid.** The prototype draws a
+table. `BoxList` already shows the columns the issue names (#423, #424, #425,
+#427) as a responsive grid, so the Dashboard reuses it and does not rebuild
+it as a `<table>`.
+
+**Smoke and tests need a Rust toolchain on the Box.** This Box had none.
+`mise use -g rust@latest` (1.100.1) installed one in the user's global mise
+config. The repository's `mise.toml` is unchanged.
+
 ## 2026-12-17 — Statistics per Box and across Boxes (#427)
 
 **Disk I/O comes from Incus's metrics endpoint, not the instance state.**

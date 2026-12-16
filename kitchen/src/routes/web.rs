@@ -6,7 +6,7 @@ use crate::http::handlers::{
     archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_stats,
     box_statuses, box_stops, box_t3, box_t3_opens, boxes, cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs,
     fallback, github_app, github_app_setup, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, jot,
-    launch, launches, pull_launch, repository_launch, repository_secrets, sign_out, simulated_sign_in, stats,
+    launch, launches, pull_launch, repository_launch, repository_secrets, settings, sign_out, simulated_sign_in, stats,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -63,6 +63,7 @@ pub fn routes(route: &mut Router) {
     route.delete("/jot", jot::destroy);
 
     route.get("/jobs", job_list::index);
+    route.get("/settings", settings::show);
     route.get("/jobs/{job}/state", job_states::show);
     route.get("/herdr-add", herdr_add::show);
 

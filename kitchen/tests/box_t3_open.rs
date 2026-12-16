@@ -160,7 +160,7 @@ async fn open_in_t3_sends_a_writer_to_the_boxs_t3_with_a_short_link_that_nothing
         .assert_inertia()
         .equals("links", Value::Null)
         .etc();
-    app.get("/boxes?view=others")
+    app.get("/?view=others")
         .with_cookies_from(&carol)
         .await
         .assert_dont_see(PAIRING_TOKEN);
@@ -212,11 +212,11 @@ async fn a_box_that_gives_no_link_or_is_stopped_returns_to_the_list_with_why(app
     let (bob, _, _) = everyones_boxes(&app).await?;
 
     let refused = app.get("/boxes/bob-kitchen-7/t3/open").with_cookies_from(&bob).await;
-    refused.assert_redirect_to("/boxes").assert_session_has(
+    refused.assert_redirect_to("/").assert_session_has(
         "status",
         "bob-kitchen-7 gave no pairing link. Try again; if it fails again, launch the Box again.",
     );
-    app.get("/boxes")
+    app.get("/?view=mine")
         .with_cookies_from(&refused)
         .await
         .assert_dont_see(PAIRING_TOKEN);
@@ -225,7 +225,7 @@ async fn a_box_that_gives_no_link_or_is_stopped_returns_to_the_list_with_why(app
     app.get("/boxes/bob-kitchen-7/t3/open")
         .with_cookies_from(&bob)
         .await
-        .assert_redirect_to("/boxes")
+        .assert_redirect_to("/")
         .assert_session_has(
             "status",
             "bob-kitchen-7 gave no pairing link. Try again; if it fails again, launch the Box again.",
@@ -235,7 +235,7 @@ async fn a_box_that_gives_no_link_or_is_stopped_returns_to_the_list_with_why(app
     app.get("/boxes/bob-kitchen-7/t3/open")
         .with_cookies_from(&bob)
         .await
-        .assert_redirect_to("/boxes")
+        .assert_redirect_to("/")
         .assert_session_has("status", "bob-kitchen-7 is not running. Launch it again to start it.");
     assert!(pairings(&processes).is_empty());
 

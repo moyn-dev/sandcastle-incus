@@ -1204,7 +1204,7 @@ async fn a_person_who_left_the_organization_is_signed_out_when_the_terminal_clos
     app.travel(6.minutes());
     assert_eq!(ending(&mut socket).await.map(|(code, _)| code), Some(4403));
 
-    app.get("/boxes")
+    app.get("/jobs")
         .with_cookies_from(&signed_in)
         .await
         .assert_redirect_to("/");
@@ -1225,7 +1225,7 @@ async fn a_person_who_left_the_organization_is_signed_out_at_the_door(app: Appli
         .await
         .assert_not_found();
 
-    app.get("/boxes").with_cookies_from(&bob).await.assert_redirect_to("/");
+    app.get("/jobs").with_cookies_from(&bob).await.assert_redirect_to("/");
 
     Ok(())
 }

@@ -60,6 +60,7 @@ pub mod mcp;
 pub mod pull_launch;
 pub mod repository_launch;
 pub mod repository_secrets;
+pub mod settings;
 pub mod sign_out;
 pub mod simulated_sign_in;
 pub mod stats;
