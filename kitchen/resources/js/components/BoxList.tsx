@@ -1,8 +1,9 @@
 import { Link } from '@inertiajs/react';
 import { useCallback, useEffect, useReducer, useState, type ReactNode } from 'react';
 
+import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
-import type { ListedBox } from '@/types/lists';
+import type { ListedBox, PullStatus } from '@/types/lists';
 import BoxButtons from './BoxButtons';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
@@ -12,6 +13,18 @@ import When from './When';
 
 const states = { running: 'Running', stopped: 'Stopped', absent: 'Not on Sandcastle', unknown: 'Unknown' };
 const colors = { open: 'text-ok', closed: 'text-bad', merged: 'text-accent' };
+const pullColors = { draft: 'text-muted', open: 'text-ok', merged: 'text-accent', closed: 'text-bad' };
+const checks = {
+    passing: ['checks passing', 'text-ok'],
+    failing: ['checks failing', 'text-bad'],
+    pending: ['checks running', 'text-muted'],
+    none: null,
+} as const;
+const reviews = {
+    approved: ['approved', 'text-ok'],
+    changes_requested: ['changes requested', 'text-bad'],
+    required: ['review required', 'text-muted'],
+} as const;
 const columns = 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_7rem_14rem_8rem_13.75rem] lg:items-center';
 const flame = 'bg-orange-500/15 text-orange-800 dark:text-orange-300';
 
@@ -44,6 +57,23 @@ function DeviceLine({ devices, connected }: { devices: T3['devices']; connected:
     );
 }
 
+function PullLine({ pull }: { pull: PullStatus }) {
+    const ongoing = pull.state === 'open' || pull.state === 'draft';
+    const check = checks[pull.checks];
+    const review = reviews[pull.review];
+    return (
+        <div className="flex flex-wrap items-center gap-x-2 text-xs" aria-label={`pull request #${pull.number}`}>
+            <a href={pull.url} className="font-medium">
+                PR #{pull.number}
+            </a>
+            <span className={pullColors[pull.state]}>{pull.state}</span>
+            {ongoing && check && <span className={check[1]}>{check[0]}</span>}
+            {ongoing && <span className={review[1]}>{review[0]}</span>}
+            {ongoing && pull.mergeable === 'conflicts' && <span className="text-bad">conflicts</span>}
+        </div>
+    );
+}
+
 function Row({
     box,
     from,
@@ -63,6 +93,9 @@ function Row({
     const working = state?.threads.filter((t) => t.state === 'working').length ?? 0;
     const connected = state?.devices.filter((d) => d.connected).length ?? 0;
     const countdown = remaining(state, Date.now());
+    const github = useBoxStatus(box.machine);
+    const issueState = github.status ? github.status.issue_state : box.issue_state;
+    const title = github.status?.title ?? box.title;
 
     useEffect(() => {
         report(box.machine, { waiting, working, connected });
@@ -87,10 +120,17 @@ function Row({
                 ) : (
                     <Link href={box.target.path}>{box.target.label}</Link>
                 )}
-                {box.issue_state && (
-                    <span className={`ml-2 text-xs ${colors[box.issue_state]}`}>{box.issue_state}</span>
+                {issueState && <span className={`ml-2 text-xs ${colors[issueState]}`}>{issueState}</span>}
+                {github.stale && (
+                    <span
+                        className="ml-2 text-xs text-muted italic"
+                        title="GitHub did not answer, so this is the last status known."
+                    >
+                        stale
+                    </span>
                 )}
-                {box.title && <div className="text-muted">{box.title}</div>}
+                {title && <div className="text-muted">{title}</div>}
+                {github.status?.pull && <PullLine pull={github.status.pull} />}
                 {!box.mine && box.launcher && <div className="text-muted">by {box.launcher}</div>}
                 {box.path && (
                     <details className="mt-1 text-xs text-muted">
