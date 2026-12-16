@@ -28,20 +28,6 @@ last value, so no new table was needed, and a second run finds one row per
 bucket and changes nothing. Processes keep only the weighted average: a min
 and max for them had no chart that needed it.
 
-**`threads`, `tools` and `errors` are stored only when they change.** Storing
-up to 200 thread titles on every minute row came to hundreds of MB for a busy
-Box over 30 days, and `/stats` at 30 days read all of it. A `NULL` means
-"unchanged", the reader carries the last value forward, and compaction keeps
-the newest value of a bucket on the row it keeps.
-
-**A Kitchen admin's `/stats` lists only Boxes the admin sees.** The issue asks
-for "the same across all launchers". But a Kitchen admin is no reader of every
-repository (the GitHub App status page already names no repository an admin
-cannot read), and a launcher-alone Box does not exist to anyone but its
-launcher. So other Boxes that admit others count in the totals and in an
-`others` number, without a row or a name, and launcher-alone Boxes of others
-count nowhere.
-
 **An agy call without a model name counts for the model named before it.**
 agy writes `gemini-api://<model>` only in a conversation's first call. Calling
 the rest "unknown" split one conversation into two models.
@@ -55,6 +41,40 @@ splits correctly.
 **A gap is `null`, never zero.** An interval counts only when its samples are
 at most three times the later row's span apart and the counter did not go down.
 A restart, a failed read or an older row without the new columns is a gap.
+
+## 2026-12-16: Box activity samples store threads, tools and errors only on change (#427)
+
+**What.** `box_activity_samples.threads`, `tools` and `errors` are nullable. The sampler stores all three when
+any differs from the Box's newest stored ones (compared as the JSON text it would store), else NULL, which means
+"unchanged". `box_stats::of` fetches the newest stored detail at or before its first row with one query, and
+`compute` carries it forward over NULL rows. Compaction puts the newest stored detail of a bucket on the row it
+keeps. The sum of positive deltas is as before.
+
+**Alternatives.** Per-column NULLs would save a few bytes more but need one lookup per column at a range's start
+and per column in compaction; the three change together nearly always (every tool call changes all of them), so
+they are stored as one unit. Deleting the minute rows' details without a marker was rejected: a NULL must mean
+"same as before", never "none".
+
+**Limits.** A detail older than the 30 days kept is gone with its row; a Box idle that long stores it again at
+its next sample. The migration changes the three columns with `.change()` (SQLite rebuilds the table) and drops
+their `'{}'` and `'[]'` defaults, so a row written without them is NULL, not empty.
+
+## 2026-12-16: an admin's statistics page names only the Boxes the admin may see (#427)
+
+**What.** `/stats` gave a Kitchen admin a row for every Box, but an admin is no reader of every repository
+(AGENTS.md, "The status page names no repository an admin cannot read"), and a launcher-alone Box does not exist to
+anyone but its launcher. Now an admin has the rows `Viewer::lists` and the readable archives give anyone. Every
+other Box whose audience admits others adds to the `models` and `agents` totals, has no row and no name, and is
+counted in the new prop `others`. A launcher-alone Box of someone else is counted nowhere. `others` is 0 for
+everyone else.
+
+**Alternatives.** Leaving the admin's totals to their rows only would have been simpler, but the totals then say
+less than the admin may know of the Kitchen's use. Counting launcher-alone Boxes in the totals was rejected: their
+existence is not the admin's to learn, and a total that moves with them tells it. `everyone` stays the name of
+the prop (it is the design contract's) and now means "the totals include Boxes without a row".
+
+**Cost.** An admin's request now asks GitHub per repository as anyone's does (`lists`), where the admin's rows used
+to ask nothing.
 
 ## 2026-12-16 — Each Box's agent activity on the Box list (#423)
 
@@ -11891,37 +11911,3 @@ jobs started after an unfinished one.
 
 **Home's "Last launch" column** now shows the last launch's outcome with a link to its log; the newest job moved
 to the State column (`BoxJobState`), as on `/boxes`, so a row does not show its job twice.
-
-## 2026-12-16: Box activity samples store threads, tools and errors only on change (#427)
-
-**What.** `box_activity_samples.threads`, `tools` and `errors` are nullable. The sampler stores all three when
-any differs from the Box's newest stored ones (compared as the JSON text it would store), else NULL, which means
-"unchanged". `box_stats::of` fetches the newest stored detail at or before its first row with one query, and
-`compute` carries it forward over NULL rows. Compaction puts the newest stored detail of a bucket on the row it
-keeps. The sum of positive deltas is as before.
-
-**Alternatives.** Per-column NULLs would save a few bytes more but need one lookup per column at a range's start
-and per column in compaction; the three change together nearly always (every tool call changes all of them), so
-they are stored as one unit. Deleting the minute rows' details without a marker was rejected: a NULL must mean
-"same as before", never "none".
-
-**Limits.** A detail older than the 30 days kept is gone with its row; a Box idle that long stores it again at
-its next sample. The migration changes the three columns with `.change()` (SQLite rebuilds the table) and drops
-their `'{}'` and `'[]'` defaults, so a row written without them is NULL, not empty.
-
-## 2026-12-16: an admin's statistics page names only the Boxes the admin may see (#427)
-
-**What.** `/stats` gave a Kitchen admin a row for every Box, but an admin is no reader of every repository
-(AGENTS.md, "The status page names no repository an admin cannot read"), and a launcher-alone Box does not exist to
-anyone but its launcher. Now an admin has the rows `Viewer::lists` and the readable archives give anyone. Every
-other Box whose audience admits others adds to the `models` and `agents` totals, has no row and no name, and is
-counted in the new prop `others`. A launcher-alone Box of someone else is counted nowhere. `others` is 0 for
-everyone else.
-
-**Alternatives.** Leaving the admin's totals to their rows only would have been simpler, but the totals then say
-less than the admin may know of the Kitchen's use. Counting launcher-alone Boxes in the totals was rejected: their
-existence is not the admin's to learn, and a total that moves with them tells it. `everyone` stays the name of
-the prop (it is the design contract's) and now means "the totals include Boxes without a row".
-
-**Cost.** An admin's request now asks GitHub per repository as anyone's does (`lists`), where the admin's rows used
-to ask nothing.
