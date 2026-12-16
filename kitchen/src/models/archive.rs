@@ -17,6 +17,9 @@ pub struct Archive {
     /// The file's name under `archives/` in the Kitchen's storage.
     pub file: String,
     pub machine: String,
+    /// The id the Box's record had, its visible ID ([`crate::models::BoxId`]). `None` for an
+    /// archive from before IDs were kept.
+    pub box_id: Option<u64>,
     /// The Box's launcher.
     pub user_id: u64,
     pub owner: String,

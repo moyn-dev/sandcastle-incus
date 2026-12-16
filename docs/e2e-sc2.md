@@ -4470,7 +4470,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 18 | `sc-adm kitchen deploy` | #256 | `18a` to `18q` | no, except `18h` and parts of `18n` and `18q` (a Cloudflare token and a Public DNS Zone) and the second half of `18k` (a GitHub release with the Kitchen's asset) |
 | 8f | the Box image | #255 | `8f-build`, `8f-try`, `8f-promote` | no |
 | 19 | launch a Box for an issue | #258 | `web-edge`, `launch-a` to `launch-g`; against the mock GitHub `mock-up`, `mock-deploy`, `mock-signin`, `mock-app`, `mock-launch`, `mock-box`, `mock-push`, `mock-renew`, `mock-renew-access`, `mock-access`, `mock-codex` | no, except `launch-g` (19g, 19h: a real GitHub App and a browser) |
-| 20 | the Box list, jobs and launch log | #261 | `pages-a`, `pages-b`, `pages-f`, `pages-h`, `mock-pair` | no |
+| 20 | the Box list, jobs and launch log | #261, #413, #421 | `pages-a`, `pages-b`, `pages-f`, `pages-h`, `mock-pair` | no |
 | 21 | pull request and repository targets, pasted links | #259 | `targets-a`, `targets-c`, `targets-f`, `mock-pull`, `mock-repo` | no |
 | 22 | repository secrets | #264, #325 | `secrets-1`, `secrets-3`, `secrets-4`, `secrets-6`, `secrets-8`, `secrets-9`, `secrets-7` | no |
 | 23 | a terminal in the browser | #262, #296, #324 | `terminal-a` to `terminal-i` | no |
@@ -4685,6 +4685,7 @@ post() { curl -sS -b "jar-$1" -c "jar-$1" -o /dev/null -w '%{http_code} %{redire
 | **20g** a stopped Box | `sc stop $P/e2e-kitchen-kitchen-7`, then `post e2e-reader /boxes/e2e-kitchen-kitchen-7/pairing`: the next page's `status` says it is not running, and `as e2e-reader $K/boxes?view=others` shows `"state":"stopped"` and no `"herdr_link"` |
 | **20h** herdr handler | `curl -sS -D - -o /dev/null $K/herdr-add` shows `200` and `content-disposition: attachment; filename="herdr-add"`. On a Kitchen deployed without `--herdr-links` it is `404` and every row has `"herdr_link":null` |
 | **20i** launch and delete in place, the running count (#413) 🚧 written, not yet run | `e2e-kitchen` signs in again. `curl -sS -b jar-e2e-kitchen -c jar-e2e-kitchen -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST -H 'Sec-Fetch-Site: same-origin' -d return=/boxes "$K/$ORG/kitchen"` launches the repository's Box and prints `303 $K/boxes`, not a job's page. `as e2e-kitchen $K/boxes` has that Box's row (call its `machine` `R`) with `"job":{"id":<id>,"kind":"launch","state":"queued"` (or `running`) and `"running_jobs":` at least 1. `as e2e-reader $K/jobs` has `"running_jobs":` equal to the number of entries under `"running"` on that page; `as e2e-outsider $K/` has `"running_jobs":0` while only Phase 20's jobs run. The same POST with `-d return=/jobs` (or any value but `/` and `/boxes`) starts no job and is answered with a redirect back carrying an error for `return`. Once the launch ended, `curl … -X DELETE -H 'Content-Type: application/json' -d '{"return":"/"}' "$K/boxes/R"` prints `303 $K/`, and `as e2e-kitchen $K/` shows `R`'s row with `"kind":"delete"`; when the delete is done, `R` is under `"deleted"` and no longer under `"boxes"`. In a browser, `/boxes` keeps its URL through Launch again and Delete, its row reads `launching`/`deleting` within one poll (3 s), and the nav reads `Jobs · N running` |
+| **20j** a visible Box ID, and a pasted link launched from the list (#421) 🚧 written, not yet run | `as e2e-kitchen $K/boxes` gives every row an `"id"` of the form `B-<n>`, the same as `$K/`'s row for that Box, and the job page of its launch (`as e2e-kitchen $K/jobs/<id>`) has `"box_id"` with the same ID. `curl -sS -b jar-e2e-kitchen -c jar-e2e-kitchen -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST -H 'Sec-Fetch-Site: same-origin' -d return=/ --data-urlencode url=$ORG/kitchen#9 "$K/launches"` prints `303 $K/`, not a job's page or the launch page. `as e2e-kitchen $K/` then has the row for issue 9 with its own `"id"` and `"job":{"id":<id>,"kind":"launch","state":"queued"` (or `running`), and `"running_jobs":` at least 1. Signed in again, the same POST while that launch runs prints `303 $K/` with `"status":"<machine> has an unfinished launch already."` on the next page. `-d url=elsewhere/repo#1` and `-d url=$ORG/kitchen#999999` print `303 $K/` and start no job, with a sentence as `status`; neither shows an error page. A second paste with the same cookie jar finds no GitHub token (the launch handed it to the Box). With simulated GitHub it prints `303 $K/` and the next page's `status` is `Sign in again, then launch the Box.`; with real GitHub it prints `303 $K/auth/github/redirect`, and the sign-in comes back to the list with `You are signed in with GitHub again. Nothing was launched yet: launch the Box once more.` Once a Box was deleted (Phase 25), the Deleted view's entry has the `"box_id"` it had, and a launch of the same target gets a new, higher ID. In a browser, Home's field launches with **Launch** and stays on `/` (its row reads `launching` within one poll), **Open** still goes to the launch page, and the T3 links sheet shows the Box's ID above its machine name |
 
 ## Phase 21 — Kitchen: pull request and repository targets, pasted links (#259) ✅ runner PASS 2026-12-05 on `6f72170`; ⚠️ gutemine by hand, in part (a repository target only, 2026-12-06)
 
@@ -5571,11 +5572,15 @@ For a live check, use a computer on the Kitchen's tailnet. Keep the bearer out o
 
 3. Run `claude mcp list`. Check that Kitchen connects. Ask Claude Code to call `whoami`
    and compare the login with the Kitchen page.
-4. Call `list_boxes`. Choose a running Box you can reach and call `list_threads`.
+4. Call `list_boxes` and check that every Box has an `id` such as `B-42`, as the Box list shows it (#421).
+   Call `box_status` with that ID and with the machine name and compare. Choose a running Box you can
+   reach and call `list_threads` with its ID.
    Compare the IDs and titles with T3. On a stopped Box, expect a refusal and verify it stays stopped.
-5. Call `attention` twice. Compare pending requests with T3. Confirm that a second call within
+5. Call `delete_box` for a throwaway Box with its ID as `box` and its ID as `confirm`: expect
+   `Confirm deletion with the exact Box name.` The exact machine name as `confirm` deletes it.
+6. Call `attention` twice. Compare pending requests with T3. Confirm that a second call within
    30 seconds uses the cache. Answer any approval in T3.
-6. Remove the test server with `claude mcp remove kitchen` and revoke the test token in jot.
+7. Remove the test server with `claude mcp remove kitchen` and revoke the test token in jot.
 
 ## Phase 34 — Kitchen: sibling repositories for a Box ⚠️ written, not yet run: no runner run and no install has these steps
 

@@ -61,13 +61,13 @@ impl End {
 pub async fn start(kind: JobKind, machine: &BoxName, owner: &str, repo: &str, user: &User) -> laravel::Result<Start> {
     give_up_lost(machine).await?;
     // A job of a Box that is its launcher's alone is too, and stays so when the Box is gone.
-    let launcher_alone = BoxRecord::first_where(BoxRecord::machine.eq(machine.as_str()))
-        .await?
-        .is_some_and(|record| !record.audience().admits_others());
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(machine.as_str())).await?;
+    let launcher_alone = record.as_ref().is_some_and(|record| !record.audience().admits_others());
 
     let created = create!(Job {
         kind: kind,
         machine: machine.as_str(),
+        box_id: record.map(|record| record.id),
         user_id: user.id,
         owner: owner,
         repo: repo,

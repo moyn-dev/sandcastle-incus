@@ -5,6 +5,59 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-16 — A visible Box ID, and launching from the list stays there (#421)
+
+**The ID is the `boxes` row's id, `B-<n>`.** The issue asked for the Kitchen's
+own record id if it is stable for the Box's life. It is: a relaunch updates the
+record, and only a delete removes it. The framework's `table.id()` is
+`primary key autoincrement` on SQLite, so a deleted Box's id is never given
+again. A new launch gets a higher one, even when the deleted row had the
+highest id. `tests/box_list_in_place.rs` proves this on the real migration. A
+separate counter or a random short code would need a second unique column for
+no gain.
+
+**Jobs and archives keep the id (`box_id` columns).** The record is deleted with
+the Box, so the job page and the Deleted view could not find the ID by machine
+name afterwards. After a delete and relaunch, a lookup by name would also give
+an old job the new Box's ID, which the issue forbids. Rows written before the
+migration get no backfill and show no ID. A job and a record are not tied
+closely enough in time to guess safely, and a missing ID is better than a wrong
+one.
+
+**The MCP endpoint resolves the ID once, before any tool.** `Tool::call` turns
+`B-42` into the machine name, and every tool keeps reading machine names and
+asking visibility by name. One rule then covers every tool that takes
+`box`. An ID of a Box the caller does not see gives the same `404` as its name.
+An exact machine name wins over an ID, so no existing name can change meaning.
+In practice no `BoxName` looks like `b-42`. `delete_box`'s `confirm` is never
+resolved, as the issue asks. The ID parser takes `B-<digits>` in either case
+and nothing else. A bare number is not an ID, so a typo does not name another
+Box.
+
+**Home's field launches; Open stays.** The field on Home now posts to a new
+`POST /launches` and stays on the list. It also keeps an **Open** button to the
+launch page, so the old way to see a target before launching still works
+(compatibility rule). `/go` and the field on `Go/Show` are unchanged. `/boxes`
+gets no field: its launches are the rows' buttons, which already return there.
+
+**A list launch without a GitHub token goes through GitHub when GitHub is real.**
+The issue lists "no GitHub sign-in" among the refusals that should show as the
+list's flash. A launch hands the session's token to its Box, so with real GitHub
+every second launch from the list would be refused. The person would then have
+to sign out and in again, whereas before the global handler sent them through
+GitHub's silent re-authorization. So under simulated GitHub the refusal is a
+flash on the list (`Sign in again, then launch the Box.`). With real GitHub the
+browser goes through GitHub with `url.intended` set to the list. A session note
+(`after_sign_in`) becomes the flash when the person comes back, because a flash
+does not survive the trip. Either way it is the list, never an error page, and
+nothing was launched. An automatic launch after the sign-in was rejected: a
+`POST` that repeats itself after a redirect through GitHub is hard to reason
+about.
+
+**Rust on this Box.** No cargo was installed. rustup installed the toolchain
+that `kitchen/rust-toolchain.toml` pins, for this user only, to run
+`mise run kitchen:test`, `kitchen:check` and `scripts/kitchen-smoke.sh`.
+
 ## 2026-12-16 — Live pull request status on the Box list (#419)
 
 **The pull request of an issue Box is found by its branch, not its transcript.**

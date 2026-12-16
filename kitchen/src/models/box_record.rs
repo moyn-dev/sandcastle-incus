@@ -83,6 +83,40 @@ pub struct BoxRecord {
     pub updated_at: Timestamp,
 }
 
+/// A Box's short visible ID (#421), `B-` and the id of its record: a handle for chat, issues and
+/// the MCP endpoint. Record ids are never used again (SQLite `autoincrement`), so an ID names one
+/// Box for good, and jobs and archives keep it after the record is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxId(pub u64);
+
+impl fmt::Display for BoxId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "B-{}", self.0)
+    }
+}
+
+impl std::str::FromStr for BoxId {
+    type Err = ();
+
+    /// `B-42`, in either case. Nothing else: a bare number is no ID.
+    fn from_str(typed: &str) -> Result<Self, ()> {
+        let digits = typed
+            .strip_prefix("B-")
+            .or_else(|| typed.strip_prefix("b-"))
+            .ok_or(())?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(());
+        }
+        digits.parse().map(Self).map_err(|_| ())
+    }
+}
+
+impl Serialize for BoxId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// A renewal secret a Launch sent that its Box has not proved yet, as the record keeps it:
 /// encrypted with `APP_KEY`. Its `Debug` prints neither the secret nor its ciphertext, so a
 /// record in an error or a log line gives nothing to try against an `APP_KEY`.
@@ -185,6 +219,11 @@ impl BoxRecord {
     /// without them.
     pub fn audience(&self) -> Audience {
         Audience::alone(self.personal_jot || self.github_siblings.is_some() || self.launcher_token)
+    }
+
+    /// The Box's visible ID. A relaunch keeps it; a launch after a delete gets a new one.
+    pub fn box_id(&self) -> BoxId {
+        BoxId(self.id)
     }
 
     pub fn name(&self) -> laravel::Result<BoxName> {

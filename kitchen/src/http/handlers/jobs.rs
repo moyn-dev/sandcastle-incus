@@ -8,7 +8,7 @@ use crate::actions::github::GitHubSource;
 use crate::actions::jobs;
 use crate::actions::launch::LaunchTarget;
 use crate::http::handlers::launch::target_props;
-use crate::models::{BoxRecord, JobLine, JobPhase, User};
+use crate::models::{BoxId, BoxRecord, JobLine, JobPhase, User};
 
 /// The newest lines of a job's log that the page shows.
 const LINES: u64 = 3000;
@@ -73,6 +73,7 @@ pub async fn show(
                 "kind": job.kind,
                 "state": job.state,
                 "machine": job.machine,
+                "box_id": job.box_id.map(BoxId),
                 "login": starter,
                 "started_at": job.started_at.map(|at| at.to_string()),
                 "seconds": job.started_at.map(|started| seconds(started, job.ended_at)),

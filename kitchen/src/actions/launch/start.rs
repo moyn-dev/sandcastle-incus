@@ -140,7 +140,7 @@ pub enum Started {
 /// keep using it.
 pub async fn start(user: &User, token: &Token, checked: &Checked) -> laravel::Result<Started> {
     let repository = &checked.target.repository;
-    let job = match jobs::start(
+    let mut job = match jobs::start(
         JobKind::Launch,
         &checked.name,
         repository.owner(),
@@ -154,7 +154,11 @@ pub async fn start(user: &User, token: &Token, checked: &Checked) -> laravel::Re
     };
 
     let queued = async {
-        record(user, checked).await?;
+        let record = record(user, checked).await?;
+        // A first launch claims the Box before its record exists.
+        if job.box_id.is_none() {
+            update!(job { box_id: record.id }).await?;
+        }
         // The queue's table is at rest, so the token is encrypted in the payload.
         LaunchBox {
             job: job.clone(),

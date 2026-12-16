@@ -244,6 +244,10 @@ async fn the_launcher_deletes_a_box_after_its_sessions_are_archived(app: Applica
     let project = Project::with("stopped");
     let processes = sc(&project, OnBox::honest(), &[]);
     let (bob, _, _) = people(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let box_id = format!("B-{}", record.id);
 
     let deleted = app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
 
@@ -275,6 +279,20 @@ async fn the_launcher_deletes_a_box_after_its_sessions_are_archived(app: Applica
         (archive.machine.as_str(), archive.title.as_deref()),
         (BOX, Some("Delete a Box"))
     );
+    // The Box's ID outlives its record (#421).
+    assert_eq!(archive.box_id, Some(record.id));
+    app.get("/boxes?view=deleted")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("archives.0.box_id", box_id.as_str())
+        .etc();
+    app.get(format!("/archives/{}", archive.id))
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("archive.box_id", box_id.as_str())
+        .etc();
     assert!(archive.file.starts_with(&format!("{BOX}-")) && archive.file.ends_with(".tar.zst"));
     assert_eq!(stored_tar(&disk, &archive).await?, box_tar());
     assert_eq!(files(&disk).await?, [archive.path()]);
@@ -286,6 +304,7 @@ async fn the_launcher_deletes_a_box_after_its_sessions_are_archived(app: Applica
         .assert_inertia()
         .equals("job.kind", "delete")
         .equals("job.state", "done")
+        .equals("job.box_id", box_id.as_str())
         .has_count("phases", 6)
         .etc();
 

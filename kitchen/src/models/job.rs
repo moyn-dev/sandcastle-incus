@@ -19,6 +19,11 @@ pub struct Job {
     /// The Box's name. A job outlives its Box's record, so it names the Box and its repository
     /// itself.
     pub machine: String,
+    /// The id of the Box's record ([`BoxId`]), so the job shows the ID its Box had. `None` for a
+    /// bake, and for a job from before IDs were kept.
+    ///
+    /// [`BoxId`]: crate::models::BoxId
+    pub box_id: Option<u64>,
     /// Who started the job.
     pub user_id: u64,
     pub owner: String,

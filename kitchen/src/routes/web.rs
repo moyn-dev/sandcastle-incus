@@ -5,8 +5,8 @@ use crate::http::handlers::cli_approval;
 use crate::http::handlers::{
     archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_statuses,
     box_stops, box_t3, boxes, cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs, fallback, github_app,
-    github_app_setup, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, jot, launch, pull_launch,
-    repository_launch, repository_secrets, sign_out, simulated_sign_in,
+    github_app_setup, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, jot, launch, launches,
+    pull_launch, repository_launch, repository_secrets, sign_out, simulated_sign_in,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -81,6 +81,7 @@ pub fn routes(route: &mut Router) {
     route.post("/cleanup/boxes/{machine}/runs", cleanup_box_runs::store);
 
     route.get("/go", go::show);
+    route.post("/launches", launches::store);
 
     route.get("/{owner}/{repo}/issues/{number}", launch::show);
     route.post("/{owner}/{repo}/issues/{number}", launch::store);

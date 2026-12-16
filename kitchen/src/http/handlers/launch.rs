@@ -3,9 +3,10 @@ use laravel::inertia::{self, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use crate::actions::github::{self, Repository};
+use crate::actions::github::{self, GitHubTokenNeeded, Repository};
 use crate::actions::jobs;
 use crate::actions::launch::{self, Checked, LaunchTarget, Refusal, Started};
+use crate::http::handlers::github_sign_in;
 use crate::http::list_page::{self, FromList, ListPage};
 use crate::models::{Job, User};
 
@@ -81,9 +82,33 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
 }
 
 /// Launches a Box for a Launch Target, or brings the person's Box for it up to date. From a list
-/// (`back`) the person stays on the list, whose row shows the job; from anywhere else they go to
-/// the job's page.
+/// (`back`) the person stays on the list, whose row shows the job, and a refusal is the list's
+/// flash (#421); from anywhere else they go to the job's page.
 pub async fn launch(
+    user: &User,
+    session: &Session,
+    target: LaunchTarget,
+    back: Option<ListPage>,
+) -> laravel::Result<Response> {
+    let Some(page) = back else {
+        return launch_from(user, session, target, None).await;
+    };
+    match launch_from(user, session, target.clone(), back).await {
+        Err(error) if error.is::<GitHubTokenNeeded>() => Ok(github_sign_in::reauthorize_to_list(session, page)),
+        Err(error) if error.status() == StatusCode::NOT_FOUND => {
+            Ok(page.back().with("status", not_found(&target)).into_response())
+        }
+        answered => answered,
+    }
+}
+
+/// What a list says of a target that does not exist or is not the person's to read. Like the
+/// `404` page, it does not say which.
+pub fn not_found(target: &LaunchTarget) -> String {
+    format!("{target} was not found, or you cannot read it.")
+}
+
+async fn launch_from(
     user: &User,
     session: &Session,
     target: LaunchTarget,
@@ -95,7 +120,9 @@ pub async fn launch(
         Ok(checked) => checked,
         Err(Refusal::NotFound) => return Err(laravel::abort(404)),
         // The person saw the issue's page, not the pull request's head branch: they see it first.
-        Err(Refusal::IsPullRequest(pull)) => return Ok(Redirect::to(pull.path()).status(303).into_response()),
+        Err(Refusal::IsPullRequest(pull)) if back.is_none() => {
+            return Ok(Redirect::to(pull.path()).status(303).into_response());
+        }
         Err(refusal) => {
             let to = back.map_or_else(|| Redirect::to(target.path()), ListPage::back);
             return Ok(to.with("status", refusal.to_string()).into_response());

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::{attention, reach, redact, threads};
 use crate::http::guards::JotTokens;
-use crate::models::User;
+use crate::models::{BoxId, BoxRecord, User};
 
 struct Tool {
     name: &'static str,
@@ -115,6 +115,7 @@ impl Tool {
                     "job" | "after" | "from" => json!({"type":"integer","minimum":0}),
                     "schema" => json!({"type":"object"}),
                     "view" => json!({"type":"string","enum":["mine","others","deleted"]}),
+                    "box" => json!({"type":"string","minLength":1,"description":"The Box's machine name or its ID, such as B-42."}),
                     _ => json!({"type":"string","minLength":1}),
                 };
                 (field.to_owned(), rule)
@@ -145,6 +146,11 @@ impl Tool {
     }
 
     async fn call(&self, user: &User, args: &Value) -> laravel::Result<Value> {
+        let mut args = args.clone();
+        if let Some(typed) = args["box"].as_str() {
+            args["box"] = json!(machine_named(typed).await?);
+        }
+        let args = &args;
         match self.name {
             "attention" => attention::waiting(user).await,
             "list_threads" | "show_thread" | "start_thread" | "send" => {
@@ -163,6 +169,20 @@ impl Tool {
             }
         }
     }
+}
+
+/// The machine name a `box` argument names: a machine name, or a Box's visible ID such as `B-42`
+/// (#421). A Box whose machine name is the typed text wins. Whether the person may see the Box is
+/// asked later, by machine name, so an ID of a Box they do not see is a `404` like its name.
+async fn machine_named(typed: &str) -> laravel::Result<String> {
+    if let Ok(BoxId(id)) = typed.parse()
+        && !BoxRecord::query().filter(BoxRecord::machine.eq(typed)).exists().await?
+        && let Some(record) = BoxRecord::find(id).await?
+    {
+        return Ok(record.machine);
+    }
+
+    Ok(typed.to_owned())
 }
 
 fn redact_fields(value: &mut Value) {

@@ -3,7 +3,7 @@
 
 mod support;
 
-use app::models::{Job, JobKind, JobState};
+use app::models::{BoxRecord, Job, JobKind, JobState};
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -221,6 +221,134 @@ async fn a_stop_or_delete_of_someone_elses_box_from_a_list_is_its_flash(app: App
         .await
         .assert_forbidden();
     assert_eq!(Job::query().count().await?, 1, "only the launch");
+
+    Ok(())
+}
+
+/// The launch field on a list (#421): a pasted link is launched at once and the person stays on
+/// the list.
+async fn paste(app: &Application, browser: &TestResponse, url: &str, page: &str) -> TestResponse {
+    app.post("/launches")
+        .form([("url", url), ("return", page)])
+        .with_cookies_from(browser)
+        .await
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_link_pasted_on_a_list_launches_and_stays_on_the_list(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Default::default();
+    let _processes = launch_project(&machines).prevent_stray_processes();
+    let _queue = queue::fake();
+
+    for (page, component) in [("/boxes", "Boxes/Index"), ("/", "Home")] {
+        let browser = sign_in(&app, &lena()).await;
+        paste(&app, &browser, "https://github.com/moyn-dev/kitchen/issues/7", page)
+            .await
+            .assert_status(303)
+            .assert_redirect_to(page);
+        let mut job = newest_job().await?;
+        assert_eq!((job.kind, job.state), (JobKind::Launch, JobState::Queued));
+        let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+            .await?
+            .expect("the Box");
+        assert_eq!(job.box_id, Some(record.id), "the launch keeps its Box's ID");
+
+        let shown = app.get(page).with_cookies_from(&browser).await;
+        shown.assert_inertia().component(component);
+        assert_eq!(
+            job_of(&shown, BOX),
+            json!({ "id": job.id, "kind": "launch", "state": "queued" })
+        );
+        let inertia = shown.assert_inertia();
+        assert_eq!(inertia.prop("boxes.0.id"), Some(&json!(format!("B-{}", record.id))));
+        assert_eq!(inertia.prop("running_jobs"), Some(&json!(1)));
+
+        laravel::model::update!(job { state: JobState::Done }).await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_refused_paste_on_a_list_is_its_flash(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Default::default();
+    let _processes = launch_project(&machines).prevent_stray_processes();
+    let _queue = queue::fake();
+    let browser = sign_in(&app, &lena()).await;
+
+    for (url, sentence) in [
+        (
+            "elsewhere/kitchen#7",
+            "elsewhere/kitchen#7 was not found, or you cannot read it.",
+        ),
+        (
+            "moyn-dev/secret#1",
+            "moyn-dev/secret#1 was not found, or you cannot read it.",
+        ),
+    ] {
+        paste(&app, &browser, url, "/boxes")
+            .await
+            .assert_redirect_to("/boxes")
+            .assert_session_has("status", sentence);
+    }
+    for url in ["not a link", "moyn-dev/kitchen#8", ""] {
+        let refused = paste(&app, &browser, url, "/").await;
+        refused.assert_redirect_to("/");
+        let home = app.get("/").with_cookies_from(&refused).await;
+        let status = home.assert_inertia().prop("status").cloned();
+        assert!(
+            status.as_ref().and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
+            "{url:?}: a refusal sentence, got {status:?}"
+        );
+    }
+    assert_eq!(Job::query().count().await?, 0, "no refusal started a job");
+
+    let launched = paste(&app, &browser, "moyn-dev/kitchen#7", "/boxes").await;
+    launched.assert_redirect_to("/boxes");
+    // The launch handed the session's GitHub token to the Box.
+    paste(&app, &launched, "moyn-dev/kitchen#7", "/boxes")
+        .await
+        .assert_redirect_to("/boxes")
+        .assert_session_has("status", "Sign in again, then launch the Box.");
+    let again = sign_in(&app, &lena()).await;
+    paste(&app, &again, "moyn-dev/kitchen#7", "/")
+        .await
+        .assert_redirect_to("/")
+        .assert_session_has("status", "lena-kitchen-7 has an unfinished launch already.");
+    assert_eq!(Job::query().count().await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_relaunch_keeps_the_box_id_and_a_launch_after_a_delete_gets_a_new_one(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines: Machines = Default::default();
+    let _processes = launch_project(&machines).prevent_stray_processes();
+    let _queue = queue::fake();
+    let mut ids = Vec::new();
+
+    for deleted_before in [false, false, true] {
+        if deleted_before {
+            // What a delete job does last.
+            BoxRecord::query().filter(BoxRecord::machine.eq(BOX)).delete().await?;
+        }
+        let browser = sign_in(&app, &lena()).await;
+        paste(&app, &browser, "moyn-dev/kitchen#7", "/boxes")
+            .await
+            .assert_redirect_to("/boxes");
+        let mut job = newest_job().await?;
+        let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+            .await?
+            .expect("the Box");
+        assert_eq!(job.box_id, Some(record.id));
+        ids.push(record.id);
+        laravel::model::update!(job { state: JobState::Done }).await?;
+    }
+
+    assert_eq!(ids[0], ids[1], "a relaunch keeps the ID");
+    assert!(ids[2] > ids[1], "a launch after a delete gets a new ID: {ids:?}");
 
     Ok(())
 }

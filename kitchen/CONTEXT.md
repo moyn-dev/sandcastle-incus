@@ -31,6 +31,11 @@ the repository does not.
 
 A Machine created with `sc create` is not a Box, even inside a Launch Project.
 
+Every Box has a **Box ID**, such as `B-42`: a short handle for chat, issues and the
+MCP tools. A Launch again keeps it. A Box launched after a delete gets a new one, so
+an ID never names a later Box. Its machine name is reused after a delete; its ID is
+not.
+
 _Avoid_: machine (when the launched, prepared thing is meant), workspace.
 
 ## Launch Target

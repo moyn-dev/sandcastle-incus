@@ -25,7 +25,10 @@ interface Props {
 export default function Show({ archive, sessions, brain }: Props) {
     return (
         <AppLayout>
-            <h1>{archive.machine}</h1>
+            <h1>
+                {archive.box_id && <span className="text-accent">{archive.box_id} </span>}
+                {archive.machine}
+            </h1>
             <p>
                 <a href={archive.target.github_url}>{archive.target.label}</a>
                 {archive.title && <> &middot; {archive.title}</>} &middot; launched by {archive.login} &middot; deleted{' '}

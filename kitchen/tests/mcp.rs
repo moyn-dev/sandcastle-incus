@@ -153,3 +153,62 @@ async fn attention_caches_only_redacted_snapshots_and_respects_reach(app: Applic
     assert_eq!(runs("sc connect "), 6);
     Ok(())
 }
+
+/// A Box's visible ID (#421): in the answers, and as the `box` argument of every tool.
+#[laravel::test(app = simulated_app)]
+async fn a_box_is_named_by_its_id_as_well_as_its_machine_name(app: Application) -> laravel::Result<()> {
+    let _jot = support::jot::identities(["ada", "ada"]);
+    sign_in(&app, &Person::new("bob")).await;
+    linked(&app, Person::new("ada").reads("moyn-dev/demo")).await?;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let (hidden, _) = launched_box("bob", "restricted", 1).await?;
+    let id = format!("B-{}", record.id);
+    let _processes = process::fake()
+        .with(
+            "sc ls --json *",
+            json!({"listings":[{"entries":[{"name":"ada-demo-1","kind":"machine","state":"stopped"}]}]}).to_string(),
+        )
+        .prevent_stray_processes();
+
+    let listed = call_tool(&app, "list_boxes", json!({})).await;
+    assert_eq!(listed["boxes"][0]["id"], id, "{listed}");
+    for named in [id.as_str(), &id.to_lowercase(), "ada-demo-1"] {
+        let status = call_tool(&app, "box_status", json!({"box": named})).await;
+        assert_eq!((&status["id"], &status["machine"]), (&json!(id), &json!("ada-demo-1")));
+    }
+
+    let call = |name: &'static str, args: Value| {
+        let app = &app;
+        async move { rpc(app, "tools/call", json!({"name":name,"arguments":args})).await["result"].clone() }
+    };
+    // Someone else's Box by its ID is no more found than by its name, and an unknown ID is none.
+    for named in [format!("B-{}", hidden.id), "bob-restricted-1".into(), "B-999".into()] {
+        let refused = call("box_status", json!({"box": named})).await;
+        assert_eq!(refused["isError"], true);
+        assert_eq!(
+            refused["content"][0]["text"],
+            "No such item, or you do not have access to it."
+        );
+    }
+    // A delete is confirmed with the exact machine name, never the ID.
+    let refused = call("delete_box", json!({"box": id, "confirm": id})).await;
+    assert_eq!(
+        refused["content"][0]["text"],
+        "Confirm deletion with the exact Box name."
+    );
+
+    let tools = rpc(&app, "tools/list", json!({})).await;
+    let status = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "box_status")
+        .unwrap();
+    assert!(
+        status["inputSchema"]["properties"]["box"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("B-42")
+    );
+    Ok(())
+}
