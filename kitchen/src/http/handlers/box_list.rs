@@ -29,8 +29,8 @@ pub async fn index(Query(query): Query<BoxListQuery>) -> Redirect {
     Redirect::to(format!("/?view={}", View::of(query.view.as_deref()).word()))
 }
 
-/// What `sc box list` and the MCP tool list. They ask GitHub inline (`ask_github`); the Dashboard
-/// renders without waiting for GitHub and loads each Box's live status from `/boxes/{machine}/status`.
+/// What `sc box list` and the MCP tool list. They ask GitHub for each row's issue state inline
+/// (`ask_github`); the Dashboard loads each Box's live status from `/boxes/{machine}/status`.
 pub async fn listing(
     source: GitHubSource<'_>,
     user: &User,

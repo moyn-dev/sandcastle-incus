@@ -34,7 +34,12 @@ shows no number. They are counted with a second `Viewer`, so a GitHub failure
 during the count does not put "what other people launched is not shown" on a
 view of the person's own Boxes. A count GitHub left out is `null`, not a
 wrong number. The cost is the per-repository GitHub reads on each Dashboard
-load and poll, the same as `running_jobs` already pays on every page.
+load and poll, the same as `running_jobs` already pays on every page. The
+active and all-mine counts need Sandcastle's states, so every view runs
+`sc ls` for the person's own Boxes, and the Others view runs it a second time
+for its rows. Sharing one `sc ls` between the two would mean threading the
+machine list through `box_list::rows`; one more quick subprocess per load was
+not worth that.
 
 **Settings sends its links as a prop.** "Settings links to every page the
 header linked to" is a claim about the rendered page, which a Rust test
