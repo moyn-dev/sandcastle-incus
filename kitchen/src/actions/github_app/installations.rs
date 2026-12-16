@@ -55,20 +55,24 @@ impl InstallationToken {
     /// from what a browser sees. GitHub says to treat the token as opaque: it was `ghs_` and 36
     /// letters and digits, and is `ghs_<app id>_<JWT>` since 2026, with `.`, `-` and `_` in it.
     /// The pattern takes those and the rest of base64 (`+`, `/`, `=`, `~`), and nothing that ends
-    /// a JSON string or a shell word.
-    pub const PATTERN: &str = r"ghs_[A-Za-z0-9._~+/=-]{20,}";
+    /// a JSON string or a shell word. It also takes the `ghu_` of a GitHub App's user token, which
+    /// a Box holds in `launcher` mode (#409): it is the one rule for every token a Box is handed.
+    pub const PATTERN: &str = r"gh[su]_[A-Za-z0-9._~+/=-]{20,}";
 
     /// GitHub's answer to a mint, if it is an installation token: [`Self::PATTERN`] and nothing
     /// else, of a bounded length. An error page, an empty answer, a second line or a token of
     /// another alphabet is none, and the mint fails.
     pub(super) fn parse(token: String) -> Option<Self> {
+        Self::shaped(&token).then_some(Self(token))
+    }
+
+    /// Whether `token` is [`Self::PATTERN`] whole, of a bounded length: what a Box may be handed.
+    pub fn shaped(token: &str) -> bool {
         static WHOLE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(&format!("^(?:{})$", InstallationToken::PATTERN)).expect("the token pattern compiles")
         });
         // `$` also matches before a last newline.
-        let shaped = token.len() <= TOKEN_LENGTH && !token.ends_with('\n') && WHOLE.is_match(&token);
-
-        shaped.then_some(Self(token))
+        token.len() <= TOKEN_LENGTH && !token.ends_with('\n') && WHOLE.is_match(token)
     }
 
     /// A token simulated GitHub hands out, of the same shape, that reaches nothing.
