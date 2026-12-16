@@ -36,8 +36,8 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
             StatusCode::OK,
             format!(
                 "access_token={}\nexpires_at={}\n",
-                renewed.token.secret(),
-                renewed.expires_at.as_second()
+                renewed.secret(),
+                renewed.expires_at().as_second()
             ),
         )
             .into_response(),

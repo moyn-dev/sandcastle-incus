@@ -6,8 +6,9 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use app::actions::box_github;
 use app::actions::github_grant::{self, GrantRefused};
-use app::models::{GitHubGrant, User};
+use app::models::{BoxRecord, GitHubGrant, User};
 use laravel::auth::social::Token;
 use laravel::http::client::{self, Request};
 use laravel::model::create;
@@ -40,12 +41,32 @@ fn live_app() -> Application {
         .create()
 }
 
+/// Lena, confirmed a member just now, so a renewal asks GitHub nothing about her membership.
 async fn lena() -> laravel::Result<User> {
     create!(User {
         github_id: 4242_u64,
         login: "lena",
+        membership_confirmed_at: laravel::now(),
     })
     .await
+}
+
+/// A Box of Lena's that a launcher-mode Launch made: its renewal secret.
+async fn lenas_box(lena: &User, number: u64) -> laravel::Result<String> {
+    let record = create!(BoxRecord {
+        machine: format!("lena-kitchen-{number}"),
+        user_id: lena.id,
+        owner: ORG,
+        repo: "kitchen",
+        kind: "issues",
+        number: number,
+        branch: format!("issues/{number}"),
+        launched_at: laravel::now(),
+    })
+    .await?;
+    box_github::note_launcher_token(&record).await?;
+
+    Ok(box_github::offer(&record, 4711).await?.as_str().to_owned())
 }
 
 fn token(access: &str, refresh: &str, ends_in: laravel::time::Span) -> Token {
@@ -302,6 +323,44 @@ async fn a_cli_token_unused_for_30_days_forgets_the_grant(app: Application) -> l
 
     app.assert_database_count("cli_tokens", 0).await;
     assert!(the_grant_of("lena").await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn two_boxes_renewing_at_once_cause_one_refresh_at_github(app: Application) -> laravel::Result<()> {
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let http = github_refreshes(&refreshes);
+    let lena = lena().await?;
+    github_grant::keep(&lena, &token(OLD, OLD_REFRESH, 5.minutes())).await?;
+    let one = lenas_box(&lena, 7).await?;
+    let other = lenas_box(&lena, 9).await?;
+
+    let (one, other) = tokio::join!(
+        async { app.post("/api/github-token").form([("secret", one.as_str())]).await },
+        async { app.post("/api/github-token").form([("secret", other.as_str())]).await },
+    );
+
+    let (one, other) = (one.assert_ok().text(), other.assert_ok().text());
+    assert_eq!(one, other, "both Boxes end with the same token");
+    assert!(one.starts_with("access_token=ghu_Refreshed1"), "{one}");
+    http.assert_sent_count(1);
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_renewal_github_cannot_refresh_for_is_tried_again(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with(REFRESH_PATH, 502);
+    let lena = lena().await?;
+    github_grant::keep(&lena, &token(OLD, OLD_REFRESH, 5.minutes())).await?;
+    let secret = lenas_box(&lena, 7).await?;
+
+    app.post("/api/github-token")
+        .form([("secret", secret.as_str())])
+        .await
+        .assert_status(503)
+        .assert_dont_see(OLD);
 
     Ok(())
 }

@@ -5,9 +5,11 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use app::actions::github_grant;
+use app::actions::github::RepositoryAccess;
+use app::actions::{box_github, github, github_grant};
 use app::models::{BoxRecord, GitHubGrant, Job, JobLine, JobState};
 use laravel::process::ProcessFake;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::json;
 use support::cli::*;
@@ -272,6 +274,147 @@ async fn sibling_repositories_are_not_asked_for(app: Application) -> laravel::Re
     );
     assert!(!log.contains("github: it also reaches"));
     assert!(the_box().await?.github_siblings.is_none());
+
+    Ok(())
+}
+
+async fn renew(app: &Application, secret: &str) -> TestResponse {
+    app.post("/api/github-token").form([("secret", secret)]).await
+}
+
+/// The token a renewal answered, from its two lines.
+fn renewed(answer: &TestResponse) -> String {
+    answer
+        .text()
+        .lines()
+        .find_map(|line| line.strip_prefix("access_token="))
+        .expect("a token line")
+        .to_owned()
+}
+
+/// Lena's Box for issue 7, launched in this Kitchen: its renewal secret.
+async fn launched_for_lena(app: &Application, processes: &ProcessFake) -> String {
+    let lena = cli_token(app, &lena()).await;
+    launch(app, &lena, "kitchen#7").await.assert_status(202);
+
+    handed(processes, "GH_RENEWAL_SECRET").expect("a renewal secret")
+}
+
+const NO_GRANT: &str = "lena can launch the Box again after signing in to the Kitchen.";
+
+#[laravel::test(app = launcher_app)]
+async fn a_renewal_hands_the_current_token_of_the_launchers_grant(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let secret = launched_for_lena(&app, &processes).await;
+    let grant = grant_of("lena").await?;
+
+    let answer = renew(&app, &secret).await;
+
+    answer.assert_ok().assert_see(&format!(
+        "access_token={}\nexpires_at={}\n",
+        grant.access_token.as_str(),
+        grant.expires_at.as_second()
+    ));
+    answer.assert_dont_see(grant.refresh_token.as_str());
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_renewal_near_the_end_rotates_the_grant_once_for_every_box(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let first = launched_for_lena(&app, &processes).await;
+    let lena = cli_token(&app, &lena().issues("moyn-dev/kitchen#7,moyn-dev/kitchen#9")).await;
+    launch(&app, &lena, "kitchen#9").await.assert_status(202);
+    let second = handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret");
+    let before = grant_of("lena").await?;
+
+    app.travel(471.minutes());
+    let one = renew(&app, &first).await.assert_ok().text();
+    let other = renew(&app, &second).await.assert_ok().text();
+
+    assert_eq!(one, other, "both Boxes have the one new token");
+    let after = grant_of("lena").await?;
+    assert_ne!(after.access_token.as_str(), before.access_token.as_str());
+    assert!(one.contains(after.access_token.as_str()));
+    assert_eq!(after.generation, before.generation + 1, "one refresh");
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn signing_out_ends_the_renewals_until_the_launcher_signs_in_again(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let secret = launched_for_lena(&app, &processes).await;
+    let browser = sign_in(&app, &lena()).await;
+
+    app.post("/sign-out")
+        .with_cookies_from(&browser)
+        .await
+        .assert_redirect();
+    renew(&app, &secret).await.assert_forbidden().assert_see(NO_GRANT);
+
+    sign_in(&app, &lena()).await;
+    let answer = renew(&app, &secret).await;
+    assert_eq!(
+        renewed(answer.assert_ok()),
+        grant_of("lena").await?.access_token.as_str()
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn an_admin_revocation_ends_the_renewals(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let secret = launched_for_lena(&app, &processes).await;
+    let ada = cli_token(&app, &Person::new("ada")).await;
+
+    post(&app, &ada, "/api/cli/admin/revocations", json!({ "login": "lena" }))
+        .await
+        .assert_ok();
+
+    renew(&app, &secret).await.assert_forbidden().assert_see(NO_GRANT);
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_cli_token_that_ends_unused_ends_the_renewals(app: Application) -> laravel::Result<()> {
+    let machines: Machines = Arc::new(Mutex::new(Vec::new()));
+    let processes = launch_project(&machines).prevent_stray_processes();
+    let lena = cli_token(&app, &lena()).await;
+    launch(&app, &lena, "kitchen#7").await.assert_status(202);
+    let secret = handed(&processes, "GH_RENEWAL_SECRET").expect("a renewal secret");
+
+    app.travel(31.days());
+    get(&app, &lena, "/api/cli/me").await.assert_unauthorized();
+
+    renew(&app, &secret).await.assert_forbidden().assert_see(NO_GRANT);
+
+    Ok(())
+}
+
+/// Back in `app` mode, a Box that got its launcher's token renews the App's, as every Box.
+#[laravel::test(app = simulated_app)]
+async fn an_app_kitchen_renews_a_launcher_token_box_with_the_apps_token(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    github::set_simulated_access("lena", &"moyn-dev/kitchen".parse()?, RepositoryAccess::Write).await?;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    box_github::note_launcher_token(&record).await?;
+    let secret = box_github::offer(&record, app::testing::repository("moyn-dev/kitchen").id()).await?;
+
+    let answer = renew(&app, secret.as_str()).await;
+
+    assert!(renewed(answer.assert_ok()).starts_with("ghs_"));
+    assert!(
+        !the_box().await?.audience().admits_others(),
+        "the Box stays its launcher's alone"
+    );
 
     Ok(())
 }

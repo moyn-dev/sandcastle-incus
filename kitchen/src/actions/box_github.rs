@@ -476,6 +476,11 @@ pub enum RenewalRefused {
     GitHubFailed { login: String, repository: Repository },
     #[error(transparent)]
     Token(BoxTokenRefused),
+    /// `launcher` mode: the launcher signed out, was cut off, or GitHub ended their grant.
+    #[error(
+        "The Kitchen no longer holds a GitHub sign-in of {0}, so the Box they launched gets no GitHub token. {0} can launch the Box again after signing in to the Kitchen."
+    )]
+    NoGrant(String),
 }
 
 impl RenewalRefused {
@@ -495,6 +500,7 @@ impl RenewalRefused {
             Self::RepositoryGone { .. } => "repository gone",
             Self::GitHubFailed { .. } => "GitHub failed",
             Self::Token(_) => "App cannot mint",
+            Self::NoGrant(_) => "no grant",
         }
     }
 }
@@ -509,7 +515,7 @@ impl RenewalRefused {
 /// Every renewal is logged with its Box, the caller's address as the Kitchen sees it, and
 /// whether the secret was the Box's current or its next one. Never the secret, its hash or the
 /// token.
-pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxToken, RenewalRefused>> {
+pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxGitHubToken, RenewalRefused>> {
     let hash = SecretHash::of(secret);
     // The promotion first, in its one statement, and then one read by the one column. Reading
     // first and promoting after would act on a record that a Launch or another renewal may have
@@ -534,7 +540,7 @@ pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxTo
     let repository = format!("{}/{}", record.owner, record.repo);
     match &renewed {
         // What became of each sibling is for the operator alone: no page shows a renewal.
-        Ok(token) if record.github_siblings.is_some() => {
+        Ok(BoxGitHubToken::Installation(token)) if record.github_siblings.is_some() => {
             let (reached, out, unknown) = token.siblings().operator_words();
             tracing::info!(
                 r#box = %record.machine,
@@ -569,7 +575,7 @@ pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxTo
     Ok(renewed)
 }
 
-async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxToken, RenewalRefused>> {
+async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxGitHubToken, RenewalRefused>> {
     let (Some(launcher), Some(id)) = (User::find(record.user_id).await?, record.github_repository_id) else {
         return Ok(Err(RenewalRefused::Unknown));
     };
@@ -580,6 +586,19 @@ async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxToken, Renew
     }
 
     let repository = record.repository()?;
+    // A Box that got its launcher's token renews it from the grant while the Kitchen is in
+    // `launcher` mode. Back in `app` mode it gets the App's token, as every other Box.
+    if record.launcher_token && BoxTokenMode::now() == BoxTokenMode::Launcher {
+        return Ok(match github_grant::current(&launcher).await? {
+            Ok(token) => Ok(BoxGitHubToken::Launcher(token)),
+            Err(GrantRefused::Gone) => Err(RenewalRefused::NoGrant(launcher.login)),
+            Err(GrantRefused::GitHubFailed) => Err(RenewalRefused::GitHubFailed {
+                login: launcher.login,
+                repository,
+            }),
+        });
+    }
+
     let asked = record.siblings();
     let reach = BoxReach {
         own: BoxRepository { id, name: &repository },
@@ -587,7 +606,7 @@ async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxToken, Renew
         packages: record.packages(),
     };
     let refused = match github_app::renewed_box_token(reach, &launcher).await {
-        Ok(Ok(token)) => return Ok(Ok(token)),
+        Ok(Ok(token)) => return Ok(Ok(BoxGitHubToken::Installation(token))),
         Ok(Err(RenewedRefused::NoAccess)) => RenewalRefused::LauncherLostAccess {
             login: launcher.login,
             repository,
