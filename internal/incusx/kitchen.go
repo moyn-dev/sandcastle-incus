@@ -19,6 +19,7 @@ import (
 
 	"github.com/moyn-dev/sandcastle-incus/internal/meta"
 	"github.com/moyn-dev/sandcastle-incus/internal/naming"
+	"github.com/moyn-dev/sandcastle-incus/internal/sidecarroute"
 	"github.com/moyn-dev/sandcastle-incus/internal/usertrust"
 )
 
@@ -1603,6 +1604,34 @@ func (c TenantCreator) InstallKitchenTunnel(ctx context.Context, project, instan
 		return fmt.Errorf("start the Machine Tunnel connector: %w", err)
 	}
 	return record(false)
+}
+
+// OpenKitchenPort opens port on the Kitchen's Machine for the tenant sidecar,
+// as `sc port open` does (ADR-0037 decision 5): the forwarder passes a request
+// only to a port with a file in ports.d. It reports whether it opened it.
+func (c TenantCreator) OpenKitchenPort(ctx context.Context, project, instance string, port int) (bool, error) {
+	server, err := c.resolveV2Server()
+	if err != nil {
+		return false, err
+	}
+	out, err := execSidecarCapture(server.UseProject(project), instance, kitchenPortOpenScript(port))
+	if err != nil {
+		return false, fmt.Errorf("open port %d on the Kitchen's Machine: %w", port, err)
+	}
+	return strings.TrimSpace(out) == "opened", nil
+}
+
+func kitchenPortOpenScript(port int) string {
+	dir := sidecarroute.PortsDir
+	return fmt.Sprintf(`set -e
+dir=%s
+if [ ! -d "$dir" ]; then echo "$dir is missing: the Machine has no sidecar forwarder (sc project rerender, then restart it)" >&2; exit 1; fi
+[ -e "$dir/%d" ] && exit 0
+: > "$dir/%d"
+chown --reference="$dir" "$dir/%d"
+chmod 0644 "$dir/%d"
+echo opened
+`, dir, port, port, port, port)
 }
 
 func withName(names []string, name string, present bool) []string {

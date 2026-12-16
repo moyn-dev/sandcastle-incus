@@ -330,7 +330,8 @@ sc-adm kitchen deploy --tenant kitchen --hostname kitchen.example.com \
   --launch-project boxes --github-org acme --admins alice,bob          # prints the GitHub App setup link
 sc-adm kitchen deploy ... --github-client-id Iv1.abc --github-client-secret-file ~/.kitchen-secret   # override: an App registered by hand
 sc-adm kitchen deploy ... --simulate-github-token SECRET --kitchen-binary bin/kitchen   # dev / e2e, no GitHub App
-sc-adm kitchen deploy ... --no-publish     # no Machine Tunnel for the hostname
+sc-adm kitchen deploy ... --publish        # public internet via a Machine Tunnel (default: tailnet only)
+sc-adm kitchen deploy ... --no-publish     # leave the hostname alone
 sc-adm kitchen deploy ... --archive-days 30  # keep a deleted Box's archive 30 days (default 90)
 sc-adm kitchen deploy ... --herdr-links    # an "Add to herdr" link on each running Box
 sc-adm kitchen deploy ... --launch-domain boxes.example.com   # Boxes get https://<box>.boxes.example.com (needs a Public DNS Zone + sc login)
@@ -416,10 +417,17 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
 - Every member of the Shared Tenant can reach the Kitchen's Machine as root
   and read all its secrets. Treat Tenant Access to that tenant as access to
   everything the Kitchen holds (issue #278).
-- Publishing uses a Machine Tunnel to port 8080. It needs a Public DNS Zone
-  that covers the hostname and `sc login` as a person with Tenant Access to
-  the Shared Tenant. Without a login the deploy still succeeds up to
-  `/healthz` and then says it is not published.
+- The Kitchen is on the tailnet only by default: the deploy claims the
+  hostname for the Kitchen's Machine with port 8080 (`sc hostname add
+  services:kitchen <host> --port 8080`), served by the tenant sidecar. It
+  needs a Public DNS Zone covering the hostname, a Project Domain on the
+  services project with sidecar routing, and `sc login` as a person with
+  Tenant Access to the Shared Tenant. Without a login the deploy still
+  succeeds up to `/healthz` and then says the hostname does not reach it.
+- Going public is always explicit: `--publish` uses a Machine Tunnel to port
+  8080 instead. A tunnel an earlier deploy published is kept and reported
+  with the `sc tunnel unpublish` command that moves the Kitchen to the
+  tailnet. GitHub webhooks do not reach a tailnet Kitchen.
 - The Kitchen's certificate (`kitchen-<prefix>-<tenant>` in the trust store) is
   restricted to the Launch Project's Incus project. `sc` on the Kitchen's
   Machine, as the user `kitchen`, works in the Launch Project and is refused
