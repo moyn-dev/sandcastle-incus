@@ -11388,3 +11388,28 @@ its upstreams are most of that step. A mirror is filled once and kept 30 days af
 cache wins on every Launch but the first. Reverted in v0.38.3. The disk per Box is the price kept. A partial mirror
 beside the full one (partial clones read the partial one, full clones the full one) would have both; it is left
 for later. A full clone through a partial mirror alone fails (`unable to read <blob>`, git 2.56.1).
+
+## 2026-12-16: the pairing QR code encodes the pairing URL (#410)
+
+**What the phone needs.** `t3 pair` (T3 v0.1.13) prints a terminal QR code. Decoded (jsQR, on a token minted
+with `--ttl 1m --scope access:read`), its payload is the browser's pairing URL, `http://<listen>/pair#token=…`,
+not the `App link: t3code://pair?pairingUrl=<the same URL, escaped>`. An iPhone's camera opens such a URL in
+Safari, and T3's web app pairs from it. So the Kitchen encodes `links.pairing_url` as it is, already on the Box's
+origin. `PairingLinks` parses nothing new and the props of both pages are unchanged; the feature tests that
+assert `links.pairing_url` (`tests/box_hostnames.rs`, `tests/box_list.rs`) are the tests of the code's payload.
+
+**Drawn in the browser.** `uqr` 0.1.3 (no dependencies, typed, ESM), pinned exactly, loaded by a dynamic import
+from `components/PairingQrCode.tsx`, which only the pairing page and the job page use. It gives a module matrix
+that React draws as one SVG path, so no HTML string is injected. Considered: `qrcode` and `qrcode-generator`
+(larger, and they hand back a data URL or markup); drawing on the server (a route that would hold the token).
+
+**Gone at expiry without a reload.** The pairing page does not poll and the job page stops when the job ends,
+so a page left open would keep a dead code. The component reloads `links` when `minutes_left` has passed; the
+server answers `null` then, and links and code go together. `minutes_left` is rounded up, so a reload up to a
+minute early gets the links again and waits once more.
+
+**`sc box pair --qr`** draws with `rsc.io/qr` v0.2.0 (pure Go), two modules per line with `▀`, and sets black and
+white with ANSI colours, so the code scans on a dark and a light terminal alike. `--json` ignores the flag.
+
+**Left as it was:** the `t3code://` app link carries T3's listen address inside `pairingUrl`; `PairingLinks::find`
+puts the Box's origin into the browser's link only.

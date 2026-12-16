@@ -5085,6 +5085,7 @@ Continues Phases 20 to 30 on the same Kitchen. **PASS:** every row.
 | **32e** my Boxes need no GitHub token | with simulated GitHub, launch a Box (the launch takes the token out of the session), then `page $K/boxes` is `200` with the Box and is no redirect. `page $K/boxes?view=deleted` is `200` while every archive is the person's own |
 | **32f** a later pairing link is on the Box's hostname | on a Box whose hostname answers (Phase 27), `curl -b jar -X POST $K/boxes/$B/pairing`, then `page $K/boxes/$B/pairing` has `"pairing_url":"https://$B.<Project Domain>/pair#token=…"`. The hostname is used because the Box's default port is T3's 3773 (`sc ls --json` lists `defaultPort` `3773`). On a Box whose default port is another, as on a Box created before the Kitchen passed `--port` (or after `incus config set <box> user.sandcastle.v2.default-port 3000` as admin), the next link is `http://<private IP>:3773/pair#token=…` |
 | **32g** Cleanup's delete keeps a Box it cannot read | stop a clean Box as in Phase 26 and let its wait pass. Before the run that deletes it, make its T3 port answer something that is not T3 at boot (`sc connect -q $P/$B -- 'systemctl --user disable --now t3 2>/dev/null; printf "[Unit]\n[Service]\nExecStart=python3 -m http.server 3773\n[Install]\nWantedBy=default.target\n" > ~/.config/systemd/user/not-t3.service; systemctl --user enable not-t3'`, then `sc stop`). The run has `"what":"delete started"`; the delete job ends `failed` with `The Box's activity could not be read, so Cleanup did not delete it`, its log has `its activity could not be read:`, `sc ls` shows `$B` `stopped`, and no archive was made |
+| **32h** a QR code for a phone (#410) | by hand, in a browser, on a Box whose hostname answers (Phase 27): press **New pairing link** on `$K/boxes/$B/pairing`, and launch a Box and stay on its job page as the launcher. Both pages show a QR code beside the links, captioned "Scan with your iPhone (it must be on the tailnet)". The browser's network panel shows no request carrying the link while the code is drawn; the QR library (`uqr`) is a chunk of its own, fetched from the Kitchen on those two pages only. Scan it with the camera of an iPhone whose Tailscale app is connected to the tenant's tailnet: Safari opens `https://$B.<Project Domain>/pair#token=…` and T3 pairs with that Box. Leave the page open: after the minutes it named, the links and the code are gone without a reload. As a person who sees the Box and does not reach it (23h), the page shows neither. **PASS without an install:** `cargo test --test box_list --test box_hostnames` (the `links.pairing_url` the code is drawn from), `npm run types:check` and `npm run check` in `kitchen/` |
 
 ## Phase 33 — Kitchen: `sc` commands for the web pages (#302) ⚠️ not run on the runner; ⚠️ gutemine by hand, in part (2026-12-06, 2026-12-07); the rest needs a person
 
@@ -5111,6 +5112,7 @@ A step with bob, a reader or a second person needs a second account.
 | `cli-life-d` | 2026-12-06: `sc box delete --yes` ran job 8, six phases all `done`, and left archive 3. 2026-12-07: `sc box delete no-such-box </dev/null` exit 1 with `refusing to delete Box no-such-box without --yes` | |
 | `cli-pair-a` | 2026-12-06: `sc box pair` ran. Its result is not recorded | a Box |
 | `cli-pair-b` | 2026-12-07: `sc box pair no-such-box` exit 1 with the Kitchen's `404`. Not bob's refusal | bob |
+| `cli-pair-qr` | not run | a Box, and a phone on the tailnet to scan the code |
 | `cli-sess-a` to `cli-sess-c` | 2026-12-07: `sc box session list no-such-box` exit 1 with the Kitchen's `404` | a running Box with a session |
 | `cli-sess-d` | not run | bob |
 | `cli-arch-a` | 2026-12-07, as the launcher: `sc box archive show 3 --json` exit 0, `"download":true`, no sessions. `sc box archive show 2` has two sessions. `sc box archive session 2 <session> --json` exit 0 with three entries (`prompt`, `reply`, `cost`) and no GitHub token shape. `sc box archive show 999999` exit 1 with `there is no such archive or session, or it is not yours to read or download`. The download did not run: it writes the unredacted archive to disk | the download, and an archive with a planted token |
@@ -5254,6 +5256,18 @@ sc box pair alice-widgets-1
 **PASS:** exit 1 with the Kitchen's `404` and nothing on stdout. The page's
 `POST /boxes/alice-widgets-1/pairing` answers bob `404` too.
 
+**cli-pair-qr, as alice:**
+
+```bash
+sc box pair alice-widgets-1 --qr
+sc box pair alice-widgets-1 --qr --json
+```
+
+**PASS:** exit 0. The text output has the links, a QR code drawn with `▀`, and
+"Scan with your iPhone (it must be on the tailnet)". With `--json` the output
+has the same shape as without `--qr`. By hand: an iPhone on the tailnet scans
+the code from the terminal and pairs T3 with the Box.
+
 **PASS without an install:** `cargo test --test cli_box_pairings` (`201` with
 the links for the launcher and for a writer, kept for that person alone and
 not in `job_lines`; `404` for a reader, a stranger and an unknown Box; `428`
@@ -5261,7 +5275,8 @@ for a writer without a grant and none for the launcher; `409` for a stopped
 Box and for one with an unfinished job, which names the job; `502` with none
 of the Box's output; `503` when `sc ls` fails), `cargo test --test
 cli_parity` (the row `POST /cli/boxes/{box}/pairing`), `cargo test --test
-box_list` (the page unchanged), and `go test ./internal/cli -run BoxPair`.
+box_list` (the page unchanged), and `go test ./internal/cli -run BoxPair`
+(`--qr` included).
 
 ### 33d — Live sessions (`sc box session list, show`)
 
