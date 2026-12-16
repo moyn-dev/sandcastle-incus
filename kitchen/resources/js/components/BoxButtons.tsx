@@ -1,49 +1,97 @@
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 
-import type { JobSummary, Work } from '@/types/boxes';
+import type { ListedBox } from '@/types/lists';
+import BoxIcon, { iconButton } from './BoxIcon';
+import SessionsLink from './SessionsLink';
+import TerminalLink from './TerminalLink';
 
-/** What the buttons need to know of a Box. */
-export interface ButtonBox {
-    machine: string;
-    state: 'running' | 'stopped' | 'absent' | 'unknown';
-    /** The newest job of the Box. */
-    job: JobSummary | null;
-    /** What the last stop through the Kitchen found. */
-    work: Work | null;
+interface Props {
+    box: ListedBox;
+    busy: boolean;
+    unused: boolean;
+    waiting: boolean;
+    open: () => void;
 }
 
-const WORK_WORDS: Record<Work, string> = {
-    clean: 'work all pushed',
-    not_pushed: 'work not pushed',
-};
-
-/** Stop and Delete, for the Box's launcher. */
-export default function BoxButtons({ box }: { box: ButtonBox }) {
-    const busy = box.job !== null && (box.job.state === 'queued' || box.job.state === 'running');
+export default function BoxButtons({ box, busy, unused, waiting, open }: Props) {
+    const running = box.state === 'running';
+    const path = `/boxes/${box.machine}`;
 
     return (
-        <div className="flex flex-wrap items-center gap-2">
-            {box.state === 'running' && (
-                <button type="button" disabled={busy} onClick={() => router.post(`/boxes/${box.machine}/stop`)}>
-                    Stop
+        <div className="flex flex-wrap items-center gap-1.5">
+            {box.reach &&
+                (running ? (
+                    <TerminalLink machine={box.machine} />
+                ) : (
+                    <button disabled title="Terminal" aria-label="Terminal" className={iconButton}>
+                        <BoxIcon name="term" />
+                    </button>
+                ))}
+            {running ? (
+                <SessionsLink machine={box.machine} />
+            ) : (
+                <button disabled title="Agent sessions" aria-label="Agent sessions" className={iconButton}>
+                    <BoxIcon name="sess" />
                 </button>
             )}
-            <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                    if (
-                        window.confirm(
-                            `Delete ${box.machine}? Its agent sessions are archived first. Commits that are not pushed are lost.`,
-                        )
-                    ) {
-                        router.delete(`/boxes/${box.machine}`);
-                    }
-                }}
-            >
-                Delete
-            </button>
-            {box.work && <span className="text-sm text-muted">{WORK_WORDS[box.work]}</span>}
+            {box.reach && (
+                <button
+                    title="T3 links"
+                    aria-label="T3 links"
+                    aria-haspopup="dialog"
+                    disabled={!running || busy}
+                    onClick={open}
+                    className={`${iconButton} ${unused ? 'border-accent! bg-accent/10! text-accent!' : ''}`}
+                >
+                    <BoxIcon name="link" />
+                    {waiting && (
+                        <span className="absolute -top-1 -right-1 size-2.5 rounded-full bg-orange-500 ring-2 ring-card" />
+                    )}
+                </button>
+            )}
+            {box.mine && (
+                <>
+                    <span className="mx-1 h-5 border-l border-border" />
+                    {running && (
+                        <button
+                            title="Stop Box"
+                            aria-label="Stop Box"
+                            className={iconButton}
+                            disabled={busy}
+                            onClick={() => router.post(`${path}/stop`)}
+                        >
+                            <BoxIcon name="stop" />
+                        </button>
+                    )}
+                    {box.state === 'stopped' && (
+                        <Link
+                            title="Start Box via Launch"
+                            aria-label="Start Box"
+                            className={iconButton}
+                            href={box.target.path}
+                        >
+                            <BoxIcon name="start" />
+                        </Link>
+                    )}
+                    <button
+                        title="Delete Box"
+                        aria-label="Delete Box"
+                        className={`${iconButton} hover:text-bad! hover:border-bad!`}
+                        disabled={busy}
+                        onClick={() => {
+                            if (
+                                window.confirm(
+                                    `Delete ${box.machine}? Its agent sessions are archived first. Commits that are not pushed are lost.`,
+                                )
+                            ) {
+                                router.delete(path);
+                            }
+                        }}
+                    >
+                        <BoxIcon name="del" />
+                    </button>
+                </>
+            )}
         </div>
     );
 }

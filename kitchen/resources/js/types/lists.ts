@@ -20,6 +20,7 @@ export interface ListedBox {
     /** What Sandcastle says: `running`, `stopped`, `absent` when it lists no such Machine, or `unknown`. */
     state: 'running' | 'stopped' | 'absent' | 'unknown';
     launched_at: string;
+    launch_job: number | null;
     last_launch: 'done' | 'failed' | null;
     paired_at: string | null;
     /** The newest job of the Box. */

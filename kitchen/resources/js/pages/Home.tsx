@@ -1,13 +1,11 @@
-import { Link, usePage } from '@inertiajs/react';
+import { usePage } from '@inertiajs/react';
 
-import BoxButtons from '@/components/BoxButtons';
+import BoxList from '@/components/BoxList';
 import DeletedArchives from '@/components/DeletedArchives';
 import GoForm from '@/components/GoForm';
-import JobStateTag from '@/components/JobStateTag';
-import SessionsLink from '@/components/SessionsLink';
-import TerminalLink from '@/components/TerminalLink';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary, JobSummary, Target, Work } from '@/types/boxes';
+import type { ListedBox } from '@/types/lists';
 import type { SharedProps } from '@/types/shared';
 
 interface BoxRow {
@@ -38,78 +36,11 @@ interface Props {
     deleted?: ArchiveSummary[];
 }
 
-const STATE_WORDS: Record<BoxRow['state'], string> = {
-    running: 'running',
-    stopped: 'stopped',
-    absent: 'not on Sandcastle',
-    unknown: 'unknown',
-};
-
-function Boxes({ boxes, error, org }: { boxes: BoxRow[]; error: string | null; org: string | null }) {
-    return (
-        <section>
-            <h2>Your Boxes</h2>
-            {error && <p role="alert">{error}</p>}
-            {boxes.length === 0 ? (
-                <p className="text-muted">
-                    You have no Box yet. Paste a GitHub URL above, or open{' '}
-                    <code>/{org ?? '<org>'}/&lt;repo&gt;/issues/&lt;n&gt;</code> here.
-                </p>
-            ) : (
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Box</th>
-                            <th>For</th>
-                            <th>State</th>
-                            <th>Last launch</th>
-                            <th />
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {boxes.map((box) => (
-                            <tr key={box.machine}>
-                                <td>
-                                    <code>{box.machine}</code>
-                                </td>
-                                <td>
-                                    <Link href={box.target.path}>{box.target.label}</Link>
-                                    {box.title && <div className="text-sm text-muted">{box.title}</div>}
-                                    {box.target_state && box.target_state !== 'open' && (
-                                        <div className="text-sm text-muted">{box.target_state} on GitHub</div>
-                                    )}
-                                </td>
-                                <td>
-                                    {STATE_WORDS[box.state]}
-                                    {box.state === 'running' && <TerminalLink machine={box.machine} />}
-                                    {box.state === 'running' && <SessionsLink machine={box.machine} />}
-                                </td>
-                                <td>
-                                    {box.job ? (
-                                        <Link href={`/jobs/${box.job.id}`}>
-                                            {box.job.kind} <JobStateTag state={box.job.state} />
-                                        </Link>
-                                    ) : (
-                                        (box.last_launch ?? 'none')
-                                    )}
-                                </td>
-                                <td>
-                                    <BoxButtons box={box} />
-                                </td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
-            )}
-        </section>
-    );
-}
-
 export default function Home({ version, org, simulated, boxes, sandcastle_error, deleted }: Props) {
     const { user } = usePage<SharedProps>().props;
 
     return (
-        <AppLayout>
+        <AppLayout wide={!!user}>
             <h1>Kitchen</h1>
             <p>The Kitchen launches a Box for a GitHub repository, issue or pull request, and gives you a way in.</p>
             {user ? (
@@ -125,7 +56,28 @@ export default function Home({ version, org, simulated, boxes, sandcastle_error,
                         </p>
                         <GoForm />
                     </section>
-                    <Boxes boxes={boxes ?? []} error={sandcastle_error ?? null} org={org} />
+                    <BoxList
+                        heading={<h2>Your Boxes</h2>}
+                        boxes={(boxes ?? []).map((box): ListedBox => ({
+                            ...box,
+                            reach: true,
+                            mine: true,
+                            path: '',
+                            launcher: null,
+                            issue_state: box.target_state,
+                            launch_job: box.job?.kind === 'launch' ? box.job.id : null,
+                            paired_at: null,
+                            herdr_link: null,
+                        }))}
+                    >
+                        {sandcastle_error && <p role="alert">{sandcastle_error}</p>}
+                        {!boxes?.length && (
+                            <p className="text-muted">
+                                You have no Box yet. Paste a GitHub URL above, or open{' '}
+                                <code>/{org ?? '<org>'}/&lt;repo&gt;/issues/&lt;n&gt;</code> here.
+                            </p>
+                        )}
+                    </BoxList>
                     <DeletedArchives archives={deleted ?? []} />
                 </>
             ) : simulated ? (

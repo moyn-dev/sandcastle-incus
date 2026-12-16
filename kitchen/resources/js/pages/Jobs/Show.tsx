@@ -2,7 +2,7 @@ import { Link, usePoll } from '@inertiajs/react';
 import { useEffect } from 'react';
 
 import JobStateTag from '@/components/JobStateTag';
-import PairingQrCode, { useReloadWhenExpired } from '@/components/PairingQrCode';
+import PairingQrCode, { usePairingPoll } from '@/components/PairingQrCode';
 import AppLayout from '@/layouts/AppLayout';
 import type { JobState, Target } from '@/types/boxes';
 
@@ -67,7 +67,7 @@ export default function Show({ job, target, phases, notes, links }: Props) {
             stop();
         }
     }, [unfinished, start, stop]);
-    useReloadWhenExpired(links);
+    usePairingPoll(links !== null && !unfinished);
 
     return (
         <AppLayout>
@@ -110,7 +110,7 @@ export default function Show({ job, target, phases, notes, links }: Props) {
                     <p>
                         Or <a href={links.app_link}>add the Box to the T3 desktop app</a>.
                     </p>
-                    <PairingQrCode url={links.pairing_url} />
+                    <PairingQrCode key={links.pairing_url} url={links.pairing_url} />
                     <p className="text-muted">
                         {links.hostname
                             ? `The links are on the Box's hostname, ${links.hostname}, which only the tenant's network reaches.`
@@ -120,8 +120,8 @@ export default function Show({ job, target, phases, notes, links }: Props) {
             )}
             {job.kind === 'launch' && job.state === 'done' && !links && (
                 <p className="text-muted">
-                    The pairing link is shown to the launcher for 15 minutes and is not kept. Launch again for a new
-                    one.
+                    Pairing links work once and expire after 15 minutes. Open <Link href="/boxes">Boxes</Link> to create
+                    a new link.
                 </p>
             )}
 
