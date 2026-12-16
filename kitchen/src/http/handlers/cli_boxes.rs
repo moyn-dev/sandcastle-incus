@@ -18,7 +18,7 @@ pub async fn index(
 ) -> laravel::Result<Response> {
     let token = cli_json::token(&request).await?;
     let view = View::of(query.view.as_deref());
-    let listing = listing(cli_json::source(&token), &user, view, herdr.links).await?;
+    let listing = listing(cli_json::source(&token), &user, view, herdr.links, true).await?;
 
     Ok(Json(listing).into_response())
 }

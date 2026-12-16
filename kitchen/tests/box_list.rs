@@ -131,8 +131,8 @@ async fn a_person_sees_their_boxes_and_others_in_repositories_they_can_read_and_
         .component("Boxes/Index")
         .equals("view", "mine")
         .equals("boxes.0.state", "running")
-        .equals("boxes.0.issue_state", "open")
-        .equals("boxes.0.title", "Simulated issue 7")
+        .equals("boxes.0.issue_state", Value::Null)
+        .equals("boxes.0.title", "Recorded title 7")
         .equals("boxes.0.path", format!("{PROJECT}/bob-kitchen-7"))
         .equals("boxes.0.job.state", "done")
         .equals("boxes.0.herdr_link", Value::Null)
@@ -144,8 +144,16 @@ async fn a_person_sees_their_boxes_and_others_in_repositories_they_can_read_and_
         .assert_inertia()
         .equals("boxes.0.launcher", "carol")
         .equals("boxes.0.mine", false)
-        .equals("boxes.0.issue_state", "closed")
         .etc();
+    app.get("/boxes/bob-kitchen-7/status")
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "issue_state": "open", "title": "Simulated issue 7", "stale": false }));
+    app.get("/boxes/carol-kitchen-9/status")
+        .with_cookies_from(&bob)
+        .await
+        .assert_json(json!({ "issue_state": "closed", "stale": false }));
 
     let others = app.get("/boxes?view=others").with_cookies_from(&dave).await;
     assert!(machines_of(&others).is_empty());

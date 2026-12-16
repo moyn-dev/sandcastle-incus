@@ -21,6 +21,7 @@ pub mod launch;
 pub mod membership;
 pub mod one_password;
 pub mod pairing;
+pub mod pull_status;
 pub mod reach;
 pub mod redact;
 pub mod repository_image;

@@ -1,0 +1,341 @@
+//! A Box's pull request status on the Box list (#419): `/boxes/{machine}/status`.
+
+use app::actions::github;
+use app::models::{BoxRecord, TargetState, User};
+use laravel::http::client;
+use laravel::model::{create, update};
+use laravel::process::{self, ProcessFake};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+const SIMULATE_TOKEN: &str = "e2e-shared-secret";
+const PROJECT: &str = "/sc/acme/boxes";
+
+fn simulated_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://kitchen.example.dev"),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
+        ])
+        .create()
+}
+
+/// Bob writes to `moyn-dev/kitchen`: issue 7 has pull request 15 opened from `issues/7`, pull
+/// request 12 failed its checks and was approved, 13 is a draft whose checks run, changes were
+/// asked of it, and it conflicts. Dave reads only `moyn-dev/secret`.
+async fn sign_in(app: &Application, login: &str) -> TestResponse {
+    let access = match login {
+        "dave" => ("read", "moyn-dev/secret"),
+        _ => ("write", "moyn-dev/kitchen"),
+    };
+    app.post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", login),
+            access,
+            ("issues", "moyn-dev/kitchen#7,moyn-dev/kitchen#8"),
+            ("heads", "moyn-dev/kitchen#15=issues/7"),
+            ("failing", "moyn-dev/kitchen#12"),
+            ("approved", "moyn-dev/kitchen#12"),
+            ("drafts", "moyn-dev/kitchen#13"),
+            ("pending", "moyn-dev/kitchen#13"),
+            ("changes_requested", "moyn-dev/kitchen#13"),
+            ("conflicts", "moyn-dev/kitchen#13"),
+        ])
+        .await
+}
+
+async fn boxed(login: &str, kind: &str, number: u64, branch: &str) -> laravel::Result<String> {
+    let user = User::first_where(User::login.eq(login)).await?.expect("signed in");
+    let machine = format!("{login}-kitchen-{number}");
+    create!(BoxRecord {
+        machine: &machine,
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: kind,
+        number: number,
+        branch: branch,
+        title: format!("Recorded title {number}"),
+        launched_at: laravel::now(),
+    })
+    .await?;
+
+    Ok(machine)
+}
+
+fn sc_listing() -> ProcessFake {
+    process::fake()
+        .with("sc ls --json *", json!({ "listings": [] }).to_string())
+        .prevent_stray_processes()
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_pull_request_box_shows_its_state_checks_review_mergeable_and_link(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let approved = boxed("bob", "pull", 12, "simulated/12").await?;
+    let draft = boxed("bob", "pull", 13, "simulated/13").await?;
+
+    app.get(format!("/boxes/{approved}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "pull": {
+                "number": 12,
+                "url": "https://github.com/moyn-dev/kitchen/pull/12",
+                "title": "Simulated pull request 12",
+                "state": "open",
+                "checks": "failing",
+                "review": "approved",
+                "mergeable": "clean",
+            },
+            "issue_state": null,
+            "title": "Simulated pull request 12",
+            "stale": false,
+        }));
+    app.get(format!("/boxes/{draft}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_json(json!({
+            "pull": { "number": 13, "state": "draft", "checks": "pending", "review": "changes_requested", "mergeable": "conflicts" },
+            "stale": false,
+        }));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_issue_box_shows_the_pull_request_opened_from_its_branch(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let with_pull = boxed("bob", "issues", 7, "issues/7").await?;
+    let without = boxed("bob", "issues", 8, "issues/8").await?;
+
+    app.get(format!("/boxes/{with_pull}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_json(json!({
+            "pull": { "number": 15, "state": "open", "checks": "passing", "review": "required", "mergeable": "clean" },
+            "issue_state": "open",
+            "title": "Simulated issue 7",
+            "stale": false,
+        }));
+    app.get(format!("/boxes/{without}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_json(json!({ "pull": null, "issue_state": "open", "stale": false }));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn when_github_fails_the_last_status_known_comes_back_marked_stale(app: Application) -> laravel::Result<()> {
+    let bob = sign_in(&app, "bob").await;
+    let known = boxed("bob", "pull", 12, "simulated/12").await?;
+    let never = boxed("bob", "issues", 8, "issues/8").await?;
+    let mut record = BoxRecord::first_where(BoxRecord::machine.eq(&never))
+        .await?
+        .expect("a Box");
+    update!(record {
+        target_state: TargetState::Closed
+    })
+    .await?;
+    app.get(format!("/boxes/{known}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_json(json!({ "pull": { "checks": "failing" }, "stale": false }));
+
+    github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, true).await?;
+    app.travel(21.seconds());
+
+    app.get(format!("/boxes/{known}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "pull": { "number": 12, "checks": "failing", "review": "approved" }, "stale": true }));
+    app.get(format!("/boxes/{never}/status"))
+        .with_cookies_from(&bob)
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "pull": null,
+            "issue_state": "closed",
+            "title": "Recorded title 8",
+            "stale": true,
+            "checked_at": null,
+        }));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_person_who_does_not_see_the_box_gets_no_status(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing();
+    sign_in(&app, "bob").await;
+    let dave = sign_in(&app, "dave").await;
+    let machine = boxed("bob", "pull", 12, "simulated/12").await?;
+
+    app.get(format!("/boxes/{machine}/status"))
+        .with_cookies_from(&dave)
+        .await
+        .assert_not_found();
+    app.get("/boxes/nobody-kitchen-1/status")
+        .with_cookies_from(&dave)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+/// A Kitchen with a real GitHub client.
+fn live_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://kitchen.example.dev"),
+            ("GITHUB_CLIENT_ID", "Iv23-kitchen"),
+            ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+        ])
+        .create()
+}
+
+async fn alice_through_github(app: &Application) -> TestResponse {
+    let start = app.get("/auth/github/redirect").await;
+    let location = start.header("location").expect("a redirect to GitHub").to_owned();
+    let state = location
+        .split(['?', '&'])
+        .find_map(|pair| pair.strip_prefix("state="))
+        .expect("a state");
+
+    app.get(format!("/auth/github/callback?code=c&state={state}"))
+        .with_cookies_from(&start)
+        .await
+}
+
+#[laravel::test(app = live_app)]
+async fn the_page_renders_without_github_and_the_status_comes_from_github_after(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = sc_listing();
+    let pull = json!({
+        "number": 21,
+        "html_url": "https://github.com/moyn-dev/kitchen/pull/21",
+        "title": "Fix the kitchen",
+        "draft": false,
+        "state": "open",
+        "merged_at": null,
+        "mergeable": false,
+        "mergeable_state": "dirty",
+        "head": { "sha": "abc123" },
+        "updated_at": "2026-12-15T10:00:00Z",
+    });
+    let http = client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with(
+            "api.github.com/user/memberships/orgs/moyn-dev",
+            json!({ "state": "active" }),
+        )
+        .with("api.github.com/user/emails", 404)
+        .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/issues/7",
+            json!({ "title": "The live title", "state": "open" }),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls?*head=moyn-dev%3Aissues%2F7*",
+            json!([pull]),
+        )
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/pulls/21/reviews?*",
+            json!([
+                { "user": { "login": "ann" }, "state": "CHANGES_REQUESTED" },
+                { "user": { "login": "ann" }, "state": "APPROVED" },
+                { "user": { "login": "bo" }, "state": "COMMENTED" },
+            ]),
+        )
+        .with("api.github.com/repos/moyn-dev/kitchen/pulls/21", pull.clone())
+        .with(
+            "api.github.com/repos/moyn-dev/kitchen/commits/abc123/status?*",
+            json!({ "state": "pending", "statuses": [{ "state": "success" }] }),
+        )
+        .with("api.github.com/repos/moyn-dev/kitchen/commits/abc123/check-runs?*", 403)
+        .prevent_stray_requests();
+    let alice = alice_through_github(&app).await;
+    let machine = boxed("alice", "issues", 7, "issues/7").await?;
+
+    let page = app.get("/boxes").with_cookies_from(&alice).await;
+    page.assert_inertia()
+        .component("Boxes/Index")
+        .equals("boxes.0.machine", machine.as_str())
+        .equals("boxes.0.title", "Recorded title 7")
+        .etc();
+    http.assert_not_sent(|request| request.url().contains("/repos/"));
+
+    app.get(format!("/boxes/{machine}/status"))
+        .with_cookies_from(&alice)
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "pull": {
+                "number": 21,
+                "url": "https://github.com/moyn-dev/kitchen/pull/21",
+                "title": "Fix the kitchen",
+                "state": "open",
+                "checks": "passing",
+                "review": "approved",
+                "mergeable": "conflicts",
+                "head_sha": "abc123",
+            },
+            "issue_state": "open",
+            "title": "The live title",
+            "stale": false,
+        }));
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_github_that_fails_gives_a_stale_status_not_an_error(app: Application) -> laravel::Result<()> {
+    let _processes = sc_listing();
+    let _http = client::fake()
+        .with(
+            "github.com/login/oauth/access_token",
+            json!({ "access_token": "ghu_alice", "refresh_token": "ghr_alice", "expires_in": 28800 }),
+        )
+        .with(
+            "api.github.com/user/memberships/orgs/moyn-dev",
+            json!({ "state": "active" }),
+        )
+        .with("api.github.com/user/emails", 404)
+        .with("api.github.com/user", json!({ "id": 4242, "login": "alice" }))
+        .with("api.github.com/repos/*", 502)
+        .prevent_stray_requests();
+    let alice = alice_through_github(&app).await;
+    let machine = boxed("alice", "pull", 21, "fix").await?;
+
+    app.get("/boxes").with_cookies_from(&alice).await.assert_ok();
+    app.get(format!("/boxes/{machine}/status"))
+        .with_cookies_from(&alice)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "pull": null, "issue_state": null, "title": "Recorded title 21", "stale": true }));
+
+    // A person's own Box renders without a token, and its status is then stale too.
+    app.travel(61.minutes());
+    app.get(format!("/boxes/{machine}/status"))
+        .with_cookies_from(&alice)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "stale": true }));
+
+    Ok(())
+}

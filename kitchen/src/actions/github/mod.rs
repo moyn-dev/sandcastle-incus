@@ -2,6 +2,7 @@
 //! the framework's HTTP client, or, in simulated-GitHub mode, answers from the simulated person
 //! the token carries.
 
+pub mod pulls;
 mod simulated;
 mod source;
 mod target_state;

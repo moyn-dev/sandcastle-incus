@@ -50,3 +50,28 @@ export interface ToastJob {
     state: JobState;
     machine: string;
 }
+
+/** A pull request on GitHub, as `/boxes/{machine}/status` answers it. */
+export interface PullStatus {
+    number: number;
+    url: string;
+    title: string;
+    state: 'draft' | 'open' | 'merged' | 'closed';
+    checks: 'passing' | 'failing' | 'pending' | 'none';
+    review: 'approved' | 'changes_requested' | 'required';
+    mergeable: 'clean' | 'conflicts' | 'unknown';
+    head_sha: string;
+    updated_at: string;
+}
+
+/** Where a Box's issue and pull request stand on GitHub: `GET /boxes/{machine}/status`. */
+export interface BoxStatus {
+    /** The pull request Box's own, else the newest one opened from the Box's branch. */
+    pull: PullStatus | null;
+    /** The label beside the target; `null` for a repository, or a pull request Box whose `pull` is shown. */
+    issue_state: IssueState | null;
+    title: string | null;
+    /** GitHub did not answer now: this is the last status known. */
+    stale: boolean;
+    checked_at: string | null;
+}

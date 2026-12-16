@@ -6,6 +6,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::pulls::{CheckAnswer, CheckRun, Head, PullAnswer, ReviewAnswer};
 use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess, ResolvedRepository};
 use crate::models::TargetState;
 
@@ -148,6 +149,26 @@ pub struct SimulatedPerson {
     /// Pull requests that were merged.
     #[serde(default)]
     pub merged: BTreeSet<(Repository, u64)>,
+    /// A pull request's head branch, for one that is not `simulated/<number>`. An issue's Box
+    /// finds the pull request opened from its branch by it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub heads: BTreeSet<(Repository, u64, String)>,
+    /// Pull requests that are drafts.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub drafts: BTreeSet<(Repository, u64)>,
+    /// Pull requests whose checks failed, or still run. The others' checks passed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub failing: BTreeSet<(Repository, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending: BTreeSet<(Repository, u64)>,
+    /// Pull requests a reviewer approved, or asked changes of. The others wait for a review.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub approved: BTreeSet<(Repository, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub changes_requested: BTreeSet<(Repository, u64)>,
+    /// Pull requests that conflict with their base branch.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub conflicts: BTreeSet<(Repository, u64)>,
 }
 
 /// When simulated GitHub says a repository was created, unless a sign-in says otherwise: before
@@ -270,9 +291,90 @@ impl SimulatedPerson {
 
         Some(PullRequest {
             title: format!("Simulated pull request {number}"),
-            head_branch: format!("simulated/{number}"),
+            head_branch: self.head_branch(repository, number),
             from_fork: self.forks.contains(&key),
         })
+    }
+
+    fn head_branch(&self, repository: &Repository, number: u64) -> String {
+        self.heads
+            .iter()
+            .find(|(named, pull, _)| named == repository && *pull == number)
+            .map_or_else(|| format!("simulated/{number}"), |(_, _, branch)| branch.clone())
+    }
+
+    pub(super) fn pull(&self, repository: &Repository, number: u64) -> Option<PullAnswer> {
+        let key = (repository.clone(), number);
+        if self.access(repository) < RepositoryAccess::Read || !self.pulls.contains(&key) {
+            return None;
+        }
+        let merged = self.merged.contains(&key);
+        let closed = merged || self.closed.contains(&key);
+        let conflicts = self.conflicts.contains(&key);
+        let web = laravel::config().social.github_url.trim_end_matches('/').to_owned();
+
+        Some(PullAnswer {
+            number,
+            html_url: format!("{web}/{repository}/pull/{number}"),
+            title: format!("Simulated pull request {number}"),
+            draft: self.drafts.contains(&key),
+            state: if closed { "closed" } else { "open" }.to_owned(),
+            merged_at: merged.then(|| "2026-01-01T00:00:00Z".to_owned()),
+            mergeable: (!closed).then_some(!conflicts),
+            mergeable_state: (!closed).then(|| if conflicts { "dirty" } else { "clean" }.to_owned()),
+            head: Head {
+                sha: format!("{number:040x}"),
+            },
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+        })
+    }
+
+    pub(super) fn pull_from_branch(&self, repository: &Repository, branch: &str) -> Option<PullAnswer> {
+        self.pulls
+            .iter()
+            .filter(|(named, number)| named == repository && self.head_branch(repository, *number) == branch)
+            .map(|(_, number)| *number)
+            .max()
+            .and_then(|number| self.pull(repository, number))
+    }
+
+    /// The checks on the head commit of the pull request whose number the commit's name gives.
+    pub(super) fn checks(&self, repository: &Repository, sha: &str) -> CheckAnswer {
+        let Some(number) = u64::from_str_radix(sha, 16).ok() else {
+            return CheckAnswer::default();
+        };
+        let key = (repository.clone(), number);
+        let (status, conclusion) = if self.failing.contains(&key) {
+            ("completed", Some("failure"))
+        } else if self.pending.contains(&key) {
+            ("in_progress", None)
+        } else {
+            ("completed", Some("success"))
+        };
+
+        CheckAnswer {
+            statuses: Vec::new(),
+            runs: vec![CheckRun {
+                status: status.to_owned(),
+                conclusion: conclusion.map(str::to_owned),
+            }],
+        }
+    }
+
+    pub(super) fn reviews(&self, repository: &Repository, number: u64) -> Vec<ReviewAnswer> {
+        let key = (repository.clone(), number);
+        let state = if self.changes_requested.contains(&key) {
+            "CHANGES_REQUESTED"
+        } else if self.approved.contains(&key) {
+            "APPROVED"
+        } else {
+            return Vec::new();
+        };
+
+        vec![ReviewAnswer {
+            reviewer: "simulated-reviewer".to_owned(),
+            state: state.to_owned(),
+        }]
     }
 
     pub(super) fn default_branch(&self, repository: &Repository) -> Option<String> {

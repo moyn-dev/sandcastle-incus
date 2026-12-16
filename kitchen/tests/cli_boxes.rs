@@ -38,7 +38,23 @@ async fn the_list_is_the_rows_the_page_shows(app: Application) -> laravel::Resul
     let answer = get(&app, &token, "/api/cli/boxes").await.assert_ok().json();
     let page = app.get("/boxes").with_cookies_from(&browser).await;
 
-    assert_eq!(answer["boxes"], *page.assert_inertia().prop("boxes").expect("rows"));
+    // `sc` asks GitHub for the issue's state and title; the page loads them later (#419).
+    let without_live = |rows: &Value| {
+        let mut rows = rows.clone();
+        for row in rows.as_array_mut().expect("rows") {
+            let row = row.as_object_mut().expect("a row");
+            row.remove("issue_state");
+            row.remove("title");
+        }
+        rows
+    };
+    let page_rows = page.assert_inertia().prop("boxes").expect("rows").clone();
+    assert_eq!(without_live(&answer["boxes"]), without_live(&page_rows));
+    let page_row = page_rows
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["machine"] == "lena-kitchen-7"))
+        .expect("the running Box");
+    assert_eq!(page_row["title"], "Recorded title 7");
     assert_eq!(answer["view"], "mine");
     assert_eq!(answer["archives"], json!([]));
     assert_eq!(answer["sandcastle_error"], Value::Null);
