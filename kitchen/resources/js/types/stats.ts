@@ -138,10 +138,12 @@ export interface StatsRow {
 export interface StatsIndexPage {
     range: StatsRange;
     ranges: StatsRange[];
-    /** The list covers every launcher's Boxes. */
+    /** A Kitchen admin: the totals count shared Boxes that have no row. */
     everyone: boolean;
     boxes: StatsRow[];
     models: ModelStats[];
     agents: AgentStats[];
+    /** Boxes counted in the totals without a row, because the person cannot see them. 0 unless `everyone`. */
+    others: number;
     github_error: string | null;
 }

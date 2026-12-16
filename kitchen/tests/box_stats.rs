@@ -307,21 +307,58 @@ async fn the_page_across_boxes_lists_what_the_person_sees_with_samples(app: Appl
     Ok(())
 }
 
+/// Ada administers the Kitchen and reads `moyn-dev/kitchen` only. Her own Box, a Box of lena in
+/// the repository she reads, a shared Box of bob in one she does not, a deleted shared Box of bob
+/// and a launcher-alone Box of bob each have samples.
 #[laravel::test(app = admin_app)]
-async fn a_kitchen_admin_sees_every_launchers_boxes(app: Application) -> laravel::Result<()> {
-    let ada = sign_in(&app, &Person::new("ada")).await;
+async fn a_kitchen_admin_gets_rows_for_what_they_may_see_and_the_shared_rest_only_in_the_totals(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &ada()).await;
     sign_in(&app, &lena()).await;
     sign_in(&app, &bob()).await;
     app.freeze_second();
-    let (seven, _) = launched_box("lena", "kitchen", 7).await?;
-    let (other, _) = launched_box("bob", "other", 1).await?;
-    seed(seven.id, 1).await?;
-    seed(other.id, 1).await?;
+    let (own, _) = launched_box("ada", "kitchen", 7).await?;
+    let (lenas, _) = launched_box("lena", "kitchen", 9).await?;
+    let (shared, _) = launched_box("bob", "other", 1).await?;
+    let (alone, _) = launched_box("bob", "other", 2).await?;
+    box_github::note_asked(&alone, &Siblings::of(&["studio"]).unwrap()).await?;
+    let (gone, _) = launched_box("bob", "other", 3).await?;
+    let mut archive = deleted_archive("bob", "other", 3).await?;
+    update!(archive { box_id: gone.id }).await?;
+    gone.clone().delete().await?;
+    seed(own.id, 1).await?;
+    seed(lenas.id, 1).await?;
+    seed(shared.id, 2).await?;
+    seed(alone.id, 8).await?;
+    seed(gone.id, 4).await?;
 
     let page = app.get("/stats").with_cookies_from(&ada).await;
 
-    page.assert_inertia().equals("everyone", true).etc();
-    assert_eq!(sorted(machines(&page)), ["bob-other-1", "lena-kitchen-7"]);
+    page.assert_inertia().equals("everyone", true).equals("others", 2).etc();
+    assert_eq!(sorted(machines(&page)), ["ada-kitchen-7", "lena-kitchen-9"]);
+    let tokens = |page: &TestResponse| {
+        page.assert_inertia()
+            .prop("models")
+            .and_then(Value::as_array)
+            .map(|models| {
+                models
+                    .iter()
+                    .map(|model| model["input_tokens"].as_i64().unwrap_or_default())
+                    .sum::<i64>()
+            })
+    };
+    // A seed with scale `n` counts `n * 2000` input tokens and `n * 8` tool calls: own 1, lena's 1,
+    // bob's shared 2 and deleted 4. His launcher-alone Box (8) is in no total.
+    assert_eq!(tokens(&page), Some((1 + 1 + 2 + 4) * 2_000));
+    let agents = page.assert_inertia().prop("agents").unwrap().clone();
+    assert_eq!(agents[0]["tool_calls"], (1 + 1 + 2 + 4) * 8);
+    let props = serde_json::to_string(page.assert_inertia().prop("boxes").unwrap()).unwrap();
+    assert!(!props.contains("bob-other"), "{props}");
+
+    let mine = sign_in(&app, &lena()).await;
+    let lena_page = app.get("/stats").with_cookies_from(&mine).await;
+    lena_page.assert_inertia().equals("others", 0).etc();
 
     Ok(())
 }

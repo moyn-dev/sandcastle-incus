@@ -16,8 +16,9 @@ pub struct StatsQuery {
 }
 
 /// The Boxes the person sees with their usage and agents' activity over a range: their own,
-/// other people's in repositories they can read, deleted ones they may read, and every
-/// launcher's for a Kitchen admin. Only stored samples are read, so no `sc` runs.
+/// other people's in repositories they can read, and deleted ones they may read. A Kitchen
+/// admin's totals also count the shared Boxes they cannot see. Only stored samples are read, so
+/// no `sc` runs.
 pub async fn index(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -44,6 +45,7 @@ pub async fn index(
             boxes => overview.boxes,
             models => overview.models,
             agents => overview.agents,
+            others => overview.others,
             github_error => viewer.github_error(),
         },
     )

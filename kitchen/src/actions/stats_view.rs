@@ -143,16 +143,25 @@ pub struct StatsRow {
 
 #[derive(Debug, Serialize)]
 pub struct Overview {
+    /// The person is a Kitchen admin: the totals cover Boxes that have no row.
     pub everyone: bool,
     pub boxes: Vec<StatsRow>,
     pub models: Vec<ModelStats>,
     pub agents: Vec<AgentStats>,
+    /// Boxes counted in `models` and `agents` that have no row because the person may not see
+    /// them. Always 0 for anyone but a Kitchen admin.
+    pub others: usize,
 }
 
 /// The Boxes the person sees that have samples in the range: their own, other people's in
 /// repositories they can read, and deleted ones they may read the archive of and that were
-/// deleted in the range. A Kitchen admin sees every launcher's. A GitHub that does not answer
-/// hides other people's rows (`Viewer::github_error`).
+/// deleted in the range. A GitHub that does not answer hides other people's rows
+/// (`Viewer::github_error`).
+///
+/// A Kitchen admin is no reader of every repository, and a launcher-alone Box does not exist to
+/// anyone but its launcher. So an admin gets the same rows, and every other Box whose audience
+/// admits others only adds to the totals, without a row or a name (`others` counts them); a
+/// launcher-alone Box of someone else counts nowhere.
 pub async fn overview(viewer: &mut Viewer<'_>, range: Range) -> laravel::Result<Overview> {
     let user = viewer.user;
     let everyone = user.can(KitchenPolicy::administer, ()).await?;
@@ -160,12 +169,11 @@ pub async fn overview(viewer: &mut Viewer<'_>, range: Range) -> laravel::Result<
 
     let mut candidates: Vec<Candidate> = Vec::new();
     for record in BoxRecord::query().order_by(BoxRecord::launched_at.desc()).get().await? {
-        let seen = everyone
-            || viewer
-                .lists(record.user_id, record.audience(), &record.target()?.repository)
-                .await?
-                .can_see();
-        if seen {
+        let seen = viewer
+            .lists(record.user_id, record.audience(), &record.target()?.repository)
+            .await?
+            .can_see();
+        if seen || (everyone && record.audience().admits_others()) {
             candidates.push(Candidate {
                 machine: record.machine,
                 box_id: record.id,
@@ -173,19 +181,28 @@ pub async fn overview(viewer: &mut Viewer<'_>, range: Range) -> laravel::Result<
                 user_id: record.user_id,
                 state: State::Live,
                 archive: None,
+                row: seen,
             });
         }
     }
-    let archives = if everyone {
-        archives::deleted().await?
-    } else {
-        box_list::deleted(viewer)
+    let readable: Vec<Archive> = box_list::deleted(viewer)
+        .await?
+        .into_iter()
+        .map(|(archive, _)| archive)
+        .collect();
+    let counted: Vec<Archive> = match everyone {
+        true => archives::deleted()
             .await?
             .into_iter()
-            .map(|(archive, _)| archive)
-            .collect()
+            .filter(|archive| archive.audience().admits_others() && !readable.iter().any(|r| r.id == archive.id))
+            .collect(),
+        false => Vec::new(),
     };
-    for archive in archives {
+    let archives = readable
+        .into_iter()
+        .map(|archive| (archive, true))
+        .chain(counted.into_iter().map(|archive| (archive, false)));
+    for (archive, row) in archives {
         let Some(box_id) = archive.box_id else { continue };
         if archive.deleted_at.is_some_and(|at| at >= window.from) {
             candidates.push(Candidate {
@@ -195,14 +212,19 @@ pub async fn overview(viewer: &mut Viewer<'_>, range: Range) -> laravel::Result<
                 user_id: archive.user_id,
                 state: State::Deleted,
                 archive: Some(archive.id),
+                row,
             });
         }
     }
 
-    let launchers: HashMap<u64, String> = if candidates.is_empty() {
+    let launchers: HashMap<u64, String> = if candidates.iter().all(|candidate| !candidate.row) {
         HashMap::new()
     } else {
-        let ids: Vec<u64> = candidates.iter().map(|candidate| candidate.user_id).collect();
+        let ids: Vec<u64> = candidates
+            .iter()
+            .filter(|candidate| candidate.row)
+            .map(|candidate| candidate.user_id)
+            .collect();
         User::query()
             .filter(User::id.is_in(ids))
             .get()
@@ -215,6 +237,7 @@ pub async fn overview(viewer: &mut Viewer<'_>, range: Range) -> laravel::Result<
     let mut boxes = Vec::new();
     let mut models: BTreeMap<(String, String), ModelStats> = BTreeMap::new();
     let mut agents: BTreeMap<String, AgentStats> = BTreeMap::new();
+    let mut others = 0;
     for candidate in candidates {
         let stats = box_stats::of(candidate.box_id, range).await?;
         if !stats.has_samples() {
@@ -245,6 +268,10 @@ pub async fn overview(viewer: &mut Viewer<'_>, range: Range) -> laravel::Result<
             sum.tool_errors += agent.tool_errors;
             sum.prompts += agent.prompts;
             sum.threads += agent.threads;
+        }
+        if !candidate.row {
+            others += 1;
+            continue;
         }
         let totals = &stats.totals;
         let archive = candidate.archive.map(|id| format!("&archive={id}")).unwrap_or_default();
@@ -278,6 +305,7 @@ pub async fn overview(viewer: &mut Viewer<'_>, range: Range) -> laravel::Result<
         boxes,
         models,
         agents,
+        others,
     })
 }
 
@@ -288,4 +316,6 @@ struct Candidate {
     user_id: u64,
     state: State,
     archive: Option<u64>,
+    /// The person sees the Box, so it has a row. Without one it is only counted in the totals.
+    row: bool,
 }

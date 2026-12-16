@@ -17,7 +17,16 @@ const sorts: { key: SortKey; label: string; value: (row: StatsRow) => number | n
     { key: 'errors', label: 'Errors', value: (r) => r.tool_errors },
 ];
 
-export default function Index({ range, ranges, everyone, boxes, models, agents, github_error }: StatsIndexPage) {
+export default function Index({
+    range,
+    ranges,
+    everyone,
+    boxes,
+    models,
+    agents,
+    others,
+    github_error,
+}: StatsIndexPage) {
     const [sort, setSort] = useState<SortKey>('tokens');
     const sorted = useMemo(() => {
         const value = sorts.find((s) => s.key === sort)!.value;
@@ -30,7 +39,8 @@ export default function Index({ range, ranges, everyone, boxes, models, agents, 
         <AppLayout wide>
             <h1>Statistics</h1>
             <p className="text-muted">
-                {everyone ? "Every launcher's Boxes." : 'Your Boxes and the Boxes of repositories you can read.'}
+                Your Boxes and the Boxes of repositories you can read.
+                {everyone && ' The totals below also count the Boxes shared with others that you cannot see.'}
             </p>
             {github_error && (
                 <p role="alert" className="text-bad">
@@ -114,6 +124,12 @@ export default function Index({ range, ranges, everyone, boxes, models, agents, 
                         ))}
                     </tbody>
                 </table>
+            )}
+
+            {others > 0 && (
+                <p className="text-muted">
+                    and {others} more {others === 1 ? 'Box' : 'Boxes'} you cannot see, counted in the totals
+                </p>
             )}
 
             <h2>Tokens by agent</h2>

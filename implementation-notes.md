@@ -11908,3 +11908,20 @@ they are stored as one unit. Deleting the minute rows' details without a marker 
 **Limits.** A detail older than the 30 days kept is gone with its row; a Box idle that long stores it again at
 its next sample. The migration changes the three columns with `.change()` (SQLite rebuilds the table) and drops
 their `'{}'` and `'[]'` defaults, so a row written without them is NULL, not empty.
+
+## 2026-12-16: an admin's statistics page names only the Boxes the admin may see (#427)
+
+**What.** `/stats` gave a Kitchen admin a row for every Box, but an admin is no reader of every repository
+(AGENTS.md, "The status page names no repository an admin cannot read"), and a launcher-alone Box does not exist to
+anyone but its launcher. Now an admin has the rows `Viewer::lists` and the readable archives give anyone. Every
+other Box whose audience admits others adds to the `models` and `agents` totals, has no row and no name, and is
+counted in the new prop `others`. A launcher-alone Box of someone else is counted nowhere. `others` is 0 for
+everyone else.
+
+**Alternatives.** Leaving the admin's totals to their rows only would have been simpler, but the totals then say
+less than the admin may know of the Kitchen's use. Counting launcher-alone Boxes in the totals was rejected: their
+existence is not the admin's to learn, and a total that moves with them tells it. `everyone` stays the name of
+the prop (it is the design contract's) and now means "the totals include Boxes without a row".
+
+**Cost.** An admin's request now asks GitHub per repository as anyone's does (`lists`), where the admin's rows used
+to ask nothing.
