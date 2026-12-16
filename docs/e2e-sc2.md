@@ -5532,6 +5532,27 @@ fails when jot reports he is signed out. Alice still sees her own token
 configured and can remove it. Only `login` and `configured` appear in the
 JSON response. No live jot account is needed. Phase 39 covers live accounts.
 
+### 33l — T3 links and devices (#414, manual)
+
+Use a running test Box and a stopped Box. Open **Boxes** as the launcher.
+Check that the stopped Box stays stopped, its terminal is disabled and the
+last launch time links to the launch log. Check the T3 totals against the rows.
+
+1. Open **T3 links**. Revoke any unused test invitation, create a link and
+   scan the QR code on a phone on the tailnet. On the next poll the phone
+   appears, the QR code disappears and the sheet says **No unused link**.
+2. Disconnect the phone and confirm it needs to pair again. Create another
+   link and revoke it before use. Confirm the invitation disappears from
+   `t3 auth pairing list --json` on the Box.
+3. Leave an approval pending, then a proposed plan. Each must show **Waiting**.
+   Confirm that running work shows **Working** and completed work shows
+   **Settled**. Compare the sheet with `GET /api/cli/boxes/{box}/t3`.
+   Use `DELETE /api/cli/boxes/{box}/t3/sessions/{id}` on a test device and
+   confirm it disappears. Keep links and credentials out of the test record.
+4. A second writer sees only their own link. A reader sees no sheet and
+   gets 404 from both endpoints. Check that the CLI status, Box list and
+   launch log contain no pairing URL or session credentials.
+
 ## Phase 34 — Kitchen: sibling repositories for a Box ⚠️ written, not yet run: no runner run and no install has these steps
 
 A repository names sibling repositories in the `[github]` table of its

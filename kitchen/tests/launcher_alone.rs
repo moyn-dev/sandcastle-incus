@@ -58,7 +58,7 @@ fn running() -> ProcessFake {
         .with("sc ls --json *", listing.to_string())
         .with(
             "sc connect -q *box.sh pair*",
-            "Pairing URL: http://0.0.0.0:3773/pair#token=abc\nApp link: t3code://pair?token=abc\n",
+            "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token=abc\nApp link: t3code://pair?token=abc\n",
         )
         .prevent_stray_processes()
 }

@@ -1,0 +1,258 @@
+import { Link } from '@inertiajs/react';
+import { useCallback, useEffect, useReducer, useState, type ReactNode } from 'react';
+
+import type { ListPage } from '@/types/boxes';
+import type { ListedBox } from '@/types/lists';
+import BoxButtons from './BoxButtons';
+import BoxIcon from './BoxIcon';
+import JobStateTag from './JobStateTag';
+import T3Sheet from './T3Sheet';
+import { remaining, useT3, type T3 } from './useT3';
+import When from './When';
+
+const states = { running: 'Running', stopped: 'Stopped', absent: 'Not on Sandcastle', unknown: 'Unknown' };
+const colors = { open: 'text-ok', closed: 'text-bad', merged: 'text-accent' };
+const columns = 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_7rem_14rem_8rem_13.75rem] lg:items-center';
+const flame = 'bg-orange-500/15 text-orange-800 dark:text-orange-300';
+
+interface Counts {
+    waiting: number;
+    working: number;
+    connected: number;
+}
+
+function DeviceLine({ devices, connected }: { devices: T3['devices']; connected: number }) {
+    const latest = Math.max(...devices.map((d) => (d.last_active_at ? Date.parse(d.last_active_at) : 0)));
+    return (
+        <div className="flex items-center gap-1.5 text-xs text-muted">
+            <BoxIcon name="devices" />
+            {!devices.length ? (
+                'No devices linked'
+            ) : (
+                <span>
+                    {devices.length} linked ·{' '}
+                    {connected || !latest ? (
+                        `${connected} connected now`
+                    ) : (
+                        <>
+                            active <When at={new Date(latest).toISOString()} />
+                        </>
+                    )}
+                </span>
+            )}
+        </div>
+    );
+}
+
+function Row({
+    box,
+    from,
+    report,
+}: {
+    box: ListedBox;
+    from: ListPage;
+    report: (machine: string, counts: Counts | null) => void;
+}) {
+    const [open, setOpen] = useState(false);
+    const [, tick] = useReducer((n: number) => n + 1, 0);
+    const busy = box.job?.state === 'queued' || box.job?.state === 'running';
+    const enabled = box.reach && box.state === 'running' && !busy;
+    const t3 = useT3(box.machine, enabled, open);
+    const state = enabled ? t3.state : undefined;
+    const waiting = state?.threads.filter((t) => t.state === 'waiting').length ?? 0;
+    const working = state?.threads.filter((t) => t.state === 'working').length ?? 0;
+    const connected = state?.devices.filter((d) => d.connected).length ?? 0;
+    const countdown = remaining(state, Date.now());
+
+    useEffect(() => {
+        report(box.machine, { waiting, working, connected });
+        return () => report(box.machine, null);
+    }, [box.machine, report, waiting, working, connected]);
+
+    useEffect(() => {
+        const timer = window.setInterval(tick, countdown ? 1000 : 60000);
+        return () => window.clearInterval(timer);
+    }, [!!countdown]);
+
+    const log = box.launch_job ? `/jobs/${box.launch_job}` : `/boxes/${box.machine}/log`;
+    return (
+        <article
+            aria-label={box.machine}
+            className={`${columns} relative grid-cols-2 border-t border-border py-5 px-4 text-sm ${waiting ? 'shadow-[inset_3px_0_0_#f97316]' : ''}`}
+        >
+            <div className="col-span-2 min-w-0 wrap-anywhere lg:col-span-1">
+                <div className="font-mono font-semibold">{box.machine}</div>
+                {box.path ? (
+                    <a href={box.target.github_url}>{box.target.label}</a>
+                ) : (
+                    <Link href={box.target.path}>{box.target.label}</Link>
+                )}
+                {box.issue_state && (
+                    <span className={`ml-2 text-xs ${colors[box.issue_state]}`}>{box.issue_state}</span>
+                )}
+                {box.title && <div className="text-muted">{box.title}</div>}
+                {!box.mine && box.launcher && <div className="text-muted">by {box.launcher}</div>}
+                {box.path && (
+                    <details className="mt-1 text-xs text-muted">
+                        <summary className="cursor-pointer">Connect</summary>
+                        <code className="select-all">sc connect {box.path}</code>
+                        {box.herdr_link && (
+                            <div>
+                                <a href={box.herdr_link}>Add to herdr</a>
+                            </div>
+                        )}
+                    </details>
+                )}
+            </div>
+            <div className="space-y-1">
+                <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${box.state === 'running' ? 'bg-ok/10 text-ok' : 'bg-code text-muted'}`}
+                >
+                    <span className="size-1.5 rounded-full bg-current" />
+                    {states[box.state]}
+                </span>
+                {box.job && (busy || (box.job.kind !== 'launch' && !box.path)) && (
+                    <div>
+                        <Link href={`/jobs/${box.job.id}`}>
+                            {box.job.kind} <JobStateTag state={box.job.state} />
+                        </Link>
+                    </div>
+                )}
+                {box.work && (
+                    <div className="text-xs text-muted">
+                        {box.work === 'clean' ? 'work all pushed' : 'work not pushed'}
+                    </div>
+                )}
+            </div>
+            <div className="col-span-2 row-start-3 space-y-1.5 lg:col-span-1 lg:row-start-auto">
+                {state ? (
+                    <>
+                        <span
+                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${waiting ? flame : 'bg-ok/10 text-ok'}`}
+                        >
+                            <span className="size-1.5 rounded-full bg-current" />
+                            {waiting ? `${waiting} waiting for you` : working ? `${working} working` : 'All settled'}
+                        </span>
+                        <DeviceLine devices={state.devices} connected={connected} />
+                        {countdown && <div className="text-xs font-medium text-accent tabular-nums">{countdown}</div>}
+                    </>
+                ) : (
+                    <span className="text-muted">
+                        {!box.reach
+                            ? 'Restricted'
+                            : box.state === 'stopped' || box.state === 'absent'
+                              ? 'T3 off'
+                              : !enabled || state === null
+                                ? 'T3 unavailable'
+                                : 'Checking T3…'}
+                    </span>
+                )}
+            </div>
+            <div className="col-start-2 row-start-2 lg:col-start-auto lg:row-start-auto">
+                <div className="font-medium tabular-nums">
+                    <When at={box.launched_at} />
+                </div>
+                <Link href={log} className={`text-xs ${box.last_launch === 'failed' ? 'text-bad' : 'text-ok'}`}>
+                    {box.last_launch === 'failed'
+                        ? 'Failed · see log'
+                        : box.last_launch === 'done'
+                          ? 'Launched'
+                          : 'Launch log'}
+                </Link>
+                {box.paired_at && (
+                    <div className="text-xs text-muted">
+                        Paired <When at={box.paired_at} />
+                    </div>
+                )}
+            </div>
+            <div className="col-span-2 lg:col-span-1">
+                <BoxButtons
+                    box={box}
+                    busy={busy}
+                    unused={!!countdown}
+                    waiting={waiting > 0}
+                    from={from}
+                    open={() => {
+                        t3.reset();
+                        setOpen(true);
+                    }}
+                />
+            </div>
+            {open && enabled && (
+                <T3Sheet
+                    machine={box.machine}
+                    countdown={countdown}
+                    t3={t3}
+                    close={() => {
+                        setOpen(false);
+                        t3.reset();
+                    }}
+                />
+            )}
+        </article>
+    );
+}
+
+export default function BoxList({
+    boxes,
+    from,
+    heading,
+    children,
+}: {
+    boxes: ListedBox[];
+    from: ListPage;
+    heading: ReactNode;
+    children?: ReactNode;
+}) {
+    const [counts, setCounts] = useState(new Map<string, Counts>());
+    const report = useCallback((machine: string, next: Counts | null) => {
+        setCounts((previous) => {
+            const updated = new Map(previous);
+            if (next) updated.set(machine, next);
+            else updated.delete(machine);
+            return updated;
+        });
+    }, []);
+    const totals = { waiting: 0, working: 0, connected: 0 };
+    for (const row of counts.values()) {
+        totals.waiting += row.waiting;
+        totals.working += row.working;
+        totals.connected += row.connected;
+    }
+    return (
+        <section>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 [&_h1]:mb-0">
+                {heading}
+                {boxes.length > 0 && (
+                    <div className="flex flex-wrap gap-2 text-xs tabular-nums" aria-live="polite">
+                        <span className={`rounded-full px-3 py-1.5 ${totals.waiting ? flame : 'bg-code'}`}>
+                            <strong>{totals.waiting}</strong> waiting for you
+                        </span>
+                        <span className="rounded-full bg-code px-3 py-1.5">
+                            <strong>{totals.working}</strong> working
+                        </span>
+                        <span className="rounded-full bg-code px-3 py-1.5">
+                            <strong>{totals.connected}</strong> {totals.connected === 1 ? 'device' : 'devices'}{' '}
+                            connected now
+                        </span>
+                    </div>
+                )}
+            </div>
+            {children}
+            {boxes.length > 0 && (
+                <div className="mt-4 overflow-hidden rounded-xl border border-border">
+                    <div className={`${columns} hidden bg-bg px-4 py-3 text-xs font-semibold text-muted lg:grid`}>
+                        <span>Box</span>
+                        <span>State</span>
+                        <span>T3</span>
+                        <span>Last launch</span>
+                        <span>Actions</span>
+                    </div>
+                    {boxes.map((box) => (
+                        <Row key={box.machine} box={box} from={from} report={report} />
+                    ))}
+                </div>
+            )}
+        </section>
+    );
+}

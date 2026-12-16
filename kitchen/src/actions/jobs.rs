@@ -123,7 +123,7 @@ pub async fn starters_links(user: &User, job: &Job) -> laravel::Result<Option<Pa
         return Ok(None);
     }
 
-    pairing::kept(job.id).await
+    pairing::kept(job.id, &job.machine).await
 }
 
 /// Which attempt of a job has begun.

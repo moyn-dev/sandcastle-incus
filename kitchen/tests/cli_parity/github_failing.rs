@@ -129,7 +129,7 @@ async fn lena_with_a_box(app: &Application) -> laravel::Result<Lena> {
     let processes = launch_project(&machines)
         .with(
             "sc connect -q *box.sh pair*",
-            "Pairing URL: http://0.0.0.0:3773/pair#token=parity\nApp link: t3code://pair?token=parity\n",
+            "Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token=parity\nApp link: t3code://pair?token=parity\n",
         )
         .prevent_stray_processes();
 

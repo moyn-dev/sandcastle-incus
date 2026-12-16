@@ -50,6 +50,7 @@ pub struct BoxRow {
     /// `running`, `stopped`, `absent`, or `unknown` when Sandcastle did not answer.
     pub state: &'static str,
     pub launched_at: String,
+    pub launch_job: Option<u64>,
     pub last_launch: Option<LaunchResult>,
     pub paired_at: Option<String>,
     pub work: Option<Work>,
@@ -71,8 +72,6 @@ pub struct Pairing {
 pub struct ShownBox {
     #[serde(flatten)]
     pub row: BoxRow,
-    /// The Box's newest launch job, whose log is the Box's launch log.
-    pub launch_job: Option<u64>,
     /// Only for a person who reaches the Box, and only the links that person asked for.
     pub pairing: Option<Pairing>,
 }
@@ -131,7 +130,6 @@ pub async fn shown(viewer: &mut Viewer<'_>, machine: &str, herdr: bool) -> larav
     let access = viewer
         .access(record.user_id, record.audience(), &record.target()?.repository)
         .await?;
-    let launch_job = launch_job(&record).await?.map(|job| job.id);
     let pairing = match access.can_reach() {
         true => pairing::kept_asked(&record.machine, viewer.user.id)
             .await?
@@ -146,7 +144,6 @@ pub async fn shown(viewer: &mut Viewer<'_>, machine: &str, herdr: bool) -> larav
 
     Ok(ShownBox {
         row: rows.remove(0),
-        launch_job,
         pairing,
     })
 }
@@ -217,6 +214,15 @@ async fn rows(
             reach: access.can_reach(),
             state,
             launched_at: record.launched_at.to_string(),
+            launch_job: jobs
+                .iter()
+                .find(|job| {
+                    job.machine == record.machine
+                        && job.kind == JobKind::Launch
+                        && job.owner == record.owner
+                        && job.repo == record.repo
+                })
+                .map(|job| job.id),
             last_launch: record.last_launch,
             paired_at: record.paired_at.map(|at| at.to_string()),
             work,

@@ -65,9 +65,10 @@ fn sc(public_hostnames: &'static [&'static str], default_port: u16) -> ProcessFa
             "sc connect -q *box.sh secrets*",
             format!(
                 "== 4. box\nThread path: /threads/abc\n== 5. pairing\n\
-                 Pairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?pairingUrl=http%3A%2F%2F0.0.0.0%3A3773%2Fpair%23token%3D{PAIRING_TOKEN}\n"
+                 Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token={PAIRING_TOKEN}\nApp link: t3code://pair?pairingUrl=http%3A%2F%2F0.0.0.0%3A3773%2Fpair%23token%3D{PAIRING_TOKEN}\n"
             ),
         )
+        .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))
         .prevent_stray_processes()
 }
 

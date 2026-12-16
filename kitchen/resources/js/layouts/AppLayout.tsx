@@ -4,11 +4,11 @@ import type { ReactNode } from 'react';
 import JobToast from '@/components/JobToast';
 import type { SharedProps } from '@/types/shared';
 
-export default function AppLayout({ children }: { children: ReactNode }) {
+export default function AppLayout({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
     const { status, user, job_toast, running_jobs } = usePage<SharedProps>().props;
 
     return (
-        <div className="mx-auto max-w-3xl px-4 py-10">
+        <div className={`mx-auto px-4 py-10 ${wide ? 'max-w-7xl' : 'max-w-3xl'}`}>
             <header className="mb-4 flex flex-wrap items-center justify-between gap-4 px-1">
                 <nav className="flex items-center gap-4">
                     <Link href="/" className="text-lg font-bold text-fg no-underline">
@@ -44,7 +44,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     {status}
                 </p>
             )}
-            <main className="rounded-xl border border-border bg-card px-8 py-7">{children}</main>
+            <main className={`rounded-xl border border-border bg-card py-7 ${wide ? 'px-4 sm:px-8' : 'px-8'}`}>
+                {children}
+            </main>
             {job_toast && <JobToast initial={job_toast} />}
         </div>
     );
