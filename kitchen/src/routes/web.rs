@@ -4,9 +4,9 @@ use laravel::prelude::*;
 use crate::http::handlers::cli_approval;
 use crate::http::handlers::{
     archive_downloads, archive_sessions, archives, box_list, box_logs, box_pairings, box_sessions, box_statuses,
-    box_stops, box_t3, boxes, cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs, fallback, github_app,
-    github_app_setup, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, jot, launch, launches,
-    pull_launch, repository_launch, repository_secrets, sign_out, simulated_sign_in,
+    box_stops, box_t3, box_t3_opens, boxes, cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs, fallback,
+    github_app, github_app_setup, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, jot, launch,
+    launches, pull_launch, repository_launch, repository_secrets, sign_out, simulated_sign_in,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -42,6 +42,10 @@ pub fn routes(route: &mut Router) {
     route.get("/boxes/{machine}/t3", box_t3::show);
     route
         .post("/boxes/{machine}/t3/pairing", box_t3::create)
+        .middleware(Timeout::after(3.minutes()))
+        .middleware(Throttle::per_minute(10));
+    route
+        .get("/boxes/{machine}/t3/open", box_t3_opens::show)
         .middleware(Timeout::after(3.minutes()))
         .middleware(Throttle::per_minute(10));
     route.delete("/boxes/{machine}/t3/pairing", box_t3::revoke);

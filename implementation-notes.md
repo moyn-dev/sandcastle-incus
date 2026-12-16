@@ -5,6 +5,47 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-16 — Open in T3: a pairing link that nothing keeps (#424)
+
+**A `GET` creates the token.** `GET /boxes/{machine}/t3/open` makes a new T3
+pairing token on every visit. A `POST` would need a form and JavaScript to open
+the new tab, and the issue asks for a stable link an agent can hand a person
+(MCP `open_url`). The usual risk of a state-changing `GET` is a cross-site
+request. Here such a request needs the person's session, creates at most one
+unused token that lives 2 minutes, and the token reaches only that person's
+browser, in the redirect's fragment, which no server sees. `Throttle` of 10 a
+minute bounds the rest.
+
+**Nothing keeps the link.** The sheet's `ask` keeps its links encrypted in the
+cache for 15 minutes so the sheet can show them again. Open in T3 never shows a
+link twice, so `pairing::open` keeps nothing: no cache row, no log line, no
+prop, no flash. The redirect carries `Cache-Control: private, no-store`. The
+shared body of `ask` moved into a private `invite(record, ttl, label)`, and
+`ask` keeps its links after it.
+
+**A refusal returns to `/boxes`, not the list it came from.** The link opens a
+new tab, so the list in the old tab stays where it was. The new tab lands on
+`/boxes` with the refusal's sentence as the `status` flash. Carrying a `return`
+in the URL would add a parameter to a link that should be stable.
+
+**Old Box scripts.** `box.sh pair [<ttl> [<label>]]` takes both as optional,
+and the sheet now passes `15m` and `Kitchen launch` explicitly, which is what
+the script did without arguments. A Box launched before this change has the old
+`box.sh`, which ignores the arguments and makes a 15-minute token labelled
+`Kitchen launch`. The link still works; it lives longer, and its label does not
+name the person. A Launch updates the script. Refusing old Boxes was the
+alternative, and it would break the button for no security gain the
+fragment-only token does not already give.
+
+**The label** is `Kitchen open <login> <UTC time to the second>`, and `box.sh`
+appends a uuid as before, so simultaneous opens stay unique and T3's device
+list says who paired and when. Both arguments are single-quoted on the
+`sc connect` command line.
+
+**The button** is a plain `<a target="_blank" rel="noopener noreferrer">`, not
+an Inertia link, since the answer is a redirect off the Kitchen. Like the T3
+links button, it is disabled while the Box is stopped or busy.
+
 ## 2026-12-16 — A visible Box ID, and launching from the list stays there (#421)
 
 **The ID is the `boxes` row's id, `B-<n>`.** The issue asked for the Kitchen's

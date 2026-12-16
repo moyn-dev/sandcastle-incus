@@ -212,3 +212,31 @@ async fn a_box_is_named_by_its_id_as_well_as_its_machine_name(app: Application) 
     );
     Ok(())
 }
+
+/// `pair_link` also answers "Open in T3"'s stable link (#424), by the Box's machine name.
+#[laravel::test(app = simulated_app)]
+async fn pair_link_answers_the_open_in_t3_link(app: Application) -> laravel::Result<()> {
+    let _jot = support::jot::identities(["ada", "ada"]);
+    linked(&app, Person::new("ada").writes("moyn-dev/demo")).await?;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let _processes = process::fake()
+        .with(
+            "sc ls --json *",
+            json!({"listings":[{"entries":[{"name":"ada-demo-1","kind":"machine","state":"running","privateIP":"10.0.0.5"}]}]})
+                .to_string(),
+        )
+        .with(
+            "sc connect -q *box.sh pair*",
+            "Pairing id: pair-1\nPairing URL: http://0.0.0.0:3773/pair#token=abc\nApp link: t3code://pair?token=abc\n",
+        )
+        .prevent_stray_processes();
+
+    let answer = call_tool(&app, "pair_link", json!({"box": format!("B-{}", record.id)})).await;
+    assert_eq!(
+        answer["open_url"],
+        format!("{KITCHEN}/boxes/ada-demo-1/t3/open"),
+        "{answer}"
+    );
+    assert_eq!(answer["pairing_url"], "http://10.0.0.5:3773/pair#token=abc");
+    Ok(())
+}
