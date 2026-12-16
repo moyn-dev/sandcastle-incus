@@ -12,7 +12,7 @@ use crate::actions::sc;
 use crate::actions::visibility::Viewer;
 use crate::http::handlers::home;
 use crate::http::handlers::launch::{job_summary, target_props};
-use crate::models::{Archive, BoxRecord, Job, JobKind, LaunchResult, TargetState, User, Work};
+use crate::models::{Archive, BoxId, BoxRecord, Job, JobKind, LaunchResult, TargetState, User, Work};
 
 /// Which Boxes a list shows. An unknown word is the person's own Boxes, as the page has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -36,6 +36,8 @@ impl View {
 /// One Box of the list.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxRow {
+    /// The Box's visible ID, such as `B-42`.
+    pub id: BoxId,
     pub machine: String,
     /// The Machine's Sandcastle Path, as `sc connect` takes it.
     pub path: String,
@@ -206,6 +208,7 @@ async fn rows(
         let state = home::state(machines.as_deref(), &record.machine);
         let work = record.work_since_launch();
         boxes.push(BoxRow {
+            id: record.box_id(),
             path: format!("{project}/{}", record.machine),
             target: target_props(&target),
             issue_state: match &issue {

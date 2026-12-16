@@ -31,6 +31,11 @@ export default function DeletedArchives({ archives }: { archives: ArchiveSummary
                             {archives.map((archive) => (
                                 <tr key={archive.id}>
                                     <td>
+                                        {archive.box_id && (
+                                            <span className="mr-2 font-mono text-accent" title="Box ID">
+                                                {archive.box_id}
+                                            </span>
+                                        )}
                                         <code>{archive.machine}</code>
                                     </td>
                                     <td>

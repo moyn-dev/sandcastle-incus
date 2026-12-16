@@ -66,6 +66,7 @@ async fn boxes_of(user: &User) -> laravel::Result<(Vec<Value>, Option<String>)> 
     for record in &records {
         let job = jobs.iter().find(|job| job.machine == record.machine);
         boxes.push(json!({
+            "id": record.box_id(),
             "machine": record.machine,
             "target": target_props(&record.target()?),
             "title": record.title,

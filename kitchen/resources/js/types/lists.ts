@@ -5,6 +5,8 @@ export type IssueState = 'open' | 'closed' | 'merged';
 
 /** A Box in the Box list. */
 export interface ListedBox {
+    /** The Box's short visible ID, such as `B-42`. A launch after a delete gets a new one. */
+    id: string;
     machine: string;
     /** The Box's Sandcastle Path, for `sc connect`. */
     path: string;

@@ -136,6 +136,7 @@ pub async fn record(
     create!(Archive {
         file: file,
         machine: &record.machine,
+        box_id: record.id,
         user_id: record.user_id,
         owner: &record.owner,
         repo: &record.repo,

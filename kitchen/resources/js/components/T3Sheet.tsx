@@ -6,6 +6,8 @@ import type { T3, useT3 } from './useT3';
 import When from './When';
 
 interface Props {
+    /** The Box's visible ID. */
+    id: string;
     machine: string;
     close: () => void;
     t3: ReturnType<typeof useT3>;
@@ -143,7 +145,7 @@ function Details({ state, t3, countdown }: Pick<Props, 't3' | 'countdown'> & { s
     );
 }
 
-export default function T3Sheet({ machine, close, t3, countdown }: Props) {
+export default function T3Sheet({ id, machine, close, t3, countdown }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     useEffect(() => {
         const element = dialog.current;
@@ -166,7 +168,10 @@ export default function T3Sheet({ machine, close, t3, countdown }: Props) {
                         <h2 className="m-0 text-xl" id="t3-title">
                             T3 links
                         </h2>
-                        <div className="font-mono text-muted wrap-anywhere">{machine}</div>
+                        <div className="font-mono text-muted wrap-anywhere">
+                            <span className="mr-2 text-accent">{id}</span>
+                            {machine}
+                        </div>
                     </div>
                     <button aria-label="Close" title="Close" className={iconButton} onClick={close}>
                         <BoxIcon name="x" />

@@ -11,6 +11,8 @@ interface Job {
     kind: 'launch' | 'delete' | 'stop' | 'bake';
     state: JobState;
     machine: string;
+    /** The Box's visible ID, such as `B-42`; `null` for a bake and for a job from before IDs were kept. */
+    box_id: string | null;
     login: string;
     started_at: string | null;
     seconds: number | null;
@@ -64,7 +66,8 @@ export default function Show({ job, target, phases, notes, links }: Props) {
     return (
         <AppLayout>
             <h1>
-                {JOB_TITLES[job.kind]} of {job.machine}
+                {JOB_TITLES[job.kind]} of {job.box_id && <span className="text-accent">{job.box_id} </span>}
+                {job.machine}
             </h1>
             <p>
                 <JobStateTag state={job.state} /> &middot; <Link href={target.path}>{target.label}</Link> &middot; by{' '}

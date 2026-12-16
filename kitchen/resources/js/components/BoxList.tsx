@@ -114,7 +114,12 @@ function Row({
             className={`${columns} relative grid-cols-2 border-t border-border py-5 px-4 text-sm ${waiting ? 'shadow-[inset_3px_0_0_#f97316]' : ''}`}
         >
             <div className="col-span-2 min-w-0 wrap-anywhere lg:col-span-1">
-                <div className="font-mono font-semibold">{box.machine}</div>
+                <div className="font-mono font-semibold">
+                    <span className="mr-2 text-accent" title="Box ID">
+                        {box.id}
+                    </span>
+                    {box.machine}
+                </div>
                 {box.path ? (
                     <a href={box.target.github_url}>{box.target.label}</a>
                 ) : (
@@ -220,6 +225,7 @@ function Row({
             </div>
             {open && enabled && (
                 <T3Sheet
+                    id={box.id}
                     machine={box.machine}
                     countdown={countdown}
                     t3={t3}

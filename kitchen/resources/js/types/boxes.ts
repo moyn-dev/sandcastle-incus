@@ -28,6 +28,8 @@ export interface ArchiveSummary {
     id: number;
     file: string;
     machine: string;
+    /** The ID the Box had, such as `B-42`; `null` for an archive from before IDs were kept. */
+    box_id: string | null;
     target: Target;
     title: string | null;
     /** The launcher's login. */

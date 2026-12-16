@@ -12,6 +12,7 @@ use crate::actions::sign_in::{SignIn, sign_in};
 use crate::config::box_token::BoxTokenMode;
 use crate::config::github::GitHub;
 use crate::http::handlers::home;
+use crate::http::list_page::ListPage;
 use crate::models::User;
 
 /// Sends the person to GitHub to authorize the Kitchen's GitHub App. A GitHub App asks for no
@@ -76,7 +77,11 @@ pub async fn finish(auth: Auth<User>, session: Session, person: &Person, token: 
     }
     github::remember_token(&session, &user, token)?;
 
-    Ok(Redirect::intended(home::show, ()).into_response())
+    let back = Redirect::intended(home::show, ());
+    Ok(match session.pull::<String>(AFTER_SIGN_IN) {
+        Some(note) => back.with("status", note).into_response(),
+        None => back.into_response(),
+    })
 }
 
 /// Signs the browser out and shows why the person may not use the Kitchen. A refusal on a silent
@@ -102,6 +107,29 @@ pub fn rate_limited(limited: &RateLimited) -> Response {
             .into_response(),
         None => response.into_response(),
     }
+}
+
+/// What the page after the next sign-in says. A flash would not last through GitHub.
+const AFTER_SIGN_IN: &str = "after_sign_in";
+
+/// [`reauthorize`] for a launch from a list of Boxes (#421): the person comes back to the list,
+/// which says that nothing was launched. A launch hands the session's token to its Box, so the
+/// next launch from the list comes here.
+pub fn reauthorize_to_list(session: &Session, page: ListPage) -> Response {
+    github::forget_token(session);
+    if laravel::config().section::<GitHub>().simulate_token.is_some() {
+        return page
+            .back()
+            .with("status", "Sign in again, then launch the Box.")
+            .into_response();
+    }
+    session.put("url.intended", laravel::url::to(page.path()));
+    session.put(
+        AFTER_SIGN_IN,
+        "You are signed in with GitHub again. Nothing was launched yet: launch the Box once more.",
+    );
+
+    redirect!(redirect).into_response()
 }
 
 /// How a browser that needs the person's GitHub token gets one: back through GitHub, then to the

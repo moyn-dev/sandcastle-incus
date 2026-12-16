@@ -11,6 +11,7 @@ import type { ListedBox } from '@/types/lists';
 import type { SharedProps } from '@/types/shared';
 
 interface BoxRow {
+    id: string;
     machine: string;
     target: Target;
     title: string | null;
@@ -60,7 +61,7 @@ export default function Home({ version, org, simulated, boxes, sandcastle_error,
                             Paste the GitHub URL of a repository, an issue or a pull request, or a reference such as{' '}
                             <code>owner/repo#12</code>.
                         </p>
-                        <GoForm />
+                        <GoForm from="/" />
                     </section>
                     <BoxList
                         from="/"

@@ -243,3 +243,43 @@ async fn an_empty_client_id_from_the_deploy_is_no_override(app: Application) -> 
 
     Ok(())
 }
+
+/// A launch from a list without a usable GitHub token (#421) goes through GitHub and back to
+/// the list, which says that nothing was launched.
+#[laravel::test(app = fresh_kitchen)]
+async fn a_launch_from_a_list_that_needs_github_comes_back_to_the_list(app: Application) -> laravel::Result<()> {
+    use laravel::time::ToSpan;
+
+    let _http = github();
+    stored_app().await?;
+    let start = app.get("/auth/github/redirect").await;
+    let state = parameter(start.header("location").unwrap(), "state");
+    let signed_in = app
+        .get(format!("/auth/github/callback?code=c&state={state}"))
+        .with_cookies_from(&start)
+        .await;
+    signed_in.assert_authenticated();
+    // The session keeps the token for an hour at most.
+    app.travel(61.minutes());
+
+    let launch = app
+        .post("/launches")
+        .form([("url", "moyn-dev/kitchen#7"), ("return", "/boxes")])
+        .with_cookies_from(&signed_in)
+        .await;
+    launch.assert_redirect_to("/auth/github/redirect");
+
+    let again = app.get("/auth/github/redirect").with_cookies_from(&launch).await;
+    let state = parameter(again.header("location").unwrap(), "state");
+    app.get(format!("/auth/github/callback?code=c&state={state}"))
+        .with_cookies_from(&again)
+        .await
+        .assert_redirect_to("/boxes")
+        .assert_session_has(
+            "status",
+            "You are signed in with GitHub again. Nothing was launched yet: launch the Box once more.",
+        );
+    assert_eq!(app::models::Job::query().count().await?, 0);
+
+    Ok(())
+}

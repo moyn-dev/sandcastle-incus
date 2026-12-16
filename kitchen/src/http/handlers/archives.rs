@@ -10,7 +10,7 @@ use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::actions::transcript;
 use crate::http::handlers::launch::target_props;
-use crate::models::{Archive, User};
+use crate::models::{Archive, BoxId, User};
 
 /// A deleted Box's archive: what it was, and the Claude Code sessions in it.
 pub async fn show(
@@ -61,6 +61,7 @@ pub async fn summary(archive: &Archive, access: Access) -> laravel::Result<Value
         "id": archive.id,
         "file": archive.file,
         "machine": archive.machine,
+        "box_id": archive.box_id.map(BoxId),
         "target": match archive.target() {
             Ok(target) => target_props(&target),
             Err(_) => unnamed_target(archive),
