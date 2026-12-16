@@ -172,7 +172,8 @@ pub fn compaction_cutoff(now: Timestamp) -> Timestamp {
 /// `rows`, which are ordered by Box and time, split into one group per Box and 15-minute bucket.
 pub fn by_bucket<T>(rows: Vec<T>, key: impl Fn(&T) -> (Option<u64>, Timestamp)) -> Vec<Vec<T>> {
     let width = BUCKET_MINUTES * 60;
-    let mut groups: Vec<((Option<u64>, i64), Vec<T>)> = Vec::new();
+    type Group<T> = ((Option<u64>, i64), Vec<T>);
+    let mut groups: Vec<Group<T>> = Vec::new();
     for row in rows {
         let (box_id, at) = key(&row);
         let wanted = (box_id, at.as_second().div_euclid(width));

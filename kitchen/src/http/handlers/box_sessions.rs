@@ -92,10 +92,10 @@ async fn readable(session: &Session, user: &User, machine: &str) -> laravel::Res
     Ok(record)
 }
 
-fn needs_token(error: &laravel::Error) -> bool {
+pub(crate) fn needs_token(error: &laravel::Error) -> bool {
     error.downcast_ref::<GitHubTokenNeeded>().is_some()
 }
 
-fn is_inertia(request: &Request) -> bool {
+pub(crate) fn is_inertia(request: &Request) -> bool {
     request.header("x-inertia").is_some()
 }

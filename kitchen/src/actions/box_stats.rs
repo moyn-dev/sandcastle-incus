@@ -190,7 +190,11 @@ impl From<&BoxActivitySample> for ActivityRow {
             models_known: !models.is_empty() || row.input_tokens + row.output_tokens == 0,
             models: models
                 .into_iter()
-                .flat_map(|(agent, by_model)| by_model.into_iter().map(move |(model, tokens)| ((agent.clone(), model), tokens)))
+                .flat_map(|(agent, by_model)| {
+                    by_model
+                        .into_iter()
+                        .map(move |(model, tokens)| ((agent.clone(), model), tokens))
+                })
                 .collect(),
             threads: serde_json::from_str(&row.threads).unwrap_or_default(),
             tools: serde_json::from_str(&row.tools).unwrap_or_default(),
@@ -214,6 +218,15 @@ pub struct BoxStats {
     pub threads: Vec<ThreadStats>,
     pub tools: Vec<ToolStats>,
     pub errors: Vec<ErrorStats>,
+}
+
+impl BoxStats {
+    /// Whether any sample or counted interval falls in the range.
+    pub fn has_samples(&self) -> bool {
+        self.buckets
+            .iter()
+            .any(|bucket| bucket.memory_bytes.is_some() || bucket.tokens.is_some() || bucket.tool_calls.is_some())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -375,8 +388,10 @@ impl Usage {
             self.used_ns += used as f64;
             self.allowed_ns += seconds * allowance;
         }
-        self.disk_read.add(before.disk_read_bytes, after.disk_read_bytes, seconds);
-        self.disk_write.add(before.disk_write_bytes, after.disk_write_bytes, seconds);
+        self.disk_read
+            .add(before.disk_read_bytes, after.disk_read_bytes, seconds);
+        self.disk_write
+            .add(before.disk_write_bytes, after.disk_write_bytes, seconds);
         self.net_rx.add(before.net_rx_bytes, after.net_rx_bytes, seconds);
         self.net_tx.add(before.net_tx_bytes, after.net_tx_bytes, seconds);
     }
@@ -402,8 +417,14 @@ impl Gauges {
         let minutes = i128::from(row.minutes);
         self.memory_sum += i128::from(row.memory_bytes) * minutes;
         self.memory_weight += minutes;
-        self.memory_min = Some(self.memory_min.map_or(row.memory_min_bytes, |min| min.min(row.memory_min_bytes)));
-        self.memory_max = Some(self.memory_max.map_or(row.memory_max_bytes, |max| max.max(row.memory_max_bytes)));
+        self.memory_min = Some(
+            self.memory_min
+                .map_or(row.memory_min_bytes, |min| min.min(row.memory_min_bytes)),
+        );
+        self.memory_max = Some(
+            self.memory_max
+                .map_or(row.memory_max_bytes, |max| max.max(row.memory_max_bytes)),
+        );
         if let Some(processes) = row.processes {
             self.processes_sum += i128::from(processes) * minutes;
             self.processes_weight += minutes;
@@ -459,7 +480,11 @@ fn intervals<'a, T>(
 pub fn agent_key(agent: &str) -> String {
     let lower = agent.to_ascii_lowercase();
 
-    lower.strip_suffix("agent").filter(|rest| !rest.is_empty()).unwrap_or(&lower).to_owned()
+    lower
+        .strip_suffix("agent")
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(&lower)
+        .to_owned()
 }
 
 #[derive(Debug, Default)]
@@ -498,7 +523,9 @@ pub fn compute(window: &Window, usage: &[UsageRow], activity: &[ActivityRow], no
 
     let mut totals = Totals::default();
     for (before, after) in intervals(activity, |row| row.at, |row| row.minutes) {
-        let Some(index) = after.at.and_then(|at| window.index(at)) else { continue };
+        let Some(index) = after.at.and_then(|at| window.index(at)) else {
+            continue;
+        };
         let bucket = &mut counted[index];
         totals.tool_calls += grown(&mut bucket.tool_calls, before.tool_calls, after.tool_calls);
         totals.tool_errors += grown(&mut bucket.tool_errors, before.tool_errors, after.tool_errors);
@@ -534,7 +561,10 @@ pub fn compute(window: &Window, usage: &[UsageRow], activity: &[ActivityRow], no
         for (name, tool) in &after.tools {
             let was = before.tools.get(name).copied().unwrap_or_default();
             let sum = totals.tools.entry(name.clone()).or_default();
-            *sum = (sum.0 + (tool.calls - was.calls).max(0), sum.1 + (tool.errors - was.errors).max(0));
+            *sum = (
+                sum.0 + (tool.calls - was.calls).max(0),
+                sum.1 + (tool.errors - was.errors).max(0),
+            );
         }
     }
 
@@ -560,7 +590,11 @@ pub fn compute(window: &Window, usage: &[UsageRow], activity: &[ActivityRow], no
     let newest_activity = activity.last();
     let titles: BTreeMap<&str, &str> = newest_activity
         .into_iter()
-        .flat_map(|row| row.threads.iter().map(|(id, thread)| (id.as_str(), thread.title.as_str())))
+        .flat_map(|row| {
+            row.threads
+                .iter()
+                .map(|(id, thread)| (id.as_str(), thread.title.as_str()))
+        })
         .collect();
     let models: Vec<ModelStats> = {
         let mut models: Vec<_> = totals
@@ -574,7 +608,11 @@ pub fn compute(window: &Window, usage: &[UsageRow], activity: &[ActivityRow], no
                 cached_tokens: *cached,
             })
             .collect();
-        models.sort_by(|a, b| (b.input_tokens + b.output_tokens).cmp(&(a.input_tokens + a.output_tokens)).then_with(|| (&a.agent, &a.model).cmp(&(&b.agent, &b.model))));
+        models.sort_by(|a, b| {
+            (b.input_tokens + b.output_tokens)
+                .cmp(&(a.input_tokens + a.output_tokens))
+                .then_with(|| (&a.agent, &a.model).cmp(&(&b.agent, &b.model)))
+        });
         models
     };
     let threads = thread_stats(window, newest_activity, &totals);
@@ -644,7 +682,9 @@ fn agent_stats(models: &[ModelStats], threads: &[ThreadStats]) -> Vec<AgentStats
         agent.cached_tokens += model.cached_tokens;
     }
     for thread in threads {
-        let agent = agents.entry(thread.agent.as_deref().map_or_else(|| "unknown".to_owned(), agent_key)).or_default();
+        let agent = agents
+            .entry(thread.agent.as_deref().map_or_else(|| "unknown".to_owned(), agent_key))
+            .or_default();
         agent.tool_calls += thread.tool_calls;
         agent.tool_errors += thread.tool_errors;
         agent.prompts += thread.prompts;
@@ -654,7 +694,11 @@ fn agent_stats(models: &[ModelStats], threads: &[ThreadStats]) -> Vec<AgentStats
         .into_iter()
         .map(|(name, agent)| AgentStats { agent: name, ..agent })
         .collect();
-    agents.sort_by(|a, b| (b.input_tokens + b.output_tokens).cmp(&(a.input_tokens + a.output_tokens)).then_with(|| a.agent.cmp(&b.agent)));
+    agents.sort_by(|a, b| {
+        (b.input_tokens + b.output_tokens)
+            .cmp(&(a.input_tokens + a.output_tokens))
+            .then_with(|| a.agent.cmp(&b.agent))
+    });
 
     agents
 }
@@ -694,7 +738,7 @@ fn error_stats(window: &Window, newest: Option<&ActivityRow>, titles: &BTreeMap<
                 .map(|title| (*title).to_owned()),
         })
         .collect();
-    errors.sort_by(|a, b| b.at.cmp(&a.at));
+    errors.sort_by_key(|error| std::cmp::Reverse(error.at));
     errors.truncate(TOP_ERRORS);
 
     errors
@@ -742,7 +786,11 @@ mod tests {
             models_known: true,
             models: BTreeMap::from([(
                 ("claude".to_owned(), "opus".to_owned()),
-                ModelTokens { input: tokens, output: tokens / 10, cached: tokens / 2 },
+                ModelTokens {
+                    input: tokens,
+                    output: tokens / 10,
+                    cached: tokens / 2,
+                },
             )]),
             ..ActivityRow::default()
         }
@@ -753,7 +801,11 @@ mod tests {
     }
 
     fn bucket_at(stats: &BoxStats, minute: i64) -> &StatsBucket {
-        stats.buckets.iter().find(|bucket| bucket.at == at(minute)).expect("bucket")
+        stats
+            .buckets
+            .iter()
+            .find(|bucket| bucket.at == at(minute))
+            .expect("bucket")
     }
 
     #[test]
@@ -780,7 +832,10 @@ mod tests {
 
     #[test]
     fn a_minute_without_a_sample_is_a_gap_and_not_zero() {
-        let stats = compute_at(&[usage(10, 0, Some(0), 100), usage(11, 60_000_000_000, Some(6000), 100)], &[]);
+        let stats = compute_at(
+            &[usage(10, 0, Some(0), 100), usage(11, 60_000_000_000, Some(6000), 100)],
+            &[],
+        );
 
         assert_eq!(bucket_at(&stats, 11).cpu_percent, Some(50.0));
         assert_eq!(bucket_at(&stats, 11).disk_read_bps, Some(100.0));
@@ -810,8 +865,14 @@ mod tests {
 
     #[test]
     fn two_samples_further_apart_than_three_spans_make_no_interval() {
-        let near = compute_at(&[usage(10, 0, Some(0), 1), usage(13, 180_000_000_000, Some(180), 1)], &[]);
-        let far = compute_at(&[usage(10, 0, Some(0), 1), usage(14, 240_000_000_000, Some(240), 1)], &[]);
+        let near = compute_at(
+            &[usage(10, 0, Some(0), 1), usage(13, 180_000_000_000, Some(180), 1)],
+            &[],
+        );
+        let far = compute_at(
+            &[usage(10, 0, Some(0), 1), usage(14, 240_000_000_000, Some(240), 1)],
+            &[],
+        );
 
         assert_eq!(bucket_at(&near, 13).disk_read_bps, Some(1.0));
         assert_eq!(bucket_at(&far, 14).disk_read_bps, None);
@@ -831,7 +892,11 @@ mod tests {
             &[],
             Timestamp::from_second(NOW).unwrap(),
         );
-        let bucket = stats.buckets.iter().find(|b| b.disk_read_bps.is_some()).expect("bucket");
+        let bucket = stats
+            .buckets
+            .iter()
+            .find(|b| b.disk_read_bps.is_some())
+            .expect("bucket");
 
         assert_eq!(bucket.disk_read_bps, Some(1.0));
         assert_eq!(bucket.memory_min_bytes, Some(50));
@@ -842,14 +907,25 @@ mod tests {
     fn tokens_per_agent_and_model_are_the_growth_and_a_reset_adds_nothing() {
         let stats = compute_at(
             &[],
-            &[activity(10, 5, 1000), activity(11, 9, 3000), activity(12, 2, 100), activity(13, 4, 600)],
+            &[
+                activity(10, 5, 1000),
+                activity(11, 9, 3000),
+                activity(12, 2, 100),
+                activity(13, 4, 600),
+            ],
         );
 
-        assert_eq!(bucket_at(&stats, 11).tokens, Some(BTreeMap::from([("claude/opus".to_owned(), 2200)])));
+        assert_eq!(
+            bucket_at(&stats, 11).tokens,
+            Some(BTreeMap::from([("claude/opus".to_owned(), 2200)]))
+        );
         assert_eq!(bucket_at(&stats, 11).tool_calls, Some(4));
         assert_eq!(bucket_at(&stats, 12).tokens, Some(BTreeMap::new()));
         assert_eq!(bucket_at(&stats, 12).tool_calls, None);
-        assert_eq!(bucket_at(&stats, 13).tokens, Some(BTreeMap::from([("claude/opus".to_owned(), 550)])));
+        assert_eq!(
+            bucket_at(&stats, 13).tokens,
+            Some(BTreeMap::from([("claude/opus".to_owned(), 550)]))
+        );
         assert_eq!(stats.totals.tokens, 2750);
         assert_eq!(stats.totals.input_tokens, 2500);
         assert_eq!(stats.totals.cached_tokens, 1250);
@@ -866,7 +942,10 @@ mod tests {
         let stats = compute_at(&[], &[legacy, activity(11, 0, 9000), activity(12, 0, 9500)]);
 
         assert_eq!(bucket_at(&stats, 11).tokens, None);
-        assert_eq!(bucket_at(&stats, 12).tokens, Some(BTreeMap::from([("claude/opus".to_owned(), 550)])));
+        assert_eq!(
+            bucket_at(&stats, 12).tokens,
+            Some(BTreeMap::from([("claude/opus".to_owned(), 550)]))
+        );
     }
 
     #[test]
@@ -881,22 +960,60 @@ mod tests {
         };
         let mut before = activity(10, 0, 0);
         before.threads.insert("t1".to_owned(), thread(1, 0, 1));
-        before.tools.insert("Read".to_owned(), ToolCount { calls: 1, errors: 0 });
+        before
+            .tools
+            .insert("Read".to_owned(), ToolCount { calls: 1, errors: 0 });
         let mut after = activity(12, 0, 0);
         after.threads.insert("t1".to_owned(), thread(4, 1, 2));
-        after.threads.insert("t2".to_owned(), Thread { agent: None, last_at: None, ..thread(0, 0, 0) });
+        after.threads.insert(
+            "t2".to_owned(),
+            Thread {
+                agent: None,
+                last_at: None,
+                ..thread(0, 0, 0)
+            },
+        );
         after.tools.insert("Read".to_owned(), ToolCount { calls: 4, errors: 1 });
         after.tools.insert("Bash".to_owned(), ToolCount { calls: 2, errors: 0 });
         after.errors = vec![
-            FailedTool { at: at(11), tool: "Read".to_owned(), thread: Some("t1".to_owned()) },
-            FailedTool { at: at(-500), tool: "Old".to_owned(), thread: None },
+            FailedTool {
+                at: at(11),
+                tool: "Read".to_owned(),
+                thread: Some("t1".to_owned()),
+            },
+            FailedTool {
+                at: at(-500),
+                tool: "Old".to_owned(),
+                thread: None,
+            },
         ];
         let stats = compute_at(&[], &[before, after]);
 
         assert_eq!(stats.threads.len(), 1);
-        assert_eq!((stats.threads[0].tool_calls, stats.threads[0].tool_errors, stats.threads[0].prompts), (3, 1, 1));
-        assert_eq!(stats.tools.iter().map(|t| (t.name.as_str(), t.calls, t.errors)).collect::<Vec<_>>(), [("Read", 3, 1), ("Bash", 2, 0)]);
-        assert_eq!((stats.agents[0].agent.as_str(), stats.agents[0].tool_calls, stats.agents[0].threads), ("claude", 3, 1));
+        assert_eq!(
+            (
+                stats.threads[0].tool_calls,
+                stats.threads[0].tool_errors,
+                stats.threads[0].prompts
+            ),
+            (3, 1, 1)
+        );
+        assert_eq!(
+            stats
+                .tools
+                .iter()
+                .map(|t| (t.name.as_str(), t.calls, t.errors))
+                .collect::<Vec<_>>(),
+            [("Read", 3, 1), ("Bash", 2, 0)]
+        );
+        assert_eq!(
+            (
+                stats.agents[0].agent.as_str(),
+                stats.agents[0].tool_calls,
+                stats.agents[0].threads
+            ),
+            ("claude", 3, 1)
+        );
         assert_eq!(stats.errors.len(), 1);
         assert_eq!(stats.errors[0].thread_title.as_deref(), Some("Fix"));
     }
@@ -917,6 +1034,14 @@ mod tests {
         assert_eq!(stats.memory_peak_bytes, Some(900));
         assert_eq!(stats.memory_limit_bytes, Some(4 << 30));
         assert_eq!(stats.totals.memory_bytes, Some(200));
-        assert!(!compute(&window(), &[usage(59, 0, None, 1)], &[], Timestamp::from_second(NOW).unwrap()).stale);
+        assert!(
+            !compute(
+                &window(),
+                &[usage(59, 0, None, 1)],
+                &[],
+                Timestamp::from_second(NOW).unwrap()
+            )
+            .stale
+        );
     }
 }
