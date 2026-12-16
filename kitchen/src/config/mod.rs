@@ -1,4 +1,5 @@
 pub mod archives;
+pub mod box_token;
 pub mod brain;
 pub mod cleanup;
 mod cors;

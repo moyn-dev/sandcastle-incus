@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::{BOX_PERMISSIONS, EVENTS, ORGANIZATION_PERMISSIONS, PACKAGES, permissions};
 use crate::actions::github::{GitHubSource, Repository};
 use crate::actions::visibility::Viewer;
+use crate::config::box_token::BoxTokenMode;
 use crate::config::github::GitHub;
 use crate::models::{BoxRecord, GitHubApp, GitHubInstallation, KitchenPolicy, User};
 
@@ -25,6 +26,10 @@ pub struct Status {
     pub webhook_url: String,
     /// What the Box's token means for required reviews, for the admin to read once.
     pub reviews: &'static str,
+    /// Which token a Box gets (`KITCHEN_BOX_TOKEN`). Left out in `app` mode, so an answer of
+    /// before #409 and one of an `app` Kitchen are the same.
+    #[serde(skip_serializing_if = "BoxTokenMode::is_app")]
+    pub box_token: BoxTokenMode,
 }
 
 /// A Box acts on GitHub as the App, so the App is a second identity beside the launcher (#296).
@@ -103,6 +108,7 @@ pub async fn status(source: GitHubSource<'_>, user: &User) -> laravel::Result<St
         github_error,
         webhook_url: super::webhook_url(),
         reviews: REVIEWS,
+        box_token: BoxTokenMode::now(),
     })
 }
 
