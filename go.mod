@@ -18,6 +18,7 @@ require (
 	golang.org/x/term v0.42.0
 	gopkg.in/yaml.v2 v2.4.0
 	modernc.org/sqlite v1.50.1
+	rsc.io/qr v0.2.0
 )
 
 require (

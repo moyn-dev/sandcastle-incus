@@ -2,8 +2,11 @@ package cli
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
+
+	"rsc.io/qr"
 )
 
 const testPairingToken = "pairing-secret-4f2a"
@@ -137,5 +140,81 @@ func TestBoxPairTakesExactlyOneBox(t *testing.T) {
 	}
 	if len(kitchen.calls) != 0 {
 		t.Fatalf("calls = %v", kitchen.calls)
+	}
+}
+
+const testPairingURL = "https://lena-kitchen-7.boxes.example.dev/pair#token=" + testPairingToken
+
+// qrModules reads a terminal QR back into modules: each ▀ cell is two modules,
+// its foreground (30 black, 97 white) on top and its background (40, 107) below.
+func qrModules(t *testing.T, block string) [][]bool {
+	t.Helper()
+	cell := regexp.MustCompile(`\x1b\[(30|97);(40|107)m▀`)
+	var rows [][]bool
+	for _, line := range strings.Split(strings.TrimRight(block, "\n"), "\n") {
+		if !strings.HasSuffix(line, "\x1b[0m") || cell.ReplaceAllString(strings.TrimSuffix(line, "\x1b[0m"), "") != "" {
+			t.Fatalf("not a QR line: %q", line)
+		}
+		var top, bottom []bool
+		for _, m := range cell.FindAllStringSubmatch(line, -1) {
+			top = append(top, m[1] == "30")
+			bottom = append(bottom, m[2] == "40")
+		}
+		rows = append(rows, top, bottom)
+	}
+	return rows
+}
+
+func TestBoxPairQRPrintsTheBrowserLinkAsAQRCode(t *testing.T) {
+	run := newKitchenRun(t, pairingKitchen(t))
+	run.signedIn()
+
+	stdout, _, err := run.sc("box", "pair", "lena-kitchen-7", "--qr")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := "Pairing link for lena-kitchen-7, valid for 15 more minutes:\n" +
+		"  Browser:      " + testPairingURL + "\n" +
+		"  T3 app link:  t3code://pair?token=" + testPairingToken + "\n\n"
+	caption := "Scan with your iPhone (it must be on the tailnet)\n"
+	if !strings.HasPrefix(stdout, links) || !strings.HasSuffix(stdout, caption) {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	modules := qrModules(t, strings.TrimSuffix(strings.TrimPrefix(stdout, links), caption))
+
+	want, err := qr.Encode(testPairingURL, qr.M)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const quiet = 4
+	side := want.Size + 2*quiet
+	if len(modules) < side || len(modules[0]) != side {
+		t.Fatalf("the QR is %dx%d modules, want %dx%d", len(modules[0]), len(modules), side, side)
+	}
+	for y := range modules {
+		for x := range modules[y] {
+			if modules[y][x] != want.Black(x-quiet, y-quiet) {
+				t.Fatalf("module (%d,%d) is black=%v, want %v", x-quiet, y-quiet, modules[y][x], !modules[y][x])
+			}
+		}
+	}
+}
+
+func TestBoxPairQRLeavesTheJSONAnswerAlone(t *testing.T) {
+	run := newKitchenRun(t, pairingKitchen(t))
+	run.signedIn()
+
+	plain, _, err := run.sc("box", "pair", "lena-kitchen-7", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withQR, _, err := run.sc("box", "pair", "lena-kitchen-7", "--qr", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if withQR != plain {
+		t.Fatalf("--qr --json = %q, want %q", withQR, plain)
 	}
 }
