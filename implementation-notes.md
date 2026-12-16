@@ -5,6 +5,41 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-16 — Each Box's CPU and memory on the Box list (#423)
+
+**A new command `sc stats`, not a flag on `sc ls`.** The Kitchen reads `sc ls
+--json <project>` in path mode, and that code has several output shapes, a
+resource cache and a live fallback. A usage flag there would touch all of them
+just to keep the old output stable. `sc stats --project <p> --json` makes one
+`GetInstancesFull` call and has a single output shape. A Box that is not
+running gets no numbers, never zeros.
+
+**CPU % is a share of the Box's allowance.** Incus reports `cpu.allocated_time`,
+the CPU time available per second. The Kitchen divides the CPU time used
+between two samples by the elapsed time times that allowance, so a Box using
+all of its cores reads 100%, not 400%. When Incus does not report an
+allowance (0), the Kitchen counts one core. When the counter goes backwards
+after a restart, that point has no CPU value instead of a negative one.
+
+**Sampling every minute, not every 30 s.** The framework has
+`every_thirty_seconds()`, but then `schedule:run` stays alive to the end of the
+minute. `kitchen-scheduler.timer` starts a oneshot unit each minute and skips
+a start while the unit is still running, so a run that overran would cost
+cleanup and bakes a whole minute. Sub-minute tasks would also need
+`schedule:interrupt` at deploy.
+
+**The usage goes out with the row's existing status poll.** `GET
+/boxes/{machine}/status` (#419) already runs once per row every 45 s, and it
+already checks who may see the Box. The usage is a separate `usage` field next
+to the pull request status, not part of `BoxStatus`, because `BoxStatus` is
+cached whole for 7 days. A second endpoint would need its own access rule and
+its own poll.
+
+**The sampler prunes only after a sample that worked.** It keeps an hour. When
+`sc` fails, nothing is written or deleted, so the last samples stay and are
+marked stale after 3 minutes. The table cannot grow while sampling fails,
+because a failed run writes nothing.
+
 ## 2026-12-16 — A visible Box ID, and launching from the list stays there (#421)
 
 **The ID is the `boxes` row's id, `B-<n>`.** The issue asked for the Kitchen's
