@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::actions::jobs;
 use crate::http::cli_json;
-use crate::models::{JobLine, JobPhase, User};
+use crate::models::{Job, JobLine, JobPhase, User};
 
 /// The most lines one answer carries. `sc` asks again with the last id it got.
 const LINES: u64 = 500;
@@ -29,20 +29,29 @@ pub async fn show(
     let token = cli_json::token(&request).await?;
     let job = jobs::visible(cli_json::source(&token), &user, id).await?;
 
+    let mut answer = log_without_pairing_links(&job, after.after).await?;
+    if let Some(links) = jobs::starters_links(&user, &job).await? {
+        answer["links"] = links.shown();
+    }
+
+    Ok(Json(answer))
+}
+
+pub(super) async fn log_without_pairing_links(job: &Job, after: u64) -> laravel::Result<Value> {
     let phases = JobPhase::query()
         .filter(JobPhase::job_id.eq(job.id))
         .order_by(JobPhase::id.asc())
         .get()
         .await?;
     let lines = JobLine::query()
-        .filter(JobLine::job_id.eq(job.id) & JobLine::id.gt(after.after))
+        .filter(JobLine::job_id.eq(job.id) & JobLine::id.gt(after))
         .order_by(JobLine::id.asc())
         .limit(LINES)
         .get()
         .await?;
     let numbers: HashMap<u64, u32> = phases.iter().map(|phase| (phase.id, phase.number)).collect();
 
-    let mut answer = json!({
+    let answer = json!({
         "id": job.id,
         "kind": job.kind,
         "state": job.state,
@@ -60,9 +69,6 @@ pub async fn show(
             "text": line.text,
         })).collect::<Vec<_>>(),
     });
-    if let Some(links) = jobs::starters_links(&user, &job).await? {
-        answer["links"] = links.shown();
-    }
 
-    Ok(Json(answer))
+    Ok(answer)
 }

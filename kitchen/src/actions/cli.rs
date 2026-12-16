@@ -20,7 +20,7 @@ use laravel::{cache, crypt, db, str};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::actions::github::{self, GitHubTokenNeeded, RateLimited};
+use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, RateLimited};
 use crate::actions::launch::{self, BoxName, Checked, LaunchTarget, Refusal, Started, TargetKind};
 use crate::actions::{github_grant, jobs, membership, sc};
 use crate::config::box_token::BoxTokenMode;
@@ -398,20 +398,23 @@ pub enum CliLaunch {
 /// or under way already. The grant stays for the next launch, and the launch writes nothing to
 /// the store, so a sign-out or a renewal beside it needs no care. Two launches of one Box at once
 /// are told apart by the job's claim (`jobs::start`), not by the grant.
-pub async fn launch(user: &User, token: &CliToken, target: LaunchTarget) -> laravel::Result<CliLaunch> {
+pub async fn launch(user: &User, source: GitHubSource<'_>, target: LaunchTarget) -> laravel::Result<CliLaunch> {
     if let Some(launched) = launched(user, &target).await? {
         return Ok(launched);
     }
-    let Some(grant) = read(&token_key(token)).await? else {
-        return Ok(CliLaunch::NeedsGitHub);
+    let github = match source.token(user).await {
+        Ok(token) => token,
+        Err(error) if error.is::<GitHubTokenNeeded>() => return Ok(CliLaunch::NeedsGitHub),
+        Err(error) => return Err(error),
     };
-    let github = grant.for_reads().token;
 
     let checked = match check(&github, user, target).await {
         Ok(Ok(checked)) => checked,
         Ok(Err(refusal)) => return Ok(CliLaunch::Refused(refusal)),
         Err(error) if error.is::<GitHubTokenNeeded>() => {
-            forget_refused(token, &grant).await?;
+            if let GitHubSource::Cli(token) = source {
+                forget_refused(token, &github).await?;
+            }
             return Ok(CliLaunch::NeedsGitHub);
         }
         Err(error) => return Err(error),
@@ -425,11 +428,11 @@ pub async fn launch(user: &User, token: &CliToken, target: LaunchTarget) -> lara
 }
 
 /// Drops a grant GitHub refused, so it is not tried again, unless a renewal replaced it meanwhile.
-async fn forget_refused(token: &CliToken, refused: &Grant) -> laravel::Result<()> {
+async fn forget_refused(token: &CliToken, refused: &Token) -> laravel::Result<()> {
     let key = token_key(token);
     if read(&key)
         .await?
-        .is_some_and(|stored| stored.token.access == refused.token.access)
+        .is_some_and(|stored| stored.token.access == refused.access)
     {
         forget(&key).await?;
     }

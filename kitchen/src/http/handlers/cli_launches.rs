@@ -1,9 +1,10 @@
 use laravel::auth::Authenticated;
 use laravel::config::Section;
 use laravel::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::actions::cli::{self, CliLaunch};
+use crate::actions::github::GitHubSource;
 use crate::actions::launch::{self, BoxName, LaunchTarget, Refusal};
 use crate::actions::sc;
 use crate::config::github::GitHub;
@@ -27,8 +28,18 @@ pub async fn store(
         .and_then(|input| input.target)
         .unwrap_or_default();
 
+    let (status, body) = launch(&user, GitHubSource::Cli(&token), &typed, &github).await?;
+    Ok((status, Json(body)).into_response())
+}
+
+pub(super) async fn launch(
+    user: &User,
+    source: GitHubSource<'_>,
+    typed: &str,
+    github: &GitHub,
+) -> laravel::Result<(StatusCode, Value)> {
     let org = github.org.as_deref().unwrap_or_default();
-    let target = match launch::pasted(&typed, &laravel::config().social.github_url, org) {
+    let target = match launch::pasted(typed, &laravel::config().social.github_url, org) {
         Ok(target) if target.repository.owner().eq_ignore_ascii_case(org) => target,
         Ok(target) => {
             let message = format!(
@@ -40,14 +51,14 @@ pub async fn store(
         Err(not_a_target) => return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, &not_a_target.to_string())),
     };
 
-    Ok(match cli::launch(&user, &token, target).await? {
+    Ok(match cli::launch(user, source, target).await? {
         CliLaunch::Ready { name, target } => {
             let answer = answer("ready", None, &name, &target)?;
-            (StatusCode::OK, Json(answer)).into_response()
+            (StatusCode::OK, answer)
         }
         CliLaunch::Launching { job, name, target } => {
             let answer = answer("launching", Some(job), &name, &target)?;
-            (StatusCode::ACCEPTED, Json(answer)).into_response()
+            (StatusCode::ACCEPTED, answer)
         }
         CliLaunch::BeingDeleted { name } => error(
             StatusCode::CONFLICT,
@@ -65,9 +76,8 @@ pub async fn store(
         ),
         CliLaunch::NeedsGitHub => (
             StatusCode::PRECONDITION_REQUIRED,
-            Json(json!({ "error": "github_token_needed" })),
-        )
-            .into_response(),
+            json!({ "error": "github_token_needed" }),
+        ),
         CliLaunch::Refused(Refusal::NotFound) => error(
             StatusCode::NOT_FOUND,
             "There is no such repository, or you cannot read it.",
@@ -92,6 +102,6 @@ fn answer(state: &str, job: Option<u64>, name: &BoxName, target: &LaunchTarget) 
     Ok(answer)
 }
 
-fn error(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": message }))).into_response()
+fn error(status: StatusCode, message: &str) -> (StatusCode, Value) {
+    (status, json!({ "error": message }))
 }

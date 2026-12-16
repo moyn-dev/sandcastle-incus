@@ -111,11 +111,7 @@ pub fn token(session: &Session, user: &User) -> Result<Token, GitHubTokenNeeded>
 /// GitHub lets expire is not renewed here, since GitHub accepts a refresh token once and that one
 /// is the session's or a Launch's. Past its expiry it fails with [`GitHubTokenNeeded`].
 pub fn newest_token(user: &User, kept: &Token) -> Result<Token, GitHubTokenNeeded> {
-    let newest = NEWEST
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&user.github_id)
-        .cloned();
+    let newest = recent(user);
     let token = match newest {
         Some(newest) if outlasts(&newest, kept) => newest,
         _ => kept.clone(),
@@ -125,6 +121,15 @@ pub fn newest_token(user: &User, kept: &Token) -> Result<Token, GitHubTokenNeede
     }
 
     Ok(token)
+}
+
+pub(super) fn recent(user: &User) -> Option<Token> {
+    NEWEST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&user.github_id)
+        .filter(|token| !expired(token, Timestamp::from(laravel::now())))
+        .cloned()
 }
 
 /// A token without an expiry outlasts every other.

@@ -1,4 +1,4 @@
-# Phase 33k. Only the local jot executable is a stand-in. The client runs sc against the Kitchen.
+# Phase 33k. The jot executable and kitchen-mock use matching test identities. The client runs sc against the Kitchen.
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # rc and out come from rc_of in lib.sh
 cli_jot() {
@@ -40,3 +40,13 @@ chmod +x '$bin/jot'"
   same "$(cli_stdout "$out" | jq -cS .)" '{"configured":false,"login":"alice"}' "alice removes the token"
 }
 step cli-jot-a "sc update-jot-login saves and removes alice's token and refuses bob without a jot login" cli_jot
+
+# Phase 33l. Alice's identity stays linked after cli-jot-a removes the Box token.
+cli_mcp() {
+  local request='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami"}}'
+  rc_of client "curl -fsS -H 'Authorization: Bearer alice-mcp-415' -H 'Content-Type: application/json' --data '$request' '$K/mcp'"
+  same "$(jq -r .result.structuredContent.login <<<"$out")" alice "alice can use her separate MCP token"
+  rc_of client "curl -sS -H 'Authorization: Bearer bob-mcp-415' -H 'Content-Type: application/json' --data '$request' '$K/mcp'"
+  same "$(jq -r .error.code <<<"$out")" -32001 "bob has no jot identity linked to a Kitchen account"
+}
+step cli-mcp-a "MCP recognizes alice and refuses unlinked bob after cli-jot-a" cli_mcp

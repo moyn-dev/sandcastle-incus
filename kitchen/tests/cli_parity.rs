@@ -48,6 +48,8 @@ mod job_list;
 mod jobs;
 #[path = "cli_parity/jot.rs"]
 mod jot;
+#[path = "cli_parity/mcp.rs"]
+mod mcp;
 #[path = "cli_parity/me.rs"]
 mod me;
 #[path = "cli_parity/repository_secrets.rs"]

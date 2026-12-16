@@ -11568,3 +11568,16 @@ Removing the Box token keeps the link. Comparing only the current token would al
 an older copy after rotation. The migration hashes both saved tokens and retained jot values given
 to Boxes. It needs the corresponding encryption keys. Every subsequent save records the digest too.
 The check identifies a credential. It cannot identify a Box that someone gives a separate MCP token.
+
+MCP has no browser session or CLI grant. In launcher mode it uses the linked user's stored GitHub
+grant. App mode uses the latest unexpired sign-in in this Kitchen process. A restart can therefore
+require another GitHub sign-in for a launch or for access to another person's Box. A launch waits
+at most two minutes before returning the job for polling.
+
+T3 v0.1.13 rejected `thread list .` locally. Its working form is `thread list --json` in the
+checkout. New threads use the Launch's default provider and model when the caller omits them.
+The CLI's installed `cli.thread.send` handler, run with a recording test double for the thread tools,
+dispatched only `t3_thread_send` in queue mode. It sent no approval response. No live approval was
+changed. Treat approvals as actions for the person in T3. The live shell snapshot gave a pending
+request's kind and creation time without its question. Show the latest assistant text when available,
+or direct the person to the thread. A parent waiting on another thread needs no human response.

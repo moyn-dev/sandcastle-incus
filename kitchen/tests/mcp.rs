@@ -1,0 +1,155 @@
+mod support;
+
+use app::actions::jot;
+use laravel::process;
+use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
+use serde_json::{Value, json};
+use support::cli::*;
+
+async fn rpc(app: &Application, method: &str, params: Value) -> Value {
+    let result = post(
+        app,
+        "mcp-test-bearer",
+        "/mcp",
+        json!({"jsonrpc":"2.0","id":"client-1","method":method,"params":params}),
+    )
+    .await
+    .assert_ok()
+    .json();
+    assert_eq!(result["id"], "client-1");
+    assert_eq!(result["jsonrpc"], "2.0");
+    result
+}
+
+async fn call_tool(app: &Application, name: &str, arguments: Value) -> Value {
+    let response = rpc(app, "tools/call", json!({"name":name,"arguments":arguments})).await;
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    response["result"]["structuredContent"].clone()
+}
+
+async fn linked(app: &Application, person: Person) -> laravel::Result<()> {
+    sign_in(app, &person).await;
+    jot::set(&user(person.login).await?, "box-test-bearer").await?.unwrap();
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn stateless_handshake_discovery_and_guard(app: Application) -> laravel::Result<()> {
+    let _jot = support::jot::identities(["ada", "ada"]);
+    linked(&app, Person::new("ada")).await?;
+    let ping = json!({"jsonrpc":"2.0","id":9,"method":"ping"});
+    app.post("/mcp")
+        .token("mcp-test-bearer")
+        .header("origin", "https://elsewhere.test")
+        .json(&ping)
+        .await
+        .assert_status(403);
+    app.post("/mcp").json(&ping).await.assert_status(401);
+    let refused = post(&app, "box-test-bearer", "/mcp", ping)
+        .await
+        .assert_status(403)
+        .json();
+    assert_eq!(refused["id"], 9);
+    assert!(refused["error"]["message"].as_str().unwrap().contains("from a Box"));
+    let init = rpc(&app, "initialize", json!({"protocolVersion":"2025-06-18"})).await;
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    post(
+        &app,
+        "mcp-test-bearer",
+        "/mcp",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    )
+    .await
+    .assert_status(202);
+    assert_eq!(rpc(&app, "ping", json!({})).await["result"], json!({}));
+    let list = rpc(&app, "tools/list", json!({})).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 15);
+    for tool in tools {
+        assert_eq!(tool["inputSchema"]["type"], "object");
+    }
+    assert_eq!(call_tool(&app, "whoami", json!({})).await["login"], "ada");
+    assert_eq!(rpc(&app, "unknown", json!({})).await["error"]["code"], -32601);
+    for params in [
+        json!({"name":"unknown"}),
+        json!({"name":"delete_box","arguments":{"box":"a"}}),
+        json!({"name":"send","arguments":{"box":"a","thread":"b","message":"hi","wait":2}}),
+    ] {
+        assert_eq!(rpc(&app, "tools/call", params).await["error"]["code"], -32602);
+    }
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn attention_caches_only_redacted_snapshots_and_respects_reach(app: Application) -> laravel::Result<()> {
+    let _jot = support::jot::identities(["ada", "ada"]);
+    sign_in(&app, &Person::new("bob")).await;
+    linked(&app, Person::new("ada").reads("moyn-dev/restricted")).await?;
+    for n in 1..=5 {
+        launched_box("ada", "demo", n).await?;
+    }
+    launched_box("bob", "restricted", 1).await?;
+    let mut entries: Vec<_> = (1..=4)
+        .map(|n| json!({"name":format!("ada-demo-{n}"),"kind":"machine","state":if n==4 {"stopped"} else {"running"}}))
+        .collect();
+    entries.push(json!({"name":"bob-restricted-1","kind":"machine","state":"running"}));
+    let shell = json!({"threads":[
+        {"id":"plan","status":"completed","hasActionableProposedPlan":true,"title":"Review"},
+        {"id":"ask","status":"running","pendingRuntimeRequest":{"kind":"user_input","id":"request","createdAt":"2026-12-01T10:00:00Z"},"latestVisibleMessage":{"role":"assistant","text":"Allow ghp_0123456789abcdefghijABCDEFGHIJ0123?"}},
+        {"id":"parent","status":"waiting","blockedOnThreadWait":true},{"id":"run","status":"running"},{"id":"done","status":"idle"}
+    ]});
+    let processes = process::fake()
+        .with("sc ls --json *", json!({"listings":[{"entries":entries}]}).to_string())
+        .with(
+            "sc connect -q */ada-demo-1 -- *bash -s*",
+            format!(
+                "Devices: [{},{}]\nT3: threads\n{shell}",
+                json!({"client":{"label":"Kitchen cleanup"}}),
+                json!({"client":{"label":"Laptop"}})
+            ),
+        )
+        .with(
+            "sc connect -q */ada-demo-2 -- *bash -s*",
+            "T3: threads\n{\"threads\":[{\"id\":\"busy\",\"status\":\"running\"}]}",
+        )
+        .with("sc connect -q */ada-demo-3 -- *bash -s*", "T3: unknown\n")
+        .prevent_stray_processes();
+    let attention = call_tool(&app, "attention", json!({})).await;
+    assert_eq!(attention["unknown"], json!(["ada-demo-3", "ada-demo-5"]));
+    assert_eq!(attention["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(attention["waiting"][1]["asks"], "Allow [secret]?");
+    assert_eq!(attention["waiting"][1]["since"], "2026-12-01T10:00:00Z");
+    assert_eq!(attention, call_tool(&app, "attention", json!({})).await);
+    let runs = |prefix: &str| {
+        processes
+            .ran()
+            .iter()
+            .filter(|cmd| cmd.command().starts_with(prefix))
+            .count()
+    };
+    assert_eq!(runs("sc ls "), 1);
+    assert_eq!(runs("sc connect "), 3);
+    let status = call_tool(&app, "box_status", json!({"box":"ada-demo-1"})).await;
+    assert_eq!(
+        status["t3"],
+        json!({"state":"running","linked_devices":1,"waiting":2,"working":2,"settled":1})
+    );
+    for name in ["list_threads", "show_thread", "start_thread", "send"] {
+        let mut args = json!({"box":"bob-restricted-1"});
+        if matches!(name, "send" | "show_thread") {
+            args["thread"] = json!("t");
+        }
+        if matches!(name, "send" | "start_thread") {
+            args["message"] = json!("hi");
+        }
+        let result = rpc(&app, "tools/call", json!({"name":name,"arguments":args})).await;
+        assert_eq!(result["result"]["isError"], true, "{result}");
+    }
+    assert_eq!(runs("sc connect "), 3);
+    app.travel(31.seconds());
+    assert_eq!(attention, call_tool(&app, "attention", json!({})).await);
+    assert_eq!(runs("sc connect "), 6);
+    Ok(())
+}

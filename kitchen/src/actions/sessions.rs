@@ -103,6 +103,7 @@ pub async fn viewable(source: GitHubSource<'_>, user: &User, machine: &str) -> l
 
 fn view_holds(source: GitHubSource<'_>, user: &User, record: &BoxRecord, now: i64) -> bool {
     let until = match source {
+        GitHubSource::Mcp => None,
         GitHubSource::Session(session) => session.get::<i64>(&session_view_key(user, record)),
         GitHubSource::Cli(token) => CLI_VIEWS
             .lock()
@@ -116,6 +117,7 @@ fn view_holds(source: GitHubSource<'_>, user: &User, record: &BoxRecord, now: i6
 
 fn keep_view(source: GitHubSource<'_>, user: &User, record: &BoxRecord, until: i64) {
     match source {
+        GitHubSource::Mcp => {}
         GitHubSource::Session(session) => session.put(&session_view_key(user, record), until),
         GitHubSource::Cli(token) => {
             let mut views = CLI_VIEWS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
