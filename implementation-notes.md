@@ -11388,3 +11388,32 @@ its upstreams are most of that step. A mirror is filled once and kept 30 days af
 cache wins on every Launch but the first. Reverted in v0.38.3. The disk per Box is the price kept. A partial mirror
 beside the full one (partial clones read the partial one, full clones the full one) would have both; it is left
 for later. A full clone through a partial mirror alone fails (`unable to read <blob>`, git 2.56.1).
+
+## 2026-12-16: the Kitchen is on the tailnet by default; `--publish` puts it on the internet
+
+The user set the rule that Sandcastle serves on the tailnet unless an operator explicitly asks for the public
+internet (now in `CLAUDE.md`). `sc-adm kitchen deploy` published the Kitchen through a Machine Tunnel by default,
+which broke that rule, so the default changed (authorized by the user; it is a change of existing behaviour). A
+deploy now claims `--hostname` for the Kitchen's Machine with port 8080 through the Auth App, as
+`sc hostname add --port 8080` does, and opens the port in `ports.d`. The tenant sidecar ends TLS and hands the
+request to the Machine's forwarder, which passes it to `localhost:8080`. The Kitchen still listens on loopback
+and still trusts only loopback proxies, so it needed no change: the forwarder is the loopback proxy that sets
+`X-Forwarded-Proto`. `--publish` keeps the old Machine Tunnel path. `--no-publish` keeps its old meaning (no name
+at all), so the e2e scripts that pass it are unchanged.
+
+Decisions:
+- A tunnel an earlier deploy published is kept and reported with its `sc tunnel unpublish` command. Removing
+  it silently would take a running Kitchen off the internet in an upgrade, and the rule says never to remove
+  a publication silently.
+- The deploy refuses, after `/healthz`, when the services project has no Project Domain or routes per Machine.
+  The other option was flipping it to sidecar routing, as the deploy does for the Launch Project. That project
+  holds only Boxes, but the services project is the operator's, so the deploy names the two commands instead.
+- The port is opened by a small script in `incusx` (`kitchenPortOpenScript`), not `sc port open`'s script in
+  `cli`: `incusx` cannot import `cli`, and the deploy runs over the admin connection, which has no restricted
+  remote for the Shared Tenant. It needs `ports.d` to exist (the forwarder's setup) and fails otherwise.
+- Known cost: GitHub cannot deliver webhooks to a tailnet Kitchen. A Box's issue state then comes from GitHub
+  when a person looks, and Cleanup asks with the App. Nothing else depends on webhooks; installations are synced
+  on demand.
+
+gutemine was moved by hand the same day (`sc tunnel unpublish`, wait for the DNS record, `sc hostname add
+services:kitchen gutemine-kitchen.moyn.dev --port 8080`). That is the end state a deploy now converges on.

@@ -45,6 +45,7 @@ const kitchenGHCRPullTokenEnv = "SANDCASTLE_KITCHEN_GHCR_PULL_TOKEN"
 type kitchenManager interface {
 	DeployKitchen(context.Context, incusx.KitchenDeployRequest) (incusx.KitchenDeployResult, error)
 	InstallKitchenTunnel(ctx context.Context, project, instance, hostname, runToken string) error
+	OpenKitchenPort(ctx context.Context, project, instance string, port int) (bool, error)
 	KitchenStatus(ctx context.Context, installPrefix, tenant string) (incusx.KitchenStatus, error)
 	DestroyKitchen(ctx context.Context, installPrefix, tenant string) error
 	revokedKeyStripper
@@ -82,7 +83,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		admins, simulateGitHubToken, boxImage                         string
 		kitchenBinaryPath, scBinaryPath, incusAddress, authHostnameIn string
 		githubURL, envFile                                            string
-		noPublish                                                     bool
+		publish, noPublish                                            bool
 		archiveDays                                                   int
 		herdrLinks                                                    bool
 		gitCache                                                      bool
@@ -105,10 +106,15 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		Long: "Creates the Launch Project and a services project in the Shared Tenant when they are missing, " +
 			"creates the Kitchen's Machine, installs the Kitchen binary and sc, writes the environment file and " +
 			"the units (web server, queue worker, scheduler), migrates, starts, and waits for /healthz. The " +
-			"Kitchen gets a certificate of its own, restricted to the Launch Project, and an SSH key. Unless " +
-			"--no-publish is given, the Kitchen's hostname is published through a Machine Tunnel: that needs " +
-			"a Public DNS Zone covering the hostname and `sc login` as a person with Tenant Access to the " +
-			"Shared Tenant.\n\n" +
+			"Kitchen gets a certificate of its own, restricted to the Launch Project, and an SSH key.\n\n" +
+			"The Kitchen's hostname is reachable on the tailnet only: the deploy claims it for the Kitchen's " +
+			"Machine, so its DNS record holds the tenant sidecar's private address and the sidecar serves it " +
+			"with a Let's Encrypt certificate. That needs a Public DNS Zone covering the hostname, a Project " +
+			"Domain on the Kitchen's project with sidecar routing, and `sc login` as a person with Tenant Access " +
+			"to the Shared Tenant. Putting the Kitchen on the public internet is an explicit step: --publish " +
+			"publishes the hostname through a Machine Tunnel instead. A Machine Tunnel an earlier deploy " +
+			"published is kept until an operator removes it with `sc tunnel unpublish`. --no-publish leaves " +
+			"the hostname alone.\n\n" +
 			"Running the command again converges and changes nothing, and finishes a run that was interrupted. " +
 			"A tenant has one Kitchen: a deploy that names another --project or --machine than the existing " +
 			"Kitchen is refused, and so is a new --hostname while the old one is still published.\n\n" +
@@ -136,6 +142,10 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
+			reach, err := kitchenReachFrom(publish, noPublish)
+			if err != nil {
+				return err
+			}
 			simulate := strings.TrimSpace(simulateGitHubToken) != ""
 			secret, err := kitchenClientSecret(githubClientSecret, githubClientSecretFile)
 			if err != nil {
@@ -289,19 +299,19 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			if len(result.CreatedProjects) > 0 {
 				extendKitchenTenantMembers(ctx, config, result.Tenant)
 			}
-			published, err := publishKitchen(ctx, config, manager, &result, noPublish)
+			reached, err := reachKitchen(ctx, config, manager, &result, reach)
 			if err != nil {
-				return fmt.Errorf("the Kitchen is deployed and answers /healthz, but is not published: %w", err)
+				return fmt.Errorf("the Kitchen is deployed and answers /healthz, but https://%s does not reach it: %w", result.Hostname, err)
 			}
 			if err := claimKitchenLaunchDomain(ctx, domainClient, &result, launchDomain); err != nil {
 				return fmt.Errorf("the Kitchen is deployed and answers /healthz, but its Launch Project did not claim %s: %w", launchDomain, err)
 			}
 			if err := routeKitchenLaunchProjectViaSidecar(ctx, domainClient, config.stderr, &result, launchDomain); err != nil {
 				// The deploy and the claim went through: what they changed is written before the error.
-				written := writeOutput(config.stdout, opts.output, formatKitchenDeploy(result, published, noPublish), result)
+				written := writeOutput(config.stdout, opts.output, formatKitchenDeploy(result, reached), result)
 				return errors.Join(fmt.Errorf("the Kitchen is deployed and its Launch Project holds %s, but it does not route through the tenant sidecar, so Box links do not resolve (retry with `sc project routing %s sidecar`): %w", launchDomain, result.LaunchProject, err), written)
 			}
-			return writeOutput(config.stdout, opts.output, formatKitchenDeploy(result, published, noPublish)+formatKitchenLaunchDomain(launchDomain), result)
+			return writeOutput(config.stdout, opts.output, formatKitchenDeploy(result, reached)+formatKitchenLaunchDomain(launchDomain), result)
 		},
 	}
 	flags := command.Flags()
@@ -344,7 +354,8 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&authHostnameIn, "auth-hostname", "", "the install's Auth Hostname (default: the one this CLI is logged in to)")
 	flags.StringVar(&githubURL, "github-url", "", "GitHub's web address when it is not github.com: a GitHub Enterprise Server (written as GITHUB_URL)")
 	flags.StringVar(&envFile, "env-file", "", "file of KEY=value lines for Kitchen settings this command has no flag for, such as KITCHEN_PROXY_URL; added to the environment file")
-	flags.BoolVar(&noPublish, "no-publish", false, "leave the Kitchen unpublished: no Machine Tunnel for its hostname")
+	flags.BoolVar(&publish, "publish", false, "publish the Kitchen's hostname on the public internet through a Machine Tunnel (default: reachable on the tailnet only)")
+	flags.BoolVar(&noPublish, "no-publish", false, "leave the Kitchen's hostname alone: neither the tailnet name nor a Machine Tunnel")
 	flags.BoolVar(&herdrLinks, "herdr-links", false, "show a link on each running Box that adds it to herdr, and serve the herdr-add handler")
 	flags.BoolVar(&gitCache, "git-cache", true, "let Boxes clone from bare mirrors on the Launch Project's /workspace volume, which every Box of the project can read; --git-cache=false turns it off")
 	flags.StringVar(&launchDomain, "launch-domain", "", "Project Domain the Launch Project claims, so each Box gets the public hostname <box>.<domain> (needs a Public DNS Zone covering it and `sc login`)")
@@ -582,44 +593,6 @@ func extendKitchenTenantMembers(ctx context.Context, config commandConfig, tenan
 	}
 }
 
-// publishKitchen publishes the Kitchen's hostname through a Machine Tunnel,
-// unless it already is. It reports whether the hostname is published.
-func publishKitchen(ctx context.Context, config commandConfig, manager kitchenManager, result *incusx.KitchenDeployResult, noPublish bool) (bool, error) {
-	recorded := slices.Contains(result.TunnelHostnames, result.Hostname)
-	pending := slices.Contains(result.TunnelPendingHostnames, result.Hostname)
-	if recorded && !pending {
-		return true, nil
-	}
-	if noPublish {
-		return false, nil
-	}
-	client := config.kitchenTunnels
-	if client == nil {
-		token := strings.TrimSpace(config.adminConfig.AuthToken)
-		baseURL := kitchenAuthHostname(config, "")
-		if token == "" || baseURL == "" {
-			return false, fmt.Errorf("a Machine Tunnel is provisioned by the Auth App: run `sc login` as a person with Tenant Access to %s and run this command again, or pass --no-publish", result.Tenant)
-		}
-		client = authapp.DeviceClient{BaseURL: baseURL, AuthToken: token, Tenant: result.Tenant}
-	}
-	provisioned, err := client.ProvisionMachineTunnel(ctx, authapp.MachineTunnelRequest{
-		Tenant:   result.Tenant,
-		Project:  result.Project,
-		Machine:  result.Machine,
-		Hostname: result.Hostname,
-		Port:     incusx.KitchenPort,
-	})
-	if err != nil {
-		return false, err
-	}
-	if err := manager.InstallKitchenTunnel(ctx, result.IncusProject, result.Machine, result.Hostname, provisioned.Token); err != nil {
-		return false, err
-	}
-	result.TunnelHostnames = append(result.TunnelHostnames, result.Hostname)
-	result.Changed = append(result.Changed, "machine tunnel "+result.Hostname)
-	return true, nil
-}
-
 // kitchenSecretLeftoverLines is what a deploy and an update print about the
 // repository secrets that wait for an operator: the Kitchen's own listing,
 // under one line that says what it is. Nothing when none waits.
@@ -638,20 +611,14 @@ func kitchenSecretLeftoverLines(listing []string) []string {
 	return lines
 }
 
-func formatKitchenDeploy(result incusx.KitchenDeployResult, published, noPublish bool) string {
+func formatKitchenDeploy(result incusx.KitchenDeployResult, reached kitchenReached) string {
 	lines := []string{
 		fmt.Sprintf("Kitchen: machine %s in project %s of tenant %s (Incus project %s)", result.Machine, result.Project, result.Tenant, result.IncusProject),
 		fmt.Sprintf("Launch Project: %s (Incus project %s)", result.LaunchPath, result.LaunchIncusProject),
 		fmt.Sprintf("Credential: certificate %s, restricted to %s", shortFingerprint(result.Fingerprint), result.LaunchIncusProject),
 		"Health: " + result.Health,
 	}
-	switch {
-	case published:
-		lines = append(lines, "Published: https://"+result.Hostname+" (Machine Tunnel)")
-	case noPublish:
-		lines = append(lines, fmt.Sprintf("Not published. To publish it later, run this command without --no-publish, or: sc tunnel publish %s:%s --port %d --hostname %s",
-			result.Project, result.Machine, incusx.KitchenPort, result.Hostname))
-	}
+	lines = append(lines, formatKitchenReach(result, reached))
 	if len(result.Changed) == 0 {
 		lines = append(lines, "Nothing changed.")
 	} else {

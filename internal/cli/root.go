@@ -138,6 +138,9 @@ type commandConfig struct {
 	// provisions the Kitchen's Machine Tunnel. Both are injected in tests.
 	kitchen        kitchenManager
 	kitchenTunnels kitchenTunnelClient
+	// kitchenHostnames overrides the Auth App client a deploy claims the
+	// Kitchen's tailnet hostname with.
+	kitchenHostnames kitchenHostnameClient
 }
 
 type tenantShareReconciler interface {

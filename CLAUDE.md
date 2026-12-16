@@ -13,6 +13,20 @@ existing behaviour. Preserve established commands, topology, DNS records, and
 defaults, and add an opt-in interface instead. Do not treat a new feature as
 permission to migrate, replace, or repurpose existing resources.
 
+## Tailnet by default; public is an explicit action
+
+Everything Sandcastle serves is reachable on the tenant's tailnet only,
+unless an operator explicitly asks for the public internet. Machines, Boxes,
+the Kitchen and every other service get public DNS names whose records hold
+private addresses, served by the tenant sidecar (ADR-0037). Putting something
+on the public internet (a Machine Tunnel, `sc tunnel publish`,
+`sc-adm kitchen deploy --publish`) is always a separate, named step that the
+operator takes. It is never a default, a fallback or a side effect of another
+command. A new command or deploy that exposes something defaults to the
+tailnet and takes an opt-in flag for the public internet. Never remove an
+existing publication silently either: report it with the command that
+removes it.
+
 ## E2E authentication
 
 Fresh E2E installations must use the Auth App's simulated-GitHub mode

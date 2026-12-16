@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ type fakeKitchenManager struct {
 	binaries  []incusx.KitchenBinaries
 	published []string
 	tunnels   []string
+	opened    []string
 	destroyed []string
 	stripped  []string
 	stripErr  error
@@ -65,6 +67,45 @@ func (f *fakeKitchenManager) InstallKitchenTunnel(_ context.Context, project, in
 	f.tunnels = append(f.tunnels, project+"/"+instance+" "+hostname+" "+runToken)
 	f.published = append(f.published, hostname)
 	return nil
+}
+
+func (f *fakeKitchenManager) OpenKitchenPort(_ context.Context, project, instance string, port int) (bool, error) {
+	want := fmt.Sprintf("%s/%s %d", project, instance, port)
+	if slices.Contains(f.opened, want) {
+		return false, nil
+	}
+	f.opened = append(f.opened, want)
+	return true, nil
+}
+
+// fakeKitchenHostnames is the Auth App as a deploy claims the Kitchen's
+// tailnet hostname at it.
+type fakeKitchenHostnames struct {
+	stubAuthHostnames
+	routing authapp.ProjectRoutingResult
+	claims  []authapp.MachineHostnameRequest
+	held    map[string]bool
+}
+
+func (f *fakeKitchenHostnames) GetProjectRouting(_ context.Context, project string) (authapp.ProjectRoutingResult, error) {
+	routing := f.routing
+	routing.Project = project
+	return routing, nil
+}
+
+func (f *fakeKitchenHostnames) AddMachineHostname(_ context.Context, req authapp.MachineHostnameRequest, project, machine string) (authapp.MachineHostnamesResult, error) {
+	f.claims = append(f.claims, req)
+	key := project + ":" + machine + " " + req.Hostname
+	held := f.held[key]
+	if f.held == nil {
+		f.held = map[string]bool{}
+	}
+	f.held[key] = true
+	return authapp.MachineHostnamesResult{Tenant: req.Tenant, Project: project, Machine: machine, Hostname: req.Hostname, AlreadyHeld: held}, nil
+}
+
+func sidecarRoutedServices() *fakeKitchenHostnames {
+	return &fakeKitchenHostnames{routing: authapp.ProjectRoutingResult{Domain: "services.example.com", Routing: authapp.RoutingSidecarOnly}}
 }
 
 func (f *fakeKitchenManager) KitchenStatus(_ context.Context, prefix, tenant string) (incusx.KitchenStatus, error) {
@@ -131,7 +172,7 @@ func TestKitchenDeployPublishesOnceAndKeepsTheSecretOutOfTheOutput(t *testing.T)
 	kitchen, sc, secret := kitchenTestFiles(t)
 	manager, tunnels := &fakeKitchenManager{}, &fakeKitchenTunnelClient{}
 	config := commandConfig{kitchen: manager, kitchenTunnels: tunnels}
-	args := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+	args := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret, "--publish")
 
 	out, err := executeAdminForTestWithConfig(t, config, args...)
 	if err != nil {
@@ -163,7 +204,7 @@ func TestKitchenDeployPublishesOnceAndKeepsTheSecretOutOfTheOutput(t *testing.T)
 	if len(manager.tunnels) != 1 || manager.tunnels[0] != "sc2-acme-services/kitchen kitchen.example.com run-token" {
 		t.Fatalf("connector installs = %v", manager.tunnels)
 	}
-	for _, want := range []string{"Launch Project: /sc2/acme/boxes", "restricted to sc2-acme-boxes", "Published: https://kitchen.example.com"} {
+	for _, want := range []string{"Launch Project: /sc2/acme/boxes", "restricted to sc2-acme-boxes", "Published on the public internet: https://kitchen.example.com"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output lacks %q:\n%s", want, out)
 		}
@@ -176,7 +217,7 @@ func TestKitchenDeployPublishesOnceAndKeepsTheSecretOutOfTheOutput(t *testing.T)
 	if len(tunnels.requests) != 1 || len(manager.tunnels) != 1 {
 		t.Fatalf("a second deploy must not provision the tunnel again: %d requests", len(tunnels.requests))
 	}
-	if !strings.Contains(out, "Nothing changed.") || !strings.Contains(out, "Published: https://kitchen.example.com") {
+	if !strings.Contains(out, "Nothing changed.") || !strings.Contains(out, "Published on the public internet: https://kitchen.example.com") {
 		t.Fatalf("second run output:\n%s", out)
 	}
 }
@@ -192,7 +233,7 @@ func TestKitchenDeployNoPublishLeavesTheHostnameAlone(t *testing.T) {
 	if len(tunnels.requests) != 0 || len(manager.tunnels) != 0 {
 		t.Fatal("--no-publish must not provision a Machine Tunnel")
 	}
-	if !strings.Contains(out, "Not published.") || !strings.Contains(out, "sc tunnel publish services:kitchen --port 8080 --hostname kitchen.example.com") {
+	if !strings.Contains(out, "Not reachable by name.") {
 		t.Fatalf("output:\n%s", out)
 	}
 	if got := manager.deploys[0].Settings; got.SimulateGitHubToken != "sim" || got.GitHubClientID != "" {
@@ -518,7 +559,7 @@ func TestKitchenDeployTakesCleanupsModeAndWaits(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}
-	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	config := commandConfig{kitchen: manager, kitchenHostnames: sidecarRoutedServices()}
 	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
 
 	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
@@ -564,7 +605,7 @@ func TestKitchenDeployTakesTheArchiveKeepTime(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}
-	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	config := commandConfig{kitchen: manager, kitchenHostnames: sidecarRoutedServices()}
 	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
 
 	if _, err := executeAdminForTestWithConfig(t, config, append(base, "--archive-days", "30")...); err != nil {
@@ -587,7 +628,7 @@ func TestKitchenDeployTurnsOnHerdrLinks(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}
-	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	config := commandConfig{kitchen: manager, kitchenHostnames: sidecarRoutedServices()}
 	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
 
 	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
@@ -605,7 +646,7 @@ func TestKitchenDeployKeepsTheGitCacheOnUnlessTurnedOff(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}
-	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	config := commandConfig{kitchen: manager, kitchenHostnames: sidecarRoutedServices()}
 	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
 
 	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
@@ -652,7 +693,7 @@ func TestKitchenDeployTakesTheBrainSummariesAndKeepsTheirSecretsOutOfTheOutput(t
 		t.Fatal(err)
 	}
 	manager := &fakeKitchenManager{}
-	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	config := commandConfig{kitchen: manager, kitchenHostnames: sidecarRoutedServices()}
 	args := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret,
 		"--brain-url", "http://mock.test", "--brain-token-file", tokenFile, "--brain-page-url", "https://brain.example.com/p/",
 		"--summary-model-url", "http://mock.test", "--summary-model", "test-model")
@@ -679,7 +720,7 @@ func TestKitchenDeployWithoutBrainSettingsLeavesSummariesOff(t *testing.T) {
 	t.Setenv(kitchenSummaryModelKeyEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)
 	manager := &fakeKitchenManager{}
-	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	config := commandConfig{kitchen: manager, kitchenHostnames: sidecarRoutedServices()}
 	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
 
 	if _, err := executeAdminForTestWithConfig(t, config, base...); err != nil {
@@ -794,7 +835,7 @@ func TestKitchenDeployTurnsOnePasswordOnAndKeepsTheTokenOutOfTheOutput(t *testin
 		t.Fatal(err)
 	}
 	manager := &fakeKitchenManager{}
-	config := commandConfig{kitchen: manager, kitchenTunnels: &fakeKitchenTunnelClient{}}
+	config := commandConfig{kitchen: manager, kitchenHostnames: sidecarRoutedServices()}
 	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
 
 	out, err := executeAdminForTestWithConfig(t, config, append(base, "--1password-vault", "Kitchen secrets", "--1password-token-file", tokenFile)...)
@@ -874,5 +915,89 @@ func TestKitchenDeployRefusesHalfOfOnePassword(t *testing.T) {
 		if got := manager.deploys[0].Settings; got.OnePasswordVault != "" || got.OnePasswordToken != "" || got.NoOnePassword != given.off {
 			t.Fatalf("%v: settings = %+v", given.args, got)
 		}
+	}
+}
+
+func TestKitchenDeployServesTheHostnameOnTheTailnetByDefault(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	manager, tunnels, hostnames := &fakeKitchenManager{}, &fakeKitchenTunnelClient{}, sidecarRoutedServices()
+	config := commandConfig{kitchen: manager, kitchenTunnels: tunnels, kitchenHostnames: hostnames}
+	args := kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim")
+
+	out, err := kitchenDeployOutput(t, config, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tunnels.requests) != 0 || len(manager.tunnels) != 0 {
+		t.Fatal("a deploy without --publish must not put the Kitchen on the public internet")
+	}
+	if len(hostnames.claims) != 1 {
+		t.Fatalf("claims = %+v", hostnames.claims)
+	}
+	if got := hostnames.claims[0]; got.Tenant != "acme" || got.Hostname != "kitchen.example.com" || got.Port == nil || *got.Port != 8080 {
+		t.Fatalf("claim = %+v", got)
+	}
+	if !slices.Equal(manager.opened, []string{"sc2-acme-services/kitchen 8080"}) {
+		t.Fatalf("opened ports = %v", manager.opened)
+	}
+	for _, want := range []string{"Reachable on the tailnet: https://kitchen.example.com", "not on the public internet", "tailnet hostname kitchen.example.com", "open port 8080"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+
+	out, err = kitchenDeployOutput(t, config, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Nothing changed.") || !strings.Contains(out, "Reachable on the tailnet: https://kitchen.example.com") {
+		t.Fatalf("second run output:\n%s", out)
+	}
+}
+
+func TestKitchenDeployKeepsATunnelAnEarlierDeployPublished(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	manager, tunnels, hostnames := &fakeKitchenManager{published: []string{"kitchen.example.com"}}, &fakeKitchenTunnelClient{}, sidecarRoutedServices()
+	out, err := kitchenDeployOutput(t, commandConfig{kitchen: manager, kitchenTunnels: tunnels, kitchenHostnames: hostnames},
+		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hostnames.claims) != 0 || len(tunnels.requests) != 0 || len(manager.opened) != 0 {
+		t.Fatalf("the published Kitchen must be left as it is: claims %v, tunnels %v, ports %v", hostnames.claims, tunnels.requests, manager.opened)
+	}
+	if !strings.Contains(out, "Published on the public internet: https://kitchen.example.com") ||
+		!strings.Contains(out, "sc tunnel unpublish services:kitchen --hostname kitchen.example.com") {
+		t.Fatalf("output:\n%s", out)
+	}
+}
+
+func TestKitchenDeployOnTheTailnetNeedsASidecarRoutedProject(t *testing.T) {
+	for name, routing := range map[string]authapp.ProjectRoutingResult{
+		"no project domain": {},
+		"machine routing":   {Domain: "services.example.com", Routing: authapp.RoutingMachine},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kitchen, sc, _ := kitchenTestFiles(t)
+			manager, hostnames := &fakeKitchenManager{}, &fakeKitchenHostnames{routing: routing}
+			_, err := kitchenDeployOutput(t, commandConfig{kitchen: manager, kitchenHostnames: hostnames},
+				kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim")...)
+			if err == nil || !strings.Contains(err.Error(), "sc project set-domain services") || !strings.Contains(err.Error(), "is deployed") {
+				t.Fatalf("err = %v", err)
+			}
+			if len(hostnames.claims) != 0 || len(manager.opened) != 0 {
+				t.Fatalf("nothing may be claimed or opened: %v %v", hostnames.claims, manager.opened)
+			}
+		})
+	}
+}
+
+func TestKitchenDeployRefusesPublishAndNoPublishTogether(t *testing.T) {
+	kitchen, sc, _ := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	_, err := kitchenDeployOutput(t, commandConfig{kitchen: manager},
+		kitchenDeployArgs(kitchen, sc, "--simulate-github-token", "sim", "--publish", "--no-publish")...)
+	if err == nil || !strings.Contains(err.Error(), "exclude each other") || len(manager.deploys) != 0 {
+		t.Fatalf("err = %v, deploys = %d", err, len(manager.deploys))
 	}
 }
