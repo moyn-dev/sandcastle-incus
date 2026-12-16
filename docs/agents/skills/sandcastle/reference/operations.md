@@ -528,6 +528,7 @@ sc login https://<auth-host>                      # device login in the browser
 sc login https://<auth-host> --force              # re-authenticate
 sc login https://<auth-host> --default-project work   # (--dns-suffix is deprecated: the suffix is the tenant name)
 sc login https://<auth-host> --tailscale-auth-key … --ssh-public-key ~/.ssh/id_ed25519.pub
+sc login https://<auth-host> --no-ssh-key          # register no key (old Auth App that 524s); then sc fix <m> --only ssh-key
 sc enroll <tenant> --token <enrollment-token>     # enroll from an admin-minted token
 sc remote add <name> <join-token> --tenant <tenant>
 ```

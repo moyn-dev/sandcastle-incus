@@ -11941,3 +11941,16 @@ goes through the script into a temporary `HOME`, and a bash that sources `env` r
 A test of `bash_quote` alone would not prove that `box.sh secrets` keeps a value of several quoted lines whole.
 Replacing the quote with the raw value makes it fail.
 
+
+## 2026-12-16: `sc login --no-ssh-key`
+
+An infra Box (#429) could not sign in to obelix, whose Auth App is v0.26.0. That version writes the login's SSH key to
+every running machine of every tenant the user belongs to before it answers the approving poll. For a member of several
+Shared Tenants that took 150 to 180 seconds, Cloudflare ended the request at 100 (`524`), the cancelled request context
+then failed the CLI-token write, and the login ended in a 500. Newer Auth Apps answer first and write the key after.
+
+The client fix is a flag that sends no key, since the key write only runs when the poll carries one. The key then goes
+to each machine with `sc fix <m> --only ssh-key`, through Incus. Alternatives: upgrade the obelix Auth App (the real fix
+for that install, but a jump of 20 releases on an install shared with other tenants, so the operator's call), or add a
+`moyn-dev` user to the machine whose key write failed (done for `msb-oracle`; it removed the one failure but not the
+time). The flag is additive and excludes `--ssh-public-key`, so a login never silently drops an explicit key.

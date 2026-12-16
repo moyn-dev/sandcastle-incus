@@ -967,6 +967,50 @@ func TestLoginAcceptsExplicitSSHPublicKeyPath(t *testing.T) {
 	}
 }
 
+func TestLoginWithoutSSHKeySendsNoKey(t *testing.T) {
+	home := useLoginHomeForTest(t)
+	client := &fakeAuthDeviceClient{
+		start: authapp.DeviceStartResult{DeviceCode: "device", UserCode: "ABCD-1234", VerificationURI: "https://auth.example.com/device", Interval: 1},
+		polls: []authapp.DevicePollResult{{
+			Status: authapp.DeviceStatusApproved,
+		}},
+	}
+	stdout, err := executeForTestWithConfig(t, commandConfig{
+		name:        "sandcastle",
+		authDevice:  client,
+		loginRemote: &fakeLoginRemoteInstaller{},
+	}, "login", "--no-ssh-key", "https://auth.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(client.pollRequests) == 0 {
+		t.Fatal("no device poll")
+	}
+	for _, request := range client.pollRequests {
+		if request.SSHPublicKey != "" {
+			t.Fatalf("poll sent an SSH key: %q", request.SSHPublicKey)
+		}
+	}
+	if strings.Contains(stdout, "SSH key: ") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".ssh", "sandcastle_ed25519")); err == nil {
+		t.Fatal("--no-ssh-key generated a key")
+	}
+}
+
+func TestLoginRefusesNoSSHKeyWithAKeyPath(t *testing.T) {
+	useLoginHomeForTest(t)
+	_, err := executeForTestWithConfig(t, commandConfig{
+		name:        "sandcastle",
+		authDevice:  &fakeAuthDeviceClient{},
+		loginRemote: &fakeLoginRemoteInstaller{},
+	}, "login", "--no-ssh-key", "--ssh-public-key", "/x.pub", "https://auth.example.com")
+	if err == nil || !strings.Contains(err.Error(), "no-ssh-key ssh-public-key") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestLoginRejectsInvalidExplicitSSHPublicKeyPath(t *testing.T) {
 	useLoginHomeForTest(t)
 	keyPath := filepath.Join(t.TempDir(), "login.pub")
