@@ -11479,3 +11479,12 @@ its upstreams are most of that step. A mirror is filled once and kept 30 days af
 cache wins on every Launch but the first. Reverted in v0.38.3. The disk per Box is the price kept. A partial mirror
 beside the full one (partial clones read the partial one, full clones the full one) would have both; it is left
 for later. A full clone through a partial mirror alone fails (`unable to read <blob>`, git 2.56.1).
+
+## 2026-12-16: `--box-token` is kept across deploys, unlike `--cleanup`
+
+`sc-adm kitchen deploy --box-token app|launcher` writes `KITCHEN_BOX_TOKEN` (#409). `--cleanup` defaults to
+`off` and every deploy re-renders it from the flag; that is safe because the mode a Kitchen admin sets wins over
+it. Nothing wins over `KITCHEN_BOX_TOKEN`, so a plain upgrade would silently turn a `launcher` Kitchen back to
+`app`. The flag defaults to empty instead, and `keepKitchenSettings` reads the value from the Kitchen's
+environment file when the run names none, as it does for sign-in, 1Password and the GHCR pull token. A fresh
+Kitchen gets `app`. `sc-adm update` replaces only the binaries and never rewrites the file.
