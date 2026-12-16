@@ -42,7 +42,7 @@ export default function Show({ archive, sessions, brain }: Props) {
                 </p>
             )}
             <p>
-                <Link href={`/boxes/${archive.machine}/stats?range=30d`}>Statistics of the last 30 days</Link>
+                <Link href={`/boxes/${archive.machine}/stats?range=30d&archive=${archive.id}`}>Statistics of the last 30 days</Link>
             </p>
             {brain && <BrainPageNote brain={brain} />}
 
