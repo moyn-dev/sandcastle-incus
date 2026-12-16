@@ -12,8 +12,15 @@ set -eo pipefail
   token=$(t3 auth session issue --scope orchestration:read --ttl 5m --label 'Kitchen T3' --token-only | grep -v '^[[:space:]]*$' | tail -1)
   [[ $token =~ ^[A-Za-z0-9._~+/=-]{20,}$ ]]
   threads=$(curl -fs -m 8 -H "Authorization: Bearer $token" -H 'x-t3-orchestration-protocol: 2' \
-    "$origin/api/orchestration/shell" | jq -ce '{threads: .threads | map({
+    "$origin/api/orchestration/shell" | jq -ce --argjson questions "$questions" '{threads: .threads | map({
       id, title, status, activityRunStatus, blockedOnThreadWait, hasActionableProposedPlan,
+      since: (if $questions then (.pendingRuntimeRequest.createdAt // .updatedAt) else null end),
+      request: (if $questions then
+        if .pendingRuntimeRequest.kind == "approval" then "Review the pending approval in T3."
+        elif .hasActionableProposedPlan and .pendingRuntimeRequest == null then "Review the proposed plan."
+        elif .latestVisibleMessage.role == "assistant" then .latestVisibleMessage.text
+        else null end
+      else null end),
       pendingRuntimeRequest: (.pendingRuntimeRequest | if . then {kind} else null end)
     })}')
   printf 'Pairings: %s\nDevices: %s\nThreads: %s\n' "$pairings" "$devices" "$threads"

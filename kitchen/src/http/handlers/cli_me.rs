@@ -12,7 +12,14 @@ use crate::models::{KitchenPolicy, User};
 /// nothing.
 pub async fn show(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Response> {
     let token = cli_json::token(&request).await?;
-    let github = if cli_json::source(&token).token(&user).await.is_ok() {
+    Ok(Json(status(&user, cli_json::source(&token)).await?).into_response())
+}
+
+pub(super) async fn status(
+    user: &User,
+    source: crate::actions::github::GitHubSource<'_>,
+) -> laravel::Result<serde_json::Value> {
+    let github = if source.token(user).await.is_ok() {
         "ready"
     } else {
         "needed"
@@ -31,5 +38,5 @@ pub async fn show(Authenticated(user): Authenticated<User>, request: Request) ->
         answer["box_token"] = json!(mode);
     }
 
-    Ok(Json(answer).into_response())
+    Ok(answer)
 }

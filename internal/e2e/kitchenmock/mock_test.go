@@ -811,3 +811,18 @@ func TestOnePortServesTLSAndPlainHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestJotIdentity(t *testing.T) {
+	_, server := newMock(t)
+	for token, id := range map[string]string{"example-jot-value-388": "alice-jot", "alice-mcp-415": "alice-jot", "bob-mcp-415": "bob-jot"} {
+		status, body := call(t, "POST", server.URL+"/_api/auth/automation-token", "", map[string]string{"token": token})
+		var answer map[string]string
+		if status != 200 || json.Unmarshal(body, &answer) != nil {
+			t.Fatalf("exchange: %d %s", status, body)
+		}
+		status, body = call(t, "GET", server.URL+"/_api/whoami", answer["access_token"], nil)
+		if status != 200 || json.Unmarshal(body, &answer) != nil || answer["id"] != id {
+			t.Fatalf("whoami: %d %s", status, body)
+		}
+	}
+}

@@ -339,6 +339,23 @@ token. Relaunch private Boxes to pick up a change. Shared Boxes never get
 the token. Revoke superseded tokens in jot when no longer needed. Removing
 a token from the Kitchen does not revoke it in jot.
 
+## Kitchen MCP
+
+Run on the person's computer on the tailnet. Link their Kitchen account to jot
+once with `sc update-jot-login`. Removing the Box token keeps the link. Use a
+separate token for Claude Code. Replace the example URL with the active Kitchen's URL.
+
+```bash
+claude mcp add --transport http kitchen https://gutemine-kitchen.moyn.dev/mcp \
+  --header "Authorization: Bearer $(jot identity automation-token create --label kitchen-mcp --expires-in 2160h --json | jq -r .token)"
+```
+
+Check `whoami` and `list_boxes`. Use `attention` for pending questions,
+`list_sessions` and `read_session` for transcripts. Thread tools require reach.
+Use `list_threads`, `show_thread`, `start_thread` and `send` on running Boxes.
+After two minutes, follow a working run with `show_thread`. Answer approvals
+in T3. Keep the bearer and any link from `pair_link` private.
+
 ## Status, sign-in and the GitHub App
 
 ```bash

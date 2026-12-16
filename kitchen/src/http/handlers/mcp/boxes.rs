@@ -1,0 +1,128 @@
+use std::time::Duration;
+
+use laravel::prelude::*;
+use serde_json::{Value, json};
+
+use crate::actions::box_list::{self, View};
+use crate::actions::boxes::launchers_box;
+use crate::actions::delete::{self, Started};
+use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
+use crate::actions::sessions::{self, BoxState, SessionId};
+use crate::actions::visibility::Viewer;
+use crate::actions::{jobs, pairing, reach, stop};
+use crate::config::github::GitHub;
+use crate::config::herdr::Herdr;
+use crate::http::handlers::{box_list::listing, cli_jobs, cli_launches, cli_me};
+use crate::models::{JobState, User};
+
+const SOURCE: GitHubSource<'static> = GitHubSource::Mcp;
+
+pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Result<Value> {
+    let machine = args["box"].as_str().unwrap_or_default();
+    let herdr = laravel::config().section::<Herdr>().links;
+    match name {
+        "whoami" => cli_me::status(user, SOURCE).await,
+        "list_boxes" => {
+            let view = View::of(args["view"].as_str());
+            Ok(json!(listing(SOURCE, user, view, herdr).await?))
+        }
+        "box_status" => {
+            let mut viewer = Viewer::new(SOURCE, user);
+            let mut shown = box_list::shown(&mut viewer, machine, herdr).await?;
+            shown.pairing = None;
+            Ok(json!(shown))
+        }
+        "launch_box" => launch(user, args).await,
+        "job_log" => {
+            let id = args["job"].as_u64().ok_or_else(|| laravel::abort(422))?;
+            let job = jobs::visible(SOURCE, user, id).await?;
+            cli_jobs::log_without_pairing_links(&job, args["after"].as_u64().unwrap_or_default()).await
+        }
+        "pair_link" => {
+            let record = reach::find_box(SOURCE, user, machine).await?;
+            let links = pairing::ask(record, user)
+                .await?
+                .map_err(|refusal| laravel::abort_with(409, refusal.message(machine)))?;
+            Ok(json!({
+                "pairing_url": links.pairing_url,
+                "app_link": links.app_link,
+                "minutes_left": links.minutes_left(),
+            }))
+        }
+        "stop_box" | "delete_box" => {
+            let record = launchers_box(SOURCE, user, machine).await?;
+            let started = if name == "stop_box" {
+                stop::start(user, &record).await?
+            } else {
+                if args["confirm"].as_str() != Some(record.machine.as_str()) {
+                    return Err(laravel::abort_with(422, "Confirm deletion with the exact Box name."));
+                }
+                match delete::start(user, &record).await? {
+                    Started::Deleting(job) => Ok(job),
+                    Started::Busy(job) => Err(job),
+                }
+            };
+            let job = started.map_err(|job| laravel::abort_with(409, format!("Job {} is still running.", job.id)))?;
+            Ok(json!({"job":job.id, "kind":job.kind, "machine":job.machine}))
+        }
+        "list_sessions" | "read_session" => {
+            let record = sessions::viewable(SOURCE, user, machine).await?;
+            let (state, answer) = if name == "list_sessions" {
+                let list = sessions::of_box(&record).await?;
+                (list.state, json!(list))
+            } else {
+                let id: SessionId = args["session"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .parse()
+                    .map_err(|_| laravel::abort(404))?;
+                let read = sessions::on_box_from(&record, id, args["from"].as_u64()).await?;
+                (read.state, json!(read))
+            };
+            if state == BoxState::Stopped {
+                return Err(laravel::abort_with(409, "The Box is stopped."));
+            }
+            Ok(answer)
+        }
+        _ => Err(laravel::abort(404)),
+    }
+}
+
+async fn launch(user: &User, args: &Value) -> laravel::Result<Value> {
+    let typed = args["target"].as_str().unwrap_or_default();
+    let config = laravel::config();
+    let github = config.section::<GitHub>();
+    let (status, mut answer) = cli_launches::launch(user, SOURCE, typed, github).await?;
+    if status == StatusCode::PRECONDITION_REQUIRED {
+        return Err(GitHubTokenNeeded.into());
+    }
+    if !status.is_success() {
+        return Err(laravel::abort_with(
+            status,
+            answer["error"].as_str().unwrap_or("Launch refused."),
+        ));
+    }
+    if args["wait"] == true
+        && let Some(id) = answer["job"].as_u64()
+    {
+        // A slow Launch continues on the queue. Return its job id so job_log can follow it.
+        tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                let job = jobs::visible(SOURCE, user, id).await?;
+                if !job.state.is_unfinished() {
+                    answer["state"] = if job.state == JobState::Done {
+                        json!("ready")
+                    } else {
+                        json!("failed")
+                    };
+                    answer["failure"] = json!(job.failure);
+                    return Ok::<(), laravel::Error>(());
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+        .await
+        .unwrap_or(Ok(()))?;
+    }
+    Ok(answer)
+}

@@ -77,6 +77,26 @@ func (m *Mock) route(w http.ResponseWriter, r *http.Request, info *requestInfo) 
 	case path == "/v1/messages" || path == "/v1/messages/count_tokens":
 		info.kind = "model"
 		m.messages(w, r, info)
+	case path == "/_api/auth/automation-token" && r.Method == http.MethodPost:
+		info.kind = "jot"
+		var input struct{ Token string }
+		if json.NewDecoder(r.Body).Decode(&input) != nil || (input.Token != "example-jot-value-388" && input.Token != "alice-mcp-415" && input.Token != "bob-mcp-415") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		id := "alice-jot"
+		if input.Token == "bob-mcp-415" {
+			id = "bob-jot"
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"access_token": "access-" + id})
+	case path == "/_api/whoami" && r.Method == http.MethodGet:
+		info.kind = "jot"
+		token := tokenOf(r)
+		if token != "access-alice-jot" && token != "access-bob-jot" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"id": strings.TrimPrefix(token, "access-")})
 	case path == "/mcp":
 		info.kind = "brain"
 		m.mcp(w, r, info)

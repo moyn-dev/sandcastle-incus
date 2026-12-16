@@ -342,3 +342,46 @@ async fn two_placings_at_once_beside_an_admin_leave_one_value_of_each_secret(app
 
     Ok(())
 }
+
+#[laravel::test(app = deployed_app)]
+async fn mcp_refuses_jot_tokens_saved_or_given_to_a_box_before_the_upgrade(app: Application) -> laravel::Result<()> {
+    use app::actions::jot;
+    use app::models::JotToken;
+
+    let _database = OwnDatabase::of_this_test().await?;
+    app.command("migrate --force").await.assert_successful();
+    db::query!("DROP TABLE jot_box_tokens").statement().await?;
+    db::query!("DROP TABLE jot_identities").statement().await?;
+    db::query!("DELETE FROM migrations WHERE migration LIKE '%create_jot_identities_table'")
+        .delete()
+        .await?;
+
+    let user = User::factory().create().await?;
+    let saved = "current-jot-token";
+    let old = "previous-jot-token";
+    create!(JotToken {
+        user_id: user.id,
+        value: saved
+    })
+    .await?;
+    for machine in ["bob-kitchen-7", "bob-kitchen-8"] {
+        create!(GivenSecret {
+            machine: machine,
+            value: old,
+            source: GivenFrom::Jot,
+            created_at: laravel::now(),
+        })
+        .await?;
+    }
+
+    app.command("migrate --force").await.assert_successful();
+    let http = client::fake();
+    for token in [saved, old] {
+        let refusal = jot::caller(token).await.unwrap_err();
+        assert_eq!(refusal.status(), 403);
+        assert!(refusal.to_string().contains("from a Box"));
+    }
+    http.assert_sent_count(0);
+    assert_eq!(jot::for_launcher(user.id).await?.as_deref(), Some(saved));
+    Ok(())
+}

@@ -11553,6 +11553,35 @@ the Box's private address. `find` now sets `pairingUrl` to the browser's link af
 T3 encodes it (all but the unreserved characters). An app link without `pairingUrl` is kept as it is. A
 dependency (`url`, `percent-encoding`) was not added for one parameter.
 
+## 2026-12-16 · Kitchen MCP and jot identity checks (#415)
+
+A live call to `https://jot.moyn.dev/_api/whoami` with a disposable automation token returned 401.
+Posting `{"token":"…"}` to `/_api/auth/automation-token` returned 200. Presenting the resulting
+`access_token` as the bearer to `/_api/whoami` returned 200 with a string `id`. An invalid token
+returned 401 at exchange. The operator skipped the live revocation check. The fake covers a revoked
+token after the cache expires. Cache the verified identity for 60 seconds by token digest. Never reuse
+the exchanged access token. Jot's `internal/server/automation_tokens_test.go` shows it can outlive
+revocation of its parent.
+
+Saving a token binds one Kitchen user to one jot identity. Existing users save once after upgrading.
+Removing the Box token keeps the link. Comparing only the current token would allow a Box to use
+an older copy after rotation. The migration hashes both saved tokens and retained jot values given
+to Boxes. It needs the corresponding encryption keys. Every subsequent save records the digest too.
+The check identifies a credential. It cannot identify a Box that someone gives a separate MCP token.
+
+MCP has no browser session or CLI grant. In launcher mode it uses the linked user's stored GitHub
+grant. App mode uses the latest unexpired sign-in in this Kitchen process. A restart can therefore
+require another GitHub sign-in for a launch or for access to another person's Box. A launch waits
+at most two minutes before returning the job for polling.
+
+T3 v0.1.13 rejected `thread list .` locally. Its working form is `thread list --json` in the
+checkout. New threads use the Launch's default provider and model when the caller omits them.
+The CLI's installed `cli.thread.send` handler, run with a recording test double for the thread tools,
+dispatched only `t3_thread_send` in queue mode. It sent no approval response. No live approval was
+changed. Treat approvals as actions for the person in T3. The live shell snapshot gave a pending
+request's kind and creation time without its question. Show the latest assistant text when available,
+or direct the person to the thread. A parent waiting on another thread needs no human response.
+
 ## 2026-12-16: launch and delete from a Box list stay on the list (#413)
 
 **Where the request came from is a field, `return`, parsed into `ListPage`.** The issue suggested a field over the

@@ -142,3 +142,9 @@ fn cli_cleanup(route: &mut Router) {
         .post("/cli/cleanup/boxes/{box}/runs", cli_cleanup_box_runs::store)
         .middleware(LimitBody::bytes(SMALL_BODY));
 }
+
+pub fn mcp(route: &mut Router) {
+    route
+        .post("/mcp", crate::http::handlers::mcp::store)
+        .middleware(Timeout::after(5.minutes()));
+}

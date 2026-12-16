@@ -5553,6 +5553,30 @@ last launch time links to the launch log. Check the T3 totals against the rows.
    gets 404 from both endpoints. Check that the CLI status, Box list and
    launch log contain no pairing URL or session credentials.
 
+### 33m — Kitchen MCP (#415)
+
+Run `scripts/kitchen-e2e.sh run cli-jot-a cli-mcp-a` against a fresh mock deployment.
+The jot CLI and kitchen-mock supply the test identities. After Alice removes her Box token,
+her separate MCP token still returns her login. Bob has no linked identity and gets an error.
+
+For a live check, use a computer on the Kitchen's tailnet. Keep the bearer out of logs.
+
+1. Sign in to the Kitchen and jot. Link the accounts with `sc update-jot-login`.
+2. Run the following command outside any Box. Substitute the Kitchen under test.
+
+   ```bash
+   claude mcp add --transport http kitchen https://gutemine-kitchen.moyn.dev/mcp \
+     --header "Authorization: Bearer $(jot identity automation-token create --label kitchen-mcp --expires-in 2160h --json | jq -r .token)"
+   ```
+
+3. Run `claude mcp list`. Check that Kitchen connects. Ask Claude Code to call `whoami`
+   and compare the login with the Kitchen page.
+4. Call `list_boxes`. Choose a running Box you can reach and call `list_threads`.
+   Compare the IDs and titles with T3. On a stopped Box, expect a refusal and verify it stays stopped.
+5. Call `attention` twice. Compare pending requests with T3. Confirm that a second call within
+   30 seconds uses the cache. Answer any approval in T3.
+6. Remove the test server with `claude mcp remove kitchen` and revoke the test token in jot.
+
 ## Phase 34 — Kitchen: sibling repositories for a Box ⚠️ written, not yet run: no runner run and no install has these steps
 
 A repository names sibling repositories in the `[github]` table of its

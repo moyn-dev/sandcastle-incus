@@ -29,6 +29,10 @@ pub struct Thread {
     pub id: String,
     pub title: String,
     pub state: ThreadState,
+    #[serde(skip)]
+    pub request: Option<String>,
+    #[serde(skip)]
+    pub since: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -59,17 +63,22 @@ pub async fn read(machine: &str, fresh: bool) -> laravel::Result<Option<State>> 
         return Ok(state);
     }
 
+    let state = fetch(machine, false).await?;
+    store.put(&key, &state, 30.seconds()).await?;
+    Ok(state)
+}
+
+pub(crate) async fn fetch(machine: &str, questions: bool) -> laravel::Result<Option<State>> {
+    let script = include_str!("t3.sh");
     let result = sc::connect(&machine.parse()?, "bash -s")?
-        .input(include_str!("t3.sh"))
+        .input(format!("questions={questions}\n{script}"))
         .timeout(15.seconds())
         .run()
         .await;
-    let state = match result {
+    Ok(match result {
         Ok(result) if result.successful() => parse(&result.output()),
         _ => None,
-    };
-    store.put(&key, &state, 30.seconds()).await?;
-    Ok(state)
+    })
 }
 
 pub async fn forget(machine: &str) -> laravel::Result<()> {
@@ -130,6 +139,8 @@ fn parse(output: &str) -> Option<State> {
             id: thread["id"].as_str()?.to_owned(),
             title: thread["title"].as_str()?.to_owned(),
             state: thread_state(thread)?,
+            request: thread["request"].as_str().map(str::to_owned),
+            since: thread["since"].as_str().map(str::to_owned),
         });
     }
     Some(State {

@@ -6,6 +6,7 @@ mod cors;
 mod database;
 pub mod github;
 pub mod herdr;
+pub mod jot;
 pub mod launch;
 pub mod one_password;
 mod queue;

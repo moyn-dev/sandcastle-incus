@@ -18,7 +18,7 @@ deploy() { # <admins> [extra flags…]
 # deploy_mock [extra flags…]: the Kitchen against the mock, with its GitHub App, the proxy and the brain.
 deploy_mock() {
   vmsh "umask 077; printf '%s' kitchenmock-secret >/root/kitchen-e2e-client-secret
-    printf '%s\n' 'KITCHEN_PROXY_URL=http://$MOCK_HOST:3000' 'KITCHEN_PROXY_API_KEY=e2e-proxy-key' >/root/kitchen-e2e.env"
+    printf '%s\n' 'KITCHEN_JOT_URL=https://$MOCK_HOST' 'KITCHEN_PROXY_URL=http://$MOCK_HOST:3000' 'KITCHEN_PROXY_API_KEY=e2e-proxy-key' >/root/kitchen-e2e.env"
   # The brain and the summary model are the mock too, where the checkout has the brain slice.
   local brain=""
   if vmsh "sc-adm kitchen deploy --help 2>&1 | grep -c -- --brain-url >/dev/null" 9>/dev/null; then
