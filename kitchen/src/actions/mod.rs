@@ -9,6 +9,7 @@ pub mod cli_tokens;
 pub mod delete;
 pub mod github;
 pub mod github_app;
+pub mod github_grant;
 pub mod given_secrets;
 pub mod job_list;
 pub mod job_log;
