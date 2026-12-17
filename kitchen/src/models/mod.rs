@@ -1,3 +1,4 @@
+mod agent_session;
 mod archive;
 mod box_activity_sample;
 mod box_record;
@@ -14,6 +15,7 @@ mod repository_secret;
 mod summary;
 mod user;
 
+pub use agent_session::{Agent, AgentSession, AgentSessionPrompt, Verdict};
 pub use archive::Archive;
 pub use box_activity_sample::{BoxActivitySample, BoxActivitySampleRow};
 pub use box_record::{BoxId, BoxPolicy, BoxRecord, LaunchResult, PendingSecret, StoredSiblings, TargetState, Work};
