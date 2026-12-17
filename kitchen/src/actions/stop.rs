@@ -8,6 +8,7 @@ use crate::actions::job_log::JobLog;
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::launch::BoxName;
 use crate::actions::sc::{self, MachineState, ScFailed};
+use crate::actions::session_capture;
 use crate::jobs::StopBox;
 use crate::models::{BoxRecord, Job, JobKind, PhaseOutcome, User, Work};
 
@@ -58,8 +59,9 @@ pub enum Stopped {
     Gone,
 }
 
-/// Notes on the Box's record whether its work is all pushed, then stops its Machine. A Box
-/// that does not answer counts as not pushed. Whether this may run now is the caller's question:
+/// Notes on the Box's record whether its work is all pushed, keeps a capture of its sessions
+/// when it can (#436), then stops its Machine. A Box that does not answer counts as not pushed;
+/// a capture that fails holds up nothing. Whether this may run now is the caller's question:
 /// it takes no job.
 pub async fn stop(name: &BoxName) -> laravel::Result<Stopped> {
     let machines = sc::machines().await?;
@@ -70,6 +72,7 @@ pub async fn stop(name: &BoxName) -> laravel::Result<Stopped> {
     }
 
     let work = check_work(name).await?;
+    session_capture::before_stop(name).await;
 
     let stopped = sc::stop(name)?.run().await?;
     if !stopped.successful() {

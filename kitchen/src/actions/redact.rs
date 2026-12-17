@@ -261,9 +261,13 @@ impl Redactor {
     /// that, which is until the archive's summary is done for a stored value and until the
     /// archive expires for 1Password and personal jot tokens; what the repository's secrets hold now; the model
     /// proxy's key and the token of the Kitchen's 1Password vault. After the summary, a stored value that was replaced or removed is not
-    /// known any more, and only its shape can still hide it.
+    /// known any more, and only its shape can still hide it. An archive with a Box ID knows what
+    /// every archive of its Box holds: a capture set aside holds none of it itself.
     pub async fn of_archive(archive: &Archive) -> laravel::Result<Self> {
-        let given = given_secrets::of_archive(archive.id).await?;
+        let given = match archive.box_id {
+            Some(box_id) => given_secrets::of_box_archives(box_id).await?,
+            None => given_secrets::of_archive(archive.id).await?,
+        };
         // An archive outlives its repository's name. A name that is none has no secrets page, so
         // no stored value.
         let repository = archive.repository().ok();
@@ -308,36 +312,64 @@ impl Redactor {
     /// a value stands are found first and joined where they overlap or touch, so two values that
     /// share a piece of the text leave nothing of either.
     pub fn known_values<'a>(&self, text: &'a str, marker: &str) -> Cow<'a, str> {
-        let Some(finder) = &self.finder else {
+        let found = self.found_in(text);
+        if found.is_empty() {
             return Cow::Borrowed(text);
+        }
+
+        let mut replaced = String::with_capacity(text.len());
+        let mut copied = 0;
+        for (start, end) in found {
+            replaced.push_str(&text[copied..start]);
+            replaced.push_str(marker);
+            copied = end;
+        }
+        replaced.push_str(&text[copied..]);
+
+        Cow::Owned(replaced)
+    }
+
+    /// Where the known values stand in `text`, as byte ranges in order, joined where they overlap
+    /// or touch.
+    fn found_in(&self, text: &str) -> Vec<(usize, usize)> {
+        let Some(finder) = &self.finder else {
+            return Vec::new();
         };
         let mut found: Vec<(usize, usize)> = finder
             .find_overlapping_iter(text)
             .map(|found| (found.start(), found.end()))
             .collect();
-        if found.is_empty() {
-            return Cow::Borrowed(text);
-        }
         found.sort_unstable();
-
-        let mut replaced = String::with_capacity(text.len());
-        let (mut start, mut end) = found[0];
-        let mut copied = 0;
-        for &(next_start, next_end) in &found[1..] {
-            if next_start <= end {
-                end = end.max(next_end);
-                continue;
+        let mut joined: Vec<(usize, usize)> = Vec::with_capacity(found.len());
+        for (start, end) in found {
+            match joined.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => joined.push((start, end)),
             }
-            replaced.push_str(&text[copied..start]);
-            replaced.push_str(marker);
-            copied = end;
-            (start, end) = (next_start, next_end);
         }
-        replaced.push_str(&text[copied..start]);
-        replaced.push_str(marker);
-        replaced.push_str(&text[end..]);
 
-        Cow::Owned(replaced)
+        joined
+    }
+
+    /// The bytes of the longest spelling of a known value: a cut further than that from a value
+    /// cannot split it.
+    pub fn longest(&self) -> usize {
+        self.known.iter().map(String::len).max().unwrap_or(0)
+    }
+
+    /// The part `keep` (a byte range on character boundaries) of `text`, redacted as [`Self::text`]
+    /// redacts: a known value that reaches into `keep` is replaced whole, so `text` must hold
+    /// [`Self::longest`] bytes on each side of `keep` that it cut from a longer text.
+    pub fn text_within(&self, text: &str, keep: std::ops::Range<usize>) -> String {
+        let (mut start, mut end) = (keep.start, keep.end);
+        for (from, to) in self.found_in(text) {
+            if from < keep.end && to > keep.start {
+                start = start.min(from);
+                end = end.max(to);
+            }
+        }
+
+        self.text(&text[start..end])
     }
 
     /// A session as a list shows it. Its path is redacted: a project directory is named for the
@@ -354,7 +386,12 @@ impl Redactor {
     /// because the parser clips a long text and a value cut in half by the clip is no longer
     /// found; each field is redacted again after, for a value that only shows once decoded.
     pub fn entries(&self, line: &str) -> Vec<Entry> {
-        transcript::entries(&self.text(line))
+        self.entries_with(line, transcript::entries)
+    }
+
+    /// [`Self::entries`] for a transcript of another agent, read by `parse`.
+    pub fn entries_with(&self, line: &str, parse: impl Fn(&str) -> Vec<Entry>) -> Vec<Entry> {
+        parse(&self.text(line))
             .into_iter()
             .map(|entry| Entry {
                 at: self.text(&entry.at),

@@ -4,6 +4,8 @@ pub mod github_app;
 pub mod jot;
 pub mod logs;
 #[allow(dead_code)]
+pub mod sessions;
+#[allow(dead_code)]
 pub mod stats;
 
 /// The hash the Kitchen keeps of a Box's renewal secret: lower-case hex SHA-256.

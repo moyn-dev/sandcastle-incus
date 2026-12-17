@@ -7,6 +7,7 @@ use crate::http::handlers::{
     box_statuses, box_stops, box_t3, box_t3_opens, boxes, cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs,
     fallback, github_app, github_app_setup, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, jot,
     launch, launches, pull_launch, repository_launch, repository_secrets, settings, sign_out, simulated_sign_in, stats,
+    stats_session_evaluations, stats_session_exports, stats_session_ratings, stats_sessions,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -41,6 +42,22 @@ pub fn routes(route: &mut Router) {
     route.get("/boxes/{machine}/status", box_statuses::show);
     route.get("/boxes/{machine}/stats", box_stats::show);
     route.get("/stats", stats::index);
+    // The sessions explorer (#436). The fixed first segment keeps them from `/{owner}/{repo}`, and
+    // the fixed `export.*` segments win over `{id}`. An export or a transcript part reads a large
+    // archive.
+    route
+        .get("/stats/sessions/export.jsonl", stats_session_exports::jsonl)
+        .middleware(Timeout::after(2.minutes()));
+    route
+        .get("/stats/sessions/export.csv", stats_session_exports::csv)
+        .middleware(Timeout::after(2.minutes()));
+    route
+        .get("/stats/sessions/{id}", stats_sessions::show)
+        .middleware(Timeout::after(2.minutes()));
+    route.put("/stats/sessions/{id}/rating", stats_session_ratings::update);
+    route
+        .post("/stats/sessions/{id}/evaluation", stats_session_evaluations::store)
+        .middleware(Throttle::per_minute(10));
     route.get("/boxes/{machine}/t3", box_t3::show);
     route
         .post("/boxes/{machine}/t3/pairing", box_t3::create)

@@ -32,8 +32,10 @@ const (
 	KitchenDefaultLaunchProject   = "boxes"
 	KitchenDefaultMachineImage    = "images:debian/13/cloud"
 	KitchenDefaultBoxImage        = "kitchen-box-latest"
-	// KitchenDefaultArchiveDays is how long the Kitchen keeps a deleted Box's archive.
-	KitchenDefaultArchiveDays = 90
+	// KitchenDefaultArchiveDays is how long the Kitchen keeps a deleted Box's
+	// archive: 0 keeps every archive for good (#436), a number of days is an
+	// operator's limit.
+	KitchenDefaultArchiveDays = 0
 	// KitchenDefaultSummaryModel writes a deleted Box's page in the brain.
 	KitchenDefaultSummaryModel = "claude-sonnet-5-5"
 
@@ -105,7 +107,7 @@ type KitchenSettings struct {
 	Admins              []string
 	SimulateGitHubToken string
 	BoxImage            string
-	// ArchiveDays is how many days the Kitchen keeps a deleted Box's archive; 0 means the default.
+	// ArchiveDays is how many days the Kitchen keeps a deleted Box's archive; 0 keeps it for good.
 	ArchiveDays int
 	// HerdrLinks shows a herdr-add:// link on each running Box.
 	HerdrLinks bool
@@ -469,7 +471,7 @@ func kitchenEnvValue(value string) string {
 }
 
 func kitchenArchiveDays(days int) int {
-	if days <= 0 {
+	if days < 0 {
 		return KitchenDefaultArchiveDays
 	}
 	return days
@@ -642,9 +644,12 @@ func kitchenQueueUnit() string {
 }
 
 // The bakes of Repository images have a worker of their own: a bake takes
-// many minutes, and on the one queue worker a Launch waited for it.
+// many minutes, and on the one queue worker a Launch waited for it. The same
+// worker takes the queue sessions (#436): the captures of running Boxes'
+// sessions and the session index, which take minutes too and must hold up
+// neither a Launch nor the scheduler's minute.
 func kitchenBakeUnit() string {
-	unit := kitchenServiceUnit("Sandcastle Kitchen (bake worker)", KitchenBinaryPath+" queue:work --queue=bakes")
+	unit := kitchenServiceUnit("Sandcastle Kitchen (bake and session worker)", KitchenBinaryPath+" queue:work --queue=bakes,sessions")
 	return strings.Replace(unit, "TimeoutStopSec=30\n", "TimeoutStopSec=30\nKillMode=mixed\n", 1)
 }
 

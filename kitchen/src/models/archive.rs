@@ -10,7 +10,9 @@ use crate::actions::launch::LaunchTarget;
 ///
 /// A row is written only for an archive that was verified. Until its Box is deleted,
 /// `deleted_at` is `None` and the archive is not shown: a delete that failed after archiving
-/// leaves it for the next delete of the same Box.
+/// leaves it for the next delete of the same Box. Such a row is also a Box's capture (#436): the
+/// newest snapshot of a running Box's sessions, which the delete's archive replaces in place, so
+/// one lifetime of a Box is one archive.
 #[model]
 pub struct Archive {
     pub id: u64,
@@ -40,6 +42,43 @@ pub struct Archive {
     #[default]
     #[serde(skip)]
     pub launcher_alone: bool,
+    /// What the Box last said of its session files when a capture fetched them (#436). A capture
+    /// whose Box says the same again fetches nothing.
+    pub fingerprint: Option<String>,
+    /// When a capture last kept a snapshot of a running Box's sessions.
+    pub captured_at: Option<Timestamp>,
+    /// The Box's Machine went outside the Kitchen, and its last capture is its archive.
+    #[default]
+    pub lost: bool,
+    /// When a listing that worked first lacked the capture's Machine, of the listings in a row
+    /// that lacked it. A capture is lost only on two such listings far enough apart.
+    #[serde(skip)]
+    pub missing_since: Option<Timestamp>,
+    /// Why the file could not be read when a newer snapshot was merged into it (#436). Such a
+    /// capture is set aside: kept as it is, never removed, and no longer the Box's capture.
+    #[serde(skip)]
+    pub unreadable: Option<String>,
+    /// The session index's version that last read this file, and the file's tar it read.
+    #[default]
+    #[serde(skip)]
+    pub index_version: i64,
+    #[serde(skip)]
+    pub indexed_sha256: Option<String>,
+    /// The index's failed reads of this file in a row, the last one's error, and when the index
+    /// tries again. The error stays after the index gives up on the file.
+    #[default]
+    #[serde(skip)]
+    pub index_attempts: i64,
+    #[serde(skip)]
+    pub index_error: Option<String>,
+    #[serde(skip)]
+    pub index_retry_at: Option<Timestamp>,
+    /// Above 0 while the Kitchen knows a value its stored prompts may hold: a repository secret
+    /// stored or changed, or a value given to the Box. The search leaves the archive's prompts
+    /// out until the index read them again (`agent_sessions::index::mark_stale`).
+    #[default]
+    #[serde(skip)]
+    pub redaction_stale: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

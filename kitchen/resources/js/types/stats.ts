@@ -111,6 +111,8 @@ export interface BoxStatsPage {
     ranges: StatsRange[];
     step_seconds: number;
     stats: BoxStats;
+    /** Captures that could not be read, kept as they are, newest first. */
+    set_aside: { file: string; why: string; at: string }[];
 }
 
 /** One Box in `GET /stats`. */
@@ -146,4 +148,91 @@ export interface StatsIndexPage {
     /** Boxes counted in the totals without a row, because the person cannot see them. 0 unless `everyone`. */
     others: number;
     github_error: string | null;
+    /** The sessions explorer (#436): one page of the sessions the filters match. */
+    sessions: SessionListing;
+    /** The filters that took, by their query-string names. */
+    filters: Partial<Record<SessionFilterName, string>>;
+    agent_names: Agent[];
+    /** What every archive and capture takes in the Kitchen's storage, compressed. */
+    storage_bytes: number;
+}
+
+export type Agent = 'claude' | 'codex' | 't3';
+export type Verdict = 'yes' | 'partly' | 'no';
+
+export type SessionFilterName =
+    | 'repo'
+    | 'box'
+    | 'target'
+    | 'launcher'
+    | 'agent'
+    | 'model'
+    | 'from'
+    | 'to'
+    | 'min_duration'
+    | 'max_duration'
+    | 'min_tokens'
+    | 'max_tokens'
+    | 'min_cost'
+    | 'max_cost'
+    | 'outcome'
+    | 'errors'
+    | 'rating'
+    | 'verdict'
+    | 'q'
+    | 'sort'
+    | 'dir';
+
+/** Where a search found its words: runs of text, `hit` marking the words. */
+export interface SnippetPart {
+    text: string;
+    hit: boolean;
+}
+
+/** One session in the explorer's list. Every text is redacted. */
+export interface SessionRow {
+    id: number;
+    href: string;
+    agent: Agent;
+    title: string | null;
+    box_id: string | null;
+    machine: string;
+    repository: string;
+    target_kind: string;
+    target_number: number | null;
+    launcher: string | null;
+    models: string[];
+    /** A subagent of another session. */
+    subagent: boolean;
+    /** Its Box still exists. */
+    live: boolean;
+    started_at: string | null;
+    ended_at: string | null;
+    duration_seconds: number;
+    prompts: number;
+    tool_calls: number;
+    tool_errors: number;
+    retries: number;
+    input_tokens: number;
+    output_tokens: number;
+    /** Only when the agent said what the session cost. */
+    cost_usd: number | null;
+    errors: number;
+    commits: number;
+    pushed_branch: boolean;
+    pull_opened: boolean;
+    pull_merged: boolean;
+    first_commit_seconds: number | null;
+    pull_seconds: number | null;
+    rating: number | null;
+    verdict: Verdict | null;
+    snippet: SnippetPart[] | null;
+}
+
+export interface SessionListing {
+    total: number;
+    page: number;
+    pages: number;
+    per_page: number;
+    sessions: SessionRow[];
 }

@@ -15,12 +15,18 @@ const MAX_TOKENS: u64 = 4000;
 /// The model's answer to `prompt`. An error names the status, never the body, which may repeat
 /// the request.
 pub async fn ask(settings: &Settings, prompt: &str) -> laravel::Result<String> {
-    let response = client::post(format!("{}/v1/messages", settings.model_url.trim_end_matches('/')))
-        .header("x-api-key", &settings.model_key)
-        .token(&settings.model_key)
+    ask_at(&settings.model_url, &settings.model_key, &settings.model, prompt).await
+}
+
+/// [`ask`] of a model at `url` with `key`, for another reader than the brain: the evaluation of a
+/// session (#436).
+pub async fn ask_at(url: &str, key: &str, model: &str, prompt: &str) -> laravel::Result<String> {
+    let response = client::post(format!("{}/v1/messages", url.trim_end_matches('/')))
+        .header("x-api-key", key)
+        .token(key)
         .header("anthropic-version", "2023-06-01")
         .json(json!({
-            "model": settings.model,
+            "model": model,
             "max_tokens": MAX_TOKENS,
             "messages": [{ "role": "user", "content": prompt }],
         }))

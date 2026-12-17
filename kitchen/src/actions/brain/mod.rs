@@ -5,7 +5,7 @@
 //! queued, and no page shows a trace of it.
 
 mod mcp;
-mod model;
+pub mod model;
 mod page;
 mod redact;
 
