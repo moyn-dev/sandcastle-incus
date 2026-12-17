@@ -25,11 +25,8 @@ for arg in "$@"; do
   case $arg in --repo=*) repository=${arg#--repo=} ;; -R?*) repository=${arg#-R} ;; esac
   previous=$arg
 done
-if [[ $repository =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
-  GH_TOKEN=$(bash "$(dirname "$self")/../github-token.sh" get "$repository")
-else
-  GH_TOKEN=$(bash "$(dirname "$self")/../github-token.sh" get)
-fi
+tokens=$(dirname "$self")/../github-token.sh
+GH_TOKEN=$(bash "$tokens" grant "$repository") || GH_TOKEN=$(bash "$tokens" get)
 # gh reads GH_TOKEN for github.com only, and GH_ENTERPRISE_TOKEN for the host GH_HOST names. Always both: git
 # runs this as its credential helper from programs that do not have GH_HOST.
 export GH_TOKEN GH_ENTERPRISE_TOKEN="$GH_TOKEN"

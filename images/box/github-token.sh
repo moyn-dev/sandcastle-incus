@@ -2,12 +2,14 @@
 # Runs on the box. The box's GitHub token, renewed when it is about to expire (README.md, "The GitHub token").
 #   github-token.sh get                     print the token; renew it first when it expires within 10 minutes.
 #                                           box/bin/gh calls this
-#   github-token.sh get <owner/name>        the grant's token for that repository when the box holds one, asked
-#                                           again when it expires within 10 minutes; else the same as get
+#   github-token.sh grant <owner/name>      the grant's token for that repository, asked again when it expires within
+#                                           10 minutes; exit 1 and no output when the box holds no grant for it.
+#                                           box/bin/gh and box/bin/git-credential-kitchen call this
 #   github-token.sh renew                   renew it now
 #   github-token.sh ask <repository> <name:level>...
 #                                           ask the Kitchen for a grant: a token of its own for one more repository,
-#                                           which the default branch of the box's repository approves
+#                                           which the default branch of the box's repository approves. <repository>
+#                                           is owner/name, or a name alone in the owner of the box's repository
 #   github-token.sh grants                  the grants the box holds
 #
 # The token is the Kitchen's GitHub App token for this box's repository alone (ghs_, an hour), or, in the Kitchen's
@@ -123,24 +125,34 @@ load_grant() {
     die "$1 must hold GRANT_REPOSITORY, GRANT_PERMISSIONS, GRANT_TOKEN and GRANT_EXPIRES_AT. Remove it and ask again"
 }
 
+# The Kitchen judges the permissions: what is no name:level goes through as it is, and its refusal names why.
 union() {
   local -A level=()
   local p name
   for p in "$@"; do
     name=${p%%:*}
-    [ "${level[$name]:-}" = write ] || level[$name]=${p#*:}
+    [ "${level[$name]:-}" = :write ] || level[$name]=${p#"$name"}
   done
-  for name in "${!level[@]}"; do echo "$name:${level[$name]}"; done | LC_ALL=C sort | xargs
+  for name in "${!level[@]}"; do echo "$name${level[$name]}"; done | LC_ALL=C sort | xargs
 }
 
+# The box's repository, owner/name, as `box.sh <owner>/<repo> ...` wrote it at the Launch. A bare name in an ask is
+# in its owner, as the Kitchen reads it.
+own_repository() {
+  local r
+  r=$(cat "$home/repository" 2>/dev/null) && repository_shaped "$r" && echo "$r"
+}
+
+# ask_grant <repository> <permissions> [<held grant file>]: a refusal (403) of a renewal removes the held grant, which
+# asked for no more than it holds. A refused ask for more keeps it.
 ask_grant() {
   local url=${GH_RENEWAL_URL%/}/grants answer status body line token='' expires='' named='' minted='' file
   renewable || die "this box has no renewal secret: it was launched with a GH_TOKEN alone, and the Kitchen grants nothing to it"
   answer=$(post "$url" --data-urlencode "repository=$1" --data-urlencode "permissions=$2")
   status=${answer%%$'\n'*} body=${answer#*$'\n'}
   if [ "$status" != 200 ]; then
-    if [ "$status" = 403 ] && repository_shaped "$1" && [ -f "$(grant_file "$1")" ]; then
-      rm -f "$(grant_file "$1")"
+    if [ "$status" = 403 ] && [ -n "${3:-}" ]; then
+      rm -f "$3"
       echo "github-token.sh: removed the grant for $1: git and gh use the box's own token for it again" >&2
     fi
     die "the Kitchen did not grant $2 on $1: ${body:-no answer}"
@@ -179,18 +191,21 @@ locked() {
 case ${1:-} in
   get)
     locked
-    if [ $# -ge 2 ]; then
-      repository_shaped "$2" || die "$2 is no repository: name it as owner/name"
-      if [ -f "$(grant_file "$2")" ]; then
-        load_grant "$(grant_file "$2")"
-        [ "$(date +%s)" -lt $((GRANT_EXPIRES_AT - margin)) ] || ask_grant "$GRANT_REPOSITORY" "$GRANT_PERMISSIONS"
-        printf '%s\n' "$GRANT_TOKEN"
-        exit 0
-      fi
-    fi
     ! renewable || ! due || renew
     sync_env
     printf '%s\n' "$GH_TOKEN"
+    ;;
+  grant)
+    [ $# = 2 ] || die "usage: github-token.sh grant <owner/name>"
+    # Exit 1 and print nothing: the box holds no grant for it, and the caller uses the box's own token.
+    repository_shaped "$2" || exit 1
+    file=$(grant_file "$2")
+    [ -f "$file" ] || exit 1
+    locked
+    [ -f "$file" ] || exit 1
+    load_grant "$file"
+    [ "$(date +%s)" -lt $((GRANT_EXPIRES_AT - margin)) ] || ask_grant "$GRANT_REPOSITORY" "$GRANT_PERMISSIONS" "$file"
+    printf '%s\n' "$GRANT_TOKEN"
     ;;
   renew)
     locked
@@ -203,23 +218,16 @@ case ${1:-} in
     [ $# -ge 3 ] || die "usage: github-token.sh ask <repository> <name:level>..., as in: ask moyn-dev/studio-next workflows:write"
     repository=$2
     shift 2
-    [[ $repository =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$ ]] ||
-      die "$repository is no repository: name it as owner/name, or by its name alone in the box's own owner"
-    for p in "$@"; do
-      [[ $p =~ ^[a-z_]+:(read|write)$ ]] || die "$p is no permission: write it as name:level, as in workflows:write"
-    done
     locked
-    held=()
-    if [[ $repository == */* ]]; then
-      repository_shaped "$repository" || die "$repository is no repository: name it as owner/name"
-      [ ! -f "$(grant_file "$repository")" ] || held=("$(grant_file "$repository")")
-    else
-      for f in "$grants"/*__"${repository,,}"; do [ ! -f "$f" ] || held+=("$f"); done
-      [ "${#held[@]}" -le 1 ] || die "the box holds grants for $repository of more than one owner: name it as owner/name"
+    # The Kitchen judges the repository too. One it would read as owner/name gets the held permissions added.
+    target=$repository
+    if [[ $repository != */* ]]; then
+      own=$(own_repository) || die "this box does not know its own repository, so $repository has no owner: name it as owner/name"
+      target=${own%%/*}/$repository
     fi
     asked=("$@")
-    if [ "${#held[@]}" = 1 ]; then
-      load_grant "${held[0]}"
+    if repository_shaped "$target" && [ -f "$(grant_file "$target")" ]; then
+      load_grant "$(grant_file "$target")"
       read -ra had <<<"$GRANT_PERMISSIONS"
       asked+=("${had[@]}")
     fi
@@ -236,5 +244,5 @@ case ${1:-} in
     done
     [ -n "$found" ] || echo "this box holds no grant. github-token.sh ask <repository> <name:level> asks for one"
     ;;
-  *) die "usage: github-token.sh get [<owner/name>] | renew | ask <repository> <name:level>... | grants" ;;
+  *) die "usage: github-token.sh get | grant <owner/name> | renew | ask <repository> <name:level>... | grants" ;;
 esac

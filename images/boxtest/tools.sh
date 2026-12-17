@@ -387,28 +387,46 @@ check "renew renews a token that is not due" "renewed GH_TOKEN" token renew
 check "renew wrote the new token" "GH_TOKEN=ghs_HAND_0123456789abcdefghi" cat "$state/env"
 
 secrets PROXY_API_KEY=pk GH_TOKEN=ghs_MAIN GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 3600))"
+# What `box.sh <owner>/<repo> ...` writes at a Launch: the box's repository, whose owner a bare name in an ask is in.
+printf 'Moyn-Dev/kitchen\n' > "$state/repository"
+# shellcheck disable=SC2329 # check calls it
+sent() { xargs < "$box/sent"; }
 granted=$'access_token=ghs_GRANT_0123456789abcdefghij\nexpires_at=4000000000\nrepository=Moyn-Dev/Studio-Next\npermissions=contents:write workflows:write\n'
 grant_file=$state/github-grants/moyn-dev__studio-next
+# shellcheck disable=SC2329 # exact calls it
+token_rc() { token "$@" > /dev/null 2>&1; echo "rc=$?"; }
+# shellcheck disable=SC2329 # exact calls it
+quiet_rc() { local out rc; out=$(token "$@" 2>&1); rc=$?; echo "${out}rc=$rc"; }
 answer 200 "$granted"
 check "ask prints what the Kitchen granted" "granted contents:write workflows:write on Moyn-Dev/Studio-Next until" token ask moyn-dev/studio-next workflows:write
-check "ask sends the renewal secret off the command line, the repository and the permissions to /grants" "--data-urlencode secret@- --data-urlencode repository=moyn-dev/studio-next --data-urlencode permissions=workflows:write https://ks.test/renew/grants kitchen_box_OLD" xargs < "$box/sent"
+check "ask sends the renewal secret off the command line, the repository and the permissions to /grants" "--data-urlencode secret@- --data-urlencode repository=moyn-dev/studio-next --data-urlencode permissions=workflows:write https://ks.test/renew/grants kitchen_box_OLD" sent
 check "the grant is written under the repository GitHub named, in lower case" "GRANT_TOKEN=ghs_GRANT_0123456789abcdefghij" cat "$grant_file"
 check "the grant file is for the login user only" "600" stat -c %a "$grant_file"
-exact "get <repository> gives the grant's token" "ghs_GRANT_0123456789abcdefghij" token get Moyn-Dev/Studio-Next
+exact "grant <repository> gives the grant's token" "ghs_GRANT_0123456789abcdefghij" token grant Moyn-Dev/Studio-Next
 exact "a grant with an hour left asks the Kitchen nothing" "1" calls
-exact "get alone still gives the box's own token" "ghs_MAIN" token get
-exact "get for a repository without a grant gives the box's own token" "ghs_MAIN" token get moyn-dev/other
+exact "get gives the box's own token" "ghs_MAIN" token get
+exact "grant for a repository without a grant prints nothing and exits 1" "rc=1" quiet_rc grant moyn-dev/other
+exact "grant for something that is no repository too" "rc=1" quiet_rc grant ../../env
 check "grants lists the repository, its permissions and its expiry" "$(printf 'Moyn-Dev/Studio-Next\tcontents:write workflows:write\t')" token grants
+# A grant for a repository of the same name in another owner: a bare name is not it.
+printf 'GRANT_REPOSITORY=someone/studio-next\nGRANT_PERMISSIONS=issues:write\nGRANT_TOKEN=ghs_OTHER_0123456789abcdefghij\nGRANT_EXPIRES_AT=4000000000\n' > "$state/github-grants/someone__studio-next"
 answer 200 "$granted"
 token ask studio-next pull_requests:read > /dev/null
-check "a second ask for a held repository, by its name alone, asks for the held permissions too" "permissions=contents:write pull_requests:read workflows:write" xargs < "$box/sent"
+check "a second ask for a held repository, by its name alone, asks for the held permissions too" "permissions=contents:write pull_requests:read workflows:write https" sent
+rm "$state/github-grants/someone__studio-next"
 answer 200 "$granted"
 token ask moyn-dev/studio-next contents:read > /dev/null
-check "a lower level asked again keeps the higher one held" "permissions=contents:write workflows:write https" xargs < "$box/sent"
+check "a lower level asked again keeps the higher one held" "permissions=contents:write workflows:write https" sent
+mv "$state/repository" "$state/repository.away"
+check "a bare name on a box that does not know its repository is refused" "name it as owner/name" token ask studio-next contents:read
+mv "$state/repository.away" "$state/repository"
+answer 403 "moyn-dev/kitchen's default branch does not approve issues:write on moyn-dev/studio-next."
+check "a refused ask for more is the Kitchen's sentence" "does not approve issues:write" token ask moyn-dev/studio-next issues:write
+check "and keeps the grant held" "GRANT_PERMISSIONS=contents:write\ workflows:write" cat "$grant_file"
 sed -i "s/^GRANT_EXPIRES_AT=.*/GRANT_EXPIRES_AT=$((now + 60))/" "$grant_file"
 answer 200 "${granted/ghs_GRANT_/ghs_AGAIN_}"
-exact "a grant about to expire is asked again" "ghs_AGAIN_0123456789abcdefghij" token get moyn-dev/studio-next
-check "with the permissions it holds" "repository=Moyn-Dev/Studio-Next --data-urlencode permissions=contents:write workflows:write" xargs < "$box/sent"
+exact "a grant about to expire is asked again" "ghs_AGAIN_0123456789abcdefghij" token grant moyn-dev/studio-next
+check "with the permissions it holds" "repository=Moyn-Dev/Studio-Next --data-urlencode permissions=contents:write workflows:write" sent
 answer 503 "The Kitchen could not ask GitHub now"
 check "an ask the Kitchen cannot answer yet is tried three times, then stops with its sentence" "The Kitchen could not ask GitHub now" token ask moyn-dev/docs contents:read
 exact "three times" "3" calls
@@ -420,17 +438,17 @@ exact "and writes no grant for it" "moyn-dev__studio-next" ls "$state/github-gra
 refusal="moyn-dev/kitchen's default branch does not approve workflows:write on moyn-dev/docs. Add to kitchen-setup.toml there: [[github.grants]] repository = \"docs\" permissions = [\"workflows:write\"]"
 answer 403 "$refusal"
 check "a refused ask prints the Kitchen's sentence" "$refusal" token ask moyn-dev/docs workflows:write
-# shellcheck disable=SC2329 # exact calls it
-token_rc() { token "$@" > /dev/null 2>&1; echo "rc=$?"; }
 exact "and fails" "rc=1" token_rc ask moyn-dev/docs workflows:write
 exact "a refusal is final: the Kitchen is asked once per ask" "2" calls
-check "ask checks the shape of a permission before it asks" "admin is no permission" token ask moyn-dev/docs admin
+answer 400 "admin is no permission the Kitchen grants. It grants contents, pull_requests, issues, workflows, actions, checks and statuses."
+check "the Kitchen judges a permission: its sentence comes through" "admin is no permission the Kitchen grants" token ask moyn-dev/docs admin
+check "the permission went to the Kitchen as written" "permissions=admin https" sent
 check "ask needs a permission" "usage: github-token.sh ask" token ask moyn-dev/docs
 sed -i "s/^GRANT_EXPIRES_AT=.*/GRANT_EXPIRES_AT=$((now + 60))/" "$grant_file"
 answer 403 "moyn-dev/kitchen's default branch no longer approves workflows:write on moyn-dev/studio-next."
-check "a grant the default branch no longer approves is refused at its renewal" "no longer approves" token get moyn-dev/studio-next
+check "a grant the default branch no longer approves is refused at its renewal" "no longer approves" token grant moyn-dev/studio-next
 check "and taken off the box" "no" sh -c "test -e $grant_file || echo no"
-exact "the box's own token is given for it after" "ghs_MAIN" token get moyn-dev/studio-next
+exact "grant has none for it after" "rc=1" quiet_rc grant moyn-dev/studio-next
 check "grants says when the box holds none" "this box holds no grant" token grants
 
 answer 200 "$granted"
@@ -439,7 +457,10 @@ token ask moyn-dev/studio-next workflows:write > /dev/null
 helper() { printf '%s\n' "${@:2}" "" | on_box git-credential-kitchen "$1"; }
 check "git gets the grant's token for its repository" "$(printf 'username=x-access-token\npassword=ghs_GRANT_0123456789abcdefghij')" helper get protocol=https host=github.com path=moyn-dev/studio-next.git
 check "named in another case, without .git" "password=ghs_GRANT_0123456789abcdefghij" helper get protocol=https host=github.com path=Moyn-Dev/Studio-Next
+check "Git LFS, whose path goes on after the repository, gets it too" "password=ghs_GRANT_0123456789abcdefghij" helper get protocol=https host=github.com path=moyn-dev/studio-next.git/info/lfs
+check "without .git too" "password=ghs_GRANT_0123456789abcdefghij" helper get protocol=https host=github.com path=moyn-dev/studio-next/info/lfs
 check "a repository without a grant goes to gh, with the box's token" "gh auth git-credential get with ghs_MAIN" helper get protocol=https host=github.com path=moyn-dev/other.git
+check "and gh ignores a GH_REPO that names a held grant" "gh auth git-credential get with ghs_MAIN" on_box env GH_REPO=moyn-dev/studio-next bash -c 'printf "%s\n" protocol=https host=github.com path=moyn-dev/other.git "" | git-credential-kitchen get'
 check "so does a request without a path" "gh auth git-credential get with ghs_MAIN" helper get protocol=https host=github.com
 check "and another host" "gh auth git-credential get with ghs_MAIN" helper get protocol=https host=gist.github.com path=moyn-dev/studio-next.git
 check "store goes to gh" "gh auth git-credential store with ghs_MAIN" helper store protocol=https host=github.com path=moyn-dev/studio-next.git username=x-access-token password=p
@@ -454,7 +475,9 @@ check "gh --repo=<repository> too" "with ghs_GRANT_0123456789abcdefghij" on_box 
 check "gh with GH_REPO naming it too" "gh pr list with ghs_GRANT_0123456789abcdefghij" on_box env GH_REPO=moyn-dev/studio-next gh pr list
 check "gh for another repository gets the box's token" "with ghs_MAIN" on_box gh pr list -R moyn-dev/other
 check "gh without a repository gets the box's token" "gh api user with ghs_MAIN" on_box gh api user
-rm -rf "$state/github-grants"
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_MAIN GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 3600))"
+check "a Launch takes the grants off the box: the next audience may differ" "no" sh -c "test -e $state/github-grants || echo no"
+rm -rf "$state/github-grants" "$state/repository"
 
 # A renewal under way when a launch by hand arrives: the launch waits for it, then its token stands.
 # flock here tells the test that it was asked, so the test knows the launch has reached the lock.
@@ -1263,6 +1286,7 @@ check "the README lists the steps of the main form in order" "${order// -- /\`, 
 # box.sh generalize, before a Box is saved as a Repository image: after a Launch with a proxy, the agents and shells
 # have used the Box, and generalize leaves nothing of that Launch or its launcher.
 launch https://proxy.test >/dev/null
+check "a Launch writes the Box's repository, whose owner a bare name in a grant's ask is in" "moyn-dev/foo" cat "$lb/.kitchen-setup/repository"
 mkdir -p "$lb/.claude/projects/foo" "$lb/.claude/todos" "$lb/.claude/shell-snapshots" "$lb/.claude/statsig" \
   "$lb/.codex/sessions/2026" "$lb/.codex/log" "$lb/.t3/runtime/versions" "$lb/.config/gh" "$lb/.docker" \
   "$lb/.config/incus/servercerts"
@@ -1292,7 +1316,7 @@ left=''
 for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
   .kitchen-setup/jot-token .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
-  .kitchen-setup/github-grants .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
+  .kitchen-setup/github-grants .kitchen-setup/repository .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \
   .codex/state_5.sqlite .bash_history .zsh_history .python_history .node_repl_history .lesshst .config/gh/hosts.yml \
   .config/incus; do
