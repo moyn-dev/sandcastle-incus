@@ -121,8 +121,7 @@ function Settings({ hub, candidates, accesses }: Pick<Props, 'hub' | 'candidates
             </label>
             {form.errors.machine && <p className="text-bad">{form.errors.machine}</p>}
             <p className="text-sm text-muted">
-                Only you can reach your hub, for example your personal jot, so nobody else drives your Boxes
-                through it.
+                Only you can reach your hub, for example your personal jot, so nobody else drives your Boxes through it.
                 {hub?.running && (
                     <>
                         {' '}
