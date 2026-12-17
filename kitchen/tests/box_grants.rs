@@ -3,11 +3,12 @@ mod support;
 use app::actions::github::{Repository, RepositoryAccess, SimulatedPerson};
 use app::actions::launch::Siblings;
 use app::actions::{box_github, github};
-use app::models::{BoxRecord, User};
+use app::models::{BoxRecord, GitHubInstallation, Permissions, RepositorySelection, User};
 use laravel::http::client;
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use serde_json::{Value, json};
 use support::github_app::*;
 use support::hash;
@@ -547,6 +548,123 @@ async fn a_grant_on_the_boxs_own_repository_for_a_reader_keeps_the_main_tokens_r
             json!([REPOSITORY_ID]),
             json!({ "actions": "read", "contents": "read", "issues": "read", "pull_requests": "read", "metadata": "read" }),
         )
+    });
+
+    Ok(())
+}
+
+/// bob's Box with simulated GitHub, where bob may write to `moyn-dev/kitchen` and its default
+/// branch approves `workflows:write` there.
+async fn bobs_simulated_box() -> laravel::Result<BoxRecord> {
+    github::remember_simulated(&bob_on_simulated_github(OWN_WORKFLOWS)).await?;
+    github::set_simulated_access("bob", &"moyn-dev/kitchen".parse()?, RepositoryAccess::Write).await?;
+
+    bobs_box().await
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launcher_who_left_the_organization_gets_their_box_no_grant(app: Application) -> laravel::Result<()> {
+    bobs_simulated_box().await?;
+    ask(&app, "kitchen", "workflows:write").await.assert_ok();
+
+    // The answer noted at sign-in is older than the bound, so the Kitchen asks again.
+    app.travel(6.minutes());
+    github::set_simulated_member("bob", false).await?;
+
+    ask(&app, "kitchen", "workflows:write")
+        .await
+        .assert_forbidden()
+        .assert_see("The Box's launcher is no longer a member of the organization, so the Box gets no grant.")
+        .assert_dont_see("ghs_");
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_launcher_not_confirmed_a_member_for_24_hours_gets_their_box_no_grant(
+    app: Application,
+) -> laravel::Result<()> {
+    app.freeze_time();
+    let http = github(Some(OWN_WORKFLOWS), "write").with("api.github.com/orgs/moyn-dev/memberships/bob", 503);
+    installed(granted_with_workflows()).await?;
+    bobs_box().await?;
+
+    app.travel((24 * 60 * 60 + 1).seconds());
+    ask(&app, "kitchen", "workflows:write")
+        .await
+        .assert_forbidden()
+        .assert_see("The Kitchen could not confirm for 24 hours that bob is still a member of the organization, so the Box gets no grant now.");
+
+    http.assert_sent(|request| request.url().ends_with("/orgs/moyn-dev/memberships/bob"));
+    http.assert_not_sent(|request| mints_a_grant_for(request, REPOSITORY_ID));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_ask_github_cannot_answer_now_is_refused_for_now(app: Application) -> laravel::Result<()> {
+    bobs_simulated_box().await?;
+    github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, true).await?;
+
+    ask(&app, "kitchen", "workflows:write")
+        .await
+        .assert_status(503)
+        .assert_see("The Kitchen could not ask GitHub about moyn-dev/kitchen now, or got no token from it, so the Box gets no grant yet. Ask again.");
+
+    github::set_simulated_trouble(&"moyn-dev/kitchen".parse()?, false).await?;
+    ask(&app, "kitchen", "workflows:write").await.assert_ok();
+
+    Ok(())
+}
+
+const TOOLS_ID: u64 = 6001;
+const OTHER_MINT_PATH: &str = "api.github.com/app/installations/78/access_tokens";
+
+#[laravel::test(app = app_kitchen)]
+async fn a_grant_in_another_owner_approves_the_repository_its_name_leads_to_there(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github(
+        Some("[[github.grants]]\nrepository = \"other-org/tools-old\"\npermissions = [\"contents:write\"]\n"),
+        "write",
+    )
+    .with(OTHER_MINT_PATH, mints_among(&[(TOOLS_ID, "other-org/tools")]))
+    .with(
+        "api.github.com/repos/other-org/tools",
+        a_repository(TOOLS_ID, "other-org/tools", "write"),
+    )
+    .with(
+        "api.github.com/repos/other-org/tools-old",
+        a_repository(TOOLS_ID, "other-org/tools", "write"),
+    )
+    .with(
+        "api.github.com/repos/other-org/tools/collaborators/bob/permission",
+        may("write", "bob", BOB),
+    );
+    installed(granted_with_workflows()).await?;
+    create!(GitHubInstallation {
+        installation_id: 78_u64,
+        account: "other-org",
+        repository_selection: RepositorySelection::All,
+        permissions: (Permissions(serde_json::from_value(granted()).unwrap())),
+        suspended: false,
+    })
+    .await?;
+    bobs_box_alone().await?;
+
+    ask(&app, "other-org/tools", "contents:write")
+        .await
+        .assert_ok()
+        .assert_see("\nrepository=other-org/tools\npermissions=contents:write\n");
+
+    http.assert_sent(|request| request.url().ends_with("/repos/other-org/tools-old"));
+    http.assert_sent(|request| {
+        request.url().ends_with("/installations/78/access_tokens")
+            && is_mint(
+                request,
+                json!([TOOLS_ID]),
+                json!({ "contents": "write", "metadata": "read" }),
+            )
     });
 
     Ok(())
