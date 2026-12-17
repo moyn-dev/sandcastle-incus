@@ -124,28 +124,39 @@ pub async fn run(
 }
 
 /// Links the Box into its launcher's T3 hub (#445) when the Launch asked to, or did not say and
-/// the hub takes new Boxes. A link that fails is a line in the log, never a failed Launch.
-async fn link_into_hub(record: &BoxRecord, asked: Option<bool>, log: &mut JobLog) -> laravel::Result<()> {
+/// the hub takes new Boxes. Nothing here fails the Launch: a link that fails, and any error on
+/// the way, is one line in the log, and a log that cannot be written is one line in the
+/// Kitchen's own log.
+async fn link_into_hub(record: &BoxRecord, asked: Option<bool>, log: &mut JobLog) {
+    let line = match hub_link_line(record, asked).await {
+        Ok(None) => return,
+        Ok(Some(line)) => line,
+        Err(error) => format!("!! not linked into your T3 hub: {error}"),
+    };
+    if let Err(error) = log.say(line).await {
+        tracing::warn!(r#box = %record.machine, %error, "the Launch's line about the T3 hub was not written");
+    }
+}
+
+async fn hub_link_line(record: &BoxRecord, asked: Option<bool>) -> laravel::Result<Option<String>> {
     let Some(hub) = T3Hub::first_where(T3Hub::user_id.eq(record.user_id)).await? else {
-        return Ok(());
+        return Ok(None);
     };
     if hub.box_id == record.id || !asked.unwrap_or(hub.auto_link) {
-        return Ok(());
+        return Ok(None);
     }
     let Some(hub_box) = BoxRecord::find(hub.box_id).await? else {
-        return Ok(());
+        return Ok(None);
     };
-    let line = match t3_hub::link(&hub_box, record, hub.access).await {
-        Ok(Ok(_)) => format!("Linked into your T3 hub {}.", hub_box.machine),
-        Ok(Err(refusal)) => format!(
+
+    Ok(Some(match t3_hub::link(&hub_box, record, hub.access).await? {
+        Ok(_) => format!("Linked into your T3 hub {}.", hub_box.machine),
+        Err(refusal) => format!(
             "!! not linked into your T3 hub {}: {}",
             hub_box.machine,
             refusal.message()
         ),
-        Err(error) => format!("!! not linked into your T3 hub {}: {error}", hub_box.machine),
-    };
-
-    log.say(line).await
+    }))
 }
 
 /// Ends a launch's job and notes the result on the Box's record.
@@ -336,7 +347,7 @@ async fn launch(
                 paired_at: laravel::now()
             })
             .await?;
-            link_into_hub(&record, link_to_hub, log).await?;
+            link_into_hub(&record, link_to_hub, log).await;
             let saw = Saw {
                 repository: &target.repository,
                 id: for_box.repository.id(),

@@ -613,6 +613,29 @@ async fn a_launch_links_only_when_asked_or_when_the_hub_takes_new_boxes(app: App
 }
 
 #[laravel::test(app = simulated_app)]
+async fn a_hub_the_launch_cannot_read_leaves_the_launch_done_with_a_line_in_its_log(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes =
+        launch_project("Linked bob-kitchen-1.boxes.example.dev (env-1) with read-only access, until 2027-01-16.\n");
+    let bob = sign_in(&app, "bob").await;
+    bobs_hub(2, true).await?;
+    laravel::db::query!("DROP TABLE t3_hubs").statement().await?;
+
+    app.post("/moyn-dev/kitchen/issues/1")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect();
+    let job = Job::query().first().await?.expect("a job");
+    let log = launch_log().await?;
+    assert_eq!(job.state, JobState::Done, "{log}");
+    assert!(log.contains("!! not linked into your T3 hub: "), "{log}");
+    assert!(commands(&processes, "t3 environment link").is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
 async fn the_launch_page_offers_the_hub_unless_the_box_is_the_hub(app: Application) -> laravel::Result<()> {
     let _processes = boxes(&["bob-kitchen-2"], &[], &[]);
     let bob = sign_in(&app, "bob").await;
