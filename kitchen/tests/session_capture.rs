@@ -612,3 +612,22 @@ async fn a_set_aside_capture_ends_with_its_boxs_lifetime(app: Application) -> la
 
     Ok(())
 }
+
+/// A new snapshot that cannot be read says nothing of the stored capture: the merge fails with an
+/// ordinary error, retried by the next run, and the good capture is not set aside.
+#[laravel::test(app = simulated_app)]
+async fn a_new_snapshot_that_cannot_be_read_is_no_unreadable_capture(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let mut previous = deleted_archive("lena", "kitchen", 7).await?;
+    keep(&disk, &mut previous, &first_tar()).await?;
+    disk.put("archives/partial.tar.zst", b"not a zst".to_vec()).await?;
+
+    let error = app::actions::capture_merge::grow(&previous, "archives/partial.tar.zst")
+        .await
+        .expect_err("the merge fails");
+
+    assert!(!error.is::<app::actions::capture_merge::Unreadable>(), "{error}");
+
+    Ok(())
+}

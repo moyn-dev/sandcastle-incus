@@ -56,6 +56,23 @@ longer holds. Test: `tests/session_index.rs`
 `a_secret_is_written_only_with_its_mark` (a trigger refuses the mark, and nothing
 is written).
 
+**A new snapshot that cannot be read sets nothing aside.** `capture_merge::grow`
+scanned the stored capture and the new partial with the same `scan`, so an
+`Unreadable` from the new partial (a Box that sent bad bytes) set aside the good
+stored capture and started a new one from the bad snapshot. `grow` now turns
+the new partial's `Unreadable` into an ordinary error, which the next capture
+run retries. Test: `tests/session_capture.rs`
+`a_new_snapshot_that_cannot_be_read_is_no_unreadable_capture`.
+
+**Known limits left as they are.** A set-aside row's sessions are counted in the
+statistics again beside the capture that took the same sessions over, while the
+list shows such a session once. A failed read of a marked archive redacts the
+stored prompts again, and those were already cut to `PROMPT_CHARS`, so a value
+cut in half at the end of a stored prompt is not matched whole (its shape rules
+still apply, and the full value was redacted before the cut). A session in two
+set-aside rows of one Box (twins of one session) is listed twice. Each needs a
+dedup across rows that no reviewer has shown to matter yet.
+
 ## 2026-12-17: third review of #436: stored prompts follow what the Kitchen knows
 
 **The index's stored prompts never hold a value the Kitchen knows (replaces the

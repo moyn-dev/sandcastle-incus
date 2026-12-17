@@ -61,7 +61,13 @@ async fn grow_with(previous: &Archive, partial: &str, scratch: &Scratch) -> lara
     let old_database = scratch.path("old.sqlite");
     let new_database = scratch.path("new.sqlite");
     let old = scan(&previous.path(), old_database.clone()).await?;
-    let new = scan(partial, new_database.clone()).await?;
+    // The new snapshot failing to read says nothing of the stored one: an ordinary error, retried.
+    let new = scan(partial, new_database.clone())
+        .await
+        .map_err(|error| match error.downcast_ref::<Unreadable>() {
+            Some(Unreadable(why)) => laravel::Error::msg(format!("the new snapshot could not be read: {why}")),
+            None => error,
+        })?;
     let missing: BTreeSet<String> = old.difference(&new).cloned().collect();
     let database = t3::DATABASE.to_owned();
     let keep_t3 =
