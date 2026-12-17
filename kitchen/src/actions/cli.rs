@@ -431,7 +431,7 @@ pub async fn launch(
     };
 
     let with_thread = thread.is_some();
-    Ok(match launch::start(user, &github, &checked, thread).await? {
+    Ok(match launch::start(user, &github, &checked, thread, None).await? {
         Started::Launched(job) => under_way(&job, checked.name, checked.target),
         Started::Busy(job) => keeping_threads(under_way(&job, checked.name, checked.target), with_thread),
     })

@@ -58,6 +58,9 @@ pub enum TokenFrom<'a> {
     /// An open terminal: the token of the person's newest sign-in, or the one it was opened
     /// with (`github::newest_token`).
     NewestOr(&'a Token),
+    /// No request and no terminal: the T3 hub sweep (#445). The token of the person's newest
+    /// sign-in in this process, if it has one; else `GitHubTokenNeeded`.
+    Newest,
 }
 
 impl TokenFrom<'_> {
@@ -66,6 +69,7 @@ impl TokenFrom<'_> {
             Self::Request(source) => source.token(user).await,
             Self::AtHand(token) => Ok(token.clone()),
             Self::NewestOr(kept) => Ok(github::newest_token(user, kept)?),
+            Self::Newest => Ok(github::newest(user)?),
         }
     }
 }

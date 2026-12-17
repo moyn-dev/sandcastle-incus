@@ -1,7 +1,10 @@
 //! The T3 hub (#445): a person's chosen Box, which the Kitchen links their other Boxes into.
 
-use app::models::{BoxRecord, HubAccess, T3Hub, User};
-use laravel::model::create;
+use std::sync::{Arc, Mutex};
+
+use app::actions::t3_hub;
+use app::models::{BoxRecord, HubAccess, Job, JobLine, JobState, T3Hub, User};
+use laravel::model::{create, update};
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -377,6 +380,290 @@ async fn link_all_links_only_the_running_boxes_that_are_not_linked(app: Applicat
     let pairs = commands(&processes, "box.sh pair");
     assert_eq!(pairs.len(), 1);
     assert!(pairs[0].command().contains("/bob-kitchen-3 -- "));
+
+    Ok(())
+}
+
+/// The Machines `sc ls` lists, each running with its HTTPS hostname; a Launch's `sc create` adds one.
+type Machines = Arc<Mutex<Vec<String>>>;
+
+/// What a Box prints over the connection of a Launch that goes well.
+fn box_output() -> String {
+    "== 4. box\n-- repo: clone moyn-dev/kitchen\n   done 3s\nThread path: /threads/abc\n== 5. pairing\n\
+     Pairing id: pair-123\nPairing URL: http://0.0.0.0:3773/pair#token=ghu_LaunchPairing1234567890\n\
+     App link: t3code://pair?token=ghu_LaunchPairing1234567890\n"
+        .to_owned()
+}
+
+/// A Launch of `bob-kitchen-1` beside Bob's hub `bob-kitchen-2`; the hub answers a link with `link`.
+fn launch_project(link: impl Into<process::FakeHandler>) -> ProcessFake {
+    let machines: Machines = Arc::new(Mutex::new(vec!["bob-kitchen-2".to_owned()]));
+    let listed = machines.clone();
+    let created = machines.clone();
+    process::fake()
+        .with("sc ls --json *", move |_: &Invocation| {
+            let names = listed.lock().unwrap().clone();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            process::result().output(listing(&names, &[]))
+        })
+        .with("sc create *", move |_: &Invocation| {
+            created.lock().unwrap().push("bob-kitchen-1".to_owned());
+            process::result().output("Machine created.\n")
+        })
+        .with(format!("sc connect -q {PROJECT}/bob-kitchen-1 -- true").as_str(), "")
+        .with("sc connect -q * tar -x -C *", "")
+        .with("sc connect -q *box.sh secrets*", box_output())
+        .with("sc connect -q *box.sh pair*", a_code())
+        .with("sc connect -q *t3 environment link*", link)
+        .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))
+        .prevent_stray_processes()
+}
+
+async fn launch_log() -> laravel::Result<String> {
+    let lines = JobLine::query().order_by(JobLine::id.asc()).get().await?;
+    Ok(lines.into_iter().map(|line| line.text + "\n").collect())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launch_links_its_box_into_the_launchers_hub(app: Application) -> laravel::Result<()> {
+    let processes =
+        launch_project("Linked bob-kitchen-1.boxes.example.dev (env-1) with read-only access, until 2027-01-16.\n");
+    let bob = sign_in(&app, "bob").await;
+    bobs_hub(2, true).await?;
+
+    app.post("/moyn-dev/kitchen/issues/1")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect();
+    let job = Job::query().first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Done, "{}", launch_log().await?);
+
+    let links = commands(&processes, "t3 environment link");
+    assert_eq!(links.len(), 1);
+    assert!(links[0].command().contains(&format!("{PROJECT}/bob-kitchen-2 -- ")));
+    assert!(links[0].command().contains("'https://bob-kitchen-1.boxes.example.dev'"));
+    assert_eq!(links[0].input(), Some(format!("{PAIRING_CODE}\n").as_bytes()));
+    let log = launch_log().await?;
+    assert!(log.contains("Linked into your T3 hub bob-kitchen-2.\n"), "{log}");
+    assert!(!log.contains(PAIRING_CODE));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_link_that_fails_leaves_the_launch_done_with_a_line_in_its_log(app: Application) -> laravel::Result<()> {
+    let processes = launch_project(process::result().exit_code(1).output(format!(
+        "The peer refused the code {PAIRING_CODE}: Linked environments is off on that machine.\n"
+    )));
+    let bob = sign_in(&app, "bob").await;
+    bobs_hub(2, true).await?;
+
+    app.post("/moyn-dev/kitchen/issues/1")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect();
+    let job = Job::query().first().await?.expect("a job");
+    assert_eq!(job.state, JobState::Done);
+    assert_eq!(commands(&processes, "t3 environment link").len(), 1);
+    let log = launch_log().await?;
+    assert!(
+        log.contains(
+            "!! not linked into your T3 hub bob-kitchen-2: T3 on the hub did not link: The peer refused the code [code]: \
+             Linked environments is off on that machine.\n"
+        ),
+        "{log}"
+    );
+    assert!(!log.contains(PAIRING_CODE));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launch_links_only_when_asked_or_when_the_hub_takes_new_boxes(app: Application) -> laravel::Result<()> {
+    let linked = "Linked bob-kitchen-1.boxes.example.dev (env-1) with read-only access, until 2027-01-16.\n";
+    let bob = sign_in(&app, "bob").await;
+    let hub = bobs_hub(2, true).await?;
+
+    // The launcher opts out for this Launch.
+    let processes = launch_project(linked);
+    app.post("/moyn-dev/kitchen/issues/1")
+        .with_cookies_from(&bob)
+        .form([("link_to_hub", "false")])
+        .await
+        .assert_redirect();
+    assert_eq!(commands(&processes, "box.sh secrets").len(), 1, "the Launch ran");
+    assert!(commands(&processes, "t3 environment link").is_empty());
+    assert!(commands(&processes, "box.sh pair '2m'").is_empty());
+
+    // A hub that does not take new Boxes links one when the Launch asks.
+    let mut row = T3Hub::first_where(T3Hub::box_id.eq(hub.id)).await?.expect("a hub");
+    update!(row { auto_link: false }).await?;
+    let bob = sign_in(&app, "bob").await;
+    let processes = launch_project(linked);
+    app.post("/moyn-dev/kitchen/issues/1")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect();
+    assert_eq!(commands(&processes, "box.sh secrets").len(), 1, "the Launch ran");
+    assert!(commands(&processes, "t3 environment link").is_empty());
+    let bob = sign_in(&app, "bob").await;
+    let processes = launch_project(linked);
+    app.post("/moyn-dev/kitchen/issues/1")
+        .with_cookies_from(&bob)
+        .form([("link_to_hub", "true")])
+        .await
+        .assert_redirect();
+    assert_eq!(commands(&processes, "t3 environment link").len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_launch_page_offers_the_hub_unless_the_box_is_the_hub(app: Application) -> laravel::Result<()> {
+    let _processes = boxes(&["bob-kitchen-2"], &[], &[]);
+    let bob = sign_in(&app, "bob").await;
+
+    app.get("/moyn-dev/kitchen/issues/1")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("hub", Value::Null)
+        .etc();
+    bobs_hub(2, false).await?;
+    app.get("/moyn-dev/kitchen/issues/1")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("hub", json!({ "machine": "bob-kitchen-2", "auto_link": false }))
+        .etc();
+    app.get("/moyn-dev/kitchen/issues/2")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("hub", Value::Null)
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_deleted_box_is_unlinked_from_every_running_hub_but_its_own(app: Application) -> laravel::Result<()> {
+    let processes = boxes(
+        &["bob-kitchen-1", "bob-kitchen-2", "carol-kitchen-3"],
+        &["carol-kitchen-3"],
+        &[("env-2", "bob-kitchen-2")],
+    );
+    sign_in(&app, "bob").await;
+    sign_in(&app, "carol").await;
+    bobs_hub(1, true).await?;
+    let spoke = launched("bob", 2).await?;
+    let carols = launched("carol", 3).await?;
+    create!(T3Hub {
+        user_id: carols.user_id,
+        box_id: carols.id,
+    })
+    .await?;
+
+    assert_eq!(
+        t3_hub::unlink_everywhere(&spoke).await?,
+        ["unlinked from the T3 hub bob-kitchen-1"]
+    );
+    // Carol's hub does not run, and is not started to ask it.
+    assert!(commands(&processes, "carol-kitchen-3").is_empty());
+    let unlinks = commands(&processes, "t3 environment unlink");
+    assert_eq!(unlinks.len(), 1);
+    assert!(unlinks[0].command().contains("/bob-kitchen-1 -- "));
+
+    Ok(())
+}
+
+/// The hub's T3 links to `env-2` (Bob's Box) and `env-x` (no Box); Bob's Box lists `devices`.
+fn swept(devices: &str) -> ProcessFake {
+    let list = json!([
+        { "environmentId": "env-2", "urls": [origin("bob-kitchen-2")], "status": "reachable" },
+        { "environmentId": "env-x", "urls": ["https://gone-kitchen-9.boxes.example.dev"], "status": "unreachable" },
+    ])
+    .to_string();
+    process::fake()
+        .with("sc ls --json *", listing(&["bob-kitchen-1", "bob-kitchen-2"], &[]))
+        .with("sc connect -q *t3 environment list --json*", list)
+        .with(
+            "sc connect -q *t3 environment unlink*",
+            "Forgot it and ended its session there\n",
+        )
+        .with("sc connect -q *t3 auth session revoke*", "")
+        .with(
+            "sc connect -q *bash -s*",
+            format!("Pairings: []\nDevices: {devices}\nThreads: {{\"threads\":[]}}\n"),
+        )
+        .prevent_stray_processes()
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_sweep_unlinks_what_leads_to_no_box_and_keeps_what_its_owner_reaches(
+    app: Application,
+) -> laravel::Result<()> {
+    let processes = swept("[]");
+    sign_in(&app, "bob").await;
+    bobs_hub(1, true).await?;
+    launched("bob", 2).await?;
+
+    t3_hub::sweep().await?;
+    let unlinks = commands(&processes, "t3 environment unlink");
+    assert_eq!(unlinks.len(), 1);
+    assert!(unlinks[0].command().contains("'env-x'"));
+    assert!(commands(&processes, "session revoke").is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_sweep_revokes_and_unlinks_a_box_its_owner_no_longer_reaches(app: Application) -> laravel::Result<()> {
+    let devices = json!([
+        { "sessionId": "hub-session-1", "issuedAt": "then", "connected": true, "lastConnectedAt": null,
+          "client": { "label": "T3 Code · bob-kitchen-1.boxes.moyn", "deviceType": "bot" } },
+        { "sessionId": "phone-1", "issuedAt": "then", "connected": true, "lastConnectedAt": null,
+          "client": { "label": "Phone", "deviceType": "mobile" } },
+    ])
+    .to_string();
+    let processes = swept(&devices);
+    sign_in(&app, "bob").await;
+    bobs_hub(1, true).await?;
+    launched("bob", 2).await?;
+    // Bob left the organization, and the Kitchen's last yes is older than its bound.
+    app.post("/auth/simulate")
+        .form([("token", SIMULATE_TOKEN), ("login", "bob"), ("member", "false")])
+        .await;
+    let mut bob = User::first_where(User::login.eq("bob")).await?.expect("bob");
+    update!(bob {
+        membership_confirmed_at: None::<laravel::time::Timestamp>,
+        membership_asked_at: None::<laravel::time::Timestamp>,
+    })
+    .await?;
+
+    t3_hub::sweep().await?;
+    let revokes = commands(&processes, "session revoke");
+    assert_eq!(revokes.len(), 1);
+    assert!(revokes[0].command().contains("/bob-kitchen-2 -- "));
+    assert!(revokes[0].command().contains("hub-session-1"));
+    let unlinks: Vec<String> = commands(&processes, "t3 environment unlink")
+        .iter()
+        .map(|process| process.command().to_owned())
+        .collect();
+    assert_eq!(unlinks.len(), 2, "{unlinks:?}");
+    assert!(unlinks.iter().any(|command| command.contains("'env-2'")));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_sweep_leaves_a_hub_that_is_not_running_alone(app: Application) -> laravel::Result<()> {
+    let processes = boxes(&["bob-kitchen-1"], &["bob-kitchen-1"], &[]);
+    sign_in(&app, "bob").await;
+    bobs_hub(1, true).await?;
+
+    t3_hub::sweep().await?;
+    assert_eq!(processes.ran().len(), 1, "only sc ls");
 
     Ok(())
 }

@@ -27,9 +27,10 @@ use crate::actions::redact::{self, Redactor};
 use crate::actions::repository_image::{self, Choice};
 use crate::actions::repository_secrets::{self, Found, Missing};
 use crate::actions::sc::{self, ImageAlias, MachineState, ScFailed};
+use crate::actions::t3_hub;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::launch::Launch;
-use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchResult, PhaseOutcome, User};
+use crate::models::{BoxRecord, GivenFrom, Job, JobState, LaunchResult, PhaseOutcome, T3Hub, User};
 
 const PAIRING: &str = "pairing";
 
@@ -76,7 +77,12 @@ pub(super) fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
 
 /// Runs one attempt of a Launch and records how it ended. Returns an error only for a failure
 /// worth a second attempt.
-pub async fn run(job: Job, token: Token, thread: Option<FirstThread>) -> laravel::Result<()> {
+pub async fn run(
+    job: Job,
+    token: Token,
+    thread: Option<FirstThread>,
+    link_to_hub: Option<bool>,
+) -> laravel::Result<()> {
     // The queue's copy of the job is as old as the dispatch. The row says what happened since:
     // an attempt that was interrupted, or a job that has ended and is delivered again.
     let Some(begun) = jobs::begin(&job).await? else {
@@ -89,7 +95,7 @@ pub async fn run(job: Job, token: Token, thread: Option<FirstThread>) -> laravel
             .await?;
     }
 
-    let launched = match tokio::time::timeout(DEADLINE, launch(&job, &token, thread, &mut log)).await {
+    let launched = match tokio::time::timeout(DEADLINE, launch(&job, &token, thread, link_to_hub, &mut log)).await {
         Ok(launched) => launched,
         Err(_) => {
             let phase = log.phase().unwrap_or_else(|| "1. machine".to_owned());
@@ -117,6 +123,31 @@ pub async fn run(job: Job, token: Token, thread: Option<FirstThread>) -> laravel
     }
 }
 
+/// Links the Box into its launcher's T3 hub (#445) when the Launch asked to, or did not say and
+/// the hub takes new Boxes. A link that fails is a line in the log, never a failed Launch.
+async fn link_into_hub(record: &BoxRecord, asked: Option<bool>, log: &mut JobLog) -> laravel::Result<()> {
+    let Some(hub) = T3Hub::first_where(T3Hub::user_id.eq(record.user_id)).await? else {
+        return Ok(());
+    };
+    if hub.box_id == record.id || !asked.unwrap_or(hub.auto_link) {
+        return Ok(());
+    }
+    let Some(hub_box) = BoxRecord::find(hub.box_id).await? else {
+        return Ok(());
+    };
+    let line = match t3_hub::link(&hub_box, record, hub.access).await {
+        Ok(Ok(_)) => format!("Linked into your T3 hub {}.", hub_box.machine),
+        Ok(Err(refusal)) => format!(
+            "!! not linked into your T3 hub {}: {}",
+            hub_box.machine,
+            refusal.message()
+        ),
+        Err(error) => format!("!! not linked into your T3 hub {}: {error}", hub_box.machine),
+    };
+
+    log.say(line).await
+}
+
 /// Ends a launch's job and notes the result on the Box's record.
 pub async fn conclude(job: &Job, end: End) -> laravel::Result<()> {
     let result = if end.state == JobState::Done {
@@ -133,7 +164,13 @@ pub async fn conclude(job: &Job, end: End) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn launch(job: &Job, token: &Token, thread: Option<FirstThread>, log: &mut JobLog) -> Result<(), Failure> {
+async fn launch(
+    job: &Job,
+    token: &Token,
+    thread: Option<FirstThread>,
+    link_to_hub: Option<bool>,
+    log: &mut JobLog,
+) -> Result<(), Failure> {
     let Some(mut record) = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? else {
         return stop("The Box's record is gone, so there is nothing to launch.");
     };
@@ -299,6 +336,7 @@ async fn launch(job: &Job, token: &Token, thread: Option<FirstThread>, log: &mut
                 paired_at: laravel::now()
             })
             .await?;
+            link_into_hub(&record, link_to_hub, log).await?;
             let saw = Saw {
                 repository: &target.repository,
                 id: for_box.repository.id(),

@@ -23,6 +23,7 @@ use crate::actions::jobs::{self, Begun, End, Start};
 use crate::actions::launch::BoxName;
 use crate::actions::sc::{self, MachineState, ScFailed};
 use crate::actions::stop;
+use crate::actions::t3_hub;
 use crate::jobs::{DeleteBox, DeleteIdleBox};
 use crate::models::{Archive, BoxRecord, CleanupMode, Job, JobKind, PhaseOutcome, User, Work};
 
@@ -342,6 +343,9 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
         && let Some(why) = turned_down().await?
     {
         return stop(why);
+    }
+    for line in t3_hub::unlink_everywhere(&record).await? {
+        log.say(line).await?;
     }
     if run_logged(sc::delete(&name)?, log).await? != Some(0) {
         return stop("Sandcastle did not delete the Box. Its archive is kept; deleting again finishes the delete.");

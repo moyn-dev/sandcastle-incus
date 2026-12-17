@@ -20,6 +20,16 @@ pub async fn store(Authenticated(user): Authenticated<User>, session: Session) -
             "Sandcastle did not answer, so nothing was linked. Try again.".to_owned(),
         ));
     };
+    // `sc connect` starts a stopped Box: a hub that is not running is not asked.
+    if !machines
+        .iter()
+        .any(|machine| machine.name == record.machine && machine.state == MachineState::Running)
+    {
+        return Ok(back(format!(
+            "{} is not running. Launch it again to start it.",
+            record.machine
+        )));
+    }
     let links = match t3_hub::links(&record).await {
         Ok(links) => links,
         Err(error) => return Ok(back(error.to_string())),

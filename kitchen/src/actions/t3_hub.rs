@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::actions::pairing::PairingLinks;
+use crate::actions::reach::{self, TokenFrom};
 use crate::actions::sc::{self, Machine, MachineState};
 use crate::actions::{boxes, t3};
 use crate::models::{BoxRecord, HubAccess, T3Hub, User};
@@ -193,11 +194,11 @@ pub async fn link(
         .await;
     let output = match result {
         Ok(result) if result.successful() => result.output().to_string(),
-        Ok(result) => return Ok(Err(LinkRefusal::Refused(last_words(&result.output(), &code)))),
+        Ok(result) => return Ok(Err(LinkRefusal::Refused(last_words(&result.output(), Some(&code))))),
         Err(_) => return Ok(Err(LinkRefusal::Refused("the hub did not answer in time".to_owned()))),
     };
 
-    Ok(parse_linked(&output).ok_or_else(|| LinkRefusal::Refused(last_words(&output, &code))))
+    Ok(parse_linked(&output).ok_or_else(|| LinkRefusal::Refused(last_words(&output, Some(&code)))))
 }
 
 /// A new pairing code from the running `spoke`, labelled for the hub, on `origin`. The code is the
@@ -234,13 +235,16 @@ pub fn parse_linked(output: &str) -> Option<String> {
 }
 
 /// T3's last line, for a person, with the code taken out should T3 have echoed it.
-fn last_words(output: &str, code: &str) -> String {
+fn last_words(output: &str, code: Option<&str>) -> String {
     let line = output
         .lines()
         .map(str::trim)
         .rfind(|line| !line.is_empty())
         .unwrap_or("it printed nothing");
-    let line = line.replace(code, "[code]");
+    let line = match code {
+        Some(code) => line.replace(code, "[code]"),
+        None => line.to_owned(),
+    };
 
     line.chars().take(300).collect()
 }
@@ -270,7 +274,7 @@ pub async fn forget(hub: &BoxRecord, environment_id: &str) -> laravel::Result<()
         return Err(laravel::Error::msg(format!(
             "{} did not unlink {environment_id}: {}",
             hub.machine,
-            last_words(&result.output(), environment_id)
+            last_words(&result.output(), None)
         )));
     }
 
@@ -298,6 +302,116 @@ pub async fn revoke_on_box(spoke: &BoxRecord, hub_machine: &str) -> laravel::Res
     }
 
     Ok(revoked)
+}
+
+/// Ends every other running hub's link to `spoke` while it still answers, so its session there
+/// ends too: the delete of a Box (#445). A hub that is not running is not started. Answers one
+/// line for the log per hub that unlinked or failed; a failure holds up nothing.
+pub async fn unlink_everywhere(spoke: &BoxRecord) -> laravel::Result<Vec<String>> {
+    let hubs = T3Hub::query().filter(T3Hub::box_id.ne(spoke.id)).get().await?;
+    if hubs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Ok(machines) = sc::machines().await else {
+        return Ok(vec![
+            "!! Sandcastle did not answer, so no T3 hub was asked to unlink the Box".to_owned(),
+        ]);
+    };
+    let Some(origin) = machines
+        .iter()
+        .find(|machine| machine.name == spoke.machine)
+        .and_then(https_origin)
+    else {
+        return Ok(Vec::new());
+    };
+
+    let mut lines = Vec::new();
+    for hub in hubs {
+        let Some(hub_box) = BoxRecord::find(hub.box_id).await? else {
+            continue;
+        };
+        if !running(&machines, &hub_box.machine) {
+            continue;
+        }
+        match unlink(&hub_box, &origin).await {
+            Ok(true) => lines.push(format!("unlinked from the T3 hub {}", hub_box.machine)),
+            Ok(false) => {}
+            Err(error) => lines.push(format!(
+                "!! the T3 hub {} did not unlink the Box: {error}",
+                hub_box.machine
+            )),
+        }
+    }
+
+    Ok(lines)
+}
+
+/// The sweep (#445): for each running hub, a link that leads to no Box is unlinked, and a link to
+/// a Box its owner no longer reaches is revoked on the Box and unlinked. When the rule cannot say
+/// (`reach::lost` fails), nothing changes. A failed `sc ls` ends the sweep before anything changes.
+pub async fn sweep() -> laravel::Result<()> {
+    let hubs = T3Hub::query().get().await?;
+    if hubs.is_empty() {
+        return Ok(());
+    }
+    let machines = sc::machines().await?;
+    let records = BoxRecord::query().get().await?;
+    for hub in hubs {
+        if let Err(error) = sweep_hub(&hub, &records, &machines).await {
+            tracing::warn!(hub = hub.box_id, %error, "the T3 hub sweep could not read or change a hub");
+        }
+    }
+
+    Ok(())
+}
+
+async fn sweep_hub(hub: &T3Hub, records: &[BoxRecord], machines: &[Machine]) -> laravel::Result<()> {
+    let Some(hub_box) = records.iter().find(|record| record.id == hub.box_id) else {
+        return Ok(());
+    };
+    if !running(machines, &hub_box.machine) {
+        return Ok(());
+    }
+    let Some(owner) = User::find(hub.user_id).await? else {
+        return Ok(());
+    };
+    for link in links(hub_box).await? {
+        let spoke = records.iter().filter(|record| record.id != hub_box.id).find(|record| {
+            machines
+                .iter()
+                .find(|machine| machine.name == record.machine)
+                .and_then(https_origin)
+                .is_some_and(|origin| link.leads_to(&origin))
+        });
+        let Some(spoke) = spoke else {
+            forget(hub_box, &link.environment_id).await?;
+            tracing::info!(hub = %hub_box.machine, environment = %link.environment_id, "unlinked a hub's link that leads to no Box");
+            continue;
+        };
+        let Ok(Some(lost)) = reach::lost(&owner, spoke, TokenFrom::Newest).await else {
+            continue;
+        };
+        if running(machines, &spoke.machine) {
+            match revoke_on_box(spoke, &hub_box.machine).await {
+                Ok(revoked) => {
+                    tracing::info!(hub = %hub_box.machine, spoke = %spoke.machine, revoked, ?lost, "revoked a hub's sessions on a Box its owner no longer reaches");
+                }
+                Err(error) => {
+                    tracing::warn!(hub = %hub_box.machine, spoke = %spoke.machine, %error, "could not revoke a hub's sessions on a Box");
+                }
+            }
+        }
+        forget(hub_box, &link.environment_id).await?;
+        tracing::info!(hub = %hub_box.machine, spoke = %spoke.machine, ?lost, "unlinked a Box its hub's owner no longer reaches");
+    }
+
+    Ok(())
+}
+
+fn running(machines: &[Machine], name: &str) -> bool {
+    machines
+        .iter()
+        .any(|machine| machine.name == name && machine.state == MachineState::Running)
 }
 
 /// Whether a session's client label is the hub's. The hub's T3 names itself by its own hostname,
@@ -408,10 +522,10 @@ mod tests {
         assert_eq!(code_of("https://box.example.dev/pair#token="), None);
         assert_eq!(code_of("https://box.example.dev/pair"), None);
 
-        let words = last_words("checking\nThe pairing code abc123 is spent.\n\n", "abc123");
+        let words = last_words("checking\nThe pairing code abc123 is spent.\n\n", Some("abc123"));
         assert_eq!(words, "The pairing code [code] is spent.");
         assert!(!words.contains("abc123"));
-        assert_eq!(last_words("", "abc123"), "it printed nothing");
+        assert_eq!(last_words("", Some("abc123")), "it printed nothing");
     }
 
     #[test]

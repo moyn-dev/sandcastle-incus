@@ -173,6 +173,7 @@ async fn launch(app: &Application) -> laravel::Result<Job> {
         job: job.clone(),
         token,
         thread: None,
+        link_to_hub: None,
     })
     .await
     .assert_succeeded();

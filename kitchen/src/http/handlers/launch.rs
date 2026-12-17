@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions::github::{self, GitHubTokenNeeded, Repository};
-use crate::actions::jobs;
 use crate::actions::launch::{self, Checked, FirstThread, LaunchTarget, Refusal, Started};
+use crate::actions::{jobs, t3_hub};
 use crate::http::handlers::github_sign_in;
 use crate::http::list_page::{self, ListPage};
 use crate::models::{Job, User};
@@ -20,6 +20,8 @@ pub struct LaunchForm {
     message: Option<String>,
     title: Option<String>,
     model: Option<String>,
+    /// Whether to link the Box into the launcher's T3 hub (#445). Absent follows the hub.
+    pub link_to_hub: Option<bool>,
 }
 
 impl LaunchForm {
@@ -51,6 +53,7 @@ pub async fn store(
         numbered(&owner, &repo, "issues", number)?,
         form.page,
         thread,
+        form.link_to_hub,
     )
     .await
 }
@@ -66,6 +69,9 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                 .filter(crate::models::BoxRecord::machine.eq(checked.name.as_str()))
                 .exists()
                 .await?;
+            let hub = t3_hub::hub_of(user)
+                .await?
+                .filter(|(_, record)| record.machine != checked.name.as_str());
             inertia::render(
                 "Launch/Show",
                 props! {
@@ -76,6 +82,10 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                     r#box => exists.then(|| json!({
                         "machine": checked.name.as_str(),
                         "job": job.as_ref().map(job_summary),
+                    })),
+                    hub => hub.map(|(hub, record)| json!({
+                        "machine": record.machine,
+                        "auto_link": hub.auto_link,
                     })),
                 },
             )
@@ -97,6 +107,7 @@ pub async fn page(user: &User, session: &Session, target: LaunchTarget) -> larav
                     branch => String::new(),
                     refusal => refusal.to_string(),
                     r#box => None::<Value>,
+                    hub => None::<Value>,
                 },
             )
             .with_status(status)
@@ -116,11 +127,12 @@ pub async fn launch(
     target: LaunchTarget,
     back: Option<ListPage>,
     thread: Option<FirstThread>,
+    link_to_hub: Option<bool>,
 ) -> laravel::Result<Response> {
     let Some(page) = back else {
-        return launch_from(user, session, target, None, thread).await;
+        return launch_from(user, session, target, None, thread, link_to_hub).await;
     };
-    match launch_from(user, session, target.clone(), back, thread).await {
+    match launch_from(user, session, target.clone(), back, thread, link_to_hub).await {
         Err(error) if error.is::<GitHubTokenNeeded>() => Ok(github_sign_in::reauthorize_to_list(session, page)),
         Err(error) if error.status() == StatusCode::NOT_FOUND => {
             Ok(page.back().with("status", not_found(&target)).into_response())
@@ -141,6 +153,7 @@ async fn launch_from(
     target: LaunchTarget,
     back: Option<ListPage>,
     thread: Option<FirstThread>,
+    link_to_hub: Option<bool>,
 ) -> laravel::Result<Response> {
     let token = github::token(session, user)?;
 
@@ -157,7 +170,7 @@ async fn launch_from(
         }
     };
 
-    let redirect = match launch::start(user, &token, &checked, thread).await? {
+    let redirect = match launch::start(user, &token, &checked, thread, link_to_hub).await? {
         Started::Launched(job) => {
             // The token is the Box's now. A refresh token works once, so a grant shared with the
             // session, or with a second Box, would break at the first renewal.

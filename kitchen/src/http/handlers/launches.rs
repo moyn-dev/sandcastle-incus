@@ -30,7 +30,7 @@ pub async fn store(
 
     match targets::pasted(form.url.as_deref().unwrap_or_default(), github_url, org) {
         Ok(target) if target.repository.owner().eq_ignore_ascii_case(org) => {
-            launch::launch(&user, &session, target, Some(form.page), None).await
+            launch::launch(&user, &session, target, Some(form.page), None, None).await
         }
         Ok(target) => Ok(form
             .page

@@ -2,7 +2,8 @@ use laravel::auth::Authenticated;
 use laravel::prelude::*;
 
 use crate::actions::github::GitHubSource;
-use crate::actions::{reach, sc, t3_hub};
+use crate::actions::sc::{self, MachineState};
+use crate::actions::{reach, t3_hub};
 use crate::models::{BoxRecord, User};
 
 const NO_HUB: &str = "Choose your T3 hub first.";
@@ -37,11 +38,24 @@ pub async fn destroy(
     let Some((_, record)) = t3_hub::hub_of(&user).await? else {
         return Ok(back(NO_HUB.to_owned()));
     };
-    let Some(origin) = sc::machines()
-        .await
-        .ok()
-        .and_then(|machines| machines.into_iter().find(|listed| listed.name == spoke.machine))
-        .as_ref()
+    let Ok(machines) = sc::machines().await else {
+        return Ok(back(
+            "Sandcastle did not answer, so nothing was unlinked. Try again.".to_owned(),
+        ));
+    };
+    // `sc connect` starts a stopped Box: a hub that is not running is not asked.
+    if !machines
+        .iter()
+        .any(|listed| listed.name == record.machine && listed.state == MachineState::Running)
+    {
+        return Ok(back(format!(
+            "{} is not running. Launch it again to start it.",
+            record.machine
+        )));
+    }
+    let Some(origin) = machines
+        .iter()
+        .find(|listed| listed.name == spoke.machine)
         .and_then(t3_hub::https_origin)
     else {
         return Ok(back(format!(

@@ -12,6 +12,7 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(cleanup_when_due).every_minute();
     schedule.call(bake_when_due).every_minute();
     schedule.call(sample_box_usage).every_minute();
+    schedule.call(sweep_t3_hubs).every_five_minutes();
     // Both run on the queue `sessions`, which the bake worker takes, so neither holds up the
     // scheduler's minute nor a Launch.
     schedule.job(CaptureSessions).every_fifteen_minutes();
@@ -20,6 +21,10 @@ fn schedule(schedule: &mut Schedule) {
 
 async fn sample_box_usage() -> laravel::Result<()> {
     crate::actions::box_usage::sample().await
+}
+
+async fn sweep_t3_hubs() -> laravel::Result<()> {
+    crate::actions::t3_hub::sweep().await
 }
 
 async fn bake_when_due() -> laravel::Result<()> {
