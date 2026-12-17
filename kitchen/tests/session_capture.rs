@@ -1,0 +1,303 @@
+//! Capturing a running Box's sessions (#436): a snapshot every so often and before a stop, kept
+//! as the Box's archive row that is not shown yet, fetched only when the Box's files changed;
+//! and the capture of a Box lost outside the Kitchen becoming its archive.
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+
+use app::actions::agent_sessions::index;
+use app::actions::session_capture;
+use app::models::{AgentSession, Archive, BoxRecord, JobState};
+use laravel::model::update;
+use laravel::process::{self, Invocation, ProcessFake};
+use laravel::storage::{self, FakeDisk};
+use laravel::testing::prelude::*;
+use serde_json::{Value, json};
+use support::cli::*;
+use support::sessions::*;
+
+const BOX: &str = "lena-kitchen-7";
+
+fn lena() -> Person {
+    Person::new("lena").writes("moyn-dev/kitchen")
+}
+
+/// What the fake Box holds and how its Launch Project answers.
+#[derive(Clone)]
+struct FakeBox {
+    listed: Arc<Mutex<Option<Vec<String>>>>,
+    fingerprint: Arc<Mutex<String>>,
+    tar: Arc<Mutex<Vec<u8>>>,
+    fetch_fails: Arc<Mutex<bool>>,
+}
+
+impl FakeBox {
+    fn new(tar: Vec<u8>) -> Self {
+        Self {
+            listed: Arc::new(Mutex::new(Some(vec![BOX.to_owned()]))),
+            fingerprint: Arc::new(Mutex::new("a".repeat(64))),
+            tar: Arc::new(Mutex::new(tar)),
+            fetch_fails: Arc::new(Mutex::new(false)),
+        }
+    }
+
+    /// The Box's files changed: a new fingerprint and a new tar.
+    fn changes_to(&self, tar: Vec<u8>, fingerprint: char) {
+        *self.tar.lock().unwrap() = tar;
+        *self.fingerprint.lock().unwrap() = fingerprint.to_string().repeat(64);
+    }
+
+    fn sc(&self) -> ProcessFake {
+        let (listed, fingerprint, packed, sent, fails) = (
+            self.listed.clone(),
+            self.fingerprint.clone(),
+            self.tar.clone(),
+            self.tar.clone(),
+            self.fetch_fails.clone(),
+        );
+        process::fake()
+            .with("sc ls --json *", move |_: &Invocation| match &*listed.lock().unwrap() {
+                None => process::result().exit_code(1).error_output("Incus did not answer\n"),
+                Some(names) => {
+                    let entries: Vec<Value> = names
+                        .iter()
+                        .map(|name| json!({ "name": name, "kind": "machine", "state": "running" }))
+                        .collect();
+                    process::result().output(
+                        json!({ "listings": [{ "path": PROJECT, "level": "project", "entries": entries }] })
+                            .to_string(),
+                    )
+                }
+            })
+            .with("sc connect -q *bash -s -- fingerprint*", move |_: &Invocation| {
+                process::result().output(format!("{}\n", fingerprint.lock().unwrap()))
+            })
+            .with("sc connect -q *bash -s -- capture*", move |_: &Invocation| {
+                let tar = packed.lock().unwrap();
+                process::result().output(format!("{} {}\n", sha256_of(&tar), tar.len()))
+            })
+            .with("sc connect -q *cat ~/.kitchen-capture.tar*", move |_: &Invocation| {
+                if *fails.lock().unwrap() {
+                    return process::result().exit_code(1).error_output("connection lost\n");
+                }
+                process::result().output(sent.lock().unwrap().clone())
+            })
+            .with("sc connect -q *rm -f ~/.kitchen-capture.tar*", "")
+            .with("sc connect -q *bash -s*", "Work: clean\n")
+            .with("sc stop *", "")
+            .prevent_stray_processes()
+    }
+}
+
+fn ran(processes: &ProcessFake, part: &str) -> usize {
+    processes
+        .ran()
+        .iter()
+        .filter(|process| process.command().contains(part))
+        .count()
+}
+
+async fn the_capture() -> laravel::Result<Archive> {
+    Ok(Archive::query().first().await?.expect("a capture"))
+}
+
+async fn stored_tar(disk: &FakeDisk, archive: &Archive) -> laravel::Result<Vec<u8>> {
+    Ok(zstd::decode_all(
+        &disk.get_with_limit(&archive.path(), 64 << 20).await?[..],
+    )?)
+}
+
+fn first_tar() -> Vec<u8> {
+    tar_of(&[(CLAUDE_PATH, CLAUDE.as_bytes().to_vec())])
+}
+
+fn second_tar() -> Vec<u8> {
+    tar_of(&[
+        (CLAUDE_PATH, CLAUDE.as_bytes().to_vec()),
+        (CODEX_PATH, CODEX.as_bytes().to_vec()),
+    ])
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_running_box_is_captured_and_fetched_again_only_when_its_files_change(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena_browser = sign_in(&app, &lena()).await;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    let disk = storage::fake("local")?;
+    let fake = FakeBox::new(first_tar());
+    let processes = fake.sc();
+
+    session_capture::capture_due().await?;
+
+    let capture = the_capture().await?;
+    assert_eq!(capture.deleted_at, None);
+    assert_eq!(capture.box_id, Some(record.id));
+    assert_eq!(capture.fingerprint, Some("a".repeat(64)));
+    assert!(capture.captured_at.is_some());
+    assert_eq!(stored_tar(&disk, &capture).await?, first_tar());
+    app.get(format!("/archives/{}", capture.id))
+        .with_cookies_from(&lena_browser)
+        .await
+        .assert_not_found();
+
+    session_capture::capture_due().await?;
+    assert_eq!(
+        ran(&processes, "cat ~/.kitchen-capture.tar"),
+        1,
+        "an unchanged Box is not fetched"
+    );
+
+    fake.changes_to(second_tar(), 'b');
+    session_capture::capture_due().await?;
+    assert_eq!(ran(&processes, "cat ~/.kitchen-capture.tar"), 2);
+    app.assert_database_count("archives", 1).await;
+    let again = the_capture().await?;
+    assert_eq!(again.id, capture.id, "one capture per Box, overwritten in place");
+    assert_ne!(again.file, capture.file);
+    disk.assert_missing(&capture.path()).await;
+    assert_eq!(stored_tar(&disk, &again).await?, second_tar());
+
+    index::run(10).await?;
+    assert_eq!(
+        AgentSession::query()
+            .filter(AgentSession::archive_id.eq(again.id))
+            .count()
+            .await?,
+        2
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_capture_that_fails_writes_nothing(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    launched_box("lena", "kitchen", 7).await?;
+    let disk = storage::fake("local")?;
+    let fake = FakeBox::new(first_tar());
+    let processes = fake.sc();
+
+    *fake.fetch_fails.lock().unwrap() = true;
+    session_capture::capture_due().await?;
+    app.assert_database_count("archives", 0).await;
+    disk.assert_missing(&format!("archives/partial/{BOX}-capture.tar.zst"))
+        .await;
+
+    *fake.fetch_fails.lock().unwrap() = false;
+    *fake.listed.lock().unwrap() = None;
+    session_capture::capture_due().await?;
+    app.assert_database_count("archives", 0).await;
+    assert_eq!(ran(&processes, "fingerprint"), 1, "a failed sc ls reaches no Box");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_with_an_unfinished_job_is_not_captured(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let (_, mut job) = launched_box("lena", "kitchen", 7).await?;
+    update!(job {
+        state: JobState::Running
+    })
+    .await?;
+    let _disk = storage::fake("local")?;
+    let processes = FakeBox::new(first_tar()).sc();
+
+    session_capture::capture_due().await?;
+
+    assert_eq!(ran(&processes, "sc connect"), 0);
+    app.assert_database_count("archives", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_stop_captures_first(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    launched_box("lena", "kitchen", 7).await?;
+    let _disk = storage::fake("local")?;
+    let processes = FakeBox::new(first_tar()).sc();
+
+    app::actions::stop::stop(&BOX.parse()?).await?;
+
+    app.assert_database_count("archives", 1).await;
+    let order: Vec<String> = processes
+        .ran()
+        .iter()
+        .map(|process| process.command().to_owned())
+        .collect();
+    let captured = order
+        .iter()
+        .position(|command| command.contains("cat ~/.kitchen-capture.tar"));
+    let stopped = order.iter().position(|command| command.starts_with("sc stop"));
+    assert!(captured < stopped && captured.is_some(), "{order:?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_stop_goes_on_when_the_capture_fails(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    launched_box("lena", "kitchen", 7).await?;
+    let _disk = storage::fake("local")?;
+    let fake = FakeBox::new(first_tar());
+    *fake.fetch_fails.lock().unwrap() = true;
+    let processes = fake.sc();
+
+    app::actions::stop::stop(&BOX.parse()?).await?;
+
+    assert_eq!(ran(&processes, "sc stop"), 1);
+    app.assert_database_count("archives", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_lost_outside_the_kitchen_leaves_its_capture_as_its_archive(app: Application) -> laravel::Result<()> {
+    let lena_browser = sign_in(&app, &lena()).await;
+    let (record, mut job) = launched_box("lena", "kitchen", 7).await?;
+    let _disk = storage::fake("local")?;
+    let fake = FakeBox::new(first_tar());
+    let _processes = fake.sc();
+    session_capture::capture_due().await?;
+    let capture = the_capture().await?;
+
+    *fake.listed.lock().unwrap() = None;
+    session_capture::capture_due().await?;
+    assert_eq!(
+        the_capture().await?.deleted_at,
+        None,
+        "a failed sc ls marks nothing lost"
+    );
+
+    *fake.listed.lock().unwrap() = Some(Vec::new());
+    update!(job {
+        state: JobState::Running
+    })
+    .await?;
+    session_capture::capture_due().await?;
+    assert_eq!(
+        the_capture().await?.deleted_at,
+        None,
+        "a Box with a job going on is not lost"
+    );
+
+    update!(job { state: JobState::Done }).await?;
+    session_capture::capture_due().await?;
+    let lost = the_capture().await?;
+    assert_eq!(lost.id, capture.id);
+    assert!(lost.deleted_at.is_some());
+    assert!(lost.lost);
+    assert!(BoxRecord::find(record.id).await?.is_some(), "the record stays");
+    app.get(format!("/archives/{}", lost.id))
+        .with_cookies_from(&lena_browser)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Archives/Show")
+        .etc();
+
+    Ok(())
+}

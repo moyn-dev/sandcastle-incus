@@ -1,9 +1,10 @@
-//! Reading and expiring the archives of deleted Boxes. An archive is a `.tar.zst` in the
+//! Reading, keeping and, when an operator asks for it, expiring the archives of deleted Boxes. An archive is a `.tar.zst` in the
 //! Kitchen's storage, read through the framework's filesystem and decompressed here, so the
 //! Kitchen's machine needs neither `tar` nor `zstd`.
 
 use std::io::{self, Read};
 
+use laravel::db;
 use laravel::model::create;
 use laravel::prelude::*;
 use laravel::storage::{self, ByteStream, Bytes};
@@ -13,8 +14,10 @@ use tokio::runtime::Handle;
 
 use laravel::auth::social::Token;
 
+use crate::actions::agent_sessions::index;
 use crate::actions::box_usage;
 use crate::actions::boxes::{self, Access};
+use crate::actions::brain;
 use crate::actions::github::{self, GitHubSource, RepositoryAccess};
 use crate::actions::given_secrets;
 use crate::actions::redact::Redactor;
@@ -115,7 +118,9 @@ pub async fn downloadable(source: GitHubSource<'_>, user: &User, id: u64) -> lar
 }
 
 /// The record of an archive the Kitchen has verified, a copy of its Box's record. Its Box is not
-/// deleted yet; `deleted_at` stays unset until it is.
+/// deleted yet; `deleted_at` stays unset until it is. A capture of the Box becomes this archive:
+/// the row is the capture's, with the new file, and the capture's file goes (#436). So one
+/// lifetime of a Box is one archive.
 pub async fn record(
     record: &BoxRecord,
     file: &str,
@@ -123,14 +128,24 @@ pub async fn record(
     tar_sha256: &str,
     tar_bytes: u64,
 ) -> laravel::Result<Archive> {
-    if let Some(mut archive) = Archive::first_where(Archive::file.eq(file)).await? {
+    let found = match Archive::first_where(Archive::file.eq(file)).await? {
+        Some(archive) => Some(archive),
+        None => capture_of(record).await?,
+    };
+    if let Some(mut archive) = found {
+        let replaced = (archive.file != file).then(|| archive.path());
         laravel::model::update!(archive {
+            file: file,
             bytes: bytes,
             tar_sha256: tar_sha256,
             tar_bytes: tar_bytes,
             launcher_alone: !record.audience().admits_others(),
+            fingerprint: None::<String>,
         })
         .await?;
+        if let Some(replaced) = replaced {
+            storage::delete(&replaced).await?;
+        }
         return Ok(archive);
     }
 
@@ -152,6 +167,57 @@ pub async fn record(
         launcher_alone: !record.audience().admits_others(),
     })
     .await
+}
+
+/// The Box's archive while the Box lives: its capture, or what an unfinished delete kept. A row
+/// from before Box IDs were kept is found by the Machine's name.
+pub async fn capture_of(record: &BoxRecord) -> laravel::Result<Option<Archive>> {
+    Archive::query()
+        .filter(
+            Archive::deleted_at.is_null()
+                & (Archive::box_id.eq(record.id)
+                    | (Archive::box_id.is_null() & Archive::machine.eq(record.machine.as_str()))),
+        )
+        .order_by(Archive::id.desc())
+        .first()
+        .await
+}
+
+/// The Box's Machine went outside the Kitchen: its capture is its archive from now on, shown and
+/// read like a deleted Box's, with what the Box was given handed to it and its page queued in the
+/// brain, as the delete does (`delete::finish`). The Box's record stays, as it does for any Box
+/// whose Machine is gone.
+pub async fn lose(archive: &Archive, record: &BoxRecord) -> laravel::Result<()> {
+    let id = archive.id;
+    let written = db::transaction(async |_tx| {
+        let changed =
+            laravel::model::update!(Archive::query().filter(Archive::id.eq(id) & Archive::deleted_at.is_null()) {
+                deleted_at: Some(Timestamp::from(laravel::now())),
+                lost: true,
+            })
+            .await?;
+        let Some(archive) = Archive::find(id).await? else {
+            return Ok(None);
+        };
+        if changed == 1 {
+            brain::queue(&archive, record.created_at).await?;
+        }
+
+        Ok(Some(archive))
+    })
+    .await;
+    match written {
+        Ok(_) => Ok(()),
+        Err(error) => match Archive::find(id).await? {
+            Some(archive) => brain::settle(&archive, error).await,
+            None => Err(error),
+        },
+    }
+}
+
+/// What every archive and capture takes in the Kitchen's storage, compressed.
+pub async fn stored_bytes() -> laravel::Result<u64> {
+    Ok(Archive::query().get().await?.iter().map(|archive| archive.bytes).sum())
 }
 
 /// The Claude Code sessions in an archive.
@@ -225,10 +291,14 @@ async fn transcript_end(archive: &Archive, session: &Session) -> laravel::Result
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Removes the archives whose keep time is over, file and record. An archive whose Box was never
-/// deleted counts from when it was made.
+/// Removes the archives whose keep time is over, file, record and index, when an operator set a
+/// keep time (`KITCHEN_ARCHIVE_DAYS`). Without one, the default since #436, nothing is ever
+/// removed. An archive whose Box was never deleted counts from when it was made.
 pub async fn expire() -> laravel::Result<u64> {
-    let before = Timestamp::from(laravel::now()) - (keep_days() * 24).hours();
+    let Some(days) = keep_days() else {
+        return Ok(0);
+    };
+    let before = Timestamp::from(laravel::now()) - (days * 24).hours();
     let expired = Archive::query()
         .filter(Archive::deleted_at.lt(before) | (Archive::deleted_at.is_null() & Archive::created_at.lt(before)))
         .get()
@@ -238,6 +308,7 @@ pub async fn expire() -> laravel::Result<u64> {
     for archive in expired {
         storage::delete(&archive.path()).await?;
         given_secrets::forget_archive(archive.id).await?;
+        index::forget(archive.id).await?;
         if let Some(box_id) = archive.box_id {
             box_usage::forget(box_id).await?;
         }
@@ -265,11 +336,11 @@ pub async fn expire() -> laravel::Result<u64> {
     Ok(removed)
 }
 
-/// `KITCHEN_ARCHIVE_DAYS`, kept between a day and a hundred years: 0 would expire an archive in
-/// the middle of its delete.
-pub fn keep_days() -> i64 {
-    let days = laravel::config().section::<Archives>().keep_days;
-    i64::try_from(days).unwrap_or(i64::MAX).clamp(1, 36_500)
+/// `KITCHEN_ARCHIVE_DAYS`, kept between a day and a hundred years, or `None` to keep every
+/// archive for good: unset or 0, the default.
+pub fn keep_days() -> Option<i64> {
+    let days = laravel::config().section::<Archives>().keep_days?;
+    (days > 0).then(|| i64::try_from(days).unwrap_or(i64::MAX).clamp(1, 36_500))
 }
 
 /// Runs `read` on the decompressed tar at `path` in the Kitchen's storage, off the async threads.

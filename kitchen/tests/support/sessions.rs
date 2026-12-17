@@ -65,7 +65,7 @@ pub async fn every_agent() -> Vec<u8> {
     ])
 }
 
-pub fn sha256(bytes: &[u8]) -> String {
+pub fn sha256_of(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -76,7 +76,7 @@ pub async fn keep(disk: &FakeDisk, archive: &mut Archive, tar: &[u8]) -> laravel
     disk.put(&archive.path(), compressed.clone()).await?;
     update!(archive {
         bytes: compressed.len() as u64,
-        tar_sha256: sha256(tar),
+        tar_sha256: sha256_of(tar),
         tar_bytes: tar.len() as u64,
     })
     .await?;

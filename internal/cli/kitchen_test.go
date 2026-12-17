@@ -185,7 +185,7 @@ func TestKitchenDeployPublishesOnceAndKeepsTheSecretOutOfTheOutput(t *testing.T)
 	}
 	if req.Settings.GitHubClientSecret != "top-s3cret" || req.Settings.GitHubOrg != "acme-org" ||
 		strings.Join(req.Settings.Admins, ",") != "alice,bob" || req.Settings.BoxImage != "kitchen-box-latest" ||
-		req.Settings.ArchiveDays != 90 {
+		req.Settings.ArchiveDays != 0 {
 		t.Fatalf("settings = %+v", req.Settings)
 	}
 	if got := manager.binaries[0]; string(got.Kitchen) != "kitchen-binary" || string(got.SC) != "sc-binary" || got.Version != "" {
@@ -644,11 +644,18 @@ func TestKitchenDeployTakesTheArchiveKeepTime(t *testing.T) {
 		t.Fatalf("ArchiveDays = %d, want 30", got)
 	}
 
-	_, err := executeAdminForTestWithConfig(t, config, append(base, "--archive-days", "0")...)
-	if err == nil || !strings.Contains(err.Error(), "--archive-days must be at least 1") {
+	if _, err := executeAdminForTestWithConfig(t, config, append(base, "--archive-days", "0")...); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.deploys[1].Settings.ArchiveDays; got != 0 {
+		t.Fatalf("ArchiveDays = %d, want 0: every archive kept for good", got)
+	}
+
+	_, err := executeAdminForTestWithConfig(t, config, append(base, "--archive-days", "-1")...)
+	if err == nil || !strings.Contains(err.Error(), "--archive-days must be 0 (keep every archive for good) or more") {
 		t.Fatalf("err = %v, want the keep time refused", err)
 	}
-	if len(manager.deploys) != 1 {
+	if len(manager.deploys) != 2 {
 		t.Fatalf("a refused keep time deployed: %d deploys", len(manager.deploys))
 	}
 }

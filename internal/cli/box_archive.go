@@ -214,7 +214,11 @@ func archiveText(shown kitchenArchiveShown) string {
 	if a.Title != "" {
 		fmt.Fprintf(&b, "  %s\n", a.Title)
 	}
-	fmt.Fprintf(&b, "Deleted %s. Archives are kept %d days.\n", firstNonEmptyString(a.Deleted, "-"), a.KeepDays)
+	if a.KeepDays > 0 {
+		fmt.Fprintf(&b, "Deleted %s. Archives are kept %d days.\n", firstNonEmptyString(a.Deleted, "-"), a.KeepDays)
+	} else {
+		fmt.Fprintf(&b, "Deleted %s. Archives are kept for good.\n", firstNonEmptyString(a.Deleted, "-"))
+	}
 	if a.Download {
 		fmt.Fprintf(&b, "Download: %s, %s, with `sc box archive download %d`.\n", a.File, humanBytes(a.Bytes), a.ID)
 	} else {

@@ -1,6 +1,6 @@
 //! T3's sessions: one per thread of `~/.t3/userdata/statev2.sqlite`, whose turn items in order
 //! are the person's prompts, the replies, the reasoning and the tool calls. The archive holds a
-//! copy of the database made with SQLite's backup (`delete::PACK`); it is read here with the
+//! copy of the database made with SQLite's backup (`box_tar::PACK`); it is read here with the
 //! SQLite the Kitchen links. `src/actions/activity.py` reads the same tables on a Box.
 
 use std::path::Path;

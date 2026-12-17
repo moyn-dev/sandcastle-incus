@@ -5,18 +5,15 @@
 //! uninterrupted run would: the Box packs its sessions again, and a verified archive whose Box
 //! still exists is replaced by the newer one.
 
-use std::io::Write;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use laravel::db;
 use laravel::prelude::*;
-use laravel::process::{OutputKind, Process, ProcessTimedOut};
-use laravel::storage::{self, Bytes};
-use laravel::stream::{StreamExt, TryStreamExt, stream};
-use sha2::{Digest, Sha256};
+use laravel::process::{Process, ProcessTimedOut};
+use laravel::storage;
 
 use crate::actions::archives;
+use crate::actions::box_tar::{self, Fetched, NotPacked, Tar, TarFile};
 use crate::actions::brain;
 use crate::actions::cleanup::{self, activity};
 use crate::actions::given_secrets;
@@ -28,36 +25,8 @@ use crate::actions::stop;
 use crate::jobs::{DeleteBox, DeleteIdleBox};
 use crate::models::{Archive, BoxRecord, CleanupMode, Job, JobKind, PhaseOutcome, User, Work};
 
-/// Where the Box writes its tar, in its login user's home.
-const BOX_TAR: &str = "~/.kitchen-archive.tar";
-
-/// Packs the sessions into `BOX_TAR` and prints its sha256 and size. T3's database may be in use,
-/// so it is copied with SQLite's backup, never as files. Run with `bash -s`.
-const PACK: &str = r#"set -euo pipefail
-out="$HOME/.kitchen-archive.tar"
-cd "$HOME"
-t=$(mktemp -d)
-trap 'rm -rf "$t"' EXIT
-mkdir -p "$t/.t3/userdata"
-db=.t3/userdata/statev2.sqlite
-if [ -f "$db" ]; then
-  python3 -I -c 'import sqlite3, sys; s = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True); d = sqlite3.connect(sys.argv[2]); s.backup(d); d.close()' "$PWD/$db" "$t/$db"
-fi
-set --
-for p in .claude/projects .codex/sessions; do [ -e "$p" ] && set -- "$@" "$p"; done
-rm -f "$out"
-# A transcript appended to while tar reads it makes tar exit 1; the archive is still whole.
-tar -c -f "$out" "$@" -C "$t" .t3 || [ $? -eq 1 ]
-printf '%s %s\n' "$(sha256sum < "$out" | cut -d ' ' -f 1)" "$(wc -c < "$out")"
-"#;
-
 /// How often the tar is fetched before the delete gives up on it.
 const FETCH_TRIES: u32 = 3;
-
-/// zstd's level. JSON lines compress well at any level. The process's output is not held back
-/// while the Kitchen compresses, so the level must keep up with the connection, or the backlog
-/// grows in the worker's memory.
-const LEVEL: i32 = 3;
 
 /// How often the job asks a Box that was just started whether it answers.
 const ANSWER_TRIES: u32 = 30;
@@ -321,7 +290,7 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
     }
 
     log.begin(4, "verify").await?;
-    if verify(&partial).await? != packed {
+    if box_tar::verify(&partial).await? != packed {
         return stop("The compressed archive does not decompress to the Box's tar. The Box stays, with its sessions.");
     }
     let bytes = storage::size(&partial).await?;
@@ -343,13 +312,16 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
         older.delete().await?;
     }
     log.say(format!("archives/{file}")).await?;
-    let removed = sc::connect(&name, &format!("rm -f {BOX_TAR}"))?
+    let removed = sc::connect(&name, &format!("rm -f {}", TarFile::Delete.on_box()))?
         .timeout(2.minutes())
         .run()
         .await;
     if !matches!(&removed, Ok(result) if result.successful()) {
-        log.say(format!("!! {BOX_TAR} stays on the Box; it goes with it"))
-            .await?;
+        log.say(format!(
+            "!! {} stays on the Box; it goes with it",
+            TarFile::Delete.on_box()
+        ))
+        .await?;
     }
 
     log.begin(6, "delete").await?;
@@ -486,61 +458,6 @@ fn partial_path(name: &str) -> String {
     format!("archives/partial/{name}.tar.zst")
 }
 
-/// What the Box said of its tar, or what arrived of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Tar {
-    sha256: String,
-    bytes: u64,
-}
-
-impl Tar {
-    fn parse(line: &str) -> Option<Self> {
-        let (sha256, bytes) = line.trim().split_once(' ')?;
-        let valid = sha256.len() == 64 && sha256.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-
-        Some(Self {
-            sha256: valid.then(|| sha256.to_owned())?,
-            bytes: bytes.trim().parse().ok()?,
-        })
-    }
-}
-
-#[derive(Default)]
-struct Counted {
-    hasher: Sha256,
-    bytes: u64,
-}
-
-impl Counted {
-    fn add(&mut self, data: &[u8]) {
-        self.hasher.update(data);
-        self.bytes += data.len() as u64;
-    }
-
-    fn tar(self) -> Tar {
-        Tar {
-            sha256: self
-                .hasher
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-            bytes: self.bytes,
-        }
-    }
-}
-
-impl Write for Counted {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.add(data);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// Whether the Box answers `sc connect` within a minute of tries.
 async fn answers(name: &BoxName) -> Result<bool, Failure> {
     for attempt in 1..=ANSWER_TRIES {
@@ -558,117 +475,34 @@ async fn answers(name: &BoxName) -> Result<bool, Failure> {
 
 /// Phase 2: the Box packs its sessions and names the tar's sha256 and size.
 async fn pack(name: &BoxName, log: &mut JobLog) -> Result<Tar, Failure> {
-    let packed = sc::connect(name, "bash -s")?
-        .input(PACK)
-        .timeout(10.minutes())
-        .run()
-        .await;
-    let result = match packed {
-        Ok(result) => result,
-        Err(error) if error.is::<ProcessTimedOut>() => {
-            return stop("The Box did not pack its sessions in time. It stays, with them.");
-        }
-        Err(error) => return Err(error.into()),
-    };
-    for line in result.error_output().lines() {
+    let (packed, stderr) = box_tar::pack(name, TarFile::Delete).await?;
+    for line in stderr.lines() {
         log.say(line).await?;
     }
-    if !result.successful() {
-        return stop("The Box could not pack its sessions. It stays, with them.");
-    }
-    let output = result.output();
-    match output
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .and_then(Tar::parse)
-    {
-        Some(tar) => Ok(tar),
-        None => stop("The Box did not name its archive's sha256 and size. It stays, with its sessions."),
+    match packed {
+        Ok(tar) => Ok(tar),
+        Err(NotPacked::TimedOut) => stop("The Box did not pack its sessions in time. It stays, with them."),
+        Err(NotPacked::Failed) => stop("The Box could not pack its sessions. It stays, with them."),
+        Err(NotPacked::Unnamed) => {
+            stop("The Box did not name its archive's sha256 and size. It stays, with its sessions.")
+        }
     }
 }
 
-/// Phase 3: `sc connect -q <box> -- cat` streams the tar; it is hashed as it arrives and stored
-/// compressed. What arrived, or `None` when `sc` did not finish.
+/// Phase 3: the tar streamed to the Kitchen. What arrived, or `None` when `sc` did not finish.
 async fn fetch(name: &BoxName, path: &str, log: &mut JobLog) -> Result<Option<Tar>, Failure> {
-    let mut running = match sc::connect(name, &format!("cat {BOX_TAR}"))?
-        .timeout(15.minutes())
-        .quietly()
-        .start()
-    {
-        Ok(running) => running,
-        Err(error) => {
+    match box_tar::fetch(name, TarFile::Delete, path).await? {
+        Fetched::NotRun(error) => {
             log.say(format!("could not run sc: {error}")).await?;
-            return stop("The Kitchen could not run `sc`. An operator must check KITCHEN_SC_BIN.");
+            stop("The Kitchen could not run `sc`. An operator must check KITCHEN_SC_BIN.")
         }
-    };
-
-    let arrived = Arc::new(Mutex::new(Counted::default()));
-    let stderr = Arc::new(Mutex::new(Vec::new()));
-    let mut chunks = running.chunks();
-    let (counted, errors) = (arrived.clone(), stderr.clone());
-    let compressed = stream! {
-        let mut encoder = match zstd::stream::write::Encoder::new(Vec::new(), LEVEL) {
-            Ok(encoder) => encoder,
-            Err(error) => {
-                yield Err(error);
-                return;
+        Fetched::Ran(arrived, stderr) => {
+            for line in stderr.lines() {
+                log.say(line).await?;
             }
-        };
-        while let Some(output) = chunks.next().await {
-            if output.kind() == OutputKind::Stderr {
-                errors.lock().unwrap().extend_from_slice(output.bytes());
-                continue;
-            }
-            counted.lock().unwrap().add(output.bytes());
-            if let Err(error) = encoder.write_all(output.bytes()) {
-                yield Err(error);
-                return;
-            }
-            let ready = std::mem::take(encoder.get_mut());
-            if !ready.is_empty() {
-                yield Ok(Bytes::from(ready));
-            }
-        }
-        match encoder.finish() {
-            Ok(rest) => yield Ok(Bytes::from(rest)),
-            Err(error) => yield Err(error),
-        }
-    };
-    storage::write_stream(path, compressed).await?;
-
-    let exit = match running.wait().await {
-        Ok(result) => result.exit_code(),
-        Err(error) if error.is::<ProcessTimedOut>() => None,
-        Err(error) => return Err(error.into()),
-    };
-    let errors = String::from_utf8_lossy(&stderr.lock().unwrap()).into_owned();
-    for line in errors.lines() {
-        log.say(line).await?;
-    }
-    if exit != Some(0) {
-        return Ok(None);
-    }
-    let arrived = std::mem::take(&mut *arrived.lock().unwrap());
-
-    Ok(Some(arrived.tar()))
-}
-
-/// Phase 4: the stored file decompressed, as it would be read back.
-async fn verify(path: &str) -> laravel::Result<Tar> {
-    let mut file = storage::read_stream(path).await?.stream;
-    let mut decoder = zstd::stream::write::Decoder::new(Counted::default())?;
-    while let Some(chunk) = file.try_next().await? {
-        if decoder.write_all(&chunk).is_err() {
-            return Ok(Tar {
-                sha256: String::new(),
-                bytes: 0,
-            });
+            Ok(arrived)
         }
     }
-    decoder.flush()?;
-
-    Ok(decoder.into_inner().tar())
 }
 
 /// Runs a short `sc` command and writes what it printed to the log. `None` when it was stopped.

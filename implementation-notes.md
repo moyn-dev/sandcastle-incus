@@ -5,6 +5,58 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17 — Kitchen sessions explorer: keep forever and capture (#436)
+
+**`KITCHEN_ARCHIVE_DAYS` became opt-in, and the deploy's default is `0`.** The
+issue allowed either removing expiry or making "keep forever" the default. Keeping
+the setting as an opt-in limit is additive for an operator who wants one. The
+Kitchen reads unset and `0` as "for good". `sc-adm kitchen deploy` wrote
+`KITCHEN_ARCHIVE_DAYS="90"` into every Kitchen's environment. The Kitchen cannot
+tell that written default from an operator's choice. So the deploy default is now
+`0`, `--archive-days 0` is accepted (it was refused), and a Kitchen deployed
+before keeps its `90` until it is deployed again. `sc-adm update` does not
+rewrite the environment file, and the operator decides when it changes.
+Alternative considered and not done: ignoring a written `90` in the Kitchen. That
+would also ignore an operator who chose 90 on purpose.
+
+**A capture is an `Archive` row that is not deleted yet.** This follows the brief.
+It reuses the access rule, the redaction source, the file layout and the delete's
+idempotence. The delete already replaced an undeleted row of its Box. Now it does
+the same for the capture, in place, so the session index's ids and ratings
+survive the delete.
+
+**The transfer moved into `actions::box_tar`.** The delete's `pack`, `fetch` and
+`verify` wrote to a `JobLog`, and a capture has no job. The cores now return what
+they saw, and the delete's wrappers log it in the same words. `tests/delete.rs`
+did not change for that. A capture packs into `~/.kitchen-capture.tar` with
+`bash -s -- capture`, so a capture and a delete that overlap never write one file.
+
+**The fingerprint is a sha256 of `find -printf '%p %s %T@'` over the packed
+paths, plus T3's `-wal`.** T3 writes to the WAL first, so the database file alone
+can look unchanged while threads grow. A Box that prints anything other than 64
+hex digits or `none` gets no capture. That includes a Box image from before
+#436 that runs the script, and the work check's fake in older tests.
+
+**Captures and the index run on a queue named `sessions` that the bake worker
+also takes.** A scheduled callback runs inside `schedule:run`. The systemd timer
+skips the next minute while that run lasts, so a long capture would leave gaps in
+the per-minute samples. On the default queue a capture would hold up a Launch.
+Adding `sessions` to `kitchen-bake.service`'s `--queue=bakes,sessions` needs no
+new unit, and `sc-adm update` already rewrites that unit. The cost is that a
+capture waits behind a bake, which takes up to 30 minutes. Captures every 15
+minutes tolerate that.
+
+**A stop captures after the work check, within 4 minutes, and best effort.**
+`StopBox` has 10 minutes. The work check takes up to 2 and `sc stop` needs some
+time. A capture that fails or runs out of time is logged and the stop goes on.
+
+**A lost Box keeps its record.** `box_list` and Cleanup already handle a record
+whose Machine is gone ("absent"). Removing the record would change both. The
+capture becomes the archive through `archives::lose`. That runs `brain::queue` in
+the same transaction, as the delete does, so `given_secrets` moves to the
+archive and the brain gets a page. The archive's pages then redact with the
+archive's values.
+
 ## 2026-12-16 — Dashboard, Jobs and Settings under one header (#428)
 
 **A launch from the header stays on Dashboard, Jobs and Settings, and goes to
