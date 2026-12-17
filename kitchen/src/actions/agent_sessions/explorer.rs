@@ -204,9 +204,11 @@ impl Visible {
 
         let mut sources = HashMap::new();
         for capture in Archive::query().filter(Archive::deleted_at.is_null()).get().await? {
+            // A row from before Box IDs is its Box's by the Machine's name; a capture set aside
+            // never is: the name may be another Box's by now.
             let record = seen.iter().find(|record| match capture.box_id {
                 Some(box_id) => record.id == box_id,
-                None => record.machine == capture.machine,
+                None => capture.unreadable.is_none() && record.machine == capture.machine,
             });
             if let Some(record) = record {
                 sources.insert(capture.id, Source::Live(record.clone()));
@@ -327,7 +329,17 @@ pub async fn all_matching(visible: &mut Visible, filters: &SessionFilters) -> la
 type SessionQuery = db::Builder<AgentSession>;
 
 async fn matching(visible: &Visible, filters: &SessionFilters) -> laravel::Result<SessionQuery> {
-    let mut query = AgentSession::query().filter(AgentSession::archive_id.is_in(visible.archive_ids()));
+    let mut query = AgentSession::query()
+        .filter(AgentSession::archive_id.is_in(visible.archive_ids()))
+        .filter(db::raw!(
+            // A session of a capture set aside is listed once: not when another archive of its
+            // Box, such as the Box's capture now, has it too.
+            "NOT EXISTS (SELECT 1 FROM archives aside \
+             JOIN archives other ON other.box_id = aside.box_id AND other.unreadable IS NULL \
+             JOIN agent_sessions twin ON twin.archive_id = other.id \
+             WHERE aside.id = agent_sessions.archive_id AND aside.unreadable IS NOT NULL \
+             AND twin.agent = agent_sessions.agent AND twin.session_key = agent_sessions.session_key)"
+        ));
     let text = SessionFilters::text;
     let number = SessionFilters::number::<i64>;
 
@@ -701,7 +713,10 @@ pub async fn open(source: GitHubSource<'_>, user: &User, id: u64) -> laravel::Re
 
     let record = match archive.box_id {
         Some(box_id) => BoxRecord::find(box_id).await?,
-        None => BoxRecord::first_where(BoxRecord::machine.eq(archive.machine.as_str())).await?,
+        None if archive.unreadable.is_none() => {
+            BoxRecord::first_where(BoxRecord::machine.eq(archive.machine.as_str())).await?
+        }
+        None => None,
     }
     .or_abort(404)?;
     let target = record.target().map_err(|_| laravel::abort(404))?;

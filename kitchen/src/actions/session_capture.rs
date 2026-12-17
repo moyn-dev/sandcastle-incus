@@ -147,7 +147,7 @@ pub async fn capture(record: &BoxRecord) -> laravel::Result<Captured> {
             Ok(Some(grown)) => tar = grown.tar,
             Ok(None) => {}
             Err(error) if error.is::<capture_merge::Unreadable>() => {
-                set_aside(previous, &error.to_string()).await?;
+                archives::set_aside(previous, &error.to_string()).await?;
                 current = None;
             }
             Err(error) => {
@@ -187,20 +187,6 @@ pub async fn capture(record: &BoxRecord) -> laravel::Result<Captured> {
     }
 
     Ok(Captured::Kept)
-}
-
-/// The Box's capture cannot be read, so no newer snapshot can keep what it had: it is set aside
-/// as it is, file and row, and the next snapshot starts a new capture. Nothing removes a capture
-/// set aside (`archives::capture_of` and the delete pass it by, `expire` takes deleted Boxes'
-/// archives alone), and the Box's statistics page names it.
-async fn set_aside(capture: &Archive, why: &str) -> laravel::Result<()> {
-    tracing::warn!(archive = capture.id, file = %capture.file, %why, "a Box's capture cannot be read; it is set aside and a new one starts");
-    update!(Archive::query().filter(Archive::id.eq(capture.id) & Archive::file.eq(&capture.file)) {
-        unreadable: Some(why),
-    })
-    .await?;
-
-    Ok(())
 }
 
 /// Whether the tar arrived whole: as the Box packed it, and so it decompresses again.
@@ -301,12 +287,13 @@ async fn keep(record: &BoxRecord, current: Option<&Archive>, snapshot: &Snapshot
 
 /// A Box's Machine that two listings that worked, `MISSING_FOR` apart and none between them
 /// listing it, do not list, and that no job of the Kitchen is busy with, went outside the
-/// Kitchen: its capture becomes its archive. One listing is not enough: losing a capture ends
-/// the live redaction of what the Box was given, and a Box that still runs must keep it.
+/// Kitchen: its capture becomes its archive, and so do its captures set aside. One listing is
+/// not enough: losing a capture ends the live redaction of what the Box was given, and a Box
+/// that still runs must keep it.
 async fn promote_lost(machines: &[Machine]) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
     let captures = Archive::query()
-        .filter(Archive::deleted_at.is_null() & Archive::box_id.is_not_null() & Archive::unreadable.is_null())
+        .filter(Archive::deleted_at.is_null() & Archive::box_id.is_not_null())
         .get()
         .await?;
     for mut archive in captures {
@@ -331,7 +318,11 @@ async fn promote_lost(machines: &[Machine]) -> laravel::Result<()> {
                 .await?;
             }
             Some(since) if now.duration_since(since) >= MISSING_FOR.try_into()? => {
-                archives::lose(&archive, &record).await?;
+                if archive.unreadable.is_some() {
+                    archives::end_set_aside(record.id).await?;
+                } else {
+                    archives::lose(&archive, &record).await?;
+                }
                 tracing::info!(machine = %record.machine, archive = archive.id, "a Box went outside the Kitchen; its last capture is its archive");
             }
             Some(_) => {}

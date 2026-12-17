@@ -727,3 +727,101 @@ async fn a_snippet_window_cut_through_a_value_learned_later_hides_it_whole(app: 
 
     Ok(())
 }
+
+/// A row of a running Box's archive, not deleted, with `tar` stored and indexed.
+async fn live_row(
+    disk: &FakeDisk,
+    record: &BoxRecord,
+    file: &str,
+    box_id: Option<u64>,
+    tar: &[u8],
+) -> laravel::Result<Archive> {
+    let mut row = create!(Archive {
+        file: file,
+        machine: &record.machine,
+        box_id: box_id,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: record.number,
+        branch: &record.branch,
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        captured_at: Some(laravel::now()),
+    })
+    .await?;
+    keep(disk, &mut row, tar).await?;
+    index::run(10).await?;
+
+    Ok(row)
+}
+
+/// While the Box lives, a session that a capture set aside and the Box's capture now both hold is
+/// listed once, as the capture's; one only the set-aside capture holds is listed too.
+#[laravel::test(app = simulated_app)]
+async fn a_session_in_a_set_aside_capture_and_the_capture_is_listed_once(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    let old = tar_of(&[
+        (CLAUDE_PATH, CLAUDE.as_bytes().to_vec()),
+        (CODEX_PATH, CODEX.as_bytes().to_vec()),
+    ]);
+    let aside = live_row(&disk, &record, "aside.tar.zst", Some(record.id), &old).await?;
+    app::actions::archives::set_aside(&aside, "the stored snapshot could not be read").await?;
+    let capture = live_row(
+        &disk,
+        &record,
+        "capture.tar.zst",
+        Some(record.id),
+        &claude_with("Fix it"),
+    )
+    .await?;
+
+    let rows = stats(&app, &lena, "").await;
+
+    let listed: Vec<(u64, String)> = rows["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["id"].as_u64().unwrap(), row["agent"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(rows["total"], 2, "{listed:?}");
+    let claude = session_of(&capture).await?.id;
+    assert!(listed.contains(&(claude, "claude".to_owned())), "{listed:?}");
+    assert!(listed.iter().any(|(_, agent)| agent == "codex"), "{listed:?}");
+
+    Ok(())
+}
+
+/// A capture set aside without a Box ID is never taken for a running Box's by its Machine's
+/// name, and setting one aside makes it a deleted Box's archive at once.
+#[laravel::test(app = simulated_app)]
+async fn a_set_aside_capture_without_a_box_id_is_no_running_boxs(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let bob = sign_in(&app, &bob()).await;
+    let disk = storage::fake("local")?;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    let mut legacy = live_row(&disk, &record, "legacy.tar.zst", None, &claude_with("Fix it")).await?;
+    update!(legacy {
+        unreadable: Some("could not be read".to_owned())
+    })
+    .await?;
+
+    assert_eq!(stats(&app, &bob, "").await["total"], 0);
+    let session = session_of(&legacy).await?;
+    app.get(format!("/stats/sessions/{}", session.id))
+        .with_cookies_from(&bob)
+        .await
+        .assert_not_found();
+
+    let other = live_row(&disk, &record, "other.tar.zst", None, &claude_with("Other")).await?;
+    app::actions::archives::set_aside(&other, "could not be read").await?;
+    let other = Archive::find(other.id).await?.expect("the row");
+    assert!(other.deleted_at.is_some() && other.unreadable.is_some());
+
+    Ok(())
+}

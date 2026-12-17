@@ -43,31 +43,52 @@ before. Tests: `tests/sessions_explorer.rs`
 `a_session_no_longer_in_the_file_is_redacted_again_too`,
 `values_given_to_a_box_mark_its_capture_and_its_archive`.
 
+**A capture set aside shares its Box's lifetime (replaces round 2's row
+semantics).** Round 2 kept a set-aside row with `deleted_at` unset for good, so
+after its Box went nobody could see its sessions. The delete's cleanup of
+leftover rows could remove one, and a row without a `box_id` was mapped by
+Machine name to a later Box. Now `archives::set_aside` is the one place a row is
+set aside, and `archives::end_set_aside(box_id)` gives every set-aside row of a
+Box `deleted_at` wherever the Box's capture gets it: `archives::lose` (a lost
+Machine, and `end_lifetime` on a relaunch with a new Machine, which also calls it
+when the Box has no capture left), the delete's `finish`, and `promote_lost` for
+a lost Box whose only rows are set aside. After that the archive rules apply.
+The brain gets no page for such a row, and what the Box was given is not moved
+to it: the row's stored prompts were redacted with the Box's values when they
+were indexed, and its file cannot be read for a page. A row without a `box_id` is
+given `deleted_at` when it is set aside. `Visible::of` and `explorer::open` never
+map a set-aside row by Machine name. The delete's cleanup of leftover rows skips
+rows with `unreadable` set. At delete, an unreadable capture is set aside and the
+delete goes on with the Box's tar, because the unreadable file is kept and
+nothing is lost. Any other merge failure still stops the delete (round-2 A). Only
+bytes that do not decompress or parse, or a stored file that is not there, count
+as unreadable (`capture_merge::scan`). The storage failing mid-read
+(`archives::StorageFailed`, which `StorageReader` now wraps its errors in) and a
+scratch write failing (`ScratchFailed`) are ordinary errors that the next run
+retries. The check walks the error's causes, through `tar`'s `TarError`.
+While a session is in both a set-aside row and another row of the same Box, the
+list, the counts and the export show it once, from the other row. This is one
+`NOT EXISTS` in `explorer::matching` on `(agent, session_key)`. The rule holds
+after the delete too, which is simpler than a rule for the running Box alone. The
+session page of the duplicate still opens by its id.
+
 ## 2026-12-17: second review of #436: unreadable captures, merge cost, search guesses
 
 **An unreadable capture is set aside, not retried.** A stored capture that
 `capture_merge::grow` could not read failed every later capture, and each one
 fetched the Box's whole tar again. The row now gets `archives.unreadable` (the
-reader's error) and stays as it is, file included. `capture_of`, `promote_lost`
-and the delete pass it by, so the next snapshot starts a new capture row.
-Alternatives: store the error and the failed fingerprint on the row and skip
-fetches for that fingerprint. That stops the re-fetch, but the Box's next change
-fails again, so capturing never resumes. Or turn the row into a deleted archive
-at once. That shows a page that cannot be read, and moving what the Box was
-given to it would end the live Box's redaction. A set-aside row keeps its
-`deleted_at` unset, so `expire` never removes it, even with a keep time. After
-the Box's delete, its sessions (if any were indexed) are no longer listed,
-because the record is gone. The file stays for an operator, named on the Box's
-statistics page. Only an error reading the stored snapshot sets it aside
-(`capture_merge::Unreadable`). Any other failure, such as a write or the new
-check that the merged tar decompresses to what was written, leaves the capture
-as it is for the next run.
+reader's error) and stays as it is, file included. `capture_of` passes it by, so
+the next snapshot starts a new capture row. Alternative: store the error and the
+failed fingerprint on the row and skip fetches for that fingerprint. That stops
+the re-fetch, but the Box's next change fails again, so capturing never resumes.
+The third review changed what happens to the row afterwards: see "A capture set
+aside shares its Box's lifetime" above.
 
 **A delete whose merge fails stops.** The delete used to keep the Box's tar alone
 and then remove the capture's file and the Box. Now it stops like the capture
-does. The scheduled capture of the running Box then sets an unreadable capture
-aside, and the next delete goes through. Stopping costs a second delete attempt.
-Going on would lose what only the capture had.
+does. Stopping costs a second delete attempt. Going on would lose what only the
+capture had. Since the third review, a capture that cannot be read is set aside
+at the delete instead, and the delete goes on.
 
 **Searches that name a hidden value match nothing.** Replaced in the third
 review: the check was bypassed by case and punctuation and was itself an

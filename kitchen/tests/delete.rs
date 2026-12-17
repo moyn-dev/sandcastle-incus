@@ -811,10 +811,14 @@ async fn the_delete_keeps_its_archive_in_the_row_of_the_boxs_capture(app: Applic
     Ok(())
 }
 
-/// A capture that cannot be read stops the delete before anything is kept: the archive could not
-/// hold what only the capture had. The capture's file stays as it is, and the Box with it.
+/// A capture whose stored file cannot be read does not hold up the delete: it is set aside as it
+/// is, file included, and both it and the Box's new archive are deleted Boxes' archives at the
+/// end. A row an unfinished delete kept is such a capture too, and the delete's cleanup of
+/// leftover rows does not take it.
 #[laravel::test(app = simulated_app)]
-async fn a_capture_that_cannot_be_read_stops_the_delete(app: Application) -> laravel::Result<()> {
+async fn a_capture_that_cannot_be_read_is_kept_beside_the_archive_and_the_delete_goes_on(
+    app: Application,
+) -> laravel::Result<()> {
     let disk = storage::fake("local")?;
     let project = Project::with("running");
     let processes = sc(&project, OnBox::honest(), &[]);
@@ -823,7 +827,7 @@ async fn a_capture_that_cannot_be_read_stops_the_delete(app: Application) -> lar
         .await?
         .expect("the Box");
     let capture = create!(Archive {
-        file: format!("{BOX}-{}-capture-20261216-100000.000.tar.zst", record.id),
+        file: format!("{BOX}-20261216-100000.tar.zst"),
         machine: BOX,
         box_id: record.id,
         user_id: record.user_id,
@@ -836,7 +840,6 @@ async fn a_capture_that_cannot_be_read_stops_the_delete(app: Application) -> lar
         bytes: 9_u64,
         tar_sha256: "0".repeat(64),
         tar_bytes: 9_u64,
-        captured_at: Some(laravel::now()),
     })
     .await?;
     disk.put(&capture.path(), b"not a zst".to_vec()).await?;
@@ -844,17 +847,21 @@ async fn a_capture_that_cannot_be_read_stops_the_delete(app: Application) -> lar
     app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
 
     let job = Job::query().first().await?.expect("a delete job");
-    assert_eq!(job.state, JobState::Failed);
-    assert!(
-        job.failure.as_deref().unwrap_or_default().contains("The Box stays"),
-        "{job:?}"
-    );
-    assert_eq!(ran(&processes, "sc delete"), 0);
-    app.assert_database_count("boxes", 1).await;
-    app.assert_database_count("archives", 1).await;
-    let kept = Archive::find(capture.id).await?.expect("the capture");
-    assert_eq!((kept.file.as_str(), kept.deleted_at), (capture.file.as_str(), None));
+    assert_eq!(job.state, JobState::Done, "{job:?}");
+    assert_eq!(ran(&processes, "sc delete"), 1);
+    app.assert_database_count("boxes", 0).await;
+    app.assert_database_count("archives", 2).await;
+    let kept = Archive::find(capture.id).await?.expect("the capture, kept");
+    assert_eq!(kept.file, capture.file);
+    assert!(kept.unreadable.is_some() && kept.deleted_at.is_some(), "{kept:?}");
     assert_eq!(disk.get(&capture.path()).await?, "not a zst");
+    let archive = Archive::query()
+        .filter(Archive::id.ne(capture.id))
+        .first()
+        .await?
+        .expect("the Box's archive");
+    assert!(archive.deleted_at.is_some());
+    assert_eq!(stored_tar(&disk, &archive).await?, box_tar());
 
     Ok(())
 }

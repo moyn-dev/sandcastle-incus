@@ -537,13 +537,48 @@ async fn a_capture_that_cannot_be_read_is_set_aside_and_capturing_goes_on(app: A
     app.travel(15.minutes());
     session_capture::capture_due().await?;
     assert!(Archive::find(fresh.id).await?.unwrap().lost);
-    let still = Archive::find(broken.id).await?.unwrap();
-    assert_eq!(
-        (still.deleted_at, still.lost),
-        (None, false),
-        "nothing promotes or removes it"
+    let still = Archive::find(broken.id).await?.expect("never removed");
+    assert!(
+        still.deleted_at.is_some(),
+        "it ends with its Box's lifetime, as a deleted Box's archive"
     );
+    assert_eq!(still.file, broken.file);
     disk.assert_exists(&broken.path()).await;
+
+    Ok(())
+}
+
+/// A Box whose capture was set aside and that never got a new one: when its Machine goes outside
+/// the Kitchen, or a Launch makes it a new Machine, the set-aside capture is a deleted Box's
+/// archive.
+#[laravel::test(app = simulated_app)]
+async fn a_set_aside_capture_ends_with_its_boxs_lifetime(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    launched_box("lena", "kitchen", 7).await?;
+    let disk = storage::fake("local")?;
+    let fake = FakeBox::new(first_tar());
+    let _processes = fake.sc();
+    session_capture::capture_due().await?;
+    let broken = the_capture().await?;
+    app::actions::archives::set_aside(&broken, "could not be read").await?;
+
+    *fake.listed.lock().unwrap() = Some(Vec::new());
+    session_capture::capture_due().await?;
+    app.travel(15.minutes());
+    session_capture::capture_due().await?;
+    assert!(Archive::find(broken.id).await?.unwrap().deleted_at.is_some());
+    disk.assert_exists(&broken.path()).await;
+
+    let (other, _) = launched_box("lena", "kitchen", 8).await?;
+    let mut aside = Archive::find(broken.id).await?.unwrap();
+    update!(aside {
+        box_id: Some(other.id),
+        deleted_at: None::<laravel::time::Timestamp>
+    })
+    .await?;
+    app::actions::archives::end_lifetime(&other).await?;
+    assert!(Archive::find(broken.id).await?.unwrap().deleted_at.is_some());
+    app.assert_database_count("archives", 1).await;
 
     Ok(())
 }

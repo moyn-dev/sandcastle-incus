@@ -175,7 +175,7 @@ pub async fn record(
 
 /// The Box's archive while the Box lives: its capture, or what an unfinished delete kept. A row
 /// from before Box IDs were kept is found by the Machine's name. A capture set aside because it
-/// could not be read is not it (`session_capture::set_aside`).
+/// could not be read is not it ([`set_aside`]).
 pub async fn capture_of(record: &BoxRecord) -> laravel::Result<Option<Archive>> {
     Archive::query()
         .filter(
@@ -208,6 +208,7 @@ pub async fn lose(archive: &Archive, record: &BoxRecord) -> laravel::Result<()> 
         if changed == 1 {
             brain::queue(&archive, record.created_at).await?;
         }
+        end_set_aside(record.id).await?;
 
         Ok(Some(archive))
     })
@@ -222,12 +223,50 @@ pub async fn lose(archive: &Archive, record: &BoxRecord) -> laravel::Result<()> 
 }
 
 /// The Box's Machine is gone and a new one is about to be made: the old Machine's capture, if
-/// there is one, is its archive from now on, so one capture is one Machine's lifetime.
+/// there is one, is its archive from now on, so one capture is one Machine's lifetime. So are
+/// the captures of it that were set aside.
 pub async fn end_lifetime(record: &BoxRecord) -> laravel::Result<()> {
     if let Some(capture) = capture_of(record).await? {
         lose(&capture, record).await?;
         tracing::info!(machine = %record.machine, archive = capture.id, "a Box gets a new Machine; the last one's capture is its archive");
     }
+    end_set_aside(record.id).await?;
+
+    Ok(())
+}
+
+/// A capture whose stored file cannot be read: no newer snapshot can keep what it had, so it is
+/// set aside as it is, file and row, and the next snapshot starts a new capture. It shares its
+/// Box's lifetime: when the Box's capture becomes an archive (a delete, a lost Machine, a new
+/// Machine), so does it ([`end_set_aside`]), and then the archive rules apply to it. Nothing
+/// removes it before. A capture without a Box ID can belong to no Box that runs, so it is a
+/// deleted Box's archive at once.
+pub async fn set_aside(capture: &Archive, why: &str) -> laravel::Result<()> {
+    tracing::warn!(archive = capture.id, file = %capture.file, %why, "a Box's capture cannot be read; it is set aside and a new one starts");
+    let rows = Archive::query().filter(Archive::id.eq(capture.id) & Archive::file.eq(&capture.file));
+    match capture.box_id {
+        Some(_) => laravel::model::update!(rows { unreadable: Some(why) }).await?,
+        None => {
+            laravel::model::update!(rows {
+                unreadable: Some(why),
+                deleted_at: Some(Timestamp::from(laravel::now())),
+            })
+            .await?
+        }
+    };
+
+    Ok(())
+}
+
+/// The lifetime of the Box with this id ended: the captures of it that were set aside are
+/// deleted Boxes' archives from now on.
+pub async fn end_set_aside(box_id: u64) -> laravel::Result<()> {
+    laravel::model::update!(Archive::query().filter(
+        Archive::box_id.eq(box_id) & Archive::unreadable.is_not_null() & Archive::deleted_at.is_null()
+    ) {
+        deleted_at: Some(Timestamp::from(laravel::now())),
+    })
+    .await?;
 
     Ok(())
 }
@@ -458,6 +497,11 @@ where
     Ok(read?)
 }
 
+/// The storage failed while a file was read: an error of reading, not of the bytes read.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct StorageFailed(pub String);
+
 /// A file in the Kitchen's storage as a blocking reader, for a blocking thread.
 pub struct StorageReader {
     stream: ByteStream,
@@ -482,7 +526,7 @@ impl Read for StorageReader {
             match self.handle.block_on(self.stream.next()) {
                 None => return Ok(0),
                 Some(Ok(chunk)) => self.chunk = chunk,
-                Some(Err(error)) => return Err(io::Error::other(error.to_string())),
+                Some(Err(error)) => return Err(io::Error::other(StorageFailed(error.to_string()))),
             }
         }
         let count = buffer.len().min(self.chunk.len());

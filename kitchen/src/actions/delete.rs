@@ -310,6 +310,7 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
             Archive::machine.eq(name.as_str())
                 & Archive::deleted_at.is_null()
                 & Archive::captured_at.is_null()
+                & Archive::unreadable.is_null()
                 & Archive::id.ne(archive.id),
         )
         .get()
@@ -445,6 +446,7 @@ async fn finish(job: &Job, record: &BoxRecord, name: &BoxName, log: &mut JobLog)
             }
         },
     }
+    archives::end_set_aside(record.id).await?;
     BoxRecord::query()
         .filter(BoxRecord::machine.eq(name.as_str()))
         .delete()
@@ -454,8 +456,10 @@ async fn finish(job: &Job, record: &BoxRecord, name: &BoxName, log: &mut JobLog)
 }
 
 /// The Box's tar with what its last capture had and the Box no longer has (#436), so the
-/// archive holds every session the capture held. A capture that cannot be read stops the delete:
-/// its file stays as it is, and the Box with it.
+/// archive holds every session the capture held. A capture whose stored file cannot be read is
+/// set aside as it is, file included, and becomes an archive beside this one at the delete's
+/// end: nothing is lost, and the delete goes on with the Box's tar. Any other failure of the
+/// merge stops the delete, and the Box stays.
 async fn with_last_capture(
     record: &BoxRecord,
     partial: &str,
@@ -477,6 +481,14 @@ async fn with_last_capture(
             Ok((grown.tar, storage::size(partial).await?))
         }
         Ok(None) => Ok((packed, bytes)),
+        Err(error) if error.is::<capture_merge::Unreadable>() => {
+            log.say(format!(
+                "!! the last capture cannot be read ({error}); it is kept as it is, beside the archive"
+            ))
+            .await?;
+            archives::set_aside(&capture, &error.to_string()).await?;
+            Ok((packed, bytes))
+        }
         Err(error) => {
             log.say(format!(
                 "!! the archive could not keep what the last capture had: {error}"
