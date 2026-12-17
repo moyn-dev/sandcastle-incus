@@ -54,6 +54,10 @@ pub struct Archive {
     /// that lacked it. A capture is lost only on two such listings far enough apart.
     #[serde(skip)]
     pub missing_since: Option<Timestamp>,
+    /// Why the file could not be read when a newer snapshot was merged into it (#436). Such a
+    /// capture is set aside: kept as it is, never removed, and no longer the Box's capture.
+    #[serde(skip)]
+    pub unreadable: Option<String>,
     /// The session index's version that last read this file, and the file's tar it read.
     #[default]
     #[serde(skip)]

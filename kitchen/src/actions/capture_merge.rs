@@ -17,7 +17,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::actions::agent_sessions::t3;
 use crate::actions::archives::{self, StorageReader};
-use crate::actions::box_tar::Tar;
+use crate::actions::box_tar::{self, Tar};
 use crate::models::Archive;
 
 /// Where a capture keeps copies of T3's database that threads went from.
@@ -36,9 +36,21 @@ pub struct Grown {
     pub t3: bool,
 }
 
+/// The stored snapshot a newer one was to grow from could not be read. Its file is left as it is.
+#[derive(Debug, thiserror::Error)]
+#[error("the stored snapshot could not be read: {0}")]
+pub struct Unreadable(pub String);
+
+/// The merged tar did not decompress to the tar that was written.
+#[derive(Debug, thiserror::Error)]
+#[error("the merged snapshot does not decompress to the tar that was written")]
+pub struct NotVerified;
+
 /// Adds to the new snapshot at `partial` (a compressed tar in the Kitchen's storage) what the
-/// stored snapshot of `previous` has and it lacks, and writes it back to `partial`. `None` when
-/// it lacks nothing: `partial` is left as the Box sent it.
+/// stored snapshot of `previous` has and it lacks, and writes it back to `partial`, verified as
+/// the delete verifies what it fetched. `None` when it lacks nothing: `partial` is left as the
+/// Box sent it. A stored snapshot that cannot be read is [`Unreadable`], and the file of
+/// `previous` is never written.
 pub async fn grow(previous: &Archive, partial: &str) -> laravel::Result<Option<Grown>> {
     let scratch = Scratch::new(previous.id)?;
     let result = grow_with(previous, partial, &scratch).await;
@@ -50,7 +62,9 @@ pub async fn grow(previous: &Archive, partial: &str) -> laravel::Result<Option<G
 async fn grow_with(previous: &Archive, partial: &str, scratch: &Scratch) -> laravel::Result<Option<Grown>> {
     let old_database = scratch.path("old.sqlite");
     let new_database = scratch.path("new.sqlite");
-    let old = scan(&previous.path(), old_database.clone()).await?;
+    let old = scan(&previous.path(), old_database.clone())
+        .await
+        .map_err(|error| Unreadable(error.to_string()))?;
     let new = scan(partial, new_database.clone()).await?;
     let missing: BTreeSet<String> = old.difference(&new).cloned().collect();
     let database = t3::DATABASE.to_owned();
@@ -79,6 +93,9 @@ async fn grow_with(previous: &Archive, partial: &str, scratch: &Scratch) -> lara
         .await
         .map_err(|error| laravel::Error::msg(error.to_string()))??;
     upload(&merged, partial).await?;
+    if box_tar::verify(partial).await? != tar {
+        return Err(NotVerified.into());
+    }
 
     Ok(Some(Grown {
         tar,

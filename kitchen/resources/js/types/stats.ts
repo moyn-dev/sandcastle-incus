@@ -111,6 +111,8 @@ export interface BoxStatsPage {
     ranges: StatsRange[];
     step_seconds: number;
     stats: BoxStats;
+    /** Captures that could not be read, kept as they are, newest first. */
+    set_aside: { file: string; why: string; at: string }[];
 }
 
 /** One Box in `GET /stats`. */

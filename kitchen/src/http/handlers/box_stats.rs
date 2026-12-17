@@ -3,8 +3,10 @@ use laravel::head::{self, Head};
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
+use crate::actions::archives;
 use crate::actions::box_stats::Range;
 use crate::actions::github::GitHubSource;
+use crate::actions::redact;
 use crate::actions::stats_view;
 use crate::http::handlers::box_sessions::{is_inertia, needs_token};
 use crate::http::handlers::launch::target_props;
@@ -37,6 +39,22 @@ pub async fn show(
         found => found?,
     };
     let stats = stats_view::stats_of(&subject, range).await?;
+    // Captures that could not be read are kept as they are, set aside (#436): the page names them
+    // so an operator can look at the file. What the reader said is cut to its shapes.
+    let set_aside: Vec<serde_json::Value> = match subject.box_id {
+        Some(box_id) => archives::set_aside_of(box_id)
+            .await?
+            .into_iter()
+            .map(|capture| {
+                serde_json::json!({
+                    "file": capture.file,
+                    "why": redact::redact(capture.unreadable.as_deref().unwrap_or_default()),
+                    "at": capture.updated_at,
+                })
+            })
+            .collect(),
+        None => Vec::new(),
+    };
 
     head::merge(Head::new().title(format!("Statistics of {}", subject.machine)));
 
@@ -54,6 +72,7 @@ pub async fn show(
             ranges => Range::names(),
             step_seconds => range.step_seconds(),
             stats => stats,
+            set_aside => set_aside,
         },
     )
     .into_response())

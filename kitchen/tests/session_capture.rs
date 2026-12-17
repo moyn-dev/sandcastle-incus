@@ -486,3 +486,64 @@ async fn a_merge_works_on_the_storage_disk(_app: Application) -> laravel::Result
 
     Ok(())
 }
+
+/// A stored capture that cannot be read is set aside as it is, never removed or written over, and
+/// shown on the Box's statistics page; the next snapshot starts a new capture, so capturing goes
+/// on and an unchanged Box is not fetched again and again.
+#[laravel::test(app = simulated_app)]
+async fn a_capture_that_cannot_be_read_is_set_aside_and_capturing_goes_on(app: Application) -> laravel::Result<()> {
+    let lena_browser = sign_in(&app, &lena()).await;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    let disk = storage::fake("local")?;
+    let fake = FakeBox::new(first_tar());
+    let processes = fake.sc();
+    session_capture::capture_due().await?;
+    let broken = the_capture().await?;
+    disk.put(&broken.path(), b"not a zst".to_vec()).await?;
+
+    fake.changes_to(second_tar(), 'b');
+    session_capture::capture_due().await?;
+
+    let aside = Archive::find(broken.id).await?.expect("the capture set aside");
+    assert!(aside.unreadable.is_some());
+    assert_eq!((aside.file.as_str(), aside.deleted_at), (broken.file.as_str(), None));
+    assert_eq!(
+        disk.get(&broken.path()).await?,
+        "not a zst",
+        "its file is left as it is"
+    );
+    let fresh = app::actions::archives::capture_of(&record)
+        .await?
+        .expect("a new capture");
+    assert_ne!(fresh.id, broken.id);
+    assert_eq!(stored_tar(&disk, &fresh).await?, second_tar());
+
+    session_capture::capture_due().await?;
+    assert_eq!(
+        ran(&processes, "cat ~/.kitchen-capture.tar"),
+        2,
+        "an unchanged Box is not fetched again"
+    );
+
+    let page = app
+        .get(format!("/boxes/{BOX}/stats"))
+        .with_cookies_from(&lena_browser)
+        .await;
+    let set_aside = page.assert_inertia().prop("set_aside").expect("set_aside").clone();
+    assert_eq!(set_aside[0]["file"], json!(broken.file), "{set_aside}");
+
+    *fake.listed.lock().unwrap() = Some(Vec::new());
+    session_capture::capture_due().await?;
+    app.travel(15.minutes());
+    session_capture::capture_due().await?;
+    assert!(Archive::find(fresh.id).await?.unwrap().lost);
+    let still = Archive::find(broken.id).await?.unwrap();
+    assert_eq!(
+        (still.deleted_at, still.lost),
+        (None, false),
+        "nothing promotes or removes it"
+    );
+    disk.assert_exists(&broken.path()).await;
+
+    Ok(())
+}

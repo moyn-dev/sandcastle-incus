@@ -174,11 +174,13 @@ pub async fn record(
 }
 
 /// The Box's archive while the Box lives: its capture, or what an unfinished delete kept. A row
-/// from before Box IDs were kept is found by the Machine's name.
+/// from before Box IDs were kept is found by the Machine's name. A capture set aside because it
+/// could not be read is not it (`session_capture::set_aside`).
 pub async fn capture_of(record: &BoxRecord) -> laravel::Result<Option<Archive>> {
     Archive::query()
         .filter(
             Archive::deleted_at.is_null()
+                & Archive::unreadable.is_null()
                 & (Archive::box_id.eq(record.id)
                     | (Archive::box_id.is_null() & Archive::machine.eq(record.machine.as_str()))),
         )
@@ -228,6 +230,16 @@ pub async fn end_lifetime(record: &BoxRecord) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// The captures of the Box with this id that were set aside because they could not be read,
+/// newest first.
+pub async fn set_aside_of(box_id: u64) -> laravel::Result<Vec<Archive>> {
+    Archive::query()
+        .filter(Archive::box_id.eq(box_id) & Archive::unreadable.is_not_null())
+        .order_by(Archive::id.desc())
+        .get()
+        .await
 }
 
 /// What every archive and capture takes in the Kitchen's storage, compressed.

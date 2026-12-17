@@ -398,7 +398,7 @@ async fn used_since_stop(record: &BoxRecord, name: &BoxName) -> laravel::Result<
 /// finds it here again.
 async fn finish(job: &Job, record: &BoxRecord, name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
     let pending = Archive::query()
-        .filter(Archive::machine.eq(name.as_str()) & Archive::deleted_at.is_null())
+        .filter(Archive::machine.eq(name.as_str()) & Archive::deleted_at.is_null() & Archive::unreadable.is_null())
         .order_by(Archive::id.desc())
         .first()
         .await?;
