@@ -53,6 +53,7 @@ use crate::actions::membership::{self, Standing};
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, PendingSecret, StoredSiblings, User};
 
+pub mod grants;
 pub mod handover;
 
 use self::handover::{Handover, Matched, SecretHash, Sends};
@@ -516,17 +517,8 @@ impl RenewalRefused {
 /// whether the secret was the Box's current or its next one. Never the secret, its hash or the
 /// token.
 pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxGitHubToken, RenewalRefused>> {
-    let hash = SecretHash::of(secret);
-    // The promotion first, in its one statement, and then one read by the one column. Reading
-    // first and promoting after would act on a record that a Launch or another renewal may have
-    // changed in between, and two reads, one per column, would miss a secret that was promoted
-    // between them.
-    let matched = if proved(&hash).await? {
-        Matched::Next
-    } else {
-        Matched::Current
-    };
-    let Some(record) = BoxRecord::first_where(BoxRecord::github_renewal_hash.eq(hash.as_str())).await? else {
+    let (matched, record) = by_secret(secret).await?;
+    let Some(record) = record else {
         tracing::info!(
             %client,
             secret = "unknown",
@@ -575,15 +567,60 @@ pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxGi
     Ok(renewed)
 }
 
-async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxGitHubToken, RenewalRefused>> {
-    let (Some(launcher), Some(id)) = (User::find(record.user_id).await?, record.github_repository_id) else {
-        return Ok(Err(RenewalRefused::Unknown));
+async fn by_secret(secret: &str) -> laravel::Result<(Matched, Option<BoxRecord>)> {
+    let hash = SecretHash::of(secret);
+    // The promotion first, in its one statement, and then one read by the one column. Reading
+    // first and promoting after would act on a record that a Launch or another renewal may have
+    // changed in between, and two reads, one per column, would miss a secret that was promoted
+    // between them.
+    let matched = if proved(&hash).await? {
+        Matched::Next
+    } else {
+        Matched::Current
     };
-    match membership::standing(&launcher).await? {
-        Standing::Served => {}
-        Standing::Left => return Ok(Err(RenewalRefused::LauncherLeft)),
-        Standing::Refused(_) => return Ok(Err(RenewalRefused::LauncherUnconfirmed(launcher.login))),
+    let record = BoxRecord::first_where(BoxRecord::github_renewal_hash.eq(hash.as_str())).await?;
+
+    Ok((matched, record))
+}
+
+/// Why a Box's launcher no longer stands behind what the Box asks for: a renewal and a grant
+/// refuse for the same reasons, each in its own words.
+enum NoLauncher {
+    /// The record has no launcher or no repository id: the Box is none the Kitchen serves.
+    Unknown,
+    Left,
+    Unconfirmed(String),
+}
+
+impl From<NoLauncher> for RenewalRefused {
+    fn from(refused: NoLauncher) -> Self {
+        match refused {
+            NoLauncher::Unknown => Self::Unknown,
+            NoLauncher::Left => Self::LauncherLeft,
+            NoLauncher::Unconfirmed(login) => Self::LauncherUnconfirmed(login),
+        }
     }
+}
+
+/// The Box's launcher and its repository's id, while the launcher is still a member of the
+/// organization: the rule a CLI token follows, which cuts off a person who left.
+async fn launcher_of(record: &BoxRecord) -> laravel::Result<Result<(User, u64), NoLauncher>> {
+    let (Some(launcher), Some(id)) = (User::find(record.user_id).await?, record.github_repository_id) else {
+        return Ok(Err(NoLauncher::Unknown));
+    };
+
+    Ok(match membership::standing(&launcher).await? {
+        Standing::Served => Ok((launcher, id)),
+        Standing::Left => Err(NoLauncher::Left),
+        Standing::Refused(_) => Err(NoLauncher::Unconfirmed(launcher.login)),
+    })
+}
+
+async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxGitHubToken, RenewalRefused>> {
+    let (launcher, id) = match launcher_of(record).await? {
+        Ok(found) => found,
+        Err(refused) => return Ok(Err(refused.into())),
+    };
 
     let repository = record.repository()?;
     // A Box that got its launcher's token renews it from the grant while the Kitchen is in

@@ -161,7 +161,7 @@ delete_killed() {
 
 delete_keep_time() {
   rc_of kitchen "grep '^KITCHEN_ARCHIVE_DAYS=' /etc/kitchen/env; systemctl list-timers kitchen-scheduler.timer --no-pager | grep -c kitchen-scheduler.timer"
-  same "$out" $'KITCHEN_ARCHIVE_DAYS="90"\n1' "the keep time and the scheduler's timer"
+  same "$out" $'KITCHEN_ARCHIVE_DAYS="0"\n1' "archives kept for good by default (#436), and the scheduler's timer"
 }
 
 step delete-b "stop notes the work and stops the Box" delete_stop

@@ -34,6 +34,8 @@ fn app_with(brain: bool) -> Application {
         ("KITCHEN_LAUNCH_PROJECT", PROJECT),
         ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
         ("KITCHEN_PROXY_API_KEY", PROXY_KEY),
+        // Archives are kept for good unless an operator sets a keep time; these tests set one.
+        ("KITCHEN_ARCHIVE_DAYS", "90"),
     ]);
     if brain {
         builder = builder.with_envs([

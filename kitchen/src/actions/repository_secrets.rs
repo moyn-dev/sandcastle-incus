@@ -10,6 +10,7 @@ use laravel::model::{create, update};
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::actions::agent_sessions::index::{self, Stale};
 use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess, ResolvedRepository};
 use crate::actions::github_app::{self, BoxAccess};
 use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, LeftOut, SecretAsk, SecretName};
@@ -321,14 +322,17 @@ async fn claim(repository: &ResolvedRepository) -> laravel::Result<()> {
         return Ok(());
     }
 
-    db::query!(
-        "UPDATE repository_secrets SET owner = {owner}, repo = {repo} \
-         WHERE repository_id = {id} AND (owner <> {owner} OR repo <> {repo})"
-    )
-    .update()
-    .await?;
-
-    Ok(())
+    // The archives of the new name learn these values, in the same transaction.
+    db::transaction(async |_tx| {
+        db::query!(
+            "UPDATE repository_secrets SET owner = {owner}, repo = {repo} \
+             WHERE repository_id = {id} AND (owner <> {owner} OR repo <> {repo})"
+        )
+        .update()
+        .await?;
+        index::mark_stale(Stale::Repository(owner, repo)).await
+    })
+    .await
 }
 
 /// What became of a row that [`adopt`] was asked to give to a repository.
@@ -393,6 +397,9 @@ async fn adopt(
         )
         .update()
         .await?;
+        if placed > 0 {
+            index::mark_stale(Stale::Repository(&owner, &repo)).await?;
+        }
 
         Ok(if placed > 0 {
             Adopted::Placed
@@ -734,28 +741,35 @@ pub async fn set(repository: &ResolvedRepository, name: &SecretName, value: &str
             .filter(RepositorySecret::name.eq(name.as_str()))
             .first()
             .await?;
-        if let Some(mut secret) = existing {
-            update!(secret {
-                value: value,
-                set_by: by.id,
-                set_at: laravel::now(),
-            })
-            .await?;
-
-            return Ok(());
-        }
-        let created = create!(RepositorySecret {
-            repository_id: Some(repository.id()),
-            owner: owner.as_str(),
-            repo: repo.as_str(),
-            name: name.as_str(),
-            value: value,
-            set_by: by.id,
-            set_at: laravel::now(),
+        // The value and the mark of the archives that may hold it are written together.
+        let written = db::transaction(async |_tx| {
+            match existing {
+                Some(mut secret) => {
+                    update!(secret {
+                        value: value,
+                        set_by: by.id,
+                        set_at: laravel::now(),
+                    })
+                    .await?;
+                }
+                None => {
+                    create!(RepositorySecret {
+                        repository_id: Some(repository.id()),
+                        owner: owner.as_str(),
+                        repo: repo.as_str(),
+                        name: name.as_str(),
+                        value: value,
+                        set_by: by.id,
+                        set_at: laravel::now(),
+                    })
+                    .await?;
+                }
+            }
+            index::mark_stale(Stale::Repository(&owner, &repo)).await
         })
         .await;
-        match created {
-            Ok(_) => return Ok(()),
+        match written {
+            Ok(()) => return Ok(()),
             // An operator's placing, or another admin, gave the repository this secret since the read.
             // The second look finds that row and replaces its value.
             Err(error) if tries == 1 && db::is_unique_violation(&error) => {}

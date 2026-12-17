@@ -55,6 +55,29 @@ pub async fn access(login: &str, repository: &Repository) -> laravel::Result<Rep
         .unwrap_or(RepositoryAccess::None))
 }
 
+/// Keeps the person as their last sign-in gave them, for what the Kitchen asks simulated GitHub
+/// without their token: a Box's ask for a grant reads repositories and files as the App would.
+pub async fn remember(person: &SimulatedPerson) -> laravel::Result<()> {
+    cache::store(ROSTER)?
+        .put(&person_key(&person.login), person.clone(), (10 * 365).days())
+        .await
+}
+
+/// The person as [`remember`] kept them, or one who signed in with nothing said about them.
+pub async fn remembered(login: &str) -> laravel::Result<SimulatedPerson> {
+    Ok(cache::store(ROSTER)?
+        .get(&person_key(login))
+        .await?
+        .unwrap_or_else(|| SimulatedPerson {
+            login: login.to_ascii_lowercase(),
+            ..SimulatedPerson::default()
+        }))
+}
+
+fn person_key(login: &str) -> String {
+    format!("simulated-github:person:{}", login.to_ascii_lowercase())
+}
+
 /// From now on simulated GitHub answers an error to every question about the repository, as
 /// GitHub does when it fails. `false` ends that.
 pub async fn set_trouble(repository: &Repository, trouble: bool) -> laravel::Result<()> {
@@ -143,6 +166,10 @@ pub struct SimulatedPerson {
     /// The `kitchen-setup.toml` of every repository the person can read, on every branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kitchen_setup: Option<String>,
+    /// Repositories whose default branch takes a push without a reviewed pull request. Every
+    /// other one's default branch, `main`, has a ruleset that asks for one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unreviewed: BTreeSet<Repository>,
     /// Issues and pull requests that are closed. Every other one is open.
     #[serde(default)]
     pub closed: BTreeSet<(Repository, u64)>,
@@ -217,13 +244,17 @@ impl SimulatedPerson {
             .unwrap_or(RepositoryAccess::None)
     }
 
-    /// The repository of this name, when the person can see it. Without an id of its own it has
-    /// the one its lower-case name gives, the same at every sign-in and for every person.
+    /// The repository of this name, when the person can see it.
     pub fn resolve(&self, repository: &Repository) -> Option<(ResolvedRepository, RepositoryAccess)> {
         let access = self.access(repository);
-        if access < RepositoryAccess::Read {
-            return None;
-        }
+
+        (access >= RepositoryAccess::Read).then(|| (self.named(repository), access))
+    }
+
+    /// The repository of this name as the Kitchen's App sees it, whoever can read it. Without an
+    /// id of its own it has the one its lower-case name gives, the same at every sign-in and for
+    /// every person.
+    pub fn named(&self, repository: &Repository) -> ResolvedRepository {
         let id = self.repository_ids.get(repository).copied().unwrap_or_else(|| {
             let name = repository.to_string().to_ascii_lowercase();
             let sum = Sha256::digest(format!("sandcastle-simulated-github-repository:{name}"));
@@ -232,21 +263,17 @@ impl SimulatedPerson {
 
             u64::from_be_bytes(first) >> 1
         });
-
         let created_at = self
             .repository_created
             .get(repository)
             .copied()
             .unwrap_or_else(|| CREATED_LONG_AGO.parse().expect("a timestamp"));
 
-        Some((
-            ResolvedRepository {
-                id,
-                repository: repository.clone(),
-                created_at,
-            },
-            access,
-        ))
+        ResolvedRepository {
+            id,
+            repository: repository.clone(),
+            created_at,
+        }
     }
 
     pub(super) fn file(&self, repository: &Repository, name: &str) -> Option<String> {
@@ -375,6 +402,14 @@ impl SimulatedPerson {
             reviewer: "simulated-reviewer".to_owned(),
             state: state.to_owned(),
         }]
+    }
+
+    /// The default branch as the Kitchen's App reads it, whoever can read the repository.
+    pub fn default_branch_for_app(&self, repository: &Repository) -> super::DefaultBranch {
+        super::DefaultBranch {
+            name: "main".to_owned(),
+            reviewed: !self.unreviewed.iter().any(|named| named.same_as(repository)),
+        }
     }
 
     pub(super) fn default_branch(&self, repository: &Repository) -> Option<String> {

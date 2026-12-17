@@ -702,7 +702,7 @@ async fn an_archived_session_is_shown_without_its_tokens_and_private_addresses(
     Ok(())
 }
 
-#[laravel::test(app = simulated_app)]
+#[laravel::test(app = ninety_day_app)]
 async fn an_archive_is_removed_with_its_record_after_its_keep_time(app: Application) -> laravel::Result<()> {
     let disk = storage::fake("local")?;
     let project = Project::with("running");
@@ -728,7 +728,15 @@ async fn an_archive_is_removed_with_its_record_after_its_keep_time(app: Applicat
     Ok(())
 }
 
+fn ninety_day_app() -> Application {
+    days_app("90")
+}
+
 fn week_app() -> Application {
+    days_app("7")
+}
+
+fn days_app(days: &str) -> Application {
     app::testing::configure()
         .with_envs([
             ("APP_URL", "https://kitchen.example.dev"),
@@ -736,9 +744,182 @@ fn week_app() -> Application {
             ("KITCHEN_SC_BIN", "sc"),
             ("KITCHEN_LAUNCH_PROJECT", PROJECT),
             ("KITCHEN_SIMULATE_GITHUB_TOKEN", SIMULATE_TOKEN),
-            ("KITCHEN_ARCHIVE_DAYS", "7"),
+            ("KITCHEN_ARCHIVE_DAYS", days),
         ])
         .create()
+}
+
+/// A capture of the running Box (#436) becomes its archive: the same row, with the delete's file.
+#[laravel::test(app = simulated_app)]
+async fn the_delete_keeps_its_archive_in_the_row_of_the_boxs_capture(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let capture = create!(Archive {
+        file: format!("{BOX}-{}-capture-20261216-100000.000.tar.zst", record.id),
+        machine: BOX,
+        box_id: record.id,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        fingerprint: Some("a".repeat(64)),
+    })
+    .await?;
+    // The capture holds a session the Box removed since, as Claude Code's cleanup does.
+    let removed = ".claude/projects/-home-bob-kitchen/removed-since.jsonl";
+    let mut older = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(3);
+    header.set_mode(0o644);
+    header.set_cksum();
+    older.append_data(&mut header, removed, &b"{}\n"[..])?;
+    disk.put(&capture.path(), zstd::encode_all(&older.into_inner()?[..], 3)?)
+        .await?;
+
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    app.assert_database_count("archives", 1).await;
+    let archive = Archive::query().first().await?.expect("the archive");
+    assert_eq!(archive.id, capture.id, "one lifetime of a Box is one archive");
+    assert_ne!(archive.file, capture.file);
+    assert!(archive.deleted_at.is_some());
+    disk.assert_missing(&capture.path()).await;
+    let stored = stored_tar(&disk, &archive).await?;
+    assert_eq!(archive.tar_sha256, sha256(&stored), "the row names the stored tar");
+    let mut members = Vec::new();
+    for entry in tar::Archive::new(&stored[..]).entries()? {
+        members.push(entry?.path()?.to_string_lossy().into_owned());
+    }
+    let mut on_box = Vec::new();
+    for entry in tar::Archive::new(&box_tar()[..]).entries()? {
+        on_box.push(entry?.path()?.to_string_lossy().into_owned());
+    }
+    on_box.push(removed.to_owned());
+    assert_eq!(members, on_box, "the Box's files and what only the capture had");
+
+    Ok(())
+}
+
+/// A capture whose stored file cannot be read does not hold up the delete: it is set aside as it
+/// is, file included, and both it and the Box's new archive are deleted Boxes' archives at the
+/// end. A row an unfinished delete kept is such a capture too, and the delete's cleanup of
+/// leftover rows does not take it.
+#[laravel::test(app = simulated_app)]
+async fn a_capture_that_cannot_be_read_is_kept_beside_the_archive_and_the_delete_goes_on(
+    app: Application,
+) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let capture = create!(Archive {
+        file: format!("{BOX}-20261216-100000.tar.zst"),
+        machine: BOX,
+        box_id: record.id,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 9_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 9_u64,
+    })
+    .await?;
+    disk.put(&capture.path(), b"not a zst".to_vec()).await?;
+
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    let job = Job::query().first().await?.expect("a delete job");
+    assert_eq!(job.state, JobState::Done, "{job:?}");
+    assert_eq!(ran(&processes, "sc delete"), 1);
+    app.assert_database_count("boxes", 0).await;
+    app.assert_database_count("archives", 2).await;
+    let kept = Archive::find(capture.id).await?.expect("the capture, kept");
+    assert_eq!(kept.file, capture.file);
+    assert!(kept.unreadable.is_some() && kept.deleted_at.is_some(), "{kept:?}");
+    assert_eq!(disk.get(&capture.path()).await?, "not a zst");
+    let archive = Archive::query()
+        .filter(Archive::id.ne(capture.id))
+        .first()
+        .await?
+        .expect("the Box's archive");
+    assert!(archive.deleted_at.is_some());
+    assert_eq!(stored_tar(&disk, &archive).await?, box_tar());
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn the_delete_keeps_another_boxs_capture_of_the_same_machine_name(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let other = create!(Archive {
+        file: format!("{BOX}-other-capture.tar.zst"),
+        machine: BOX,
+        box_id: record.id + 1000,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        captured_at: Some(laravel::now()),
+    })
+    .await?;
+    disk.put(&other.path(), b"x".to_vec()).await?;
+
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    app.assert_database_count("archives", 2).await;
+    disk.assert_exists(&other.path()).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn without_a_keep_time_no_archive_and_no_file_is_ever_removed(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+    let archive = Archive::query().first().await?.expect("an archive");
+    disk.put("archives/nobody-recorded-this.tar.zst", b"x".to_vec()).await?;
+
+    app.travel((3650 * 24).hours());
+    assert_eq!(archives::expire().await?, 0);
+
+    disk.assert_exists(&archive.path()).await;
+    disk.assert_exists("archives/nobody-recorded-this.tar.zst").await;
+    app.assert_database_count("archives", 1).await;
+
+    Ok(())
 }
 
 #[laravel::test(app = week_app)]
@@ -889,7 +1070,7 @@ async fn an_archive_whose_repository_is_no_name_any_more_fails_no_list(_app: App
     Ok(())
 }
 
-#[laravel::test(app = simulated_app)]
+#[laravel::test(app = ninety_day_app)]
 async fn a_file_without_a_record_is_removed_after_the_keep_time(app: Application) -> laravel::Result<()> {
     let disk = storage::fake("local")?;
     disk.put(
@@ -1052,6 +1233,45 @@ async fn deleting_a_shared_box_leaves_an_archive_for_the_repositorys_readers(app
         .with_cookies_from(&carol)
         .await
         .assert_ok();
+
+    Ok(())
+}
+
+/// The keep time is for the archives of deleted Boxes: a running Box's capture (#436) is never
+/// expired, however old it is.
+#[laravel::test(app = week_app)]
+async fn the_keep_time_never_expires_a_running_boxs_capture(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    people(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let capture = create!(Archive {
+        file: format!("{BOX}-{}-capture-20261216-100000.000.tar.zst", record.id),
+        machine: BOX,
+        box_id: record.id,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        fingerprint: Some("a".repeat(64)),
+    })
+    .await?;
+    disk.put(&capture.path(), b"a snapshot".to_vec()).await?;
+
+    app.travel((30 * 24).hours());
+    assert_eq!(archives::expire().await?, 0);
+
+    disk.assert_exists(&capture.path()).await;
+    app.assert_database_count("archives", 1).await;
 
     Ok(())
 }

@@ -112,6 +112,15 @@ The stored values stay as they are and are still the default.
    without an archive (`forget_box`). Rows from stored values keep today's
    lifetime.
 
+   Since #436 an archive is kept for good unless an operator sets a keep
+   time (`KITCHEN_ARCHIVE_DAYS`, unset or `0` by default). So a `1password`
+   row now lives for good too, as long as its archive does, and the value
+   stays hidden on the archive's pages and in the session index for as long
+   as anyone can read them. An operator who sets a keep time removes both
+   together, as before. The capture of a Box lost outside the Kitchen takes
+   the Box's rows the way a delete does (`archives::lose`, through
+   `brain::queue`).
+
 7. **A failure counts as a missing value, and the log says which failure.**
    The reasons are these:
    - `op` fails, after a 30 second timeout, on a refused token, on a rate

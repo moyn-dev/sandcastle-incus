@@ -3,6 +3,8 @@
 //! installation tokens.
 
 mod box_token;
+mod grant_token;
+mod grantable;
 mod installations;
 mod jwt;
 mod manifest;
@@ -15,6 +17,8 @@ pub use self::box_token::{
     BoxReach, BoxRepository, BoxToken, BoxTokenRefused, Out, RenewedRefused, SiblingsNow, box_token, renewed_box_token,
     siblings_at_launch, siblings_for_bake,
 };
+pub use self::grant_token::{DefaultBranchSetup, GrantSource, GrantedToken};
+pub use self::grantable::GrantPermissions;
 pub use self::installations::{
     AppUnavailable, InstallationToken, MembersReader, Named, RepositoryReader, TargetStatus, accept_url,
     installation_token, members_reader, repository_reader, sync, target_status,

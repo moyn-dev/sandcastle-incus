@@ -8,7 +8,7 @@ use app::actions::github::{self, RepositoryAccess};
 use app::models::{BoxRecord, User};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
-use sha2::{Digest, Sha256};
+use support::hash;
 
 const SECRET: &str = "kitchen_box_TheBoxsOwnRenewalSecret0123456789";
 const NEXT: &str = "kitchen_box_TheNextLaunchsSecret0123456789";
@@ -20,13 +20,6 @@ fn simulated_app() -> Application {
             ("KITCHEN_GITHUB_ORG", "moyn-dev"),
         ])
         .create()
-}
-
-fn hash(secret: &str) -> String {
-    Sha256::digest(secret)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 /// bob's Box for `moyn-dev/kitchen`: it holds `SECRET`, and a Launch sent it `NEXT`.

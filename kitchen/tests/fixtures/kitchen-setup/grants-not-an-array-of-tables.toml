@@ -1,0 +1,3 @@
+# expect: refused: [[github.grants]] must be an array of tables, each with repository and permissions
+[github]
+grants = ["studio:workflows:write"]

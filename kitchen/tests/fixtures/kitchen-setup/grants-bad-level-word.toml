@@ -1,0 +1,4 @@
+# expect: refused: [[github.grants]] studio: 'contents:admin' is not a level of contents, which may be read or write
+[[github.grants]]
+repository = "studio"
+permissions = ["contents:admin"]

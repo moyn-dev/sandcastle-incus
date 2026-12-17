@@ -40,8 +40,8 @@ export interface ArchiveSummary {
     bytes: number;
     launched_at: string;
     deleted_at: string | null;
-    /** How many days after the delete the archive is removed. */
-    keep_days: number;
+    /** How many days after the delete the archive is removed, `null` when it is kept for good. */
+    keep_days: number | null;
     /** Whether the file itself is this person's to download: the launcher, or someone who can write to the repository. */
     download: boolean;
 }

@@ -6,10 +6,12 @@
 //!
 //! No value from here goes into a prop, a log line or a failure text.
 
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
 
-use crate::models::{GivenFrom, GivenSecret};
+use crate::actions::agent_sessions::index::{self, Stale};
+use crate::models::{Archive, GivenFrom, GivenSecret};
 
 /// Keeps the values a Launch is about to hand to the Box that exists since `since`, with where
 /// they came from. A relaunch adds to what is kept and never replaces it: the transcripts hold
@@ -24,22 +26,29 @@ pub async fn remember(machine: &str, since: Timestamp, source: GivenFrom, values
         .filter(|row| row.source == source)
         .map(|row| row.value.into_inner())
         .collect();
-    let mut added: Vec<&String> = Vec::new();
-    for value in values {
-        if value.is_empty() || known.contains(value) || added.contains(&value) {
-            continue;
+    // The values and the mark of the Box's capture are written together.
+    db::transaction(async |_tx| {
+        let mut added: Vec<&String> = Vec::new();
+        for value in values {
+            if value.is_empty() || known.contains(value) || added.contains(&value) {
+                continue;
+            }
+            create!(GivenSecret {
+                machine: machine,
+                value: value.as_str(),
+                source: source,
+                created_at: laravel::now(),
+            })
+            .await?;
+            added.push(value);
         }
-        create!(GivenSecret {
-            machine: machine,
-            value: value.as_str(),
-            source: source,
-            created_at: laravel::now(),
-        })
-        .await?;
-        added.push(value);
-    }
+        if !added.is_empty() {
+            index::mark_stale(Stale::Box(machine)).await?;
+        }
 
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 /// What the Box that exists since `since` was given. A row under its name from before that is
@@ -66,24 +75,50 @@ async fn of_box_rows(machine: &str, since: Timestamp) -> laravel::Result<Vec<Giv
 /// was given is the archive's from now on, so a new Box of the same name starts with nothing.
 /// What an earlier Box of the name left behind goes away: no archive is waiting for it.
 pub async fn keep_for(machine: &str, since: Timestamp, archive_id: u64) -> laravel::Result<()> {
-    GivenSecret::query()
-        .filter(
-            GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null() & GivenSecret::created_at.lt(since),
-        )
-        .delete()
+    // The move and the mark of the archive are written together.
+    db::transaction(async |_tx| {
+        GivenSecret::query()
+            .filter(
+                GivenSecret::machine.eq(machine)
+                    & GivenSecret::archive_id.is_null()
+                    & GivenSecret::created_at.lt(since),
+            )
+            .delete()
+            .await?;
+        update!(GivenSecret::query().filter(GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null()) {
+            archive_id: Some(archive_id),
+        })
         .await?;
-    update!(GivenSecret::query().filter(GivenSecret::machine.eq(machine) & GivenSecret::archive_id.is_null()) {
-        archive_id: Some(archive_id),
+        index::mark_stale(Stale::Archive(archive_id)).await
     })
-    .await?;
-
-    Ok(())
+    .await
 }
 
 /// What the Box of this archive was given. A value that cannot be decrypted is an error.
 pub async fn of_archive(archive_id: u64) -> laravel::Result<Vec<String>> {
     Ok(GivenSecret::query()
         .filter(GivenSecret::archive_id.eq(archive_id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|row| row.value.into_inner())
+        .collect())
+}
+
+/// What the Box with this id was given, whichever of its archives and captures holds it: the
+/// values go to the Box's capture when it ends, and a capture set aside before needs them too.
+/// A value that cannot be decrypted is an error.
+pub async fn of_box_archives(box_id: u64) -> laravel::Result<Vec<String>> {
+    let archives: Vec<u64> = Archive::query()
+        .filter(Archive::box_id.eq(box_id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|archive| archive.id)
+        .collect();
+
+    Ok(GivenSecret::query()
+        .filter(GivenSecret::archive_id.is_in(archives))
         .get()
         .await?
         .into_iter()

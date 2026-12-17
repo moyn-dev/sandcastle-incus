@@ -13,6 +13,7 @@ use super::{
     BoxName, BoxSecrets, FirstThread, KitchenSetup, LaunchTarget, Packages, SiblingName, Siblings, TargetKind,
     box_files_archive,
 };
+use crate::actions::archives;
 use crate::actions::box_github::{self, BoxGitHubToken, ForBox};
 use crate::actions::boxes::{self, T3_PORT};
 use crate::actions::github::{self, Repository};
@@ -201,6 +202,12 @@ async fn launch(job: &Job, token: &Token, thread: Option<FirstThread>, log: &mut
         found.into_iter().partition(|found| found.from == GivenFrom::Stored);
     given.extend(stored.into_iter().map(|found| found.value));
     let from_1password: Vec<String> = from_1password.into_iter().map(|found| found.value).collect();
+    let state = machine_state(&name, log).await?;
+    // A new Machine is a new lifetime of the Box: the last one's capture becomes its archive,
+    // with what that Machine was given, before this Launch notes what it gives (#436).
+    if state.is_none() {
+        archives::end_lifetime(&record).await?;
+    }
     // Before anything reaches the Box: its summary removes what it was given, also a value that
     // is replaced or removed later, and its archive's pages hide what came from 1Password.
     given_secrets::remember(name.as_str(), record.created_at, GivenFrom::Stored, &given).await?;
@@ -211,7 +218,6 @@ async fn launch(job: &Job, token: &Token, thread: Option<FirstThread>, log: &mut
         &from_1password,
     )
     .await?;
-    let state = machine_state(&name, log).await?;
     personal_jot(job, &record, state, &mut secrets, log).await?;
     let (from, aliases) = images(&for_box, &target.repository, state, log).await?;
     machine(&name, state, &kitchen_setup.1, &from, log).await?;

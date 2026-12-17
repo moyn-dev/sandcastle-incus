@@ -1,0 +1,4 @@
+# expect: refused: [[github.grants]] studio: 'workflows:read' is not a level of workflows, which may be write
+[[github.grants]]
+repository = "studio"
+permissions = ["workflows:read"]

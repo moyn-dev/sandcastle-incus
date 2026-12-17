@@ -1,0 +1,4 @@
+# expect: refused: [[github.grants]] repository must be a repository name, or owner/name, got 'moyn-dev/studio/next'
+[[github.grants]]
+repository = "moyn-dev/studio/next"
+permissions = ["workflows:write"]

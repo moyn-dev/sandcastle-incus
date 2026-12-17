@@ -183,8 +183,8 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					return fmt.Errorf("%s is required", r.label)
 				}
 			}
-			if archiveDays < 1 {
-				return fmt.Errorf("--archive-days must be at least 1, got %d", archiveDays)
+			if archiveDays < 0 {
+				return fmt.Errorf("--archive-days must be 0 (keep every archive for good) or more, got %d", archiveDays)
 			}
 			brain, err := kitchenBrainSettings(brainURL, brainToken, brainTokenFile, summaryModelURL, summaryModelKey, summaryModelKeyFile)
 			if err != nil {
@@ -338,7 +338,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.StringVar(&admins, "admins", "", "comma-separated GitHub logins of the Kitchen admins; prompted if empty")
 	flags.StringVar(&simulateGitHubToken, "simulate-github-token", "", "DEV ONLY: the Kitchen fabricates GitHub sign-ins gated by this shared secret, and needs no GitHub App")
 	flags.StringVar(&boxImage, "box-image", incusx.KitchenDefaultBoxImage, "image alias a Box is launched from")
-	flags.IntVar(&archiveDays, "archive-days", incusx.KitchenDefaultArchiveDays, "days the Kitchen keeps the archive of a deleted Box's agent sessions")
+	flags.IntVar(&archiveDays, "archive-days", incusx.KitchenDefaultArchiveDays, "days the Kitchen keeps the archive of a deleted Box's agent sessions; 0 keeps every archive for good")
 	flags.StringVar(&brainURL, "brain-url", "", "base URL of the brain that gets a summary of each deleted Box's sessions (MCP at <url>/mcp); summaries are off unless the brain and the summary model are both given")
 	flags.StringVar(&brainToken, "brain-token", "", "the brain's bearer token (prefer --brain-token-file or "+kitchenBrainTokenEnv+")")
 	flags.StringVar(&brainTokenFile, "brain-token-file", "", "read the brain's token from this file")

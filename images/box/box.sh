@@ -608,7 +608,7 @@ generalize() {
     removed=1
   done
   gone "$home"/{github-renewal,github-refresh,jot-token,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
-    "$home"/{kitchen-setup.toml,github-token.lock} "$home"/*.new
+    "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
   [ -n "$removed" ] || already
 
   # The step github sets them only where they are unset, so a name left here would sign every later launcher's commits.
@@ -703,6 +703,8 @@ if [ "${1:-}" = secrets ]; then
     # A launch without a renewal secret leaves the box none: an older one would renew over the token just handed over.
     rm -f "$home/github-renewal"
   fi
+  # A grant was the Kitchen's answer to the launch before, which may have had another audience: the box asks again.
+  rm -rf "$home/github-grants"
   exit 0
 fi
 
@@ -876,6 +878,8 @@ fi
 
 slug=$1 kind=$2 n=$3 proxy=$4 port=$5
 work=$HOME/${slug#*/}
+# github-token.sh reads a bare repository name in an ask as one in this owner, as the Kitchen does.
+printf '%s\n' "$slug" > "$home/repository"
 if [ "$kind" = repo ]; then
   title='' prompt=''
 elif [ "$kind" = pull ]; then
@@ -901,12 +905,14 @@ tools
 
 step "github: gh and git with the box's token, commits in the launcher's name"
 before=$(git config --global --list 2>/dev/null || true)
-# What `gh auth setup-git` writes, but through box/bin/gh: git then gets a renewed token in programs that
-# started with an older one.
+# What `gh auth setup-git` writes, but through box/bin/git-credential-kitchen and box/bin/gh: git then gets a renewed
+# token in programs that started with an older one, and a grant's token for a repository the box holds a grant for,
+# which it tells by the path git sends with useHttpPath.
 # GH_HOST, from the secrets of the Launch, is a GitHub Enterprise Server: gh then clones from it.
 for host in github.com gist.github.com ${GH_HOST:+"$GH_HOST"}; do
   git config --global --replace-all "credential.https://$host.helper" ''
-  git config --global --add "credential.https://$host.helper" "!'$home/box/bin/gh' auth git-credential"
+  git config --global --add "credential.https://$host.helper" "!'$home/box/bin/git-credential-kitchen'"
+  git config --global "credential.https://$host.useHttpPath" true
 done
 # The token is the Kitchen's GitHub App's, which cannot ask GitHub who the launcher is: the Launch names them.
 git config --global user.name >/dev/null ||
@@ -1071,17 +1077,21 @@ skill_version() {
     printf '\0'
   done) | sha256sum | cut -c1-12
 }
-# Two skills. The platform payload's publish-port tells an agent how to publish a port (ADR-0037); a box outside
-# Sandcastle has no payload. The sandcastle skill (docs/agents/skills/sandcastle, sent in box/skills) goes where
+# The platform payload's publish-port tells an agent how to publish a port (ADR-0037); a box outside Sandcastle has
+# no payload. The sandcastle skill (docs/agents/skills/sandcastle, sent in box/skills) goes where
 # `sc skill install` puts it, with the same marker, so an sc on the Box later sees a managed copy. A copy without the
 # marker is someone's own and stays.
-step "skill: publish-port and sandcastle for Claude Code, sandcastle for Codex"
+step "skill: publish-port, sandcastle and github-access for Claude Code, sandcastle and github-access for Codex"
 wrote=''
 skill=/.sc/platform/share/skills/publish-port/SKILL.md
 if [ -r "$skill" ]; then
   mkdir -p "$HOME/.claude/skills/publish-port"
   copy "$skill" "$HOME/.claude/skills/publish-port/SKILL.md"
 fi
+for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/github-access" "${CODEX_HOME:-$HOME/.codex}/skills/github-access"; do
+  mkdir -p "$dir"
+  copy "$home/box/skills/github-access/SKILL.md" "$dir/SKILL.md"
+done
 skill=$home/box/skills/sandcastle
 marker=$(mktemp)
 # shellcheck disable=SC2016 # the backticks are text
