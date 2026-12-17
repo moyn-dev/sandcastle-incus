@@ -5,6 +5,52 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17 — The T3 hub links old Boxes and updates in place (#447)
+
+**The link step turns on linked environments itself.** `t3_hub::link` runs
+`sc::allow_linked_environments` on the hub and then on the Box before it mints
+a code, for every caller (Link, Relink, Link all, the Launch's auto-link). The
+script repeats `box.sh`'s `jq` write, because a Box launched before #446 has a
+`box.sh` without it. It adds one thing `box.sh` lacks: a `flock` around the
+check and the write, since two links into one hub can switch the hub at the
+same moment, and a read of the file while the other writer truncates it would
+write back `{}` plus the flag and lose T3's other settings. Alternative: ship a
+new `box.sh` to old Boxes first. Rejected: that is a relaunch by another name.
+
+**The work runs in the server's background (`task::background`), not on the
+queue.** The default queue has one worker, which also runs Launches of up to
+27 minutes, so a queued link could wait that long. The `sessions` queue waits
+behind bakes and captures. A link takes seconds and is safe to repeat, so
+losing one to a restart costs a click: the row's pending state lives in the
+cache for the work's limit plus a minute (`t3_hub_rows`), then the row shows
+T3's state again. Alternative: a new queue and worker unit on the appliance.
+Rejected for now: a deploy change for seconds of work.
+
+**Per-row state is an `Attempt` in the cache, not a table.** Whether a Box is
+linked stays the hub's T3's answer. The cache keeps only what is under way and
+why the last try did not link, for ten minutes. The page prefers T3's `linked`
+over an older failure. Link all keeps the list of Boxes it took (`Batch`), and
+`progress` counts their rows, so the count grows as rows finish.
+
+**Link all decides nothing in the request.** It checks the person's reach of
+each of their Boxes (the membership, no GitHub call for a launcher) and answers.
+The background reads `sc ls` and the hub's links, passes over a stopped Box
+with its own line, turns the hub's flag on once, and links four Boxes at a
+time. A Box already linked is counted as linked.
+
+**Moving or clearing the hub unlinks in the background too.** The flash now
+says `Your Boxes are being unlinked from H.` instead of a count, because the
+count arrives after the answer. The outcome goes to the log.
+
+**The checkbox fix is in `app.css`.** Every `input` was `display: block;
+width: 100%`, checkboxes included, so in a flex row the checkbox took a column
+of its own. Checkboxes and radios are now `inline-block`, `width: auto` and do
+not flex, which also fixes the Launch page's hub checkbox.
+
+**`GET /t3-hub` gives each read 12 seconds.** The page polls while a row is
+pending, so `sc ls` and the hub's list each get a share of the 30-second
+request limit, and the routes lost their longer timeouts.
+
 ## 2026-12-17 — The T3 hub, first version (#445)
 
 Decisions the design sketch (`/tmp/445-hub/design.md`) did not make, or where

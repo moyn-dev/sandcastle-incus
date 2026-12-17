@@ -1,16 +1,25 @@
-import { Link, router, useForm } from '@inertiajs/react';
+import { router, useForm } from '@inertiajs/react';
 import { useState, type FormEvent } from 'react';
 
+import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
 
 type HubAccess = 'auto_accept_edits' | 'read_only' | 'approval_required' | 'full_access';
 
-/** Where a Box stands in the hub, read from the hub's T3 when the page loaded. */
+/** Where a Box stands in the hub, read from the hub's T3. */
 type HubLink =
     | { state: 'not_linked' }
     | { state: 'linked'; environment_id: string }
     | { state: 'waiting'; environment_id: string }
     | { state: 'broken'; environment_id: string; error: string };
+
+/** What the Kitchen is doing, or last did, to a row: it links and unlinks in the background. */
+type Attempt =
+    | { state: 'linking' }
+    | { state: 'unlinking' }
+    | { state: 'done'; message: string }
+    | { state: 'skipped'; message: string }
+    | { state: 'failed'; message: string };
 
 interface HubBox {
     machine: string;
@@ -22,6 +31,17 @@ interface HubBox {
     https: boolean;
     /** `null` when the hub's links could not be read, or the Box has no HTTPS address. */
     link: HubLink | null;
+    attempt: Attempt | null;
+}
+
+/** How far the last Link all got. */
+interface Progress {
+    hub: string;
+    total: number;
+    pending: number;
+    linked: number;
+    skipped: number;
+    failed: number;
 }
 
 interface Props {
@@ -30,6 +50,7 @@ interface Props {
     candidates: { machine: string; label: string }[];
     accesses: HubAccess[];
     boxes: HubBox[];
+    progress: Progress | null;
     links_error: string | null;
     sandcastle_error: string | null;
 }
@@ -41,14 +62,36 @@ const ACCESS_LABELS: Record<HubAccess, string> = {
     full_access: 'Full access',
 };
 
-function LinkState({ box }: { box: HubBox }) {
-    if (!box.https) return <span className="text-muted">no HTTPS address</span>;
-    if (!box.link) return <span className="text-muted">unknown</span>;
+/** What the page reloads while a row is pending, and after each action. */
+const ROWS = ['boxes', 'progress', 'links_error', 'hub'];
+
+/** Every action stays on the page: no reload, no jump to the top. */
+const IN_PLACE = { preserveState: true, preserveScroll: true } as const;
+
+const pending = (attempt: Attempt | null) => attempt?.state === 'linking' || attempt?.state === 'unlinking';
+
+function Spinner() {
+    return (
+        <svg className="inline-block size-4 animate-spin align-[-3px]" viewBox="0 0 24 24" fill="none" aria-hidden>
+            <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
+            <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+        </svg>
+    );
+}
+
+/** Where the hub's T3 says the Box stands. */
+function Linked({ box }: { box: HubBox }) {
+    if (!box.https) return <span className="text-muted">No HTTPS address</span>;
+    if (!box.link) return <span className="text-muted">{box.running ? 'Unknown' : 'Stopped'}</span>;
     switch (box.link.state) {
         case 'linked':
             return <span className="text-ok">Linked</span>;
         case 'waiting':
-            return <span className="text-muted">Stopped, waits</span>;
+            return box.running ? (
+                <span className="text-bad">Linked, not answering</span>
+            ) : (
+                <span className="text-muted">Linked, stopped</span>
+            );
         case 'broken':
             return (
                 <span className="text-bad" title={box.link.error}>
@@ -56,44 +99,58 @@ function LinkState({ box }: { box: HubBox }) {
                 </span>
             );
         case 'not_linked':
-            return <span className="text-muted">Not linked</span>;
+            return <span className="text-muted">{box.running ? 'Not linked' : 'Stopped'}</span>;
     }
 }
 
-/** A button that posts or deletes and says so while the request runs. */
-function Action({ label, busyLabel, run }: { label: string; busyLabel: string; run: (done: () => void) => void }) {
-    const [busy, setBusy] = useState(false);
-    return (
-        <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-                setBusy(true);
-                run(() => setBusy(false));
-            }}
-        >
-            {busy ? busyLabel : label}
-        </button>
-    );
-}
-
-function BoxAction({ box }: { box: HubBox }) {
-    const path = `/t3-hub/links/${box.machine}`;
-    const options = (done: () => void) => ({ preserveScroll: true, onFinish: done });
-    if (!box.mine) {
-        return box.link && box.link.state !== 'not_linked' ? (
-            <Action label="Unlink" busyLabel="Unlinking…" run={(done) => router.delete(path, options(done))} />
-        ) : null;
-    }
-    if (box.link && box.link.state !== 'not_linked') {
-        return box.link.state === 'broken' ? (
-            <Action label="Relink" busyLabel="Linking…" run={(done) => router.post(path, {}, options(done))} />
-        ) : (
-            <Action label="Unlink" busyLabel="Unlinking…" run={(done) => router.delete(path, options(done))} />
+function LinkState({ box, clicked }: { box: HubBox; clicked: Attempt['state'] | undefined }) {
+    const state = clicked ?? box.attempt?.state;
+    if (state === 'linking' || state === 'unlinking') {
+        return (
+            <span className="inline-flex items-center gap-2" role="status">
+                <Spinner />
+                {state === 'linking' ? 'Linking…' : 'Unlinking…'}
+            </span>
         );
     }
+    const attempt = box.attempt;
+    // T3's word wins once it says linked: a failure noted earlier is then out of date.
+    const note =
+        attempt && attempt.state !== 'linking' && attempt.state !== 'unlinking' && attempt.state !== 'done'
+            ? attempt
+            : null;
+    if (note && box.link?.state !== 'linked') {
+        return (
+            <span className="flex flex-col">
+                <span className={note.state === 'failed' ? 'text-bad' : 'text-muted'}>
+                    {note.state === 'failed' ? 'Failed' : 'Passed over'}
+                </span>
+                <span className="text-sm text-muted">{note.message}</span>
+            </span>
+        );
+    }
+    return <Linked box={box} />;
+}
+
+function BoxAction({
+    box,
+    busy,
+    run,
+}: {
+    box: HubBox;
+    busy: boolean;
+    run: (box: HubBox, verb: 'link' | 'unlink') => void;
+}) {
+    const linked = box.link && box.link.state !== 'not_linked';
+    const button = (label: string, verb: 'link' | 'unlink') => (
+        <button type="button" disabled={busy} onClick={() => run(box, verb)}>
+            {label}
+        </button>
+    );
+    if (!box.mine) return linked ? button('Unlink', 'unlink') : null;
+    if (linked) return box.link?.state === 'broken' ? button('Relink', 'link') : button('Unlink', 'unlink');
     if (!box.running || !box.https || !box.link) return null;
-    return <Action label="Link" busyLabel="Linking…" run={(done) => router.post(path, {}, options(done))} />;
+    return button(box.attempt?.state === 'failed' ? 'Try again' : 'Link', 'link');
 }
 
 function Settings({ hub, candidates, accesses }: Pick<Props, 'hub' | 'candidates' | 'accesses'>) {
@@ -102,10 +159,13 @@ function Settings({ hub, candidates, accesses }: Pick<Props, 'hub' | 'candidates
         auto_link: hub?.auto_link ?? true,
         access: hub?.access ?? ('auto_accept_edits' as HubAccess),
     });
+    const [clearing, setClearing] = useState(false);
     const submit = (event: FormEvent) => {
         event.preventDefault();
-        form.put('/t3-hub', { preserveScroll: true });
+        form.put('/t3-hub', IN_PLACE);
     };
+    const clear = () =>
+        router.delete('/t3-hub', { ...IN_PLACE, onStart: () => setClearing(true), onFinish: () => setClearing(false) });
 
     return (
         <form onSubmit={submit} className="flex flex-col gap-3 rounded-xl border border-border px-5 py-4">
@@ -134,12 +194,13 @@ function Settings({ hub, candidates, accesses }: Pick<Props, 'hub' | 'candidates
             <label className="flex items-start gap-2">
                 <input
                     type="checkbox"
+                    className="mt-1"
                     checked={form.data.auto_link}
                     onChange={(event) => form.setData('auto_link', event.target.checked)}
                 />
                 <span>
-                    Link new Boxes automatically{' '}
-                    <span className="text-sm text-muted">
+                    Link new Boxes automatically
+                    <span className="block text-sm font-normal text-muted">
                         Every Box you launch joins this hub. You can opt out per Launch.
                     </span>
                 </span>
@@ -160,23 +221,72 @@ function Settings({ hub, candidates, accesses }: Pick<Props, 'hub' | 'candidates
             <p role="note" className="rounded border-l-4 border-bad bg-code px-3 py-2 text-sm">
                 The hub&rsquo;s agents can work on every linked Box. Whoever controls the hub controls them all.
             </p>
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap items-center gap-3">
                 <button type="submit" className="primary" disabled={form.processing || candidates.length === 0}>
-                    {hub ? 'Save' : 'Make it my hub'}
+                    {form.processing && <Spinner />} {hub ? 'Save' : 'Make it my hub'}
                 </button>
                 {hub && (
-                    <Link href="/t3-hub" method="delete" as="button">
-                        No hub
-                    </Link>
+                    <button type="button" disabled={clearing} onClick={clear}>
+                        {clearing && <Spinner />} No hub
+                    </button>
+                )}
+                {form.recentlySuccessful && (
+                    <span className="text-sm text-ok" role="status">
+                        Saved
+                    </span>
                 )}
             </div>
         </form>
     );
 }
 
+function ProgressLine({ progress }: { progress: Progress }) {
+    const finished = progress.total - progress.pending;
+    const parts = [`${progress.linked} linked`];
+    if (progress.skipped) parts.push(`${progress.skipped} passed over`);
+    if (progress.failed) parts.push(`${progress.failed} failed`);
+    return (
+        <p role="status" className="flex items-center gap-2 text-sm">
+            {progress.pending > 0 && <Spinner />}
+            Link all into {progress.hub}: {finished} of {progress.total} Boxes finished · {parts.join(' · ')}
+        </p>
+    );
+}
+
 /** The T3 hub (#445): one Box whose agents can work on all of a person's other Boxes. */
-export default function Show({ hub, candidates, accesses, boxes, links_error, sandcastle_error }: Props) {
+export default function Show({ hub, candidates, accesses, boxes, progress, links_error, sandcastle_error }: Props) {
+    // A row the person just clicked shows its spinner before the server's answer says it is pending.
+    const [clicked, setClicked] = useState<Record<string, Attempt['state']>>({});
+    const [linkingAll, setLinkingAll] = useState(false);
+    const busy = (box: HubBox) => box.machine in clicked || pending(box.attempt);
+    const anyPending = boxes.some((box) => pending(box.attempt));
+    usePollWhile(anyPending, ROWS);
+
+    const run = (box: HubBox, verb: 'link' | 'unlink') => {
+        const path = `/t3-hub/links/${box.machine}`;
+        const options = {
+            ...IN_PLACE,
+            onStart: () =>
+                setClicked((rows) => ({ ...rows, [box.machine]: verb === 'link' ? 'linking' : 'unlinking' })),
+            onFinish: () =>
+                setClicked((rows) => {
+                    const rest = { ...rows };
+                    delete rest[box.machine];
+                    return rest;
+                }),
+        };
+        if (verb === 'link') router.post(path, {}, options);
+        else router.delete(path, options);
+    };
+    const linkAll = () =>
+        router.post(
+            '/t3-hub/links',
+            {},
+            { ...IN_PLACE, onStart: () => setLinkingAll(true), onFinish: () => setLinkingAll(false) },
+        );
+
     const linked = boxes.filter((box) => box.link && box.link.state !== 'not_linked').length;
+    const allBusy = linkingAll || (progress?.pending ?? 0) > 0;
 
     return (
         <AppLayout>
@@ -200,37 +310,38 @@ export default function Show({ hub, candidates, accesses, boxes, links_error, sa
                         <h2 className="my-0">
                             Linked Boxes ({linked} of {boxes.length})
                         </h2>
-                        <Action
-                            label="Link all my Boxes"
-                            busyLabel="Linking…"
-                            run={(done) => router.post('/t3-hub/links', {}, { preserveScroll: true, onFinish: done })}
-                        />
+                        <button type="button" disabled={allBusy} onClick={linkAll}>
+                            {allBusy && <Spinner />} {allBusy ? 'Linking…' : 'Link all my Boxes'}
+                        </button>
                     </div>
+                    {progress && <ProgressLine progress={progress} />}
                     {links_error && <p role="alert">{links_error}</p>}
-                    <table className="w-full">
-                        <thead>
-                            <tr>
-                                <th className="text-left">Box</th>
-                                <th className="text-left">Repository</th>
-                                <th className="text-left">Link</th>
-                                <th />
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {boxes.map((box) => (
-                                <tr key={box.machine}>
-                                    <td className="font-mono">{box.machine}</td>
-                                    <td>{box.label}</td>
-                                    <td>
-                                        <LinkState box={box} />
-                                    </td>
-                                    <td className="text-right">
-                                        <BoxAction box={box} />
-                                    </td>
+                    <div className="overflow-x-auto">
+                        <table className="w-full">
+                            <thead>
+                                <tr>
+                                    <th className="text-left">Box</th>
+                                    <th className="text-left">Repository</th>
+                                    <th className="text-left">Link</th>
+                                    <th />
                                 </tr>
-                            ))}
-                        </tbody>
-                    </table>
+                            </thead>
+                            <tbody>
+                                {boxes.map((box) => (
+                                    <tr key={box.machine} aria-busy={busy(box)}>
+                                        <td className="font-mono">{box.machine}</td>
+                                        <td>{box.label}</td>
+                                        <td>
+                                            <LinkState box={box} clicked={clicked[box.machine]} />
+                                        </td>
+                                        <td className="text-right">
+                                            <BoxAction box={box} busy={busy(box)} run={run} />
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
                 </section>
             )}
         </AppLayout>

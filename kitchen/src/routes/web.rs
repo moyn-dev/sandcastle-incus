@@ -83,25 +83,19 @@ pub fn routes(route: &mut Router) {
     route.get("/jobs", job_list::index);
     route.get("/settings", settings::show);
 
-    // The T3 hub (#445). A link mints a code on the Box and links it on the hub, a few seconds
-    // each, inside the request.
-    route
-        .get("/t3-hub", t3_hubs::show)
-        .middleware(Timeout::after(75.seconds()));
+    // The T3 hub (#445). Every action answers at once and links in the background (#447).
+    route.get("/t3-hub", t3_hubs::show);
     route.put("/t3-hub", t3_hubs::update);
     route.delete("/t3-hub", t3_hubs::destroy);
     route
         .post("/t3-hub/links", t3_hub_all_links::store)
-        .middleware(Timeout::after(10.minutes()))
         .middleware(Throttle::per_minute(5));
     route
         .post("/t3-hub/links/{machine}", t3_hub_links::store)
-        .middleware(Timeout::after(4.minutes()))
-        .middleware(Throttle::per_minute(10));
+        .middleware(Throttle::per_minute(20));
     route
         .delete("/t3-hub/links/{machine}", t3_hub_links::destroy)
-        .middleware(Timeout::after(2.minutes()))
-        .middleware(Throttle::per_minute(10));
+        .middleware(Throttle::per_minute(20));
     route.get("/jobs/{job}/state", job_states::show);
     route.get("/herdr-add", herdr_add::show);
 

@@ -388,14 +388,16 @@ async fn a_secret_in_a_thread_title_and_a_tool_input_reach_no_row_and_no_prop(ap
         "name": record.machine, "state": "running", "cpuUsageNs": 0, "cpuAllowanceNs": 1_000_000_000_i64,
         "memoryUsageBytes": 1, "memoryPeakBytes": 1, "memoryLimitBytes": 2,
     }]);
+    // Within the page's range whatever day the test runs.
+    let last_at = (laravel::now() - 1.minutes()).to_string();
     let printed = serde_json::json!({
         "agents": {"claude": {"input": 10, "output": 1}},
         "models": {"claude": {"claude-opus-5-5": {"input": 10, "output": 1, "cached": 0}}},
         "tool_calls": 1, "tool_errors": 1, "prompts": 1, "last_prompt": null, "last_tool": null,
         "threads": {"t-1": {"title": format!("Deploy with {SECRET} and ghp_0123456789abcdefghijABCDEFGHIJ"), "agent": "claudeAgent",
-            "tool_calls": 1, "tool_errors": 1, "prompts": 1, "last_at": "2026-12-16T19:35:27.281Z", "input": SECRET}},
+            "tool_calls": 1, "tool_errors": 1, "prompts": 1, "last_at": last_at, "input": SECRET}},
         "tools": {"Bash": {"calls": 1, "errors": 1, "input": SECRET}},
-        "errors": [{"at": "2026-12-16T19:35:27.281Z", "tool": "Bash", "thread": "t-1", "input": SECRET}],
+        "errors": [{"at": last_at, "tool": "Bash", "thread": "t-1", "input": SECRET}],
     });
     let processes = process::fake()
         .with("sc stats --project boxes --json", instance.to_string())
