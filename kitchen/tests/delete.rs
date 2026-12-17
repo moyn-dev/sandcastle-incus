@@ -811,6 +811,54 @@ async fn the_delete_keeps_its_archive_in_the_row_of_the_boxs_capture(app: Applic
     Ok(())
 }
 
+/// A capture that cannot be read stops the delete before anything is kept: the archive could not
+/// hold what only the capture had. The capture's file stays as it is, and the Box with it.
+#[laravel::test(app = simulated_app)]
+async fn a_capture_that_cannot_be_read_stops_the_delete(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let capture = create!(Archive {
+        file: format!("{BOX}-{}-capture-20261216-100000.000.tar.zst", record.id),
+        machine: BOX,
+        box_id: record.id,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 9_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 9_u64,
+        captured_at: Some(laravel::now()),
+    })
+    .await?;
+    disk.put(&capture.path(), b"not a zst".to_vec()).await?;
+
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    let job = Job::query().first().await?.expect("a delete job");
+    assert_eq!(job.state, JobState::Failed);
+    assert!(
+        job.failure.as_deref().unwrap_or_default().contains("The Box stays"),
+        "{job:?}"
+    );
+    assert_eq!(ran(&processes, "sc delete"), 0);
+    app.assert_database_count("boxes", 1).await;
+    app.assert_database_count("archives", 1).await;
+    let kept = Archive::find(capture.id).await?.expect("the capture");
+    assert_eq!((kept.file.as_str(), kept.deleted_at), (capture.file.as_str(), None));
+    assert_eq!(disk.get(&capture.path()).await?, "not a zst");
+
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn the_delete_keeps_another_boxs_capture_of_the_same_machine_name(app: Application) -> laravel::Result<()> {
     let disk = storage::fake("local")?;

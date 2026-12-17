@@ -454,14 +454,15 @@ async fn finish(job: &Job, record: &BoxRecord, name: &BoxName, log: &mut JobLog)
 }
 
 /// The Box's tar with what its last capture had and the Box no longer has (#436), so the
-/// archive holds every session the capture held. A capture that cannot be read adds nothing.
+/// archive holds every session the capture held. A capture that cannot be read stops the delete:
+/// its file stays as it is, and the Box with it.
 async fn with_last_capture(
     record: &BoxRecord,
     partial: &str,
     packed: Tar,
     bytes: u64,
     log: &mut JobLog,
-) -> laravel::Result<(Tar, u64)> {
+) -> Result<(Tar, u64), Failure> {
     let Some(capture) = archives::capture_of(record).await? else {
         return Ok((packed, bytes));
     };
@@ -478,10 +479,10 @@ async fn with_last_capture(
         Ok(None) => Ok((packed, bytes)),
         Err(error) => {
             log.say(format!(
-                "!! the last capture could not be read; the archive holds the Box's files alone: {error}"
+                "!! the archive could not keep what the last capture had: {error}"
             ))
             .await?;
-            Ok((packed, bytes))
+            stop("The Box's last capture could not be merged into its archive. The Box stays, with its sessions.")
         }
     }
 }
