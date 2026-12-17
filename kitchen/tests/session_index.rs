@@ -197,7 +197,11 @@ async fn the_operators_command_indexes_every_archive_that_is_behind(app: Applica
     assert_eq!(AgentSession::query().count().await?, 12);
     assert_eq!(index::behind_count().await?, 0);
     app.command("sessions:index --again").await.assert_successful();
-    assert_eq!(AgentSession::query().count().await?, 12, "reading again keeps one row per session");
+    assert_eq!(
+        AgentSession::query().count().await?,
+        12,
+        "reading again keeps one row per session"
+    );
 
     Ok(())
 }
