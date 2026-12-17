@@ -40,6 +40,7 @@ pub mod sign_in;
 pub mod stats_view;
 pub mod stop;
 pub mod t3;
+pub mod t3_hub;
 pub mod threads;
 pub mod transcript;
 pub mod visibility;

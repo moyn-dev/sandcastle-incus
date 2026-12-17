@@ -16,6 +16,9 @@ pub struct LaunchBox {
     /// The thread the launcher gave, started in place of the default one (#438). A job queued
     /// before it has none.
     pub thread: Option<launch::FirstThread>,
+    /// Whether to link the Box into the launcher's T3 hub (#445). `None`, also for a job queued
+    /// before it, follows the hub's own setting.
+    pub link_to_hub: Option<bool>,
 }
 
 // A Launch takes minutes: the Box's tools, the repository's setup task. The worker is stopped
@@ -25,7 +28,7 @@ impl LaunchBox {
     async fn handle(self) -> laravel::Result<()> {
         let token: Token = crypt::decrypt(&self.token)?;
 
-        launch::run(self.job, token, self.thread).await
+        launch::run(self.job, token, self.thread, self.link_to_hub).await
     }
 
     async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {

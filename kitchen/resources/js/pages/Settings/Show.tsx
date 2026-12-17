@@ -15,9 +15,12 @@ interface Props {
     cli_tokens: { name: string; created_at: string; last_used_at: string | null }[];
     mcp_url: string;
     cleanup: { mode: 'off' | 'report' | 'act'; idle_days: string; stopped_days: string; closed_days: string };
+    /** The person's T3 hub (#445), when they chose one. */
+    t3_hub: { machine: string; auto_link: boolean } | null;
     /** The pages Settings links to; the secrets pages are those of the repositories of the person's Boxes. */
     links: {
         jot: string;
+        t3_hub: string;
         cleanup: string;
         statistics: string;
         sign_out: string;
@@ -74,6 +77,7 @@ export default function Show({
     cli_tokens,
     mcp_url,
     cleanup,
+    t3_hub,
     links,
 }: Props) {
     const { user } = usePage<SharedProps>().props;
@@ -135,6 +139,21 @@ export default function Show({
                     </Row>
                     <Row action={<CopyButton text={mcp_url} />}>
                         MCP endpoint <code>{mcp_url}</code>
+                    </Row>
+                </Card>
+                <Card title="T3 hub">
+                    <Row action={<Link href={links.t3_hub}>{t3_hub ? 'Open' : 'Set up'}</Link>}>
+                        <Link href={links.t3_hub}>T3 hub</Link>{' '}
+                        <span className="text-muted">
+                            {t3_hub ? (
+                                <>
+                                    <code>{t3_hub.machine}</code>
+                                    {t3_hub.auto_link ? ', new Boxes join it' : ', new Boxes join it only when asked'}
+                                </>
+                            ) : (
+                                'none: one of your Boxes whose agents can work on all your other Boxes'
+                            )}
+                        </span>
                     </Row>
                 </Card>
                 <Card title="Boxes">

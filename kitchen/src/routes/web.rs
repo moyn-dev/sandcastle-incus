@@ -7,7 +7,8 @@ use crate::http::handlers::{
     box_statuses, box_stops, box_t3, box_t3_opens, boxes, cleanup, cleanup_box_runs, cleanup_mode, cleanup_runs,
     fallback, github_app, github_app_setup, github_sign_in, go, herdr_add, home, job_list, job_states, jobs, jot,
     launch, launches, pull_launch, repository_launch, repository_secrets, settings, sign_out, simulated_sign_in, stats,
-    stats_session_evaluations, stats_session_exports, stats_session_ratings, stats_sessions,
+    stats_session_evaluations, stats_session_exports, stats_session_ratings, stats_sessions, t3_hub_all_links,
+    t3_hub_links, t3_hubs,
 };
 use crate::http::handlers::{terminal, terminal_socket};
 
@@ -81,6 +82,26 @@ pub fn routes(route: &mut Router) {
 
     route.get("/jobs", job_list::index);
     route.get("/settings", settings::show);
+
+    // The T3 hub (#445). A link mints a code on the Box and links it on the hub, a few seconds
+    // each, inside the request.
+    route
+        .get("/t3-hub", t3_hubs::show)
+        .middleware(Timeout::after(75.seconds()));
+    route.put("/t3-hub", t3_hubs::update);
+    route.delete("/t3-hub", t3_hubs::destroy);
+    route
+        .post("/t3-hub/links", t3_hub_all_links::store)
+        .middleware(Timeout::after(10.minutes()))
+        .middleware(Throttle::per_minute(5));
+    route
+        .post("/t3-hub/links/{machine}", t3_hub_links::store)
+        .middleware(Timeout::after(4.minutes()))
+        .middleware(Throttle::per_minute(10));
+    route
+        .delete("/t3-hub/links/{machine}", t3_hub_links::destroy)
+        .middleware(Timeout::after(2.minutes()))
+        .middleware(Throttle::per_minute(10));
     route.get("/jobs/{job}/state", job_states::show);
     route.get("/herdr-add", herdr_add::show);
 

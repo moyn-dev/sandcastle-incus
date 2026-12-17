@@ -103,7 +103,7 @@ pub async fn revoke(machine: &str, kind: Kind, id: &str) -> laravel::Result<bool
     Ok(result.is_ok_and(|result| result.successful()))
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.starts_with(|c: char| c.is_ascii_alphanumeric())
         && id
             .bytes()

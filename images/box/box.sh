@@ -969,8 +969,9 @@ t3_has_proxy_key() {
   jq -e '.providerInstances.antigravity.config.apiKey // "" | length > 0' "$t3_settings" >/dev/null 2>&1 &&
     [ "$(cat "$t3_key_given" 2>/dev/null)" = "$(key_hash "$PROXY_API_KEY")" ]
 }
-# t3_settings_write <jq filter>   T3's settings through the filter, written only when jq succeeds. A file that is not
-# a JSON object is left alone with a warning; the Launch goes on. A result of {} removes the file.
+# t3_settings_write <jq filter> [<what T3 lacks meanwhile>]   T3's settings through the filter, written only when jq
+# succeeds. A file that is not a JSON object is left alone with a warning; the Launch goes on. A result of {} removes
+# the file.
 t3_settings_write() {
   local new
   new=$(mktemp)
@@ -985,7 +986,7 @@ t3_settings_write() {
     fi
     wrote=1
   else
-    echo "!! $t3_settings is not a JSON object, so it is left alone and T3 offers no Antigravity until it is fixed"
+    echo "!! $t3_settings is not a JSON object, so it is left alone and ${2:-T3 offers no Antigravity} until it is fixed"
   fi
   rm -f "$new"
 }
@@ -1161,6 +1162,11 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 for _ in $(seq 10); do [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && break; sleep 1; done
 systemctl --user daemon-reload
 systemctl --user -q is-enabled "$unit" 2>/dev/null || { systemctl --user -q enable "$unit"; wrote=1; }
+# A T3 hub links to this Box, or this Box is one (#445): T3 takes a link only with linked environments on at both
+# ends. T3 reads the file as it changes, so it needs no restart.
+if ! jq -e '.linkedEnvironmentsEnabled == true' "$t3_settings" >/dev/null 2>&1; then
+  t3_settings_write '.linkedEnvironmentsEnabled = true' "T3 takes no T3 hub link"
+fi
 if curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
   [ -n "$wrote" ] || already
 else

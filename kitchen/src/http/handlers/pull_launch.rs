@@ -26,6 +26,7 @@ pub async fn store(
         launch::numbered(&owner, &repo, "pull", number)?,
         form.page,
         thread,
+        form.link_to_hub,
     )
     .await
 }

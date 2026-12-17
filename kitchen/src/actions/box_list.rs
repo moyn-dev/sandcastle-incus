@@ -12,7 +12,7 @@ use crate::actions::sc;
 use crate::actions::visibility::Viewer;
 use crate::http::handlers::home;
 use crate::http::handlers::launch::{job_summary, target_props};
-use crate::models::{Archive, BoxId, BoxRecord, Job, JobKind, LaunchResult, TargetState, User, Work};
+use crate::models::{Archive, BoxId, BoxRecord, Job, JobKind, LaunchResult, T3Hub, TargetState, User, Work};
 
 /// Which Boxes a list shows. An unknown word is the person's own Boxes. The Dashboard without a
 /// word shows `Active`; `sc box list` and the MCP tool, `Mine`.
@@ -73,6 +73,10 @@ pub struct BoxRow {
     /// The Box's newest job.
     pub job: Option<Value>,
     pub herdr_link: Option<String>,
+    /// Whether the Box is its launcher's T3 hub (#445), from the Kitchen's own record. Left out
+    /// of a row that is not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub t3_hub: bool,
     /// Whether the Box's newest job is a launch that has not finished.
     #[serde(skip)]
     pub launching: bool,
@@ -227,6 +231,14 @@ async fn rows(
         .await?;
     let launcher_ids: Vec<u64> = seen.iter().map(|(record, _)| record.user_id).collect();
     let launchers = User::query().filter(User::id.is_in(launcher_ids)).get().await?;
+    let record_ids: Vec<u64> = seen.iter().map(|(record, _)| record.id).collect();
+    let hubs: Vec<u64> = T3Hub::query()
+        .filter(T3Hub::box_id.is_in(record_ids))
+        .get()
+        .await?
+        .into_iter()
+        .map(|hub| hub.box_id)
+        .collect();
     let project = sc::project()?;
 
     let mut boxes = Vec::new();
@@ -277,6 +289,7 @@ async fn rows(
             launching: newest.is_some_and(|job| job.kind == JobKind::Launch && job.state.is_unfinished()),
             herdr_link: (herdr && state == "running")
                 .then(|| format!("herdr-add://sc/{}/{}", project.trim_start_matches('/'), record.machine)),
+            t3_hub: hubs.contains(&record.id),
             machine: record.machine,
         });
     }

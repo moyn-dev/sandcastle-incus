@@ -13,6 +13,7 @@ mod jot_identity;
 mod jot_token;
 mod repository_secret;
 mod summary;
+mod t3_hub;
 mod user;
 
 pub use agent_session::{Agent, AgentSession, AgentSessionPrompt, Verdict};
@@ -30,4 +31,5 @@ pub use jot_identity::JotIdentity;
 pub use jot_token::JotToken;
 pub use repository_secret::RepositorySecret;
 pub use summary::{Summary, SummaryState};
+pub use t3_hub::{HubAccess, T3Hub};
 pub use user::{KitchenPolicy, User, UserFactory};

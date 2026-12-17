@@ -1,4 +1,5 @@
 import { Form, Link } from '@inertiajs/react';
+import { useState } from 'react';
 
 import JobStateTag from '@/components/JobStateTag';
 import AppLayout from '@/layouts/AppLayout';
@@ -12,9 +13,25 @@ interface Props {
     refusal: string | null;
     /** The Box this person already has for the target. */
     box: { machine: string; job: JobSummary | null } | null;
+    /** The person's T3 hub (#445), unless this Box is it. */
+    hub: { machine: string; auto_link: boolean } | null;
 }
 
-export default function Show({ target, title, branch, refusal, box }: Props) {
+/** "Link into my T3 hub": the hub's setting unless the person changes it for this Launch. */
+function HubChoice({ hub }: { hub: { machine: string; auto_link: boolean } }) {
+    const [link, setLink] = useState(hub.auto_link);
+    return (
+        <label className="flex items-center gap-2">
+            <input type="checkbox" checked={link} onChange={(event) => setLink(event.target.checked)} />
+            <input type="hidden" name="link_to_hub" value={link ? 'true' : 'false'} />
+            <span>
+                Link into my T3 hub <code>{hub.machine}</code>
+            </span>
+        </label>
+    );
+}
+
+export default function Show({ target, title, branch, refusal, box, hub }: Props) {
     const busy = box?.job && (box.job.state === 'queued' || box.job.state === 'running');
 
     return (
@@ -69,6 +86,7 @@ export default function Show({ target, title, branch, refusal, box }: Props) {
                                             </label>
                                         </details>
                                     )}
+                                    {hub && <HubChoice hub={hub} />}
                                     <button type="submit" disabled={processing} className="primary">
                                         {box ? 'Launch again' : 'Launch'}
                                     </button>

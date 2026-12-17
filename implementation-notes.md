@@ -5,6 +5,73 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17 — The T3 hub, first version (#445)
+
+Decisions the design sketch (`/tmp/445-hub/design.md`) did not make, or where
+the code differs from it.
+
+**A link mints its code with `sc::pair`, not through `pairing::invite`.** The
+sketch says "the same path as `pairing::invite`". `invite` refuses a Box with
+an unfinished job, and the Launch hook runs inside the Launch's own job, so it
+would always refuse there. `invite` also writes `paired_at`, which means "a
+person was given a pairing link". `t3_hub::link` runs the same `sc::pair` and
+`PairingLinks::find`, takes the code from the link's `#token=`, and keeps
+nothing. Alternative: a flag on `invite` to skip the job check. Rejected:
+it would be a second meaning for one function.
+
+**The code goes to the hub on stdin.** `sc::environment_link` runs
+`IFS= read -r code && t3 environment link <url> --pairing-code "$code" ...`
+on the hub. On the command line, the code would be in the Kitchen host's
+process list and in every `process::fake()` record. It is still in the argv of
+`t3` on the hub, which T3's CLI requires. T3's last words come back with the
+code replaced by `[code]`.
+
+**Two more refusals.** `LinkRefusal` has `SandcastleSilent` (`sc ls` failed)
+and `NoPairingCode` (`box.sh pair` printed no link) beside the sketch's list.
+Neither can be folded into "T3 refused" without a misleading sentence.
+
+**The hub's session on a Box is matched by the hub's Box name.** The sketch
+names `revoke_on_box(spoke, hub_hostname)`. The label is
+`T3 Code · <hostname the hub's T3 reports>`, which the Kitchen cannot read
+(the experiment saw `<box>.boxes.moyn`). `is_hub_session` takes the Box name
+alone or followed by a dot and a domain. `bob-hub-10` does not match
+`bob-hub-1`.
+
+**The sweep's token source.** Superseded by the review fixes below: the sweep
+asks `membership::standing`, and `TokenFrom::Newest` is gone.
+
+**The page lists the person's own Boxes, plus other people's Boxes the hub
+already links to.** The sketch says "the Boxes the person can reach". Listing
+other people's Boxes would ask GitHub once per Box on every page load. Since
+the review fixes below, only the person's own Boxes link, and another person's
+Box on the page (a link from before) offers only **Unlink**.
+
+**Nothing talks to a hub that is not running.** `sc connect` starts a stopped
+Box. The unlink route, "Link all", the delete hook and the sweep check `sc ls`
+first and skip a stopped hub, or say so. The sketch says this for the sweep
+only.
+
+**The sweep unlinks every link that leads to no Box.** Superseded by the
+review fixes below: the sweep unlinks only links to the owner's own Boxes.
+
+**The Launch's opt-out is a hidden `true`/`false` field.** A browser sends
+nothing for an unchecked checkbox, and an absent `link_to_hub` means "follow
+the hub's `auto_link`". So the launch page sends `link_to_hub=false` when the
+box is cleared. `LaunchBox::link_to_hub` is an `Option<bool>`. A job queued
+before this change deserializes it as `None`.
+
+**The Dashboard field is left out of a row that is not a hub.**
+`BoxRow::t3_hub` is `skip_serializing_if` false, so `sc box list` and the MCP
+tool answer exactly as before for every Box but a hub.
+
+**Choosing another person's Box is a validation error on `machine`.**
+`PUT /t3-hub` answers it like any invalid form field, with no `403`, because the
+select only offers the person's own Boxes. What happens to the old hub's links
+on a move or a clear is in the review fixes below.
+
+**The delete unlinks after Cleanup's last checks in phase 6.** A Cleanup
+delete that stops there keeps the Box, and its links.
+
 ## 2026-12-17 — A launch with its own first thread (#438)
 
 **The thread travels as files beside the Box files, not as secrets or
@@ -12557,3 +12624,61 @@ The review found that a Box could approve its own grant: its main token has `con
   two parts of the path, so Git LFS (`owner/name.git/info/lfs`) gets the grant's token.
 - **The Box no longer checks permission shapes before asking.** The Kitchen's 400 sentence names the grantable
   permissions; a second copy of the rule in bash could only drift.
+
+## 2026-12-17 — The T3 hub after its review (#445)
+
+An independent review of the first version found seven problems. The fixes:
+
+**A hub is a Box only its owner reaches.** `t3_hub::may_be_hub` asks that the
+record is the owner's and `audience()` is launcher-alone (a personal jot
+qualifies). Otherwise a hub on a shared Box let every writer of its repository
+drive the owner's linked Boxes through the hub's T3. `PUT /t3-hub`, the page's
+select, `t3_hub::link` and the sweep ask it. A row from before the rule is not
+deleted: it links nothing, the page shows why, and the sweep logs it. The
+alternative, deleting such rows in a migration, would remove a choice silently.
+An audience never goes from launcher-alone to shared, so a valid hub stays valid.
+
+**Only the owner's own Boxes link into a hub.** A writer used to be able to
+link a colleague's Box, and the sweep, which has no token, could never notice
+the writer losing access. `t3_hub::link` refuses another person's Box
+(`LinkRefusal::NotYours`), so the route, "Link all" and the Launch hook share
+the rule. For the owner's own Box, `reach::lost` is the membership and then
+`decide`, which answers `Launcher` without GitHub. So reach is the membership,
+and the sweep asks `membership::standing(owner)`, the rule a Box's renewal
+uses with no token at hand. Checked in `membership.rs`: `standing` asks the
+App when it reads the members, and otherwise serves inside the 24-hour ceiling
+and then answers `Refused`. Only `Left` changes anything, so a Kitchen without
+such an App unlinks nothing for membership, as before. `standing` also cuts off
+a person who left, as the renewal does. `TokenFrom::Newest` and
+`github::newest` are removed, because no caller needs them.
+
+**The sweep unlinks only what the Kitchen made.** A link counts as the
+Kitchen's when one of its URLs has a hostname whose first label is the
+`machine` of a `BoxRecord` of the hub's owner (`PeerLink::names`). The Kitchen
+links a Box at `https://<machine>.<Project Domain>`, so that label is the Box.
+Such a link is unlinked when `sc ls` no longer lists the Machine, or when the
+owner left. A link to another person's Box, to an address no Box has, or made
+by hand stays. A Box whose record is gone is not matched. The delete unlinks
+it before the record goes, so only a Machine removed outside the Kitchen
+together with its record could leave a link behind, and the owner can unlink
+that in T3.
+
+**Moving or clearing the hub unlinks the owner's Boxes from the old hub** when
+`sc ls` lists it as running. Otherwise the flash says the links stay until it
+runs or is deleted. The old hub is not started: `sc connect` would start it.
+
+**Failures stay local.** One failed unlink in the sweep, in a move or at the
+delete is logged, and the rest go on. `link_into_hub` and the delete's
+`unlink_from_hub` return nothing: a database or `sc` error is one line in the
+job's log, and a log write that fails is one `tracing` line. Before, `?` there
+made the queue try a finished Launch again, or stopped a delete before
+`sc delete`.
+
+**The delete asks only the launcher's hub.** Since only the owner's Boxes link,
+no other hub can hold a link to the Box. `unlink_everywhere` is now
+`unlink_from_hub`.
+
+**Not fixed: a deleted hub's sessions on its spokes are not revoked.** When the
+hub Box itself is deleted, the `T3 Code · <hub>` sessions on the spokes stay
+until T3 expires them. The hub's T3 goes with its Machine, so nothing holds the
+other end. The review rated this low, and it was left out on purpose.

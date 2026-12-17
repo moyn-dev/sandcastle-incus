@@ -306,6 +306,33 @@ pub fn pair(name: &BoxName, ttl: &str, label: &str) -> laravel::Result<Process> 
     Ok(connect(name, &command)?.timeout(2.minutes()))
 }
 
+/// `t3 environment list --json` on a T3 hub (#445): the environments the hub's T3 links to.
+pub fn environment_list(hub: &BoxName) -> laravel::Result<Process> {
+    Ok(connect(hub, ". ~/.kitchen-setup/shell.sh && t3 environment list --json")?.timeout(30.seconds()))
+}
+
+/// `t3 environment link <url>` on a T3 hub, at T3's `access`. The pairing code is read from stdin,
+/// so it is in no command line the Kitchen runs: give it with `.input(..)`. T3's words go to
+/// stdout.
+pub fn environment_link(hub: &BoxName, url: &str, access: &str) -> laravel::Result<Process> {
+    let command = format!(
+        ". ~/.kitchen-setup/shell.sh && IFS= read -r code && t3 environment link {} --pairing-code \"$code\" --access {} 2>&1",
+        single_quoted(url),
+        single_quoted(access)
+    );
+    Ok(connect(hub, &command)?.timeout(1.minutes()))
+}
+
+/// `t3 environment unlink <id>` on a T3 hub: forgets the link and ends its session on the other
+/// end when that answers.
+pub fn environment_unlink(hub: &BoxName, environment_id: &str) -> laravel::Result<Process> {
+    let command = format!(
+        ". ~/.kitchen-setup/shell.sh && t3 environment unlink {} 2>&1",
+        single_quoted(environment_id)
+    );
+    Ok(connect(hub, &command)?.timeout(1.minutes()))
+}
+
 /// `word` as one word of the Box's shell, whatever it holds.
 fn single_quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
