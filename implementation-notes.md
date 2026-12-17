@@ -5,6 +5,63 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17 — Kitchen sessions explorer: index, list, detail, rating, evaluation, export (#436)
+
+**FTS5 is available and used.** The bundled `libsqlite3-sys` 0.40 builds SQLite with
+`-DSQLITE_ENABLE_FTS5` (its `build.rs`). The prompts have an external-content FTS5
+table kept by triggers. The `LIKE` fallback was not needed. The search quotes each
+word and needs all of them. A query string never reaches FTS5's syntax.
+
+**A Claude Code subagent and a T3 subagent thread are sessions of their own, with
+`parent_key`.** A Claude Code session and a T3 thread that drove it are two
+sessions, because the Box holds both transcripts and the issue lists the agents
+apart. Codex has no subagents in its rollout files.
+
+**What counts as a prompt.** Claude Code: a `user` record's text that is not
+`isMeta`, not a compact summary, not a tool result, not an interrupt notice and
+not a local command's output. Codex: `event_msg` `user_message`, falling back to
+the `response_item` user messages that do not start with `<` (injected context)
+only when the file has no `event_msg` prompt. T3: `user_message` not created by
+an agent, the rule `activity.py` uses.
+
+**The outcome is inferred from shell-like tool calls whose result did not fail.**
+A call with no result in the transcript counts as done, because the session may
+have ended with it. A tool counts as shell-like when its name contains `bash`,
+`shell`, `exec` or `command`. A `Grep` for "git commit" is no commit.
+`pull_merged` also takes the Box's known pull request status (the Box list's
+`box-status:` cache, or a merged pull request Box) for a session that pushed or
+opened a pull request. A deleted Box has no such status, so it relies on
+`gh pr merge` in the transcript.
+
+**Cost is only Claude Code's own `cost-state`.** The Kitchen has no price table.
+Computing a cost from tokens would be a guess, and the issue says "where it is
+known". Codex and T3 sessions have no cost and sort last by cost.
+
+**A transcript part reads the archive from the start of the tar each time.**
+`archives::member_range` decompresses up to the member and then skips to the
+offset. That is linear in the archive per part. It works for any size and keeps
+no state. A cache of extracted members would save time on very large archives
+and can be added later. T3's database is copied to the temp directory for each
+part (`detail::thread`) and for each indexing.
+
+**The evaluation uses the brain's model first, then the agents' model proxy.**
+The brief named "the model proxy the brain uses (`KITCHEN_PROXY_*`)". The brain
+actually uses `KITCHEN_SUMMARY_MODEL_URL` and `_KEY`, and `KITCHEN_PROXY_*` is the
+proxy for the Boxes' agents. The evaluation takes the first that is configured,
+with the model `KITCHEN_SUMMARY_MODEL`. Its job is on the queue `sessions` with
+a 5-minute timeout. The session's `evaluation` column holds
+`{"state": "pending" | "done" | "failed", ...}`, so the page can show the state
+and poll while it is pending. Only a `done` sets `verdict` and `evaluated_at`.
+
+**The export is bounded, not streamed.** At most 5000 sessions with their
+prompts are built in memory and sent as one `Download`. Streaming would need a
+cursor across the visibility set and the per-archive redactors. The bound keeps
+an export inside the 2-minute route timeout.
+
+**Live links exist only for Claude Code.** The Kitchen's live session page
+(`/boxes/<box>/sessions/<id>`) reads Claude Code alone. A running Box's Codex or
+T3 session shows its newest capture and links to the Box's list.
+
 ## 2026-12-17 — Kitchen sessions explorer: keep forever and capture (#436)
 
 **`KITCHEN_ARCHIVE_DAYS` became opt-in, and the deploy's default is `0`.** The

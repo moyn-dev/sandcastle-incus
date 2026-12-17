@@ -354,7 +354,12 @@ impl Redactor {
     /// because the parser clips a long text and a value cut in half by the clip is no longer
     /// found; each field is redacted again after, for a value that only shows once decoded.
     pub fn entries(&self, line: &str) -> Vec<Entry> {
-        transcript::entries(&self.text(line))
+        self.entries_with(line, transcript::entries)
+    }
+
+    /// [`Self::entries`] for a transcript of another agent, read by `parse`.
+    pub fn entries_with(&self, line: &str, parse: impl Fn(&str) -> Vec<Entry>) -> Vec<Entry> {
+        parse(&self.text(line))
             .into_iter()
             .map(|entry| Entry {
                 at: self.text(&entry.at),

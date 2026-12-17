@@ -268,6 +268,54 @@ pub async fn transcript_through(
         .collect())
 }
 
+/// Up to `limit` bytes of the file `member` in an archive, from the offset `from`, with the file's
+/// size; `None` when the archive has no such file. From an offset past 0 the read starts one byte
+/// early, as a Box's read does (`sessions::read`): whether that byte ends a line says whether the
+/// read starts on a record. So a page goes through a transcript of any size, a part at a time.
+pub async fn member_range(
+    archive: &Archive,
+    member: &str,
+    from: u64,
+    limit: u64,
+) -> laravel::Result<Option<(u64, Vec<u8>)>> {
+    let wanted = member.to_owned();
+    read_tar(&archive.path(), move |tar| {
+        for entry in tar.entries()? {
+            let mut entry = entry?;
+            if entry.path()?.to_string_lossy() != wanted {
+                continue;
+            }
+            let size = entry.header().size()?;
+            let from = from.min(size);
+            let start = from.saturating_sub(1);
+            io::copy(&mut (&mut entry).take(start), &mut io::sink())?;
+            let mut read = Vec::new();
+            (&mut entry).take(limit + (from - start)).read_to_end(&mut read)?;
+            return Ok(Some((size, read)));
+        }
+        Ok(None)
+    })
+    .await
+}
+
+/// Copies the file `member` of an archive to `to`, and says whether the archive had it.
+pub async fn extract_member(archive: &Archive, member: &str, to: std::path::PathBuf) -> laravel::Result<bool> {
+    let wanted = member.to_owned();
+    read_tar(&archive.path(), move |tar| {
+        for entry in tar.entries()? {
+            let mut entry = entry?;
+            if entry.path()?.to_string_lossy() != wanted {
+                continue;
+            }
+            let mut file = std::fs::File::create(&to)?;
+            io::copy(&mut entry, &mut file)?;
+            return Ok(true);
+        }
+        Ok(false)
+    })
+    .await
+}
+
 /// The last `TRANSCRIPT_LIMIT` bytes of a transcript in an archive, as they are.
 async fn transcript_end(archive: &Archive, session: &Session) -> laravel::Result<String> {
     let wanted = format!("{PROJECTS}{}", session.path);

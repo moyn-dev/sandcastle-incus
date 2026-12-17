@@ -1,1 +1,668 @@
-//! TODO
+//! The sessions explorer's list: which sessions a person may see, filtered, searched, sorted and
+//! paged, as the Statistics page and the export read them.
+//!
+//! Who sees which session is not decided here. The Boxes a person sees come from
+//! [`Viewer::lists`] (the rule `sessions::viewable` asks for a Box's sessions) and the deleted
+//! Boxes' archives from [`box_list::deleted`] (`archives::readable_by`). A session is in the
+//! list only when its archive is one of those: a deleted Box's archive, or the capture of a Box
+//! the person sees. Every text goes through the archive's `Redactor` again when it is read.
+
+use std::collections::HashMap;
+
+use laravel::db;
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::Serialize;
+
+use crate::actions::box_list;
+use crate::actions::boxes::{self, Access};
+use crate::actions::github::GitHubSource;
+use crate::actions::redact::Redactor;
+use crate::actions::visibility::Viewer;
+use crate::models::{Agent, AgentSession, AgentSessionPrompt, Archive, BoxId, BoxRecord, User, Verdict};
+
+/// Sessions on one page of the list.
+pub const PAGE_SIZE: u64 = 50;
+
+/// The most sessions one export holds.
+pub const EXPORT_LIMIT: u64 = 5000;
+
+/// Marks around a search hit in a snippet. Private-use characters: no redaction rule touches
+/// them and no prompt is likely to hold them.
+const HIT_START: &str = "\u{e000}";
+const HIT_END: &str = "\u{e001}";
+
+/// The list's filters as the query string carries them, each optional. A value that does not
+/// parse filters nothing.
+#[laravel::query]
+#[derive(Default)]
+pub struct SessionFilters {
+    pub repo: Option<String>,
+    /// `B-42` or a Machine's name.
+    #[serde(rename = "box")]
+    pub box_ref: Option<String>,
+    /// `7`, `#7`, `issue 7` or `pull 7`.
+    pub target: Option<String>,
+    pub launcher: Option<String>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    /// `YYYY-MM-DD`, the days the session started on, both included.
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// Minutes.
+    pub min_duration: Option<String>,
+    pub max_duration: Option<String>,
+    pub min_tokens: Option<String>,
+    pub max_tokens: Option<String>,
+    /// US dollars.
+    pub min_cost: Option<String>,
+    pub max_cost: Option<String>,
+    /// `commit`, `pushed`, `pull`, `merged` or `none`.
+    pub outcome: Option<String>,
+    /// `yes` or `no`.
+    pub errors: Option<String>,
+    /// `1` to `5`, `rated` or `unrated`.
+    pub rating: Option<String>,
+    /// `yes`, `partly`, `no`, `evaluated` or `unevaluated`.
+    pub verdict: Option<String>,
+    /// Words to find in the prompts.
+    pub q: Option<String>,
+    pub sort: Option<String>,
+    /// `asc` or `desc`.
+    pub dir: Option<String>,
+    pub page: Option<String>,
+}
+
+/// What the sessions can be sorted by.
+const SORTS: [&str; 9] = [
+    "started",
+    "duration",
+    "tokens",
+    "cost",
+    "prompts",
+    "tool_calls",
+    "errors",
+    "rating",
+    "box",
+];
+
+impl SessionFilters {
+    fn text(value: &Option<String>) -> Option<&str> {
+        value.as_deref().map(str::trim).filter(|value| !value.is_empty())
+    }
+
+    fn number<T: std::str::FromStr>(value: &Option<String>) -> Option<T> {
+        Self::text(value)?.parse().ok()
+    }
+
+    fn day(value: &Option<String>, days_after: i64) -> Option<Timestamp> {
+        let day: laravel::time::civil::Date = Self::text(value)?.parse().ok()?;
+        let start: Timestamp = format!("{day}T00:00:00Z").parse().ok()?;
+
+        Some(start + laravel::time::SignedDuration::from_hours(24 * days_after))
+    }
+
+    pub fn page(&self) -> u64 {
+        Self::number::<u64>(&self.page).unwrap_or(1).max(1)
+    }
+
+    pub fn sort(&self) -> &'static str {
+        Self::text(&self.sort)
+            .and_then(|sort| SORTS.into_iter().find(|known| *known == sort))
+            .unwrap_or("started")
+    }
+
+    pub fn ascending(&self) -> bool {
+        Self::text(&self.dir) == Some("asc")
+    }
+
+    /// The words of the search as FTS5 reads them: each one quoted, all of them needed.
+    pub fn search(&self) -> Option<String> {
+        let words: Vec<String> = Self::text(&self.q)?
+            .split_whitespace()
+            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+            .collect();
+
+        (!words.is_empty()).then(|| words.join(" "))
+    }
+
+    /// The filters that took, by name, for the page to show what it filtered by.
+    pub fn shown(&self) -> HashMap<&'static str, String> {
+        let fields: [(&'static str, &Option<String>); 21] = [
+            ("repo", &self.repo),
+            ("box", &self.box_ref),
+            ("target", &self.target),
+            ("launcher", &self.launcher),
+            ("agent", &self.agent),
+            ("model", &self.model),
+            ("from", &self.from),
+            ("to", &self.to),
+            ("min_duration", &self.min_duration),
+            ("max_duration", &self.max_duration),
+            ("min_tokens", &self.min_tokens),
+            ("max_tokens", &self.max_tokens),
+            ("min_cost", &self.min_cost),
+            ("max_cost", &self.max_cost),
+            ("outcome", &self.outcome),
+            ("errors", &self.errors),
+            ("rating", &self.rating),
+            ("verdict", &self.verdict),
+            ("q", &self.q),
+            ("sort", &self.sort),
+            ("dir", &self.dir),
+        ];
+
+        fields
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, Self::text(value)?.to_owned())))
+            .collect()
+    }
+}
+
+/// Where a session's archive comes from, which says how its texts are redacted.
+#[derive(Debug, Clone)]
+pub enum Source {
+    /// The capture of a Box that exists: redacted with what the Box was given.
+    Live(BoxRecord),
+    /// A deleted Box's archive.
+    Archived(Archive),
+}
+
+/// The archives whose sessions a person may see, each with its source, and a `Redactor` per
+/// archive once one was needed.
+pub struct Visible {
+    sources: HashMap<u64, Source>,
+    redactors: HashMap<u64, Redactor>,
+}
+
+impl Visible {
+    /// The deleted Boxes' archives the person may read and the captures of the Boxes they see.
+    /// A GitHub that does not answer hides other people's (`Viewer::github_error`).
+    pub async fn of(viewer: &mut Viewer<'_>) -> laravel::Result<Self> {
+        let mut seen = Vec::new();
+        for record in BoxRecord::all().await? {
+            let Ok(target) = record.target() else {
+                continue;
+            };
+            if viewer
+                .lists(record.user_id, record.audience(), &target.repository)
+                .await?
+                .can_see()
+            {
+                seen.push(record);
+            }
+        }
+
+        let mut sources = HashMap::new();
+        for capture in Archive::query().filter(Archive::deleted_at.is_null()).get().await? {
+            let record = seen.iter().find(|record| match capture.box_id {
+                Some(box_id) => record.id == box_id,
+                None => record.machine == capture.machine,
+            });
+            if let Some(record) = record {
+                sources.insert(capture.id, Source::Live(record.clone()));
+            }
+        }
+        for (archive, _) in box_list::deleted(viewer).await? {
+            sources.insert(archive.id, Source::Archived(archive));
+        }
+
+        Ok(Self {
+            sources,
+            redactors: HashMap::new(),
+        })
+    }
+
+    pub fn archive_ids(&self) -> Vec<u64> {
+        self.sources.keys().copied().collect()
+    }
+
+    pub fn source(&self, archive_id: u64) -> Option<&Source> {
+        self.sources.get(&archive_id)
+    }
+
+    /// The `Redactor` of an archive the person may see.
+    pub async fn redactor(&mut self, archive_id: u64) -> laravel::Result<&Redactor> {
+        if !self.redactors.contains_key(&archive_id) {
+            let redactor = match self.sources.get(&archive_id) {
+                Some(Source::Live(record)) => Redactor::of_box(record).await?,
+                Some(Source::Archived(archive)) => Redactor::of_archive(archive).await?,
+                None => return Err(laravel::abort(404)),
+            };
+            self.redactors.insert(archive_id, redactor);
+        }
+
+        Ok(&self.redactors[&archive_id])
+    }
+}
+
+/// One row of the list, every text redacted again.
+#[derive(Debug, Clone, Serialize)]
+pub struct Row {
+    pub id: u64,
+    pub href: String,
+    pub agent: Agent,
+    pub title: Option<String>,
+    pub box_id: Option<BoxId>,
+    pub machine: String,
+    pub repository: String,
+    pub target_kind: String,
+    pub target_number: Option<u64>,
+    pub launcher: Option<String>,
+    pub models: Vec<String>,
+    pub subagent: bool,
+    /// The Box still exists: its session can be followed live.
+    pub live: bool,
+    pub started_at: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+    pub duration_seconds: i64,
+    pub prompts: i64,
+    pub tool_calls: i64,
+    pub tool_errors: i64,
+    pub retries: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cost_usd: Option<f64>,
+    pub errors: i64,
+    pub commits: i64,
+    pub pushed_branch: bool,
+    pub pull_opened: bool,
+    pub pull_merged: bool,
+    pub first_commit_seconds: Option<i64>,
+    pub pull_seconds: Option<i64>,
+    pub rating: Option<i64>,
+    pub verdict: Option<Verdict>,
+    /// Where the search found its words, as runs of text, `hit` marking the words.
+    pub snippet: Option<Vec<SnippetPart>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SnippetPart {
+    pub text: String,
+    pub hit: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Listing {
+    pub total: u64,
+    pub page: u64,
+    pub pages: u64,
+    pub per_page: u64,
+    pub sessions: Vec<Row>,
+}
+
+/// The sessions the filters match among those the person may see, one page of them.
+pub async fn list(visible: &mut Visible, filters: &SessionFilters) -> laravel::Result<Listing> {
+    let matching = matching(visible, filters).await?;
+    let total = matching.clone().count().await?;
+    let pages = total.div_ceil(PAGE_SIZE).max(1);
+    let page = filters.page().min(pages);
+    let sessions = sorted(matching, filters).for_page(page, PAGE_SIZE).get().await?;
+
+    Ok(Listing {
+        total,
+        page,
+        pages,
+        per_page: PAGE_SIZE,
+        sessions: rows(visible, sessions, filters).await?,
+    })
+}
+
+/// Every session the filters match, up to [`EXPORT_LIMIT`], in the list's order.
+pub async fn all_matching(visible: &mut Visible, filters: &SessionFilters) -> laravel::Result<Vec<AgentSession>> {
+    let matching = matching(visible, filters).await?;
+
+    sorted(matching, filters).limit(EXPORT_LIMIT).get().await
+}
+
+type SessionQuery = db::Builder<AgentSession>;
+
+async fn matching(visible: &Visible, filters: &SessionFilters) -> laravel::Result<SessionQuery> {
+    let mut query = AgentSession::query().filter(AgentSession::archive_id.is_in(visible.archive_ids()));
+    let text = SessionFilters::text;
+    let number = SessionFilters::number::<i64>;
+
+    if let Some((owner, repo)) = text(&filters.repo).and_then(|repo| repo.split_once('/')) {
+        let (owner, repo) = (owner.trim().to_lowercase(), repo.trim().to_lowercase());
+        query = query.filter(db::raw!("(lower(owner) = {owner} AND lower(repo) = {repo})"));
+    }
+    if let Some(reference) = text(&filters.box_ref) {
+        query = match reference.parse::<BoxId>() {
+            Ok(BoxId(id)) => query.filter(AgentSession::box_id.eq(id)),
+            Err(()) => query.filter(AgentSession::machine.eq(reference)),
+        };
+    }
+    if let Some(target) = text(&filters.target) {
+        let lower = target.to_lowercase();
+        let digits: String = lower.chars().filter(char::is_ascii_digit).collect();
+        match digits.parse::<u64>() {
+            Ok(number) => {
+                query = query.filter(AgentSession::target_number.eq(number));
+                if lower.starts_with("pull") || lower.starts_with("pr") {
+                    query = query.filter(AgentSession::target_kind.eq("pull"));
+                } else if lower.starts_with("issue") {
+                    query = query.filter(AgentSession::target_kind.eq("issues"));
+                }
+            }
+            Err(_) => query = query.filter(AgentSession::id.eq(0_u64)),
+        }
+    }
+    if let Some(login) = text(&filters.launcher) {
+        let launcher = User::first_where(User::login.eq(login)).await?;
+        query = query.filter(AgentSession::user_id.eq(launcher.map_or(0, |user| user.id)));
+    }
+    if let Some(agent) = text(&filters.agent).and_then(Agent::named) {
+        query = query.filter(AgentSession::agent.eq(agent));
+    }
+    if let Some(model) = text(&filters.model) {
+        query = query.filter(AgentSession::models.contains(model));
+    }
+    if let Some(from) = SessionFilters::day(&filters.from, 0) {
+        query = query.filter(AgentSession::started_at.ge(from));
+    }
+    if let Some(to) = SessionFilters::day(&filters.to, 1) {
+        query = query.filter(AgentSession::started_at.lt(to));
+    }
+    if let Some(minutes) = number(&filters.min_duration) {
+        query = query.filter(AgentSession::duration_seconds.ge(minutes * 60));
+    }
+    if let Some(minutes) = number(&filters.max_duration) {
+        query = query.filter(AgentSession::duration_seconds.le(minutes * 60));
+    }
+    if let Some(tokens) = number(&filters.min_tokens) {
+        query = query.filter(db::raw!("(input_tokens + output_tokens) >= {tokens}"));
+    }
+    if let Some(tokens) = number(&filters.max_tokens) {
+        query = query.filter(db::raw!("(input_tokens + output_tokens) <= {tokens}"));
+    }
+    if let Some(cost) = SessionFilters::number::<f64>(&filters.min_cost) {
+        query = query.filter(AgentSession::cost_usd.ge(cost));
+    }
+    if let Some(cost) = SessionFilters::number::<f64>(&filters.max_cost) {
+        query = query.filter(AgentSession::cost_usd.le(cost));
+    }
+    query = match text(&filters.outcome) {
+        Some("commit") => query.filter(AgentSession::commits.gt(0)),
+        Some("pushed") => query.filter(AgentSession::pushed_branch.eq(true)),
+        Some("pull") => query.filter(AgentSession::pull_opened.eq(true)),
+        Some("merged") => query.filter(AgentSession::pull_merged.eq(true)),
+        Some("none") => query.filter(
+            AgentSession::commits.eq(0)
+                & AgentSession::pushed_branch.eq(false)
+                & AgentSession::pull_opened.eq(false)
+                & AgentSession::pull_merged.eq(false),
+        ),
+        _ => query,
+    };
+    query = match text(&filters.errors) {
+        Some("yes") => query.filter(db::raw!("(tool_errors + errors) > 0")),
+        Some("no") => query.filter(db::raw!("(tool_errors + errors) = 0")),
+        _ => query,
+    };
+    query = match text(&filters.rating) {
+        Some("rated") => query.filter(AgentSession::rating.is_not_null()),
+        Some("unrated") => query.filter(AgentSession::rating.is_null()),
+        Some(stars) => match stars.parse::<i64>() {
+            Ok(stars) if (1..=5).contains(&stars) => query.filter(AgentSession::rating.eq(stars)),
+            _ => query,
+        },
+        None => query,
+    };
+    query = match text(&filters.verdict) {
+        Some("evaluated") => query.filter(AgentSession::evaluated_at.is_not_null()),
+        Some("unevaluated") => query.filter(AgentSession::evaluated_at.is_null()),
+        Some(word) => match Verdict::named(word) {
+            Some(verdict) => query.filter(AgentSession::verdict.eq(verdict)),
+            None => query,
+        },
+        None => query,
+    };
+    if let Some(search) = filters.search() {
+        query = query.filter(db::raw!(
+            "id IN (SELECT agent_session_id FROM agent_session_prompts WHERE id IN \
+             (SELECT rowid FROM agent_session_prompts_fts WHERE agent_session_prompts_fts MATCH {search}))"
+        ));
+    }
+
+    Ok(query)
+}
+
+fn sorted(query: SessionQuery, filters: &SessionFilters) -> SessionQuery {
+    let ascending = filters.ascending();
+    let order = |query: SessionQuery, expression: db::Raw| match ascending {
+        true => query.order_by(expression),
+        false => query.order_by(expression.desc()),
+    };
+    let query = match filters.sort() {
+        "duration" => order(query, db::raw!("duration_seconds")),
+        "tokens" => order(query, db::raw!("(input_tokens + output_tokens)")),
+        "cost" => order(query, db::raw!("coalesce(cost_usd, -1)")),
+        "prompts" => order(query, db::raw!("prompts")),
+        "tool_calls" => order(query, db::raw!("tool_calls")),
+        "errors" => order(query, db::raw!("(tool_errors + errors)")),
+        "rating" => order(query, db::raw!("coalesce(rating, 0)")),
+        "box" => order(query, db::raw!("coalesce(box_id, 0)")),
+        _ => order(query, db::raw!("coalesce(started_at, indexed_at)")),
+    };
+
+    query.order_by(AgentSession::id.desc())
+}
+
+/// The rows of a page, with the launchers' logins and, for a search, where it found its words.
+pub async fn rows(
+    visible: &mut Visible,
+    sessions: Vec<AgentSession>,
+    filters: &SessionFilters,
+) -> laravel::Result<Vec<Row>> {
+    let launchers: HashMap<u64, String> = User::query()
+        .filter(User::id.is_in(sessions.iter().map(|session| session.user_id).collect::<Vec<_>>()))
+        .get()
+        .await?
+        .into_iter()
+        .map(|user| (user.id, user.login))
+        .collect();
+    let mut snippets = match filters.search() {
+        Some(search) => snippets(&search, &sessions).await?,
+        None => HashMap::new(),
+    };
+
+    let mut rows = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let live = matches!(visible.source(session.archive_id), Some(Source::Live(_)));
+        let known = visible.redactor(session.archive_id).await?;
+        let snippet = snippets.remove(&session.id).map(|snippet| parts(&known.text(&snippet)));
+        rows.push(Row {
+            id: session.id,
+            href: format!("/stats/sessions/{}", session.id),
+            agent: session.agent,
+            title: session.title.as_deref().map(|title| known.text(title)),
+            box_id: session.box_id.map(BoxId),
+            machine: session.machine.clone(),
+            repository: format!("{}/{}", session.owner, session.repo),
+            target_kind: session.target_kind.clone(),
+            target_number: session.target_number,
+            launcher: launchers.get(&session.user_id).cloned(),
+            models: session.model_names(),
+            subagent: session.parent_key.is_some(),
+            live,
+            started_at: session.started_at,
+            ended_at: session.ended_at,
+            duration_seconds: session.duration_seconds,
+            prompts: session.prompts,
+            tool_calls: session.tool_calls,
+            tool_errors: session.tool_errors,
+            retries: session.retries,
+            input_tokens: session.input_tokens,
+            output_tokens: session.output_tokens,
+            cost_usd: session.cost_usd,
+            errors: session.errors,
+            commits: session.commits,
+            pushed_branch: session.pushed_branch,
+            pull_opened: session.pull_opened,
+            pull_merged: session.pull_merged,
+            first_commit_seconds: session.first_commit_seconds,
+            pull_seconds: session.pull_seconds,
+            rating: session.rating,
+            verdict: session.verdict,
+            snippet,
+        });
+    }
+
+    Ok(rows)
+}
+
+#[derive(db::FromRow)]
+struct Found {
+    agent_session_id: i64,
+    snippet: String,
+}
+
+/// The first place the search found its words in each session's prompts.
+async fn snippets(search: &str, sessions: &[AgentSession]) -> laravel::Result<HashMap<u64, String>> {
+    let ids: Vec<i64> = sessions.iter().map(|session| session.id as i64).collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let found = db::query!(
+        "SELECT p.agent_session_id AS agent_session_id, \
+         snippet(agent_session_prompts_fts, 0, {HIT_START}, {HIT_END}, '…', 16) AS snippet \
+         FROM agent_session_prompts_fts JOIN agent_session_prompts p ON p.id = agent_session_prompts_fts.rowid \
+         WHERE agent_session_prompts_fts MATCH {search} AND p.agent_session_id IN ({...ids}) \
+         ORDER BY p.agent_session_id, p.ordinal"
+    )
+    .select_as::<Found>()
+    .await?;
+
+    let mut first = HashMap::new();
+    for found in found {
+        first.entry(found.agent_session_id as u64).or_insert(found.snippet);
+    }
+
+    Ok(first)
+}
+
+/// A snippet as runs of text and hits.
+fn parts(snippet: &str) -> Vec<SnippetPart> {
+    let mut parts = Vec::new();
+    let mut rest = snippet;
+    while let Some(start) = rest.find(HIT_START) {
+        if start > 0 {
+            parts.push(SnippetPart {
+                text: rest[..start].to_owned(),
+                hit: false,
+            });
+        }
+        let after = &rest[start + HIT_START.len()..];
+        let end = after.find(HIT_END).unwrap_or(after.len());
+        parts.push(SnippetPart {
+            text: after[..end].to_owned(),
+            hit: true,
+        });
+        rest = after.get(end + HIT_END.len()..).unwrap_or_default();
+    }
+    if !rest.is_empty() {
+        parts.push(SnippetPart {
+            text: rest.to_owned(),
+            hit: false,
+        });
+    }
+
+    parts
+}
+
+/// A session the person may open, with where its archive comes from and what they may do with
+/// it, by the rule of its Box or archive: the Box's (`boxes::access`, `can_see`) while it
+/// exists, else its archive's (`archives::readable`). Anything else is a `404`.
+pub async fn open(source: GitHubSource<'_>, user: &User, id: u64) -> laravel::Result<(AgentSession, Source, Access)> {
+    let session = AgentSession::find(id).await?.or_abort(404)?;
+    let archive = Archive::find(session.archive_id).await?.or_abort(404)?;
+    if archive.deleted_at.is_some() {
+        let (archive, access) = crate::actions::archives::readable(source, user, archive.id).await?;
+        return Ok((session, Source::Archived(archive), access));
+    }
+
+    let record = match archive.box_id {
+        Some(box_id) => BoxRecord::find(box_id).await?,
+        None => BoxRecord::first_where(BoxRecord::machine.eq(archive.machine.as_str())).await?,
+    }
+    .or_abort(404)?;
+    let target = record.target().map_err(|_| laravel::abort(404))?;
+    let access = boxes::access(source, user, record.user_id, record.audience(), &target.repository).await?;
+    if !access.can_see() {
+        return Err(laravel::abort(404));
+    }
+
+    Ok((session, Source::Live(record), access))
+}
+
+/// The `Redactor` of an opened session's archive.
+pub async fn redactor_of(source: &Source) -> laravel::Result<Redactor> {
+    match source {
+        Source::Live(record) => Redactor::of_box(record).await,
+        Source::Archived(archive) => Redactor::of_archive(archive).await,
+    }
+}
+
+/// A session's prompts in order, redacted again.
+pub async fn prompts(session: &AgentSession, known: &Redactor) -> laravel::Result<Vec<Prompt>> {
+    Ok(AgentSessionPrompt::query()
+        .filter(AgentSessionPrompt::agent_session_id.eq(session.id))
+        .order_by(AgentSessionPrompt::ordinal.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|prompt| Prompt {
+            at: prompt.at,
+            text: known.text(&prompt.text),
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Prompt {
+    pub at: Option<Timestamp>,
+    pub text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snippet_is_split_into_its_hits() {
+        let snippet = format!("…fix the {HIT_START}archive{HIT_END} page and {HIT_START}test{HIT_END}");
+
+        assert_eq!(
+            parts(&snippet),
+            [
+                SnippetPart {
+                    text: "…fix the ".into(),
+                    hit: false
+                },
+                SnippetPart {
+                    text: "archive".into(),
+                    hit: true
+                },
+                SnippetPart {
+                    text: " page and ".into(),
+                    hit: false
+                },
+                SnippetPart {
+                    text: "test".into(),
+                    hit: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_search_quotes_each_word() {
+        let filters = SessionFilters {
+            q: Some(" fix \"the  archive ".into()),
+            ..SessionFilters::default()
+        };
+
+        assert_eq!(filters.search().as_deref(), Some(r#""fix" """the" "archive""#));
+        assert_eq!(SessionFilters::default().search(), None);
+    }
+}

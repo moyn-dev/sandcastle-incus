@@ -52,7 +52,8 @@ export default function Stats({
             <p>
                 <a href={target.github_url}>{target.label}</a>
                 {title && <> &middot; {title}</>}
-                {state === 'deleted' && <> &middot; deleted</>}
+                {state === 'deleted' && <> &middot; deleted</>} &middot;{' '}
+                <Link href={`/stats?box=${box_id ?? machine}`}>Its agent sessions</Link>
             </p>
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <RangeSwitcher path={`/boxes/${machine}/stats`} range={range} ranges={ranges} />

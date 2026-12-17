@@ -1,0 +1,133 @@
+use laravel::auth::Authenticated;
+use laravel::http::Download;
+use laravel::prelude::*;
+use serde_json::{Value, json};
+
+use crate::actions::agent_sessions::explorer::{self, Row, SessionFilters, Visible};
+use crate::actions::github::GitHubSource;
+use crate::actions::visibility::Viewer;
+use crate::models::{AgentSession, User};
+
+/// The sessions the list's filters match, with their prompts, one JSON object a line (#436). The
+/// same sessions the list shows the person, at most `explorer::EXPORT_LIMIT`, every text redacted.
+/// No archive's bytes.
+pub async fn jsonl(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Query(filters): Query<SessionFilters>,
+) -> laravel::Result<Download> {
+    let mut lines = String::new();
+    for (row, prompts, notes) in exported(&user, &session, &filters).await? {
+        let mut object = serde_json::to_value(&row)?;
+        object["notes"] = json!(notes);
+        object["prompts"] = serde_json::to_value(&prompts)?;
+        if let Value::Object(fields) = &mut object {
+            fields.remove("snippet");
+            fields.remove("href");
+        }
+        lines.push_str(&object.to_string());
+        lines.push('\n');
+    }
+
+    Ok(Download::new("sessions.jsonl", lines))
+}
+
+/// The same as [`jsonl`], one row a session, its prompts in one cell.
+pub async fn csv(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Query(filters): Query<SessionFilters>,
+) -> laravel::Result<Download> {
+    const COLUMNS: [&str; 30] = [
+        "id",
+        "agent",
+        "box_id",
+        "machine",
+        "repository",
+        "target_kind",
+        "target_number",
+        "launcher",
+        "models",
+        "started_at",
+        "ended_at",
+        "duration_seconds",
+        "prompts",
+        "tool_calls",
+        "tool_errors",
+        "retries",
+        "input_tokens",
+        "output_tokens",
+        "cost_usd",
+        "errors",
+        "commits",
+        "pushed_branch",
+        "pull_opened",
+        "pull_merged",
+        "first_commit_seconds",
+        "pull_seconds",
+        "rating",
+        "verdict",
+        "title",
+        "notes",
+    ];
+    let mut csv = COLUMNS.join(",") + ",prompt_texts\n";
+    for (row, prompts, notes) in exported(&user, &session, &filters).await? {
+        let object = serde_json::to_value(&row)?;
+        let mut cells: Vec<String> = COLUMNS
+            .iter()
+            .map(|column| match (column, &object[column]) {
+                (&"notes", _) => cell(notes.as_deref().unwrap_or_default()),
+                (_, Value::Null) => String::new(),
+                (_, Value::String(text)) => cell(text),
+                (_, Value::Array(items)) => cell(
+                    &items
+                        .iter()
+                        .map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned))
+                        .collect::<Vec<_>>()
+                        .join(";"),
+                ),
+                (_, other) => cell(&other.to_string()),
+            })
+            .collect();
+        let texts: Vec<String> = prompts.into_iter().map(|prompt| prompt.text).collect();
+        cells.push(cell(&texts.join("\n\n---\n\n")));
+        csv.push_str(&cells.join(","));
+        csv.push('\n');
+    }
+
+    Ok(Download::new("sessions.csv", csv))
+}
+
+/// A CSV cell: quoted when it must be, and never read as a formula by a spreadsheet.
+fn cell(text: &str) -> String {
+    let text = if text.starts_with(['=', '+', '-', '@']) {
+        format!("'{text}")
+    } else {
+        text.to_owned()
+    };
+    if text.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text
+    }
+}
+
+async fn exported(
+    user: &User,
+    session: &Session,
+    filters: &SessionFilters,
+) -> laravel::Result<Vec<(Row, Vec<explorer::Prompt>, Option<String>)>> {
+    let mut viewer = Viewer::new(GitHubSource::Session(session), user);
+    let mut visible = Visible::of(&mut viewer).await?;
+    let sessions: Vec<AgentSession> = explorer::all_matching(&mut visible, filters).await?;
+    let rows = explorer::rows(&mut visible, sessions.clone(), &SessionFilters::default()).await?;
+    let mut exported = Vec::with_capacity(sessions.len());
+    for (agent_session, row) in sessions.into_iter().zip(rows) {
+        let known = visible.redactor(agent_session.archive_id).await?;
+        let prompts = explorer::prompts(&agent_session, known).await?;
+        let notes = agent_session.notes.as_deref().map(|notes| known.text(notes));
+        exported.push((row, prompts, notes));
+    }
+
+    Ok(exported)
+}

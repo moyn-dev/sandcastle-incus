@@ -1,5 +1,4 @@
 //! Archives holding sessions of all three agents, for the session index and the explorer (#436).
-#![allow(dead_code)]
 
 use app::models::Archive;
 use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
