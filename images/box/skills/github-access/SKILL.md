@@ -12,10 +12,9 @@ branch approves it in `kitchen-setup.toml`. Once granted, `git` and `gh` use it 
 ## Steps
 
 1. Name the repository as `owner/name` (a name alone means the Box repository's owner) and the smallest
-   permissions the task needs, as `name:level`. Grantable: `contents`, `pull_requests`, `issues`, `actions`,
-   `checks`, `statuses` (`read` or `write`) and `workflows` (`write`, which brings `contents:write`).
-   Examples: a push that touches `.github/workflows/` needs `workflows:write`; a pull request in another repository
-   needs `contents:write pull_requests:write`.
+   permissions the task needs, as `name:level`. Examples: a push that touches `.github/workflows/` needs
+   `workflows:write`; a pull request in another repository needs `contents:write pull_requests:write`. When a
+   permission is not grantable, the Kitchen's refusal names the ones it grants.
 2. Ask:
 
    ```bash
@@ -38,7 +37,8 @@ permissions = ["workflows:write"]
 ```
 
 Stop there and tell the user that exact entry and that it belongs on the default branch; the next `ask` succeeds
-once it is merged. Any other sentence (the launcher lacks access, the Kitchen's GitHub App lacks a permission)
+once it is merged. The Kitchen grants nothing until that default branch requires a reviewed pull request before
+merging; its refusal says what to set, and that goes to the user too. Any other sentence (the launcher lacks access, the Kitchen's GitHub App lacks a permission)
 goes to the user word for word. Access comes from the Kitchen alone: leave `gh auth login`, personal access
 tokens and tokens found elsewhere untouched.
 
@@ -49,4 +49,5 @@ bash ~/.kitchen-setup/box/github-token.sh grants
 ```
 
 lists each repository, its permissions and expiry. A grant renews itself while it is used; asking again for a held
-repository adds the new permissions to the held ones.
+repository adds the new permissions to the held ones, and a refusal of that ask leaves the held grant as it was.
+A Launch of the Box removes every grant: ask again after one.
