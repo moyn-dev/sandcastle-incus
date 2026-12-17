@@ -15,7 +15,7 @@ type HubLink =
 interface HubBox {
     machine: string;
     label: string;
-    /** The person's own Box; other people's appear when the hub links to them. */
+    /** The person's own Box; other people's appear when the hub links to them, to be unlinked. */
     mine: boolean;
     running: boolean;
     /** Whether the Box has an HTTPS address: T3 links only over HTTPS. */
@@ -26,7 +26,7 @@ interface HubBox {
 
 interface Props {
     hub: { machine: string; label: string; auto_link: boolean; access: HubAccess; running: boolean } | null;
-    /** The person's own running Boxes, and the hub. */
+    /** The person's own running Boxes that only they reach, and the hub. */
     candidates: { machine: string; label: string }[];
     accesses: HubAccess[];
     boxes: HubBox[];
@@ -80,6 +80,11 @@ function Action({ label, busyLabel, run }: { label: string; busyLabel: string; r
 function BoxAction({ box }: { box: HubBox }) {
     const path = `/t3-hub/links/${box.machine}`;
     const options = (done: () => void) => ({ preserveScroll: true, onFinish: done });
+    if (!box.mine) {
+        return box.link && box.link.state !== 'not_linked' ? (
+            <Action label="Unlink" busyLabel="Unlinking…" run={(done) => router.delete(path, options(done))} />
+        ) : null;
+    }
     if (box.link && box.link.state !== 'not_linked') {
         return box.link.state === 'broken' ? (
             <Action label="Relink" busyLabel="Linking…" run={(done) => router.post(path, {}, options(done))} />
@@ -116,7 +121,8 @@ function Settings({ hub, candidates, accesses }: Pick<Props, 'hub' | 'candidates
             </label>
             {form.errors.machine && <p className="text-bad">{form.errors.machine}</p>}
             <p className="text-sm text-muted">
-                Only your own running Boxes can be a hub.
+                Only you can reach your hub, for example your personal jot, so nobody else drives your Boxes
+                through it.
                 {hub?.running && (
                     <>
                         {' '}
@@ -182,7 +188,10 @@ export default function Show({ hub, candidates, accesses, boxes, links_error, sa
             </p>
             {sandcastle_error && <p role="alert">{sandcastle_error}</p>}
             {candidates.length === 0 && !hub ? (
-                <p className="text-muted">Launch a Box first: only your own running Boxes can be a hub.</p>
+                <p className="text-muted">
+                    Launch a Box only you can reach first, for example your personal jot. Only you can reach your hub,
+                    so nobody else drives your Boxes through it.
+                </p>
             ) : (
                 <Settings hub={hub} candidates={candidates} accesses={accesses} />
             )}

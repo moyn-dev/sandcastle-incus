@@ -10,10 +10,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::actions::boxes::{self, Audience};
+use crate::actions::membership::{self, Standing};
 use crate::actions::pairing::PairingLinks;
-use crate::actions::reach::{self, TokenFrom};
 use crate::actions::sc::{self, Machine, MachineState};
-use crate::actions::{boxes, t3};
+use crate::actions::t3;
 use crate::models::{BoxRecord, HubAccess, T3Hub, User};
 
 /// The person's hub, with its Box's record, when they chose one.
@@ -22,6 +23,20 @@ pub async fn hub_of(user: &User) -> laravel::Result<Option<(T3Hub, BoxRecord)>> 
         return Ok(None);
     };
     Ok(BoxRecord::find(hub.box_id).await?.map(|record| (hub, record)))
+}
+
+/// Whether `record` may be the hub of the person `owner`: their own Box that only they reach,
+/// such as their personal jot. A hub's agents drive every Box linked into it, so anyone else
+/// who reached the hub would drive the owner's Boxes through it.
+pub fn may_be_hub(owner: u64, record: &BoxRecord) -> bool {
+    record.user_id == owner && record.audience() == Audience::LauncherAlone
+}
+
+/// The sentence for a hub that is not its owner's alone, on the page and in the sweep's log.
+pub fn not_private(machine: &str) -> String {
+    format!(
+        "{machine} is not yours alone, so your T3 hub links nothing. Choose a Box only you can reach, such as your personal jot."
+    )
 }
 
 /// How long T3 accepts the code a link is made with: long enough for one `t3 environment link`.
@@ -58,6 +73,12 @@ impl PeerLink {
     fn leads_to(&self, origin: &str) -> bool {
         self.urls.iter().any(|url| same_origin(url, origin))
     }
+
+    /// Whether one of the link's URLs is on a hostname whose first label is `machine`: the
+    /// hostname the Kitchen links a Box at is `<machine>.<Project Domain>`.
+    fn names(&self, machine: &str) -> bool {
+        self.urls.iter().any(|url| first_label(url) == Some(machine))
+    }
 }
 
 /// Where a Box stands in a hub, derived from the hub's list each time and never stored.
@@ -84,6 +105,10 @@ pub enum HubLink {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkRefusal {
     SpokeIsHub,
+    /// The hub is not its owner's alone (`may_be_hub`).
+    HubNotPrivate(String),
+    /// Only the hub's owner's own Boxes link into it.
+    NotYours(String),
     /// The Box, or the hub, is not running.
     NotRunning(String),
     /// The Box has no HTTPS address, and T3 refuses plain http off loopback.
@@ -100,6 +125,8 @@ impl LinkRefusal {
     pub fn message(&self) -> String {
         match self {
             Self::SpokeIsHub => "The hub is not linked into itself.".to_owned(),
+            Self::HubNotPrivate(machine) => not_private(machine),
+            Self::NotYours(machine) => format!("{machine} is not your Box. Only your own Boxes link into your T3 hub."),
             Self::NotRunning(machine) => format!("{machine} is not running. Launch it again to start it."),
             Self::NoHttpsOrigin(machine) => format!(
                 "{machine} has no HTTPS address, and T3 links only over HTTPS: the Launch Project needs a Project Domain."
@@ -166,6 +193,12 @@ pub async fn link(
 ) -> laravel::Result<Result<String, LinkRefusal>> {
     if hub.id == spoke.id {
         return Ok(Err(LinkRefusal::SpokeIsHub));
+    }
+    if !may_be_hub(hub.user_id, hub) {
+        return Ok(Err(LinkRefusal::HubNotPrivate(hub.machine.clone())));
+    }
+    if spoke.user_id != hub.user_id {
+        return Ok(Err(LinkRefusal::NotYours(spoke.machine.clone())));
     }
     let Ok(machines) = sc::machines().await else {
         return Ok(Err(LinkRefusal::SandcastleSilent));
@@ -304,51 +337,73 @@ pub async fn revoke_on_box(spoke: &BoxRecord, hub_machine: &str) -> laravel::Res
     Ok(revoked)
 }
 
-/// Ends every other running hub's link to `spoke` while it still answers, so its session there
-/// ends too: the delete of a Box (#445). A hub that is not running is not started. Answers one
-/// line for the log per hub that unlinked or failed; a failure holds up nothing.
-pub async fn unlink_everywhere(spoke: &BoxRecord) -> laravel::Result<Vec<String>> {
-    let hubs = T3Hub::query().filter(T3Hub::box_id.ne(spoke.id)).get().await?;
-    if hubs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Ok(machines) = sc::machines().await else {
-        return Ok(vec![
-            "!! Sandcastle did not answer, so no T3 hub was asked to unlink the Box".to_owned(),
-        ]);
-    };
-    let Some(origin) = machines
-        .iter()
-        .find(|machine| machine.name == spoke.machine)
-        .and_then(https_origin)
-    else {
-        return Ok(Vec::new());
-    };
-
-    let mut lines = Vec::new();
-    for hub in hubs {
-        let Some(hub_box) = BoxRecord::find(hub.box_id).await? else {
-            continue;
-        };
-        if !running(&machines, &hub_box.machine) {
+/// Ends every link of the hub's T3 to a Box named in `machines`, and answers how many it ended.
+/// A link it cannot end is logged and the rest are still ended. An error only when the hub's
+/// links could not be read.
+pub async fn forget_links_to(hub: &BoxRecord, machines: &[&str]) -> laravel::Result<usize> {
+    let mut forgotten = 0;
+    for link in links(hub).await? {
+        if !machines.iter().any(|machine| link.names(machine)) {
             continue;
         }
-        match unlink(&hub_box, &origin).await {
-            Ok(true) => lines.push(format!("unlinked from the T3 hub {}", hub_box.machine)),
-            Ok(false) => {}
-            Err(error) => lines.push(format!(
-                "!! the T3 hub {} did not unlink the Box: {error}",
-                hub_box.machine
-            )),
+        match forget(hub, &link.environment_id).await {
+            Ok(()) => forgotten += 1,
+            Err(error) => {
+                tracing::warn!(hub = %hub.machine, environment = %link.environment_id, %error, "a T3 hub did not unlink a Box");
+            }
         }
     }
 
-    Ok(lines)
+    Ok(forgotten)
 }
 
-/// The sweep (#445): for each running hub, a link that leads to no Box is unlinked, and a link to
-/// a Box its owner no longer reaches is revoked on the Box and unlinked. When the rule cannot say
-/// (`reach::lost` fails), nothing changes. A failed `sc ls` ends the sweep before anything changes.
+/// The Boxes of `owner` other than `hub`, by machine: the only Boxes the Kitchen links into it.
+pub async fn spokes_of(owner: u64, hub: &BoxRecord) -> laravel::Result<Vec<String>> {
+    Ok(BoxRecord::query()
+        .filter(BoxRecord::user_id.eq(owner) & BoxRecord::id.ne(hub.id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|record| record.machine)
+        .collect())
+}
+
+/// Ends the link of the launcher's hub to `spoke` while the Box still answers, so its session
+/// there ends too: the delete of a Box (#445). Only the launcher's hub can hold one, because the
+/// Kitchen links only a person's own Boxes into their hub. A hub that is not running is not
+/// started. Answers the line for the delete's log, if there is one.
+pub async fn unlink_from_hub(spoke: &BoxRecord) -> laravel::Result<Option<String>> {
+    let Some(hub) = T3Hub::first_where(T3Hub::user_id.eq(spoke.user_id)).await? else {
+        return Ok(None);
+    };
+    if hub.box_id == spoke.id {
+        return Ok(None);
+    }
+    let Some(hub_box) = BoxRecord::find(hub.box_id).await? else {
+        return Ok(None);
+    };
+    let Ok(machines) = sc::machines().await else {
+        return Ok(Some(format!(
+            "!! Sandcastle did not answer, so the T3 hub {} was not asked to unlink the Box",
+            hub_box.machine
+        )));
+    };
+    if !running(&machines, &hub_box.machine) {
+        return Ok(None);
+    }
+
+    Ok(match forget_links_to(&hub_box, &[&spoke.machine]).await? {
+        0 => None,
+        _ => Some(format!("unlinked from the T3 hub {}", hub_box.machine)),
+    })
+}
+
+/// The sweep (#445): for each running hub, a link to a Box of the hub's owner whose Machine
+/// Sandcastle no longer lists is unlinked, and when the owner left the organization every link
+/// to their Boxes is revoked on the Box and unlinked. A link to anything else is the owner's own
+/// doing and is left alone. A hub that is not its owner's alone links nothing and is reported.
+/// When the membership cannot be decided, nothing changes for it. A failed `sc ls` ends the
+/// sweep before anything changes.
 pub async fn sweep() -> laravel::Result<()> {
     let hubs = T3Hub::query().get().await?;
     if hubs.is_empty() {
@@ -369,40 +424,64 @@ async fn sweep_hub(hub: &T3Hub, records: &[BoxRecord], machines: &[Machine]) -> 
     let Some(hub_box) = records.iter().find(|record| record.id == hub.box_id) else {
         return Ok(());
     };
+    if !may_be_hub(hub.user_id, hub_box) {
+        tracing::warn!(hub = %hub_box.machine, "{}", not_private(&hub_box.machine));
+        return Ok(());
+    }
     if !running(machines, &hub_box.machine) {
         return Ok(());
     }
     let Some(owner) = User::find(hub.user_id).await? else {
         return Ok(());
     };
-    for link in links(hub_box).await? {
-        let spoke = records.iter().filter(|record| record.id != hub_box.id).find(|record| {
-            machines
+    let spokes: Vec<(PeerLink, &BoxRecord)> = links(hub_box)
+        .await?
+        .into_iter()
+        .filter_map(|link| {
+            let spoke = records
                 .iter()
-                .find(|machine| machine.name == record.machine)
-                .and_then(https_origin)
-                .is_some_and(|origin| link.leads_to(&origin))
-        });
-        let Some(spoke) = spoke else {
-            forget(hub_box, &link.environment_id).await?;
-            tracing::info!(hub = %hub_box.machine, environment = %link.environment_id, "unlinked a hub's link that leads to no Box");
+                .filter(|record| record.user_id == owner.id && record.id != hub_box.id)
+                .find(|record| link.names(&record.machine))?;
+            Some((link, spoke))
+        })
+        .collect();
+    if spokes.is_empty() {
+        return Ok(());
+    }
+    // The spokes are the owner's own Boxes, and the launcher reaches their own Box while they
+    // are a member, so reach is the membership: asked without a token, as a Box's renewal asks.
+    let left = match membership::standing(&owner).await {
+        Ok(Standing::Left) => true,
+        Ok(Standing::Served) => false,
+        Ok(Standing::Refused(error)) | Err(error) => {
+            tracing::info!(hub = %hub_box.machine, %error, "the T3 hub sweep could not decide its owner's membership");
+            false
+        }
+    };
+
+    for (link, spoke) in spokes {
+        let listed = machines.iter().any(|machine| machine.name == spoke.machine);
+        if listed && !left {
             continue;
-        };
-        let Ok(Some(lost)) = reach::lost(&owner, spoke, TokenFrom::Newest).await else {
-            continue;
-        };
-        if running(machines, &spoke.machine) {
+        }
+        if left && running(machines, &spoke.machine) {
             match revoke_on_box(spoke, &hub_box.machine).await {
                 Ok(revoked) => {
-                    tracing::info!(hub = %hub_box.machine, spoke = %spoke.machine, revoked, ?lost, "revoked a hub's sessions on a Box its owner no longer reaches");
+                    tracing::info!(hub = %hub_box.machine, spoke = %spoke.machine, revoked, "revoked a hub's sessions on a Box of an owner who left");
                 }
                 Err(error) => {
                     tracing::warn!(hub = %hub_box.machine, spoke = %spoke.machine, %error, "could not revoke a hub's sessions on a Box");
                 }
             }
         }
-        forget(hub_box, &link.environment_id).await?;
-        tracing::info!(hub = %hub_box.machine, spoke = %spoke.machine, ?lost, "unlinked a Box its hub's owner no longer reaches");
+        match forget(hub_box, &link.environment_id).await {
+            Ok(()) => {
+                tracing::info!(hub = %hub_box.machine, spoke = %spoke.machine, left, "unlinked a Box from its owner's T3 hub");
+            }
+            Err(error) => {
+                tracing::warn!(hub = %hub_box.machine, spoke = %spoke.machine, %error, "the T3 hub sweep could not unlink a Box");
+            }
+        }
     }
 
     Ok(())
@@ -420,6 +499,12 @@ pub fn is_hub_session(label: &str, hub_machine: &str) -> bool {
     label.strip_prefix(HUB_SESSION).is_some_and(|host| {
         host == hub_machine || host.strip_prefix(hub_machine).is_some_and(|rest| rest.starts_with('.'))
     })
+}
+
+fn first_label(url: &str) -> Option<&str> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', ':', '?', '#']).next()?;
+    host.split('.').next().filter(|label| !label.is_empty())
 }
 
 fn same_origin(url: &str, origin: &str) -> bool {
@@ -526,6 +611,16 @@ mod tests {
         assert_eq!(words, "The pairing code [code] is spent.");
         assert!(!words.contains("abc123"));
         assert_eq!(last_words("", Some("abc123")), "it printed nothing");
+    }
+
+    #[test]
+    fn a_link_names_a_box_by_its_hostnames_first_label() {
+        let links = parse_links(LIST).unwrap();
+        assert!(links[0].names("bob-kitchen-1"));
+        assert!(!links[0].names("bob-kitchen"));
+        assert!(!links[0].names("boxes"));
+        assert_eq!(first_label("https://bob-1.example.dev:8443/x"), Some("bob-1"));
+        assert_eq!(first_label("https:///"), None);
     }
 
     #[test]

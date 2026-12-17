@@ -119,8 +119,15 @@ fn commands(processes: &ProcessFake, part: &str) -> Vec<Invocation> {
         .collect()
 }
 
+/// A Box only its launcher reaches: their personal jot.
+async fn private_box(login: &str, number: u64) -> laravel::Result<BoxRecord> {
+    let mut record = launched(login, number).await?;
+    update!(record { personal_jot: true }).await?;
+    Ok(record)
+}
+
 async fn bobs_hub(number: u64, auto_link: bool) -> laravel::Result<BoxRecord> {
-    let hub = launched("bob", number).await?;
+    let hub = private_box("bob", number).await?;
     create!(T3Hub {
         user_id: hub.user_id,
         box_id: hub.id,
@@ -152,15 +159,17 @@ async fn a_hub_goes_with_its_boxs_record(app: Application) -> laravel::Result<()
 #[laravel::test(app = simulated_app)]
 async fn a_person_makes_one_of_their_own_boxes_their_hub_and_no_one_elses(app: Application) -> laravel::Result<()> {
     let _processes = boxes(
-        &["bob-kitchen-1", "bob-kitchen-2", "carol-kitchen-3"],
-        &["bob-kitchen-2"],
+        &["bob-kitchen-1", "bob-kitchen-2", "bob-kitchen-4", "carol-kitchen-3"],
+        &["bob-kitchen-4"],
         &[],
     );
     let bob = sign_in(&app, "bob").await;
     sign_in(&app, "carol").await;
-    launched("bob", 1).await?;
+    private_box("bob", 1).await?;
+    // Running, but the repository's writers reach it too.
     launched("bob", 2).await?;
-    launched("carol", 3).await?;
+    private_box("carol", 3).await?;
+    private_box("bob", 4).await?;
 
     app.get("/t3-hub")
         .with_cookies_from(&bob)
@@ -178,6 +187,12 @@ async fn a_person_makes_one_of_their_own_boxes_their_hub_and_no_one_elses(app: A
     app.put("/t3-hub")
         .with_cookies_from(&bob)
         .form([("machine", "carol-kitchen-3"), ("access", "full_access")])
+        .await
+        .assert_invalid(&["machine"]);
+    // A Box others reach would let them drive Bob's Boxes through it.
+    app.put("/t3-hub")
+        .with_cookies_from(&bob)
+        .form([("machine", "bob-kitchen-2")])
         .await
         .assert_invalid(&["machine"]);
     app.assert_database_count("t3_hubs", 0).await;
@@ -221,8 +236,82 @@ async fn a_person_makes_one_of_their_own_boxes_their_hub_and_no_one_elses(app: A
     app.delete("/t3-hub")
         .with_cookies_from(&bob)
         .await
-        .assert_redirect_to("/t3-hub");
+        .assert_redirect_to("/t3-hub")
+        .assert_session_has("status", "You have no T3 hub now.");
     app.assert_database_count("t3_hubs", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_hub_that_others_reach_links_nothing_and_says_so(app: Application) -> laravel::Result<()> {
+    let processes = boxes(&["bob-kitchen-1", "bob-kitchen-2"], &[], &[("env-2", "bob-kitchen-2")]);
+    let bob = sign_in(&app, "bob").await;
+    // A row from before the rule: its Box is shared with the repository's writers.
+    let hub = launched("bob", 1).await?;
+    create!(T3Hub {
+        user_id: hub.user_id,
+        box_id: hub.id,
+    })
+    .await?;
+    launched("bob", 2).await?;
+    let refusal = "bob-kitchen-1 is not yours alone, so your T3 hub links nothing. Choose a Box only you can reach, such as your personal jot.";
+
+    app.get("/t3-hub")
+        .with_cookies_from(&bob)
+        .await
+        .assert_inertia()
+        .equals("links_error", refusal)
+        .equals("candidates", json!([]))
+        .etc();
+    app.post("/t3-hub/links/bob-kitchen-2")
+        .with_cookies_from(&bob)
+        .await
+        .assert_session_has("status", refusal);
+    t3_hub::sweep().await?;
+    assert!(commands(&processes, "box.sh pair").is_empty());
+    assert!(commands(&processes, "t3 environment").is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn moving_the_hub_unlinks_the_persons_boxes_from_the_old_one(app: Application) -> laravel::Result<()> {
+    let processes = boxes(
+        &["bob-kitchen-1", "bob-kitchen-2", "bob-kitchen-4", "carol-kitchen-3"],
+        &["bob-kitchen-4"],
+        &[("env-2", "bob-kitchen-2"), ("env-3", "carol-kitchen-3")],
+    );
+    let bob = sign_in(&app, "bob").await;
+    sign_in(&app, "carol").await;
+    bobs_hub(1, true).await?;
+    launched("bob", 2).await?;
+    launched("carol", 3).await?;
+    private_box("bob", 4).await?;
+
+    app.put("/t3-hub")
+        .with_cookies_from(&bob)
+        .form([("machine", "bob-kitchen-4")])
+        .await
+        .assert_session_has(
+            "status",
+            "bob-kitchen-4 is your T3 hub. Unlinked 1 of your Boxes from bob-kitchen-1.",
+        );
+    let unlinks = commands(&processes, "t3 environment unlink");
+    assert_eq!(unlinks.len(), 1);
+    assert!(unlinks[0].command().contains("/bob-kitchen-1 -- "));
+    assert!(unlinks[0].command().contains("'env-2'"));
+
+    // The new hub is stopped: it is not started to ask it, and the flash says so.
+    app.delete("/t3-hub")
+        .with_cookies_from(&bob)
+        .await
+        .assert_session_has(
+            "status",
+            "You have no T3 hub now. bob-kitchen-4 is not running. Its links to your Boxes stay on bob-kitchen-4 until it runs and you unlink them, or it is deleted.",
+        );
+    assert!(commands(&processes, "bob-kitchen-4 --").is_empty());
+    assert_eq!(commands(&processes, "t3 environment unlink").len(), 1);
 
     Ok(())
 }
@@ -297,11 +386,11 @@ async fn no_one_links_a_box_they_cannot_reach(app: Application) -> laravel::Resu
 }
 
 #[laravel::test(app = simulated_app)]
-async fn a_writer_links_another_persons_box_into_their_own_hub(app: Application) -> laravel::Result<()> {
+async fn a_writer_does_not_link_another_persons_box_into_their_hub(app: Application) -> laravel::Result<()> {
     let processes = boxes(&["carol-kitchen-1", "bob-kitchen-2"], &[], &[]);
     sign_in(&app, "bob").await;
     let carol = sign_in(&app, "carol").await;
-    let hub = launched("carol", 1).await?;
+    let hub = private_box("carol", 1).await?;
     create!(T3Hub {
         user_id: hub.user_id,
         box_id: hub.id,
@@ -309,11 +398,16 @@ async fn a_writer_links_another_persons_box_into_their_own_hub(app: Application)
     .await?;
     launched("bob", 2).await?;
 
+    // Carol reaches Bob's Box, but the sweep could not end the link when she no longer does.
     app.post("/t3-hub/links/bob-kitchen-2")
         .with_cookies_from(&carol)
         .await
-        .assert_session_has("status", "bob-kitchen-2 is linked into your T3 hub carol-kitchen-1.");
-    assert_eq!(commands(&processes, "t3 environment link").len(), 1);
+        .assert_session_has(
+            "status",
+            "bob-kitchen-2 is not your Box. Only your own Boxes link into your T3 hub.",
+        );
+    assert!(commands(&processes, "box.sh pair").is_empty());
+    assert!(commands(&processes, "t3 environment link").is_empty());
 
     Ok(())
 }
@@ -547,17 +641,17 @@ async fn the_launch_page_offers_the_hub_unless_the_box_is_the_hub(app: Applicati
 }
 
 #[laravel::test(app = simulated_app)]
-async fn a_deleted_box_is_unlinked_from_every_running_hub_but_its_own(app: Application) -> laravel::Result<()> {
+async fn a_deleted_box_is_unlinked_from_its_launchers_hub_alone(app: Application) -> laravel::Result<()> {
     let processes = boxes(
         &["bob-kitchen-1", "bob-kitchen-2", "carol-kitchen-3"],
-        &["carol-kitchen-3"],
+        &[],
         &[("env-2", "bob-kitchen-2")],
     );
     sign_in(&app, "bob").await;
     sign_in(&app, "carol").await;
     bobs_hub(1, true).await?;
     let spoke = launched("bob", 2).await?;
-    let carols = launched("carol", 3).await?;
+    let carols = private_box("carol", 3).await?;
     create!(T3Hub {
         user_id: carols.user_id,
         box_id: carols.id,
@@ -565,10 +659,10 @@ async fn a_deleted_box_is_unlinked_from_every_running_hub_but_its_own(app: Appli
     .await?;
 
     assert_eq!(
-        t3_hub::unlink_everywhere(&spoke).await?,
-        ["unlinked from the T3 hub bob-kitchen-1"]
+        t3_hub::unlink_from_hub(&spoke).await?.as_deref(),
+        Some("unlinked from the T3 hub bob-kitchen-1")
     );
-    // Carol's hub does not run, and is not started to ask it.
+    // Carol's hub runs, and is not asked: only Bob's own hub links Bob's Box.
     assert!(commands(&processes, "carol-kitchen-3").is_empty());
     let unlinks = commands(&processes, "t3 environment unlink");
     assert_eq!(unlinks.len(), 1);
@@ -577,16 +671,35 @@ async fn a_deleted_box_is_unlinked_from_every_running_hub_but_its_own(app: Appli
     Ok(())
 }
 
-/// The hub's T3 links to `env-2` (Bob's Box) and `env-x` (no Box); Bob's Box lists `devices`.
-fn swept(devices: &str) -> ProcessFake {
+/// Bob's hub `bob-kitchen-1` links to his running `bob-kitchen-2`, to his `bob-kitchen-5` and
+/// `bob-kitchen-6` whose Machines are gone, to Carol's `carol-kitchen-3` whose Machine is gone,
+/// to an address no Box has, and to one a person linked by hand. Unlinking `env-5` fails.
+/// `bob-kitchen-2` lists `devices`.
+async fn swept(app: &Application, devices: &str) -> laravel::Result<ProcessFake> {
     let list = json!([
         { "environmentId": "env-2", "urls": [origin("bob-kitchen-2")], "status": "reachable" },
+        { "environmentId": "env-5", "urls": [origin("bob-kitchen-5")], "status": "unreachable" },
+        { "environmentId": "env-6", "urls": [origin("bob-kitchen-6")], "status": "unreachable" },
+        { "environmentId": "env-3", "urls": [origin("carol-kitchen-3")], "status": "unreachable" },
         { "environmentId": "env-x", "urls": ["https://gone-kitchen-9.boxes.example.dev"], "status": "unreachable" },
+        { "environmentId": "env-h", "urls": ["https://laptop.tail0000.ts.net:3773"], "status": "reachable" },
     ])
     .to_string();
-    process::fake()
+    sign_in(app, "bob").await;
+    sign_in(app, "carol").await;
+    bobs_hub(1, true).await?;
+    for number in [2, 5, 6] {
+        launched("bob", number).await?;
+    }
+    launched("carol", 3).await?;
+
+    Ok(process::fake()
         .with("sc ls --json *", listing(&["bob-kitchen-1", "bob-kitchen-2"], &[]))
         .with("sc connect -q *t3 environment list --json*", list)
+        .with(
+            "sc connect -q *t3 environment unlink 'env-5'*",
+            process::result().exit_code(1).output("T3 is busy\n"),
+        )
         .with(
             "sc connect -q *t3 environment unlink*",
             "Forgot it and ended its session there\n",
@@ -596,22 +709,30 @@ fn swept(devices: &str) -> ProcessFake {
             "sc connect -q *bash -s*",
             format!("Pairings: []\nDevices: {devices}\nThreads: {{\"threads\":[]}}\n"),
         )
-        .prevent_stray_processes()
+        .prevent_stray_processes())
+}
+
+fn unlinked(processes: &ProcessFake) -> Vec<String> {
+    commands(processes, "t3 environment unlink")
+        .iter()
+        .filter_map(|process| {
+            let command = process.command();
+            let start = command.find("unlink '")? + "unlink '".len();
+            Some(command[start..].split('\'').next()?.to_owned())
+        })
+        .collect()
 }
 
 #[laravel::test(app = simulated_app)]
-async fn the_sweep_unlinks_what_leads_to_no_box_and_keeps_what_its_owner_reaches(
+async fn the_sweep_unlinks_only_the_owners_boxes_that_are_gone_and_leaves_every_other_link(
     app: Application,
 ) -> laravel::Result<()> {
-    let processes = swept("[]");
-    sign_in(&app, "bob").await;
-    bobs_hub(1, true).await?;
-    launched("bob", 2).await?;
+    let processes = swept(&app, "[]").await?;
 
     t3_hub::sweep().await?;
-    let unlinks = commands(&processes, "t3 environment unlink");
-    assert_eq!(unlinks.len(), 1);
-    assert!(unlinks[0].command().contains("'env-x'"));
+    // `env-5` failed and `env-6` was still unlinked. Carol's Box, an address no Box has and the
+    // link made by hand are not the Kitchen's.
+    assert_eq!(unlinked(&processes), ["env-5", "env-6"]);
     assert!(commands(&processes, "session revoke").is_empty());
 
     Ok(())
@@ -626,10 +747,7 @@ async fn the_sweep_revokes_and_unlinks_a_box_its_owner_no_longer_reaches(app: Ap
           "client": { "label": "Phone", "deviceType": "mobile" } },
     ])
     .to_string();
-    let processes = swept(&devices);
-    sign_in(&app, "bob").await;
-    bobs_hub(1, true).await?;
-    launched("bob", 2).await?;
+    let processes = swept(&app, &devices).await?;
     // Bob left the organization, and the Kitchen's last yes is older than its bound.
     app.post("/auth/simulate")
         .form([("token", SIMULATE_TOKEN), ("login", "bob"), ("member", "false")])
@@ -646,12 +764,7 @@ async fn the_sweep_revokes_and_unlinks_a_box_its_owner_no_longer_reaches(app: Ap
     assert_eq!(revokes.len(), 1);
     assert!(revokes[0].command().contains("/bob-kitchen-2 -- "));
     assert!(revokes[0].command().contains("hub-session-1"));
-    let unlinks: Vec<String> = commands(&processes, "t3 environment unlink")
-        .iter()
-        .map(|process| process.command().to_owned())
-        .collect();
-    assert_eq!(unlinks.len(), 2, "{unlinks:?}");
-    assert!(unlinks.iter().any(|command| command.contains("'env-2'")));
+    assert_eq!(unlinked(&processes), ["env-2", "env-5", "env-6"]);
 
     Ok(())
 }

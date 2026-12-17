@@ -8,8 +8,9 @@ use crate::models::{BoxRecord, User};
 
 const NO_HUB: &str = "Choose your T3 hub first.";
 
-/// Links one Box the person reaches into their hub, or links it again: a broken link is replaced.
-/// It runs in the request and takes a few seconds.
+/// Links one of the person's own Boxes into their hub, or links it again: a broken link is
+/// replaced. Anyone else's Box is refused by `t3_hub::link`. It runs in the request and takes a
+/// few seconds.
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     session: Session,

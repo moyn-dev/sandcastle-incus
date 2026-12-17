@@ -123,11 +123,6 @@ pub fn newest_token(user: &User, kept: &Token) -> Result<Token, GitHubTokenNeede
     Ok(token)
 }
 
-/// The token of the person's newest sign-in in this process, without one kept beside it.
-pub fn newest(user: &User) -> Result<Token, GitHubTokenNeeded> {
-    recent(user).ok_or(GitHubTokenNeeded)
-}
-
 pub(super) fn recent(user: &User) -> Option<Token> {
     NEWEST
         .lock()

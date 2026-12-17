@@ -344,7 +344,7 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
     {
         return stop(why);
     }
-    for line in t3_hub::unlink_everywhere(&record).await? {
+    if let Some(line) = t3_hub::unlink_from_hub(&record).await? {
         log.say(line).await?;
     }
     if run_logged(sc::delete(&name)?, log).await? != Some(0) {
