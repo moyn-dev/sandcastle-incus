@@ -884,12 +884,14 @@ tools
 
 step "github: gh and git with the box's token, commits in the launcher's name"
 before=$(git config --global --list 2>/dev/null || true)
-# What `gh auth setup-git` writes, but through box/bin/gh: git then gets a renewed token in programs that
-# started with an older one.
+# What `gh auth setup-git` writes, but through box/bin/git-credential-kitchen and box/bin/gh: git then gets a renewed
+# token in programs that started with an older one, and a grant's token for a repository the box holds a grant for,
+# which it tells by the path git sends with useHttpPath.
 # GH_HOST, from the secrets of the Launch, is a GitHub Enterprise Server: gh then clones from it.
 for host in github.com gist.github.com ${GH_HOST:+"$GH_HOST"}; do
   git config --global --replace-all "credential.https://$host.helper" ''
-  git config --global --add "credential.https://$host.helper" "!'$home/box/bin/gh' auth git-credential"
+  git config --global --add "credential.https://$host.helper" "!'$home/box/bin/git-credential-kitchen'"
+  git config --global "credential.https://$host.useHttpPath" true
 done
 # The token is the Kitchen's GitHub App's, which cannot ask GitHub who the launcher is: the Launch names them.
 git config --global user.name >/dev/null ||

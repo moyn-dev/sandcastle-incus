@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs on the box, first on PATH and as git's credential helper: gh with the token the box holds now.
+# Runs on the box, first on PATH and behind git's credential helper (box/bin/git-credential-kitchen): gh with the
+# token the box holds now.
 # A program that started hours ago still has the token of that hour in $GH_TOKEN; this ignores it.
 # The real gh is the next on PATH that is not mise's shim, else the one mise installed for the box. The shim stops
 # in a directory whose mise.toml is not trusted, and a systemd unit's PATH has no gh at all: git then gets no token.
@@ -17,7 +18,20 @@ if [ -z "$real" ]; then
 fi
 [ -n "$real" ] || { echo "box/bin/gh: no gh on PATH besides $self, and mise has none" >&2; exit 1; }
 
-GH_TOKEN=$(bash "$(dirname "$self")/../github-token.sh" get)
+# A repository the box holds a grant for, named with -R, --repo or GH_REPO, gets the grant's token
+# (github-token.sh get <owner/name> gives the box's own token for any other).
+repository=${GH_REPO:-}
+previous=''
+for arg in "$@"; do
+  case $previous in -R | --repo) repository=$arg ;; esac
+  case $arg in --repo=*) repository=${arg#--repo=} ;; -R?*) repository=${arg#-R} ;; esac
+  previous=$arg
+done
+if [[ $repository =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
+  GH_TOKEN=$(bash "$(dirname "$self")/../github-token.sh" get "$repository")
+else
+  GH_TOKEN=$(bash "$(dirname "$self")/../github-token.sh" get)
+fi
 # gh reads GH_TOKEN for github.com only, and GH_ENTERPRISE_TOKEN for the host GH_HOST names. Always both: git
 # runs this as its credential helper from programs that do not have GH_HOST.
 export GH_TOKEN GH_ENTERPRISE_TOKEN="$GH_TOKEN"

@@ -435,6 +435,30 @@ check "and taken off the box" "no" sh -c "test -e $grant_file || echo no"
 exact "the box's own token is given for it after" "ghs_MAIN" token get moyn-dev/studio-next
 check "grants says when the box holds none" "this box holds no grant" token grants
 
+# git's credential helper and gh hand a held grant's token for its repository, the box's own for every other.
+answer 200 "$granted"
+token ask moyn-dev/studio-next workflows:write > /dev/null
+# shellcheck disable=SC2329 # check calls it
+helper() { printf '%s\n' "${@:2}" "" | on_box git-credential-kitchen "$1"; }
+check "git gets the grant's token for its repository" "$(printf 'username=x-access-token\npassword=ghs_GRANT_0123456789abcdefghij')" helper get protocol=https host=github.com path=moyn-dev/studio-next.git
+check "named in another case, without .git" "password=ghs_GRANT_0123456789abcdefghij" helper get protocol=https host=github.com path=Moyn-Dev/Studio-Next
+check "a repository without a grant goes to gh, with the box's token" "gh auth git-credential get with ghs_MAIN" helper get protocol=https host=github.com path=moyn-dev/other.git
+check "so does a request without a path" "gh auth git-credential get with ghs_MAIN" helper get protocol=https host=github.com
+check "and another host" "gh auth git-credential get with ghs_MAIN" helper get protocol=https host=gist.github.com path=moyn-dev/studio-next.git
+check "store goes to gh" "gh auth git-credential store with ghs_MAIN" helper store protocol=https host=github.com path=moyn-dev/studio-next.git username=x-access-token password=p
+check "erase goes to gh" "gh auth git-credential erase with ghs_MAIN" helper erase protocol=https host=github.com path=moyn-dev/studio-next.git
+printf 'GH_HOST=github.example.test\n' >> "$state/env"
+check "the Enterprise host GH_HOST names in env gets the grant's token" "password=ghs_GRANT_0123456789abcdefghij" helper get protocol=https host=github.example.test path=moyn-dev/studio-next.git
+sed -i '/^GH_HOST=/d' "$state/env"
+check "real git asks the helper with the path and takes the grant's token" "password=ghs_GRANT_0123456789abcdefghij" on_box git -c credential.helper= -c "credential.https://github.com.helper=!'$state/box/bin/git-credential-kitchen'" -c credential.https://github.com.useHttpPath=true credential fill <<<$'url=https://github.com/moyn-dev/studio-next.git\n'
+check "gh -R <repository> gets the grant's token" "gh pr list -R moyn-dev/studio-next with ghs_GRANT_0123456789abcdefghij" on_box gh pr list -R moyn-dev/studio-next
+check "gh --repo <repository> too" "with ghs_GRANT_0123456789abcdefghij" on_box gh pr create --repo moyn-dev/studio-next
+check "gh --repo=<repository> too" "with ghs_GRANT_0123456789abcdefghij" on_box gh pr create --repo=Moyn-Dev/Studio-Next
+check "gh with GH_REPO naming it too" "gh pr list with ghs_GRANT_0123456789abcdefghij" on_box env GH_REPO=moyn-dev/studio-next gh pr list
+check "gh for another repository gets the box's token" "with ghs_MAIN" on_box gh pr list -R moyn-dev/other
+check "gh without a repository gets the box's token" "gh api user with ghs_MAIN" on_box gh api user
+rm -rf "$state/github-grants"
+
 # A renewal under way when a launch by hand arrives: the launch waits for it, then its token stands.
 # flock here tells the test that it was asked, so the test knows the launch has reached the lock.
 cat > "$box/stub/flock" <<SH
@@ -824,7 +848,8 @@ check "the thread asks the agent to read the issue" "t3 thread start . please re
 check "the clone is on the issue's branch" "issues/12" git -C "$lb/foo" rev-parse --abbrev-ref HEAD
 check "commits carry the launcher's GitHub name, which the Launch names" "Test Er" git config -f "$lb/.gitconfig" user.name
 check "commits carry the launcher's GitHub address" "7+tester@users.noreply.github.com" git config -f "$lb/.gitconfig" user.email
-check "git asks box/bin/gh for the token" "!'$lb/.kitchen-setup/box/bin/gh' auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
+check "git asks box/bin/git-credential-kitchen for the token" "!'$lb/.kitchen-setup/box/bin/git-credential-kitchen'" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
+exact "and sends it the repository's path, for a grant" "true" git config -f "$lb/.gitconfig" credential.https://github.com.useHttpPath
 check "the proxy goes to Claude Code" "ANTHROPIC_BASE_URL=https://proxy.test" cat "$lb/.kitchen-setup/agent.env"
 check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.codex/config.toml"
 check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.kitchen-setup/box/box.sh serve 3773 $lb/foo" cat "$lb/.config/systemd/user/kitchen-t3.service"
@@ -1173,7 +1198,8 @@ fi
 enterprise=$(printf 'PROXY_API_KEY=pk\nGH_TOKEN=gho_ENT\nGH_HOST=github.example.test\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
   on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 https://proxy.test 3773 2>&1; echo "rc=$?")
 exact "a Launch for a GitHub Enterprise host exits 0" "rc=0" tail -1 <<<"$enterprise"
-check "git asks box/bin/gh for that host's token too" "!'$lb/.kitchen-setup/box/bin/gh' auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.example.test.helper
+check "git asks box/bin/git-credential-kitchen for that host's token too" "!'$lb/.kitchen-setup/box/bin/git-credential-kitchen'" git config -f "$lb/.gitconfig" --get-all credential.https://github.example.test.helper
+exact "with the repository's path" "true" git config -f "$lb/.gitconfig" credential.https://github.example.test.useHttpPath
 on_lb bash "$lb/.kitchen-setup/box/bin/gh" auth status
 check "gh gets the token under the name it reads for another host" "gh auth status with gho_ENT, for another host gho_ENT" cat "$lb/calls"
 t3_masks
@@ -1275,7 +1301,7 @@ check "nor the Incus client key an infra repository's setup wrote" "removed $lb/
 exact "env and agent.env stay for shell.sh, empty" "00" sh -c "echo \$(wc -c < '$lb/.kitchen-setup/env') \$(wc -c < '$lb/.kitchen-setup/agent.env')"
 exact "nor the launcher's git name" "" git config -f "$lb/.gitconfig" user.name
 exact "nor their git address" "" git config -f "$lb/.gitconfig" user.email
-check "git still asks box/bin/gh for the token" "auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
+check "git still asks box/bin/git-credential-kitchen for the token" "!'$lb/.kitchen-setup/box/bin/git-credential-kitchen'" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
 exact "nor the proxy in Codex's config, whose own tables stay" "01" sh -c "echo \$(grep -c proxy '$lb/.codex/config.toml') \$(grep -c '^\[marketplaces.keep\]' '$lb/.codex/config.toml')"
 exact "nor the proxy in agy's settings, whose other keys stay" '{"theme":"mine"}' jq -c . "$lb/.gemini/antigravity-cli/settings.json"
 exact "nor Docker's auths, whose credential helpers stay" '{"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}' jq -c . "$lb/.docker/config.json"
