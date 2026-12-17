@@ -45,8 +45,8 @@ pub async fn show(
             session => shown(&agent_session, &source, &archive, &known).await?,
             prompts => prompts,
             chunk => chunk,
-            parent => related(&agent_session, Related::Parent).await?,
-            children => related(&agent_session, Related::Children).await?,
+            parent => related(&agent_session, Related::Parent, &known).await?,
+            children => related(&agent_session, Related::Children, &known).await?,
             can_evaluate => evaluation::model().is_some(),
         },
     )
@@ -117,8 +117,9 @@ enum Related {
     Children,
 }
 
-/// The session this one is a subagent of, or its subagents, as links.
-async fn related(session: &AgentSession, which: Related) -> laravel::Result<Vec<Value>> {
+/// The session this one is a subagent of, or its subagents, as links. They are of the same
+/// archive, so the same `known` redacts their titles.
+async fn related(session: &AgentSession, which: Related, known: &Redactor) -> laravel::Result<Vec<Value>> {
     let same = AgentSession::archive_id.eq(session.archive_id) & AgentSession::agent.eq(session.agent);
     let found = match which {
         Related::Parent => match &session.parent_key {
@@ -145,7 +146,7 @@ async fn related(session: &AgentSession, which: Related) -> laravel::Result<Vec<
             json!({
                 "id": related.id,
                 "href": format!("/stats/sessions/{}", related.id),
-                "title": related.title,
+                "title": related.title.as_deref().map(|title| known.text(title)),
                 "prompts": related.prompts,
                 "tool_calls": related.tool_calls,
             })

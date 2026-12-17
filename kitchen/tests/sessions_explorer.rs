@@ -537,3 +537,65 @@ async fn a_csv_cell_starting_with_a_tab_or_carriage_return_is_no_formula(app: Ap
 
     Ok(())
 }
+
+/// A search for a word inside a value the Kitchen learns after indexing: the snippet's hit marks
+/// must not split the value so that its redaction misses it.
+#[laravel::test(app = simulated_app)]
+async fn a_search_hit_inside_a_value_learned_later_does_not_show_it(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let (shared, _) = lenas_archives(
+        &disk,
+        &claude_with(&format!("Deploy with {LATER_SECRET} today")),
+        &claude_with("nothing"),
+    )
+    .await?;
+    repository_secret("LATER", LATER_SECRET).await;
+
+    let found = stats(&app, &lena, "?q=shape").await;
+
+    assert_eq!(ids(&found), [session_of(&shared).await?.id]);
+    let shown = found.to_string();
+    assert!(!shown.contains("LEARNEDLATER") && !shown.contains("0f-no"), "{shown}");
+    assert!(shown.contains("[secret]"), "{shown}");
+
+    Ok(())
+}
+
+/// A subagent's page names its parent, and the parent's page its subagents: both titles are read
+/// through the redactor, as every other text is.
+#[laravel::test(app = simulated_app)]
+async fn a_value_learned_later_is_hidden_in_a_parents_and_a_subagents_title(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let parent = json!({"type": "user", "timestamp": "2026-12-16T10:00:00Z", "message": {"content": format!("Parent uses {LATER_SECRET}")}});
+    let child = json!({"type": "user", "timestamp": "2026-12-16T10:00:05Z", "message": {"content": format!("Child uses {LATER_SECRET}")}});
+    let (shared, _) = lenas_archives(
+        &disk,
+        &tar_of(&[
+            (CLAUDE_PATH, format!("{parent}\n").into_bytes()),
+            (SUBAGENT_PATH, format!("{child}\n").into_bytes()),
+        ]),
+        &claude_with("nothing"),
+    )
+    .await?;
+    repository_secret("LATER", LATER_SECRET).await;
+    let sessions = AgentSession::query()
+        .filter(AgentSession::archive_id.eq(shared.id))
+        .get()
+        .await?;
+    assert_eq!(sessions.len(), 2);
+
+    for session in sessions {
+        let page = app
+            .get(format!("/stats/sessions/{}", session.id))
+            .with_cookies_from(&lena)
+            .await;
+        let related = page.assert_inertia().prop("parent").expect("parent").to_string()
+            + &page.assert_inertia().prop("children").expect("children").to_string();
+        assert!(!related.contains(LATER_SECRET), "{related}");
+        assert!(related.contains("[secret]"), "{related}");
+    }
+
+    Ok(())
+}

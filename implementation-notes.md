@@ -19,6 +19,17 @@ waits for the next delete of its Box. The rule from the issue, that nothing
 removes an archive unless an operator sets a limit, applies to deleted Boxes
 alone.
 
+**Snippets are cut in Rust, not by FTS5's `snippet()`.** FTS5 put its hit marks
+inside a value that the redactor learned after indexing, for example a search
+for `shape` in `LEARNEDLATER-0f-no-shape-9`. The redactor then no longer matched
+the whole value and the page showed it. FTS5 also cut a value at the window's
+edge. FTS5 still picks the first prompt that matches. The Kitchen redacts that
+prompt whole, finds the search words as whole words in any case, and marks them.
+The alternative was to strip FTS5's marks, redact, and add the marks again by
+offset. Offsets move when the redactor replaces text, so that was rejected. A
+word found only inside a redacted value marks nothing, and the window then
+starts at the start of the prompt.
+
 ## 2026-12-17 — Kitchen sessions explorer: index, list, detail, rating, evaluation, export (#436)
 
 **FTS5 is available and used.** The bundled `libsqlite3-sys` 0.40 builds SQLite with

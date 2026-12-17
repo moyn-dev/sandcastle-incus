@@ -27,10 +27,9 @@ pub const PAGE_SIZE: u64 = 50;
 /// The most sessions one export holds.
 pub const EXPORT_LIMIT: u64 = 5000;
 
-/// Marks around a search hit in a snippet. Private-use characters: no redaction rule touches
-/// them and no prompt is likely to hold them.
-const HIT_START: &str = "\u{e000}";
-const HIT_END: &str = "\u{e001}";
+/// How many characters of a prompt a snippet shows before its first hit, and in all.
+const SNIPPET_BEFORE: usize = 60;
+const SNIPPET_CHARS: usize = 200;
 
 /// The list's filters as the query string carries them, each optional. A value that does not
 /// parse filters nothing.
@@ -118,12 +117,18 @@ impl SessionFilters {
 
     /// The words of the search as FTS5 reads them: each one quoted, all of them needed.
     pub fn search(&self) -> Option<String> {
-        let words: Vec<String> = Self::text(&self.q)?
-            .split_whitespace()
+        let words: Vec<String> = self
+            .search_words()
+            .iter()
             .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
             .collect();
 
         (!words.is_empty()).then(|| words.join(" "))
+    }
+
+    /// The words of the search as the person typed them.
+    pub fn search_words(&self) -> Vec<&str> {
+        Self::text(&self.q).map_or_else(Vec::new, |q| q.split_whitespace().collect())
     }
 
     /// The filters that took, by name, for the page to show what it filtered by.
@@ -461,16 +466,21 @@ pub async fn rows(
         .into_iter()
         .map(|user| (user.id, user.login))
         .collect();
-    let mut snippets = match filters.search() {
-        Some(search) => snippets(&search, &sessions).await?,
+    let mut found = match filters.search() {
+        Some(search) => found_prompts(&search, &sessions).await?,
         None => HashMap::new(),
     };
+    let words = filters.search_words();
 
     let mut rows = Vec::with_capacity(sessions.len());
     for session in sessions {
         let live = matches!(visible.source(session.archive_id), Some(Source::Live(_)));
         let known = visible.redactor(session.archive_id).await?;
-        let snippet = snippets.remove(&session.id).map(|snippet| parts(&known.text(&snippet)));
+        // Redacted whole before the hits are marked: a mark inside a value would hide it from
+        // the redactor.
+        let snippet = found
+            .remove(&session.id)
+            .map(|prompt| snippet(&known.text(&prompt), &words));
         rows.push(Row {
             id: session.id,
             href: format!("/stats/sessions/{}", session.id),
@@ -514,18 +524,17 @@ pub async fn rows(
 #[derive(db::FromRow)]
 struct Found {
     agent_session_id: i64,
-    snippet: String,
+    text: String,
 }
 
-/// The first place the search found its words in each session's prompts.
-async fn snippets(search: &str, sessions: &[AgentSession]) -> laravel::Result<HashMap<u64, String>> {
+/// The first prompt of each session in which the search found its words.
+async fn found_prompts(search: &str, sessions: &[AgentSession]) -> laravel::Result<HashMap<u64, String>> {
     let ids: Vec<i64> = sessions.iter().map(|session| session.id as i64).collect();
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
     let found = db::query!(
-        "SELECT p.agent_session_id AS agent_session_id, \
-         snippet(agent_session_prompts_fts, 0, {HIT_START}, {HIT_END}, '…', 16) AS snippet \
+        "SELECT p.agent_session_id AS agent_session_id, p.text AS text \
          FROM agent_session_prompts_fts JOIN agent_session_prompts p ON p.id = agent_session_prompts_fts.rowid \
          WHERE agent_session_prompts_fts MATCH {search} AND p.agent_session_id IN ({...ids}) \
          ORDER BY p.agent_session_id, p.ordinal"
@@ -535,39 +544,65 @@ async fn snippets(search: &str, sessions: &[AgentSession]) -> laravel::Result<Ha
 
     let mut first = HashMap::new();
     for found in found {
-        first.entry(found.agent_session_id as u64).or_insert(found.snippet);
+        first.entry(found.agent_session_id as u64).or_insert(found.text);
     }
 
     Ok(first)
 }
 
-/// A snippet as runs of text and hits.
-fn parts(snippet: &str) -> Vec<SnippetPart> {
-    let mut parts = Vec::new();
-    let mut rest = snippet;
-    while let Some(start) = rest.find(HIT_START) {
-        if start > 0 {
-            parts.push(SnippetPart {
-                text: rest[..start].to_owned(),
-                hit: false,
-            });
-        }
-        let after = &rest[start + HIT_START.len()..];
-        let end = after.find(HIT_END).unwrap_or(after.len());
-        parts.push(SnippetPart {
-            text: after[..end].to_owned(),
-            hit: true,
-        });
-        rest = after.get(end + HIT_END.len()..).unwrap_or_default();
+/// Where in a redacted prompt the search's words stand, as runs of text and hits: a window of
+/// the prompt around the first hit, each word marked where it stands as a whole word, in any
+/// case. A word only inside a redacted value is found nowhere, and the window starts at the
+/// prompt's start.
+fn snippet(text: &str, words: &[&str]) -> Vec<SnippetPart> {
+    let chars: Vec<char> = text.chars().collect();
+    let words: Vec<Vec<char>> = words
+        .iter()
+        .map(|word| word.chars().map(lower).collect::<Vec<char>>())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let stands_at = |at: usize, word: &[char]| {
+        let end = at + word.len();
+        end <= chars.len()
+            && chars[at..end].iter().map(|c| lower(*c)).eq(word.iter().copied())
+            && (at == 0 || !chars[at - 1].is_alphanumeric())
+            && chars.get(end).is_none_or(|next| !next.is_alphanumeric())
+    };
+    let hit_at = |at: usize| words.iter().find(|word| stands_at(at, word)).map(Vec::len);
+    let first = (0..chars.len()).find(|&at| hit_at(at).is_some()).unwrap_or(0);
+    let start = first.saturating_sub(SNIPPET_BEFORE);
+    let end = (start + SNIPPET_CHARS).min(chars.len());
+
+    let mut parts: Vec<SnippetPart> = Vec::new();
+    let mut push = |text: String, hit: bool| match parts.last_mut() {
+        Some(last) if last.hit == hit => last.text.push_str(&text),
+        _ => parts.push(SnippetPart { text, hit }),
+    };
+    if start > 0 {
+        push("…".to_owned(), false);
     }
-    if !rest.is_empty() {
-        parts.push(SnippetPart {
-            text: rest.to_owned(),
-            hit: false,
-        });
+    let mut at = start;
+    while at < end {
+        match hit_at(at).filter(|len| at + len <= end) {
+            Some(len) => {
+                push(chars[at..at + len].iter().collect(), true);
+                at += len;
+            }
+            None => {
+                push(chars[at].to_string(), false);
+                at += 1;
+            }
+        }
+    }
+    if end < chars.len() {
+        push("…".to_owned(), false);
     }
 
     parts
+}
+
+fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
 }
 
 /// A session the person may open, with where its archive comes from and what they may do with
@@ -628,30 +663,40 @@ pub struct Prompt {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_snippet_is_split_into_its_hits() {
-        let snippet = format!("…fix the {HIT_START}archive{HIT_END} page and {HIT_START}test{HIT_END}");
+    fn part(text: &str, hit: bool) -> SnippetPart {
+        SnippetPart { text: text.into(), hit }
+    }
 
+    #[test]
+    fn a_snippet_marks_whole_words_in_any_case() {
         assert_eq!(
-            parts(&snippet),
+            snippet("Fix the Archive page and test the latest archive", &["archive", "TEST"]),
             [
-                SnippetPart {
-                    text: "…fix the ".into(),
-                    hit: false
-                },
-                SnippetPart {
-                    text: "archive".into(),
-                    hit: true
-                },
-                SnippetPart {
-                    text: " page and ".into(),
-                    hit: false
-                },
-                SnippetPart {
-                    text: "test".into(),
-                    hit: true
-                },
+                part("Fix the ", false),
+                part("Archive", true),
+                part(" page and ", false),
+                part("test", true),
+                part(" the latest ", false),
+                part("archive", true),
             ]
+        );
+    }
+
+    #[test]
+    fn a_snippet_is_a_window_around_the_first_hit() {
+        let text = format!("{} needle {}", "a".repeat(100), "b".repeat(300));
+        let parts = snippet(&text, &["needle"]);
+
+        assert_eq!(parts[0].text, format!("…{} ", "a".repeat(SNIPPET_BEFORE - 1)));
+        assert_eq!(parts[1], part("needle", true));
+        assert!(parts[2].text.ends_with('…'));
+    }
+
+    #[test]
+    fn a_word_only_inside_a_redacted_value_marks_nothing() {
+        assert_eq!(
+            snippet("Deploy with [secret] today", &["shape"]),
+            [part("Deploy with [secret] today", false)]
         );
     }
 
