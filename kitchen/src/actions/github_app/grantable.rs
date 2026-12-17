@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::actions::github::Repository;
-use crate::actions::launch::{SiblingName, python_repr};
+use super::manifest::BoxAccess;
+use crate::actions::kitchen_py::python_repr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Grantable {
@@ -15,38 +15,15 @@ pub enum Grantable {
     Statuses,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Level {
-    Read,
-    Write,
-}
-
-impl Level {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Write => "write",
-        }
-    }
-
-    fn parse(word: &str) -> Option<Self> {
-        match word {
-            "read" => Some(Self::Read),
-            "write" => Some(Self::Write),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct GrantableRow {
     pub permission: Grantable,
     pub name: &'static str,
-    pub levels: &'static [Level],
-    pub implies: &'static [(Grantable, Level)],
+    pub levels: &'static [BoxAccess],
+    pub implies: &'static [(Grantable, BoxAccess)],
 }
 
-const BOTH: &[Level] = &[Level::Read, Level::Write];
+const BOTH: &[BoxAccess] = &[BoxAccess::Read, BoxAccess::Write];
 
 pub const GRANTABLE: &[GrantableRow] = &[
     GrantableRow {
@@ -72,8 +49,8 @@ pub const GRANTABLE: &[GrantableRow] = &[
     GrantableRow {
         permission: Grantable::Workflows,
         name: "workflows",
-        levels: &[Level::Write],
-        implies: &[(Grantable::Contents, Level::Write)],
+        levels: &[BoxAccess::Write],
+        implies: &[(Grantable::Contents, BoxAccess::Write)],
     },
     GrantableRow {
         permission: Grantable::Actions,
@@ -135,7 +112,7 @@ fn levels_of(permission: &Grantable) -> String {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GrantPermissions(BTreeMap<Grantable, Level>);
+pub struct GrantPermissions(BTreeMap<Grantable, BoxAccess>);
 
 impl GrantPermissions {
     pub fn parse<'a>(words: impl IntoIterator<Item = &'a str>) -> Result<Self, BadPermission> {
@@ -173,11 +150,11 @@ impl GrantPermissions {
             .all(|(permission, level)| self.0.get(permission).is_some_and(|held| held >= level))
     }
 
-    pub fn highest(&self) -> Option<Level> {
+    pub fn highest(&self) -> Option<BoxAccess> {
         self.0.values().copied().max()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (Grantable, Level)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (Grantable, BoxAccess)> + '_ {
         self.0.iter().map(|(permission, level)| (*permission, *level))
     }
 
@@ -201,61 +178,20 @@ impl fmt::Display for GrantPermissions {
     }
 }
 
-fn parse_one(word: &str) -> Result<(Grantable, Level), BadPermission> {
+fn parse_one(word: &str) -> Result<(Grantable, BoxAccess), BadPermission> {
     let Some((name, level)) = word.split_once(':') else {
         return Err(BadPermission::NotNameLevel(word.to_owned()));
     };
     let Some(row) = GRANTABLE.iter().find(|row| row.name == name) else {
         return Err(BadPermission::NotGrantable(word.to_owned()));
     };
-    match Level::parse(level).filter(|level| row.levels.contains(level)) {
+    match BoxAccess::parse(level).filter(|level| row.levels.contains(level)) {
         Some(level) => Ok((row.permission, level)),
         None => Err(BadPermission::BadLevel {
             permission: row.permission,
             written: word.to_owned(),
         }),
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GrantTarget {
-    Bare(SiblingName),
-    Owned { owner: SiblingName, name: SiblingName },
-}
-
-impl GrantTarget {
-    pub fn parse(written: &str) -> Option<Self> {
-        match written.split_once('/') {
-            Some((owner, name)) => Some(Self::Owned {
-                owner: SiblingName::parse(owner)?,
-                name: SiblingName::parse(name)?,
-            }),
-            None => Some(Self::Bare(SiblingName::parse(written)?)),
-        }
-    }
-
-    pub fn repository(&self, box_owner: &str) -> laravel::Result<Repository> {
-        Ok(match self {
-            Self::Bare(name) => format!("{box_owner}/{name}"),
-            Self::Owned { owner, name } => format!("{owner}/{name}"),
-        }
-        .parse()?)
-    }
-}
-
-impl fmt::Display for GrantTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Bare(name) => write!(f, "{name}"),
-            Self::Owned { owner, name } => write!(f, "{owner}/{name}"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Grant {
-    pub target: GrantTarget,
-    pub permissions: GrantPermissions,
 }
 
 #[cfg(test)]
@@ -273,7 +209,7 @@ mod tests {
         assert!(contents.covers(&reads));
         assert!(!reads.covers(&contents));
         assert!(!contents.covers(&workflows.with_implied()));
-        assert_eq!(workflows.highest(), Some(Level::Write));
+        assert_eq!(workflows.highest(), Some(BoxAccess::Write));
     }
 
     #[test]

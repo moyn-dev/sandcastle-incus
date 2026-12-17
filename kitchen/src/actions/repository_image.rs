@@ -348,9 +348,7 @@ fn by_repository(launches: Vec<Job>) -> Vec<(Repository, u64)> {
         let Some(repository) = repository_of(&launch) else {
             continue;
         };
-        let seen = repositories
-            .iter()
-            .any(|(known, _)| known.to_string().eq_ignore_ascii_case(&repository.to_string()));
+        let seen = repositories.iter().any(|(known, _)| known.same_as(&repository));
         if !seen {
             repositories.push((repository, launch.user_id));
         }

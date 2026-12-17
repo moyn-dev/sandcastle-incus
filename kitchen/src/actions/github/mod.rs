@@ -54,6 +54,11 @@ impl Repository {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// Whether the two name one repository: GitHub compares owner and name without case.
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.owner.eq_ignore_ascii_case(&other.owner) && self.name.eq_ignore_ascii_case(&other.name)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

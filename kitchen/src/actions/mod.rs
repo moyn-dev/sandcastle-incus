@@ -20,6 +20,7 @@ pub mod job_log;
 pub mod job_toast;
 pub mod jobs;
 pub mod jot;
+pub mod kitchen_py;
 pub mod launch;
 pub mod membership;
 pub mod one_password;

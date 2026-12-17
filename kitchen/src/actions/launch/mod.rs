@@ -13,8 +13,8 @@ mod toml_1_0;
 pub use self::bake::bake;
 pub use self::box_files::archive as box_files_archive;
 pub use self::kitchen_setup::{
-    Features, HostAccess, InvalidKitchenSetup, InvalidSiblings, KitchenSetup, LeftOut, MAX_GRANTS, MAX_SIBLINGS, Need,
-    Packages, ReadSetup, SecretAsk, SecretName, SiblingName, Siblings, python_repr,
+    Features, Grant, GrantTarget, HostAccess, InvalidKitchenSetup, InvalidSiblings, KitchenSetup, LeftOut, MAX_GRANTS,
+    MAX_SIBLINGS, Need, Packages, ReadSetup, SecretAsk, SecretName, SiblingName, Siblings,
 };
 pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};

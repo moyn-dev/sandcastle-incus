@@ -10,10 +10,11 @@ use super::{NoLauncher, by_secret, launcher_of};
 use crate::actions::boxes::Audience;
 use crate::actions::github::{self, Repository};
 use crate::actions::github_app::{
-    self, AppUnavailable, BoxAccess, BoxRepository, BoxTokenRefused, GrantPermissions, GrantTarget, GrantedToken,
-    Level, Named, RepositoryReader,
+    self, AppUnavailable, BoxAccess, BoxRepository, BoxTokenRefused, GrantPermissions, GrantedToken, Named,
+    RepositoryReader,
 };
-use crate::actions::launch::{KitchenSetup, python_repr};
+use crate::actions::kitchen_py::python_repr;
+use crate::actions::launch::{GrantTarget, KitchenSetup};
 use crate::actions::membership;
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, User};
@@ -106,12 +107,12 @@ pub enum AskRefused {
     Unreadable { own: Repository, reason: String },
     #[error(
         "{login} cannot {} {target} on GitHub now, so the Box they launched gets no grant there.",
-        match .needs { Level::Read => "read", Level::Write => "write to" }
+        match .needs { BoxAccess::Read => "read", BoxAccess::Write => "write to" }
     )]
     LauncherCannot {
         login: String,
         target: Repository,
-        needs: Level,
+        needs: BoxAccess,
     },
     #[error(
         "The Kitchen's GitHub App is not installed on {owner}, or its installation does not reach {0}, so it gives no token for it.",
@@ -284,10 +285,7 @@ async fn granted(
     }
 
     let wanted = ask.permissions.with_implied();
-    let needs = match wanted.highest() {
-        Some(Level::Write) => BoxAccess::Write,
-        _ => BoxAccess::Read,
-    };
+    let needs = wanted.highest().unwrap_or(BoxAccess::Read);
     let theirs = match &target.reader {
         None => github::simulated_access(&launcher.login, &target.repository).await?,
         Some(reader) => github_app::launcher_may(reader, &target.repository, launcher).await?,
@@ -296,7 +294,7 @@ async fn granted(
         return Ok(Err(AskRefused::LauncherCannot {
             login: launcher.login.clone(),
             target: target.repository,
-            needs: wanted.highest().unwrap_or(Level::Read),
+            needs,
         }));
     }
 
@@ -324,7 +322,7 @@ fn app_refused(refused: BoxTokenRefused, repository: &Repository) -> AskRefused 
 
 async fn target(asked: &Repository, own: BoxRepository<'_>) -> laravel::Result<Option<Target>> {
     if github::is_simulated() {
-        let id = if asked.to_string().eq_ignore_ascii_case(&own.name.to_string()) {
+        let id = if asked.same_as(own.name) {
             own.id
         } else {
             github::simulated_repository_id(asked)
@@ -406,8 +404,7 @@ async fn leads_to(
     asked: &Repository,
     readers: &mut Readers,
 ) -> laravel::Result<bool> {
-    let same_name = |one: &Repository| one.to_string().eq_ignore_ascii_case(&named.to_string());
-    if same_name(asked) || same_name(&target.repository) {
+    if named.same_as(asked) || named.same_as(&target.repository) {
         return Ok(true);
     }
     let Some(own_reader) = &target.reader else {

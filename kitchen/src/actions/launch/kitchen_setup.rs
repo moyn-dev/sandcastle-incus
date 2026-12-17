@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use super::toml_1_0::first_toml_1_1;
-use crate::actions::github_app::{Grant, GrantPermissions, GrantTarget};
+use crate::actions::github::Repository;
+use crate::actions::github_app::GrantPermissions;
+use crate::actions::kitchen_py::python_repr;
 
 /// A repository's `kitchen-setup.toml`, read in full and checked as `images/box/kitchen.py`
 /// checks it on the Box. The two readers refuse the same files with the same words, and leave out
@@ -67,6 +69,49 @@ impl Packages {
 pub const MAX_SIBLINGS: usize = 16;
 
 pub const MAX_GRANTS: usize = 16;
+
+/// A `[[github.grants]]` repository: a name in the Box repository's owner, or `owner/name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantTarget {
+    Bare(SiblingName),
+    Owned { owner: SiblingName, name: SiblingName },
+}
+
+impl GrantTarget {
+    pub fn parse(written: &str) -> Option<Self> {
+        match written.split_once('/') {
+            Some((owner, name)) => Some(Self::Owned {
+                owner: SiblingName::parse(owner)?,
+                name: SiblingName::parse(name)?,
+            }),
+            None => Some(Self::Bare(SiblingName::parse(written)?)),
+        }
+    }
+
+    pub fn repository(&self, box_owner: &str) -> laravel::Result<Repository> {
+        Ok(match self {
+            Self::Bare(name) => format!("{box_owner}/{name}"),
+            Self::Owned { owner, name } => format!("{owner}/{name}"),
+        }
+        .parse()?)
+    }
+}
+
+impl fmt::Display for GrantTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bare(name) => write!(f, "{name}"),
+            Self::Owned { owner, name } => write!(f, "{owner}/{name}"),
+        }
+    }
+}
+
+/// One `[[github.grants]]` entry: what the default branch approves a Box may ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub target: GrantTarget,
+    pub permissions: GrantPermissions,
+}
 
 /// A repository name without its owner: `[A-Za-z0-9._-]{1,100}`, not `.` or `..`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,16 +559,15 @@ fn github(github: Option<&Value>) -> Result<GitHubTable, InvalidKitchenSetup> {
         },
     };
 
-    let (grants, in_grants) = grants(github.get("grants"))?;
-    let mut in_grants = Some(in_grants);
-    let left_out = github
-        .keys()
-        .flat_map(|key| match key.as_str() {
-            "repositories" | "packages" => Vec::new(),
-            "grants" => in_grants.take().unwrap_or_default(),
-            _ => vec![LeftOut(format!("[github] {}", key_shown(key)))],
-        })
-        .collect();
+    let (grants, mut in_grants) = grants(github.get("grants"))?;
+    let mut left_out = Vec::new();
+    for key in github.keys() {
+        match key.as_str() {
+            "grants" => left_out.append(&mut in_grants),
+            "repositories" | "packages" => {}
+            _ => left_out.push(LeftOut(format!("[github] {}", key_shown(key)))),
+        }
+    }
 
     Ok((siblings, packages, grants, left_out))
 }
@@ -672,34 +716,6 @@ fn shown(value: &Value) -> String {
         Value::Array(list) => format!("[{}]", list.iter().map(shown).collect::<Vec<_>>().join(", ")),
         Value::Table(_) => "a table".to_owned(),
     }
-}
-
-/// A string as Python's `repr` writes it, for ASCII: the quote Python picks, and its escapes for a
-/// backslash and control characters. A refusal that names a value is one line in both readers.
-pub fn python_repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut repr = String::from(quote);
-    for c in text.chars() {
-        match c {
-            '\\' => repr.push_str("\\\\"),
-            '\n' => repr.push_str("\\n"),
-            '\r' => repr.push_str("\\r"),
-            '\t' => repr.push_str("\\t"),
-            c if c == quote => {
-                repr.push('\\');
-                repr.push(c);
-            }
-            c if c.is_ascii_control() => repr.push_str(&format!("\\x{:02x}", u32::from(c))),
-            c => repr.push(c),
-        }
-    }
-    repr.push(quote);
-
-    repr
 }
 
 /// `[A-Za-z0-9][A-Za-z0-9._-]*`, as `kitchen.py` checks a plugin name.

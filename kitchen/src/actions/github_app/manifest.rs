@@ -47,7 +47,7 @@ pub fn permissions() -> Vec<(&'static str, &'static str)> {
 
 /// What a Box's GitHub token may do on its repository: what its launcher can do there, never
 /// more than [`BOX_PERMISSIONS`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BoxAccess {
     Read,
     Write,
@@ -62,6 +62,21 @@ pub fn admits(token: BoxAccess, theirs: RepositoryAccess) -> bool {
 }
 
 impl BoxAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+
+    pub(super) fn parse(word: &str) -> Option<Self> {
+        match word {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            _ => None,
+        }
+    }
+
     /// The Box's access for a launcher's. `None` for a launcher without access: no Box token.
     pub fn of(access: RepositoryAccess) -> Option<Self> {
         match access {
