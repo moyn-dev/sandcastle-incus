@@ -719,7 +719,7 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 		`KITCHEN_ADMINS="alice,bob"`,
 		`KITCHEN_SIMULATE_GITHUB_TOKEN="sim"`,
 		`KITCHEN_BOX_IMAGE="kitchen-box-latest"`,
-		`KITCHEN_ARCHIVE_DAYS="90"`,
+		`KITCHEN_ARCHIVE_DAYS="0"`,
 		`GITHUB_CLIENT_SECRET="se\"cr\\etINJECTED=1"`,
 	} {
 		if !strings.Contains(env, "\n"+want+"\n") {
@@ -763,7 +763,7 @@ func TestKitchenEnvironmentAndUnits(t *testing.T) {
 		t.Error("the queue worker and the scheduler run the framework's commands")
 	}
 	// A bake takes minutes; a Launch must not wait behind it on the one worker.
-	if !strings.Contains(kitchenBakeUnit(), "ExecStart=/usr/local/bin/kitchen queue:work --queue=bakes\n") ||
+	if !strings.Contains(kitchenBakeUnit(), "ExecStart=/usr/local/bin/kitchen queue:work --queue=bakes,sessions\n") ||
 		!strings.Contains(kitchenBakeUnit(), "\nKillMode=mixed\n") {
 		t.Errorf("the bakes have a worker of their own:\n%s", kitchenBakeUnit())
 	}

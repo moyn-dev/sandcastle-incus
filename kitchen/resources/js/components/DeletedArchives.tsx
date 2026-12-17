@@ -63,7 +63,8 @@ export default function DeletedArchives({ archives }: { archives: ArchiveSummary
                     <p className="text-sm text-muted">
                         The agent sessions of a Box, archived when it was deleted: Claude Code&rsquo;s{' '}
                         <code>~/.claude/projects</code>, Codex&rsquo;s <code>~/.codex/sessions</code> and T3&rsquo;s
-                        database, as a <code>.tar.zst</code>. Kept for {archives[0].keep_days} days.
+                        database, as a <code>.tar.zst</code>.{' '}
+                        {archives[0].keep_days ? `Kept for ${archives[0].keep_days} days.` : 'Kept for good.'}
                     </p>
                 </>
             )}

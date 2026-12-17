@@ -1,0 +1,399 @@
+//! Codex's sessions: `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, one JSON record a line.
+//! `session_meta` names the session, `turn_context` the model, `event_msg` the person's prompts,
+//! the token counts and errors, and `response_item` the replies, the reasoning and the tool calls
+//! with their outputs. `src/actions/activity.py` reads the same records on a Box.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::Value;
+
+use super::{Event, Parsed, TITLE_CHARS, What, first_line, time, tool_input};
+use crate::actions::transcript::{Entry, EntryKind};
+use crate::models::Agent;
+
+/// Where Codex's sessions are in an archive.
+pub const SESSIONS: &str = ".codex/sessions/";
+
+/// How a tool's output says its command failed, when the output is text.
+static EXIT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^(?:Exit code:|Process exited with code)\s*(-?\d+)").unwrap());
+
+/// How much of a tool's result and input a page shows, as for Claude Code.
+const RESULT_CHARS: usize = 4000;
+const INPUT_CHARS: usize = 400;
+
+pub fn is_session(path: &str) -> bool {
+    path.strip_prefix(SESSIONS).is_some_and(|under| {
+        under
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+    })
+}
+
+pub struct Reader {
+    parsed: Parsed,
+    /// The session's running token total, whose growth is what each count adds.
+    total: (i64, i64),
+    /// A rollout repeats a prompt as a `response_item`; it counts once, from its `event_msg`,
+    /// unless the file has none.
+    replayed_prompts: Vec<Event>,
+    told_prompt: bool,
+}
+
+impl Reader {
+    pub fn at(path: &str) -> Option<Self> {
+        if !is_session(path) {
+            return None;
+        }
+        let stem = path.rsplit('/').next()?.strip_suffix(".jsonl")?;
+
+        Some(Self {
+            parsed: Parsed {
+                agent: Agent::Codex,
+                key: stem.to_owned(),
+                parent_key: None,
+                member: path.to_owned(),
+                title: None,
+                events: Vec::new(),
+            },
+            total: (0, 0),
+            replayed_prompts: Vec::new(),
+            told_prompt: false,
+        })
+    }
+
+    pub fn line(&mut self, line: &str) {
+        let Ok(Value::Object(record)) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let at = time(record.get("timestamp").and_then(Value::as_str));
+        let payload = record.get("payload").cloned().unwrap_or(Value::Null);
+        let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
+        let mut push = |what| self.parsed.events.push(Event::new(at, what));
+
+        match record.get("type").and_then(Value::as_str) {
+            Some("session_meta") => {
+                if let Some(id) = payload.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+                    self.parsed.key = id.to_owned();
+                }
+            }
+            Some("turn_context") => {
+                if !field("model").is_empty() {
+                    push(What::Model(field("model").to_owned()));
+                }
+            }
+            Some("event_msg") => match field("type") {
+                "user_message" => {
+                    if !field("message").trim().is_empty() {
+                        push(What::Prompt(field("message").to_owned()));
+                        self.told_prompt = true;
+                    }
+                }
+                "agent_message" | "agent_reasoning" => push(What::Said),
+                "error" | "stream_error" => push(What::Error),
+                "token_count" => {
+                    let total = payload.pointer("/info/total_token_usage");
+                    if let Some(total) = total {
+                        let count = |name: &str| total.get(name).and_then(Value::as_i64).unwrap_or(0);
+                        let now = (count("input_tokens"), count("output_tokens"));
+                        let grown = ((now.0 - self.total.0).max(0), (now.1 - self.total.1).max(0));
+                        self.total = (self.total.0.max(now.0), self.total.1.max(now.1));
+                        if grown != (0, 0) {
+                            push(What::Usage {
+                                input: grown.0,
+                                output: grown.1,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Some("response_item") => match field("type") {
+                "message" if field("role") == "user" => {
+                    let said = said_text(&payload);
+                    if !said.trim().is_empty() && !said.trim_start().starts_with('<') {
+                        self.replayed_prompts.push(Event::new(at, What::Prompt(said)));
+                    }
+                }
+                "message" | "reasoning" => push(What::Said),
+                "function_call" | "custom_tool_call" | "local_shell_call" => {
+                    let (name, input) = call(&payload);
+                    push(What::Tool {
+                        id: field("call_id").to_owned(),
+                        name,
+                        input,
+                    });
+                    if field("type") == "local_shell_call" && !field("status").is_empty() {
+                        push(What::Result {
+                            id: field("call_id").to_owned(),
+                            error: field("status") == "failed",
+                        });
+                    }
+                }
+                "function_call_output" | "custom_tool_call_output" => push(What::Result {
+                    id: field("call_id").to_owned(),
+                    error: failed(payload.get("output")),
+                }),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    pub fn finish(mut self) -> Option<Parsed> {
+        if !self.told_prompt {
+            self.parsed.events.append(&mut self.replayed_prompts);
+            self.parsed.events.sort_by_key(|event| event.at);
+        }
+        if self.parsed.events.is_empty() {
+            return None;
+        }
+        self.parsed.title = self.parsed.events.iter().find_map(|event| match &event.what {
+            What::Prompt(text) => first_line(text, TITLE_CHARS),
+            _ => None,
+        });
+
+        Some(self.parsed)
+    }
+}
+
+pub fn parse(path: &str, lines: impl IntoIterator<Item = String>) -> Option<Parsed> {
+    let mut reader = Reader::at(path)?;
+    for line in lines {
+        reader.line(&line);
+    }
+
+    reader.finish()
+}
+
+/// What one record of a rollout shows on a page, unredacted: the person's prompts, the replies,
+/// the reasoning, the tool calls and their outputs.
+pub fn entries(line: &str) -> Vec<Entry> {
+    let Ok(Value::Object(record)) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    let at = record
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let payload = record.get("payload").cloned().unwrap_or(Value::Null);
+    let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
+    let entry = |kind, text: String| Entry {
+        kind,
+        at: at.clone(),
+        text,
+        name: String::new(),
+        r#ref: String::new(),
+        error: false,
+    };
+
+    let shown = match (record.get("type").and_then(Value::as_str), field("type")) {
+        (Some("event_msg"), "user_message") => entry(EntryKind::Prompt, field("message").to_owned()),
+        (Some("response_item"), "message") if field("role") == "assistant" => {
+            entry(EntryKind::Reply, said_text(&payload))
+        }
+        (Some("response_item"), "reasoning") => {
+            let summary = payload
+                .get("summary")
+                .and_then(Value::as_array)
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|part| part.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            entry(EntryKind::Thinking, summary)
+        }
+        (Some("response_item"), "function_call" | "custom_tool_call" | "local_shell_call") => {
+            let (name, input) = call(&payload);
+            Entry {
+                name,
+                r#ref: field("call_id").to_owned(),
+                ..entry(EntryKind::Tool, clip(&input, INPUT_CHARS))
+            }
+        }
+        (Some("response_item"), "function_call_output" | "custom_tool_call_output") => Entry {
+            r#ref: field("call_id").to_owned(),
+            error: failed(payload.get("output")),
+            ..entry(
+                EntryKind::Result,
+                clip(&output_text(payload.get("output")), RESULT_CHARS),
+            )
+        },
+        (Some("event_msg"), "error" | "stream_error") => Entry {
+            error: true,
+            ..entry(EntryKind::Result, field("message").to_owned())
+        },
+        _ => return Vec::new(),
+    };
+    if shown.text.trim().is_empty() {
+        return Vec::new();
+    }
+
+    vec![shown]
+}
+
+/// A call's tool and its input as one line. A shell call's input is its command line.
+fn call(payload: &Value) -> (String, String) {
+    let field = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or_default();
+    if field("type") == "local_shell_call" {
+        return ("local_shell".to_owned(), tool_input(payload.get("action")));
+    }
+    let arguments = payload.get("arguments").or_else(|| payload.get("input"));
+    let input = match arguments {
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
+            Ok(parsed @ Value::Object(_)) => tool_input(Some(&parsed)),
+            _ => text.clone(),
+        },
+        other => tool_input(other),
+    };
+
+    (field("name").to_owned(), input)
+}
+
+/// Whether a tool's output says it failed: a nonzero exit code in its metadata or its text, or a
+/// `success: false`.
+fn failed(output: Option<&Value>) -> bool {
+    let parsed = match output {
+        Some(Value::String(text)) => {
+            serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.clone()))
+        }
+        Some(other) => other.clone(),
+        None => return false,
+    };
+    if let Some(code) = parsed.pointer("/metadata/exit_code").and_then(Value::as_i64) {
+        return code != 0;
+    }
+    if parsed.get("success").and_then(Value::as_bool) == Some(false) {
+        return true;
+    }
+    let text = match &parsed {
+        Value::String(text) => text.as_str(),
+        other => other.get("output").and_then(Value::as_str).unwrap_or_default(),
+    };
+
+    EXIT.captures(text)
+        .and_then(|found| found[1].parse::<i64>().ok())
+        .is_some_and(|code| code != 0)
+}
+
+fn output_text(output: Option<&Value>) -> String {
+    match output {
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(fields)) => fields
+                .get("output")
+                .and_then(Value::as_str)
+                .map_or_else(|| text.clone(), str::to_owned),
+            _ => text.clone(),
+        },
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
+fn said_text(payload: &Value) -> String {
+    payload
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    let count = text.chars().count();
+    if count <= limit {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(limit).collect();
+
+    format!("{kept}\n... {} more characters", count - limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::agent_sessions::metrics;
+
+    const ROLLOUT: &str = include_str!("../../../tests/fixtures/sessions/codex.jsonl");
+    const PATH: &str = ".codex/sessions/2026/12/16/rollout-2026-12-16T19-35-36-01a2805a.jsonl";
+
+    fn lines() -> Vec<String> {
+        ROLLOUT.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_codex_session_gives_its_prompts_tools_tokens_and_outcome() {
+        let parsed = parse(PATH, lines()).expect("a session");
+
+        assert_eq!(parsed.key, "01a2805a-60b2-7480-a974-0625b714b290");
+        assert_eq!(parsed.title.as_deref(), Some("Make the build pass"));
+        let prompts = parsed
+            .events
+            .iter()
+            .filter(|event| matches!(event.what, What::Prompt(_)))
+            .count();
+        assert_eq!(prompts, 2);
+
+        let metrics = metrics::of(&parsed.events);
+        assert_eq!(metrics.models, ["gpt-5.5"]);
+        assert_eq!((metrics.input_tokens, metrics.output_tokens), (31554, 44));
+        assert_eq!(metrics.tool_calls, 3);
+        assert_eq!(metrics.tool_errors, 1);
+        assert_eq!(metrics.retries, 1);
+        assert_eq!(metrics.commits, 1);
+        assert!(metrics.pushed_branch);
+        assert_eq!(metrics.errors, 1);
+        assert_eq!(metrics.cost_usd, None);
+    }
+
+    #[test]
+    fn a_page_shows_prompts_replies_reasoning_calls_and_outputs() {
+        let kinds: Vec<EntryKind> = lines()
+            .iter()
+            .flat_map(|line| entries(line))
+            .map(|entry| entry.kind)
+            .collect();
+
+        assert_eq!(
+            kinds,
+            [
+                EntryKind::Prompt,
+                EntryKind::Thinking,
+                EntryKind::Tool,
+                EntryKind::Result,
+                EntryKind::Tool,
+                EntryKind::Result,
+                EntryKind::Tool,
+                EntryKind::Result,
+                EntryKind::Reply,
+                EntryKind::Result,
+                EntryKind::Prompt,
+            ]
+        );
+        let failed: Vec<bool> = lines()
+            .iter()
+            .flat_map(|line| entries(line))
+            .filter(|entry| entry.kind == EntryKind::Result)
+            .map(|entry| entry.error)
+            .collect();
+        assert_eq!(failed, [true, false, false, true]);
+    }
+
+    #[test]
+    fn only_a_rollout_is_a_session() {
+        assert!(is_session(PATH));
+        assert!(!is_session(".codex/sessions/2026/history.jsonl"));
+        assert!(!is_session(".claude/projects/rollout-x.jsonl"));
+    }
+}

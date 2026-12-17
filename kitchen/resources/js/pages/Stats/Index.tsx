@@ -2,6 +2,7 @@ import { Link } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
 
 import RangeSwitcher from '@/components/RangeSwitcher';
+import SessionExplorer from '@/components/SessionExplorer';
 import { bytes, compact, percent } from '@/components/statsFormat';
 import When from '@/components/When';
 import AppLayout from '@/layouts/AppLayout';
@@ -26,6 +27,10 @@ export default function Index({
     agents,
     others,
     github_error,
+    sessions,
+    filters,
+    agent_names,
+    storage_bytes,
 }: StatsIndexPage) {
     const [sort, setSort] = useState<SortKey>('tokens');
     const sorted = useMemo(() => {
@@ -189,6 +194,14 @@ export default function Index({
                     </tbody>
                 </table>
             )}
+
+            <SessionExplorer
+                listing={sessions}
+                filters={filters}
+                agents={agent_names}
+                range={range}
+                storageBytes={storage_bytes}
+            />
 
             <p className="mt-6">
                 <Link href="/">Back to the Dashboard</Link>

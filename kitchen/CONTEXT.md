@@ -112,10 +112,30 @@ has any. A Box that cannot answer counts as having unpushed work.
 
 ## Archive
 
-What is kept of a deleted Box: the agent sessions that ran on it, for a limited
-time. Its pages, with the secrets removed, are readable by everyone who can
-read the repository. The file itself is not redacted: only those who reach a
-Box may download it, the launcher and everyone who can write to the repository.
+What is kept of a deleted Box: the agent sessions that ran on it, for good,
+unless an operator sets a keep time. Its pages, with the secrets removed, are
+readable by everyone who can read the repository. The file itself is not
+redacted: only those who reach a Box may download it, the launcher and everyone
+who can write to the repository. A Box that is deleted or lost outside the
+Kitchen leaves its last **capture** as its archive.
+
+## Capture
+
+A copy of a running Box's agent sessions that the Kitchen takes while the Box
+runs: every quarter of an hour, and before the Box stops. It is the Box's
+archive before the Box is deleted, and no archive page shows it. The delete's
+archive replaces it, so one lifetime of a Box is one archive.
+
+## Session
+
+One conversation of an agent on a Box: a Claude Code session (with its
+subagents as sessions of their own), a Codex session or a T3 thread. The
+**session index** lists every session of every archive and capture, with its
+prompts and its numbers, so the **sessions explorer** on the Statistics page can
+filter, search, rate, evaluate and export them. Whoever may open a Box's
+sessions, or its archive, sees its sessions there; nobody else does.
+
+_Avoid_: thread (T3's word for its own sessions), conversation.
 
 ## Launcher access
 

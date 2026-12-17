@@ -1,7 +1,10 @@
 mod github_app;
 mod secrets;
+mod sessions;
 
 use laravel::schedule::{self, Schedule};
+
+use crate::jobs::{CaptureSessions, IndexSessions};
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -9,6 +12,10 @@ fn schedule(schedule: &mut Schedule) {
     schedule.call(cleanup_when_due).every_minute();
     schedule.call(bake_when_due).every_minute();
     schedule.call(sample_box_usage).every_minute();
+    // Both run on the queue `sessions`, which the bake worker takes, so neither holds up the
+    // scheduler's minute nor a Launch.
+    schedule.job(CaptureSessions).every_fifteen_minutes();
+    schedule.job(IndexSessions).every_five_minutes();
 }
 
 async fn sample_box_usage() -> laravel::Result<()> {

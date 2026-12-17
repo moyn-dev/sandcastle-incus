@@ -256,3 +256,12 @@ func TestBoxArchiveDownloadSignsInRenewsAndSaysWhatA404Means(t *testing.T) {
 		t.Fatalf("a refused download left a file: %v", err)
 	}
 }
+
+func TestBoxArchiveShowSaysAnArchiveWithoutAKeepTimeIsKeptForGood(t *testing.T) {
+	shown := kitchenArchiveShown{}
+	shown.Archive.ID = 12
+	shown.Archive.Deleted = "2026-12-04T10:00:00Z"
+	if text := archiveText(shown); !strings.Contains(text, "Archives are kept for good.") {
+		t.Fatalf("a Kitchen that keeps every archive (#436) said:\n%s", text)
+	}
+}
