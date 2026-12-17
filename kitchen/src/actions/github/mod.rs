@@ -18,9 +18,10 @@ use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 pub use self::simulated::{
-    SimulatedPerson, access as simulated_access, left as simulated_left, note_reach as note_simulated_reach,
-    reach as simulated_reach, set_access as set_simulated_access, set_member as set_simulated_member,
-    set_trouble as set_simulated_trouble,
+    SimulatedPerson, access as simulated_access, kitchen_setup as simulated_kitchen_setup, left as simulated_left,
+    note_reach as note_simulated_reach, reach as simulated_reach, repository_id as simulated_repository_id,
+    set_access as set_simulated_access, set_kitchen_setup as set_simulated_kitchen_setup,
+    set_member as set_simulated_member, set_trouble as set_simulated_trouble,
 };
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;

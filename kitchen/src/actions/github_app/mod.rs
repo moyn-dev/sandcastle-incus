@@ -3,6 +3,7 @@
 //! installation tokens.
 
 mod box_token;
+mod grant_token;
 mod grantable;
 mod installations;
 mod jwt;
@@ -16,6 +17,7 @@ pub use self::box_token::{
     BoxReach, BoxRepository, BoxToken, BoxTokenRefused, Out, RenewedRefused, SiblingsNow, box_token, renewed_box_token,
     siblings_at_launch, siblings_for_bake,
 };
+pub use self::grant_token::{GrantedToken, default_branch_setup, grant_token, launcher_may, simulated_grant_token};
 pub use self::grantable::{
     BadPermission, GRANTABLE, Grant, GrantPermissions, GrantTarget, Grantable, GrantableRow, Level,
 };

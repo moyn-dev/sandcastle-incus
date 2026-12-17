@@ -709,7 +709,7 @@ async fn simulated_sibling(
 /// it, is refused with what to accept. A token GitHub
 /// says is for any other set of repositories is an error and reaches nobody
 /// (`installations::mint`).
-async fn mint(
+pub(super) async fn mint(
     repository: BoxRepository<'_>,
     ids: &[u64],
     wanted: &[(&str, &str)],
@@ -782,7 +782,7 @@ enum Asked {
 /// account, so a login that is unknown or another account's is looked up by the account's id
 /// before the person counts as without access. The answer comes with the login it was given
 /// for, which is the one to ask about the launcher by from then on.
-async fn launcher_access(
+pub(super) async fn launcher_access(
     token: &InstallationToken,
     full_name: &str,
     launcher: &User,

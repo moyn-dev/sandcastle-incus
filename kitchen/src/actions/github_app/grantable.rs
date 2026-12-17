@@ -175,7 +175,7 @@ impl GrantPermissions {
     /// These and what they imply, each at the higher of the two levels.
     pub fn with_implied(&self) -> Self {
         let mut all = self.0.clone();
-        for (permission, _) in &self.0 {
+        for permission in self.0.keys() {
             for &(implied, level) in permission.row().implies {
                 let held = all.entry(implied).or_insert(level);
                 *held = (*held).max(level);
