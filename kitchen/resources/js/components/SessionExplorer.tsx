@@ -292,7 +292,7 @@ export default function SessionExplorer({
                                     >
                                         <button
                                             type="button"
-                                            className="font-semibold"
+                                            className="whitespace-nowrap border-none bg-transparent p-0 font-semibold text-inherit"
                                             onClick={() => sortBy(sort.key)}
                                         >
                                             {sort.label}
@@ -306,7 +306,7 @@ export default function SessionExplorer({
                         <tbody className="tabular-nums">
                             {listing.sessions.map((row) => (
                                 <tr key={row.id}>
-                                    <td className="max-w-sm">
+                                    <td className="min-w-56 max-w-sm">
                                         <Link href={row.href} className="font-semibold">
                                             {row.title ?? '(no title)'}
                                         </Link>
@@ -329,8 +329,8 @@ export default function SessionExplorer({
                                             </div>
                                         )}
                                     </td>
-                                    <td>
-                                        <span className="font-mono">
+                                    <td className="min-w-48">
+                                        <span className="whitespace-nowrap font-mono">
                                             {row.box_id && <span className="mr-1 text-accent">{row.box_id}</span>}
                                             {row.machine}
                                         </span>
