@@ -19,13 +19,10 @@ pub async fn sessions_index(
     }
     let behind = index::behind_count().await?;
     console.line(format!("{behind} archives to index."));
-    let mut read = 0;
-    loop {
-        let batch = index::run(index::BATCH).await?;
-        if batch == 0 {
-            break;
-        }
-        read += batch;
+    // A run takes only archives that are not waiting, and each it takes is read or waits after,
+    // so the loop ends. What is read is what is no longer behind: a failure is no progress.
+    while index::run(index::BATCH).await? > 0 {
+        let read = behind.saturating_sub(index::behind_count().await?);
         console.line(format!("{read} of {behind} read."));
     }
     let sessions = crate::models::AgentSession::query().count().await?;

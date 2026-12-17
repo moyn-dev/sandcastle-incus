@@ -473,3 +473,63 @@ async fn values_given_to_a_box_mark_its_capture_and_its_archive(app: Application
 
     Ok(())
 }
+
+/// A marked archive whose redactor cannot be built (a value its Box was given cannot be
+/// decrypted) waits like any archive that cannot be read, takes at most half a batch, and the
+/// operator's command still ends with every other archive indexed.
+#[laravel::test(app = simulated_app)]
+async fn a_marked_archive_that_cannot_be_redacted_holds_up_no_other(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let mut marked = deleted_archive("lena", "kitchen", 1).await?;
+    keep(&disk, &mut marked, &claude_prompts(&["Hello"])).await?;
+    index::run(10).await?;
+    let since = laravel::time::Timestamp::from(laravel::now()) - 1.hours();
+    given_secrets::remember(&marked.machine, since, GivenFrom::OnePassword, &["given-value-0123456789".to_owned()])
+        .await?;
+    given_secrets::keep_for(&marked.machine, since, marked.id).await?;
+    laravel::db::query!("UPDATE given_secrets SET value = 'written with another key'")
+        .update()
+        .await?;
+    assert!(stale(&marked).await? > 0);
+    for number in 2..=13 {
+        let mut archive = deleted_archive("lena", "kitchen", number).await?;
+        keep(&disk, &mut archive, &tar_of(&[(CODEX_PATH, CODEX.as_bytes().to_vec())])).await?;
+    }
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(60), app.command("sessions:index")).await;
+    ended.expect("the command ends").assert_successful();
+
+    assert_eq!(AgentSession::query().count().await?, 13);
+    assert!(stale(&marked).await? > 0, "its prompts stay out of the search");
+    assert_eq!(index::behind_count().await?, 1);
+    assert!(index::due(10).await?.is_empty(), "it waits to be tried again");
+
+    Ok(())
+}
+
+/// Marked archives fill at most half a batch while others are due, and what the others leave.
+#[laravel::test(app = simulated_app)]
+async fn marked_archives_take_at_most_half_a_batch(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let mut ids = Vec::new();
+    for number in 1..=8 {
+        let archive = deleted_archive("lena", "kitchen", number).await?;
+        ids.push(archive.id);
+    }
+    let marked_in_batch = |marked: &[u64], due: &[Archive]| due.iter().filter(|a| marked.contains(&a.id)).count();
+
+    for id in &ids[..4] {
+        index::mark_stale(index::Stale::Archive(*id)).await?;
+    }
+    let due = index::due(4).await?;
+    assert_eq!((due.len(), marked_in_batch(&ids[..4], &due)), (4, 2));
+
+    for id in &ids[4..7] {
+        index::mark_stale(index::Stale::Archive(*id)).await?;
+    }
+    let due = index::due(4).await?;
+    assert_eq!((due.len(), marked_in_batch(&ids[..7], &due)), (4, 3), "marked ones fill what others leave");
+
+    Ok(())
+}

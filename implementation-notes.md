@@ -5,6 +5,27 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17: fourth review of #436
+
+**A marked archive waits after a failure and takes at most half a batch.** Round
+3 let a marked archive skip its retry wait so its prompts came back to the search
+soon. A marked archive whose `Redactor` cannot be built (a given value that
+cannot be decrypted) then failed on every run, came first in every batch, and
+`sessions:index` looped on it for ever, because after `ATTEMPTS` it was marked
+read but stayed behind for its mark. Now `due` applies the retry wait to every
+archive, marked ones fill at most half of `limit` (rounded up) while other
+archives are due and the rest of the batch when none are, and giving up after
+`ATTEMPTS` also waits the longest wait, so a marked archive is tried again about
+every two and a half hours. `index::run` still returns how many archives it took:
+each one taken is read or waits after, so `sessions:index` loops until a run
+takes none. It reports as read only what is no longer behind. Alternatives:
+returning only successes and stopping on 0, which stops early when a whole batch
+fails while others are behind; clearing the mark on a failed redaction, which
+would bring prompts holding a known value back to the search. Tests:
+`tests/session_index.rs`
+`a_marked_archive_that_cannot_be_redacted_holds_up_no_other`,
+`marked_archives_take_at_most_half_a_batch`.
+
 ## 2026-12-17: third review of #436: stored prompts follow what the Kitchen knows
 
 **The index's stored prompts never hold a value the Kitchen knows (replaces the

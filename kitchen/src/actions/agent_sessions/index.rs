@@ -36,18 +36,30 @@ pub const ATTEMPTS: i64 = 5;
 const FIRST_WAIT_MINUTES: i64 = 5;
 
 /// The archives and captures whose index is behind and that are not waiting to be tried again,
-/// those whose stored prompts may hold a value the Kitchen learned first, then oldest first, at
-/// most `limit`. A marked one does not wait: until it is read again, its prompts are out of the
-/// search.
+/// at most `limit`, oldest first. Those whose stored prompts may hold a value the Kitchen learned
+/// first come first, but take at most half of `limit` while others are due: a marked one whose
+/// redaction keeps failing must not hold up the rest. A marked one waits after a failed read like
+/// any other.
 pub async fn due(limit: u64) -> laravel::Result<Vec<Archive>> {
     let now = Timestamp::from(laravel::now());
-    behind()
-        .filter(Archive::index_retry_at.is_null() | Archive::index_retry_at.le(now) | Archive::redaction_stale.gt(0))
-        .order_by(db::raw!("redaction_stale > 0").desc())
+    let waiting_done = || Archive::index_retry_at.is_null() | Archive::index_retry_at.le(now);
+    let marked = behind()
+        .filter(waiting_done() & Archive::redaction_stale.gt(0))
         .order_by(Archive::id.asc())
         .limit(limit)
         .get()
-        .await
+        .await?;
+    let others = behind()
+        .filter(waiting_done() & Archive::redaction_stale.eq(0))
+        .order_by(Archive::id.asc())
+        .limit(limit)
+        .get()
+        .await?;
+    let limit = limit as usize;
+    let others_taken = others.len().min(limit - marked.len().min(limit.div_ceil(2)));
+    let marked_taken = marked.len().min(limit - others_taken);
+
+    Ok(marked.into_iter().take(marked_taken).chain(others.into_iter().take(others_taken)).collect())
 }
 
 /// How many archives and captures the index is behind on.
@@ -71,13 +83,16 @@ fn behind() -> db::Builder<Archive> {
 /// are written anew, and those not read (the file or a part of it cannot be read, or a session is
 /// no longer in it) are redacted where they are stored. Then the mark clears, unless it grew
 /// meanwhile.
+///
+/// Returns how many archives it took, read or not. Each one taken leaves `due`, read or waiting,
+/// so runs one after another end.
 pub async fn run(limit: u64) -> laravel::Result<usize> {
     archives::sweep_scratch();
-    let mut read = 0;
+    let mut taken = 0;
     for archive in due(limit).await? {
         let mut redacted = true;
         match archive_sessions(&archive).await {
-            Ok(Indexed { unread: None, .. }) => mark_read(&archive, None).await?,
+            Ok(Indexed { unread: None, .. }) => mark_read(&archive, None, None).await?,
             Ok(Indexed { unread: Some(why), .. }) => failed(&archive, why).await?,
             Err(error) => {
                 if archive.redaction_stale > 0
@@ -95,10 +110,10 @@ pub async fn run(limit: u64) -> laravel::Result<usize> {
                 .update()
                 .await?;
         }
-        read += 1;
+        taken += 1;
     }
 
-    Ok(read)
+    Ok(taken)
 }
 
 /// The Kitchen learned a value that the stored prompts of the archives and captures named by
@@ -314,15 +329,15 @@ fn each_line(reader: &mut impl Read, mut line: impl FnMut(&str)) -> io::Result<(
     }
 }
 
-/// The index is done with this file: read, or given up on with `error`.
-async fn mark_read(archive: &Archive, error: Option<String>) -> laravel::Result<()> {
+/// The index is done with this file: read, or given up on with `error` until `retry_at`.
+async fn mark_read(archive: &Archive, error: Option<String>, retry_at: Option<Timestamp>) -> laravel::Result<()> {
     let mut archive = archive.clone();
     update!(archive {
         index_version: CURRENT_INDEX_VERSION,
         indexed_sha256: Some(archive.tar_sha256.clone()),
         index_attempts: 0,
         index_error: error,
-        index_retry_at: None::<Timestamp>,
+        index_retry_at: retry_at,
     })
     .await?;
 
@@ -333,15 +348,17 @@ async fn mark_read(archive: &Archive, error: Option<String>) -> laravel::Result<
 async fn failed(archive: &Archive, error: String) -> laravel::Result<()> {
     tracing::warn!(archive = archive.id, %error, "the session index could not read an archive");
     let attempts = archive.index_attempts + 1;
+    let wait = FIRST_WAIT_MINUTES << (attempts.min(ATTEMPTS) - 1);
+    let retry_at = Timestamp::from(laravel::now()) + wait.minutes();
     if attempts >= ATTEMPTS {
-        return mark_read(archive, Some(error)).await;
+        // A marked archive stays behind for its mark, and still waits before it is tried again.
+        return mark_read(archive, Some(error), Some(retry_at)).await;
     }
-    let wait = FIRST_WAIT_MINUTES << (attempts - 1);
     let mut archive = archive.clone();
     update!(archive {
         index_attempts: attempts,
         index_error: Some(error),
-        index_retry_at: Some(Timestamp::from(laravel::now()) + wait.minutes()),
+        index_retry_at: Some(retry_at),
     })
     .await?;
 
