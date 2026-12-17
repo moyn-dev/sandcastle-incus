@@ -273,7 +273,7 @@ pub fn keep_days() -> i64 {
 }
 
 /// Runs `read` on the decompressed tar at `path` in the Kitchen's storage, off the async threads.
-async fn read_tar<T, F>(path: &str, read: F) -> laravel::Result<T>
+pub async fn read_tar<T, F>(path: &str, read: F) -> laravel::Result<T>
 where
     T: Send + 'static,
     F: FnOnce(&mut tar::Archive<zstd::Decoder<'static, io::BufReader<StorageReader>>>) -> io::Result<T>
