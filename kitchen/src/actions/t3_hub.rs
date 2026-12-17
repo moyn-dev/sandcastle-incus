@@ -117,6 +117,11 @@ pub enum LinkRefusal {
     SandcastleSilent,
     /// `box.sh pair` failed or printed no code.
     NoPairingCode(String),
+    /// T3's linked environments are off on the Box or the hub and could not be turned on.
+    LinksOff {
+        machine: String,
+        why: String,
+    },
     /// T3 on the hub did not link, in its own last words (without the code).
     Refused(String),
 }
@@ -133,8 +138,16 @@ impl LinkRefusal {
             ),
             Self::SandcastleSilent => "Sandcastle did not answer, so nothing was linked. Try again.".to_owned(),
             Self::NoPairingCode(machine) => format!("{machine} gave no pairing code. Try again."),
+            Self::LinksOff { machine, why } => {
+                format!("T3's linked environments are off on {machine} and could not be turned on: {why}")
+            }
             Self::Refused(words) => format!("T3 on the hub did not link: {words}"),
         }
+    }
+
+    /// Whether the Box was passed over rather than failed: it is stopped or has no HTTPS address.
+    pub fn passes_over(&self, spoke: &str) -> bool {
+        matches!(self, Self::NotRunning(machine) | Self::NoHttpsOrigin(machine) if machine == spoke)
     }
 }
 
@@ -217,6 +230,15 @@ pub async fn link(
     let Some(origin) = https_origin(listed) else {
         return Ok(Err(LinkRefusal::NoHttpsOrigin(spoke.machine.clone())));
     };
+    // A Box launched before #446 has them off, and T3 refuses a link unless both ends have them on.
+    for end in [hub, spoke] {
+        if let Err(why) = allow_links(end).await? {
+            return Ok(Err(LinkRefusal::LinksOff {
+                machine: end.machine.clone(),
+                why,
+            }));
+        }
+    }
     let Some(code) = pairing_code(spoke, &origin, &hub.machine).await? else {
         return Ok(Err(LinkRefusal::NoPairingCode(spoke.machine.clone())));
     };
@@ -232,6 +254,17 @@ pub async fn link(
     };
 
     Ok(parse_linked(&output).ok_or_else(|| LinkRefusal::Refused(last_words(&output, Some(&code)))))
+}
+
+/// Turns on T3's linked environments on the running `record`, or finds them on (#447). Answers
+/// why when they stay off.
+pub async fn allow_links(record: &BoxRecord) -> laravel::Result<Result<(), String>> {
+    let result = sc::allow_linked_environments(&record.name()?)?.run().await;
+    Ok(match result {
+        Ok(result) if result.successful() => Ok(()),
+        Ok(result) => Err(last_words(&result.output(), None)),
+        Err(_) => Err("the Box did not answer in time".to_owned()),
+    })
 }
 
 /// A new pairing code from the running `spoke`, labelled for the hub, on `origin`. The code is the

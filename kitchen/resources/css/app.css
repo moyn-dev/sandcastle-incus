@@ -105,6 +105,17 @@
         border-radius: 8px;
     }
 
+    /* A checkbox or radio sits beside its label, not in a full-width block of its own (#447). */
+    input[type='checkbox'],
+    input[type='radio'] {
+        display: inline-block;
+        flex: none;
+        width: auto;
+        margin: 0;
+        padding: 0;
+        accent-color: var(--kitchen-accent);
+    }
+
     input:focus,
     select:focus,
     textarea:focus {

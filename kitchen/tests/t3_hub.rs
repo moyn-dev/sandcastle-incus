@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use app::actions::t3_hub;
+use app::actions::t3_hub_rows::{self, Attempt};
 use app::models::{BoxRecord, HubAccess, Job, JobLine, JobState, T3Hub, User};
 use laravel::model::{create, update};
 use laravel::process::{self, Invocation, ProcessFake};
@@ -98,6 +99,7 @@ fn hub_list(linked: &[(&str, &str)]) -> String {
 fn boxes(machines: &[&str], stopped: &[&str], linked: &[(&str, &str)]) -> ProcessFake {
     process::fake()
         .with("sc ls --json *", listing(machines, stopped))
+        .with("sc connect -q *linkedEnvironmentsEnabled*", "already\n")
         .with("sc connect -q *box.sh pair*", a_code())
         .with("sc connect -q *t3 environment list --json*", hub_list(linked))
         .with(
@@ -117,6 +119,35 @@ fn commands(processes: &ProcessFake, part: &str) -> Vec<Invocation> {
         .into_iter()
         .filter(|process| process.command().contains(part))
         .collect()
+}
+
+/// The T3 hub page once no row is pending: the actions answer at once and link in the background.
+async fn settled(app: &Application, cookies: &TestResponse) -> TestResponse {
+    for _ in 0..200 {
+        let page = app.get("/t3-hub").with_cookies_from(cookies).await;
+        let rows = page.assert_inertia().prop("boxes").cloned().unwrap_or_default();
+        let pending = rows
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| matches!(row["attempt"]["state"].as_str(), Some("linking" | "unlinking")));
+        if !pending {
+            return page;
+        }
+        laravel::task::sleep(10.milliseconds()).await;
+    }
+    panic!("a row of /t3-hub stayed pending");
+}
+
+/// What the Kitchen last did to `machine`'s row.
+fn attempt_of(page: &TestResponse, machine: &str) -> Value {
+    let rows = page.assert_inertia().prop("boxes").cloned().expect("rows");
+    rows.as_array()
+        .expect("a list")
+        .iter()
+        .find(|row| row["machine"] == machine)
+        .map(|row| row["attempt"].clone())
+        .unwrap_or_else(|| panic!("no row of {machine}"))
 }
 
 /// A Box only its launcher reaches: their personal jot.
@@ -237,7 +268,10 @@ async fn a_person_makes_one_of_their_own_boxes_their_hub_and_no_one_elses(app: A
         .with_cookies_from(&bob)
         .await
         .assert_redirect_to("/t3-hub")
-        .assert_session_has("status", "You have no T3 hub now.");
+        .assert_session_has(
+            "status",
+            "You have no T3 hub now. Your Boxes are being unlinked from bob-kitchen-1.",
+        );
     app.assert_database_count("t3_hubs", 0).await;
 
     Ok(())
@@ -267,7 +301,12 @@ async fn a_hub_that_others_reach_links_nothing_and_says_so(app: Application) -> 
     app.post("/t3-hub/links/bob-kitchen-2")
         .with_cookies_from(&bob)
         .await
-        .assert_session_has("status", refusal);
+        .assert_redirect_to("/t3-hub");
+    let page = settled(&app, &bob).await;
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-2"),
+        json!({ "state": "failed", "message": refusal })
+    );
     t3_hub::sweep().await?;
     assert!(commands(&processes, "box.sh pair").is_empty());
     assert!(commands(&processes, "t3 environment").is_empty());
@@ -295,8 +334,15 @@ async fn moving_the_hub_unlinks_the_persons_boxes_from_the_old_one(app: Applicat
         .await
         .assert_session_has(
             "status",
-            "bob-kitchen-4 is your T3 hub. Unlinked 1 of your Boxes from bob-kitchen-1.",
+            "bob-kitchen-4 is your T3 hub. Your Boxes are being unlinked from bob-kitchen-1.",
         );
+    settled(&app, &bob).await;
+    for _ in 0..200 {
+        if !commands(&processes, "t3 environment unlink").is_empty() {
+            break;
+        }
+        laravel::task::sleep(10.milliseconds()).await;
+    }
     let unlinks = commands(&processes, "t3 environment unlink");
     assert_eq!(unlinks.len(), 1);
     assert!(unlinks[0].command().contains("/bob-kitchen-1 -- "));
@@ -326,9 +372,12 @@ async fn linking_a_box_mints_a_code_on_it_and_hands_the_code_to_the_hub_on_stdin
     launched("bob", 2).await?;
 
     let linked = app.post("/t3-hub/links/bob-kitchen-2").with_cookies_from(&bob).await;
-    linked
-        .assert_redirect_to("/t3-hub")
-        .assert_session_has("status", "bob-kitchen-2 is linked into your T3 hub bob-kitchen-1.");
+    linked.assert_redirect_to("/t3-hub").assert_session_missing("status");
+    let page = settled(&app, &bob).await;
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-2"),
+        json!({ "state": "done", "message": "Linked into bob-kitchen-1." })
+    );
 
     let pairs = commands(&processes, "box.sh pair");
     assert_eq!(pairs.len(), 1);
@@ -358,6 +407,170 @@ async fn linking_a_box_mints_a_code_on_it_and_hands_the_code_to_the_hub_on_stdin
         .with_cookies_from(&linked)
         .await
         .assert_dont_see(PAIRING_CODE);
+
+    Ok(())
+}
+
+/// Bob's hub `bob-kitchen-1` and his Box `bob-kitchen-2`, both launched before #446: T3's linked
+/// environments are off on both, and each Box answers the switch with `hub` and `spoke`.
+fn launched_before_446(hub: impl Into<process::FakeHandler>, spoke: impl Into<process::FakeHandler>) -> ProcessFake {
+    process::fake()
+        .with("sc ls --json *", listing(&["bob-kitchen-1", "bob-kitchen-2"], &[]))
+        .with(
+            format!("sc connect -q {PROJECT}/bob-kitchen-1 -- *linkedEnvironmentsEnabled*").as_str(),
+            hub,
+        )
+        .with(
+            format!("sc connect -q {PROJECT}/bob-kitchen-2 -- *linkedEnvironmentsEnabled*").as_str(),
+            spoke,
+        )
+        .with("sc connect -q *box.sh pair*", a_code())
+        .with("sc connect -q *t3 environment list --json*", hub_list(&[]))
+        .with(
+            "sc connect -q *t3 environment link*",
+            "Linked bob-kitchen-2.boxes.example.dev (env-2) with read-only access, until 2027-01-16.\n",
+        )
+        .prevent_stray_processes()
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_link_turns_on_linked_environments_on_the_hub_and_the_box_first(app: Application) -> laravel::Result<()> {
+    let processes = launched_before_446("on\n", "on\n");
+    let bob = sign_in(&app, "bob").await;
+    bobs_hub(1, true).await?;
+    launched("bob", 2).await?;
+
+    app.post("/t3-hub/links/bob-kitchen-2")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect_to("/t3-hub");
+    let page = settled(&app, &bob).await;
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-2"),
+        json!({ "state": "done", "message": "Linked into bob-kitchen-1." })
+    );
+
+    let order: Vec<String> = processes
+        .ran()
+        .iter()
+        .map(|process| process.command())
+        .filter(|command| command.starts_with("sc connect"))
+        .map(|command| {
+            let (target, script) = command.split_once(" -- ").unwrap_or_default();
+            let step = if script.contains("linkedEnvironmentsEnabled") {
+                "switch"
+            } else if script.contains("box.sh pair") {
+                "pair"
+            } else if script.contains("t3 environment link") {
+                "link"
+            } else {
+                "other"
+            };
+            format!("{step} {}", target.rsplit('/').next().unwrap_or_default())
+        })
+        .filter(|step| !step.starts_with("other"))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "switch bob-kitchen-1",
+            "switch bob-kitchen-2",
+            "pair bob-kitchen-2",
+            "link bob-kitchen-1"
+        ]
+    );
+    // The switch is box.sh's own write: only when it is off, and the file stays T3's.
+    let switch = &commands(&processes, "linkedEnvironmentsEnabled")[0];
+    assert!(switch.command().contains(".linkedEnvironmentsEnabled == true"));
+    assert!(switch.command().contains(".linkedEnvironmentsEnabled = true"));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_box_whose_linked_environments_stay_off_is_named_and_not_linked(app: Application) -> laravel::Result<()> {
+    let processes = launched_before_446(
+        "already\n",
+        process::result()
+            .exit_code(1)
+            .output("/home/bob/.t3/userdata/settings.json is not a JSON object\n"),
+    );
+    let bob = sign_in(&app, "bob").await;
+    bobs_hub(1, true).await?;
+    launched("bob", 2).await?;
+
+    app.post("/t3-hub/links/bob-kitchen-2")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect_to("/t3-hub");
+    let page = settled(&app, &bob).await;
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-2"),
+        json!({
+            "state": "failed",
+            "message": "T3's linked environments are off on bob-kitchen-2 and could not be turned on: /home/bob/.t3/userdata/settings.json is not a JSON object",
+        })
+    );
+    assert!(commands(&processes, "box.sh pair").is_empty());
+    assert!(commands(&processes, "t3 environment link").is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_hub_whose_linked_environments_stay_off_fails_every_row_of_link_all(app: Application) -> laravel::Result<()> {
+    let processes = launched_before_446(process::result().exit_code(1).output("the Box has no jq\n"), "on\n");
+    let bob = sign_in(&app, "bob").await;
+    bobs_hub(1, true).await?;
+    launched("bob", 2).await?;
+
+    app.post("/t3-hub/links")
+        .with_cookies_from(&bob)
+        .await
+        .assert_redirect_to("/t3-hub");
+    let page = settled(&app, &bob).await;
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-2"),
+        json!({
+            "state": "failed",
+            "message": "T3's linked environments are off on bob-kitchen-1 and could not be turned on: the Box has no jq",
+        })
+    );
+    page.assert_inertia()
+        .equals("progress.failed", json!(1))
+        .equals("progress.pending", json!(0))
+        .etc();
+    assert!(commands(&processes, "box.sh pair").is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_row_is_pending_until_its_link_finishes_and_the_page_reloads_only_its_rows(
+    app: Application,
+) -> laravel::Result<()> {
+    let _processes = boxes(&["bob-kitchen-1", "bob-kitchen-2"], &[], &[]);
+    let bob = sign_in(&app, "bob").await;
+    let hub = bobs_hub(1, true).await?;
+    launched("bob", 2).await?;
+    // A link under way, as the button leaves it before the background work ends.
+    laravel::cache::put(
+        &format!("t3-hub:attempt:{}:bob-kitchen-2", hub.user_id),
+        &Attempt::Linking,
+        1.minutes(),
+    )
+    .await?;
+
+    let page = app.get("/t3-hub").with_cookies_from(&bob).await;
+    page.assert_inertia()
+        .equals("boxes.0.attempt", json!({ "state": "linking" }))
+        .equals("boxes.0.link", json!({ "state": "not_linked" }))
+        .etc();
+    page.assert_inertia()
+        .reload_only(&["boxes", "progress"])
+        .await
+        .has("boxes")
+        .missing("candidates");
 
     Ok(())
 }
@@ -402,10 +615,21 @@ async fn a_writer_does_not_link_another_persons_box_into_their_hub(app: Applicat
     app.post("/t3-hub/links/bob-kitchen-2")
         .with_cookies_from(&carol)
         .await
-        .assert_session_has(
-            "status",
-            "bob-kitchen-2 is not your Box. Only your own Boxes link into your T3 hub.",
-        );
+        .assert_redirect_to("/t3-hub");
+    let mut attempt = None;
+    for _ in 0..200 {
+        attempt = t3_hub_rows::attempts(hub.user_id, &["bob-kitchen-2"]).await?.remove(0);
+        if attempt.as_ref().is_some_and(|attempt| !attempt.pending()) {
+            break;
+        }
+        laravel::task::sleep(10.milliseconds()).await;
+    }
+    assert_eq!(
+        attempt,
+        Some(Attempt::Failed {
+            message: "bob-kitchen-2 is not your Box. Only your own Boxes link into your T3 hub.".into()
+        })
+    );
     assert!(commands(&processes, "box.sh pair").is_empty());
     assert!(commands(&processes, "t3 environment link").is_empty());
 
@@ -439,7 +663,12 @@ async fn the_page_shows_where_each_box_stands_and_unlinking_ends_the_link(app: A
     app.delete("/t3-hub/links/bob-kitchen-2")
         .with_cookies_from(&bob)
         .await
-        .assert_session_has("status", "bob-kitchen-2 is unlinked from your T3 hub.");
+        .assert_redirect_to("/t3-hub");
+    let page = settled(&app, &bob).await;
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-2"),
+        json!({ "state": "done", "message": "Unlinked from bob-kitchen-1." })
+    );
     let unlinks = commands(&processes, "t3 environment unlink");
     assert_eq!(unlinks.len(), 1);
     assert!(unlinks[0].command().contains("t3 environment unlink 'env-2'"));
@@ -448,7 +677,12 @@ async fn the_page_shows_where_each_box_stands_and_unlinking_ends_the_link(app: A
     app.delete("/t3-hub/links/bob-kitchen-3")
         .with_cookies_from(&bob)
         .await
-        .assert_session_has("status", "bob-kitchen-3 was not linked into your T3 hub.");
+        .assert_redirect_to("/t3-hub");
+    let page = settled(&app, &bob).await;
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-3"),
+        json!({ "state": "done", "message": "bob-kitchen-3 was not linked into bob-kitchen-1." })
+    );
     assert_eq!(commands(&processes, "t3 environment unlink").len(), 1);
 
     Ok(())
@@ -470,10 +704,46 @@ async fn link_all_links_only_the_running_boxes_that_are_not_linked(app: Applicat
     app.post("/t3-hub/links")
         .with_cookies_from(&bob)
         .await
-        .assert_session_has("status", "Linked 1 of your Boxes into bob-kitchen-1.");
+        .assert_redirect_to("/t3-hub")
+        .assert_session_missing("status");
+    let page = settled(&app, &bob).await;
     let pairs = commands(&processes, "box.sh pair");
     assert_eq!(pairs.len(), 1);
     assert!(pairs[0].command().contains("/bob-kitchen-3 -- "));
+
+    // Each row says how it went, and the line at the top counts them.
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-2"),
+        json!({ "state": "done", "message": "Already linked into bob-kitchen-1." })
+    );
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-3"),
+        json!({ "state": "done", "message": "Linked into bob-kitchen-1." })
+    );
+    // A stopped Box is passed over with a line of its own, and is no failure of the hub.
+    assert_eq!(
+        attempt_of(&page, "bob-kitchen-4"),
+        json!({ "state": "skipped", "message": "bob-kitchen-4 is stopped, so it was passed over." })
+    );
+    page.assert_inertia()
+        .equals(
+            "progress",
+            json!({ "hub": "bob-kitchen-1", "total": 3, "pending": 0, "linked": 2, "skipped": 1, "failed": 0 }),
+        )
+        .etc();
+    // The hub's linked environments are turned on once, before the Boxes, and each Box's own.
+    let switches: Vec<String> = commands(&processes, "linkedEnvironmentsEnabled")
+        .iter()
+        .map(|switch| switch.command().split(" -- ").next().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        switches,
+        [
+            format!("sc connect -q {PROJECT}/bob-kitchen-1"),
+            format!("sc connect -q {PROJECT}/bob-kitchen-1"),
+            format!("sc connect -q {PROJECT}/bob-kitchen-3"),
+        ]
+    );
 
     Ok(())
 }
@@ -507,6 +777,7 @@ fn launch_project(link: impl Into<process::FakeHandler>) -> ProcessFake {
         .with(format!("sc connect -q {PROJECT}/bob-kitchen-1 -- true").as_str(), "")
         .with("sc connect -q * tar -x -C *", "")
         .with("sc connect -q *box.sh secrets*", box_output())
+        .with("sc connect -q *linkedEnvironmentsEnabled*", "already\n")
         .with("sc connect -q *box.sh pair*", a_code())
         .with("sc connect -q *t3 environment link*", link)
         .with("sc connect -q *bash -s*", include_str!("fixtures/t3-unused.txt"))

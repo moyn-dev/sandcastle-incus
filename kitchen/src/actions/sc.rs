@@ -306,6 +306,31 @@ pub fn pair(name: &BoxName, ttl: &str, label: &str) -> laravel::Result<Process> 
     Ok(connect(name, &command)?.timeout(2.minutes()))
 }
 
+/// Turns on T3's linked environments on a Box, with the `jq` write of `box.sh`'s t3 step: T3 takes
+/// a T3 hub link only with them on at both ends (#447). Prints `already` when they were on, `on`
+/// when it turned them on, and the reason on a failure. T3 rereads the file, so it needs no restart.
+pub fn allow_linked_environments(name: &BoxName) -> laravel::Result<Process> {
+    Ok(connect(name, ALLOW_LINKED_ENVIRONMENTS)?.timeout(30.seconds()))
+}
+
+const ALLOW_LINKED_ENVIRONMENTS: &str = r#"f=$HOME/.t3/userdata/settings.json
+on() { jq -e '.linkedEnvironmentsEnabled == true' "$f" >/dev/null 2>&1; }
+on && { echo already; exit 0; }
+command -v jq >/dev/null || { echo 'the Box has no jq'; exit 1; }
+mkdir -p "${f%/*}" || { echo "${f%/*} cannot be written"; exit 1; }
+# Two links at once write one file: the second waits, then finds them on.
+if command -v flock >/dev/null; then
+  exec 9>"${f%/*}/.kitchen-linked-environments.lock" && flock -w 20 9 || { echo "$f is held by another write"; exit 1; }
+  on && { echo already; exit 0; }
+fi
+new=$(mktemp) || { echo 'no temporary file'; exit 1; }
+if { cat "$f" 2>/dev/null || true; } | jq -s '(.[0] // {}) | if type == "object" then . else error("not an object") end | .linkedEnvironmentsEnabled = true' > "$new" 2>/dev/null; then
+  touch "$f" && chmod 600 "$f" && cat "$new" > "$f" || { rm -f "$new"; echo "$f cannot be written"; exit 1; }
+  rm -f "$new"; echo on
+else
+  rm -f "$new"; echo "$f is not a JSON object"; exit 1
+fi"#;
+
 /// `t3 environment list --json` on a T3 hub (#445): the environments the hub's T3 links to.
 pub fn environment_list(hub: &BoxName) -> laravel::Result<Process> {
     Ok(connect(hub, ". ~/.kitchen-setup/shell.sh && t3 environment list --json")?.timeout(30.seconds()))

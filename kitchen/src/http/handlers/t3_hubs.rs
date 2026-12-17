@@ -2,15 +2,21 @@ use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::task;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::actions::sc::{self, Machine, MachineState};
 use crate::actions::t3_hub::{self, PeerLink};
+use crate::actions::t3_hub_rows::{self, Attempt};
 use crate::models::{BoxRecord, HubAccess, T3Hub, User};
+
+const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// The T3 hub page (#445): which of the person's Boxes is their hub, how Boxes join it, and where
 /// each of their Boxes stands in it. One `sc ls` and, when the hub runs, one read of its links.
+/// Each row also carries what the Kitchen is doing to it (`t3_hub_rows`), which the page polls
+/// while one is pending (#447).
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let own = BoxRecord::query()
         .filter(BoxRecord::user_id.eq(user.id))
@@ -18,15 +24,23 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         .get()
         .await?;
     let hub = t3_hub::hub_of(&user).await?;
-    let machines = sc::machines().await.ok();
+    // The page polls while a row is pending, so each read has a share of the request's 30 seconds.
+    let machines = task::timeout(READ_LIMIT, sc::machines())
+        .await
+        .ok()
+        .and_then(Result::ok);
     let listed = |name: &str| machines.iter().flatten().find(|machine| machine.name == name);
     let running = |name: &str| listed(name).is_some_and(|machine| machine.state == MachineState::Running);
 
     let (links, links_error) = match &hub {
         Some((_, record)) if !t3_hub::may_be_hub(user.id, record) => (None, Some(t3_hub::not_private(&record.machine))),
-        Some((_, record)) if running(&record.machine) => match t3_hub::links(record).await {
-            Ok(links) => (Some(links), None),
-            Err(error) => (None, Some(error.to_string())),
+        Some((_, record)) if running(&record.machine) => match task::timeout(READ_LIMIT, t3_hub::links(record)).await {
+            Ok(Ok(links)) => (Some(links), None),
+            Ok(Err(error)) => (None, Some(error.to_string())),
+            Err(_) => (
+                None,
+                Some(format!("{} did not list its links in time. Try again.", record.machine)),
+            ),
         },
         Some((_, record)) => (
             None,
@@ -57,6 +71,13 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         }
     }
 
+    let machines_shown: Vec<&str> = rows.iter().filter_map(|row| row["machine"].as_str()).collect();
+    let attempts = t3_hub_rows::attempts(user.id, &machines_shown).await?;
+    let progress = progress(t3_hub_rows::batch(user.id).await?, &machines_shown, &attempts);
+    for (row, attempt) in rows.iter_mut().zip(attempts) {
+        row["attempt"] = json!(attempt);
+    }
+
     let candidates: Vec<Value> = own
         .iter()
         .filter(|record| t3_hub::may_be_hub(user.id, record))
@@ -77,10 +98,31 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             candidates => candidates,
             accesses => HubAccess::ALL,
             boxes => rows,
+            progress => progress,
             links_error => links_error,
             sandcastle_error => machines.is_none().then_some("Sandcastle did not answer, so no Box's state is shown."),
         },
     ))
+}
+
+/// How far the last Link all got, counted from its rows' attempts.
+fn progress(batch: Option<t3_hub_rows::Batch>, machines: &[&str], attempts: &[Option<Attempt>]) -> Option<Value> {
+    let batch = batch?;
+    let of_batch: Vec<&Attempt> = machines
+        .iter()
+        .zip(attempts)
+        .filter(|(machine, _)| batch.machines.iter().any(|taken| taken == *machine))
+        .filter_map(|(_, attempt)| attempt.as_ref())
+        .collect();
+    let count = |done: fn(&Attempt) -> bool| of_batch.iter().filter(|attempt| done(attempt)).count();
+    Some(json!({
+        "hub": batch.hub,
+        "total": batch.machines.len(),
+        "pending": count(Attempt::pending),
+        "linked": count(|attempt| matches!(attempt, Attempt::Done { .. })),
+        "skipped": count(|attempt| matches!(attempt, Attempt::Skipped { .. })),
+        "failed": count(|attempt| matches!(attempt, Attempt::Failed { .. })),
+    }))
 }
 
 fn label(record: &BoxRecord) -> String {
@@ -184,7 +226,8 @@ fn joined(status: String, note: String) -> String {
     }
 }
 
-/// Unlinks the person's Boxes from the hub they left, when it runs, and says what happened.
+/// Unlinks the person's Boxes from the hub they left, when it runs, in the background, and says
+/// what happens. `sc ls` is the one call the request waits for.
 async fn leave(old: u64, user: &User) -> laravel::Result<String> {
     let Some(old) = BoxRecord::find(old).await? else {
         return Ok(String::new());
@@ -203,11 +246,19 @@ async fn leave(old: u64, user: &User) -> laravel::Result<String> {
         return Ok(format!("{} is not running. {stay}", old.machine));
     }
     let spokes = t3_hub::spokes_of(user.id, &old).await?;
-    let spokes: Vec<&str> = spokes.iter().map(String::as_str).collect();
+    let machine = old.machine.clone();
+    laravel::task::background(async move {
+        let spokes: Vec<&str> = spokes.iter().map(String::as_str).collect();
+        match t3_hub::forget_links_to(&old, &spokes).await {
+            Ok(count) => {
+                tracing::info!(hub = %old.machine, count, "unlinked a person's Boxes from the T3 hub they left")
+            }
+            Err(error) => {
+                tracing::warn!(hub = %old.machine, %error, "could not unlink a person's Boxes from the T3 hub they left")
+            }
+        }
+        Ok(())
+    })?;
 
-    Ok(match t3_hub::forget_links_to(&old, &spokes).await {
-        Ok(0) => String::new(),
-        Ok(count) => format!("Unlinked {count} of your Boxes from {}.", old.machine),
-        Err(error) => format!("{error}. {stay}"),
-    })
+    Ok(format!("Your Boxes are being unlinked from {machine}."))
 }
