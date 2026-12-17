@@ -44,6 +44,18 @@ Tests: `tests/sessions_explorer.rs`
 `a_set_aside_capture_keeps_its_boxs_given_values_after_the_box_goes`,
 `a_set_aside_capture_without_a_box_id_cannot_be_read`.
 
+**A secret's write and its mark are one transaction.** `repository_secrets::set`
+and `claim`, `given_secrets::remember` and `keep_for` wrote the value and then
+called `index::mark_stale`; a failure between the two left a stored value whose
+archives were not marked, so a search could find a prompt holding it. Each now
+runs both in one `db::transaction` (every query on the connection joins it). In
+`set` the unique-violation retry now sees the transaction's error, which rolls
+back the same write as before. `adopt` already did this. The round-3 note that a
+search in the moment between the write and the mark can still find the prompt no
+longer holds. Test: `tests/session_index.rs`
+`a_secret_is_written_only_with_its_mark` (a trigger refuses the mark, and nothing
+is written).
+
 ## 2026-12-17: third review of #436: stored prompts follow what the Kitchen knows
 
 **The index's stored prompts never hold a value the Kitchen knows (replaces the

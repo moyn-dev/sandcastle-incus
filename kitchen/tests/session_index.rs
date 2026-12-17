@@ -542,3 +542,65 @@ async fn marked_archives_take_at_most_half_a_batch(app: Application) -> laravel:
 
     Ok(())
 }
+
+/// A secret's write and the mark it sets are one: when the mark cannot be set, nothing is
+/// written, so no stored value is ever left unmarked.
+#[laravel::test(app = simulated_app)]
+async fn a_secret_is_written_only_with_its_mark(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    update!(archive {
+        deleted_at: None::<laravel::time::Timestamp>
+    })
+    .await?;
+    let admin = app::models::User::factory().create().await?;
+    laravel::db::query!(
+        "CREATE TRIGGER no_marks BEFORE UPDATE OF redaction_stale ON archives \
+         BEGIN SELECT RAISE(ABORT, 'no marks'); END"
+    )
+    .statement()
+    .await?;
+
+    let set = app::actions::repository_secrets::set(
+        &app::testing::repository("moyn-dev/kitchen"),
+        &app::actions::launch::SecretName::parse("API_KEY").unwrap(),
+        SECRET,
+        &admin,
+    )
+    .await;
+    assert!(set.is_err());
+    assert_eq!(app::models::RepositorySecret::query().count().await?, 0);
+
+    let since = laravel::time::Timestamp::from(laravel::now()) - 1.hours();
+    let given = ["given-value-0123456789".to_owned()];
+    assert!(
+        given_secrets::remember(&archive.machine, since, GivenFrom::OnePassword, &given)
+            .await
+            .is_err()
+    );
+    assert_eq!(app::models::GivenSecret::query().count().await?, 0);
+
+    laravel::db::query!("DROP TRIGGER no_marks").statement().await?;
+    given_secrets::remember(&archive.machine, since, GivenFrom::OnePassword, &given).await?;
+    laravel::db::query!(
+        "CREATE TRIGGER no_marks BEFORE UPDATE OF redaction_stale ON archives \
+         BEGIN SELECT RAISE(ABORT, 'no marks'); END"
+    )
+    .statement()
+    .await?;
+    assert!(
+        given_secrets::keep_for(&archive.machine, since, archive.id)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        app::models::GivenSecret::query()
+            .filter(app::models::GivenSecret::archive_id.is_null())
+            .count()
+            .await?,
+        1,
+        "the values stay the Box's"
+    );
+
+    Ok(())
+}
