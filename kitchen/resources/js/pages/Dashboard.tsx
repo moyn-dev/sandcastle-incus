@@ -1,4 +1,4 @@
-import { Link, router } from '@inertiajs/react';
+import { router } from '@inertiajs/react';
 
 import { unfinished } from '@/components/BoxJobState';
 import BoxList from '@/components/BoxList';
@@ -55,9 +55,6 @@ export default function Dashboard({ view, counts, boxes, archives, sandcastle_er
 
     const filter = (
         <div className="flex flex-wrap items-center gap-3">
-            <Link href="/stats" className="text-sm">
-                Statistics
-            </Link>
             <label htmlFor="view" className="sr-only">
                 Which Boxes
             </label>

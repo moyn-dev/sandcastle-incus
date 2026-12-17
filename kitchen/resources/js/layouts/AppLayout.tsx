@@ -7,13 +7,15 @@ import type { SharedProps } from '@/types/shared';
 
 const PAGES = [
     { href: '/', label: 'Dashboard' },
+    { href: '/stats', label: 'Statistics' },
     { href: '/jobs', label: 'Jobs' },
     { href: '/settings', label: 'Settings' },
 ] as const;
 
-/** The page the URL is on, for the navigation: `/jobs/12` is under Jobs, a Box's pages under the Dashboard. */
+/** The page the URL is on, for the navigation: `/jobs/12` is under Jobs, `/stats/sessions/3` under Statistics, a Box's pages under the Dashboard. */
 function section(url: string): string {
     const path = url.split('?')[0];
+    if (path.startsWith('/stats')) return '/stats';
     if (path.startsWith('/jobs')) return '/jobs';
     if (path.startsWith('/settings')) return '/settings';
     return '/';
