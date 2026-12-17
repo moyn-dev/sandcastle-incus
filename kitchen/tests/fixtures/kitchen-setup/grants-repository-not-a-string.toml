@@ -1,0 +1,4 @@
+# expect: refused: [[github.grants]] repository must be a repository name, or owner/name, got 7
+[[github.grants]]
+repository = 7
+permissions = ["workflows:write"]

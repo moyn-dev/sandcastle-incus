@@ -1,0 +1,4 @@
+# expect: accepted
+[[github.grants]]
+repository = "studio"
+permissions = ["contents:read", "workflows:write"]

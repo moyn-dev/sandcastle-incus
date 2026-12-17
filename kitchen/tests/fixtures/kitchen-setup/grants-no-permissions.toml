@@ -1,0 +1,3 @@
+# expect: refused: [[github.grants]] studio needs permissions = ["name:level", …]
+[[github.grants]]
+repository = "studio"

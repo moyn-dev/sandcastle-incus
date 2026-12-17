@@ -1,0 +1,7 @@
+# expect: accepted
+[github]
+repositories = ["studio"]
+
+[[github.grants]]
+repository = "studio-next"
+permissions = ["workflows:write"]

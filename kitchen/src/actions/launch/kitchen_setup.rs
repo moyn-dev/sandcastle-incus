@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use super::toml_1_0::first_toml_1_1;
+use crate::actions::github_app::{Grant, GrantPermissions, GrantTarget};
 
 /// A repository's `kitchen-setup.toml`, read in full and checked as `images/box/kitchen.py`
 /// checks it on the Box. The two readers refuse the same files with the same words, and leave out
@@ -21,6 +22,9 @@ pub struct KitchenSetup {
     pub siblings: Siblings,
     /// `[github] packages`: whether the Box's token reads the owner's container packages.
     pub packages: Packages,
+    /// `[[github.grants]]`: what the default branch lets a Box of the repository ask for, beside
+    /// its main token (#435). Only the default branch's file counts for that.
+    pub grants: Vec<Grant>,
     /// `[agents] plugins`: which of the Box's agent plugins (`images/box/plugins.toml`) it has.
     /// `None` without the key: all of them. `Some` of none: none.
     pub plugins: Option<Vec<String>>,
@@ -64,13 +68,16 @@ impl Packages {
 /// The most sibling repositories one file may name. A renewal asks GitHub twice per name.
 pub const MAX_SIBLINGS: usize = 16;
 
+/// The most `[[github.grants]]` one file may have.
+pub const MAX_GRANTS: usize = 16;
+
 /// A repository name without its owner: `[A-Za-z0-9._-]{1,100}`, not `.` or `..`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SiblingName(String);
 
 impl SiblingName {
-    fn parse(name: &str) -> Option<Self> {
+    pub fn parse(name: &str) -> Option<Self> {
         let valid = (1..=100).contains(&name.len())
             && name != "."
             && name != ".."
@@ -340,7 +347,7 @@ impl KitchenSetup {
         let (features, in_features) = features(file.get("features"))?;
         let (apt, in_setup) = apt(file.get("setup"))?;
         let (secrets, in_secrets) = secrets(file.get("secrets"))?;
-        let (siblings, packages, in_github) = github(file.get("github"))?;
+        let (siblings, packages, grants, in_github) = github(file.get("github"))?;
         let (plugins, in_agents) = agents(file.get("agents"))?;
         let mut within = [in_features, in_setup, in_secrets, in_github, in_agents];
         let left_out = file
@@ -358,6 +365,7 @@ impl KitchenSetup {
                 secrets,
                 siblings,
                 packages,
+                grants,
                 plugins,
             },
             left_out,
@@ -487,12 +495,13 @@ fn secrets(table: Option<&Value>) -> Result<(Vec<SecretAsk>, Vec<LeftOut>), Inva
     Ok((secrets, left_out))
 }
 
-fn github(github: Option<&Value>) -> Result<(Siblings, Packages, Vec<LeftOut>), InvalidKitchenSetup> {
+type GitHubTable = (Siblings, Packages, Vec<Grant>, Vec<LeftOut>);
+
+fn github(github: Option<&Value>) -> Result<GitHubTable, InvalidKitchenSetup> {
     let Some(github) = github else {
-        return Ok((Siblings::default(), Packages::default(), Vec::new()));
+        return Ok((Siblings::default(), Packages::default(), Vec::new(), Vec::new()));
     };
     let github = table_of(github, "[github]")?;
-    let left_out = unknown(github, &["repositories", "packages"], "[github]");
     let siblings = siblings(github)?;
     let packages = match github.get("packages") {
         None => Packages::Default,
@@ -508,7 +517,81 @@ fn github(github: Option<&Value>) -> Result<(Siblings, Packages, Vec<LeftOut>), 
         },
     };
 
-    Ok((siblings, packages, left_out))
+    let (grants, in_grants) = grants(github.get("grants"))?;
+    let mut in_grants = Some(in_grants);
+    let left_out = github
+        .keys()
+        .flat_map(|key| match key.as_str() {
+            "repositories" | "packages" => Vec::new(),
+            "grants" => in_grants.take().unwrap_or_default(),
+            _ => vec![LeftOut(format!("[github] {}", key_shown(key)))],
+        })
+        .collect();
+
+    Ok((siblings, packages, grants, left_out))
+}
+
+const GRANTS: &str = "[[github.grants]]";
+
+/// `[[github.grants]]`, each with the keys it does not know left out, in the file's order.
+fn grants(listed: Option<&Value>) -> Result<(Vec<Grant>, Vec<LeftOut>), InvalidKitchenSetup> {
+    let Some(listed) = listed else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let entries = listed
+        .as_array()
+        .and_then(|list| list.iter().map(Value::as_table).collect::<Option<Vec<_>>>())
+        .ok_or_else(|| {
+            InvalidKitchenSetup(format!(
+                "{GRANTS} must be an array of tables, each with repository and permissions"
+            ))
+        })?;
+
+    let mut grants = Vec::new();
+    let mut left_out = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in entries {
+        left_out.extend(unknown(entry, &["repository", "permissions"], GRANTS));
+        let Some(written) = entry.get("repository") else {
+            return refuse(format!("{GRANTS} needs repository = \"…\""));
+        };
+        let Some((repository, target)) = written
+            .as_str()
+            .and_then(|repository| Some((repository, GrantTarget::parse(repository)?)))
+        else {
+            return refuse(format!(
+                "{GRANTS} repository must be a repository name, or owner/name, got {}",
+                shown(written)
+            ));
+        };
+        if !seen.insert(repository.to_ascii_lowercase()) {
+            return refuse(format!("{GRANTS} names {repository} twice"));
+        }
+        let Some(permissions) = entry.get("permissions") else {
+            return refuse(format!("{GRANTS} {repository} needs permissions = [\"name:level\", …]"));
+        };
+        let Some(words) = permissions
+            .as_array()
+            .and_then(|list| list.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+            .filter(|words| !words.is_empty())
+        else {
+            return refuse(format!(
+                "{GRANTS} {repository}: permissions must be a non-empty list of name:level, got {}",
+                shown(permissions)
+            ));
+        };
+        let permissions = GrantPermissions::parse(words)
+            .map_err(|bad| InvalidKitchenSetup(format!("{GRANTS} {repository}: {bad}")))?;
+        grants.push(Grant { target, permissions });
+    }
+    if grants.len() > MAX_GRANTS {
+        return refuse(format!(
+            "{GRANTS} has {} entries; at most {MAX_GRANTS} are allowed",
+            grants.len()
+        ));
+    }
+
+    Ok((grants, left_out))
 }
 
 fn siblings(github: &Table) -> Result<Siblings, InvalidKitchenSetup> {
@@ -597,7 +680,7 @@ fn shown(value: &Value) -> String {
 
 /// A string as Python's `repr` writes it, for ASCII: the quote Python picks, and its escapes for a
 /// backslash and control characters. A refusal that names a value is one line in both readers.
-fn python_repr(text: &str) -> String {
+pub fn python_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {

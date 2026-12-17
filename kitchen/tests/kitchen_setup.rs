@@ -271,6 +271,19 @@ fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
                     setup.siblings.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
                     "{shown}: sibling repositories"
                 );
+                let grants: Vec<&str> = plan
+                    .lines()
+                    .filter_map(|line| line.trim_start().strip_prefix("grant      a box may ask for "))
+                    .collect();
+                assert_eq!(
+                    grants,
+                    setup
+                        .grants
+                        .iter()
+                        .map(|grant| format!("{}: {}", grant.target, grant.permissions.with_implied()))
+                        .collect::<Vec<_>>(),
+                    "{shown}: [[github.grants]]"
+                );
                 let packages = plan
                     .lines()
                     .find_map(|line| line.trim_start().strip_prefix("packages "))

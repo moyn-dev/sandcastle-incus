@@ -3,6 +3,7 @@
 //! installation tokens.
 
 mod box_token;
+mod grantable;
 mod installations;
 mod jwt;
 mod manifest;
@@ -14,6 +15,9 @@ mod webhook;
 pub use self::box_token::{
     BoxReach, BoxRepository, BoxToken, BoxTokenRefused, Out, RenewedRefused, SiblingsNow, box_token, renewed_box_token,
     siblings_at_launch, siblings_for_bake,
+};
+pub use self::grantable::{
+    BadPermission, GRANTABLE, Grant, GrantPermissions, GrantTarget, Grantable, GrantableRow, Level,
 };
 pub use self::installations::{
     AppUnavailable, InstallationToken, MembersReader, Named, RepositoryReader, TargetStatus, accept_url,

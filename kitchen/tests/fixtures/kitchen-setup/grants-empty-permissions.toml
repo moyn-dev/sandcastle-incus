@@ -1,0 +1,4 @@
+# expect: refused: [[github.grants]] studio: permissions must be a non-empty list of name:level, got []
+[[github.grants]]
+repository = "studio"
+permissions = []

@@ -1,0 +1,3 @@
+# expect: refused: [[github.grants]] needs repository = "…"
+[[github.grants]]
+permissions = ["workflows:write"]

@@ -1,0 +1,4 @@
+# expect: refused: [[github.grants]] studio: 'administration:write' names no permission a grant may give, which are contents, pull_requests, issues, workflows, actions, checks, statuses
+[[github.grants]]
+repository = "studio"
+permissions = ["contents:write", "administration:write"]
