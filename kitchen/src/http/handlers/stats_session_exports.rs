@@ -98,9 +98,10 @@ pub async fn csv(
     Ok(Download::new("sessions.csv", csv))
 }
 
-/// A CSV cell: quoted when it must be, and never read as a formula by a spreadsheet.
+/// A CSV cell: quoted when it must be, and never read as a formula by a spreadsheet, which also
+/// reads one after a leading tab or carriage return.
 fn cell(text: &str) -> String {
-    let text = if text.starts_with(['=', '+', '-', '@']) {
+    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{text}")
     } else {
         text.to_owned()
