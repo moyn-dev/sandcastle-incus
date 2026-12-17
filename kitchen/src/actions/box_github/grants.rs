@@ -285,13 +285,19 @@ async fn granted(
         }));
     }
 
+    // A grant for the Box's own repository replaces its main token there for git and gh, so it
+    // may do at least what that token does.
+    let minting = match BoxAccess::of(theirs) {
+        Some(access) if target.id() == own.id => wanted.and(&GrantPermissions::of_box(access)),
+        _ => wanted,
+    };
     let minted = github
         .mint(
             BoxRepository {
                 id: target.id(),
                 name: target.repository(),
             },
-            &wanted,
+            &minting,
         )
         .await?;
 

@@ -173,7 +173,7 @@ fn mints_a_grant_for(request: &client::Request, id: u64) -> bool {
 }
 
 #[laravel::test(app = app_kitchen)]
-async fn an_approved_ask_for_workflows_on_the_boxs_own_repository_gets_a_token_for_it_alone(
+async fn an_approved_ask_on_the_boxs_own_repository_gets_a_token_for_it_alone_that_does_what_the_main_token_does(
     app: Application,
 ) -> laravel::Result<()> {
     let http = github(Some(OWN_WORKFLOWS), "write");
@@ -185,14 +185,14 @@ async fn an_approved_ask_for_workflows_on_the_boxs_own_repository_gets_a_token_f
         .assert_ok()
         .assert_see(&format!(
             "access_token={BOX_TOKEN}\nexpires_at=4070908800\nrepository=moyn-dev/kitchen\n\
-         permissions=contents:write workflows:write\n"
+         permissions=contents:write pull_requests:write issues:write workflows:write\n"
         ));
 
     http.assert_sent(|request| {
         is_mint(
             request,
             json!([REPOSITORY_ID]),
-            json!({ "contents": "write", "workflows": "write", "metadata": "read" }),
+            json!({ "contents": "write", "issues": "write", "pull_requests": "write", "workflows": "write", "metadata": "read" }),
         )
     });
     http.assert_sent(|request| {
@@ -218,6 +218,14 @@ async fn an_approved_ask_for_a_sibling_on_a_box_its_launcher_alone_reaches_gets_
         .await
         .assert_ok()
         .assert_see("\nrepository=moyn-dev/studio\npermissions=contents:write workflows:write\n");
+
+    http.assert_sent(|request| {
+        is_mint(
+            request,
+            json!([STUDIO_ID]),
+            json!({ "contents": "write", "workflows": "write", "metadata": "read" }),
+        )
+    });
 
     http.assert_sent(|request| mints_a_grant_for(request, STUDIO_ID));
     http.assert_not_sent(|request| mints_a_grant_for(request, REPOSITORY_ID));
@@ -511,6 +519,35 @@ async fn simulated_github_approves_nothing_from_an_unreviewed_default_branch(app
     bob.unreviewed.clear();
     github::remember_simulated(&bob).await?;
     ask(&app, "kitchen", "workflows:write").await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_grant_on_the_boxs_own_repository_for_a_reader_keeps_the_main_tokens_reads(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github(
+        Some("[[github.grants]]\nrepository = \"kitchen\"\npermissions = [\"actions:read\"]\n"),
+        "read",
+    );
+    let mut permissions = granted();
+    permissions["actions"] = json!("read");
+    installed(permissions).await?;
+    bobs_box().await?;
+
+    ask(&app, "kitchen", "actions:read")
+        .await
+        .assert_ok()
+        .assert_see("\npermissions=contents:read pull_requests:read issues:read actions:read\n");
+
+    http.assert_sent(|request| {
+        is_mint(
+            request,
+            json!([REPOSITORY_ID]),
+            json!({ "actions": "read", "contents": "read", "issues": "read", "pull_requests": "read", "metadata": "read" }),
+        )
+    });
 
     Ok(())
 }

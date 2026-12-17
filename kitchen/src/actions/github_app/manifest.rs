@@ -98,13 +98,7 @@ pub struct BoxWants {
 /// What a Box's token asks for at the launcher's access to its repository, and for the owner's
 /// container packages as its `kitchen-setup.toml` says.
 pub fn box_permissions(access: BoxAccess, packages: Packages) -> BoxWants {
-    let mut required: Vec<_> = BOX_PERMISSIONS
-        .iter()
-        .map(|&(name, level)| match access {
-            BoxAccess::Write => (name, level),
-            BoxAccess::Read => (name, "read"),
-        })
-        .collect();
+    let mut required: Vec<_> = on_its_repository(access).collect();
     let mut if_granted = Vec::new();
     match packages {
         Packages::Read => required.push(PACKAGES),
@@ -113,6 +107,14 @@ pub fn box_permissions(access: BoxAccess, packages: Packages) -> BoxWants {
     }
 
     BoxWants { required, if_granted }
+}
+
+/// [`BOX_PERMISSIONS`] at the launcher's access.
+pub(super) fn on_its_repository(access: BoxAccess) -> impl Iterator<Item = (&'static str, &'static str)> {
+    BOX_PERMISSIONS.iter().map(move |&(name, level)| match access {
+        BoxAccess::Write => (name, level),
+        BoxAccess::Read => (name, "read"),
+    })
 }
 
 /// The webhook events that keep a Box's title and state current. GitHub sends installation

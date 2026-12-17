@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::manifest::BoxAccess;
+use super::manifest::{BoxAccess, on_its_repository};
 use crate::actions::kitchen_py::python_repr;
 use crate::models::Permissions;
 
@@ -144,6 +144,27 @@ impl GrantPermissions {
         Self(all)
     }
 
+    /// What a Box's main token may do on its repository at `access`, `metadata` left out.
+    pub fn of_box(access: BoxAccess) -> Self {
+        let words: Vec<String> = on_its_repository(access)
+            .filter(|(name, _)| *name != "metadata")
+            .map(|(name, level)| format!("{name}:{level}"))
+            .collect();
+
+        Self::parse(words.iter().map(String::as_str)).expect("every permission of a Box's token is grantable")
+    }
+
+    /// Both, each permission at the higher of its two levels.
+    pub fn and(&self, other: &Self) -> Self {
+        let mut all = self.0.clone();
+        for (&permission, &level) in &other.0 {
+            let held = all.entry(permission).or_insert(level);
+            *held = (*held).max(level);
+        }
+
+        Self(all)
+    }
+
     pub fn covers(&self, asked: &Self) -> bool {
         asked
             .0
@@ -226,6 +247,21 @@ mod tests {
         assert!(!reads.covers(&contents));
         assert!(!contents.covers(&workflows.with_implied()));
         assert_eq!(workflows.highest(), Some(BoxAccess::Write));
+    }
+
+    #[test]
+    fn a_boxs_own_permissions_are_grantable_at_its_access() {
+        assert_eq!(
+            GrantPermissions::of_box(BoxAccess::Write).to_string(),
+            "contents:write pull_requests:write issues:write"
+        );
+        let read = GrantPermissions::of_box(BoxAccess::Read);
+        assert_eq!(read.to_string(), "contents:read pull_requests:read issues:read");
+        assert_eq!(
+            read.and(&GrantPermissions::parse(["workflows:write"]).unwrap().with_implied())
+                .to_string(),
+            "contents:write pull_requests:read issues:read workflows:write"
+        );
     }
 
     #[test]

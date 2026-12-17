@@ -12079,3 +12079,10 @@ The review found that a Box could approve its own grant: its main token has `con
   `unreviewed`. It now keeps the whole `SimulatedPerson` of a sign-in (`github::remember_simulated`) rather than
   only its `kitchen_setup`, so a grant resolves repository ids by the same rule as a Launch, `ids` overrides
   included.
+- **A grant for the Box's own repository mints at least the Box's main token.** `gh -R <own>` and git switch
+  to a grant's token for its repository, so a grant narrower than the main token (only `workflows: write`) broke
+  `gh pr create` there. When the asked repository has the Box's own id, the mint is the union of
+  `BOX_PERMISSIONS` at the launcher's access now and the asked permissions with what they imply, and the
+  answer's `permissions=` line says what was minted. The owner's `packages: read` is left out of that union: it
+  is no repository permission, and a grant asks for every permission as required, so an installation that has
+  not granted it would refuse the grant.
