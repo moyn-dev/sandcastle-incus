@@ -1,6 +1,7 @@
 //! A Box's ask for a grant (#435): one more token, for one repository, with permissions from
-//! `github_app::GRANTABLE`, beside the Box's main token. `POST /api/github-token/grants` with
-//! the Box's renewal secret, the repository and the permissions.
+//! the grantable registry (`github_app::GrantPermissions`), beside the Box's main token.
+//! `POST /api/github-token/grants` with the Box's renewal secret, the repository and the
+//! permissions.
 
 use std::net::IpAddr;
 
