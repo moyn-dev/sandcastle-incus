@@ -912,6 +912,7 @@ jq '. + {"theme": "dark"} | .providerInstances.mine = {"driver": "codex"}' "$t3"
 for d in .claude .codex; do
   check "the sandcastle skill is in $d/skills" "name: sandcastle" head -3 "$lb/$d/skills/sandcastle/SKILL.md"
   exact "and the same as images/box/skills/sandcastle" "" diff -r -x .sc-skill-version images/box/skills/sandcastle "$lb/$d/skills/sandcastle"
+  exact "the github-access skill is in $d/skills, as images/box/skills/github-access" "" diff -r images/box/skills/github-access "$lb/$d/skills/github-access"
   if [ -n "${SC_SKILL_VERSION:-}" ]; then
     check "its marker has the version sc computes for the skill" "version=$SC_SKILL_VERSION" cat "$lb/$d/skills/sandcastle/.sc-skill-version"
   else
@@ -938,7 +939,7 @@ check "and hands T3 the new key" "pk2" jq -r .providerInstances.antigravity.conf
 t3_masks
 rotated=$(LAUNCH_KEY=pk2 launch https://proxy.test)
 check "a Launch with that key again finds T3 as it left it" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   already')" echo "$rotated"
-check "a second Launch leaves the skills alone" "$(printf -- '-- skill: publish-port and sandcastle for Claude Code, sandcastle for Codex\n   already')" echo "$again"
+check "a second Launch leaves the skills alone" "$(printf -- '-- skill: publish-port, sandcastle and github-access for Claude Code, sandcastle and github-access for Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
 check "a second Launch finds the Box's ports open" "$(printf -- "-- ports: T3's port 3773 and 8000 to 8999 open behind the Box's HTTPS names\n   already")" echo "$again"
 exact "a second Launch opens no port" "1" grep -c "^sc-port open" "$lb/calls"
@@ -986,6 +987,7 @@ check "a second Launch finds the plugins as they were" "$(printf -- '-- plugins:
 calls_before=$(wc -l < "$lb/calls")
 release michael-denyer/pstack-claude pstack 0.9.190
 echo changed >> "$lb/.codex/skills/sandcastle/SKILL.md"
+echo changed >> "$lb/.claude/skills/github-access/SKILL.md"
 echo stray > "$lb/.claude/skills/sandcastle/stray.md"
 release mattpocock/skills mattpocock-skills 1.3.3
 newer=$(launch https://proxy.test)
@@ -995,9 +997,10 @@ check "and agy" "agy: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
 check "and agy's other plugin, from the new tag" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
 check "and mattpocock-skills in Codex" "codex: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
 check "the step ends done" "   done " plugins_of "$newer"
-check "a Launch repairs a skill that was changed" "$(printf -- '-- skill: publish-port and sandcastle for Claude Code, sandcastle for Codex\n   done')" echo "$newer"
+check "a Launch repairs a skill that was changed" "$(printf -- '-- skill: publish-port, sandcastle and github-access for Claude Code, sandcastle and github-access for Codex\n   done')" echo "$newer"
 for d in .claude .codex; do
   exact "$d/skills/sandcastle is as images/box/skills/sandcastle again" "" diff -r -x .sc-skill-version images/box/skills/sandcastle "$lb/$d/skills/sandcastle"
+  exact "$d/skills/github-access is as images/box/skills/github-access again" "" diff -r images/box/skills/github-access "$lb/$d/skills/github-access"
 done
 check "Claude Code's marketplace goes to the release's tag, not the branch" "claude plugin marketplace add michael-denyer/pstack-claude#v0.9.190" tail -n +"$((calls_before + 1))" "$lb/calls"
 check "Claude Code is told to install the plugin from it" "claude plugin install pstack@pstack-claude" tail -n +"$((calls_before + 1))" "$lb/calls"
@@ -1310,7 +1313,7 @@ exact "nor Docker's auths, whose credential helpers stay" '{"credsStore":"pass",
 kept=''
 for f in .kitchen-setup/box/box.sh .kitchen-setup/shell.sh .t3/runtime/versions/v .claude/plugins/installed_plugins.json \
   .claude/skills/sandcastle/SKILL.md .claude/CLAUDE.md .claude/pstack-models.md .codex/AGENTS.md .codex/pstack-models.md \
-  .codex/skills/sandcastle/SKILL.md .config/systemd/user/kitchen-t3.service foo/.git; do
+  .codex/skills/sandcastle/SKILL.md .claude/skills/github-access/SKILL.md .codex/skills/github-access/SKILL.md .config/systemd/user/kitchen-t3.service foo/.git; do
   [ -e "$lb/$f" ] || kept+=" $f"
 done
 exact "generalize keeps the setup: box, shell.sh, T3's runtime, plugins, skills, instructions, the clone" "" echo "$kept"
