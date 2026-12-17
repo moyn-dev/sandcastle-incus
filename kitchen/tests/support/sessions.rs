@@ -41,6 +41,11 @@ pub async fn t3_database() -> Vec<u8> {
     t3_database_from(T3_SQL).await
 }
 
+/// The fixture's T3 database, changed by `sql` after it is made.
+pub async fn t3_database_then(sql: &str) -> Vec<u8> {
+    t3_database_from(&format!("{T3_SQL}\n{sql}")).await
+}
+
 /// A T3 database made by `sql`.
 pub async fn t3_database_from(sql: &str) -> Vec<u8> {
     static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

@@ -73,6 +73,25 @@ The alternative was to make the unique index `(archive, agent, member)`. A T3
 thread that moves into a kept copy of the database changes its member, and that
 would have cost the thread its row.
 
+**A capture only grows. The new snapshot is merged with the stored one before
+the swap.** A Box removes session files by itself, for example through Claude
+Code's `cleanupPeriodDays` or a deleted T3 thread. Without the merge, the next
+capture dropped those sessions, and the reindex dropped their ratings.
+`capture_merge::grow` copies every file of the stored tar that the new tar lacks
+into the new tar. T3 keeps every thread in one SQLite file, which is in both
+tars. When a thread of the stored database is missing from the new one, the
+stored database is kept whole as `.kitchen-kept/<UTC time>/.t3/userdata/statev2.sqlite`.
+That copy is then carried forward by the same rule as other files. The
+alternative was to copy only the missing threads' rows into a new SQLite file.
+That needs T3's schema, which changes, so it was rejected. The cost is one
+extra database copy each time threads disappear. The merged tar is not the
+Box's tar, so `tar_sha256` and `tar_bytes` describe the stored tar. The
+download, the index's change detection and the next merge all read the stored
+file. The delete merges the capture into its archive the same way. Otherwise
+the final archive, which replaces the capture, would lose those files at the
+delete. A capture file that cannot be read does not block a delete. The log
+says that the archive holds the Box's files alone.
+
 ## 2026-12-17 — Kitchen sessions explorer: index, list, detail, rating, evaluation, export (#436)
 
 **FTS5 is available and used.** The bundled `libsqlite3-sys` 0.40 builds SQLite with

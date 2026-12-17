@@ -19,6 +19,7 @@ use laravel::time::Timestamp;
 
 use crate::actions::archives;
 use crate::actions::box_tar::{self, Fetched, TarFile};
+use crate::actions::capture_merge;
 use crate::actions::jobs;
 use crate::actions::launch::BoxName;
 use crate::actions::sc::{self, Machine, MachineState, ScFailed};
@@ -139,6 +140,20 @@ pub async fn capture(record: &BoxRecord) -> laravel::Result<Captured> {
         ));
     }
 
+    let mut tar = packed;
+    if let Some(previous) = &current {
+        match capture_merge::grow(previous, &partial).await {
+            Ok(Some(grown)) => tar = grown.tar,
+            Ok(None) => {}
+            Err(error) => {
+                storage::delete(&partial).await?;
+                return Ok(Captured::Failed(format!(
+                    "the new snapshot could not keep what the last one had: {error}"
+                )));
+            }
+        }
+    }
+
     let bytes = storage::size(&partial).await?;
     let file = format!(
         "{}-{}-capture-{}.tar.zst",
@@ -150,8 +165,8 @@ pub async fn capture(record: &BoxRecord) -> laravel::Result<Captured> {
     let snapshot = Snapshot {
         file: &file,
         bytes,
-        tar_sha256: &packed.sha256,
-        tar_bytes: packed.bytes,
+        tar_sha256: &tar.sha256,
+        tar_bytes: tar.bytes,
         fingerprint: &fingerprint,
     };
     if !keep(record, current.as_ref(), &snapshot).await? {

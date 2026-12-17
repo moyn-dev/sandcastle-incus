@@ -411,12 +411,7 @@ where
         + Send
         + 'static,
 {
-    let file = storage::read_stream(path).await?;
-    let reader = StorageReader {
-        stream: file.stream,
-        handle: Handle::current(),
-        chunk: Bytes::new(),
-    };
+    let reader = StorageReader::open(path).await?;
     let read = laravel::task::spawn_blocking(move || {
         let mut tar = tar::Archive::new(zstd::Decoder::new(reader)?);
         read(&mut tar)
@@ -432,6 +427,17 @@ pub struct StorageReader {
     stream: ByteStream,
     handle: Handle,
     chunk: Bytes,
+}
+
+impl StorageReader {
+    /// The file at `path`, read on a blocking thread of this runtime.
+    pub async fn open(path: &str) -> laravel::Result<Self> {
+        Ok(Self {
+            stream: storage::read_stream(path).await?.stream,
+            handle: Handle::current(),
+            chunk: Bytes::new(),
+        })
+    }
 }
 
 impl Read for StorageReader {

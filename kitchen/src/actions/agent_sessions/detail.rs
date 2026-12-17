@@ -84,14 +84,15 @@ async fn thread(session: &AgentSession, archive: &Archive, from: u64, known: &Re
         std::process::id(),
         laravel::time::Timestamp::from(laravel::now()).as_nanosecond()
     ));
-    let extracted = archives::extract_member(archive, t3::DATABASE, scratch.clone()).await;
+    let (database, thread_id) = t3::database_and_thread(&session.member);
+    let extracted = archives::extract_member(archive, database, scratch.clone()).await;
     let threads = match extracted {
         Ok(true) => t3::read(&scratch).await,
         Ok(false) => Ok(Vec::new()),
         Err(error) => Err(error),
     };
     let _ = std::fs::remove_file(&scratch);
-    let Some((_, items)) = threads?.into_iter().find(|(thread, _)| thread.id == session.member) else {
+    let Some((_, items)) = threads?.into_iter().find(|(thread, _)| thread.id == thread_id) else {
         return Ok(empty(from));
     };
 

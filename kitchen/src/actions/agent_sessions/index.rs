@@ -3,7 +3,7 @@
 //! its tar is another than the one read: that is also the backfill of the archives kept before
 //! the index existed. Reading again replaces what the index derives and keeps what a person
 //! wrote: the rating, the notes and the evaluation. The index removes no session: one that is no
-//! longer in the file keeps its row, and only
+//! longer in the file keeps its row (a capture only grows, `actions::capture_merge`), and only
 //! an archive that expires takes its sessions with it.
 
 use std::collections::HashMap;
@@ -95,20 +95,20 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
     let merged = known_merged(record.as_ref()).await;
 
     let scratch = scratch_path(archive);
-    let t3_copy = scratch.clone();
+    let copies = scratch.clone();
     let read = archives::read_tar(&archive.path(), move |tar| {
         let mut found = Vec::new();
-        let mut copied = false;
+        let mut databases = Vec::new();
         for entry in tar.entries()? {
             let mut entry = entry?;
             if !entry.header().entry_type().is_file() {
                 continue;
             }
             let path = entry.path()?.to_string_lossy().into_owned();
-            if path == t3::DATABASE {
-                let mut file = std::fs::File::create(&t3_copy)?;
-                io::copy(&mut entry, &mut file)?;
-                copied = true;
+            if t3::is_database(&path) {
+                let copy = copies.with_extension(format!("{}.sqlite", databases.len()));
+                io::copy(&mut entry, &mut std::fs::File::create(&copy)?)?;
+                databases.push((path, copy));
             } else if let Some(mut reader) = claude::Reader::at(&path) {
                 each_line(&mut entry, |line| reader.line(line))?;
                 found.extend(reader.finish());
@@ -117,25 +117,39 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
                 found.extend(reader.finish());
             }
         }
-        Ok((found, copied))
+        Ok((found, databases))
     })
     .await;
-    let (mut found, copied) = match read {
+    let (mut found, mut databases) = match read {
         Ok(read) => read,
         Err(error) => {
-            let _ = std::fs::remove_file(&scratch);
+            remove_copies(&scratch);
             return Err(error);
         }
     };
+
+    // The Box's database first, then the kept copies, newest first: a thread is read from the
+    // newest database that has it.
+    databases.sort_by(|(a, _), (b, _)| (a != t3::DATABASE).cmp(&(b != t3::DATABASE)).then(b.cmp(a)));
     let mut unread = None;
-    if copied {
-        let threads = t3::read(&scratch).await;
-        let _ = std::fs::remove_file(&scratch);
-        match threads {
-            Ok(threads) => found.extend(threads.iter().filter_map(|(thread, items)| t3::parse(thread, items))),
-            Err(error) => unread = Some(format!("T3's database could not be read: {error}")),
+    let mut threads_seen = std::collections::HashSet::new();
+    for (database, copy) in &databases {
+        match t3::read(copy).await {
+            Ok(threads) => {
+                for (thread, items) in &threads {
+                    if !threads_seen.insert(thread.id.clone()) {
+                        continue;
+                    }
+                    if let Some(mut parsed) = t3::parse(thread, items) {
+                        parsed.member = t3::member(database, &thread.id);
+                        found.push(parsed);
+                    }
+                }
+            }
+            Err(error) => unread = Some(format!("T3's database {database} could not be read: {error}")),
         }
     }
+    remove_copies(&scratch);
 
     write(archive, &mut found, &known, merged).await?;
 
@@ -191,6 +205,15 @@ fn scratch_path(archive: &Archive) -> PathBuf {
         std::process::id(),
         Timestamp::from(laravel::now()).as_nanosecond()
     ))
+}
+
+/// Removes the copies of T3's databases made for one read.
+fn remove_copies(scratch: &std::path::Path) {
+    for at in 0.. {
+        if std::fs::remove_file(scratch.with_extension(format!("{at}.sqlite"))).is_err() {
+            return;
+        }
+    }
 }
 
 /// Calls `line` with each line of `reader`, as text, however long it is.

@@ -7,6 +7,7 @@ pub mod box_list;
 pub mod box_stats;
 pub mod box_tar;
 pub mod box_usage;
+pub mod capture_merge;
 pub mod boxes;
 pub mod brain;
 pub mod cleanup;

@@ -776,7 +776,16 @@ async fn the_delete_keeps_its_archive_in_the_row_of_the_boxs_capture(app: Applic
         fingerprint: Some("a".repeat(64)),
     })
     .await?;
-    disk.put(&capture.path(), b"an older snapshot".to_vec()).await?;
+    // The capture holds a session the Box removed since, as Claude Code's cleanup does.
+    let removed = ".claude/projects/-home-bob-kitchen/removed-since.jsonl";
+    let mut older = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(3);
+    header.set_mode(0o644);
+    header.set_cksum();
+    older.append_data(&mut header, removed, &b"{}\n"[..])?;
+    disk.put(&capture.path(), zstd::encode_all(&older.into_inner()?[..], 3)?)
+        .await?;
 
     app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
 
@@ -785,9 +794,19 @@ async fn the_delete_keeps_its_archive_in_the_row_of_the_boxs_capture(app: Applic
     assert_eq!(archive.id, capture.id, "one lifetime of a Box is one archive");
     assert_ne!(archive.file, capture.file);
     assert!(archive.deleted_at.is_some());
-    assert_eq!(archive.tar_sha256, sha256(&box_tar()));
     disk.assert_missing(&capture.path()).await;
-    assert_eq!(stored_tar(&disk, &archive).await?, box_tar());
+    let stored = stored_tar(&disk, &archive).await?;
+    assert_eq!(archive.tar_sha256, sha256(&stored), "the row names the stored tar");
+    let mut members = Vec::new();
+    for entry in tar::Archive::new(&stored[..]).entries()? {
+        members.push(entry?.path()?.to_string_lossy().into_owned());
+    }
+    let mut on_box = Vec::new();
+    for entry in tar::Archive::new(&box_tar()[..]).entries()? {
+        on_box.push(entry?.path()?.to_string_lossy().into_owned());
+    }
+    on_box.push(removed.to_owned());
+    assert_eq!(members, on_box, "the Box's files and what only the capture had");
 
     Ok(())
 }

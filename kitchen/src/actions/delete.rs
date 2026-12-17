@@ -15,6 +15,7 @@ use laravel::storage;
 use crate::actions::archives;
 use crate::actions::box_tar::{self, Fetched, NotPacked, Tar, TarFile};
 use crate::actions::brain;
+use crate::actions::capture_merge;
 use crate::actions::cleanup::{self, activity};
 use crate::actions::given_secrets;
 use crate::actions::job_log::{JobLog, Stream};
@@ -298,11 +299,12 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
         .await?;
 
     log.begin(5, "keep").await?;
+    let (tar, bytes) = with_last_capture(&record, &partial, packed, bytes, log).await?;
     let file = archive_file(job);
     let kept = Archive::path_of(&file);
     storage::delete(&kept).await?;
     storage::move_to(&partial, &kept).await?;
-    let archive = archives::record(&record, &file, bytes, &packed.sha256, packed.bytes).await?;
+    let archive = archives::record(&record, &file, bytes, &tar.sha256, tar.bytes).await?;
     for older in Archive::query()
         .filter(Archive::machine.eq(name.as_str()) & Archive::deleted_at.is_null() & Archive::id.ne(archive.id))
         .get()
@@ -444,6 +446,39 @@ async fn finish(job: &Job, record: &BoxRecord, name: &BoxName, log: &mut JobLog)
         .await?;
 
     Ok(())
+}
+
+/// The Box's tar with what its last capture had and the Box no longer has (#436), so the
+/// archive holds every session the capture held. A capture that cannot be read adds nothing.
+async fn with_last_capture(
+    record: &BoxRecord,
+    partial: &str,
+    packed: Tar,
+    bytes: u64,
+    log: &mut JobLog,
+) -> laravel::Result<(Tar, u64)> {
+    let Some(capture) = archives::capture_of(record).await? else {
+        return Ok((packed, bytes));
+    };
+    match capture_merge::grow(&capture, partial).await {
+        Ok(Some(grown)) => {
+            log.say(format!(
+                "kept {} file(s) of the last capture that the Box no longer has{}",
+                grown.files,
+                if grown.t3 { ", and T3's database as it was" } else { "" }
+            ))
+            .await?;
+            Ok((grown.tar, storage::size(partial).await?))
+        }
+        Ok(None) => Ok((packed, bytes)),
+        Err(error) => {
+            log.say(format!(
+                "!! the last capture could not be read; the archive holds the Box's files alone: {error}"
+            ))
+            .await?;
+            Ok((packed, bytes))
+        }
+    }
 }
 
 /// The archive's name. Every attempt of one job gives the same, so a second attempt replaces

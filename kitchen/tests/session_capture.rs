@@ -322,3 +322,79 @@ async fn a_box_lost_outside_the_kitchen_leaves_its_capture_as_its_archive(app: A
 
     Ok(())
 }
+
+/// A capture never loses what it had: a file the Box removed since (Claude Code's
+/// `cleanupPeriodDays`) stays in the stored capture, and T3's database, which is one file, is kept
+/// as it was when threads went from it. The index keeps their sessions, ratings and transcripts.
+#[laravel::test(app = simulated_app)]
+async fn a_capture_keeps_the_sessions_the_box_no_longer_has(app: Application) -> laravel::Result<()> {
+    let lena_browser = sign_in(&app, &lena()).await;
+    launched_box("lena", "kitchen", 7).await?;
+    let disk = storage::fake("local")?;
+    let fake = FakeBox::new(every_agent().await);
+    let _processes = fake.sc();
+    session_capture::capture_due().await?;
+    index::run(10).await?;
+    let all = AgentSession::query().order_by(AgentSession::session_key.asc()).get().await?;
+    assert_eq!(all.len(), 5);
+    let mut rated = all.iter().find(|session| session.session_key == "s-1").unwrap().clone();
+    update!(rated { rating: Some(5_i64) }).await?;
+    let sub_thread = all.iter().find(|session| session.session_key == "thr-sub").unwrap().clone();
+
+    fake.changes_to(
+        tar_of(&[
+            (CODEX_PATH, CODEX.as_bytes().to_vec()),
+            (
+                T3_PATH,
+                t3_database_then(
+                    "DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = 'thr-sub';
+                     DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'thr-sub';",
+                )
+                .await,
+            ),
+        ]),
+        'b',
+    );
+    session_capture::capture_due().await?;
+    index::run(10).await?;
+
+    let capture = the_capture().await?;
+    let stored = stored_tar(&disk, &capture).await?;
+    assert_eq!(capture.tar_sha256, sha256_of(&stored), "the row names the stored tar");
+    let mut members = Vec::new();
+    for entry in tar::Archive::new(&stored[..]).entries()? {
+        members.push(entry?.path()?.to_string_lossy().into_owned());
+    }
+    assert!(members.contains(&CLAUDE_PATH.to_owned()) && members.contains(&SUBAGENT_PATH.to_owned()), "{members:?}");
+    assert!(
+        members.iter().any(|member| member.starts_with(".kitchen-kept/") && member.ends_with(T3_PATH)),
+        "{members:?}"
+    );
+    assert_eq!(AgentSession::query().count().await?, 5);
+    assert_eq!(AgentSession::find(rated.id).await?.unwrap().rating, Some(5));
+    let page = app
+        .get(format!("/stats/sessions/{}", sub_thread.id))
+        .with_cookies_from(&lena_browser)
+        .await;
+    let chunk = page.assert_inertia().prop("chunk").expect("chunk").clone();
+    assert!(!chunk["entries"].as_array().unwrap().is_empty(), "{chunk}");
+
+    // Nothing more went: the next snapshot needs no kept copy again.
+    fake.changes_to(
+        tar_of(&[(CODEX_PATH, CODEX.as_bytes().to_vec())]),
+        'c',
+    );
+    session_capture::capture_due().await?;
+    let again = stored_tar(&disk, &the_capture().await?).await?;
+    let kept = tar::Archive::new(&again[..])
+        .entries()?
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|entry| entry.path().is_ok_and(|path| path.to_string_lossy().starts_with(".kitchen-kept/")))
+        })
+        .count();
+    assert_eq!(kept, 1, "a kept copy is carried over, not copied again");
+
+    Ok(())
+}
