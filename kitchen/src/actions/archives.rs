@@ -120,7 +120,7 @@ pub async fn downloadable(source: GitHubSource<'_>, user: &User, id: u64) -> lar
 /// The record of an archive the Kitchen has verified, a copy of its Box's record. Its Box is not
 /// deleted yet; `deleted_at` stays unset until it is. A capture of the Box becomes this archive:
 /// the row is the capture's, with the new file, and the capture's file goes (#436). So one
-/// lifetime of a Box is one archive.
+/// lifetime of a Box is one archive. A new tar starts the index's tries of the file again.
 pub async fn record(
     record: &BoxRecord,
     file: &str,
@@ -141,6 +141,9 @@ pub async fn record(
             tar_bytes: tar_bytes,
             launcher_alone: !record.audience().admits_others(),
             fingerprint: None::<String>,
+            index_attempts: 0,
+            index_error: None::<String>,
+            index_retry_at: None::<Timestamp>,
         })
         .await?;
         if let Some(replaced) = replaced {

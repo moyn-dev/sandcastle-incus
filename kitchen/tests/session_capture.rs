@@ -409,3 +409,41 @@ async fn a_capture_keeps_the_sessions_the_box_no_longer_has(app: Application) ->
 
     Ok(())
 }
+
+/// The index's failed tries are of one tar: a new snapshot is due at once, with every try left.
+#[laravel::test(app = simulated_app)]
+async fn a_new_snapshot_starts_the_index_tries_again(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    launched_box("lena", "kitchen", 7).await?;
+    let _disk = storage::fake("local")?;
+    let fake = FakeBox::new(first_tar());
+    let _processes = fake.sc();
+    session_capture::capture_due().await?;
+    let mut capture = the_capture().await?;
+    update!(capture {
+        index_attempts: 4_i64,
+        index_error: Some("the database is locked".to_owned()),
+        index_retry_at: Some(laravel::time::Timestamp::from(laravel::now()) + 2.hours()),
+    })
+    .await?;
+    assert!(index::due(10).await?.is_empty());
+
+    fake.changes_to(second_tar(), 'b');
+    session_capture::capture_due().await?;
+
+    let again = the_capture().await?;
+    assert_eq!(
+        (again.index_attempts, again.index_error.as_deref(), again.index_retry_at),
+        (0, None, None)
+    );
+    assert_eq!(
+        index::due(10)
+            .await?
+            .iter()
+            .map(|archive| archive.id)
+            .collect::<Vec<_>>(),
+        [again.id]
+    );
+
+    Ok(())
+}

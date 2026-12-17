@@ -226,7 +226,8 @@ struct Snapshot<'a> {
 }
 
 /// Points the Box's capture at the new snapshot. With a capture there already, only while it is
-/// still the one read and still not deleted: a delete that finished meanwhile wins.
+/// still the one read and still not deleted: a delete that finished meanwhile wins. A new tar
+/// starts the index's tries of the file again.
 async fn keep(record: &BoxRecord, current: Option<&Archive>, snapshot: &Snapshot<'_>) -> laravel::Result<bool> {
     let now = Timestamp::from(laravel::now());
     let launcher_alone = !record.audience().admits_others();
@@ -241,6 +242,9 @@ async fn keep(record: &BoxRecord, current: Option<&Archive>, snapshot: &Snapshot
             fingerprint: Some(snapshot.fingerprint),
             captured_at: Some(now),
             launcher_alone: launcher_alone,
+            index_attempts: 0,
+            index_error: None::<String>,
+            index_retry_at: None::<Timestamp>,
         })
         .await?;
         return Ok(changed == 1);
