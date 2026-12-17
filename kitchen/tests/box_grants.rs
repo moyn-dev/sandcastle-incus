@@ -77,7 +77,31 @@ async fn bobs_box_alone() -> laravel::Result<BoxRecord> {
     Ok(record)
 }
 
+/// The active rules of a default branch that only a reviewed pull request changes.
+fn reviewed() -> Value {
+    pull_request_rule(1, true, false)
+}
+
+fn pull_request_rule(approvals: u64, dismiss_stale_reviews: bool, last_push_approval: bool) -> Value {
+    json!([
+        { "type": "deletion", "ruleset_source_type": "Repository", "ruleset_source": "moyn-dev/kitchen", "ruleset_id": 7 },
+        { "type": "pull_request", "ruleset_source_type": "Repository", "ruleset_source": "moyn-dev/kitchen", "ruleset_id": 7, "parameters": {
+            "required_approving_review_count": approvals,
+            "dismiss_stale_reviews_on_push": dismiss_stale_reviews,
+            "require_last_push_approval": last_push_approval,
+            "require_code_owner_review": false,
+            "required_review_thread_resolution": false,
+        } },
+    ])
+}
+
 fn github(kitchen_setup: Option<&'static str>, access: &str) -> client::HttpFake {
+    github_ruled(kitchen_setup, access, reviewed())
+}
+
+fn github_ruled(kitchen_setup: Option<&'static str>, access: &str, rules: Value) -> client::HttpFake {
+    let mut kitchen = a_repository(REPOSITORY_ID, "moyn-dev/kitchen", access);
+    kitchen["default_branch"] = json!("main");
     let file = match kitchen_setup {
         Some(text) => client::response().status(200).body(text),
         None => client::response().status(404),
@@ -87,10 +111,8 @@ fn github(kitchen_setup: Option<&'static str>, access: &str) -> client::HttpFake
             MINT_PATH,
             mints_among(&[(REPOSITORY_ID, "moyn-dev/kitchen"), (STUDIO_ID, "moyn-dev/studio")]),
         )
-        .with(
-            "api.github.com/repos/moyn-dev/kitchen",
-            a_repository(REPOSITORY_ID, "moyn-dev/kitchen", access),
-        )
+        .with("api.github.com/repos/moyn-dev/kitchen", kitchen)
+        .with("api.github.com/repos/moyn-dev/kitchen/rules/branches/main", rules)
         .with(
             "api.github.com/repos/moyn-dev/studio",
             a_repository(STUDIO_ID, "moyn-dev/studio", access),
@@ -427,6 +449,68 @@ async fn a_default_branch_file_the_kitchen_refuses_approves_nothing(app: Applica
         .assert_see("is refused, so it approves no grant: [[github.grants]] kitchen: 'administration:write'");
 
     http.assert_not_sent(|request| mints_a_grant_for(request, REPOSITORY_ID));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_default_branch_the_box_could_push_to_approves_nothing(app: Application) -> laravel::Result<()> {
+    installed(granted_with_workflows()).await?;
+    bobs_box().await?;
+    for rules in [
+        json!([]),
+        pull_request_rule(0, true, true),
+        pull_request_rule(1, false, false),
+    ] {
+        let http = github_ruled(Some(OWN_WORKFLOWS), "write", rules);
+
+        ask(&app, "kitchen", "workflows:write")
+            .await
+            .assert_forbidden()
+            .assert_see(
+                "moyn-dev/kitchen approves no grant until a ruleset on its default branch main requires a pull request \
+                 with at least one approving review that a later push does not keep (stale approvals dismissed, or \
+                 approval of the last push required) before its kitchen-setup.toml can change; classic branch \
+                 protection does not count, because the Kitchen's GitHub App cannot read it.",
+            );
+
+        http.assert_not_sent(|request| request.url().ends_with("/contents/kitchen-setup.toml"));
+        http.assert_not_sent(|request| mints_a_grant_for(request, REPOSITORY_ID));
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_kitchen)]
+async fn a_default_branch_that_asks_for_approval_of_the_last_push_approves(app: Application) -> laravel::Result<()> {
+    let http = github_ruled(Some(OWN_WORKFLOWS), "write", pull_request_rule(2, false, true));
+    installed(granted_with_workflows()).await?;
+    bobs_box().await?;
+
+    ask(&app, "kitchen", "workflows:write").await.assert_ok();
+
+    http.assert_sent(|request| request.url().ends_with("/repos/moyn-dev/kitchen/rules/branches/main"));
+    http.assert_sent(|request| mints_a_grant_for(request, REPOSITORY_ID));
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn simulated_github_approves_nothing_from_an_unreviewed_default_branch(app: Application) -> laravel::Result<()> {
+    bobs_box().await?;
+    let mut bob = bob_on_simulated_github(OWN_WORKFLOWS);
+    bob.unreviewed.insert("moyn-dev/kitchen".parse()?);
+    github::remember_simulated(&bob).await?;
+    github::set_simulated_access("bob", &"moyn-dev/kitchen".parse()?, RepositoryAccess::Write).await?;
+
+    ask(&app, "kitchen", "workflows:write")
+        .await
+        .assert_forbidden()
+        .assert_see("moyn-dev/kitchen approves no grant until a ruleset on its default branch main requires");
+
+    bob.unreviewed.clear();
+    github::remember_simulated(&bob).await?;
+    ask(&app, "kitchen", "workflows:write").await.assert_ok();
 
     Ok(())
 }

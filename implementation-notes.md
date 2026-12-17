@@ -12055,3 +12055,27 @@ offer to become permanent in `kitchen-setup.toml`. The work is cut into slices; 
   not the cached token by name, so a renamed repository still reads its file. A grant matches the asked repository by
   name first and only then by the id GitHub gives the grant's name. Under simulated GitHub the launcher's
   `kitchen_setup` from `/auth/simulate` is kept in the cache, because an ask carries no person's token.
+
+## 2026-12-17: a grant needs a reviewed default branch (#435, review of PR #440)
+
+The review found that a Box could approve its own grant: its main token has `contents: write` and
+`pull_requests: write` on its own repository, so on a default branch that takes a push it writes the
+`[[github.grants]]` line itself and asks.
+
+- **The Kitchen reads the branch's rulesets before it honours an approval.** With the one `contents: read`
+  token it mints for the file, it asks `GET /repos/{o}/{r}` for `default_branch` and
+  `GET /repos/{o}/{r}/rules/branches/{branch}`. The approval counts only when an active `pull_request` rule
+  asks for at least one approving review and either dismisses stale approvals on push or requires approval of
+  the last push. Without the second half the Box could add the line to a pull request after a person approved
+  it. Otherwise the ask gets `403` with one sentence that names the repository and the branch.
+- **Classic branch protection does not count.** Reading it needs `administration: read`, which the App does not
+  ask for and should not: the sentence says so, and an owner who wants grants adds a ruleset.
+- **Known gap: bypass actors are invisible to the App.** The rules endpoint answers the rules that apply to the
+  branch, not who may bypass them. An owner who puts the Kitchen's App (or a role the Box's token acts as) in a
+  ruleset's bypass list lets the Box push past the review, and the check still passes. Considered: reading the
+  rulesets themselves (`GET /repos/{o}/{r}/rulesets/{id}`), whose `bypass_actors` need `administration: read`
+  for anyone but an admin. Rejected for the same reason as classic protection; the gap is written here instead.
+- **Simulated GitHub** reviews every default branch (`main`) unless `/auth/simulate` names the repository in
+  `unreviewed`. It now keeps the whole `SimulatedPerson` of a sign-in (`github::remember_simulated`) rather than
+  only its `kitchen_setup`, so a grant resolves repository ids by the same rule as a Launch, `ids` overrides
+  included.

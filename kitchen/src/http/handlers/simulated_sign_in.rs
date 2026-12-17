@@ -13,7 +13,8 @@ use crate::models::User;
 /// `read`, `write` and `admin` hold `owner/name`, `issues`, `pulls`, `forks`, `closed` and `merged` hold
 /// `owner/name#number`. A fork is a pull request whose head branch is in another repository.
 /// `kitchen_setup` is the text of the `kitchen-setup.toml` every repository the person can read
-/// has.
+/// has. `unreviewed` holds `owner/name`: a repository whose default branch takes a push without a
+/// reviewed pull request, so its `kitchen-setup.toml` approves no grant.
 /// `ids` holds `owner/name=number`: the GitHub id of a repository, which otherwise follows from its
 /// name. A new name with an old id is a renamed repository; an old name with a new id is a new
 /// repository under that name.
@@ -43,6 +44,7 @@ pub struct SimulatedSignIn {
     pulls: Option<String>,
     forks: Option<String>,
     kitchen_setup: Option<String>,
+    unreviewed: Option<String>,
     closed: Option<String>,
     merged: Option<String>,
     drafts: Option<String>,
@@ -107,6 +109,11 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
         kitchen_setup: input.kitchen_setup.clone(),
         ..SimulatedPerson::default()
     };
+    for name in items(&input.unreviewed) {
+        person
+            .unreviewed
+            .insert(name.parse().map_err(|error| format!("{error}"))?);
+    }
     for (list, access) in [
         (&input.read, RepositoryAccess::Read),
         (&input.write, RepositoryAccess::Write),

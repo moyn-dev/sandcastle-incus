@@ -10,7 +10,8 @@ use super::{NoLauncher, by_secret, launcher_of};
 use crate::actions::boxes::Audience;
 use crate::actions::github::{Repository, ResolvedRepository};
 use crate::actions::github_app::{
-    self, AppUnavailable, BoxAccess, BoxRepository, BoxTokenRefused, GrantPermissions, GrantSource, GrantedToken,
+    self, AppUnavailable, BoxAccess, BoxRepository, BoxTokenRefused, DefaultBranchSetup, GrantPermissions, GrantSource,
+    GrantedToken,
 };
 use crate::actions::kitchen_py::python_repr;
 use crate::actions::launch::{GrantTarget, KitchenSetup};
@@ -97,6 +98,10 @@ pub enum AskRefused {
         permissions: GrantPermissions,
         entry: String,
     },
+    #[error(
+        "{own} approves no grant until a ruleset on its default branch {branch} requires a pull request with at least one approving review that a later push does not keep (stale approvals dismissed, or approval of the last push required) before its kitchen-setup.toml can change; classic branch protection does not count, because the Kitchen's GitHub App cannot read it."
+    )]
+    Unreviewed { own: Repository, branch: String },
     #[error("The kitchen-setup.toml on the default branch of {own} is refused, so it approves no grant: {reason}")]
     Unreadable { own: Repository, reason: String },
     #[error(
@@ -161,6 +166,7 @@ impl AskRefused {
             Self::NoRepository(_) => "no repository",
             Self::SharedBox { .. } => "box not launcher-alone",
             Self::NotApproved { .. } => "not approved",
+            Self::Unreviewed { .. } => "default branch not reviewed",
             Self::Unreadable { .. } => "kitchen-setup.toml refused",
             Self::LauncherCannot { .. } => "launcher has no access",
             Self::NotInstalled(_) => "not installed",
@@ -310,7 +316,13 @@ async fn approval(
     wanted: &GrantPermissions,
 ) -> laravel::Result<Result<(), AskRefused>> {
     let text = match github.default_branch_setup(own).await? {
-        Ok(text) => text,
+        Ok(DefaultBranchSetup::Reviewed(text)) => text,
+        Ok(DefaultBranchSetup::Unreviewed { branch }) => {
+            return Ok(Err(AskRefused::Unreviewed {
+                own: own.name.clone(),
+                branch,
+            }));
+        }
         Err(refused) => return Ok(Err(app_refused(refused, own.name))),
     };
     let setup = match text.as_deref().map(KitchenSetup::parse) {

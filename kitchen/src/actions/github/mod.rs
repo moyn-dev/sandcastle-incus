@@ -3,6 +3,7 @@
 //! the token carries.
 
 pub mod pulls;
+mod rulesets;
 mod simulated;
 mod source;
 mod target_state;
@@ -17,6 +18,8 @@ use laravel::http::client::{self, PendingRequest, Response};
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
+pub use self::rulesets::DefaultBranch;
+pub(crate) use self::rulesets::default_branch_for_app;
 pub use self::simulated::{
     SimulatedPerson, access as simulated_access, left as simulated_left, note_reach as note_simulated_reach,
     reach as simulated_reach, remember as remember_simulated, remembered as remembered_simulated,

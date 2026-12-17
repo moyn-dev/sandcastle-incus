@@ -166,6 +166,10 @@ pub struct SimulatedPerson {
     /// The `kitchen-setup.toml` of every repository the person can read, on every branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kitchen_setup: Option<String>,
+    /// Repositories whose default branch takes a push without a reviewed pull request. Every
+    /// other one's default branch, `main`, has a ruleset that asks for one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unreviewed: BTreeSet<Repository>,
     /// Issues and pull requests that are closed. Every other one is open.
     #[serde(default)]
     pub closed: BTreeSet<(Repository, u64)>,
@@ -398,6 +402,14 @@ impl SimulatedPerson {
             reviewer: "simulated-reviewer".to_owned(),
             state: state.to_owned(),
         }]
+    }
+
+    /// The default branch as the Kitchen's App reads it, whoever can read the repository.
+    pub fn default_branch_for_app(&self, repository: &Repository) -> super::DefaultBranch {
+        super::DefaultBranch {
+            name: "main".to_owned(),
+            reviewed: !self.unreviewed.iter().any(|named| named.same_as(repository)),
+        }
     }
 
     pub(super) fn default_branch(&self, repository: &Repository) -> Option<String> {

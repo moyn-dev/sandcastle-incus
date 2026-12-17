@@ -23,6 +23,16 @@ pub struct GrantedToken {
     pub permissions: GrantPermissions,
 }
 
+/// The default branch of a Box's repository, as an approval reads it.
+#[derive(Debug)]
+pub enum DefaultBranchSetup {
+    /// Its `kitchen-setup.toml`, `None` when there is none.
+    Reviewed(Option<String>),
+    /// A push reaches the branch without a reviewed pull request, so the Box could approve
+    /// itself: nothing on it approves.
+    Unreviewed { branch: String },
+}
+
 /// What a Box's grant asks GitHub, as one launcher's Box asks it. The App's readers are kept per
 /// owner for the one ask, so the names of a `kitchen-setup.toml` cost one token per owner.
 pub struct GrantSource {
@@ -80,25 +90,32 @@ impl GrantSource {
 
     /// The `kitchen-setup.toml` of the Box's repository's default branch, read with a token of
     /// the App for that repository alone, by its id, so a renamed repository is read under its
-    /// name of today. `None` when the file is not there.
+    /// name of today; and only when a ruleset keeps the Box itself from changing it there
+    /// ([`DefaultBranch::reviewed`]): the Box's own token may push to its repository.
     pub async fn default_branch_setup(
         &self,
         own: BoxRepository<'_>,
-    ) -> laravel::Result<Result<Option<String>, BoxTokenRefused>> {
+    ) -> laravel::Result<Result<DefaultBranchSetup, BoxTokenRefused>> {
         if let Some(person) = &self.simulated {
-            return Ok(Ok(person.kitchen_setup.clone()));
+            let branch = person.default_branch_for_app(own.name);
+            return Ok(Ok(if branch.reviewed {
+                DefaultBranchSetup::Reviewed(person.kitchen_setup.clone())
+            } else {
+                DefaultBranchSetup::Unreviewed { branch: branch.name }
+            }));
         }
         let (reading, named) = match mint_one(own, CONTENTS).await? {
             Ok(minted) => minted,
             Err(refused) => return Ok(Err(refused)),
         };
+        let branch = github::default_branch_for_app(reading.token.secret(), &named).await?;
+        if !branch.reviewed {
+            return Ok(Ok(DefaultBranchSetup::Unreviewed { branch: branch.name }));
+        }
 
-        Ok(Ok(github::file_for_app(
-            reading.token.secret(),
-            &named,
-            "kitchen-setup.toml",
-        )
-        .await?))
+        Ok(Ok(DefaultBranchSetup::Reviewed(
+            github::file_for_app(reading.token.secret(), &named, "kitchen-setup.toml").await?,
+        )))
     }
 
     /// A token for the one repository, that may do `permissions` and nothing else.
