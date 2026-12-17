@@ -215,6 +215,17 @@ pub async fn lose(archive: &Archive, record: &BoxRecord) -> laravel::Result<()> 
     }
 }
 
+/// The Box's Machine is gone and a new one is about to be made: the old Machine's capture, if
+/// there is one, is its archive from now on, so one capture is one Machine's lifetime.
+pub async fn end_lifetime(record: &BoxRecord) -> laravel::Result<()> {
+    if let Some(capture) = capture_of(record).await? {
+        lose(&capture, record).await?;
+        tracing::info!(machine = %record.machine, archive = capture.id, "a Box gets a new Machine; the last one's capture is its archive");
+    }
+
+    Ok(())
+}
+
 /// What every archive and capture takes in the Kitchen's storage, compressed.
 pub async fn stored_bytes() -> laravel::Result<u64> {
     Ok(Archive::query().get().await?.iter().map(|archive| archive.bytes).sum())

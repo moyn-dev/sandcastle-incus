@@ -30,6 +30,23 @@ offset. Offsets move when the redactor replaces text, so that was rejected. A
 word found only inside a redacted value marks nothing, and the window then
 starts at the start of the prompt.
 
+**A Launch that creates a new Machine ends the old Machine's capture first.** The
+review found that a Box removed with `sc delete` and launched again within 15
+minutes kept its capture row. The new Machine's first capture then overwrote the
+old snapshot. The Launch now calls `archives::end_lifetime` when its own
+successful `sc ls` lacks the Machine. The call loses the old capture as
+`promote_lost` does. It runs before `given_secrets::remember`, because `lose`
+moves every unattached given value of the Machine to the archive. After
+`remember`, it would also move this Launch's values and stop the new Box's live
+redaction of them. To do that, `machine_state` moved up from after `remember` to
+before it. It only lists Machines. The alternative was to stamp each capture with
+the Machine's lifetime and promote stale ones later. That was rejected because
+the later promotion would run after the new Launch's `remember` and take its
+values. Tradeoff: the Launch acts on one listing, not the two that `promote_lost`
+needs (see below). If that listing omitted a Machine that exists, `sc create`
+fails and the capture is already an archive. The next capture starts a new row,
+and this Launch's `remember` has already re-added every value it gives.
+
 ## 2026-12-17 — Kitchen sessions explorer: index, list, detail, rating, evaluation, export (#436)
 
 **FTS5 is available and used.** The bundled `libsqlite3-sys` 0.40 builds SQLite with
