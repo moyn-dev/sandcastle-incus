@@ -11,15 +11,20 @@ import (
 
 func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var detach bool
+	var thread kitchenFirstThread
 	command := &cobra.Command{
 		Use:   "launch <target>",
 		Short: "Launch the Box for a Launch Target and follow the launch",
 		Long: "Launch the Box for a Launch Target, as the Kitchen's Launch button does, and follow the launch " +
 			"until the Box is ready. The target is a GitHub URL, owner/repo, owner/repo#n, or an issue number " +
 			"of the clone you are in. A Box that is ready already is not launched again. " +
-			"Unlike `sc connect <target>`, it needs no Tenant Access and opens no shell.",
-		Example: "  sc box launch moyn-dev/widgets#3\n  sc box launch 3 --detach --json",
-		Args:    cobra.ExactArgs(1),
+			"Unlike `sc connect <target>`, it needs no Tenant Access and opens no shell. " +
+			"With --message the Box's first thread is yours, in place of the one that asks the agent to read " +
+			"the issue or pull request; a repository's Box starts it too. The Kitchen refuses a message for a " +
+			"Box that is ready or launching already.",
+		Example: "  sc box launch moyn-dev/widgets#3\n  sc box launch 3 --detach --json\n" +
+			"  sc box launch moyn-dev/widgets#3 --message 'Fix the flaky test' --title 'Flaky test'",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			target := args[0]
@@ -34,15 +39,19 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 				return err
 			}
 			var box kitchenBox
+			if thread.Message == "" && (thread.Title != "" || thread.Model != "") {
+				return errors.New("--title and --model go with --message")
+			}
+			body := kitchenLaunchBody(target, thread)
 			if !detach {
 				// launch follows the launch job to its end, so the Box is ready.
 				var failed kitchenFollowed
-				if box, failed, err = kitchen.launch(ctx, target); err != nil {
+				if box, failed, err = kitchen.launchWith(ctx, body); err != nil {
 					return writeFollowed(config, opts, "", failed, err)
 				}
 				box.State = "ready"
 			} else {
-				_, err = kitchen.call(ctx, http.MethodPost, "/api/cli/launches", map[string]string{"target": target}, &box)
+				_, err = kitchen.call(ctx, http.MethodPost, "/api/cli/launches", body, &box)
 			}
 			if err != nil {
 				return err
@@ -54,6 +63,9 @@ func newBoxLaunchCommand(config commandConfig, opts *rootOptions) *cobra.Command
 		},
 	}
 	command.Flags().BoolVar(&detach, "detach", false, "print the launch job and return without following it")
+	command.Flags().StringVar(&thread.Message, "message", "", "start the Box's first thread with this message, in place of the default one")
+	command.Flags().StringVar(&thread.Title, "title", "", "the title of that thread (default #<n>, PR #<n>, or the repository's name)")
+	command.Flags().StringVar(&thread.Model, "model", "", "the model of that thread: claude-opus-5-5 (default), gpt-…, or provider/model")
 	return command
 }
 

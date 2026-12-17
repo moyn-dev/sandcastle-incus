@@ -45,9 +45,34 @@ export default function Show({ target, title, branch, refusal, box }: Props) {
                     ) : (
                         <Form action={target.path} method="post">
                             {({ processing }) => (
-                                <button type="submit" disabled={processing} className="primary">
-                                    {box ? 'Launch again' : 'Launch'}
-                                </button>
+                                <>
+                                    {!box && (
+                                        <details>
+                                            <summary>Start the Box&rsquo;s agent with your own message</summary>
+                                            <p className="text-muted">
+                                                The Box starts this thread in place of its default one. Without a
+                                                message, an issue&rsquo;s or pull request&rsquo;s Box asks the agent to
+                                                read it, and a repository&rsquo;s Box starts no thread.
+                                            </p>
+                                            <label>
+                                                Message
+                                                <textarea name="message" rows={5} />
+                                            </label>
+                                            <label>
+                                                Title <span className="text-muted">(optional)</span>
+                                                <input name="title" type="text" />
+                                            </label>
+                                            <label>
+                                                Model{' '}
+                                                <span className="text-muted">(optional, default claude-opus-5-5)</span>
+                                                <input name="model" type="text" placeholder="claude-opus-5-5" />
+                                            </label>
+                                        </details>
+                                    )}
+                                    <button type="submit" disabled={processing} className="primary">
+                                        {box ? 'Launch again' : 'Launch'}
+                                    </button>
+                                </>
                             )}
                         </Form>
                     )}

@@ -4,7 +4,12 @@
 #                                                         <proxy-url> - is no model proxy
 #                                                         set the box up for issue or pull request <n>; every step
 #                                                         skips what is already there
-#   box.sh <owner>/<repo> repo - <proxy-url> <t3-port>   the same for the repo itself: its default branch, no thread
+#   box.sh <owner>/<repo> repo - <proxy-url> <t3-port>   the same for the repo itself: its default branch, and a
+#                                                         thread only when the launch gave one
+#                                                         A launch that gives a first thread sends
+#                                                         ~/.kitchen-setup/thread/: message, provider, model and
+#                                                         maybe title. That thread starts in place of the default
+#                                                         one, see the step thread
 #   box.sh branch <issues|pull> <n>                       in a clone: switch to the branch for <n>, see branch()
 #   box.sh setup                                          in a clone: run the repo's mise task setup, if it has one
 #   box.sh tools                                          only the packages and what box/mise.toml pins, then a
@@ -878,6 +883,18 @@ elif [ "$kind" = pull ]; then
 else
   title="#$n" prompt="please read issue $n"
 fi
+thread_title=$title provider=claudeAgent model=claude-opus-5-5 about="the ${prompt#please read }" sent_thread=
+# The launcher's own first thread, under the default title unless they gave one; a repo's is titled by the repo.
+# $title stays the Box's: T3's unit names it, and a new title must not rewrite the unit.
+if [ -s "$home/thread/message" ]; then
+  prompt=$(<"$home/thread/message") about="the launcher's message"
+  # thread/started is the step's note that it handled this message; a Launch that sends a message sends no note.
+  [ -e "$home/thread/started" ] || sent_thread=1
+  thread_title=${title:-${slug#*/}}
+  [ ! -s "$home/thread/title" ] || thread_title=$(<"$home/thread/title")
+  [ ! -s "$home/thread/provider" ] || provider=$(<"$home/thread/provider")
+  [ ! -s "$home/thread/model" ] || model=$(<"$home/thread/model")
+fi
 
 one_stream
 tools
@@ -1186,29 +1203,34 @@ step "project: $work"
 cd "$work"
 # `t3 serve` does not register the project; `thread list` fails until it is.
 if t3 thread list >/dev/null 2>&1; then already; else t3 project add .; fi
-if [ "$kind" = repo ]; then
+if [ -z "$prompt" ]; then
   end
   exit 0
 fi
 
-step "thread: $title, for an agent to read the ${prompt#please read }"
+step "thread: $thread_title, for an agent to read $about"
 # A rerun keeps the thread it started. T3 names each thread's page in "link"; the launch page needs its path.
-# Prints nothing without a thread $title or when T3 cannot list them, and "-" for a link that is not a URL.
+# Prints nothing without a thread $thread_title or when T3 cannot list them, and "-" for a link that is not a URL.
 thread_path() {
   t3 thread list --json | node -e '
     const threads = JSON.parse(require("fs").readFileSync(0, "utf8"));
     const thread = threads.find((t) => t.title === process.argv[1]);
     if (!thread) process.exit(0);
-    try { console.log(new URL(thread.link).pathname); } catch { console.log("-"); }' "$title"
+    try { console.log(new URL(thread.link).pathname); } catch { console.log("-"); }' "$thread_title"
 }
 if [ -n "$(thread_path)" ]; then
-  echo "thread $title exists"
+  echo "thread $thread_title exists"
+  # A message sent with this Launch that finds its title taken starts nothing; the launcher must hear it.
+  [ "$sent_thread" != 1 ] ||
+    echo "!! the launcher's message started no thread: a thread titled $thread_title exists. Give the message a new title"
   already
 else
-  # The project T3 adds here has no default model; these are the launch's defaults.
-  t3 thread start . "$prompt${kitchen_note:+
+  # The project T3 adds here has no default model; these are the launch's, or the launcher's. The message goes on
+  # stdin: T3 reads an argument that starts with a dash as a flag.
+  printf '%s' "$prompt${kitchen_note:+
 
-$kitchen_note}" --title "$title" --provider claudeAgent --model claude-opus-5-5
+$kitchen_note}" | t3 thread start . - --title "$thread_title" --provider "$provider" --model "$model"
 fi
+[ "$sent_thread" != 1 ] || : > "$home/thread/started"
 echo "Thread path: $(thread_path)"
 end

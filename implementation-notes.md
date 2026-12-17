@@ -5,6 +5,56 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17 — A launch with its own first thread (#438)
+
+**The thread travels as files beside the Box files, not as secrets or
+arguments.** `thread/message`, `provider`, `model` and maybe `title` go in the
+tar of phase 2. `box.sh`'s positional arguments are a contract a person reruns
+by hand, and adding three would break it. `box.sh secrets` writes
+`~/.kitchen-setup/env`, which every agent's shell sources, so a long message
+would sit in every process's environment and in the redaction list. A file
+holds any text and needs no quoting.
+
+**A Launch without a message leaves `thread/` as it is.** Clearing it on every
+Launch would make a relaunch without a message start the default `#N` thread
+beside the launcher's, which breaks "a rerun keeps its thread". A Launch that
+sends `thread/` removes the old folder first, so a stale `title` cannot
+outlive a new message. A Box that never got a message never has `thread/`,
+so its behaviour stays exactly as before.
+
+**The Box title and the thread title are two variables.** `box.sh` names T3's
+systemd unit after `$title`. A custom thread title written into `$title` would
+rewrite the unit and restart T3 on the next Launch, so the thread step uses
+`$thread_title`.
+
+**MCP and `sc box launch` refuse a message for a Box that is ready or
+launching (`409`).** A ready Box is not launched again, so the message would
+be dropped silently. Starting the thread directly through `start_thread`
+would duplicate it on every retry of the call. The refusal names
+`start_thread`. The web launch page has no such check: "Launch again" always
+runs a Launch, and the step keeps a thread of the same title.
+
+**The message goes to T3 on stdin.** T3 0.1.13 reads a positional argument
+that starts with a dash as a flag, prints its usage and exits 0, so a
+Markdown list message started no thread and the Launch still ended `done`
+(found in review). `start_thread` already sends its message on stdin.
+
+**A message the Box cannot start is a log line, not a refusal.** The Kitchen
+cannot know a Box's thread titles without asking the Box, so a message under a
+title the Box has already (a relaunch after a failed launch, a page launch of a
+Box that exists) reaches `box.sh`, which prints a `!!` line once and marks
+`thread/started` so later relaunches stay quiet. The launch page offers the
+message only for a Box that does not exist yet.
+
+**The provider comes from the Kitchen.** `threads::provider_and_model` is
+`start_thread`'s existing rule (`provider/model`, `gpt-…` on Codex), moved out
+so `launch_box` and `start_thread` read a model the same way. `box.sh` just
+reads the provider and model files.
+
+**The CLI command is `sc box launch`, not `sc kitchen launch`.** The brief
+named the latter, which does not exist. The flags went on the command that
+launches.
+
 ## 2026-12-16 — Dashboard, Jobs and Settings under one header (#428)
 
 **A launch from the header stays on Dashboard, Jobs and Settings, and goes to

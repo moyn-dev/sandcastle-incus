@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::actions::github::{self, GitHubSource, GitHubTokenNeeded, RateLimited};
-use crate::actions::launch::{self, BoxName, Checked, LaunchTarget, Refusal, Started, TargetKind};
+use crate::actions::launch::{self, BoxName, Checked, FirstThread, LaunchTarget, Refusal, Started, TargetKind};
 use crate::actions::{github_grant, jobs, membership, sc};
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, CliSignIn, CliToken, Job, JobKind, LaunchResult, SignInState, User};
@@ -389,6 +389,11 @@ pub enum CliLaunch {
     BeingBaked {
         name: BoxName,
     },
+    /// A launch with a first thread found the Box ready or launching already. That Box keeps
+    /// the threads it has, so nothing was started.
+    KeepsItsThreads {
+        name: BoxName,
+    },
     /// The token has no grant, or GitHub no longer accepts it: the person signs in again.
     NeedsGitHub,
     Refused(Refusal),
@@ -398,9 +403,14 @@ pub enum CliLaunch {
 /// or under way already. The grant stays for the next launch, and the launch writes nothing to
 /// the store, so a sign-out or a renewal beside it needs no care. Two launches of one Box at once
 /// are told apart by the job's claim (`jobs::start`), not by the grant.
-pub async fn launch(user: &User, source: GitHubSource<'_>, target: LaunchTarget) -> laravel::Result<CliLaunch> {
+pub async fn launch(
+    user: &User,
+    source: GitHubSource<'_>,
+    target: LaunchTarget,
+    thread: Option<FirstThread>,
+) -> laravel::Result<CliLaunch> {
     if let Some(launched) = launched(user, &target).await? {
-        return Ok(launched);
+        return Ok(keeping_threads(launched, thread.is_some()));
     }
     let github = match source.token(user).await {
         Ok(token) => token,
@@ -420,11 +430,21 @@ pub async fn launch(user: &User, source: GitHubSource<'_>, target: LaunchTarget)
         Err(error) => return Err(error),
     };
 
-    let job = match launch::start(user, &github, &checked).await? {
-        Started::Launched(job) | Started::Busy(job) => job,
-    };
+    let with_thread = thread.is_some();
+    Ok(match launch::start(user, &github, &checked, thread).await? {
+        Started::Launched(job) => under_way(&job, checked.name, checked.target),
+        Started::Busy(job) => keeping_threads(under_way(&job, checked.name, checked.target), with_thread),
+    })
+}
 
-    Ok(under_way(&job, checked.name, checked.target))
+/// A Box that is ready or launching already would not get the launcher's first thread.
+fn keeping_threads(launched: CliLaunch, with_thread: bool) -> CliLaunch {
+    match launched {
+        CliLaunch::Ready { name, .. } | CliLaunch::Launching { name, .. } if with_thread => {
+            CliLaunch::KeepsItsThreads { name }
+        }
+        launched => launched,
+    }
 }
 
 /// Drops a grant GitHub refused, so it is not tried again, unless a renewal replaced it meanwhile.

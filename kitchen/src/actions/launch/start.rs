@@ -3,7 +3,7 @@ use laravel::crypt;
 use laravel::model::{create, update};
 
 use super::run::UNREADABLE_VALUE;
-use super::{BoxName, InvalidBoxName, LaunchTarget, TargetKind};
+use super::{BoxName, FirstThread, InvalidBoxName, LaunchTarget, TargetKind};
 use crate::actions::jobs::{self, End, Start};
 use crate::actions::{github, github_app, redact};
 use crate::config::github::GitHub;
@@ -138,7 +138,12 @@ pub enum Started {
 /// Starts the Launch of a checked target: claims the Box, records it, and queues the work with
 /// the launcher's GitHub token. The job reads GitHub with it and the Box never gets it; the caller must not
 /// keep using it.
-pub async fn start(user: &User, token: &Token, checked: &Checked) -> laravel::Result<Started> {
+pub async fn start(
+    user: &User,
+    token: &Token,
+    checked: &Checked,
+    thread: Option<FirstThread>,
+) -> laravel::Result<Started> {
     let repository = &checked.target.repository;
     let mut job = match jobs::start(
         JobKind::Launch,
@@ -163,6 +168,7 @@ pub async fn start(user: &User, token: &Token, checked: &Checked) -> laravel::Re
         LaunchBox {
             job: job.clone(),
             token: crypt::encrypt(token)?,
+            thread,
         }
         .dispatch()
         .await?;

@@ -155,6 +155,7 @@ fn attempt(
         .job(LaunchBox {
             job: job.clone(),
             token,
+            thread: None,
         })
         .into_future())
 }

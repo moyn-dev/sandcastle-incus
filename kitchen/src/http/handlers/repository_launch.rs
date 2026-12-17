@@ -2,11 +2,11 @@ use laravel::auth::Authenticated;
 use laravel::prelude::*;
 
 use crate::actions::launch::{LaunchTarget, TargetKind};
-use crate::http::handlers::launch;
-use crate::http::list_page::FromList;
+use crate::http::handlers::launch::{self, LaunchForm};
 use crate::models::User;
 
-/// The launch page of a repository. Its Box works on the default branch and gets no thread.
+/// The launch page of a repository. Its Box works on the default branch and gets a thread only
+/// when the launcher gives one.
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -19,9 +19,10 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     session: Session,
     Params((owner, repo)): Params<(String, String)>,
-    Valid(form): Valid<FromList>,
+    Valid(form): Valid<LaunchForm>,
 ) -> laravel::Result<Response> {
-    launch::launch(&user, &session, target(&owner, &repo)?, form.page).await
+    let thread = form.thread();
+    launch::launch(&user, &session, target(&owner, &repo)?, form.page, thread).await
 }
 
 fn target(owner: &str, repo: &str) -> laravel::Result<LaunchTarget> {

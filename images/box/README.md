@@ -56,14 +56,17 @@ step `docker`; it adds no device and no setting itself.
 ### 1. Send the files
 
 Send this directory as `box/`, and the repository's `kitchen-setup.toml` from the Launch's branch beside it when
-the repository has one. The tar holds `box/...` and optionally `kitchen-setup.toml` at its root:
+the repository has one. When the launcher gave a first thread (#438), send `thread/` too, see "The thread". The tar
+holds `box/...` and optionally `kitchen-setup.toml` and `thread/` at its root:
 
 ```sh
-tar --no-xattrs -C <dir holding box/ and kitchen-setup.toml> -c box [kitchen-setup.toml] |
+tar --no-xattrs -C <dir holding box/ and kitchen-setup.toml> -c box [kitchen-setup.toml] [thread] |
   sc connect <machine> -- 'mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup'
 ```
 
-The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now. Send the copy of this
+The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now. A Launch that sends
+`thread/` also runs `rm -rf ~/.kitchen-setup/thread` first, so no file of an earlier first thread is left; a Launch
+without one leaves `thread/` as it is, so a relaunch keeps the thread the Box started. Send the copy of this
 directory that belongs to the Kitchen's own release, not the image's: a Box keeps the scripts of its last Launch.
 
 ### 2. Secrets, the Box, the pairing: one connection
@@ -126,7 +129,33 @@ renewal under way finishes first. Exit 0.
 The branch is `issues/<n>` for an issue (the local one, else origin's, else a new one from the default branch), the
 head branch for a pull request, and the default branch for `repo`. A pull request from a fork stops the Launch.
 An issue or pull request gets a T3 thread titled `#<n>` or `PR #<n>` that asks an agent to read it; `repo` gets
-none.
+none. A Launch with a first thread changes that, see "The thread".
+
+#### The thread
+
+`launch_box` over MCP, the launch page and `sc box launch --message` may give a first thread: a message, and
+optionally a title and a model (#438). The Kitchen then sends `thread/` with the Box files:
+
+| File | What it holds |
+|---|---|
+| `thread/message` | The message, as given |
+| `thread/provider`, `thread/model` | T3's provider and model, as `start_thread` reads a model: `provider/model`, a `gpt-…` model for `codex`, any other for `claudeAgent`; `claudeAgent` and `claude-opus-5-5` without one |
+| `thread/title` | The title, only when one was given |
+
+With `thread/message` the step `thread` starts that thread in place of the default one: the message with the same
+`kitchen_note` appended, under the given title or else the default one (`#<n>`, `PR #<n>`, and the repository's
+name for `repo`), on the given provider and model. A `repo` Launch with a message starts it too. Without
+`thread/message` nothing changes. The step keeps a thread whose title T3 lists already, so a rerun with the same
+title starts nothing, and a message under the default title on a Box that has the default thread starts nothing
+either. A relaunch without a message keeps `thread/`, so it keeps the launcher's thread and starts no default one. The title of T3's unit stays the Box's, so a new thread title never restarts T3. `Thread path:` names the
+thread the step started or kept, and the launch page links it.
+
+The message goes to `t3 thread start` on stdin, since T3 reads an argument that starts with a dash as a flag. After
+the step handled a message it writes `thread/started`; a message that finds its title taken on that first pass
+prints `!! the launcher's message started no thread: a thread titled <title> exists. Give the message a new title`,
+and later Launches that keep the folder stay quiet. `launch_box` and `sc box launch` answer `409` for a Box that is
+ready or launching already, and name `start_thread`, so a message is not handed to a Launch that would not run. The
+launch page offers the message only for a Box that does not exist yet.
 
 #### `box.sh pair`
 
@@ -428,7 +457,7 @@ caller's `2>&1` does the same for `secrets` and `pair`. Lines a caller parses:
 | `-- <name>: <what>` | A step starts. `<name>` matches `[a-z0-9.-]+` |
 | `   <outcome> <n>s` | Three spaces: the step before ends. `<outcome>` is `done`, `already` (it was there and is unchanged), `skipped` (nothing asked for it) or `failed` (it failed and the Box goes on) |
 | `!! <text>` | A warning. The Launch goes on |
-| `Thread path: <path>` | The path of the thread's T3 page, such as `/threads/<id>`, relative to the T3 origin. `-` when T3's link is not a URL. Empty when T3 lists no such thread or cannot list its threads; the step then starts a thread. Printed for `issues` and `pull` only |
+| `Thread path: <path>` | The path of the thread's T3 page, such as `/threads/<id>`, relative to the T3 origin. `-` when T3's link is not a URL. Empty when T3 lists no such thread or cannot list its threads; the step then starts a thread. Printed for `issues` and `pull`, and for `repo` when the Launch gave a first thread |
 | `Pairing id: <id>` | The ID of this invitation in `t3 auth pairing list --json`. A unique label distinguishes simultaneous requests. Older scripts print only T3’s `Expires:` timestamp for matching |
 | `Pairing URL: <url>` | From T3, after `== 5. pairing`: the browser's pairing link. Its origin is the address T3 listens on; put the Box's HTTPS origin in front of its path and fragment |
 | `App link: t3code://...` | From T3, after `== 5. pairing`: the link that adds the Box to the T3 desktop app |

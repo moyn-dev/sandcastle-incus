@@ -5,10 +5,28 @@ use serde_json::{Value, json};
 
 use crate::actions::github::{self, GitHubTokenNeeded, Repository};
 use crate::actions::jobs;
-use crate::actions::launch::{self, Checked, LaunchTarget, Refusal, Started};
+use crate::actions::launch::{self, Checked, FirstThread, LaunchTarget, Refusal, Started};
 use crate::http::handlers::github_sign_in;
-use crate::http::list_page::{self, FromList, ListPage};
+use crate::http::list_page::{self, ListPage};
 use crate::models::{Job, User};
+
+/// The body of a launch page's button, or of a list's: where it came from, and the first
+/// thread the launcher gave in place of the default one (#438).
+#[laravel::input]
+#[validate(authenticated)]
+pub struct LaunchForm {
+    #[serde(rename = "return")]
+    pub page: Option<ListPage>,
+    message: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+}
+
+impl LaunchForm {
+    pub fn thread(&self) -> Option<FirstThread> {
+        FirstThread::given(self.message.as_deref(), self.title.as_deref(), self.model.as_deref())
+    }
+}
 
 /// The launch page of an issue: what a Box for it would be, and the button.
 pub async fn show(
@@ -24,9 +42,17 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     session: Session,
     Params((owner, repo, number)): Params<(String, String, u64)>,
-    Valid(form): Valid<FromList>,
+    Valid(form): Valid<LaunchForm>,
 ) -> laravel::Result<Response> {
-    launch(&user, &session, numbered(&owner, &repo, "issues", number)?, form.page).await
+    let thread = form.thread();
+    launch(
+        &user,
+        &session,
+        numbered(&owner, &repo, "issues", number)?,
+        form.page,
+        thread,
+    )
+    .await
 }
 
 /// A Launch Target's launch page: what a Box for it would be, and the button.
@@ -89,11 +115,12 @@ pub async fn launch(
     session: &Session,
     target: LaunchTarget,
     back: Option<ListPage>,
+    thread: Option<FirstThread>,
 ) -> laravel::Result<Response> {
     let Some(page) = back else {
-        return launch_from(user, session, target, None).await;
+        return launch_from(user, session, target, None, thread).await;
     };
-    match launch_from(user, session, target.clone(), back).await {
+    match launch_from(user, session, target.clone(), back, thread).await {
         Err(error) if error.is::<GitHubTokenNeeded>() => Ok(github_sign_in::reauthorize_to_list(session, page)),
         Err(error) if error.status() == StatusCode::NOT_FOUND => {
             Ok(page.back().with("status", not_found(&target)).into_response())
@@ -113,6 +140,7 @@ async fn launch_from(
     session: &Session,
     target: LaunchTarget,
     back: Option<ListPage>,
+    thread: Option<FirstThread>,
 ) -> laravel::Result<Response> {
     let token = github::token(session, user)?;
 
@@ -129,7 +157,7 @@ async fn launch_from(
         }
     };
 
-    let redirect = match launch::start(user, &token, &checked).await? {
+    let redirect = match launch::start(user, &token, &checked, thread).await? {
         Started::Launched(job) => {
             // The token is the Box's now. A refresh token works once, so a grant shared with the
             // session, or with a second Box, would break at the first renewal.

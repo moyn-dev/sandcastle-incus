@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -260,6 +261,27 @@ func TestBoxLaunchFollowsTheLaunchWithoutTenantAccess(t *testing.T) {
 	stdout, _, err = run.sc("box", "launch", "moyn-dev/kitchen#12")
 	if err != nil || strings.TrimSpace(stdout) != "Box alice-kitchen-12 is ready. Connect with `sc connect "+kitchen.boxPath+"`." {
 		t.Fatalf("a ready Box: %q, %v", stdout, err)
+	}
+}
+
+func TestBoxLaunchSendsTheFirstThread(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	if _, _, err := run.sc("box", "launch", "moyn-dev/kitchen#12", "--detach", "--message", "Fix the flaky test", "--model", "gpt-5.5"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"target": "moyn-dev/kitchen#12", "message": "Fix the flaky test", "model": "gpt-5.5"}
+	if len(kitchen.launchBodies) != 1 || !maps.Equal(kitchen.launchBodies[0], want) {
+		t.Fatalf("sent %v, want %v", kitchen.launchBodies, want)
+	}
+
+	if _, _, err := run.sc("box", "launch", "moyn-dev/kitchen#12", "--title", "Flaky"); err == nil || !strings.Contains(err.Error(), "--message") {
+		t.Fatalf("a title without a message: %v", err)
+	}
+	if len(kitchen.launchBodies) != 1 {
+		t.Fatalf("a title without a message was sent: %v", kitchen.launchBodies)
 	}
 }
 

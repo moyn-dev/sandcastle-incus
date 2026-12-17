@@ -604,10 +604,18 @@ esac'
 esac'
   stub jot '[ "$JOT_NO_AUTO_UPDATE" = 1 ] || exit 1
 echo "jot $* with ${JOT_TOKEN:-none} at ${JOT_SERVER:-none}, keyring disabled ${JOT_DISABLE_KEYRING:-0}"'
-  stub t3 'echo "t3 $*" >> "$HOME/calls"
+  stub t3 'if [ "$1 $2 ${4:-}" = "thread start -" ]; then
+  echo "t3 $1 $2 $3 $(cat) ${*:5}" >> "$HOME/calls"
+else
+  echo "t3 $*" >> "$HOME/calls"
+fi
 case "$1 $2" in
   "thread list") if [ "${3:-}" = --json ]; then cat "$HOME/threads" 2>/dev/null || echo "[]"; fi ;;
-  "thread start") echo "[{\"title\": \"#12\", \"link\": \"http://box.test:3773/threads/th-1\"}]" > "$HOME/threads" ;;
+  # Each thread under the title it was started with, numbered th-1, th-2, ... in the order they started.
+  "thread start") title=""; while [ $# -gt 0 ]; do [ "$1" != --title ] || title=$2; shift; done
+    jq --arg t "$title" '"'"'. + [{title: $t, link: "http://box.test:3773/threads/th-\(length + 1)"}]'"'"' \
+      "$HOME/threads" 2>/dev/null > "$HOME/threads.new" || jq -n --arg t "$title" '"'"'[{title: $t, link: "http://box.test:3773/threads/th-1"}]'"'"' > "$HOME/threads.new"
+    mv "$HOME/threads.new" "$HOME/threads" ;;
   "pair --ttl") [ -z "${T3_PAIR_FAILS:-}" ] || { echo "Pairing code: CODE"; exit 7; }
     printf "Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x\n" ;;
 esac'
@@ -1174,6 +1182,28 @@ repo=$(printf 'GH_TOKEN=gho_LAUNCH\n' | on_lb bash "$lb/.kitchen-setup/box/box.s
   on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo repo - - 3773 2>&1; echo "rc=$?")
 exact "a Launch for the repo starts no thread" "0" grep -c '^-- thread' <<<"$repo"
 check "a Launch for the repo ends after the project" "rc=0" echo "$repo"
+# The launcher's first thread (#438): the Launch sends thread/ beside the Box files.
+mkdir -p "$lb/.kitchen-setup/thread"
+printf -- '- Build the sessions explorer\n' > "$lb/.kitchen-setup/thread/message"
+printf 'Sessions' > "$lb/.kitchen-setup/thread/title"
+printf 'codex' > "$lb/.kitchen-setup/thread/provider"
+printf 'gpt-5.5' > "$lb/.kitchen-setup/thread/model"
+starts=$(grep -c "thread start" "$lb/calls")
+repo=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo repo - - 3773 2>&1; echo "rc=$?")
+check "a Launch for the repo with a message starts that thread" "-- thread: Sessions, for an agent to read the launcher's message" echo "$repo"
+check "with the message, the launcher's title and model" "t3 thread start . - Build the sessions explorer" cat "$lb/calls"
+check "and the launcher's title and model" "--title Sessions --provider codex --model gpt-5.5" cat "$lb/calls"
+check "and ends with that thread's path" "Thread path: /threads/th-2" echo "$repo"
+repo=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo repo - - 3773 2>&1; echo "rc=$?")
+check "a second Launch keeps the launcher's thread" "thread Sessions exists" echo "$repo"
+exact "and does not warn: the message was started before" "0" grep -c "^!! the launcher's message" <<<"$repo"
+exact "and starts none" "$((starts + 1))" grep -c "thread start" "$lb/calls"
+rm "$lb/.kitchen-setup/thread/title" "$lb/.kitchen-setup/thread/started"
+issue=$(launch -)
+check "an issue's thread with a message but no title is titled as the default one, so a rerun keeps it" "thread #12 exists" echo "$issue"
+check "and the Launch says the message started no thread" "!! the launcher's message started no thread: a thread titled #12 exists" echo "$issue"
+exact "and starts none" "$((starts + 1))" grep -c "thread start" "$lb/calls"
+rm -r "$lb/.kitchen-setup/thread"
 check "a Launch without a proxy leaves an Antigravity instance the person changed" "oauth-personal" jq -r .providerInstances.antigravity.config.authMethod "$t3"
 check "the pairing prints T3's links" "$(printf 'Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x')" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
 check "the pairing is labelled for the Kitchen" 't3 pair --ttl 15m --label Kitchen launch' cat "$lb/calls"

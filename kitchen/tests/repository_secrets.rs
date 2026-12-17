@@ -506,6 +506,7 @@ async fn a_launch_that_github_does_not_answer_hands_over_nothing_and_is_tried_ag
     let attempt = || LaunchBox {
         job: job.clone(),
         token: github_token().expect("a token"),
+        thread: None,
     };
 
     app.job(attempt()).await.assert_failed();
@@ -1600,6 +1601,7 @@ async fn launch(app: &Application) -> laravel::Result<Job> {
     app.job(LaunchBox {
         job: job.clone(),
         token: github_token()?,
+        thread: None,
     })
     .await
     .assert_succeeded();

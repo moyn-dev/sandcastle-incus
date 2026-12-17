@@ -13,6 +13,9 @@ pub struct LaunchBox {
     pub job: Job,
     /// The launcher's GitHub token, encrypted with `APP_KEY`.
     pub token: String,
+    /// The thread the launcher gave, started in place of the default one (#438). A job queued
+    /// before it has none.
+    pub thread: Option<launch::FirstThread>,
 }
 
 // A Launch takes minutes: the Box's tools, the repository's setup task. The worker is stopped
@@ -22,7 +25,7 @@ impl LaunchBox {
     async fn handle(self) -> laravel::Result<()> {
         let token: Token = crypt::decrypt(&self.token)?;
 
-        launch::run(self.job, token).await
+        launch::run(self.job, token, self.thread).await
     }
 
     async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
