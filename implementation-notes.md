@@ -5,6 +5,60 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17: second review of #436: unreadable captures, merge cost, search guesses
+
+**An unreadable capture is set aside, not retried.** A stored capture that
+`capture_merge::grow` could not read failed every later capture, and each one
+fetched the Box's whole tar again. The row now gets `archives.unreadable` (the
+reader's error) and stays as it is, file included. `capture_of`, `promote_lost`
+and the delete pass it by, so the next snapshot starts a new capture row.
+Alternatives: store the error and the failed fingerprint on the row and skip
+fetches for that fingerprint. That stops the re-fetch, but the Box's next change
+fails again, so capturing never resumes. Or turn the row into a deleted archive
+at once. That shows a page that cannot be read, and moving what the Box was
+given to it would end the live Box's redaction. A set-aside row keeps its
+`deleted_at` unset, so `expire` never removes it, even with a keep time. After
+the Box's delete, its sessions (if any were indexed) are no longer listed,
+because the record is gone. The file stays for an operator, named on the Box's
+statistics page. Only an error reading the stored snapshot sets it aside
+(`capture_merge::Unreadable`). Any other failure, such as a write or the new
+check that the merged tar decompresses to what was written, leaves the capture
+as it is for the next run.
+
+**A delete whose merge fails stops.** The delete used to keep the Box's tar alone
+and then remove the capture's file and the Box. Now it stops like the capture
+does. The scheduled capture of the running Box then sets an unreadable capture
+aside, and the next delete goes through. Stopping costs a second delete attempt.
+Going on would lose what only the capture had.
+
+**Searches that name a hidden value match nothing.** The check uses a
+Kitchen-wide `Redactor::of_kitchen()`: all given values, all repository secrets,
+the Kitchen's keys, and the shapes. A per-archive redactor would need one
+`Redactor` per visible archive on every search, and a value hidden for one Box
+is still a secret. The cost is that a person cannot search for a word that is
+some repository's secret. That word is hidden on every page anyway.
+
+**Snippets read a window.** SQL cuts each found prompt to `CORE_CHARS` (400)
+characters, starting `SNIPPET_BEFORE` (60) before the first `instr` of the first
+search word. The window is widened on each side by the longest known value of
+the page's redactors (in bytes, at least its characters). `Redactor::text_within`
+widens the kept range to whole values that reach into it before redacting, so no
+cut splits a value. FTS5's `snippet()` was rejected for the same reason as in the
+first review: its token window cannot be widened by a byte count. `instr` on
+`lower()` folds ASCII only. When it misses, the window starts at the prompt's
+start, and the snippet shows no hit marks.
+
+**Index retries start again for a new tar.** `archives::record` and a capture's
+update clear `index_attempts`, `index_error` and `index_retry_at`, beside the
+new `tar_sha256`.
+
+**Merge cost.** `t3::thread_ids` reads only thread ids (a `UNION` of both tables,
+the same set `t3::read` builds). Working files go in `archives::scratch_dir`:
+`<local disk root>/scratch/`, or `storage/app/scratch/` when the default disk
+is not local. The index and the session page now use it too. It is outside
+`archives/`, so `expire`'s sweep of unrecorded files never sees it. A crash can
+leave a directory there, which is harmless.
+
 ## 2026-12-17: the delete removes only leftover delete rows, never a capture (#436 review)
 
 **Decision.** The delete's keep phase has removed every other undeleted archive row of the same Machine name since before #436. Those rows were leftovers of delete attempts that did not finish. With captures, an undeleted row can also be another Box record's capture under a reused Machine name. The loop now removes only rows with `captured_at` unset. A capture it skips stays until the lost-Box rule promotes it to a deleted archive.
