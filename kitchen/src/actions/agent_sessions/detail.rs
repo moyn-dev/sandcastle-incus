@@ -78,12 +78,8 @@ async fn lines(
 }
 
 async fn thread(session: &AgentSession, archive: &Archive, from: u64, known: &Redactor) -> laravel::Result<Chunk> {
-    let scratch = std::env::temp_dir().join(format!(
-        "kitchen-detail-{}-{}-{}.sqlite",
-        archive.id,
-        std::process::id(),
-        laravel::time::Timestamp::from(laravel::now()).as_nanosecond()
-    ));
+    let directory = archives::scratch_dir(&format!("detail-{}", archive.id))?;
+    let scratch = directory.join("t3.sqlite");
     let (database, thread_id) = t3::database_and_thread(&session.member);
     let extracted = archives::extract_member(archive, database, scratch.clone()).await;
     let threads = match extracted {
@@ -91,7 +87,7 @@ async fn thread(session: &AgentSession, archive: &Archive, from: u64, known: &Re
         Ok(false) => Ok(Vec::new()),
         Err(error) => Err(error),
     };
-    let _ = std::fs::remove_file(&scratch);
+    let _ = std::fs::remove_dir_all(&directory);
     let Some((_, items)) = threads?.into_iter().find(|(thread, _)| thread.id == thread_id) else {
         return Ok(empty(from));
     };

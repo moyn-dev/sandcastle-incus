@@ -447,3 +447,42 @@ async fn a_new_snapshot_starts_the_index_tries_again(app: Application) -> larave
 
     Ok(())
 }
+
+/// A merge only compares T3's thread ids, and finds the same threads the index reads: one with
+/// turn items and no thread row too.
+#[laravel::test(app = simulated_app)]
+async fn a_merge_compares_the_threads_the_index_reads(_app: Application) -> laravel::Result<()> {
+    let path = std::env::temp_dir().join(format!("kitchen-test-ids-{}.sqlite", std::process::id()));
+    std::fs::write(
+        &path,
+        t3_database_then("DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'thr-sub';").await,
+    )?;
+
+    let ids = app::actions::agent_sessions::t3::thread_ids(&path).await;
+    let read: std::collections::BTreeSet<String> = app::actions::agent_sessions::t3::read(&path)
+        .await?
+        .into_iter()
+        .map(|(thread, _)| thread.id)
+        .collect();
+    let _ = std::fs::remove_file(&path);
+
+    let ids = ids?;
+    assert!(ids.contains("thr-sub"), "{ids:?}");
+    assert_eq!(ids, read);
+
+    Ok(())
+}
+
+/// A merge's working files are as big as a Box's sessions: they go on the storage disk, never in
+/// the temp directory, which can be memory.
+#[laravel::test(app = simulated_app)]
+async fn a_merge_works_on_the_storage_disk(_app: Application) -> laravel::Result<()> {
+    let directory = app::actions::archives::scratch_dir("probe")?;
+    let _ = std::fs::remove_dir_all(&directory);
+
+    let disk = laravel::config().app.base_path.join("storage/app/private");
+    assert!(directory.starts_with(&disk), "{directory:?}");
+    assert!(!directory.starts_with(std::env::temp_dir()), "{directory:?}");
+
+    Ok(())
+}

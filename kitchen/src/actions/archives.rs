@@ -13,6 +13,7 @@ use laravel::time::Timestamp;
 use tokio::runtime::Handle;
 
 use laravel::auth::social::Token;
+use laravel::config::filesystems::{DiskConfig, Filesystems};
 
 use crate::actions::agent_sessions::index;
 use crate::actions::box_usage;
@@ -404,6 +405,26 @@ pub async fn expire() -> laravel::Result<u64> {
 pub fn keep_days() -> Option<i64> {
     let days = laravel::config().section::<Archives>().keep_days?;
     (days > 0).then(|| i64::try_from(days).unwrap_or(i64::MAX).clamp(1, 36_500))
+}
+
+/// A new directory for one job's working files, beside `archives/` on the storage disk when that
+/// is a local disk, else in the Kitchen's `storage/app`. Never the temp directory, which can be
+/// memory: these files are as big as a Box's sessions. The caller removes it.
+pub fn scratch_dir(name: &str) -> io::Result<std::path::PathBuf> {
+    let config = laravel::config();
+    let filesystems = config.section::<Filesystems>();
+    let root = match filesystems.disks.get(&filesystems.default) {
+        Some(DiskConfig::Local(disk)) => config.app.base_path.join(&disk.root),
+        _ => config.app.storage_path("app"),
+    };
+    let directory = root.join("scratch").join(format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        Timestamp::from(laravel::now()).as_nanosecond()
+    ));
+    std::fs::create_dir_all(&directory)?;
+
+    Ok(directory)
 }
 
 /// Runs `read` on the decompressed tar at `path` in the Kitchen's storage, off the async threads.

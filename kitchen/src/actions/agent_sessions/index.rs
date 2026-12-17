@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::PathBuf;
 
 use laravel::cache;
 use laravel::db;
@@ -94,7 +93,7 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
     };
     let merged = known_merged(record.as_ref()).await;
 
-    let scratch = scratch_path(archive);
+    let scratch = archives::scratch_dir(&format!("index-{}", archive.id))?;
     let copies = scratch.clone();
     let read = archives::read_tar(&archive.path(), move |tar| {
         let mut found = Vec::new();
@@ -106,7 +105,7 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
             }
             let path = entry.path()?.to_string_lossy().into_owned();
             if t3::is_database(&path) {
-                let copy = copies.with_extension(format!("{}.sqlite", databases.len()));
+                let copy = copies.join(format!("{}.sqlite", databases.len()));
                 io::copy(&mut entry, &mut std::fs::File::create(&copy)?)?;
                 databases.push((path, copy));
             } else if let Some(mut reader) = claude::Reader::at(&path) {
@@ -197,23 +196,9 @@ async fn known_merged(record: Option<&BoxRecord>) -> bool {
         .is_some_and(|pull| pull.state == PullState::Merged)
 }
 
-/// Where a copy of T3's database is read: a file of its own per archive and process.
-fn scratch_path(archive: &Archive) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "kitchen-index-{}-{}-{}.sqlite",
-        archive.id,
-        std::process::id(),
-        Timestamp::from(laravel::now()).as_nanosecond()
-    ))
-}
-
 /// Removes the copies of T3's databases made for one read.
 fn remove_copies(scratch: &std::path::Path) {
-    for at in 0.. {
-        if std::fs::remove_file(scratch.with_extension(format!("{at}.sqlite"))).is_err() {
-            return;
-        }
-    }
+    let _ = std::fs::remove_dir_all(scratch);
 }
 
 /// Calls `line` with each line of `reader`, as text, however long it is.

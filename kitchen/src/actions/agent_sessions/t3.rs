@@ -3,6 +3,7 @@
 //! copy of the database made with SQLite's backup (`box_tar::PACK`); it is read here with the
 //! SQLite the Kitchen links. `src/actions/activity.py` reads the same tables on a Box.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
@@ -256,6 +257,43 @@ pub async fn read(path: &Path) -> laravel::Result<Vec<(Thread, Vec<Item>)>> {
     connection.close().await?;
 
     read
+}
+
+/// The ids of every thread of a copy of T3's database, as [`read`] finds them, without reading
+/// their items.
+pub async fn thread_ids(path: &Path) -> laravel::Result<BTreeSet<String>> {
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let read = thread_ids_from(&mut connection).await;
+    connection.close().await?;
+
+    read
+}
+
+async fn thread_ids_from(connection: &mut SqliteConnection) -> laravel::Result<BTreeSet<String>> {
+    let tables: Vec<String> = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .fetch_all(&mut *connection)
+        .await?
+        .iter()
+        .filter_map(|row| text(row, 0))
+        .collect();
+    let has = |name: &str| tables.iter().any(|table| table == name);
+    if !has("orchestration_v2_projection_turn_items") {
+        return Ok(BTreeSet::new());
+    }
+    let query = if has("orchestration_v2_projection_threads") {
+        "SELECT thread_id FROM orchestration_v2_projection_threads \
+         UNION SELECT thread_id FROM orchestration_v2_projection_turn_items"
+    } else {
+        "SELECT DISTINCT thread_id FROM orchestration_v2_projection_turn_items"
+    };
+
+    Ok(sqlx::query(query)
+        .fetch_all(&mut *connection)
+        .await?
+        .iter()
+        .filter_map(|row| text(row, 0))
+        .collect())
 }
 
 async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Thread, Vec<Item>)>> {

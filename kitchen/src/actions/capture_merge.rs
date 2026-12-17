@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use crate::actions::agent_sessions::t3;
-use crate::actions::archives::StorageReader;
+use crate::actions::archives::{self, StorageReader};
 use crate::actions::box_tar::Tar;
 use crate::models::Archive;
 
@@ -40,7 +40,7 @@ pub struct Grown {
 /// stored snapshot of `previous` has and it lacks, and writes it back to `partial`. `None` when
 /// it lacks nothing: `partial` is left as the Box sent it.
 pub async fn grow(previous: &Archive, partial: &str) -> laravel::Result<Option<Grown>> {
-    let scratch = Scratch::new(previous.id);
+    let scratch = Scratch::new(previous.id)?;
     let result = grow_with(previous, partial, &scratch).await;
     scratch.remove();
 
@@ -112,15 +112,12 @@ async fn scan(path: &str, database: PathBuf) -> laravel::Result<BTreeSet<String>
 /// Whether a thread of the old database is not in the new one. A database that cannot be read is
 /// not kept again: it would be kept on every capture.
 async fn threads_went(old: &Path, new: &Path) -> bool {
-    let Ok(old) = t3::read(old).await else {
+    let Ok(old) = t3::thread_ids(old).await else {
         return false;
     };
-    let new: BTreeSet<String> = match t3::read(new).await {
-        Ok(threads) => threads.into_iter().map(|(thread, _)| thread.id).collect(),
-        Err(_) => BTreeSet::new(),
-    };
+    let new = t3::thread_ids(new).await.unwrap_or_default();
 
-    old.iter().any(|(thread, _)| !new.contains(&thread.id))
+    old.difference(&new).next().is_some()
 }
 
 /// The new snapshot's files, then the old one's in `missing`, then the kept T3 database, as one
@@ -221,18 +218,12 @@ impl<W: Write> Write for Hashed<W> {
     }
 }
 
-/// A directory of the temp directory for one merge, removed after it.
+/// A directory of the storage disk's for one merge, removed after it.
 struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(archive: u64) -> Self {
-        let directory = std::env::temp_dir().join(format!(
-            "kitchen-merge-{archive}-{}-{}",
-            std::process::id(),
-            Timestamp::from(laravel::now()).as_nanosecond()
-        ));
-        let _ = std::fs::create_dir_all(&directory);
-        Self(directory)
+    fn new(archive: u64) -> io::Result<Self> {
+        Ok(Self(archives::scratch_dir(&format!("merge-{archive}"))?))
     }
 
     fn path(&self, name: &str) -> PathBuf {
