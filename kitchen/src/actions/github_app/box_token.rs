@@ -693,7 +693,7 @@ async fn simulated_sibling(
     launcher: &User,
 ) -> laravel::Result<Verdict> {
     let sibling: Repository = format!("{}/{name}", own.owner()).parse()?;
-    if sibling.to_string().eq_ignore_ascii_case(&own.to_string()) {
+    if sibling.same_as(own) {
         return Ok(Verdict::Out(Out::Own));
     }
     let theirs = github::simulated_access(&launcher.login, &sibling).await?;

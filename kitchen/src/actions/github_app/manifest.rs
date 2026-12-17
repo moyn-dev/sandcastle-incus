@@ -47,7 +47,7 @@ pub fn permissions() -> Vec<(&'static str, &'static str)> {
 
 /// What a Box's GitHub token may do on its repository: what its launcher can do there, never
 /// more than [`BOX_PERMISSIONS`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BoxAccess {
     Read,
     Write,
@@ -62,6 +62,21 @@ pub fn admits(token: BoxAccess, theirs: RepositoryAccess) -> bool {
 }
 
 impl BoxAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+
+    pub(super) fn parse(word: &str) -> Option<Self> {
+        match word {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            _ => None,
+        }
+    }
+
     /// The Box's access for a launcher's. `None` for a launcher without access: no Box token.
     pub fn of(access: RepositoryAccess) -> Option<Self> {
         match access {
@@ -83,13 +98,7 @@ pub struct BoxWants {
 /// What a Box's token asks for at the launcher's access to its repository, and for the owner's
 /// container packages as its `kitchen-setup.toml` says.
 pub fn box_permissions(access: BoxAccess, packages: Packages) -> BoxWants {
-    let mut required: Vec<_> = BOX_PERMISSIONS
-        .iter()
-        .map(|&(name, level)| match access {
-            BoxAccess::Write => (name, level),
-            BoxAccess::Read => (name, "read"),
-        })
-        .collect();
+    let mut required: Vec<_> = on_its_repository(access).collect();
     let mut if_granted = Vec::new();
     match packages {
         Packages::Read => required.push(PACKAGES),
@@ -98,6 +107,14 @@ pub fn box_permissions(access: BoxAccess, packages: Packages) -> BoxWants {
     }
 
     BoxWants { required, if_granted }
+}
+
+/// [`BOX_PERMISSIONS`] at the launcher's access.
+pub(super) fn on_its_repository(access: BoxAccess) -> impl Iterator<Item = (&'static str, &'static str)> {
+    BOX_PERMISSIONS.iter().map(move |&(name, level)| match access {
+        BoxAccess::Write => (name, level),
+        BoxAccess::Read => (name, "read"),
+    })
 }
 
 /// The webhook events that keep a Box's title and state current. GitHub sends installation

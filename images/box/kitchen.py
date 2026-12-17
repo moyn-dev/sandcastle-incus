@@ -221,8 +221,7 @@ def kitchen(path: str) -> dict:
             die(f"[secrets.{name}] needs required = true or false")
     github = table(k, "github", "[github]")
     siblings = github.get("repositories", [])
-    if not isinstance(siblings, list) or not all(
-            isinstance(name, str) and SIBLING.fullmatch(name) and name not in (".", "..") for name in siblings):
+    if not isinstance(siblings, list) or not all(isinstance(name, str) and is_name(name) for name in siblings):
         die("[github] repositories must be a list of repository names in the Kitchen's organization, without the "
             f"owner, got {siblings!r}")
     seen = set()

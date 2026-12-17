@@ -3,6 +3,7 @@
 //! the token carries.
 
 pub mod pulls;
+mod rulesets;
 mod simulated;
 mod source;
 mod target_state;
@@ -17,11 +18,12 @@ use laravel::http::client::{self, PendingRequest, Response};
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
+pub use self::rulesets::DefaultBranch;
+pub(crate) use self::rulesets::default_branch_for_app;
 pub use self::simulated::{
-    SimulatedPerson, access as simulated_access, kitchen_setup as simulated_kitchen_setup, left as simulated_left,
-    note_reach as note_simulated_reach, reach as simulated_reach, repository_id as simulated_repository_id,
-    set_access as set_simulated_access, set_kitchen_setup as set_simulated_kitchen_setup,
-    set_member as set_simulated_member, set_trouble as set_simulated_trouble,
+    SimulatedPerson, access as simulated_access, left as simulated_left, note_reach as note_simulated_reach,
+    reach as simulated_reach, remember as remember_simulated, remembered as remembered_simulated,
+    set_access as set_simulated_access, set_member as set_simulated_member, set_trouble as set_simulated_trouble,
 };
 pub use self::source::GitHubSource;
 pub use self::target_state::target_state;
@@ -53,6 +55,11 @@ impl Repository {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether the two name one repository: GitHub compares owner and name without case.
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.owner.eq_ignore_ascii_case(&other.owner) && self.name.eq_ignore_ascii_case(&other.name)
     }
 }
 

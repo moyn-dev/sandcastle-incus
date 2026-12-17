@@ -603,7 +603,7 @@ generalize() {
     removed=1
   done
   gone "$home"/{github-renewal,github-refresh,jot-token,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
-    "$home"/{kitchen-setup.toml,github-token.lock,github-grants} "$home"/*.new
+    "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
   [ -n "$removed" ] || already
 
   # The step github sets them only where they are unset, so a name left here would sign every later launcher's commits.
@@ -698,6 +698,8 @@ if [ "${1:-}" = secrets ]; then
     # A launch without a renewal secret leaves the box none: an older one would renew over the token just handed over.
     rm -f "$home/github-renewal"
   fi
+  # A grant was the Kitchen's answer to the launch before, which may have had another audience: the box asks again.
+  rm -rf "$home/github-grants"
   exit 0
 fi
 
@@ -871,6 +873,8 @@ fi
 
 slug=$1 kind=$2 n=$3 proxy=$4 port=$5
 work=$HOME/${slug#*/}
+# github-token.sh reads a bare repository name in an ask as one in this owner, as the Kitchen does.
+printf '%s\n' "$slug" > "$home/repository"
 if [ "$kind" = repo ]; then
   title='' prompt=''
 elif [ "$kind" = pull ]; then

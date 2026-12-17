@@ -12458,3 +12458,53 @@ offer to become permanent in `kitchen-setup.toml`. The work is cut into slices; 
   not the cached token by name, so a renamed repository still reads its file. A grant matches the asked repository by
   name first and only then by the id GitHub gives the grant's name. Under simulated GitHub the launcher's
   `kitchen_setup` from `/auth/simulate` is kept in the cache, because an ask carries no person's token.
+
+## 2026-12-17: a grant needs a reviewed default branch (#435, review of PR #440)
+
+The review found that a Box could approve its own grant: its main token has `contents: write` and
+`pull_requests: write` on its own repository, so on a default branch that takes a push it writes the
+`[[github.grants]]` line itself and asks.
+
+- **The Kitchen reads the branch's rulesets before it honours an approval.** With the one `contents: read`
+  token it mints for the file, it asks `GET /repos/{o}/{r}` for `default_branch` and
+  `GET /repos/{o}/{r}/rules/branches/{branch}`. The approval counts only when an active `pull_request` rule
+  asks for at least one approving review and either dismisses stale approvals on push or requires approval of
+  the last push. Without the second half the Box could add the line to a pull request after a person approved
+  it. Otherwise the ask gets `403` with one sentence that names the repository and the branch.
+- **Classic branch protection does not count.** Reading it needs `administration: read`, which the App does not
+  ask for and should not: the sentence says so, and an owner who wants grants adds a ruleset.
+- **Known gap: bypass actors are invisible to the App.** The rules endpoint answers the rules that apply to the
+  branch, not who may bypass them. An owner who puts the Kitchen's App (or a role the Box's token acts as) in a
+  ruleset's bypass list lets the Box push past the review, and the check still passes. Considered: reading the
+  rulesets themselves (`GET /repos/{o}/{r}/rulesets/{id}`), whose `bypass_actors` need `administration: read`
+  for anyone but an admin. Rejected for the same reason as classic protection; the gap is written here instead.
+- **Simulated GitHub** reviews every default branch (`main`) unless `/auth/simulate` names the repository in
+  `unreviewed`. It now keeps the whole `SimulatedPerson` of a sign-in (`github::remember_simulated`) rather than
+  only its `kitchen_setup`, so a grant resolves repository ids by the same rule as a Launch, `ids` overrides
+  included.
+- **A grant for the Box's own repository mints at least the Box's main token.** `gh -R <own>` and git switch
+  to a grant's token for its repository, so a grant narrower than the main token (only `workflows: write`) broke
+  `gh pr create` there. When the asked repository has the Box's own id, the mint is the union of
+  `BOX_PERMISSIONS` at the launcher's access now and the asked permissions with what they imply, and the
+  answer's `permissions=` line says what was minted. The owner's `packages: read` is left out of that union: it
+  is no repository permission, and a grant asks for every permission as required, so an installation that has
+  not granted it would refuse the grant.
+
+## 2026-12-17: the Box side of the PR #440 review fixes (#435)
+
+- **`github-token.sh grant <owner/name>` is the one lookup.** It prints a held grant's token (asking again when
+  due) or exits 1 quietly. `bin/gh` and `git-credential-kitchen` call it and fall back to `get`, so neither knows
+  the grant file layout or carries its own repository regex; `repository_shaped` is the only shape check.
+  `get <owner/name>` is gone. One consequence: when a grant's renewal fails, gh and git print the refusal and
+  use the Box's own token instead of stopping.
+- **A refused ask keeps a held grant.** Asking for more sends the union of held and new permissions; a 403 for
+  that union says nothing about what is already held. Only a refused renewal of exactly the held permissions
+  removes the file.
+- **A bare name resolves to the Box repository's owner.** box.sh now writes `owner/name` to
+  `~/.kitchen-setup/repository` at every Launch (`generalize` removes it). The old glob `*__name` could merge in
+  another owner's grant. Without the file, a bare-name ask stops and asks for `owner/name` rather than guess.
+- **A Launch removes held grants**, as `generalize` already did: a relaunch may change the Box's audience.
+- **The credential helper drops `GH_REPO`** before handing on to `gh auth git-credential`, and matches the first
+  two parts of the path, so Git LFS (`owner/name.git/info/lfs`) gets the grant's token.
+- **The Box no longer checks permission shapes before asking.** The Kitchen's 400 sentence names the grantable
+  permissions; a second copy of the rule in bash could only drift.
