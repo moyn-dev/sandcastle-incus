@@ -160,6 +160,26 @@ The HTTPS name a Box answers on, `<box>.<Project Domain>`, which it has when its
 Launch Project has a Project Domain. It reaches only the tenant's network. A Box
 without one is reached at its private address.
 
+## T3 hub
+
+One Box of a person's own, chosen on the page `/t3-hub`, whose T3 links to
+their other Boxes, so the hub's agents can work on all of them. A person has at
+most one. The Kitchen keeps only the choice: which Box, whether a Launch links
+its Box by default, and what the hub's agents may do on a linked Box (T3's
+access: read only, approval required, auto-accept edits, full access).
+Whoever controls the hub controls every Box linked into it.
+
+## Hub link
+
+A link from a T3 hub's T3 to one Box (`t3 environment link`), made with a
+short pairing code minted on that Box. On the Box it is a T3 session labelled
+`T3 Code · <hub hostname>`. The link is the hub's T3's own state, never the
+Kitchen's: the Kitchen reads it from the hub each time (`t3 environment list`)
+and derives where a Box stands: not linked, linked, waiting (the Box did not
+answer, usually because it is stopped) or broken (revoked on the Box; linking
+again replaces it). A Launch makes one, a delete ends it, and the sweep ends it
+when the hub's owner no longer reaches the Box.
+
 ## Box token
 
 The token a Box acts on GitHub with. A Kitchen hands one of two kinds, as its
