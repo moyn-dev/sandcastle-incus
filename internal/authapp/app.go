@@ -235,6 +235,7 @@ type HTTPRunner struct {
 	Version string
 	// Sidecars serves the token-authenticated tenant sidecar update (#124 §5).
 	Sidecars projectbroker.SidecarUpdater
+	Updates  DeploymentUpdates
 	// ResourceCacheEnabled is the admin-server config toggle (default on) for
 	// the event-bus-fed Incus resource cache (docs/shape/admin-server-config-
 	// toggled-event-bus-ca8marg.md). When false, or when ResourceCacheServer is
@@ -449,6 +450,7 @@ func (r HTTPRunner) Serve(ctx context.Context, plan ServePlan) error {
 			RouteDNSWildcards:            r.RouteDNSWildcards,
 			Version:                      r.Version,
 			Sidecars:                     r.Sidecars,
+			Updates:                      r.Updates,
 			ResourceCache:                resourceCache,
 			ResourceCacheMachineRenderer: r.ResourceCacheMachineRenderer,
 			PayloadVersions:              r.PayloadVersions,
@@ -1152,6 +1154,7 @@ type HandlerOptions struct {
 	// Sidecars serves the token-authenticated tenant sidecar update (#124 §5)
 	// — the tunnel-friendly twin of the broker's /v2/sidecar/update.
 	Sidecars projectbroker.SidecarUpdater
+	Updates  DeploymentUpdates
 	// ReleaseResolver overrides the version card's GitHub lookup. Injected in
 	// tests; nil uses the daily-cached releases/latest check.
 	ReleaseResolver func(ctx context.Context) (update.Release, error)
@@ -1263,6 +1266,7 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		routeResolveHost:      handlerOptions.RouteResolveHost,
 		version:               strings.TrimSpace(handlerOptions.Version),
 		sidecars:              handlerOptions.Sidecars,
+		updates:               handlerOptions.Updates,
 		releases:              &releaseCache{resolve: handlerOptions.ReleaseResolver},
 		resourceCache:         handlerOptions.ResourceCache,
 		resourceCacheRenderer: handlerOptions.ResourceCacheMachineRenderer,
@@ -1336,6 +1340,8 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 		mux.HandleFunc(path, sharesUnsupportedHandler)
 	}
 	mux.HandleFunc("/api/sidecar/update", app.sidecarUpdateAPI)
+	mux.HandleFunc("/api/admin/update", app.deploymentUpdateAPI)
+	mux.HandleFunc("/api/admin/update/status", app.deploymentUpdateAPI)
 	mux.HandleFunc("/api/device/start", app.deviceStart)
 	mux.HandleFunc("/api/device/poll", app.devicePoll)
 	mux.HandleFunc("/api/workload/enable", app.workloadEnable)
@@ -1430,6 +1436,7 @@ type handler struct {
 	routeResolveHost      func(ctx context.Context, host string) bool
 	version               string
 	sidecars              projectbroker.SidecarUpdater
+	updates               DeploymentUpdates
 	releases              *releaseCache
 	resourceCache         *ResourceCache
 	resourceCacheRenderer ResourceCacheMachineRenderer

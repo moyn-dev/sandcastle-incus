@@ -2591,6 +2591,23 @@ description `x`. **PASS:** both exit 0 and neither prints
 
 ---
 
+## Phase 10 preflight — delegated in-place update
+
+Run `scripts/e2e-delegated-update.sh` from the checkout on a disposable Linux
+host with Go, passwordless sudo, and an empty local Incus daemon. The default
+profile needs a root disk named `root`. The host needs access to the Debian 13
+image. The script gives the networkless test appliance access to the local
+Incus admin socket and removes the appliance and project on exit.
+
+The test builds two versions from this checkout and redirects GitHub release
+lookups to a loopback fixture at build time. The CLI runs as an unprivileged
+user with a test Sandcastle admin login. A corrupt checksum must leave both the
+binary and PID unchanged. A retry must replace the binary, change the Auth App
+PID, report a successful job through the same login, update the Incus version
+stamp and pass the database health check. This exercises the Cloudflare layout
+with no Broker, Kitchen or sidecars. The Go tests cover multi-component order,
+shared hosts, failure handling and authorization.
+
 ## Phase 10 — Self-update system (#124) ✅
 
 Validates the update surfaces end to end: check → global update → tenant

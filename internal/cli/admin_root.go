@@ -26,6 +26,24 @@ import (
 // ~/Library/Application Support/incus on macOS) so admin remotes resolve
 // without the operator exporting INCUS_CONF.
 func ExecuteAdmin(name string, args []string) int {
+	if len(args) == 4 && args[0] == "deployment-update-worker" {
+		if err := runDeploymentUpdate(args[1], args[2], args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	// Resolve the login before admin discovery can probe unrelated Incus hosts.
+	if viaAuthUpdateArgs(args) {
+		user, err := scconfig.LoadUserWithError()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return executeAdminRoot(NewAdminRootCommand(commandConfig{
+			name: name, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, adminConfig: user,
+		}), args)
+	}
 	adminConfig := scconfig.LoadAdmin()
 	verbose := os.Getenv("VERBOSE") == "1"
 	incusx.SetRunningBinaryVersion(version)
@@ -161,6 +179,7 @@ func ExecuteAdmin(name string, args []string) int {
 	adminShareReconciler := incusx.NewShareReconciler(adminConfig.Remote, incusx.NewHostOverrideManagerForSharedRemote(sharedRemote))
 	adminShareReconciler.Admin = adminConfig
 	var authAppSocketServer incus.InstanceServer
+	var updates authapp.DeploymentUpdates
 	var authAppEvents incusx.EventSource
 	// Declared as the authapp interface (not incusx.ResourceCacheServer) and
 	// left nil outside the branch below: a zero-value incusx.ResourceCacheServer{}
@@ -184,6 +203,7 @@ func ExecuteAdmin(name string, args []string) int {
 			authAppFleet = incusx.NewFleetServer(socketServer, adminConfig.IncusProjectPrefix)
 			authAppMachines = incusx.NewHostOverrideManagerForServer(socketServer)
 			authAppCreator = incusx.NewTenantCreatorForServer(socketServer).WithVerbose(verbose, os.Stderr)
+			updates = newDeploymentUpdates(authAppCreator, adminConfig.IncusProjectPrefix)
 			authAppDeleter = incusx.NewTenantDeleterForServer(socketServer).WithVerbose(verbose, os.Stderr)
 			authAppTrust = incusx.NewTrustManagerForServer(socketServer)
 			authAppSSHKeys = incusx.NewMachineSSHKeyReconcilerForServer(socketServer, authAppMachines)
@@ -252,6 +272,7 @@ func ExecuteAdmin(name string, args []string) int {
 		authApp: authapp.HTTPRunner{
 			Version:          version,
 			Sidecars:         incusx.SidecarSelfUpdater{Creator: authAppCreator, Admin: adminConfig},
+			Updates:          updates,
 			RestrictedUsers:  authAppTrust,
 			Admin:            adminConfig,
 			Tenants:          authAppTenants,
@@ -336,6 +357,10 @@ func ExecuteAdmin(name string, args []string) int {
 		shareStore:      adminShareStore,
 		shareReconciler: adminShareReconciler,
 	})
+	return executeAdminRoot(cmd, args)
+}
+
+func executeAdminRoot(cmd *cobra.Command, args []string) int {
 	cmd.SetOut(os.Stdout)
 	cmd.SetErr(os.Stderr)
 	cmd.SetArgs(args)
@@ -468,6 +493,7 @@ func NewAdminRootCommand(config commandConfig) *cobra.Command {
 	var jsonOutput bool
 	root := &cobra.Command{
 		Use:           config.name,
+		Annotations:   map[string]string{cobra.CommandDisplayNameAnnotation: config.name},
 		Short:         "Manage Sandcastle shared infrastructure and user accounts",
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -486,7 +512,7 @@ func NewAdminRootCommand(config commandConfig) *cobra.Command {
 	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "write JSON output")
 
 	root.AddCommand(newAdminVersionCommand(config, opts))
-	root.AddCommand(newAdminUpdateCommand(config))
+	root.AddCommand(newAdminUpdateCommand(config, opts))
 	root.AddCommand(newAdminKitchenCommand(config, opts))
 	root.AddCommand(newAdminMachineListCommand(config, opts))
 	root.AddCommand(newAdminTenantCommand(config, opts))

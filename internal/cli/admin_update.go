@@ -30,8 +30,8 @@ var componentUnits = map[string][]string{
 // Kitchen when one is deployed) from the
 // wanted GitHub release; --check shows the fleet table from the stamps;
 // --tenants/--all-tenants force-roll tenant sidecars (operator override).
-func newAdminUpdateCommand(config commandConfig) *cobra.Command {
-	var check, yes, allTenants, all bool
+func newAdminUpdateCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	var check, yes, allTenants, all, viaAuth, status bool
 	var pin, prefixFlag string
 	var tenants []string
 	command := &cobra.Command{
@@ -40,6 +40,17 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
+			if viaAuth {
+				if all || cmd.Flags().Changed("tenants") || cmd.Flags().Changed("prefix") {
+					return fmt.Errorf("--via-auth selects the signed-in install and supports --all-tenants, not --prefix, --tenants or --all")
+				}
+				return runAuthUpdate(ctx, config, opts.output, authUpdateOptions{
+					check: check, status: status, yes: yes, version: update.NormalizeTag(pin), allTenants: allTenants,
+				})
+			}
+			if status || cmd.Flags().Changed("via-auth") {
+				return fmt.Errorf("use --via-auth to run an update through the Auth App")
+			}
 			creator := config.tenantCreator
 			components, err := creator.ListBinaryVersions()
 			if err != nil {
@@ -168,10 +179,13 @@ func newAdminUpdateCommand(config commandConfig) *cobra.Command {
 			return finishUpdateAll(ctx, config, prefix, targets, checker, release)
 		},
 	}
+	command.Flags().BoolVar(&viaAuth, "via-auth", false, "use the current Sandcastle admin login without local Incus credentials")
+	command.Flags().BoolVar(&status, "status", false, "show the last update job (requires --via-auth)")
 	command.Flags().StringVar(&prefixFlag, "prefix", "", "install to update when several share this Incus remote; auto-detected when only one is present")
 	command.Flags().BoolVar(&check, "check", false, "show the fleet version table; change nothing")
+	command.MarkFlagsMutuallyExclusive("check", "status")
 	command.Flags().BoolVar(&yes, "yes", false, "apply without prompting")
-	command.Flags().StringVar(&pin, "version", "", "release tag to install (vX.Y.Z; default: latest); an older tag rolls back")
+	command.Flags().StringVar(&pin, "version", "", "release tag to install (vX.Y.Z; default: latest); rollback requires direct Incus access")
 	command.Flags().StringSliceVar(&tenants, "tenants", nil, "also force-roll these tenants' sidecars (normally tenant-managed via sc update)")
 	command.Flags().BoolVar(&allTenants, "all-tenants", false, "also force-roll every tenant sidecar")
 	command.Flags().BoolVar(&all, "all", false, "everything in one go: global components, every tenant sidecar, every tenant's project profiles re-rendered, then this CLI binary")
