@@ -2780,3 +2780,57 @@ async fn without_a_word_a_box_gets_packages_where_granted_and_the_log_says_when_
 
     Ok(())
 }
+
+/// One capture is one Machine's lifetime (#436). A Box whose Machine went (`sc delete` outside
+/// the Kitchen) and is launched again before the capture noticed gets a new Machine: the old
+/// Machine's capture becomes its archive first, so the new Machine's captures never overwrite it.
+#[laravel::test(app = simulated_app)]
+async fn a_relaunch_that_creates_a_new_machine_keeps_the_old_machines_capture_as_its_archive(
+    app: Application,
+) -> laravel::Result<()> {
+    let machines = Machines::default();
+    let processes = sc(&machines, box_output());
+    let signed_in = sign_in_as_bob(&app).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect();
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let capture = create!(app::models::Archive {
+        file: format!("{BOX}-{}-capture-20261216-100000.000.tar.zst", record.id),
+        machine: BOX,
+        box_id: record.id,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        fingerprint: Some("a".repeat(64)),
+    })
+    .await?;
+
+    machines.lock().unwrap().clear();
+    let signed_in = sign_in_as_bob(&app).await;
+    app.post("/moyn-dev/kitchen/issues/7")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect();
+
+    assert_eq!(ran(&processes, "sc create ").len(), 2);
+    let kept = app::models::Archive::find(capture.id).await?.expect("the old capture");
+    assert!(
+        kept.deleted_at.is_some() && kept.lost,
+        "the old Machine's capture is its archive"
+    );
+    assert_eq!(kept.file, capture.file);
+    assert!(app::actions::archives::capture_of(&record).await?.is_none());
+
+    Ok(())
+}

@@ -374,6 +374,18 @@ if [ "$from" -gt 0 ]; then tail -c +"$from" -- "$f" | head -c {early}; else head
 /// otherwise it waits for the agent to finish writing it. It touches no file and no Box, so an
 /// Archive may follow a transcript with it as well.
 pub fn follow(known: &Redactor, bytes: &[u8], from: u64, at_line_start: bool, full: bool) -> Followed {
+    follow_with(known, bytes, from, at_line_start, full, transcript::entries)
+}
+
+/// [`follow`] for a transcript of another agent, whose lines `parse` reads (#436).
+pub fn follow_with(
+    known: &Redactor,
+    bytes: &[u8],
+    from: u64,
+    at_line_start: bool,
+    full: bool,
+    parse: impl Fn(&str) -> Vec<Entry> + Copy,
+) -> Followed {
     let mut followed = Followed {
         from,
         to: from,
@@ -403,7 +415,7 @@ pub fn follow(known: &Redactor, bytes: &[u8], from: u64, at_line_start: bool, fu
 
     followed.entries = String::from_utf8_lossy(&rest[..end])
         .lines()
-        .flat_map(|line| known.entries(line))
+        .flat_map(|line| known.entries_with(line, parse))
         .map(|entry| Entry {
             text: clip(entry.text),
             ..entry

@@ -12,6 +12,11 @@ use serde_json::Value;
 use support::cli::*;
 use support::stats::{THREAD_TITLE, seed, seed_unchanged};
 
+/// A Kitchen whose operator set a keep time for archives.
+fn ninety_day_app() -> Application {
+    kitchen().with_env("KITCHEN_ARCHIVE_DAYS", "90").create()
+}
+
 fn admin_app() -> Application {
     kitchen().with_env("KITCHEN_ADMINS", "ada").create()
 }
@@ -421,7 +426,7 @@ async fn a_secret_in_a_thread_title_and_a_tool_input_reach_no_row_and_no_prop(ap
     Ok(())
 }
 
-#[laravel::test(app = simulated_app)]
+#[laravel::test(app = ninety_day_app)]
 async fn an_expired_archive_takes_its_boxs_samples_with_it(app: Application) -> laravel::Result<()> {
     sign_in(&app, &lena()).await;
     let (old, _) = launched_box("lena", "kitchen", 7).await?;

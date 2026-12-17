@@ -1,9 +1,10 @@
-//! Reading and expiring the archives of deleted Boxes. An archive is a `.tar.zst` in the
+//! Reading, keeping and, when an operator asks for it, expiring the archives of deleted Boxes. An archive is a `.tar.zst` in the
 //! Kitchen's storage, read through the framework's filesystem and decompressed here, so the
 //! Kitchen's machine needs neither `tar` nor `zstd`.
 
 use std::io::{self, Read};
 
+use laravel::db;
 use laravel::model::create;
 use laravel::prelude::*;
 use laravel::storage::{self, ByteStream, Bytes};
@@ -12,9 +13,12 @@ use laravel::time::Timestamp;
 use tokio::runtime::Handle;
 
 use laravel::auth::social::Token;
+use laravel::config::filesystems::{DiskConfig, Filesystems};
 
+use crate::actions::agent_sessions::index;
 use crate::actions::box_usage;
 use crate::actions::boxes::{self, Access};
+use crate::actions::brain;
 use crate::actions::github::{self, GitHubSource, RepositoryAccess};
 use crate::actions::given_secrets;
 use crate::actions::redact::Redactor;
@@ -115,7 +119,9 @@ pub async fn downloadable(source: GitHubSource<'_>, user: &User, id: u64) -> lar
 }
 
 /// The record of an archive the Kitchen has verified, a copy of its Box's record. Its Box is not
-/// deleted yet; `deleted_at` stays unset until it is.
+/// deleted yet; `deleted_at` stays unset until it is. A capture of the Box becomes this archive:
+/// the row is the capture's, with the new file, and the capture's file goes (#436). So one
+/// lifetime of a Box is one archive. A new tar starts the index's tries of the file again.
 pub async fn record(
     record: &BoxRecord,
     file: &str,
@@ -123,14 +129,27 @@ pub async fn record(
     tar_sha256: &str,
     tar_bytes: u64,
 ) -> laravel::Result<Archive> {
-    if let Some(mut archive) = Archive::first_where(Archive::file.eq(file)).await? {
+    let found = match Archive::first_where(Archive::file.eq(file)).await? {
+        Some(archive) => Some(archive),
+        None => capture_of(record).await?,
+    };
+    if let Some(mut archive) = found {
+        let replaced = (archive.file != file).then(|| archive.path());
         laravel::model::update!(archive {
+            file: file,
             bytes: bytes,
             tar_sha256: tar_sha256,
             tar_bytes: tar_bytes,
             launcher_alone: !record.audience().admits_others(),
+            fingerprint: None::<String>,
+            index_attempts: 0,
+            index_error: None::<String>,
+            index_retry_at: None::<Timestamp>,
         })
         .await?;
+        if let Some(replaced) = replaced {
+            storage::delete(&replaced).await?;
+        }
         return Ok(archive);
     }
 
@@ -152,6 +171,119 @@ pub async fn record(
         launcher_alone: !record.audience().admits_others(),
     })
     .await
+}
+
+/// The Box's archive while the Box lives: its capture, or what an unfinished delete kept. A row
+/// from before Box IDs were kept is found by the Machine's name. A capture set aside because it
+/// could not be read is not it ([`set_aside`]).
+pub async fn capture_of(record: &BoxRecord) -> laravel::Result<Option<Archive>> {
+    Archive::query()
+        .filter(
+            Archive::deleted_at.is_null()
+                & Archive::unreadable.is_null()
+                & (Archive::box_id.eq(record.id)
+                    | (Archive::box_id.is_null() & Archive::machine.eq(record.machine.as_str()))),
+        )
+        .order_by(Archive::id.desc())
+        .first()
+        .await
+}
+
+/// The Box's Machine went outside the Kitchen: its capture is its archive from now on, shown and
+/// read like a deleted Box's, with what the Box was given handed to it and its page queued in the
+/// brain, as the delete does (`delete::finish`). The Box's record stays, as it does for any Box
+/// whose Machine is gone.
+pub async fn lose(archive: &Archive, record: &BoxRecord) -> laravel::Result<()> {
+    let id = archive.id;
+    let written = db::transaction(async |_tx| {
+        let changed =
+            laravel::model::update!(Archive::query().filter(Archive::id.eq(id) & Archive::deleted_at.is_null()) {
+                deleted_at: Some(Timestamp::from(laravel::now())),
+                lost: true,
+            })
+            .await?;
+        let Some(archive) = Archive::find(id).await? else {
+            return Ok(None);
+        };
+        if changed == 1 {
+            brain::queue(&archive, record.created_at).await?;
+        }
+        end_set_aside(record.id).await?;
+
+        Ok(Some(archive))
+    })
+    .await;
+    match written {
+        Ok(_) => Ok(()),
+        Err(error) => match Archive::find(id).await? {
+            Some(archive) => brain::settle(&archive, error).await,
+            None => Err(error),
+        },
+    }
+}
+
+/// The Box's Machine is gone and a new one is about to be made: the old Machine's capture, if
+/// there is one, is its archive from now on, so one capture is one Machine's lifetime. So are
+/// the captures of it that were set aside.
+pub async fn end_lifetime(record: &BoxRecord) -> laravel::Result<()> {
+    if let Some(capture) = capture_of(record).await? {
+        lose(&capture, record).await?;
+        tracing::info!(machine = %record.machine, archive = capture.id, "a Box gets a new Machine; the last one's capture is its archive");
+    }
+    end_set_aside(record.id).await?;
+
+    Ok(())
+}
+
+/// A capture whose stored file cannot be read: no newer snapshot can keep what it had, so it is
+/// set aside as it is, file and row, and the next snapshot starts a new capture. It shares its
+/// Box's lifetime: when the Box's capture becomes an archive (a delete, a lost Machine, a new
+/// Machine), so does it ([`end_set_aside`]), and then the archive rules apply to it. Nothing
+/// removes it before. A capture without a Box ID can belong to no Box that runs, so it is a
+/// deleted Box's archive at once.
+pub async fn set_aside(capture: &Archive, why: &str) -> laravel::Result<()> {
+    tracing::warn!(archive = capture.id, file = %capture.file, %why, "a Box's capture cannot be read; it is set aside and a new one starts");
+    let rows = Archive::query().filter(Archive::id.eq(capture.id) & Archive::file.eq(&capture.file));
+    match capture.box_id {
+        Some(_) => laravel::model::update!(rows { unreadable: Some(why) }).await?,
+        None => {
+            laravel::model::update!(rows {
+                unreadable: Some(why),
+                deleted_at: Some(Timestamp::from(laravel::now())),
+            })
+            .await?
+        }
+    };
+
+    Ok(())
+}
+
+/// The lifetime of the Box with this id ended: the captures of it that were set aside are
+/// deleted Boxes' archives from now on.
+pub async fn end_set_aside(box_id: u64) -> laravel::Result<()> {
+    laravel::model::update!(Archive::query().filter(
+        Archive::box_id.eq(box_id) & Archive::unreadable.is_not_null() & Archive::deleted_at.is_null()
+    ) {
+        deleted_at: Some(Timestamp::from(laravel::now())),
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// The captures of the Box with this id that were set aside because they could not be read,
+/// newest first.
+pub async fn set_aside_of(box_id: u64) -> laravel::Result<Vec<Archive>> {
+    Archive::query()
+        .filter(Archive::box_id.eq(box_id) & Archive::unreadable.is_not_null())
+        .order_by(Archive::id.desc())
+        .get()
+        .await
+}
+
+/// What every archive and capture takes in the Kitchen's storage, compressed.
+pub async fn stored_bytes() -> laravel::Result<u64> {
+    Ok(Archive::query().get().await?.iter().map(|archive| archive.bytes).sum())
 }
 
 /// The Claude Code sessions in an archive.
@@ -202,6 +334,54 @@ pub async fn transcript_through(
         .collect())
 }
 
+/// Up to `limit` bytes of the file `member` in an archive, from the offset `from`, with the file's
+/// size; `None` when the archive has no such file. From an offset past 0 the read starts one byte
+/// early, as a Box's read does (`sessions::read`): whether that byte ends a line says whether the
+/// read starts on a record. So a page goes through a transcript of any size, a part at a time.
+pub async fn member_range(
+    archive: &Archive,
+    member: &str,
+    from: u64,
+    limit: u64,
+) -> laravel::Result<Option<(u64, Vec<u8>)>> {
+    let wanted = member.to_owned();
+    read_tar(&archive.path(), move |tar| {
+        for entry in tar.entries()? {
+            let mut entry = entry?;
+            if entry.path()?.to_string_lossy() != wanted {
+                continue;
+            }
+            let size = entry.header().size()?;
+            let from = from.min(size);
+            let start = from.saturating_sub(1);
+            io::copy(&mut (&mut entry).take(start), &mut io::sink())?;
+            let mut read = Vec::new();
+            (&mut entry).take(limit + (from - start)).read_to_end(&mut read)?;
+            return Ok(Some((size, read)));
+        }
+        Ok(None)
+    })
+    .await
+}
+
+/// Copies the file `member` of an archive to `to`, and says whether the archive had it.
+pub async fn extract_member(archive: &Archive, member: &str, to: std::path::PathBuf) -> laravel::Result<bool> {
+    let wanted = member.to_owned();
+    read_tar(&archive.path(), move |tar| {
+        for entry in tar.entries()? {
+            let mut entry = entry?;
+            if entry.path()?.to_string_lossy() != wanted {
+                continue;
+            }
+            let mut file = std::fs::File::create(&to)?;
+            io::copy(&mut entry, &mut file)?;
+            return Ok(true);
+        }
+        Ok(false)
+    })
+    .await
+}
+
 /// The last `TRANSCRIPT_LIMIT` bytes of a transcript in an archive, as they are.
 async fn transcript_end(archive: &Archive, session: &Session) -> laravel::Result<String> {
     let wanted = format!("{PROJECTS}{}", session.path);
@@ -225,12 +405,17 @@ async fn transcript_end(archive: &Archive, session: &Session) -> laravel::Result
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Removes the archives whose keep time is over, file and record. An archive whose Box was never
-/// deleted counts from when it was made.
+/// Removes the archives whose keep time is over, file, record and index, when an operator set a
+/// keep time (`KITCHEN_ARCHIVE_DAYS`). Without one, the default since #436, nothing is ever
+/// removed. The keep time counts from the Box's delete: a row whose Box was not deleted (a
+/// running Box's capture, or what an unfinished delete kept) is never expired.
 pub async fn expire() -> laravel::Result<u64> {
-    let before = Timestamp::from(laravel::now()) - (keep_days() * 24).hours();
+    let Some(days) = keep_days() else {
+        return Ok(0);
+    };
+    let before = Timestamp::from(laravel::now()) - (days * 24).hours();
     let expired = Archive::query()
-        .filter(Archive::deleted_at.lt(before) | (Archive::deleted_at.is_null() & Archive::created_at.lt(before)))
+        .filter(Archive::deleted_at.is_not_null() & Archive::deleted_at.lt(before))
         .get()
         .await?;
 
@@ -238,6 +423,7 @@ pub async fn expire() -> laravel::Result<u64> {
     for archive in expired {
         storage::delete(&archive.path()).await?;
         given_secrets::forget_archive(archive.id).await?;
+        index::forget(archive.id).await?;
         if let Some(box_id) = archive.box_id {
             box_usage::forget(box_id).await?;
         }
@@ -265,27 +451,99 @@ pub async fn expire() -> laravel::Result<u64> {
     Ok(removed)
 }
 
-/// `KITCHEN_ARCHIVE_DAYS`, kept between a day and a hundred years: 0 would expire an archive in
-/// the middle of its delete.
-pub fn keep_days() -> i64 {
-    let days = laravel::config().section::<Archives>().keep_days;
-    i64::try_from(days).unwrap_or(i64::MAX).clamp(1, 36_500)
+/// `KITCHEN_ARCHIVE_DAYS`, kept between a day and a hundred years, or `None` to keep every
+/// archive for good: unset or 0, the default.
+pub fn keep_days() -> Option<i64> {
+    let days = laravel::config().section::<Archives>().keep_days?;
+    (days > 0).then(|| i64::try_from(days).unwrap_or(i64::MAX).clamp(1, 36_500))
+}
+
+/// A directory for one job's working files, beside `archives/` on the storage disk when that is
+/// a local disk, else in the Kitchen's `storage/app`. Never the temp directory, which can be
+/// memory: these files are as big as a Box's sessions. It goes when the guard is dropped, on
+/// every path out; one that a crash left is removed by [`sweep_scratch`].
+pub struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    pub fn new(name: &str) -> io::Result<Self> {
+        let directory = scratch_root().join(format!(
+            "{name}-{}-{}",
+            std::process::id(),
+            Timestamp::from(laravel::now()).as_nanosecond()
+        ));
+        std::fs::create_dir_all(&directory)?;
+
+        Ok(Self(directory))
+    }
+
+    pub fn dir(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    pub fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// How old a scratch directory must be before [`sweep_scratch`] takes it: longer than any job
+/// that makes one runs.
+pub const SCRATCH_LEFT_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Removes what a crash left in the scratch directory: every entry older than
+/// [`SCRATCH_LEFT_AFTER`]. The capture and the index call it as they start. A failure is only
+/// logged.
+pub fn sweep_scratch() {
+    let Ok(entries) = std::fs::read_dir(scratch_root()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= SCRATCH_LEFT_AFTER);
+        if !old {
+            continue;
+        }
+        let path = entry.path();
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+            _ => std::fs::remove_file(&path),
+        };
+        if let Err(error) = removed {
+            tracing::warn!(path = %path.display(), %error, "a scratch entry a crash left could not be removed");
+        }
+    }
+}
+
+/// Where [`Scratch`] directories are.
+pub fn scratch_root() -> std::path::PathBuf {
+    let config = laravel::config();
+    let filesystems = config.section::<Filesystems>();
+    let root = match filesystems.disks.get(&filesystems.default) {
+        Some(DiskConfig::Local(disk)) => config.app.base_path.join(&disk.root),
+        _ => config.app.storage_path("app"),
+    };
+
+    root.join("scratch")
 }
 
 /// Runs `read` on the decompressed tar at `path` in the Kitchen's storage, off the async threads.
-async fn read_tar<T, F>(path: &str, read: F) -> laravel::Result<T>
+pub async fn read_tar<T, F>(path: &str, read: F) -> laravel::Result<T>
 where
     T: Send + 'static,
     F: FnOnce(&mut tar::Archive<zstd::Decoder<'static, io::BufReader<StorageReader>>>) -> io::Result<T>
         + Send
         + 'static,
 {
-    let file = storage::read_stream(path).await?;
-    let reader = StorageReader {
-        stream: file.stream,
-        handle: Handle::current(),
-        chunk: Bytes::new(),
-    };
+    let reader = StorageReader::open(path).await?;
     let read = laravel::task::spawn_blocking(move || {
         let mut tar = tar::Archive::new(zstd::Decoder::new(reader)?);
         read(&mut tar)
@@ -296,11 +554,27 @@ where
     Ok(read?)
 }
 
+/// The storage failed while a file was read: an error of reading, not of the bytes read.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct StorageFailed(pub String);
+
 /// A file in the Kitchen's storage as a blocking reader, for a blocking thread.
 pub struct StorageReader {
     stream: ByteStream,
     handle: Handle,
     chunk: Bytes,
+}
+
+impl StorageReader {
+    /// The file at `path`, read on a blocking thread of this runtime.
+    pub async fn open(path: &str) -> laravel::Result<Self> {
+        Ok(Self {
+            stream: storage::read_stream(path).await?.stream,
+            handle: Handle::current(),
+            chunk: Bytes::new(),
+        })
+    }
 }
 
 impl Read for StorageReader {
@@ -309,7 +583,7 @@ impl Read for StorageReader {
             match self.handle.block_on(self.stream.next()) {
                 None => return Ok(0),
                 Some(Ok(chunk)) => self.chunk = chunk,
-                Some(Err(error)) => return Err(io::Error::other(error.to_string())),
+                Some(Err(error)) => return Err(io::Error::other(StorageFailed(error.to_string()))),
             }
         }
         let count = buffer.len().min(self.chunk.len());

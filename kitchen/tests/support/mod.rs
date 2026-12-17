@@ -4,4 +4,6 @@ pub mod github_app;
 pub mod jot;
 pub mod logs;
 #[allow(dead_code)]
+pub mod sessions;
+#[allow(dead_code)]
 pub mod stats;

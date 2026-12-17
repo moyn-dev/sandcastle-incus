@@ -33,6 +33,7 @@ export default function Stats({
     ranges,
     step_seconds,
     stats,
+    set_aside,
 }: BoxStatsPage) {
     usePollWhile(state === 'live', ['stats']);
 
@@ -52,8 +53,15 @@ export default function Stats({
             <p>
                 <a href={target.github_url}>{target.label}</a>
                 {title && <> &middot; {title}</>}
-                {state === 'deleted' && <> &middot; deleted</>}
+                {state === 'deleted' && <> &middot; deleted</>} &middot;{' '}
+                <Link href={`/stats?box=${box_id ?? machine}`}>Its agent sessions</Link>
             </p>
+            {set_aside.map((capture) => (
+                <p key={capture.file} className="text-sm text-bad">
+                    A capture of this Box could not be read, <When at={capture.at} />: {capture.why}. It is kept as it
+                    is in <span className="font-mono">archives/{capture.file}</span>, and captures go on in a new one.
+                </p>
+            ))}
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <RangeSwitcher path={`/boxes/${machine}/stats`} range={range} ranges={ranges} />
                 <span className="text-xs text-muted">

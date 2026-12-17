@@ -5,6 +5,409 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17: fourth review of #436
+
+**A marked archive waits after a failure and takes at most half a batch.** Round
+3 let a marked archive skip its retry wait so its prompts came back to the search
+soon. A marked archive whose `Redactor` cannot be built (a given value that
+cannot be decrypted) then failed on every run, came first in every batch, and
+`sessions:index` looped on it for ever, because after `ATTEMPTS` it was marked
+read but stayed behind for its mark. Now `due` applies the retry wait to every
+archive, marked ones fill at most half of `limit` (rounded up) while other
+archives are due and the rest of the batch when none are, and giving up after
+`ATTEMPTS` also waits the longest wait, so a marked archive is tried again about
+every two and a half hours. `index::run` still returns how many archives it took:
+each one taken is read or waits after, so `sessions:index` loops until a run
+takes none. It reports as read only what is no longer behind. Alternatives:
+returning only successes and stopping on 0, which stops early when a whole batch
+fails while others are behind; clearing the mark on a failed redaction, which
+would bring prompts holding a known value back to the search. Tests:
+`tests/session_index.rs`
+`a_marked_archive_that_cannot_be_redacted_holds_up_no_other`,
+`marked_archives_take_at_most_half_a_batch`.
+
+**A set-aside capture knows its Box's given values after the Box goes.**
+`given_secrets::keep_for` moves what a Box was given to its capture's row alone,
+so a row set aside earlier lost those values at the delete, and its session page
+read its file with none of them. Now `Redactor::of_archive` of a row with a
+`box_id` takes the given values of every archive row of that Box
+(`given_secrets::of_box_archives`). Alternative: copying the values to every
+set-aside row in `end_set_aside`. That is one more write at each of the four
+places that end a lifetime, and the copies would need their own forgetting at
+the summary and at expiry; the read has one path. It also takes values given to
+a later Machine of the same Box (a relaunch), which hides more, never less. A
+set-aside row without a `box_id` has no known given values: `explorer::redactor_of`
+refuses its session page with a `403`, the one status whose message the
+framework's error page shows, saying it cannot be read. Its row in the list and
+the export still show the stored prompts, which were redacted when indexed.
+Tests: `tests/sessions_explorer.rs`
+`a_set_aside_capture_keeps_its_boxs_given_values_after_the_box_goes`,
+`a_set_aside_capture_without_a_box_id_cannot_be_read`.
+
+**A secret's write and its mark are one transaction.** `repository_secrets::set`
+and `claim`, `given_secrets::remember` and `keep_for` wrote the value and then
+called `index::mark_stale`; a failure between the two left a stored value whose
+archives were not marked, so a search could find a prompt holding it. Each now
+runs both in one `db::transaction` (every query on the connection joins it). In
+`set` the unique-violation retry now sees the transaction's error, which rolls
+back the same write as before. `adopt` already did this. The round-3 note that a
+search in the moment between the write and the mark can still find the prompt no
+longer holds. Test: `tests/session_index.rs`
+`a_secret_is_written_only_with_its_mark` (a trigger refuses the mark, and nothing
+is written).
+
+**A new snapshot that cannot be read sets nothing aside.** `capture_merge::grow`
+scanned the stored capture and the new partial with the same `scan`, so an
+`Unreadable` from the new partial (a Box that sent bad bytes) set aside the good
+stored capture and started a new one from the bad snapshot. `grow` now turns
+the new partial's `Unreadable` into an ordinary error, which the next capture
+run retries. Test: `tests/session_capture.rs`
+`a_new_snapshot_that_cannot_be_read_is_no_unreadable_capture`.
+
+**Known limits left as they are.** A set-aside row's sessions are counted in the
+statistics again beside the capture that took the same sessions over, while the
+list shows such a session once. A failed read of a marked archive redacts the
+stored prompts again, and those were already cut to `PROMPT_CHARS`, so a value
+cut in half at the end of a stored prompt is not matched whole (its shape rules
+still apply, and the full value was redacted before the cut). A session in two
+set-aside rows of one Box (twins of one session) is listed twice. Each needs a
+dedup across rows that no reviewer has shown to matter yet.
+
+## 2026-12-17: third review of #436: stored prompts follow what the Kitchen knows
+
+**The index's stored prompts never hold a value the Kitchen knows (replaces the
+round-2 query check).** Round 2 made a search whose text `Redactor::of_kitchen()`
+would change match nothing. FTS5's `unicode61` tokenizer folds case and splits on
+punctuation, so `learnedlater 0f no shape 9` passed the check and still found the
+prompt. The check also made a Kitchen-wide oracle: a guess typed into a person's
+own prompt and searched for found nothing exactly when it was another
+repository's secret. It loaded every secret on every search, and one row that
+could not be decrypted failed every search. `of_kitchen` and the check are gone.
+Now each write that can grow what an archive's redactor knows marks the
+archives it touches (`index::mark_stale`, column `archives.redaction_stale`, a
+counter): `repository_secrets::set` (stored or changed), `claim` when a rename
+brings rows to a new name, `adopt` when an operator places a leftover row (all
+archives of that owner and name, compared without case),
+`given_secrets::remember` when a Launch adds a value (the Box's undeleted rows,
+by Machine name), and `given_secrets::keep_for` (the archive that takes the
+values). While a mark is set, the search leaves the archive's prompts out of its
+hits and counts. The list without words still shows its sessions. The index
+reads marked archives first and does not let them wait for a retry. A read
+writes the sessions it found anew and redacts the stored title and prompts of
+those it did not find (a session no longer in the file, or one in a part that
+could not be read). A read that fails as a whole redacts every stored prompt of
+the archive where it is stored (`redact_stored`). Then the mark clears with
+`WHERE redaction_stale = <value read>`, so a mark set during the read stays.
+Alternatives: a boolean flag, which a mark during the read would lose. Or
+redacting stored prompts at the write itself, which puts a re-redaction of many
+archives on a secrets page request. The mark is set after the secret is
+written, so a search in the moment between the two can still find the prompt.
+Values that no write marks, such as a new model proxy key from the
+configuration, are still hidden on every page by the redaction at reading, as
+before. Tests: `tests/sessions_explorer.rs`
+`a_value_stored_after_indexing_is_never_found_and_leaves_the_stored_prompt`,
+`a_search_says_nothing_of_another_repositorys_secrets`; `tests/session_index.rs`
+`a_marked_archive_whose_file_cannot_be_read_is_redacted_where_it_is_stored`,
+`a_session_no_longer_in_the_file_is_redacted_again_too`,
+`values_given_to_a_box_mark_its_capture_and_its_archive`.
+
+**A capture set aside shares its Box's lifetime (replaces round 2's row
+semantics).** Round 2 kept a set-aside row with `deleted_at` unset for good, so
+after its Box went nobody could see its sessions. The delete's cleanup of
+leftover rows could remove one, and a row without a `box_id` was mapped by
+Machine name to a later Box. Now `archives::set_aside` is the one place a row is
+set aside, and `archives::end_set_aside(box_id)` gives every set-aside row of a
+Box `deleted_at` wherever the Box's capture gets it: `archives::lose` (a lost
+Machine, and `end_lifetime` on a relaunch with a new Machine, which also calls it
+when the Box has no capture left), the delete's `finish`, and `promote_lost` for
+a lost Box whose only rows are set aside. After that the archive rules apply.
+The brain gets no page for such a row, and what the Box was given is not moved
+to it: the row's stored prompts were redacted with the Box's values when they
+were indexed, and its file cannot be read for a page. A row without a `box_id` is
+given `deleted_at` when it is set aside. `Visible::of` and `explorer::open` never
+map a set-aside row by Machine name. The delete's cleanup of leftover rows skips
+rows with `unreadable` set. At delete, an unreadable capture is set aside and the
+delete goes on with the Box's tar, because the unreadable file is kept and
+nothing is lost. Any other merge failure still stops the delete (round-2 A). Only
+bytes that do not decompress or parse, or a stored file that is not there, count
+as unreadable (`capture_merge::scan`). The storage failing mid-read
+(`archives::StorageFailed`, which `StorageReader` now wraps its errors in) and a
+scratch write failing (`ScratchFailed`) are ordinary errors that the next run
+retries. The check walks the error's causes, through `tar`'s `TarError`.
+While a session is in both a set-aside row and another row of the same Box, the
+list, the counts and the export show it once, from the other row. This is one
+`NOT EXISTS` in `explorer::matching` on `(agent, session_key)`. The rule holds
+after the delete too, which is simpler than a rule for the running Box alone. The
+session page of the duplicate still opens by its id.
+
+**Scratch directories never leak.** `archives::Scratch` is a guard whose `Drop`
+removes its directory (a blocking `remove_dir_all`, which is short next to the
+work that made the files). The merge, the index and the session page's T3 read
+all use it, so an error, an early return or a capture cut off by its time limit
+removes the directory too. `archives::sweep_scratch` removes every entry of
+`scratch/` older than an hour (`SCRATCH_LEFT_AFTER`) at the start of each capture
+run and each index run, for what a crash left. An hour is longer than any job
+that makes one runs (capture 10 minutes, delete 27, index job 30). Alternative: a
+sweep at startup, which a long-running Kitchen reaches rarely. Test:
+`tests/session_capture.rs` `what_a_crash_left_in_the_scratch_directory_goes`.
+
+**Known limit: where a snippet's window starts.** The window starts
+`SNIPPET_BEFORE` characters before `instr(lower(text), word)`. SQLite's `lower()`
+folds ASCII only, and `instr` also finds the word inside an earlier, longer word
+(`test` in `latest`). Then the window can miss the whole-word hit FTS5 matched,
+and the snippet shows the window's text without marks. A token-boundary search
+in SQL needs a check per separator or a custom function. It costs more than the
+hit marks it would fix, so it is left as it is.
+
+## 2026-12-17: second review of #436: unreadable captures, merge cost, search guesses
+
+**An unreadable capture is set aside, not retried.** A stored capture that
+`capture_merge::grow` could not read failed every later capture, and each one
+fetched the Box's whole tar again. The row now gets `archives.unreadable` (the
+reader's error) and stays as it is, file included. `capture_of` passes it by, so
+the next snapshot starts a new capture row. Alternative: store the error and the
+failed fingerprint on the row and skip fetches for that fingerprint. That stops
+the re-fetch, but the Box's next change fails again, so capturing never resumes.
+The third review changed what happens to the row afterwards: see "A capture set
+aside shares its Box's lifetime" above.
+
+**A delete whose merge fails stops.** The delete used to keep the Box's tar alone
+and then remove the capture's file and the Box. Now it stops like the capture
+does. Stopping costs a second delete attempt. Going on would lose what only the
+capture had. Since the third review, a capture that cannot be read is set aside
+at the delete instead, and the delete goes on.
+
+**Searches that name a hidden value match nothing.** Replaced in the third
+review: the check was bypassed by case and punctuation and was itself an
+oracle across repositories. See "The index's stored prompts never hold a value
+the Kitchen knows" above.
+
+**Snippets read a window.** SQL cuts each found prompt to `CORE_CHARS` (400)
+characters, starting `SNIPPET_BEFORE` (60) before the first `instr` of the first
+search word. The window is widened on each side by the longest known value of
+the page's redactors (in bytes, at least its characters). `Redactor::text_within`
+widens the kept range to whole values that reach into it before redacting, so no
+cut splits a value. FTS5's `snippet()` was rejected for the same reason as in the
+first review: its token window cannot be widened by a byte count. `instr` on
+`lower()` folds ASCII only. When it misses, the window starts at the prompt's
+start, and the snippet shows no hit marks.
+
+**Index retries start again for a new tar.** `archives::record` and a capture's
+update clear `index_attempts`, `index_error` and `index_retry_at`, beside the
+new `tar_sha256`.
+
+**Merge cost.** `t3::thread_ids` reads only thread ids (a `UNION` of both tables,
+the same set `t3::read` builds). Working files go in `archives::scratch_dir`:
+`<local disk root>/scratch/`, or `storage/app/scratch/` when the default disk
+is not local. The index and the session page now use it too. It is outside
+`archives/`, so `expire`'s sweep of unrecorded files never sees it. Since the
+third review, a guard removes each directory and a sweep removes what a crash
+left.
+
+## 2026-12-17: the delete removes only leftover delete rows, never a capture (#436 review)
+
+**Decision.** The delete's keep phase has removed every other undeleted archive row of the same Machine name since before #436. Those rows were leftovers of delete attempts that did not finish. With captures, an undeleted row can also be another Box record's capture under a reused Machine name. The loop now removes only rows with `captured_at` unset. A capture it skips stays until the lost-Box rule promotes it to a deleted archive.
+
+**Alternatives.** Promote such a capture right there. That would duplicate the lost-Box rule and act on one view of the Machine. Or match on `box_id`, which rows from before #421 do not have.
+
+**Why.** It is the smallest change that keeps the issue's rule: no path removes a session without an operator's limit. Test: `tests/delete.rs` `the_delete_keeps_another_boxs_capture_of_the_same_machine_name`.
+
+## 2026-12-17 — Kitchen sessions explorer: review fixes (#436)
+
+Fixes from the independent review of #436. Each item has a test that failed
+before the fix.
+
+**A keep time never expires a running Box's capture.** `archives::expire` used to
+count a row whose Box was not deleted from its `created_at`. A capture is such a
+row, so `KITCHEN_ARCHIVE_DAYS=7` removed a week-old running Box's sessions. The
+keep time now counts only from `deleted_at`. This also covers the row that an
+unfinished delete keeps. Before #436 that row expired after the keep time. Now it
+waits for the next delete of its Box. The rule from the issue, that nothing
+removes an archive unless an operator sets a limit, applies to deleted Boxes
+alone.
+
+**Snippets are cut in Rust, not by FTS5's `snippet()`.** FTS5 put its hit marks
+inside a value that the redactor learned after indexing, for example a search
+for `shape` in `LEARNEDLATER-0f-no-shape-9`. The redactor then no longer matched
+the whole value and the page showed it. FTS5 also cut a value at the window's
+edge. FTS5 still picks the first prompt that matches. The Kitchen redacts that
+prompt whole, finds the search words as whole words in any case, and marks them.
+The alternative was to strip FTS5's marks, redact, and add the marks again by
+offset. Offsets move when the redactor replaces text, so that was rejected. A
+word found only inside a redacted value marks nothing, and the window then
+starts at the start of the prompt.
+
+**A Launch that creates a new Machine ends the old Machine's capture first.** The
+review found that a Box removed with `sc delete` and launched again within 15
+minutes kept its capture row. The new Machine's first capture then overwrote the
+old snapshot. The Launch now calls `archives::end_lifetime` when its own
+successful `sc ls` lacks the Machine. The call loses the old capture as
+`promote_lost` does. It runs before `given_secrets::remember`, because `lose`
+moves every unattached given value of the Machine to the archive. After
+`remember`, it would also move this Launch's values and stop the new Box's live
+redaction of them. To do that, `machine_state` moved up from after `remember` to
+before it. It only lists Machines. The alternative was to stamp each capture with
+the Machine's lifetime and promote stale ones later. That was rejected because
+the later promotion would run after the new Launch's `remember` and take its
+values. Tradeoff: the Launch acts on one listing, not the two that `promote_lost`
+needs (see below). If that listing omitted a Machine that exists, `sc create`
+fails and the capture is already an archive. The next capture starts a new row,
+and this Launch's `remember` has already re-added every value it gives.
+
+**A capture is lost only when two listings, 14 minutes apart, both lack its
+Machine.** One listing that worked but omitted a running Machine would have
+moved the Box's given values to the archive and stopped its live redaction. The
+state is `archives.missing_since` on the capture row. The first listing without
+the Machine sets it. A listing with the Machine clears it, and so does an
+unfinished job, because a job may be making the Machine again. The bound is 14
+minutes, not 15, so that the next scheduled run qualifies despite the
+scheduler's jitter. A lost Box now becomes an archive within 30 minutes, not 15.
+
+**The index retries a failed read and never removes a session.** Before this
+fix, any error marked an archive read for good, so a database lock that passed
+cost the archive its index. Now the error goes into `archives.index_error`, and
+the archive waits 5, 10, 20 and 40 minutes in `index_retry_at`. After five
+failures in a row it is marked read with its error until its file changes, so a
+broken file does not head every batch. A T3 database that cannot be read is a
+part failure. The Claude Code and Codex sessions are still written, and the
+archive counts as failed for the retry. The index no longer deletes a session
+that is missing from the tar. The issue's rule is that only an operator's limit
+removes sessions. Dropping the deletion also covers a T3 part that cannot be
+read, without tracking which agents were read. Two sessions that share a key
+are told apart by `<key>@<file>`. The one whose file the index already holds
+under the plain key keeps that key, so a rating never moves to another session.
+The alternative was to make the unique index `(archive, agent, member)`. A T3
+thread that moves into a kept copy of the database changes its member, and that
+would have cost the thread its row.
+
+**A capture only grows. The new snapshot is merged with the stored one before
+the swap.** A Box removes session files by itself, for example through Claude
+Code's `cleanupPeriodDays` or a deleted T3 thread. Without the merge, the next
+capture dropped those sessions, and the reindex dropped their ratings.
+`capture_merge::grow` copies every file of the stored tar that the new tar lacks
+into the new tar. T3 keeps every thread in one SQLite file, which is in both
+tars. When a thread of the stored database is missing from the new one, the
+stored database is kept whole as `.kitchen-kept/<UTC time>/.t3/userdata/statev2.sqlite`.
+That copy is then carried forward by the same rule as other files. The
+alternative was to copy only the missing threads' rows into a new SQLite file.
+That needs T3's schema, which changes, so it was rejected. The cost is one
+extra database copy each time threads disappear. The merged tar is not the
+Box's tar, so `tar_sha256` and `tar_bytes` describe the stored tar. The
+download, the index's change detection and the next merge all read the stored
+file. The delete merges the capture into its archive the same way. Otherwise
+the final archive, which replaces the capture, would lose those files at the
+delete. A capture file that cannot be read does not block a delete. The log
+says that the archive holds the Box's files alone.
+
+## 2026-12-17 — Kitchen sessions explorer: index, list, detail, rating, evaluation, export (#436)
+
+**FTS5 is available and used.** The bundled `libsqlite3-sys` 0.40 builds SQLite with
+`-DSQLITE_ENABLE_FTS5` (its `build.rs`). The prompts have an external-content FTS5
+table kept by triggers. The `LIKE` fallback was not needed. The search quotes each
+word and needs all of them. A query string never reaches FTS5's syntax.
+
+**A Claude Code subagent and a T3 subagent thread are sessions of their own, with
+`parent_key`.** A Claude Code session and a T3 thread that drove it are two
+sessions, because the Box holds both transcripts and the issue lists the agents
+apart. Codex has no subagents in its rollout files.
+
+**What counts as a prompt.** Claude Code: a `user` record's text that is not
+`isMeta`, not a compact summary, not a tool result, not an interrupt notice and
+not a local command's output. Codex: `event_msg` `user_message`, falling back to
+the `response_item` user messages that do not start with `<` (injected context)
+only when the file has no `event_msg` prompt. T3: `user_message` not created by
+an agent, the rule `activity.py` uses.
+
+**The outcome is inferred from shell-like tool calls whose result did not fail.**
+A call with no result in the transcript counts as done, because the session may
+have ended with it. A tool counts as shell-like when its name contains `bash`,
+`shell`, `exec` or `command`. A `Grep` for "git commit" is no commit.
+`pull_merged` also takes the Box's known pull request status (the Box list's
+`box-status:` cache, or a merged pull request Box) for a session that pushed or
+opened a pull request. A deleted Box has no such status, so it relies on
+`gh pr merge` in the transcript.
+
+**Cost is only Claude Code's own `cost-state`.** The Kitchen has no price table.
+Computing a cost from tokens would be a guess, and the issue says "where it is
+known". Codex and T3 sessions have no cost and sort last by cost.
+
+**A transcript part reads the archive from the start of the tar each time.**
+`archives::member_range` decompresses up to the member and then skips to the
+offset. That is linear in the archive per part. It works for any size and keeps
+no state. A cache of extracted members would save time on very large archives
+and can be added later. T3's database is copied to the temp directory for each
+part (`detail::thread`) and for each indexing.
+
+**The evaluation uses the brain's model first, then the agents' model proxy.**
+The brief named "the model proxy the brain uses (`KITCHEN_PROXY_*`)". The brain
+actually uses `KITCHEN_SUMMARY_MODEL_URL` and `_KEY`, and `KITCHEN_PROXY_*` is the
+proxy for the Boxes' agents. The evaluation takes the first that is configured,
+with the model `KITCHEN_SUMMARY_MODEL`. Its job is on the queue `sessions` with
+a 5-minute timeout. The session's `evaluation` column holds
+`{"state": "pending" | "done" | "failed", ...}`, so the page can show the state
+and poll while it is pending. Only a `done` sets `verdict` and `evaluated_at`.
+
+**The export is bounded, not streamed.** At most 5000 sessions with their
+prompts are built in memory and sent as one `Download`. Streaming would need a
+cursor across the visibility set and the per-archive redactors. The bound keeps
+an export inside the 2-minute route timeout.
+
+**Live links exist only for Claude Code.** The Kitchen's live session page
+(`/boxes/<box>/sessions/<id>`) reads Claude Code alone. A running Box's Codex or
+T3 session shows its newest capture and links to the Box's list.
+
+## 2026-12-17 — Kitchen sessions explorer: keep forever and capture (#436)
+
+**`KITCHEN_ARCHIVE_DAYS` became opt-in, and the deploy's default is `0`.** The
+issue allowed either removing expiry or making "keep forever" the default. Keeping
+the setting as an opt-in limit is additive for an operator who wants one. The
+Kitchen reads unset and `0` as "for good". `sc-adm kitchen deploy` wrote
+`KITCHEN_ARCHIVE_DAYS="90"` into every Kitchen's environment. The Kitchen cannot
+tell that written default from an operator's choice. So the deploy default is now
+`0`, `--archive-days 0` is accepted (it was refused), and a Kitchen deployed
+before keeps its `90` until it is deployed again. `sc-adm update` does not
+rewrite the environment file, and the operator decides when it changes.
+Alternative considered and not done: ignoring a written `90` in the Kitchen. That
+would also ignore an operator who chose 90 on purpose.
+
+**A capture is an `Archive` row that is not deleted yet.** This follows the brief.
+It reuses the access rule, the redaction source, the file layout and the delete's
+idempotence. The delete already replaced an undeleted row of its Box. Now it does
+the same for the capture, in place, so the session index's ids and ratings
+survive the delete.
+
+**The transfer moved into `actions::box_tar`.** The delete's `pack`, `fetch` and
+`verify` wrote to a `JobLog`, and a capture has no job. The cores now return what
+they saw, and the delete's wrappers log it in the same words. `tests/delete.rs`
+did not change for that. A capture packs into `~/.kitchen-capture.tar` with
+`bash -s -- capture`, so a capture and a delete that overlap never write one file.
+
+**The fingerprint is a sha256 of `find -printf '%p %s %T@'` over the packed
+paths, plus T3's `-wal`.** T3 writes to the WAL first, so the database file alone
+can look unchanged while threads grow. A Box that prints anything other than 64
+hex digits or `none` gets no capture. That includes a Box image from before
+#436 that runs the script, and the work check's fake in older tests.
+
+**Captures and the index run on a queue named `sessions` that the bake worker
+also takes.** A scheduled callback runs inside `schedule:run`. The systemd timer
+skips the next minute while that run lasts, so a long capture would leave gaps in
+the per-minute samples. On the default queue a capture would hold up a Launch.
+Adding `sessions` to `kitchen-bake.service`'s `--queue=bakes,sessions` needs no
+new unit, and `sc-adm update` already rewrites that unit. The cost is that a
+capture waits behind a bake, which takes up to 30 minutes. Captures every 15
+minutes tolerate that.
+
+**A stop captures after the work check, within 4 minutes, and best effort.**
+`StopBox` has 10 minutes. The work check takes up to 2 and `sc stop` needs some
+time. A capture that fails or runs out of time is logged and the stop goes on.
+
+**A lost Box keeps its record.** `box_list` and Cleanup already handle a record
+whose Machine is gone ("absent"). Removing the record would change both. The
+capture becomes the archive through `archives::lose`. That runs `brain::queue` in
+the same transaction, as the delete does, so `given_secrets` moves to the
+archive and the brain gets a page. The archive's pages then redact with the
+archive's values.
+
 ## 2026-12-16 — Dashboard, Jobs and Settings under one header (#428)
 
 **A launch from the header stays on Dashboard, Jobs and Settings, and goes to

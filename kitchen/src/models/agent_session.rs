@@ -1,0 +1,152 @@
+use laravel::model::model;
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::actions::launch::LaunchTarget;
+
+/// One agent session found in an archive or a capture, indexed so the Statistics page can list,
+/// filter and search the sessions of every Box (#436). Every text in it was redacted before it
+/// was stored, and is redacted again when it is shown. Re-indexing replaces what the index derives
+/// from the transcript and keeps what a person wrote: `rating`, `notes` and the `evaluation`.
+#[model(table = "agent_sessions")]
+pub struct AgentSession {
+    pub id: u64,
+    pub archive_id: u64,
+    pub box_id: Option<u64>,
+    pub machine: String,
+    pub owner: String,
+    pub repo: String,
+    /// `issues`, `pull` or `repo`, as the Box's record says.
+    pub target_kind: String,
+    pub target_number: Option<u64>,
+    /// The Box's launcher.
+    pub user_id: u64,
+    pub agent: Agent,
+    /// The agent's own id of the session: Claude Code's and Codex's session id, T3's thread id.
+    pub session_key: String,
+    /// The session this one is a subagent of.
+    pub parent_key: Option<String>,
+    pub title: Option<String>,
+    /// JSON: the models the session used, in the order it used them.
+    #[default]
+    pub models: String,
+    pub started_at: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+    #[default]
+    pub duration_seconds: i64,
+    #[default]
+    pub prompts: i64,
+    #[default]
+    pub tool_calls: i64,
+    #[default]
+    pub tool_errors: i64,
+    #[default]
+    pub retries: i64,
+    #[default]
+    pub input_tokens: i64,
+    #[default]
+    pub output_tokens: i64,
+    /// Only when the agent said what the session cost.
+    pub cost_usd: Option<f64>,
+    #[default]
+    pub errors: i64,
+    #[default]
+    pub commits: i64,
+    #[default]
+    pub pushed_branch: bool,
+    #[default]
+    pub pull_opened: bool,
+    #[default]
+    pub pull_merged: bool,
+    pub first_commit_seconds: Option<i64>,
+    pub pull_seconds: Option<i64>,
+    /// Where the transcript is: the file's path inside the archive, or T3's thread id.
+    pub member: String,
+    /// 1 to 5, set by a person.
+    pub rating: Option<i64>,
+    pub notes: Option<String>,
+    pub rated_by: Option<u64>,
+    pub rated_at: Option<Timestamp>,
+    /// JSON: `{goal_reached, wasted, summary}` from the model proxy, asked for by a person.
+    pub evaluation: Option<String>,
+    /// The evaluation's `goal_reached`, kept apart so the list can filter by it.
+    pub verdict: Option<Verdict>,
+    pub evaluated_at: Option<Timestamp>,
+    pub indexed_at: Timestamp,
+}
+
+impl AgentSession {
+    pub fn target(&self) -> laravel::Result<LaunchTarget> {
+        let repository = format!("{}/{}", self.owner, self.repo).parse()?;
+        Ok(LaunchTarget::from_words(
+            repository,
+            &self.target_kind,
+            self.target_number,
+        )?)
+    }
+
+    pub fn model_names(&self) -> Vec<String> {
+        serde_json::from_str(&self.models).unwrap_or_default()
+    }
+}
+
+/// The agent that wrote a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Agent {
+    Claude,
+    Codex,
+    T3,
+}
+
+impl Agent {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::T3];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::T3 => "t3",
+        }
+    }
+
+    pub fn named(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|agent| agent.word() == word)
+    }
+}
+
+/// Whether an evaluated session reached its goal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Yes,
+    Partly,
+    No,
+}
+
+impl Verdict {
+    pub const ALL: [Self; 3] = [Self::Yes, Self::Partly, Self::No];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Yes => "yes",
+            Self::Partly => "partly",
+            Self::No => "no",
+        }
+    }
+
+    pub fn named(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|verdict| verdict.word() == word)
+    }
+}
+
+/// A person's prompt of an indexed session, in order, redacted before it was stored.
+#[model(table = "agent_session_prompts")]
+pub struct AgentSessionPrompt {
+    pub id: u64,
+    pub agent_session_id: u64,
+    pub ordinal: i64,
+    pub at: Option<Timestamp>,
+    pub text: String,
+}
