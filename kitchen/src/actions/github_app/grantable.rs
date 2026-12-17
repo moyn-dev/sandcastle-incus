@@ -3,6 +3,7 @@ use std::fmt;
 
 use super::manifest::BoxAccess;
 use crate::actions::kitchen_py::python_repr;
+use crate::models::Permissions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Grantable {
@@ -16,16 +17,16 @@ pub enum Grantable {
 }
 
 #[derive(Debug)]
-pub struct GrantableRow {
-    pub permission: Grantable,
-    pub name: &'static str,
-    pub levels: &'static [BoxAccess],
-    pub implies: &'static [(Grantable, BoxAccess)],
+struct GrantableRow {
+    permission: Grantable,
+    name: &'static str,
+    levels: &'static [BoxAccess],
+    implies: &'static [(Grantable, BoxAccess)],
 }
 
 const BOTH: &[BoxAccess] = &[BoxAccess::Read, BoxAccess::Write];
 
-pub const GRANTABLE: &[GrantableRow] = &[
+const GRANTABLE: &[GrantableRow] = &[
     GrantableRow {
         permission: Grantable::Contents,
         name: "contents",
@@ -158,8 +159,28 @@ impl GrantPermissions {
         self.0.iter().map(|(permission, level)| (*permission, *level))
     }
 
+    /// What GitHub says a minted token may do, `metadata` left out: a permission outside
+    /// [`GRANTABLE`] is an error, since the Kitchen asked for none.
+    pub(super) fn minted(permissions: &Permissions) -> laravel::Result<Self> {
+        let words: Vec<String> = permissions
+            .0
+            .iter()
+            .filter(|(name, _)| name.as_str() != "metadata")
+            .map(|(name, level)| format!("{name}:{level}"))
+            .collect();
+
+        Self::parse(words.iter().map(String::as_str))
+            .map_err(|bad| laravel::Error::msg(format!("GitHub minted a token the Kitchen did not ask for: {bad}")))
+    }
+
+    /// Each permission as `name:level`.
+    pub fn words(&self) -> impl Iterator<Item = String> + '_ {
+        self.iter()
+            .map(|(permission, level)| format!("{}:{}", permission.name(), level.as_str()))
+    }
+
     /// What a mint asks GitHub for: these, and `metadata: read`, which GitHub requires.
-    pub fn for_mint(&self) -> Vec<(&'static str, &'static str)> {
+    pub(super) fn for_mint(&self) -> Vec<(&'static str, &'static str)> {
         self.iter()
             .map(|(permission, level)| (permission.name(), level.as_str()))
             .chain([("metadata", "read")])
@@ -169,12 +190,7 @@ impl GrantPermissions {
 
 impl fmt::Display for GrantPermissions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let words: Vec<String> = self
-            .iter()
-            .map(|(permission, level)| format!("{}:{}", permission.name(), level.as_str()))
-            .collect();
-
-        f.write_str(&words.join(" "))
+        f.write_str(&self.words().collect::<Vec<_>>().join(" "))
     }
 }
 

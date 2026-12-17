@@ -84,7 +84,7 @@ pub async fn store(
         token.expires_at = Some(Timestamp::from(laravel::now()) + minutes.minutes());
     }
     github::set_simulated_member(&person.login, person.member).await?;
-    github::set_simulated_kitchen_setup(&person.login, person.kitchen_setup.as_deref()).await?;
+    github::remember_simulated(&person).await?;
 
     let signed_in = github_sign_in::finish(auth.clone(), session.clone(), &person.person(), token).await?;
     match &input.cli_code {

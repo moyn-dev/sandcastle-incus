@@ -1,9 +1,14 @@
+//! GitHub as a Box's ask for a grant finds it (#435): through the Kitchen's own App, or
+//! simulated GitHub. `box_github::grants` decides; this module only asks.
+
+use std::collections::HashMap;
+
 use laravel::time::{Timestamp, ToSpan};
 
 use super::box_token::{BoxRepository, BoxTokenRefused, launcher_access, mint};
 use super::grantable::GrantPermissions;
-use super::installations::{InstallationToken, RepositoryReader};
-use crate::actions::github::{self, Repository, RepositoryAccess};
+use super::installations::{InstallationToken, Minted, Named, RepositoryReader, repository_reader};
+use crate::actions::github::{self, Repository, RepositoryAccess, ResolvedRepository, SimulatedPerson};
 use crate::models::User;
 
 const CONTENTS: &[(&str, &str)] = &[("contents", "read"), ("metadata", "read")];
@@ -12,73 +17,141 @@ const CONTENTS: &[(&str, &str)] = &[("contents", "read"), ("metadata", "read")];
 pub struct GrantedToken {
     pub token: InstallationToken,
     pub expires_at: Timestamp,
-    pub repository: String,
-    pub permissions: String,
+    /// The repository as GitHub names it now.
+    pub repository: Repository,
+    /// What GitHub says the token may do, `metadata: read` left out.
+    pub permissions: GrantPermissions,
 }
 
-/// The `kitchen-setup.toml` of the Box's repository's default branch, read with a token of the
-/// App for that repository alone, by its id, so a renamed repository is read under its name of
-/// today. `None` when the file is not there.
-pub async fn default_branch_setup(own: BoxRepository<'_>) -> laravel::Result<Result<Option<String>, BoxTokenRefused>> {
-    let reading = match mint(own, &[own.id], CONTENTS, &[]).await? {
-        Ok(reading) => reading,
-        Err(refused) => return Ok(Err(refused)),
-    };
-    let Some(now) = reading.repositories.first() else {
-        return Err(laravel::Error::msg("GitHub named no repository for the App's token"));
-    };
-    let named: Repository = now.full_name.parse()?;
-
-    Ok(Ok(github::file_for_app(
-        reading.token.secret(),
-        &named,
-        "kitchen-setup.toml",
-    )
-    .await?))
+/// What a Box's grant asks GitHub, as one launcher's Box asks it. The App's readers are kept per
+/// owner for the one ask, so the names of a `kitchen-setup.toml` cost one token per owner.
+pub struct GrantSource {
+    simulated: Option<SimulatedPerson>,
+    readers: HashMap<String, Option<RepositoryReader>>,
 }
 
-pub async fn launcher_may(
-    reader: &RepositoryReader,
-    repository: &Repository,
-    launcher: &User,
-) -> laravel::Result<RepositoryAccess> {
-    Ok(launcher_access(reader.token(), &repository.to_string(), launcher)
-        .await?
-        .0)
+impl GrantSource {
+    pub async fn new(launcher: &User) -> laravel::Result<Self> {
+        let simulated = if github::is_simulated() {
+            Some(github::remembered_simulated(&launcher.login).await?)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            simulated,
+            readers: HashMap::new(),
+        })
+    }
+
+    /// The repository that has the name now, as the App sees it. `None` when the App is not
+    /// installed on the owner, or sees no repository of that name.
+    pub async fn resolve(&mut self, repository: &Repository) -> laravel::Result<Option<ResolvedRepository>> {
+        if let Some(person) = &self.simulated {
+            return Ok(Some(person.named(repository)));
+        }
+        let Some(reader) = self.reader(repository.owner()).await? else {
+            return Ok(None);
+        };
+
+        Ok(match reader.named(repository).await? {
+            Named::Repository(resolved) => Some(resolved),
+            Named::Nothing | Named::Unseen => None,
+        })
+    }
+
+    /// What the launcher may do on a repository [`Self::resolve`] found, asked now.
+    pub async fn launcher_access(
+        &mut self,
+        repository: &Repository,
+        launcher: &User,
+    ) -> laravel::Result<RepositoryAccess> {
+        if self.simulated.is_some() {
+            return github::simulated_access(&launcher.login, repository).await;
+        }
+        let Some(reader) = self.reader(repository.owner()).await? else {
+            return Ok(RepositoryAccess::None);
+        };
+
+        Ok(launcher_access(reader.token(), &repository.to_string(), launcher)
+            .await?
+            .0)
+    }
+
+    /// The `kitchen-setup.toml` of the Box's repository's default branch, read with a token of
+    /// the App for that repository alone, by its id, so a renamed repository is read under its
+    /// name of today. `None` when the file is not there.
+    pub async fn default_branch_setup(
+        &self,
+        own: BoxRepository<'_>,
+    ) -> laravel::Result<Result<Option<String>, BoxTokenRefused>> {
+        if let Some(person) = &self.simulated {
+            return Ok(Ok(person.kitchen_setup.clone()));
+        }
+        let (reading, named) = match mint_one(own, CONTENTS).await? {
+            Ok(minted) => minted,
+            Err(refused) => return Ok(Err(refused)),
+        };
+
+        Ok(Ok(github::file_for_app(
+            reading.token.secret(),
+            &named,
+            "kitchen-setup.toml",
+        )
+        .await?))
+    }
+
+    /// A token for the one repository, that may do `permissions` and nothing else.
+    pub async fn mint(
+        &self,
+        target: BoxRepository<'_>,
+        permissions: &GrantPermissions,
+    ) -> laravel::Result<Result<GrantedToken, BoxTokenRefused>> {
+        if self.simulated.is_some() {
+            return Ok(Ok(GrantedToken {
+                token: InstallationToken::simulated(),
+                expires_at: Timestamp::from(laravel::now()) + 1.hour(),
+                repository: target.name.clone(),
+                permissions: permissions.clone(),
+            }));
+        }
+        let (minted, named) = match mint_one(target, &permissions.for_mint()).await? {
+            Ok(minted) => minted,
+            Err(refused) => return Ok(Err(refused)),
+        };
+
+        Ok(Ok(GrantedToken {
+            permissions: GrantPermissions::minted(&minted.permissions)?,
+            repository: named,
+            token: minted.token,
+            expires_at: minted.expires_at,
+        }))
+    }
+
+    async fn reader(&mut self, owner: &str) -> laravel::Result<Option<&RepositoryReader>> {
+        let owner = owner.to_ascii_lowercase();
+        if !self.readers.contains_key(&owner) {
+            let reader = repository_reader(&owner).await?;
+            self.readers.insert(owner.clone(), reader);
+        }
+
+        Ok(self.readers.get(&owner).and_then(Option::as_ref))
+    }
 }
 
-pub async fn grant_token(
-    target: BoxRepository<'_>,
-    permissions: &GrantPermissions,
-) -> laravel::Result<Result<GrantedToken, BoxTokenRefused>> {
-    let minted = match mint(target, &[target.id], &permissions.for_mint(), &[]).await? {
+/// A token of the App for the one repository with the id, and the name GitHub gives it now.
+async fn mint_one(
+    repository: BoxRepository<'_>,
+    wanted: &[(&str, &str)],
+) -> laravel::Result<Result<(Minted, Repository), BoxTokenRefused>> {
+    let minted = match mint(repository, &[repository.id], wanted, &[]).await? {
         Ok(minted) => minted,
         Err(refused) => return Ok(Err(refused)),
     };
     let Some(now) = minted.repositories.first() else {
         return Err(laravel::Error::msg("GitHub named no repository for the App's token"));
     };
-    let words: Vec<String> = minted
-        .permissions
-        .0
-        .iter()
-        .filter(|(name, _)| name.as_str() != "metadata")
-        .map(|(name, level)| format!("{name}:{level}"))
-        .collect();
+    let named = now.full_name.parse()?;
 
-    Ok(Ok(GrantedToken {
-        repository: now.full_name.clone(),
-        token: minted.token,
-        expires_at: minted.expires_at,
-        permissions: words.join(" "),
-    }))
-}
-
-pub fn simulated_grant_token(target: &Repository, permissions: &GrantPermissions) -> GrantedToken {
-    GrantedToken {
-        token: InstallationToken::simulated(),
-        expires_at: Timestamp::from(laravel::now()) + 1.hour(),
-        repository: target.to_string(),
-        permissions: permissions.to_string(),
-    }
+    Ok(Ok((minted, named)))
 }

@@ -17,7 +17,7 @@ pub use self::box_token::{
     BoxReach, BoxRepository, BoxToken, BoxTokenRefused, Out, RenewedRefused, SiblingsNow, box_token, renewed_box_token,
     siblings_at_launch, siblings_for_bake,
 };
-pub use self::grant_token::{GrantedToken, default_branch_setup, grant_token, launcher_may, simulated_grant_token};
+pub use self::grant_token::{GrantSource, GrantedToken};
 pub use self::grantable::GrantPermissions;
 pub use self::installations::{
     AppUnavailable, InstallationToken, MembersReader, Named, RepositoryReader, TargetStatus, accept_url,

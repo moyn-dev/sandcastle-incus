@@ -55,20 +55,27 @@ pub async fn access(login: &str, repository: &Repository) -> laravel::Result<Rep
         .unwrap_or(RepositoryAccess::None))
 }
 
-pub async fn set_kitchen_setup(login: &str, text: Option<&str>) -> laravel::Result<()> {
-    let store = cache::store(ROSTER)?;
-    match text {
-        Some(text) => store.put(&setup_key(login), text.to_owned(), (10 * 365).days()).await,
-        None => store.forget(&setup_key(login)).await.map(|_| ()),
-    }
+/// Keeps the person as their last sign-in gave them, for what the Kitchen asks simulated GitHub
+/// without their token: a Box's ask for a grant reads repositories and files as the App would.
+pub async fn remember(person: &SimulatedPerson) -> laravel::Result<()> {
+    cache::store(ROSTER)?
+        .put(&person_key(&person.login), person.clone(), (10 * 365).days())
+        .await
 }
 
-pub async fn kitchen_setup(login: &str) -> laravel::Result<Option<String>> {
-    cache::store(ROSTER)?.get(&setup_key(login)).await
+/// The person as [`remember`] kept them, or one who signed in with nothing said about them.
+pub async fn remembered(login: &str) -> laravel::Result<SimulatedPerson> {
+    Ok(cache::store(ROSTER)?
+        .get(&person_key(login))
+        .await?
+        .unwrap_or_else(|| SimulatedPerson {
+            login: login.to_ascii_lowercase(),
+            ..SimulatedPerson::default()
+        }))
 }
 
-fn setup_key(login: &str) -> String {
-    format!("simulated-github:kitchen-setup:{}", login.to_ascii_lowercase())
+fn person_key(login: &str) -> String {
+    format!("simulated-github:person:{}", login.to_ascii_lowercase())
 }
 
 /// From now on simulated GitHub answers an error to every question about the repository, as
@@ -187,15 +194,6 @@ pub struct SimulatedPerson {
     pub conflicts: BTreeSet<(Repository, u64)>,
 }
 
-pub fn repository_id(repository: &Repository) -> u64 {
-    let name = repository.to_string().to_ascii_lowercase();
-    let sum = Sha256::digest(format!("sandcastle-simulated-github-repository:{name}"));
-    let mut first = [0; 8];
-    first.copy_from_slice(&sum[..8]);
-
-    u64::from_be_bytes(first) >> 1
-}
-
 /// When simulated GitHub says a repository was created, unless a sign-in says otherwise: before
 /// the Kitchen stored any secret, so the repository is older than every value.
 pub const CREATED_LONG_AGO: &str = "2008-01-01T00:00:00Z";
@@ -242,33 +240,36 @@ impl SimulatedPerson {
             .unwrap_or(RepositoryAccess::None)
     }
 
-    /// The repository of this name, when the person can see it. Without an id of its own it has
-    /// the one its lower-case name gives, the same at every sign-in and for every person.
+    /// The repository of this name, when the person can see it.
     pub fn resolve(&self, repository: &Repository) -> Option<(ResolvedRepository, RepositoryAccess)> {
         let access = self.access(repository);
-        if access < RepositoryAccess::Read {
-            return None;
-        }
-        let id = self
-            .repository_ids
-            .get(repository)
-            .copied()
-            .unwrap_or_else(|| repository_id(repository));
 
+        (access >= RepositoryAccess::Read).then(|| (self.named(repository), access))
+    }
+
+    /// The repository of this name as the Kitchen's App sees it, whoever can read it. Without an
+    /// id of its own it has the one its lower-case name gives, the same at every sign-in and for
+    /// every person.
+    pub fn named(&self, repository: &Repository) -> ResolvedRepository {
+        let id = self.repository_ids.get(repository).copied().unwrap_or_else(|| {
+            let name = repository.to_string().to_ascii_lowercase();
+            let sum = Sha256::digest(format!("sandcastle-simulated-github-repository:{name}"));
+            let mut first = [0; 8];
+            first.copy_from_slice(&sum[..8]);
+
+            u64::from_be_bytes(first) >> 1
+        });
         let created_at = self
             .repository_created
             .get(repository)
             .copied()
             .unwrap_or_else(|| CREATED_LONG_AGO.parse().expect("a timestamp"));
 
-        Some((
-            ResolvedRepository {
-                id,
-                repository: repository.clone(),
-                created_at,
-            },
-            access,
-        ))
+        ResolvedRepository {
+            id,
+            repository: repository.clone(),
+            created_at,
+        }
     }
 
     pub(super) fn file(&self, repository: &Repository, name: &str) -> Option<String> {

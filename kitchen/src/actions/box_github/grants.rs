@@ -8,10 +8,9 @@ use laravel::prelude::StatusCode;
 
 use super::{NoLauncher, by_secret, launcher_of};
 use crate::actions::boxes::Audience;
-use crate::actions::github::{self, Repository};
+use crate::actions::github::{Repository, ResolvedRepository};
 use crate::actions::github_app::{
-    self, AppUnavailable, BoxAccess, BoxRepository, BoxTokenRefused, GrantPermissions, GrantedToken, Named,
-    RepositoryReader,
+    self, AppUnavailable, BoxAccess, BoxRepository, BoxTokenRefused, GrantPermissions, GrantSource, GrantedToken,
 };
 use crate::actions::kitchen_py::python_repr;
 use crate::actions::launch::{GrantTarget, KitchenSetup};
@@ -20,13 +19,13 @@ use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, User};
 
 #[derive(Debug, Clone)]
-pub struct Ask {
-    pub target: GrantTarget,
-    pub permissions: GrantPermissions,
+struct Ask {
+    target: GrantTarget,
+    permissions: GrantPermissions,
 }
 
 impl Ask {
-    pub fn parse(repository: &str, permissions: &str) -> Result<Self, String> {
+    fn parse(repository: &str, permissions: &str) -> Result<Self, String> {
         let Some(target) = GrantTarget::parse(repository) else {
             return Err(format!(
                 "{} is not a repository name, or owner/name.",
@@ -50,12 +49,7 @@ impl Ask {
         } else {
             target.to_string()
         };
-        let permissions: Vec<String> = self
-            .permissions
-            .to_string()
-            .split(' ')
-            .map(|word| format!("\"{word}\""))
-            .collect();
+        let permissions: Vec<String> = self.permissions.words().map(|word| format!("\"{word}\"")).collect();
 
         format!(
             "[[github.grants]]\nrepository = \"{repository}\"\npermissions = [{}]",
@@ -145,7 +139,7 @@ fn token_words(refused: &BoxTokenRefused) -> String {
 }
 
 impl AskRefused {
-    pub fn is_for_now(&self) -> bool {
+    fn is_for_now(&self) -> bool {
         matches!(self, Self::GitHubFailed(_) | Self::Token(_))
     }
 
@@ -174,11 +168,6 @@ impl AskRefused {
             Self::Token(_) => "App cannot mint",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Approval {
-    DefaultBranch,
 }
 
 /// A Box asks for a token for one repository. Every ask is logged with its Box, the repository
@@ -258,12 +247,6 @@ async fn ask_for(
     }
 }
 
-struct Target {
-    id: u64,
-    repository: Repository,
-    reader: Option<RepositoryReader>,
-}
-
 async fn granted(
     record: &BoxRecord,
     launcher: &User,
@@ -271,46 +254,42 @@ async fn granted(
     asked: &Repository,
     ask: &Ask,
 ) -> laravel::Result<Result<GrantedToken, AskRefused>> {
-    let Some(target) = target(asked, own).await? else {
+    let mut github = GrantSource::new(launcher).await?;
+    let Some(target) = github.resolve(asked).await? else {
         return Ok(Err(AskRefused::NoRepository(asked.clone())));
     };
-    if target.id != own.id && record.audience() != Audience::LauncherAlone {
+    if target.id() != own.id && record.audience() != Audience::LauncherAlone {
         return Ok(Err(AskRefused::SharedBox {
             own: own.name.clone(),
-            target: target.repository,
+            target: target.repository().clone(),
         }));
     }
-    if let Err(refused) = approval(own, launcher, &target, asked, ask).await? {
+    let wanted = ask.permissions.with_implied();
+    if let Err(refused) = approval(&mut github, own, &target, asked, ask, &wanted).await? {
         return Ok(Err(refused));
     }
 
-    let wanted = ask.permissions.with_implied();
     let needs = wanted.highest().unwrap_or(BoxAccess::Read);
-    let theirs = match &target.reader {
-        None => github::simulated_access(&launcher.login, &target.repository).await?,
-        Some(reader) => github_app::launcher_may(reader, &target.repository, launcher).await?,
-    };
+    let theirs = github.launcher_access(target.repository(), launcher).await?;
     if !github_app::admits(needs, theirs) {
         return Ok(Err(AskRefused::LauncherCannot {
             login: launcher.login.clone(),
-            target: target.repository,
+            target: target.repository().clone(),
             needs,
         }));
     }
 
-    if target.reader.is_none() {
-        return Ok(Ok(github_app::simulated_grant_token(&target.repository, &wanted)));
-    }
-    let minted = github_app::grant_token(
-        BoxRepository {
-            id: target.id,
-            name: &target.repository,
-        },
-        &wanted,
-    )
-    .await?;
+    let minted = github
+        .mint(
+            BoxRepository {
+                id: target.id(),
+                name: target.repository(),
+            },
+            &wanted,
+        )
+        .await?;
 
-    Ok(minted.map_err(|refused| app_refused(refused, &target.repository)))
+    Ok(minted.map_err(|refused| app_refused(refused, target.repository())))
 }
 
 fn app_refused(refused: BoxTokenRefused, repository: &Repository) -> AskRefused {
@@ -320,48 +299,19 @@ fn app_refused(refused: BoxTokenRefused, repository: &Repository) -> AskRefused 
     }
 }
 
-async fn target(asked: &Repository, own: BoxRepository<'_>) -> laravel::Result<Option<Target>> {
-    if github::is_simulated() {
-        let id = if asked.same_as(own.name) {
-            own.id
-        } else {
-            github::simulated_repository_id(asked)
-        };
-        return Ok(Some(Target {
-            id,
-            repository: asked.clone(),
-            reader: None,
-        }));
-    }
-
-    let Some(reader) = github_app::repository_reader(asked.owner()).await? else {
-        return Ok(None);
-    };
-    let Named::Repository(resolved) = reader.named(asked).await? else {
-        return Ok(None);
-    };
-
-    Ok(Some(Target {
-        id: resolved.id(),
-        repository: resolved.repository().clone(),
-        reader: Some(reader),
-    }))
-}
-
+/// Whether the ask is approved: by a `[[github.grants]]` entry on the default branch of the
+/// Box's repository that leads to the same repository id and covers `wanted`.
 async fn approval(
+    github: &mut GrantSource,
     own: BoxRepository<'_>,
-    launcher: &User,
-    target: &Target,
+    target: &ResolvedRepository,
     asked: &Repository,
     ask: &Ask,
-) -> laravel::Result<Result<Approval, AskRefused>> {
-    let text = if target.reader.is_none() {
-        github::simulated_kitchen_setup(&launcher.login).await?
-    } else {
-        match github_app::default_branch_setup(own).await? {
-            Ok(text) => text,
-            Err(refused) => return Ok(Err(app_refused(refused, own.name))),
-        }
+    wanted: &GrantPermissions,
+) -> laravel::Result<Result<(), AskRefused>> {
+    let text = match github.default_branch_setup(own).await? {
+        Ok(text) => text,
+        Err(refused) => return Ok(Err(app_refused(refused, own.name))),
     };
     let setup = match text.as_deref().map(KitchenSetup::parse) {
         None => KitchenSetup::default(),
@@ -374,59 +324,28 @@ async fn approval(
         }
     };
 
-    let wanted = ask.permissions.with_implied();
-    let mut readers = Readers::default();
     for grant in setup
         .grants
         .iter()
-        .filter(|grant| grant.permissions.with_implied().covers(&wanted))
+        .filter(|grant| grant.permissions.with_implied().covers(wanted))
     {
         let named = grant.target.repository(own.name.owner())?;
-        if leads_to(&named, target, asked, &mut readers).await? {
-            return Ok(Ok(Approval::DefaultBranch));
+        if named.same_as(asked) || named.same_as(target.repository()) {
+            return Ok(Ok(()));
+        }
+        if github
+            .resolve(&named)
+            .await?
+            .is_some_and(|found| found.id() == target.id())
+        {
+            return Ok(Ok(()));
         }
     }
 
     Ok(Err(AskRefused::NotApproved {
         own: own.name.clone(),
-        target: target.repository.clone(),
+        target: target.repository().clone(),
         permissions: ask.permissions.clone(),
-        entry: ask.entry(own.name.owner(), &target.repository),
+        entry: ask.entry(own.name.owner(), target.repository()),
     }))
-}
-
-#[derive(Default)]
-struct Readers(Vec<(String, Option<RepositoryReader>)>);
-
-async fn leads_to(
-    named: &Repository,
-    target: &Target,
-    asked: &Repository,
-    readers: &mut Readers,
-) -> laravel::Result<bool> {
-    if named.same_as(asked) || named.same_as(&target.repository) {
-        return Ok(true);
-    }
-    let Some(own_reader) = &target.reader else {
-        return Ok(false);
-    };
-    let owner = named.owner().to_ascii_lowercase();
-    let reader = if owner == target.repository.owner().to_ascii_lowercase() {
-        Some(own_reader)
-    } else {
-        if !readers.0.iter().any(|(known, _)| *known == owner) {
-            let reader = github_app::repository_reader(&owner).await?;
-            readers.0.push((owner.clone(), reader));
-        }
-        readers
-            .0
-            .iter()
-            .find(|(known, _)| *known == owner)
-            .and_then(|(_, reader)| reader.as_ref())
-    };
-    let Some(reader) = reader else {
-        return Ok(false);
-    };
-
-    Ok(matches!(reader.named(named).await?, Named::Repository(resolved) if resolved.id() == target.id))
 }

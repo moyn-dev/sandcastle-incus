@@ -1,6 +1,6 @@
 mod support;
 
-use app::actions::github::RepositoryAccess;
+use app::actions::github::{Repository, RepositoryAccess, SimulatedPerson};
 use app::actions::launch::Siblings;
 use app::actions::{box_github, github};
 use app::models::{BoxRecord, User};
@@ -105,6 +105,21 @@ fn github(kitchen_setup: Option<&'static str>, access: &str) -> client::HttpFake
             may(access, "bob", BOB),
         )
         .prevent_stray_requests()
+}
+
+/// bob as simulated GitHub keeps him from his last sign-in: `moyn-dev/kitchen` under the id
+/// of his Box's record, with `kitchen_setup` on every branch.
+fn bob_on_simulated_github(kitchen_setup: &str) -> SimulatedPerson {
+    let kitchen: Repository = "moyn-dev/kitchen".parse().unwrap();
+
+    SimulatedPerson {
+        login: "bob".to_owned(),
+        member: true,
+        repositories: [(kitchen.clone(), RepositoryAccess::Write)].into(),
+        repository_ids: [(kitchen, REPOSITORY_ID)].into(),
+        kitchen_setup: Some(kitchen_setup.to_owned()),
+        ..SimulatedPerson::default()
+    }
 }
 
 async fn ask(app: &Application, repository: &str, permissions: &str) -> TestResponse {
@@ -350,7 +365,7 @@ async fn an_unknown_secret_gets_no_grant(app: Application) -> laravel::Result<()
 #[laravel::test(app = simulated_app)]
 async fn simulated_github_approves_from_the_launchers_kitchen_setup(app: Application) -> laravel::Result<()> {
     bobs_box_alone().await?;
-    github::set_simulated_kitchen_setup("bob", Some(STUDIO_WORKFLOWS)).await?;
+    github::remember_simulated(&bob_on_simulated_github(STUDIO_WORKFLOWS)).await?;
     github::set_simulated_access("bob", &"moyn-dev/studio".parse()?, RepositoryAccess::Write).await?;
 
     let answer = ask(&app, "studio", "workflows:write").await;
