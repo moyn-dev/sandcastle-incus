@@ -9,8 +9,8 @@ use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use support::github_app::*;
+use support::hash;
 
 const SECRET: &str = "kitchen_box_TheBoxsOwnRenewalSecret0123456789";
 const BOB: u64 = 1001;
@@ -39,13 +39,6 @@ fn simulated_app() -> Application {
             ("KITCHEN_GITHUB_ORG", "moyn-dev"),
         ])
         .create()
-}
-
-fn hash(secret: &str) -> String {
-    Sha256::digest(secret)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn granted_with_workflows() -> Value {
