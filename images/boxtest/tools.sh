@@ -1274,6 +1274,8 @@ for f in .claude/projects/foo/s.jsonl .claude/history.jsonl .claude/todos/t.json
   .config/incus/client.crt .config/incus/client.key .config/incus/config.yml .config/incus/servercerts/other.crt; do
   echo secret > "$lb/$f"
 done
+mkdir -p "$lb/.kitchen-setup/github-grants"
+echo secret > "$lb/.kitchen-setup/github-grants/moyn-dev__studio-next"
 cp "$lb/.kitchen-setup/env" "$lb/.kitchen-setup/kitchen-setup.toml"
 printf '\n[marketplaces.keep]\nsource = "k"\n' >> "$lb/.codex/config.toml"
 printf '{"auths":{"quay.io":{"auth":"cTpy"}},"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}\n' > "$lb/.docker/config.json"
@@ -1290,7 +1292,7 @@ left=''
 for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
   .kitchen-setup/jot-token .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
-  .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
+  .kitchen-setup/github-grants .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \
   .codex/state_5.sqlite .bash_history .zsh_history .python_history .node_repl_history .lesshst .config/gh/hosts.yml \
   .config/incus; do

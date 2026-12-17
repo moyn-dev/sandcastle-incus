@@ -603,7 +603,7 @@ generalize() {
     removed=1
   done
   gone "$home"/{github-renewal,github-refresh,jot-token,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
-    "$home"/{kitchen-setup.toml,github-token.lock} "$home"/*.new
+    "$home"/{kitchen-setup.toml,github-token.lock,github-grants} "$home"/*.new
   [ -n "$removed" ] || already
 
   # The step github sets them only where they are unset, so a name left here would sign every later launcher's commits.
