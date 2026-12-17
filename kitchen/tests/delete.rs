@@ -812,6 +812,42 @@ async fn the_delete_keeps_its_archive_in_the_row_of_the_boxs_capture(app: Applic
 }
 
 #[laravel::test(app = simulated_app)]
+async fn the_delete_keeps_another_boxs_capture_of_the_same_machine_name(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    let (bob, _, _) = people(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let other = create!(Archive {
+        file: format!("{BOX}-other-capture.tar.zst"),
+        machine: BOX,
+        box_id: record.id + 1000,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        captured_at: Some(laravel::now()),
+    })
+    .await?;
+    disk.put(&other.path(), b"x".to_vec()).await?;
+
+    app.delete(format!("/boxes/{BOX}")).with_cookies_from(&bob).await;
+
+    app.assert_database_count("archives", 2).await;
+    disk.assert_exists(&other.path()).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
 async fn without_a_keep_time_no_archive_and_no_file_is_ever_removed(app: Application) -> laravel::Result<()> {
     let disk = storage::fake("local")?;
     let project = Project::with("running");

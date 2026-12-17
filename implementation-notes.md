@@ -5,6 +5,14 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17: the delete removes only leftover delete rows, never a capture (#436 review)
+
+**Decision.** The delete's keep phase has removed every other undeleted archive row of the same Machine name since before #436. Those rows were leftovers of delete attempts that did not finish. With captures, an undeleted row can also be another Box record's capture under a reused Machine name. The loop now removes only rows with `captured_at` unset. A capture it skips stays until the lost-Box rule promotes it to a deleted archive.
+
+**Alternatives.** Promote such a capture right there. That would duplicate the lost-Box rule and act on one view of the Machine. Or match on `box_id`, which rows from before #421 do not have.
+
+**Why.** It is the smallest change that keeps the issue's rule: no path removes a session without an operator's limit. Test: `tests/delete.rs` `the_delete_keeps_another_boxs_capture_of_the_same_machine_name`.
+
 ## 2026-12-17 — Kitchen sessions explorer: review fixes (#436)
 
 Fixes from the independent review of #436. Each item has a test that failed

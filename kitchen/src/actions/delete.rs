@@ -306,7 +306,12 @@ async fn delete(job: &Job, asked_by: AskedBy, log: &mut JobLog, started: &mut bo
     storage::move_to(&partial, &kept).await?;
     let archive = archives::record(&record, &file, bytes, &tar.sha256, tar.bytes).await?;
     for older in Archive::query()
-        .filter(Archive::machine.eq(name.as_str()) & Archive::deleted_at.is_null() & Archive::id.ne(archive.id))
+        .filter(
+            Archive::machine.eq(name.as_str())
+                & Archive::deleted_at.is_null()
+                & Archive::captured_at.is_null()
+                & Archive::id.ne(archive.id),
+        )
         .get()
         .await?
     {
