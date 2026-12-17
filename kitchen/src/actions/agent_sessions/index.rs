@@ -2,13 +2,16 @@
 //! prompts. An archive is (re)read when the index's version is newer than what read it last, or
 //! its tar is another than the one read: that is also the backfill of the archives kept before
 //! the index existed. Reading again replaces what the index derives and keeps what a person
-//! wrote: the rating, the notes and the evaluation.
+//! wrote: the rating, the notes and the evaluation. The index removes no session: one that is no
+//! longer in the file keeps its row, and only
+//! an archive that expires takes its sessions with it.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 
 use laravel::cache;
+use laravel::prelude::*;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
@@ -28,9 +31,21 @@ pub const BATCH: u64 = 10;
 /// The most characters of one prompt the index keeps, after redaction.
 pub const PROMPT_CHARS: usize = 100_000;
 
-/// The archives and captures whose index is behind, oldest first, at most `limit`.
+/// How often the index tries a file in a row before it leaves it, with its error, until the file
+/// changes. The waits between tries double from `FIRST_WAIT`.
+pub const ATTEMPTS: i64 = 5;
+const FIRST_WAIT_MINUTES: i64 = 5;
+
+/// The archives and captures whose index is behind and that are not waiting to be tried again,
+/// oldest first, at most `limit`.
 pub async fn due(limit: u64) -> laravel::Result<Vec<Archive>> {
-    behind().order_by(Archive::id.asc()).limit(limit).get().await
+    let now = Timestamp::from(laravel::now());
+    behind()
+        .filter(Archive::index_retry_at.is_null() | Archive::index_retry_at.le(now))
+        .order_by(Archive::id.asc())
+        .limit(limit)
+        .get()
+        .await
 }
 
 /// How many archives and captures the index is behind on.
@@ -45,14 +60,16 @@ fn behind() -> db::Builder<Archive> {
     ))
 }
 
-/// Reads up to `limit` archives whose index is behind. An archive that cannot be read is logged
-/// and marked read, so it does not hold up the others for good; a new tar reads it again.
+/// Reads up to `limit` archives whose index is behind. One that cannot be read, whole or in a
+/// part, gets its error on its row and is tried again later, `ATTEMPTS` times in all; then it is
+/// marked read with its error, until its file changes. Either way it holds up no other.
 pub async fn run(limit: u64) -> laravel::Result<usize> {
     let mut read = 0;
     for archive in due(limit).await? {
-        if let Err(error) = archive_sessions(&archive).await {
-            tracing::warn!(archive = archive.id, %error, "the session index could not read an archive");
-            mark_read(&archive).await?;
+        match archive_sessions(&archive).await {
+            Ok(Indexed { unread: None, .. }) => mark_read(&archive, None).await?,
+            Ok(Indexed { unread: Some(why), .. }) => failed(&archive, why).await?,
+            Err(error) => failed(&archive, error.to_string()).await?,
         }
         read += 1;
     }
@@ -60,8 +77,16 @@ pub async fn run(limit: u64) -> laravel::Result<usize> {
     Ok(read)
 }
 
-/// Indexes every session of one archive or capture, and answers how many it found.
-pub async fn archive_sessions(archive: &Archive) -> laravel::Result<usize> {
+/// What one read of an archive found: how many sessions, and what part of the file could not be
+/// read, with why.
+pub struct Indexed {
+    pub sessions: usize,
+    pub unread: Option<String>,
+}
+
+/// Indexes every session of one archive or capture that can be read. A part that cannot be read,
+/// T3's database, costs its own sessions alone.
+pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
     let record = live_record(archive).await?;
     let known = match &record {
         Some(record) => Redactor::of_box(record).await?,
@@ -102,16 +127,22 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<usize> {
             return Err(error);
         }
     };
+    let mut unread = None;
     if copied {
         let threads = t3::read(&scratch).await;
         let _ = std::fs::remove_file(&scratch);
-        found.extend(threads?.iter().filter_map(|(thread, items)| t3::parse(thread, items)));
+        match threads {
+            Ok(threads) => found.extend(threads.iter().filter_map(|(thread, items)| t3::parse(thread, items))),
+            Err(error) => unread = Some(format!("T3's database could not be read: {error}")),
+        }
     }
 
-    let count = found.len();
-    write(archive, &found, &known, merged).await?;
+    write(archive, &mut found, &known, merged).await?;
 
-    Ok(count)
+    Ok(Indexed {
+        sessions: found.len(),
+        unread,
+    })
 }
 
 /// The Box's record, for a capture of a Box that still exists: its sessions are redacted with
@@ -175,11 +206,34 @@ fn each_line(reader: &mut impl Read, mut line: impl FnMut(&str)) -> io::Result<(
     }
 }
 
-async fn mark_read(archive: &Archive) -> laravel::Result<()> {
+/// The index is done with this file: read, or given up on with `error`.
+async fn mark_read(archive: &Archive, error: Option<String>) -> laravel::Result<()> {
     let mut archive = archive.clone();
     update!(archive {
         index_version: CURRENT_INDEX_VERSION,
         indexed_sha256: Some(archive.tar_sha256.clone()),
+        index_attempts: 0,
+        index_error: error,
+        index_retry_at: None::<Timestamp>,
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// A read that failed: tried again after a wait that doubles each time, until `ATTEMPTS`.
+async fn failed(archive: &Archive, error: String) -> laravel::Result<()> {
+    tracing::warn!(archive = archive.id, %error, "the session index could not read an archive");
+    let attempts = archive.index_attempts + 1;
+    if attempts >= ATTEMPTS {
+        return mark_read(archive, Some(error)).await;
+    }
+    let wait = FIRST_WAIT_MINUTES << (attempts - 1);
+    let mut archive = archive.clone();
+    update!(archive {
+        index_attempts: attempts,
+        index_error: Some(error),
+        index_retry_at: Some(Timestamp::from(laravel::now()) + wait.minutes()),
     })
     .await?;
 
@@ -187,8 +241,8 @@ async fn mark_read(archive: &Archive) -> laravel::Result<()> {
 }
 
 /// Writes the archive's sessions in one transaction: a session found again keeps its row, its
-/// id and what a person wrote about it; one that is gone goes.
-async fn write(archive: &Archive, found: &[Parsed], known: &Redactor, merged: bool) -> laravel::Result<()> {
+/// id and what a person wrote about it; one that is not found again keeps its row as it is.
+async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged: bool) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
     db::transaction(async |_tx| {
         let mut existing: HashMap<(String, String), AgentSession> = AgentSession::query()
@@ -198,8 +252,13 @@ async fn write(archive: &Archive, found: &[Parsed], known: &Redactor, merged: bo
             .into_iter()
             .map(|session| ((session.agent.word().to_owned(), session.session_key.clone()), session))
             .collect();
+        let members: HashMap<(String, String), String> = existing
+            .iter()
+            .map(|(key, session)| (key.clone(), session.member.clone()))
+            .collect();
+        unique_keys(found, &members);
 
-        for parsed in found {
+        for parsed in found.iter() {
             let metrics = metrics::of(&parsed.events);
             let title = parsed
                 .title
@@ -302,16 +361,63 @@ async fn write(archive: &Archive, found: &[Parsed], known: &Redactor, merged: bo
             }
         }
 
-        for (_, gone) in existing {
-            AgentSessionPrompt::query()
-                .filter(AgentSessionPrompt::agent_session_id.eq(gone.id))
-                .delete()
-                .await?;
-            gone.delete().await?;
-        }
-        mark_read(archive).await
+
+        Ok(())
     })
     .await
+}
+
+/// Makes each session's key unique in its archive, for its agent. Two sessions of one key, such
+/// as one Claude Code file name in two project directories, keep it for the one whose file the
+/// index has under that key already, else for the first by its file; the others are
+/// `<key>@<file>`. A subagent's parent key then names the parent beside its own file.
+fn unique_keys(found: &mut [Parsed], members: &HashMap<(String, String), String>) {
+    found.sort_by(|a, b| (a.agent.word(), &a.member).cmp(&(b.agent.word(), &b.member)));
+    let mut by_key: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (at, parsed) in found.iter().enumerate() {
+        by_key
+            .entry((parsed.agent.word().to_owned(), parsed.key.clone()))
+            .or_default()
+            .push(at);
+    }
+
+    // What each original key became, by the file it is in.
+    let mut renamed: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+    for (key, ats) in &by_key {
+        if ats.len() < 2 {
+            continue;
+        }
+        let keeper = members
+            .get(key)
+            .and_then(|member| ats.iter().find(|&&at| &found[at].member == member))
+            .unwrap_or(&ats[0]);
+        let keeper = *keeper;
+        for &at in ats {
+            let parsed = &mut found[at];
+            if at != keeper {
+                parsed.key = format!("{}@{}", parsed.key, parsed.member);
+            }
+            renamed
+                .entry(key.clone())
+                .or_default()
+                .push((parsed.member.clone(), parsed.key.clone()));
+        }
+    }
+
+    for parsed in found.iter_mut() {
+        let Some(parent) = &parsed.parent_key else {
+            continue;
+        };
+        let Some(candidates) = renamed.get(&(parsed.agent.word().to_owned(), parent.clone())) else {
+            continue;
+        };
+        if let Some((_, key)) = candidates
+            .iter()
+            .find(|(member, _)| parsed.member.starts_with(&format!("{}/", member.trim_end_matches(".jsonl"))))
+        {
+            parsed.parent_key = Some(key.clone());
+        }
+    }
 }
 
 /// Removes the index of an archive that goes.

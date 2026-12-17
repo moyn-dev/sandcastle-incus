@@ -56,6 +56,23 @@ unfinished job, because a job may be making the Machine again. The bound is 14
 minutes, not 15, so that the next scheduled run qualifies despite the
 scheduler's jitter. A lost Box now becomes an archive within 30 minutes, not 15.
 
+**The index retries a failed read and never removes a session.** Before this
+fix, any error marked an archive read for good, so a database lock that passed
+cost the archive its index. Now the error goes into `archives.index_error`, and
+the archive waits 5, 10, 20 and 40 minutes in `index_retry_at`. After five
+failures in a row it is marked read with its error until its file changes, so a
+broken file does not head every batch. A T3 database that cannot be read is a
+part failure. The Claude Code and Codex sessions are still written, and the
+archive counts as failed for the retry. The index no longer deletes a session
+that is missing from the tar. The issue's rule is that only an operator's limit
+removes sessions. Dropping the deletion also covers a T3 part that cannot be
+read, without tracking which agents were read. Two sessions that share a key
+are told apart by `<key>@<file>`. The one whose file the index already holds
+under the plain key keeps that key, so a rating never moves to another session.
+The alternative was to make the unique index `(archive, agent, member)`. A T3
+thread that moves into a kept copy of the database changes its member, and that
+would have cost the thread its row.
+
 ## 2026-12-17 — Kitchen sessions explorer: index, list, detail, rating, evaluation, export (#436)
 
 **FTS5 is available and used.** The bundled `libsqlite3-sys` 0.40 builds SQLite with

@@ -60,6 +60,15 @@ pub struct Archive {
     pub index_version: i64,
     #[serde(skip)]
     pub indexed_sha256: Option<String>,
+    /// The index's failed reads of this file in a row, the last one's error, and when the index
+    /// tries again. The error stays after the index gives up on the file.
+    #[default]
+    #[serde(skip)]
+    pub index_attempts: i64,
+    #[serde(skip)]
+    pub index_error: Option<String>,
+    #[serde(skip)]
+    pub index_retry_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

@@ -13,7 +13,7 @@ pub async fn sessions_index(
     console: &mut Console,
 ) -> laravel::Result<()> {
     if again {
-        db::query!("UPDATE archives SET index_version = 0").update().await?;
+        db::query!("UPDATE archives SET index_version = 0, index_attempts = 0, index_retry_at = NULL").update().await?;
     }
     let behind = index::behind_count().await?;
     console.line(format!("{behind} archives to index."));

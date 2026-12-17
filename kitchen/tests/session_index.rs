@@ -155,12 +155,11 @@ async fn a_new_tar_is_read_again_and_keeps_what_a_person_wrote(app: Application)
 
     keep(&disk, &mut archive, &tar_of(&[(CODEX_PATH, CODEX.as_bytes().to_vec())])).await?;
     index::run(10).await?;
-    assert_eq!(
-        sessions_of(&archive).await?.len(),
-        1,
-        "a session no longer in the tar goes"
-    );
-    assert_eq!(AgentSessionPrompt::query().count().await?, 2);
+    let kept = sessions_of(&archive).await?;
+    assert_eq!(kept.len(), 2, "a session no longer in the tar keeps its row");
+    let gone = kept.iter().find(|kept| kept.id == session.id).expect("the rated session");
+    assert_eq!((gone.rating, gone.prompts), (Some(4), 3));
+    assert_eq!(prompts_of(gone).await?.len(), 3);
 
     Ok(())
 }
@@ -241,6 +240,125 @@ async fn a_t3_database_with_odd_values_is_read_as_well_as_it_can_be(app: Applica
     assert_eq!(keys, [(Agent::Claude, "s-1"), (Agent::T3, "thr-null")]);
     assert_eq!(prompts_of(&sessions[1]).await?, ["Odd but readable"]);
     assert_eq!(index::due(10).await?.len(), 0);
+
+    Ok(())
+}
+
+/// An archive the index cannot read stays due, with the error on its row, and is tried again
+/// later, a bounded number of times; meanwhile it holds up no other archive.
+#[laravel::test(app = simulated_app)]
+async fn an_archive_that_cannot_be_read_is_tried_again_later_a_few_times(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let missing = deleted_archive("lena", "kitchen", 7).await?;
+    let mut fine = deleted_archive("lena", "kitchen", 9).await?;
+    keep(&disk, &mut fine, &every_agent().await).await?;
+
+    assert_eq!(index::run(1).await?, 1);
+    let failed = Archive::find(missing.id).await?.expect("the archive");
+    assert!(failed.index_error.is_some(), "the error is on the row");
+    assert_eq!(failed.index_attempts, 1);
+    assert_eq!(index::behind_count().await?, 2, "it is still behind");
+    assert_eq!(
+        index::due(10).await?.iter().map(|archive| archive.id).collect::<Vec<_>>(),
+        [fine.id],
+        "it waits before it is tried again"
+    );
+    index::run(10).await?;
+    assert_eq!(sessions_of(&fine).await?.len(), 5);
+
+    app.travel(10.minutes());
+    assert_eq!(index::due(10).await?.len(), 1, "it is due again");
+    let mut back = Archive::find(missing.id).await?.expect("the archive");
+    keep(&disk, &mut back, &every_agent().await).await?;
+    index::run(10).await?;
+    let read = Archive::find(missing.id).await?.expect("the archive");
+    assert_eq!((read.index_error.as_deref(), read.index_attempts), (None, 0));
+    assert_eq!(sessions_of(&read).await?.len(), 5);
+
+    let mut broken = deleted_archive("lena", "kitchen", 11).await?;
+    update!(broken { file: "nowhere.tar.zst" }).await?;
+    for _ in 0..10 {
+        index::run(10).await?;
+        app.travel(24.hours());
+    }
+    let given_up = Archive::find(broken.id).await?.expect("the archive");
+    assert!(given_up.index_error.is_some());
+    assert_eq!(index::behind_count().await?, 0, "after a few tries it is no longer due");
+
+    Ok(())
+}
+
+/// T3's database that cannot be read costs the archive T3's sessions alone, and what was indexed
+/// of T3 before stays.
+#[laravel::test(app = simulated_app)]
+async fn a_part_that_cannot_be_read_does_not_cost_the_other_agents_sessions(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    keep(&disk, &mut archive, &every_agent().await).await?;
+    index::run(10).await?;
+    assert_eq!(sessions_of(&archive).await?.len(), 5);
+
+    keep(
+        &disk,
+        &mut archive,
+        &tar_of(&[
+            (CLAUDE_PATH, CLAUDE.as_bytes().to_vec()),
+            (CODEX_PATH, CODEX.as_bytes().to_vec()),
+            (T3_PATH, b"this is no database".to_vec()),
+        ]),
+    )
+    .await?;
+    index::run(10).await?;
+
+    let agents: Vec<Agent> = sessions_of(&archive).await?.iter().map(|session| session.agent).collect();
+    assert_eq!(agents, [Agent::Codex, Agent::Claude, Agent::Claude, Agent::T3, Agent::T3]);
+    let read = Archive::find(archive.id).await?.expect("the archive");
+    assert!(read.index_error.as_deref().is_some_and(|error| error.contains("T3")));
+
+    Ok(())
+}
+
+/// Two Claude Code sessions with the same file name in two project directories are both indexed.
+#[laravel::test(app = simulated_app)]
+async fn two_sessions_with_one_name_in_two_projects_are_both_indexed(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    keep(
+        &disk,
+        &mut archive,
+        &tar_of(&[
+            (CLAUDE_PATH, CLAUDE.as_bytes().to_vec()),
+            (SUBAGENT_PATH, SUBAGENT.as_bytes().to_vec()),
+            (".claude/projects/-home-lena-other/s-1.jsonl", CLAUDE.as_bytes().to_vec()),
+            (
+                ".claude/projects/-home-lena-other/s-1/subagents/agent-a1.jsonl",
+                SUBAGENT.as_bytes().to_vec(),
+            ),
+        ]),
+    )
+    .await?;
+
+    index::run(10).await?;
+
+    let read = Archive::find(archive.id).await?.expect("the archive");
+    assert_eq!(read.index_error, None);
+    let sessions = sessions_of(&archive).await?;
+    assert_eq!(sessions.len(), 4);
+    for child in sessions.iter().filter(|session| session.parent_key.is_some()) {
+        let parent = sessions
+            .iter()
+            .find(|session| Some(&session.session_key) == child.parent_key.as_ref())
+            .expect("the subagent's parent");
+        assert!(
+            child.member.starts_with(parent.member.trim_end_matches(".jsonl")),
+            "{} is a subagent of {}",
+            child.member,
+            parent.member
+        );
+    }
 
     Ok(())
 }
