@@ -2825,7 +2825,10 @@ async fn a_relaunch_that_creates_a_new_machine_keeps_the_old_machines_capture_as
 
     assert_eq!(ran(&processes, "sc create ").len(), 2);
     let kept = app::models::Archive::find(capture.id).await?.expect("the old capture");
-    assert!(kept.deleted_at.is_some() && kept.lost, "the old Machine's capture is its archive");
+    assert!(
+        kept.deleted_at.is_some() && kept.lost,
+        "the old Machine's capture is its archive"
+    );
     assert_eq!(kept.file, capture.file);
     assert!(app::actions::archives::capture_of(&record).await?.is_none());
 

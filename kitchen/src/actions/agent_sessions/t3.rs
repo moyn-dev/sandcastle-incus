@@ -19,7 +19,8 @@ pub const DATABASE: &str = ".t3/userdata/statev2.sqlite";
 /// Whether an archive's file is T3's database: the Box's, or a copy a capture kept when threads
 /// went from it (`capture_merge::KEPT`).
 pub fn is_database(path: &str) -> bool {
-    path == DATABASE || (path.starts_with(crate::actions::capture_merge::KEPT) && path.ends_with(&format!("/{DATABASE}")))
+    path == DATABASE
+        || (path.starts_with(crate::actions::capture_merge::KEPT) && path.ends_with(&format!("/{DATABASE}")))
 }
 
 /// A thread's `member`: its id when it is in the Box's database, else `<database>#<id>`.

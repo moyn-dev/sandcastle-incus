@@ -530,7 +530,11 @@ async fn a_csv_cell_starting_with_a_tab_or_carriage_return_is_no_formula(app: Ap
     let disk = storage::fake("local")?;
     lenas_archives(&disk, &claude_with("\t=1+1"), &claude_with("\r=2+2")).await?;
 
-    let csv = app.get("/stats/sessions/export.csv").with_cookies_from(&lena).await.text();
+    let csv = app
+        .get("/stats/sessions/export.csv")
+        .with_cookies_from(&lena)
+        .await
+        .text();
 
     assert!(csv.contains(",'\t=1+1\n"), "{csv:?}");
     assert!(csv.contains(",\"'\r=2+2\"\n"), "{csv:?}");

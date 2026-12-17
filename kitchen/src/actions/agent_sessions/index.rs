@@ -11,9 +11,9 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 
 use laravel::cache;
-use laravel::prelude::*;
 use laravel::db;
 use laravel::model::{create, update};
+use laravel::prelude::*;
 use laravel::time::Timestamp;
 
 use super::{Parsed, TITLE_CHARS, What, claude, codex, metrics, t3};
@@ -384,7 +384,6 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
             }
         }
 
-
         Ok(())
     })
     .await
@@ -434,10 +433,11 @@ fn unique_keys(found: &mut [Parsed], members: &HashMap<(String, String), String>
         let Some(candidates) = renamed.get(&(parsed.agent.word().to_owned(), parent.clone())) else {
             continue;
         };
-        if let Some((_, key)) = candidates
-            .iter()
-            .find(|(member, _)| parsed.member.starts_with(&format!("{}/", member.trim_end_matches(".jsonl"))))
-        {
+        if let Some((_, key)) = candidates.iter().find(|(member, _)| {
+            parsed
+                .member
+                .starts_with(&format!("{}/", member.trim_end_matches(".jsonl")))
+        }) {
             parsed.parent_key = Some(key.clone());
         }
     }

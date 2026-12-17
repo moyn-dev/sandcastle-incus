@@ -293,13 +293,19 @@ async fn promote_lost(machines: &[Machine]) -> laravel::Result<()> {
         let listed = machines.iter().any(|machine| machine.name == record.machine);
         if listed || jobs::unfinished(&record.machine).await?.is_some() {
             if archive.missing_since.is_some() {
-                update!(archive { missing_since: None::<Timestamp> }).await?;
+                update!(archive {
+                    missing_since: None::<Timestamp>
+                })
+                .await?;
             }
             continue;
         }
         match archive.missing_since {
             None => {
-                update!(archive { missing_since: Some(now) }).await?;
+                update!(archive {
+                    missing_since: Some(now)
+                })
+                .await?;
             }
             Some(since) if now.duration_since(since) >= MISSING_FOR.try_into()? => {
                 archives::lose(&archive, &record).await?;

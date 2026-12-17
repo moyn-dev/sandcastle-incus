@@ -54,9 +54,8 @@ async fn grow_with(previous: &Archive, partial: &str, scratch: &Scratch) -> lara
     let new = scan(partial, new_database.clone()).await?;
     let missing: BTreeSet<String> = old.difference(&new).cloned().collect();
     let database = t3::DATABASE.to_owned();
-    let keep_t3 = old.contains(&database)
-        && new.contains(&database)
-        && threads_went(&old_database, &new_database).await;
+    let keep_t3 =
+        old.contains(&database) && new.contains(&database) && threads_went(&old_database, &new_database).await;
     if missing.is_empty() && !keep_t3 {
         return Ok(None);
     }
@@ -168,7 +167,12 @@ fn write_merged(
     hashed.inner.finish()?.flush()?;
 
     Ok(Tar {
-        sha256: hashed.hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect(),
+        sha256: hashed
+            .hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
         bytes: hashed.bytes,
     })
 }
@@ -239,4 +243,3 @@ impl Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-

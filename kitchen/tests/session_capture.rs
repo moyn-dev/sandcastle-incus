@@ -335,11 +335,18 @@ async fn a_capture_keeps_the_sessions_the_box_no_longer_has(app: Application) ->
     let _processes = fake.sc();
     session_capture::capture_due().await?;
     index::run(10).await?;
-    let all = AgentSession::query().order_by(AgentSession::session_key.asc()).get().await?;
+    let all = AgentSession::query()
+        .order_by(AgentSession::session_key.asc())
+        .get()
+        .await?;
     assert_eq!(all.len(), 5);
     let mut rated = all.iter().find(|session| session.session_key == "s-1").unwrap().clone();
     update!(rated { rating: Some(5_i64) }).await?;
-    let sub_thread = all.iter().find(|session| session.session_key == "thr-sub").unwrap().clone();
+    let sub_thread = all
+        .iter()
+        .find(|session| session.session_key == "thr-sub")
+        .unwrap()
+        .clone();
 
     fake.changes_to(
         tar_of(&[
@@ -365,9 +372,14 @@ async fn a_capture_keeps_the_sessions_the_box_no_longer_has(app: Application) ->
     for entry in tar::Archive::new(&stored[..]).entries()? {
         members.push(entry?.path()?.to_string_lossy().into_owned());
     }
-    assert!(members.contains(&CLAUDE_PATH.to_owned()) && members.contains(&SUBAGENT_PATH.to_owned()), "{members:?}");
     assert!(
-        members.iter().any(|member| member.starts_with(".kitchen-kept/") && member.ends_with(T3_PATH)),
+        members.contains(&CLAUDE_PATH.to_owned()) && members.contains(&SUBAGENT_PATH.to_owned()),
+        "{members:?}"
+    );
+    assert!(
+        members
+            .iter()
+            .any(|member| member.starts_with(".kitchen-kept/") && member.ends_with(T3_PATH)),
         "{members:?}"
     );
     assert_eq!(AgentSession::query().count().await?, 5);
@@ -380,18 +392,17 @@ async fn a_capture_keeps_the_sessions_the_box_no_longer_has(app: Application) ->
     assert!(!chunk["entries"].as_array().unwrap().is_empty(), "{chunk}");
 
     // Nothing more went: the next snapshot needs no kept copy again.
-    fake.changes_to(
-        tar_of(&[(CODEX_PATH, CODEX.as_bytes().to_vec())]),
-        'c',
-    );
+    fake.changes_to(tar_of(&[(CODEX_PATH, CODEX.as_bytes().to_vec())]), 'c');
     session_capture::capture_due().await?;
     let again = stored_tar(&disk, &the_capture().await?).await?;
     let kept = tar::Archive::new(&again[..])
         .entries()?
         .filter(|entry| {
-            entry
-                .as_ref()
-                .is_ok_and(|entry| entry.path().is_ok_and(|path| path.to_string_lossy().starts_with(".kitchen-kept/")))
+            entry.as_ref().is_ok_and(|entry| {
+                entry
+                    .path()
+                    .is_ok_and(|path| path.to_string_lossy().starts_with(".kitchen-kept/"))
+            })
         })
         .count();
     assert_eq!(kept, 1, "a kept copy is carried over, not copied again");

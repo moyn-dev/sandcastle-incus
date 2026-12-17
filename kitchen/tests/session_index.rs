@@ -157,7 +157,10 @@ async fn a_new_tar_is_read_again_and_keeps_what_a_person_wrote(app: Application)
     index::run(10).await?;
     let kept = sessions_of(&archive).await?;
     assert_eq!(kept.len(), 2, "a session no longer in the tar keeps its row");
-    let gone = kept.iter().find(|kept| kept.id == session.id).expect("the rated session");
+    let gone = kept
+        .iter()
+        .find(|kept| kept.id == session.id)
+        .expect("the rated session");
     assert_eq!((gone.rating, gone.prompts), (Some(4), 3));
     assert_eq!(prompts_of(gone).await?.len(), 3);
 
@@ -260,7 +263,11 @@ async fn an_archive_that_cannot_be_read_is_tried_again_later_a_few_times(app: Ap
     assert_eq!(failed.index_attempts, 1);
     assert_eq!(index::behind_count().await?, 2, "it is still behind");
     assert_eq!(
-        index::due(10).await?.iter().map(|archive| archive.id).collect::<Vec<_>>(),
+        index::due(10)
+            .await?
+            .iter()
+            .map(|archive| archive.id)
+            .collect::<Vec<_>>(),
         [fine.id],
         "it waits before it is tried again"
     );
@@ -277,7 +284,10 @@ async fn an_archive_that_cannot_be_read_is_tried_again_later_a_few_times(app: Ap
     assert_eq!(sessions_of(&read).await?.len(), 5);
 
     let mut broken = deleted_archive("lena", "kitchen", 11).await?;
-    update!(broken { file: "nowhere.tar.zst" }).await?;
+    update!(broken {
+        file: "nowhere.tar.zst"
+    })
+    .await?;
     for _ in 0..10 {
         index::run(10).await?;
         app.travel(24.hours());
@@ -312,8 +322,15 @@ async fn a_part_that_cannot_be_read_does_not_cost_the_other_agents_sessions(app:
     .await?;
     index::run(10).await?;
 
-    let agents: Vec<Agent> = sessions_of(&archive).await?.iter().map(|session| session.agent).collect();
-    assert_eq!(agents, [Agent::Codex, Agent::Claude, Agent::Claude, Agent::T3, Agent::T3]);
+    let agents: Vec<Agent> = sessions_of(&archive)
+        .await?
+        .iter()
+        .map(|session| session.agent)
+        .collect();
+    assert_eq!(
+        agents,
+        [Agent::Codex, Agent::Claude, Agent::Claude, Agent::T3, Agent::T3]
+    );
     let read = Archive::find(archive.id).await?.expect("the archive");
     assert!(read.index_error.as_deref().is_some_and(|error| error.contains("T3")));
 
@@ -332,7 +349,10 @@ async fn two_sessions_with_one_name_in_two_projects_are_both_indexed(app: Applic
         &tar_of(&[
             (CLAUDE_PATH, CLAUDE.as_bytes().to_vec()),
             (SUBAGENT_PATH, SUBAGENT.as_bytes().to_vec()),
-            (".claude/projects/-home-lena-other/s-1.jsonl", CLAUDE.as_bytes().to_vec()),
+            (
+                ".claude/projects/-home-lena-other/s-1.jsonl",
+                CLAUDE.as_bytes().to_vec(),
+            ),
             (
                 ".claude/projects/-home-lena-other/s-1/subagents/agent-a1.jsonl",
                 SUBAGENT.as_bytes().to_vec(),
