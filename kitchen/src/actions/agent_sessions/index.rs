@@ -72,6 +72,7 @@ fn behind() -> db::Builder<Archive> {
 /// no longer in it) are redacted where they are stored. Then the mark clears, unless it grew
 /// meanwhile.
 pub async fn run(limit: u64) -> laravel::Result<usize> {
+    archives::sweep_scratch();
     let mut read = 0;
     for archive in due(limit).await? {
         let mut redacted = true;
@@ -203,8 +204,8 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
     let known = redactor(archive).await?;
     let merged = known_merged(record.as_ref()).await;
 
-    let scratch = archives::scratch_dir(&format!("index-{}", archive.id))?;
-    let copies = scratch.clone();
+    let scratch = archives::Scratch::new(&format!("index-{}", archive.id))?;
+    let copies = scratch.dir().to_path_buf();
     let read = archives::read_tar(&archive.path(), move |tar| {
         let mut found = Vec::new();
         let mut databases = Vec::new();
@@ -229,13 +230,7 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
         Ok((found, databases))
     })
     .await;
-    let (mut found, mut databases) = match read {
-        Ok(read) => read,
-        Err(error) => {
-            remove_copies(&scratch);
-            return Err(error);
-        }
-    };
+    let (mut found, mut databases) = read?;
 
     // The Box's database first, then the kept copies, newest first: a thread is read from the
     // newest database that has it.
@@ -258,7 +253,7 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
             Err(error) => unread = Some(format!("T3's database {database} could not be read: {error}")),
         }
     }
-    remove_copies(&scratch);
+    drop(scratch);
 
     write(archive, &mut found, &known, merged).await?;
 
@@ -304,11 +299,6 @@ async fn known_merged(record: Option<&BoxRecord>) -> bool {
     status
         .and_then(|status| status.pull)
         .is_some_and(|pull| pull.state == PullState::Merged)
-}
-
-/// Removes the copies of T3's databases made for one read.
-fn remove_copies(scratch: &std::path::Path) {
-    let _ = std::fs::remove_dir_all(scratch);
 }
 
 /// Calls `line` with each line of `reader`, as text, however long it is.

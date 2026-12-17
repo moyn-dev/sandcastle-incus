@@ -72,6 +72,25 @@ list, the counts and the export show it once, from the other row. This is one
 after the delete too, which is simpler than a rule for the running Box alone. The
 session page of the duplicate still opens by its id.
 
+**Scratch directories never leak.** `archives::Scratch` is a guard whose `Drop`
+removes its directory (a blocking `remove_dir_all`, which is short next to the
+work that made the files). The merge, the index and the session page's T3 read
+all use it, so an error, an early return or a capture cut off by its time limit
+removes the directory too. `archives::sweep_scratch` removes every entry of
+`scratch/` older than an hour (`SCRATCH_LEFT_AFTER`) at the start of each capture
+run and each index run, for what a crash left. An hour is longer than any job
+that makes one runs (capture 10 minutes, delete 27, index job 30). Alternative: a
+sweep at startup, which a long-running Kitchen reaches rarely. Test:
+`tests/session_capture.rs` `what_a_crash_left_in_the_scratch_directory_goes`.
+
+**Known limit: where a snippet's window starts.** The window starts
+`SNIPPET_BEFORE` characters before `instr(lower(text), word)`. SQLite's `lower()`
+folds ASCII only, and `instr` also finds the word inside an earlier, longer word
+(`test` in `latest`). Then the window can miss the whole-word hit FTS5 matched,
+and the snippet shows the window's text without marks. A token-boundary search
+in SQL needs a check per separator or a custom function. It costs more than the
+hit marks it would fix, so it is left as it is.
+
 ## 2026-12-17: second review of #436: unreadable captures, merge cost, search guesses
 
 **An unreadable capture is set aside, not retried.** A stored capture that
@@ -113,8 +132,9 @@ new `tar_sha256`.
 the same set `t3::read` builds). Working files go in `archives::scratch_dir`:
 `<local disk root>/scratch/`, or `storage/app/scratch/` when the default disk
 is not local. The index and the session page now use it too. It is outside
-`archives/`, so `expire`'s sweep of unrecorded files never sees it. A crash can
-leave a directory there, which is harmless.
+`archives/`, so `expire`'s sweep of unrecorded files never sees it. Since the
+third review, a guard removes each directory and a sweep removes what a crash
+left.
 
 ## 2026-12-17: the delete removes only leftover delete rows, never a capture (#436 review)
 

@@ -7,6 +7,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use app::actions::agent_sessions::index;
+use app::actions::archives::{self, Scratch};
 use app::actions::session_capture;
 use app::models::{AgentSession, Archive, BoxRecord, JobState};
 use laravel::model::update;
@@ -477,12 +478,41 @@ async fn a_merge_compares_the_threads_the_index_reads(_app: Application) -> lara
 /// the temp directory, which can be memory.
 #[laravel::test(app = simulated_app)]
 async fn a_merge_works_on_the_storage_disk(_app: Application) -> laravel::Result<()> {
-    let directory = app::actions::archives::scratch_dir("probe")?;
-    let _ = std::fs::remove_dir_all(&directory);
+    let scratch = Scratch::new("probe")?;
+    let directory = scratch.dir().to_path_buf();
+    std::fs::write(scratch.path("file"), b"x")?;
 
     let disk = laravel::config().app.base_path.join("storage/app/private");
     assert!(directory.starts_with(&disk), "{directory:?}");
     assert!(!directory.starts_with(std::env::temp_dir()), "{directory:?}");
+    drop(scratch);
+    assert!(!directory.exists(), "the guard removes its directory");
+
+    Ok(())
+}
+
+/// What a crash left in the scratch directory goes when a capture or an index run starts: every
+/// entry older than an hour. A newer one may be a job's that runs.
+#[laravel::test(app = simulated_app)]
+async fn what_a_crash_left_in_the_scratch_directory_goes(_app: Application) -> laravel::Result<()> {
+    let root = archives::scratch_root();
+    let left = root.join(format!("left-{}", std::process::id()));
+    let left_file = root.join(format!("left-{}.sqlite", std::process::id()));
+    std::fs::create_dir_all(left.join("inner"))?;
+    std::fs::write(left.join("inner/old.sqlite"), b"x")?;
+    std::fs::write(&left_file, b"x")?;
+    let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    std::fs::File::open(&left)?.set_modified(two_hours_ago)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&left_file)?
+        .set_modified(two_hours_ago)?;
+    let running = Scratch::new("running")?;
+
+    index::run(10).await?;
+
+    assert!(!left.exists() && !left_file.exists());
+    assert!(running.dir().exists(), "a job's directory from the last hour stays");
 
     Ok(())
 }

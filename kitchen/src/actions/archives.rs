@@ -458,24 +458,81 @@ pub fn keep_days() -> Option<i64> {
     (days > 0).then(|| i64::try_from(days).unwrap_or(i64::MAX).clamp(1, 36_500))
 }
 
-/// A new directory for one job's working files, beside `archives/` on the storage disk when that
-/// is a local disk, else in the Kitchen's `storage/app`. Never the temp directory, which can be
-/// memory: these files are as big as a Box's sessions. The caller removes it.
-pub fn scratch_dir(name: &str) -> io::Result<std::path::PathBuf> {
+/// A directory for one job's working files, beside `archives/` on the storage disk when that is
+/// a local disk, else in the Kitchen's `storage/app`. Never the temp directory, which can be
+/// memory: these files are as big as a Box's sessions. It goes when the guard is dropped, on
+/// every path out; one that a crash left is removed by [`sweep_scratch`].
+pub struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    pub fn new(name: &str) -> io::Result<Self> {
+        let directory = scratch_root().join(format!(
+            "{name}-{}-{}",
+            std::process::id(),
+            Timestamp::from(laravel::now()).as_nanosecond()
+        ));
+        std::fs::create_dir_all(&directory)?;
+
+        Ok(Self(directory))
+    }
+
+    pub fn dir(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    pub fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// How old a scratch directory must be before [`sweep_scratch`] takes it: longer than any job
+/// that makes one runs.
+pub const SCRATCH_LEFT_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Removes what a crash left in the scratch directory: every entry older than
+/// [`SCRATCH_LEFT_AFTER`]. The capture and the index call it as they start. A failure is only
+/// logged.
+pub fn sweep_scratch() {
+    let Ok(entries) = std::fs::read_dir(scratch_root()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= SCRATCH_LEFT_AFTER);
+        if !old {
+            continue;
+        }
+        let path = entry.path();
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+            _ => std::fs::remove_file(&path),
+        };
+        if let Err(error) = removed {
+            tracing::warn!(path = %path.display(), %error, "a scratch entry a crash left could not be removed");
+        }
+    }
+}
+
+/// Where [`Scratch`] directories are.
+pub fn scratch_root() -> std::path::PathBuf {
     let config = laravel::config();
     let filesystems = config.section::<Filesystems>();
     let root = match filesystems.disks.get(&filesystems.default) {
         Some(DiskConfig::Local(disk)) => config.app.base_path.join(&disk.root),
         _ => config.app.storage_path("app"),
     };
-    let directory = root.join("scratch").join(format!(
-        "{name}-{}-{}",
-        std::process::id(),
-        Timestamp::from(laravel::now()).as_nanosecond()
-    ));
-    std::fs::create_dir_all(&directory)?;
 
-    Ok(directory)
+    root.join("scratch")
 }
 
 /// Runs `read` on the decompressed tar at `path` in the Kitchen's storage, off the async threads.

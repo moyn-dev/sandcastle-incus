@@ -56,6 +56,7 @@ pub enum Captured {
 /// The scheduled capture: each running Box with a record and no unfinished job, a few at a time.
 /// A Sandcastle that does not list its Machines captures nothing and marks nothing lost.
 pub async fn capture_due() -> laravel::Result<()> {
+    archives::sweep_scratch();
     let machines = match sc::machines().await {
         Ok(machines) => machines,
         Err(error) if error.is::<ScFailed>() => {

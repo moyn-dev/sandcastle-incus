@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use crate::actions::agent_sessions::t3;
-use crate::actions::archives::{self, StorageFailed, StorageReader};
+use crate::actions::archives::{Scratch, StorageFailed, StorageReader};
 use crate::actions::box_tar::{self, Tar};
 use crate::models::Archive;
 
@@ -52,11 +52,9 @@ pub struct NotVerified;
 /// Box sent it. A stored snapshot that cannot be read is [`Unreadable`], and the file of
 /// `previous` is never written.
 pub async fn grow(previous: &Archive, partial: &str) -> laravel::Result<Option<Grown>> {
-    let scratch = Scratch::new(previous.id)?;
-    let result = grow_with(previous, partial, &scratch).await;
-    scratch.remove();
+    let scratch = Scratch::new(&format!("merge-{}", previous.id))?;
 
-    result
+    grow_with(previous, partial, &scratch).await
 }
 
 async fn grow_with(previous: &Archive, partial: &str, scratch: &Scratch) -> laravel::Result<Option<Grown>> {
@@ -282,23 +280,6 @@ impl<W: Write> Write for Hashed<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
-    }
-}
-
-/// A directory of the storage disk's for one merge, removed after it.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(archive: u64) -> io::Result<Self> {
-        Ok(Self(archives::scratch_dir(&format!("merge-{archive}"))?))
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-
-    fn remove(self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

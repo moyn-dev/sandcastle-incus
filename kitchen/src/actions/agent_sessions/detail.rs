@@ -78,16 +78,14 @@ async fn lines(
 }
 
 async fn thread(session: &AgentSession, archive: &Archive, from: u64, known: &Redactor) -> laravel::Result<Chunk> {
-    let directory = archives::scratch_dir(&format!("detail-{}", archive.id))?;
-    let scratch = directory.join("t3.sqlite");
+    let scratch = archives::Scratch::new(&format!("detail-{}", archive.id))?;
+    let copy = scratch.path("t3.sqlite");
     let (database, thread_id) = t3::database_and_thread(&session.member);
-    let extracted = archives::extract_member(archive, database, scratch.clone()).await;
-    let threads = match extracted {
-        Ok(true) => t3::read(&scratch).await,
-        Ok(false) => Ok(Vec::new()),
-        Err(error) => Err(error),
+    let threads = match archives::extract_member(archive, database, copy.clone()).await? {
+        true => t3::read(&copy).await,
+        false => Ok(Vec::new()),
     };
-    let _ = std::fs::remove_dir_all(&directory);
+    drop(scratch);
     let Some((_, items)) = threads?.into_iter().find(|(thread, _)| thread.id == thread_id) else {
         return Ok(empty(from));
     };
