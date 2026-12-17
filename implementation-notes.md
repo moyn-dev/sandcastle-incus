@@ -12048,3 +12048,10 @@ offer to become permanent in `kitchen-setup.toml`. The work is cut into slices; 
 - **Launcher-token mode is refused.** The token there is the person's own and cannot be held to one repository.
 - **The App's manifest is unchanged.** Adding every grantable permission to `permissions()` would list them as
   missing on every installation's status page. The refusal says what the App and the installation must accept.
+- **Choices made while building it.** A grant the Kitchen refuses with `403` at renewal is removed from the Box, so
+  git and gh fall back to the Box's own token instead of failing on a dead one. `ask <name>` without an owner matches a
+  held grant by name and asks for `owner/name` when two owners match, because the Box does not know its repository's
+  owner. The Kitchen reads the default branch's file with a `contents: read` token minted by the Box repository's id,
+  not the cached token by name, so a renamed repository still reads its file. A grant matches the asked repository by
+  name first and only then by the id GitHub gives the grant's name. Under simulated GitHub the launcher's
+  `kitchen_setup` from `/auth/simulate` is kept in the cache, because an ask carries no person's token.

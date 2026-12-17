@@ -22,8 +22,6 @@ pub struct KitchenSetup {
     pub siblings: Siblings,
     /// `[github] packages`: whether the Box's token reads the owner's container packages.
     pub packages: Packages,
-    /// `[[github.grants]]`: what the default branch lets a Box of the repository ask for, beside
-    /// its main token (#435). Only the default branch's file counts for that.
     pub grants: Vec<Grant>,
     /// `[agents] plugins`: which of the Box's agent plugins (`images/box/plugins.toml`) it has.
     /// `None` without the key: all of them. `Some` of none: none.
@@ -68,7 +66,6 @@ impl Packages {
 /// The most sibling repositories one file may name. A renewal asks GitHub twice per name.
 pub const MAX_SIBLINGS: usize = 16;
 
-/// The most `[[github.grants]]` one file may have.
 pub const MAX_GRANTS: usize = 16;
 
 /// A repository name without its owner: `[A-Za-z0-9._-]{1,100}`, not `.` or `..`.
@@ -533,7 +530,6 @@ fn github(github: Option<&Value>) -> Result<GitHubTable, InvalidKitchenSetup> {
 
 const GRANTS: &str = "[[github.grants]]";
 
-/// `[[github.grants]]`, each with the keys it does not know left out, in the file's order.
 fn grants(listed: Option<&Value>) -> Result<(Vec<Grant>, Vec<LeftOut>), InvalidKitchenSetup> {
     let Some(listed) = listed else {
         return Ok((Vec::new(), Vec::new()));

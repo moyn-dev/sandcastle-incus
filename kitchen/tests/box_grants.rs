@@ -1,7 +1,3 @@
-//! `POST /api/github-token/grants`: a Box asks for one more token, for one repository, with
-//! permissions its repository's default branch approves in `[[github.grants]]` (#435). GitHub is
-//! `client::fake()`, or simulated GitHub where a test says so.
-
 mod support;
 
 use app::actions::github::RepositoryAccess;
@@ -19,11 +15,8 @@ use support::github_app::*;
 const SECRET: &str = "kitchen_box_TheBoxsOwnRenewalSecret0123456789";
 const BOB: u64 = 1001;
 
-/// The default branch of `moyn-dev/kitchen` approves `workflows: write` on the Box's own
-/// repository and nothing else.
 const OWN_WORKFLOWS: &str = "[[github.grants]]\nrepository = \"kitchen\"\npermissions = [\"workflows:write\"]\n";
 
-/// It approves `workflows: write` on the sibling `moyn-dev/studio` too.
 const STUDIO_WORKFLOWS: &str = "[[github.grants]]\nrepository = \"kitchen\"\npermissions = [\"workflows:write\"]\n\n\
      [[github.grants]]\nrepository = \"moyn-dev/studio\"\npermissions = [\"workflows:write\"]\n";
 
@@ -55,7 +48,6 @@ fn hash(secret: &str) -> String {
         .collect()
 }
 
-/// Everything the manifest asks for, and `workflows: write`.
 fn granted_with_workflows() -> Value {
     let mut permissions = granted();
     permissions["workflows"] = json!("write");
@@ -63,7 +55,6 @@ fn granted_with_workflows() -> Value {
     permissions
 }
 
-/// bob's Box for `moyn-dev/kitchen`, bob confirmed a member just now.
 async fn bobs_box() -> laravel::Result<BoxRecord> {
     let bob = create!(User::factory() {
         login: "bob",
@@ -86,7 +77,6 @@ async fn bobs_box() -> laravel::Result<BoxRecord> {
     .await
 }
 
-/// bob's Box, which asked for a sibling repository at its Launch, so only bob reaches it.
 async fn bobs_box_alone() -> laravel::Result<BoxRecord> {
     let record = bobs_box().await?;
     box_github::note_asked(&record, &Siblings::of(&["studio"])?).await?;
@@ -94,8 +84,6 @@ async fn bobs_box_alone() -> laravel::Result<BoxRecord> {
     Ok(record)
 }
 
-/// GitHub where `moyn-dev/kitchen`'s default branch has `kitchen_setup` (none: `404`), and bob
-/// has `access` on `moyn-dev/kitchen` and `moyn-dev/studio`.
 fn github(kitchen_setup: Option<&'static str>, access: &str) -> client::HttpFake {
     let file = match kitchen_setup {
         Some(text) => client::response().status(200).body(text),
@@ -140,14 +128,12 @@ async fn ask_with(app: &Application, secret: &str, repository: &str, permissions
         .await
 }
 
-/// Whether a request is a mint for the repositories `ids` that asks for `permissions`.
 fn is_mint(request: &client::Request, ids: Value, permissions: Value) -> bool {
     let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
 
     request.url().ends_with("/access_tokens") && body["repository_ids"] == ids && body["permissions"] == permissions
 }
 
-/// Whether a request is a mint for the asked repository with more than metadata: a grant's token.
 fn mints_a_grant_for(request: &client::Request, id: u64) -> bool {
     let body: Value = serde_json::from_slice(request.body()).unwrap_or_default();
 
@@ -179,7 +165,6 @@ async fn an_approved_ask_for_workflows_on_the_boxs_own_repository_gets_a_token_f
             json!({ "contents": "write", "workflows": "write", "metadata": "read" }),
         )
     });
-    // The file was read with a token for the Box's repository alone, that only reads.
     http.assert_sent(|request| {
         is_mint(
             request,
@@ -290,7 +275,6 @@ async fn a_box_others_reach_gets_no_token_for_another_repository(app: Applicatio
         .assert_see("only a Box that its launcher alone reaches may hold a token for another repository")
         .assert_see("[github] repositories");
 
-    // Refused before the default branch was read.
     http.assert_not_sent(|request| request.url().ends_with("/contents/kitchen-setup.toml"));
     http.assert_not_sent(|request| mints_a_grant_for(request, STUDIO_ID));
 

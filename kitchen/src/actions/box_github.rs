@@ -567,9 +567,6 @@ pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxGi
     Ok(renewed)
 }
 
-/// The Box's record that a renewal secret names, for a renewal and for an ask (`grants::ask`),
-/// and which of the Box's secrets it was. A secret that is the pending one proves that the Box
-/// holds it, whatever the request comes to.
 async fn by_secret(secret: &str) -> laravel::Result<(Matched, Option<BoxRecord>)> {
     let hash = SecretHash::of(secret);
     // The promotion first, in its one statement, and then one read by the one column. Reading

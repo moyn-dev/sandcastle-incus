@@ -18,8 +18,6 @@ if [ -z "$real" ]; then
 fi
 [ -n "$real" ] || { echo "box/bin/gh: no gh on PATH besides $self, and mise has none" >&2; exit 1; }
 
-# A repository the box holds a grant for, named with -R, --repo or GH_REPO, gets the grant's token
-# (github-token.sh get <owner/name> gives the box's own token for any other).
 repository=${GH_REPO:-}
 previous=''
 for arg in "$@"; do

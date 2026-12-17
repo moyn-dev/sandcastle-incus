@@ -63,8 +63,6 @@ PLUGIN_KEYS = ("marketplace", "version", "plugin", "tag_prefix", "agy")
 MAX_SIBLINGS = 16
 MAX_GRANTS = 16
 GRANTS = "[[github.grants]]"
-# What a grant may give: name -> (levels, implied). The Kitchen has the same table, in the same order
-# (kitchen/src/actions/github_app/grantable.rs, GRANTABLE).
 GRANTABLE = {
     "contents": (("read", "write"), ()),
     "pull_requests": (("read", "write"), ()),
@@ -123,12 +121,10 @@ def is_name(name: str) -> bool:
 
 
 def is_target(repository) -> bool:
-    """A grant's repository: a name in the box repo's owner, or owner/name."""
     return isinstance(repository, str) and all(is_name(part) for part in repository.split("/", 1))
 
 
 def permission(word: str) -> tuple:
-    """(name, level) from GRANTABLE, or None and the refusal's words."""
     name, colon, level = word.partition(":")
     if not colon:
         return None, f"{word!r} is not name:level, such as workflows:write"
@@ -140,7 +136,6 @@ def permission(word: str) -> tuple:
 
 
 def with_implied(permissions: dict) -> dict:
-    """The permissions and what they imply, each at the higher level, in GRANTABLE's order."""
     held = dict(permissions)
     for name in permissions:
         for implied, level in GRANTABLE[name][1]:
@@ -150,7 +145,6 @@ def with_implied(permissions: dict) -> dict:
 
 
 def grants(github: dict) -> tuple:
-    """[[github.grants]]: (repository, permissions) per grant, and warnings for the keys it does not know."""
     listed = github.get("grants", [])
     if not isinstance(listed, list) or not all(isinstance(entry, dict) for entry in listed):
         die(f"{GRANTS} must be an array of tables, each with repository and permissions")

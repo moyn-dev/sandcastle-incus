@@ -1,18 +1,9 @@
-//! What a Box may ask for beyond its main token (#435): one more token, for one repository, with
-//! permissions from [`GRANTABLE`]. A repository's default branch approves an ask in its
-//! `kitchen-setup.toml` (`[[github.grants]]`); `images/box/kitchen.py` has the same table.
-//!
-//! Permissions are spelled `name:level` in the file, on the Box's command line and in the ask's
-//! form, and are parsed here into [`GrantPermissions`] at each of those boundaries.
-
 use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::actions::github::Repository;
 use crate::actions::launch::{SiblingName, python_repr};
 
-/// A permission a grant may give. The order is [`GRANTABLE`]'s, which is how a list of them is
-/// written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Grantable {
     Contents,
@@ -47,21 +38,16 @@ impl Level {
     }
 }
 
-/// One row of [`GRANTABLE`].
 #[derive(Debug)]
 pub struct GrantableRow {
     pub permission: Grantable,
-    /// GitHub's name of the permission.
     pub name: &'static str,
     pub levels: &'static [Level],
-    /// What GitHub needs beside it, added to every grant and every ask that names it.
     pub implies: &'static [(Grantable, Level)],
 }
 
 const BOTH: &[Level] = &[Level::Read, Level::Write];
 
-/// Every permission a grant may give. Anything else, such as `administration` or `secrets`, is
-/// refused by name. `metadata: read` is added to every mint and is never written in a grant.
 pub const GRANTABLE: &[GrantableRow] = &[
     GrantableRow {
         permission: Grantable::Contents,
@@ -122,8 +108,6 @@ impl Grantable {
     }
 }
 
-/// Why a `name:level` is not one a grant may give, in the words both readers of
-/// `kitchen-setup.toml` and the ask's `400` use.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BadPermission {
     #[error("{} is not name:level, such as workflows:write", python_repr(.0))]
@@ -150,12 +134,10 @@ fn levels_of(permission: &Grantable) -> String {
         .join(" or ")
 }
 
-/// Permissions of a grant or an ask, each at one level.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrantPermissions(BTreeMap<Grantable, Level>);
 
 impl GrantPermissions {
-    /// `name:level` words, each from [`GRANTABLE`] at one of its levels, no name twice.
     pub fn parse<'a>(words: impl IntoIterator<Item = &'a str>) -> Result<Self, BadPermission> {
         let mut permissions = BTreeMap::new();
         for word in words {
@@ -172,7 +154,6 @@ impl GrantPermissions {
         self.0.is_empty()
     }
 
-    /// These and what they imply, each at the higher of the two levels.
     pub fn with_implied(&self) -> Self {
         let mut all = self.0.clone();
         for permission in self.0.keys() {
@@ -185,7 +166,6 @@ impl GrantPermissions {
         Self(all)
     }
 
-    /// Whether these give each of `asked` at its level or higher.
     pub fn covers(&self, asked: &Self) -> bool {
         asked
             .0
@@ -193,7 +173,6 @@ impl GrantPermissions {
             .all(|(permission, level)| self.0.get(permission).is_some_and(|held| held >= level))
     }
 
-    /// The highest level of any of them: what a person must have on the repository.
     pub fn highest(&self) -> Option<Level> {
         self.0.values().copied().max()
     }
@@ -211,7 +190,6 @@ impl GrantPermissions {
     }
 }
 
-/// `contents:write workflows:write`: the words of the file, the form and the answer.
 impl fmt::Display for GrantPermissions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let words: Vec<String> = self
@@ -239,8 +217,6 @@ fn parse_one(word: &str) -> Result<(Grantable, Level), BadPermission> {
     }
 }
 
-/// The repository a grant or an ask is for: a name in the Box repository's owner, or
-/// `owner/name`. Shown as it was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantTarget {
     Bare(SiblingName),
@@ -258,7 +234,6 @@ impl GrantTarget {
         }
     }
 
-    /// The repository it names, for a Box whose repository's owner is `box_owner`.
     pub fn repository(&self, box_owner: &str) -> laravel::Result<Repository> {
         Ok(match self {
             Self::Bare(name) => format!("{box_owner}/{name}"),
@@ -277,11 +252,9 @@ impl fmt::Display for GrantTarget {
     }
 }
 
-/// One `[[github.grants]]` entry: what the default branch lets a Box of the repository ask for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
     pub target: GrantTarget,
-    /// As written, without what they imply.
     pub permissions: GrantPermissions,
 }
 

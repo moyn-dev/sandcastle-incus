@@ -55,9 +55,6 @@ pub async fn access(login: &str, repository: &Repository) -> laravel::Result<Rep
         .unwrap_or(RepositoryAccess::None))
 }
 
-/// Records the `kitchen-setup.toml` the login was given at `/auth/simulate`, which is every
-/// default branch's file to them. A Box's ask for a grant (#435) has no person's token to read it
-/// from.
 pub async fn set_kitchen_setup(login: &str, text: Option<&str>) -> laravel::Result<()> {
     let store = cache::store(ROSTER)?;
     match text {
@@ -66,8 +63,6 @@ pub async fn set_kitchen_setup(login: &str, text: Option<&str>) -> laravel::Resu
     }
 }
 
-/// The `kitchen-setup.toml` simulated GitHub has on the default branch of every repository the
-/// login's Box asks about: the one the login was given at their last simulated sign-in.
 pub async fn kitchen_setup(login: &str) -> laravel::Result<Option<String>> {
     cache::store(ROSTER)?.get(&setup_key(login)).await
 }
@@ -192,8 +187,6 @@ pub struct SimulatedPerson {
     pub conflicts: BTreeSet<(Repository, u64)>,
 }
 
-/// The id simulated GitHub gives a repository of this name unless a sign-in gave it another: the
-/// same at every sign-in and for every person.
 pub fn repository_id(repository: &Repository) -> u64 {
     let name = repository.to_string().to_ascii_lowercase();
     let sum = Sha256::digest(format!("sandcastle-simulated-github-repository:{name}"));

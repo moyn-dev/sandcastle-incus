@@ -1,13 +1,6 @@
 //! A Box's ask for a grant (#435): one more token, for one repository, with permissions from
 //! `github_app::GRANTABLE`, beside the Box's main token. `POST /api/github-token/grants` with
 //! the Box's renewal secret, the repository and the permissions.
-//!
-//! The Kitchen keeps nothing of an ask. Every ask, the first and each renewal of its token,
-//! checks again: the Box's record by its secret, the launcher's membership, the mode, the ask's
-//! shape, which repository the name leads to, whether the Box may hold a token for another
-//! repository, whether something approves the ask ([`approval`]), and what the launcher may do
-//! on that repository now. Removing a grant from the default branch ends its token at the next
-//! renewal, within the hour.
 
 use std::net::IpAddr;
 
@@ -25,17 +18,13 @@ use crate::actions::membership::{self, Standing};
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, User};
 
-/// What a Box asks for: a repository and the permissions, as written in the ask.
 #[derive(Debug, Clone)]
 pub struct Ask {
     pub target: GrantTarget,
-    /// As asked, without what they imply.
     pub permissions: GrantPermissions,
 }
 
 impl Ask {
-    /// The ask's form fields: `owner/name` or a bare name, and `name:level` words. A refusal is
-    /// the sentence of [`AskRefused::Malformed`].
     pub fn parse(repository: &str, permissions: &str) -> Result<Self, String> {
         let Some(target) = GrantTarget::parse(repository) else {
             return Err(format!(
@@ -54,8 +43,6 @@ impl Ask {
         Ok(Self { target, permissions })
     }
 
-    /// The `[[github.grants]]` entry that approves this ask in the Box's repository, whose owner
-    /// is `owner`, naming `target` as GitHub names it now.
     fn entry(&self, owner: &str, target: &Repository) -> String {
         let repository = if target.owner().eq_ignore_ascii_case(owner) {
             target.name().to_owned()
@@ -76,12 +63,9 @@ impl Ask {
     }
 }
 
-/// An owner can accept only a permission the App asks for. A permission a grant gives may be one
-/// the App was not created with.
 const APP_MUST_ASK: &str = "An owner can accept only what the Kitchen's GitHub App itself asks for: if it does not ask \
      for this permission yet, a Kitchen admin adds it to the App on GitHub first (from /admin/github-app).";
 
-/// Why an ask gets no token.
 #[derive(Debug, thiserror::Error)]
 pub enum AskRefused {
     #[error("The Kitchen knows no Box with this renewal secret. Launch the Box again to get a new one.")]
@@ -98,7 +82,6 @@ pub enum AskRefused {
         "Grants are not available in launcher mode: this Box holds its launcher's own GitHub token, which reaches what the launcher reaches."
     )]
     LauncherMode,
-    /// The ask itself: `400`.
     #[error("{0}")]
     Malformed(String),
     #[error(
@@ -151,8 +134,6 @@ fn token_words(refused: &BoxTokenRefused) -> String {
 }
 
 impl AskRefused {
-    /// Whether asking again soon may give a token: GitHub failed, or an owner has yet to accept
-    /// a permission. Every other refusal stands until a person changes something.
     pub fn is_for_now(&self) -> bool {
         matches!(self, Self::GitHubFailed(_) | Self::Token(_))
     }
@@ -165,7 +146,6 @@ impl AskRefused {
         }
     }
 
-    /// One word for the log.
     fn outcome(&self) -> &'static str {
         match self {
             Self::Unknown => "unknown secret",
@@ -185,10 +165,8 @@ impl AskRefused {
     }
 }
 
-/// What approved an ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
-    /// A `[[github.grants]]` entry of the default branch's `kitchen-setup.toml`.
     DefaultBranch,
 }
 
@@ -256,7 +234,6 @@ async fn ask_for(
 
     let own = record.repository()?;
     let asked = ask.target.repository(own.owner())?;
-    // An error is GitHub's, or the Kitchen's while asking it. It is never an allow.
     match granted(
         record,
         &launcher,
@@ -274,11 +251,9 @@ async fn ask_for(
     }
 }
 
-/// The repository an ask leads to, as GitHub knows it now.
 struct Target {
     id: u64,
     repository: Repository,
-    /// The App's reader on the repository's owner; `None` under simulated GitHub.
     reader: Option<RepositoryReader>,
 }
 
@@ -341,8 +316,6 @@ fn app_refused(refused: BoxTokenRefused, repository: &Repository) -> AskRefused 
     }
 }
 
-/// Which repository `asked` leads to, by the App's answer. Simulated GitHub has every repository
-/// under its name, and the Box's own under the record's id.
 async fn target(asked: &Repository, own: BoxRepository<'_>) -> laravel::Result<Option<Target>> {
     if github::is_simulated() {
         let id = if asked.to_string().eq_ignore_ascii_case(&own.name.to_string()) {
@@ -371,11 +344,6 @@ async fn target(asked: &Repository, own: BoxRepository<'_>) -> laravel::Result<O
     }))
 }
 
-/// Whether something approves this ask for a Box of `own`. In this slice one thing does: a
-/// `[[github.grants]]` entry of the `kitchen-setup.toml` on `own`'s default branch, read now
-/// with the App, whose repository leads to the asked one and whose permissions, with what they
-/// imply, cover the asked ones with what they imply. A refusal quotes the entry that would
-/// approve the ask.
 async fn approval(
     own: BoxRepository<'_>,
     launcher: &User,
@@ -423,12 +391,9 @@ async fn approval(
     }))
 }
 
-/// The App's readers by owner, for the grants of one ask.
 #[derive(Default)]
 struct Readers(Vec<(String, Option<RepositoryReader>)>);
 
-/// Whether a grant's repository is the asked one: by name, as asked or as GitHub names it now,
-/// or else by the id GitHub gives the grant's name. Simulated GitHub goes by name alone.
 async fn leads_to(
     named: &Repository,
     target: &Target,

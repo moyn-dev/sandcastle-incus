@@ -386,8 +386,6 @@ answer 200 $'access_token=ghs_HAND_0123456789abcdefghi\nexpires_at=4000000001\n'
 check "renew renews a token that is not due" "renewed GH_TOKEN" token renew
 check "renew wrote the new token" "GH_TOKEN=ghs_HAND_0123456789abcdefghi" cat "$state/env"
 
-# Grants (#435): a token of its own for one more repository, which the default branch of the box's repository
-# approves. The Kitchen answers at the renewal URL's /grants with four lines.
 secrets PROXY_API_KEY=pk GH_TOKEN=ghs_MAIN GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 3600))"
 granted=$'access_token=ghs_GRANT_0123456789abcdefghij\nexpires_at=4000000000\nrepository=Moyn-Dev/Studio-Next\npermissions=contents:write workflows:write\n'
 grant_file=$state/github-grants/moyn-dev__studio-next
@@ -435,7 +433,6 @@ check "and taken off the box" "no" sh -c "test -e $grant_file || echo no"
 exact "the box's own token is given for it after" "ghs_MAIN" token get moyn-dev/studio-next
 check "grants says when the box holds none" "this box holds no grant" token grants
 
-# git's credential helper and gh hand a held grant's token for its repository, the box's own for every other.
 answer 200 "$granted"
 token ask moyn-dev/studio-next workflows:write > /dev/null
 # shellcheck disable=SC2329 # check calls it
