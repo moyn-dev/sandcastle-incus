@@ -23,27 +23,31 @@ use crate::models::{AgentSession, AgentSessionPrompt, Archive, BoxRecord, Target
 pub const CURRENT_INDEX_VERSION: i64 = 1;
 
 /// How many archives a scheduled run reads.
-pub const BATCH: usize = 10;
+pub const BATCH: u64 = 10;
 
 /// The most characters of one prompt the index keeps, after redaction.
 pub const PROMPT_CHARS: usize = 100_000;
 
-/// The archives and captures whose index is behind, oldest first.
-pub async fn due(limit: usize) -> laravel::Result<Vec<Archive>> {
+/// The archives and captures whose index is behind, oldest first, at most `limit`.
+pub async fn due(limit: u64) -> laravel::Result<Vec<Archive>> {
+    behind().order_by(Archive::id.asc()).limit(limit).get().await
+}
+
+/// How many archives and captures the index is behind on.
+pub async fn behind_count() -> laravel::Result<u64> {
+    behind().count().await
+}
+
+fn behind() -> db::Builder<Archive> {
     let version = CURRENT_INDEX_VERSION;
-    Archive::query()
-        .filter(db::raw!(
-            "(index_version < {version} OR indexed_sha256 IS NULL OR indexed_sha256 <> tar_sha256)"
-        ))
-        .order_by(Archive::id.asc())
-        .limit(limit as u64)
-        .get()
-        .await
+    Archive::query().filter(db::raw!(
+        "(index_version < {version} OR indexed_sha256 IS NULL OR indexed_sha256 <> tar_sha256)"
+    ))
 }
 
 /// Reads up to `limit` archives whose index is behind. An archive that cannot be read is logged
 /// and marked read, so it does not hold up the others for good; a new tar reads it again.
-pub async fn run(limit: usize) -> laravel::Result<usize> {
+pub async fn run(limit: u64) -> laravel::Result<usize> {
     let mut read = 0;
     for archive in due(limit).await? {
         if let Err(error) = archive_sessions(&archive).await {

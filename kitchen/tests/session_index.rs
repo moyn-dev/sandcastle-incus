@@ -182,3 +182,22 @@ async fn an_archive_that_cannot_be_read_holds_up_no_other(app: Application) -> l
 
     Ok(())
 }
+
+#[laravel::test(app = simulated_app)]
+async fn the_operators_command_indexes_every_archive_that_is_behind(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    for number in 1..=12 {
+        let mut archive = deleted_archive("lena", "kitchen", number).await?;
+        keep(&disk, &mut archive, &tar_of(&[(CODEX_PATH, CODEX.as_bytes().to_vec())])).await?;
+    }
+
+    app.command("sessions:index").await.assert_successful();
+
+    assert_eq!(AgentSession::query().count().await?, 12);
+    assert_eq!(index::behind_count().await?, 0);
+    app.command("sessions:index --again").await.assert_successful();
+    assert_eq!(AgentSession::query().count().await?, 12, "reading again keeps one row per session");
+
+    Ok(())
+}
