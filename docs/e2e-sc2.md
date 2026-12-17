@@ -6083,27 +6083,32 @@ check of the ask, the reviewed default branch, the mint by one id, a renewal unc
 
 ## Phase 47 — Kitchen: a T3 hub links a person's Boxes (#445) ⚠️ written, not yet run: no runner step and no install has these steps
 
-A person chooses one of their running Boxes as their T3 hub at `$K/t3-hub`. The
-Kitchen links their Boxes into the hub's T3 (`t3 environment link`, with a
-2-minute pairing code minted on the Box), unlinks a Box at its delete, and every
-five minutes unlinks what leads to no Box and what the hub's owner no longer
-reaches. The Kitchen stores no link: it reads them from the hub. Needs the
+A person chooses one of their running Boxes that only they reach (their
+personal jot) as their T3 hub at `$K/t3-hub`. The Kitchen links their own Boxes
+into the hub's T3 (`t3 environment link`, with a 2-minute pairing code minted on
+the Box), unlinks a Box at its delete, and every five minutes unlinks their
+Boxes whose Machine is gone, and all of them when the owner left the
+organization. The Kitchen stores no link: it reads them from the hub. Needs the
 Launch Project's Project Domain (Phase 27): T3 links only over HTTPS. Two Boxes
-of one person, `H` (the hub) and `S`, both launched after this change.
+of one person, `H` (the hub, a personal jot) and `S`, both launched after this
+change.
 
 | Step | Do, and what must be observed |
 |---|---|
 | **47a** the flag on every Box (not scripted, not yet run) | on `H` and `S`, `jq .linkedEnvironmentsEnabled ~/.t3/userdata/settings.json` prints `true`, and the file's other keys (the Antigravity instance) are still there. A second Launch of `S` logs the step `t3` as `already` when nothing else changed |
-| **47b** choose the hub (not scripted, not yet run) | `$K/t3-hub` offers only the person's running Boxes; saving `H` shows `H is your T3 hub.`, the Dashboard shows the `T3 hub` pill on `H` alone, and Settings' T3 hub card names `H`. A `PUT /t3-hub` with another person's Box is refused on the field `machine` |
+| **47b** choose the hub (not scripted, not yet run) | `$K/t3-hub` offers only the person's running Boxes that only they reach; saving `H` shows `H is your T3 hub.`, the Dashboard shows the `T3 hub` pill on `H` alone, and Settings' T3 hub card names `H`. A `PUT /t3-hub` with another person's Box, or with `S` when the repository's writers reach it, is refused on the field `machine`. A `POST /t3-hub/links/<colleague's Box>` by a writer answers `… is not your Box. Only your own Boxes link into your T3 hub.` and links nothing |
 | **47c** link one Box (not scripted, not yet run) | **Link** on `S`'s row shows `Linking…`, then `S is linked into your T3 hub H.`; on `H`, `t3 environment list --json` lists `https://S.<Project Domain>` as `reachable`; on `S`, `t3 auth session list` has a session `T3 Code · H…`. No job line, page, flash or Kitchen log line holds the pairing code |
 | **47d** a Launch joins the hub (not scripted, not yet run) | launching a third Box with **Link into my T3 hub** ticked logs `Linked into your T3 hub H.` and the hub lists it; cleared, the hub does not. With T3's flag removed on the hub, the Launch is still done and its log has `!! not linked into your T3 hub H: T3 on the hub did not link: …` |
 | **47e** revoked on the Box, then relinked (not scripted, not yet run) | revoke the hub's session on `S` with `t3 auth session revoke`, use the link once from the hub: the page shows `Revoked on the Box` and **Relink**; Relink makes it `Linked` again with the same environment id |
-| **47f** a delete unlinks (not scripted, not yet run) | Phase 25's delete of `S` logs `unlinked from the T3 hub H` before `sc delete`, and the hub no longer lists `S` |
-| **47g** the sweep (not scripted, not yet run) | link a Box, then delete its Machine with `sc delete` outside the Kitchen: within five minutes of the scheduler the hub no longer lists it. A stopped hub is not started by the sweep: `sc ls` still shows it stopped |
+| **47f** a delete unlinks (not scripted, not yet run) | Phase 25's delete of `S` logs `unlinked from the T3 hub H` before `sc delete`, and the hub no longer lists `S`. With `H` stopped, the delete of another linked Box still finishes |
+| **47g** the sweep (not scripted, not yet run) | link a Box, then delete its Machine with `sc delete` outside the Kitchen: within five minutes of the scheduler the hub no longer lists it. A link made by hand on `H` (`t3 environment link` to any other address) is still listed after the sweep. A stopped hub is not started by the sweep: `sc ls` still shows it stopped |
+| **47h** moving the hub (not scripted, not yet run) | with `S` linked into `H`, choose another private Box `H2` as hub: the flash ends `Unlinked 1 of your Boxes from H.` and `H` no longer lists `S`. Stop `H2`, clear the hub: the flash says `H2 is not running` and that its links stay until it runs or is deleted |
 
 Feature coverage (`mise run kitchen:test`): `tests/t3_hub.rs` (the page and
-its authorization, link and unlink, link all, the Launch with and without a hub
-and a failed link, the delete's unlink, the sweep) and the unit tests in
+its authorization, a hub others reach, link and unlink, a colleague's Box
+refused, link all, the Launch with and without a hub, a failed link and an
+unreadable hub, moving and clearing the hub, the delete's unlink, the sweep and
+the links it leaves alone), the delete's hub failures in `tests/delete.rs` and the unit tests in
 `src/actions/t3_hub.rs` (T3's list, `state_of`, the link output, the code) and
 `src/models/t3_hub.rs` (`HubAccess` flags). The Box's flag:
 `images/boxtest/tools.sh`.
