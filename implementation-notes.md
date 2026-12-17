@@ -5,6 +5,20 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17 — Kitchen sessions explorer: review fixes (#436)
+
+Fixes from the independent review of #436. Each item has a test that failed
+before the fix.
+
+**A keep time never expires a running Box's capture.** `archives::expire` used to
+count a row whose Box was not deleted from its `created_at`. A capture is such a
+row, so `KITCHEN_ARCHIVE_DAYS=7` removed a week-old running Box's sessions. The
+keep time now counts only from `deleted_at`. This also covers the row that an
+unfinished delete keeps. Before #436 that row expired after the keep time. Now it
+waits for the next delete of its Box. The rule from the issue, that nothing
+removes an archive unless an operator sets a limit, applies to deleted Boxes
+alone.
+
 ## 2026-12-17 — Kitchen sessions explorer: index, list, detail, rating, evaluation, export (#436)
 
 **FTS5 is available and used.** The bundled `libsqlite3-sys` 0.40 builds SQLite with

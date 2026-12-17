@@ -341,14 +341,15 @@ async fn transcript_end(archive: &Archive, session: &Session) -> laravel::Result
 
 /// Removes the archives whose keep time is over, file, record and index, when an operator set a
 /// keep time (`KITCHEN_ARCHIVE_DAYS`). Without one, the default since #436, nothing is ever
-/// removed. An archive whose Box was never deleted counts from when it was made.
+/// removed. The keep time counts from the Box's delete: a row whose Box was not deleted (a
+/// running Box's capture, or what an unfinished delete kept) is never expired.
 pub async fn expire() -> laravel::Result<u64> {
     let Some(days) = keep_days() else {
         return Ok(0);
     };
     let before = Timestamp::from(laravel::now()) - (days * 24).hours();
     let expired = Archive::query()
-        .filter(Archive::deleted_at.lt(before) | (Archive::deleted_at.is_null() & Archive::created_at.lt(before)))
+        .filter(Archive::deleted_at.is_not_null() & Archive::deleted_at.lt(before))
         .get()
         .await?;
 

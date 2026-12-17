@@ -1126,3 +1126,42 @@ async fn deleting_a_shared_box_leaves_an_archive_for_the_repositorys_readers(app
 
     Ok(())
 }
+
+/// The keep time is for the archives of deleted Boxes: a running Box's capture (#436) is never
+/// expired, however old it is.
+#[laravel::test(app = week_app)]
+async fn the_keep_time_never_expires_a_running_boxs_capture(app: Application) -> laravel::Result<()> {
+    let disk = storage::fake("local")?;
+    let project = Project::with("running");
+    let _processes = sc(&project, OnBox::honest(), &[]);
+    people(&app).await?;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq(BOX))
+        .await?
+        .expect("the Box");
+    let capture = create!(Archive {
+        file: format!("{BOX}-{}-capture-20261216-100000.000.tar.zst", record.id),
+        machine: BOX,
+        box_id: record.id,
+        user_id: record.user_id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+        bytes: 1_u64,
+        tar_sha256: "0".repeat(64),
+        tar_bytes: 1_u64,
+        fingerprint: Some("a".repeat(64)),
+    })
+    .await?;
+    disk.put(&capture.path(), b"a snapshot".to_vec()).await?;
+
+    app.travel((30 * 24).hours());
+    assert_eq!(archives::expire().await?, 0);
+
+    disk.assert_exists(&capture.path()).await;
+    app.assert_database_count("archives", 1).await;
+
+    Ok(())
+}
