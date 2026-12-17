@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use laravel::db::sqlx::{self, AssertSqlSafe, Connection, Row};
+use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
+use laravel::db::sqlx::{self, AssertSqlSafe, Connection, Row, TypeInfo, ValueRef};
 use serde_json::Value;
 
 use super::{Event, Parsed, TITLE_CHARS, What, first_line, time, tool_input};
@@ -239,7 +239,7 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
         .fetch_all(&mut *connection)
         .await?
         .iter()
-        .map(|row| row.get::<String, _>(0))
+        .filter_map(|row| text(row, 0))
         .collect();
     let has = |name: &str| tables.iter().any(|table| table == name);
     if !has("orchestration_v2_projection_turn_items") {
@@ -266,11 +266,14 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
         .fetch_all(&mut *connection)
         .await?
         {
-            let payload: Value = serde_json::from_str(&row.get::<String, _>(2)).unwrap_or(Value::Null);
+            let Some(id) = text(&row, 0) else {
+                continue;
+            };
+            let payload = json(&row, 2);
             threads.push((
                 Thread {
-                    id: row.get(0),
-                    title: row.get(1),
+                    id,
+                    title: text(&row, 1).unwrap_or_default(),
                     model: payload
                         .pointer("/modelSelection/model")
                         .and_then(Value::as_str)
@@ -292,13 +295,15 @@ async fn read_from(connection: &mut SqliteConnection) -> laravel::Result<Vec<(Th
     .fetch_all(&mut *connection)
     .await?
     {
-        let thread_id: String = row.get(1);
+        let Some(thread_id) = text(&row, 1) else {
+            continue;
+        };
         let item = Item {
-            id: row.get(0),
-            kind: row.get(2),
-            status: row.get(3),
-            updated_at: row.get(4),
-            payload: serde_json::from_str(&row.get::<String, _>(5)).unwrap_or(Value::Null),
+            id: text(&row, 0).unwrap_or_default(),
+            kind: text(&row, 2).unwrap_or_default(),
+            status: text(&row, 3).unwrap_or_default(),
+            updated_at: text(&row, 4).unwrap_or_default(),
+            payload: json(&row, 5),
         };
         match threads.iter_mut().find(|(thread, _)| thread.id == thread_id) {
             Some((_, items)) => items.push(item),
@@ -324,9 +329,31 @@ async fn columns(connection: &mut SqliteConnection, table: &str) -> laravel::Res
             .fetch_all(connection)
             .await?
             .iter()
-            .map(|row| row.get::<String, _>(0))
+            .filter_map(|row| text(row, 0))
             .collect(),
     )
+}
+
+/// A value of the Box's database as text: text as it is, a number written out, and `None` for
+/// NULL or anything else. The Box wrote the database, so no value's type is trusted.
+fn text(row: &SqliteRow, column: usize) -> Option<String> {
+    let raw = row.try_get_raw(column).ok()?;
+    if raw.is_null() {
+        return None;
+    }
+    match raw.type_info().name() {
+        "TEXT" => row.try_get::<String, _>(column).ok(),
+        "INTEGER" => row.try_get::<i64, _>(column).ok().map(|number| number.to_string()),
+        "REAL" => row.try_get::<f64, _>(column).ok().map(|number| number.to_string()),
+        _ => None,
+    }
+}
+
+/// A JSON value of the Box's database, `Null` when it is none.
+fn json(row: &SqliteRow, column: usize) -> Value {
+    text(row, column)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null)
 }
 
 #[cfg(test)]

@@ -38,11 +38,21 @@ pub fn tar_of(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
 
 /// T3's database with the fixture's two threads, as SQLite's backup leaves it.
 pub async fn t3_database() -> Vec<u8> {
-    let path = std::env::temp_dir().join(format!("kitchen-test-t3-{}.sqlite", std::process::id()));
+    t3_database_from(T3_SQL).await
+}
+
+/// A T3 database made by `sql`.
+pub async fn t3_database_from(sql: &str) -> Vec<u8> {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "kitchen-test-t3-{}-{}.sqlite",
+        std::process::id(),
+        MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_file(&path);
     let options = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
     let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
-    sqlx::raw_sql(AssertSqlSafe(T3_SQL))
+    sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
         .execute(&mut connection)
         .await
         .unwrap();

@@ -205,3 +205,42 @@ async fn the_operators_command_indexes_every_archive_that_is_behind(app: Applica
 
     Ok(())
 }
+
+/// T3's database is the Box's, and its values may be of any type: a NULL title or a number
+/// where text is expected is read as well as it can be, a row that names no thread is passed
+/// over, and the archive's other sessions are indexed as ever.
+#[laravel::test(app = simulated_app)]
+async fn a_t3_database_with_odd_values_is_read_as_well_as_it_can_be(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let t3 = t3_database_from(
+        "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT, payload_json TEXT);
+         INSERT INTO orchestration_v2_projection_threads VALUES ('thr-null', NULL, NULL), (NULL, 'no id', '{}');
+         CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT, thread_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+         INSERT INTO orchestration_v2_projection_turn_items VALUES
+          ('i1', 'thr-null', 1, 'user_message', 3, '2026-12-16T19:00:00.000Z', '{\"createdBy\":\"user\",\"text\":\"Odd but readable\"}'),
+          ('i2', NULL, 2, 'user_message', 'completed', '2026-12-16T19:00:01.000Z', '{}'),
+          ('i3', 'thr-null', 3, NULL, NULL, NULL, x'00ff');",
+    )
+    .await;
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    keep(
+        &disk,
+        &mut archive,
+        &tar_of(&[(CLAUDE_PATH, CLAUDE.as_bytes().to_vec()), (T3_PATH, t3)]),
+    )
+    .await?;
+
+    assert_eq!(index::run(10).await?, 1);
+
+    let sessions = sessions_of(&archive).await?;
+    let keys: Vec<(Agent, &str)> = sessions
+        .iter()
+        .map(|session| (session.agent, session.session_key.as_str()))
+        .collect();
+    assert_eq!(keys, [(Agent::Claude, "s-1"), (Agent::T3, "thr-null")]);
+    assert_eq!(prompts_of(&sessions[1]).await?, ["Odd but readable"]);
+    assert_eq!(index::due(10).await?.len(), 0);
+
+    Ok(())
+}
