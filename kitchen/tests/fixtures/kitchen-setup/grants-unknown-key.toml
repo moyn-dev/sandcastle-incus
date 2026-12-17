@@ -1,0 +1,16 @@
+# expect: accepted
+# warns: [github] repos is unknown to this version and left out
+# warns: [[github.grants]] reason is unknown to this version and left out
+# warns: [[github.grants]] "valid until" is unknown to this version and left out
+[github]
+repos = ["studio"]
+
+[[github.grants]]
+repository = "studio"
+reason = "CI changes"
+permissions = ["workflows:write"]
+
+[[github.grants]]
+repository = "docs"
+permissions = ["contents:write"]
+"valid until" = 2027-01-01

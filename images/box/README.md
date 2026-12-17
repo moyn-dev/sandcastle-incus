@@ -8,7 +8,8 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 |---|---|
 | `box.sh` | Sets a Box up for a Launch Target. Every step skips what is there already, so a second Launch repairs a Box |
 | `github-token.sh` | Hands out the Box's GitHub token and renews it shortly before it expires |
-| `bin/gh` | `gh` with the token of the moment. First on `PATH` on the Box, and git's credential helper |
+| `bin/gh` | `gh` with the token of the moment, or a grant's for the repository `-R`, `--repo` or `GH_REPO` names. First on `PATH` on the Box |
+| `bin/git-credential-kitchen` | git's credential helper for the GitHub host: a grant's token for a repository the Box holds one for, else `bin/gh auth git-credential`. See "Grants" |
 | `bin/jot` | Runs the Box's pinned jot with the current launcher's automation token when configured |
 | `bin/git` | git, first on `PATH`. With the git cache on, a `git clone` of a network URL takes the Launch Project's mirror; every other command is the real git's, untouched. See "The git cache" |
 | `bin/kitchen-git-cache` | Makes or updates the mirror of a URL and prints its path, for `bin/git`. See "The git cache" |
@@ -16,6 +17,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `kitchen.py` | Reads a repository's `kitchen-setup.toml` (Python 3.11 or later, no packages). The file must be TOML 1.0: `tomllib` reads TOML 1.1 only from Python 3.15, and the Kitchen refuses TOML 1.1 before a Launch reaches the Box. A table or key it does not know is left out with one line on stderr, `kitchen.py: [network] is unknown to this version and left out`, so a file written for a newer Kitchen still works; its output on stdout is unchanged. `kitchen.py plugins <plugins.toml> <kitchen-setup.toml>` prints the plugins a Box has, one TAB-separated line each |
 | `plugins.toml` | The agent plugins every Box has, pinned: pstack and mattpocock-skills. See "The agent plugins" |
 | `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh`. `agy acp`, which T3 runs, is left as it is: ACP ignores `--model` |
+| `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it, see "Grants". The step `skill` installs it for Claude Code and Codex |
 | `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
 | `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
@@ -146,6 +148,8 @@ so it runs after `secrets` at least once. It changes nothing else on the Box.
 | `box.sh setup` | In a clone: the repository's mise task `setup`, if it has one. Needs `~/.kitchen-setup/env` |
 | `box.sh serve <port> <clone>` | T3 in the shells' environment. The user unit `kitchen-t3.service` runs it at every boot |
 | `github-token.sh get` / `renew` | Print the token, renewing it when it expires within 10 minutes / renew now |
+| `github-token.sh get <owner/name>` | The grant's token for that repository, asked again when it expires within 10 minutes; the Box's own token when it holds no grant for it. See "Grants" |
+| `github-token.sh ask <repository> <name:level>...` / `grants` | Ask the Kitchen for a grant / list the grants the Box holds. See "Grants" |
 | `box.sh generalize` | Takes out what a Launch left, before the Box is saved as a Repository image. Reads no secrets. See "Repository images" |
 
 ## Repository images
@@ -195,8 +199,8 @@ step skips what is already gone, so a second run finds every step `already`. It 
 | Step | What goes | What stays |
 |---|---|---|
 | `t3` | `kitchen-t3.service` is stopped and disabled first, so T3 and its agents write nothing after. `~/.t3/userdata`: pairings, threads, sessions, settings, and T3's secret store | T3's runtime. Disabled, the unit does not start at the image's first boot without a Launch's environment; the Launch's step `t3` enables and starts it |
-| `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
-| `git` | `user.name` and `user.email` in git's global config. The step `github` sets them only where they are unset, so a name left here would sign every later launcher's commits | The rest of git's config, the credential helper `box/bin/gh` among it |
+| `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `github-grants/`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
+| `git` | `user.name` and `user.email` in git's global config. The step `github` sets them only where they are unset, so a name left here would sign every later launcher's commits | The rest of git's config, the credential helper `box/bin/git-credential-kitchen` and `useHttpPath` among it |
 | `agents` | Claude Code's sessions, projects, history, todos, shell snapshots, statsig, file history, paste cache, debug, plans, backups, `.credentials.json` and `~/.claude.json`. Codex's sessions, archived sessions, history, log, `auth.json`, shell snapshots and its state, log, memory, goal and queue databases. The model proxy, as a Launch without a proxy removes it | Plugins, skills, instructions, `pstack-models.md`, Codex's other tables and agy's other settings |
 | `history` | The histories of bash, zsh, fish, Python, Node, less, sqlite, psql, mysql and vim | |
 | `credentials` | `~/.config/gh/hosts.yml`, `~/.config/incus` (an infra repository's client certificate and key, and its remotes, see "An infra Box"), and `auths` in `~/.docker/config.json` | Docker's `credsStore` and `credHelpers` |
@@ -532,7 +536,8 @@ writes, with the same content version (`version=<12 hex digits>`, `cli=box.sh`),
 copy as managed and up to date. A Launch replaces a copy that differs from `box/skills/sandcastle/` or has another
 marker, and is `already` when both copies match. A `sandcastle` directory without the marker is someone's own: it
 stays, with the line `!! <dir> has no .sc-skill-version, so it is someone's own and left as it is`. The step also
-copies the platform payload's `publish-port` skill for Claude Code when the Box has the payload.
+copies the platform payload's `publish-port` skill for Claude Code when the Box has the payload, and
+`box/skills/github-access/` to `skills/github-access/` for Claude Code and Codex, replaced when it differs.
 
 ## An infra Box
 
@@ -676,7 +681,7 @@ exits 0, so a clone without a mirror runs as before. It:
 
 The mirror's config holds origin's URL without user info and `gc.auto=0`, and never a credential. Credentials come
 from the `-c` arguments, which reach git's command line only, or from the caller's own git config: on a Box,
-`box/bin/gh` for GitHub; `gh repo clone` hands git its own credential helper as a `-c`, which reaches the helper
+`box/bin/git-credential-kitchen` for GitHub; `gh repo clone` hands git its own credential helper as a `-c`, which reaches the helper
 too. `--dissociate` copies what the clone needs, so the clone does not depend on the mirror afterwards.
 
 ## Exit codes
@@ -744,7 +749,8 @@ fails once. After the launcher signs out or is cut off, a renewal answers `403` 
 is open to its launcher only in the Kitchen. A Box that existed before, and that others could reach, keeps the
 App's token until it is deleted and launched again. `[github] repositories` is not needed and is ignored.
 
-`git` and `gh` on the Box ask `bin/gh`, which asks `github-token.sh get`. With a renewal secret, `get` renews 10
+`git` on the Box asks `bin/git-credential-kitchen`, which asks `bin/gh` for every repository the Box holds no grant
+for (see "Grants"); `gh` is `bin/gh`, which asks `github-token.sh get`. With a renewal secret, `get` renews 10
 minutes before `GH_TOKEN_EXPIRES_AT`: it POSTs `secret=<secret>` (form-encoded) to `GH_RENEWAL_URL`. The Kitchen
 answers 2xx with two lines, `access_token=<token>` and `expires_at=<seconds since 1970>`. Any other answer leaves
 the files as they were; a non-2xx answer's body is printed. The renewal rewrites `github-renewal`, then `GH_TOKEN`
@@ -765,6 +771,50 @@ longer the one the Box was launched for. It answers `503` for what may pass by i
 GitHub App lacks a permission a Box needs (the body names the permission and where an organisation owner accepts
 it). The script tries three times, five seconds apart, on `503` and on no answer at all, and gives up at once on
 every other status. A Box launched before #296 POSTs `refresh_token=` and gets `410`: launch it again.
+
+### Grants
+
+A grant is a second token, for one more repository or one more permission, that an agent asks for when GitHub
+refuses it, without a relaunch (#435). The Box's repository approves it on its default branch, in
+`kitchen-setup.toml`:
+
+```toml
+[[github.grants]]
+repository = "studio-next"            # a name in the Box repository's owner, or "owner/name"
+permissions = ["workflows:write"]     # name:level; workflows:write brings contents:write
+```
+
+The permissions a grant may name are `contents`, `pull_requests`, `issues`, `actions`, `checks` and `statuses`,
+each `read` or `write`, and `workflows`, `write` only. The skill `github-access` tells an agent when and how to ask.
+
+`github-token.sh ask <repository> <name:level>...` POSTs `secret`, `repository` and `permissions` (the
+permissions space-separated) to `<GH_RENEWAL_URL>/grants`, form-encoded, the secret off the command line. The
+Kitchen answers 200 with four lines, `access_token=`, `expires_at=`, `repository=` (`owner/name` as GitHub names it
+now) and `permissions=` (what the token may do, the implied permissions included). The script checks the token
+with `token_shaped`, writes `~/.kitchen-setup/github-grants/<owner>__<name>` (the repository GitHub named, in lower
+case; mode 0600, one rename, under `github-token.lock`) with `GRANT_REPOSITORY`, `GRANT_PERMISSIONS`, `GRANT_TOKEN`
+and `GRANT_EXPIRES_AT`, and prints `granted <permissions> on <repository> until <date>`. An ask for a repository the
+Box holds a grant for asks for the held permissions too, each at the higher level, so the new token replaces the
+old one without losing any. Any other answer prints the Kitchen's sentence and exits 1; the script tries three
+times on `503` and on no answer, as a renewal does. When the default branch does not approve the ask, the
+sentence quotes the `[[github.grants]]` entry to add. `github-token.sh grants` lists each held grant's repository,
+permissions and expiry.
+
+`github-token.sh get <owner/name>` prints the grant's token and asks again with the held permissions 10 minutes
+before `GRANT_EXPIRES_AT`. A `403` to that ask removes the grant file: the repository gets the Box's own token
+again. The step `github` makes `bin/git-credential-kitchen` git's credential helper for `github.com`,
+`gist.github.com` and `GH_HOST`, and sets `credential.https://<host>.useHttpPath true`, so git sends the
+repository's path. For `get` on `github.com` or `GH_HOST` with a path `owner/name` or `owner/name.git` (any case)
+the Box holds a grant for, the helper answers `username=x-access-token` and `password=<the grant's token>`. Every
+other request, and `store` and `erase`, go to `bin/gh auth git-credential` with the same input. `bin/gh` uses a
+grant's token when `-R owner/name`, `--repo owner/name`, `--repo=owner/name` or `GH_REPO` names a held grant.
+
+The Kitchen checks every ask, the renewal of a grant too: the Box's renewal secret, the launcher's membership,
+an approval on the default branch of the Box's repository, read with the Kitchen's App at every ask, and the
+launcher's own access to the repository at every level asked. A Box in launcher mode gets no grant, and a grant
+for a repository other than the Box's own goes only to a Box its launcher alone reaches. Removing the entry from
+the default branch revokes a grant within an hour: the next renewal is refused, and the token before it expires.
+Deleting the Box ends its renewal secret and every grant with it. `box.sh generalize` removes `github-grants/`.
 
 ### Container packages
 
@@ -812,10 +862,10 @@ new one, even in the last 10 minutes the old token is still valid. kitchen-setup
 ## Files on the Box
 
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-renewal`,
-`agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
+`github-grants/` (a file per grant, see "Grants"), `agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
-`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/` and `skills/publish-port/` in `~/.claude` and `skills/sandcastle/` in `~/.codex`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `~/.kitchen-setup/plugins/` (the versions agy was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
+`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/`, `skills/github-access/` and `skills/publish-port/` in `~/.claude` and `skills/sandcastle/` and `skills/github-access/` in `~/.codex`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `~/.kitchen-setup/plugins/` (the versions agy was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.

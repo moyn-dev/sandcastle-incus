@@ -1,0 +1,12 @@
+# expect: accepted
+[[github.grants]]
+repository = "kitchen"
+permissions = ["workflows:write", "actions:read"]
+
+[[github.grants]]
+repository = "moyn-dev/studio"
+permissions = ["pull_requests:write", "issues:read", "checks:read", "statuses:write"]
+
+[[github.grants]]
+repository = "Other-Org/site.docs"
+permissions = ["contents:read"]

@@ -1,0 +1,8 @@
+# expect: refused: [[github.grants]] names Studio twice
+[[github.grants]]
+repository = "studio"
+permissions = ["workflows:write"]
+
+[[github.grants]]
+repository = "Studio"
+permissions = ["contents:read"]

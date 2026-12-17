@@ -4516,6 +4516,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 42 | Repository images | #395 | none yet (by hand; the commands measured on the local Kitchen E2E) | no; a Kitchen with a GitHub App (the mock's will do) |
 | 43 | Boxes act as their launcher on GitHub (`--box-token launcher`) | #409 | none yet (by hand, not yet run) | no, except 43h (a real GitHub App installed on two owners) |
 | 44 | an infra Box deploys to a second install | #429 | none yet (by hand, not yet run) | a second install whose Incus trusts a test client certificate; simulated GitHub |
+| 46 | a Box asks for a grant on GitHub (`[[github.grants]]`) | #435 | none yet (by hand, not yet run) | no for 46a to 46f (simulated GitHub or kitchen-mock); 46g needs a real GitHub App with Workflows: Read and write |
 
 ### Results of the Kitchen phases
 
@@ -6017,6 +6018,39 @@ unit tests).
 | **45j** the delete keeps one archive | Phase 25's delete of the Box leaves one row in `archives` for it, the capture's row with the delete's file and `deleted_at` set, and the job's log line `kept N file(s) of the last capture that the Box no longer has` for 45j2's file; the session pages keep their ids and the rating of 45g |
 | **45k** a Box lost outside the Kitchen | Launch `e2e-kitchen-kitchen-9`, send a prompt, wait for its capture (45b), then `sc delete` its Machine from the Kitchen's Machine with the Kitchen's `sc`. After the first capture run without the Machine its row has `missing_since` and no `deleted_at`; within 30 minutes its capture row has `deleted_at` and `lost = 1`, the Dashboard's Deleted view lists the archive, and its sessions stay on `$K/stats`. While `sc ls` fails (stop the tenant's Incus answer for one capture run, if the install allows it), nothing is marked lost. Then the relaunch: launch `e2e-kitchen-kitchen-11`, wait for its capture, `sc delete` its Machine and launch it again at once. The relaunch's log shows `sc create`, the first capture row has `deleted_at` and `lost = 1` before the new Machine's first capture, and the new Machine's capture is a second row; the first row's sessions and ratings stay on `$K/stats` |
 | **45l** links | A Box's statistics page and an archive's page link to `$K/stats?box=B-<id>`, the list filtered to that Box |
+
+## Phase 46 — Kitchen: a Box asks for a grant on GitHub (#435) ⚠️ written, not yet run: no runner step and no install has these steps
+
+A Box asks the Kitchen for a separate token for one repository with more
+permissions than its own token: `github-token.sh ask <repository> <name:level>...`.
+The Kitchen answers only when the Box's repository's **default branch**
+`kitchen-setup.toml` approves it in `[[github.grants]]`, and checks everything again
+at every ask: the launcher's membership and live access to the repository, the
+Box's audience, and the installation's grant. The Box's own token never changes.
+The Box re-asks shortly before the grant's token expires, so removing the entry on
+the default branch ends the grant within an hour, with no Launch.
+`images/box/README.md`, "The GitHub token", has the Box's commands.
+
+```toml
+[[github.grants]]
+repository = "studio"
+permissions = ["workflows:write"]
+```
+
+| Step | Do, and what must be observed |
+|---|---|
+| **46a** an approved grant on the Box's own repository (not scripted, not yet run) | the default branch of `$ORG/kitchen` has the entry above with `repository = "kitchen"`. On a Box of `$ORG/kitchen`: `bash ~/.kitchen-setup/box/github-token.sh ask $ORG/kitchen workflows:write` exits 0 and prints the repository and `contents:write workflows:write`; `github-token.sh grants` lists it; `~/.kitchen-setup/github-grants/` holds one file of mode `600`. The mint GitHub recorded names `repository_ids` of `$ORG/kitchen` alone and `contents: write`, `metadata: read`, `workflows: write` |
+| **46b** no entry, no grant (not scripted, not yet run) | the same ask for a repository the default branch does not list exits non-zero, writes no file, and prints the Kitchen's sentence with the `[[github.grants]]` entry to add. A Box whose file has no `[[github.grants]]` at all gets the same refusal |
+| **46c** a grant is never more than the launcher has (not scripted, not yet run) | an entry for a repository where the launcher can only read: `ask <it> contents:write` is refused, and the sentence names the launcher's access |
+| **46d** another repository needs a Box only its launcher reaches (not scripted, not yet run) | on a shared Box (no `[github] repositories`), an approved entry for another repository is refused, and the sentence says to launch a Box that names a sibling. On a launcher-alone Box the same ask succeeds |
+| **46e** a permission outside the list is refused (not scripted, not yet run) | `ask $ORG/kitchen administration:write` exits non-zero with `400` and the sentence that lists what may be granted; a file with `permissions = ["administration:write"]` stops the Launch with the parser's refusal, in both readers |
+| **46f** git and gh pick the grant's token (not scripted, not yet run) | after 46a, `git config --global --get credential.https://<GitHub host>.useHttpPath` is `true`; `printf 'protocol=https\nhost=<GitHub host>\npath=$ORG/kitchen.git\n\n' \| ~/.kitchen-setup/box/bin/git-credential-kitchen get` prints the grant's token as `password=`, and with the path of another repository the Box's own token |
+| **46g** a workflow push (not scripted, not yet run; needs a real GitHub App with Workflows: Read and write) | on a Box of a repository whose default branch approves `workflows:write` for it: a commit that changes `.github/workflows/*.yml` pushes after `ask`, and is refused with `without workflows permission` before it. For an unlisted sibling the same push stays refused, and so it does for a repository whose file has no `[[github.grants]]`. Remove the entry on the default branch: the next `ask` (or a renewal of the grant) is refused |
+
+Feature coverage (`mise run kitchen:test`): `tests/kitchen_setup.rs` (both
+readers over the `[[github.grants]]` fixtures) and `tests/box_grants.rs` (every
+check of the ask, the mint by one id, a renewal unchanged). The Box's scripts:
+`images/boxtest/tools.sh`.
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

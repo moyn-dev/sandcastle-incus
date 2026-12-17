@@ -1,0 +1,49 @@
+# expect: accepted
+[[github.grants]]
+repository = "r0"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r1"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r2"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r3"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r4"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r5"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r6"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r7"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r8"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r9"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r10"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r11"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r12"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r13"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r14"
+permissions = ["contents:read"]
+[[github.grants]]
+repository = "r15"
+permissions = ["contents:read"]

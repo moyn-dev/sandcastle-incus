@@ -3,7 +3,7 @@ use laravel::http::middleware::{LimitBody, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::guards::CliTokens;
-use crate::http::handlers::{box_github_token, box_t3, github_webhook};
+use crate::http::handlers::{box_github_grants, box_github_token, box_t3, github_webhook};
 use crate::http::handlers::{
     cli_archive_downloads, cli_archive_sessions, cli_archives, cli_box_deletes, cli_box_pairings, cli_box_sessions,
     cli_box_stops, cli_boxes, cli_cleanup, cli_cleanup_box_runs, cli_cleanup_mode, cli_cleanup_runs, cli_github_app,
@@ -18,6 +18,10 @@ const SMALL_BODY: usize = 4096;
 pub fn routes(route: &mut Router) {
     route
         .post("/github-token", box_github_token::store)
+        .middleware(LimitBody::bytes(4096))
+        .middleware(Throttle::per_minute(30));
+    route
+        .post("/github-token/grants", box_github_grants::store)
         .middleware(LimitBody::bytes(4096))
         .middleware(Throttle::per_minute(30));
 

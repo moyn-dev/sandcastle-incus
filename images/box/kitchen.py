@@ -31,6 +31,9 @@ kitchen-setup.toml, in the repo; it names what the repo needs, never a value or 
   repositories = ["studio"]       # names without the owner, at most 16; each only where the launcher may use it
   packages = "read"               # or "none"; without it the token reads the owner's container packages (GHCR)
                                   # when the Kitchen's App may, and "read" stops a launch where it may not
+  [[github.grants]]               # read from the default branch: what a box may ask the Kitchen for beside its
+  repository = "studio-next"      # token; a name in the box repo's owner, or "owner/name"; at most 16 grants
+  permissions = ["workflows:write"]  # name:level from GRANTABLE below; what one implies is added
 
 A secret names no value and no store. The Kitchen keeps the values a repo admin entered and sends them to the Box at
 a Launch, which keeps them in ~/.kitchen-setup/env, outside the clone.
@@ -58,6 +61,17 @@ TAG_PREFIX = re.compile(r"^[A-Za-z0-9._-]*$")
 AGY_SOURCE = re.compile(r"^(git|npm:[A-Za-z0-9][A-Za-z0-9._-]*)$")
 PLUGIN_KEYS = ("marketplace", "version", "plugin", "tag_prefix", "agy")
 MAX_SIBLINGS = 16
+MAX_GRANTS = 16
+GRANTS = "[[github.grants]]"
+GRANTABLE = {
+    "contents": (("read", "write"), ()),
+    "pull_requests": (("read", "write"), ()),
+    "issues": (("read", "write"), ()),
+    "workflows": (("write",), (("contents", "write"),)),
+    "actions": (("read", "write"), ()),
+    "checks": (("read", "write"), ()),
+    "statuses": (("read", "write"), ()),
+}
 FEATURES = ("nesting", "kvm")
 # What a Launch hands every box itself; a repo may not ask for these. The Kitchen refuses them too
 # (kitchen/src/actions/launch/kitchen_setup.rs).
@@ -102,6 +116,68 @@ def unknown(table: dict, keys: tuple, where: str) -> list:
 
 
 
+def is_name(name: str) -> bool:
+    return bool(SIBLING.fullmatch(name)) and name not in (".", "..")
+
+
+def is_target(repository) -> bool:
+    return isinstance(repository, str) and all(is_name(part) for part in repository.split("/", 1))
+
+
+def permission(word: str) -> tuple:
+    name, colon, level = word.partition(":")
+    if not colon:
+        return None, f"{word!r} is not name:level, such as workflows:write"
+    if name not in GRANTABLE:
+        return None, f"{word!r} names no permission a grant may give, which are {', '.join(GRANTABLE)}"
+    if level not in GRANTABLE[name][0]:
+        return None, f"{word!r} is not a level of {name}, which may be {' or '.join(GRANTABLE[name][0])}"
+    return (name, level), None
+
+
+def with_implied(permissions: dict) -> dict:
+    held = dict(permissions)
+    for name in permissions:
+        for implied, level in GRANTABLE[name][1]:
+            if implied not in held or level == "write":
+                held[implied] = level
+    return {name: held[name] for name in GRANTABLE if name in held}
+
+
+def grants(github: dict) -> tuple:
+    listed = github.get("grants", [])
+    if not isinstance(listed, list) or not all(isinstance(entry, dict) for entry in listed):
+        die(f"{GRANTS} must be an array of tables, each with repository and permissions")
+    found, left_out, seen = [], [], set()
+    for entry in listed:
+        left_out += unknown(entry, ("repository", "permissions"), GRANTS)
+        if "repository" not in entry:
+            die(f'{GRANTS} needs repository = "…"')
+        repository = entry["repository"]
+        if not is_target(repository):
+            die(f"{GRANTS} repository must be a repository name, or owner/name, got {repository!r}")
+        if repository.lower() in seen:
+            die(f"{GRANTS} names {repository} twice")
+        seen.add(repository.lower())
+        if "permissions" not in entry:
+            die(f'{GRANTS} {repository} needs permissions = ["name:level", …]')
+        words = entry["permissions"]
+        if not isinstance(words, list) or not words or not all(isinstance(word, str) for word in words):
+            die(f"{GRANTS} {repository}: permissions must be a non-empty list of name:level, got {words!r}")
+        permissions = {}
+        for word in words:
+            parsed, refusal = permission(word)
+            if refusal:
+                die(f"{GRANTS} {repository}: {refusal}")
+            if parsed[0] in permissions:
+                die(f"{GRANTS} {repository}: {parsed[0]} is named twice")
+            permissions[parsed[0]] = parsed[1]
+        found.append((repository, permissions))
+    if len(found) > MAX_GRANTS:
+        die(f"{GRANTS} has {len(found)} entries; at most {MAX_GRANTS} are allowed")
+    return found, left_out
+
+
 def table(k: dict, key: str, where: str) -> dict:
     value = k.get(key, {})
     if not isinstance(value, dict):
@@ -144,7 +220,6 @@ def kitchen(path: str) -> dict:
         if not isinstance(hint.get("required"), bool):
             die(f"[secrets.{name}] needs required = true or false")
     github = table(k, "github", "[github]")
-    within["github"] = unknown(github, ("repositories", "packages"), "[github]")
     siblings = github.get("repositories", [])
     if not isinstance(siblings, list) or not all(
             isinstance(name, str) and SIBLING.fullmatch(name) and name not in (".", "..") for name in siblings):
@@ -160,6 +235,13 @@ def kitchen(path: str) -> dict:
     packages = github.get("packages", "")
     if "packages" in github and packages not in ("read", "none"):
         die(f"[github] packages must be \"read\" or \"none\", got {packages!r}")
+    approved, in_grants = grants(github)
+    within["github"] = []
+    for key in github:
+        if key == "grants":
+            within["github"] += in_grants
+        elif key not in ("repositories", "packages"):
+            within["github"].append(warn(f"[github] {shown_key(key)}"))
     agents = table(k, "agents", "[agents]")
     within["agents"] = unknown(agents, ("plugins",), "[agents]")
     wanted = agents.get("plugins")
@@ -173,7 +255,7 @@ def kitchen(path: str) -> dict:
         else:
             left_out.append(warn(f"[{shown_key(key)}]" if isinstance(value, dict) else shown_key(key)))
     return {"features": features, "apt": apt, "secrets": secrets, "siblings": siblings, "packages": packages,
-            "plugins": wanted, "left_out": left_out}
+            "plugins": wanted, "grants": approved, "left_out": left_out}
 
 
 
@@ -188,6 +270,9 @@ def plan(k: dict) -> None:
         print(f"    setup      in step 4, after mise install: apt {' '.join(k['apt'])}")
     if k["siblings"]:
         print(f"    github     the box's token also reaches, where its launcher may: {', '.join(k['siblings'])}")
+    for repository, permissions in k["grants"]:
+        words = " ".join(f"{name}:{level}" for name, level in with_implied(permissions).items())
+        print(f"    grant      a box may ask for {repository}: {words}")
     if k["plugins"] is not None:
         print(f"    agents     plugins: {' '.join(k['plugins']) or 'none'}")
     print("    packages   " + {

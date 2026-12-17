@@ -1,0 +1,4 @@
+# expect: refused: [[github.grants]] repository must be a repository name, or owner/name, got '../studio'
+[[github.grants]]
+repository = "../studio"
+permissions = ["workflows:write"]

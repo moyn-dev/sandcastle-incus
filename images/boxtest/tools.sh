@@ -386,6 +386,76 @@ answer 200 $'access_token=ghs_HAND_0123456789abcdefghi\nexpires_at=4000000001\n'
 check "renew renews a token that is not due" "renewed GH_TOKEN" token renew
 check "renew wrote the new token" "GH_TOKEN=ghs_HAND_0123456789abcdefghi" cat "$state/env"
 
+secrets PROXY_API_KEY=pk GH_TOKEN=ghs_MAIN GH_RENEWAL_SECRET=kitchen_box_OLD GH_RENEWAL_URL=https://ks.test/renew "GH_TOKEN_EXPIRES_AT=$((now + 3600))"
+granted=$'access_token=ghs_GRANT_0123456789abcdefghij\nexpires_at=4000000000\nrepository=Moyn-Dev/Studio-Next\npermissions=contents:write workflows:write\n'
+grant_file=$state/github-grants/moyn-dev__studio-next
+answer 200 "$granted"
+check "ask prints what the Kitchen granted" "granted contents:write workflows:write on Moyn-Dev/Studio-Next until" token ask moyn-dev/studio-next workflows:write
+check "ask sends the renewal secret off the command line, the repository and the permissions to /grants" "--data-urlencode secret@- --data-urlencode repository=moyn-dev/studio-next --data-urlencode permissions=workflows:write https://ks.test/renew/grants kitchen_box_OLD" xargs < "$box/sent"
+check "the grant is written under the repository GitHub named, in lower case" "GRANT_TOKEN=ghs_GRANT_0123456789abcdefghij" cat "$grant_file"
+check "the grant file is for the login user only" "600" stat -c %a "$grant_file"
+exact "get <repository> gives the grant's token" "ghs_GRANT_0123456789abcdefghij" token get Moyn-Dev/Studio-Next
+exact "a grant with an hour left asks the Kitchen nothing" "1" calls
+exact "get alone still gives the box's own token" "ghs_MAIN" token get
+exact "get for a repository without a grant gives the box's own token" "ghs_MAIN" token get moyn-dev/other
+check "grants lists the repository, its permissions and its expiry" "$(printf 'Moyn-Dev/Studio-Next\tcontents:write workflows:write\t')" token grants
+answer 200 "$granted"
+token ask studio-next pull_requests:read > /dev/null
+check "a second ask for a held repository, by its name alone, asks for the held permissions too" "permissions=contents:write pull_requests:read workflows:write" xargs < "$box/sent"
+answer 200 "$granted"
+token ask moyn-dev/studio-next contents:read > /dev/null
+check "a lower level asked again keeps the higher one held" "permissions=contents:write workflows:write https" xargs < "$box/sent"
+sed -i "s/^GRANT_EXPIRES_AT=.*/GRANT_EXPIRES_AT=$((now + 60))/" "$grant_file"
+answer 200 "${granted/ghs_GRANT_/ghs_AGAIN_}"
+exact "a grant about to expire is asked again" "ghs_AGAIN_0123456789abcdefghij" token get moyn-dev/studio-next
+check "with the permissions it holds" "repository=Moyn-Dev/Studio-Next --data-urlencode permissions=contents:write workflows:write" xargs < "$box/sent"
+answer 503 "The Kitchen could not ask GitHub now"
+check "an ask the Kitchen cannot answer yet is tried three times, then stops with its sentence" "The Kitchen could not ask GitHub now" token ask moyn-dev/docs contents:read
+exact "three times" "3" calls
+answer 200 $'access_token=<html>\nexpires_at=4000000000\nrepository=moyn-dev/docs\npermissions=contents:read\n'
+check "an answer that is no grant is refused" "answered something that is not a grant" token ask moyn-dev/docs contents:read
+answer 200 $'access_token=ghs_GRANT_0123456789abcdefghij\nexpires_at=4000000000\nrepository=../../env\npermissions=contents:read\n'
+check "a repository that is no owner/name is refused" "answered something that is not a grant" token ask moyn-dev/docs contents:read
+exact "and writes no grant for it" "moyn-dev__studio-next" ls "$state/github-grants"
+refusal="moyn-dev/kitchen's default branch does not approve workflows:write on moyn-dev/docs. Add to kitchen-setup.toml there: [[github.grants]] repository = \"docs\" permissions = [\"workflows:write\"]"
+answer 403 "$refusal"
+check "a refused ask prints the Kitchen's sentence" "$refusal" token ask moyn-dev/docs workflows:write
+# shellcheck disable=SC2329 # exact calls it
+token_rc() { token "$@" > /dev/null 2>&1; echo "rc=$?"; }
+exact "and fails" "rc=1" token_rc ask moyn-dev/docs workflows:write
+exact "a refusal is final: the Kitchen is asked once per ask" "2" calls
+check "ask checks the shape of a permission before it asks" "admin is no permission" token ask moyn-dev/docs admin
+check "ask needs a permission" "usage: github-token.sh ask" token ask moyn-dev/docs
+sed -i "s/^GRANT_EXPIRES_AT=.*/GRANT_EXPIRES_AT=$((now + 60))/" "$grant_file"
+answer 403 "moyn-dev/kitchen's default branch no longer approves workflows:write on moyn-dev/studio-next."
+check "a grant the default branch no longer approves is refused at its renewal" "no longer approves" token get moyn-dev/studio-next
+check "and taken off the box" "no" sh -c "test -e $grant_file || echo no"
+exact "the box's own token is given for it after" "ghs_MAIN" token get moyn-dev/studio-next
+check "grants says when the box holds none" "this box holds no grant" token grants
+
+answer 200 "$granted"
+token ask moyn-dev/studio-next workflows:write > /dev/null
+# shellcheck disable=SC2329 # check calls it
+helper() { printf '%s\n' "${@:2}" "" | on_box git-credential-kitchen "$1"; }
+check "git gets the grant's token for its repository" "$(printf 'username=x-access-token\npassword=ghs_GRANT_0123456789abcdefghij')" helper get protocol=https host=github.com path=moyn-dev/studio-next.git
+check "named in another case, without .git" "password=ghs_GRANT_0123456789abcdefghij" helper get protocol=https host=github.com path=Moyn-Dev/Studio-Next
+check "a repository without a grant goes to gh, with the box's token" "gh auth git-credential get with ghs_MAIN" helper get protocol=https host=github.com path=moyn-dev/other.git
+check "so does a request without a path" "gh auth git-credential get with ghs_MAIN" helper get protocol=https host=github.com
+check "and another host" "gh auth git-credential get with ghs_MAIN" helper get protocol=https host=gist.github.com path=moyn-dev/studio-next.git
+check "store goes to gh" "gh auth git-credential store with ghs_MAIN" helper store protocol=https host=github.com path=moyn-dev/studio-next.git username=x-access-token password=p
+check "erase goes to gh" "gh auth git-credential erase with ghs_MAIN" helper erase protocol=https host=github.com path=moyn-dev/studio-next.git
+printf 'GH_HOST=github.example.test\n' >> "$state/env"
+check "the Enterprise host GH_HOST names in env gets the grant's token" "password=ghs_GRANT_0123456789abcdefghij" helper get protocol=https host=github.example.test path=moyn-dev/studio-next.git
+sed -i '/^GH_HOST=/d' "$state/env"
+check "real git asks the helper with the path and takes the grant's token" "password=ghs_GRANT_0123456789abcdefghij" on_box git -c credential.helper= -c "credential.https://github.com.helper=!'$state/box/bin/git-credential-kitchen'" -c credential.https://github.com.useHttpPath=true credential fill <<<$'url=https://github.com/moyn-dev/studio-next.git\n'
+check "gh -R <repository> gets the grant's token" "gh pr list -R moyn-dev/studio-next with ghs_GRANT_0123456789abcdefghij" on_box gh pr list -R moyn-dev/studio-next
+check "gh --repo <repository> too" "with ghs_GRANT_0123456789abcdefghij" on_box gh pr create --repo moyn-dev/studio-next
+check "gh --repo=<repository> too" "with ghs_GRANT_0123456789abcdefghij" on_box gh pr create --repo=Moyn-Dev/Studio-Next
+check "gh with GH_REPO naming it too" "gh pr list with ghs_GRANT_0123456789abcdefghij" on_box env GH_REPO=moyn-dev/studio-next gh pr list
+check "gh for another repository gets the box's token" "with ghs_MAIN" on_box gh pr list -R moyn-dev/other
+check "gh without a repository gets the box's token" "gh api user with ghs_MAIN" on_box gh api user
+rm -rf "$state/github-grants"
+
 # A renewal under way when a launch by hand arrives: the launch waits for it, then its token stands.
 # flock here tells the test that it was asked, so the test knows the launch has reached the lock.
 cat > "$box/stub/flock" <<SH
@@ -775,7 +845,8 @@ check "the thread asks the agent to read the issue" "t3 thread start . please re
 check "the clone is on the issue's branch" "issues/12" git -C "$lb/foo" rev-parse --abbrev-ref HEAD
 check "commits carry the launcher's GitHub name, which the Launch names" "Test Er" git config -f "$lb/.gitconfig" user.name
 check "commits carry the launcher's GitHub address" "7+tester@users.noreply.github.com" git config -f "$lb/.gitconfig" user.email
-check "git asks box/bin/gh for the token" "!'$lb/.kitchen-setup/box/bin/gh' auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
+check "git asks box/bin/git-credential-kitchen for the token" "!'$lb/.kitchen-setup/box/bin/git-credential-kitchen'" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
+exact "and sends it the repository's path, for a grant" "true" git config -f "$lb/.gitconfig" credential.https://github.com.useHttpPath
 check "the proxy goes to Claude Code" "ANTHROPIC_BASE_URL=https://proxy.test" cat "$lb/.kitchen-setup/agent.env"
 check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.codex/config.toml"
 check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.kitchen-setup/box/box.sh serve 3773 $lb/foo" cat "$lb/.config/systemd/user/kitchen-t3.service"
@@ -838,6 +909,7 @@ jq '. + {"theme": "dark"} | .providerInstances.mine = {"driver": "codex"}' "$t3"
 for d in .claude .codex; do
   check "the sandcastle skill is in $d/skills" "name: sandcastle" head -3 "$lb/$d/skills/sandcastle/SKILL.md"
   exact "and the same as images/box/skills/sandcastle" "" diff -r -x .sc-skill-version images/box/skills/sandcastle "$lb/$d/skills/sandcastle"
+  exact "the github-access skill is in $d/skills, as images/box/skills/github-access" "" diff -r images/box/skills/github-access "$lb/$d/skills/github-access"
   if [ -n "${SC_SKILL_VERSION:-}" ]; then
     check "its marker has the version sc computes for the skill" "version=$SC_SKILL_VERSION" cat "$lb/$d/skills/sandcastle/.sc-skill-version"
   else
@@ -864,7 +936,7 @@ check "and hands T3 the new key" "pk2" jq -r .providerInstances.antigravity.conf
 t3_masks
 rotated=$(LAUNCH_KEY=pk2 launch https://proxy.test)
 check "a Launch with that key again finds T3 as it left it" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   already')" echo "$rotated"
-check "a second Launch leaves the skills alone" "$(printf -- '-- skill: publish-port and sandcastle for Claude Code, sandcastle for Codex\n   already')" echo "$again"
+check "a second Launch leaves the skills alone" "$(printf -- '-- skill: publish-port, sandcastle and github-access for Claude Code, sandcastle and github-access for Codex\n   already')" echo "$again"
 exact "a second Launch starts no second thread" "1" grep -c "thread start" "$lb/calls"
 check "a second Launch finds the Box's ports open" "$(printf -- "-- ports: T3's port 3773 and 8000 to 8999 open behind the Box's HTTPS names\n   already")" echo "$again"
 exact "a second Launch opens no port" "1" grep -c "^sc-port open" "$lb/calls"
@@ -912,6 +984,7 @@ check "a second Launch finds the plugins as they were" "$(printf -- '-- plugins:
 calls_before=$(wc -l < "$lb/calls")
 release michael-denyer/pstack-claude pstack 0.9.190
 echo changed >> "$lb/.codex/skills/sandcastle/SKILL.md"
+echo changed >> "$lb/.claude/skills/github-access/SKILL.md"
 echo stray > "$lb/.claude/skills/sandcastle/stray.md"
 release mattpocock/skills mattpocock-skills 1.3.3
 newer=$(launch https://proxy.test)
@@ -921,9 +994,10 @@ check "and agy" "agy: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
 check "and agy's other plugin, from the new tag" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
 check "and mattpocock-skills in Codex" "codex: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
 check "the step ends done" "   done " plugins_of "$newer"
-check "a Launch repairs a skill that was changed" "$(printf -- '-- skill: publish-port and sandcastle for Claude Code, sandcastle for Codex\n   done')" echo "$newer"
+check "a Launch repairs a skill that was changed" "$(printf -- '-- skill: publish-port, sandcastle and github-access for Claude Code, sandcastle and github-access for Codex\n   done')" echo "$newer"
 for d in .claude .codex; do
   exact "$d/skills/sandcastle is as images/box/skills/sandcastle again" "" diff -r -x .sc-skill-version images/box/skills/sandcastle "$lb/$d/skills/sandcastle"
+  exact "$d/skills/github-access is as images/box/skills/github-access again" "" diff -r images/box/skills/github-access "$lb/$d/skills/github-access"
 done
 check "Claude Code's marketplace goes to the release's tag, not the branch" "claude plugin marketplace add michael-denyer/pstack-claude#v0.9.190" tail -n +"$((calls_before + 1))" "$lb/calls"
 check "Claude Code is told to install the plugin from it" "claude plugin install pstack@pstack-claude" tail -n +"$((calls_before + 1))" "$lb/calls"
@@ -1124,7 +1198,8 @@ fi
 enterprise=$(printf 'PROXY_API_KEY=pk\nGH_TOKEN=gho_ENT\nGH_HOST=github.example.test\n' | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
   on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 12 https://proxy.test 3773 2>&1; echo "rc=$?")
 exact "a Launch for a GitHub Enterprise host exits 0" "rc=0" tail -1 <<<"$enterprise"
-check "git asks box/bin/gh for that host's token too" "!'$lb/.kitchen-setup/box/bin/gh' auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.example.test.helper
+check "git asks box/bin/git-credential-kitchen for that host's token too" "!'$lb/.kitchen-setup/box/bin/git-credential-kitchen'" git config -f "$lb/.gitconfig" --get-all credential.https://github.example.test.helper
+exact "with the repository's path" "true" git config -f "$lb/.gitconfig" credential.https://github.example.test.useHttpPath
 on_lb bash "$lb/.kitchen-setup/box/bin/gh" auth status
 check "gh gets the token under the name it reads for another host" "gh auth status with gho_ENT, for another host gho_ENT" cat "$lb/calls"
 t3_masks
@@ -1199,6 +1274,8 @@ for f in .claude/projects/foo/s.jsonl .claude/history.jsonl .claude/todos/t.json
   .config/incus/client.crt .config/incus/client.key .config/incus/config.yml .config/incus/servercerts/other.crt; do
   echo secret > "$lb/$f"
 done
+mkdir -p "$lb/.kitchen-setup/github-grants"
+echo secret > "$lb/.kitchen-setup/github-grants/moyn-dev__studio-next"
 cp "$lb/.kitchen-setup/env" "$lb/.kitchen-setup/kitchen-setup.toml"
 printf '\n[marketplaces.keep]\nsource = "k"\n' >> "$lb/.codex/config.toml"
 printf '{"auths":{"quay.io":{"auth":"cTpy"}},"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}\n' > "$lb/.docker/config.json"
@@ -1215,7 +1292,7 @@ left=''
 for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
   .kitchen-setup/jot-token .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
-  .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
+  .kitchen-setup/github-grants .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \
   .codex/state_5.sqlite .bash_history .zsh_history .python_history .node_repl_history .lesshst .config/gh/hosts.yml \
   .config/incus; do
@@ -1226,14 +1303,14 @@ check "nor the Incus client key an infra repository's setup wrote" "removed $lb/
 exact "env and agent.env stay for shell.sh, empty" "00" sh -c "echo \$(wc -c < '$lb/.kitchen-setup/env') \$(wc -c < '$lb/.kitchen-setup/agent.env')"
 exact "nor the launcher's git name" "" git config -f "$lb/.gitconfig" user.name
 exact "nor their git address" "" git config -f "$lb/.gitconfig" user.email
-check "git still asks box/bin/gh for the token" "auth git-credential" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
+check "git still asks box/bin/git-credential-kitchen for the token" "!'$lb/.kitchen-setup/box/bin/git-credential-kitchen'" git config -f "$lb/.gitconfig" --get-all credential.https://github.com.helper
 exact "nor the proxy in Codex's config, whose own tables stay" "01" sh -c "echo \$(grep -c proxy '$lb/.codex/config.toml') \$(grep -c '^\[marketplaces.keep\]' '$lb/.codex/config.toml')"
 exact "nor the proxy in agy's settings, whose other keys stay" '{"theme":"mine"}' jq -c . "$lb/.gemini/antigravity-cli/settings.json"
 exact "nor Docker's auths, whose credential helpers stay" '{"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}' jq -c . "$lb/.docker/config.json"
 kept=''
 for f in .kitchen-setup/box/box.sh .kitchen-setup/shell.sh .t3/runtime/versions/v .claude/plugins/installed_plugins.json \
   .claude/skills/sandcastle/SKILL.md .claude/CLAUDE.md .claude/pstack-models.md .codex/AGENTS.md .codex/pstack-models.md \
-  .codex/skills/sandcastle/SKILL.md .config/systemd/user/kitchen-t3.service foo/.git; do
+  .codex/skills/sandcastle/SKILL.md .claude/skills/github-access/SKILL.md .codex/skills/github-access/SKILL.md .config/systemd/user/kitchen-t3.service foo/.git; do
   [ -e "$lb/$f" ] || kept+=" $f"
 done
 exact "generalize keeps the setup: box, shell.sh, T3's runtime, plugins, skills, instructions, the clone" "" echo "$kept"

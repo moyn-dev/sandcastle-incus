@@ -55,6 +55,22 @@ pub async fn access(login: &str, repository: &Repository) -> laravel::Result<Rep
         .unwrap_or(RepositoryAccess::None))
 }
 
+pub async fn set_kitchen_setup(login: &str, text: Option<&str>) -> laravel::Result<()> {
+    let store = cache::store(ROSTER)?;
+    match text {
+        Some(text) => store.put(&setup_key(login), text.to_owned(), (10 * 365).days()).await,
+        None => store.forget(&setup_key(login)).await.map(|_| ()),
+    }
+}
+
+pub async fn kitchen_setup(login: &str) -> laravel::Result<Option<String>> {
+    cache::store(ROSTER)?.get(&setup_key(login)).await
+}
+
+fn setup_key(login: &str) -> String {
+    format!("simulated-github:kitchen-setup:{}", login.to_ascii_lowercase())
+}
+
 /// From now on simulated GitHub answers an error to every question about the repository, as
 /// GitHub does when it fails. `false` ends that.
 pub async fn set_trouble(repository: &Repository, trouble: bool) -> laravel::Result<()> {
@@ -171,6 +187,15 @@ pub struct SimulatedPerson {
     pub conflicts: BTreeSet<(Repository, u64)>,
 }
 
+pub fn repository_id(repository: &Repository) -> u64 {
+    let name = repository.to_string().to_ascii_lowercase();
+    let sum = Sha256::digest(format!("sandcastle-simulated-github-repository:{name}"));
+    let mut first = [0; 8];
+    first.copy_from_slice(&sum[..8]);
+
+    u64::from_be_bytes(first) >> 1
+}
+
 /// When simulated GitHub says a repository was created, unless a sign-in says otherwise: before
 /// the Kitchen stored any secret, so the repository is older than every value.
 pub const CREATED_LONG_AGO: &str = "2008-01-01T00:00:00Z";
@@ -224,14 +249,11 @@ impl SimulatedPerson {
         if access < RepositoryAccess::Read {
             return None;
         }
-        let id = self.repository_ids.get(repository).copied().unwrap_or_else(|| {
-            let name = repository.to_string().to_ascii_lowercase();
-            let sum = Sha256::digest(format!("sandcastle-simulated-github-repository:{name}"));
-            let mut first = [0; 8];
-            first.copy_from_slice(&sum[..8]);
-
-            u64::from_be_bytes(first) >> 1
-        });
+        let id = self
+            .repository_ids
+            .get(repository)
+            .copied()
+            .unwrap_or_else(|| repository_id(repository));
 
         let created_at = self
             .repository_created

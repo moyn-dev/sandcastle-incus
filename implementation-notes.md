@@ -12425,3 +12425,36 @@ The worker records the latest job atomically on the appliance. It rejects
 downgrades because an older release can remove the API the operator is using.
 The focused E2E uses a build overlay for release origins so the production API
 never accepts an arbitrary download location.
+
+## 2026-12-17: a Box asks for a grant on GitHub (#435, first slice)
+
+#435 asked for `[github] workflows = ["studio-next"]`, read at a Launch. The operator widened it: an agent that hits
+any GitHub permission wall should ask for what it lacks and carry on without a relaunch, and the unblock should later
+offer to become permanent in `kitchen-setup.toml`. The work is cut into slices; this is the first.
+
+- **The ask is stateless in the Kitchen.** The Box sends `repository` and `permissions` with its renewal secret to
+  `POST /api/github-token/grants`, and sends the same ask again when the grant's token is due. Every ask reads the
+  default branch's `[[github.grants]]` with the App and checks the launcher's live access, membership and the Box's
+  audience. Considered: a `box_grants` table created at the first ask. Rejected for this slice: its only content would
+  copy the file, and the file already owns approval. The click approval of the next slice brings the table, as a
+  second source behind the one approval function.
+- **Approval comes from the default branch of the Box's own repository only.** The named repository's own file is not
+  asked. A branch alone never decides what a launcher's token reaches, the rule `Siblings::also_in` follows.
+- **One token per grant, for one repository id.** The Box's own `GH_TOKEN` never carries a granted permission, because
+  an installation token's permissions apply to every repository it reaches. git picks the token by repository through
+  a credential helper of the Box (`credential.useHttpPath`), `gh` by `-R`/`GH_REPO`.
+- **A fixed list of grantable permissions** (`contents`, `pull_requests`, `issues`, `workflows`, `actions`, `checks`,
+  `statuses`), `name:level` everywhere, `workflows:write` implies `contents:write`. Never `administration`, `secrets`
+  or `members`.
+- **Another repository only on a launcher-alone Box.** The audience of a Box is fixed when it is made; a grant on
+  another repository on a shared Box would lend the launcher's access to everyone who reaches it.
+- **Launcher-token mode is refused.** The token there is the person's own and cannot be held to one repository.
+- **The App's manifest is unchanged.** Adding every grantable permission to `permissions()` would list them as
+  missing on every installation's status page. The refusal says what the App and the installation must accept.
+- **Choices made while building it.** A grant the Kitchen refuses with `403` at renewal is removed from the Box, so
+  git and gh fall back to the Box's own token instead of failing on a dead one. `ask <name>` without an owner matches a
+  held grant by name and asks for `owner/name` when two owners match, because the Box does not know its repository's
+  owner. The Kitchen reads the default branch's file with a `contents: read` token minted by the Box repository's id,
+  not the cached token by name, so a renamed repository still reads its file. A grant matches the asked repository by
+  name first and only then by the id GitHub gives the grant's name. Under simulated GitHub the launcher's
+  `kitchen_setup` from `/auth/simulate` is kept in the cache, because an ask carries no person's token.

@@ -53,6 +53,7 @@ use crate::actions::membership::{self, Standing};
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, PendingSecret, StoredSiblings, User};
 
+pub mod grants;
 pub mod handover;
 
 use self::handover::{Handover, Matched, SecretHash, Sends};
@@ -516,17 +517,8 @@ impl RenewalRefused {
 /// whether the secret was the Box's current or its next one. Never the secret, its hash or the
 /// token.
 pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxGitHubToken, RenewalRefused>> {
-    let hash = SecretHash::of(secret);
-    // The promotion first, in its one statement, and then one read by the one column. Reading
-    // first and promoting after would act on a record that a Launch or another renewal may have
-    // changed in between, and two reads, one per column, would miss a secret that was promoted
-    // between them.
-    let matched = if proved(&hash).await? {
-        Matched::Next
-    } else {
-        Matched::Current
-    };
-    let Some(record) = BoxRecord::first_where(BoxRecord::github_renewal_hash.eq(hash.as_str())).await? else {
+    let (matched, record) = by_secret(secret).await?;
+    let Some(record) = record else {
         tracing::info!(
             %client,
             secret = "unknown",
@@ -573,6 +565,22 @@ pub async fn renew(secret: &str, client: IpAddr) -> laravel::Result<Result<BoxGi
     }
 
     Ok(renewed)
+}
+
+async fn by_secret(secret: &str) -> laravel::Result<(Matched, Option<BoxRecord>)> {
+    let hash = SecretHash::of(secret);
+    // The promotion first, in its one statement, and then one read by the one column. Reading
+    // first and promoting after would act on a record that a Launch or another renewal may have
+    // changed in between, and two reads, one per column, would miss a secret that was promoted
+    // between them.
+    let matched = if proved(&hash).await? {
+        Matched::Next
+    } else {
+        Matched::Current
+    };
+    let record = BoxRecord::first_where(BoxRecord::github_renewal_hash.eq(hash.as_str())).await?;
+
+    Ok((matched, record))
 }
 
 async fn renew_for(record: &BoxRecord) -> laravel::Result<Result<BoxGitHubToken, RenewalRefused>> {
