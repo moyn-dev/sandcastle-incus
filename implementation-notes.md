@@ -12011,3 +12011,14 @@ to each machine with `sc fix <m> --only ssh-key`, through Incus. Alternatives: u
 for that install, but a jump of 20 releases on an install shared with other tenants, so the operator's call), or add a
 `moyn-dev` user to the machine whose key write failed (done for `msb-oracle`; it removed the one failure but not the
 time). The flag is additive and excludes `--ssh-public-key`, so a login never silently drops an explicit key.
+
+## 2026-12-17 — Delegated deployment updates
+
+The new `--via-auth` flag keeps direct Incus updates available for bootstrap
+and recovery. A Sandcastle admin authorizes the operation through the existing
+CLI login. The Auth App chooses its installation and delegates the job to a
+transient systemd service because its own process restarts during the update.
+The worker records the latest job atomically on the appliance. It rejects
+downgrades because an older release can remove the API the operator is using.
+The focused E2E uses a build overlay for release origins so the production API
+never accepts an arbitrary download location.

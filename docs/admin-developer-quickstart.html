@@ -279,7 +279,11 @@ sc c dev                                     <span class="comment"># create + SS
 sc project create web --broker https://&lt;tenant-gateway&gt;:9443 --cert … --key …  <span class="comment"># a second project</span></code></pre>
       <p>The client needs the <code>incus</code> client (<code>apt-get install incus-client</code> / <code>brew install incus</code>) and must be a Tailscale node — <code>sc login</code> refuses up front otherwise and prints the install one-liner. Full runbook: <code>docs/e2e-sc2.md</code>.</p>
       <h3>Keeping it updated</h3>
-      <p>Updates are always operator/tenant-initiated, never automatic. When a new GitHub release is out:</p>
+      <p>For an older installation, first use <code>sc-adm update</code> with Incus admin access to install a release that supports delegated updates. Update your CLI too. Then sign in as a Sandcastle admin and check the target before you confirm the update.</p>
+      <pre><code>sc admin update --via-auth --check
+sc admin update --via-auth
+sc admin update --via-auth --status</code></pre>
+      <p>The Auth App runs the update through its mounted Incus socket. You can close the terminal and reconnect to check the latest job. Use the direct commands below if the Auth App cannot start, or to roll back.</p>
       <pre><code>sc-adm update --check     <span class="comment"># fleet table: auth-app, broker, sidecars (stamped versions vs latest)</span>
 sc-adm update             <span class="comment"># update the global components (auth-app + broker, and the Kitchen if deployed); idempotent</span>
 sc-adm update --prefix NAME   <span class="comment"># pick the install when several share this Incus remote</span>

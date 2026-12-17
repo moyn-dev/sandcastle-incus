@@ -9,6 +9,28 @@ For the "why" behind specific choices see `implementation-notes.md`
 (2026-07-17, "self-update system (#124)"). Domain vocabulary is canonical in
 `CONTEXT.md`.
 
+## Run an update with a Sandcastle admin login
+
+Once the Auth App and CLI support delegated updates, run
+`sc admin update --via-auth --check` to see the selected installation.
+Run `sc admin update --via-auth` to confirm a release. Add `--all-tenants`
+to include sidecars. The Auth App derives the prefix from its own configuration
+and uses the mounted Incus socket. It requires the standard prefixed appliance
+names created by `sc-adm install`. Keep direct Incus access for provisioning,
+bootstrap, custom layouts, rollback and recovery.
+
+The API accepts a stable release tag and the sidecar choice. The worker checks
+all release assets against the official SHA-256 manifest before it writes any
+binaries. A transient systemd service runs independently of the Auth App.
+It updates the Auth App last, then checks its database through `/healthz`.
+
+Use `sc admin update --via-auth --status` after a disconnect. The latest job
+lives in `/var/lib/sandcastle/auth/update.json` on the appliance. A failed
+job can leave earlier components updated. Correct the reported problem and
+rerun the same version. The worker has a one-hour limit. If the API stays
+offline, inspect `journalctl -u sandcastle-deployment-update.service` on the
+appliance and recover with `sc-adm update`. Avoid concurrent direct updates.
+
 ---
 
 ## 1. The one distinction that matters: `user.sandcastle.kind`
