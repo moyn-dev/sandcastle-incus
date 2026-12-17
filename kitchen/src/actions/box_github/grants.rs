@@ -6,7 +6,7 @@ use std::net::IpAddr;
 
 use laravel::prelude::StatusCode;
 
-use super::by_secret;
+use super::{NoLauncher, by_secret, launcher_of};
 use crate::actions::boxes::Audience;
 use crate::actions::github::{self, Repository};
 use crate::actions::github_app::{
@@ -14,7 +14,7 @@ use crate::actions::github_app::{
     Level, Named, RepositoryReader,
 };
 use crate::actions::launch::{KitchenSetup, python_repr};
-use crate::actions::membership::{self, Standing};
+use crate::actions::membership;
 use crate::config::box_token::BoxTokenMode;
 use crate::models::{BoxRecord, User};
 
@@ -126,6 +126,16 @@ pub enum AskRefused {
     Token(BoxTokenRefused),
 }
 
+impl From<NoLauncher> for AskRefused {
+    fn from(refused: NoLauncher) -> Self {
+        match refused {
+            NoLauncher::Unknown => Self::Unknown,
+            NoLauncher::Left => Self::LauncherLeft,
+            NoLauncher::Unconfirmed(login) => Self::LauncherUnconfirmed(login),
+        }
+    }
+}
+
 fn token_words(refused: &BoxTokenRefused) -> String {
     match refused {
         BoxTokenRefused::NotGranted { .. } => format!("{refused} {APP_MUST_ASK}"),
@@ -216,14 +226,10 @@ async fn ask_for(
     repository: &str,
     permissions: &str,
 ) -> laravel::Result<Result<GrantedToken, AskRefused>> {
-    let (Some(launcher), Some(own_id)) = (User::find(record.user_id).await?, record.github_repository_id) else {
-        return Ok(Err(AskRefused::Unknown));
+    let (launcher, own_id) = match launcher_of(record).await? {
+        Ok(found) => found,
+        Err(refused) => return Ok(Err(refused.into())),
     };
-    match membership::standing(&launcher).await? {
-        Standing::Served => {}
-        Standing::Left => return Ok(Err(AskRefused::LauncherLeft)),
-        Standing::Refused(_) => return Ok(Err(AskRefused::LauncherUnconfirmed(launcher.login))),
-    }
     if record.launcher_token && BoxTokenMode::now() == BoxTokenMode::Launcher {
         return Ok(Err(AskRefused::LauncherMode));
     }
