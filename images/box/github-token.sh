@@ -69,10 +69,11 @@ token_shaped() {
   [[ ${#1} -le 4096 && $1 =~ ^gh[su]_[A-Za-z0-9._~+/=-]{20,}$ ]]
 }
 
-# The Kitchen answers 503 when it could not ask GitHub or its GitHub App lacks something for now: that is tried
-# again, three times in all. Any other answer is final.
+# post <url> <curl arguments...> prints the Kitchen's HTTP status on its first line, empty when it did not answer,
+# and its answer after. The Kitchen answers 503 when it could not ask GitHub or its GitHub App lacks something for
+# now: that is tried again, three times in all. Any other answer is final.
 post() {
-  local url=$1 answer try
+  local url=$1 answer try status body
   shift
   for try in 1 2 3; do
     [ "$try" = 1 ] || sleep 5
@@ -85,12 +86,14 @@ post() {
     fi
     [[ $status == 503 || -z $status ]] || break
   done
+  printf '%s\n%s' "$status" "$body"
 }
 
 # The Kitchen answers 200 with two lines: access_token=, expires_at=.
 renew() {
-  local status body line token='' expires=''
-  post "$GH_RENEWAL_URL"
+  local answer status body line token='' expires=''
+  answer=$(post "$GH_RENEWAL_URL")
+  status=${answer%%$'\n'*} body=${answer#*$'\n'}
   [ "$status" = 200 ] ||
     die "$GH_RENEWAL_URL did not renew the GitHub token: ${body:-no answer}
   The token on this box stays as it is until it expires. Launching again from the issue's link writes a new one."
@@ -131,9 +134,10 @@ union() {
 }
 
 ask_grant() {
-  local url=${GH_RENEWAL_URL%/}/grants status body line token='' expires='' named='' minted='' file
+  local url=${GH_RENEWAL_URL%/}/grants answer status body line token='' expires='' named='' minted='' file
   renewable || die "this box has no renewal secret: it was launched with a GH_TOKEN alone, and the Kitchen grants nothing to it"
-  post "$url" --data-urlencode "repository=$1" --data-urlencode "permissions=$2"
+  answer=$(post "$url" --data-urlencode "repository=$1" --data-urlencode "permissions=$2")
+  status=${answer%%$'\n'*} body=${answer#*$'\n'}
   if [ "$status" != 200 ]; then
     if [ "$status" = 403 ] && repository_shaped "$1" && [ -f "$(grant_file "$1")" ]; then
       rm -f "$(grant_file "$1")"
