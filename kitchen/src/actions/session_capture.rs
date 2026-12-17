@@ -34,6 +34,10 @@ pub const LIMIT: Duration = Duration::from_secs(10 * 60);
 /// `sc stop` need theirs.
 pub const STOP_LIMIT: Duration = Duration::from_secs(4 * 60);
 
+/// How long a capture's Machine must be missing from the listings before the capture is lost:
+/// two scheduled runs, 15 minutes apart, less a minute for the scheduler's jitter.
+const MISSING_FOR: Duration = Duration::from_secs(14 * 60);
+
 /// How often the tar is fetched before the capture gives up on it.
 const FETCH_TRIES: u32 = 2;
 
@@ -257,24 +261,37 @@ async fn keep(record: &BoxRecord, current: Option<&Archive>, snapshot: &Snapshot
     .await
 }
 
-/// A Box's Machine that a listing that worked does not list any more, and that no job of the
-/// Kitchen is busy with, went outside the Kitchen: its capture becomes its archive.
+/// A Box's Machine that two listings that worked, `MISSING_FOR` apart and none between them
+/// listing it, do not list, and that no job of the Kitchen is busy with, went outside the
+/// Kitchen: its capture becomes its archive. One listing is not enough: losing a capture ends
+/// the live redaction of what the Box was given, and a Box that still runs must keep it.
 async fn promote_lost(machines: &[Machine]) -> laravel::Result<()> {
+    let now = Timestamp::from(laravel::now());
     let captures = Archive::query()
         .filter(Archive::deleted_at.is_null() & Archive::box_id.is_not_null())
         .get()
         .await?;
-    for archive in captures {
+    for mut archive in captures {
         let Some(record) = BoxRecord::find(archive.box_id.unwrap_or_default()).await? else {
             continue;
         };
-        if machines.iter().any(|machine| machine.name == record.machine)
-            || jobs::unfinished(&record.machine).await?.is_some()
-        {
+        let listed = machines.iter().any(|machine| machine.name == record.machine);
+        if listed || jobs::unfinished(&record.machine).await?.is_some() {
+            if archive.missing_since.is_some() {
+                update!(archive { missing_since: None::<Timestamp> }).await?;
+            }
             continue;
         }
-        archives::lose(&archive, &record).await?;
-        tracing::info!(machine = %record.machine, archive = archive.id, "a Box went outside the Kitchen; its last capture is its archive");
+        match archive.missing_since {
+            None => {
+                update!(archive { missing_since: Some(now) }).await?;
+            }
+            Some(since) if now.duration_since(since) >= MISSING_FOR.try_into()? => {
+                archives::lose(&archive, &record).await?;
+                tracing::info!(machine = %record.machine, archive = archive.id, "a Box went outside the Kitchen; its last capture is its archive");
+            }
+            Some(_) => {}
+        }
     }
 
     Ok(())

@@ -50,6 +50,10 @@ pub struct Archive {
     /// The Box's Machine went outside the Kitchen, and its last capture is its archive.
     #[default]
     pub lost: bool,
+    /// When a listing that worked first lacked the capture's Machine, of the listings in a row
+    /// that lacked it. A capture is lost only on two such listings far enough apart.
+    #[serde(skip)]
+    pub missing_since: Option<Timestamp>,
     /// The session index's version that last read this file, and the file's tar it read.
     #[default]
     #[serde(skip)]

@@ -47,6 +47,15 @@ needs (see below). If that listing omitted a Machine that exists, `sc create`
 fails and the capture is already an archive. The next capture starts a new row,
 and this Launch's `remember` has already re-added every value it gives.
 
+**A capture is lost only when two listings, 14 minutes apart, both lack its
+Machine.** One listing that worked but omitted a running Machine would have
+moved the Box's given values to the archive and stopped its live redaction. The
+state is `archives.missing_since` on the capture row. The first listing without
+the Machine sets it. A listing with the Machine clears it, and so does an
+unfinished job, because a job may be making the Machine again. The bound is 14
+minutes, not 15, so that the next scheduled run qualifies despite the
+scheduler's jitter. A lost Box now becomes an archive within 30 minutes, not 15.
+
 ## 2026-12-17 — Kitchen sessions explorer: index, list, detail, rating, evaluation, export (#436)
 
 **FTS5 is available and used.** The bundled `libsqlite3-sys` 0.40 builds SQLite with

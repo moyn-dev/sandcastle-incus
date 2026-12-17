@@ -286,6 +286,27 @@ async fn a_box_lost_outside_the_kitchen_leaves_its_capture_as_its_archive(app: A
 
     update!(job { state: JobState::Done }).await?;
     session_capture::capture_due().await?;
+    assert_eq!(
+        the_capture().await?.deleted_at,
+        None,
+        "one listing without the Machine promotes nothing"
+    );
+
+    app.travel(15.minutes());
+    *fake.listed.lock().unwrap() = Some(vec![BOX.to_owned()]);
+    session_capture::capture_due().await?;
+    *fake.listed.lock().unwrap() = Some(Vec::new());
+    session_capture::capture_due().await?;
+    app.travel(5.minutes());
+    session_capture::capture_due().await?;
+    assert_eq!(
+        the_capture().await?.deleted_at,
+        None,
+        "a listing with the Machine starts the count again, and two listings minutes apart are not enough"
+    );
+
+    app.travel(15.minutes());
+    session_capture::capture_due().await?;
     let lost = the_capture().await?;
     assert_eq!(lost.id, capture.id);
     assert!(lost.deleted_at.is_some());
