@@ -9,6 +9,7 @@
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
 
+use crate::actions::agent_sessions::index::{self, Stale};
 use crate::models::{GivenFrom, GivenSecret};
 
 /// Keeps the values a Launch is about to hand to the Box that exists since `since`, with where
@@ -37,6 +38,9 @@ pub async fn remember(machine: &str, since: Timestamp, source: GivenFrom, values
         })
         .await?;
         added.push(value);
+    }
+    if !added.is_empty() {
+        index::mark_stale(Stale::Box(machine)).await?;
     }
 
     Ok(())
@@ -76,6 +80,7 @@ pub async fn keep_for(machine: &str, since: Timestamp, archive_id: u64) -> larav
         archive_id: Some(archive_id),
     })
     .await?;
+    index::mark_stale(Stale::Archive(archive_id)).await?;
 
     Ok(())
 }

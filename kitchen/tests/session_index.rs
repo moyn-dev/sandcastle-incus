@@ -4,7 +4,8 @@
 mod support;
 
 use app::actions::agent_sessions::index;
-use app::models::{Agent, AgentSession, AgentSessionPrompt, Archive};
+use app::actions::given_secrets;
+use app::models::{Agent, AgentSession, AgentSessionPrompt, Archive, GivenFrom};
 use laravel::model::update;
 use laravel::storage;
 use laravel::testing::prelude::*;
@@ -379,6 +380,96 @@ async fn two_sessions_with_one_name_in_two_projects_are_both_indexed(app: Applic
             parent.member
         );
     }
+
+    Ok(())
+}
+
+fn claude_prompts(prompts: &[&str]) -> Vec<u8> {
+    let lines: String = prompts
+        .iter()
+        .map(|prompt| {
+            let line = serde_json::json!({"type": "user", "timestamp": "2026-12-16T09:00:00Z", "message": {"content": prompt}});
+            format!("{line}\n")
+        })
+        .collect();
+    tar_of(&[(CLAUDE_PATH, lines.into_bytes())])
+}
+
+async fn stale(archive: &Archive) -> laravel::Result<i64> {
+    Ok(Archive::find(archive.id).await?.expect("the archive").redaction_stale)
+}
+
+/// A secret stored after the index read an archive whose file can no longer be read: the
+/// archive is marked, and the index redacts the prompts where they are stored and clears the mark.
+#[laravel::test(app = simulated_app)]
+async fn a_marked_archive_whose_file_cannot_be_read_is_redacted_where_it_is_stored(
+    app: Application,
+) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    keep(&disk, &mut archive, &claude_prompts(&[&format!("Use {SECRET} now")])).await?;
+    index::run(10).await?;
+    disk.put(&archive.path(), b"not a tar".to_vec()).await?;
+
+    repository_secret("API_KEY", SECRET).await;
+    assert!(
+        stale(&archive).await? > 0,
+        "a stored secret marks the repository's archives"
+    );
+    index::run(10).await?;
+
+    let session = &sessions_of(&archive).await?[0];
+    assert_eq!(prompts_of(session).await?, ["Use [secret] now"]);
+    assert_eq!(stale(&archive).await?, 0);
+
+    Ok(())
+}
+
+/// A session the new file no longer has keeps its row, and is redacted again with the rest.
+#[laravel::test(app = simulated_app)]
+async fn a_session_no_longer_in_the_file_is_redacted_again_too(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let mut archive = deleted_archive("lena", "kitchen", 7).await?;
+    keep(&disk, &mut archive, &claude_prompts(&[&format!("Use {SECRET} now")])).await?;
+    index::run(10).await?;
+    let gone = sessions_of(&archive).await?.remove(0);
+    let codex = tar_of(&[(CODEX_PATH, CODEX.as_bytes().to_vec())]);
+    keep(&disk, &mut archive, &codex).await?;
+
+    repository_secret("API_KEY", SECRET).await;
+    index::run(10).await?;
+
+    assert_eq!(sessions_of(&archive).await?.len(), 2);
+    assert_eq!(prompts_of(&gone).await?, ["Use [secret] now"]);
+    assert_eq!(stale(&archive).await?, 0);
+
+    Ok(())
+}
+
+/// What a Launch gives a Box marks its capture, and what the Box was given becoming its
+/// archive's marks the archive. A Launch that gives nothing new marks nothing.
+#[laravel::test(app = simulated_app)]
+async fn values_given_to_a_box_mark_its_capture_and_its_archive(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &lena()).await;
+    let mut capture = deleted_archive("lena", "kitchen", 7).await?;
+    update!(capture {
+        deleted_at: None::<laravel::time::Timestamp>
+    })
+    .await?;
+    let other = deleted_archive("lena", "kitchen", 8).await?;
+    let since = laravel::time::Timestamp::from(laravel::now()) - 1.hours();
+    let given = vec!["given-value-0123456789".to_owned()];
+
+    given_secrets::remember(&capture.machine, since, GivenFrom::OnePassword, &given).await?;
+    assert_eq!(stale(&capture).await?, 1);
+    given_secrets::remember(&capture.machine, since, GivenFrom::OnePassword, &given).await?;
+    assert_eq!(stale(&capture).await?, 1, "nothing new, no mark");
+    assert_eq!(stale(&other).await?, 0);
+
+    given_secrets::keep_for(&capture.machine, since, other.id).await?;
+    assert_eq!(stale(&other).await?, 1);
 
     Ok(())
 }

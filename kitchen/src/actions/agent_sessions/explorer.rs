@@ -427,28 +427,16 @@ async fn matching(visible: &Visible, filters: &SessionFilters) -> laravel::Resul
         None => query,
     };
     if let Some(search) = filters.search() {
-        query = match names_a_hidden_value(filters).await? {
-            // A search for a hidden value finds nothing, so nobody confirms a guessed secret by
-            // what it finds: the index stored its text before the Kitchen learned the value.
-            true => query.filter(db::raw!("0 = 1")),
-            false => query.filter(db::raw!(
-                "id IN (SELECT agent_session_id FROM agent_session_prompts WHERE id IN \
-                 (SELECT rowid FROM agent_session_prompts_fts WHERE agent_session_prompts_fts MATCH {search}))"
-            )),
-        };
+        // An archive whose stored prompts may hold a value the Kitchen learned since they were
+        // stored is out of the search until the index read it again (`index::mark_stale`).
+        query = query.filter(db::raw!(
+            "id IN (SELECT agent_session_id FROM agent_session_prompts WHERE id IN \
+             (SELECT rowid FROM agent_session_prompts_fts WHERE agent_session_prompts_fts MATCH {search})) \
+             AND archive_id NOT IN (SELECT id FROM archives WHERE redaction_stale > 0)"
+        ));
     }
 
     Ok(query)
-}
-
-/// Whether the search's text holds what the Kitchen hides: a value it knows of any Box, or a
-/// secret's or a private address's shape.
-async fn names_a_hidden_value(filters: &SessionFilters) -> laravel::Result<bool> {
-    let Some(q) = SessionFilters::text(&filters.q) else {
-        return Ok(false);
-    };
-
-    Ok(Redactor::of_kitchen().await?.text(q) != q)
 }
 
 fn sorted(query: SessionQuery, filters: &SessionFilters) -> SessionQuery {

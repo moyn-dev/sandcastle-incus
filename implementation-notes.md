@@ -5,6 +5,44 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-17: third review of #436: stored prompts follow what the Kitchen knows
+
+**The index's stored prompts never hold a value the Kitchen knows (replaces the
+round-2 query check).** Round 2 made a search whose text `Redactor::of_kitchen()`
+would change match nothing. FTS5's `unicode61` tokenizer folds case and splits on
+punctuation, so `learnedlater 0f no shape 9` passed the check and still found the
+prompt. The check also made a Kitchen-wide oracle: a guess typed into a person's
+own prompt and searched for found nothing exactly when it was another
+repository's secret. It loaded every secret on every search, and one row that
+could not be decrypted failed every search. `of_kitchen` and the check are gone.
+Now each write that can grow what an archive's redactor knows marks the
+archives it touches (`index::mark_stale`, column `archives.redaction_stale`, a
+counter): `repository_secrets::set` (stored or changed), `claim` when a rename
+brings rows to a new name, `adopt` when an operator places a leftover row (all
+archives of that owner and name, compared without case),
+`given_secrets::remember` when a Launch adds a value (the Box's undeleted rows,
+by Machine name), and `given_secrets::keep_for` (the archive that takes the
+values). While a mark is set, the search leaves the archive's prompts out of its
+hits and counts. The list without words still shows its sessions. The index
+reads marked archives first and does not let them wait for a retry. A read
+writes the sessions it found anew and redacts the stored title and prompts of
+those it did not find (a session no longer in the file, or one in a part that
+could not be read). A read that fails as a whole redacts every stored prompt of
+the archive where it is stored (`redact_stored`). Then the mark clears with
+`WHERE redaction_stale = <value read>`, so a mark set during the read stays.
+Alternatives: a boolean flag, which a mark during the read would lose. Or
+redacting stored prompts at the write itself, which puts a re-redaction of many
+archives on a secrets page request. The mark is set after the secret is
+written, so a search in the moment between the two can still find the prompt.
+Values that no write marks, such as a new model proxy key from the
+configuration, are still hidden on every page by the redaction at reading, as
+before. Tests: `tests/sessions_explorer.rs`
+`a_value_stored_after_indexing_is_never_found_and_leaves_the_stored_prompt`,
+`a_search_says_nothing_of_another_repositorys_secrets`; `tests/session_index.rs`
+`a_marked_archive_whose_file_cannot_be_read_is_redacted_where_it_is_stored`,
+`a_session_no_longer_in_the_file_is_redacted_again_too`,
+`values_given_to_a_box_mark_its_capture_and_its_archive`.
+
 ## 2026-12-17: second review of #436: unreadable captures, merge cost, search guesses
 
 **An unreadable capture is set aside, not retried.** A stored capture that
@@ -31,12 +69,10 @@ does. The scheduled capture of the running Box then sets an unreadable capture
 aside, and the next delete goes through. Stopping costs a second delete attempt.
 Going on would lose what only the capture had.
 
-**Searches that name a hidden value match nothing.** The check uses a
-Kitchen-wide `Redactor::of_kitchen()`: all given values, all repository secrets,
-the Kitchen's keys, and the shapes. A per-archive redactor would need one
-`Redactor` per visible archive on every search, and a value hidden for one Box
-is still a secret. The cost is that a person cannot search for a word that is
-some repository's secret. That word is hidden on every page anyway.
+**Searches that name a hidden value match nothing.** Replaced in the third
+review: the check was bypassed by case and punctuation and was itself an
+oracle across repositories. See "The index's stored prompts never hold a value
+the Kitchen knows" above.
 
 **Snippets read a window.** SQL cuts each found prompt to `CORE_CHARS` (400)
 characters, starting `SNIPPET_BEFORE` (60) before the first `instr` of the first

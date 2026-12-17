@@ -36,11 +36,14 @@ pub const ATTEMPTS: i64 = 5;
 const FIRST_WAIT_MINUTES: i64 = 5;
 
 /// The archives and captures whose index is behind and that are not waiting to be tried again,
-/// oldest first, at most `limit`.
+/// those whose stored prompts may hold a value the Kitchen learned first, then oldest first, at
+/// most `limit`. A marked one does not wait: until it is read again, its prompts are out of the
+/// search.
 pub async fn due(limit: u64) -> laravel::Result<Vec<Archive>> {
     let now = Timestamp::from(laravel::now());
     behind()
-        .filter(Archive::index_retry_at.is_null() | Archive::index_retry_at.le(now))
+        .filter(Archive::index_retry_at.is_null() | Archive::index_retry_at.le(now) | Archive::redaction_stale.gt(0))
+        .order_by(db::raw!("redaction_stale > 0").desc())
         .order_by(Archive::id.asc())
         .limit(limit)
         .get()
@@ -55,25 +58,135 @@ pub async fn behind_count() -> laravel::Result<u64> {
 fn behind() -> db::Builder<Archive> {
     let version = CURRENT_INDEX_VERSION;
     Archive::query().filter(db::raw!(
-        "(index_version < {version} OR indexed_sha256 IS NULL OR indexed_sha256 <> tar_sha256)"
+        "(index_version < {version} OR indexed_sha256 IS NULL OR indexed_sha256 <> tar_sha256 \
+         OR redaction_stale > 0)"
     ))
 }
 
 /// Reads up to `limit` archives whose index is behind. One that cannot be read, whole or in a
 /// part, gets its error on its row and is tried again later, `ATTEMPTS` times in all; then it is
 /// marked read with its error, until its file changes. Either way it holds up no other.
+///
+/// A marked archive's stored prompts are redacted again whatever the read did: the sessions read
+/// are written anew, and those not read (the file or a part of it cannot be read, or a session is
+/// no longer in it) are redacted where they are stored. Then the mark clears, unless it grew
+/// meanwhile.
 pub async fn run(limit: u64) -> laravel::Result<usize> {
     let mut read = 0;
     for archive in due(limit).await? {
+        let mut redacted = true;
         match archive_sessions(&archive).await {
             Ok(Indexed { unread: None, .. }) => mark_read(&archive, None).await?,
             Ok(Indexed { unread: Some(why), .. }) => failed(&archive, why).await?,
-            Err(error) => failed(&archive, error.to_string()).await?,
+            Err(error) => {
+                if archive.redaction_stale > 0
+                    && let Err(error) = redact_stored(&archive).await
+                {
+                    tracing::warn!(archive = archive.id, %error, "the session index could not redact an archive's stored prompts again");
+                    redacted = false;
+                }
+                failed(&archive, error.to_string()).await?;
+            }
+        }
+        if redacted && archive.redaction_stale > 0 {
+            let (id, marks) = (archive.id, archive.redaction_stale);
+            db::query!("UPDATE archives SET redaction_stale = 0 WHERE id = {id} AND redaction_stale = {marks}")
+                .update()
+                .await?;
         }
         read += 1;
     }
 
     Ok(read)
+}
+
+/// The Kitchen learned a value that the stored prompts of the archives and captures named by
+/// `which` may hold: their prompts are out of the search until the index read them again.
+pub async fn mark_stale(which: Stale<'_>) -> laravel::Result<()> {
+    match which {
+        Stale::Repository(owner, repo) => {
+            db::query!(
+                "UPDATE archives SET redaction_stale = redaction_stale + 1 \
+                 WHERE lower(owner) = lower({owner}) AND lower(repo) = lower({repo})"
+            )
+            .update()
+            .await?
+        }
+        Stale::Box(machine) => {
+            db::query!(
+                "UPDATE archives SET redaction_stale = redaction_stale + 1 \
+                 WHERE machine = {machine} AND deleted_at IS NULL"
+            )
+            .update()
+            .await?
+        }
+        Stale::Archive(id) => {
+            db::query!("UPDATE archives SET redaction_stale = redaction_stale + 1 WHERE id = {id}")
+                .update()
+                .await?
+        }
+    };
+
+    Ok(())
+}
+
+/// Whose stored prompts may hold a value the Kitchen just learned.
+#[derive(Debug, Clone, Copy)]
+pub enum Stale<'a> {
+    /// Every archive and capture of the repository of this owner and name: a secret of it was
+    /// stored, changed, or came to the name.
+    Repository(&'a str, &'a str),
+    /// The capture of the Box of this Machine: a Launch gave it a value.
+    Box(&'a str),
+    /// One archive: what its Box was given became the archive's.
+    Archive(u64),
+}
+
+/// Redacts every stored prompt and title of an archive's sessions again, with what the Kitchen
+/// knows of it now, without its file.
+async fn redact_stored(archive: &Archive) -> laravel::Result<()> {
+    let known = redactor(archive).await?;
+    db::transaction(async |_tx| {
+        for session in AgentSession::query()
+            .filter(AgentSession::archive_id.eq(archive.id))
+            .get()
+            .await?
+        {
+            redact_session(session, &known).await?;
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+/// A session's stored title and prompts, redacted again where they are.
+async fn redact_session(mut session: AgentSession, known: &Redactor) -> laravel::Result<()> {
+    if let Some(title) = session.title.clone() {
+        let redacted = known.text(&title);
+        if redacted != title {
+            update!(session { title: Some(redacted) }).await?;
+        }
+    }
+    for mut prompt in AgentSessionPrompt::query()
+        .filter(AgentSessionPrompt::agent_session_id.eq(session.id))
+        .get()
+        .await?
+    {
+        let redacted = known.text(&prompt.text);
+        if redacted != prompt.text {
+            update!(prompt { text: redacted }).await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn redactor(archive: &Archive) -> laravel::Result<Redactor> {
+    match live_record(archive).await? {
+        Some(record) => Redactor::of_box(&record).await,
+        None => Redactor::of_archive(archive).await,
+    }
 }
 
 /// What one read of an archive found: how many sessions, and what part of the file could not be
@@ -87,10 +200,7 @@ pub struct Indexed {
 /// T3's database, costs its own sessions alone.
 pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
     let record = live_record(archive).await?;
-    let known = match &record {
-        Some(record) => Redactor::of_box(record).await?,
-        None => Redactor::of_archive(archive).await?,
-    };
+    let known = redactor(archive).await?;
     let merged = known_merged(record.as_ref()).await;
 
     let scratch = archives::scratch_dir(&format!("index-{}", archive.id))?;
@@ -249,7 +359,8 @@ async fn failed(archive: &Archive, error: String) -> laravel::Result<()> {
 }
 
 /// Writes the archive's sessions in one transaction: a session found again keeps its row, its
-/// id and what a person wrote about it; one that is not found again keeps its row as it is.
+/// id and what a person wrote about it; one that is not found again keeps its row, its title and
+/// prompts redacted again with what the Kitchen knows now.
 async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged: bool) -> laravel::Result<()> {
     let now = Timestamp::from(laravel::now());
     db::transaction(async |_tx| {
@@ -367,6 +478,9 @@ async fn write(archive: &Archive, found: &mut [Parsed], known: &Redactor, merged
                 })
                 .await?;
             }
+        }
+        for (_, session) in existing {
+            redact_session(session, known).await?;
         }
 
         Ok(())

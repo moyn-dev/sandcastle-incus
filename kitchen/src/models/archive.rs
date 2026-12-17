@@ -73,6 +73,12 @@ pub struct Archive {
     pub index_error: Option<String>,
     #[serde(skip)]
     pub index_retry_at: Option<Timestamp>,
+    /// Above 0 while the Kitchen knows a value its stored prompts may hold: a repository secret
+    /// stored or changed, or a value given to the Box. The search leaves the archive's prompts
+    /// out until the index read them again (`agent_sessions::index::mark_stale`).
+    #[default]
+    #[serde(skip)]
+    pub redaction_stale: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

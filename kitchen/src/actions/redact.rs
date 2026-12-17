@@ -14,7 +14,7 @@ use crate::actions::github_app::InstallationToken;
 use crate::actions::transcript::{self, Entry, Session};
 use crate::actions::{given_secrets, one_password, repository_secrets};
 use crate::config::launch::Launch;
-use crate::models::{Archive, BoxRecord, GivenSecret, RepositorySecret};
+use crate::models::{Archive, BoxRecord};
 
 /// One shape of a secret, and what it becomes. Named groups keep what stands before the value,
 /// such as a variable's name, so a reader still sees that something was there.
@@ -269,25 +269,6 @@ impl Redactor {
         let repository = archive.repository().ok();
 
         Self::of(repository.as_ref(), given).await
-    }
-
-    /// Everything the Kitchen knows to hide, of every Box at once: what each Box and archive was
-    /// given, as long as that is kept, every repository's secrets, the model proxy's key and the
-    /// token of the Kitchen's 1Password vault. For a check that must hold whatever Box it is
-    /// about, such as whether a search names a hidden value.
-    pub async fn of_kitchen() -> laravel::Result<Self> {
-        let given = GivenSecret::query()
-            .get()
-            .await?
-            .into_iter()
-            .map(|row| row.value.into_inner());
-        let stored = RepositorySecret::query()
-            .get()
-            .await?
-            .into_iter()
-            .map(|secret| secret.value.into_inner());
-
-        Self::of(None, given.chain(stored).collect()).await
     }
 
     /// For a bake's log: what the repository's secrets hold now, the model proxy's key and the

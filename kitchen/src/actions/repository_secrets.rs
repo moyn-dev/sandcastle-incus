@@ -10,6 +10,7 @@ use laravel::model::{create, update};
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::actions::agent_sessions::index::{self, Stale};
 use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess, ResolvedRepository};
 use crate::actions::github_app::{self, BoxAccess};
 use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, LeftOut, SecretAsk, SecretName};
@@ -327,6 +328,8 @@ async fn claim(repository: &ResolvedRepository) -> laravel::Result<()> {
     )
     .update()
     .await?;
+    // The archives of the new name learn these values.
+    index::mark_stale(Stale::Repository(owner, repo)).await?;
 
     Ok(())
 }
@@ -393,6 +396,9 @@ async fn adopt(
         )
         .update()
         .await?;
+        if placed > 0 {
+            index::mark_stale(Stale::Repository(&owner, &repo)).await?;
+        }
 
         Ok(if placed > 0 {
             Adopted::Placed
@@ -741,6 +747,7 @@ pub async fn set(repository: &ResolvedRepository, name: &SecretName, value: &str
                 set_at: laravel::now(),
             })
             .await?;
+            index::mark_stale(Stale::Repository(&owner, &repo)).await?;
 
             return Ok(());
         }
@@ -755,7 +762,10 @@ pub async fn set(repository: &ResolvedRepository, name: &SecretName, value: &str
         })
         .await;
         match created {
-            Ok(_) => return Ok(()),
+            Ok(_) => {
+                index::mark_stale(Stale::Repository(&owner, &repo)).await?;
+                return Ok(());
+            }
             // An operator's placing, or another admin, gave the repository this secret since the read.
             // The second look finds that row and replaces its value.
             Err(error) if tries == 1 && db::is_unique_violation(&error) => {}

@@ -5,7 +5,7 @@
 mod support;
 
 use app::actions::agent_sessions::index;
-use app::models::{AgentSession, Archive, BoxRecord};
+use app::models::{AgentSession, AgentSessionPrompt, Archive, BoxRecord};
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::storage::{self, FakeDisk};
@@ -65,6 +65,17 @@ async fn lenas_archives(disk: &FakeDisk, seven: &[u8], nine: &[u8]) -> laravel::
     index::run(50).await?;
 
     Ok((shared, alone))
+}
+
+/// Takes back the mark a stored secret put on Lena's archives, as for a value the Kitchen knows
+/// that no write marks (the model proxy's key from the configuration): what the index stored
+/// still holds it, and only the redaction at reading hides it.
+async fn unmark() -> laravel::Result<()> {
+    laravel::db::query!("UPDATE archives SET redaction_stale = 0")
+        .update()
+        .await?;
+
+    Ok(())
 }
 
 fn claude_with(prompt: &str) -> Vec<u8> {
@@ -270,6 +281,7 @@ async fn a_value_the_kitchen_learns_after_indexing_is_hidden_everywhere(app: App
     .await?;
     let session = session_of(&shared).await?;
     repository_secret("LATER", LATER_SECRET).await;
+    unmark().await?;
 
     let found = stats(&app, &lena, "?q=Deploy").await;
     let shown = found.to_string();
@@ -555,6 +567,7 @@ async fn a_search_hit_inside_a_value_learned_later_does_not_show_it(app: Applica
     )
     .await?;
     repository_secret("LATER", LATER_SECRET).await;
+    unmark().await?;
 
     let found = stats(&app, &lena, "?q=shape").await;
 
@@ -604,33 +617,91 @@ async fn a_value_learned_later_is_hidden_in_a_parents_and_a_subagents_title(app:
     Ok(())
 }
 
-/// A search for a value the Kitchen learned after the prompt was indexed finds nothing: what it
-/// finds would confirm a guessed secret. So does a search for a secret's shape.
+/// A value stored as a repository secret after its prompt was indexed: the archive is marked,
+/// its prompts are out of every search until the index read it again, and the read stores the
+/// prompt without the value. So no spelling of the value finds the prompt, before or after.
 #[laravel::test(app = simulated_app)]
-async fn a_search_for_a_hidden_value_finds_nothing(app: Application) -> laravel::Result<()> {
+async fn a_value_stored_after_indexing_is_never_found_and_leaves_the_stored_prompt(
+    app: Application,
+) -> laravel::Result<()> {
     let lena = sign_in(&app, &lena()).await;
     let disk = storage::fake("local")?;
-    lenas_archives(
+    let (shared, _) = lenas_archives(
         &disk,
         &claude_with(&format!("Deploy with {LATER_SECRET} today")),
         &claude_with("nothing"),
     )
     .await?;
+    let session = session_of(&shared).await?;
     repository_secret("LATER", LATER_SECRET).await;
+    let spellings = [
+        LATER_SECRET.to_owned(),
+        LATER_SECRET.to_lowercase(),
+        LATER_SECRET.replace('-', " "),
+        "learnedlater".to_owned(),
+    ];
+
+    for q in &spellings {
+        let found = stats(&app, &lena, &format!("?q={}", q.replace(' ', "+"))).await;
+        assert_eq!(found["total"], json!(0), "before the read, {q}: {found}");
+    }
+    let marked = stats(&app, &lena, "?q=Deploy").await;
+    assert_eq!(
+        marked["total"],
+        json!(0),
+        "a marked archive's prompts are out of the search"
+    );
+    assert!(
+        ids(&stats(&app, &lena, "").await).contains(&session.id),
+        "the list without words still shows the session"
+    );
+
+    index::run(50).await?;
+
+    for q in &spellings {
+        let found = stats(&app, &lena, &format!("?q={}", q.replace(' ', "+"))).await;
+        assert_eq!(found["total"], json!(0), "after the read, {q}: {found}");
+        let export = app
+            .get(format!("/stats/sessions/export.jsonl?q={}", q.replace(' ', "+")))
+            .with_cookies_from(&lena)
+            .await;
+        assert_eq!(export.text().trim(), "");
+    }
+    let stored: Vec<String> = AgentSessionPrompt::query()
+        .filter(AgentSessionPrompt::agent_session_id.eq(session.id))
+        .pluck(AgentSessionPrompt::text)
+        .await?;
+    assert!(stored.iter().all(|text| !text.contains("LEARNEDLATER")), "{stored:?}");
+    assert_eq!(ids(&stats(&app, &lena, "?q=Deploy").await), [session.id]);
+
+    Ok(())
+}
+
+/// A search for a value of another repository's secret, typed into a person's own prompt, finds
+/// that prompt: what a search finds says nothing of other Boxes' secrets.
+#[laravel::test(app = simulated_app)]
+async fn a_search_says_nothing_of_another_repositorys_secrets(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let (shared, _) = lenas_archives(
+        &disk,
+        &claude_with(&format!("Is {LATER_SECRET} theirs")),
+        &claude_with("nothing"),
+    )
+    .await?;
+    let admin = app::models::User::factory().create().await?;
+    app::actions::repository_secrets::set(
+        &app::testing::repository("moyn-dev/elsewhere"),
+        &app::actions::launch::SecretName::parse("THEIRS").unwrap(),
+        LATER_SECRET,
+        &admin,
+    )
+    .await?;
+    index::run(50).await?;
 
     let found = stats(&app, &lena, &format!("?q={LATER_SECRET}")).await;
-    assert_eq!(ids(&found), Vec::<u64>::new(), "{found}");
-    assert_eq!(found["total"], json!(0));
-    let export = app
-        .get(format!("/stats/sessions/export.jsonl?q={LATER_SECRET}"))
-        .with_cookies_from(&lena)
-        .await;
-    assert_eq!(export.text().trim(), "");
-    assert_eq!(
-        ids(&stats(&app, &lena, "?q=Deploy").await).len(),
-        1,
-        "other words still find it"
-    );
+
+    assert_eq!(ids(&found), [session_of(&shared).await?.id]);
 
     Ok(())
 }
@@ -645,6 +716,7 @@ async fn a_snippet_window_cut_through_a_value_learned_later_hides_it_whole(app: 
     let prompt = format!("{filler}{LATER_SECRET}{}needle {filler}", "-".repeat(50));
     lenas_archives(&disk, &claude_with(&prompt), &claude_with("nothing")).await?;
     repository_secret("LATER", LATER_SECRET).await;
+    unmark().await?;
 
     let found = stats(&app, &lena, "?q=needle").await;
 
