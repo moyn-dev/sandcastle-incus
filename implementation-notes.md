@@ -12086,3 +12086,22 @@ The review found that a Box could approve its own grant: its main token has `con
   answer's `permissions=` line says what was minted. The owner's `packages: read` is left out of that union: it
   is no repository permission, and a grant asks for every permission as required, so an installation that has
   not granted it would refuse the grant.
+
+## 2026-12-17: the Box side of the PR #440 review fixes (#435)
+
+- **`github-token.sh grant <owner/name>` is the one lookup.** It prints a held grant's token (asking again when
+  due) or exits 1 quietly. `bin/gh` and `git-credential-kitchen` call it and fall back to `get`, so neither knows
+  the grant file layout or carries its own repository regex; `repository_shaped` is the only shape check.
+  `get <owner/name>` is gone. One consequence: when a grant's renewal fails, gh and git print the refusal and
+  use the Box's own token instead of stopping.
+- **A refused ask keeps a held grant.** Asking for more sends the union of held and new permissions; a 403 for
+  that union says nothing about what is already held. Only a refused renewal of exactly the held permissions
+  removes the file.
+- **A bare name resolves to the Box repository's owner.** box.sh now writes `owner/name` to
+  `~/.kitchen-setup/repository` at every Launch (`generalize` removes it). The old glob `*__name` could merge in
+  another owner's grant. Without the file, a bare-name ask stops and asks for `owner/name` rather than guess.
+- **A Launch removes held grants**, as `generalize` already did: a relaunch may change the Box's audience.
+- **The credential helper drops `GH_REPO`** before handing on to `gh auth git-credential`, and matches the first
+  two parts of the path, so Git LFS (`owner/name.git/info/lfs`) gets the grant's token.
+- **The Box no longer checks permission shapes before asking.** The Kitchen's 400 sentence names the grantable
+  permissions; a second copy of the rule in bash could only drift.
