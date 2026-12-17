@@ -4,7 +4,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::actions::{cleanup, github, jot, sc};
+use crate::actions::{cleanup, github, jot, sc, t3_hub};
 use crate::config::cleanup::Cleanup;
 use crate::models::{BoxRecord, CliToken, JotIdentity, KitchenPolicy, User};
 
@@ -32,6 +32,7 @@ pub async fn show(
     repositories.dedup_by_key(|repository| repository.to_lowercase());
 
     let admin = user.can(KitchenPolicy::administer, ()).await?;
+    let hub = t3_hub::hub_of(&user).await?;
 
     Ok(inertia::render(
         "Settings/Show",
@@ -57,8 +58,13 @@ pub async fn show(
                 "stopped_days": rules.stopped_days,
                 "closed_days": rules.closed_days,
             }),
+            t3_hub => hub.map(|(hub, record)| json!({
+                "machine": record.machine,
+                "auto_link": hub.auto_link,
+            })),
             links => json!({
                 "jot": "/jot",
+                "t3_hub": "/t3-hub",
                 "cleanup": "/cleanup",
                 "statistics": "/stats",
                 "sign_out": "/sign-out",

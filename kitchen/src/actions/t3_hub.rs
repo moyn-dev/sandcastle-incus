@@ -13,7 +13,15 @@ use serde::{Deserialize, Serialize};
 use crate::actions::pairing::PairingLinks;
 use crate::actions::sc::{self, Machine, MachineState};
 use crate::actions::{boxes, t3};
-use crate::models::{BoxRecord, HubAccess};
+use crate::models::{BoxRecord, HubAccess, T3Hub, User};
+
+/// The person's hub, with its Box's record, when they chose one.
+pub async fn hub_of(user: &User) -> laravel::Result<Option<(T3Hub, BoxRecord)>> {
+    let Some(hub) = T3Hub::first_where(T3Hub::user_id.eq(user.id)).await? else {
+        return Ok(None);
+    };
+    Ok(BoxRecord::find(hub.box_id).await?.map(|record| (hub, record)))
+}
 
 /// How long T3 accepts the code a link is made with: long enough for one `t3 environment link`.
 const LINK_TTL: &str = "2m";

@@ -267,6 +267,15 @@ function Row({
                         {box.id}
                     </span>
                     {box.machine}
+                    {box.t3_hub && (
+                        <Link
+                            href="/t3-hub"
+                            className="ml-2 rounded-full bg-accent/10 px-2 py-0.5 font-sans text-xs font-semibold text-accent no-underline"
+                            title="Your T3 hub: its agents can work on every Box linked into it."
+                        >
+                            T3 hub
+                        </Link>
+                    )}
                 </div>
                 {box.path ? (
                     <a href={box.target.github_url}>{box.target.label}</a>
