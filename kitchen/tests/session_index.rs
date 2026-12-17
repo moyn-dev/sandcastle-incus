@@ -485,8 +485,13 @@ async fn a_marked_archive_that_cannot_be_redacted_holds_up_no_other(app: Applica
     keep(&disk, &mut marked, &claude_prompts(&["Hello"])).await?;
     index::run(10).await?;
     let since = laravel::time::Timestamp::from(laravel::now()) - 1.hours();
-    given_secrets::remember(&marked.machine, since, GivenFrom::OnePassword, &["given-value-0123456789".to_owned()])
-        .await?;
+    given_secrets::remember(
+        &marked.machine,
+        since,
+        GivenFrom::OnePassword,
+        &["given-value-0123456789".to_owned()],
+    )
+    .await?;
     given_secrets::keep_for(&marked.machine, since, marked.id).await?;
     laravel::db::query!("UPDATE given_secrets SET value = 'written with another key'")
         .update()
@@ -529,7 +534,11 @@ async fn marked_archives_take_at_most_half_a_batch(app: Application) -> laravel:
         index::mark_stale(index::Stale::Archive(*id)).await?;
     }
     let due = index::due(4).await?;
-    assert_eq!((due.len(), marked_in_batch(&ids[..7], &due)), (4, 3), "marked ones fill what others leave");
+    assert_eq!(
+        (due.len(), marked_in_batch(&ids[..7], &due)),
+        (4, 3),
+        "marked ones fill what others leave"
+    );
 
     Ok(())
 }

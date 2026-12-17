@@ -825,3 +825,76 @@ async fn a_set_aside_capture_without_a_box_id_is_no_running_boxs(app: Applicatio
 
     Ok(())
 }
+
+/// After its Box goes, a capture set aside is redacted with every value the Box was given, though
+/// those went to the Box's capture.
+#[laravel::test(app = simulated_app)]
+async fn a_set_aside_capture_keeps_its_boxs_given_values_after_the_box_goes(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    let given = "op-given-value-0123456789".to_owned();
+    app::actions::given_secrets::remember(
+        &record.machine,
+        record.created_at,
+        app::models::GivenFrom::OnePassword,
+        std::slice::from_ref(&given),
+    )
+    .await?;
+    let aside = live_row(
+        &disk,
+        &record,
+        "aside.tar.zst",
+        Some(record.id),
+        &claude_with(&format!("Log in with {given}")),
+    )
+    .await?;
+    app::actions::archives::set_aside(&aside, "the stored snapshot could not be read").await?;
+    let capture = live_row(
+        &disk,
+        &record,
+        "capture.tar.zst",
+        Some(record.id),
+        &claude_with("Fix it"),
+    )
+    .await?;
+
+    app::actions::given_secrets::keep_for(&record.machine, record.created_at, capture.id).await?;
+    app::actions::archives::end_set_aside(record.id).await?;
+    index::run(10).await?;
+
+    let session = session_of(&aside).await?;
+    let page = app
+        .get(format!("/stats/sessions/{}", session.id))
+        .with_cookies_from(&lena)
+        .await;
+    let props = page.assert_inertia().prop("chunk").expect("chunk").to_string();
+    assert!(!props.contains(&given) && props.contains("[secret]"), "{props}");
+
+    Ok(())
+}
+
+/// A capture set aside without a Box ID has no known given values: its session's page says it
+/// cannot be read, and shows none of it.
+#[laravel::test(app = simulated_app)]
+async fn a_set_aside_capture_without_a_box_id_cannot_be_read(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let (record, _) = launched_box("lena", "kitchen", 7).await?;
+    let legacy = live_row(&disk, &record, "legacy.tar.zst", None, &claude_with("Fix it")).await?;
+    app::actions::archives::set_aside(&legacy, "could not be read").await?;
+
+    let session = session_of(&legacy).await?;
+    let page = app
+        .get(format!("/stats/sessions/{}", session.id))
+        .with_cookies_from(&lena)
+        .await;
+    page.assert_status(403);
+    assert!(
+        page.text().contains("cannot be read") && !page.text().contains("Fix it"),
+        "{}",
+        page.text()
+    );
+
+    Ok(())
+}

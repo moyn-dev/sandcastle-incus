@@ -10,7 +10,7 @@ use laravel::model::{create, update};
 use laravel::time::Timestamp;
 
 use crate::actions::agent_sessions::index::{self, Stale};
-use crate::models::{GivenFrom, GivenSecret};
+use crate::models::{Archive, GivenFrom, GivenSecret};
 
 /// Keeps the values a Launch is about to hand to the Box that exists since `since`, with where
 /// they came from. A relaunch adds to what is kept and never replaces it: the transcripts hold
@@ -89,6 +89,27 @@ pub async fn keep_for(machine: &str, since: Timestamp, archive_id: u64) -> larav
 pub async fn of_archive(archive_id: u64) -> laravel::Result<Vec<String>> {
     Ok(GivenSecret::query()
         .filter(GivenSecret::archive_id.eq(archive_id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|row| row.value.into_inner())
+        .collect())
+}
+
+/// What the Box with this id was given, whichever of its archives and captures holds it: the
+/// values go to the Box's capture when it ends, and a capture set aside before needs them too.
+/// A value that cannot be decrypted is an error.
+pub async fn of_box_archives(box_id: u64) -> laravel::Result<Vec<String>> {
+    let archives: Vec<u64> = Archive::query()
+        .filter(Archive::box_id.eq(box_id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|archive| archive.id)
+        .collect();
+
+    Ok(GivenSecret::query()
+        .filter(GivenSecret::archive_id.is_in(archives))
         .get()
         .await?
         .into_iter()

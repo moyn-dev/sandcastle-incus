@@ -261,9 +261,13 @@ impl Redactor {
     /// that, which is until the archive's summary is done for a stored value and until the
     /// archive expires for 1Password and personal jot tokens; what the repository's secrets hold now; the model
     /// proxy's key and the token of the Kitchen's 1Password vault. After the summary, a stored value that was replaced or removed is not
-    /// known any more, and only its shape can still hide it.
+    /// known any more, and only its shape can still hide it. An archive with a Box ID knows what
+    /// every archive of its Box holds: a capture set aside holds none of it itself.
     pub async fn of_archive(archive: &Archive) -> laravel::Result<Self> {
-        let given = given_secrets::of_archive(archive.id).await?;
+        let given = match archive.box_id {
+            Some(box_id) => given_secrets::of_box_archives(box_id).await?,
+            None => given_secrets::of_archive(archive.id).await?,
+        };
         // An archive outlives its repository's name. A name that is none has no secrets page, so
         // no stored value.
         let repository = archive.repository().ok();

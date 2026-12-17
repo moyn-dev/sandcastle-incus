@@ -728,10 +728,18 @@ pub async fn open(source: GitHubSource<'_>, user: &User, id: u64) -> laravel::Re
     Ok((session, Source::Live(record), access))
 }
 
-/// The `Redactor` of an opened session's archive.
+/// The `Redactor` of an opened session's archive. A capture set aside without a Box ID cannot
+/// tell what its Box was given, so its session is not shown: a `403`, whose message a page
+/// shows, says so.
 pub async fn redactor_of(source: &Source) -> laravel::Result<Redactor> {
     match source {
         Source::Live(record) => Redactor::of_box(record).await,
+        Source::Archived(archive) if archive.unreadable.is_some() && archive.box_id.is_none() => {
+            Err(laravel::abort_with(
+                403,
+                "This session's capture was set aside without its Box, so the Kitchen does not know what its Box was given to hide: it cannot be read.",
+            ))
+        }
         Source::Archived(archive) => Redactor::of_archive(archive).await,
     }
 }

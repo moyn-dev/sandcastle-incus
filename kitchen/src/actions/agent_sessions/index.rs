@@ -59,7 +59,11 @@ pub async fn due(limit: u64) -> laravel::Result<Vec<Archive>> {
     let others_taken = others.len().min(limit - marked.len().min(limit.div_ceil(2)));
     let marked_taken = marked.len().min(limit - others_taken);
 
-    Ok(marked.into_iter().take(marked_taken).chain(others.into_iter().take(others_taken)).collect())
+    Ok(marked
+        .into_iter()
+        .take(marked_taken)
+        .chain(others.into_iter().take(others_taken))
+        .collect())
 }
 
 /// How many archives and captures the index is behind on.

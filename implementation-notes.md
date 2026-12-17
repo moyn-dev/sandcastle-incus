@@ -26,6 +26,24 @@ would bring prompts holding a known value back to the search. Tests:
 `a_marked_archive_that_cannot_be_redacted_holds_up_no_other`,
 `marked_archives_take_at_most_half_a_batch`.
 
+**A set-aside capture knows its Box's given values after the Box goes.**
+`given_secrets::keep_for` moves what a Box was given to its capture's row alone,
+so a row set aside earlier lost those values at the delete, and its session page
+read its file with none of them. Now `Redactor::of_archive` of a row with a
+`box_id` takes the given values of every archive row of that Box
+(`given_secrets::of_box_archives`). Alternative: copying the values to every
+set-aside row in `end_set_aside`. That is one more write at each of the four
+places that end a lifetime, and the copies would need their own forgetting at
+the summary and at expiry; the read has one path. It also takes values given to
+a later Machine of the same Box (a relaunch), which hides more, never less. A
+set-aside row without a `box_id` has no known given values: `explorer::redactor_of`
+refuses its session page with a `403`, the one status whose message the
+framework's error page shows, saying it cannot be read. Its row in the list and
+the export still show the stored prompts, which were redacted when indexed.
+Tests: `tests/sessions_explorer.rs`
+`a_set_aside_capture_keeps_its_boxs_given_values_after_the_box_goes`,
+`a_set_aside_capture_without_a_box_id_cannot_be_read`.
+
 ## 2026-12-17: third review of #436: stored prompts follow what the Kitchen knows
 
 **The index's stored prompts never hold a value the Kitchen knows (replaces the
