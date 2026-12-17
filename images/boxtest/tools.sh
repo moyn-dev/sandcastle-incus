@@ -931,6 +931,7 @@ fi
 t3=$lb/.t3/userdata/settings.json
 exact "T3 gets an Antigravity instance, enabled, signed in with the proxy's key: T3 hands agy no GEMINI_API_KEY of its environment" '{"driver":"antigravity","enabled":true,"config":{"authMethod":"gemini-api-key","apiKey":"pk"}}' jq -c .providerInstances.antigravity "$t3"
 exact "T3's settings hold the key, so only the login user reads them" "600" stat -c %a "$t3"
+exact "T3 takes the links of a T3 hub (#445)" "true" jq .linkedEnvironmentsEnabled "$t3"
 # T3 moves the key into its secret store and leaves a mask in the file.
 mask='••••••'
 t3_masks() { jq --arg m "$mask" '.providerInstances.antigravity.config.apiKey = $m' "$t3" > "$t3.new" && mv "$t3.new" "$t3"; }
@@ -960,6 +961,7 @@ check "a second Launch prints the thread's path again" "Thread path: /threads/th
 check "a second Launch changes nothing in the proxy" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   already')" echo "$again"
 check "T3 keeps its other settings" "dark" jq -r .theme "$t3"
 check "and the person's own provider instances" "codex" jq -r .providerInstances.mine.driver "$t3"
+exact "and still takes the links of a T3 hub" "true" jq .linkedEnvironmentsEnabled "$t3"
 check "a second Launch leaves T3's mask, the key T3 holds is the Launch's" "$mask" jq -r .providerInstances.antigravity.config.apiKey "$t3"
 rotated=$(LAUNCH_KEY=pk2 launch https://proxy.test)
 check "a Launch with a new proxy key changes the proxy step" "$(printf -- '-- proxy: https://proxy.test for Claude Code, Codex and agy\n   done')" echo "$rotated"
@@ -1246,6 +1248,7 @@ exact "a Launch without a model proxy takes Antigravity out of T3, also with T3'
 check "and forgets the key it handed T3" "no" sh -c "test -e $lb/.kitchen-setup/t3-antigravity-key || echo no"
 check "and keeps T3's other settings" "dark" jq -r .theme "$t3"
 check "and the person's own instances" "codex" jq -r .providerInstances.mine.driver "$t3"
+exact "and T3 still takes the links of a T3 hub" "true" jq .linkedEnvironmentsEnabled "$t3"
 none=$(launch -)
 check "a second Launch without a model proxy is skipped too" "$(printf -- '-- proxy: none, Claude Code, Codex and agy sign in on their own\n   skipped')" echo "$none"
 # Codex's own provider and agy's own settings, which the proxy step merges with.
@@ -1259,6 +1262,7 @@ check "the Launch goes on after it" "-- shells: " echo "$merged"
 check "and ends well" "rc=0" echo "$merged"
 check "the file is as it was" "not json {" cat "$lb/.gemini/antigravity-cli/settings.json"
 check "T3's settings that are no JSON are a line of the Launch" "!! $t3 is not a JSON object, so it is left alone and T3 offers no Antigravity" echo "$merged"
+check "and a line for the T3 hub's flag" "!! $t3 is not a JSON object, so it is left alone and T3 takes no T3 hub link until it is fixed" echo "$merged"
 check "and stay as they were" "not json {" cat "$t3"
 exact "Codex has one top-level model_provider, the proxy's" "model_provider=\"proxy\"" sh -c "awk '/^\\[/ { exit } /^model_provider/' '$lb/.codex/config.toml' | tr -d ' '"
 exact "the user's model_provider = openai is gone" "0" grep -c '"openai"' "$lb/.codex/config.toml"
