@@ -172,6 +172,7 @@ async fn launch(app: &Application) -> laravel::Result<Job> {
     app.job(LaunchBox {
         job: job.clone(),
         token,
+        thread: None,
     })
     .await
     .assert_succeeded();

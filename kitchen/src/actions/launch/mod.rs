@@ -2,6 +2,7 @@
 
 mod bake;
 mod box_files;
+mod first_thread;
 mod kitchen_setup;
 mod pasted;
 mod run;
@@ -12,6 +13,7 @@ mod toml_1_0;
 
 pub use self::bake::bake;
 pub use self::box_files::archive as box_files_archive;
+pub use self::first_thread::FirstThread;
 pub use self::kitchen_setup::{
     Features, Grant, GrantTarget, HostAccess, InvalidKitchenSetup, InvalidSiblings, KitchenSetup, LeftOut, MAX_GRANTS,
     MAX_SIBLINGS, Need, Packages, ReadSetup, SecretAsk, SecretName, SiblingName, Siblings,

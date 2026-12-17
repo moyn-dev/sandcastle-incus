@@ -29,11 +29,13 @@ type fakeKitchen struct {
 	grants   map[string]bool
 	boxes    map[string]bool
 	launches []string
-	revoked  []string
-	jobPolls int
-	failJob  bool
-	boxPath  string
-	throttle int // poll answers 429 this many times first
+	// launchBodies are the bodies of the launches, a first thread included.
+	launchBodies []map[string]string
+	revoked      []string
+	jobPolls     int
+	failJob      bool
+	boxPath      string
+	throttle     int // poll answers 429 this many times first
 	// rateLimited is the sentence the poll answers once the approval ran into
 	// GitHub's rate limit; the sign-in is gone after it.
 	rateLimited string
@@ -217,6 +219,7 @@ func (k *fakeKitchen) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		k.launches = append(k.launches, body["target"])
+		k.launchBodies = append(k.launchBodies, body)
 		box := map[string]any{"machine": "alice-kitchen-12", "path": k.boxPath, "url": k.server.URL + "/moyn-dev/kitchen/issues/12"}
 		if k.boxes[body["target"]] {
 			box["state"] = "ready"

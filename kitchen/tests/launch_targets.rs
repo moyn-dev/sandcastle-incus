@@ -1,10 +1,13 @@
 use std::sync::{Arc, Mutex};
 
 use app::actions::github::{self, PullRequest, Repository};
+use app::actions::launch::FirstThread;
+use app::jobs::LaunchBox;
 use app::models::{BoxRecord, Job, JobState};
 use laravel::auth::social::Token;
 use laravel::http::client;
 use laravel::process::{self, Invocation, ProcessFake};
+use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
@@ -629,6 +632,27 @@ async fn a_head_branch_with_url_characters_is_asked_for_by_its_whole_name(_app: 
     http.assert_sent(|request| {
         request.url() == "https://api.github.com/repos/moyn-dev/kitchen/git/ref/heads/fix/%2312%20100%25%3F"
     });
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_launch_page_hands_the_launch_the_launchers_first_thread(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _processes = sc("bob-kitchen").prevent_stray_processes();
+    let signed_in = sign_in_as_bob(&app).await;
+
+    app.post("/moyn-dev/kitchen")
+        .with_cookies_from(&signed_in)
+        .json(json!({ "message": "Map the routes", "title": "", "model": "" }))
+        .await
+        .assert_redirect();
+    let threads: Vec<_> = queue
+        .pushed::<LaunchBox>()
+        .iter()
+        .map(|pushed| pushed.job().thread.clone())
+        .collect();
+    assert_eq!(threads, vec![FirstThread::given(Some("Map the routes"), None, None)]);
 
     Ok(())
 }

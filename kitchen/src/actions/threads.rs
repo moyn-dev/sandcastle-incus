@@ -75,18 +75,7 @@ fn show(thread: &str) -> String {
 }
 
 fn start(args: &Value) -> String {
-    const LAUNCH_MODEL: &str = "claude-opus-5-5";
-    let model = args["model"].as_str().unwrap_or(LAUNCH_MODEL);
-    let (provider, model) = model.split_once('/').unwrap_or_else(|| {
-        (
-            if model.starts_with("gpt-") {
-                "codex"
-            } else {
-                "claudeAgent"
-            },
-            model,
-        )
-    });
+    let (provider, model) = provider_and_model(args["model"].as_str());
     let mut command = format!(
         "t3 thread start . - --provider {} --model {}",
         quoted(provider),
@@ -96,6 +85,23 @@ fn start(args: &Value) -> String {
         command.push_str(&format!(" --title {}", quoted(title)));
     }
     command
+}
+
+/// T3's provider and model for a model as `start_thread` and `launch_box` take it: `provider/model`,
+/// a `gpt-…` model for Codex, any other for Claude, and the Launch's default without one.
+pub fn provider_and_model(model: Option<&str>) -> (&str, &str) {
+    const LAUNCH_MODEL: &str = "claude-opus-5-5";
+    let model = model.unwrap_or(LAUNCH_MODEL);
+    model.split_once('/').unwrap_or_else(|| {
+        (
+            if model.starts_with("gpt-") {
+                "codex"
+            } else {
+                "claudeAgent"
+            },
+            model,
+        )
+    })
 }
 
 fn send(thread: &str, args: &Value) -> String {

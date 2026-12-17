@@ -103,7 +103,7 @@ async fn phases(job: &Job, log: &mut JobLog) -> Result<(), Failure> {
     run::answer(&name).await?;
 
     log.begin(2, "files").await?;
-    run::send_files(&name, read.kitchen_setup.as_deref(), log).await?;
+    run::send_files(&name, read.kitchen_setup.as_deref(), None, log).await?;
 
     log.begin(3, "secrets").await?;
     let command = format!(

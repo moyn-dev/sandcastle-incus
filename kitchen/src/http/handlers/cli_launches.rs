@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::actions::cli::{self, CliLaunch};
 use crate::actions::github::GitHubSource;
-use crate::actions::launch::{self, BoxName, LaunchTarget, Refusal};
+use crate::actions::launch::{self, BoxName, FirstThread, LaunchTarget, Refusal};
 use crate::actions::sc;
 use crate::config::github::GitHub;
 use crate::models::User;
@@ -13,6 +13,9 @@ use crate::models::User;
 #[laravel::input]
 pub struct CliLaunchInput {
     target: Option<String>,
+    message: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
 }
 
 /// `sc connect <target>`: the person's Box for what they typed, ready, or launching.
@@ -22,13 +25,16 @@ pub async fn store(
     request: Request,
 ) -> laravel::Result<Response> {
     let token = cli::presented(&request).await?.or_abort(401)?;
-    let typed = request
-        .parse::<CliLaunchInput>()
-        .ok()
-        .and_then(|input| input.target)
+    let input = request.parse::<CliLaunchInput>().ok();
+    let typed = input
+        .as_ref()
+        .and_then(|input| input.target.as_deref())
         .unwrap_or_default();
+    let thread = input
+        .as_ref()
+        .and_then(|input| FirstThread::given(input.message.as_deref(), input.title.as_deref(), input.model.as_deref()));
 
-    let (status, body) = launch(&user, GitHubSource::Cli(&token), &typed, &github).await?;
+    let (status, body) = launch(&user, GitHubSource::Cli(&token), typed, thread, &github).await?;
     Ok((status, Json(body)).into_response())
 }
 
@@ -36,6 +42,7 @@ pub(super) async fn launch(
     user: &User,
     source: GitHubSource<'_>,
     typed: &str,
+    thread: Option<FirstThread>,
     github: &GitHub,
 ) -> laravel::Result<(StatusCode, Value)> {
     let org = github.org.as_deref().unwrap_or_default();
@@ -51,7 +58,7 @@ pub(super) async fn launch(
         Err(not_a_target) => return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, &not_a_target.to_string())),
     };
 
-    Ok(match cli::launch(user, source, target).await? {
+    Ok(match cli::launch(user, source, target, thread).await? {
         CliLaunch::Ready { name, target } => {
             let answer = answer("ready", None, &name, &target)?;
             (StatusCode::OK, answer)
@@ -72,6 +79,12 @@ pub(super) async fn launch(
             StatusCode::CONFLICT,
             &format!(
                 "{name} is the name the Kitchen bakes a Repository image under, and a bake runs. Try again when it has ended."
+            ),
+        ),
+        CliLaunch::KeepsItsThreads { name } => error(
+            StatusCode::CONFLICT,
+            &format!(
+                "Box {name} is ready or launching already, so a launch would not start your thread. Start it on the Box once it is ready, with the MCP tool start_thread or in its T3."
             ),
         ),
         CliLaunch::NeedsGitHub => (

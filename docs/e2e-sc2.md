@@ -5629,6 +5629,33 @@ For a live check, use a computer on the Kitchen's tailnet. Keep the bearer out o
    30 seconds uses the cache. Answer any approval in T3.
 7. Remove the test server with `claude mcp remove kitchen` and revoke the test token in jot.
 
+### 33n — A launch with its own first thread (#438) 🚧 written, not yet run on an install
+
+Covered by feature tests: `tests/mcp.rs` (`launch_box_with_a_message_hands_the_launch_that_thread`),
+`tests/launch_targets.rs` (`a_launch_page_hands_the_launch_the_launchers_first_thread`), `tests/launch.rs`
+(`the_box_files_travel_in_the_binary`), `images/boxtest/tools.sh` (the step `thread` with `thread/`) and
+`go test ./internal/cli -run TestBoxLaunchSendsTheFirstThread`.
+
+1. With the MCP server of 33m, call `launch_box` with `{"target":"<org>/<repo>#<n>","message":"Reply with the word
+   ready and stop.","title":"e2e first thread","wait":true}` for an issue that has no Box. PASS: the launch log's
+   step reads `-- thread: e2e first thread, for an agent to read the launcher's message`; `list_threads` on the Box
+   lists exactly one thread, titled `e2e first thread`, and no `#<n>`; `show_thread` shows the message followed by
+   the Kitchen's note; the job page's thread link opens that thread.
+2. Call `launch_box` again for the same target with any `message`. PASS: the tool answers an error with `409`
+   that names `start_thread`, no job starts, and the Box still has one thread.
+3. Once the launch ended, launch the same target again from its launch page with no message (Launch again).
+   PASS: that Launch sends no `thread/` and leaves the Box's, so the step `thread` closes `already` with
+   `thread e2e first thread exists`, and `list_threads` still lists that one thread and no `#<n>`.
+4. `sc box launch <org>/<repo> --message 'Reply with the word ready and stop.' --detach` for a repository with no
+   Box. PASS: the repository's Box, which gets no thread without a message, has one thread titled with the
+   repository's name.
+5. On a Box whose last launch failed and that has the `#<n>` thread, `sc box launch <target> --message '- a list
+   item'` with no `--title`. PASS: the log has `!! the launcher's message started no thread: a thread titled #<n>
+   exists`, and `list_threads` shows no new thread. A message starting with `-` under a new title does start
+   (`images/boxtest/tools.sh`).
+6. Launch an issue without a message, from the page or with `sc box launch`. PASS: exactly as before #438, one
+   thread `#<n>` with `please read issue <n>`.
+
 ## Phase 34 — Kitchen: sibling repositories for a Box ⚠️ written, not yet run: no runner run and no install has these steps
 
 A repository names sibling repositories in the `[github]` table of its

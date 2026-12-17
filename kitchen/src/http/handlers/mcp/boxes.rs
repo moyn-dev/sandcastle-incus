@@ -11,7 +11,7 @@ use crate::actions::github::{GitHubSource, GitHubTokenNeeded};
 use crate::actions::sessions::{self, BoxState, SessionId};
 use crate::actions::stats_view;
 use crate::actions::visibility::Viewer;
-use crate::actions::{jobs, pairing, reach, stop};
+use crate::actions::{jobs, launch, pairing, reach, stop};
 use crate::config::github::GitHub;
 use crate::config::herdr::Herdr;
 use crate::http::handlers::{box_list::listing, cli_jobs, cli_launches, cli_me};
@@ -122,7 +122,8 @@ async fn launch(user: &User, args: &Value) -> laravel::Result<Value> {
     let typed = args["target"].as_str().unwrap_or_default();
     let config = laravel::config();
     let github = config.section::<GitHub>();
-    let (status, mut answer) = cli_launches::launch(user, SOURCE, typed, github).await?;
+    let thread = launch::FirstThread::given(args["message"].as_str(), args["title"].as_str(), args["model"].as_str());
+    let (status, mut answer) = cli_launches::launch(user, SOURCE, typed, thread, github).await?;
     if status == StatusCode::PRECONDITION_REQUIRED {
         return Err(GitHubTokenNeeded.into());
     }

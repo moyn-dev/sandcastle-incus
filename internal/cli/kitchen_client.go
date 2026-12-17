@@ -378,13 +378,35 @@ func (c kitchenClient) read(ctx context.Context, path string, shape any) (json.R
 // holds no token, and again when the Kitchen needs a fresh GitHub grant.
 // A launch that failed comes back as the job it failed with, and an error.
 func (c kitchenClient) launch(ctx context.Context, target string) (kitchenBox, kitchenFollowed, error) {
+	return c.launchWith(ctx, kitchenLaunchBody(target, kitchenFirstThread{}))
+}
+
+// kitchenFirstThread is the thread a launch asks the Box to start in place of
+// the default one that reads the issue or pull request. No message, no thread.
+type kitchenFirstThread struct {
+	Message, Title, Model string
+}
+
+// kitchenLaunchBody is the body of POST /api/cli/launches.
+func kitchenLaunchBody(target string, thread kitchenFirstThread) map[string]string {
+	body := map[string]string{"target": target}
+	for key, value := range map[string]string{"message": thread.Message, "title": thread.Title, "model": thread.Model} {
+		if value != "" {
+			body[key] = value
+		}
+	}
+	return body
+}
+
+// launchWith is launch with the whole body, a first thread included.
+func (c kitchenClient) launchWith(ctx context.Context, body map[string]string) (kitchenBox, kitchenFollowed, error) {
 	var box kitchenBox
 	// Safe to repeat: the Kitchen answers a second request for a target with
 	// the launch that is under way or the Box that is ready, and a grant
 	// launches one Box.
 	token, err := c.authorized(ctx, kitchenLaunchRenewal, func(token string) (int, error) {
 		box = kitchenBox{}
-		return c.patiently(ctx, kitchenLaunchPatience, http.MethodPost, "/api/cli/launches", token, map[string]string{"target": target}, &box)
+		return c.patiently(ctx, kitchenLaunchPatience, http.MethodPost, "/api/cli/launches", token, body, &box)
 	})
 	if err != nil {
 		return kitchenBox{}, kitchenFollowed{}, err

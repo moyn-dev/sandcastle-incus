@@ -1,9 +1,11 @@
 mod support;
 
 use app::actions::jot;
-use laravel::process;
+use app::actions::launch::FirstThread;
+use app::jobs::LaunchBox;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
+use laravel::{process, queue};
 use serde_json::{Value, json};
 use support::cli::*;
 
@@ -238,5 +240,58 @@ async fn pair_link_answers_the_open_in_t3_link(app: Application) -> laravel::Res
         "{answer}"
     );
     assert_eq!(answer["pairing_url"], "http://10.0.0.5:3773/pair#token=abc");
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn launch_box_with_a_message_hands_the_launch_that_thread(app: Application) -> laravel::Result<()> {
+    let _jot = support::jot::identities(["ada", "ada", "ada", "ada"]);
+    linked(
+        &app,
+        Person::new("ada")
+            .writes("moyn-dev/demo")
+            .issues("moyn-dev/demo#4,moyn-dev/demo#5"),
+    )
+    .await?;
+    let queue = queue::fake();
+    let machines = Machines::default();
+    let _processes = launch_project(&machines).prevent_stray_processes();
+
+    let launched = call_tool(
+        &app,
+        "launch_box",
+        json!({"target":"moyn-dev/demo#4","message":"Build the sessions explorer","title":"Sessions","model":"gpt-5.5"}),
+    )
+    .await;
+    assert_eq!(launched["state"], "launching", "{launched}");
+    let plain = call_tool(&app, "launch_box", json!({"target":"moyn-dev/demo#5"})).await;
+    assert_eq!(plain["state"], "launching", "{plain}");
+
+    let threads: Vec<_> = queue
+        .pushed::<LaunchBox>()
+        .iter()
+        .map(|pushed| (pushed.job().job.machine.clone(), pushed.job().thread.clone()))
+        .collect();
+    assert_eq!(
+        threads,
+        vec![
+            (
+                "ada-demo-4".to_owned(),
+                FirstThread::given(Some("Build the sessions explorer"), Some("Sessions"), Some("gpt-5.5")),
+            ),
+            ("ada-demo-5".to_owned(), None),
+        ]
+    );
+
+    // The Box is launching already, so a second message would start nothing: it is refused, not dropped.
+    let again = rpc(
+        &app,
+        "tools/call",
+        json!({"name":"launch_box","arguments":{"target":"moyn-dev/demo#4","message":"And another"}}),
+    )
+    .await;
+    assert_eq!(again["result"]["isError"], true, "{again}");
+    assert!(again.to_string().contains("start_thread"), "{again}");
+    queue.assert_pushed_times::<LaunchBox>(2);
     Ok(())
 }

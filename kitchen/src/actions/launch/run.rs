@@ -10,7 +10,8 @@ use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
 use super::{
-    BoxName, BoxSecrets, KitchenSetup, LaunchTarget, Packages, SiblingName, Siblings, TargetKind, box_files_archive,
+    BoxName, BoxSecrets, FirstThread, KitchenSetup, LaunchTarget, Packages, SiblingName, Siblings, TargetKind,
+    box_files_archive,
 };
 use crate::actions::archives;
 use crate::actions::box_github::{self, BoxGitHubToken, ForBox};
@@ -75,7 +76,7 @@ pub(super) fn stop<T>(failure: impl Into<String>) -> Result<T, Failure> {
 
 /// Runs one attempt of a Launch and records how it ended. Returns an error only for a failure
 /// worth a second attempt.
-pub async fn run(job: Job, token: Token) -> laravel::Result<()> {
+pub async fn run(job: Job, token: Token, thread: Option<FirstThread>) -> laravel::Result<()> {
     // The queue's copy of the job is as old as the dispatch. The row says what happened since:
     // an attempt that was interrupted, or a job that has ended and is delivered again.
     let Some(begun) = jobs::begin(&job).await? else {
@@ -88,7 +89,7 @@ pub async fn run(job: Job, token: Token) -> laravel::Result<()> {
             .await?;
     }
 
-    let launched = match tokio::time::timeout(DEADLINE, launch(&job, &token, &mut log)).await {
+    let launched = match tokio::time::timeout(DEADLINE, launch(&job, &token, thread, &mut log)).await {
         Ok(launched) => launched,
         Err(_) => {
             let phase = log.phase().unwrap_or_else(|| "1. machine".to_owned());
@@ -132,7 +133,7 @@ pub async fn conclude(job: &Job, end: End) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failure> {
+async fn launch(job: &Job, token: &Token, thread: Option<FirstThread>, log: &mut JobLog) -> Result<(), Failure> {
     let Some(mut record) = BoxRecord::first_where(BoxRecord::machine.eq(&job.machine)).await? else {
         return stop("The Box's record is gone, so there is nothing to launch.");
     };
@@ -222,7 +223,7 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
     machine(&name, state, &kitchen_setup.1, &from, log).await?;
 
     log.begin(2, "files").await?;
-    send_files(&name, kitchen_setup.0.as_deref(), log).await?;
+    send_files(&name, kitchen_setup.0.as_deref(), thread.as_ref(), log).await?;
 
     let renewal = for_box.offer(&record).await?;
     secrets.set("GH_RENEWAL_SECRET", renewal.as_str());
@@ -345,12 +346,26 @@ async fn launch(job: &Job, token: &Token, log: &mut JobLog) -> Result<(), Failur
 }
 
 /// Phase 2: the Box files of this release, and the repository's `kitchen-setup.toml` beside them.
-pub(super) async fn send_files(name: &BoxName, kitchen_setup: Option<&str>, log: &mut JobLog) -> Result<(), Failure> {
-    let archive = box_files_archive(kitchen_setup)?;
+pub(super) async fn send_files(
+    name: &BoxName,
+    kitchen_setup: Option<&str>,
+    thread: Option<&FirstThread>,
+    log: &mut JobLog,
+) -> Result<(), Failure> {
+    let archive = box_files_archive(kitchen_setup, thread)?;
+    // A Launch without a first thread leaves the last one's files, so a relaunch keeps that thread.
+    let old_thread = if thread.is_some() {
+        " ~/.kitchen-setup/thread"
+    } else {
+        ""
+    };
     let sent = run_logged(
         sc::connect(
             name,
-            "mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup",
+            &format!(
+                "mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml{old_thread} && \
+                 tar -x -C ~/.kitchen-setup"
+            ),
         )?
         .input(archive)
         .timeout(2.minutes()),

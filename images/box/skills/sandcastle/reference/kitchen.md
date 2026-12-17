@@ -56,6 +56,7 @@ what belongs to one Box. `sc kitchen` holds what belongs to the whole Kitchen.
 
 ```bash
 sc box launch <target> [--detach]       # owner/repo#n, owner/repo, a GitHub URL, or n in a clone
+sc box launch <target> --message <text> [--title <t>] [--model <m>]  # your first thread, not "please read issue N"
 sc box stop <box> [--detach]            # your own Box; notes whether its work is pushed
 sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, then deletes
 ```
@@ -63,6 +64,13 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
 - Each starts a job on the Kitchen and follows it: the log goes to stderr,
   and `--json` prints the job as it ended (`{"id","kind","state",...}`).
   `--detach` prints `{"job","kind","machine"}` and returns.
+- `--message` makes the Box start that thread (with the Kitchen's note
+  appended) in place of the default one; a repository's Box starts it too.
+  Title defaults to `#N`/`PR #N`/the repo name, model to `claude-opus-5-5`
+  (`gpt-…` runs on Codex, `provider/model` names both). A Box that is ready
+  or launching already answers `409`: start the thread there with the MCP
+  tool `start_thread`. The MCP tool `launch_box` takes `message`, `title`
+  and `model` the same way, so an agent gets exactly one thread.
 - `sc box launch --json` prints the launch answer instead:
   `{"state":"ready","machine","path","url","job"}`. Pass `path` to
   `sc connect` for a shell. A Box that is ready is not launched again. A new

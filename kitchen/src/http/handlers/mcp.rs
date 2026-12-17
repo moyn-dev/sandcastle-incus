@@ -57,9 +57,9 @@ const TOOLS: &[Tool] = &[
     ),
     tool(
         "launch_box",
-        "Launch a repository, issue or pull request. Optionally wait for the job.",
+        "Launch a repository, issue or pull request. Optionally wait for the job. With a message the Box starts that thread (title and model optional, as for start_thread) in place of the default one that reads the issue or pull request; a Box that is ready or launching already answers 409, so use start_thread there.",
         &["target"],
-        &["wait"],
+        &["wait", "message", "title", "model"],
     ),
     tool(
         "job_log",

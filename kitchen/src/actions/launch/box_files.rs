@@ -3,11 +3,14 @@
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::FirstThread;
+
 include!(concat!(env!("OUT_DIR"), "/box_files.rs"));
 
 /// The tar a Launch sends to a Box: `box/...`, and the repository's `kitchen-setup.toml` beside
-/// it when the repository has one (`images/box/README.md`, "Send the files").
-pub fn archive(kitchen_setup: Option<&str>) -> io::Result<Vec<u8>> {
+/// it when the repository has one, and `thread/` when the launcher gave a first thread
+/// (`images/box/README.md`, "Send the files").
+pub fn archive(kitchen_setup: Option<&str>, thread: Option<&FirstThread>) -> io::Result<Vec<u8>> {
     // The files are dated now: GNU tar warns about a time stamp of 0.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -18,6 +21,9 @@ pub fn archive(kitchen_setup: Option<&str>) -> io::Result<Vec<u8>> {
     }
     if let Some(text) = kitchen_setup {
         append(&mut tar, "kitchen-setup.toml", 0o644, now, text.as_bytes())?;
+    }
+    for (path, text) in thread.map(FirstThread::files).unwrap_or_default() {
+        append(&mut tar, path, 0o644, now, text.as_bytes())?;
     }
 
     tar.into_inner()
