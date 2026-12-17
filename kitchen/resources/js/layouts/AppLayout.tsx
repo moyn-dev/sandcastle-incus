@@ -8,6 +8,7 @@ import type { SharedProps } from '@/types/shared';
 const PAGES = [
     { href: '/', label: 'Dashboard' },
     { href: '/stats', label: 'Statistics' },
+    { href: '/t3-hub', label: 'T3 hub' },
     { href: '/jobs', label: 'Jobs' },
     { href: '/settings', label: 'Settings' },
 ] as const;
@@ -16,6 +17,7 @@ const PAGES = [
 function section(url: string): string {
     const path = url.split('?')[0];
     if (path.startsWith('/stats')) return '/stats';
+    if (path.startsWith('/t3-hub')) return '/t3-hub';
     if (path.startsWith('/jobs')) return '/jobs';
     if (path.startsWith('/settings')) return '/settings';
     return '/';
