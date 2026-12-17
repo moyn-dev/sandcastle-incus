@@ -14,7 +14,7 @@ use crate::actions::github_app::InstallationToken;
 use crate::actions::transcript::{self, Entry, Session};
 use crate::actions::{given_secrets, one_password, repository_secrets};
 use crate::config::launch::Launch;
-use crate::models::{Archive, BoxRecord};
+use crate::models::{Archive, BoxRecord, GivenSecret, RepositorySecret};
 
 /// One shape of a secret, and what it becomes. Named groups keep what stands before the value,
 /// such as a variable's name, so a reader still sees that something was there.
@@ -271,6 +271,25 @@ impl Redactor {
         Self::of(repository.as_ref(), given).await
     }
 
+    /// Everything the Kitchen knows to hide, of every Box at once: what each Box and archive was
+    /// given, as long as that is kept, every repository's secrets, the model proxy's key and the
+    /// token of the Kitchen's 1Password vault. For a check that must hold whatever Box it is
+    /// about, such as whether a search names a hidden value.
+    pub async fn of_kitchen() -> laravel::Result<Self> {
+        let given = GivenSecret::query()
+            .get()
+            .await?
+            .into_iter()
+            .map(|row| row.value.into_inner());
+        let stored = RepositorySecret::query()
+            .get()
+            .await?
+            .into_iter()
+            .map(|secret| secret.value.into_inner());
+
+        Self::of(None, given.chain(stored).collect()).await
+    }
+
     /// For a bake's log: what the repository's secrets hold now, the model proxy's key and the
     /// token of the Kitchen's 1Password vault. A bake gives no Box anything.
     pub async fn of_repository(repository: &Repository) -> laravel::Result<Self> {
@@ -308,36 +327,64 @@ impl Redactor {
     /// a value stands are found first and joined where they overlap or touch, so two values that
     /// share a piece of the text leave nothing of either.
     pub fn known_values<'a>(&self, text: &'a str, marker: &str) -> Cow<'a, str> {
-        let Some(finder) = &self.finder else {
+        let found = self.found_in(text);
+        if found.is_empty() {
             return Cow::Borrowed(text);
+        }
+
+        let mut replaced = String::with_capacity(text.len());
+        let mut copied = 0;
+        for (start, end) in found {
+            replaced.push_str(&text[copied..start]);
+            replaced.push_str(marker);
+            copied = end;
+        }
+        replaced.push_str(&text[copied..]);
+
+        Cow::Owned(replaced)
+    }
+
+    /// Where the known values stand in `text`, as byte ranges in order, joined where they overlap
+    /// or touch.
+    fn found_in(&self, text: &str) -> Vec<(usize, usize)> {
+        let Some(finder) = &self.finder else {
+            return Vec::new();
         };
         let mut found: Vec<(usize, usize)> = finder
             .find_overlapping_iter(text)
             .map(|found| (found.start(), found.end()))
             .collect();
-        if found.is_empty() {
-            return Cow::Borrowed(text);
-        }
         found.sort_unstable();
-
-        let mut replaced = String::with_capacity(text.len());
-        let (mut start, mut end) = found[0];
-        let mut copied = 0;
-        for &(next_start, next_end) in &found[1..] {
-            if next_start <= end {
-                end = end.max(next_end);
-                continue;
+        let mut joined: Vec<(usize, usize)> = Vec::with_capacity(found.len());
+        for (start, end) in found {
+            match joined.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => joined.push((start, end)),
             }
-            replaced.push_str(&text[copied..start]);
-            replaced.push_str(marker);
-            copied = end;
-            (start, end) = (next_start, next_end);
         }
-        replaced.push_str(&text[copied..start]);
-        replaced.push_str(marker);
-        replaced.push_str(&text[end..]);
 
-        Cow::Owned(replaced)
+        joined
+    }
+
+    /// The bytes of the longest spelling of a known value: a cut further than that from a value
+    /// cannot split it.
+    pub fn longest(&self) -> usize {
+        self.known.iter().map(String::len).max().unwrap_or(0)
+    }
+
+    /// The part `keep` (a byte range on character boundaries) of `text`, redacted as [`Self::text`]
+    /// redacts: a known value that reaches into `keep` is replaced whole, so `text` must hold
+    /// [`Self::longest`] bytes on each side of `keep` that it cut from a longer text.
+    pub fn text_within(&self, text: &str, keep: std::ops::Range<usize>) -> String {
+        let (mut start, mut end) = (keep.start, keep.end);
+        for (from, to) in self.found_in(text) {
+            if from < keep.end && to > keep.start {
+                start = start.min(from);
+                end = end.max(to);
+            }
+        }
+
+        self.text(&text[start..end])
     }
 
     /// A session as a list shows it. Its path is redacted: a project directory is named for the

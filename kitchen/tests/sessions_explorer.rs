@@ -603,3 +603,55 @@ async fn a_value_learned_later_is_hidden_in_a_parents_and_a_subagents_title(app:
 
     Ok(())
 }
+
+/// A search for a value the Kitchen learned after the prompt was indexed finds nothing: what it
+/// finds would confirm a guessed secret. So does a search for a secret's shape.
+#[laravel::test(app = simulated_app)]
+async fn a_search_for_a_hidden_value_finds_nothing(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    lenas_archives(
+        &disk,
+        &claude_with(&format!("Deploy with {LATER_SECRET} today")),
+        &claude_with("nothing"),
+    )
+    .await?;
+    repository_secret("LATER", LATER_SECRET).await;
+
+    let found = stats(&app, &lena, &format!("?q={LATER_SECRET}")).await;
+    assert_eq!(ids(&found), Vec::<u64>::new(), "{found}");
+    assert_eq!(found["total"], json!(0));
+    let export = app
+        .get(format!("/stats/sessions/export.jsonl?q={LATER_SECRET}"))
+        .with_cookies_from(&lena)
+        .await;
+    assert_eq!(export.text().trim(), "");
+    assert_eq!(
+        ids(&stats(&app, &lena, "?q=Deploy").await).len(),
+        1,
+        "other words still find it"
+    );
+
+    Ok(())
+}
+
+/// The snippet is read from a window of the prompt, not the whole: a value learned later that the
+/// window's edge would cut is still hidden whole.
+#[laravel::test(app = simulated_app)]
+async fn a_snippet_window_cut_through_a_value_learned_later_hides_it_whole(app: Application) -> laravel::Result<()> {
+    let lena = sign_in(&app, &lena()).await;
+    let disk = storage::fake("local")?;
+    let filler = "word ".repeat(4000);
+    let prompt = format!("{filler}{LATER_SECRET}{}needle {filler}", "-".repeat(50));
+    lenas_archives(&disk, &claude_with(&prompt), &claude_with("nothing")).await?;
+    repository_secret("LATER", LATER_SECRET).await;
+
+    let found = stats(&app, &lena, "?q=needle").await;
+
+    let snippet = found["sessions"][0]["snippet"].to_string();
+    assert!(snippet.contains("needle") && snippet.contains("[secret]"), "{snippet}");
+    assert!(!snippet.contains("no-shape") && !snippet.contains("-9"), "{snippet}");
+    assert!(snippet.len() < 1000, "{snippet}");
+
+    Ok(())
+}

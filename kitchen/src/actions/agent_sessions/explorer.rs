@@ -31,6 +31,10 @@ pub const EXPORT_LIMIT: u64 = 5000;
 const SNIPPET_BEFORE: usize = 60;
 const SNIPPET_CHARS: usize = 200;
 
+/// How many characters of a prompt a search reads around its first hit, before redaction: room
+/// for the snippet when redaction makes the text shorter.
+const CORE_CHARS: usize = 2 * SNIPPET_CHARS;
+
 /// The list's filters as the query string carries them, each optional. A value that does not
 /// parse filters nothing.
 #[laravel::query]
@@ -423,13 +427,28 @@ async fn matching(visible: &Visible, filters: &SessionFilters) -> laravel::Resul
         None => query,
     };
     if let Some(search) = filters.search() {
-        query = query.filter(db::raw!(
-            "id IN (SELECT agent_session_id FROM agent_session_prompts WHERE id IN \
-             (SELECT rowid FROM agent_session_prompts_fts WHERE agent_session_prompts_fts MATCH {search}))"
-        ));
+        query = match names_a_hidden_value(filters).await? {
+            // A search for a hidden value finds nothing, so nobody confirms a guessed secret by
+            // what it finds: the index stored its text before the Kitchen learned the value.
+            true => query.filter(db::raw!("0 = 1")),
+            false => query.filter(db::raw!(
+                "id IN (SELECT agent_session_id FROM agent_session_prompts WHERE id IN \
+                 (SELECT rowid FROM agent_session_prompts_fts WHERE agent_session_prompts_fts MATCH {search}))"
+            )),
+        };
     }
 
     Ok(query)
+}
+
+/// Whether the search's text holds what the Kitchen hides: a value it knows of any Box, or a
+/// secret's or a private address's shape.
+async fn names_a_hidden_value(filters: &SessionFilters) -> laravel::Result<bool> {
+    let Some(q) = SessionFilters::text(&filters.q) else {
+        return Ok(false);
+    };
+
+    Ok(Redactor::of_kitchen().await?.text(q) != q)
 }
 
 fn sorted(query: SessionQuery, filters: &SessionFilters) -> SessionQuery {
@@ -466,21 +485,27 @@ pub async fn rows(
         .into_iter()
         .map(|user| (user.id, user.login))
         .collect();
+    let words = filters.search_words();
     let mut found = match filters.search() {
-        Some(search) => found_prompts(&search, &sessions).await?,
+        Some(search) => {
+            // A window is cut wider by the longest value any of these sessions' redactors knows,
+            // so no cut splits a value the redactor must find whole.
+            let mut margin = 0;
+            for session in &sessions {
+                margin = margin.max(visible.redactor(session.archive_id).await?.longest());
+            }
+            found_prompts(&search, words.first().copied().unwrap_or_default(), &sessions, margin).await?
+        }
         None => HashMap::new(),
     };
-    let words = filters.search_words();
 
     let mut rows = Vec::with_capacity(sessions.len());
     for session in sessions {
         let live = matches!(visible.source(session.archive_id), Some(Source::Live(_)));
         let known = visible.redactor(session.archive_id).await?;
-        // Redacted whole before the hits are marked: a mark inside a value would hide it from
-        // the redactor.
-        let snippet = found
-            .remove(&session.id)
-            .map(|prompt| snippet(&known.text(&prompt), &words));
+        // Redacted before the hits are marked: a mark inside a value would hide it from the
+        // redactor.
+        let snippet = found.remove(&session.id).map(|window| window.shown(known, &words));
         rows.push(Row {
             id: session.id,
             href: format!("/stats/sessions/{}", session.id),
@@ -524,27 +549,97 @@ pub async fn rows(
 #[derive(db::FromRow)]
 struct Found {
     agent_session_id: i64,
+    /// The prompt's characters from `start` (1-based), at most what the window needs.
     text: String,
+    start: i64,
+    /// Where the part shown starts in the prompt, in characters (1-based).
+    core: i64,
 }
 
-/// The first prompt of each session in which the search found its words.
-async fn found_prompts(search: &str, sessions: &[AgentSession]) -> laravel::Result<HashMap<u64, String>> {
+/// A window of a prompt the search found, cut wider than it is shown by a margin on each side
+/// where it is cut from a longer prompt.
+struct Window {
+    text: String,
+    /// The bytes of `text` that are shown.
+    core: std::ops::Range<usize>,
+    /// The part shown starts after the prompt's start.
+    cut: bool,
+}
+
+impl Window {
+    fn of(found: Found) -> Self {
+        let lead = usize::try_from(found.core - found.start).unwrap_or(0);
+        let byte = |at: usize| {
+            found
+                .text
+                .char_indices()
+                .nth(at)
+                .map_or(found.text.len(), |(byte, _)| byte)
+        };
+
+        Self {
+            core: byte(lead)..byte(lead + CORE_CHARS),
+            cut: found.core > 1,
+            text: found.text,
+        }
+    }
+
+    /// The window as it is shown: redacted with what the Kitchen knows now, then its words
+    /// marked. A window cut after the prompt's start starts with `…`.
+    fn shown(&self, known: &Redactor, words: &[&str]) -> Vec<SnippetPart> {
+        let mut parts = snippet(&known.text_within(&self.text, self.core.clone()), words);
+        if self.cut {
+            match parts.first_mut() {
+                Some(first) if !first.hit && first.text.starts_with('…') => {}
+                Some(first) if !first.hit => first.text.insert(0, '…'),
+                _ => parts.insert(
+                    0,
+                    SnippetPart {
+                        text: "…".to_owned(),
+                        hit: false,
+                    },
+                ),
+            }
+        }
+
+        parts
+    }
+}
+
+/// The first prompt of each session in which the search found its words, as a window around
+/// where `word` first stands in it: never the whole prompt, which can be long.
+async fn found_prompts(
+    search: &str,
+    word: &str,
+    sessions: &[AgentSession],
+    margin: usize,
+) -> laravel::Result<HashMap<u64, Window>> {
     let ids: Vec<i64> = sessions.iter().map(|session| session.id as i64).collect();
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
+    let word = word.to_lowercase();
+    let before = SNIPPET_BEFORE as i64;
+    let core_chars = CORE_CHARS as i64;
+    let margin = i64::try_from(margin).unwrap_or(i64::MAX / 4);
     let found = db::query!(
-        "SELECT p.agent_session_id AS agent_session_id, p.text AS text \
-         FROM agent_session_prompts_fts JOIN agent_session_prompts p ON p.id = agent_session_prompts_fts.rowid \
-         WHERE agent_session_prompts_fts MATCH {search} AND p.agent_session_id IN ({...ids}) \
-         ORDER BY p.agent_session_id, p.ordinal"
+        "SELECT agent_session_id, substr(text, start, core - start + {core_chars} + {margin}) AS text, \
+                start, core \
+         FROM (SELECT agent_session_id, ordinal, text, core, max(1, core - {margin}) AS start \
+               FROM (SELECT p.agent_session_id AS agent_session_id, p.ordinal AS ordinal, p.text AS text, \
+                            max(1, instr(lower(p.text), {word}) - {before}) AS core \
+                     FROM agent_session_prompts_fts \
+                     JOIN agent_session_prompts p ON p.id = agent_session_prompts_fts.rowid \
+                     WHERE agent_session_prompts_fts MATCH {search} AND p.agent_session_id IN ({...ids}))) \
+         ORDER BY agent_session_id, ordinal"
     )
     .select_as::<Found>()
     .await?;
 
     let mut first = HashMap::new();
     for found in found {
-        first.entry(found.agent_session_id as u64).or_insert(found.text);
+        let session = found.agent_session_id as u64;
+        first.entry(session).or_insert_with(|| Window::of(found));
     }
 
     Ok(first)
