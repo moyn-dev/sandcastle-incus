@@ -113,14 +113,22 @@ pub enum InvalidBoxName {
 
 impl BoxName {
     /// kitchen-setup's rule: `<login>-<repo>` with `-<n>` for an issue and `-pr<n>` for a pull
-    /// request, in lower case, every other character a dash.
-    pub fn of(login: &str, target: &LaunchTarget) -> Result<Self, InvalidBoxName> {
+    /// request, in lower case, every other character a dash. A repository of any owner but
+    /// `default_owner` (`KITCHEN_GITHUB_ORG`, any case) is `<login>-<owner>-<repo>…`, so two
+    /// owners' repositories of one name are two Boxes; the default owner's names stay as they
+    /// were before other owners. Without a default owner every owner is another.
+    pub fn of(login: &str, target: &LaunchTarget, default_owner: Option<&str>) -> Result<Self, InvalidBoxName> {
         let suffix = match target.kind {
             TargetKind::Repository => String::new(),
             TargetKind::Issue(number) => format!("-{number}"),
             TargetKind::PullRequest(number) => format!("-pr{number}"),
         };
-        let name: String = format!("{login}-{}{suffix}", target.repository.name())
+        let owner = target.repository.owner();
+        let repository = match default_owner {
+            Some(default) if owner.eq_ignore_ascii_case(default) => target.repository.name().to_owned(),
+            _ => format!("{owner}-{}", target.repository.name()),
+        };
+        let name: String = format!("{login}-{repository}{suffix}")
             .chars()
             .map(|c| match c.to_ascii_lowercase() {
                 c @ ('a'..='z' | '0'..='9' | '-') => c,

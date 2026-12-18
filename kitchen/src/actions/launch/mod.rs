@@ -21,5 +21,5 @@ pub use self::kitchen_setup::{
 pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};
 pub use self::secrets::BoxSecrets;
-pub use self::start::{Checked, Refusal, Started, check, start};
+pub use self::start::{Checked, Refusal, Started, box_name, check, start};
 pub use self::target::{BoxName, InvalidBoxName, InvalidTarget, LaunchTarget, TargetKind};

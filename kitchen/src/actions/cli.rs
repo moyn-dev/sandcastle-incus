@@ -495,7 +495,7 @@ async fn launched(user: &User, target: &LaunchTarget) -> laravel::Result<Option<
 
     let mut done = Vec::new();
     for candidate in candidates {
-        let Ok(name) = BoxName::of(&user.login, &candidate) else {
+        let Ok(name) = launch::box_name(&user.login, &candidate) else {
             continue;
         };
         let record =
