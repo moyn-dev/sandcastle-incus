@@ -5,6 +5,44 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-18 — A read-only Box says so (#407)
+
+**What read-only means.** A Box is read-only when its token cannot push to its
+repository, decided once by the Launch: the launcher's access is `read`, or, in
+launcher mode, the launcher may write but the Kitchen's App has no installation
+covering the repository (a `ghu_` token writes only where the App is). The
+installation is looked up the way `installation_token` does it, records first
+and one `sync` (`github_app::installed_on`). When that lookup fails, the Launch
+logs it and treats the Box as one that can push. Calling a Box read-only by
+guesswork would steer its agent away from a push that works. The fact is
+`ForBox::read_only: Option<ReadOnly>`, with the reason in the enum, so the log
+line can say why. It is not stored. A renewal can widen an app-mode token when
+the launcher gains write, and the Box keeps its read-only note until the next
+Launch. That is accepted: the note is advice, and a push that succeeds proves it
+stale.
+
+**How the Box hears it.** It gets one more `secrets.tell` line, `GH_PUSH=0`, and
+only when it is read-only. A writable Box's stdin is byte for byte what it was.
+`GH_PUSH` joins the reserved names of both `kitchen-setup.toml` readers, so a
+repository secret cannot fake or hide it. `box.sh` appends `read-only.md` (a
+template with `OWNER/REPO`) to the Launch's section of the agent instructions,
+and it prefixes the first thread's prompt with one sentence. A thread that
+exists keeps its prompt, as every rerun does.
+
+**Why no fork automation now.** A fork needs a token that may create
+repositories in some account. An installation token cannot fork into a person's
+account, and a launcher's `ghu_` token may be refused by the organization's
+policy. Doing it in the Kitchen would mean a new GitHub client path and a new
+decision about whose account owns the fork. So the text tells the agent to try
+the fork and fall back to a patch or bundle. Follow-up: a Kitchen-made fork in
+the launcher's account (launcher mode), or a Box token that reaches a fork
+named in `[github]`.
+
+**Simulated GitHub** takes `uninstalled` owners at `/auth/simulate`. Its App is
+installed on every other owner, so no existing simulated test changes. The live
+path of `installed_on` has no test of its own here. It reuses the records and
+`sync` that `installation_token` already exercises.
+
 ## 2026-12-18 — This repository deploys to gutemine (`mise run deploy:*`)
 
 **Through the Auth App, as moyn-dev/infra-test does, not with an Incus admin

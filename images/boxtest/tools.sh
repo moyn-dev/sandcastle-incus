@@ -1376,6 +1376,23 @@ check "an issue's thread with a message but no title is titled as the default on
 check "and the Launch says the message started no thread" "!! the launcher's message started no thread: a thread titled #12 exists" echo "$issue"
 exact "and starts none" "$((starts + 1))" grep -c "thread start" "$lb/calls"
 rm -r "$lb/.kitchen-setup/thread"
+# A read-only Box (#407): the Launch sends GH_PUSH=0 when the Box's token cannot push to its repository.
+ro=$(printf 'PROXY_API_KEY=pk\nGH_TOKEN=ghs_LAUNCH\nGH_PUSH=0\nGH_GIT_NAME=t\nGH_GIT_EMAIL=t@t\n' |
+  on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
+  on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 13 - 3773 2>&1; echo "rc=$?")
+check "a read-only Launch ends well" "rc=0" tail -1 <<<"$ro"
+for f in .claude/CLAUDE.md .codex/AGENTS.md; do
+  check "a read-only Box's $f says so, for its repository" "$(printf '## This Box is read-only\n\nThis Box can read moyn-dev/foo but cannot push to it')" cat "$lb/$f"
+  check "and names the fork and the patch" "gh pr create --repo moyn-dev/foo --head <fork owner>:<branch>" cat "$lb/$f"
+  exact "and keeps no placeholder" "0" grep -c "OWNER/REPO" "$lb/$f"
+  exact "inside the Launch's section" "1" sh -c "sed -n '/kitchen-box: begin/,/kitchen-box: end/p' '$lb/$f' | grep -c '^## This Box is read-only'"
+done
+check "a read-only Box's first thread opens with it" "t3 thread start . This Box can read moyn-dev/foo but cannot push to it: get a change out through a fork or as a patch" cat "$lb/calls"
+check "before the default prompt" "$(printf 'of your instructions says.\n\nplease read issue 13')" cat "$lb/calls"
+writable=$(launch -)
+check "a Box that can push again ends well" "rc=0" tail -1 <<<"$writable"
+exact "and its instructions say nothing of read-only" "0" grep -c "read-only" "$lb/.claude/CLAUDE.md"
+check "and the user's own line stays first" "my own line" head -1 "$lb/.claude/CLAUDE.md"
 check "a Launch without a proxy leaves an Antigravity instance the person changed" "oauth-personal" jq -r .providerInstances.antigravity.config.authMethod "$t3"
 check "the pairing prints T3's links" "$(printf 'Pairing URL: http://box.test:3773/pair#token=T\nApp link: t3code://pair?x')" on_lb bash "$lb/.kitchen-setup/box/box.sh" pair
 check "the pairing is labelled for the Kitchen" 't3 pair --ttl 15m --label Kitchen launch' cat "$lb/calls"

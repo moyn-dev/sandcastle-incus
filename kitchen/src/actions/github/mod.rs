@@ -489,6 +489,15 @@ fn enterprise_host_of(github_url: &str) -> Option<String> {
     (!host.is_empty() && host != "github.com").then_some(host)
 }
 
+/// Whether simulated GitHub's App is installed where the repository is, from the simulated person
+/// in `token`. `None` when GitHub itself answers.
+pub fn simulated_app_installed(token: &Token, repository: &Repository) -> laravel::Result<Option<bool>> {
+    Ok(match Source::of(token)? {
+        Source::Simulated(person) => Some(person.app_installed(repository)),
+        Source::Live(_) => None,
+    })
+}
+
 /// Whether simulated GitHub answers instead of GitHub.
 pub fn is_simulated() -> bool {
     laravel::config().section::<GitHub>().simulate_token.is_some()

@@ -1,0 +1,4 @@
+# expect: refused: [secrets] GH_PUSH is the Kitchen's own; a repository may not ask for it
+[secrets.GH_PUSH]
+description = "d"
+required = false

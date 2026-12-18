@@ -226,6 +226,16 @@ keeps the App's token.
 _Avoid_: the Box's GitHub grant (the grant is the person's, not the Box's), user
 token (say the launcher's token).
 
+## Read-only Box
+
+A Box whose Box token can read its repository and cannot push to it: its
+launcher can only read the repository, or, in launcher mode, the Kitchen's
+GitHub App is not installed for it. The Launch decides it, tells the Box, and
+says so in its log. The Box's agent instructions and its first thread then say
+that the Box is read-only and that a change leaves through a fork the token can
+write to, or as a patch the person applies. The Kitchen forks nothing.
+_Avoid_: read-only mode (nobody chooses it), forked Box.
+
 ## Sibling repository
 
 A repository of the same organization that a Box's repository names in the

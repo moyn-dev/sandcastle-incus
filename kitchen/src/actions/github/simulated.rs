@@ -196,6 +196,10 @@ pub struct SimulatedPerson {
     /// Pull requests that conflict with their base branch.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub conflicts: BTreeSet<(Repository, u64)>,
+    /// Owners, in lower case, where the Kitchen's GitHub App is not installed. Simulated GitHub's
+    /// App is installed on every other owner (#407).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub uninstalled: BTreeSet<String>,
 }
 
 /// When simulated GitHub says a repository was created, unless a sign-in says otherwise: before
@@ -242,6 +246,11 @@ impl SimulatedPerson {
             .get(repository)
             .copied()
             .unwrap_or(RepositoryAccess::None)
+    }
+
+    /// Whether the Kitchen's App is installed where the repository is.
+    pub(super) fn app_installed(&self, repository: &Repository) -> bool {
+        !self.uninstalled.contains(&repository.owner().to_ascii_lowercase())
     }
 
     /// The repository of this name, when the person can see it.

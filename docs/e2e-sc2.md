@@ -6133,6 +6133,28 @@ the links it leaves alone), the delete's hub failures in `tests/delete.rs` and t
 `src/models/t3_hub.rs` (`HubAccess` flags). The Box's flag:
 `images/boxtest/tools.sh`.
 
+## Phase 49 — Kitchen: a read-only Box says so (#407) ⚠️ written, not yet run: no runner step and no install has these steps
+
+A Box whose token cannot push to its repository is read-only: its launcher can
+only read the repository, or, in launcher mode, the Kitchen's App is not
+installed for it. The Launch sends the Box `GH_PUSH=0`, and the Box tells its
+agent in its instructions and in its first thread how to get a change out (a
+fork, else a patch). Nothing forks for the agent. With simulated GitHub,
+`e2e-reader` signs in with `read=$ORG/kitchen`, `issues=$ORG/kitchen#7`.
+**PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **49a** a reader's Box is read-only (not scripted, not yet run) | launch `$ORG/kitchen#7` as `e2e-reader`. The job ends done, and its log has `github: e2e-reader can read $ORG/kitchen but not push to it: the Box is read-only.`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^GH_PUSH=0" ~/.kitchen-setup/env'` prints `1`. `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on the Box hold, inside the `kitchen-box` section, `## This Box is read-only` and `This Box can read $ORG/kitchen but cannot push to it`, and no `OWNER/REPO`. The first thread `#7` opens with `This Box can read $ORG/kitchen but cannot push to it: get a change out through a fork or as a patch`, then `please read issue 7` |
+| **49b** a writer's Box reads as before (not scripted, not yet run) | sign `e2e-reader` in again with `write=$ORG/kitchen` and launch again. The log has no `read-only`, `~/.kitchen-setup/env` has no `GH_PUSH`, and `grep -c 'read-only' ~/.claude/CLAUDE.md` prints `0`. The thread `#7` exists and keeps its first prompt |
+| **49c** launcher mode, the App not installed (not scripted, not yet run) | on a Kitchen deployed with `--box-token launcher`, sign `e2e-launcher` in with `write=$ORG/kitchen`, `issues=$ORG/kitchen#7` and `uninstalled=$ORG`, and launch. The log has `github: e2e-launcher's token can read $ORG/kitchen but not push to it, because the Kitchen's GitHub App is not installed for it: the Box is read-only.`, and the Box holds the section of 49a |
+
+Feature coverage (`mise run kitchen:test`): `tests/read_only_box.rs` (a
+reader's Box, a writer's Box, launcher mode with and without the App on the
+owner), the reserved name `GH_PUSH` in `tests/kitchen_setup.rs`, and
+`images/boxtest/tools.sh` (the section in both instruction files, the first
+thread's sentence, and a Launch that can push again).
+
 ## Phase 39 — Personal jot access on Boxes (#388)
 
 The automated checks use dummy values. Run `cargo test --locked --test jot

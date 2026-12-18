@@ -400,11 +400,7 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
     let Some(app) = super::stored().await? else {
         return Ok(Err(AppUnavailable::NoApp));
     };
-    let covering = |installations: Vec<GitHubInstallation>| {
-        installations
-            .into_iter()
-            .find(|installation| installation.covers(repository.owner(), repository.name()))
-    };
+    let covering = |installations| covering(installations, repository);
     // The records decide before the cache does, so a token is not handed out for an installation
     // that was suspended or removed. A record may be missing or stale when a webhook was lost,
     // so GitHub is asked once.
@@ -441,6 +437,27 @@ pub async fn installation_token(repository: &Repository) -> laravel::Result<Resu
     }
 
     Ok(Ok(minted.token))
+}
+
+fn covering(installations: Vec<GitHubInstallation>, repository: &Repository) -> Option<GitHubInstallation> {
+    installations
+        .into_iter()
+        .find(|installation| installation.covers(repository.owner(), repository.name()))
+}
+
+/// Whether an installation of the App that is not suspended covers the repository, by the
+/// records, and when they show none, by GitHub's answer once, as for [`installation_token`].
+/// `false` without an App. A GitHub App's user token (`ghu_`) writes only where the App is
+/// installed, so a launcher-mode Box pushes only where this is `true` (#407).
+pub async fn installed_on(repository: &Repository) -> laravel::Result<bool> {
+    let Some(app) = super::stored().await? else {
+        return Ok(false);
+    };
+    if covering(GitHubInstallation::all().await?, repository).is_some() {
+        return Ok(true);
+    }
+
+    Ok(covering(sync(&app).await?, repository).is_some())
 }
 
 /// The App as it is installed on an account, for asking which repository has a name now when no

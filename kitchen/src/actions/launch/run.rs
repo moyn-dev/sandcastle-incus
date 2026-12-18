@@ -514,6 +514,9 @@ async fn github_token(
                     .await?;
                 }
             }
+            if let Some(read_only) = for_box.read_only {
+                log.say(read_only.line(&launcher.login, &target.repository)).await?;
+            }
             for_box.hand_over(&launcher, secrets);
             Ok(for_box)
         }
