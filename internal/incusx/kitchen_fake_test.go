@@ -190,6 +190,10 @@ func (m *fakeKitchenMachine) ExecInstance(_ string, post api.InstanceExecPost, a
 		}
 	case strings.HasPrefix(script, "cat "):
 		out = m.files[strings.Fields(script)[1]]
+	case script == "[ ! -e "+kitchenRestartPendingPath+" ] || echo restart-pending":
+		if _, pending := m.files[kitchenRestartPendingPath]; pending {
+			out = "restart-pending\n"
+		}
 	case script == "touch "+kitchenRestartPendingPath:
 		m.files[kitchenRestartPendingPath] = ""
 	case strings.Contains(script, "key:generate"):

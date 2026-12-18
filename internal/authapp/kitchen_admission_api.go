@@ -96,6 +96,9 @@ func (c DeviceClient) SetKitchenAdmission(ctx context.Context, request KitchenAd
 	if err != nil {
 		return result, err
 	}
+	if response.StatusCode == http.StatusNotFound {
+		return result, errors.New("kitchen admission: this Auth App has no Kitchen admission API yet; update it first (sc-adm update --via-auth)")
+	}
 	if response.StatusCode != http.StatusOK {
 		var refusal struct {
 			Error string `json:"error"`

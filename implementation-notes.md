@@ -12950,5 +12950,7 @@ this restarts only the Kitchen and takes seconds, so it runs in the request.
 **Rules kept.** Network admission is refused while the Machine records a Machine Tunnel, with the same sentence and
 `sc tunnel unpublish` command as the deploy (`refuseNetworkWhilePublished`, now shared), so a Kitchen that lets in
 every account stays on the tailnet. There is no `--publish` on this path. It is refused while a delegated update runs,
-and an update waits for it (the same mutex). A Kitchen that has the mode already is not touched. A later `kitchen
+and an update waits for it (the same mutex). A Kitchen that has the mode already is not touched, unless the restart-pending mark `kitchen deploy` uses is
+still there: the change sets it before it writes, so a run that fails after the write restarts on the next run
+instead of answering "unchanged" (found in review). A later `kitchen
 deploy` without `--admission` keeps what this wrote, because the deploy reads the value back from the file.

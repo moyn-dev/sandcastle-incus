@@ -21,7 +21,7 @@ type KitchenAdmissionChange struct {
 // restarts the units that read it, and waits for /healthz. Everything else the
 // Kitchen was deployed with stays, so the Auth App can run it for a Sandcastle
 // Admin who holds no Incus certificate. A Kitchen that already has the mode is
-// left alone. Network admission is refused while the Machine records a Machine
+// left alone, unless a run that wrote it failed before its restart. Network admission is refused while the Machine records a Machine
 // Tunnel, as `kitchen deploy --admission network` refuses it.
 func (c TenantCreator) SetKitchenAdmission(installPrefix, tenantName, admission string) (KitchenAdmissionChange, error) {
 	admission = strings.ToLower(strings.TrimSpace(admission))
@@ -43,25 +43,34 @@ func (c TenantCreator) SetKitchenAdmission(installPrefix, tenantName, admission 
 		return change, fmt.Errorf("read the Kitchen's environment: %w", err)
 	}
 	change.Previous = orDefaultStr(kitchenEnvValues(env)[kitchenAdmissionEnv], KitchenDefaultAdmission)
-	if change.Previous == admission {
+	pending, err := execSidecarCapture(psrv, record.Machine, "[ ! -e "+kitchenRestartPendingPath+" ] || echo restart-pending")
+	if err != nil {
+		return change, fmt.Errorf("read the Kitchen's restart mark: %w", err)
+	}
+	restartPending := strings.TrimSpace(pending) == "restart-pending"
+	if change.Previous == admission && !restartPending {
 		return change, nil
 	}
-	if admission == "network" {
-		if err := refuseNetworkWhilePublished(psrv, record.Project, record.Machine); err != nil {
-			return change, err
+	if change.Previous != admission {
+		if admission == "network" {
+			if err := refuseNetworkWhilePublished(psrv, record.Project, record.Machine); err != nil {
+				return change, err
+			}
 		}
-	}
-	c.log("set " + kitchenAdmissionEnv + "=" + admission + " in " + project + "/" + record.Machine)
-	file := applianceFile{KitchenEnvPath, []byte(withKitchenEnv(env, kitchenAdmissionEnv, admission)), 0o600}
-	if err := writeApplianceFile(psrv, record.Machine, file); err != nil {
-		return change, fmt.Errorf("write the Kitchen's environment: %w", err)
-	}
-	change.Changed = true
-	for _, unit := range []string{KitchenWebUnit, KitchenQueueUnit, KitchenBakeUnit} {
-		c.log("restart " + unit + " in " + record.Machine)
-		if err := execSidecar(psrv, record.Machine, restartUnitScript(unit)); err != nil {
-			return change, fmt.Errorf("restart %s in %s/%s: %w", unit, project, record.Machine, err)
+		// The mark comes first: a run that fails after the write restarts on the next one.
+		if err := execSidecar(psrv, record.Machine, "touch "+kitchenRestartPendingPath); err != nil {
+			return change, fmt.Errorf("mark the Kitchen's restart pending: %w", err)
 		}
+		c.log("set " + kitchenAdmissionEnv + "=" + admission + " in " + project + "/" + record.Machine)
+		file := applianceFile{KitchenEnvPath, []byte(withKitchenEnv(env, kitchenAdmissionEnv, admission)), 0o600}
+		if err := writeApplianceFile(psrv, record.Machine, file); err != nil {
+			return change, fmt.Errorf("write the Kitchen's environment: %w", err)
+		}
+		change.Changed = true
+	}
+	c.log("restart the Kitchen's units in " + record.Machine)
+	if err := execSidecar(psrv, record.Machine, kitchenRestartScript()); err != nil {
+		return change, fmt.Errorf("restart the Kitchen in %s/%s: %w", project, record.Machine, err)
 	}
 	if _, err := kitchenHealth(psrv, record.Machine, record.Hostname, 10); err != nil {
 		return change, err
