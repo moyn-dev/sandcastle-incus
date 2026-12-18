@@ -9,6 +9,8 @@ Launch; it writes no file of its own.
   kitchen.py plugins <plugins.toml> <kitchen-setup.toml>   on the box: the plugins to install, a TAB-separated line each:
                                                            name, plugin@marketplace, repository, pin, tag prefix, agy
                                                            source; "-" for what a plugin has none of
+  kitchen.py skills <plugins.toml> <kitchen-setup.toml>    on the box: the skill sets to copy, a TAB-separated line
+                                                           each: name, repository, branch, pinned commit
 
 A missing <kitchen-setup.toml> path is read as an empty file. A table or key not described below is left out, with
 one warning line on stderr that names it, so a file written for a newer Kitchen still works here; the warnings come
@@ -25,7 +27,7 @@ kitchen-setup.toml, in the repo; it names what the repo needs, never a value or 
   [secrets.TAILSCALE_AUTH_KEY]
   description = "reusable, pre-authorized"
   required = true
-  [agents]                        # which of box/plugins.toml's plugins the box has: pstack, mattpocock-skills
+  [agents]                        # which of box/plugins.toml's entries the box has: pstack, mattpocock-skills, tstack
   plugins = ["pstack"]            # a list of names; [] is none; without the key, all of them
   [github]                        # other repositories of the same owner that the box's token is asked to reach
   repositories = ["studio"]       # names without the owner, at most 16; each only where the launcher may use it
@@ -60,6 +62,9 @@ VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]*$")
 TAG_PREFIX = re.compile(r"^[A-Za-z0-9._-]*$")
 AGY_SOURCE = re.compile(r"^(git|npm:[A-Za-z0-9][A-Za-z0-9._-]*)$")
 PLUGIN_KEYS = ("marketplace", "version", "plugin", "tag_prefix", "agy")
+SKILLS_KEYS = ("skills", "branch", "commit")
+BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
 MAX_SIBLINGS = 16
 MAX_GRANTS = 16
 GRANTS = "[[github.grants]]"
@@ -301,43 +306,62 @@ def box(k: dict) -> None:
         print(f"{key}={shlex.quote(v)}")
 
 
+def check(path: str, name: str, entry: dict, checks: tuple, optional: tuple) -> None:
+    for key, pattern, what in checks:
+        value = entry.get(key, "" if key in optional else None)
+        if not isinstance(value, str) or not (pattern.fullmatch(value) or (key in optional and value == "")):
+            die(f"{path}: [{name}] {key} must be {what}, got {value!r}")
+
+
 def registry(path: str) -> dict:
-    """box/plugins.toml, checked: a table per plugin, in the file's order."""
-    plugins = load(path, "plugins.toml")
-    for name, entry in plugins.items():
+    """box/plugins.toml, checked: a table per entry, in the file's order. An entry with skills is a set of skills to
+    copy; any other is a plugin of a marketplace."""
+    entries = load(path, "plugins.toml")
+    for name, entry in entries.items():
         if not PLUGIN.fullmatch(name) or not isinstance(entry, dict):
             die(f"{path}: [{name}] is not a plugin table")
+        keys, kind = (SKILLS_KEYS, "set of skills") if "skills" in entry else (PLUGIN_KEYS, "plugin")
         for key in entry:
-            if key not in PLUGIN_KEYS:
-                die(f"{path}: [{name}] {shown_key(key)} is not a key of a plugin")
-        optional = ("tag_prefix", "agy")
-        checks = (("marketplace", REPOSITORY, "an owner/repo of GitHub"), ("version", VERSION, "a version"),
-                  ("plugin", PLUGIN_ID, "plugin@marketplace"),
-                  ("tag_prefix", TAG_PREFIX, "the text before a version in a tag"),
-                  ("agy", AGY_SOURCE, '"git" or "npm:<package>"'))
-        for key, pattern, what in checks:
-            value = entry.get(key, "" if key in optional else None)
-            if not isinstance(value, str) or not (pattern.fullmatch(value) or (key in optional and value == "")):
-                die(f"{path}: [{name}] {key} must be {what}, got {value!r}")
-    return plugins
+            if key not in keys:
+                die(f"{path}: [{name}] {shown_key(key)} is not a key of a {kind}")
+        if "skills" in entry:
+            check(path, name, entry, (("skills", REPOSITORY, "an owner/repo of GitHub"),
+                                      ("branch", BRANCH, "a branch name"),
+                                      ("commit", COMMIT, "a commit's 40 hex digits")), ())
+        else:
+            check(path, name, entry, (("marketplace", REPOSITORY, "an owner/repo of GitHub"),
+                                      ("version", VERSION, "a version"), ("plugin", PLUGIN_ID, "plugin@marketplace"),
+                                      ("tag_prefix", TAG_PREFIX, "the text before a version in a tag"),
+                                      ("agy", AGY_SOURCE, '"git" or "npm:<package>"')), ("tag_prefix", "agy"))
+    return entries
+
+
+def wanted(registry_path: str, k: dict) -> list:
+    """The registry's entries the box has: all of them, or the ones [agents] plugins names."""
+    entries = registry(registry_path)
+    names = k["plugins"]
+    for name in names or []:
+        if name not in entries:
+            print(f"kitchen.py: [agents] plugins names {name}, which {registry_path} does not have", file=sys.stderr)
+    return [(name, entry) for name, entry in entries.items() if names is None or name in names]
 
 
 def plugins(registry_path: str, k: dict) -> None:
-    """The plugins the box has: all of the registry, or the ones [agents] plugins names."""
-    entries = registry(registry_path)
-    wanted = k["plugins"]
-    for name in wanted or []:
-        if name not in entries:
-            print(f"kitchen.py: [agents] plugins names {name}, which {registry_path} does not have", file=sys.stderr)
-    for name, entry in entries.items():
-        if wanted is None or name in wanted:
+    for name, entry in wanted(registry_path, k):
+        if "skills" not in entry:
             print(name, entry["plugin"], entry["marketplace"], entry["version"], entry.get("tag_prefix") or "-",
                   entry.get("agy") or "-", sep="\t")
 
 
+def skills(registry_path: str, k: dict) -> None:
+    for name, entry in wanted(registry_path, k):
+        if "skills" in entry:
+            print(name, entry["skills"], entry["branch"], entry["commit"], sep="\t")
+
+
 def main(argv: list) -> None:
     command, args = (argv[0], argv[1:]) if argv else ("", [])
-    arity = {"plan": 1, "secrets": 1, "features": 1, "box": 1, "plugins": 2}
+    arity = {"plan": 1, "secrets": 1, "features": 1, "box": 1, "plugins": 2, "skills": 2}
     if arity.get(command) != len(args):
         die(f"usage: see {__file__}")
     k = kitchen(args[-1])
@@ -345,6 +369,8 @@ def main(argv: list) -> None:
         print(f"kitchen.py: {warning}", file=sys.stderr)
     if command == "plugins":
         plugins(args[0], k)
+    elif command == "skills":
+        skills(args[0], k)
     elif command == "secrets":
         secrets(k)
     elif command == "features":

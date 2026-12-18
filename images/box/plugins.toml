@@ -1,6 +1,7 @@
-# The agent plugins every Box has, in Claude Code, Codex and Antigravity (agy). box.sh reads this through kitchen.py:
-# the image build installs each at `version`, and every Launch moves it to the latest release. A repository's
-# kitchen-setup.toml chooses among them with [agents] plugins. `mise run image:box:update` moves the pins.
+# The agent plugins every Box has, in Claude Code, Codex and Antigravity (agy), and the sets of skills it copies (at the
+# end). box.sh reads this through kitchen.py: the image build installs each at `version`, and every Launch moves it to
+# the latest release. A repository's kitchen-setup.toml chooses among them with [agents] plugins.
+# `mise run image:box:update` moves the pins.
 #
 #   marketplace  owner/repo on GitHub: the plugin marketplace of Claude Code and Codex, and agy's source
 #   version      the release the image carries, without the tag's prefix
@@ -21,3 +22,16 @@ version = "1.3.2"
 plugin = "mattpocock-skills@mattpocock"
 tag_prefix = "v"
 agy = "git"
+
+# A set of skills, which is no plugin: box.sh copies each skills/<name>/ of the repository into ~/.claude/skills and
+# ~/.codex/skills, with a marker (README.md, "The agent plugins"). The image build copies it at `commit`, and every
+# Launch at the head of `branch`.
+#
+#   skills   owner/repo on GitHub, whose skills/ holds a directory per skill
+#   branch   the branch a Launch and `mise run image:box:update` follow
+#   commit   the commit the image carries, all 40 hex digits
+
+[tstack]
+skills = "t3dotgg/tstack"
+branch = "main"
+commit = "b4260d887cf22bd26617cdf86847138577d46414"

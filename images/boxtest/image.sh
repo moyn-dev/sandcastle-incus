@@ -106,6 +106,25 @@ check "promote refuses kitchen-box-latest itself" "kitchen-box-latest is not a b
 check "promote without builds says how to make one" "holds no kitchen-box-<UTC time>. mise run image:box:build-in-project saves one" run env SAVED="kitchen-box,f0" $b promote
 check "promote plans without acting" "kitchen-box-latest names $old, in one change of the alias" run $b promote $old --dry-run
 
+# Update moves the pins of images/box/plugins.toml to the latest GitHub release, and tstack's to the head of main. gh
+# answers for the repositories. Every update runs in a copy of the checkout, since the script writes the file.
+cat > "$tmp/bin/gh" <<'SH'
+#!/usr/bin/env bash
+echo "gh $*" >> "$CALLS"
+case $2 in
+  repos/michael-denyer/pstack-claude/releases/latest) echo "${PSTACK_TAG-v9.9.9}" ;;
+  repos/mattpocock/skills/releases/latest) echo v1.3.2 ;;
+  repos/t3dotgg/tstack/commits/main) echo "${TSTACK_HEAD-ffffffffffffffffffffffffffffffffffffffff}" ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$tmp/bin/gh"
+# new_copy   sets copy to a new copy of scripts and images, a git repository
+new_copy() {
+  copy=$(mktemp -d "$tmp/repo.XXXXXX")
+  cp -r scripts images "$copy/"
+  git init -q "$copy"
+}
 # Update: every exact pin moves to mise latest; node keeps its major. mise notes its calls.
 cat > "$tmp/bin/mise" <<'SH'
 #!/usr/bin/env bash
@@ -117,7 +136,8 @@ check "update includes the public jot release" "github:moyn-dev/homebrew-jot" ru
 check "update lists the exact pins" "github:superradcompany/microsandbox" run $b update --dry-run
 exact "update leaves node to its major" "0" grep -c "^ *node " <(run $b update --dry-run)
 : > "$CALLS"
-out=$(run $b update)
+new_copy
+out=$(cd "$copy" && run $b update)
 check "update says what moves" "claude 2.1.336 -> 9.9.9" echo "$out"
 check "update says what stays" "gh 2.106.0" echo "$out"
 check "update reads a pin written as a table, agy's" "github:google-antigravity/antigravity-cli 1.5.31" echo "$out"
@@ -126,33 +146,26 @@ exact "update locks nothing else by name" "1" grep -c "@" "$CALLS"
 check "update then bumps the lock within every pin" "mise lock --bump --platform linux-x64,macos-arm64" cat "$CALLS"
 
 
-# Update moves the pins of images/box/plugins.toml to the latest GitHub release. gh answers for the two repositories; the
-# test runs in a copy, since the script writes the file.
-cat > "$tmp/bin/gh" <<'SH'
-#!/usr/bin/env bash
-echo "gh $*" >> "$CALLS"
-case $2 in
-  repos/michael-denyer/pstack-claude/releases/latest) echo "${PSTACK_TAG-v9.9.9}" ;;
-  repos/mattpocock/skills/releases/latest) echo v1.3.2 ;;
-  *) exit 1 ;;
-esac
-SH
-chmod +x "$tmp/bin/gh"
 check "update plans the plugins' pins" "2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: pstack mattpocock-skills" run $b update --dry-run
-copy=$tmp/repo
-mkdir -p "$copy"
-cp -r scripts images "$copy/"
-git init -q "$copy"
+check "and the commits of the sets of skills" "3. skills    in images/box/plugins.toml, to the head of its branch: tstack" run $b update --dry-run
+new_copy
 : > "$CALLS"
-out=$(cd "$copy" && PATH=$tmp/bin:$PATH scripts/box-image.sh update 2>&1)
+out=$(cd "$copy" && run $b update)
 check "update says which plugin moves" "pstack 0.9.188 -> 9.9.9" echo "$out"
 check "update says which plugin stays" "mattpocock-skills 1.3.2" echo "$out"
 check "update writes the new pin" 'version = "9.9.9"' sed -n '/^\[pstack\]/,/^$/p' "$copy/images/box/plugins.toml"
 check "update leaves the other plugin's pin" 'version = "1.3.2"' sed -n "/^\\[mattpocock-skills\\]/,\$p" "$copy/images/box/plugins.toml"
 check "update leaves the rest of the file" 'tag_prefix = "v"' cat "$copy/images/box/plugins.toml"
 check "update asks GitHub for each plugin's latest release" "gh api repos/mattpocock/skills/releases/latest --jq .tag_name" cat "$CALLS"
+check "update moves tstack to the head of main" "tstack $(python3 images/box/kitchen.py skills images/box/plugins.toml /dev/null | cut -f4 | cut -c1-7) -> fffffff" echo "$out"
+check "and writes the whole commit" 'commit = "ffffffffffffffffffffffffffffffffffffffff"' sed -n '/^\[tstack\]/,$p' "$copy/images/box/plugins.toml"
+check "and leaves the set's branch" 'branch = "main"' sed -n '/^\[tstack\]/,$p' "$copy/images/box/plugins.toml"
+check "update asks GitHub for the head of tstack's branch" "gh api repos/t3dotgg/tstack/commits/main --jq .sha" cat "$CALLS"
 out=$(cd "$copy" && PATH=$tmp/bin:$PATH PSTACK_TAG=v9.9.9 scripts/box-image.sh update 2>&1)
 check "a second update finds the pins current" "== 2. plugins: already" echo "$out"
+check "and the commits" "== 3. skills: already" echo "$out"
+out=$(cd "$copy" && PATH=$tmp/bin:$PATH PSTACK_TAG=v9.9.9 TSTACK_HEAD=main scripts/box-image.sh update 2>&1; echo "rc=$?")
+check "a head that is no commit stops the update" "GitHub gave no commit for the head of t3dotgg/tstack's branch main, but 'main'" echo "$out"
 out=$(cd "$copy" && PATH=$tmp/bin:$PATH PSTACK_TAG=nightly scripts/box-image.sh update 2>&1; echo "rc=$?")
 check "a release whose tag lacks the prefix stops the update" "does not start with the tag prefix 'v'" echo "$out"
 exit $bad
