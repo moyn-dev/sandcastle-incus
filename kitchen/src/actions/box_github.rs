@@ -98,6 +98,35 @@ pub struct ForBox {
     pub token: BoxGitHubToken,
     pub access: BoxAccess,
     pub repository: ResolvedRepository,
+    /// `Some` when the Box's token cannot push to its repository (#407).
+    pub read_only: Option<ReadOnly>,
+}
+
+/// Why a Box's token can read its repository and cannot push to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnly {
+    /// The launcher can only read the repository.
+    LauncherReads,
+    /// `launcher` mode: the launcher may write, but their GitHub App user token writes only where
+    /// the Kitchen's App is installed, and it is not installed for the repository.
+    AppNotInstalled,
+}
+
+impl ReadOnly {
+    /// The Launch's log line about it.
+    pub fn line(self, login: &str, repository: &Repository) -> String {
+        let why = match self {
+            Self::LauncherReads => format!("{login} can read {repository} but not push to it"),
+            Self::AppNotInstalled => format!(
+                "{login}'s token can read {repository} but not push to it, because the Kitchen's GitHub App is not \
+                 installed for it"
+            ),
+        };
+
+        format!(
+            "github: {why}: the Box is read-only. Its agent is told to get a change out through a fork or as a patch."
+        )
+    }
 }
 
 /// The GitHub token a Box holds.
@@ -175,7 +204,7 @@ pub async fn for_launch(
         name: repository,
     };
 
-    let token = match hands {
+    let box_token = match hands {
         BoxTokenMode::App => {
             match github_app::box_token(for_box, access, SiblingsNow::default(), Packages::Default).await? {
                 Ok(token) => BoxGitHubToken::Installation(token),
@@ -194,20 +223,48 @@ pub async fn for_launch(
         },
     };
 
+    let read_only = match (access, &box_token) {
+        (BoxAccess::Read, _) => Some(ReadOnly::LauncherReads),
+        (BoxAccess::Write, BoxGitHubToken::Installation(_)) => None,
+        (BoxAccess::Write, BoxGitHubToken::Launcher(_)) if app_installed(token, repository).await => None,
+        (BoxAccess::Write, BoxGitHubToken::Launcher(_)) => Some(ReadOnly::AppNotInstalled),
+    };
+
     Ok(Ok(ForBox {
-        token,
+        token: box_token,
         access,
         repository: resolved,
+        read_only,
     }))
+}
+
+/// Whether the Kitchen's App is installed for the repository, so that a launcher's own token can
+/// push to it. A lookup that fails is logged and counts as installed: a Box is never called
+/// read-only on a guess.
+async fn app_installed(launcher_token: &Token, repository: &Repository) -> bool {
+    let installed = match github::simulated_app_installed(launcher_token, repository) {
+        Ok(Some(installed)) => Ok(installed),
+        Ok(None) => github_app::installed_on(repository).await,
+        Err(error) => Err(error),
+    };
+
+    installed.unwrap_or_else(|error| {
+        tracing::warn!(%repository, %error, "the Kitchen could not tell whether its GitHub App is installed for a Box");
+        true
+    })
 }
 
 impl ForBox {
     /// The lines `box.sh secrets` reads, but for the renewal secret, which [`ForBox::offer`]
     /// gives: the token, where to renew, and the launcher's name and address for git, which an
     /// installation token cannot ask GitHub for. Commits on the Box stay the launcher's; pushes
-    /// are the App's, or the launcher's with their own token. Never a refresh token.
+    /// are the App's, or the launcher's with their own token. Never a refresh token. A read-only
+    /// Box also gets `GH_PUSH=0`; a Box that can push gets no such line.
     pub fn hand_over(&self, launcher: &User, secrets: &mut BoxSecrets) {
         secrets.set("GH_TOKEN", self.token.secret());
+        if self.read_only.is_some() {
+            secrets.tell("GH_PUSH", "0");
+        }
         secrets.tell("GH_RENEWAL_URL", renewal_url());
         secrets.tell("GH_TOKEN_EXPIRES_AT", self.token.expires_at().as_second().to_string());
         let name = launcher

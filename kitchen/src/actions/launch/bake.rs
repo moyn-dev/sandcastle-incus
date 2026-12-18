@@ -327,6 +327,7 @@ async fn github_token(
         token: BoxGitHubToken::Installation(token),
         access: BoxAccess::Write,
         repository: resolved,
+        read_only: None,
     })
 }
 

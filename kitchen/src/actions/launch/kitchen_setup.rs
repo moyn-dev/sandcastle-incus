@@ -268,6 +268,7 @@ const RESERVED: &[&str] = &[
     "GH_ENTERPRISE_TOKEN",
     "GH_GIT_NAME",
     "GH_GIT_EMAIL",
+    "GH_PUSH",
     "GHCR_PULL_USER",
     "GHCR_PULL_TOKEN",
     "KITCHEN_GIT_CACHE",

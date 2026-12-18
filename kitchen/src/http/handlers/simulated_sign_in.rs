@@ -30,6 +30,8 @@ use crate::models::User;
 /// the three counts for a repository.
 /// `member` also tells simulated GitHub whether the login is a member from now on: `false` is how
 /// a person leaves the organization, and what the Kitchen then hears when it asks about them.
+/// `uninstalled` holds owners where the Kitchen's GitHub App is not installed; it is on every other
+/// one. A launcher-mode Box's own token pushes only where the App is (#407).
 /// `token_minutes` (1 to 480) is how long the simulated sign-in's token lives, eight hours
 /// without it: a short one makes a launcher-mode grant due for a refresh (#409).
 #[laravel::input]
@@ -56,6 +58,7 @@ pub struct SimulatedSignIn {
     heads: Option<String>,
     ids: Option<String>,
     created: Option<String>,
+    uninstalled: Option<String>,
     /// A CLI sign-in to approve as this person once they are signed in.
     cli_code: Option<String>,
     token_minutes: Option<i64>,
@@ -113,6 +116,12 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
         person
             .unreviewed
             .insert(name.parse().map_err(|error| format!("{error}"))?);
+    }
+    for owner in items(&input.uninstalled) {
+        if !valid_login(&owner.to_ascii_lowercase()) {
+            return Err(format!("{owner:?} is not a GitHub owner."));
+        }
+        person.uninstalled.insert(owner.to_ascii_lowercase());
     }
     for (list, access) in [
         (&input.read, RepositoryAccess::Read),
