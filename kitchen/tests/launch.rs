@@ -3,7 +3,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use app::actions::github::{RepositoryAccess, SimulatedPerson};
-use app::actions::launch::{BoxName, FirstThread, LaunchTarget};
+use app::actions::launch::{BoxName, FirstThread, LaunchTarget, box_name};
 use app::actions::redact::Redactor;
 use app::actions::{given_secrets, jot};
 use app::jobs::LaunchBox;
@@ -704,7 +704,7 @@ async fn recorded_launch(state: JobState) -> laravel::Result<Job> {
     installed(granted()).await?;
     let user = User::factory().create().await?;
     let target = LaunchTarget::issue("moyn-dev/kitchen".parse()?, 7);
-    let name = BoxName::of("bob", &target)?;
+    let name = box_name("bob", &target)?;
     create!(BoxRecord {
         machine: name.as_str(),
         user_id: user.id,
@@ -1065,6 +1065,54 @@ async fn a_box_name_another_box_has_is_refused(app: Application) -> laravel::Res
     Ok(())
 }
 
+/// Another owner's name is `<login>-<owner>-<repo>`, which a repository of the default owner can
+/// come to as well: `acme/kitchen` and `moyn-dev/acme-kitchen`. The record still decides.
+#[laravel::test(app = simulated_app)]
+async fn a_default_owner_box_whose_name_another_owners_box_has_is_refused(app: Application) -> laravel::Result<()> {
+    let processes = process::fake().prevent_stray_processes();
+    let _queue = queue::fake();
+    let other = LaunchTarget::from_words("acme/kitchen".parse()?, "repo", None)?;
+    let name = box_name("bob", &other)?;
+    assert_eq!(name.as_str(), "bob-acme-kitchen");
+    let signed_in = app
+        .post("/auth/simulate")
+        .form([
+            ("token", SIMULATE_TOKEN),
+            ("login", "bob"),
+            ("read", "moyn-dev/acme-kitchen"),
+        ])
+        .await;
+    // Bob's own Box, so only the target tells the two apart.
+    let bob = User::first_where(User::login.eq("bob")).await?.expect("bob signed in");
+    create!(BoxRecord {
+        machine: name.as_str(),
+        user_id: bob.id,
+        owner: "acme",
+        repo: "kitchen",
+        kind: "repo",
+        branch: "main",
+        launched_at: laravel::now(),
+    })
+    .await?;
+
+    app.post("/moyn-dev/acme-kitchen")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/moyn-dev/acme-kitchen")
+        .assert_session_where("status", |status: String| {
+            status.starts_with("The Box name bob-acme-kitchen is taken by another Box.")
+        });
+
+    app.assert_database_count("box_jobs", 0).await;
+    let record = BoxRecord::first_where(BoxRecord::machine.eq("bob-acme-kitchen"))
+        .await?
+        .expect("the Box");
+    assert_eq!(record.owner, "acme");
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
 #[laravel::test(app = simulated_app)]
 async fn a_line_of_sc_between_two_halves_of_a_box_line_does_not_open_the_log(_app: Application) -> laravel::Result<()> {
     use app::actions::job_log::{JobLog, Stream};
@@ -1136,22 +1184,117 @@ async fn the_box_files_travel_in_the_binary(_app: Application) -> laravel::Resul
     Ok(())
 }
 
+fn target(repository: &str, kind: &str, number: Option<u64>) -> LaunchTarget {
+    LaunchTarget::from_words(repository.parse().unwrap(), kind, number).unwrap()
+}
+
+fn named(login: &str, target: &LaunchTarget, default_owner: Option<&str>) -> String {
+    BoxName::of(login, target, default_owner).unwrap().to_string()
+}
+
 #[test]
 fn a_box_is_named_after_its_launcher_and_target() {
+    let org = Some("moyn-dev");
     let issue = LaunchTarget::issue("moyn-dev/Kitchen.Setup".parse().unwrap(), 12);
-    assert_eq!(BoxName::of("Bob", &issue).unwrap().as_str(), "bob-kitchen-setup-12");
-    let pull = LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "pull", Some(3)).unwrap();
-    assert_eq!(BoxName::of("bob", &pull).unwrap().as_str(), "bob-kitchen-pr3");
+    assert_eq!(named("Bob", &issue, org), "bob-kitchen-setup-12");
+    let pull = target("moyn-dev/kitchen", "pull", Some(3));
+    assert_eq!(named("bob", &pull, org), "bob-kitchen-pr3");
     assert_eq!(pull.path(), "/moyn-dev/kitchen/pull/3");
-    let repository = LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "repo", None).unwrap();
-    assert_eq!(BoxName::of("bob", &repository).unwrap().as_str(), "bob-kitchen");
+    let repository = target("moyn-dev/kitchen", "repo", None);
+    assert_eq!(named("bob", &repository, org), "bob-kitchen");
 
     assert!(
-        BoxName::of("0day", &issue).is_err(),
+        BoxName::of("0day", &issue, org).is_err(),
         "a Machine name starts with a letter"
     );
     assert!(LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "issues", None).is_err());
     assert!(LaunchTarget::from_words("moyn-dev/kitchen".parse().unwrap(), "wiki", Some(1)).is_err());
+}
+
+/// The default owner's Boxes keep the names they had before other owners, byte for byte, so
+/// records, archives and Machines from before stay theirs.
+#[test]
+fn a_box_of_the_default_owner_keeps_its_name() {
+    for default_owner in ["moyn-dev", "Moyn-Dev", "MOYN-DEV"] {
+        let org = Some(default_owner);
+        assert_eq!(
+            named("bob", &target("moyn-dev/kitchen", "repo", None), org),
+            "bob-kitchen"
+        );
+        assert_eq!(
+            named("bob", &target("Moyn-Dev/kitchen", "issues", Some(7)), org),
+            "bob-kitchen-7"
+        );
+        assert_eq!(
+            named("bob", &target("moyn-dev/kitchen", "pull", Some(12)), org),
+            "bob-kitchen-pr12"
+        );
+        assert_eq!(
+            named(
+                "Ada_Lovelace.1815",
+                &target("moyn-dev/Kitchen.Setup", "issues", Some(42)),
+                org
+            ),
+            "ada-lovelace-1815-kitchen-setup-42"
+        );
+    }
+}
+
+#[test]
+fn a_box_of_another_owner_has_the_owner_in_its_name() {
+    let org = Some("moyn-dev");
+    assert_eq!(
+        named("bob", &target("7operatingsystem/kitchen", "repo", None), org),
+        "bob-7operatingsystem-kitchen"
+    );
+    assert_eq!(
+        named("bob", &target("7operatingsystem/kitchen", "issues", Some(7)), org),
+        "bob-7operatingsystem-kitchen-7"
+    );
+    assert_eq!(
+        named("bob", &target("Thieso2/Archiv.Old", "pull", Some(3)), org),
+        "bob-thieso2-archiv-old-pr3"
+    );
+    // One repository name of two owners is two Boxes.
+    assert_ne!(
+        named("bob", &target("moyn-dev/kitchen", "repo", None), org),
+        named("bob", &target("7operatingsystem/kitchen", "repo", None), org)
+    );
+    // Without a default owner every owner is another, the Kitchen's organization too.
+    assert_eq!(
+        named("bob", &target("moyn-dev/kitchen", "issues", Some(7)), None),
+        "bob-moyn-dev-kitchen-7"
+    );
+}
+
+#[test]
+fn an_owner_that_makes_the_name_too_long_is_refused() {
+    use app::actions::launch::{InvalidBoxName, Refusal};
+
+    let org = Some("moyn-dev");
+    let long = target(
+        "seven-operating-system-incorporated/kitchen-setup-and-more",
+        "issues",
+        Some(12),
+    );
+    assert_eq!(
+        named(
+            "bob",
+            &target("moyn-dev/kitchen-setup-and-more", "issues", Some(12)),
+            org
+        ),
+        "bob-kitchen-setup-and-more-12"
+    );
+    let refused = BoxName::of("bob", &long, org).unwrap_err();
+    assert!(
+        matches!(refused, InvalidBoxName::Length { length: 65, .. }),
+        "{refused:?}"
+    );
+    assert_eq!(
+        Refusal::from(refused).to_string(),
+        "the Box name \"bob-seven-operating-system-incorporated-kitchen-setup-and-more-12\" has 65 characters, \
+         and a Machine name holds at most 63. Launch from a repository with a shorter name."
+    );
 }
 
 #[laravel::test]
@@ -2550,7 +2693,7 @@ async fn a_launch_of_the_default_branch_reads_the_file_once(app: Application) ->
     installed(granted()).await?;
     let user = User::factory().create().await?;
     let target = LaunchTarget::from_words("moyn-dev/kitchen".parse()?, "repo", None)?;
-    let name = BoxName::of("bob", &target)?;
+    let name = box_name("bob", &target)?;
     create!(BoxRecord {
         machine: name.as_str(),
         user_id: user.id,

@@ -5,7 +5,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use app::actions::cleanup;
-use app::actions::launch::{BoxName, LaunchTarget};
+use app::actions::launch::{LaunchTarget, box_name};
 use app::actions::repository_image::{self, RepositoryImage};
 use app::jobs::{BakeRepositoryImage, LaunchBox};
 use app::models::{BoxRecord, CleanupRun, Job, JobKind, JobLine, JobState, RepositorySecret, User};
@@ -141,7 +141,7 @@ async fn launch(app: &Application) -> laravel::Result<Job> {
     installed(granted()).await?;
     let user = User::factory().create().await?;
     let target = LaunchTarget::issue("moyn-dev/kitchen".parse()?, 7);
-    let name = BoxName::of("bob", &target)?;
+    let name = box_name("bob", &target)?;
     create!(BoxRecord {
         machine: name.as_str(),
         user_id: user.id,

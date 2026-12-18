@@ -2,7 +2,7 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use app::actions::launch::{BoxName, LaunchTarget};
+use app::actions::launch::{LaunchTarget, box_name};
 use app::jobs::LaunchBox;
 use app::models::{BoxRecord, Job, JobKind, JobLine, JobState, RepositorySecret, RepositorySelection, User};
 use laravel::auth::social::Token;
@@ -1526,7 +1526,7 @@ async fn a_repository_may_not_ask_for_the_kitchens_own_names(app: Application) -
 async fn recorded_launch() -> laravel::Result<Job> {
     let user = User::factory().create().await?;
     let target = LaunchTarget::issue("moyn-dev/kitchen".parse()?, 7);
-    let name = BoxName::of("bob", &target)?;
+    let name = box_name("bob", &target)?;
     create!(BoxRecord {
         machine: name.as_str(),
         user_id: user.id,

@@ -640,7 +640,14 @@ mod tests {
             ("b", "x"),
         ] {
             let target = LaunchTarget::from_words(format!("acme/{repository}").parse().unwrap(), "repo", None).unwrap();
-            assert!(BoxName::of(login, &target).unwrap().as_str().contains('-'));
+            for default_owner in [Some("acme"), Some("other"), None] {
+                assert!(
+                    BoxName::of(login, &target, default_owner)
+                        .unwrap()
+                        .as_str()
+                        .contains('-')
+                );
+            }
         }
         for repository in ["acme/foo", "bake-acme/foo", "acme/.foo", "Acme/foo.bar"] {
             let name = bake_machine(&repository.parse().unwrap());

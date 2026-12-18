@@ -106,7 +106,7 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
             (Some(pull.title), pull.head_branch)
         }
     };
-    let name = match BoxName::of(&user.login, &target) {
+    let name = match box_name(&user.login, &target) {
         Ok(name) => name,
         Err(error) => return Ok(Err(error.into())),
     };
@@ -127,6 +127,12 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
         branch,
         name,
     }))
+}
+
+/// The Box name of `login`'s Box for `target` on this Kitchen: [`BoxName::of`] with
+/// `KITCHEN_GITHUB_ORG` as the default owner. Every name a Launch or a lookup uses comes from here.
+pub fn box_name(login: &str, target: &LaunchTarget) -> Result<BoxName, InvalidBoxName> {
+    BoxName::of(login, target, laravel::config().section::<GitHub>().org.as_deref())
 }
 
 pub enum Started {
