@@ -5,6 +5,52 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-18 — tstack's skills in every Box (#450)
+
+**The pin is a second kind of entry in `images/box/plugins.toml`, not a file of its
+own.** `[tstack]` has `skills`, `branch` and `commit`; kitchen.py tells the kinds
+apart by the `skills` key and refuses a key of the other kind. One file keeps every
+name `[agents] plugins` may give, so the Kitchen-side reading of a repository's
+choice, the "names a plugin it does not have" warning and `mise run image:box:update`
+stay one place. `kitchen.py plugins` prints only marketplace plugins, unchanged, and a
+new `kitchen.py skills` prints the sets, so the existing positional consumers
+(box.sh, box-image.sh) did not change shape. Alternative: `images/box/skills.toml`.
+Rejected: a second registry with the same selection namespace would need the
+unknown-name check to read both.
+
+**tstack is on by default.** Its `babysit-pr`/`file-pr` overlap pstack's
+`babysit`/`fix-ci` in purpose but not in name (pstack's are `pstack:`-namespaced in
+Claude Code), so both can sit side by side and an agent picks by the words it is
+given. A repository that wants one turns the other off with `[agents] plugins`.
+Opt-in was the alternative; it would leave most Boxes without the skills the issue
+asks every new Box to have.
+
+**A copy is the Box's while its files hash to its marker.** `.kitchen-skill` holds the
+set, the commit and `skill_version` of the skill's other files (the hash the
+sandcastle skill already uses, now with the marker name as an argument and defined
+before the plugins step, which runs first). A Launch replaces or removes a copy only
+while that hash still matches, so an edited copy stays the user's: unlike the
+sandcastle skill, which a Launch repairs. That is what the issue asks ("never touches
+a skill the user edited"). A skill the user deleted comes back at the next Launch;
+to keep it out they drop tstack or put their own directory there.
+
+**A Launch fetches tstack only when an agent lacks the commit or one of its skills.**
+`~/.kitchen-setup/plugins/<claude|codex>-tstack` records the commit and the skill
+names, so a current Box costs one `git ls-remote`. The fetch is `git fetch --depth 1
+<sha>`, so the image build gets the pinned commit even when main has moved.
+
+**`ls_remote` takes a ref pattern, and the tag lookup asks for `refs/tags/*`.** The
+helper is shared with the plugins' tag lookup; git wants the pattern after the
+repository, and `--tags --refs` would need options before it. Peeled `^{}` lines
+never match the version pattern, so the result is the same.
+
+**image.sh no longer writes the checkout.** Its first `box-image.sh update` ran in the
+real tree before the fake `gh` existed, so it moved `plugins.toml`'s pins to live
+GitHub releases (pstack to 1.0.0 in this run). Every update in image.sh now runs in a
+fresh copy, with the fake `gh` defined first.
+
+**agy is left out**, as the issue allows: tstack names only Claude Code and Codex.
+
 ## 2026-12-17 — The T3 hub links old Boxes and updates in place (#447)
 
 **The link step turns on linked environments itself.** `t3_hub::link` runs

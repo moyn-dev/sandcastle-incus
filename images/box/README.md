@@ -529,6 +529,42 @@ open-pstack --only agy`, or `git`, which installs a shallow clone of the release
 - **The Kitchen's own Machine** has none of this: it runs no agent.
 - `mise run image:box:update` moves the pins of `plugins.toml` to the latest GitHub release of each.
 
+### tstack: a set of skills, copied
+
+[tstack](https://github.com/t3dotgg/tstack) (MIT, the T3 author's skills: `full-send`, `full-stop`, `council`,
+`sol-loop`, `file-pr`, `takeover`, `babysit-pr`, `modernize`, `catch-up`, `leaving-pr-comments`) is no plugin: it has
+no marketplace, no release and no tag, and installs by copying `skills/<name>/`. `plugins.toml` has it as a table of
+its own kind, `[tstack]` with `skills` (the GitHub repository), `branch` (`main`) and `commit` (the pin, all 40 hex
+digits). It goes to Claude Code (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/<name>`) and Codex
+(`${CODEX_HOME:-~/.codex}/skills/<name>`), never to agy, in the step `plugins`, with the same timeouts and budget.
+
+- **The image** copies the skills at `commit`; **a Launch** at the head of `branch` (`git ls-remote`). The commit is
+  fetched once (`git fetch --depth 1`) for both agents, and only when an agent was not given that commit or lacks one
+  of its skills: a Launch with tstack current runs one `git ls-remote` and nothing else.
+- **The marker.** Each copy holds `.kitchen-skill`: `set=tstack`, `commit=<sha>` and `version=<12 hex digits>`, the
+  content version `skill_version` computes over the skill's other files (the sandcastle skill's hash). A Launch
+  replaces or removes a copy only while its files still have that version. A directory without the marker is
+  someone's own, and one whose files changed since is the user's now: both stay, with a line `!! <dir> has no
+  .kitchen-skill, so it is someone's own and left as it is` or `!! <dir> was changed after the Box put it there, so it
+  is left as it is`. A skill tstack drops goes (`claude: tstack's <name> removed`); one the user deleted comes back.
+- **Output.** `claude: tstack none → b4260d8` (seven hex digits of each commit), `codex: tstack b4260d8, its missing
+  skills put back` when only a deleted skill came back, and the step is `already` when nothing changed.
+  `~/.kitchen-setup/plugins/<claude|codex>-tstack` holds the commit each agent was given and the names of its skills.
+- **Which.** tstack is on by default, like the plugins, and `[agents] plugins` names it as `tstack`: a list without it
+  removes the copies the Box put there (not the changed ones) from an agent that was given it.
+- **Beside pstack.** tstack's `babysit-pr` and `file-pr` do what pstack's `babysit` and `fix-ci` do, but nothing
+  clashes: Claude Code names pstack's skills `pstack:babysit`, and tstack's are bare. Both stay on; an agent picks by
+  the words it is given (`babysit` or `babysit-pr`), and a repository that wants one drops the other in
+  `[agents] plugins`.
+- **On a Box.** `babysit-pr`, `file-pr`, `takeover`, `catch-up` and `leaving-pr-comments` need `gh`, signed in with
+  the Box's token, and `babysit-pr`'s `scripts/pr-wait` needs `python3`: both are in the image. `full-send`,
+  `full-stop` and `modernize` need nothing else. `council` asks for flagship models of three providers and `sol-loop`
+  for OpenAI's GPT Sol, through T3's `delegate_task`: T3 on a Box has Claude Code, Codex and, with a model proxy,
+  Antigravity, so the three providers are there, but each answers only with the models the model proxy serves. A
+  model the proxy does not serve fails the delegate.
+- `mise run image:box:update` moves `commit` to the head of `branch` (`gh api repos/<repo>/commits/<branch>`), in its
+  step `3. skills`.
+
 ## Antigravity in T3
 
 With a model proxy, and an `agy` on the Box (one other than `box/bin/agy`), the step `proxy` merges T3's provider
@@ -915,7 +951,7 @@ Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.t
 `github-grants/` (a file per grant, see "Grants"), `repository` (the Box's repository, `owner/name`), `agent.env` (the proxy's variables for Claude Code and agy; empty without a proxy), `shell.sh` (sourced from the top of
 `~/.bashrc`; a caller that needs the Box's environment sources it too), `t3.log` (T3's output since it last
 started), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
-`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/`, `skills/github-access/` and `skills/publish-port/` in `~/.claude` and `skills/sandcastle/` and `skills/github-access/` in `~/.codex`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `~/.kitchen-setup/plugins/` (the versions agy was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
+`~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/`, `skills/github-access/` and `skills/publish-port/` in `~/.claude` and `skills/sandcastle/` and `skills/github-access/` in `~/.codex`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `skills/<name>/` of tstack in `~/.claude` and `~/.codex` (each with `.kitchen-skill`), `~/.kitchen-setup/plugins/` (the versions agy was given, and the tstack commit each of Claude Code and Codex was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
 `~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.
