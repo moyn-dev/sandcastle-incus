@@ -12728,3 +12728,29 @@ no other hub can hold a link to the Box. `unlink_everywhere` is now
 hub Box itself is deleted, the `T3 Code · <hub>` sessions on the spokes stay
 until T3 expires them. The hub's T3 goes with its Machine, so nothing holds the
 other end. The review rated this low, and it was left out on purpose.
+
+## 2026-12-18: parallel sc logins to installs on one Incus daemon wait for each other
+
+**What.** `sc login` takes a file lock, `~/.config/sandcastle/login.lock`, around each device poll and keeps it
+through the enrollment, releasing it while the login is pending (`internal/cli/login_enroll_lock.go`). A login that
+finds it held says so on stderr and waits.
+
+**Why.** infra-test's `mise run sc-login` found that two logins started together, to gutemine and miraculix (one
+daemon, de01), left the second with a remote that could not reach its projects. Both approving polls ran before
+either login had a client certificate, so neither sent one. The first enrollment created the certificate, trusted
+with its install's projects. The second found the client "already trusted", took the certificate-based fallback,
+and its install never added its projects to the trust entry.
+
+**Alternatives.** A server-side fix (an endpoint that extends the trust entry after the fact, or the Auth App
+re-checking at redemption) needs every Auth App upgraded first. obelix runs an old one. The Auth Apps already take
+the certificate in the poll, so a client-side ordering fixes it for all of them. Locking only around the enrollment
+was not enough: the certificate is read at the poll, so the poll has to be inside the lock. Holding the lock
+through the whole login would make the second login wait for the first one's browser approval. Releasing it while
+pending makes it wait only for the first login's provisioning and enrollment.
+
+**Cost.** A login waiting for an interactive tailnet join keeps the lock until the join completes, so a parallel
+login waits as long.
+
+**Also.** The Box image's `sandcastle` pin moved from 0.44.0 to 0.54.0 (`images/box/mise.toml`, `mise.lock`; the
+checksums match the release's `checksums.txt`), so an infra Box has `sc login --no-ssh-key` without its own pin.
+

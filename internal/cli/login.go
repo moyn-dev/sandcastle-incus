@@ -669,9 +669,17 @@ func newLoginCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 			approvedAnnounced := false
 			tailnetJoinPrinted := false
 			tailnetLoginURLPrinted := ""
+			// Held from each poll through the enrollment, released while the login is pending
+			// (login_enroll_lock.go): a parallel login to another install on the same Incus daemon
+			// then polls with the client certificate this one creates.
+			enrollLock := newLoginEnrollLock(config.stderr)
+			defer enrollLock.Unlock()
 			for attempt := 0; attempt < maxPolls; attempt++ {
 				var result authapp.DevicePollResult
 				var pollErr error
+				if err := enrollLock.Lock(cmd.Context()); err != nil {
+					return err
+				}
 				// The poll that observes the approval blocks while the server
 				// provisions the tenant (1-2 minutes on first login) — emit a
 				// heartbeat so a long poll doesn't look like a hang.
@@ -723,6 +731,7 @@ func newLoginCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 				}
 				switch result.Status {
 				case authapp.DeviceStatusPending:
+					enrollLock.Unlock()
 					select {
 					case <-cmd.Context().Done():
 						return cmd.Context().Err()
