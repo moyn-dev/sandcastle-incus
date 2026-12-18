@@ -1,5 +1,5 @@
 //! Which repository owners the Kitchen launches for. Every check of an owner against
-//! `KITCHEN_GITHUB_ORG` is [`admits`]; `tests/owners.rs` fails on one anywhere else.
+//! `KITCHEN_GITHUB_ORG` is [`admits`]; `tests/owners_scan.rs` fails on one anywhere else.
 
 use crate::config::admission::Admission;
 use crate::config::github::GitHub;
