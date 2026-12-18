@@ -151,6 +151,17 @@ Suffix. Validated **from scratch** (purged host → `install-incus` → two
   `incus remote add` sees both installs' projects through the shared cert and
   **prompts interactively**, which EOFs and hangs the login. Regression test:
   `TestTrustedClientRemoteAddArgsPinsProject`.
+- **Parallel logins to two installs on one daemon:** on a client with no
+  client certificate yet, start `sc login https://<host-a>` and
+  `sc login https://<host-b>` at the same time and approve both. **PASS:** one
+  of them prints `login: another sc login on this computer is enrolling;
+  waiting for it to finish`, both end enrolled, and `incus list
+  <remote-a>:` and `incus list <remote-b>:` both answer, with no
+  `User does not have permission for project …`. The lock
+  `~/.config/sandcastle/login.lock` covers each poll through the enrollment,
+  so the second login's approving poll sends the certificate the first one
+  created. Regression test:
+  `TestLoginWaitsForParallelEnrollmentAndSendsItsCertificate`.
 - **Proven green:** native `incus launch sc-e2e:web` and `sc-id-e2e:api` both
   RUNNING from the one client; per-install DNS zones with **zero cross-zone
   bleed** (`web.default.e2e` resolves in the sc zone and is NXDOMAIN in the id

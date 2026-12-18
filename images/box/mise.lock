@@ -101,24 +101,24 @@ url = "https://github.com/moyn-dev/homebrew-jot/releases/download/v0.7.1/jot-dar
 url_api = "https://api.github.com/repos/moyn-dev/homebrew-jot/releases/assets/792066697"
 
 [[tools."github:moyn-dev/sandcastle-incus"]]
-version = "0.44.0"
+version = "0.54.0"
 backend = "github:moyn-dev/sandcastle-incus"
-specifiers = ["0.44.0"]
+specifiers = ["0.54.0"]
 
 [tools."github:moyn-dev/sandcastle-incus".options]
 matching = "sandcastle"
 
 [tools."github:moyn-dev/sandcastle-incus"."platforms.linux-x64"]
-checksum = "sha256:8e330196dba2fb07d477344fb2d36e98c594dab3afb468732101aa225f6e4a26"
+checksum = "sha256:1c892bd5628b896d81783a58535092af9a9535485781fe0b11706eb6bbffa389"
 checksum_source = "mise-versions"
-url = "https://github.com/moyn-dev/sandcastle-incus/releases/download/v0.44.0/sandcastle-linux-amd64.tar.gz"
-url_api = "https://api.github.com/repos/moyn-dev/sandcastle-incus/releases/assets/892291198"
+url = "https://github.com/moyn-dev/sandcastle-incus/releases/download/v0.54.0/sandcastle-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/moyn-dev/sandcastle-incus/releases/assets/897277711"
 
 [tools."github:moyn-dev/sandcastle-incus"."platforms.macos-arm64"]
-checksum = "sha256:3c6a991b281b34d472af94fda68a799fe00f0813fa3aea2b3eb79053408bd32f"
+checksum = "sha256:4b24f3d9f1b6170783bbd1295274c6aba3b005b4b52a4686f3746e3d7dc8812d"
 checksum_source = "mise-versions"
-url = "https://github.com/moyn-dev/sandcastle-incus/releases/download/v0.44.0/sandcastle-darwin-arm64.tar.gz"
-url_api = "https://api.github.com/repos/moyn-dev/sandcastle-incus/releases/assets/892291201"
+url = "https://github.com/moyn-dev/sandcastle-incus/releases/download/v0.54.0/sandcastle-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/moyn-dev/sandcastle-incus/releases/assets/897277700"
 
 [[tools."github:superradcompany/microsandbox"]]
 version = "0.8.4"
