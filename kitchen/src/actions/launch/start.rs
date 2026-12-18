@@ -54,8 +54,8 @@ pub enum Refusal {
 }
 
 /// Everything that must hold before a Machine is created: the Kitchen can give a Box a token,
-/// which is asked first and of nobody but the Kitchen, the Kitchen launches for the
-/// repository's owner ([`owners::admits`]), the person can read it, the issue or pull request exists, a pull
+/// which is asked first and of nobody but the Kitchen, the Kitchen launches for the repository's
+/// owner ([`owners::admits`]), the person can read it, the issue or pull request exists, a pull
 /// request's head branch is in the repository itself, and the Box's name fits.
 pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel::Result<Result<Checked, Refusal>> {
     let serves_boxes = match github_app::serves_boxes().await {
