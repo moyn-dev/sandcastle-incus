@@ -96,7 +96,7 @@ async fn a_box_launches_for_a_repository_of_another_owner_the_person_can_read(ap
     launch(&app, &token, "thieso2/archiv")
         .await
         .assert_status(202)
-        .assert_json_path("machine", "nina-archiv");
+        .assert_json_path("machine", "nina-thieso2-archiv");
 
     let job = the_last_job().await?;
     assert_eq!(job.state, JobState::Done, "{:?}", job.failure);
@@ -172,7 +172,7 @@ async fn only_the_launcher_or_a_writer_reaches_a_box_of_another_owner(app: Appli
         .with(
             "sc ls --json *",
             json!({ "listings": [{ "path": PROJECT, "entries": [
-                { "name": "nina-archiv", "kind": "machine", "state": "running", "privateIP": "10.0.0.5" }
+                { "name": "nina-thieso2-archiv", "kind": "machine", "state": "running", "privateIP": "10.0.0.5" }
             ] }] })
             .to_string(),
         )
@@ -184,7 +184,7 @@ async fn only_the_launcher_or_a_writer_reaches_a_box_of_another_owner(app: Appli
         .prevent_stray_processes();
     let nina = cli_token(&app, &nina()).await;
     create!(BoxRecord {
-        machine: "nina-archiv",
+        machine: "nina-thieso2-archiv",
         user_id: user("nina").await?.id,
         owner: "thieso2",
         repo: "archiv",
@@ -203,12 +203,12 @@ async fn only_the_launcher_or_a_writer_reaches_a_box_of_another_owner(app: Appli
     let sam = cli_token(&app, &Person::new("sam").with("member", "false")).await;
 
     for token in [&nina, &wren] {
-        post(&app, token, "/api/cli/boxes/nina-archiv/pairing", json!({}))
+        post(&app, token, "/api/cli/boxes/nina-thieso2-archiv/pairing", json!({}))
             .await
             .assert_created();
     }
     for token in [&rita, &sam] {
-        post(&app, token, "/api/cli/boxes/nina-archiv/pairing", json!({}))
+        post(&app, token, "/api/cli/boxes/nina-thieso2-archiv/pairing", json!({}))
             .await
             .assert_not_found();
     }
