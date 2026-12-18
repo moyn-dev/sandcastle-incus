@@ -1,9 +1,7 @@
-use laravel::config::Section;
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
-use crate::actions::launch;
-use crate::config::github::GitHub;
+use crate::actions::{launch, owners};
 
 #[laravel::query]
 pub struct Pasted {
@@ -12,12 +10,11 @@ pub struct Pasted {
 }
 
 /// A pasted GitHub URL, short reference or Markdown link, on to the launch page of what it names.
-pub async fn show(Query(pasted): Query<Pasted>, github: Section<GitHub>) -> laravel::Result<Response> {
-    let org = github.org.as_deref().unwrap_or_default();
+pub async fn show(Query(pasted): Query<Pasted>) -> laravel::Result<Response> {
     let github_url = &laravel::config().social.github_url;
 
-    match launch::pasted(&pasted.url, github_url, org) {
-        Ok(target) if target.repository.owner().eq_ignore_ascii_case(org) => {
+    match launch::pasted(&pasted.url, github_url, &owners::default_owner()) {
+        Ok(target) if owners::admits(target.repository.owner()) => {
             Ok(Redirect::to(target.path()).status(303).into_response())
         }
         Ok(_) => Err(laravel::abort(404)),

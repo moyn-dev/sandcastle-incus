@@ -42,6 +42,53 @@ named in `[github]`.
 installed on every other owner, so no existing simulated test changes. The live
 path of `installed_on` has no test of its own here. It reuses the records and
 `sync` that `installation_token` already exercises.
+## 2026-12-18 — Kitchen admission by network, first slice (#407)
+
+**The owner scan counts reads, not comparisons.** `kitchen/tests/owners_scan.rs`
+fails on any `.org` read outside `owners.rs` that its list does not name, with a
+count per file. Matching comparisons (`eq_ignore_ascii_case(org)`, `== org`)
+would miss the next spelling; a count catches a new read in an allowed file too.
+The cost: a new display-only read needs a list entry with its reason.
+
+**`membership::confirmed` itself writes nothing under `network`.** The brief
+asked that `cli::approve` note no answer. Sign-in calls the same function, so
+the check sits there once instead of at both callers.
+
+**The deploy checks a kept network admission, not only a named one.** A run
+that names `--admission network` is refused before any change, with `--publish`
+or a recorded Machine Tunnel. A run that names none learns the kept admission
+only when it reads the environment file, which needs the running Machine. So
+that check comes after the Machine is ensured and before the environment file
+and any tunnel: a stopped Kitchen may be started before the refusal.
+Alternative: read the file through Incus's file API before anything; rejected
+for one more server method in the fakes for the same answer. The consequence:
+a network Kitchen someone published by hand (`sc tunnel publish`) stops its
+next deploy, an upgrade included, until the tunnel is removed. A deploy never
+removes a publication silently, so refusing is the only safe answer.
+
+**`--github-org` is only optional when the run names `--admission network`.**
+The deploy writes `KITCHEN_GITHUB_ORG` on every run and does not keep it, so a
+later run of a network Kitchen without `--admission network` still asks for it.
+Reading it back would change the flag's long-standing behaviour.
+
+**`sc-adm kitchen status` prints `Admission:` for every running Kitchen**, read
+from its environment file, `organization` when unset. The Kitchen's own JSON
+answers (`cli_me`, the GitHub App status) carry `admission` only under
+`network`, as `box_token` does, so an organization Kitchen answers as before.
+
+**In `app` mode a Launch for an owner without an installation stops as before**
+(`BoxTokenRefused`). The install link, a public App and `accept_url` by account
+type are the third slice; `status.rs` and `installations.rs` still read the
+organization and are on the scan's list with that reason. In `launcher` mode
+such a Launch needs no installation: `tests/admission.rs` proves the job hands
+the launcher's token.
+
+**Test runs used a private cargo build dir.** `kitchen/.cargo/config.toml` puts
+the build dir under `{cargo-cache-home}/build/laravel-rust`, shared by every
+worktree on the machine. Another worktree's build left a stale `app` library
+there, so `tests/admission.rs` failed to find `app::config::admission`. Runs here
+set `CARGO_BUILD_BUILD_DIR` to a directory of their own; the repository is
+unchanged.
 
 ## 2026-12-18 — This repository deploys to gutemine (`mise run deploy:*`)
 

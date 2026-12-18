@@ -95,7 +95,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 		cleanup                                                       string
 		cleanupIdleDays, cleanupStoppedDays                           float64
 		cleanupClosedDays, cleanupEveryHours                          float64
-		boxToken                                                      string
+		boxToken, admission                                           string
 		onePasswordVault, onePasswordTokenFile                        string
 		noOnePassword                                                 bool
 		ghcrPullTokenFile                                             string
@@ -141,6 +141,13 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			"--box-token launcher gives every Box its launcher's GitHub user token instead of the GitHub App's: " +
 			"anyone who reaches the Box acts on GitHub as the launcher, for up to 8 hours. A later run that names " +
 			"no --box-token keeps the mode; --box-token app goes back to the App's token.\n\n" +
+			"--admission network lets in everyone who reaches the Kitchen, with any GitHub account, and GitHub " +
+			"decides each repository: a Box launches for any repository the person can read, of any owner, and " +
+			"--github-org becomes optional (the default owner of a short reference such as repo#12). The tailnet " +
+			"is then the admission, so the deploy refuses --admission network with --publish, and while the " +
+			"Kitchen's Machine records a Machine Tunnel; the refusal names the `sc tunnel unpublish` command. A " +
+			"later run that names no --admission keeps it; --admission organization goes back to the members of " +
+			"--github-org.\n\n" +
 			"Every Tenant Member of the Shared Tenant can reach the Kitchen's Machine as root, and with it " +
 			"everything the Kitchen holds. See the Kitchen section of docs/usage.html.",
 		Args: cobra.NoArgs,
@@ -167,11 +174,20 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 			in := bufio.NewReader(config.stdin)
 			hostname = promptIfBlank(config.stdout, in, hostname, "Kitchen hostname (e.g. kitchen.example.com)")
 			tenantName = promptIfBlank(config.stdout, in, tenantName, "Shared Tenant")
-			githubOrg = promptIfBlank(config.stdout, in, githubOrg, "GitHub organization of the Launch Project")
-			admins = promptIfBlank(config.stdout, in, admins, "Kitchen admins (GitHub logins, comma-separated)")
-			required := []struct{ label, value string }{
-				{"hostname", hostname}, {"tenant", tenantName}, {"github-org", githubOrg}, {"admins", admins},
+			admission = strings.ToLower(strings.TrimSpace(admission))
+			if admission != "" && !slices.Contains(incusx.KitchenAdmissions, admission) {
+				return fmt.Errorf("--admission must be organization or network, got %q", admission)
 			}
+			if admission == "network" && reach == kitchenOnInternet {
+				return fmt.Errorf("--admission network lets in everyone who reaches the Kitchen, so the Kitchen stays on the tailnet: deploy it without --publish")
+			}
+			required := []struct{ label, value string }{{"hostname", hostname}, {"tenant", tenantName}}
+			if admission != "network" {
+				githubOrg = promptIfBlank(config.stdout, in, githubOrg, "GitHub organization of the Launch Project")
+				required = append(required, struct{ label, value string }{"github-org", githubOrg})
+			}
+			admins = promptIfBlank(config.stdout, in, admins, "Kitchen admins (GitHub logins, comma-separated)")
+			required = append(required, struct{ label, value string }{"admins", admins})
 			if !simulate && (strings.TrimSpace(githubClientID) == "") != (strings.TrimSpace(secret) == "") {
 				return fmt.Errorf("the GitHub App's client id and client secret go together: give both for an App registered by hand, or neither and the Kitchen sets up its own")
 			}
@@ -290,6 +306,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 					CleanupClosedDays:   cleanupClosedDays,
 					CleanupEveryHours:   cleanupEveryHours,
 					BoxToken:            boxToken,
+					Admission:           admission,
 					GitHubURL:           githubURL,
 					OnePasswordVault:    onePassword.OnePasswordVault,
 					OnePasswordToken:    onePassword.OnePasswordToken,
@@ -301,6 +318,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 				},
 				Binaries:       kitchenBinarySource(ctx, config, kitchenBinaryPath, scBinaryPath),
 				OnePasswordCLI: kitchenOnePasswordCLISource(ctx, config),
+				Publish:        reach == kitchenOnInternet,
 			})
 			if err != nil {
 				return err
@@ -353,6 +371,7 @@ func newAdminKitchenDeployCommand(config commandConfig, opts *rootOptions) *cobr
 	flags.Float64Var(&cleanupClosedDays, "cleanup-closed-days", incusx.KitchenDefaultCleanupClosedDays, "the same wait when the Box's issue or pull request is closed or merged")
 	flags.Float64Var(&cleanupEveryHours, "cleanup-every-hours", incusx.KitchenDefaultCleanupEveryHours, "hours between two scheduled runs of Cleanup")
 	flags.StringVar(&boxToken, "box-token", "", "the GitHub token a Box gets: app (the Kitchen's GitHub App) or launcher (the launcher's own GitHub user token; anyone who reaches the Box acts as the launcher for up to 8 hours); default app, and a run that names none keeps what the Kitchen has")
+	flags.StringVar(&admission, "admission", "", "who the Kitchen lets in: organization (the active members of --github-org) or network (everyone who reaches it on the tailnet, with any GitHub account; refused with --publish or a kept Machine Tunnel); default organization, and a run that names none keeps what the Kitchen has")
 	flags.StringVar(&onePasswordVault, "1password-vault", "", "1Password vault the Kitchen also reads Repository secrets from, one item per repository titled owner/repo; needs the service account's token from --1password-token-file or "+kitchenOnePasswordTokenEnv)
 	flags.StringVar(&onePasswordTokenFile, "1password-token-file", "", "read the 1Password service account token from this file; the account needs read access to the vault and nothing more")
 	flags.StringVar(&ghcrPullTokenFile, "ghcr-pull-token-file", "", "read the token every Box pulls from ghcr.io with from this file: a classic GitHub token whose only scope is read:packages")
@@ -644,6 +663,9 @@ func formatKitchenDeploy(result incusx.KitchenDeployResult, reached kitchenReach
 			"  The deploy did not check what the token may do in the vault: op cannot say that for a token.",
 			"  Give its service account read access to this vault and nothing more. Every Tenant Member of "+result.Tenant+" can read the token.")
 	}
+	if result.Admission == "network" {
+		lines = append(lines, "Admission: network. Everyone who reaches the Kitchen signs in with any GitHub account, and GitHub decides each repository.")
+	}
 	if result.GHCRPullUser != "" {
 		how := "the token's only scope is read:packages"
 		if result.GHCRPullKept {
@@ -753,6 +775,12 @@ func formatKitchenStatus(status incusx.KitchenStatus) string {
 		lines = append(lines, "Machine Tunnel: "+strings.Join(status.TunnelHostnames, ", "))
 	} else {
 		lines = append(lines, "Machine Tunnel: none")
+	}
+	if status.Admission != "" {
+		lines = append(lines, "Admission: "+status.Admission)
+	}
+	if status.Admission == "network" && len(status.TunnelHostnames) > 0 {
+		lines = append(lines, "WARNING: this Kitchen lets in everyone who reaches it, and a Machine Tunnel puts it on the public internet, so every GitHub account can sign in. Remove the tunnel with `sc tunnel unpublish`, or deploy with --admission organization.")
 	}
 	if len(status.CredentialProjects) > 0 {
 		lines = append(lines, "Credential: restricted to "+strings.Join(status.CredentialProjects, ", "))

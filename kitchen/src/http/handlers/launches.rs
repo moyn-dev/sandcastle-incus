@@ -2,11 +2,10 @@
 //! the person stays on the list. `/go` still opens a target's launch page.
 
 use laravel::auth::Authenticated;
-use laravel::config::Section;
 use laravel::prelude::*;
 
 use crate::actions::launch as targets;
-use crate::config::github::GitHub;
+use crate::actions::owners;
 use crate::http::handlers::launch;
 use crate::http::list_page::ListPage;
 use crate::models::User;
@@ -22,14 +21,16 @@ pub struct PastedLaunch {
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     session: Session,
-    github: Section<GitHub>,
     Valid(form): Valid<PastedLaunch>,
 ) -> laravel::Result<Response> {
-    let org = github.org.as_deref().unwrap_or_default();
     let github_url = &laravel::config().social.github_url;
 
-    match targets::pasted(form.url.as_deref().unwrap_or_default(), github_url, org) {
-        Ok(target) if target.repository.owner().eq_ignore_ascii_case(org) => {
+    match targets::pasted(
+        form.url.as_deref().unwrap_or_default(),
+        github_url,
+        &owners::default_owner(),
+    ) {
+        Ok(target) if owners::admits(target.repository.owner()) => {
             launch::launch(&user, &session, target, Some(form.page), None, None).await
         }
         Ok(target) => Ok(form

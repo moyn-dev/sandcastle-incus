@@ -15,7 +15,7 @@ use crate::actions::github::{self, GitHubSource, Repository, RepositoryAccess, R
 use crate::actions::github_app::{self, BoxAccess};
 use crate::actions::launch::{InvalidKitchenSetup, KitchenSetup, LeftOut, SecretAsk, SecretName};
 use crate::actions::one_password::{self, Lacks};
-use crate::config::github::GitHub;
+use crate::actions::owners;
 use crate::models::{GivenFrom, RepositorySecret, User};
 
 /// The longest value the page takes. A secret is a key or a token, not a file.
@@ -31,8 +31,8 @@ pub fn redactable(value: &str) -> bool {
     lines.peek().is_some() && lines.all(|line| line.len() >= MIN_LINE_CHARS)
 }
 
-/// The repository GitHub has under this name now, when it is the Launch Project's organization's
-/// and the person is an admin of it on GitHub, asked now, with the token it was asked with.
+/// The repository GitHub has under this name now, when the Kitchen launches for its owner
+/// ([`owners::admits`]) and the person is an admin of it on GitHub, asked now, with the token it was asked with.
 /// Someone who cannot read it gets a `404`, like a repository that does not exist; someone who can
 /// read it but is no admin gets a `403`.
 pub async fn admin_of(
@@ -42,9 +42,7 @@ pub async fn admin_of(
     repo: &str,
 ) -> laravel::Result<(ResolvedRepository, Token)> {
     let named: Repository = format!("{owner}/{repo}").parse().map_err(|_| laravel::abort(404))?;
-    let config = laravel::config();
-    let org = config.section::<GitHub>().org.as_deref().unwrap_or_default();
-    if !named.owner().eq_ignore_ascii_case(org) {
+    if !owners::admits(named.owner()) {
         return Err(laravel::abort(404));
     }
 
@@ -53,7 +51,7 @@ pub async fn admin_of(
         return Err(laravel::abort(404));
     };
     // GitHub follows an old name to where the repository is now, which may be elsewhere.
-    if !repository.repository().owner().eq_ignore_ascii_case(org) {
+    if !owners::admits(repository.repository().owner()) {
         return Err(laravel::abort(404));
     }
     match access {

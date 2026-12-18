@@ -1,3 +1,4 @@
+pub mod admission;
 pub mod archives;
 pub mod box_token;
 pub mod brain;

@@ -2,13 +2,14 @@ use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::config::admission::Admission;
 use crate::config::box_token::BoxTokenMode;
 use crate::config::github::GitHub;
 use crate::http::cli_json;
 use crate::models::{KitchenPolicy, User};
 
 /// `sc kitchen status`: who the CLI token is of, whether a GitHub grant is at hand, and the
-/// Kitchen's version and organization. It reads the grant and takes nothing, and asks GitHub
+/// Kitchen's version, organization and, under `network`, its admission. It reads the grant and takes nothing, and asks GitHub
 /// nothing.
 pub async fn show(Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Response> {
     let token = cli_json::token(&request).await?;
@@ -36,6 +37,11 @@ pub(super) async fn status(
     let mode = BoxTokenMode::now();
     if !mode.is_app() {
         answer["box_token"] = json!(mode);
+    }
+    // Only under `network`: an `organization` Kitchen answers as it did before #407.
+    let admission = Admission::now();
+    if !admission.is_organization() {
+        answer["admission"] = json!(admission);
     }
 
     Ok(answer)

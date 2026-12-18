@@ -630,6 +630,68 @@ func TestKitchenDeployTakesTheBoxToken(t *testing.T) {
 	}
 }
 
+func TestKitchenDeployTakesTheAdmission(t *testing.T) {
+	t.Setenv(kitchenGitHubClientSecretEnv, "")
+	kitchen, sc, secret := kitchenTestFiles(t)
+	manager := &fakeKitchenManager{}
+	config := commandConfig{kitchen: manager, kitchenHostnames: sidecarRoutedServices()}
+	base := kitchenDeployArgs(kitchen, sc, "--github-client-id", "Iv1.abc", "--github-client-secret-file", secret)
+
+	for _, given := range []struct{ flag, want string }{{"", ""}, {" Network ", "network"}, {"ORGANIZATION", "organization"}} {
+		args := base
+		if given.flag != "" {
+			args = append(slices.Clone(base), "--admission", given.flag)
+		}
+		if _, err := executeAdminForTestWithConfig(t, config, args...); err != nil {
+			t.Fatal(err)
+		}
+		deployed := manager.deploys[len(manager.deploys)-1]
+		if deployed.Settings.Admission != given.want || deployed.Publish {
+			t.Fatalf("--admission %q gave %q (publish %v), want %q on the tailnet", given.flag, deployed.Settings.Admission, deployed.Publish, given.want)
+		}
+	}
+
+	// Under network the organization is only the default owner, so it is not asked for.
+	withoutOrg := slices.DeleteFunc(slices.Clone(base), func(arg string) bool { return arg == "--github-org" || arg == "acme-org" })
+	if _, err := executeAdminForTestWithConfig(t, config, append(withoutOrg, "--admission", "network")...); err != nil {
+		t.Fatalf("a network Kitchen needs no --github-org: %v", err)
+	}
+	if got := manager.deploys[len(manager.deploys)-1].Settings.GitHubOrg; got != "" {
+		t.Fatalf("github org = %q, want none", got)
+	}
+
+	for _, refused := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--admission", "tailnet"}, "--admission must be organization or network"},
+		{[]string{"--admission", "network", "--publish"}, "deploy it without --publish"},
+	} {
+		_, err := executeAdminForTestWithConfig(t, config, append(slices.Clone(base), refused.args...)...)
+		if err == nil || !strings.Contains(err.Error(), refused.want) {
+			t.Fatalf("%v: err = %v, want %q", refused.args, err, refused.want)
+		}
+	}
+	if len(manager.deploys) != 4 {
+		t.Fatalf("a refused --admission deployed: %d deploys", len(manager.deploys))
+	}
+}
+
+func TestKitchenStatusNamesTheAdmissionAndWarnsOfATunnel(t *testing.T) {
+	status := incusx.KitchenStatus{Tenant: "acme", Machine: "kitchen", Admission: "organization", TunnelHostnames: []string{"kitchen.example.com"}}
+	if out := formatKitchenStatus(status); !strings.Contains(out, "Machine Tunnel: kitchen.example.com\nAdmission: organization") || strings.Contains(out, "WARNING") {
+		t.Fatalf("an organization Kitchen with a tunnel:\n%s", out)
+	}
+	status.Admission = "network"
+	if out := formatKitchenStatus(status); !strings.Contains(out, "Admission: network\nWARNING: this Kitchen lets in everyone who reaches it") {
+		t.Fatalf("a network Kitchen with a tunnel is not warned of:\n%s", out)
+	}
+	status.TunnelHostnames = nil
+	if out := formatKitchenStatus(status); !strings.Contains(out, "Admission: network") || strings.Contains(out, "WARNING") {
+		t.Fatalf("a network Kitchen on the tailnet:\n%s", out)
+	}
+}
+
 func TestKitchenDeployTakesTheArchiveKeepTime(t *testing.T) {
 	t.Setenv(kitchenGitHubClientSecretEnv, "")
 	kitchen, sc, secret := kitchenTestFiles(t)

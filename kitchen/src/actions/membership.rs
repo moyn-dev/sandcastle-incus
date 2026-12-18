@@ -20,6 +20,11 @@
 //! - **No answer, because the person's own token failed** ([`Unasked::OwnToken`]): the person
 //!   signs in with GitHub again, as when a sign-in expired. The last positive answer does not
 //!   count, since a person can make their own token fail. Nothing is revoked.
+//!
+//! A Kitchen with `KITCHEN_ADMISSION=network` asks none of this (#407, ADR-0004): the network is
+//! the admission, so every GitHub account signs in, [`standing`] and [`standing_with`] answer
+//! [`Standing::Served`], and no answer is noted. What GitHub says of each repository still decides
+//! every Launch, view and way onto a Box.
 
 use laravel::auth::social::Token;
 use laravel::db::{self, col};
@@ -28,6 +33,7 @@ use laravel::time::{Timestamp, ToSpan};
 
 use crate::actions::github::{self, GitHubTokenNeeded};
 use crate::actions::{cli, github_app, github_grant};
+use crate::config::admission::Admission;
 use crate::config::github::GitHub;
 use crate::models::{CliSignIn, CliToken, User};
 
@@ -120,6 +126,9 @@ pub enum Asked {
 /// calls it for a request with a CLI token, so every route behind the guard gets the same answer.
 /// A Box's renewal (`box_github::renew`) calls it for the Box's launcher.
 pub async fn standing(user: &User) -> laravel::Result<Standing> {
+    if !Admission::now().is_organization() {
+        return Ok(Standing::Served);
+    }
     settled(user, of(user).await?).await
 }
 
@@ -128,6 +137,9 @@ pub async fn standing(user: &User) -> laravel::Result<Standing> {
 /// token, which is awaited only then. An error is [`GitHubTokenNeeded`] when the token failed, or
 /// there is none: a door sends the person through GitHub, an open terminal counts its tolerance.
 pub async fn standing_with(user: &User, own: impl Future<Output = laravel::Result<Token>>) -> laravel::Result<Asked> {
+    if !Admission::now().is_organization() {
+        return Ok(Asked::Settled(Standing::Served));
+    }
     let since = match of(user).await? {
         Membership::Unknown {
             since,
@@ -237,8 +249,12 @@ pub async fn of(user: &User) -> laravel::Result<Membership> {
 }
 
 /// Why the person may not use the Kitchen, worded for them, asked of GitHub with their own
-/// token. `None` for an active member. Sign-in and the approval of a CLI sign-in both ask here.
+/// token. `None` for an active member, and for everyone under `network` admission. Sign-in and
+/// the approval of a CLI sign-in both ask here.
 pub async fn refusal(login: &str, token: &Token) -> laravel::Result<Option<String>> {
+    if !Admission::now().is_organization() {
+        return Ok(None);
+    }
     let config = laravel::config();
     let Some(org) = &config.section::<GitHub>().org else {
         return Ok(Some(
@@ -256,7 +272,11 @@ pub async fn refusal(login: &str, token: &Token) -> laravel::Result<Option<Strin
 
 /// Notes that GitHub just said the person is an active member. A note that cannot be written is
 /// logged and the request goes on, as with a token's last use: the next request asks again.
+/// Under `network` admission nothing asked, so nothing is noted.
 pub async fn confirmed(user: &User) {
+    if !Admission::now().is_organization() {
+        return;
+    }
     stamp(user, Some(Timestamp::from(laravel::now()))).await;
 }
 

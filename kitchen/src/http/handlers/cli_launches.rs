@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::actions::cli::{self, CliLaunch};
 use crate::actions::github::GitHubSource;
 use crate::actions::launch::{self, BoxName, FirstThread, LaunchTarget, Refusal};
-use crate::actions::sc;
+use crate::actions::{owners, sc};
 use crate::config::github::GitHub;
 use crate::models::User;
 
@@ -47,7 +47,7 @@ pub(super) async fn launch(
 ) -> laravel::Result<(StatusCode, Value)> {
     let org = github.org.as_deref().unwrap_or_default();
     let target = match launch::pasted(typed, &laravel::config().social.github_url, org) {
-        Ok(target) if target.repository.owner().eq_ignore_ascii_case(org) => target,
+        Ok(target) if owners::admits(target.repository.owner()) => target,
         Ok(target) => {
             let message = format!(
                 "{} is not in {org}, the organization this Kitchen launches for.",

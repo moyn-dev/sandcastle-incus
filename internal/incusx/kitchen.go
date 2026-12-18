@@ -54,6 +54,10 @@ const (
 	// the Kitchen's GitHub App token.
 	KitchenDefaultBoxToken = "app"
 
+	// KitchenDefaultAdmission is who a fresh deploy lets in: the active
+	// members of the GitHub organization.
+	KitchenDefaultAdmission = "organization"
+
 	// KitchenPort is where the web server listens inside its Machine. It
 	// binds loopback only: the Machine Tunnel's connector runs beside it.
 	KitchenPort = 8080
@@ -140,6 +144,10 @@ type KitchenSettings struct {
 	// App) or "launcher" (the user token of the person who launched it). ""
 	// keeps what the Kitchen was deployed with, else app.
 	BoxToken string
+	// Admission is who the Kitchen lets in: "organization" (the active members
+	// of GitHubOrg) or "network" (everyone who reaches it, with any GitHub
+	// account). "" keeps what the Kitchen was deployed with, else organization.
+	Admission string
 	// The Kitchen reads Repository secrets from this 1Password vault with
 	// this service account token (kitchen ADR-0002). Both or neither: with
 	// neither, a deploy of an existing Kitchen keeps the pair it has, and
@@ -237,6 +245,16 @@ func (s KitchenSettings) namesBoxToken() bool {
 	return strings.TrimSpace(s.BoxToken) != ""
 }
 
+// namesAdmission reports whether the operator said who the Kitchen lets in.
+func (s KitchenSettings) namesAdmission() bool {
+	return strings.TrimSpace(s.Admission) != ""
+}
+
+// admitsByNetwork reports whether the Kitchen lets in everyone who reaches it.
+func (s KitchenSettings) admitsByNetwork() bool {
+	return strings.ToLower(strings.TrimSpace(s.Admission)) == "network"
+}
+
 // readsOnePassword reports whether the Kitchen reads 1Password with these settings.
 func (s KitchenSettings) readsOnePassword() bool {
 	return strings.TrimSpace(s.OnePasswordVault) != "" && strings.TrimSpace(s.OnePasswordToken) != ""
@@ -265,6 +283,11 @@ var KitchenCleanupModes = []string{"off", "report", "act"}
 var KitchenBoxTokenModes = []string{"app", "launcher"}
 
 const kitchenBoxTokenEnv = "KITCHEN_BOX_TOKEN"
+
+// KitchenAdmissions are the values `--admission` takes.
+var KitchenAdmissions = []string{"organization", "network"}
+
+const kitchenAdmissionEnv = "KITCHEN_ADMISSION"
 
 // KitchenBinaries is the pair a Kitchen Machine runs, for one architecture.
 type KitchenBinaries struct {
@@ -295,6 +318,9 @@ type KitchenDeployRequest struct {
 	// OnePasswordCLI answers the op binary for the Machine's architecture. It
 	// is asked only when the Kitchen reads 1Password after this deploy.
 	OnePasswordCLI func(arch string) ([]byte, error)
+	// Publish is the deploy's --publish: the Kitchen goes on the public
+	// internet through a Machine Tunnel after this deploy.
+	Publish bool
 }
 
 type KitchenDeployResult struct {
@@ -342,6 +368,9 @@ type KitchenDeployResult struct {
 	GHCRPullUser string `json:"ghcrPullUser,omitempty"`
 	// GHCRPullKept says the pair came from the earlier deploy, unchecked.
 	GHCRPullKept bool `json:"ghcrPullKept,omitempty"`
+	// Admission is "network" when the Kitchen lets in everyone who reaches
+	// it after this deploy; empty for an organization Kitchen.
+	Admission string `json:"admission,omitempty"`
 }
 
 // kitchenPlan is everything a deploy derives before it touches the Machine.
@@ -490,6 +519,16 @@ func kitchenEnvValues(env string) map[string]string {
 	return values
 }
 
+// kitchenEnvOnMachine reads the environment file on the Kitchen's running
+// Machine; a Machine without one answers no values.
+func kitchenEnvOnMachine(server applianceExecServer, instance string) (map[string]string, error) {
+	env, err := execSidecarCapture(server, instance, "cat "+KitchenEnvPath+" 2>/dev/null || true")
+	if err != nil {
+		return nil, fmt.Errorf("read the Kitchen's environment: %w", err)
+	}
+	return kitchenEnvValues(env), nil
+}
+
 // keepKitchenSettings fills in, from the Kitchen's environment file, what the
 // deploy did not name: the client and the simulate token, and the 1Password
 // vault and token. A deploy that names none of a group is an upgrade, and an
@@ -497,11 +536,10 @@ func kitchenEnvValues(env string) map[string]string {
 // live in 1Password alone. The client is read under both names it has been
 // written with.
 func keepKitchenSettings(server applianceExecServer, instance string, settings KitchenSettings) (KitchenSettings, error) {
-	env, err := execSidecarCapture(server, instance, "cat "+KitchenEnvPath+" 2>/dev/null || true")
+	values, err := kitchenEnvOnMachine(server, instance)
 	if err != nil {
-		return settings, fmt.Errorf("read the Kitchen's environment: %w", err)
+		return settings, err
 	}
-	values := kitchenEnvValues(env)
 	first := func(keys ...string) string {
 		for _, key := range keys {
 			if values[key] != "" {
@@ -525,6 +563,9 @@ func keepKitchenSettings(server applianceExecServer, instance string, settings K
 	}
 	if !settings.namesBoxToken() {
 		settings.BoxToken = values[kitchenBoxTokenEnv]
+	}
+	if !settings.namesAdmission() {
+		settings.Admission = values[kitchenAdmissionEnv]
 	}
 	return settings, nil
 }
@@ -585,6 +626,7 @@ func kitchenEnv(plan kitchenPlan, settings KitchenSettings) string {
 		{"KITCHEN_CLEANUP_CLOSED_DAYS", kitchenWait(settings.CleanupClosedDays, KitchenDefaultCleanupClosedDays)},
 		{"KITCHEN_CLEANUP_EVERY_HOURS", kitchenWait(settings.CleanupEveryHours, KitchenDefaultCleanupEveryHours)},
 		{kitchenBoxTokenEnv, orDefaultStr(strings.ToLower(strings.TrimSpace(settings.BoxToken)), KitchenDefaultBoxToken)},
+		{kitchenAdmissionEnv, orDefaultStr(strings.ToLower(strings.TrimSpace(settings.Admission)), KitchenDefaultAdmission)},
 	}
 	// Left out when empty: an empty GITHUB_URL is not github.com to the framework.
 	if githubURL := strings.TrimSpace(settings.GitHubURL); githubURL != "" {
@@ -1042,6 +1084,37 @@ func refuseSecondKitchen(psrv TenantResourceServer, plan kitchenPlan) error {
 	return nil
 }
 
+// refuseNetworkOnInternet keeps a Kitchen that lets in everyone who reaches
+// it off the public internet (#407): there, network admission would let in
+// every GitHub account. The Kitchen cannot tell where it is reached from, so
+// the deploy refuses it with --publish, and while the Machine records a
+// Machine Tunnel, naming the command that removes the tunnel.
+func refuseNetworkOnInternet(psrv TenantResourceServer, plan kitchenPlan, settings KitchenSettings, publish bool) error {
+	if !settings.admitsByNetwork() {
+		return nil
+	}
+	if publish {
+		return fmt.Errorf("--admission network lets in everyone who reaches the Kitchen, so the Kitchen stays on the tailnet: deploy it without --publish")
+	}
+	inst, _, err := psrv.GetInstance(plan.Machine)
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get machine %s: %w", plan.Machine, err)
+	}
+	names := meta.MachineTunnelHostnamesFromConfig(inst.Config)
+	if len(names) == 0 {
+		return nil
+	}
+	commands := make([]string, 0, len(names))
+	for _, name := range names {
+		commands = append(commands, "`"+kitchenUnpublishCommand(plan.ServicesProject, plan.Machine, name)+"`")
+	}
+	return fmt.Errorf("--admission network lets in everyone who reaches the Kitchen, and the Kitchen is published on the public internet as %s: run %s first",
+		strings.Join(names, ", "), strings.Join(commands, " and "))
+}
+
 // DeployKitchen brings a Kitchen up, or converges an existing one: the Launch
 // Project and the services project, the tenant's Kitchen record, the Machine,
 // both binaries, the environment and the units, and the Kitchen's own
@@ -1075,6 +1148,9 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 	changed := func(what string) { result.Changed = append(result.Changed, what) }
 	psrv := server.UseProject(plan.ServicesIncusProject)
 	if err := refuseSecondKitchen(psrv, plan); err != nil {
+		return result, err
+	}
+	if err := refuseNetworkOnInternet(psrv, plan, req.Settings, req.Publish); err != nil {
 		return result, err
 	}
 
@@ -1154,10 +1230,18 @@ func (c TenantCreator) DeployKitchen(ctx context.Context, req KitchenDeployReque
 
 	givenOnePassword := settings.readsOnePassword()
 	givenGHCRPull := settings.namesGHCRPull()
-	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword() && settings.namesGHCRPull() && settings.namesBoxToken()) {
+	if plan.Existing != nil && !(settings.namesSignIn() && settings.namesOnePassword() && settings.namesGHCRPull() && settings.namesBoxToken() && settings.namesAdmission()) {
 		if settings, err = keepKitchenSettings(psrv, plan.Machine, settings); err != nil {
 			return result, err
 		}
+	}
+	// A kept network admission is known only now, still before the
+	// environment file and any Machine Tunnel.
+	if err := refuseNetworkOnInternet(psrv, plan, settings, req.Publish); err != nil {
+		return result, err
+	}
+	if settings.admitsByNetwork() {
+		result.Admission = "network"
 	}
 	// op and the check come before the environment file: a refused token
 	// leaves the file, and with it what the Kitchen reads, as it was.
@@ -1419,6 +1503,9 @@ type KitchenStatus struct {
 	Health          string            `json:"health,omitempty"`
 	HealthError     string            `json:"healthError,omitempty"`
 	TunnelHostnames []string          `json:"tunnelHostnames,omitempty"`
+	// Admission is who the Kitchen lets in, read from its environment:
+	// "organization" or "network". Empty when the Machine is not running.
+	Admission string `json:"admission,omitempty"`
 	// CredentialProjects are the Incus projects the Kitchen's certificate may
 	// touch; empty when the certificate is not trusted.
 	CredentialProjects []string `json:"credentialProjects"`
@@ -1497,6 +1584,11 @@ func (c TenantCreator) KitchenStatus(ctx context.Context, installPrefix, tenantN
 	if status.Health, err = kitchenHealth(psrv, record.Machine, status.Hostname, 3); err != nil {
 		status.HealthError = err.Error()
 	}
+	values, err := kitchenEnvOnMachine(psrv, record.Machine)
+	if err != nil {
+		return status, err
+	}
+	status.Admission = orDefaultStr(values[kitchenAdmissionEnv], KitchenDefaultAdmission)
 	return status, nil
 }
 
