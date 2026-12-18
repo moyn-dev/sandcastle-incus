@@ -345,6 +345,7 @@ sc-adm kitchen deploy ... --box-token launcher   # a Box gets its launcher's Git
 sc-adm kitchen deploy ... --admission network    # everyone on the tailnet, any repo they can read (default: organization)
 sc-adm kitchen deploy ... --cleanup report   # Cleanup of idle Boxes: off (default), report or act
 sc-adm kitchen deploy ... --cleanup-idle-days 3 --cleanup-stopped-days 30 --cleanup-closed-days 7 --cleanup-every-hours 24
+sc-adm kitchen admission network --via-auth  # same change as an admin login, no Incus cert (mise run deploy:kitchen)
 sc-adm kitchen status                      # units, /healthz, hostname, tunnel, admission, credential scope
 sc-adm kitchen destroy --yes               # Machine + credential; Launch Project and Boxes stay
 ```

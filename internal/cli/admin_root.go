@@ -34,7 +34,7 @@ func ExecuteAdmin(name string, args []string) int {
 		return 0
 	}
 	// Resolve the login before admin discovery can probe unrelated Incus hosts.
-	if viaAuthUpdateArgs(args) {
+	if viaAuthArgs(args) {
 		user, err := scconfig.LoadUserWithError()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

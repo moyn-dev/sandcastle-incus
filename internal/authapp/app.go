@@ -1342,6 +1342,7 @@ func NewHandler(db *sql.DB, options any) http.Handler {
 	mux.HandleFunc("/api/sidecar/update", app.sidecarUpdateAPI)
 	mux.HandleFunc("/api/admin/update", app.deploymentUpdateAPI)
 	mux.HandleFunc("/api/admin/update/status", app.deploymentUpdateAPI)
+	mux.HandleFunc("/api/admin/kitchen/admission", app.kitchenAdmissionAPI)
 	mux.HandleFunc("/api/device/start", app.deviceStart)
 	mux.HandleFunc("/api/device/poll", app.devicePoll)
 	mux.HandleFunc("/api/workload/enable", app.workloadEnable)

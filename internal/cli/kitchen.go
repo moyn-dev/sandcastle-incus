@@ -71,6 +71,7 @@ func newAdminKitchenCommand(config commandConfig, opts *rootOptions) *cobra.Comm
 	}
 	command.AddCommand(newAdminKitchenDeployCommand(config, opts))
 	command.AddCommand(newAdminKitchenStatusCommand(config, opts))
+	command.AddCommand(newAdminKitchenAdmissionCommand(config, opts))
 	command.AddCommand(newAdminKitchenDestroyCommand(config))
 	return command
 }

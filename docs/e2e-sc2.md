@@ -6156,6 +6156,7 @@ organization, and `$OTHER` an owner that is not `$ORG` (such as `thieso2`).
 | **48d** another owner's repository launches (not scripted, not yet run) | as `e2e-stranger`, `sc connect $OTHER/archiv` launches the Box `e2e-stranger-$OTHER-archiv` and its job ends as done. `$K/go?url=https://github.com/$OTHER/archiv/issues/1` redirects to `/$OTHER/archiv/issues/1` |
 | **48e** an unreadable repository is not found (not scripted, not yet run) | as `e2e-stranger`, `sc connect $OTHER/secret` (a repository the person cannot read) answers `404` with `There is no such repository, or you cannot read it.`, and no job is created |
 | **48f** only the launcher or a writer reaches the Box (not scripted, not yet run) | sign in `e2e-writer` (`member=false`, `write=$OTHER/archiv`), `e2e-reader` (`member=false`, `read=$OTHER/archiv`) and `e2e-nobody` (`member=false`). `sc box pair e2e-stranger-$OTHER-archiv` works for `e2e-stranger` and `e2e-writer` and answers `404` for `e2e-reader` and `e2e-nobody` |
+| **48g** the admission changes through the Auth App (not scripted, not yet run) | on a Kitchen deployed without `--admission`, signed in with `mise run deploy:login` as a Sandcastle Admin and with no Incus certificate on the client: `sc-adm kitchen admission network --via-auth --yes` prints `admission network (was organization); restarted, /healthz answered`, and `sc-adm kitchen status` then prints `Admission: network`. The environment file differs from before only in `KITCHEN_ADMISSION`. The same command again prints `unchanged`. With a Machine Tunnel recorded on the Kitchen's Machine, it fails and names `sc tunnel unpublish`; `organization --via-auth` still goes back. A person who is no Sandcastle Admin gets `403` |
 
 In `app` mode a Launch for an owner on which the Kitchen's GitHub App is not
 installed stops as before (a real App only; simulated GitHub hands every Box
@@ -6173,8 +6174,11 @@ owner check outside `owners::admits`). Go: `TestKitchenDeployTakesTheAdmission`,
 `TestKitchenStatusNamesTheAdmissionAndWarnsOfATunnel`,
 `TestKitchenStatusNamesANetworkAdmissionInsteadOfTheOrganization`
 (`internal/cli`), `TestDeployKitchenKeepsTheAdmissionUntilTheOperatorNamesAnother`
-and `TestDeployKitchenKeepsANetworkKitchenOffThePublicInternet`
-(`internal/incusx`).
+and `TestDeployKitchenKeepsANetworkKitchenOffThePublicInternet` and
+`TestSetKitchenAdmissionChangesOnlyTheAdmission` (`internal/incusx`),
+`TestKitchenAdmissionAPI` (`internal/authapp`),
+`TestKitchenAdmissionThroughTheAuthApp` and
+`TestDelegatedKitchenAdmissionPicksTheKitchen` (`internal/cli`).
 
 ## Phase 49 — Kitchen: a read-only Box says so (#407) ⚠️ written, not yet run: no runner step and no install has these steps
 

@@ -1096,12 +1096,18 @@ func refuseNetworkOnInternet(psrv TenantResourceServer, plan kitchenPlan, settin
 	if publish {
 		return fmt.Errorf("--admission network lets in everyone who reaches the Kitchen, so the Kitchen stays on the tailnet: deploy it without --publish")
 	}
-	inst, _, err := psrv.GetInstance(plan.Machine)
+	return refuseNetworkWhilePublished(psrv, plan.ServicesProject, plan.Machine)
+}
+
+// refuseNetworkWhilePublished refuses network admission while the Kitchen's
+// Machine records a Machine Tunnel, and names the command that removes it.
+func refuseNetworkWhilePublished(psrv TenantResourceServer, project, machine string) error {
+	inst, _, err := psrv.GetInstance(machine)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("get machine %s: %w", plan.Machine, err)
+		return fmt.Errorf("get machine %s: %w", machine, err)
 	}
 	names := meta.MachineTunnelHostnamesFromConfig(inst.Config)
 	if len(names) == 0 {
@@ -1109,7 +1115,7 @@ func refuseNetworkOnInternet(psrv TenantResourceServer, plan kitchenPlan, settin
 	}
 	commands := make([]string, 0, len(names))
 	for _, name := range names {
-		commands = append(commands, "`"+kitchenUnpublishCommand(plan.ServicesProject, plan.Machine, name)+"`")
+		commands = append(commands, "`"+kitchenUnpublishCommand(project, machine, name)+"`")
 	}
 	return fmt.Errorf("--admission network lets in everyone who reaches the Kitchen, and the Kitchen is published on the public internet as %s: run %s first",
 		strings.Join(names, ", "), strings.Join(commands, " and "))

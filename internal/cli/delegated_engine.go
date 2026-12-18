@@ -17,6 +17,7 @@ type delegatedFleet interface {
 	UpdateApplianceBinary(project, instance string, binary []byte, version string, units ...string) error
 	UpdateTenantSidecar(prefix, tenant string, binary []byte, version string) (incusx.ComponentVersion, error)
 	UpdateKitchen(project, instance string, binaries incusx.KitchenBinaries) ([]string, error)
+	SetKitchenAdmission(prefix, tenant, admission string) (incusx.KitchenAdmissionChange, error)
 	CheckUpdateHealth(context.Context, string, incusx.ComponentVersion) error
 }
 
@@ -153,4 +154,37 @@ func (e delegatedEngine) Apply(ctx context.Context, job *authapp.UpdateJob, prog
 		}
 	}
 	return nil
+}
+
+// SetKitchenAdmission changes who the Kitchen of a tenant lets in. Without a
+// tenant it takes the install's one Kitchen.
+func (e delegatedEngine) SetKitchenAdmission(req authapp.KitchenAdmissionRequest) (authapp.KitchenAdmissionResult, error) {
+	components, err := e.inventory()
+	if err != nil {
+		return authapp.KitchenAdmissionResult{}, err
+	}
+	var tenants []string
+	for _, c := range components {
+		if c.Kind == meta.KindKitchen {
+			tenants = append(tenants, c.Tenant)
+		}
+	}
+	tenant := strings.TrimSpace(req.Tenant)
+	switch {
+	case tenant != "" && !slices.Contains(tenants, tenant):
+		return authapp.KitchenAdmissionResult{}, fmt.Errorf("tenant %s has no Kitchen on this install (Kitchens: %s)", tenant, listOrNone(tenants))
+	case tenant == "" && len(tenants) != 1:
+		return authapp.KitchenAdmissionResult{}, fmt.Errorf("name the Kitchen's tenant with --tenant (Kitchens: %s)", listOrNone(tenants))
+	case tenant == "":
+		tenant = tenants[0]
+	}
+	change, err := e.creator.SetKitchenAdmission(e.prefix, tenant, req.Admission)
+	return authapp.KitchenAdmissionResult(change), err
+}
+
+func listOrNone(names []string) string {
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
 }

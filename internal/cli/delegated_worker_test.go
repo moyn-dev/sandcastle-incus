@@ -60,3 +60,10 @@ func TestDeploymentWorkerLaunchFailure(t *testing.T) {
 		t.Fatalf("job = %+v %v", job, err)
 	}
 }
+
+func TestKitchenAdmissionWaitsForNoRunningUpdate(t *testing.T) {
+	u := deploymentUpdates{path: filepath.Join(t.TempDir(), "update.json"), active: func() (bool, error) { return true, nil }}
+	if _, err := u.SetKitchenAdmission(t.Context(), authapp.KitchenAdmissionRequest{Admission: "network"}); !errors.Is(err, authapp.ErrUpdateActive) {
+		t.Fatalf("a change during an update must be refused: %v", err)
+	}
+}
