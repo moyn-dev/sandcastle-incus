@@ -4528,6 +4528,7 @@ a credential the runner does not have prints `SKIP` with the reason.
 | 43 | Boxes act as their launcher on GitHub (`--box-token launcher`) | #409 | none yet (by hand, not yet run) | no, except 43h (a real GitHub App installed on two owners) |
 | 44 | an infra Box deploys to a second install | #429 | none yet (by hand, not yet run) | a second install whose Incus trusts a test client certificate; simulated GitHub |
 | 46 | a Box asks for a grant on GitHub (`[[github.grants]]`) | #435 | none yet (by hand, not yet run) | no for 46a to 46f (simulated GitHub or kitchen-mock); 46g needs a real GitHub App with Workflows: Read and write |
+| 48 | admission by network, any repository a person can read (`--admission network`) | #407 | none yet (by hand, not yet run) | no; simulated GitHub |
 
 ### Results of the Kitchen phases
 
@@ -6132,6 +6133,48 @@ the links it leaves alone), the delete's hub failures in `tests/delete.rs` and t
 `src/actions/t3_hub.rs` (T3's list, `state_of`, the link output, the code) and
 `src/models/t3_hub.rs` (`HubAccess` flags). The Box's flag:
 `images/boxtest/tools.sh`.
+
+---
+
+## Phase 48 — Kitchen: admission by network, any repository a person can read (#407, `kitchen/docs/adr/0004-admission-by-network.md`) ⚠️ written, not yet run: no runner step and no install has these steps
+
+A Kitchen deployed with `KITCHEN_ADMISSION=network` (`sc-adm kitchen deploy
+--admission network`) lets in everyone who reaches it, with any GitHub
+account, and launches a Box for any repository the person can read, of any
+owner. Without the flag every phase above is unchanged. These steps run with
+simulated GitHub, so the people are members of nothing: sign each one in at
+`$K/auth/simulate` with `member=false`. `$K` is the Kitchen's URL, `$ORG` the
+organization, and `$OTHER` an owner that is not `$ORG` (such as `thieso2`).
+`e2e-stranger` is signed in with `member=false` and `read=$OTHER/archiv`.
+**PASS:** every row. Until a row has a record it counts as not run.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **48a** the deploy refuses the internet (not scripted, not yet run) | `sc-adm kitchen deploy … --admission network --publish` fails before it changes anything, and its error has `deploy it without --publish`. With a Machine Tunnel recorded on the Kitchen's Machine (an earlier `--publish`), `sc-adm kitchen deploy … --admission network` fails, and its error names `sc tunnel unpublish <project>:<machine> --hostname <hostname>`. A deploy with an unknown value (`--admission tailnet`) fails with `--admission must be organization or network` |
+| **48b** the mode shows (not scripted, not yet run) | after `sc-adm kitchen deploy … --admission network` on the tailnet: `sc-adm kitchen status` prints `Admission: network` after `Machine Tunnel: none`; the Kitchen's environment file has `KITCHEN_ADMISSION="network"`; a second deploy that names no `--admission` keeps it. `sc kitchen status` prints `Admission:        network` and no `Organization:` line, and `--json` has `"admission": "network"` beside `org`. `sc kitchen github-app` prints `Admission:      network; …` and the page `/admin/github-app` reads `Admission: network.`. On a Kitchen deployed without the flag neither JSON answer has an `admission` key |
+| **48c** a non-member signs in (not scripted, not yet run) | `e2e-stranger` signs in on the web (`302` to the home page, not the `SignInRefused` page) and with `sc kitchen sign-in`, and `sc kitchen status` answers as `e2e-stranger`. The Kitchen's database has no `membership_confirmed_at` for that person |
+| **48d** another owner's repository launches (not scripted, not yet run) | as `e2e-stranger`, `sc connect $OTHER/archiv` launches the Box `e2e-stranger-$OTHER-archiv` and its job ends as done. `$K/go?url=https://github.com/$OTHER/archiv/issues/1` redirects to `/$OTHER/archiv/issues/1` |
+| **48e** an unreadable repository is not found (not scripted, not yet run) | as `e2e-stranger`, `sc connect $OTHER/secret` (a repository the person cannot read) answers `404` with `There is no such repository, or you cannot read it.`, and no job is created |
+| **48f** only the launcher or a writer reaches the Box (not scripted, not yet run) | sign in `e2e-writer` (`member=false`, `write=$OTHER/archiv`), `e2e-reader` (`member=false`, `read=$OTHER/archiv`) and `e2e-nobody` (`member=false`). `sc box pair e2e-stranger-$OTHER-archiv` works for `e2e-stranger` and `e2e-writer` and answers `404` for `e2e-reader` and `e2e-nobody` |
+
+In `app` mode a Launch for an owner on which the Kitchen's GitHub App is not
+installed stops as before (a real App only; simulated GitHub hands every Box
+a simulated token). The link that installs the App there is #407's third
+slice. In `launcher` mode (`--box-token launcher`) such a Launch needs no
+installation: the Box gets its launcher's own token.
+
+Feature coverage (`mise run kitchen:test`): `tests/admission.rs` (an unknown
+mode stops the Kitchen, a member of nothing signs in with no membership noted,
+another owner's repository launches, an unreadable one is `404`, pasted links
+and the older issue path, secrets for an admin of another owner's repository,
+the pairing for the launcher or a writer only, a `launcher` Box of another
+owner with no installation, the GitHub App page), `tests/owners_scan.rs` (no
+owner check outside `owners::admits`). Go: `TestKitchenDeployTakesTheAdmission`,
+`TestKitchenStatusNamesTheAdmissionAndWarnsOfATunnel`,
+`TestKitchenStatusNamesANetworkAdmissionInsteadOfTheOrganization`
+(`internal/cli`), `TestDeployKitchenKeepsTheAdmissionUntilTheOperatorNamesAnother`
+and `TestDeployKitchenKeepsANetworkKitchenOffThePublicInternet`
+(`internal/incusx`).
 
 ## Phase 49 — Kitchen: a read-only Box says so (#407) ⚠️ written, not yet run: no runner step and no install has these steps
 

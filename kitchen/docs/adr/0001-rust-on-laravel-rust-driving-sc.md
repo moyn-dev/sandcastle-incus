@@ -35,7 +35,9 @@ by running the `sc` CLI, and it takes its access decisions from GitHub.
 6. **GitHub decides access.** A person signs in through the install's own
    GitHub App, which the Kitchen sets up itself (decision 8). Organization
    membership and repository read access decide who may launch and who may see
-   a Box. Sandcastle's allowlist is not consulted.
+   a Box. Sandcastle's allowlist is not consulted. ADR-0004 (#407) amends this
+   for a Kitchen deployed with `--admission network`: the network admits, and
+   repository access alone decides.
 7. **Boxes use standard Machine features.** A Launch Project claims a Project
    Domain, so a Box gets its Machine Public Hostname and Machine Certificate.
    There is no separate proxy machine.

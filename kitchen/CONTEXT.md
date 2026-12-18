@@ -15,6 +15,20 @@ and reaches it. An install without a Kitchen behaves exactly as before.
 
 _Avoid_: kitchen-setup (the predecessor's name), "the service".
 
+## Admission
+
+Who a Kitchen lets in, as its operator chose at deploy (`KITCHEN_ADMISSION`,
+`sc-adm kitchen deploy --admission`). **Organization**, the default: only the
+active members of the Launch Project's organization sign in, and only that
+organization's repositories launch. **Network**: everyone who reaches the
+Kitchen signs in with any GitHub account, and a Box launches for any
+repository the person can read, of any owner; the tailnet is the admission and
+GitHub decides each repository. The deploy keeps a network Kitchen off the
+public internet. Which owners a Kitchen launches for is decided in one place,
+`owners::admits`.
+_Avoid_: access mode, open mode, public mode (a network Kitchen is never on the
+public internet).
+
 ## Box
 
 A Machine launched by the Kitchen for one Launch Target, in a Launch Project. It
@@ -68,7 +82,8 @@ second one.
 ## Launch Project
 
 A Project of a Shared Tenant that the operator has designated for Boxes, mapped
-to one GitHub organization. Boxes are never created in a person's own default
+to one GitHub organization (under network Admission, only the default owner of
+a short reference, and optional). Boxes are never created in a person's own default
 Project. An install starts with one Launch Project.
 
 ## Repository secret
@@ -238,7 +253,7 @@ _Avoid_: read-only mode (nobody chooses it), forked Box.
 
 ## Sibling repository
 
-A repository of the same organization that a Box's repository names in the
+A repository of the same owner that a Box's repository names in the
 `[github]` table of its `kitchen-setup.toml`, so that its Boxes can clone it.
 A name counts only when the launched branch's file and the default branch's
 file both list it. The Box token reaches a sibling only where the launcher has

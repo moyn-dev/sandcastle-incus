@@ -342,9 +342,10 @@ sc-adm kitchen deploy ... --no-1password   # stop reading 1Password
 sc-adm kitchen deploy ... --ghcr-pull-token-file F   # every Box pulls from ghcr.io with this classic read:packages token
 sc-adm kitchen deploy ... --no-ghcr-pull   # drop the pull token
 sc-adm kitchen deploy ... --box-token launcher   # a Box gets its launcher's GitHub token (default: app)
+sc-adm kitchen deploy ... --admission network    # everyone on the tailnet, any repo they can read (default: organization)
 sc-adm kitchen deploy ... --cleanup report   # Cleanup of idle Boxes: off (default), report or act
 sc-adm kitchen deploy ... --cleanup-idle-days 3 --cleanup-stopped-days 30 --cleanup-closed-days 7 --cleanup-every-hours 24
-sc-adm kitchen status                      # units, /healthz, hostname, credential scope
+sc-adm kitchen status                      # units, /healthz, hostname, tunnel, admission, credential scope
 sc-adm kitchen destroy --yes               # Machine + credential; Launch Project and Boxes stay
 ```
 
@@ -399,6 +400,14 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   instead of the App's: anyone who reaches the Box acts on GitHub as the
   launcher for up to 8 hours. A deploy that names none keeps the mode;
   `--box-token app` (the default) goes back.
+- `--admission network` lets in everyone who reaches the Kitchen, with any
+  GitHub account, and launches a Box for any repository the person can read,
+  of any owner; `--github-org` becomes optional (the default owner of
+  `repo#12`). The deploy refuses it with `--publish` and while the Kitchen's
+  Machine has a Machine Tunnel, naming the `sc tunnel unpublish` command. A
+  deploy that names none keeps the mode; `--admission organization` (the
+  default) goes back. `sc kitchen status` then prints `Admission: network`
+  instead of `Organization:`.
 - Cleanup of idle Boxes is `off` on a fresh deploy. `--cleanup report` notes
   what it would stop and delete and changes nothing; `--cleanup act` does it. A
   Kitchen admin (`--admins`) changes the mode on the Kitchen's `/cleanup` page,
