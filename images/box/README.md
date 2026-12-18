@@ -20,6 +20,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it, see "Grants". The step `skill` installs it for Claude Code and Codex |
 | `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
 | `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `read-only.md` | What a read-only Box's agent reads after `session.md`: how to get a change out through a fork or as a patch. See "A read-only Box" |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 
 ## The image
@@ -113,6 +114,7 @@ renewal under way finishes first. Exit 0.
 | `GH_RENEWAL_SECRET`, `GH_RENEWAL_URL`, `GH_TOKEN_EXPIRES_AT` | Optional, all three or none. With them the Box renews `GH_TOKEN` itself (below). The secret is worth nothing at GitHub: only the Kitchen that made it renews with it. `GH_TOKEN_EXPIRES_AT` is seconds since 1970. Without them the Box keeps `GH_TOKEN` as sent, and a renewal secret of an earlier Launch is removed |
 | `GH_GIT_NAME`, `GH_GIT_EMAIL` | The launcher's GitHub name (else login) and `<id>+<login>@users.noreply.<host>`. The step `github` makes them git's `user.name` and `user.email` when none is set, so commits are the launcher's. An installation token cannot ask GitHub who the launcher is |
 | `GH_HOST` | Optional. The hostname of a GitHub Enterprise Server, without scheme or port, when the Kitchen's `GITHUB_URL` is not github.com. `gh` and `git` on the Box then use that host over HTTPS on port 443, with the same token. The Box must trust the host's certificate through its system store |
+| `GH_PUSH` | `0` when the Box's token cannot push to its repository, and absent otherwise. A setting, not a secret. See "A read-only Box" |
 | `KITCHEN_GIT_CACHE` | `1` or `0`. A setting, not a secret: `1` when the Kitchen was deployed with the git cache, which is the default. See "The git cache" |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
@@ -823,6 +825,22 @@ renewal refreshes it at GitHub and every Box moves to the new token; a process t
 fails once. After the launcher signs out or is cut off, a renewal answers `403` until they sign in again. Such a Box
 is open to its launcher only in the Kitchen. A Box that existed before, and that others could reach, keeps the
 App's token until it is deleted and launched again. `[github] repositories` is not needed and is ignored.
+
+### A read-only Box (#407)
+
+A Box whose token cannot push to its repository is read-only. The Launch decides it once: in app mode when the
+launcher can only read the repository, and in launcher mode also when the Kitchen's App is not installed for it,
+since a `ghu_` token writes only where the App is. When the Kitchen cannot look the installation up, it logs the
+error and does not call the Box read-only. A read-only Launch sends `GH_PUSH=0` and says in its log
+`github: <login> can read <owner>/<repo> but not push to it: the Box is read-only. …`. The step `instructions`
+then appends `read-only.md`, with `OWNER/REPO` replaced by the Box's repository, to the Launch's section of
+`~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and the step `thread` opens the first thread's prompt (the default
+`please read issue <n>` and a launcher's own message alike) with one sentence that points at it. The section says to
+commit on a branch, try a fork (`gh repo fork --remote --remote-name fork`, `git push fork HEAD`,
+`gh pr create --repo <owner>/<repo> --head <fork owner>:<branch>`) and, when GitHub refuses the fork to the Box's
+token, hand the person a patch (`git format-patch origin/HEAD..`) or a bundle. Nothing forks for the agent. A
+Launch after the launcher gained write access sends no `GH_PUSH` and the section goes. A thread that exists keeps
+its first prompt.
 
 `git` on the Box asks `bin/git-credential-kitchen`, which asks `bin/gh` for every repository the Box holds no grant
 for (see "Grants"); `gh` is `bin/gh`, which asks `github-token.sh grant` for the repository it names and
