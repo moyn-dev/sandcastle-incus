@@ -45,6 +45,18 @@ target decides the Box's name and its branch: the default branch for a
 repository, the issue's branch for an issue, the head branch for a pull request.
 A pull request from a fork is not a valid target.
 
+## Box name
+
+A Box's name, which is also its Machine's name: the launcher's login and the
+target, such as `alice-widgets` for a repository, `alice-widgets-3` for issue 3
+and `alice-widgets-pr3` for pull request 3. A repository of any owner other
+than the Kitchen's organization also has its owner in the name, such as
+`alice-7operatingsystem-widgets-3`, so two owners' repositories of one name get
+two Boxes. The organization's Boxes keep the names they had before. A name is
+one DNS label of at most 63 characters; a target whose name would be longer is
+refused. Two targets can still come to one name, and then the second is
+refused while the first's Box exists.
+
 ## Launch
 
 The act of making a Box for a Launch Target: create the Machine, hand it the

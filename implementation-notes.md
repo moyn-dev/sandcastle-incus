@@ -12823,3 +12823,26 @@ login waits as long.
 **Also.** The Box image's `sandcastle` pin moved from 0.44.0 to 0.54.0 (`images/box/mise.toml`, `mise.lock`; the
 checksums match the release's `checksums.txt`), so an infra Box has `sc login --no-ssh-key` without its own pin.
 
+
+## 2026-12-18: Box names of another owner carry the owner (#407, slice 2)
+
+**What.** `BoxName::of(login, target, default_owner)` is `<login>-<repo>[-n|-prN]` for a target of the default
+owner (`KITCHEN_GITHUB_ORG`, compared without case) and `<login>-<owner>-<repo>…` for every other owner, with the
+same sanitizer and the same 63-character refusal. With no default owner every owner is another. The Kitchen calls
+it only through `launch::box_name(login, &target)`, which reads `KITCHEN_GITHUB_ORG`; `launch::check` and the CLI's
+lookup of a person's Box (`cli::launched`) both use it.
+
+**Why.** With slice 1 a Kitchen launches repositories of other owners, and `moyn-dev/foo` and `7operatingsystem/foo`
+came to one name, which `Refusal::Taken` turned into a refusal of the second. The default owner's names must not
+change: Machines, records, archives, captures, job rows and the T3 hub's links all carry them.
+
+**Alternatives.** Owner in every name: renames every existing Box. A hash suffix for other owners: unreadable and
+still needs the length check. `BoxName::of` reading the config itself: rejected so the rule stays a pure function
+the tests pin; the one wrapper keeps "nothing derives a name a second way". Nothing parses a name back into a target
+(the record holds the target), so there was nothing else to change. Repository images and bake Machines already
+carry the owner.
+
+**Cost.** The rule is still not one-to-one: `acme/kitchen` and the default owner's `acme-kitchen` come to one name
+for one login. `Refusal::Taken` still refuses the second, by record (`tests/launch.rs`,
+`a_default_owner_box_whose_name_another_owners_box_has_is_refused`). Another owner's longer names reach the 63-character
+limit sooner, and such a target is refused with the existing sentence.
