@@ -692,6 +692,92 @@ func TestDeployKitchenKeepsTheBoxTokenUntilTheOperatorNamesAnother(t *testing.T)
 	}
 }
 
+func TestDeployKitchenKeepsTheAdmissionUntilTheOperatorNamesAnother(t *testing.T) {
+	host := newFakeKitchenHost()
+	creator, machine := TenantCreator{Server: host}, host.machine
+	if _, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret")); err != nil {
+		t.Fatal(err)
+	}
+	if env := machine.files[KitchenEnvPath]; !strings.Contains(env, "KITCHEN_ADMISSION=\"organization\"\n") {
+		t.Fatalf("a fresh Kitchen does not admit by organization:\n%s", env)
+	}
+	if err := ValidateKitchenExtraEnv([]KitchenEnvLine{{"KITCHEN_ADMISSION", "network"}}); err == nil {
+		t.Error("--env-file sets KITCHEN_ADMISSION past --admission")
+	}
+
+	req := kitchenTestRequest("s3cret")
+	req.Settings.Admission = "network"
+	result, err := creator.DeployKitchen(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := machine.files[KitchenEnvPath]
+	if !strings.Contains(env, "KITCHEN_ADMISSION=\"network\"\n") || result.Admission != "network" {
+		t.Fatalf("network admission is not written (result %q):\n%s", result.Admission, env)
+	}
+
+	kept, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret"))
+	if err != nil || len(kept.Changed) != 0 || machine.files[KitchenEnvPath] != env || kept.Admission != "network" {
+		t.Fatalf("a deploy that names no admission keeps network: err %v, changed %v\n%s", err, kept.Changed, machine.files[KitchenEnvPath])
+	}
+	status, err := creator.KitchenStatus(context.Background(), "sc2", "acme")
+	if err != nil || status.Admission != "network" {
+		t.Fatalf("status admission = %q, err %v", status.Admission, err)
+	}
+
+	back := kitchenTestRequest("s3cret")
+	back.Settings.Admission = "organization"
+	if _, err := creator.DeployKitchen(context.Background(), back); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(machine.files[KitchenEnvPath], "KITCHEN_ADMISSION=\"organization\"\n") {
+		t.Fatalf("--admission organization does not go back:\n%s", machine.files[KitchenEnvPath])
+	}
+}
+
+func TestDeployKitchenKeepsANetworkKitchenOffThePublicInternet(t *testing.T) {
+	host := newFakeKitchenHost()
+	creator, machine := TenantCreator{Server: host}, host.machine
+	if _, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret")); err != nil {
+		t.Fatal(err)
+	}
+	published := kitchenTestRequest("s3cret")
+	published.Settings.Admission, published.Publish = "network", true
+	machine.writes = nil
+	_, err := creator.DeployKitchen(context.Background(), published)
+	if err == nil || !strings.Contains(err.Error(), "deploy it without --publish") || len(machine.writes) != 0 {
+		t.Fatalf("--admission network --publish: err %v, writes %v", err, machine.writes)
+	}
+
+	machine.instance.Config[meta.KeyV2MachineTunnelHostnames] = "kitchen.example.com"
+	tunneled := kitchenTestRequest("s3cret")
+	tunneled.Settings.Admission = "network"
+	_, err = creator.DeployKitchen(context.Background(), tunneled)
+	if err == nil || !strings.Contains(err.Error(), "`sc tunnel unpublish services:kitchen --hostname kitchen.example.com`") || len(machine.writes) != 0 {
+		t.Fatalf("--admission network with a kept tunnel must name the unpublish command: err %v, writes %v", err, machine.writes)
+	}
+
+	// A network Kitchen that someone published by hand is refused on its next deploy too.
+	delete(machine.instance.Config, meta.KeyV2MachineTunnelHostnames)
+	if _, err := creator.DeployKitchen(context.Background(), tunneled); err != nil {
+		t.Fatal(err)
+	}
+	machine.instance.Config[meta.KeyV2MachineTunnelHostnames] = "kitchen.example.com"
+	env := machine.files[KitchenEnvPath]
+	if _, err := creator.DeployKitchen(context.Background(), kitchenTestRequest("s3cret")); err == nil || !strings.Contains(err.Error(), "sc tunnel unpublish") {
+		t.Fatalf("a kept network admission with a tunnel: err %v", err)
+	}
+	keptPublish := kitchenTestRequest("s3cret")
+	keptPublish.Publish = true
+	delete(machine.instance.Config, meta.KeyV2MachineTunnelHostnames)
+	if _, err := creator.DeployKitchen(context.Background(), keptPublish); err == nil || !strings.Contains(err.Error(), "without --publish") {
+		t.Fatalf("a kept network admission with --publish: err %v", err)
+	}
+	if machine.files[KitchenEnvPath] != env {
+		t.Fatalf("a refused deploy of a network Kitchen rewrote its environment:\n%s", machine.files[KitchenEnvPath])
+	}
+}
+
 func TestKitchenEnvironmentAndUnits(t *testing.T) {
 	plan, err := planKitchen(newFakeKitchenHost(), kitchenTestRequest("s"))
 	if err != nil {

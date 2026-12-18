@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -33,6 +34,35 @@ func TestKitchenStatusSignsInOnFirstUseAndSaysWhoYouAre(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
+	}
+}
+
+func TestKitchenStatusNamesANetworkAdmissionInsteadOfTheOrganization(t *testing.T) {
+	kitchen := newFakeKitchen(t)
+	kitchen.handle("GET", "/cli/me", func(fakeKitchenCall) (int, any) {
+		return 200, map[string]any{"login": "nina", "kitchen_admin": false, "github": "ready", "version": "1.2.3", "org": "moyn-dev", "admission": "network"}
+	})
+	kitchen.handleNeedingGitHub("GET", "/cli/admin/github-app", func(fakeKitchenCall) (int, any) {
+		answer := maps.Clone(gitHubAppAnswer)
+		answer["admission"] = "network"
+		return 200, answer
+	})
+	run := newKitchenRun(t, kitchen)
+	run.signedIn()
+
+	stdout, stderr, err := run.sc("kitchen", "status")
+	if err != nil {
+		t.Fatalf("status: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stdout, "Admission:        network\n") || strings.Contains(stdout, "Organization:") {
+		t.Errorf("status names the organization, not the admission:\n%s", stdout)
+	}
+	stdout, stderr, err = run.sc("kitchen", "github-app")
+	if err != nil {
+		t.Fatalf("github-app: %v\n%s", err, stderr)
+	}
+	if want := "Admission:      network; everyone who reaches the Kitchen signs in"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
 	}
 }
 

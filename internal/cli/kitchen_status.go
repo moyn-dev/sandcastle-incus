@@ -19,6 +19,9 @@ type kitchenMe struct {
 	GitHub       string  `json:"github"`
 	Version      string  `json:"version"`
 	Org          *string `json:"org"`
+	// Admission is "network" when the network is the admission; an
+	// organization Kitchen, and one from before #407, sends none.
+	Admission string `json:"admission"`
 }
 
 func (me kitchenMe) text(kitchen string) string {
@@ -30,12 +33,15 @@ func (me kitchenMe) text(kitchen string) string {
 	if me.KitchenAdmin {
 		admin = "yes"
 	}
-	org := "none"
+	admits := "Organization:     none"
 	if me.Org != nil && *me.Org != "" {
-		org = *me.Org
+		admits = "Organization:     " + *me.Org
 	}
-	return fmt.Sprintf("Kitchen:          %s\nSigned in as:     %s\nGitHub access:    %s\nKitchen admin:    %s\nOrganization:     %s\nKitchen version:  %s",
-		kitchen, me.Login, github, admin, org, me.Version)
+	if me.Admission == "network" {
+		admits = "Admission:        network"
+	}
+	return fmt.Sprintf("Kitchen:          %s\nSigned in as:     %s\nGitHub access:    %s\nKitchen admin:    %s\n%s\nKitchen version:  %s",
+		kitchen, me.Login, github, admin, admits, me.Version)
 }
 
 func newKitchenStatusCommand(config commandConfig, opts *rootOptions) *cobra.Command {
@@ -43,7 +49,8 @@ func newKitchenStatusCommand(config commandConfig, opts *rootOptions) *cobra.Com
 		Use:   "status",
 		Short: "Show who you are signed in to the Kitchen as, and whether your GitHub access is at hand",
 		Long: "Show who sc is signed in to the Kitchen as, whether the Kitchen holds GitHub access for sc, " +
-			"whether you are a Kitchen admin, and the Kitchen's version and organization. " +
+			"whether you are a Kitchen admin, and the Kitchen's version and organization, or `Admission: network` " +
+			"when everyone who reaches the Kitchen may sign in. " +
 			"Signs in through the browser first when sc holds no Kitchen token.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -145,6 +152,13 @@ type kitchenGitHubApp struct {
 	// BoxToken is the token a Box gets: "app" or "launcher". A Kitchen from
 	// before it sends none.
 	BoxToken string `json:"box_token"`
+	// Admission is "network" when the network is the admission; an
+	// organization Kitchen, and one from before #407, sends none.
+	Admission string `json:"admission"`
+}
+
+var kitchenAdmissions = map[string]string{
+	"network": "network; everyone who reaches the Kitchen signs in with any GitHub account, and GitHub decides each repository",
 }
 
 var kitchenBoxTokens = map[string]string{
@@ -178,6 +192,9 @@ func (s kitchenGitHubApp) text() string {
 	line("Sign-in:        %s", firstNonEmptyString(kitchenSignInClients[s.SignIn], s.SignIn))
 	if s.Org != nil {
 		line("Organization:   %s", *s.Org)
+	}
+	if s.Admission != "" {
+		line("Admission:      %s", firstNonEmptyString(kitchenAdmissions[s.Admission], s.Admission))
 	}
 	if s.BoxToken != "" {
 		line("Box token:      %s", firstNonEmptyString(kitchenBoxTokens[s.BoxToken], s.BoxToken))
