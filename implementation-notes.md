@@ -5,6 +5,29 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-18 — This repository deploys to gutemine (`mise run deploy:*`)
+
+**Through the Auth App, as moyn-dev/infra-test does, not with an Incus admin
+certificate.** `scripts/deploy.sh` signs in with `sc login` (a device link a
+Sandcastle admin approves once) and runs `sc-adm update --via-auth`, which the
+Auth App carries out: global components and the Kitchen. It needs no new secret in
+`kitchen-setup.toml`. The alternative, the admin client certificate as a Box
+secret like infra-test's `INCUS_CLIENT_CRT`, would make every Box of this
+repository root on the remote; rejected.
+
+**The login is sc's own config, not a separate one.** The first try set
+`XDG_CONFIG_HOME` to keep the deploy login apart from the e2e's, but sc builds its
+paths from the home directory (`config.DefaultConfigDir`) and ignores it. Logins
+are kept per Auth App under `auth_tokens`, so an e2e login does not replace
+gutemine's, and the script reads gutemine's token by its hostname.
+
+**The client is the checkout's `bin/sandcastle`.** infra-test pins a release in
+mise because its Box image's `sc` can be older; here the repository builds its
+own, which is never older than the code. The update still installs a tagged
+release from GitHub: `--via-auth` accepts only `vX.Y.Z`.
+
+**Default install gutemine, `DEPLOY_AUTH` for another.** One install is what was
+asked; the variable costs nothing.
 ## 2026-12-18 — tstack's skills in every Box (#450)
 
 **The pin is a second kind of entry in `images/box/plugins.toml`, not a file of its
