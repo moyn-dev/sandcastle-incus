@@ -5,8 +5,7 @@ use laravel::model::{create, update};
 use super::run::UNREADABLE_VALUE;
 use super::{BoxName, FirstThread, InvalidBoxName, LaunchTarget, TargetKind};
 use crate::actions::jobs::{self, End, Start};
-use crate::actions::{github, github_app, redact};
-use crate::config::github::GitHub;
+use crate::actions::{github, github_app, owners, redact};
 use crate::jobs::LaunchBox;
 use crate::models::{BoxRecord, Job, JobKind, User};
 
@@ -55,8 +54,8 @@ pub enum Refusal {
 }
 
 /// Everything that must hold before a Machine is created: the Kitchen can give a Box a token,
-/// which is asked first and of nobody but the Kitchen, the repository is the Launch
-/// Project's organization's, the person can read it, the issue or pull request exists, a pull
+/// which is asked first and of nobody but the Kitchen, the Kitchen launches for the
+/// repository's owner ([`owners::admits`]), the person can read it, the issue or pull request exists, a pull
 /// request's head branch is in the repository itself, and the Box's name fits.
 pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel::Result<Result<Checked, Refusal>> {
     let serves_boxes = match github_app::serves_boxes().await {
@@ -66,9 +65,7 @@ pub async fn check(token: &Token, user: &User, target: LaunchTarget) -> laravel:
     if !serves_boxes {
         return Ok(Err(Refusal::NoApp(laravel::url::to("/setup/github-app"))));
     }
-    let config = laravel::config();
-    let org = config.section::<GitHub>().org.as_deref().unwrap_or_default();
-    if !target.repository.owner().eq_ignore_ascii_case(org) {
+    if !owners::admits(target.repository.owner()) {
         return Ok(Err(Refusal::NotFound));
     }
     if !github::can_read(token, &target.repository).await? {

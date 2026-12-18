@@ -27,6 +27,7 @@ pub mod kitchen_py;
 pub mod launch;
 pub mod membership;
 pub mod one_password;
+pub mod owners;
 pub mod pairing;
 pub mod pull_status;
 pub mod reach;

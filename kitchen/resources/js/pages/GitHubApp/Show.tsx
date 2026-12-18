@@ -15,6 +15,8 @@ interface Props {
     reviews: string;
     /** Set only when a Box gets its launcher's own GitHub token (`KITCHEN_BOX_TOKEN=launcher`). */
     box_token?: 'launcher';
+    /** Set only when the network is the admission (`KITCHEN_ADMISSION=network`). */
+    admission?: 'network';
 }
 
 const SIGN_IN_WORDS: Record<Props['sign_in'], string> = {
@@ -28,6 +30,14 @@ const BOX_TOKEN_WORDS = {
     app: 'Box token: app. A Box acts on GitHub as this App, for its own repository.',
     launcher: "Box token: launcher. A Box acts on GitHub as the person who launched it, with that person's token.",
 };
+
+function admissionWords(admission: Props['admission'], org: string | null): string {
+    if (admission === 'network') {
+        return 'Admission: network. Everyone who reaches this Kitchen signs in with any GitHub account, and GitHub decides each repository.';
+    }
+
+    return `Admission: organization. Only active members of ${org ?? 'the organization'} sign in, and only its repositories launch.`;
+}
 
 function repositories(installation: Installation): string {
     if (installation.repository_selection === 'all') {
@@ -57,11 +67,13 @@ export default function Show({
     webhook_url,
     reviews,
     box_token,
+    admission,
 }: Props) {
     return (
         <AppLayout>
             <h1>GitHub App</h1>
             <p>{SIGN_IN_WORDS[sign_in]}</p>
+            <p>{admissionWords(admission, org)}</p>
             <p>{box_token === 'launcher' ? BOX_TOKEN_WORDS.launcher : BOX_TOKEN_WORDS.app}</p>
             {github_error && <p role="alert">{github_error}</p>}
 
