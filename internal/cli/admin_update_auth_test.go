@@ -118,8 +118,12 @@ func TestAuthUpdateDispatch(t *testing.T) {
 		"update --check":                       false,
 		"update -- --via-auth":                 false,
 		"auth-app serve --via-auth":            false,
+		"kitchen admission network --via-auth": true,
+		"kitchen admission network":            false,
+		"kitchen deploy --via-auth":            false,
+		"kitchen admission -- --via-auth":      false,
 	} {
-		if got := viaAuthUpdateArgs(strings.Fields(args)); got != want {
+		if got := viaAuthArgs(strings.Fields(args)); got != want {
 			t.Errorf("%s: got %t", args, got)
 		}
 	}

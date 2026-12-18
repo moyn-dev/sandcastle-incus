@@ -120,6 +120,22 @@ func (u *deploymentUpdates) Start(req authapp.UpdateRequest) (authapp.UpdateJob,
 	return job, nil
 }
 
+// SetKitchenAdmission runs in the request, not in the update worker: it
+// restarts no Auth App and takes seconds. It is refused while an update runs,
+// and an update that starts meanwhile waits for it.
+func (u *deploymentUpdates) SetKitchenAdmission(_ context.Context, req authapp.KitchenAdmissionRequest) (authapp.KitchenAdmissionResult, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	active, err := u.active()
+	if err != nil {
+		return authapp.KitchenAdmissionResult{}, err
+	}
+	if active {
+		return authapp.KitchenAdmissionResult{}, authapp.ErrUpdateActive
+	}
+	return u.delegatedEngine.SetKitchenAdmission(req)
+}
+
 func runDeploymentUpdate(id, prefix, ingress string) error {
 	job, err := readUpdateJob(updateFile)
 	if err != nil {

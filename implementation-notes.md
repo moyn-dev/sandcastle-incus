@@ -12931,3 +12931,24 @@ carry the owner.
 for one login. `Refusal::Taken` still refuses the second, by record (`tests/launch.rs`,
 `a_default_owner_box_whose_name_another_owners_box_has_is_refused`). Another owner's longer names reach the 63-character
 limit sooner, and such a target is refused with the existing sentence.
+
+## 2026-12-18: the Kitchen's admission through the Auth App (`sc-adm kitchen admission --via-auth`)
+
+**Decision.** A Sandcastle Admin changes a deployed Kitchen's admission with `sc-adm kitchen admission
+organization|network --via-auth` (`mise run deploy:kitchen`). The Auth App, with its own Incus socket, rewrites only
+`KITCHEN_ADMISSION` in `/etc/kitchen/env`, restarts the three units and waits for `/healthz`
+(`TenantCreator.SetKitchenAdmission`, `POST /api/admin/kitchen/admission`). Found when switching gutemine to network
+admission after v0.58.0: the update ran through the Auth App, but the setting needed `kitchen deploy` and the
+install's Incus root certificate, which the operator's Box did not have and could not reach.
+
+**Alternatives.** `kitchen deploy --via-auth`: one command for both paths, but `deploy` takes about 40 flags and a
+delegated mode would have had to refuse all but one, and to rebuild the deploy's plan inside the Auth App. A general
+"set any Kitchen setting" endpoint: more reach than the problem needs, and some settings carry secrets that would cross
+the API. Running it as a systemd job like the update: the update needs that because it restarts the Auth App itself;
+this restarts only the Kitchen and takes seconds, so it runs in the request.
+
+**Rules kept.** Network admission is refused while the Machine records a Machine Tunnel, with the same sentence and
+`sc tunnel unpublish` command as the deploy (`refuseNetworkWhilePublished`, now shared), so a Kitchen that lets in
+every account stays on the tailnet. There is no `--publish` on this path. It is refused while a delegated update runs,
+and an update waits for it (the same mutex). A Kitchen that has the mode already is not touched. A later `kitchen
+deploy` without `--admission` keeps what this wrote, because the deploy reads the value back from the file.

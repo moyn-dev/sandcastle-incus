@@ -11,23 +11,29 @@ import (
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
 )
 
-// Only the update command can bypass Incus discovery. Cobra validates the
-// actual flags, including any repeated or malformed --via-auth value.
-func viaAuthUpdateArgs(args []string) bool {
+// Only update and kitchen admission can bypass Incus discovery. Cobra
+// validates the actual flags, including any repeated or malformed --via-auth
+// value.
+func viaAuthArgs(args []string) bool {
+	namesViaAuth := func(flags []string) bool {
+		for _, flag := range flags {
+			if flag == "--" {
+				return false
+			}
+			if flag == "--via-auth" || strings.HasPrefix(flag, "--via-auth=") {
+				return true
+			}
+		}
+		return false
+	}
 	for len(args) > 0 {
 		arg := args[0]
 		args = args[1:]
 		switch {
 		case arg == "update":
-			for _, flag := range args {
-				if flag == "--" {
-					break
-				}
-				if flag == "--via-auth" || strings.HasPrefix(flag, "--via-auth=") {
-					return true
-				}
-			}
-			return false
+			return namesViaAuth(args)
+		case arg == "kitchen":
+			return len(args) > 0 && args[0] == "admission" && namesViaAuth(args[1:])
 		case arg == "--output" && len(args) > 0:
 			args = args[1:]
 		case arg == "--json", strings.HasPrefix(arg, "--json="), strings.HasPrefix(arg, "--output="):

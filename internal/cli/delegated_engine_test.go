@@ -38,6 +38,10 @@ func (d *testDeployment) UpdateKitchen(project, instance string, binaries incusx
 	d.calls = append(d.calls, instance+" "+string(binaries.Kitchen)+" "+string(binaries.SC)+" "+binaries.Version)
 	return []string{"leftover"}, nil
 }
+func (d *testDeployment) SetKitchenAdmission(prefix, tenant, admission string) (incusx.KitchenAdmissionChange, error) {
+	d.calls = append(d.calls, prefix+"-"+tenant+" admission "+admission)
+	return incusx.KitchenAdmissionChange{Tenant: tenant, Admission: admission, Changed: true}, nil
+}
 func (d *testDeployment) UpdateTenantSidecar(prefix, tenant string, binary []byte, version string) (incusx.ComponentVersion, error) {
 	d.calls = append(d.calls, prefix+"-"+tenant+" "+string(binary)+" "+version)
 	return incusx.ComponentVersion{}, nil
@@ -160,5 +164,41 @@ func TestDelegatedDowngrade(t *testing.T) {
 	err := (delegatedEngine{}).Apply(t.Context(), &authapp.UpdateJob{Version: "v1.2.2"}, func(string) {})
 	if err == nil || !strings.Contains(err.Error(), "rollback") {
 		t.Fatalf("downgrade = %v", err)
+	}
+}
+
+func TestDelegatedKitchenAdmissionPicksTheKitchen(t *testing.T) {
+	kitchen := func(tenant string) incusx.ComponentVersion {
+		return incusx.ComponentVersion{Kind: "kitchen", Project: "blue-" + tenant + "-services", Instance: "kitchen", Tenant: tenant}
+	}
+	base := []incusx.ComponentVersion{{Kind: "auth-app", Instance: "blue-auth-app"}, {Kind: "broker", Instance: "blue-broker"}}
+	for _, tt := range []struct {
+		name, tenant string
+		kitchens     []string
+		want, err    string
+	}{
+		{"the one Kitchen", "", []string{"moyn"}, "blue-moyn admission network", ""},
+		{"a named Kitchen", "dev", []string{"moyn", "dev"}, "blue-dev admission network", ""},
+		{"two Kitchens, none named", "", []string{"moyn", "dev"}, "", "name the Kitchen's tenant with --tenant (Kitchens: moyn, dev)"},
+		{"no Kitchen", "", nil, "", "(Kitchens: none)"},
+		{"a tenant without one", "acme", []string{"moyn"}, "", "tenant acme has no Kitchen"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := slices.Clone(base)
+			for _, tenant := range tt.kitchens {
+				rows = append(rows, kitchen(tenant))
+			}
+			d := &testDeployment{rows: rows}
+			result, err := delegatedEngine{creator: d, prefix: "blue"}.SetKitchenAdmission(authapp.KitchenAdmissionRequest{Tenant: tt.tenant, Admission: "network"})
+			if tt.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.err) || len(d.calls) != 0 {
+					t.Fatalf("err = %v, calls = %v, want %q", err, d.calls, tt.err)
+				}
+				return
+			}
+			if err != nil || !result.Changed || !slices.Equal(d.calls, []string{tt.want}) {
+				t.Fatalf("result = %+v, err = %v, calls = %v", result, err, d.calls)
+			}
+		})
 	}
 }

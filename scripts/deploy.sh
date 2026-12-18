@@ -7,6 +7,7 @@
 #   scripts/deploy.sh check                          the install's fleet table and its latest release; changes nothing
 #   scripts/deploy.sh status                         the install's last update job
 #   scripts/deploy.sh update [<sc-adm update options>]   e.g. --yes --version v0.57.0
+#   scripts/deploy.sh kitchen organization|network [--yes] [--tenant T]   who the Kitchen lets in
 #
 #   DEPLOY_AUTH   the install's Auth App, default https://gutemine.moyn.dev
 #
@@ -48,5 +49,6 @@ case $command in
     [ $# -gt 0 ] || set -- --check
     sc_adm update --via-auth "$@"
     ;;
-  *) die "usage: scripts/deploy.sh login|check|status|update [options]  (DEPLOY_AUTH=$auth)" ;;
+  kitchen) sc_adm kitchen admission --via-auth "$@" ;;
+  *) die "usage: scripts/deploy.sh login|check|status|update|kitchen [options]  (DEPLOY_AUTH=$auth)" ;;
 esac

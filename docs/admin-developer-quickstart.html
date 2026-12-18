@@ -283,6 +283,7 @@ sc project create web --broker https://&lt;tenant-gateway&gt;:9443 --cert … --
       <pre><code>sc admin update --via-auth --check
 sc admin update --via-auth
 sc admin update --via-auth --status</code></pre>
+      <p>A Sandcastle admin changes who the Kitchen lets in the same way, without Incus access: <code>sc-adm kitchen admission network --via-auth</code>, or <code>organization</code> to go back.</p>
       <p>The Auth App runs the update through its mounted Incus socket. You can close the terminal and reconnect to check the latest job. Use the direct commands below if the Auth App cannot start, or to roll back.</p>
       <pre><code>sc-adm update --check     <span class="comment"># fleet table: auth-app, broker, sidecars (stamped versions vs latest)</span>
 sc-adm update             <span class="comment"># update the global components (auth-app + broker, and the Kitchen if deployed); idempotent</span>
