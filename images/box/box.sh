@@ -1270,7 +1270,8 @@ rm -f "$marker"
 [ -n "$wrote" ] || already
 
 # box/session.md, in the user's own instructions for Claude Code and for Codex, which every session of either reads.
-# The section between the two marks is the Launch's: it replaces it and keeps what is around it.
+# The section between the two marks is the Launch's: it replaces it and keeps what is around it. A Box whose token
+# cannot push (GH_PUSH=0 from the Launch, #407) gets box/read-only.md after it, for its own repository.
 step "instructions: box/session.md for every Claude Code and Codex session"
 wrote=''
 begin='<!-- kitchen-box: begin, written by box/box.sh -->' finish='<!-- kitchen-box: end -->'
@@ -1280,6 +1281,7 @@ for f in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
     [ ! -f "$f" ] || awk -v b="$begin" -v e="$finish" '$0 == b { skip = 1 } !skip { print } $0 == e { skip = 0 }' "$f"
     printf '%s\n' "$begin"
     cat "$home/box/session.md"
+    [ "${GH_PUSH:-}" != 0 ] || sed "s|OWNER/REPO|$slug|g" "$home/box/read-only.md"
     printf '%s\n' "$finish"
   })
   [ -f "$f" ] && [ "$want" = "$(cat "$f")" ] || { printf '%s\n' "$want" > "$f"; wrote=1; }
@@ -1397,8 +1399,14 @@ if [ -n "$(thread_path)" ]; then
   already
 else
   # The project T3 adds here has no default model; these are the launch's, or the launcher's. The message goes on
-  # stdin: T3 reads an argument that starts with a dash as a flag.
-  printf '%s' "$prompt${kitchen_note:+
+  # stdin: T3 reads an argument that starts with a dash as a flag. A read-only Box's first thread opens with that.
+  read_only=''
+  [ "${GH_PUSH:-}" != 0 ] ||
+    read_only="This Box can read $slug but cannot push to it: get a change out through a fork or as a patch, as \
+the section \"This Box is read-only\" of your instructions says.
+
+"
+  printf '%s' "$read_only$prompt${kitchen_note:+
 
 $kitchen_note}" | t3 thread start . - --title "$thread_title" --provider "$provider" --model "$model"
 fi
