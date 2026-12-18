@@ -43,6 +43,18 @@ echo "Installed ${bindir}/sandcastle and ${bindir}/sc"
 description = "On a kitchen-setup box only: Incus from Zabbly, Tailscale, and incusbr0 off the box's routes, for the e2e (scripts/kitchen-setup.sh)"
 run = "scripts/kitchen-setup.sh"
 
+[tasks."deploy:login"]
+description = "Sign in to the install DEPLOY_AUTH (default https://gutemine.moyn.dev) once, as one of its Sandcastle admins, for deploy:update (scripts/deploy.sh)"
+run = "scripts/deploy.sh login"
+
+[tasks."deploy:check"]
+description = "The fleet table of DEPLOY_AUTH (default gutemine) and its latest release, through its Auth App; changes nothing"
+run = "scripts/deploy.sh check"
+
+[tasks."deploy:update"]
+description = "Update DEPLOY_AUTH (default gutemine), its global components and Kitchen, to a release through its Auth App: mise run deploy:update -- --yes --version vX.Y.Z"
+run = "scripts/deploy.sh update"
+
 [tasks."skill:sync"]
 description = "Copy the tracked agent skill (docs/agents/skills/sandcastle) into the embedded copy the binary ships (internal/agentskill/sandcastle) and the copy every Box gets (images/box/skills/sandcastle)"
 run = "make skill-sync"
