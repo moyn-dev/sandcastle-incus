@@ -13,7 +13,8 @@
 #           newest. An older one is a rollback.
 # update    moves every exact pin in images/box/mise.toml to its latest release, and images/box/mise.lock with it.
 #           A pin of a major version, node = "24", stays, and its lock takes the newest of it. Nothing is installed
-#           or committed. It moves the pins of images/box/plugins.toml to the latest GitHub release of each plugin too.
+#           or committed. It moves the pins of images/box/plugins.toml to the latest GitHub release of each plugin too,
+#           and the commit of each set of skills (tstack) to the head of its branch.
 #
 # The project is --project, else SANDCASTLE_BOX_PROJECT, else the one `sc` is on. Build and promote in the
 # Launch Project: an image belongs to one project, and `sc create --image` looks for it there.
@@ -59,6 +60,7 @@ plan
 $indent${pinned//$'\n'/$'\n'$indent}
                and the lock of every other pin, within it
   2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: $(python3 kitchen.py plugins plugins.toml /dev/null | cut -f1 | xargs)
+  3. skills    in images/box/plugins.toml, to the head of its branch: $(python3 kitchen.py skills plugins.toml /dev/null | cut -f1 | xargs)
 PLAN
   [ -z "$dry" ] || exit 0
   command -v mise >/dev/null || die "needs mise"
@@ -105,6 +107,30 @@ PLAN
       moved=1
     fi
   done < <(python3 kitchen.py plugins plugins.toml /dev/null)
+  [ -n "$moved" ] || outcome=already
+
+  # A set of skills has no release: its pin is the commit at the head of its branch.
+  head_commit() {
+    if command -v gh >/dev/null; then
+      gh api "repos/$1/commits/$2" --jq .sha
+    else
+      curl -fsSL "https://api.github.com/repos/$1/commits/$2" | jq -r .sha
+    fi
+  }
+  step "3. skills"
+  moved=''
+  while IFS=$'\t' read -r name repo branch commit; do
+    newest=$(head_commit "$repo" "$branch") || die "GitHub gave no head of $repo's branch $branch"
+    [[ $newest =~ ^[0-9a-f]{40}$ ]] || die "GitHub gave no commit for the head of $repo's branch $branch, but '$newest'"
+    if [ "$newest" = "$commit" ]; then
+      echo "$name ${commit:0:7}"
+    else
+      echo "$name ${commit:0:7} -> ${newest:0:7}"
+      awk -v t="[$name]" -v c="$newest" '/^\[/ { in_table = ($0 == t) } in_table && /^commit[ ]*=/ { $0 = "commit = \"" c "\"" } { print }' plugins.toml > plugins.toml.new
+      mv plugins.toml.new plugins.toml
+      moved=1
+    fi
+  done < <(python3 kitchen.py skills plugins.toml /dev/null)
   [ -n "$moved" ] || outcome=already
   end
   git diff --stat -- .

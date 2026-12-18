@@ -256,6 +256,17 @@ tools() {
   fi
 }
 
+# skill_version <dir> [<marker>]   the skill's content version as sc computes it (internal/agentskill/embed.go,
+# Version): the first 12 hex digits of SHA-256 over every file but the marker (.sc-skill-version), sorted by path, each
+# as path NUL size NUL bytes NUL.
+skill_version() {
+  (cd "$1" && find . -type f ! -name "${2:-.sc-skill-version}" | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do
+    printf '%s\0%s\0' "$f" "$(wc -c < "$f" | tr -d ' ')"
+    cat "$f"
+    printf '\0'
+  done) | sha256sum | cut -c1-12
+}
+
 # The agent plugins of box/plugins.toml, in each of Claude Code, Codex and agy that is on the Box. kitchen.py prints one
 # line a plugin: name, plugin@marketplace, repository, pin, tag prefix and agy source, "-" where there is none. The
 # loop sets p_* from it; the functions per harness read them.
@@ -354,20 +365,27 @@ agy_sync() {
   mkdir -p "$home/plugins"
   echo "$1" > "$home/plugins/agy-$p_name"
 }
-# latest_tag   sets latest to the newest release of p_repo, without its tag prefix; fails when GitHub does not answer
-# or the repository has none. Not in a subshell: a timeout stops the step's other commands, as with try.
-latest_tag() {
-  local out rc wait
-  latest=''
+# ls_remote <pattern>   sets out to what git ls-remote says of p_repo's refs that match the pattern. Not in a subshell:
+# a timeout stops the step's other commands, as with try. Any other failure leaves out empty.
+ls_remote() {
+  local rc wait
+  out=''
   plugin_gate || return 1
   wait=$(plugin_wait)
-  out=$(timeout "$wait" git ls-remote --tags --refs "https://github.com/$p_repo.git" </dev/null 2>/dev/null) && rc=0 || rc=$?
+  out=$(timeout "$wait" git ls-remote "https://github.com/$p_repo.git" "$1" </dev/null 2>/dev/null) && rc=0 || rc=$?
   if [ "$rc" = 124 ]; then
     plugins_stalled=1
     plugin_failed=1
     echo "!! git ls-remote $p_repo did not answer in ${wait}s; the other plugin commands are left out"
     return 1
   fi
+}
+# latest_tag   sets latest to the newest release of p_repo, without its tag prefix; fails when GitHub does not answer
+# or the repository has none.
+latest_tag() {
+  latest=''
+  # A tag's peeled line, v1.2.3^{}, has no version at its end.
+  ls_remote 'refs/tags/*' || return 1
   latest=$(sed -n "s|.*refs/tags/$p_prefix\([0-9][0-9.]*\)\$|\1|p" <<<"$out" | sort -V | tail -1)
   [ -n "$latest" ]
 }
@@ -413,8 +431,125 @@ plugin_remove() {
   echo "$p_name removed ($h)"
   changed=1
 }
+# The sets of skills of box/plugins.toml (tstack), for Claude Code and Codex: no plugin, but a copy of each
+# skills/<name>/ of the repository at a commit. kitchen.py skills prints one line a set: name, repository, branch and
+# commit. Each copy holds the marker .kitchen-skill: the set, the commit, and the version of its files as skill_version
+# computes it. A Launch replaces or removes only a copy whose files still have that version; one without the marker, of
+# another set, or changed since it was put there is someone's own and stays, with a line. What a harness was last given
+# is in ~/.kitchen-setup/plugins/<harness>-<set>: the commit, then the set's skills, a name a line.
+skills_dir() { case $1 in claude) echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" ;; *) echo "${CODEX_HOME:-$HOME/.codex}/skills" ;; esac; }
+# skillset_marker <commit> <version>
+skillset_marker() {
+  printf '# written by box/box.sh from %s; a Launch replaces or removes this skill only while its files are as it put them\nset=%s\ncommit=%s\nversion=%s\n' \
+    "$p_repo" "$p_name" "$1" "$2"
+}
+# skillset_ours <dir>   whether dir is a copy of p_name, as the Box put it there. A line says why it is not.
+skillset_ours() {
+  local m=$1/.kitchen-skill
+  if [ ! -f "$m" ]; then
+    echo "!! $1 has no .kitchen-skill, so it is someone's own and left as it is"
+  elif ! grep -qxF "set=$p_name" "$m"; then
+    echo "!! $1 is not $p_name's, so it is left as it is"
+  elif ! grep -qxF "version=$(skill_version "$1" .kitchen-skill)" "$m"; then
+    echo "!! $1 was changed after the Box put it there, so it is left as it is"
+  else
+    return 0
+  fi
+  return 1
+}
+# skillset_put <from> <dir> <commit>   the skill at from becomes dir, with the marker, unless dir is someone's own. Sets
+# put when the skill's files changed.
+skillset_put() {
+  local version new
+  version=$(skill_version "$1" .kitchen-skill)
+  if [ -e "$2" ]; then
+    skillset_ours "$2" || return 0
+    if grep -qxF "version=$version" "$2/.kitchen-skill"; then
+      skillset_marker "$3" "$version" > "$2/.kitchen-skill"
+      return 0
+    fi
+  fi
+  new=$(mktemp -d "${2%/*}/.${2##*/}.new-XXXXXX") || return 1
+  chmod 755 "$new"
+  if ! { cp -R "$1/." "$new/" && skillset_marker "$3" "$version" > "$new/.kitchen-skill"; }; then
+    rm -rf "$new"
+    return 1
+  fi
+  rm -rf "$2" && mv "$new" "$2" || return 1
+  put=1
+}
+# skillset_drop <harness> [<name>...]   takes each copy of p_name that is as the Box put it out of the harness, but the
+# named ones. Sets changed when it did.
+skillset_drop() {
+  local h=$1 m dir keep=" ${*:2} "
+  for m in "$(skills_dir "$h")"/*/.kitchen-skill; do
+    [ -f "$m" ] && grep -qxF "set=$p_name" "$m" || continue
+    dir=${m%/*}
+    [[ $keep != *" ${dir##*/} "* ]] || continue
+    skillset_ours "$dir" || continue
+    rm -rf "$dir" || continue
+    echo "$h: $p_name's ${dir##*/} removed"
+    changed=1
+  done
+}
+# skillset_current <harness> <commit>   whether the harness was given p_name at the commit and still has each skill
+skillset_current() {
+  local name rec=$home/plugins/$1-$p_name
+  [ "$(head -1 "$rec" 2>/dev/null)" = "$2" ] || return 1
+  while IFS= read -r name; do
+    [ -e "$(skills_dir "$1")/$name" ] || return 1
+  done < <(tail -n +2 "$rec")
+}
+# skillset_sync <commit>   p_name at the commit, in each harness that does not have it. One fetch of the commit serves
+# all. A failure is a line, and the harness keeps what it had.
+skillset_sync() {
+  local commit=$1 h tmp d name names=() need=() before ok put
+  for h in "${skill_harnesses[@]}"; do skillset_current "$h" "$commit" || need+=("$h"); done
+  [ "${#need[@]}" -gt 0 ] || return 0
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2016 # sh expands them
+  if ! try "git fetch $p_repo ${commit:0:7}" sh -c 'git init -q "$1" && git -C "$1" fetch -q --depth 1 "https://github.com/$2.git" "$3" &&
+    git -C "$1" -c advice.detachedHead=false checkout -q "$3"' sh "$tmp/src" "$p_repo" "$commit"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  for d in "$tmp/src/skills"/*/; do
+    name=${d%/}
+    name=${name##*/}
+    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ -f "$d/SKILL.md" ] && names+=("$name")
+  done
+  if [ "${#names[@]}" -eq 0 ]; then
+    echo "!! $p_repo has no skills/<name>/SKILL.md at ${commit:0:7}"
+    plugin_failed=1
+    rm -rf "$tmp"
+    return 1
+  fi
+  for h in "${need[@]}"; do
+    before=$(head -1 "$home/plugins/$h-$p_name" 2>/dev/null || true)
+    ok=1 put=''
+    mkdir -p "$(skills_dir "$h")" "$home/plugins"
+    for name in "${names[@]}"; do
+      skillset_put "$tmp/src/skills/$name" "$(skills_dir "$h")/$name" "$commit" || {
+        echo "!! $h: $p_name's $name could not be copied"
+        plugin_failed=1 ok=''
+      }
+    done
+    skillset_drop "$h" "${names[@]}"
+    [ -n "$ok" ] || continue
+    printf '%s\n' "$commit" "${names[@]}" > "$home/plugins/$h-$p_name"
+    if [ "$before" != "$commit" ]; then
+      before=${before:0:7}
+      echo "$h: $p_name ${before:-none} → ${commit:0:7}"
+      changed=1
+    elif [ -n "$put" ]; then
+      echo "$h: $p_name ${commit:0:7}, its missing skills put back"
+      changed=1
+    fi
+  done
+  rm -rf "$tmp"
+}
 plugins() {
-  local mode=$1 h present=() list all='' before after ref sheet changed='' sheets none_asked=''
+  local mode=$1 h present=() skill_harnesses=() list sets all='' all_sets='' before after ref sheet changed='' sheets none_asked='' target
   plugin_failed='' plugins_stalled=''
   if [ "$mode" = image ]; then
     plugin_timeout=900
@@ -429,17 +564,21 @@ plugins() {
   fi
   plugins_deadline=$((SECONDS + plugin_budget))
   for h in claude codex agy; do ! command -v "$h" >/dev/null || present+=("$h"); done
-  if ! list=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" "$sheets"); then
+  for h in claude codex; do ! command -v "$h" >/dev/null || skill_harnesses+=("$h"); done
+  # The second read warns of nothing new: the first printed what kitchen-setup.toml has wrong.
+  if ! list=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" "$sheets") ||
+    ! sets=$(python3 "$home/box/kitchen.py" skills "$home/box/plugins.toml" "$sheets" 2>/dev/null); then
     echo "!! the plugins could not be read, so none is installed, updated or removed"
     plugin_failed=1
-    list=''
-  elif [ -z "$list" ]; then
+    list='' sets=''
+  elif [ -z "$list$sets" ]; then
     echo "no plugin is asked for"
     none_asked=1
   fi
   # A Launch also takes out the plugins of the registry that the repository does not list.
   if [ "$mode" != image ] && [ -z "$plugin_failed" ]; then
     all=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" /dev/null) || all=''
+    all_sets=$(python3 "$home/box/kitchen.py" skills "$home/box/plugins.toml" /dev/null) || all_sets=''
   fi
   while IFS=$'\t' read -r p_name p_id p_repo p_version p_prefix p_agy; do
     [ -n "$p_name" ] || continue
@@ -505,6 +644,31 @@ plugins() {
       fi
     done
   done <<<"$all"
+  while IFS=$'\t' read -r p_name p_repo p_branch p_commit; do
+    [ -n "$p_name" ] && [ "${#skill_harnesses[@]}" -gt 0 ] || continue
+    if [ "$mode" = image ]; then
+      target=$p_commit
+    else
+      ls_remote "refs/heads/$p_branch" || continue
+      target=$(awk -v r="refs/heads/$p_branch" '$2 == r { print $1 }' <<<"$out")
+      if ! [[ $target =~ ^[0-9a-f]{40}$ ]]; then
+        echo "!! $p_name's branch $p_branch at $p_repo could not be read"
+        plugin_failed=1
+        continue
+      fi
+    fi
+    skillset_sync "$target" || true
+  done <<<"$sets"
+  while IFS=$'\t' read -r p_name p_repo p_branch p_commit; do
+    [ -n "$p_name" ] || continue
+    grep -q "^$p_name"$'\t' <<<"$sets" && continue
+    # Only a harness that was given the set: a skill the user changed stays, with its line once.
+    for h in "${skill_harnesses[@]}"; do
+      [ -e "$home/plugins/$h-$p_name" ] || continue
+      skillset_drop "$h"
+      rm -f "$home/plugins/$h-$p_name"
+    done
+  done <<<"$all_sets"
   if [ "$mode" = image ] && [ -n "$plugin_failed" ]; then
     echo "box.sh: a plugin did not install (above)" >&2
     exit 1
@@ -1069,15 +1233,6 @@ if ! grep -qxF "$line" "$HOME/.bashrc"; then
 fi
 [ -n "$wrote" ] || already
 
-# skill_version <dir>   the skill's content version as sc computes it (internal/agentskill/embed.go, Version): the
-# first 12 hex digits of SHA-256 over every file sorted by path, each as path NUL size NUL bytes NUL.
-skill_version() {
-  (cd "$1" && find . -type f ! -name .sc-skill-version | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do
-    printf '%s\0%s\0' "$f" "$(wc -c < "$f" | tr -d ' ')"
-    cat "$f"
-    printf '\0'
-  done) | sha256sum | cut -c1-12
-}
 # The platform payload's publish-port tells an agent how to publish a port (ADR-0037); a box outside Sandcastle has
 # no payload. The sandcastle skill (docs/agents/skills/sandcastle, sent in box/skills) goes where
 # `sc skill install` puts it, with the same marker, so an sc on the Box later sees a managed copy. A copy without the
