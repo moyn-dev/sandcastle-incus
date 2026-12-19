@@ -6184,23 +6184,36 @@ and `TestDeployKitchenKeepsANetworkKitchenOffThePublicInternet` and
 
 A Box whose token cannot push to its repository is read-only: its launcher can
 only read the repository, or, in launcher mode, the Kitchen's App is not
-installed for it. The Launch sends the Box `GH_PUSH=0`, and the Box tells its
-agent in its instructions and in its first thread how to get a change out (a
-fork, else a patch). Nothing forks for the agent. With simulated GitHub,
+installed for it. The Launch sends the Box `GH_PUSH=0` and its outlet (#458):
+`GH_FORK=<owner/name>` when, in launcher mode, the launcher's own account has a
+fork of the repository under the same name that the App is installed for,
+`GH_FORK_FIRST=1` when the App is there and the fork is not, else neither (a
+patch). The Box tells its agent in its instructions and in its first thread how
+to get a change out. Nothing creates a fork or opens a pull request for the
+agent. With simulated GitHub,
 `e2e-reader` signs in with `read=$ORG/kitchen`, `issues=$ORG/kitchen#7`.
 **PASS:** every row.
 
 | Step | Do, and what must be observed |
 |---|---|
-| **49a** a reader's Box is read-only (not scripted, not yet run) | launch `$ORG/kitchen#7` as `e2e-reader`. The job ends done, and its log has `github: e2e-reader can read $ORG/kitchen but not push to it: the Box is read-only.`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^GH_PUSH=0" ~/.kitchen-setup/env'` prints `1`. `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on the Box hold, inside the `kitchen-box` section, `## This Box is read-only` and `This Box can read $ORG/kitchen but cannot push to it`, and no `OWNER/REPO`. The first thread `#7` opens with `This Box can read $ORG/kitchen but cannot push to it: get a change out through a fork or as a patch`, then `please read issue 7` |
+| **49a** a reader's Box is read-only (not scripted, not yet run) | launch `$ORG/kitchen#7` as `e2e-reader`. The job ends done, and its log has `github: e2e-reader can read $ORG/kitchen but not push to it: the Box is read-only.`. `sc connect -q $P/e2e-reader-kitchen-7 -- 'grep -c "^GH_PUSH=0" ~/.kitchen-setup/env'` prints `1`. `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on the Box hold, inside the `kitchen-box` section, `## This Box is read-only` and `This Box can read $ORG/kitchen but cannot push to it`, and no `OWNER/REPO`. The section says `Hand the change to the person as a patch` and has no `fork` and no `gh repo fork`. The env has no `GH_FORK` and no `GH_FORK_FIRST`. The first thread `#7` opens with `This Box can read $ORG/kitchen but cannot push to it: hand over a change as a patch`, then `please read issue 7` |
 | **49b** a writer's Box reads as before (not scripted, not yet run) | sign `e2e-reader` in again with `write=$ORG/kitchen` and launch again. The log has no `read-only`, `~/.kitchen-setup/env` has no `GH_PUSH`, and `grep -c 'read-only' ~/.claude/CLAUDE.md` prints `0`. The thread `#7` exists and keeps its first prompt |
 | **49c** launcher mode, the App not installed (not scripted, not yet run) | on a Kitchen deployed with `--box-token launcher`, sign `e2e-launcher` in with `write=$ORG/kitchen`, `issues=$ORG/kitchen#7` and `uninstalled=$ORG`, and launch. The log has `github: e2e-launcher's token can read $ORG/kitchen but not push to it, because the Kitchen's GitHub App is not installed for it: the Box is read-only.`, and the Box holds the section of 49a |
+| **49d** launcher mode, the launcher's fork (not scripted, not yet run) | on the launcher-mode Kitchen, sign `e2e-launcher` in with `read=$ORG/kitchen`, `issues=$ORG/kitchen#8` and `forked=e2e-launcher/kitchen=$ORG/kitchen` (kitchen-mock: seed `e2e-launcher/kitchen` with `fork_of: $ORG/kitchen`), and launch. The log has `the Box is read-only. Its agent is told to push a change to the fork e2e-launcher/kitchen and to give the person the link that opens the pull request.`. `~/.kitchen-setup/env` has `GH_FORK=e2e-launcher/kitchen` and no `GH_FORK_FIRST`. The Launch's output has the step `-- fork: the remote fork of ~/kitchen is e2e-launcher/kitchen`, and `git -C ~/kitchen config remote.fork.url` prints `https://github.com/e2e-launcher/kitchen.git` (the Enterprise host with `GH_HOST`). The section says `git push fork HEAD` and holds `https://github.com/$ORG/kitchen/compare/main...e2e-launcher:<branch>?expand=1`. The first thread `#8` opens with `This Box can read $ORG/kitchen but cannot push to it: push a change to the fork e2e-launcher/kitchen and give the person the link that opens its pull request`. Launching again prints the step `fork` as `already` |
+| **49e** launcher mode, a fork first (not scripted, not yet run) | sign `e2e-launcher` in with `read=$ORG/kitchen` and `issues=$ORG/kitchen#9`, no `forked`, and launch. The log has `e2e-launcher has no fork of $ORG/kitchen: its agent is told to ask the person to fork it on GitHub and to hand over a patch until a Launch finds the fork.`. The env has `GH_FORK_FIRST=1` and no `GH_FORK`; the Box has no remote `fork`. The section holds `https://github.com/$ORG/kitchen/fork` and `the next Launch gives this Box the fork as the git remote`, then the patch. The first thread `#9` opens with `This Box can read $ORG/kitchen but cannot push to it: ask the person to fork it on GitHub, and hand over a change as a patch until then` |
+| **49f** no outlet but a patch (not scripted, not yet run) | three launches as `e2e-launcher` with `read=$ORG/kitchen`: with `forked=e2e-launcher/kitchen=$ORG/kitchen` and `uninstalled=e2e-launcher`; with `read=$ORG/kitchen,e2e-launcher/kitchen` (a repository of the same name that is no fork); and `e2e-reader` of 49a on the app-mode Kitchen with a fork. Each log ends `Its agent is told to hand over a change as a patch.`, and each env has neither `GH_FORK` nor `GH_FORK_FIRST` |
 
 Feature coverage (`mise run kitchen:test`): `tests/read_only_box.rs` (a
 reader's Box, a writer's Box, launcher mode with and without the App on the
-owner), the reserved name `GH_PUSH` in `tests/kitchen_setup.rs`, and
-`images/boxtest/tools.sh` (the section in both instruction files, the first
-thread's sentence, and a Launch that can push again).
+owner, and each outlet: a fork the App covers, a fork it does not, no fork, a
+repository of the same name that is no fork, an app-mode reader, a writer),
+`github::forks`'s unit tests (GitHub's answer judged by `parent` and `source`),
+the reserved names `GH_PUSH`, `GH_FORK` and `GH_FORK_FIRST` in
+`tests/kitchen_setup.rs`, kitchen-mock's `TestARepositorySeededAsAForkNamesItsParent`,
+and `images/boxtest/tools.sh` (the section in both instruction files for each
+outlet, the remote `fork` and a relaunch that keeps it, a fork under a new
+name and the Enterprise host, the first thread's sentence, no `gh repo fork`,
+and a Launch that can push again).
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

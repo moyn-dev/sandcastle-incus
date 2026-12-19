@@ -826,3 +826,37 @@ func TestJotIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestARepositorySeededAsAForkNamesItsParent(t *testing.T) {
+	requireGit(t)
+	seed := DefaultSeed()
+	seed.Repositories = append(seed.Repositories, SeedRepo{
+		FullName: "alice/widgets", ForkOf: "acme/widgets",
+		Branches: []SeedBranch{{Name: "main", Files: map[string]string{"README.md": "# widgets\n"}}},
+		Access:   map[string]string{"alice": "admin"},
+	})
+	m, err := New(Config{Seed: seed, DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(m)
+	t.Cleanup(srv.Close)
+	alice := signIn(t, srv.URL, "")
+
+	status, body := call(t, "GET", srv.URL+"/repos/alice/widgets", alice.AccessToken, nil)
+	fork := decode[map[string]any](t, body)
+	parent, _ := fork["parent"].(map[string]any)
+	source, _ := fork["source"].(map[string]any)
+	if status != 200 || fork["fork"] != true || parent["full_name"] != "acme/widgets" || source["full_name"] != "acme/widgets" {
+		t.Fatalf("a fork: %d %s", status, body)
+	}
+	_, body = call(t, "GET", srv.URL+"/repos/acme/widgets", alice.AccessToken, nil)
+	if upstream := decode[map[string]any](t, body); upstream["fork"] != false || upstream["parent"] != nil {
+		t.Fatalf("the upstream: %s", body)
+	}
+
+	seed.Repositories[len(seed.Repositories)-1].ForkOf = "widgets"
+	if err := seed.validate(); err == nil {
+		t.Fatal("a fork_of that is not owner/name was accepted")
+	}
+}

@@ -1105,6 +1105,23 @@ mise_tools
 [ "$before" != "$(at)" ] || [ -n "$installed" ] || already
 cd - >/dev/null
 
+# A read-only Box whose launcher has a fork the Box's token can push to (GH_FORK from the Launch, #458) gets it as the
+# remote fork. git's credential helper hands the Box's own token for it. A remote fork stays when a later Launch sends
+# no GH_FORK: the person may have added it.
+if [ -n "${GH_FORK:-}" ]; then
+  step "fork: the remote fork of $work is $GH_FORK"
+  fork_url="https://${GH_HOST:-github.com}/$GH_FORK.git"
+  # The URL as set, not as get-url gives it after url.<base>.insteadOf, which the git cache adds.
+  had=$(git -C "$work" config --get remote.fork.url || true)
+  if [ "$had" = "$fork_url" ]; then
+    already
+  elif [ -n "$had" ]; then
+    git -C "$work" remote set-url fork "$fork_url"
+  else
+    git -C "$work" remote add fork "$fork_url"
+  fi
+fi
+
 step "kitchen-setup.toml: what the repo asks of the box"
 kitchen
 # After the repo's file, which says which plugins it wants; a failure is a line, never the end of the Launch.
@@ -1271,9 +1288,20 @@ rm -f "$marker"
 
 # box/session.md, in the user's own instructions for Claude Code and for Codex, which every session of either reads.
 # The section between the two marks is the Launch's: it replaces it and keeps what is around it. A Box whose token
-# cannot push (GH_PUSH=0 from the Launch, #407) gets box/read-only.md after it, for its own repository.
+# cannot push (GH_PUSH=0 from the Launch, #407) gets box/read-only.md after it, for its own repository, with the part
+# for its outlet (#458): the launcher's fork (GH_FORK), a fork to make first (GH_FORK_FIRST), and a patch for all.
 step "instructions: box/session.md for every Claude Code and Codex session"
 wrote=''
+outlet='patch'
+if [ -n "${GH_FORK:-}" ]; then outlet='fork'; elif [ "${GH_FORK_FIRST:-}" = 1 ]; then outlet='fork-first'; fi
+read_only() {
+  local base fork=${GH_FORK:-} parts=("$home/box/read-only.md")
+  [ "$outlet" = patch ] || parts+=("$home/box/read-only-$outlet.md")
+  parts+=("$home/box/read-only-patch.md")
+  base=$(git -C "$work" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || base='origin/<base>'
+  cat "${parts[@]}" | sed -e "s|FORK_OWNER|${fork%%/*}|g" -e "s|FORK_REPO|$fork|g" -e "s|BASE_BRANCH|${base#origin/}|g" \
+    -e "s|GITHUB_HOST|${GH_HOST:-github.com}|g" -e "s|OWNER/REPO|$slug|g"
+}
 begin='<!-- kitchen-box: begin, written by box/box.sh -->' finish='<!-- kitchen-box: end -->'
 for f in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
   mkdir -p "${f%/*}"
@@ -1281,7 +1309,7 @@ for f in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
     [ ! -f "$f" ] || awk -v b="$begin" -v e="$finish" '$0 == b { skip = 1 } !skip { print } $0 == e { skip = 0 }' "$f"
     printf '%s\n' "$begin"
     cat "$home/box/session.md"
-    [ "${GH_PUSH:-}" != 0 ] || sed "s|OWNER/REPO|$slug|g" "$home/box/read-only.md"
+    [ "${GH_PUSH:-}" != 0 ] || read_only
     printf '%s\n' "$finish"
   })
   [ -f "$f" ] && [ "$want" = "$(cat "$f")" ] || { printf '%s\n' "$want" > "$f"; wrote=1; }
@@ -1400,13 +1428,18 @@ if [ -n "$(thread_path)" ]; then
 else
   # The project T3 adds here has no default model; these are the launch's, or the launcher's. The message goes on
   # stdin: T3 reads an argument that starts with a dash as a flag. A read-only Box's first thread opens with that.
-  read_only=''
+  opening=''
+  case $outlet in
+    fork) way="push a change to the fork ${GH_FORK:-} and give the person the link that opens its pull request" ;;
+    fork-first) way="ask the person to fork it on GitHub, and hand over a change as a patch until then" ;;
+    *) way="hand over a change as a patch" ;;
+  esac
   [ "${GH_PUSH:-}" != 0 ] ||
-    read_only="This Box can read $slug but cannot push to it: get a change out through a fork or as a patch, as \
-the section \"This Box is read-only\" of your instructions says.
+    opening="This Box can read $slug but cannot push to it: $way, as the section \"This Box is read-only\" of your \
+instructions says.
 
 "
-  printf '%s' "$read_only$prompt${kitchen_note:+
+  printf '%s' "$opening$prompt${kitchen_note:+
 
 $kitchen_note}" | t3 thread start . - --title "$thread_title" --provider "$provider" --model "$model"
 fi

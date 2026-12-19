@@ -67,6 +67,8 @@ configured for this repository correspond to the GH_HOST environment variable".
 - `access` is `none`, `read`, `write` or `admin` per login. A repository is private unless `"private": false`.
 - Issues and pull requests share one number space. `pull.head_repository` names a fork, which makes the pull
   request cross-repository.
+- `fork_of` (`owner/name`) makes a repository a fork: `GET /repos/{o}/{r}` answers `fork: true` with it as `parent` and
+  `source`. Every other repository is `fork: false`. A launcher-mode read-only Box looks for its launcher's fork so (#458).
 - `member` is active membership of `organization`.
 - `tokens` are fixed tokens that never expire, for a runner that skips the OAuth flow.
 - An empty `oauth.client_id` accepts any client without a secret. Empty `model.api_key` and `brain.token` accept
@@ -98,7 +100,7 @@ not issue, or that expired, gets 401 `Bad credentials`. What a person may not re
 | `GET /orgs/{org}/members/{login}` | 204 or 404 |
 | `GET /user/{id}` | The account with that id, else 404 |
 | `GET /orgs/{org}/memberships/{login}` | For the organization's installation token or a member: `state: active` with the `user`, else 404. Anyone else gets 403. `POST /_mock/membership` makes a person leave |
-| `GET /repos/{o}/{r}` | With `id`, `full_name`, `created_at` and `permissions` (`admin`, `maintain`, `push`, `triage`, `pull`) for the caller. The `id` follows from the seed, so the same seed gives the same `id` after a reset and a restart, and it stays through `POST /_mock/rename`. `created_at` is the seed's `created_at` for the repository, or `2020-01-01T00:00:00Z` when the seed names none, and a rename keeps it |
+| `GET /repos/{o}/{r}` | With `id`, `full_name`, `created_at`, `fork` (with `parent` and `source` for a `fork_of`) and `permissions` (`admin`, `maintain`, `push`, `triage`, `pull`) for the caller. The `id` follows from the seed, so the same seed gives the same `id` after a reset and a restart, and it stays through `POST /_mock/rename`. `created_at` is the seed's `created_at` for the repository, or `2020-01-01T00:00:00Z` when the seed names none, and a rename keeps it |
 | `GET`, `PATCH /repos/{o}/{r}/issues/{n}` | A pull request is an issue with `pull_request` too. `PATCH` takes `state` |
 | `GET /repos/{o}/{r}/pulls/{n}` | `head` and `base` with `ref`, `sha` and `repo` |
 | `GET /repos/{o}/{r}/contents/{path}?ref=` | base64 JSON, or the raw file with `Accept: application/vnd.github.raw` |

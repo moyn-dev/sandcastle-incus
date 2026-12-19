@@ -48,6 +48,9 @@ type SeedRepo struct {
 	Branches      []SeedBranch      `json:"branches"`
 	Access        map[string]string `json:"access"`
 	Issues        []SeedIssue       `json:"issues,omitempty"`
+	// ForkOf names the repository this one is a fork of, as owner/name: GitHub then answers fork: true with
+	// it as parent and source (#458). Empty is no fork.
+	ForkOf string `json:"fork_of,omitempty"`
 }
 
 // SeedBranch is one commit on top of From (the default branch when empty) that writes Files.
@@ -158,6 +161,9 @@ func (s Seed) validate() error {
 		}
 		if _, err := time.Parse(time.RFC3339, repo.CreatedAt); repo.CreatedAt != "" && err != nil {
 			return fmt.Errorf("seed: %s: created_at %q is not an RFC 3339 time", repo.FullName, repo.CreatedAt)
+		}
+		if parent, child, ok := strings.Cut(repo.ForkOf, "/"); repo.ForkOf != "" && (!ok || parent == "" || child == "" || strings.Contains(child, "/")) {
+			return fmt.Errorf("seed: %s: fork_of %q is not owner/name", repo.FullName, repo.ForkOf)
 		}
 		if len(repo.Branches) == 0 {
 			return fmt.Errorf("seed: %s has no branches", repo.FullName)

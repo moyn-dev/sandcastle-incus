@@ -32,6 +32,8 @@ use crate::models::User;
 /// a person leaves the organization, and what the Kitchen then hears when it asks about them.
 /// `uninstalled` holds owners where the Kitchen's GitHub App is not installed; it is on every other
 /// one. A launcher-mode Box's own token pushes only where the App is (#407).
+/// `forked` holds `owner/name=upstream/name`: `owner/name` is a fork of `upstream/name`. A
+/// read-only launcher-mode Box pushes to its launcher's fork of its repository (#458).
 /// `token_minutes` (1 to 480) is how long the simulated sign-in's token lives, eight hours
 /// without it: a short one makes a launcher-mode grant due for a refresh (#409).
 #[laravel::input]
@@ -59,6 +61,7 @@ pub struct SimulatedSignIn {
     ids: Option<String>,
     created: Option<String>,
     uninstalled: Option<String>,
+    forked: Option<String>,
     /// A CLI sign-in to approve as this person once they are signed in.
     cli_code: Option<String>,
     token_minutes: Option<i64>,
@@ -177,6 +180,16 @@ fn simulated_person(input: &SimulatedSignIn) -> Result<SimulatedPerson, String> 
             return Err(format!("{item:?} is not of the form owner/name=number."));
         };
         person.repository_ids.insert(repository, id);
+    }
+
+    for item in items(&input.forked) {
+        let parsed = item.split_once('=').and_then(|(fork, upstream)| {
+            Some((fork.parse::<Repository>().ok()?, upstream.parse::<Repository>().ok()?))
+        });
+        let Some((fork, upstream)) = parsed else {
+            return Err(format!("{item:?} is not of the form owner/name=upstream/name."));
+        };
+        person.forked.insert(fork, upstream);
     }
 
     for item in items(&input.created) {

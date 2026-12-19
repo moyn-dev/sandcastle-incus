@@ -12954,3 +12954,43 @@ and an update waits for it (the same mutex). A Kitchen that has the mode already
 still there: the change sets it before it writes, so a run that fails after the write restarts on the next run
 instead of answering "unchanged" (found in review). A later `kitchen
 deploy` without `--admission` keeps what this wrote, because the deploy reads the value back from the file.
+
+## 2026-12-19: a read-only Box's outlet is a fork the launcher already has (#458)
+
+**Decision.** A read-only Box gets an outlet at its Launch: the launcher's fork (`GH_FORK`), a fork the person makes
+first (`GH_FORK_FIRST`), or a patch. The Kitchen never creates a fork and never opens the pull request. It looks up
+`GET /repos/{launcher}/{name}` with the launcher's token, and only in launcher mode, where the Box holds that token.
+
+**Why no fork creation.** `POST /repos/{owner}/{repo}/forks` needs the App permission `administration: write` (or
+"Repository creation") on the target account. In launcher mode a Box holds the launcher's `ghu_` token, which carries
+every permission the App has, so asking for administration would let every launcher-mode Box delete repositories its
+launcher administers wherever the App is installed. Issue #458's proposal assumed the Launch creates or finds the
+fork; finding is all it does. Creating it is one click for the person at `https://<host>/<owner>/<repo>/fork`, and
+the next Launch finds it.
+
+**Why only launcher mode, and only where the App is installed on the fork.** An installation token (`app` mode)
+covers one owner's repositories and never the launcher's account. A `ghu_` token writes only where the App is
+installed, so a fork outside the installation would be found and then refuse the push. `Outlet::ForkFirst` therefore
+also requires that the installation would cover the fork (`installed_on(<launcher>/<name>)`, which for a selected
+installation means the name is already listed, and so a new fork there is a patch).
+
+**Why a compare link, not `gh pr create`.** A `ghu_` token opens a pull request on the upstream only where the App is
+installed there with `pull_requests: write`. For a Box that is read-only because the App is not installed, that never
+holds; for one whose launcher only reads the repository, it depends on the installation, which the Box cannot tell.
+The compare link works in every case, so the instructions give one way: the agent gives the person
+`https://<host>/<owner>/<repo>/compare/<base>...<launcher>:<branch>?expand=1`, and the person opens it. The Box fills
+in `<base>` from `origin/HEAD` and leaves `<branch>` to the agent.
+
+**The same-name rule.** Only the repository of the upstream's name in the launcher's own account counts: it is a fork
+when GitHub says `fork` and its `parent` or `source` is the upstream's resolved name, without case, and the answer's
+owner is still the launcher (GitHub follows a moved repository's old name). Listing every fork of the upstream
+(`GET /repos/{o}/{r}/forks`) would find a renamed fork too, but pages through every fork of a popular repository at
+each Launch. A renamed fork is a patch; the docs say so.
+
+**Smaller choices.** The outlet is part of the one read-only log line, not a second line. A failed lookup is logged
+and is a patch, never a failed Launch, and it never changes whether the Box is read-only. `forks` already named
+pull requests from a fork in simulated GitHub, so its new field is `forked` (`owner/name=upstream/name`). The Box
+reads the remote's URL with `git config remote.fork.url`, not `git remote get-url`, which applies the git cache's
+`insteadOf` and would make every relaunch rewrite the remote. A remote `fork` stays when a later Launch sends no
+`GH_FORK`: the person may have added it by hand. The read-only section is composed from `read-only.md`, the outlet's
+part (`read-only-fork.md`, `read-only-fork-first.md`) and `read-only-patch.md`, which every outlet ends with.

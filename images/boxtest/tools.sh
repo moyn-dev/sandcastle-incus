@@ -1376,19 +1376,57 @@ check "an issue's thread with a message but no title is titled as the default on
 check "and the Launch says the message started no thread" "!! the launcher's message started no thread: a thread titled #12 exists" echo "$issue"
 exact "and starts none" "$((starts + 1))" grep -c "thread start" "$lb/calls"
 rm -r "$lb/.kitchen-setup/thread"
-# A read-only Box (#407): the Launch sends GH_PUSH=0 when the Box's token cannot push to its repository.
-ro=$(printf 'PROXY_API_KEY=pk\nGH_TOKEN=ghs_LAUNCH\nGH_PUSH=0\nGH_GIT_NAME=t\nGH_GIT_EMAIL=t@t\n' |
-  on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
-  on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues 13 - 3773 2>&1; echo "rc=$?")
+# A read-only Box (#407): the Launch sends GH_PUSH=0 when the Box's token cannot push to its repository. Without
+# GH_FORK or GH_FORK_FIRST (#458) its way out is a patch.
+read_only_launch() { # read_only_launch <issue> <extra secret lines>: a read-only Launch of moyn-dev/foo#<issue>
+  printf 'PROXY_API_KEY=pk\nGH_TOKEN=ghs_LAUNCH\nGH_PUSH=0\nGH_GIT_NAME=t\nGH_GIT_EMAIL=t@t\n%s' "$2" |
+    on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets &&
+    on_lb bash "$lb/.kitchen-setup/box/box.sh" moyn-dev/foo issues "$1" - 3773 2>&1
+  echo "rc=$?"
+}
+ro=$(read_only_launch 13 '')
 check "a read-only Launch ends well" "rc=0" tail -1 <<<"$ro"
+exact "and has no step fork" "0" grep -c "^-- fork:" <<<"$ro"
 for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "a read-only Box's $f says so, for its repository" "$(printf '## This Box is read-only\n\nThis Box can read moyn-dev/foo but cannot push to it')" cat "$lb/$f"
-  check "and names the fork and the patch" "gh pr create --repo moyn-dev/foo --head <fork owner>:<branch>" cat "$lb/$f"
-  exact "and keeps no placeholder" "0" grep -c "OWNER/REPO" "$lb/$f"
+  check "and names the patch" "Hand the change to the person as a patch that they apply where they can push: \`git format-patch origin/HEAD..\`" cat "$lb/$f"
+  exact "and no fork" "0" grep -ci "fork" "$lb/$f"
+  exact "and keeps no placeholder" "0" grep -c "OWNER/REPO\|FORK_\|GITHUB_HOST\|BASE_BRANCH" "$lb/$f"
   exact "inside the Launch's section" "1" sh -c "sed -n '/kitchen-box: begin/,/kitchen-box: end/p' '$lb/$f' | grep -c '^## This Box is read-only'"
 done
-check "a read-only Box's first thread opens with it" "t3 thread start . This Box can read moyn-dev/foo but cannot push to it: get a change out through a fork or as a patch" cat "$lb/calls"
+check "a read-only Box's first thread opens with it" "t3 thread start . This Box can read moyn-dev/foo but cannot push to it: hand over a change as a patch, as the section \"This Box is read-only\" of your instructions says." cat "$lb/calls"
 check "before the default prompt" "$(printf 'of your instructions says.\n\nplease read issue 13')" cat "$lb/calls"
+exact "and gh repo fork is advice no more" "0" sh -c "cat '$lb/.claude/CLAUDE.md' images/box/read-only*.md | grep -c 'gh repo fork'"
+# GH_FORK: the launcher's fork the Box's token can push to.
+ro=$(read_only_launch 14 'GH_FORK=lena/foo
+')
+check "a read-only Launch with a fork ends well" "rc=0" tail -1 <<<"$ro"
+check "and adds the remote fork" "-- fork: the remote fork of $lb/foo is lena/foo" echo "$ro"
+check "which is the launcher's fork" "https://github.com/lena/foo.git" git -C "$lb/foo" config remote.fork.url
+check "its instructions say to push there" "Push the branch to lena/foo, the launcher's fork of moyn-dev/foo, which is this repository's git remote \`fork\`" cat "$lb/.claude/CLAUDE.md"
+check "and give the person the compare link" "https://github.com/moyn-dev/foo/compare/main...lena:<branch>?expand=1" cat "$lb/.codex/AGENTS.md"
+check "with the patch as the fallback" "Hand the change to the person as a patch" cat "$lb/.claude/CLAUDE.md"
+exact "and keep no placeholder" "0" grep -c "OWNER/REPO\|FORK_\|GITHUB_HOST\|BASE_BRANCH" "$lb/.claude/CLAUDE.md"
+check "its first thread opens with the fork" "This Box can read moyn-dev/foo but cannot push to it: push a change to the fork lena/foo and give the person the link that opens its pull request, as" cat "$lb/calls"
+ro=$(read_only_launch 14 'GH_FORK=lena/foo
+')
+check "a second Launch with the fork ends well" "rc=0" tail -1 <<<"$ro"
+check "and keeps the remote as it is" "$(printf -- '-- fork: the remote fork of %s is lena/foo\n   already' "$lb/foo")" echo "$ro"
+exact "with one remote fork" "1" sh -c "git -C '$lb/foo' remote | grep -c '^fork$'"
+ro=$(read_only_launch 14 'GH_FORK=lena/foo-renamed
+GH_HOST=ghe.test
+')
+check "a fork under a new name moves the remote" "https://ghe.test/lena/foo-renamed.git" git -C "$lb/foo" config remote.fork.url
+check "and the link takes the Enterprise host" "https://ghe.test/moyn-dev/foo/compare/main...lena:<branch>?expand=1" cat "$lb/.claude/CLAUDE.md"
+# GH_FORK_FIRST: the App is on the launcher's account, which has no fork yet.
+ro=$(read_only_launch 15 'GH_FORK_FIRST=1
+')
+check "a read-only Launch that asks for a fork first ends well" "rc=0" tail -1 <<<"$ro"
+check "its instructions give the fork link" "\`https://github.com/moyn-dev/foo/fork\`" cat "$lb/.claude/CLAUDE.md"
+check "and say the next Launch gives the fork" "the next Launch gives this Box the fork as the git remote \`fork\`" cat "$lb/.claude/CLAUDE.md"
+check "and use a patch until then" "Hand the change to the person as a patch" cat "$lb/.claude/CLAUDE.md"
+check "its first thread asks for the fork" "This Box can read moyn-dev/foo but cannot push to it: ask the person to fork it on GitHub, and hand over a change as a patch until then, as" cat "$lb/calls"
+git -C "$lb/foo" remote remove fork
 writable=$(launch -)
 check "a Box that can push again ends well" "rc=0" tail -1 <<<"$writable"
 exact "and its instructions say nothing of read-only" "0" grep -c "read-only" "$lb/.claude/CLAUDE.md"

@@ -57,6 +57,7 @@ type Repo struct {
 	CreatedAt     time.Time
 	DefaultBranch string
 	Private       bool
+	ForkOf        string                // owner/name of the parent, or empty
 	Access        map[string]Permission // by lower-case login
 	Issues        map[int]*Issue
 	dir           string
@@ -310,6 +311,7 @@ func (m *Mock) Reset(seed Seed) error {
 			Owner: owner, Name: name, ID: m.id(), CreatedAt: sr.created(),
 			DefaultBranch: sr.DefaultBranch,
 			Private:       sr.Private == nil || *sr.Private,
+			ForkOf:        sr.ForkOf,
 			Access:        map[string]Permission{},
 			Issues:        map[int]*Issue{},
 			dir:           filepath.Join(m.repo, strings.ToLower(owner), strings.ToLower(name)+".git"),

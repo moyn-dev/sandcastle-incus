@@ -246,10 +246,21 @@ token (say the launcher's token).
 A Box whose Box token can read its repository and cannot push to it: its
 launcher can only read the repository, or, in launcher mode, the Kitchen's
 GitHub App is not installed for it. The Launch decides it, tells the Box, and
-says so in its log. The Box's agent instructions and its first thread then say
-that the Box is read-only and that a change leaves through a fork the token can
-write to, or as a patch the person applies. The Kitchen forks nothing.
+says so in its log. The Launch also decides its outlet, where a change leaves
+instead: the launcher's own fork of the repository (only in launcher mode, only
+the repository of the same name in the launcher's account, and only where the
+App's installation covers it), a fork the person makes first (the App is on the
+launcher's account, the fork is not), or a patch the person applies. The Box's
+agent instructions and its first thread say which. The Kitchen creates no fork
+and opens no pull request: the agent gives the person GitHub's compare link.
 _Avoid_: read-only mode (nobody chooses it), forked Box.
+
+## Outlet
+
+Where a read-only Box gets a change out: `Fork` (push to the launcher's fork and
+give the person the link that opens the pull request), `ForkFirst` (ask the
+person to fork, hand over a patch until a Launch finds the fork) or `Patch`.
+_Avoid_: fallback, exit.
 
 ## Sibling repository
 

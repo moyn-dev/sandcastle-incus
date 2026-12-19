@@ -338,10 +338,10 @@ func (m *Mock) repoJSON(repo *Repo, perm Permission, base string) map[string]any
 	if repo.Private {
 		visibility = "private"
 	}
-	return map[string]any{
+	out := map[string]any{
 		"id": repo.ID, "node_id": fmt.Sprintf("R_%d", repo.ID), "name": repo.Name, "full_name": repo.FullName(),
 		"owner":   map[string]any{"login": repo.Owner, "id": 1, "type": "Organization"},
-		"private": repo.Private, "visibility": visibility, "fork": false, "archived": false, "disabled": false,
+		"private": repo.Private, "visibility": visibility, "fork": repo.ForkOf != "", "archived": false, "disabled": false,
 		"default_branch": repo.DefaultBranch,
 		"created_at":     repo.CreatedAt.UTC().Format(time.RFC3339),
 		"html_url":       base + "/" + repo.FullName(),
@@ -352,6 +352,12 @@ func (m *Mock) repoJSON(repo *Repo, perm Permission, base string) map[string]any
 			"triage": perm >= PermWrite, "pull": perm >= PermRead,
 		},
 	}
+	if repo.ForkOf != "" {
+		// The mock knows one generation: the parent is the source.
+		parent := map[string]any{"full_name": repo.ForkOf, "html_url": base + "/" + repo.ForkOf}
+		out["parent"], out["source"] = parent, parent
+	}
+	return out
 }
 
 func (m *Mock) issueJSON(repo *Repo, issue *Issue, base string) map[string]any {
