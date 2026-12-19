@@ -63,6 +63,13 @@ var fakeExecdSecrets = map[string]string{"control": "s-control", "0": "s-0", "1"
 
 func (f *fakeExecd) serveWebsocket(w http.ResponseWriter, r *http.Request) {
 	fd := r.URL.Query().Get("fd")
+	// Record the connect order before the upgrade answers. A client's dial
+	// returns only once it has that answer, so this is the order it dialed in.
+	// Recorded after the upgrade, a handler preempted between its answer and
+	// the record could be overtaken by the next socket's handler (issue #466).
+	f.mu.Lock()
+	f.order = append(f.order, fd)
+	f.mu.Unlock()
 	conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 	if err != nil {
 		f.t.Errorf("upgrade %s: %v", fd, err)
@@ -77,7 +84,6 @@ func (f *fakeExecd) serveWebsocket(w http.ResponseWriter, r *http.Request) {
 	_ = conn.WriteControl(websocket.PingMessage, []byte("keepalive"), time.Now().Add(time.Second))
 
 	f.mu.Lock()
-	f.order = append(f.order, fd)
 	f.conns[fd] = conn
 	ready := !f.started && f.conns["0"] != nil && f.conns["1"] != nil && f.conns["2"] != nil
 	if ready {
