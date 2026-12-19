@@ -130,7 +130,7 @@ pub struct Thread {
     pub tool_errors: i64,
     pub prompts: i64,
     pub last_at: Option<Timestamp>,
-    /// The thread's newest tool call: its name, never its input.
+    /// The thread's newest tool call: its name and its text, redacted as [`LastTool::text`] is.
     pub last_tool: Option<ThreadTool>,
 }
 
@@ -138,6 +138,9 @@ pub struct Thread {
 pub struct ThreadTool {
     pub at: Timestamp,
     pub name: String,
+    /// Absent in a sample stored before the text was.
+    #[serde(default)]
+    pub text: Option<String>,
     pub failed: bool,
 }
 
@@ -342,6 +345,7 @@ fn stored(
             thread.title = redactor.text(&thread.title).chars().take(THREAD_TITLE_CHARS).collect();
             if let Some(tool) = &mut thread.last_tool {
                 tool.name = tool.name.chars().take(TOOL_NAME_CHARS).collect();
+                tool.text = tool.text.as_deref().map(text);
             }
             (id, thread)
         })

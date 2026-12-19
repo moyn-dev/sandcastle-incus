@@ -1,7 +1,7 @@
 //! What the agents on a running Box do, on the Box list (#423): the sampler beside the usage
 //! sampler, redaction before storage, pruning, and what `/boxes/{machine}/status` answers.
 
-use app::actions::box_usage;
+use app::actions::{box_activity, box_usage};
 use app::models::{BoxActivitySample, BoxRecord, BoxUsageSample, User};
 use laravel::model::create;
 use laravel::process::{self, ProcessFake};
@@ -92,7 +92,10 @@ fn activity(tokens: i64, tool_calls: i64, prompt: &str) -> process::FakeResult {
             "tool_errors": 1,
             "prompts": 2,
             "models": { "claude": { "claude-opus-5-5": { "input": tokens, "output": tokens / 10, "cached": 5 } } },
-            "threads": { "t-1": { "title": format!("Thread about {prompt}"), "agent": "claudeAgent", "tool_calls": 3, "tool_errors": 1, "prompts": 1, "last_at": "2026-12-16T19:35:27.281Z" } },
+            "threads": { "t-1": {
+                "title": format!("Thread about {prompt}"), "agent": "claudeAgent", "tool_calls": 3, "tool_errors": 1, "prompts": 1, "last_at": "2026-12-16T19:35:27.281Z",
+                "last_tool": { "at": "2026-12-16T19:35:27.281Z", "name": "command_execution", "text": format!("echo {prompt}"), "failed": false },
+            } },
             "tools": { "Read": { "calls": 4, "errors": 1 } },
             "errors": [{ "at": "2026-12-16T19:35:27.281Z", "tool": "Read", "thread": "t-1" }],
             "last_prompt": { "at": "2026-12-16T19:13:06.671Z", "text": prompt },
@@ -226,6 +229,34 @@ async fn a_value_the_kitchen_holds_is_stored_redacted(_app: Application) -> lara
         stored.contains("Thread about deploy with [secret] and [secret]"),
         "{stored}"
     );
+    let threads = box_activity::threads(rows[0].box_id.expect("a Box")).await?;
+    let tool = threads["t-1"].last_tool.as_ref().expect("the thread's tool");
+    assert_eq!(tool.text.as_deref(), Some("echo deploy with [secret] and [secret]"));
+
+    Ok(())
+}
+
+/// A thread's tool text is cut after redaction, as the Box-level one is.
+#[laravel::test(app = simulated_app)]
+async fn a_threads_tool_text_is_cut_to_the_text_limit(_app: Application) -> laravel::Result<()> {
+    let user = someone().await?;
+    let machine = recorded(&user, 7).await?.machine;
+    let _processes = process::fake()
+        .with(STATS, stats(json!([running(&machine)])))
+        .with(&connect(&machine), activity(1, 1, &"x".repeat(1000)))
+        .prevent_stray_processes();
+
+    box_usage::sample().await?;
+
+    let rows = activity_rows().await?;
+    let threads = box_activity::threads(rows[0].box_id.expect("a Box")).await?;
+    let text = threads["t-1"]
+        .last_tool
+        .as_ref()
+        .and_then(|tool| tool.text.clone())
+        .expect("a text");
+    assert_eq!(text.chars().count(), 300);
+    assert_eq!(rows[0].last_prompt.as_deref().map(|p| p.chars().count()), Some(300));
 
     Ok(())
 }
