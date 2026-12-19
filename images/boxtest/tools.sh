@@ -1009,10 +1009,12 @@ exact "a second Launch opens no port" "1" grep -c "^sc-port open" "$lb/calls"
 # newest release in each agent, and the fakes above keep what a real one keeps.
 # shellcheck disable=SC2329 # check calls it
 plugins_of() { sed -n '/^-- plugins: /,/^   [a-z]* [0-9]*s$/p' <<<"$1"; }
-check "a first Launch installs pstack in Claude Code" "claude: pstack none → 0.9.188" plugins_of "$first"
-check "and in Codex" "codex: pstack none → 0.9.188" plugins_of "$first"
-check "and in agy" "agy: pstack none → 0.9.188" plugins_of "$first"
-check "and mattpocock-skills in each" "agy: mattpocock-skills none → 1.3.2" plugins_of "$first"
+# Every pack in every agent: the nine combinations of images/box/README.md, "The agent plugins".
+for h in claude codex agy; do
+  check "a first Launch installs pstack in $h" "$h: pstack none → 0.9.188" plugins_of "$first"
+  check "and mattpocock-skills" "$h: mattpocock-skills none → 1.3.2" plugins_of "$first"
+  check "and copies tstack at the head of main" "$h: tstack none → ${ts1:0:7}" plugins_of "$first"
+done
 check "the step ends done" "   done " plugins_of "$first"
 check "mattpocock comes from its own marketplace" "claude plugin install mattpocock-skills@mattpocock" cat "$lb/calls"
 exact "and never from claude-plugins-official" "0" grep -c "claude-plugins-official" "$lb/calls"
@@ -1024,15 +1026,12 @@ check "pstack's roles run on the session's model, in Claude Code" "bug-fix: inhe
 check "in Codex" "arena runners: inherit-parent, inherit-parent" cat "$lb/.codex/pstack-models.md"
 check "and in agy" "session hook: on" cat "$lb/.gemini/config/pstack-models.md"
 exact "no pstack role names a model the proxy lacks" "0" grep -ciE "opus|fable|sonnet|haiku" "$lb/.claude/pstack-models.md"
-for d in .claude .codex; do
+for d in .claude .codex .gemini/config; do
   check "a first Launch copies tstack's full-send into $d/skills" "name: full-send" cat "$lb/$d/skills/full-send/SKILL.md"
   check "with the Box's marker, which names the set and the commit" "$(printf 'set=tstack\ncommit=%s\nversion=' "$ts1")" cat "$lb/$d/skills/full-send/.kitchen-skill"
   exact "and a skill's script stays executable" "waiting" "$lb/$d/skills/babysit-pr/scripts/pr-wait"
   exact "what is beside skills/ is not copied" "0" sh -c "ls '$lb/$d/skills' | grep -ci readme"
 done
-check "a first Launch copies tstack for Claude Code at the head of main" "claude: tstack none → ${ts1:0:7}" plugins_of "$first"
-check "and for Codex" "codex: tstack none → ${ts1:0:7}" plugins_of "$first"
-exact "never for agy" "0" grep -c "agy: tstack" <<<"$first"
 check "the proxy's provider comes first in Codex's config, which keeps its marketplaces" 'model_provider = "proxy"' head -1 "$lb/.codex/config.toml"
 check "Codex's marketplaces stay" "[marketplaces.pstack-claude]" cat "$lb/.codex/config.toml"
 check "and its enabled plugins" '[plugins."mattpocock-skills@mattpocock"]' cat "$lb/.codex/config.toml"
@@ -1069,6 +1068,7 @@ skill catch-up two
 rm -r "$ts/skills/gone"
 ts2=$(tstack_commit)
 echo mine >> "$lb/.claude/skills/babysit-pr/SKILL.md"
+echo mine >> "$lb/.gemini/config/skills/babysit-pr/SKILL.md"
 mkdir -p "$lb/.claude/skills/catch-up" "$lb/.codex/skills/my-own"
 echo mine > "$lb/.claude/skills/catch-up/SKILL.md"
 echo mine > "$lb/.codex/skills/my-own/SKILL.md"
@@ -1079,9 +1079,10 @@ check "and agy" "agy: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
 check "and agy's other plugin, from the new tag" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
 check "and mattpocock-skills in Codex" "codex: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
 check "the step ends done" "   done " plugins_of "$newer"
-check "a new commit of tstack moves Claude Code" "claude: tstack ${ts1:0:7} → ${ts2:0:7}" plugins_of "$newer"
-check "and Codex" "codex: tstack ${ts1:0:7} → ${ts2:0:7}" plugins_of "$newer"
-for d in .claude .codex; do
+for h in claude codex agy; do
+  check "a new commit of tstack moves $h" "$h: tstack ${ts1:0:7} → ${ts2:0:7}" plugins_of "$newer"
+done
+for d in .claude .codex .gemini/config; do
   check "$d gets the new full-send" "two" cat "$lb/$d/skills/full-send/SKILL.md"
   exact "and loses the skill tstack dropped" "no" sh -c "test -e '$lb/$d/skills/gone' || echo no"
 done
@@ -1089,6 +1090,8 @@ check "which the step says" "claude: tstack's gone removed" plugins_of "$newer"
 check "a skill the user changed stays as it is" "mine" cat "$lb/.claude/skills/babysit-pr/SKILL.md"
 check "with a line" "!! $lb/.claude/skills/babysit-pr was changed after the Box put it there, so it is left as it is" plugins_of "$newer"
 check "the same skill unchanged in Codex moves" "two" cat "$lb/.codex/skills/babysit-pr/SKILL.md"
+check "a skill the user changed in agy stays too" "mine" cat "$lb/.gemini/config/skills/babysit-pr/SKILL.md"
+check "with its line" "!! $lb/.gemini/config/skills/babysit-pr was changed after the Box put it there, so it is left as it is" plugins_of "$newer"
 exact "a skill of the user's own with a name of tstack stays" "mine" cat "$lb/.claude/skills/catch-up/SKILL.md"
 check "with a line" "!! $lb/.claude/skills/catch-up has no .kitchen-skill, so it is someone's own and left as it is" plugins_of "$newer"
 check "Codex gets the new skill" "name: catch-up" cat "$lb/.codex/skills/catch-up/SKILL.md"
@@ -1147,7 +1150,9 @@ exact "agy has no record of one" "0" sh -c "ls '$lb/.kitchen-setup/plugins' | gr
 for h in claude codex; do
   check "tstack's skills go from $h" "$h: tstack's full-send removed" plugins_of "$none_asked"
 done
-exact "every one the Box put there and nobody changed" "0" sh -c "ls -d '$lb'/.claude/skills/*/.kitchen-skill '$lb'/.codex/skills/*/.kitchen-skill 2>/dev/null | grep -v babysit-pr | wc -l"
+check "and from agy" "agy: tstack's full-send removed" plugins_of "$none_asked"
+exact "every one the Box put there and nobody changed" "0" sh -c "ls -d '$lb'/.claude/skills/*/.kitchen-skill '$lb'/.codex/skills/*/.kitchen-skill '$lb'/.gemini/config/skills/*/.kitchen-skill 2>/dev/null | grep -v babysit-pr | wc -l"
+check "agy's changed one stays" "mine" cat "$lb/.gemini/config/skills/babysit-pr/SKILL.md"
 check "the one the user changed stays" "mine" cat "$lb/.claude/skills/babysit-pr/SKILL.md"
 check "and the user's own" "mine" cat "$lb/.codex/skills/my-own/SKILL.md"
 exact "pstack's model sheet, which the Launch wrote, goes in each" "0" sh -c "ls '$lb/.claude/pstack-models.md' '$lb/.codex/pstack-models.md' '$lb/.gemini/config/pstack-models.md' 2>/dev/null | wc -l"
@@ -1530,6 +1535,8 @@ check "and in Codex" "codex: pstack none → 0.9.188" plugins_of "$image"
 check "and in agy" "agy: pstack none → 0.9.188" plugins_of "$image"
 check "and mattpocock-skills at its pin" "codex: mattpocock-skills none → 1.3.2" plugins_of "$image"
 check "and tstack at its pinned commit, not the head of main" "codex: tstack none → ${ts1:0:7}" plugins_of "$image"
+check "in agy too" "agy: tstack none → ${ts1:0:7}" plugins_of "$image"
+check "agy's full-send is the pinned one" "one" cat "$lb/.gemini/config/skills/full-send/SKILL.md"
 check "Codex's full-send is the pinned one" "one" cat "$lb/.codex/skills/full-send/SKILL.md"
 check "the plugins come after the check of the tools" "$(printf -- '-- check: ')" echo "$image"
 check "and the build ends well" "rc=0" echo "$image"
@@ -1547,6 +1554,7 @@ check "by moving the marketplace to the newest tag" "claude plugin marketplace a
 exact "Codex's marketplaces are on the newest tag too" "2" grep -c '^ref = "v' "$lb/.codex/config.toml"
 check "agy's pinned plugin moves too" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$moved"
 check "and tstack to the head of main" "codex: tstack ${ts1:0:7} → ${ts2:0:7}" plugins_of "$moved"
+check "in agy too" "agy: tstack ${ts1:0:7} → ${ts2:0:7}" plugins_of "$moved"
 # The git cache at a Launch: gh's git clone goes through box/bin/git, which takes the mirror.
 exact "a Launch without KITCHEN_GIT_CACHE clones as before" "1" grep -cxF "gh repo clone moyn-dev/foo $lb/foo" "$lb/calls"
 rm -rf "$lb/foo"
