@@ -485,7 +485,16 @@ function Row({
                                 : 'Checking T3…'}
                     </span>
                 )}
-                {box.state === 'running' && github.status?.threads && <ThreadLines threads={github.status.threads} />}
+                {box.state === 'running' && github.status?.threads && (
+                    // A failed ask keeps the last answer, whose threads may no longer be live.
+                    <ThreadLines
+                        threads={
+                            github.failed
+                                ? { ...github.status.threads, stale: true, threads: [] }
+                                : github.status.threads
+                        }
+                    />
+                )}
                 {box.state === 'running' && github.status?.activity && (
                     <Link
                         href={`/boxes/${box.machine}/stats`}
