@@ -713,7 +713,7 @@ async fn siblings_on_the_default_branch(token: &Token, repository: &Repository) 
     let text = github::file(token, repository, "kitchen-setup.toml", None).await?;
 
     Ok(text
-        .and_then(|text| KitchenSetup::parse(&text).ok())
+        .and_then(|text| KitchenSetup::parse_branch(&text).ok())
         .map(|read| read.setup.siblings)
         .unwrap_or_default())
 }
@@ -749,7 +749,7 @@ async fn kitchen_setup(
     };
     log.say(format!("kitchen-setup.toml: from {on}")).await?;
 
-    match KitchenSetup::parse(&text) {
+    match KitchenSetup::parse_branch(&text) {
         Ok(read) => {
             for left_out in &read.left_out {
                 log.say(left_out.to_string()).await?;

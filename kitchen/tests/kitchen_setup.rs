@@ -6,7 +6,13 @@
 //! A fixture's first line may say `# expect: accepted`, `# expect: refused[: words]` or
 //! `# expect: not TOML 1.0, line N`. A file without one is expected to be accepted. An accepted
 //! file's next lines may say `# warns: words`, one per warning in their order; without them it
-//! warns of nothing.
+//! warns of nothing. That is the whole file, `[image]` included, as `KitchenSetup::parse` and
+//! `kitchen.py plan` read it.
+//!
+//! A branch's setup skips `[image]` (`KitchenSetup::parse_branch` and every other command of
+//! `kitchen.py`). It reads the file as the whole file does, unless `# branch: accepted|refused[:
+//! words]` says otherwise, with the warnings of `# branch-warns: words` when there is one.
+//! `# image: <json>` is what both readers make of `[image]`.
 //!
 //! The Box reads the file with Python's `tomllib`, which reads TOML 1.0 up to Python 3.14 and
 //! TOML 1.1 from Python 3.15. The Box has Python 3.14 or earlier, so the test needs a `python3`
@@ -23,7 +29,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use app::actions::launch::{HostAccess, KitchenSetup};
+use app::actions::launch::{HostAccess, ImageConfig, InvalidKitchenSetup, KitchenSetup, ReadSetup};
 
 const MANIFEST: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -40,6 +46,7 @@ fn fixtures() -> Vec<PathBuf> {
     files
 }
 
+#[derive(Clone)]
 enum Expect {
     Accepted,
     Refused(String),
@@ -54,19 +61,29 @@ fn expectation(text: &str) -> Expect {
         .next()
         .and_then(|line| line.strip_prefix("# expect: "))
     {
-        Some(rest) if rest.starts_with("not TOML 1.0, line ") => Expect::NotToml10(
-            rest.trim_start_matches("not TOML 1.0, line ")
-                .parse()
-                .expect("a line number"),
-        ),
-        Some(rest) if rest.starts_with("refused") => Expect::Refused(
-            rest.trim_start_matches("refused")
-                .trim_start_matches(':')
-                .trim()
-                .to_owned(),
-        ),
+        Some(rest) => expect_of(rest),
         _ => Expect::Accepted,
     }
+}
+
+fn expect_of(rest: &str) -> Expect {
+    if let Some(line) = rest.strip_prefix("not TOML 1.0, line ") {
+        return Expect::NotToml10(line.parse().expect("a line number"));
+    }
+    match rest.strip_prefix("refused") {
+        Some(words) => Expect::Refused(words.trim_start_matches(':').trim().to_owned()),
+        None => Expect::Accepted,
+    }
+}
+
+/// The header's lines that start with `# <name>: `, in their order.
+fn said<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let prefix = format!("# {name}: ");
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .take_while(|line| line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix(prefix.as_str()))
+        .collect()
 }
 
 /// `kitchen.py <command> <file>`: whether it succeeded, and what it printed.
@@ -112,19 +129,87 @@ fn assert_python_reads_toml_1_0() {
     );
 }
 
-/// The warnings an accepted fixture expects, in their order.
-fn warnings(text: &str) -> Vec<String> {
-    text.lines()
-        .skip(1)
-        .map_while(|line| line.strip_prefix("# warns: "))
-        .map(str::to_owned)
-        .collect()
-}
-
 fn sorted_lines(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     lines.sort();
     lines
+}
+
+/// Both readers' answer for one projection agrees with the fixture: the same refusal in the same
+/// words, or the same warnings, on stderr after `kitchen.py: ` for every command named.
+fn agree(
+    shown: &str,
+    file: &Path,
+    kitchen: &Result<ReadSetup, InvalidKitchenSetup>,
+    expect: &Expect,
+    warnings: &[String],
+    commands: &[&str],
+) {
+    for command in commands {
+        let (ok, _, stderr) = kitchen_py(command, file);
+        match expect {
+            Expect::NotToml10(line) => {
+                let refusal = kitchen.as_ref().expect_err(&format!("the Kitchen refuses {shown}"));
+                let words = format!("TOML 1.0 is required: line {line} has ");
+                assert!(
+                    refusal.reason().starts_with(&words),
+                    "{shown}: the Kitchen says {:?}, not {words:?}",
+                    refusal.reason()
+                );
+                assert!(!ok, "kitchen.py {command} refuses {shown}");
+                assert!(
+                    stderr.contains(" is not TOML: ") && stderr.contains(&format!("(at line {line}, ")),
+                    "{shown}: kitchen.py {command} says {stderr:?}, not that line {line} is not TOML"
+                );
+            }
+            Expect::Refused(words) => {
+                let refusal = kitchen.as_ref().expect_err(&format!("the Kitchen refuses {shown}"));
+                assert!(
+                    refusal.reason().contains(words.as_str()),
+                    "{shown}: the Kitchen says {:?}, not {words:?}",
+                    refusal.reason()
+                );
+                assert!(!ok, "kitchen.py {command} refuses {shown}");
+                assert!(
+                    stderr.starts_with("kitchen.py: ") && stderr.contains(words.as_str()),
+                    "{shown}: kitchen.py {command} says {stderr:?}, not {words:?}"
+                );
+                if !words.is_empty() {
+                    assert_eq!(
+                        stderr.trim_end().strip_prefix("kitchen.py: "),
+                        Some(refusal.reason()),
+                        "{shown}: kitchen.py {command} and the Kitchen refuse in the same words"
+                    );
+                }
+            }
+            Expect::Accepted => {
+                let read = kitchen
+                    .as_ref()
+                    .unwrap_or_else(|refusal| panic!("the Kitchen accepts {shown}: {refusal}"));
+                assert_eq!(
+                    read.left_out
+                        .iter()
+                        .map(|left_out| left_out.words())
+                        .collect::<Vec<_>>(),
+                    warnings,
+                    "{shown}: the Kitchen's warnings"
+                );
+                assert!(ok, "kitchen.py {command} accepts {shown}: {stderr}");
+                assert_eq!(
+                    stderr.lines().collect::<Vec<_>>(),
+                    warnings
+                        .iter()
+                        .map(|words| format!("kitchen.py: {words}"))
+                        .collect::<Vec<_>>(),
+                    "{shown}: kitchen.py {command} warns on stderr"
+                );
+            }
+        }
+    }
+}
+
+fn has_image(text: &str) -> bool {
+    text.parse::<toml::Table>().is_ok_and(|file| file.contains_key("image"))
 }
 
 #[test]
@@ -134,168 +219,215 @@ fn the_kitchen_and_the_box_read_every_kitchen_setup_toml_alike() {
     assert!(files.len() > 20, "the fixtures are there");
 
     for file in files {
-        let shown = file.display();
+        let shown = file.display().to_string();
         let text = std::fs::read_to_string(&file).expect("a readable fixture");
-        let kitchen = KitchenSetup::parse(&text);
+        let expect = expectation(&text);
+        let warns: Vec<String> = said(&text, "warns").into_iter().map(str::to_owned).collect();
+        let branch_said = said(&text, "branch");
+        let branch_warns = said(&text, "branch-warns");
+        let branch_expect = branch_said
+            .first()
+            .map_or_else(|| expect.clone(), |rest| expect_of(rest));
+        let branch_warnings: Vec<String> = if branch_said.is_empty() && branch_warns.is_empty() {
+            warns.clone()
+        } else {
+            branch_warns.into_iter().map(str::to_owned).collect()
+        };
+        if has_image(&text) && !matches!(expect, Expect::Accepted) {
+            assert!(
+                !branch_said.is_empty(),
+                "{shown}: say what a branch makes of it, # branch: …"
+            );
+        }
 
-        match expectation(&text) {
-            Expect::NotToml10(line) => {
-                let refusal = kitchen.expect_err(&format!("the Kitchen refuses {shown}"));
-                let words = format!("TOML 1.0 is required: line {line} has ");
-                assert!(
-                    refusal.reason().starts_with(&words),
-                    "{shown}: the Kitchen says {:?}, not {words:?}",
-                    refusal.reason()
+        // The whole file: an explicit config check.
+        let full = KitchenSetup::parse(&text);
+        agree(&shown, &file, &full, &expect, &warns, &["plan"]);
+        // A branch's setup: what the Box's setup and plugin calls read.
+        let branch = KitchenSetup::parse_branch(&text);
+        agree(
+            &shown,
+            &file,
+            &branch,
+            &branch_expect,
+            &branch_warnings,
+            &["secrets", "features", "box"],
+        );
+        if let Ok(read) = &branch {
+            assert_eq!(read.setup.image, None, "{shown}: a branch reads no image");
+        }
+
+        // [image] alone, as the default branch's file decides it.
+        let default = ImageConfig::parse_default(&text);
+        let (ok, json, stderr) = kitchen_py("image", &file);
+        match &default {
+            Ok(read) => {
+                assert!(ok, "kitchen.py image accepts {shown}: {stderr}");
+                let theirs: serde_json::Value = serde_json::from_str(&json).expect("kitchen.py image prints JSON");
+                let ours = read
+                    .image
+                    .as_ref()
+                    .map_or(serde_json::Value::Null, ImageConfig::normalized);
+                assert_eq!(theirs, ours, "{shown}: the two read [image] alike");
+                assert_eq!(
+                    stderr.lines().map(str::to_owned).collect::<Vec<_>>(),
+                    read.left_out
+                        .iter()
+                        .map(|left_out| format!("kitchen.py: {}", left_out.words()))
+                        .collect::<Vec<_>>(),
+                    "{shown}: kitchen.py image warns of what [image] leaves out"
                 );
-                let (ok, _, stderr) = kitchen_py("secrets", &file);
-                assert!(!ok, "kitchen.py refuses {shown}");
-                assert!(
-                    stderr.contains(" is not TOML: ") && stderr.contains(&format!("(at line {line}, ")),
-                    "{shown}: kitchen.py says {stderr:?}, not that line {line} is not TOML"
-                );
+                if let Ok(full) = &full {
+                    assert_eq!(
+                        full.setup.image, read.image,
+                        "{shown}: the whole file reads the same [image]"
+                    );
+                }
+                if let Some(image) = said(&text, "image").first() {
+                    let expected: serde_json::Value = serde_json::from_str(image).expect("# image: is JSON");
+                    assert_eq!(ours, expected, "{shown}: [image]");
+                }
             }
-            Expect::Refused(words) => {
-                let refusal = kitchen.expect_err(&format!("the Kitchen refuses {shown}"));
-                assert!(
-                    refusal.reason().contains(&words),
-                    "{shown}: the Kitchen says {:?}, not {words:?}",
-                    refusal.reason()
-                );
-                let (ok, _, stderr) = kitchen_py("secrets", &file);
-                assert!(!ok, "kitchen.py refuses {shown}");
-                assert!(
-                    stderr.starts_with("kitchen.py: ") && stderr.contains(&words),
-                    "{shown}: kitchen.py says {stderr:?}, not {words:?}"
-                );
-                if !words.is_empty() {
+            Err(refusal) => {
+                assert!(!ok, "kitchen.py image refuses {shown}");
+                let syntax = refusal.reason().starts_with("not TOML") || refusal.reason().starts_with("TOML 1.0");
+                if syntax {
+                    assert!(
+                        stderr.contains(" is not TOML: "),
+                        "{shown}: kitchen.py image says {stderr:?}"
+                    );
+                } else {
                     assert_eq!(
                         stderr.trim_end().strip_prefix("kitchen.py: "),
                         Some(refusal.reason()),
-                        "{shown}: the two refuse in the same words"
+                        "{shown}: kitchen.py image and the Kitchen refuse [image] in the same words"
                     );
                 }
-            }
-            Expect::Accepted => {
-                let read = kitchen.unwrap_or_else(|refusal| panic!("the Kitchen accepts {shown}: {refusal}"));
-                let setup = read.setup;
-                let expected = warnings(&text);
-                assert_eq!(
-                    read.left_out
-                        .iter()
-                        .map(|left_out| left_out.words())
-                        .collect::<Vec<_>>(),
-                    expected,
-                    "{shown}: the Kitchen's warnings"
-                );
-                for command in ["secrets", "features", "box", "plan"] {
-                    let (ok, _, stderr) = kitchen_py(command, &file);
-                    assert!(ok, "kitchen.py {command} accepts {shown}: {stderr}");
-                    assert_eq!(
-                        stderr.lines().collect::<Vec<_>>(),
-                        expected
-                            .iter()
-                            .map(|words| format!("kitchen.py: {words}"))
-                            .collect::<Vec<_>>(),
-                        "{shown}: kitchen.py {command} warns on stderr"
-                    );
-                }
-
-                let (ok, secrets, stderr) = kitchen_py("secrets", &file);
-                assert!(ok, "kitchen.py accepts {shown}: {stderr}");
-                let ours: Vec<String> = setup
-                    .secrets
-                    .iter()
-                    .map(|ask| {
-                        format!(
-                            "{}\t{}\t{}",
-                            ask.name,
-                            if ask.required { "required" } else { "optional" },
-                            ask.description
-                        )
-                    })
-                    .collect();
-                assert_eq!(
-                    sorted_lines(&secrets),
-                    sorted_lines(&ours.join("\n")),
-                    "{shown}: secrets"
-                );
-
-                let (_, features, _) = kitchen_py("features", &file);
-                let ours: Vec<String> = [("nesting", setup.features.nesting), ("kvm", setup.features.kvm)]
-                    .into_iter()
-                    .filter_map(|(name, need)| need.map(|need| format!("{name} {}", need.as_str())))
-                    .collect();
-                assert_eq!(
-                    sorted_lines(&features),
-                    sorted_lines(&ours.join("\n")),
-                    "{shown}: features"
-                );
-
-                let (_, assignments, _) = kitchen_py("box", &file);
-                let packages = assignments
-                    .lines()
-                    .find_map(|line| line.strip_prefix("packages="))
-                    .expect("kitchen.py box names the packages")
-                    .trim_matches('\'');
-                assert_eq!(
-                    packages.split_whitespace().collect::<Vec<_>>(),
-                    setup.apt,
-                    "{shown}: packages"
-                );
-
-                let ask = assignments
-                    .lines()
-                    .find_map(|line| line.strip_prefix("agents_ask="))
-                    .expect("kitchen.py box says whether [agents] plugins is set")
-                    .trim_matches('\'');
-                let names = assignments
-                    .lines()
-                    .find_map(|line| line.strip_prefix("agents_plugins="))
-                    .expect("kitchen.py box names the plugins")
-                    .trim_matches('\'');
-                assert_eq!(
-                    (ask == "1").then(|| names.split_whitespace().map(str::to_owned).collect::<Vec<_>>()),
-                    setup.plugins,
-                    "{shown}: [agents] plugins"
-                );
-
-                let (_, plan, _) = kitchen_py("plan", &file);
-                let siblings: Vec<&str> = plan
-                    .lines()
-                    .find_map(|line| line.trim_start().strip_prefix("github "))
-                    .and_then(|line| line.split_once(": "))
-                    .map(|(_, names)| names.split(", ").collect())
-                    .unwrap_or_default();
-                assert_eq!(
-                    siblings,
-                    setup.siblings.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
-                    "{shown}: sibling repositories"
-                );
-                let grants: Vec<&str> = plan
-                    .lines()
-                    .filter_map(|line| line.trim_start().strip_prefix("grant      a box may ask for "))
-                    .collect();
-                assert_eq!(
-                    grants,
-                    setup
-                        .grants
-                        .iter()
-                        .map(|grant| format!("{}: {}", grant.target, grant.permissions.with_implied()))
-                        .collect::<Vec<_>>(),
-                    "{shown}: [[github.grants]]"
-                );
-                let packages = plan
-                    .lines()
-                    .find_map(|line| line.trim_start().strip_prefix("packages "))
-                    .and_then(|line| line.trim_start().split_once(':'))
-                    .map(|(word, _)| word.to_owned());
-                assert_eq!(
-                    packages.as_deref(),
-                    Some(setup.packages.stored().unwrap_or("default")),
-                    "{shown}: packages"
-                );
             }
         }
+        if let Ok(read) = &full
+            && let Some(image) = &read.setup.image
+        {
+            let (_, plan, _) = kitchen_py("plan", &file);
+            let line = plan
+                .lines()
+                .find_map(|line| {
+                    line.trim_start()
+                        .strip_prefix("image      from the default branch only: ")
+                })
+                .expect("kitchen.py plan names the image");
+            let theirs: serde_json::Value = serde_json::from_str(line).expect("the plan's image is JSON");
+            assert_eq!(theirs, image.normalized(), "{shown}: the plan's image");
+        }
+
+        let Ok(read) = branch else { continue };
+        let setup = read.setup;
+        let (_, secrets, _) = kitchen_py("secrets", &file);
+        let ours: Vec<String> = setup
+            .secrets
+            .iter()
+            .map(|ask| {
+                format!(
+                    "{}\t{}\t{}",
+                    ask.name,
+                    if ask.required { "required" } else { "optional" },
+                    ask.description
+                )
+            })
+            .collect();
+        assert_eq!(
+            sorted_lines(&secrets),
+            sorted_lines(&ours.join("\n")),
+            "{shown}: secrets"
+        );
+
+        let (_, features, _) = kitchen_py("features", &file);
+        let ours: Vec<String> = [("nesting", setup.features.nesting), ("kvm", setup.features.kvm)]
+            .into_iter()
+            .filter_map(|(name, need)| need.map(|need| format!("{name} {}", need.as_str())))
+            .collect();
+        assert_eq!(
+            sorted_lines(&features),
+            sorted_lines(&ours.join("\n")),
+            "{shown}: features"
+        );
+
+        let (_, assignments, _) = kitchen_py("box", &file);
+        let names: Vec<&str> = assignments
+            .lines()
+            .map(|line| line.split_once('=').expect("an assignment").0)
+            .collect();
+        assert_eq!(
+            names,
+            ["nesting", "kvm", "packages", "secrets", "agents_ask", "agents_plugins"],
+            "{shown}: kitchen.py box assigns these and nothing else, so no assignment selects an image"
+        );
+        let packages = assignments
+            .lines()
+            .find_map(|line| line.strip_prefix("packages="))
+            .expect("kitchen.py box names the packages")
+            .trim_matches('\'');
+        assert_eq!(
+            packages.split_whitespace().collect::<Vec<_>>(),
+            setup.apt,
+            "{shown}: packages"
+        );
+
+        let ask = assignments
+            .lines()
+            .find_map(|line| line.strip_prefix("agents_ask="))
+            .expect("kitchen.py box says whether [agents] plugins is set")
+            .trim_matches('\'');
+        let names = assignments
+            .lines()
+            .find_map(|line| line.strip_prefix("agents_plugins="))
+            .expect("kitchen.py box names the plugins")
+            .trim_matches('\'');
+        assert_eq!(
+            (ask == "1").then(|| names.split_whitespace().map(str::to_owned).collect::<Vec<_>>()),
+            setup.plugins,
+            "{shown}: [agents] plugins"
+        );
+
+        // The plan reads the whole file; where that is refused, it has nothing to compare.
+        let (ok, plan, _) = kitchen_py("plan", &file);
+        if !ok {
+            continue;
+        }
+        let siblings: Vec<&str> = plan
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix("github "))
+            .and_then(|line| line.split_once(": "))
+            .map(|(_, names)| names.split(", ").collect())
+            .unwrap_or_default();
+        assert_eq!(
+            siblings,
+            setup.siblings.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
+            "{shown}: sibling repositories"
+        );
+        let grants: Vec<&str> = plan
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("grant      a box may ask for "))
+            .collect();
+        assert_eq!(
+            grants,
+            setup
+                .grants
+                .iter()
+                .map(|grant| format!("{}: {}", grant.target, grant.permissions.with_implied()))
+                .collect::<Vec<_>>(),
+            "{shown}: [[github.grants]]"
+        );
+        let packages = plan
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix("packages "))
+            .and_then(|line| line.trim_start().split_once(':'))
+            .map(|(word, _)| word.to_owned());
+        assert_eq!(
+            packages.as_deref(),
+            Some(setup.packages.stored().unwrap_or("default")),
+            "{shown}: packages"
+        );
     }
 }
 

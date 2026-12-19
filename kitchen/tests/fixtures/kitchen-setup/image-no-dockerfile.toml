@@ -1,0 +1,4 @@
+# expect: refused: [image] needs dockerfile = "…"
+# branch: accepted
+[image]
+files = ["a"]

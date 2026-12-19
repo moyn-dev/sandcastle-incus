@@ -1,0 +1,4 @@
+# expect: refused: [image] dockerfile "/etc/passwd" is absolute
+# branch: accepted
+[image]
+dockerfile = "/etc/passwd"

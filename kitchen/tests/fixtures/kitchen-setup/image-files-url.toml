@@ -1,0 +1,5 @@
+# expect: refused: [image] files "https://example.com/x" names a drive or a URL
+# branch: accepted
+[image]
+dockerfile = "Dockerfile"
+files = ["ok", "https://example.com/x"]
