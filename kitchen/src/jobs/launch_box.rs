@@ -22,8 +22,9 @@ pub struct LaunchBox {
 }
 
 // A Launch takes minutes: the Box's tools, the repository's setup task. The worker is stopped
-// with the Kitchen on an update, and the interrupted attempt counts, so there are two.
-#[job(tries = 2, timeout = 30.minutes())]
+// with the Kitchen on an update, and the interrupted attempt counts, so there are two. A cold
+// build of a Dockerfile image (#472) is part of the attempt.
+#[job(tries = 2, timeout = 50.minutes())]
 impl LaunchBox {
     async fn handle(self) -> laravel::Result<()> {
         let token: Token = crypt::decrypt(&self.token)?;

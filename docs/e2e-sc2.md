@@ -2768,6 +2768,82 @@ contract, inherited and stage `VOLUME`, mount sources, ignore precedence and neg
 architectures, packaging contract and frontend, changed recipe and copied bytes, and the key's golden vectors
 (`build-key-vectors.json`). Ignored edits, unselected files, commit, request and repository leave the key as it is.
 
+## Phase 8j — A Dockerfile image packaged and imported with `sc` (#472 MVP-A) ✅ live PASS 2026-12-19, linux/amd64
+
+The Kitchen's short path to a repository image needs no admin credential: a builder Machine runs `docker build`,
+streams `docker export` back, and the Kitchen packages and imports it with its own project-scoped `sc`. This phase
+checks the two verbs it calls. Docker runs on the operator's computer; the import runs on the kitchen-e2e VM's
+Kitchen Machine, as the service user `kitchen`, whose certificate is `restricted: true` to the Launch Project only,
+and the Machine has no `incus` binary.
+
+```bash
+docker build -t base images/kitchen-base
+printf 'FROM base\nRUN apt-get update && apt-get install -y hello\n' >Dockerfile && docker build -t child .
+id=$(docker create child /never-run)
+docker export "$id" | sc image build package --out img --json     # {"metadata","rootfs","sha256","fingerprint","architecture","contract_version"}
+sc image import img --alias A --description D --project boxes --json   # {"fingerprint","alias","reused":false}
+sc image import img/metadata.tar img/rootfs.tar.zst --alias B --project boxes --json   # reused: true
+sc create boxes:x --nesting --image <fingerprint>; sc create boxes:y --nesting --image <fingerprint>
+```
+
+**PASS package:** `img` holds `metadata.tar` (`metadata.yaml` plus the six templates of Phase 8g) and
+`rootfs.tar.zst`; the printed `fingerprint` is what the import reports. A 1.4 GB export packed in 27 s at 79 MB
+peak RSS (measured). The same child with `/srv/app/.git` is refused (`refusing the image … Git metadata`, exit 1)
+and leaves `img` empty.
+
+**PASS import:** the first import prints `reused: false` and the image is `public: false` in the Launch Project
+with the description; a second import of the same files prints `reused: true` in under a second and uploads
+nothing. An alias moved elsewhere with `sc image alias set B kitchen-box-latest` is moved back by the next import.
+
+**PASS boot:** two Machines from the fingerprint: `pid1=systemd`, `cloud-init status` done, the profile's login
+user owns its home, `sudo -n` works, `hello` prints `Hello, world!`, Docker answers, and the machine IDs, SSH
+host keys and instance IDs differ. Cleanup deletes both Machines and the image (`sc image rm A`), nothing else.
+
+Unit cover: `go test ./internal/machineimage -run NormalizeMachine` and `./internal/cli -run 'ImageBuildPackage|ImageImport'`.
+
+## Phase 8k — A Kitchen Launch from the default branch's Dockerfile (#472 MVP-B) ✅ runner PASS 2026-12-19, linux/amd64
+
+A repository opts in with `[image]` on its default branch. The Kitchen builds the image once per build key in a
+throwaway builder Box, packages and imports it with the verbs of Phase 8j, boots it once in a throwaway verifier
+Box, and only then names it with the alias `kitchen-dockerfile-<32 hex of the key>` in the Launch Project. The
+runner's step is `472-dockerfile` (`scripts/kitchen-e2e/steps/74-dockerfile-image.sh`), against kitchen-mock's
+`acme/widgets`:
+
+```toml
+# kitchen-setup.toml on main
+[image]
+dockerfile = ".kitchen/Dockerfile"
+files = ["packages.txt"]
+```
+
+```dockerfile
+# .kitchen/Dockerfile on main; .kitchen/packages.txt holds "hello"
+FROM sandcastle/kitchen-base:1
+COPY packages.txt /tmp/packages.txt
+RUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/packages.txt
+```
+
+**PASS miss:** the first Launch of issue 1 logs `Dockerfile image: .kitchen/Dockerfile from refs/heads/main at
+<commit>`, the recipe's SHA-256 and the build key, `miss`, the builder `kb-<12 hex>` and the verifier `kv-<12 hex>`
+with each phase's seconds, `verified: systemd, cloud-init done, <user> with sudo`, and ends `done`. The Box's
+`volatile.base_image` is the fingerprint the alias names, the image is `public: false`, no `kb-` or `kv-` Box is
+left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is active.
+
+**PASS hit:** after the Dockerfile changes on the branch `issues/1` alone, a second Launch of the same Box logs
+`Dockerfile image: hit, <alias> is <fingerprint>`, creates no builder, and boots the same fingerprint. The branch's
+Dockerfile is in the checkout and its `RUN touch /pr-only` is not in the image.
+
+**Measured** (kitchen-e2e VM, nested Incus, one run): cold Launch 431 s, of which the image took 313 s (builder
+55 s, `docker build` of the base and the recipe 201 s, package 20 s, import 3 s, verify 32 s); warm Launch 92 s.
+
+**PASS no `[image]`:** after a mock reset the Launch is the stock one (`mock-launch`), on another image, with no
+`Dockerfile image` line.
+
+**PASS refusals (unit, `cargo test --test dockerfile_image`):** a final image whose layers do not start with
+`sandcastle/kitchen-base:1`'s stops the Launch in its `build` phase, deletes the builder and creates no Box; a
+`VOLUME` stops it the same way; no command, stdin or environment of a builder, verifier or the packaging carries a
+token or a Kitchen secret; a second Launch of the same key waits for the first one's lock and takes its image.
+
 ## Phase 10 preflight — delegated in-place update
 
 Run `scripts/e2e-delegated-update.sh` from the checkout on a disposable Linux
@@ -6112,7 +6188,7 @@ repository_image_bake --test repository_image_triggers`.
 
 | Step | PASS when |
 |---|---|
-| **42a** generalize leaves nothing of the Launch | on a Box after a Launch with a proxy, `bash ~/.kitchen-setup/box/box.sh generalize` exits 0. None of these is left: `~/.t3/userdata`; in `~/.kitchen-setup` `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `*.new`; Claude Code's `projects`, `sessions`, `history.jsonl`, `todos`, `shell-snapshots`, `statsig`, `.credentials.json` and `~/.claude.json`; Codex's `sessions`, `history.jsonl`, `log`, `auth.json` and `state_*.sqlite`; the bash, zsh, Python, Node and less histories; `~/.config/gh/hosts.yml`. `wc -c ~/.kitchen-setup/env ~/.kitchen-setup/agent.env` prints `0` for both. `git config --global user.name` and `user.email` print nothing. `systemctl --user is-enabled kitchen-t3.service` is not `enabled`. `jq .auths ~/.docker/config.json` prints `null`, and `credHelpers` is still there. The clone, `~/.kitchen-setup/box`, `~/.t3/runtime`, the plugins, the skills and the instructions are still there. A second `generalize` prints `already` for every step and no `removed` line. Launch the Box again afterwards: T3 and its pairing come back. With `sudo` that asks for a password (or a `journalctl` that fails), the step `journal` ends `failed` with a `!!` line and `generalize` exits 1 |
+| **42a** generalize leaves nothing of the Launch | on a Box after a Launch with a proxy, `bash ~/.kitchen-setup/box/box.sh generalize` exits 0. None of these is left: `~/.t3/userdata`; in `~/.kitchen-setup` `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `t3.log.1`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `*.new`; Claude Code's `projects`, `sessions`, `history.jsonl`, `todos`, `shell-snapshots`, `statsig`, `.credentials.json` and `~/.claude.json`; Codex's `sessions`, `history.jsonl`, `log`, `auth.json` and `state_*.sqlite`; the bash, zsh, Python, Node and less histories; `~/.config/gh/hosts.yml`. `wc -c ~/.kitchen-setup/env ~/.kitchen-setup/agent.env` prints `0` for both. `git config --global user.name` and `user.email` print nothing. `systemctl --user is-enabled kitchen-t3.service kitchen-t3-keep.target` prints no `enabled`, and neither is `active`. `jq .auths ~/.docker/config.json` prints `null`, and `credHelpers` is still there. The clone, `~/.kitchen-setup/box`, `~/.t3/runtime`, the plugins, the skills and the instructions are still there. A second `generalize` prints `already` for every step and no `removed` line. Launch the Box again afterwards: T3 and its pairing come back. With `sudo` that asks for a password (or a `journalctl` that fails), the step `journal` ends `failed` with a `!!` line and `generalize` exits 1 |
 | **42b** a bake saves a build and moves the alias | after a writer's Launch that ends `done` and finds no image, its log has `Repository image $A: there is none, so the Kitchen bakes it again (job <n>)`. Job `<n>` has kind `bake` and the Machine `bake<owner><repo><8 hex>` (letters and digits only, no dash), ends `done`, and has the phases `machine`, `files`, `secrets`, `box`, `generalize`, `image`, `alias`, `remove`. Its log has `$A names $A-<YYYYMMDD-HHMMSS>, before nothing`. `sc image alias list` shows `$A` and the build with one fingerprint, and `$A`'s description is one line `kitchen-repo-image repository=<GitHub id> build=$A-<time> base=<the fingerprint of kitchen-box-latest> setup=<64 hex> secrets=<64 hex> siblings=-` (or the siblings, comma-separated). No Repository secret's value is in the description or the job's log. The log's last phase ends with `<bake Machine> deleted`, and `sc ls $P` has no bake Machine |
 | **42c** current and previous build stay | a second and a third bake (redeploy with another `kitchen-box-latest`, or change `mise.toml` on the default branch, and Launch as the writer). After the second, the log says `$A names <build 2>, before <build 1>` and both builds are listed. After the third, `<build 1>` is gone, and `<build 2>` and `<build 3>` are listed |
 | **42d** a failed bake leaves the alias | make the bake fail after phase 1 (for example a `mise.toml` whose task `setup` exits 1 on the default branch). The bake ends `failed` with `The bake failed in phase … The Repository image is as it was.` `$A` names the same fingerprint, with the same description, as before. The failed bake's log ends with `<bake Machine> deleted`, and `sc ls $P` has no bake Machine: it held the Repository secrets |
@@ -6443,6 +6519,23 @@ Unit coverage without an install:
 | **50n** reload uploads nothing | the same load again: every platform `0 blobs uploaded`, `already there`, `stable unchanged`. `sc-adm registry status --output json` carries `kitchenBaseFile` and `kitchenBase` with the same digests as the file; the text output has `Kitchen base N: R/sandcastle/kitchen-base@<index digest>` |
 | **50o** pull the base by digest | on `m`, `docker pull R/sandcastle/kitchen-base@<manifest digest>` exits 0 and the image ID is the recorded digest's config, or `crane digest R/sandcastle/kitchen-base:N` is the recorded `index_digest` |
 | **50l** remove | `sc-adm registry destroy --yes --delete-data`: the Machine, the record, the volume and `<prefix>-T.kitchen-base.json` are gone. The Kitchen and every other Machine of the install are unchanged (`incus list --all-projects` before and after differ by the registry only) |
+
+## Phase 51 — Box: T3 comes back after a stop (#488) ⚠️ written, not yet run: no runner step and no install has these steps
+
+Every agent on a Box runs as a T3 session, so a stopped T3 ends them all.
+The step `t3` makes systemd start T3 again after any stop. Run every step
+from a shell outside T3, as the runner does with `sc connect -q $P/<box> --`,
+never from an agent session on the Box itself: a stop sent from inside T3
+ends the shell that sent it. `$B` is a Box launched with this `box.sh`.
+**PASS:** every row.
+
+| Step | Do, and what must be observed |
+|---|---|
+| **51a** a plain stop comes back | `systemctl --user is-enabled kitchen-t3-keep.target` and `is-active` print `enabled` and `active`. Note `systemctl --user show -p MainPID --value kitchen-t3.service`, run `systemctl --user stop kitchen-t3.service`, and within 5 s the unit is `active` again with another `MainPID`, and T3 answers on its port |
+| **51b** a stop meant to last | `systemctl --user disable --now kitchen-t3-keep.target kitchen-t3.service`: after 10 s both are `inactive`. Launch `$B` again: the step `t3` ends `done`, both are `enabled` and `active`, and T3 answers |
+| **51c** no stop from inside T3 | in a T3 terminal on `$B` (its shell's `/proc/self/cgroup` names `app-t3code`), `bash ~/.kitchen-setup/box/box.sh generalize; echo rc=$?` prints the one line `!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect` and `rc=1`. T3 keeps its `MainPID`, both units stay `enabled`, and `~/.t3/userdata` is still there |
+| **51d** the log keeps a stop | after 51a, `grep -c '^-- T3 starts ' ~/.kitchen-setup/t3.log` is one more than before the stop, and the lines T3 printed before the stop are still above the last one. `truncate -s 11M ~/.kitchen-setup/t3.log`, then stop the unit as in 51a: when it is back, `t3.log.1` is 11 MiB and `t3.log` starts with a new `-- T3 starts` line followed by T3's output |
+| **51e** the agents are told | `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on `$B` hold, inside the Launch's section, `## T3` with `Never stop, restart or kill` and the line on running a Box script's test without `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

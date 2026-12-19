@@ -49,7 +49,18 @@ const maxBody = 1 << 20
 // systemd and cloud-init take its presence for a Docker container, and /etc/resolv.conf points at
 // systemd-resolved's stub as on the stock image, since Docker bind-mounts it during a build and no RUN can
 // replace it. Every other entry is copied unchanged.
-func Normalize(r io.Reader, w io.Writer) (Inventory, error) {
+func Normalize(r io.Reader, w io.Writer) (Inventory, error) { return normalize(r, w, false) }
+
+// NormalizeMachine is Normalize plus the reset of what a build leaves of a Machine's identity, for a repository's
+// own image (`sc image build package`): SSH host keys, a D-Bus machine ID file and cloud-init state are dropped,
+// and a machine ID becomes "uninitialized", so the first boot of each Machine makes its own. A package install in
+// a child's RUN can create any of them; the Kitchen base removes them itself, and Normalize keeps them so its
+// proof still sees them.
+func NormalizeMachine(r io.Reader, w io.Writer) (Inventory, error) { return normalize(r, w, true) }
+
+const uninitializedMachineID = "uninitialized\n"
+
+func normalize(r io.Reader, w io.Writer, resetIdentity bool) (Inventory, error) {
 	tr := tar.NewReader(r)
 	tw := tar.NewWriter(w)
 	inv := Inventory{Entries: map[string]Entry{}, Bodies: map[string][]byte{}}
@@ -68,14 +79,25 @@ func Normalize(r io.Reader, w io.Writer) (Inventory, error) {
 		case "etc/resolv.conf":
 			hdr = &tar.Header{Name: hdr.Name, Typeflag: tar.TypeSymlink, Linkname: StubResolvConf, Mode: 0o777, ModTime: hdr.ModTime, Format: tar.FormatPAX}
 		}
+		var body io.Reader = tr
+		if resetIdentity && hdr.Typeflag != tar.TypeDir {
+			switch {
+			case strings.HasPrefix(name, "etc/ssh/ssh_host_"),
+				strings.HasPrefix(name, "var/lib/cloud/"),
+				name == "var/lib/dbus/machine-id" && hdr.Typeflag == tar.TypeReg:
+				continue
+			case name == "etc/machine-id" && hdr.Typeflag == tar.TypeReg:
+				hdr = &tar.Header{Name: hdr.Name, Typeflag: tar.TypeReg, Mode: 0o444, Size: int64(len(uninitializedMachineID)), ModTime: hdr.ModTime, Format: tar.FormatPAX}
+				body = strings.NewReader(uninitializedMachineID)
+			}
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return inv, err
 		}
-		var body io.Reader = tr
 		var keep *bytes.Buffer
 		if readBodies[name] && hdr.Typeflag == tar.TypeReg && hdr.Size <= maxBody {
 			keep = &bytes.Buffer{}
-			body = io.TeeReader(tr, keep)
+			body = io.TeeReader(body, keep)
 		}
 		if hdr.Typeflag == tar.TypeReg {
 			if _, err := io.Copy(tw, body); err != nil {
@@ -282,4 +304,38 @@ func hasComponent(p string, names ...string) bool {
 		}
 	}
 	return false
+}
+
+// MachineRequired is what any Machine image must hold to boot and be provisioned: systemd as init, cloud-init to
+// make the login user, sshd and sudo. A repository's image derives from the Kitchen base, so a missing one means
+// the Dockerfile removed it or did not start FROM the base.
+var MachineRequired = []string{
+	"usr/sbin/init",
+	"usr/lib/systemd/systemd",
+	"usr/bin/cloud-init",
+	"usr/sbin/sshd",
+	"usr/bin/sudo",
+}
+
+// OSRelease reads ID and VERSION_CODENAME of the rootfs's os-release, for the image's os and release properties.
+func (inv Inventory) OSRelease() (id, codename string) {
+	body := inv.Bodies["etc/os-release"]
+	if len(body) == 0 {
+		body = inv.Bodies["usr/lib/os-release"]
+	}
+	sc := bufio.NewScanner(bytes.NewReader(body))
+	for sc.Scan() {
+		key, value, ok := strings.Cut(sc.Text(), "=")
+		if !ok {
+			continue
+		}
+		value = strings.Trim(value, `"'`)
+		switch key {
+		case "ID":
+			id = value
+		case "VERSION_CODENAME":
+			codename = value
+		}
+	}
+	return id, codename
 }

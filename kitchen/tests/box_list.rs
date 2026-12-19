@@ -648,7 +648,7 @@ async fn the_toast_stops_following_a_job_its_worker_lost(app: Application) -> la
     let (_, _, _) = everyones_boxes(&app).await?;
     launched_again("bob-kitchen-7").await?;
 
-    app.travel(76.minutes());
+    app.travel(106.minutes());
     let bob = sign_in(&app, "bob").await;
     app.get("/")
         .with_cookies_from(&bob)

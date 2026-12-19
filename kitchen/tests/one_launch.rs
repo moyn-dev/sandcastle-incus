@@ -189,12 +189,12 @@ async fn a_job_that_waited_in_the_queue_is_not_lost_before_its_own_run_time_pass
         .assert_redirect_to(format!("/jobs/{}", waited.id));
     assert_eq!(Job::find_or_fail(waited.id).await?.state, JobState::Running);
 
-    app.travel(54.minutes());
+    app.travel(84.minutes());
     launch_as_bob(&app)
         .await
         .assert_redirect_to(format!("/jobs/{}", waited.id));
 
-    // 76 minutes after it began, no attempt of it runs any more.
+    // 106 minutes after it began, no attempt of it runs any more.
     app.travel(2.minutes());
     launch_as_bob(&app)
         .await
@@ -216,19 +216,19 @@ async fn a_job_is_not_lost_while_its_second_attempt_runs_however_late_that_began
     let job = the_newest_job().await?;
     jobs::begin(&job).await?;
 
-    // The first attempt ended with its worker, and the queue delivered the job again 70 minutes
+    // The first attempt ended with its worker, and the queue delivered the job again 100 minutes
     // later, behind other jobs.
-    app.travel(70.minutes());
+    app.travel(100.minutes());
     jobs::begin(&job).await?;
 
-    // 90 minutes after the job began, 20 into its second attempt.
+    // 120 minutes after the job began, 20 into its second attempt.
     app.travel(20.minutes());
     launch_as_bob(&app)
         .await
         .assert_redirect_to(format!("/jobs/{}", job.id));
     assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Running);
 
-    app.travel(56.minutes());
+    app.travel(86.minutes());
     launch_as_bob(&app)
         .await
         .assert_redirect_to(format!("/jobs/{}", job.id + 1));
@@ -243,7 +243,7 @@ async fn a_job_that_was_given_up_as_lost_is_not_begun(app: Application) -> larav
     let _queue = queue::fake();
     launch_as_bob(&app).await;
     let lost = the_newest_job().await?;
-    app.travel(76.minutes());
+    app.travel(106.minutes());
     launch_as_bob(&app).await;
 
     // The worker holds the job as the queue delivered it, queued, and asks to begin it.
@@ -326,7 +326,7 @@ async fn a_stalled_launch_dies_with_its_attempt_and_the_launch_after_it_leaves_a
     assert!(stalled.await.is_err_and(|ended| ended.is_cancelled()));
     eventually("the stalled sc is killed", || !alive(pid)).await;
 
-    app.travel(74.minutes());
+    app.travel(104.minutes());
     launch_as_bob(&app)
         .await
         .assert_redirect_to(format!("/jobs/{}", first.id));

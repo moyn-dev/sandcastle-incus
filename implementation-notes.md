@@ -13441,3 +13441,58 @@ the live run showed no doubled names.
 **Alternatives.** Moving `incus admin init` into the image too (rejected: it needs a running daemon and the Box's own storage, and a Box must start with a fresh Incus state); dropping `[setup] apt` (kept, so a Box from the stock image during rollout still works).
 
 **Why.** It makes this repo's own e2e Boxes start with Incus and Tailscale present, and it is the dogfood case for the Dockerfile path. Locally the image builds from `sandcastle/kitchen-base:1` in about 2 minutes and holds incus, tailscale, jq, make, setfacl and gpg.
+## 2026-12-19 — #488 T3 on a Box comes back after a stop
+
+**The keeper starts only beside a T3 its unit runs.** The step `t3` enables `kitchen-t3-keep.target` at every Launch, but starts it only when `kitchen-t3.service` is active. The step leaves a T3 that answers running, also one an older `box.sh` started outside the unit. Started beside that T3, the keeper would start the unit on a port T3 holds, and the unit would fail every 5 s. Alternative: always `enable --now`, as the brief puts it. Rejected for that loop; on every Box since #255 the unit runs T3, so the two are the same there.
+
+**generalize names the keeper only when its file is there.** Measured on systemd 259 with a probe unit: `systemctl --user disable --now <missing>.target <unit>.service` fails with `Unit ... does not exist` and stops neither. A Box from before the keeper would then keep T3 running through generalize. Alternative: one call with both always, then a second call for the unit on failure. Rejected: two paths for one stop.
+
+**The test's systemctl stub keeps the started units.** `-q is-active` read a constant `exit 1` before; it now reads `$HOME/active`, which `start`, `restart` and `disable --now` keep, so the tests see the keeper start and stop. A Launch's step `t3` is never `already` in the tests (the `loginctl` stub answers `no` for linger), so the idempotence check counts the keeper's starts instead.
+
+**The guard reads `/proc/self/cgroup` for `app-t3code` or `kitchen-t3.service`.** Measured on this Box: an agent's shell is in `app.slice/app-t3code.slice/app-t3code-agents.slice/t3code-claude-<id>.scope`, not in `kitchen-t3.service`, which holds T3's own process. Both patterns count. `KITCHEN_SELF_CGROUP` names another file for the tests, which may themselves run inside T3; `on_lb` hands them a login session's cgroup. It is left out of the README's surface: no user sets it. `generalize` calls the guard before its first step, so a refusal changes nothing; the step `t3` calls it only on the path that restarts T3, so a Launch from inside T3 whose T3 answers still runs.
+
+**`install-bundle.sh` (#472, item 3 of #488) is not on any branch yet.** When it lands, its `install` must stop the keeper with the unit in one job (`systemctl --user stop kitchen-t3-keep.target kitchen-t3.service`, or T3 comes back in the middle of the tool swap) and call `t3_guard` from `box.sh`, or the same check, before it stops anything. Its tests must run with a scratch `HOME`, `env -i` with a scratch `XDG_RUNTIME_DIR` and no `DBUS_SESSION_BUS_ADDRESS`, and a stub `systemctl` first on `PATH`, as `images/boxtest/tools.sh` does.
+
+**t3.log is appended and rotated by the unit itself, at 10 MiB, one old copy.** `StandardOutput=append:` plus an `ExecStartPre=/bin/sh -c '...'` that moves a `t3.log` over 10 MiB (10485760 bytes) to `t3.log.1` and appends `-- T3 starts <UTC time>`. Measured with probe units on this Box's systemd 259, the second with the exact line `box.sh` writes: systemd opens the `append:` file for each command, so after the move `ExecStart`'s output and errors (`StandardError=inherit`) land in the new `t3.log`, and a start under the limit appends to the old one. The marker is written with `>>` to the path, not to the `ExecStartPre`'s own standard output, which systemd opened before the move. 10 MiB with one copy bounds the log at about 20 MiB and keeps several restarts of a normal T3. Alternatives: `logrotate` (not on every image, and it runs on a timer, not at a start); a rotation inside `box.sh serve` (its output is already open when it runs); the journal (the Box has none to read, and generalize empties it). A running T3 keeps the `truncate:` it started with until its next start, which then rotates as above.
+
+### 2026-12-19: #488 review follow-up, a scratch XDG_RUNTIME_DIR, not an absent one
+
+`box.sh` sets `XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}`, so a test that only leaves the variable out
+still reaches the Box's systemd. `session.md` now says to point it at a scratch directory, as `tools.sh` does, or to
+stub `systemctl`. The considered alternative, dropping the fallback in `box.sh`, would break a Launch over
+`sc connect`, which opens no session and relies on it. `unit_answers` now says only "it ended" for an inactive or
+failed unit: with the keeper active, systemd does start it again, after its start limit.
+## 2026-12-19 — #472 MVP-A: `sc image build package` and `sc image import`
+
+**The package resets identity; the proof's Normalize does not.** `machineimage.NormalizeMachine` drops SSH host keys, cloud-init state and `/var/lib/dbus/machine-id` and writes `uninitialized` to `/etc/machine-id`, because a child's `RUN apt-get install` can create any of them and the Kitchen cannot fix a Dockerfile. `Normalize` stays as it was so the Kitchen base proof (Phase 8g) still sees what the base itself leaves. Everything else `Forbidden` lists (Git metadata, credentials, agent and Launch state, homes, logins) is refused, not stripped: deleting someone's files silently would hide a recipe mistake.
+
+**Required paths are the boot minimum, not `BaseRequired`.** `MachineRequired` is systemd, cloud-init, sshd and sudo. `BaseRequired` holds the Kitchen base's tools too; a repository may remove one of those and still boot.
+
+**Extra JSON fields.** The interface named `metadata`, `rootfs`, `sha256`, `contract_version`; `package` also prints `fingerprint` (SHA-256 of metadata.tar then rootfs, as Incus computes it) and `architecture`. Additive; the Kitchen may check the import's fingerprint against it.
+
+**Rootfs compressed with zstd in-process** (`klauspost/compress`, already in the module graph, now direct): no `zstd` binary on the Kitchen Machine, static build. Encoder concurrency 2. A 1.4 GB export measured 79 MB peak RSS. The rootfs bytes are not reproducible across runs; reuse keys on the fingerprint of the files actually imported, so a re-import of the same directory converges, a re-package does not.
+
+**Idempotent import.** The fingerprint is computed locally first; an image already there is reused, an upload that fails while another import of the same files lands is treated as reused, and the alias goes through the same create-or-move-in-one-update helper as `sc image alias set` (extracted to `setImageAlias`). `--description` sets the image's description property on a fresh upload and the alias description; without it a moved alias keeps its own.
+
+
+## 2026-12-19 — #472 MVP-B: the Kitchen Launches from the default branch's Dockerfile
+
+**The gate reads the default branch's file, at most once.** A Launch that read its `kitchen-setup.toml` from the default branch already holds the text and asks nothing more, so a repository without `[image]` launches with the same GitHub requests as before. A Launch of an existing branch reads the default branch's file once; `run.rs`'s `DefaultFile` shares that read with the sibling check, which read it in the same case before. Two tests changed for it: a branch launch whose file names no sibling now reads the default file once (`a_branch_whose_file_names_no_sibling_reads_the_default_file_once`), and a branch launch that judges its Repository image reads the default `kitchen-setup.toml` once and `mise.toml` never (`repository_image_triggers.rs`). Alternative: trust the branch's file to say whether to look, which lets a branch that predates `[image]` boot the stock image. A default file that does not parse counts as opting in only when a line starts with `[image]`, so a broken file elsewhere does not stop a Launch that never asked for an image.
+
+**The key's content ID is Git's blob ID.** `image_at` already verifies every blob against its ID, so the SHA-1 blob ID is a content hash the snapshot proved; hashing every body with SHA-256 again would make a hit read every file. The recipe's own SHA-256 is in the key too, as the recipe revision the log shows. The repository's ID is not in the key: two repositories with the same inputs build the same image, and the image holds no secret. The key has its own format tag (`kitchen-dockerfile-key/1`) apart from `sc image build plan`'s, which the MVP does not call: it needs the install's registry and approvals.
+
+**The ignore rules go through `sc image build filter`.** That is Moby's matcher; a second matcher in Rust would drift. The call happens only when the snapshot has ignore rules. The recipe goes to the builder apart (`recipe/<name>`, `docker build -f`), and into `context/` only when the rules keep it, so `COPY . .` sees what Docker would.
+
+**Candidate alias, then the cache alias.** `sc image import` needs `--alias`; the import names `kitchen-dockerfile-candidate-<32 hex>`, and only the verified fingerprint gets `kitchen-dockerfile-<32 hex>` with `sc image alias set`. A candidate that fails verification is removed with `sc image rm`. The candidate alias of a verified image stays beside the cache alias: `sc` has no verb that deletes an alias alone.
+
+**The export pipe is `bash -o pipefail` on the Kitchen's Machine.** The framework's process API has no pipe between two processes, and a root filesystem does not fit in memory. `sc::export_and_package` runs `"$0" connect -q "$1" -- "$2" | "$0" image build package ...` with every value as its own argument, so nothing is interpolated into the script, and with `sc`'s minimal environment.
+
+**The builder runs Docker with `sudo` and without BuildKit flags.** The stock Box image has `docker.io` but no `docker-buildx`, and the builder runs no `box.sh`, so its login user is not in the group `docker`. The derivation check compares the final image's `RootFS.Layers` with the base's prefix; `jq` and `python3` are in the stock image.
+
+**Timeouts grew for every job kind's lost rule.** A cold build (about 15 minutes) and a normal Launch do not fit in 27 minutes. `LaunchBox` has `timeout = 50.minutes()`, the attempt's `DEADLINE` 47 minutes, the build its own `BUILD_DEADLINE` of 30 minutes inside it (so the builder and verifier are deleted on a slow build), and `jobs::LOST_AFTER_MINUTES` went from 75 to 105 to keep `timeout * 2 <= lost`. A lost job of any kind now frees its Box 30 minutes later. Alternative: move the build out of the Launch into its own queued job and resume the Launch, which the long plan's PR 13 does; out of scope for the MVP.
+
+**Cleanup on cancel.** `build` deletes the builder and the verifier after its own deadline, failure or success. A worker killed mid-build leaves them; the next build of the same key deletes `kb-`/`kv-` of its key first, and the key's lock (`Lock::get`) is released on drop or expires after 40 minutes. A builder of a key never built again stays until an operator deletes it.
+
+**Names.** `kb-<12 hex>` and `kv-<12 hex>` are valid Box names and could in theory match a Box of a person `kb` and a repository named like twelve hex digits. Accepted for the MVP; the brief chose these names.
+
+**Architecture.** The Kitchen's own (`std::env::consts::ARCH`): the Launch Project's Boxes run on the same host.

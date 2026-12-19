@@ -1,0 +1,656 @@
+//! A Launch whose repository has `[image]` on its default branch (#472, MVP-B): the Box boots the
+//! verified Dockerfile image of the build key, built once in a throwaway builder Box. GitHub is a
+//! fake with real Git object IDs; `sc` is a fake Launch Project.
+
+mod support;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+
+use app::actions::launch::{LaunchTarget, box_name};
+use app::jobs::LaunchBox;
+use app::models::{BoxRecord, Job, JobKind, JobLine, JobState};
+use laravel::auth::social::Token;
+use laravel::cache;
+use laravel::http::client::{self, Request};
+use laravel::model::create;
+use laravel::process::{self, Invocation, ProcessFake};
+use laravel::testing::prelude::*;
+use laravel::{crypt, queue};
+use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
+use serde_json::{Value, json};
+use support::github_app::*;
+
+const PROJECT: &str = "/sc/acme/boxes";
+const BOX: &str = "bob-kitchen-7";
+const FINGERPRINT: &str = "f00dfeedf00dfeedf00dfeedf00dfeedf00dfeedf00dfeedf00dfeedf00dfeed";
+const REPO_API: &str = "https://api.github.com/repos/moyn-dev/kitchen";
+
+fn live_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://kitchen.example.dev"),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("GITHUB_CLIENT_ID", "Iv23-kitchen"),
+            ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
+            ("KITCHEN_PROXY_URL", "https://proxy.example.dev"),
+            ("KITCHEN_PROXY_API_KEY", "proxy-key-12345678"),
+        ])
+        .create()
+}
+
+fn sha1(kind: &str, content: &[u8]) -> String {
+    let mut object = format!("{kind} {}\0", content.len()).into_bytes();
+    object.extend_from_slice(content);
+    digest(&SHA1_FOR_LEGACY_USE_ONLY, &object)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+enum Object {
+    Blob(Vec<u8>),
+    Tree(Vec<(String, String, String)>),
+    Commit(String),
+}
+
+type File = (&'static str, &'static str, &'static [u8]);
+
+/// The Git database of moyn-dev/kitchen: one commit on `main`.
+struct Git {
+    objects: HashMap<String, Object>,
+    main: String,
+}
+
+impl Git {
+    fn of(files: &[File]) -> Self {
+        let mut git = Self {
+            objects: HashMap::new(),
+            main: String::new(),
+        };
+        let root = git.tree(files, "");
+        let commit = sha1("commit", format!("tree {root}\n\nfake\n").as_bytes());
+        git.objects.insert(commit.clone(), Object::Commit(root));
+        git.main = commit;
+        git
+    }
+
+    fn tree(&mut self, files: &[File], prefix: &str) -> String {
+        let mut entries: BTreeMap<String, (String, String)> = BTreeMap::new();
+        let mut directories: BTreeMap<String, Vec<File>> = BTreeMap::new();
+        for &(path, mode, bytes) in files {
+            let Some(rest) = path.strip_prefix(prefix) else {
+                continue;
+            };
+            match rest.split_once('/') {
+                Some((directory, _)) => directories
+                    .entry(directory.to_owned())
+                    .or_default()
+                    .push((path, mode, bytes)),
+                None => {
+                    let id = sha1("blob", bytes);
+                    self.objects.insert(id.clone(), Object::Blob(bytes.to_vec()));
+                    entries.insert(rest.to_owned(), (mode.to_owned(), id));
+                }
+            }
+        }
+        for (directory, inside) in directories {
+            let id = self.tree(&inside, &format!("{prefix}{directory}/"));
+            entries.insert(format!("{directory}/"), ("40000".to_owned(), id));
+        }
+        let entries: Vec<(String, String, String)> = entries
+            .into_iter()
+            .map(|(name, (mode, id))| (mode, name.trim_end_matches('/').to_owned(), id))
+            .collect();
+        let mut object = Vec::new();
+        for (mode, name, id) in &entries {
+            object.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+            object.extend((0..20).map(|at| u8::from_str_radix(&id[at * 2..at * 2 + 2], 16).unwrap()));
+        }
+        let id = sha1("tree", &object);
+        self.objects.insert(id.clone(), Object::Tree(entries));
+        id
+    }
+
+    fn answer(&self, request: &Request) -> client::FakeResponse {
+        let path = request.url().strip_prefix(REPO_API).unwrap_or("?");
+        let not_found = || client::response().status(404).json(json!({"message": "Not Found"}));
+        if path == "/git/ref/heads/main" {
+            return client::response().json(json!({"object": {"sha": self.main, "type": "commit"}}));
+        }
+        let Some((kind, id)) = path.strip_prefix("/git/").and_then(|rest| rest.split_once('/')) else {
+            return not_found();
+        };
+        match (kind, self.objects.get(id)) {
+            ("commits", Some(Object::Commit(tree))) => {
+                client::response().json(json!({"sha": id, "tree": {"sha": tree}}))
+            }
+            ("trees", Some(Object::Tree(entries))) => {
+                let tree: Vec<Value> = entries
+                    .iter()
+                    .map(|(mode, name, sha)| match self.objects.get(sha) {
+                        Some(Object::Blob(bytes)) => {
+                            json!({"path": name, "mode": mode, "type": "blob", "sha": sha, "size": bytes.len()})
+                        }
+                        _ => json!({"path": name, "mode": "040000", "type": "tree", "sha": sha}),
+                    })
+                    .collect();
+                client::response().json(json!({"sha": id, "tree": tree, "truncated": false}))
+            }
+            ("blobs", Some(Object::Blob(bytes))) => client::response()
+                .header("content-type", "application/vnd.github.raw")
+                .body(bytes.clone()),
+            _ => not_found(),
+        }
+    }
+}
+
+const SETUP: &[u8] = b"[image]\ndockerfile = \".kitchen/Dockerfile\"\nfiles = [\"packages.txt\", \"notes.md\"]\n";
+const RECIPE: &[u8] = b"FROM sandcastle/kitchen-base:1\nCOPY . /tmp/ctx/\nRUN apt-get install -y hello\n";
+const NOTES: &[u8] = b"# notes\n";
+const SENTINEL: &[u8] = b"never sent\n";
+
+fn opted_in() -> Vec<File> {
+    vec![
+        ("kitchen-setup.toml", "100644", SETUP),
+        (".kitchen/Dockerfile", "100644", RECIPE),
+        (".kitchen/packages.txt", "100644", b"hello\n"),
+        (".kitchen/notes.md", "100644", NOTES),
+        (".kitchen/sentinel.txt", "100644", SENTINEL),
+    ]
+}
+
+/// GitHub: the repository, the App's mint, no issue branch, the default branch's file and its
+/// Git objects.
+fn github(files: &[File]) -> client::HttpFake {
+    let git = Arc::new(Git::of(files));
+    let setup = files
+        .iter()
+        .find(|(path, _, _)| *path == "kitchen-setup.toml")
+        .map(|(_, _, bytes)| String::from_utf8(bytes.to_vec()).unwrap());
+    let mut repository = a_writer();
+    repository["default_branch"] = json!("main");
+    let fake = client::fake()
+        .with("api.github.com/repos/moyn-dev/kitchen", repository)
+        .with(MINT_PATH, mints(REPOSITORY_ID, "moyn-dev/kitchen"))
+        .with("api.github.com/repos/moyn-dev/kitchen/git/ref/heads/issues/7", 404);
+    let fake = match setup {
+        Some(text) => fake.with(
+            "api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml",
+            client::response().body(text),
+        ),
+        None => fake.with("api.github.com/repos/moyn-dev/kitchen/contents/kitchen-setup.toml", 404),
+    };
+    fake.with(
+        "api.github.com/repos/moyn-dev/kitchen/git/*",
+        move |request: &Request| git.answer(request),
+    )
+    .prevent_stray_requests()
+}
+
+/// The Launch Project as the fake `sc` keeps it.
+#[derive(Default)]
+struct Project {
+    machines: Vec<String>,
+    aliases: Vec<(String, String)>,
+    /// What the builder's build script exits with.
+    build_exit: i32,
+}
+
+type Shared = Arc<Mutex<Project>>;
+
+fn argument(invocation: &Invocation, at: usize) -> String {
+    invocation.arguments()[at].to_string_lossy().into_owned()
+}
+
+fn machine_of(path: &str) -> String {
+    path.rsplit('/').next().unwrap().to_owned()
+}
+
+fn sc(project: &Shared) -> ProcessFake {
+    let listed = project.clone();
+    let created = project.clone();
+    let deleted = project.clone();
+    let aliased = project.clone();
+    let moved = project.clone();
+    let built = project.clone();
+    let packaged = json!({"metadata": "m", "rootfs": "r", "sha256": "abc", "fingerprint": "pkg",
+        "architecture": "x86_64", "contract_version": 1});
+    let imported = json!({"fingerprint": FINGERPRINT, "alias": "x", "reused": false});
+    let filtered = json!({"kept": ["Dockerfile", "packages.txt"], "ignored": ["notes.md"],
+        "recipe_visible_to_copy": true});
+
+    process::fake()
+        .with("sc ls --json *", move |_: &Invocation| {
+            let entries: Vec<Value> = listed
+                .lock()
+                .unwrap()
+                .machines
+                .iter()
+                .map(|name| json!({"name": name, "kind": "machine", "state": "running", "privateIP": "10.0.0.5"}))
+                .collect();
+            process::result().output(json!({"listings": [{"path": PROJECT, "entries": entries}]}).to_string())
+        })
+        .with("sc image alias list *", move |_: &Invocation| {
+            let aliases: Vec<Value> = aliased
+                .lock()
+                .unwrap()
+                .aliases
+                .iter()
+                .map(|(name, fingerprint)| json!({"name": name, "fingerprint": fingerprint, "description": ""}))
+                .collect();
+            process::result().output(Value::from(aliases).to_string())
+        })
+        .with("sc image alias set *", move |invocation: &Invocation| {
+            let (alias, fingerprint) = (argument(invocation, 3), argument(invocation, 4));
+            let mut project = moved.lock().unwrap();
+            project.aliases.retain(|(name, _)| *name != alias);
+            project.aliases.push((alias, fingerprint));
+            process::result()
+        })
+        .with(
+            "sc image build filter *",
+            process::result().output(filtered.to_string()),
+        )
+        .with("sc image import *", process::result().output(imported.to_string()))
+        .with("sc image rm *", process::result())
+        .with("bash -o pipefail *", process::result().output(packaged.to_string()))
+        .with("sc create *", move |invocation: &Invocation| {
+            created
+                .lock()
+                .unwrap()
+                .machines
+                .push(machine_of(&argument(invocation, 1)));
+            process::result().output("Machine created.\n")
+        })
+        .with("sc delete *", move |invocation: &Invocation| {
+            let name = machine_of(&argument(invocation, 1));
+            deleted.lock().unwrap().machines.retain(|machine| *machine != name);
+            process::result()
+        })
+        .with("sc connect -q * -- true", "")
+        .with("sc connect -q */kb-* -- *rm -rf*", "")
+        .with("sc connect -q */kb-* -- *set -u*", move |_: &Invocation| {
+            let exit = built.lock().unwrap().build_exit;
+            process::result().output("-- built\n").exit_code(exit)
+        })
+        .with(
+            "sc connect -q */kv-* -- *set -u*",
+            "verified: systemd, cloud-init done, ubuntu with sudo\n",
+        )
+        .with("sc connect -q * tar -x -C *", "")
+        .with("sc connect -q *box.sh secrets*", box_output())
+        .prevent_stray_processes()
+}
+
+fn box_output() -> String {
+    "-- packages: apt\n   already 0s\n== 4. box\n-- repo: clone moyn-dev/kitchen\n   done 3s\n\
+     Thread path: /threads/abc\n== 5. pairing\nPairing id: pair-123\n\
+     Pairing URL: http://0.0.0.0:3773/pair#token=ghu_PairingToken1234567890\n\
+     App link: t3code://pair?token=ghu_PairingToken1234567890\n"
+        .to_owned()
+}
+
+fn ran(processes: &ProcessFake, part: &str) -> Vec<String> {
+    processes
+        .ran()
+        .iter()
+        .map(|process| process.command().to_owned())
+        .filter(|command| command.contains(part))
+        .collect()
+}
+
+async fn stored_log() -> laravel::Result<String> {
+    let lines = JobLine::query().order_by(JobLine::id.asc()).get().await?;
+
+    Ok(lines.into_iter().map(|line| line.text + "\n").collect())
+}
+
+async fn recorded_launch() -> laravel::Result<Job> {
+    installed(granted()).await?;
+    let user = app::models::User::factory().create().await?;
+    let target = LaunchTarget::issue("moyn-dev/kitchen".parse()?, 7);
+    let name = box_name("bob", &target)?;
+    create!(BoxRecord {
+        machine: name.as_str(),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        kind: "issues",
+        number: 7_u64,
+        branch: "issues/7",
+        launched_at: laravel::now(),
+    })
+    .await?;
+
+    create!(Job {
+        kind: JobKind::Launch,
+        machine: name.as_str(),
+        user_id: user.id,
+        owner: "moyn-dev",
+        repo: "kitchen",
+        state: JobState::Queued,
+    })
+    .await
+}
+
+fn launch_box(job: &Job) -> laravel::Result<LaunchBox> {
+    Ok(LaunchBox {
+        job: job.clone(),
+        token: crypt::encrypt(Token {
+            access: "ghu_LauncherToken1234567890".to_owned(),
+            refresh: None,
+            expires_at: Some(laravel::time::Timestamp::from_second(4_000_000_000)?),
+            scopes: Vec::new(),
+        })?,
+        thread: None,
+        link_to_hub: None,
+    })
+}
+
+/// The cache alias and the build key a first Launch logged.
+fn alias_and_key(log: &str) -> (String, String) {
+    let at = log.find(": miss, kitchen-dockerfile-").expect("a miss in the log") + ": miss, ".len();
+    let alias = log[at..at + "kitchen-dockerfile-".len() + 32].to_owned();
+    let key = log
+        .split("build key ")
+        .nth(1)
+        .and_then(|rest| rest.get(..64))
+        .expect("the key in the log")
+        .to_owned();
+
+    (alias, key)
+}
+
+async fn forget_the_launch() -> laravel::Result<()> {
+    BoxRecord::query().delete().await?;
+    Job::query().delete().await?;
+    JobLine::query().delete().await?;
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_miss_builds_verifies_and_aliases_the_image_and_the_box_boots_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let http = github(&opted_in());
+    let project = Shared::default();
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+
+    app.job(launch_box(&job)?).await.assert_succeeded();
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
+    let builders = ran(&processes, "sc create /sc/acme/boxes/kb-");
+    assert_eq!(builders.len(), 1, "{log}");
+    assert!(
+        builders[0].ends_with("--image kitchen-box-latest --port 3773 --nesting"),
+        "{builders:?}"
+    );
+    let verifiers = ran(&processes, "sc create /sc/acme/boxes/kv-");
+    assert_eq!(verifiers.len(), 1);
+    assert!(
+        verifiers[0].contains(&format!("--image {FINGERPRINT} ")),
+        "{verifiers:?}"
+    );
+    assert_eq!(
+        ran(&processes, &format!("sc create {PROJECT}/{BOX}")),
+        [format!(
+            "sc create {PROJECT}/{BOX} --image {FINGERPRINT} --port 3773 --nesting --kvm"
+        )]
+    );
+    // The alias is set only after the verifier answered, and the throwaway Boxes are gone.
+    let commands: Vec<String> = processes.ran().iter().map(|p| p.command().to_owned()).collect();
+    let verified = commands
+        .iter()
+        .position(|c| c.contains("/kv-") && c.contains("set -u"))
+        .unwrap();
+    let aliased = commands
+        .iter()
+        .position(|c| c.starts_with("sc image alias set kitchen-dockerfile-"))
+        .unwrap();
+    assert!(verified < aliased);
+    assert_eq!(project.lock().unwrap().machines, [BOX.to_owned()]);
+    assert_eq!(ran(&processes, "sc delete ").len(), 2, "{commands:#?}");
+    // The import names a candidate alias; only the verified image gets the key's alias.
+    assert!(ran(&processes, "sc image import ")[0].contains("--alias kitchen-dockerfile-candidate-"));
+    assert!(ran(&processes, "sc image import ")[0].contains("--project boxes"));
+    let (alias, _) = alias_and_key(&log);
+    assert_eq!(project.lock().unwrap().aliases, [(alias, FINGERPRINT.to_owned())]);
+
+    for line in [
+        "Dockerfile image: .kitchen/Dockerfile from refs/heads/main at ",
+        "recipe sha256 ",
+        "build key ",
+        "verified: systemd",
+        "Dockerfile image: build done, ",
+    ] {
+        assert!(log.contains(line), "{line} in {log}");
+    }
+    http.assert_sent(|request| request.url().ends_with("/git/ref/heads/main"));
+    http.assert_not_sent(|request| request.url().ends_with(&sha1("blob", SENTINEL)));
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn the_builder_gets_the_base_and_the_kept_files_and_no_secret(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut files = opted_in();
+    files.push((".kitchen/.dockerignore", "100644", b"*.md\n"));
+    let http = github(&files);
+    let project = Shared::default();
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+
+    app.job(launch_box(&job)?).await.assert_succeeded();
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
+    assert!(log.contains("leaves out notes.md"), "{log}");
+    let filter = processes
+        .ran()
+        .into_iter()
+        .find(|process| process.command().starts_with("sc image build filter"))
+        .expect("the ignore rules applied by sc");
+    let input: Value = serde_json::from_slice(filter.input().unwrap_or_default())?;
+    assert_eq!(
+        input,
+        json!({"recipe": "Dockerfile", "paths": ["Dockerfile", "packages.txt", "notes.md"], "ignore_rules": "*.md\n"})
+    );
+
+    let sent = processes
+        .ran()
+        .into_iter()
+        .find(|process| process.command().contains("/kb-") && process.command().contains("rm -rf"))
+        .expect("the context sent to the builder");
+    let mut names = Vec::new();
+    let mut archive = tar::Archive::new(sent.input().unwrap_or_default());
+    for entry in archive.entries()? {
+        let entry = entry?;
+        names.push((entry.path()?.to_string_lossy().into_owned(), entry.header().mode()?));
+    }
+    for name in [
+        "base/Dockerfile",
+        "base/upstream",
+        "recipe/Dockerfile",
+        "context/Dockerfile",
+        "context/packages.txt",
+    ] {
+        assert!(names.contains(&(name.to_owned(), 0o644)), "{name} in {names:?}");
+    }
+    assert!(names.iter().any(|(name, _)| name == "base/bootstrap.sh"), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|(name, _)| name.contains("notes.md") || name.contains("sentinel") || name.contains(".git")),
+        "{names:?}"
+    );
+    // A file the rules leave out is not even read.
+    http.assert_not_sent(|request| request.url().ends_with(&sha1("blob", NOTES)));
+
+    // Nothing of the Launch's secrets reaches a builder, a verifier or the packaging.
+    let mut checked = 0;
+    for process in processes.ran() {
+        let command = process.command().to_owned();
+        if !(command.contains("/kb-")
+            || command.contains("/kv-")
+            || command.starts_with("bash ")
+            || command.starts_with("sc image"))
+        {
+            continue;
+        }
+        checked += 1;
+        let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        for secret in ["ghs_", "ghu_", "ghr_", "proxy-key-12345678", "GH_TOKEN", "GH_RENEWAL"] {
+            assert!(
+                !command.contains(secret) && !stdin.contains(secret),
+                "{secret} in {command}"
+            );
+        }
+        assert!(!process.inherits_env(), "{command}");
+        for name in ["GH_TOKEN", "APP_KEY", "KITCHEN_PROXY_API_KEY", "GITHUB_CLIENT_SECRET"] {
+            assert!(process.env(name).is_none(), "{name} in {command}");
+        }
+    }
+    assert!(checked >= 8, "{checked}");
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_hit_creates_no_builder(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let _http = github(&opted_in());
+    let first = sc(&Shared::default());
+    let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+    let (alias, _) = alias_and_key(&stored_log().await?);
+    drop(first);
+    forget_the_launch().await?;
+
+    let project = Shared::new(Mutex::new(Project {
+        aliases: vec![(alias.clone(), FINGERPRINT.to_owned())],
+        ..Project::default()
+    }));
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
+    assert!(
+        log.contains(&format!("Dockerfile image: hit, {alias} is {FINGERPRINT}")),
+        "{log}"
+    );
+    assert!(ran(&processes, "/kb-").is_empty());
+    assert!(ran(&processes, "/kv-").is_empty());
+    assert!(ran(&processes, "sc image import").is_empty());
+    assert_eq!(
+        ran(&processes, "sc create "),
+        [format!(
+            "sc create {PROJECT}/{BOX} --image {FINGERPRINT} --port 3773 --nesting --kvm"
+        )]
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_failed_build_stops_the_launch_names_the_phase_and_cleans_up(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let _http = github(&opted_in());
+    let project = Shared::new(Mutex::new(Project {
+        build_exit: 14,
+        ..Project::default()
+    }));
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+
+    app.job(launch_box(&job)?).await.assert_succeeded();
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(failure.contains("in its build phase"), "{failure}");
+    assert!(
+        failure.contains("does not derive from sandcastle/kitchen-base:1"),
+        "{failure}"
+    );
+    assert!(failure.contains("does not fall back"), "{failure}");
+    assert!(ran(&processes, &format!("sc create {PROJECT}/{BOX}")).is_empty());
+    assert!(ran(&processes, "sc image import").is_empty());
+    assert!(ran(&processes, "sc image alias set").is_empty());
+    assert!(project.lock().unwrap().machines.is_empty());
+    assert_eq!(ran(&processes, "sc delete ").len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_launch_that_waits_for_another_launchs_build_takes_its_image(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let _http = github(&opted_in());
+    let first = sc(&Shared::default());
+    let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+    let (alias, key) = alias_and_key(&stored_log().await?);
+    drop(first);
+    forget_the_launch().await?;
+
+    // Another Launch holds the key's lock and sets the alias while this one waits.
+    let project = Shared::default();
+    let processes = sc(&project);
+    let lock = cache::store("database")?.lock(&format!("kitchen-dockerfile:{key}"), 60.seconds());
+    assert!(lock.acquire().await?);
+    let job = recorded_launch().await?;
+    let other = async {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        project
+            .lock()
+            .unwrap()
+            .aliases
+            .push((alias.clone(), FINGERPRINT.to_owned()));
+        lock.release().await
+    };
+    let launch = launch_box(&job)?;
+    let (launched, released) = tokio::join!(app.job(launch), other);
+    launched.assert_succeeded();
+    assert!(released?);
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
+    assert!(log.contains("another Launch builds this key; waiting for it"), "{log}");
+    assert!(log.contains("hit, built by another Launch"), "{log}");
+    assert!(ran(&processes, "/kb-").is_empty(), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_repository_without_image_reads_no_git_object_and_builds_nothing(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let http = github(&[("kitchen-setup.toml", "100644", b"[setup]\napt = [\"jq\"]\n")]);
+    let processes = sc(&Shared::default());
+    let job = recorded_launch().await?;
+
+    app.job(launch_box(&job)?).await.assert_succeeded();
+
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done);
+    http.assert_not_sent(|request| {
+        request.url().contains("/git/") && !request.url().ends_with("/git/ref/heads/issues/7")
+    });
+    assert!(ran(&processes, "sc image").is_empty());
+    assert_eq!(
+        ran(&processes, "sc create "),
+        [format!(
+            "sc create {PROJECT}/{BOX} --image kitchen-box-latest --port 3773 --nesting --kvm"
+        )]
+    );
+    assert!(!stored_log().await?.contains("Dockerfile image"));
+
+    Ok(())
+}
