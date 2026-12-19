@@ -1,12 +1,14 @@
 //! A session's whole transcript, read from its archive or capture a part at a time, so a page
 //! shows all of it with no limit on the transcript's size: Claude Code's and Codex's files by
-//! byte offset, whole records only (`sessions::follow_with`), T3's thread by its turn items.
+//! byte offset, whole records only (`sessions::follow_with`), agy's conversation by its steps,
+//! T3's thread by its turn items.
 //! Every part goes through the archive's `Redactor`, as the archive pages do.
 
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{codex, t3};
+use super::native::Native;
+use super::{agy, codex, t3};
 use crate::actions::archives;
 use crate::actions::redact::Redactor;
 use crate::actions::sessions::{self, READ_BYTES};
@@ -15,12 +17,15 @@ use crate::models::{Agent, AgentSession, Archive};
 
 /// The most entries of a T3 thread one part shows.
 pub const T3_ENTRIES: u64 = 300;
+/// The most steps of an agy conversation one part shows.
+pub const AGY_STEPS: u64 = 300;
 
 /// The most characters of one entry a page shows, as for a running Box's sessions.
 const ENTRY_CHARS: usize = sessions::ENTRY_CHARS;
 
 /// One part of a transcript: its entries between `from` and `to`, and where the next part goes
-/// on. For Claude Code and Codex the offsets are bytes of the file, for T3 turn items.
+/// on. For Claude Code and Codex the offsets are bytes of the file, for agy steps, for T3 turn
+/// items.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Chunk {
     pub from: u64,
@@ -39,7 +44,42 @@ pub async fn chunk(session: &AgentSession, archive: &Archive, from: u64, known: 
         Agent::Claude => lines(session, archive, from, known, transcript::entries).await,
         Agent::Codex => lines(session, archive, from, known, codex::entries).await,
         Agent::T3 => thread(session, archive, from, known).await,
+        Agent::Agy => steps(session, archive, from, known).await,
     }
+}
+
+async fn steps(session: &AgentSession, archive: &Archive, from: u64, known: &Redactor) -> laravel::Result<Chunk> {
+    let scratch = archives::Scratch::new(&format!("detail-{}", archive.id))?;
+    let copy = scratch.path("agy.db");
+    let steps = match archives::extract_member(archive, &session.member, copy.clone()).await? {
+        true => agy::read(&copy).await,
+        false => Ok(Vec::new()),
+    };
+    drop(scratch);
+    let steps = steps?;
+    let Some(native) = Native::of(Agent::Agy) else {
+        return Ok(empty(from));
+    };
+    let size = steps.len() as u64;
+    let from = from.min(size);
+    let to = (from + AGY_STEPS).min(size);
+    let entries = steps[from as usize..to as usize]
+        .iter()
+        .flat_map(|step| native.entries(known, &step.line()))
+        .map(|entry| Entry {
+            text: clip(&entry.text),
+            ..entry
+        })
+        .collect();
+
+    Ok(Chunk {
+        from,
+        to,
+        size,
+        entries,
+        passed_over: 0,
+        done: to >= size,
+    })
 }
 
 async fn lines(

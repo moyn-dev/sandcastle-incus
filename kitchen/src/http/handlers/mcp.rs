@@ -83,9 +83,9 @@ const TOOLS: &[Tool] = &[
     tool("list_sessions", "List the Box's agent sessions.", &["box"], &[]),
     tool(
         "read_session",
-        "Read a redacted session from a byte offset, or its tail.",
+        "Read a redacted session from an offset (a byte, or a row for agy), or its tail. agent is the session's agent from list_sessions, claude by default.",
         &["box", "session"],
-        &["from"],
+        &["from", "agent"],
     ),
     tool("list_threads", "List T3 threads on a running Box.", &["box"], &[]),
     tool("show_thread", "Read one T3 thread by ID.", &["box", "thread"], &[]),
@@ -122,6 +122,7 @@ impl Tool {
                     "schema" => json!({"type":"object"}),
                     "view" => json!({"type":"string","enum":["mine","others","deleted"]}),
                     "range" => json!({"type":"string","enum":["1h","6h","24h","7d","30d"]}),
+                    "agent" => json!({"type":"string","enum":["claude","codex","agy"]}),
                     "box" => json!({"type":"string","minLength":1,"description":"The Box's machine name or its ID, such as B-42."}),
                     _ => json!({"type":"string","minLength":1}),
                 };

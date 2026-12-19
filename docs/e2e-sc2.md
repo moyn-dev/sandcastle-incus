@@ -2600,6 +2600,65 @@ description `x`. **PASS:** both exit 0 and neither prints
 `kitchen-box-latest` and its build with the full 64-character fingerprint, and
 `set` created then moved `kitchen-repo-probe` with its description (Phase 42).
 
+## Phase 8g — A Machine image built with Docker (#137, #472 plan PR 01) ✅ runner PASS 2026-12-19 on `acdcde2e`
+
+This phase proves the first acceptance item of #472. A Docker-built Kitchen base plus one package boots twice,
+with distinct identities and working provisioning, and launches the same way as a stock Box. The image contract
+is in `docs/machine-image-contract.md`. The runner case is `scripts/kitchen-e2e.sh run 472`. It needs 18a, 8f
+and the mock group. Docker runs on the computer that runs the runner.
+
+```bash
+docker build -t sc472-kitchen-base:proof images/kitchen-base
+printf 'FROM sc472-kitchen-base:proof\nRUN apt-get update && apt-get install -y hello\n' | docker build -t sc472-kitchen-child:proof -
+id=$(docker create sc472-kitchen-child:proof /never-run)        # never started
+docker export "$id" | go run ./internal/machineimage/testdriver -arch amd64 -out out -require usr/bin/hello
+incus image import out/metadata.tar out/rootfs.tar --project <launch project>   # private, no alias
+sc create boxes:proof-a --nesting --image <fingerprint>
+sc create boxes:proof-b --nesting --image <fingerprint>
+```
+
+**PASS 472-image:** each layer that the base and the child add has no forbidden content. The layers of the
+pinned `ubuntu` image are only recorded, because they hold Docker's `ubuntu` login, which `bootstrap.sh` removes.
+The exported container stays `created`. The driver prints `clean: nothing forbidden, nothing missing`. The six
+templates and the `templates` section of `metadata.yaml` equal those of the current stock
+`images:ubuntu/resolute/cloud` build. Both images import with `public: false`. The Launch Project's aliases do not
+change.
+
+**PASS 472-boot:** `proof-a`, `proof-b` and `proof-stock` (from `kitchen-box-latest`) all answer the same probes.
+The probes check that PID 1 is systemd, that `cloud-init status --wait` reports `done`, and that the rendered
+seed contains the profile's `users:`. They also check the login user and the owner of its HOME, `sudo -n true`,
+DNS for the Kitchen and the archive, and HTTP to the archive. They check that `docker info`,
+`docker compose version` and `docker run hello-world` work. Only the FQDN `<m>.boxes.<tenant>` and `hello`
+differ, and the child prints `Hello, world!`. `https://<m>.boxes.<tenant>` answers with the Tenant CA. `sc connect`
+and plain `ssh <m>.boxes` both work. The machine IDs, SSH host keys and cloud-init instance IDs of the two
+Machines differ. A root-only canary on `proof-a` is absent on `proof-b`, and the login user cannot read it
+without sudo. After `sc restart`, each Machine keeps the same identity. The test Machines are deleted at the end.
+
+**PASS 472-control:** the same rootfs with `templates: {}`, as written by
+`scripts/import-docker-image-to-incus.sh`, boots with systemd as PID 1. It has no seed and no login user.
+
+**PASS 472-launch:** with `KITCHEN_BOX_IMAGE=<fingerprint>` and `KITCHEN_REPOSITORY_IMAGES=false` set in
+`/etc/kitchen/env` for this step only, alice's Launch of `acme/widgets#1` completes all five phases with its
+pairing, thread and app links. The Box's `volatile.base_image` is the fingerprint. On the Box, `hello` answers,
+the checkout is on `issues/1`, and the tools answer. The log records the first tool installation by
+`box.sh tools`, which is today's post-boot mise step. `/etc/kitchen/env` returns to its earlier sha256. Then the
+stock `mock-launch` runs as the comparison.
+
+**PASS 472-perf:** five alternating pairs time stock and child from `sc create` to an SSH answer after
+`cloud-init status --wait`. Each command finishes within 180 s. The child's median is at most twice the stock
+median. The timings are in `~/.local/state/kitchen-e2e/472/perf.tsv`.
+
+**PASS 472-cleanup:** the proof Machines and the two images that this run imported, identified by the
+fingerprints it recorded, are deleted. No image described `Sandcastle Machine image (proof)` remains. No other
+image, alias or Machine changes.
+
+**Run 2026-12-19 (runner, `acdcde2e`, x86_64):** all 6 steps passed (`logs/kitchen-e2e/20261219-183910`). The
+image had fingerprint `9b0bda5c…` and the control `f0cf7139…`. `proof-a` and `proof-b` had different machine IDs,
+ed25519 host keys and instance IDs, and each kept them after a restart. The Launch's first tool installation took
+27 s. Create to SSH answer had a median of 27.5 s for the child and 51.8 s for the stock Box over five pairs. The
+stock Box image carries the pinned tools and the child image does not. That is the likely reason, but it was not
+measured. Not covered: aarch64, a Box with `--home-share`, and agents invoked through T3.
+
 ---
 
 ## Phase 10 preflight — delegated in-place update
@@ -4729,7 +4788,7 @@ post() { curl -sS -b "jar-$1" -c "jar-$1" -o /dev/null -w '%{http_code} %{redire
 | **20l** Agent activity of a running Box (#423) 🚧 written, not yet run on an install; covered by feature tests (`tests/box_activity.rs`, unit tests in `box_activity.rs`) | After 20k, with the running Box `e2e-kitchen-kitchen-7`: in the Box, run one prompt in Claude Code or Codex that runs a shell command (for example `ls`). Two minutes later `as e2e-kitchen $K/boxes/e2e-kitchen-kitchen-7/status` has `"activity":{"points":[…]` with at least two points, `"total"` with `"tool_calls"` above 0, `"agents"` naming the agent used with its `input` and `output`, `"last_tool"` with the command's `kind` and `text`, `"last_prompt"` with the first line of the prompt, and `"stale":false`. Redaction: give the Box's repository a secret `E2E_PHRASE` (eight characters or more) on its secrets page (`$K/<owner>/<repo>/secrets`), launch again, and send a prompt that contains its value; within two minutes `last_prompt.text` shows `[secret]` in its place, and `sqlite3` on the Kitchen's database finds no row of `box_activity_samples` whose `last_prompt` holds the value. In a browser, the Dashboard (`$K/`) shows in the running row's T3 column `<n> tokens/h` and `<n> tool calls/h`, each with a sparkline, `<n> errors/h` (red above 0), a muted `total … tok · … tools · … err` line whose hover lists each agent, `Last: <kind> <text>` with its time and `failed` when it failed, and `Prompt: “…”` with its time; long texts are cut with the full text on hover. Nothing shows for a stopped row. Stale: as in 20k, with `kitchen-scheduler.timer` stopped for four minutes the status answers `"activity":{…"stale":true}` and the lines dim with `stale · <n> min ago`. A Box whose read fails still gets its usage sample (`a_box_that_cannot_be_read_still_gets_its_usage_and_holds_up_no_other`), and the status runs no `sc` (`the_status_of_a_running_box_carries_its_activity_and_runs_no_sc`) |
 | **20m** Statistics of a Box and across Boxes (#427) 🚧 written, not yet run on an install; covered by feature tests (`tests/box_stats.rs`, `tests/box_retention.rs`, `tests/mcp_stats.rs`, `tests/activity_script.rs`, `go test ./internal/cli -run Stats`) | After 20l, with the running Box `e2e-kitchen-kitchen-7`. **sc stats**: on the Kitchen's Machine `sc stats --project <Launch Project> --json` shows for the running Box `diskReadBytes`, `diskWriteBytes`, `networkRxBytes`, `networkTxBytes` and `processes` beside the keys of 20k, unchanged, and a stopped Box shows `name` and `state` only. **Box page**: in the Box run `dd if=/dev/zero of=/tmp/e2e bs=1M count=200 conv=fsync` and `curl -s https://example.com >/dev/null`, and one prompt that runs a shell command. Three minutes later `$K/boxes/e2e-kitchen-kitchen-7/stats?range=1h` shows the Box with charts for CPU, memory against its limit, disk and network I/O, tokens by agent and model, and tool calls and errors; the disk write chart rises in the minute of the `dd`. The threads table names the T3 thread with its agent, tool calls and an Open in T3 link; the tools table names `command_execution`; nothing on the page shows a command's text. Switching to `24h`, `7d` and `30d` keeps the page and widens the buckets; a stretch without samples (stop `kitchen-scheduler.timer` for five minutes, then start it) is a gap in the lines, not a drop to zero. The page refreshes while open. **Access**: as `e2e-reader` (reads the repository) the page opens; as `e2e-outsider` the page is `404`, as for the Box's Sessions page. **Across Boxes**: `$K/stats` lists the Box with its CPU, memory, I/O, tokens and errors, sorts by each column, and names the busiest Boxes and the tokens by agent and model; for `e2e-reader` it lists only Boxes of repositories they read. **Deleted**: after Phase 25's delete of the Box, its archive page links to `Statistics of the last 30 days`, which opens the same history with `?archive=<id>`, and `$K/stats?range=24h` lists the Box as deleted. **MCP**: `tools/call` `box_stats` with `{"box":"e2e-kitchen-kitchen-7","range":"1h"}` answers `stats.buckets` and `stats.totals`. **Retention**: covered by `tests/box_retention.rs` (minute rows for 24 hours, 15-minute rows for 30 days, deleted with the archive) |
 | **20n** Dashboard, Jobs and Settings under one header (#428) 🚧 written, not yet run on an install; covered by feature tests (`tests/box_list.rs`, `tests/box_list_in_place.rs`, `tests/home.rs`) and `scripts/kitchen-smoke.sh` | **Dashboard**: `as e2e-kitchen $K/` has `"component":"Dashboard"`, `"view":"active"`, rows only for the person's Boxes that run or have an unfinished launch, and `"counts":{"active":<a>,"mine":<m>,"others":<o>,"deleted":<d>}` with `<a>` ≤ `<m>`. `"$K/?view=mine"` adds the stopped ones, `"$K/?view=others"` and `"$K/?view=deleted"` are the views of 20c and 31a. After a launch took the session's GitHub token, `$K/` is `200` and `"others":null`, `"deleted":null`. **Old links**: `curl -sS -b jar-e2e-kitchen -o /dev/null -w '%{http_code} %{redirect_url}\n' "$K/boxes?view=others"` prints `302 $K/?view=others`, and `$K/boxes` prints `302 $K/?view=mine`. **Launch from the header**: `curl -sS -b jar-e2e-kitchen -c jar-e2e-kitchen -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST -H 'Sec-Fetch-Site: same-origin' -d url=$ORG/kitchen#7 -d return=/jobs "$K/launches"` prints `303 $K/jobs`, and `$K/` then has the Box's row with its `launch` job. With `url=elsewhere/kitchen#7` and `return=/settings` it prints `303 $K/settings` and the next page's `status` is `elsewhere/kitchen#7 was not found, or you cannot read it.` **Settings**: `as e2e-kitchen $K/settings` has `"component":"Settings/Show"` and `"links"` with `"jot":"/jot"`, `"cleanup":"/cleanup"`, `"statistics":"/stats"`, `"sign_out":"/sign-out"`, `"github_app":"/admin/github-app"` for a Kitchen admin and `null` for anyone else, and `"mcp_url":"$K/mcp"`. **In a browser**: one header row with Kitchen, Dashboard, Jobs (a count badge while jobs run), Settings, the launch field and the avatar; on a phone-width window the field wraps below. The filter dropdown shows a count per view and keeps the choice in the URL, so the back button returns to it. Jot and Cleanup are no longer in the header, only on Settings |
-| **20o** T3 threads that wait for you on the Dashboard (#462) 🚧 written, not yet run on an install; covered by feature tests (`tests/t3_attention.rs`, `tests/dashboard_attention.rs`, `tests/mcp.rs`, `tests/activity_script.rs`) | With the running Box `e2e-kitchen-kitchen-7`: in its T3 start a thread that asks the person something (a prompt such as `Ask me which file to edit before you edit it`), and leave a second thread working. Within 20 seconds, without a reload, the Dashboard (`$K/`) shows five tiles (threads waiting, threads working, Boxes running, tokens in the last hour, pull requests failing checks) and under **Waiting for you** one entry with the Box ID, the machine, the thread's title, its agent as `claude` or `codex` (never T3's `claudeAgent`), `asked <n> min ago` and the question, with Open in T3 and Terminal. `as e2e-kitchen $K/` has `"attention":{"summary":{"waiting":1,…},"waiting":[{"box_id":"B-<n>","machine":"e2e-kitchen-kitchen-7",…,"can_reach":true}]}`, and `as e2e-kitchen $K/boxes/e2e-kitchen-kitchen-7/status` has `"threads":{"stale":false,"threads":[…]}` with one `"state":"waiting"` thread carrying its `"question"`. The list below is a grid of cards, one per Box, with no `waiting for you` or `working` chips above it: the Box's card shows its ID, state badge, target, pull request chips and Connect on top; a T3 section with the T3 status, `N linked · N connected now` and its threads; CPU, memory, tokens and tool calls with sparklines, the totals, `Last:` and `Prompt:`; and the last launch with every button at the bottom. The card lists each thread (at most five, waiting and working first) with a state dot, its title over the question or the newest tool with its text (`command: <the command>`, not `command_execution`), the agent (`claude`) and the last activity; `"detail":{"agent":"claude",…,"last_tool":{…,"text":"…"}}` in the status; **Threads table** opens Thread, Agent, State, Prompts, Tool calls, Errors and Last activity. Answer the question in T3: within 20 seconds the entry leaves the list and the waiting tile counts one less. **Redaction**: with the repository secret `E2E_PHRASE` of 20l, a question that quotes its value shows `[secret]` on the Dashboard and in the status, and so does a thread's tool line for a command whose text holds the value (ask a thread to run `echo <the value>`). **No page reaches a Box**: on the Kitchen's Machine, `journalctl -u kitchen` and the process list show `sc connect … bash -s` from the server's `t3-attention` tick about every 15 seconds per running Box, and loading `$K/`, its 15-second poll of `attention` and the row status add none. **Stale**: stop the Box's T3 (`sc connect -q $P/e2e-kitchen-kitchen-7 -- systemctl --user stop t3`); within a minute the card reads `threads stale` and shows no thread, and the waiting entry is gone. **Who sees what**: as `e2e-reader`, the status of the Box shows its threads; `e2e-reader`'s own Dashboard counts and lists nothing of it. A launcher-alone Box's status is `404` for anyone but its launcher |
+| **20o** T3 threads that wait for you on the Dashboard (#462) 🚧 written, not yet run on an install; covered by feature tests (`tests/t3_attention.rs`, `tests/dashboard_attention.rs`, `tests/mcp.rs`, `tests/activity_script.rs`) | With the running Box `e2e-kitchen-kitchen-7`: in its T3 start a thread that asks the person something (a prompt such as `Ask me which file to edit before you edit it`), and leave a second thread working. Within 20 seconds, without a reload, the Dashboard (`$K/`) shows five tiles (threads waiting, threads working, Boxes running, tokens in the last hour, pull requests failing checks) and under **Waiting for you** one entry with the Box ID, the machine, the thread's title, its agent as `claude` or `codex` (never T3's `claudeAgent`), `asked <n> min ago` and the question, with Open in T3 and Terminal. `as e2e-kitchen $K/` has `"attention":{"summary":{"waiting":1,…},"waiting":[{"box_id":"B-<n>","machine":"e2e-kitchen-kitchen-7",…,"can_reach":true}]}`, and `as e2e-kitchen $K/boxes/e2e-kitchen-kitchen-7/status` has `"threads":{"stale":false,"threads":[…]}` with one `"state":"waiting"` thread carrying its `"question"`. The list below is a grid of cards, one per Box, with no `waiting for you` or `working` chips above it: the Box's card shows its ID, state badge, target, pull request chips and Connect on top; a T3 section with the T3 status, `N linked · N connected now` and its threads; CPU, memory, tokens and tool calls with sparklines, the totals, `Last:` and `Prompt:`; and the last launch with every button at the bottom. The card lists each thread (at most five, waiting and working first) with a state dot, its title over the question or the newest tool with its text (`command: <the command>`, not `command_execution`), the agent (`claude`) and the last activity; `"detail":{"agent":"claude",…,"last_tool":{…,"text":"…"}}` in the status; **Threads table** opens Thread, Agent, State, Prompts, Tool calls, Errors and Last activity. Answer the question in T3: within 20 seconds the entry leaves the list and the waiting tile counts one less. **Redaction**: with the repository secret `E2E_PHRASE` of 20l, a question that quotes its value shows `[secret]` on the Dashboard and in the status, and so does a thread's tool line for a command whose text holds the value (ask a thread to run `echo <the value>`). **No page reaches a Box**: on the Kitchen's Machine, `journalctl -u kitchen` and the process list show `sc connect … bash -s` from the server's `t3-attention` tick about every 15 seconds per running Box, and loading `$K/`, its 15-second poll of `attention` and the row status add none. **Stale** (#468): stop the Box's T3 (`sc connect -q $P/e2e-kitchen-kitchen-7 -- systemctl --user stop t3`); within a minute the card reads `T3 did not answer · threads as of <age>` and still lists the threads, dimmed with grey dots, the status has `"threads":{"stale":true,"observed_at":"<the last read>","threads":[…]}`, the waiting entry is gone and the waiting and working tiles count none of them, while the card's tokens, `Last:` and `Prompt:` (read without T3) stay undimmed. Start T3 again (`systemctl --user start t3`): within a minute the card shows the threads live again and the entry returns. **Each agent** (#468): in T3 start one thread with Claude Code, one with Codex and one with agy (`antigravity`); each card line and the Threads table show its agent as `claude`, `codex` and `agy`, matching the per-agent totals in the `total` line's tooltip. **A busy Box**: with the Box's load average above its core count (for example a parallel `cargo build`), the card keeps its T3 status and threads live; `{ echo questions=true; cat kitchen/src/actions/t3.sh; } | sc connect -q $P/e2e-kitchen-kitchen-7 -- bash -s` from this checkout finishes in well under 15 seconds and prints its three lines. **Who sees what**: as `e2e-reader`, the status of the Box shows its threads; `e2e-reader`'s own Dashboard counts and lists nothing of it. A launcher-alone Box's status is `404` for anyone but its launcher |
 
 ## Phase 21 — Kitchen: pull request and repository targets, pasted links (#259) ✅ runner PASS 2026-12-05 on `6f72170`; ⚠️ gutemine by hand, in part (a repository target only, 2026-12-06)
 
@@ -5362,6 +5421,29 @@ CLI token, a stopped Box not asked, `from` passed to the Box);
 unchanged; `go test ./internal/cli -run BoxSession` (text, `--json`, sign-in on
 first use, renewal on `428`, `--follow` from each read's `to`, a Box that does
 not answer once, the end when the Box stops).
+
+- **cli-sess-e (#468, written, not yet scripted).** On the same Box, run
+  `codex exec "Reply with OK"` and `agy -p "Run the shell command 'cat
+  /etc/hostname', then reply in one sentence."`, then `sc box session list
+  alice-widgets-3`.
+  **PASS:** the list has an `AGENT` column and rows for `claude`, `codex` and
+  `agy`; `sc box session show alice-widgets-3 <agy id> --agent agy --from 0`
+  prints the prompt, a `run_command: cat /etc/hostname` line with its result,
+  and the reply; the Box's sessions page names each agent and its agy link
+  opens `/boxes/alice-widgets-3/sessions/<agy id>?agent=agy`, which follows
+  the conversation by step; `--agent gemini` exits 1 before asking the
+  Kitchen. After the Box is deleted (Phase 25), `sc box archive show` lists
+  the three agents' sessions, `sc box archive session <n> <agy id> --agent
+  agy` prints the same steps, and the Statistics page lists the agy session
+  with its prompt, tool calls and errors once the index ran.
+
+PASS without an install (#468): `cargo test --test native_agents` (Claude
+Code only, Codex only, agy only and all three: the live listing, an agy read
+by row and its follow, a Codex read, `?agent=` refused for an unknown agent
+before any Box is asked, redaction and a stranger's `404` for agy, `PACK`'s
+files and agy's whole database, `FINGERPRINT` after agy writes, the archive
+page and the index), the unit tests in `agent_sessions/agy.rs` and
+`native.rs`, and `go test ./internal/cli -run 'Agent|BoxSession|BoxArchive'`.
 
 ### 33e — Archives (`sc box archive show, session, download`)
 
