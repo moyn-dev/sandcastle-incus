@@ -13082,3 +13082,45 @@ name (a dynamic tool's `toolName`, else the item type), never its input. The sto
 **The fix:** `reach_ends` runs each `reach::still` as its own `laravel::task::spawn` task and awaits the handle. Dropping the handle detaches the task and does not cancel it, so a recheck that began runs to its end, also when the terminal ends meanwhile. A panic in the task is resumed in the relay, as before. The alternatives were awaiting the in-flight recheck before `hang_up`, which would hold the shell's end for up to GitHub's timeout, and a test-only change, which would leave the halfway cut-off in place. A spawned task is not awaited by graceful shutdown. That is no change: before the fix, a stop cancelled the recheck as well. There is no deterministic regression test. The fake HTTP client answers synchronously and has no hook to hold a recheck in place while the socket closes. The test that found the bug is the regression check.
 
 **Measured** with the #465 loop (`taskset -c 0`, three busy loops, the one test, 60 runs each): before, 6 failures; after, 0.
+## 2026-12-19 — tstack's skills in agy too (#468)
+
+**agy gets tstack as loose skills in `~/.gemini/config/skills/<name>/`, not as a
+plugin.** agy 1.5.31 documents that directory as the home of a user's own skills
+(its customization guide moves `~/.gemini/config/skills/foo/` into a plugin), and a
+probe skill there was found and used by `agy -p`, its sibling file read. The other
+choice was to wrap tstack's `skills/` in a generated `plugin.json` and run
+`agy plugin install`. That needs a manifest tstack does not ship, and a second
+install path with its own versioning. A copy reuses the whole tstack path of #450 as
+is (marker, user edits kept, opt-out, missing skills put back): `skills_dir` names a
+third directory and the skill step runs for every agent on the Box.
+`~/.agents/skills`, which agy also reads, was rejected: Codex and other tools may
+read it too, so one copy there could show twice in Codex beside `~/.codex/skills`.
+`$HOME/.gemini` is used as written, like pstack's model sheet: `GEMINI_HOME` is
+unset on a Box, and only T3 sets it, for the agy it starts (below).
+
+**The live check is a script, not a go test.** `images/boxtest/skills-live.sh` runs
+the real agents against the model proxy, so it runs on a Box by hand. The file
+half (`--files`) needs no model. Its result on the Box of #468 is in
+`docs/box-skills-matrix.md`.
+
+**A skill the user must type is checked by its files only.** 16 of
+mattpocock-skills' 27 skills set `disable-model-invocation: true`; the agents keep
+them out of the model's own list, so the list check counts only the others.
+
+**agy in T3 gets the plugins' skills through `skills.json`.** The live check found
+that T3 0.1.13 runs agy with a private `GEMINI_HOME` that links
+`~/.gemini/config/skills` and `config/skills.json` but not `config/plugins`, so an
+Antigravity thread in T3 had tstack and neither pstack nor mattpocock-skills. The
+fix is outside T3: box.sh writes `~/.kitchen-setup/agy-skills.json` (agy's
+`skills.json` schema, one entry per skill directory of each Box-installed agy
+plugin) and adds an `inherits` of it to `~/.gemini/config/skills.json`.
+Alternatives: symlinking `plugins/` into T3's profile (T3 owns that directory and
+names it by a hash it may change), copying the plugins' skills into
+`~/.gemini/config/skills` (a second copy that a Launch would have to keep in
+step, and two paths per skill in agy outside T3), or listing the entries in
+`skills.json` itself (it is the user's file; an inherit is one line they can see
+and remove). With an inherit the Box owns its file and touches the user's only to
+add one entry. Only the plugins the Box installed are listed, not every agy
+plugin: the step manages its own plugins and nothing else. agy outside T3 then
+sees each plugin skill twice at one resolved path; agy deduplicates by path, and
+the live run showed no doubled names.

@@ -542,11 +542,14 @@ open-pstack --only agy`, or `git`, which installs a shallow clone of the release
 `sol-loop`, `file-pr`, `takeover`, `babysit-pr`, `modernize`, `catch-up`, `leaving-pr-comments`) is no plugin: it has
 no marketplace, no release and no tag, and installs by copying `skills/<name>/`. `plugins.toml` has it as a table of
 its own kind, `[tstack]` with `skills` (the GitHub repository), `branch` (`main`) and `commit` (the pin, all 40 hex
-digits). It goes to Claude Code (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/<name>`) and Codex
-(`${CODEX_HOME:-~/.codex}/skills/<name>`), never to agy, in the step `plugins`, with the same timeouts and budget.
+digits). It goes to Claude Code (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/<name>`), Codex
+(`${CODEX_HOME:-~/.codex}/skills/<name>`) and agy (`~/.gemini/config/skills/<name>`, where agy finds a user's own
+skills), each one only where its program is on the Box, in the step `plugins`, with the same timeouts and budget. The
+whole directory is copied, so the files beside `SKILL.md` (`scripts/`, `agents/`) are there, executable as tstack has
+them.
 
 - **The image** copies the skills at `commit`; **a Launch** at the head of `branch` (`git ls-remote`). The commit is
-  fetched once (`git fetch --depth 1`) for both agents, and only when an agent was not given that commit or lacks one
+  fetched once (`git fetch --depth 1`) for all agents, and only when an agent was not given that commit or lacks one
   of its skills: a Launch with tstack current runs one `git ls-remote` and nothing else.
 - **The marker.** Each copy holds `.kitchen-skill`: `set=tstack`, `commit=<sha>` and `version=<12 hex digits>`, the
   content version `skill_version` computes over the skill's other files (the sandcastle skill's hash). A Launch
@@ -556,7 +559,7 @@ digits). It goes to Claude Code (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/<name>`
   is left as it is`. A skill tstack drops goes (`claude: tstack's <name> removed`); one the user deleted comes back.
 - **Output.** `claude: tstack none → b4260d8` (seven hex digits of each commit), `codex: tstack b4260d8, its missing
   skills put back` when only a deleted skill came back, and the step is `already` when nothing changed.
-  `~/.kitchen-setup/plugins/<claude|codex>-tstack` holds the commit each agent was given and the names of its skills.
+  `~/.kitchen-setup/plugins/<claude|codex|agy>-tstack` holds the commit each agent was given and the names of its skills.
 - **Which.** tstack is on by default, like the plugins, and `[agents] plugins` names it as `tstack`: a list without it
   removes the copies the Box put there (not the changed ones) from an agent that was given it.
 - **Beside pstack.** tstack's `babysit-pr` and `file-pr` do what pstack's `babysit` and `fix-ci` do, but nothing
@@ -571,6 +574,34 @@ digits). It goes to Claude Code (`${CLAUDE_CONFIG_DIR:-~/.claude}/skills/<name>`
   model the proxy does not serve fails the delegate.
 - `mise run image:box:update` moves `commit` to the head of `branch` (`gh api repos/<repo>/commits/<branch>`), in its
   step `3. skills`.
+
+### Which agent has which pack
+
+Every pack is in every agent, with each skill's supporting files (references, scripts) beside its `SKILL.md`:
+
+| Pack | Claude Code | Codex | agy |
+|---|---|---|---|
+| pstack | plugin, `pstack:<skill>` | plugin | plugin (`npx open-pstack --only agy`), `~/.gemini/config/plugins/pstack` |
+| mattpocock-skills | plugin, `mattpocock-skills:<skill>` | plugin | plugin (clone of the tag), `~/.gemini/config/plugins/mattpocock-skills` |
+| tstack | copy, `~/.claude/skills` | copy, `~/.codex/skills` | copy, `~/.gemini/config/skills` |
+
+**agy in T3.** T3 starts `agy acp` with a `GEMINI_HOME` of its own, under `~/.t3/userdata/providers/antigravity/`,
+which links `~/.gemini/config/skills`, `~/.gemini/antigravity-cli/skills`, `AGENTS.md`, `GEMINI.md` and
+`~/.gemini/config/skills.json`, but not `~/.gemini/config/plugins` (T3 0.1.13). There agy would have tstack and none of
+the plugins. So the step `plugins` writes `~/.kitchen-setup/agy-skills.json`, agy's `skills.json` form, with an entry
+per skill directory of each plugin the Box gave agy (the plugin's `plugin.json` `skills` list grouped by directory, as
+`include_only`, or its `skills/`), and adds `{"inherits": [{"path": "<that file>"}]}` to `~/.gemini/config/skills.json`,
+creating it or keeping the user's entries. agy outside T3 finds those skills at the paths it already loads them from,
+once each. Output: `agy: <file> names 3 directories of its plugins' skills, for agy in T3` when the list changes, and
+`agy: ~/.gemini/config/skills.json inherits <file>` when it adds the inherit. A `skills.json` that is not a JSON object
+stays as it is, with a line `!! ... agy in T3 has no plugin's skills`. A repository without plugins gets
+`{"entries": []}`. pstack's session hook, which agy runs from the plugin, does not reach agy in T3; its skills do.
+
+A skill with `disable-model-invocation: true` (16 of mattpocock-skills' 27, such as `grill-me`) is a command the user
+types; the agent does not pick it on its own. Codex also leaves out of its own list a skill whose `agents/openai.yaml`
+has `allow_implicit_invocation: false` (pstack's 24 `principle-*` skills); another skill or the user names them. `bash images/boxtest/skills-live.sh` checks a Box after a Launch: each
+skill's files in each agent, the agents' own lists, and one skill of each pack used through a file beside its
+`SKILL.md`. [docs/box-skills-matrix.md](../../docs/box-skills-matrix.md) records its last run.
 
 ## Antigravity in T3
 
