@@ -132,9 +132,7 @@ mi_identity() { # <machine>
 # The name, TLS and Caddy of a Machine, from a Machine of the tenant that trusts only the Tenant CA.
 mi_tls() { browser "curl -sS -o /dev/null -w '%{http_code}' https://$1.boxes.$TENANT/ && echo ' tls ok'"; }
 
-mi_boot() {
-  local fp stock m
-  fp="$(mi_fp)" || fail "no image; run the # The images an earlier 472-image imported, by the fingerprints it recorded: nothing else is deleted.
+# The images an earlier 472-image imported, by the fingerprints it recorded: nothing else is deleted.
 mi_forget() {
   local f fp
   for f in "$MI_STATE/fingerprint" "$MI_STATE/fingerprint-control"; do
@@ -153,7 +151,9 @@ mi_cleanup() {
   same "$out" 0 "proof images left in the Launch Project"
 }
 
-step 472-image first"
+mi_boot() {
+  local fp stock m
+  fp="$(mi_fp)" || fail "no image; run the step 472-image first"
   stock="$(client "SANDCASTLE_PROJECT=boxes sc incus image alias list --format csv --columns a" | grep -x kitchen-box-latest)" || fail "the Launch Project has no kitchen-box-latest; run 8f first"
   for m in "${MI_PROOF[@]}" proof-stock; do client "sc delete boxes:$m --yes >/dev/null 2>&1 || true"; done
   for m in "${MI_PROOF[@]}"; do
