@@ -4,8 +4,8 @@ The Kitchen's sampler sends this script on stdin to each running Box every minut
 (`sc connect <box> python3 -`). It prints the cumulative tokens of every agent the
 Box used (Claude Code, Codex, agy), and from T3 the tool calls, failed tool calls,
 prompts, the newest prompt and the newest tool call. It also splits the tokens per
-model, and the T3 activity per thread and per tool, and lists the latest failed tool
-calls (never their input). Stdlib only.
+model, and the T3 activity per thread (with the name of its newest tool) and per
+tool, and lists the latest failed tool calls (never their input). Stdlib only.
 
 Transcripts grow to hundreds of MB, so ~/.cache/kitchen/activity.json remembers how
 far each transcript was read and what it summed to; a run reads appended lines only.
@@ -392,7 +392,21 @@ def t3():
                 "tool_errors": t_errors,
                 "prompts": t_prompts,
                 "last_at": last_at,
+                "last_tool": None,
             }
+
+        # Each reported thread's newest tool call: its name, never its input.
+        if result["threads"]:
+            ids = list(result["threads"])
+            for thread_id, tool, status, at in conn.execute(
+                "SELECT thread_id, name, status, updated_at FROM ("
+                "SELECT thread_id, %s AS name, status, updated_at, ROW_NUMBER() OVER ("
+                "PARTITION BY thread_id ORDER BY updated_at DESC, rowid DESC) AS n "
+                "FROM %s WHERE %s AND thread_id IN (%s)) WHERE n = 1"
+                % (name, table, is_tool, ",".join("?" * len(ids))),
+                NOT_TOOLS + tuple(ids),
+            ):
+                result["threads"][thread_id]["last_tool"] = {"at": at, "name": tool, "failed": status == "failed"}
 
         for tool, t_calls, t_errors in conn.execute(
             "SELECT %s AS name, COUNT(*), SUM(status = 'failed') FROM %s WHERE %s GROUP BY name "

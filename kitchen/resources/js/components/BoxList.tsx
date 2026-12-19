@@ -3,7 +3,15 @@ import { useCallback, useEffect, useReducer, useState, type ReactNode } from 're
 
 import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
-import type { ActivityPoint, BoxActivity, BoxUsage, ListedBox, PullStatus } from '@/types/lists';
+import type {
+    ActivityPoint,
+    BoxActivity,
+    BoxThreads,
+    BoxUsage,
+    DashboardThread,
+    ListedBox,
+    PullStatus,
+} from '@/types/lists';
 import BoxButtons from './BoxButtons';
 import BoxIcon from './BoxIcon';
 import JobStateTag from './JobStateTag';
@@ -222,6 +230,133 @@ function ActivityLines({ activity, stale }: { activity: BoxActivity; stale: bool
     );
 }
 
+const threadStates = {
+    waiting: ['bg-orange-500', 'waits for you'],
+    working: ['bg-accent animate-pulse', 'working'],
+    settled: ['bg-border', 'settled'],
+} as const;
+
+/** A row lists this many threads, those that wait or work first; the table has them all. */
+const LINES = 5;
+const stateOrder = { waiting: 0, working: 1, settled: 2 } as const;
+
+function lastActivity(thread: DashboardThread): string | null {
+    return thread.detail?.last_tool?.at ?? thread.detail?.last_at ?? null;
+}
+
+/**
+ * A running Box's T3 threads as the Kitchen last read them (#462): a dot and title per thread, the question a waiting
+ * one asks or the newest tool of another, its agent and last activity; a disclosure opens a table of them all.
+ */
+function ThreadLines({ threads }: { threads: BoxThreads }) {
+    if (threads.stale) {
+        return (
+            <div
+                className="mt-2 text-xs text-muted italic"
+                title="The Kitchen could not read the Box's T3 lately, so its threads are not shown."
+            >
+                threads stale
+                {threads.observed_at && (
+                    <>
+                        {' '}
+                        · <When at={threads.observed_at} />
+                    </>
+                )}
+            </div>
+        );
+    }
+    if (!threads.threads.length) return <div className="mt-2 text-xs text-muted">No T3 threads</div>;
+    const shown = [...threads.threads].sort((a, b) => stateOrder[a.state] - stateOrder[b.state]).slice(0, LINES);
+    return (
+        <div className="mt-2 min-w-0 text-xs">
+            <ul className="space-y-1" aria-label="T3 threads">
+                {shown.map((thread, index) => {
+                    const [dot, words] = threadStates[thread.state];
+                    const tool = thread.detail?.last_tool;
+                    const at = lastActivity(thread);
+                    return (
+                        <li key={index} className="grid grid-cols-[0.625rem_minmax(0,1fr)] items-baseline gap-x-1.5">
+                            <span className={`size-2 rounded-full ${dot}`}>
+                                <span className="sr-only">{words}:</span>
+                            </span>
+                            <span className="min-w-0">
+                                <span className="block truncate font-medium" title={thread.title}>
+                                    {thread.title}
+                                </span>
+                                {thread.question ? (
+                                    <span
+                                        className="block truncate text-orange-800 dark:text-orange-300"
+                                        title={thread.question}
+                                    >
+                                        asks: {thread.question}
+                                    </span>
+                                ) : (
+                                    tool && (
+                                        <span className="block truncate text-muted">
+                                            {tool.name}
+                                            {tool.failed && <span className="text-bad"> failed</span>}
+                                        </span>
+                                    )
+                                )}
+                                {(thread.detail?.agent || at) && (
+                                    <span className="block text-muted">
+                                        {thread.detail?.agent}
+                                        {thread.detail?.agent && at && ' · '}
+                                        {at && <When at={at} />}
+                                    </span>
+                                )}
+                            </span>
+                        </li>
+                    );
+                })}
+            </ul>
+            <details className="mt-1 text-muted">
+                <summary className="cursor-pointer">
+                    Threads table
+                    {threads.threads.length > shown.length && ` (${threads.threads.length - shown.length} more)`}
+                </summary>
+                <div className="mt-1 overflow-x-auto">
+                    <table className="w-full text-left tabular-nums">
+                        <thead>
+                            <tr>
+                                <th className="pr-2 font-semibold">Thread</th>
+                                <th className="pr-2 font-semibold">Agent</th>
+                                <th className="pr-2 font-semibold">State</th>
+                                <th className="pr-2 text-right font-semibold">Prompts</th>
+                                <th className="pr-2 text-right font-semibold">Tool calls</th>
+                                <th className="pr-2 text-right font-semibold">Errors</th>
+                                <th className="font-semibold">Last activity</th>
+                            </tr>
+                        </thead>
+                        <tbody className="text-fg">
+                            {threads.threads.map((thread, index) => {
+                                const at = lastActivity(thread);
+                                return (
+                                    <tr key={index} className="border-t border-border">
+                                        <td className="max-w-40 truncate pr-2" title={thread.title}>
+                                            {thread.title}
+                                        </td>
+                                        <td className="pr-2">{thread.detail?.agent ?? '–'}</td>
+                                        <td className="pr-2">{thread.state}</td>
+                                        <td className="pr-2 text-right">{thread.detail?.prompts ?? '–'}</td>
+                                        <td className="pr-2 text-right">{thread.detail?.tool_calls ?? '–'}</td>
+                                        <td
+                                            className={`pr-2 text-right ${thread.detail?.tool_errors ? 'text-bad' : ''}`}
+                                        >
+                                            {thread.detail?.tool_errors ?? '–'}
+                                        </td>
+                                        <td>{at ? <When at={at} /> : '–'}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+        </div>
+    );
+}
+
 function Row({
     box,
     from,
@@ -357,6 +492,16 @@ function Row({
                                 ? 'T3 unavailable'
                                 : 'Checking T3…'}
                     </span>
+                )}
+                {box.state === 'running' && github.status?.threads && (
+                    // A failed ask keeps the last answer, whose threads may no longer be live.
+                    <ThreadLines
+                        threads={
+                            github.failed
+                                ? { ...github.status.threads, stale: true, threads: [] }
+                                : github.status.threads
+                        }
+                    />
                 )}
                 {box.state === 'running' && github.status?.activity && (
                     <Link

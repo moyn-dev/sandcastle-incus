@@ -82,6 +82,65 @@ export interface BoxStatus {
     usage: BoxUsage | null;
     /** What the agents on the Box did; `null` when the Kitchen has no sample of it. */
     activity: BoxActivity | null;
+    /** The Box's T3 threads as the Kitchen last read them; `null` when it is not running or was not read yet. */
+    threads: BoxThreads | null;
+}
+
+/** A thread's state in T3. */
+export type ThreadState = 'waiting' | 'working' | 'settled';
+
+/** A running Box's T3 threads, read by the Kitchen in the background every 15 seconds. */
+export interface BoxThreads {
+    /** When they were read; `null` when the Box's T3 did not answer. */
+    observed_at: string | null;
+    /** The last read is too old or failed: no threads are shown. */
+    stale: boolean;
+    threads: DashboardThread[];
+}
+
+export interface DashboardThread {
+    /** Redacted. */
+    title: string;
+    state: ThreadState;
+    /** What a waiting thread asks, redacted. */
+    question: string | null;
+    asked_at: string | null;
+    /** From the Box's activity samples; `null` for a thread they have not seen yet. */
+    detail: ThreadDetail | null;
+}
+
+export interface ThreadDetail {
+    agent: string | null;
+    prompts: number;
+    tool_calls: number;
+    tool_errors: number;
+    last_at: string | null;
+    /** The thread's newest tool call: its name, never its input. */
+    last_tool: { at: string; name: string; failed: boolean } | null;
+}
+
+/** The person's own Boxes at a glance: the Dashboard's `attention` prop. */
+export interface DashboardAttention {
+    summary: {
+        waiting: number;
+        working: number;
+        boxes_running: number;
+        tokens_last_hour: number;
+        failing_pulls: number;
+    };
+    /** Oldest question first. */
+    waiting: WaitingThread[];
+}
+
+export interface WaitingThread {
+    box_id: string;
+    machine: string;
+    thread_title: string;
+    agent: string | null;
+    question: string;
+    asked_at: string | null;
+    /** Whether the person may open the Box's T3 and its terminal. */
+    can_reach: boolean;
 }
 
 /** A running Box's CPU and memory from the Kitchen's samples, one a minute for the last hour. */

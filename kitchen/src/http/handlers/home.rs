@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 
 use crate::actions::box_list::{self, BoxRow, View};
+use crate::actions::dashboard::{self, Attention};
 use crate::actions::github::GitHubSource;
 use crate::actions::sc::{Machine, MachineState};
 use crate::actions::visibility::Viewer;
@@ -37,6 +38,7 @@ pub async fn show(
     github: Section<GitHub>,
     herdr: Section<Herdr>,
     Query(query): Query<DashboardQuery>,
+    request: Request,
 ) -> laravel::Result<Page> {
     let Some(user) = auth.user().await? else {
         return Ok(inertia::render(
@@ -48,6 +50,19 @@ pub async fn show(
             },
         ));
     };
+
+    let attention = {
+        let (session, user) = (session.clone(), user.clone());
+        inertia::lazy(async move || -> laravel::Result<Attention> {
+            dashboard::attention(&mut Viewer::new(GitHubSource::Session(&session), &user)).await
+        })
+    };
+    // The page reloads `attention` alone every 15 seconds: that lists no Box and counts nothing.
+    if request.header("x-inertia-partial-component") == Some("Dashboard")
+        && request.header("x-inertia-partial-data") == Some("attention")
+    {
+        return Ok(inertia::render("Dashboard", props! { attention => attention }));
+    }
 
     let view = query.view.as_deref().map_or(View::Active, |word| View::of(Some(word)));
     let mut viewer = Viewer::new(GitHubSource::Session(&session), &user);
@@ -97,6 +112,7 @@ pub async fn show(
             sandcastle_error => sandcastle_error,
             github_error => viewer.github_error(),
             herdr => herdr.links,
+            attention => attention,
         },
     ))
 }

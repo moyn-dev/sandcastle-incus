@@ -89,7 +89,7 @@ pub struct BoxStatus {
 /// last answer known, marked stale.
 pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<BoxStatus> {
     let store = cache::store(STORE)?;
-    let key = format!("box-status:{}:{}", record.machine, record.target()?);
+    let key = key(record)?;
     // An answer of another shape, from before a deploy, is no answer...
     let last: Option<BoxStatus> = store.get(&key).await.unwrap_or(None);
     if let Some(last) = &last
@@ -114,6 +114,15 @@ pub async fn of(viewer: &mut Viewer<'_>, record: &BoxRecord) -> laravel::Result<
             Ok(stale(last, record))
         }
     }
+}
+
+/// The last status GitHub gave for the Box, from the cache alone: GitHub is not asked.
+pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<BoxStatus>> {
+    Ok(cache::store(STORE)?.get(&key(record)?).await.unwrap_or(None))
+}
+
+fn key(record: &BoxRecord) -> laravel::Result<String> {
+    Ok(format!("box-status:{}:{}", record.machine, record.target()?))
 }
 
 fn stale(last: Option<BoxStatus>, record: &BoxRecord) -> BoxStatus {

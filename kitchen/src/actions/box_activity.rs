@@ -130,6 +130,15 @@ pub struct Thread {
     pub tool_errors: i64,
     pub prompts: i64,
     pub last_at: Option<Timestamp>,
+    /// The thread's newest tool call: its name, never its input.
+    pub last_tool: Option<ThreadTool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadTool {
+    pub at: Timestamp,
+    pub name: String,
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +314,14 @@ async fn newest_details(box_id: u64) -> laravel::Result<Option<StoredDetails>> {
     Ok(row.as_ref().and_then(StoredDetails::of))
 }
 
+/// The T3 threads of the Box's newest stored activity, by thread ID. Empty when none was stored.
+pub async fn threads(box_id: u64) -> laravel::Result<BTreeMap<String, Thread>> {
+    Ok(newest_details(box_id)
+        .await?
+        .and_then(|details| serde_json::from_str(&details.threads).ok())
+        .unwrap_or_default())
+}
+
 fn stored(
     record: &BoxRecord,
     now: Timestamp,
@@ -323,6 +340,9 @@ fn stored(
         .into_iter()
         .map(|(id, mut thread)| {
             thread.title = redactor.text(&thread.title).chars().take(THREAD_TITLE_CHARS).collect();
+            if let Some(tool) = &mut thread.last_tool {
+                tool.name = tool.name.chars().take(TOOL_NAME_CHARS).collect();
+            }
             (id, thread)
         })
         .collect();

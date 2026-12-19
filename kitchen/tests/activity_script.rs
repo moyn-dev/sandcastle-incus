@@ -145,9 +145,12 @@ fn of_a_box(claude: &[Model], codex: &[Model]) -> Value {
             "failed": true,
         },
         "threads": {
-            "thr-a": {"title": "Fix the build", "agent": "claudeAgent", "tool_calls": 3, "tool_errors": 1, "prompts": 1, "last_at": "2026-12-16T19:00:04.000Z"},
-            "thr-b": {"title": "Review the diff", "agent": "codex", "tool_calls": 1, "tool_errors": 0, "prompts": 0, "last_at": "2026-12-16T19:00:10.000Z"},
-            "thr-gone": {"title": "", "agent": null, "tool_calls": 1, "tool_errors": 1, "prompts": 0, "last_at": "2026-12-16T19:00:12.000Z"},
+            "thr-a": {"title": "Fix the build", "agent": "claudeAgent", "tool_calls": 3, "tool_errors": 1, "prompts": 1, "last_at": "2026-12-16T19:00:04.000Z",
+                "last_tool": {"at": "2026-12-16T19:00:04.000Z", "name": "Read", "failed": true}},
+            "thr-b": {"title": "Review the diff", "agent": "codex", "tool_calls": 1, "tool_errors": 0, "prompts": 0, "last_at": "2026-12-16T19:00:10.000Z",
+                "last_tool": {"at": "2026-12-16T19:00:05.000Z", "name": "subagent", "failed": false}},
+            "thr-gone": {"title": "", "agent": null, "tool_calls": 1, "tool_errors": 1, "prompts": 0, "last_at": "2026-12-16T19:00:12.000Z",
+                "last_tool": {"at": "2026-12-16T19:00:11.000Z", "name": "command_execution", "failed": true}},
         },
         "tools": {
             "command_execution": {"calls": 2, "errors": 1},
@@ -291,6 +294,16 @@ fn an_old_cache_is_rebuilt_not_trusted() {
     )
     .unwrap();
     assert_eq!(home.activity(), of_a_box(&CLAUDE, &CODEX));
+}
+
+/// A thread's newest tool call is a tool's, not a later message, error or request; and its name, not its input.
+#[test]
+fn each_thread_names_its_newest_tool_and_never_its_input() {
+    let report = Home::of_a_box("thread-tools").activity();
+    let threads = &report["threads"];
+    assert_eq!(threads["thr-b"]["last_tool"]["name"], "subagent");
+    assert_eq!(threads["thr-gone"]["last_tool"]["name"], "command_execution");
+    assert!(!threads.to_string().contains("cargo clippy"), "{threads}");
 }
 
 #[test]

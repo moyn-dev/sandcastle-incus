@@ -13,6 +13,7 @@ pub mod capture_merge;
 pub mod cleanup;
 pub mod cli;
 pub mod cli_tokens;
+pub mod dashboard;
 pub mod delete;
 pub mod github;
 pub mod github_app;

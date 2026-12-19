@@ -1035,6 +1035,7 @@ mod tests {
             tool_errors: errors,
             prompts,
             last_at: Some(at(12)),
+            last_tool: None,
         };
         let mut before = activity(10, 0, 0);
         before.detail = Some(Arc::new(Detail {

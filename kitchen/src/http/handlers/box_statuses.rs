@@ -4,20 +4,23 @@ use serde::Serialize;
 
 use crate::actions::box_activity::{self, BoxActivity};
 use crate::actions::box_usage::{self, BoxUsage};
+use crate::actions::dashboard::{self, BoxThreads};
 use crate::actions::github::GitHubSource;
 use crate::actions::pull_status::{self, BoxStatus};
 use crate::actions::visibility::Viewer;
 use crate::models::User;
 
 /// A row's status: the pull request status, cached whole on its own, with the Box's CPU and
-/// memory and its agents' activity from the stored samples beside it. The activity's texts were
-/// redacted before they were stored, and `find_box` admits whoever may read the Box's sessions.
+/// memory and its agents' activity from the stored samples beside it, and its T3 threads as the
+/// `t3-attention` tick last read them. The activity's and the threads' texts were redacted before
+/// they were stored, and `find_box` admits whoever may read the Box's sessions.
 #[derive(Serialize)]
 pub struct RowStatus {
     #[serde(flatten)]
     status: BoxStatus,
     usage: Option<BoxUsage>,
     activity: Option<BoxActivity>,
+    threads: Option<BoxThreads>,
 }
 
 /// Where a Box's issue and pull request stand on GitHub, and what the Box used and its agents
@@ -36,5 +39,6 @@ pub async fn show(
         status: pull_status::of(&mut viewer, &record).await?,
         usage: box_usage::of(record.id).await?,
         activity: box_activity::of(record.id).await?,
+        threads: dashboard::threads(&record).await?,
     }))
 }
