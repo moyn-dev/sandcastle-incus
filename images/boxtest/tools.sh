@@ -956,6 +956,7 @@ exact "a Launch writes no router" "0" sh -c "ls '$lb/.config/systemd/user/' '$lb
 # shellcheck disable=SC2016 # the line as ~/.bashrc holds it
 check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
 # Each invocation runs from the clone as an agent would, without restarting T3.
+# shellcheck disable=SC2016,SC2329 # the inner bash expands them; check calls it
 jot_from_clone() { on_lb bash -c '. "$HOME/.kitchen-setup/shell.sh"; cd "$HOME/foo"; jot "$@"' bash "$@"; }
 jot_secrets() { printf '%s\n' GH_TOKEN=ghs_LAUNCH "$@" | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets; }
 exact "writing the launcher token prints nothing" "" jot_secrets "KITCHEN_JOT_TOKEN='first+token='"

@@ -531,7 +531,7 @@ skillset_put() {
 skillset_drop() {
   local h=$1 m dir keep=" ${*:2} "
   for m in "$(skills_dir "$h")"/*/.kitchen-skill; do
-    [ -f "$m" ] && grep -qxF "set=$p_name" "$m" || continue
+    { [ -f "$m" ] && grep -qxF "set=$p_name" "$m"; } || continue
     dir=${m%/*}
     [[ $keep != *" ${dir##*/} "* ]] || continue
     skillset_ours "$dir" || continue

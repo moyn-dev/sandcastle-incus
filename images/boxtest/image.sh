@@ -159,8 +159,8 @@ check "update leaves the other plugin's pin" 'version = "1.3.2"' sed -n "/^\\[ma
 check "update leaves the rest of the file" 'tag_prefix = "v"' cat "$copy/images/box/plugins.toml"
 check "update asks GitHub for each plugin's latest release" "gh api repos/mattpocock/skills/releases/latest --jq .tag_name" cat "$CALLS"
 check "update moves tstack to the head of main" "tstack $(python3 images/box/kitchen.py skills images/box/plugins.toml /dev/null | cut -f4 | cut -c1-7) -> fffffff" echo "$out"
-check "and writes the whole commit" 'commit = "ffffffffffffffffffffffffffffffffffffffff"' sed -n '/^\[tstack\]/,$p' "$copy/images/box/plugins.toml"
-check "and leaves the set's branch" 'branch = "main"' sed -n '/^\[tstack\]/,$p' "$copy/images/box/plugins.toml"
+check "and writes the whole commit" 'commit = "ffffffffffffffffffffffffffffffffffffffff"' sed -n "/^\\[tstack\\]/,\$p" "$copy/images/box/plugins.toml"
+check "and leaves the set's branch" 'branch = "main"' sed -n "/^\\[tstack\\]/,\$p" "$copy/images/box/plugins.toml"
 check "update asks GitHub for the head of tstack's branch" "gh api repos/t3dotgg/tstack/commits/main --jq .sha" cat "$CALLS"
 out=$(cd "$copy" && PATH=$tmp/bin:$PATH PSTACK_TAG=v9.9.9 scripts/box-image.sh update 2>&1)
 check "a second update finds the pins current" "== 2. plugins: already" echo "$out"
