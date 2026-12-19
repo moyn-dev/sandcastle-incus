@@ -1,4 +1,14 @@
-/** One step of a Claude Code transcript, as `src/actions/transcript.rs` reads it, redacted. */
+/** The agents whose sessions a Box keeps in files (`agent_sessions/native.rs`). */
+export type SessionAgent = 'claude' | 'codex' | 'agy';
+
+export const SESSION_AGENTS: Record<SessionAgent, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'agy' };
+
+/** A session's page: Claude Code's without `?agent=`, as before other agents were listed. */
+export function sessionHref(base: string, agent: SessionAgent, id: string): string {
+    return agent === 'claude' ? `${base}/${id}` : `${base}/${id}?agent=${agent}`;
+}
+
+/** One step of a transcript, as `src/actions/transcript.rs` and the other agents' readers give it, redacted. */
 export interface TranscriptEntry {
     kind: 'prompt' | 'reply' | 'thinking' | 'tool' | 'result' | 'pull_request' | 'title' | 'cost';
     at: string;
@@ -12,6 +22,7 @@ export interface TranscriptEntry {
 
 /** A session on a Box, as the list shows it. */
 export interface ListedSession {
+    agent: SessionAgent;
     id: string;
     path: string;
     bytes: number;

@@ -4,12 +4,21 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Transcript from '@/components/Transcript';
 import AppLayout from '@/layouts/AppLayout';
 import type { Target } from '@/types/boxes';
-import { type BoxState, type Chunk, type TranscriptEntry, WHY_NOT_RUNNING } from '@/types/sessions';
+import {
+    type BoxState,
+    type Chunk,
+    SESSION_AGENTS,
+    type SessionAgent,
+    sessionHref,
+    type TranscriptEntry,
+    WHY_NOT_RUNNING,
+} from '@/types/sessions';
 
 interface Props {
     machine: string;
     target: Target;
     state: BoxState;
+    agent: SessionAgent;
     session: string;
     /** The newest read; `null` when the Box was not read. */
     chunk: Chunk | null;
@@ -75,7 +84,7 @@ function atBottom(): boolean {
     return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 48;
 }
 
-export default function Session({ machine, target, state, session, chunk, error }: Props) {
+export default function Session({ machine, target, state, agent, session, chunk, error }: Props) {
     const [shown, setShown] = useState(() => followed(chunk));
     const handled = useRef(chunk);
     const offset = useRef(shown.offset);
@@ -109,7 +118,7 @@ export default function Session({ machine, target, state, session, chunk, error 
             timer = window.setTimeout(() => {
                 router.reload({
                     only: ['state', 'chunk', 'error'],
-                    data: offset.current === null ? {} : { from: offset.current },
+                    data: offset.current === null ? { agent } : { agent, from: offset.current },
                     preserveUrl: true,
                     onFinish: () => {
                         if (!left) {
@@ -125,14 +134,14 @@ export default function Session({ machine, target, state, session, chunk, error 
             left = true;
             window.clearTimeout(timer);
         };
-    }, [live]);
+    }, [live, agent]);
 
     return (
         <AppLayout>
             <h1>{session}</h1>
             <p>
-                {live && <strong className="text-accent">live</strong>} A Claude Code session on <code>{machine}</code>,
-                the Box for <Link href={target.path}>{target.label}</Link>.{' '}
+                {live && <strong className="text-accent">live</strong>} A {SESSION_AGENTS[agent]} session on{' '}
+                <code>{machine}</code>, the Box for <Link href={target.path}>{target.label}</Link>.{' '}
                 <Link href={`/boxes/${machine}/sessions`}>All sessions of this Box</Link>
             </p>
             {state !== 'running' && <p role="alert">{WHY_NOT_RUNNING[state]}</p>}
@@ -143,7 +152,12 @@ export default function Session({ machine, target, state, session, chunk, error 
             {(shown.start > 0 || shown.dropped > 0) && (
                 <p className="text-muted">
                     The start of this session is not shown.{' '}
-                    <a href={`/boxes/${machine}/sessions/${session}?from=0`}>Read it from the start</a>.
+                    <a
+                        href={`${sessionHref(`/boxes/${machine}/sessions`, agent, session)}${agent === 'claude' ? '?' : '&'}from=0`}
+                    >
+                        Read it from the start
+                    </a>
+                    .
                 </p>
             )}
             {shown.passedOver > 0 && (

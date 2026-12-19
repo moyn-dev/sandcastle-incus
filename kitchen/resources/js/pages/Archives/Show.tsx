@@ -4,6 +4,7 @@ import BrainPageNote from '@/components/BrainPageNote';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary } from '@/types/boxes';
 import type { BrainPage } from '@/types/brain';
+import { SESSION_AGENTS, type SessionAgent, sessionHref } from '@/types/sessions';
 
 interface SessionRow {
     id: string;
@@ -11,6 +12,7 @@ interface SessionRow {
     bytes: number;
     /** Seconds since the epoch. */
     modified: number;
+    agent: SessionAgent;
     /** A subagent's transcript, listed under its session. */
     subagent: boolean;
 }
@@ -47,14 +49,14 @@ export default function Show({ archive, sessions, brain }: Props) {
                 </Link>{' '}
                 &middot;{' '}
                 <Link href={`/stats?box=${archive.box_id ?? archive.machine}`}>
-                    All its agent sessions: Claude Code, Codex and T3
+                    All its agent sessions: Claude Code, Codex, agy and T3
                 </Link>
             </p>
             {brain && <BrainPageNote brain={brain} />}
 
-            <h2>Claude Code sessions</h2>
+            <h2>Agent sessions</h2>
             {sessions.length === 0 ? (
-                <p className="text-muted">The archive holds no Claude Code session.</p>
+                <p className="text-muted">The archive holds no Claude Code, Codex or agy session.</p>
             ) : (
                 <table>
                     <thead>
@@ -66,9 +68,18 @@ export default function Show({ archive, sessions, brain }: Props) {
                     </thead>
                     <tbody>
                         {sessions.map((session) => (
-                            <tr key={session.path}>
+                            <tr key={`${session.agent}/${session.path}`}>
                                 <td className={session.subagent ? 'pl-6' : 'font-semibold'}>
-                                    <Link href={`/archives/${archive.id}/sessions/${session.id}`}>{session.id}</Link>
+                                    <Link
+                                        href={sessionHref(
+                                            `/archives/${archive.id}/sessions`,
+                                            session.agent,
+                                            session.id,
+                                        )}
+                                    >
+                                        {session.id}
+                                    </Link>{' '}
+                                    <small className="text-muted">{SESSION_AGENTS[session.agent]}</small>
                                 </td>
                                 <td>{Math.max(1, Math.round(session.bytes / 1024))} KB</td>
                                 <td>
