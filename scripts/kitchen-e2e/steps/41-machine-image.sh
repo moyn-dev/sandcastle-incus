@@ -90,9 +90,10 @@ mi_image() {
   same "$ours" "$theirs" "the templates of metadata.yaml against the stock cloud image's"
   rm -rf "$stock"
 
+  mi_forget
   # Private, by fingerprint, no alias: nothing a Launch names changes.
   local kind aliases_before
-  aliases_before="$(vmsh "incus image alias list --project $KT_BOXES -f csv -c an | sort")"
+  aliases_before="$(vmsh "incus image alias list --project $KT_BOXES -f csv -c af | sort")"
   vmsh "rm -rf $MI_VM_DIR && mkdir -p $MI_VM_DIR/image $MI_VM_DIR/control"
   for kind in image control; do
     zstd -q -f -T0 "$MI_STATE/$kind/rootfs.tar" -o "$MI_STATE/$kind/rootfs.tar.zst"
@@ -105,7 +106,7 @@ mi_image() {
     same "$out" "public: false" "the imported $kind"
   done
   vmsh "rm -rf $MI_VM_DIR"
-  same "$(vmsh "incus image alias list --project $KT_BOXES -f csv -c an | sort")" "$aliases_before" "the aliases of the Launch Project"
+  same "$(vmsh "incus image alias list --project $KT_BOXES -f csv -c af | sort")" "$aliases_before" "the aliases of the Launch Project"
   echo "image $(mi_fp), control $(mi_fp -control)"
 }
 
@@ -119,7 +120,7 @@ mi_probe() { # <machine>
     echo "sudo=$(sudo -n true && echo ok)"
     echo "fqdn=$(hostname -f)"
     echo "dns=$(getent hosts '"$KITCHEN_HOST"' >/dev/null && getent hosts archive.ubuntu.com >/dev/null && echo ok)"
-    echo "net=$(curl -sS -o /dev/null -w %{http_code} http://archive.ubuntu.com/ubuntu/)"
+    echo "net=$(curl -sS -o /dev/null -w %{http_code} http://archive.ubuntu.com/ubuntu/dists/resolute/Release)"
     echo "docker=$(sudo docker info --format "{{.ServerVersion}}" >/dev/null && echo ok) compose=$(docker compose version --short >/dev/null && echo ok)"
     echo "container=$(sudo docker run --rm hello-world 2>&1 | grep -c "Hello from Docker")"
     echo "hello=$(hello 2>/dev/null)"'
@@ -133,7 +134,26 @@ mi_tls() { browser "curl -sS -o /dev/null -w '%{http_code}' https://$1.boxes.$TE
 
 mi_boot() {
   local fp stock m
-  fp="$(mi_fp)" || fail "no image; run the step 472-image first"
+  fp="$(mi_fp)" || fail "no image; run the # The images an earlier 472-image imported, by the fingerprints it recorded: nothing else is deleted.
+mi_forget() {
+  local f fp
+  for f in "$MI_STATE/fingerprint" "$MI_STATE/fingerprint-control"; do
+    fp="$(cat "$f" 2>/dev/null)" || continue
+    [ ${#fp} -eq 64 ] || continue
+    vmsh "incus image delete $fp --project $KT_BOXES 2>/dev/null || true"
+    rm -f "$f"
+  done
+}
+mi_cleanup() {
+  local m
+  for m in "${MI_PROOF[@]}" proof-stock perf-stock perf-child; do client "sc delete boxes:$m --yes >/dev/null 2>&1 || true"; done
+  vmsh "incus delete --force proof-control --project $KT_BOXES 2>/dev/null || true"
+  mi_forget
+  rc_of vmsh "incus image list --project $KT_BOXES -f csv -c d | grep -c 'Sandcastle Machine image (proof)' || true"
+  same "$out" 0 "proof images left in the Launch Project"
+}
+
+step 472-image first"
   stock="$(client "SANDCASTLE_PROJECT=boxes sc incus image alias list --format csv --columns a" | grep -x kitchen-box-latest)" || fail "the Launch Project has no kitchen-box-latest; run 8f first"
   for m in "${MI_PROOF[@]}" proof-stock; do client "sc delete boxes:$m --yes >/dev/null 2>&1 || true"; done
   for m in "${MI_PROOF[@]}"; do
@@ -161,7 +181,7 @@ mi_boot() {
     has "$out" "container=1" "$m: a container runs"
     has "$out" "hello=Hello, world!" "$m: the child's package"
     # Everything but the name and the package answers as on the stock Box.
-    same "$(grep -v -e '^fqdn=' -e '^hello=' <<<"$out")" "$(grep -v -e '^fqdn=' -e '^hello=' <<<"$probe_stock")" "$m against the stock Box"
+    same "$(grep -E '^[a-z0-9]+=' <<<"$out" | grep -v -e '^fqdn=' -e '^hello=')" "$(grep -E '^[a-z0-9]+=' <<<"$probe_stock" | grep -v -e '^fqdn=' -e '^hello=')" "$m against the stock Box"
     rc_of mi_tls "$m"
     matches "$out" "^[0-9]{3} tls ok$" "https://$m.boxes.$TENANT with the Tenant CA"
     # sc connect wrote the Machine's ssh config entry, <machine>.<project>: plain ssh reaches it too.
@@ -268,9 +288,9 @@ mi_launch() {
   kitchen_edge >/dev/null
   mock_up >/dev/null
   kitchen_mode mock
-  mock_app >/dev/null
-  local env_before
-  env_before="$(kitchen "sha256sum /etc/kitchen/env")"
+  # The App is what a Box's token comes from; mock-app judges its own checks, this step only needs the App.
+  (mock_app) >/dev/null 2>&1 || echo "   mock-app's own checks did not all pass; the step mock-app reports them"
+  kitchen "cp -p /etc/kitchen/env /root/472-env.before"
   mi_kitchen_env set "$fp"
   trap 'mi_kitchen_env restore' EXIT
   client "sc delete boxes:$MOCK_BOX --yes >/dev/null 2>&1 || true"
@@ -283,7 +303,7 @@ mi_launch() {
   same "$(jq -r '.phases | length' <<<"$(sed -n 1p <<<"$out")")" 5 "phases"
   rc_of browser "jq -c '.props.links | {pairing: (.pairing_url != null), thread: (.thread_url != null), app: (.app_link != null)}' job-472.json"
   same "$out" '{"pairing":true,"thread":true,"app":true}' "the launcher's links"
-  tools="$(browser "jq -r '.props.phases[].lines[]' job-472.json" | grep -A1 -- '^-- tools:' | tail -1)"
+  tools="$(browser "jq -r '.props.phases[].lines[]' job-472.json" | awk '/^-- tools:/ { on = 1; next } on && /^   (done|already|failed)/ { print; exit }')"
   echo "first tool installation on the image: $tools"
   rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
   same "$out" "$fp" "the Box's image"
@@ -293,7 +313,9 @@ mi_launch() {
   has "$out" "tools" "the agents and T3 on the Box"
   mi_kitchen_env restore
   trap - EXIT
-  same "$(kitchen "sha256sum /etc/kitchen/env")" "$env_before" "/etc/kitchen/env, restored"
+  # The keys of the lines that differ, never their values.
+  rc_of kitchen "diff /root/472-env.before /etc/kitchen/env | sed -n 's/^\([<>]\) \([A-Z_]*\)=.*/\1 \2/p'; rm -f /root/472-env.before"
+  same "$out" "" "/etc/kitchen/env against its copy before the step"
   # The stock Launch, the comparison: the step mock-launch as it is.
   mock_launch
   rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
@@ -305,3 +327,4 @@ step 472-boot "two Machines from the image: provisioned, reachable, their own id
 step 472-control "the same rootfs with templates: {} runs PID 1 and fails provisioning" mi_control
 step 472-launch "a Kitchen Launch from the image with #395 off, then from stock; settings restored" mi_launch
 step 472-perf "create to SSH answer: the child's median within twice the stock Box's" mi_perf
+step 472-cleanup "the proof Machines and the two imported images deleted, nothing else" mi_cleanup

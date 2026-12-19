@@ -2648,6 +2648,10 @@ stock `mock-launch` runs as the comparison.
 `cloud-init status --wait`. Each command finishes within 180 s. The child's median is at most twice the stock
 median. The timings are in `~/.local/state/kitchen-e2e/472/perf.tsv`.
 
+**PASS 472-cleanup:** the proof Machines and the two images that this run imported, identified by the
+fingerprints it recorded, are deleted. No image described `Sandcastle Machine image (proof)` remains. No other
+image, alias or Machine changes.
+
 ---
 
 ## Phase 10 preflight — delegated in-place update
