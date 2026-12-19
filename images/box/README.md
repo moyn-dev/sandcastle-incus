@@ -593,8 +593,8 @@ per skill directory of each plugin the Box gave agy (the plugin's `plugin.json` 
 `include_only`, or its `skills/`), and adds `{"inherits": [{"path": "<that file>"}]}` to `~/.gemini/config/skills.json`,
 creating it or keeping the user's entries. agy outside T3 finds those skills at the paths it already loads them from,
 once each. Output: `agy: <file> names 3 directories of its plugins' skills, for agy in T3` when the list changes, and
-`agy: ~/.gemini/config/skills.json inherits <file>` when it adds the inherit. A `skills.json` that is not a JSON object
-stays as it is, with a line `!! ... agy in T3 has no plugin's skills`. A repository without plugins gets
+`agy: ~/.gemini/config/skills.json inherits <file>` when it adds the inherit. An empty `skills.json` counts as none. One
+that is not a JSON object, or whose `inherits` is not a list, stays as it is, with a line `!! ... agy in T3 has no plugin's skills`. A repository without plugins gets
 `{"entries": []}`. pstack's session hook, which agy runs from the plugin, does not reach agy in T3; its skills do.
 
 A skill with `disable-model-invocation: true` (16 of mattpocock-skills' 27, such as `grill-me`) is a command the user
