@@ -157,7 +157,7 @@ export interface StatsIndexPage {
     storage_bytes: number;
 }
 
-export type Agent = 'claude' | 'codex' | 't3';
+export type Agent = 'claude' | 'codex' | 't3' | 'agy';
 export type Verdict = 'yes' | 'partly' | 'no';
 
 export type SessionFilterName =

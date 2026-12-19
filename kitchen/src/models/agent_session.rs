@@ -98,16 +98,19 @@ pub enum Agent {
     Claude,
     Codex,
     T3,
+    /// Antigravity's CLI.
+    Agy,
 }
 
 impl Agent {
-    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::T3];
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::T3, Self::Agy];
 
     pub fn word(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::T3 => "t3",
+            Self::Agy => "agy",
         }
     }
 

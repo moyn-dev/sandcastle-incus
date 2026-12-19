@@ -391,7 +391,13 @@ impl Redactor {
 
     /// [`Self::entries`] for a transcript of another agent, read by `parse`.
     pub fn entries_with(&self, line: &str, parse: impl Fn(&str) -> Vec<Entry>) -> Vec<Entry> {
-        parse(&self.text(line))
+        self.read_entries(parse(&self.text(line)))
+    }
+
+    /// Entries read from a record that holds its texts encoded, such as agy's protobuf, where the
+    /// record's own bytes show no value: each text is redacted whole, before anything clips it.
+    pub fn read_entries(&self, entries: Vec<Entry>) -> Vec<Entry> {
+        entries
             .into_iter()
             .map(|entry| Entry {
                 at: self.text(&entry.at),

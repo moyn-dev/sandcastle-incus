@@ -12,6 +12,8 @@ use crate::models::{BoxRecord, User};
 pub struct Follow {
     /// Where the transcript goes on from. Without it the page shows the transcript's end.
     pub from: Option<u64>,
+    /// The agent whose session it is: `claude`, `codex` or `agy`. Claude Code without one.
+    pub agent: Option<String>,
 }
 
 /// The Claude Code sessions of a running Box, newest first, for anyone who can read its
@@ -65,7 +67,8 @@ pub async fn show(
         }
         found => found?,
     };
-    let read = sessions::on_box_from(&record, id, follow.from).await?;
+    let native = sessions::native_named(follow.agent.as_deref())?;
+    let read = sessions::on_box_from(&record, native, id, follow.from).await?;
 
     head::merge(Head::new().title(format!("{} on {}", read.session.as_str(), record.machine)));
 
@@ -75,6 +78,7 @@ pub async fn show(
             machine => &read.machine,
             target => target_props(&record.target()?),
             state => read.state,
+            agent => read.agent,
             session => &read.session,
             chunk => read.chunk,
             error => read.error,

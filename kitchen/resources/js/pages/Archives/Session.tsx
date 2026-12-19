@@ -2,6 +2,7 @@ import { Link } from '@inertiajs/react';
 
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary } from '@/types/boxes';
+import { SESSION_AGENTS, type SessionAgent } from '@/types/sessions';
 
 interface Entry {
     kind: 'prompt' | 'reply' | 'thinking' | 'tool' | 'result' | 'pull_request' | 'title' | 'cost';
@@ -16,6 +17,7 @@ interface Entry {
 
 interface Props {
     archive: ArchiveSummary;
+    agent: SessionAgent;
     session: { id: string; path: string; bytes: number };
     /** The transcript is longer than what is shown: its end is shown. */
     clipped: boolean;
@@ -82,7 +84,7 @@ function Block({ entry, result }: { entry: Entry; result: Entry | undefined }) {
     }
 }
 
-export default function Session({ archive, session, clipped, entries }: Props) {
+export default function Session({ archive, agent, session, clipped, entries }: Props) {
     const results = new Map(entries.filter((e) => e.kind === 'result' && e.ref).map((e) => [e.ref, e]));
     const calls = new Set(entries.filter((e) => e.kind === 'tool' && e.ref).map((e) => e.ref));
     const seen = new Set<string>();
@@ -105,7 +107,7 @@ export default function Session({ archive, session, clipped, entries }: Props) {
         <AppLayout>
             <h1>{session.id}</h1>
             <p>
-                A Claude Code session of <code>{archive.machine}</code>, from its archive.{' '}
+                A {SESSION_AGENTS[agent]} session of <code>{archive.machine}</code>, from its archive.{' '}
                 {clipped && `It is long: its end is shown.${archive.download ? ' The download has all of it.' : ''}`}
             </p>
             {shown.length === 0 && <p className="text-muted">Nothing in this session reads as a transcript.</p>}
