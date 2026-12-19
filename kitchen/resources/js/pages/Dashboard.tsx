@@ -1,12 +1,14 @@
-import { router } from '@inertiajs/react';
+import { router, usePoll } from '@inertiajs/react';
+import { useEffect } from 'react';
 
 import { unfinished } from '@/components/BoxJobState';
 import BoxList from '@/components/BoxList';
+import DashboardAttention from '@/components/DashboardAttention';
 import DeletedArchives from '@/components/DeletedArchives';
 import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
 import type { ArchiveSummary, ListPage } from '@/types/boxes';
-import type { ListedBox } from '@/types/lists';
+import type { DashboardAttention as Attention, ListedBox } from '@/types/lists';
 
 type View = 'active' | 'mine' | 'others' | 'deleted';
 
@@ -22,6 +24,23 @@ interface Props {
     github_error: string | null;
     /** Whether herdr links are on. */
     herdr: boolean;
+    /** The person's own Boxes at a glance, reloaded alone every 15 seconds. */
+    attention: Attention;
+}
+
+/** Reloads `attention` alone every 15 seconds while the tab is visible and `on` holds. */
+function useAttentionPoll(on: boolean) {
+    const { start, stop } = usePoll(15_000, { only: ['attention'] }, { autoStart: false });
+
+    useEffect(() => {
+        const follow = () => (on && document.visibilityState === 'visible' ? start() : stop());
+        follow();
+        document.addEventListener('visibilitychange', follow);
+        return () => {
+            document.removeEventListener('visibilitychange', follow);
+            stop();
+        };
+    }, [on, start, stop]);
 }
 
 const VIEWS: { view: View; label: string; empty: string }[] = [
@@ -45,13 +64,23 @@ function tenantPath(boxes: ListedBox[]): string | null {
     return labels.length >= 2 ? `/${labels[0]}/${labels[1]}` : null;
 }
 
-export default function Dashboard({ view, counts, boxes, archives, sandcastle_error, github_error, herdr }: Props) {
+export default function Dashboard({
+    view,
+    counts,
+    boxes,
+    archives,
+    sandcastle_error,
+    github_error,
+    herdr,
+    attention,
+}: Props) {
     const current = VIEWS.find((entry) => entry.view === view) ?? VIEWS[0];
     const from: ListPage = view === 'active' ? '/' : `/?view=${view}`;
     usePollWhile(
         boxes.some((box) => unfinished(box.job)),
         ['boxes', 'counts', 'archives', 'sandcastle_error', 'github_error', 'running_jobs', 'status'],
     );
+    useAttentionPoll(view !== 'deleted');
 
     const filter = (
         <div className="flex flex-wrap items-center gap-3">
@@ -78,6 +107,7 @@ export default function Dashboard({ view, counts, boxes, archives, sandcastle_er
 
     return (
         <AppLayout wide>
+            {view !== 'deleted' && <DashboardAttention attention={attention} />}
             <BoxList
                 boxes={view === 'deleted' ? [] : boxes}
                 from={from}
