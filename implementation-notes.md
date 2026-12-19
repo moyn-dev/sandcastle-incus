@@ -12994,3 +12994,40 @@ reads the remote's URL with `git config remote.fork.url`, not `git remote get-ur
 `insteadOf` and would make every relaunch rewrite the remote. A remote `fork` stays when a later Launch sends no
 `GH_FORK`: the person may have added it by hand. The read-only section is composed from `read-only.md`, the outlet's
 part (`read-only-fork.md`, `read-only-fork-first.md`) and `read-only-patch.md`, which every outlet ends with.
+
+## 2026-12-19: the Dashboard reads T3 threads that a background tick cached (#462)
+
+**Decision.** The server process runs a tick, `t3-attention` (every 15 seconds, 3 seconds of jitter, at once on
+start, server only), that lists the Machines once and reads each running recorded Box's T3, eight at a time, into the
+existing database-cache key `t3:snapshot:<record id>:<launched_at>` for 60 seconds. The snapshot now keeps every
+thread (raw T3 ID for the join, redacted title, question and ask time) and when it was read. The row status gains
+`threads` and the Dashboard gains the lazy prop `attention`; both read that cache, the activity samples and the pull
+request status cache, and nothing else, so no page, prop or poll runs `sc connect` or asks GitHub for them. MCP keeps
+its on-demand read on a miss, with its 30-second entries, and derives its unchanged answers from the new snapshot.
+
+**Why a tick, not the scheduler or the queue.** The scheduler runs once a minute in a oneshot unit, and the one queue
+worker runs Launches of up to 27 minutes. A tick in the server runs every 15 seconds and never overlaps itself. The
+cost is one T3 read per running Box per 15 seconds whether or not anyone looks.
+
+**A switch for tests.** `KITCHEN_T3_ATTENTION` (default on) gates the tick, and `src/testing.rs` turns it off. A
+test that serves the Kitchen on a real port (`tests/terminal.rs`) runs a server, and so its ticks: the tick's
+`sc connect` reached the stand-in `sc` and broke eight terminal tests that count the shells it started. Tests run
+the tick themselves with `app.tick("t3-attention")`, which ignores `when`. Checking `APP_ENV` in the `when` closure
+was the other option; a named switch also lets an operator turn the reads off.
+
+**Freshness.** A snapshot older than 45 seconds is stale: the row says `threads stale` and shows none, and the prop
+counts nothing of it. A failed `sc ls` writes nothing, so the entries expire after 60 seconds. A Box whose T3 read
+fails is `Unknown` at once, so an old question does not stay on screen.
+
+**Deviations from the design.** `BoxThreads.observed_at` is `Option<Timestamp>`: an `Unknown` read has no snapshot
+and so no time, and the row still marks it stale. A partial reload of `attention` alone (the Dashboard's 15-second
+poll) returns before the Box list, the counts and `sc ls`: without that, every poll of every open Dashboard would run
+`sc ls` and ask GitHub to count others' Boxes every 15 seconds. The design's types and tests went to a new module,
+`actions::dashboard`, and a second test file, `tests/dashboard_attention.rs`, beside `tests/t3_attention.rs` for the
+tick. The list header's live counts from the T3 links reader (`useT3`) stay as they were, since the design keeps
+that reader unchanged.
+
+**A thread's newest tool.** `activity.py` adds `last_tool` (`at`, `name`, `failed`) to each thread it already reports,
+from one window query over those threads with the same exclusions as the Box's newest tool. It carries the tool's
+name (a dynamic tool's `toolName`, else the item type), never its input. The stored thread map keeps it under
+`#[serde(default)]`, so rows from before read as `null`.
