@@ -1951,6 +1951,32 @@ git commit -am "chore(kitchen): the Box's tools to their latest releases"
     <p>Each prints its plan, then its phases as <code>== &lt;n&gt;. &lt;name&gt;</code> with a closing line <code>== &lt;n&gt;. &lt;name&gt;: done|already|skipped, &lt;n&gt;s</code>. A failed build leaves its machine to look into and names the <code>sc delete</code> that removes it. <code>mise run test:box</code> lints the scripts with shellcheck and runs their tests, which <code>go test ./...</code> also runs.</p>
   </div>
 
+  <div class="step" id="kitchen-base-release">
+    <h3>The Kitchen base: release and load into an install's registry</h3>
+    <p>The <strong>Kitchen base</strong> (<code>images/kitchen-base</code>, #472) is the Docker-compatible root filesystem that a repository's Dockerfile starts <code>FROM sandcastle/kitchen-base:&lt;version&gt;</code>. It holds no agents, T3, checkout or credential. Its release is apart from the Box's tools: only <code>images/kitchen-base</code> is an input, so a commit that changes only the tool pins or other files builds nothing. A release is files: one OCI image layout tarball per platform and a signed approval list. It is never pushed to GHCR or another public registry. <code>docs/machine-image-contract.md</code>, "Releasing the Kitchen base", has the contract.</p>
+    <pre><code><span class="cmd">scripts/kitchen-base.sh release</span> <span class="flag">--version</span> 1 <span class="flag">--store</span> file:///srv/kitchen-base <span class="flag">--key</span> ~/.ssh/kitchen-base <span class="flag">--allowed-signers</span> signers
+<span class="cmd">scripts/kitchen-base.sh approve</span> <span class="flag">--version</span> 1 <span class="flag">--store</span> file:///srv/kitchen-base <span class="flag">--key</span> ~/.ssh/kitchen-base <span class="flag">--allowed-signers</span> signers
+<span class="cmd">sc-adm image kitchen-base load</span> <span class="flag">--approvals</span> /srv/kitchen-base/approvals/kitchen-base-approvals-1.json <span class="flag">--allowed-signers</span> signers \
+  <span class="flag">--artifacts</span> /srv/kitchen-base/1 <span class="flag">--registry</span> registry.example.ts.net <span class="flag">--username</span> pusher <span class="flag">--password-file</span> pw <span class="flag">--ca-file</span> tenant-ca.pem</code></pre>
+    <p><code>release</code> builds the version for this machine's platform, natively. Docker runs with an empty config and no credential in its environment. The build then checks the platform, the contract label, the pinned upstream layers and each added layer for forbidden content, packs the image, signs the release JSON with <code>ssh-keygen -Y</code> (namespace <code>sandcastle-kitchen-base</code>) and stores it once. When the store has the version for the platform already, it builds nothing for the same input key and refuses another one. Its last line ends <code>builds 0</code> or <code>builds 1</code>. <code>approve</code> writes the next approval list, <code>approvals/kitchen-base-approvals-&lt;serial&gt;.json</code>. That list keeps every entry of the one before it and records <code>contract_version</code>. Other commands: <code>input-key</code>, <code>upstream-check</code>, and <code>build</code>, <code>sign</code>, <code>verify</code> and <code>publish</code> for the single steps.</p>
+    <p><code>sc-adm image kitchen-base load</code> verifies the list's signature and each artifact's digest. It then pushes the images by digest, and the version's multi-platform index under <code>sandcastle/kitchen-base:&lt;version&gt;</code>, which is the same name on every install. It refuses to move a version tag that names another digest. <code>stable</code> follows the newest version that was loaded. A second run uploads nothing. A Dockerfile reaches the base by its stable name through a registry mirror for <code>docker.io</code>, for example in BuildKit's <code>buildkitd.toml</code>:</p>
+    <pre><code>[registry."docker.io"]
+  mirrors = ["registry.example.ts.net"]</code></pre>
+    <table>
+      <thead><tr><th>Flag</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>--approvals FILE</code></td><td>The signed approval list. Its signature is <code>FILE.sig</code> (required)</td></tr>
+        <tr><td><code>--allowed-signers FILE</code></td><td>The <code>ssh-keygen</code> allowed signers file of the release key, identity <code>kitchen-base@sandcastle</code> (required)</td></tr>
+        <tr><td><code>--artifacts DIR</code></td><td>The directory with the version's <code>kitchen-base-&lt;version&gt;-linux-&lt;arch&gt;.oci.tar</code> files (required)</td></tr>
+        <tr><td><code>--version N</code></td><td>The version to load. Default: the newest version on the list</td></tr>
+        <tr><td><code>--registry HOST[:PORT]</code></td><td>The install's registry (required)</td></tr>
+        <tr><td><code>--username U</code>, <code>--password-file FILE</code></td><td>The push credential. The password is read from the file, or from stdin for <code>-</code>, and never from argv</td></tr>
+        <tr><td><code>--ca-file PEM</code></td><td>The CA of the registry's certificate. Default: the system's CAs</td></tr>
+        <tr><td><code>--plain-http</code></td><td>Plain HTTP. Accepted only for a registry on the loopback interface</td></tr>
+      </tbody>
+    </table>
+  </div>
+
   <div class="step" id="kitchen-repository-images">
     <h3>Repository images</h3>
     <p>A <strong>Repository image</strong> is the saved disk of a Box whose repository's setup has already run (#395). A new Box of the repository starts from it, so the Launch's phase 4 repairs what changed instead of running the whole setup. The Kitchen makes and removes them by itself. <code>KITCHEN_REPOSITORY_IMAGES=false</code> turns them off. <code>images/box/README.md</code>, "Repository images", has the details.</p>

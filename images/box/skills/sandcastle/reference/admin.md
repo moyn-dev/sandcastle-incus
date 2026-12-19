@@ -288,6 +288,8 @@ sc-adm image sync <image-ref>
 sc-adm image build base|ai|dev                 # local OCI build (docker)
 sc-adm image build-remote all --ghcr-repo …    # build in the Image Builder appliance, push to GHCR
 sc-adm image builder provision|status|destroy
+sc-adm image kitchen-base load --approvals F --allowed-signers F --artifacts DIR --registry HOST \
+  --username U --password-file F [--ca-file PEM] [--version N]  # signed Kitchen base → install registry, by digest
 ```
 
 Sandcastle needs **no prebuilt images**: base, AI, and dev all default to stock
