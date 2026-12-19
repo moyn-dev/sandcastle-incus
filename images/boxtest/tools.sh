@@ -1183,12 +1183,13 @@ check "and the Launch ends well" "rc=0" echo "$none_asked"
 calls_before=$(wc -l < "$lb/calls")
 none_asked=$(launch https://proxy.test)
 check "a second Launch with none asked says a skills.json that is no JSON is left alone" \
-  "!! $lb/.gemini/config/skills.json is not a JSON object, so it is left alone and agy in T3 has no plugin's skills" plugins_of "$none_asked"
+  "!! $lb/.gemini/config/skills.json is not a JSON object with an inherits list, so it is left alone and agy in T3 has no plugin's skills" plugins_of "$none_asked"
 check "and leaves it as it is" "not json {" cat "$lb/.gemini/config/skills.json"
-rm "$lb/.gemini/config/skills.json"
+: > "$lb/.gemini/config/skills.json"
 calls_before=$(wc -l < "$lb/calls")
 none_asked=$(launch https://proxy.test)
-check "a Launch with none asked and skills.json put back finds nothing else to do" "agy: $lb/.gemini/config/skills.json inherits" plugins_of "$none_asked"
+check "a Launch with none asked and an empty skills.json fills it and finds nothing else to do" "agy: $lb/.gemini/config/skills.json inherits" plugins_of "$none_asked"
+exact "with the inherit" "{\"inherits\":[{\"path\":\"$lb/.kitchen-setup/agy-skills.json\"}]}" jq -c . "$lb/.gemini/config/skills.json"
 calls_before=$(wc -l < "$lb/calls")
 none_asked=$(launch https://proxy.test)
 check "a second Launch with none asked finds nothing to do" "$(printf -- 'no plugin is asked for\n   skipped')" plugins_of "$none_asked"

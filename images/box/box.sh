@@ -457,7 +457,8 @@ agy_skills() {
     changed=1
   fi
   mkdir -p "$cfg"
-  if [ ! -e "$cfg/skills.json" ]; then
+  # An empty file is no settings yet: jq reads nothing from it and succeeds.
+  if [ ! -e "$cfg/skills.json" ] || ! grep -q '[^[:space:]]' "$cfg/skills.json"; then
     jq -n --arg p "$want" '{inherits: [{path: $p}]}' > "$cfg/skills.json"
   elif jq -e --arg p "$want" 'any(.inherits[]?; .path == $p)' "$cfg/skills.json" >/dev/null 2>&1; then
     return 0
@@ -465,7 +466,7 @@ agy_skills() {
     "$cfg/skills.json" 2>/dev/null); then
     printf '%s\n' "$new" > "$cfg/skills.json"
   else
-    echo "!! $cfg/skills.json is not a JSON object, so it is left alone and agy in T3 has no plugin's skills"
+    echo "!! $cfg/skills.json is not a JSON object with an inherits list, so it is left alone and agy in T3 has no plugin's skills"
     return 0
   fi
   echo "agy: $cfg/skills.json inherits $want"
