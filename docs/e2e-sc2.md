@@ -2659,6 +2659,71 @@ ed25519 host keys and instance IDs, and each kept them after a restart. The Laun
 stock Box image carries the pinned tools and the child image does not. That is the likely reason, but it was not
 measured. Not covered: aarch64, a Box with `--home-share`, and agents invoked through T3.
 
+## Phase 8h — The Kitchen base released and loaded into an install registry (#472 plan PR 04b) ✅ runner PASS 2026-12-19, linux/amd64 only
+
+This phase checks that the base of Phase 8g can be released apart from the tools, as signed files, and loaded
+by digest into a private registry. A Dockerfile then reaches the base by the stable name
+`sandcastle/kitchen-base:<version>` without an edit. The per-install registry is plan PR 04a. Until it exists, use
+a throwaway `registry:2` on the loopback interface, with TLS from a test CA and an htpasswd user. Delete it at the
+end. The contract is in `docs/machine-image-contract.md`, "Releasing the Kitchen base".
+
+```bash
+scripts/kitchen-base.sh upstream-check
+scripts/kitchen-base.sh release --version 1 --store file://$S --key $K --allowed-signers $A   # builds 1
+scripts/kitchen-base.sh release --version 1 --store file://$S --key $K --allowed-signers $A   # builds 0
+scripts/kitchen-base.sh approve --version 1 --store file://$S --key $K --allowed-signers $A
+sc-adm image kitchen-base load --approvals $S/approvals/kitchen-base-approvals-1.json --allowed-signers $A \
+  --artifacts $S/1 --registry 127.0.0.1:5472 --ca-file ca.crt --username pusher --password-file pw   # twice
+KITCHEN_E2E_472_BASE=127.0.0.1:5472/sandcastle/kitchen-base@<digest> DOCKER_CONFIG=<login only> \
+  scripts/kitchen-e2e.sh run 472-image 472-boot 472-cleanup
+```
+
+**PASS unit:** `go test ./internal/kitchenbase ./images/boxtest` passes. It covers the following:
+
+- Version reuse and refusal, in the store and in the approval list.
+- Signatures: another key, a changed file, an unsigned file, and a tool bundle namespace.
+- The platform mapping, and native builds only.
+- An input key that a tools-only or checkout-only change leaves the same, and that a change to
+  `images/kitchen-base` changes.
+- Refusal of a layer with Git metadata, an image for another platform and an image without the contract label.
+- A Docker stand-in that fails when any credential is visible to it, in its environment or in its config.
+- In the loader: a second load uploads nothing, a version tag is never moved, `stable` never moves back, and a
+  refused load writes nothing to the registry.
+
+**PASS release:** `upstream-check` prints `ok` for linux/amd64 and linux/arm64. The first `release` ends
+`builds 1` and the second ends `builds 0`. After a change only to `images/box` or other files, `release` still
+ends `builds 0` and runs no `docker build`.
+
+**PASS load:** the first load prints `tag created`, uploads every blob and moves `stable`. The second load
+uploads 0 blobs and prints `stable unchanged`.
+
+**PASS clean pull:** a new `docker:dind` with no images pulls
+`<registry>/sandcastle/kitchen-base@<manifest digest>`. Its image ID is that digest, its architecture is the
+platform, and its contract label is `machineimage.ContractVersion`.
+
+**PASS name mapping:** BuildKit, with `[registry."docker.io"] mirrors = ["<registry>"]`, builds
+`FROM sandcastle/kitchen-base:1` with no change to the Dockerfile. The log shows that the version index that the
+loader pushed resolved the name. The child's first layers are the approved base's layers.
+
+**PASS 472-boot with the released base:** `472-image` pulls the base by digest. The pulled image ID equals the
+digest. The step builds the child `FROM` that digest and finds nothing forbidden in the base's or the child's
+layers, so the image has no tools and no Git history. The Launch Project's aliases do not change. `472-boot`
+passes as in Phase 8g, and `472-cleanup` deletes only what the run imported.
+
+**Perf:** a commit that changes only the tools or the checkout starts no base build and no push. The
+`release` line ends `builds 0`, and the Docker stand-in records no `docker build`.
+
+**Run 2026-12-19 (this Box, x86_64, PR 04b working tree on `ba56922b`):** version 1 for linux/amd64 is image
+`sha256:224ebfd0…`, artifact `sha256:505320ac…` (466,519,552 bytes). Two packs of that image gave the same
+bytes. The second `release` ended `builds 0`, and so did a run with a changed `images/box`, with 0 Docker image or
+container events. A control tag and untag showed 2 events. The two loads into a TLS `registry:2` uploaded 5 blobs
+and then 0. The index is `sha256:523fc778…`. A clean `docker:dind` 29.10.2 pulled the image by digest, and its
+image ID was that digest. BuildKit 0.35.2, with a mirror for `docker.io`, resolved `FROM sandcastle/kitchen-base:1`
+to `@sha256:523fc778…`. The child had the 4 base layers and 1 more. `472-image`, `472-boot` and `472-cleanup` with
+`KITCHEN_E2E_472_BASE` passed (`logs/kitchen-e2e/20261219-195651`). The pulled ID was the approved digest, and
+layers 3 to 5 were clean. The aliases did not change. The machine IDs, host keys and instance IDs differed. Not
+covered: linux/arm64, which needs a native arm64 builder, and PR 04a's real per-install registry.
+
 ---
 
 ## Phase 10 preflight — delegated in-place update
