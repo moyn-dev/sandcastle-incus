@@ -549,9 +549,13 @@ fn intervals<'a, T>(
     })
 }
 
-/// Takes `Thread::agent` ("claudeAgent") to the name tokens are counted under ("claude").
+/// Takes `Thread::agent` ("claudeAgent", "antigravity") to the name tokens are counted under
+/// ("claude", "agy").
 pub fn agent_key(agent: &str) -> String {
     let lower = agent.to_ascii_lowercase();
+    if lower == "antigravity" {
+        return "agy".to_owned();
+    }
 
     lower
         .strip_suffix("agent")
@@ -1166,6 +1170,7 @@ mod tests {
     fn a_thread_in_t3_names_its_agent_as_the_tokens_do() {
         assert_eq!(agent_key("claudeAgent"), "claude");
         assert_eq!(agent_key("codex"), "codex");
+        assert_eq!(agent_key("antigravity"), "agy");
         assert_eq!(agent_key("Agent"), "agent");
     }
 
