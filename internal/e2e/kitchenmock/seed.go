@@ -59,6 +59,16 @@ type SeedBranch struct {
 	Name  string            `json:"name"`
 	From  string            `json:"from,omitempty"`
 	Files map[string]string `json:"files"`
+	TreeChange
+}
+
+// TreeChange is what a commit writes beside Files: bytes that are no JSON string, and modes other than 100644.
+type TreeChange struct {
+	// Binary is a file's content in base64, for bytes a JSON string cannot hold.
+	Binary map[string]string `json:"binary,omitempty"`
+	// Modes is a path's Git mode: 100755, 120000 (the content is the link's target) or 160000 (the content is the
+	// submodule's commit). Every other path is 100644.
+	Modes map[string]string `json:"modes,omitempty"`
 }
 
 // SeedIssue is an issue, or a pull request when Pull is set. They share one number space.
