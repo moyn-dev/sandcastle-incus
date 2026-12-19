@@ -1,0 +1,4 @@
+# expect: refused: [secrets] GH_FORK is the Kitchen's own; a repository may not ask for it
+[secrets.GH_FORK]
+description = "d"
+required = false

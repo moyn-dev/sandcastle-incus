@@ -43,7 +43,7 @@ use laravel::model::update;
 use laravel::str;
 use laravel::time::Timestamp;
 
-use crate::actions::github::{self, Repository, ResolvedRepository};
+use crate::actions::github::{self, Repository, ResolvedRepository, SameName};
 use crate::actions::github_app::{
     self, AppUnavailable, BoxAccess, BoxReach, BoxRepository, BoxToken, BoxTokenRefused, RenewedRefused, SiblingsNow,
 };
@@ -99,7 +99,14 @@ pub struct ForBox {
     pub access: BoxAccess,
     pub repository: ResolvedRepository,
     /// `Some` when the Box's token cannot push to its repository (#407).
-    pub read_only: Option<ReadOnly>,
+    pub read_only: Option<ReadOnlyBox>,
+}
+
+/// A Box whose token cannot push to its repository: why, and where a change goes instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadOnlyBox {
+    pub why: ReadOnly,
+    pub outlet: Outlet,
 }
 
 /// Why a Box's token can read its repository and cannot push to it.
@@ -112,20 +119,45 @@ pub enum ReadOnly {
     AppNotInstalled,
 }
 
-impl ReadOnly {
-    /// The Launch's log line about it.
-    pub fn line(self, login: &str, repository: &Repository) -> String {
-        let why = match self {
-            Self::LauncherReads => format!("{login} can read {repository} but not push to it"),
-            Self::AppNotInstalled => format!(
+/// Where a read-only Box gets a change out (#458). The Kitchen creates no fork and opens no pull
+/// request: a fork needs the App permission `administration: write`, which would reach every
+/// launcher-mode Box's token, and a pull request on the repository needs a write the token lacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outlet {
+    /// `launcher` mode: the launcher's own fork of the repository, which the Kitchen's App is
+    /// installed for, so the launcher's token pushes there. The person opens the pull request.
+    Fork(Repository),
+    /// `launcher` mode: the App is installed on the launcher's account, which has no fork of the
+    /// repository. Once the person forks it, the next Launch finds the fork.
+    ForkFirst,
+    /// A patch or bundle that the person applies where they can push.
+    Patch,
+}
+
+impl ReadOnlyBox {
+    /// The Launch's log line about it, which names the outlet.
+    pub fn line(&self, login: &str, repository: &Repository) -> String {
+        let why = match self.why {
+            ReadOnly::LauncherReads => format!("{login} can read {repository} but not push to it"),
+            ReadOnly::AppNotInstalled => format!(
                 "{login}'s token can read {repository} but not push to it, because the Kitchen's GitHub App is not \
                  installed for it"
             ),
         };
 
-        format!(
-            "github: {why}: the Box is read-only. Its agent is told to get a change out through a fork or as a patch."
-        )
+        let outlet = match &self.outlet {
+            Outlet::Fork(fork) => format!(
+                "Its agent is told to push a change to the fork {fork} and to give the person the link that opens \
+                 the pull request."
+            ),
+            Outlet::ForkFirst => format!(
+                "{login} has no fork of {repository}: its agent is told to ask the person to fork it on GitHub and to \
+                 hand over a patch until a Launch finds the fork."
+            ),
+            Outlet::Patch => "Its agent is told to hand over a change as a patch.".to_owned(),
+        };
+
+        format!("github: {why}: the Box is read-only. {outlet}")
     }
 }
 
@@ -223,11 +255,22 @@ pub async fn for_launch(
         },
     };
 
-    let read_only = match (access, &box_token) {
+    let why = match (access, &box_token) {
         (BoxAccess::Read, _) => Some(ReadOnly::LauncherReads),
         (BoxAccess::Write, BoxGitHubToken::Installation(_)) => None,
         (BoxAccess::Write, BoxGitHubToken::Launcher(_)) if app_installed(token, repository).await => None,
         (BoxAccess::Write, BoxGitHubToken::Launcher(_)) => Some(ReadOnly::AppNotInstalled),
+    };
+    let read_only = match why {
+        None => None,
+        Some(why) => Some(ReadOnlyBox {
+            why,
+            outlet: match box_token {
+                BoxGitHubToken::Launcher(_) => outlet(launcher, token, resolved.repository()).await,
+                // An installation token reaches one owner's repositories, never the launcher's own.
+                BoxGitHubToken::Installation(_) => Outlet::Patch,
+            },
+        }),
     };
 
     Ok(Ok(ForBox {
@@ -242,15 +285,37 @@ pub async fn for_launch(
 /// push to it. A lookup that fails is logged and counts as installed: a Box is never called
 /// read-only on a guess.
 async fn app_installed(launcher_token: &Token, repository: &Repository) -> bool {
-    let installed = match github::simulated_app_installed(launcher_token, repository) {
-        Ok(Some(installed)) => Ok(installed),
-        Ok(None) => github_app::installed_on(repository).await,
-        Err(error) => Err(error),
-    };
-
-    installed.unwrap_or_else(|error| {
+    installed(launcher_token, repository).await.unwrap_or_else(|error| {
         tracing::warn!(%repository, %error, "the Kitchen could not tell whether its GitHub App is installed for a Box");
         true
+    })
+}
+
+async fn installed(launcher_token: &Token, repository: &Repository) -> laravel::Result<bool> {
+    match github::simulated_app_installed(launcher_token, repository)? {
+        Some(installed) => Ok(installed),
+        None => github_app::installed_on(repository).await,
+    }
+}
+
+/// Where a launcher-mode read-only Box gets a change out. A `ghu_` token pushes only where the App
+/// is installed, so a fork counts only where the App's installation covers it. Only the
+/// repository of the upstream's name in the launcher's own account is looked at. A lookup that
+/// fails is logged and the outlet is a patch: it never fails the Launch.
+async fn outlet(launcher: &User, launcher_token: &Token, upstream: &Repository) -> Outlet {
+    let found = async {
+        let asked: Repository = format!("{}/{}", launcher.login, upstream.name()).parse()?;
+        let same_name = github::same_name(launcher_token, &launcher.login, upstream).await?;
+        Ok::<_, laravel::Error>(match same_name {
+            SameName::Fork(fork) if installed(launcher_token, &fork).await? => Outlet::Fork(fork),
+            SameName::Nothing if installed(launcher_token, &asked).await? => Outlet::ForkFirst,
+            SameName::Fork(_) | SameName::Nothing | SameName::Other => Outlet::Patch,
+        })
+    };
+
+    found.await.unwrap_or_else(|error| {
+        tracing::warn!(%upstream, login = %launcher.login, %error, "the Kitchen could not look up a launcher's fork for a read-only Box");
+        Outlet::Patch
     })
 }
 
@@ -259,11 +324,17 @@ impl ForBox {
     /// gives: the token, where to renew, and the launcher's name and address for git, which an
     /// installation token cannot ask GitHub for. Commits on the Box stay the launcher's; pushes
     /// are the App's, or the launcher's with their own token. Never a refresh token. A read-only
-    /// Box also gets `GH_PUSH=0`; a Box that can push gets no such line.
+    /// Box also gets `GH_PUSH=0`, and `GH_FORK=<owner/name>` or `GH_FORK_FIRST=1` by its outlet; a
+    /// Box that can push gets none of these lines.
     pub fn hand_over(&self, launcher: &User, secrets: &mut BoxSecrets) {
         secrets.set("GH_TOKEN", self.token.secret());
-        if self.read_only.is_some() {
+        if let Some(read_only) = &self.read_only {
             secrets.tell("GH_PUSH", "0");
+            match &read_only.outlet {
+                Outlet::Fork(fork) => secrets.tell("GH_FORK", fork.to_string()),
+                Outlet::ForkFirst => secrets.tell("GH_FORK_FIRST", "1"),
+                Outlet::Patch => {}
+            }
         }
         secrets.tell("GH_RENEWAL_URL", renewal_url());
         secrets.tell("GH_TOKEN_EXPIRES_AT", self.token.expires_at().as_second().to_string());

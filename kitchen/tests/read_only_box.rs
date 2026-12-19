@@ -1,5 +1,7 @@
 //! A Box whose token cannot push to its repository is told so (#407): the Launch hands it
-//! `GH_PUSH=0` and says so in its log. A Box that can push gets no such line.
+//! `GH_PUSH=0` and says so in its log. A Box that can push gets no such line. A read-only Box
+//! also gets its outlet (#458): `GH_FORK` in launcher mode when the launcher has a fork the App
+//! is installed for, `GH_FORK_FIRST` when the App is there and the fork is not, else nothing.
 
 mod support;
 
@@ -102,6 +104,134 @@ async fn a_launcher_token_box_where_the_app_is_installed_can_push(app: Applicati
     let (sent, log) = launched(&app, &lena).await?;
 
     assert!(!sent.contains("GH_PUSH"), "{sent}");
+    assert!(!log.contains("read-only"), "{log}");
+
+    Ok(())
+}
+
+fn outlet_lines(sent: &str) -> Vec<&str> {
+    sent.lines()
+        .filter(|line| line.starts_with("GH_FORK") || line.starts_with("GH_PUSH"))
+        .collect()
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_launcher_token_reader_with_a_fork_where_the_app_is_installed_pushes_to_the_fork(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = Person::new("lena")
+        .reads("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7")
+        .with("forked", "lena/kitchen=moyn-dev/kitchen");
+
+    let (sent, log) = launched(&app, &lena).await?;
+
+    assert_eq!(outlet_lines(&sent), ["GH_PUSH=0", "GH_FORK=lena/kitchen"], "{sent}");
+    assert!(
+        log.contains(
+            "github: lena can read moyn-dev/kitchen but not push to it: the Box is read-only. Its agent is told to \
+             push a change to the fork lena/kitchen and to give the person the link that opens the pull request."
+        ),
+        "{log}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_fork_where_the_app_is_not_installed_is_no_outlet(app: Application) -> laravel::Result<()> {
+    let lena = Person::new("lena")
+        .reads("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7")
+        .with("forked", "lena/kitchen=moyn-dev/kitchen")
+        .with("uninstalled", "lena");
+
+    let (sent, log) = launched(&app, &lena).await?;
+
+    assert_eq!(outlet_lines(&sent), ["GH_PUSH=0"], "{sent}");
+    assert!(
+        log.contains("the Box is read-only. Its agent is told to hand over a change as a patch."),
+        "{log}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_launcher_without_a_fork_where_the_app_is_installed_is_asked_to_fork_first(
+    app: Application,
+) -> laravel::Result<()> {
+    let lena = Person::new("lena")
+        .reads("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7");
+
+    let (sent, log) = launched(&app, &lena).await?;
+
+    assert_eq!(outlet_lines(&sent), ["GH_PUSH=0", "GH_FORK_FIRST=1"], "{sent}");
+    assert!(
+        log.contains(
+            "the Box is read-only. lena has no fork of moyn-dev/kitchen: its agent is told to ask the person to fork \
+             it on GitHub and to hand over a patch until a Launch finds the fork."
+        ),
+        "{log}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_repository_of_the_same_name_that_is_no_fork_of_the_upstream_is_no_outlet(
+    app: Application,
+) -> laravel::Result<()> {
+    for lena in [
+        Person::new("lena")
+            .reads("moyn-dev/kitchen,lena/kitchen")
+            .issues("moyn-dev/kitchen#7"),
+        Person::new("lena")
+            .reads("moyn-dev/kitchen")
+            .issues("moyn-dev/kitchen#7")
+            .with("forked", "lena/kitchen=someone-else/kitchen"),
+    ] {
+        let (sent, log) = launched(&app, &lena).await?;
+
+        assert_eq!(outlet_lines(&sent), ["GH_PUSH=0"], "{sent}");
+        assert!(
+            log.contains("Its agent is told to hand over a change as a patch."),
+            "{log}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn an_app_token_reader_hands_over_a_patch_even_with_a_fork(app: Application) -> laravel::Result<()> {
+    let rita = Person::new("rita")
+        .reads("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7")
+        .with("forked", "rita/kitchen=moyn-dev/kitchen");
+
+    let (sent, log) = launched(&app, &rita).await?;
+
+    assert_eq!(outlet_lines(&sent), ["GH_PUSH=0"], "{sent}");
+    assert!(
+        log.contains("Its agent is told to hand over a change as a patch."),
+        "{log}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = launcher_app)]
+async fn a_launcher_token_box_that_can_push_gets_no_outlet(app: Application) -> laravel::Result<()> {
+    let lena = Person::new("lena")
+        .writes("moyn-dev/kitchen")
+        .issues("moyn-dev/kitchen#7")
+        .with("forked", "lena/kitchen=moyn-dev/kitchen");
+
+    let (sent, log) = launched(&app, &lena).await?;
+
+    assert!(outlet_lines(&sent).is_empty(), "{sent}");
     assert!(!log.contains("read-only"), "{log}");
 
     Ok(())

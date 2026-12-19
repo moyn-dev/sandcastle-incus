@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::pulls::{CheckAnswer, CheckRun, Head, PullAnswer, ReviewAnswer};
-use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess, ResolvedRepository};
+use super::{Issue, IssueState, Person, PullRequest, Repository, RepositoryAccess, ResolvedRepository, SameName};
 use crate::models::TargetState;
 
 const ACCESS_PREFIX: &str = "simulated:";
@@ -200,6 +200,9 @@ pub struct SimulatedPerson {
     /// App is installed on every other owner (#407).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub uninstalled: BTreeSet<String>,
+    /// Repositories that are forks, each with the repository it is a fork of (#458).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub forked: BTreeMap<Repository, Repository>,
 }
 
 /// When simulated GitHub says a repository was created, unless a sign-in says otherwise: before
@@ -251,6 +254,17 @@ impl SimulatedPerson {
     /// Whether the Kitchen's App is installed where the repository is.
     pub(super) fn app_installed(&self, repository: &Repository) -> bool {
         !self.uninstalled.contains(&repository.owner().to_ascii_lowercase())
+    }
+
+    /// What `asked` is, by [`forked`](Self::forked) and the repositories the person can see.
+    pub(super) fn same_name(&self, asked: &Repository, upstream: &Repository) -> SameName {
+        let fork = self.forked.iter().find(|(fork, _)| fork.same_as(asked));
+        match fork {
+            Some((fork, parent)) if parent.same_as(upstream) => SameName::Fork(fork.clone()),
+            Some(_) => SameName::Other,
+            None if self.access(asked) >= RepositoryAccess::Read => SameName::Other,
+            None => SameName::Nothing,
+        }
     }
 
     /// The repository of this name, when the person can see it.
