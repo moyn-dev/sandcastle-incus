@@ -20,7 +20,10 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it, see "Grants". The step `skill` installs it for Claude Code and Codex |
 | `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
 | `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
-| `read-only.md` | What a read-only Box's agent reads after `session.md`: how to get a change out through a fork or as a patch. See "A read-only Box" |
+| `read-only.md` | What a read-only Box's agent reads after `session.md`: that the Box cannot push. The outlet's part follows it. See "A read-only Box" |
+| `read-only-fork.md` | The part for a Box with `GH_FORK`: push to the remote `fork`, give the person the compare link |
+| `read-only-fork-first.md` | The part for a Box with `GH_FORK_FIRST`: give the person the fork link, a patch until the next Launch |
+| `read-only-patch.md` | The patch or bundle, which ends every read-only section |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
 
 ## The image
@@ -115,6 +118,8 @@ renewal under way finishes first. Exit 0.
 | `GH_GIT_NAME`, `GH_GIT_EMAIL` | The launcher's GitHub name (else login) and `<id>+<login>@users.noreply.<host>`. The step `github` makes them git's `user.name` and `user.email` when none is set, so commits are the launcher's. An installation token cannot ask GitHub who the launcher is |
 | `GH_HOST` | Optional. The hostname of a GitHub Enterprise Server, without scheme or port, when the Kitchen's `GITHUB_URL` is not github.com. `gh` and `git` on the Box then use that host over HTTPS on port 443, with the same token. The Box must trust the host's certificate through its system store |
 | `GH_PUSH` | `0` when the Box's token cannot push to its repository, and absent otherwise. A setting, not a secret. See "A read-only Box" |
+| `GH_FORK` | A read-only Box's outlet in launcher mode: the launcher's fork (`owner/name`) that its token can push to. Absent otherwise. See "A read-only Box" |
+| `GH_FORK_FIRST` | `1` when a read-only Box's launcher has no such fork and the Kitchen's App is installed on their account. Absent otherwise. See "A read-only Box" |
 | `KITCHEN_GIT_CACHE` | `1` or `0`. A setting, not a secret: `1` when the Kitchen was deployed with the git cache, which is the default. See "The git cache" |
 | `<NAME>` | Each Repository secret that has a value, by the name `kitchen-setup.toml` gives it |
 
@@ -832,15 +837,29 @@ A Box whose token cannot push to its repository is read-only. The Launch decides
 launcher can only read the repository, and in launcher mode also when the Kitchen's App is not installed for it,
 since a `ghu_` token writes only where the App is. When the Kitchen cannot look the installation up, it logs the
 error and does not call the Box read-only. A read-only Launch sends `GH_PUSH=0` and says in its log
-`github: <login> can read <owner>/<repo> but not push to it: the Box is read-only. …`. The step `instructions`
-then appends `read-only.md`, with `OWNER/REPO` replaced by the Box's repository, to the Launch's section of
-`~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and the step `thread` opens the first thread's prompt (the default
-`please read issue <n>` and a launcher's own message alike) with one sentence that points at it. The section says to
-commit on a branch, try a fork (`gh repo fork --remote --remote-name fork`, `git push fork HEAD`,
-`gh pr create --repo <owner>/<repo> --head <fork owner>:<branch>`) and, when GitHub refuses the fork to the Box's
-token, hand the person a patch (`git format-patch origin/HEAD..`) or a bundle. Nothing forks for the agent. A
-Launch after the launcher gained write access sends no `GH_PUSH` and the section goes. A thread that exists keeps
-its first prompt.
+`github: <login> can read <owner>/<repo> but not push to it: the Box is read-only. …`, which ends with the outlet.
+
+**The outlet (#458)** is where a change goes instead, decided by the same Launch:
+
+| Outlet | When | The Launch sends | The agent is told |
+|---|---|---|---|
+| The launcher's fork | Launcher mode, the launcher's account has a repository of the Box repository's name that is a fork of it (`fork`, and `parent` or `source` is the repository, without case), and the App's installation covers it | `GH_FORK=<owner/name>` | `git push fork HEAD`, then give the person `https://<host>/<owner>/<repo>/compare/<base>...<launcher>:<branch>?expand=1`, which opens the pull request |
+| A fork first | Launcher mode, no such repository, and the App's installation would cover one: it is installed on the launcher's account for all its repositories | `GH_FORK_FIRST=1` | give the person `https://<host>/<owner>/<repo>/fork` and say the next Launch gives the Box the fork; a patch until then |
+| A patch | Everything else: app mode (an installation token never reaches the launcher's account), the App not installed on the launcher's account, a repository of that name that is no fork of the Box's repository. Also when the lookup fails, which is logged | neither | `git format-patch origin/HEAD..` or a `git bundle`, for the person to apply where they can push |
+
+Only the repository of the same name in the launcher's own account is looked at: a fork under another name, or in
+another account, is not found. The Kitchen creates no fork, which needs the App permission `administration: write`
+that every launcher-mode Box's token would then carry, and opens no pull request. `<host>` is `GH_HOST`, else
+`github.com`; `<base>` is the repository's default branch, from `origin/HEAD`.
+
+With `GH_FORK` the step `fork` (after `repo`) adds the remote `fork`, `https://<host>/<GH_FORK>.git`, to the Box's
+repository, moves it when the fork's name changed, and is `already` when it is there. git's credential helper hands
+the Box's own token for it. A remote `fork` stays when a later Launch sends no `GH_FORK`. The step `instructions`
+appends `read-only.md`, the outlet's part (`read-only-fork.md` or `read-only-fork-first.md`) and `read-only-patch.md`,
+with the placeholders replaced, to the Launch's section of `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and the
+step `thread` opens the first thread's prompt (the default `please read issue <n>` and a launcher's own message alike)
+with one sentence that fits the outlet and points at the section. A Launch after the launcher gained write access
+sends none of the three and the section goes. A thread that exists keeps its first prompt.
 
 `git` on the Box asks `bin/git-credential-kitchen`, which asks `bin/gh` for every repository the Box holds no grant
 for (see "Grants"); `gh` is `bin/gh`, which asks `github-token.sh grant` for the repository it names and
