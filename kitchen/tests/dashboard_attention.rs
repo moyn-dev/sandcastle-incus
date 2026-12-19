@@ -3,14 +3,18 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use app::actions::box_usage;
 use app::models::BoxActivitySample;
 use laravel::model::{row, update};
 use laravel::process::{self, Invocation, ProcessFake};
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::{SignedDuration, Timestamp, ToSpan};
 use serde_json::{Value, json};
+use support::activity_home::{Agent, BoxHome};
 use support::cli::*;
 
 fn listing(running: &[&str], stopped: &[&str]) -> String {
@@ -215,7 +219,9 @@ async fn a_question_shows_after_a_tick_and_goes_when_the_next_says_the_thread_wo
 }
 
 #[laravel::test(app = simulated_app)]
-async fn an_old_read_shows_stale_and_no_threads(app: Application) -> laravel::Result<()> {
+async fn an_old_read_shows_its_threads_stale_with_their_age_and_counts_nothing(
+    app: Application,
+) -> laravel::Result<()> {
     let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
     launched_box("ada", "demo", 1).await?;
     let answer: Answer = Arc::new(Mutex::new(waiting_and_working()));
@@ -230,7 +236,8 @@ async fn an_old_read_shows_stale_and_no_threads(app: Application) -> laravel::Re
         .assert_ok()
         .json();
     assert_eq!(status["threads"]["stale"], true);
-    assert_eq!(status["threads"]["threads"], json!([]));
+    assert_eq!(status["threads"]["threads"].as_array().unwrap().len(), 3);
+    assert_eq!(status["threads"]["threads"][0]["state"], "waiting");
     assert!(status["threads"]["observed_at"].is_string());
     app.get("/")
         .with_cookies_from(&ada)
@@ -271,6 +278,225 @@ async fn a_launcher_alone_box_waits_for_its_launcher_alone(app: Application) -> 
         .with_cookies_from(&carol)
         .await
         .assert_not_found();
+
+    Ok(())
+}
+
+const STATS: &str = "sc stats --project boxes --json";
+
+/// What each running Box's T3 answers at the time: its `t3.sh` output, or `None` for a read that
+/// fails as a timed-out one does.
+type Answers = Arc<Mutex<BTreeMap<String, Option<String>>>>;
+
+/// A Launch Project whose `boxes` all run: `sc stats` lists them, each Box's `activity.py` prints
+/// what the real script printed for its home, and its T3 answers what `answers` holds.
+fn running_boxes(boxes: &[(&str, &BoxHome)], answers: &Answers) -> ProcessFake {
+    let names: Vec<&str> = boxes.iter().map(|(name, _)| *name).collect();
+    let stats: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            json!({"name": name, "state": "running", "cpuUsageNs": 0, "cpuAllowanceNs": 1_000_000_000_i64,
+                "memoryUsageBytes": 1_i64 << 30, "memoryPeakBytes": 1_i64 << 30, "memoryLimitBytes": 4_i64 << 30})
+        })
+        .collect();
+    let mut fake = process::fake()
+        .with("sc ls --json *", listing(&names, &[]))
+        .with(STATS, process::result().output(json!(stats).to_string()));
+    for (name, home) in boxes {
+        fake = fake.with(
+            &format!("sc connect -q */{name} -- *python3 -*"),
+            process::result().output(home.activity()),
+        );
+        let answers = answers.clone();
+        let machine = name.to_string();
+        fake = fake.with(
+            &format!("sc connect -q */{name} -- *bash -s*"),
+            move |_: &Invocation| match answers.lock().unwrap().get(&machine).cloned().flatten() {
+                Some(output) => process::result().output(output),
+                None => process::result().error_output("t3: timed out\n").exit_code(1),
+            },
+        );
+    }
+    fake.prevent_stray_processes()
+}
+
+/// Claude Code's thread waits, Codex's works and agy's has settled, so a count tells which
+/// provider it came from.
+fn thread_of(agent: Agent) -> Value {
+    match agent {
+        Agent::Claude => asking(agent.thread(), agent.title(), "Push the fix?"),
+        Agent::Codex => json!({"id": agent.thread(), "title": agent.title(), "status": "running"}),
+        Agent::Agy => json!({"id": agent.thread(), "title": agent.title(), "status": "idle"}),
+    }
+}
+
+fn state_of(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "waiting",
+        Agent::Codex => "working",
+        Agent::Agy => "settled",
+    }
+}
+
+async fn row(app: &Application, person: &TestResponse, machine: &str) -> Value {
+    app.get(format!("/boxes/{machine}/status"))
+        .with_cookies_from(person)
+        .await
+        .assert_ok()
+        .json()
+}
+
+#[laravel::test(app = simulated_app)]
+async fn each_provider_alone_and_mixed_shows_its_threads_agent_counts_and_activity(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let combinations: [&[Agent]; 4] = [&[Agent::Claude], &[Agent::Codex], &[Agent::Agy], &Agent::ALL];
+    let mut homes = Vec::new();
+    for (n, agents) in combinations.iter().enumerate() {
+        let (record, _) = launched_box("ada", "demo", n as u64 + 1).await?;
+        homes.push((record.machine.clone(), BoxHome::of(&format!("mix-{n}"), agents, true)));
+    }
+    let answers: Answers = Arc::new(Mutex::new(
+        homes
+            .iter()
+            .zip(combinations)
+            .map(|((machine, _), agents)| {
+                let threads: Vec<Value> = agents.iter().map(|agent| thread_of(*agent)).collect();
+                (machine.clone(), Some(t3(json!(threads))))
+            })
+            .collect(),
+    ));
+    let boxes: Vec<(&str, &BoxHome)> = homes.iter().map(|(m, h)| (m.as_str(), h)).collect();
+    let _processes = running_boxes(&boxes, &answers);
+    box_usage::sample().await?;
+    app.tick("t3-attention").await?;
+
+    for ((machine, _), agents) in homes.iter().zip(combinations) {
+        let status = row(&app, &ada, machine).await;
+        let threads = &status["threads"];
+        assert_eq!(threads["stale"], false, "{machine}");
+        let shown = threads["threads"].as_array().unwrap();
+        assert_eq!(shown.len(), agents.len(), "{machine}");
+        for agent in agents {
+            let thread = shown
+                .iter()
+                .find(|thread| thread["title"] == agent.title())
+                .unwrap_or_else(|| panic!("{machine} shows {}", agent.title()));
+            assert_eq!(thread["state"], state_of(*agent), "{machine}");
+            assert_eq!(thread["detail"]["agent"], agent.name(), "{machine}");
+            assert!(thread["detail"]["tool_calls"].as_i64().unwrap() >= 1, "{machine}");
+            assert!(thread["detail"]["last_at"].is_string(), "{machine}");
+        }
+        let activity = &status["activity"];
+        assert_eq!(activity["stale"], false, "{machine}");
+        let mut native: Vec<&str> = activity["total"]["agents"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        native.sort();
+        let mut expected: Vec<&str> = agents.iter().map(|agent| agent.name()).collect();
+        expected.sort();
+        assert_eq!(native, expected, "{machine}: the native activity names the same agents");
+    }
+
+    app.get("/")
+        .with_cookies_from(&ada)
+        .await
+        .assert_inertia()
+        .equals("attention.summary.waiting", 2)
+        .equals("attention.summary.working", 2)
+        .equals("attention.summary.boxes_running", 4)
+        .equals("attention.waiting.0.agent", "claude")
+        .equals("attention.waiting.1.agent", "claude")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn a_failed_t3_read_keeps_the_last_threads_stale_with_their_age_until_t3_answers_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let home = BoxHome::of("recovery", &Agent::ALL, true);
+    let healthy = t3(json!(Agent::ALL.map(thread_of)));
+    let answers: Answers = Arc::new(Mutex::new(BTreeMap::from([(
+        record.machine.clone(),
+        Some(healthy.clone()),
+    )])));
+    let _processes = running_boxes(&[(&record.machine, &home)], &answers);
+    box_usage::sample().await?;
+
+    app.tick("t3-attention").await?;
+    let first = row(&app, &ada, &record.machine).await;
+    assert_eq!(first["threads"]["stale"], false);
+    let observed = first["threads"]["observed_at"].clone();
+
+    // T3 stops answering for longer than a cached state lives.
+    answers.lock().unwrap().insert(record.machine.clone(), None);
+    for _ in 0..6 {
+        app.travel(15.seconds());
+        app.tick("t3-attention").await?;
+    }
+    let failed = row(&app, &ada, &record.machine).await;
+    assert_eq!(failed["threads"]["stale"], true);
+    assert_eq!(failed["threads"]["observed_at"], observed);
+    assert_eq!(failed["threads"]["threads"].as_array().unwrap().len(), 3);
+    assert_eq!(failed["threads"]["threads"][0]["detail"]["agent"], "claude");
+    let page = app.get("/").with_cookies_from(&ada).await.assert_inertia();
+    let page = page
+        .equals("attention.summary.waiting", 0)
+        .equals("attention.summary.working", 0)
+        .equals("attention.summary.boxes_running", 0)
+        .equals("attention.waiting", json!([]))
+        .etc();
+
+    answers.lock().unwrap().insert(record.machine.clone(), Some(healthy));
+    app.tick("t3-attention").await?;
+    let recovered = row(&app, &ada, &record.machine).await;
+    assert_eq!(recovered["threads"]["stale"], false);
+    assert_ne!(recovered["threads"]["observed_at"], observed);
+    page.reload_only(&["attention"])
+        .await
+        .equals("attention.summary.waiting", 1)
+        .equals("attention.summary.working", 1)
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test(app = simulated_app)]
+async fn agents_run_without_t3_keep_their_native_activity_and_show_no_live_threads(
+    app: Application,
+) -> laravel::Result<()> {
+    let ada = sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    let home = BoxHome::of("direct", &Agent::ALL, false);
+    let answers: Answers = Arc::new(Mutex::new(BTreeMap::from([(record.machine.clone(), None)])));
+    let _processes = running_boxes(&[(&record.machine, &home)], &answers);
+    box_usage::sample().await?;
+    app.tick("t3-attention").await?;
+
+    let status = row(&app, &ada, &record.machine).await;
+    assert_eq!(
+        status["threads"],
+        json!({"observed_at": null, "stale": true, "threads": []})
+    );
+    assert_eq!(status["activity"]["stale"], false);
+    for agent in Agent::ALL {
+        assert!(
+            status["activity"]["total"]["agents"][agent.name()]["input"]
+                .as_i64()
+                .unwrap()
+                > 0,
+            "{}",
+            agent.name()
+        );
+    }
 
     Ok(())
 }

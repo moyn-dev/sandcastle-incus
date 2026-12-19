@@ -91,9 +91,9 @@ export type ThreadState = 'waiting' | 'working' | 'settled';
 
 /** A running Box's T3 threads, read by the Kitchen in the background every 15 seconds. */
 export interface BoxThreads {
-    /** When they were read; `null` when the Box's T3 did not answer. */
+    /** When they were read; `null` when the Box's T3 has not answered since the Launch. */
     observed_at: string | null;
-    /** The last read is too old or failed: no threads are shown. */
+    /** The last read is too old or the latest failed: `threads` are as of `observed_at`, not live. */
     stale: boolean;
     threads: DashboardThread[];
 }

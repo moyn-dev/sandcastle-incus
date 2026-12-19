@@ -29,8 +29,8 @@ fn the_box(running: bool) -> (Machines, ProcessFake) {
     }
     let project = launch_project(&machines)
         .with(
-            "sc connect -q * -- *sort -k2,2nr*",
-            format!("120 1765000000 -home-dev-kitchen/{SESSION}.jsonl\n"),
+            "sc connect -q * -- *sort -k3,3nr*",
+            format!("claude 120 1765000000 -home-dev-kitchen/{SESSION}.jsonl\n"),
         )
         .with("sc connect -q * -- *stat -c*", |invocation: &Invocation| {
             if !invocation.command().contains(SESSION) {
@@ -95,6 +95,7 @@ async fn the_launcher_lists_the_sessions_of_their_running_box_without_github(app
             "machine": BOX,
             "state": "running",
             "sessions": [{
+                "agent": "claude",
                 "id": SESSION,
                 "path": format!("-home-dev-kitchen/{SESSION}.jsonl"),
                 "bytes": 120,
@@ -236,6 +237,7 @@ async fn a_box_that_is_not_running_is_said_and_not_asked(app: Application) -> la
         .assert_exact_json(json!({
             "machine": BOX,
             "state": "absent",
+            "agent": "claude",
             "session": SESSION,
             "chunk": null,
             "error": null,

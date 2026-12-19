@@ -5,6 +5,36 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-19 — The first Machine image from Docker (#472 plan PR 01)
+
+**Templates copied from the stock image.** `internal/machineimage/templates/` holds the six template files of
+`images:ubuntu/resolute/cloud` byte for byte, and `Templates()` declares the triggers and properties that the
+stock metadata declares. The alternative was writing our own seed templates. Copying keeps a Machine from the
+image provisioned exactly like a stock Box, and step `472-image` checks the copy against the current stock build.
+
+**The base starts from Docker's `ubuntu:26.04`, pinned by digest.** The other option was a debootstrap rootfs
+imported with `FROM scratch`. Docker's image already matches the stock distribution and release, and a repository
+Dockerfile can then use ordinary Docker tooling. That image creates a `ubuntu` login (uid 1000) and minimizes
+dpkg. `bootstrap.sh` removes both, along with Docker's `policy-rc.d` and apt settings.
+
+**Two paths are normalized after the export, not in the Dockerfile.** Docker bind-mounts `/etc/resolv.conf` and
+creates `/.dockerenv` in every container, so no `RUN` can fix them. `machineimage.Normalize` drops `/.dockerenv`
+and links `resolv.conf` to systemd-resolved's stub, as on the stock image. Everything else is copied unchanged.
+
+**Layer inspection skips the pinned ubuntu layers.** That layer holds Docker's `ubuntu` login and home. A later
+layer whites them out, so the exported rootfs has neither. The step records the upstream layers and fails on any
+forbidden content in the layers that the base or the child adds. Rebuilding the base `FROM scratch` only to keep
+a public, credential-free login out of a lower layer did not earn its cost here. PR 04, which publishes the base,
+can revisit this.
+
+**The packaging driver is a `go run` command, not an `sc` verb.** `internal/machineimage/testdriver` exists only
+for the proof. The build service in PR 10 calls the package directly. Adding a user-facing verb now would add CLI
+surface that the plan does not ask for.
+
+**`472-launch` changes `/etc/kitchen/env` directly.** It sets `KITCHEN_BOX_IMAGE` and turns off
+`KITCHEN_REPOSITORY_IMAGES`, restarts the Kitchen units, and restores the file afterwards, checking it by sha256.
+A redeploy with `--env-file` would also reset the mock settings that later steps rely on.
+
 ## 2026-12-19 — The exec fake records connect order before the upgrade (#466)
 
 `TestExecStreamDeliversAllOutputWithoutWritingOnOutputSockets` flaked on the
@@ -21,6 +51,68 @@ added for stdin-last, or recording in the client-side `GetOperationWebsocket`.
 That would also work, but it would no longer show what the server saw. With
 the change, 0 of 1000 runs fail, and a temporary stdin-first dial in
 `ExecStream` still fails the test.
+## 2026-12-19 — Every native agent's sessions, live and archived (#468)
+
+**One table.** `agent_sessions::native::NATIVE` has one row per agent that keeps
+sessions in files of the home directory (Claude Code, Codex, agy): its root, the
+file name's prefix and suffix, whether sessions nest below the root, and how a
+record becomes entries (`Store::Lines(parse)` for JSON lines, `Store::Steps`
+for agy's SQLite). The live listing command, the live read, the archive reader,
+`PACK`, `FINGERPRINT` and the index's file dispatch derive from it. The
+alternative, a `match agent` in each of those files, was what the issue named as
+the bug's shape: two of four readers had forgotten agy. T3 stays out of the
+table: its sessions are threads of one database, read on their own.
+`PACK` and `FINGERPRINT` became `LazyLock<String>` built from the table instead
+of `&str` constants.
+
+**agy's schema was reversed from real conversations.** agy is on this Box, so
+three short harmless conversations were run (`agy -p` with two shell commands,
+a missing file, a write and a reply). The `steps` table's `step_payload`
+protobuf holds the transcript: field 19.2 the person's text, 20.1 a reply,
+20.7 a tool call (`1` id, `2` tool, `3` arguments JSON), a result step's 5.4
+the call it answers and a field of 100 or more (by tool; 140 for these)
+whose `2.1` is the text the model read, `error_details`/31 the failure, 5.1
+the time, 5.9 the model call's tokens and 5.24.8 the model. The committed
+fixture `tests/fixtures/sessions/agy.sql` is one of those conversations with
+each blob pruned to those fields and encoded again, and the home path
+rewritten. Not seen and so not parsed: thinking text (20.3 is a guess that
+never appeared), subagents (`has_subtrajectory`, `parent_references` were
+empty), and other tool step types than 132.
+
+**agy's failures.** agy marks a `run_command` that exits 2 as done (status 3).
+The parser counts `Command exited with code N` with N other than 0 as a
+failed result, as Claude Code's Bash does, and status 7 or `error_details` as
+failed too.
+
+**Following agy by row.** The live read runs `agy::DUMP` with the Box's
+`python3`, read-only (`mode=ro`), which prints `<rows> <first row>` and one JSON
+line per row (blobs in hex). The offset is a row's `idx`, where a file's is a
+byte. A row longer than the read's 512 KiB alone is passed over as a record is.
+Without `from` the read takes the rows of the end that fit. The page and `sc`
+keep `from` and `to` as before; only their unit differs, which `sc` says.
+
+**Redaction of agy.** A JSON line is redacted before it is parsed because the
+parser clips; agy's line is hex, where no value shows. Its parser does not
+clip, so `Redactor::read_entries` redacts each decoded text whole, and the
+reader clips after (`ENTRY_CHARS`). So the same guarantee holds by another
+order. A shape rule can no longer corrupt a blob, because nothing redacts the
+hex.
+
+**`?agent=` defaults to Claude Code.** Every URL, `sc` call and MCP call from
+before reads Claude Code's session. `sc` sends `?agent=` only for another agent,
+so a new `sc` against an old Kitchen reads Claude Code's sessions as before, and
+an old Kitchen's listing without `agent` shows as `claude`. A Codex session's
+live id is its file name (`rollout-…`), not the id inside it that the index
+keys it by, so the Statistics page links agy's and Claude Code's live pages and
+not Codex's.
+
+**The brain still reads Claude Code alone.** `archives::sessions` now returns
+every agent's sessions with their agent; the brain's digest filters to Claude
+Code's, as it read before. Widening what the brain summarises is a separate
+choice from showing sessions.
+
+**Index version 2.** Every archive is read again once so the archives kept
+before this read agy's conversations.
 
 ## 2026-12-18 — A read-only Box says so (#407)
 
@@ -13086,3 +13178,63 @@ name (a dynamic tool's `toolName`, else the item type), never its input. The sto
 - **Leases are not here.** Promote delivers the version to every active subscriber; minting Launch leases at promotion and `acquire`/`renew`/`release` belong to PR 11. Availability is a separate mutable row beside the immutable version; the store never checks Incus, so the controller calls `InvalidateVersion` when the private image is missing.
 - **Cleanup is a queue, not an action.** Ending or requeuing an owned attempt queues `attempt` cleanup keyed `<job>@<epoch>`; releasing an input queues `spool` deletion. The controller performs them idempotently and marks them done; the rows survive restarts.
 - **Logs are capped per job** by dropping the oldest whole lines, with a single over-long line cut to the cap at a UTF-8 boundary.
+## 2026-12-19 — #469 a terminal that ended dropped its recheck halfway
+
+**The cause was in the relay, and the test showed it.** The `403 Sign in first.` after `app.travel(6.minutes())` did not come from the session. carol's `users` row was gone. Instrumented runs showed the guard finding the session's `_auth` key, then `User::find` answering `Ok(None)`, so the guard invalidated the session (new ID, `_token` only). Each failure came right after the first socket of the door loop closed. Its relay's `pump` returned `BrowserLeft` and dropped `reach_ends` while `reach::still` was still running (a drop guard printed `recheck dropped mid-ask` right before each failing open). The framework's test database is one transaction that never commits, and "if a query is canceled before the database answers, Laravel discards the connection and what the test wrote" (`refresh_database`). So the cancelled recheck query took carol's row with it. Unloaded, 2 runs in 15 failed, and those were exactly the 2 that dropped a recheck. Under load, all 4 instrumented failures followed a dropped recheck.
+
+**Why the fix is in the product and not the test.** A recheck writes: `membership::stamp` notes an ask, and `membership::cut_off` ends the sessions, CLI tokens and grant of a person who left. When the browser leaves at that moment, the relay cancels that work halfway. A cut-off that is cancelled after the CLI tokens and before the `sessions` delete leaves the browser signed in. Holding the test's sockets open would have hidden that.
+
+**The fix:** `reach_ends` runs each `reach::still` as its own `laravel::task::spawn` task and awaits the handle. Dropping the handle detaches the task and does not cancel it, so a recheck that began runs to its end, also when the terminal ends meanwhile. A panic in the task is resumed in the relay, as before. The alternatives were awaiting the in-flight recheck before `hang_up`, which would hold the shell's end for up to GitHub's timeout, and a test-only change, which would leave the halfway cut-off in place. A spawned task is not awaited by graceful shutdown. That is no change: before the fix, a stop cancelled the recheck as well. There is no deterministic regression test. The fake HTTP client answers synchronously and has no hook to hold a recheck in place while the socket closes. The test that found the bug is the regression check.
+
+**Measured** with the #465 loop (`taskset -c 0`, three busy loops, the one test, 60 runs each): before, 6 failures; after, 0.
+## 2026-12-19 — tstack's skills in agy too (#468)
+
+**agy gets tstack as loose skills in `~/.gemini/config/skills/<name>/`, not as a
+plugin.** agy 1.5.31 documents that directory as the home of a user's own skills
+(its customization guide moves `~/.gemini/config/skills/foo/` into a plugin), and a
+probe skill there was found and used by `agy -p`, its sibling file read. The other
+choice was to wrap tstack's `skills/` in a generated `plugin.json` and run
+`agy plugin install`. That needs a manifest tstack does not ship, and a second
+install path with its own versioning. A copy reuses the whole tstack path of #450 as
+is (marker, user edits kept, opt-out, missing skills put back): `skills_dir` names a
+third directory and the skill step runs for every agent on the Box.
+`~/.agents/skills`, which agy also reads, was rejected: Codex and other tools may
+read it too, so one copy there could show twice in Codex beside `~/.codex/skills`.
+`$HOME/.gemini` is used as written, like pstack's model sheet: `GEMINI_HOME` is
+unset on a Box, and only T3 sets it, for the agy it starts (below).
+
+**The live check is a script, not a go test.** `images/boxtest/skills-live.sh` runs
+the real agents against the model proxy, so it runs on a Box by hand. The file
+half (`--files`) needs no model. Its result on the Box of #468 is in
+`docs/box-skills-matrix.md`.
+
+**A skill the user must type is checked by its files only.** 16 of
+mattpocock-skills' 27 skills set `disable-model-invocation: true`; the agents keep
+them out of the model's own list, so the list check counts only the others.
+
+**agy in T3 gets the plugins' skills through `skills.json`.** The live check found
+that T3 0.1.13 runs agy with a private `GEMINI_HOME` that links
+`~/.gemini/config/skills` and `config/skills.json` but not `config/plugins`, so an
+Antigravity thread in T3 had tstack and neither pstack nor mattpocock-skills. The
+fix is outside T3: box.sh writes `~/.kitchen-setup/agy-skills.json` (agy's
+`skills.json` schema, one entry per skill directory of each Box-installed agy
+plugin) and adds an `inherits` of it to `~/.gemini/config/skills.json`.
+Alternatives: symlinking `plugins/` into T3's profile (T3 owns that directory and
+names it by a hash it may change), copying the plugins' skills into
+`~/.gemini/config/skills` (a second copy that a Launch would have to keep in
+step, and two paths per skill in agy outside T3), or listing the entries in
+`skills.json` itself (it is the user's file; an inherit is one line they can see
+and remove). With an inherit the Box owns its file and touches the user's only to
+add one entry. Only the plugins the Box installed are listed, not every agy
+plugin: the step manages its own plugins and nothing else. agy outside T3 then
+sees each plugin skill twice at one resolved path; agy deduplicates by path, and
+the live run showed no doubled names.
+## 2026-12-19 — #468 the Dashboard tells the truth about a Box's agents with T3 slow or down
+
+**The cause of "T3 unavailable" beside live activity.** The two readers of a Box have different budgets. The activity sampler starts one `python3` that reads T3's SQLite and the agents' files itself, within 20 seconds, and its output counts as stale after 3 minutes. The T3 read (`t3.sh`, for the card's live status and for the `t3-attention` tick) ran three `t3` CLI calls one after another, each a Node cold start, within 15 seconds including `sc connect`. Measured on a Kitchen Box at load average 200 to 237: one `t3` call 2.8 to 5.1 s, the whole script 7.8 to 20.7 s alone, over the budget in two of four runs before `sc connect` is counted. So on a busy Box both T3 reads time out together ("T3 unavailable" and "threads stale") while the sampler still answers. **Fix:** `t3.sh` starts the three calls together and waits for each (`wait <pid>` under `set -e`, so a failed call still fails the read). The same script then took 5.3 to 9.5 s. Kept the 15-second budget: the measured time fits it, and a longer one would only hide a slower Box. Alternatives: read pairings and sessions from T3's SQLite as `activity.py` does (couples the Kitchen to T3's private schema, and the token still needs the CLI), or raise the timeout (treats the symptom).
+
+**A failed read keeps the last threads, stale, with their age.** Before, a failed read replaced the cached snapshot with a bare `Unknown`, so the card said `threads stale` with no time and no threads, and after the cache's minute nothing at all. Now `attention::State::Unknown` carries the last snapshot of the Launch (`Unknown(Option<Snapshot>)`), each failed tick writes it forward, and `dashboard::threads` returns those threads with `stale: true` and their `observed_at`; the card dims them, greys the dots, and says `T3 did not answer · threads as of <age>`. Counts and "Waiting for you" still take fresh `Running` snapshots alone, so stale threads never count as live attention. MCP's `attention` and `box_status` still treat `Unknown` as unknown. A value cached in the old shape (`"Unknown"`) is a miss, as any older shape is. Alternative: keep hiding stale threads, which the issue asks against ("label it with its age rather than hiding it").
+
+**agy is `agy` everywhere.** T3 0.1.13 names the agy provider `antigravity` (`default_provider`, and in its binary beside `claudeAgent`, `codex`, `cursor`, `opencode`). `box_stats::agent_key` maps it to `agy`, the sampler's native name, so a thread's agent and the Box's native totals agree on the card, in "Waiting for you" and on the statistics pages.
+
+**Tests reuse the real sampler.** `tests/support/activity_home.rs` builds a Box's home per agent from `tests/fixtures/activity/` plus a new `t3-providers.sql` (one thread per provider), and the dashboard tests feed what the real `activity.py` printed for it to the fake `sc`. `tests/activity_script.rs` and `t3.sql` stay as they were, because the sessions work of #468 changes the same fixtures. `tests/t3_script.rs` runs `t3.sh` with stand-in `t3` and `curl` that answer only when all three calls have started, so the test proves the calls overlap without timing anything.

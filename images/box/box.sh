@@ -431,13 +431,61 @@ plugin_remove() {
   echo "$p_name removed ($h)"
   changed=1
 }
-# The sets of skills of box/plugins.toml (tstack), for Claude Code and Codex: no plugin, but a copy of each
-# skills/<name>/ of the repository at a commit. kitchen.py skills prints one line a set: name, repository, branch and
+# agy_skills   the skills of agy's plugins for agy in T3. T3 starts agy with a GEMINI_HOME of its own, which links
+# ~/.gemini/config/skills and ~/.gemini/config/skills.json but not plugins/ (T3 0.1.13): there agy would have tstack and
+# none of the plugins. $home/agy-skills.json names the skill directories of each plugin the Box gave agy, as the
+# plugin lists them (plugin.json's skills, else skills/), and ~/.gemini/config/skills.json inherits it. agy outside T3
+# finds each of those skills at the one path it already had, and loads it once. A skills.json that is not a JSON object
+# is the user's and stays, with a line. Sets changed when it wrote.
+agy_skills() {
+  local cfg=$HOME/.gemini/config want=$home/agy-skills.json entries='[]' rec name dir list new
+  for rec in "$home"/plugins/agy-*; do
+    name=${rec##*/agy-}
+    dir=$cfg/plugins/$name
+    [ -d "$dir/skills" ] || continue
+    list=$(for f in .antigravity-plugin/plugin.json plugin.json .claude-plugin/plugin.json; do
+      [ ! -f "$dir/$f" ] || cat "$dir/$f"
+    done | jq -cs '[.[] | objects | .skills | arrays] | first // null' 2>/dev/null) || list=null
+    entries=$(jq -c --arg dir "$dir" --argjson list "${list:-null}" '. + if $list == null then [{path: "\($dir)/skills"}]
+      else $list | map(sub("^\\./"; "") | split("/")) | group_by(.[:-1]) |
+        map({path: "\($dir)/\(.[0][:-1] | join("/"))", include_only: map(.[-1])}) end' <<<"$entries")
+  done
+  new=$(jq -n --argjson e "$entries" '{entries: $e}')
+  if [ "$new" != "$(cat "$want" 2>/dev/null)" ]; then
+    printf '%s\n' "$new" > "$want"
+    echo "agy: $want names $(jq length <<<"$entries") directories of its plugins' skills, for agy in T3"
+    changed=1
+  fi
+  mkdir -p "$cfg"
+  # An empty file is no settings yet: jq reads nothing from it and succeeds.
+  if [ ! -e "$cfg/skills.json" ] || ! grep -q '[^[:space:]]' "$cfg/skills.json"; then
+    jq -n --arg p "$want" '{inherits: [{path: $p}]}' > "$cfg/skills.json"
+  elif jq -e --arg p "$want" 'any(.inherits[]?; .path == $p)' "$cfg/skills.json" >/dev/null 2>&1; then
+    return 0
+  elif new=$(jq --arg p "$want" 'if type == "object" then .inherits = (.inherits // []) + [{path: $p}] else error end' \
+    "$cfg/skills.json" 2>/dev/null); then
+    printf '%s\n' "$new" > "$cfg/skills.json"
+  else
+    echo "!! $cfg/skills.json is not a JSON object with an inherits list, so it is left alone and agy in T3 has no plugin's skills"
+    return 0
+  fi
+  echo "agy: $cfg/skills.json inherits $want"
+  changed=1
+}
+# The sets of skills of box/plugins.toml (tstack), for Claude Code, Codex and agy: no plugin, but a copy of each
+# skills/<name>/ of the repository at a commit, with the files beside its SKILL.md. agy reads user skills from
+# ~/.gemini/config/skills/<name>/. kitchen.py skills prints one line a set: name, repository, branch and
 # commit. Each copy holds the marker .kitchen-skill: the set, the commit, and the version of its files as skill_version
 # computes it. A Launch replaces or removes only a copy whose files still have that version; one without the marker, of
 # another set, or changed since it was put there is someone's own and stays, with a line. What a harness was last given
 # is in ~/.kitchen-setup/plugins/<harness>-<set>: the commit, then the set's skills, a name a line.
-skills_dir() { case $1 in claude) echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" ;; *) echo "${CODEX_HOME:-$HOME/.codex}/skills" ;; esac; }
+skills_dir() {
+  case $1 in
+    claude) echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" ;;
+    codex) echo "${CODEX_HOME:-$HOME/.codex}/skills" ;;
+    *) echo "$HOME/.gemini/config/skills" ;;
+  esac
+}
 # skillset_marker <commit> <version>
 skillset_marker() {
   printf '# written by box/box.sh from %s; a Launch replaces or removes this skill only while its files are as it put them\nset=%s\ncommit=%s\nversion=%s\n' \
@@ -504,7 +552,7 @@ skillset_current() {
 # all. A failure is a line, and the harness keeps what it had.
 skillset_sync() {
   local commit=$1 h tmp d name names=() need=() before ok put
-  for h in "${skill_harnesses[@]}"; do skillset_current "$h" "$commit" || need+=("$h"); done
+  for h in "${present[@]}"; do skillset_current "$h" "$commit" || need+=("$h"); done
   [ "${#need[@]}" -gt 0 ] || return 0
   tmp=$(mktemp -d)
   # shellcheck disable=SC2016 # sh expands them
@@ -549,7 +597,7 @@ skillset_sync() {
   rm -rf "$tmp"
 }
 plugins() {
-  local mode=$1 h present=() skill_harnesses=() list sets all='' all_sets='' before after ref sheet changed='' sheets none_asked='' target
+  local mode=$1 h present=() list sets all='' all_sets='' before after ref sheet changed='' sheets none_asked='' target
   plugin_failed='' plugins_stalled=''
   if [ "$mode" = image ]; then
     plugin_timeout=900
@@ -564,7 +612,6 @@ plugins() {
   fi
   plugins_deadline=$((SECONDS + plugin_budget))
   for h in claude codex agy; do ! command -v "$h" >/dev/null || present+=("$h"); done
-  for h in claude codex; do ! command -v "$h" >/dev/null || skill_harnesses+=("$h"); done
   # The second read warns of nothing new: the first printed what kitchen-setup.toml has wrong.
   if ! list=$(python3 "$home/box/kitchen.py" plugins "$home/box/plugins.toml" "$sheets") ||
     ! sets=$(python3 "$home/box/kitchen.py" skills "$home/box/plugins.toml" "$sheets" 2>/dev/null); then
@@ -644,8 +691,9 @@ plugins() {
       fi
     done
   done <<<"$all"
+  [[ " ${present[*]} " != *" agy "* ]] || agy_skills
   while IFS=$'\t' read -r p_name p_repo p_branch p_commit; do
-    [ -n "$p_name" ] && [ "${#skill_harnesses[@]}" -gt 0 ] || continue
+    [ -n "$p_name" ] && [ "${#present[@]}" -gt 0 ] || continue
     if [ "$mode" = image ]; then
       target=$p_commit
     else
@@ -663,7 +711,7 @@ plugins() {
     [ -n "$p_name" ] || continue
     grep -q "^$p_name"$'\t' <<<"$sets" && continue
     # Only a harness that was given the set: a skill the user changed stays, with its line once.
-    for h in "${skill_harnesses[@]}"; do
+    for h in "${present[@]}"; do
       [ -e "$home/plugins/$h-$p_name" ] || continue
       skillset_drop "$h"
       rm -f "$home/plugins/$h-$p_name"

@@ -250,32 +250,35 @@ function toolLine(tool: NonNullable<ThreadDetail['last_tool']>): string {
 
 /**
  * A running Box's T3 threads as the Kitchen last read them (#462): a dot and title per thread, the question a waiting
- * one asks or the newest tool of another, its agent and last activity; a disclosure opens a table of them all.
+ * one asks or the newest tool of another, its agent and last activity; a disclosure opens a table of them all. Stale
+ * threads (#468) stay, dimmed, with grey dots and the time they were read, so nothing old looks live.
  */
 function ThreadLines({ threads }: { threads: BoxThreads }) {
-    if (threads.stale) {
-        return (
-            <div
-                className="text-xs text-muted italic"
-                title="The Kitchen could not read the Box's T3 lately, so its threads are not shown."
-            >
-                threads stale
-                {threads.observed_at && (
-                    <>
-                        {' '}
-                        · <When at={threads.observed_at} />
-                    </>
-                )}
-            </div>
-        );
-    }
-    if (!threads.threads.length) return <div className="text-xs text-muted">No T3 threads</div>;
+    const { stale, observed_at: observed } = threads;
+    const staleLine = stale && (
+        <div
+            className="text-xs text-muted italic"
+            title="The Kitchen could not read the Box's T3 lately. The threads below are as it last read them, not live."
+        >
+            {observed ? (
+                <>
+                    T3 did not answer · threads as of <When at={observed} />
+                </>
+            ) : (
+                'T3 did not answer since the Launch'
+            )}
+        </div>
+    );
+    if (!threads.threads.length) return staleLine || <div className="text-xs text-muted">No T3 threads</div>;
     const shown = [...threads.threads].sort((a, b) => stateOrder[a.state] - stateOrder[b.state]).slice(0, LINES);
     return (
         <div className="min-w-0">
-            <ul className="divide-y divide-border" aria-label="T3 threads">
+            {staleLine}
+            <ul className={`divide-y divide-border ${stale ? 'opacity-60' : ''}`} aria-label="T3 threads">
                 {shown.map((thread, index) => {
-                    const [dot, words] = threadStates[thread.state];
+                    const [live, state] = threadStates[thread.state];
+                    const dot = stale ? 'bg-border' : live;
+                    const words = stale ? `was ${thread.state} when last read` : state;
                     const tool = thread.detail?.last_tool;
                     const agent = thread.detail?.agent;
                     const at = lastActivity(thread);
@@ -293,7 +296,7 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
                                 </span>
                                 {thread.question ? (
                                     <span
-                                        className="block truncate text-xs text-orange-800 dark:text-orange-300"
+                                        className={`block truncate text-xs ${stale ? 'text-muted' : 'text-orange-800 dark:text-orange-300'}`}
                                         title={thread.question}
                                     >
                                         asks: “{thread.question}”
@@ -316,7 +319,7 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
                     );
                 })}
             </ul>
-            <details className="mt-1 text-xs text-muted">
+            <details className={`mt-1 text-xs text-muted ${stale ? 'opacity-60' : ''}`}>
                 <summary className="cursor-pointer">
                     Threads table
                     {threads.threads.length > shown.length && ` (${threads.threads.length - shown.length} more)`}
@@ -487,7 +490,7 @@ function Card({ box, from }: { box: ListedBox; from: ListPage }) {
                 )}
                 {threads && (
                     // A failed ask keeps the last answer, whose threads may no longer be live.
-                    <ThreadLines threads={github.failed ? { ...threads, stale: true, threads: [] } : threads} />
+                    <ThreadLines threads={github.failed ? { ...threads, stale: true } : threads} />
                 )}
             </section>
 

@@ -3,16 +3,16 @@ use laravel::inertia::{self, Page};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+use crate::actions::agent_sessions::native;
 use crate::actions::archives;
 use crate::actions::boxes::Access;
 use crate::actions::brain;
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
-use crate::actions::transcript;
 use crate::http::handlers::launch::target_props;
 use crate::models::{Archive, BoxId, User};
 
-/// A deleted Box's archive: what it was, and the Claude Code sessions in it.
+/// A deleted Box's archive: what it was, and the agent sessions in it.
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     session: Session,
@@ -27,11 +27,12 @@ pub async fn show(
 /// sessions, and the brain's summary of it when there is one.
 pub async fn shown(archive: &Archive, access: Access) -> laravel::Result<Value> {
     let known = Redactor::of_archive(archive).await?;
-    let sessions: Vec<Value> = transcript::tree(archives::sessions(archive).await?)
+    let sessions: Vec<Value> = native::tree(archives::sessions(archive).await?)
         .into_iter()
-        .map(|(session, subagent)| {
+        .map(|(agent, session, subagent)| {
             let session = known.session(session);
             json!({
+                "agent": agent,
                 "id": session.id,
                 "path": session.path,
                 "bytes": session.bytes,

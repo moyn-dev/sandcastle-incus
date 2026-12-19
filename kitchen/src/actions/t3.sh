@@ -4,12 +4,25 @@ set -eo pipefail
 {
   origin=http://127.0.0.1:3773
   curl -s -m 3 -o /dev/null "$origin"
-  pairings=$(t3 auth pairing list --json | jq -ce 'map({id, expiresAt})')
-  devices=$(t3 auth session list --json | jq -ce 'map({
+  # Each t3 call starts Node, seconds on a busy Box: the three run at once.
+  out=$(mktemp -d)
+  # A failed call ends the read: the others stop with it rather than run on unread.
+  trap 'kill $(jobs -p) 2>/dev/null || true; rm -r "$out"' EXIT
+  t3 auth pairing list --json >"$out/pairings" &
+  pairings_job=$!
+  t3 auth session list --json >"$out/devices" &
+  devices_job=$!
+  t3 auth session issue --scope orchestration:read --ttl 5m --label 'Kitchen T3' --token-only >"$out/token" &
+  token_job=$!
+  wait "$pairings_job"
+  wait "$devices_job"
+  wait "$token_job"
+  pairings=$(jq -ce 'map({id, expiresAt})' "$out/pairings")
+  devices=$(jq -ce 'map({
     sessionId, issuedAt, connected, lastConnectedAt,
     client: (.client | {label, deviceType, os, browser})
-  })')
-  token=$(t3 auth session issue --scope orchestration:read --ttl 5m --label 'Kitchen T3' --token-only | grep -v '^[[:space:]]*$' | tail -1)
+  })' "$out/devices")
+  token=$(grep -v '^[[:space:]]*$' "$out/token" | tail -1)
   [[ $token =~ ^[A-Za-z0-9._~+/=-]{20,}$ ]]
   threads=$(curl -fs -m 8 -H "Authorization: Bearer $token" -H 'x-t3-orchestration-protocol: 2' \
     "$origin/api/orchestration/shell" | jq -ce --argjson questions "$questions" '{threads: .threads | map({
