@@ -120,6 +120,14 @@ since the wait began (`Restart=on-failure` brings a crashed unit back every 5 se
 wait after about 15). A T3 that does not answer stops the Launch with exit 1. The wait fits in the 25 minutes the Kitchen gives this
 connection (`kitchen/src/actions/launch/run.rs`): three minutes, plus one last ask.
 
+The step `t3` also writes, enables and starts the keeper `kitchen-t3-keep.target`, whose `Upholds=kitchen-t3.service`
+makes systemd start T3 again whenever it stops (#488). `Restart=on-failure` never applies after `systemctl stop`,
+so without the keeper a plain `systemctl --user stop kitchen-t3.service` leaves T3 down, and every agent session on
+the Box ends with it. With the keeper the same stop comes back with a new T3 at once. A stop meant to last stops
+both in one job: `systemctl --user disable --now kitchen-t3-keep.target kitchen-t3.service`. The keeper starts once
+the unit runs T3. A T3 that an older `box.sh` started outside the unit holds its port, so the keeper is only
+enabled then, and both take over at the next boot.
+
 #### `box.sh secrets`
 
 Stdin is `KEY=value` lines, one each, with the value quoted for bash (`printf '%s=%q\n'`): the files it writes are
@@ -201,7 +209,7 @@ so it runs after `secrets` at least once. It changes nothing else on the Box.
 | `box.sh kitchen` | What `~/.kitchen-setup/kitchen-setup.toml` asks for, run alone. Needs `~/.kitchen-setup/env` |
 | `box.sh branch <issues\|pull> <n>` | In a clone: switch to the branch for `<n>`. Needs `~/.kitchen-setup/env` |
 | `box.sh setup` | In a clone: the repository's mise task `setup`, if it has one. Needs `~/.kitchen-setup/env` |
-| `box.sh serve <port> <clone>` | T3 in the shells' environment. The user unit `kitchen-t3.service` runs it at every boot |
+| `box.sh serve <port> <clone>` | T3 in the shells' environment. The user unit `kitchen-t3.service` runs it at every boot, and the keeper `kitchen-t3-keep.target` starts the unit again whenever it stops |
 | `github-token.sh get` / `renew` | Print the token, renewing it when it expires within 10 minutes / renew now |
 | `github-token.sh grant <owner/name>` | The grant's token for that repository, asked again when it expires within 10 minutes; exit 1 and no output when the Box holds no grant for it. See "Grants" |
 | `github-token.sh ask <repository> <name:level>...` / `grants` | Ask the Kitchen for a grant / list the grants the Box holds. See "Grants" |
@@ -253,7 +261,7 @@ step skips what is already gone, so a second run finds every step `already`. It 
 
 | Step | What goes | What stays |
 |---|---|---|
-| `t3` | `kitchen-t3.service` is stopped and disabled first, so T3 and its agents write nothing after. `~/.t3/userdata`: pairings, threads, sessions, settings, and T3's secret store | T3's runtime. Disabled, the unit does not start at the image's first boot without a Launch's environment; the Launch's step `t3` enables and starts it |
+| `t3` | `kitchen-t3-keep.target` and `kitchen-t3.service` are stopped and disabled first, in one job, so T3 and its agents write nothing after and the keeper does not start T3 again. A Box without the keeper's file has the unit alone stopped. `~/.t3/userdata`: pairings, threads, sessions, settings, and T3's secret store | T3's runtime and both unit files. Disabled, neither starts at the image's first boot without a Launch's environment; the Launch's step `t3` enables and starts both |
 | `kitchen-setup` | In `~/.kitchen-setup`: `github-renewal`, `github-refresh`, `jot-token`, `t3-antigravity-key`, `ports-opened`, `t3.log`, `ghcr-login`, `kitchen-setup.toml`, `github-token.lock`, `github-grants/`, `repository`, every `*.new`. `env` and `agent.env` are emptied | `box/` and `shell.sh`. `env` and `agent.env` stay as empty files, because `shell.sh` sources both in every shell before the next Launch writes them |
 | `git` | `user.name` and `user.email` in git's global config. The step `github` sets them only where they are unset, so a name left here would sign every later launcher's commits | The rest of git's config, the credential helper `box/bin/git-credential-kitchen` and `useHttpPath` among it |
 | `agents` | Claude Code's sessions, projects, history, todos, shell snapshots, statsig, file history, paste cache, debug, plans, backups, `.credentials.json` and `~/.claude.json`. Codex's sessions, archived sessions, history, log, `auth.json`, shell snapshots and its state, log, memory, goal and queue databases. The model proxy, as a Launch without a proxy removes it | Plugins, skills, instructions, `pstack-models.md`, Codex's other tables and agy's other settings |
@@ -1068,7 +1076,7 @@ Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.t
 started), `github-token.lock`, `ghcr-login` (a `docker login ghcr.io` made on the Box) and `ports-opened` (empty: the step `ports` opened 8000 to 8999 once). Outside it: the clone `~/<repo>`, `~/.bashrc` (one line at its top),
 `~/.codex/config.toml` (with a proxy, its provider, and what Codex writes for its plugins; every top-level `model_provider` of the user's is replaced by the proxy's, a profile's own stays), `~/.gemini/antigravity-cli/settings.json` with a proxy (a file that is not JSON is left alone, with a `!!` line), `providerInstances.antigravity` in `~/.t3/userdata/settings.json` with a proxy and an `agy`, `skills/sandcastle/`, `skills/github-access/` and `skills/publish-port/` in `~/.claude` and `skills/sandcastle/` and `skills/github-access/` in `~/.codex`, `~/.claude/plugins/`, `~/.codex/plugins/`, `~/.gemini/config/plugins/` and each agent's `pstack-models.md`, `skills/<name>/` of tstack in `~/.claude` and `~/.codex` (each with `.kitchen-skill`), `~/.kitchen-setup/plugins/` (the versions agy was given, and the tstack commit each of Claude Code and Codex was given), the section between `<!-- kitchen-box: begin, written by box/box.sh -->` and
 `<!-- kitchen-box: end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, the global git config, `credHelpers` in `~/.docker/config.json`, the user unit
-`~/.config/systemd/user/kitchen-t3.service`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
+`~/.config/systemd/user/kitchen-t3.service` and its keeper `~/.config/systemd/user/kitchen-t3-keep.target`, `~/.config/mise/` from `box.sh tools`, and, with `sudo`,
 `/etc/systemd/network/10-netplan-eth0.network.d/kitchen-setup-dhcp.conf` and `/etc/ssh/sshd_config.d/10-kitchen-box.conf`, `/etc/docker/daemon.json` and the link `/usr/local/bin/docker-credential-kitchen`.
 The step `ports` adds a file per open port to `/etc/sandcastle/ports.d/`, through `sc-port`.
 With the git cache on, every `git clone` on the Box, the step `repo`'s first, writes mirrors and their locks under

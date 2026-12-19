@@ -794,16 +794,20 @@ gone() {
 }
 # An image keeps what generalize could not take out, so a step that failed fails generalize, and the bake saves no image.
 generalize() {
-  local unit=kitchen-t3.service f before after dconf=$HOME/.docker/config.json failed=''
+  local unit=kitchen-t3.service keep=kitchen-t3-keep.target units f before after dconf=$HOME/.docker/config.json failed=''
   export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
   # First, so T3 and the agents it started write nothing after. Disabled too: a T3 that started at the image's first
   # boot would have no Launch's environment, and the Launch's step t3 leaves a T3 that answers. Disabled, that step
   # enables it and starts it with the Launch's environment. A Box without the user's systemd has nothing to stop.
-  step "t3: $unit stopped and disabled, T3's userdata removed; its runtime stays"
+  # The keeper goes in the same job, or it starts T3 again. systemctl disables nothing when one unit it names has no
+  # file, so a Box from before the keeper names the unit alone.
+  step "t3: $keep and $unit stopped and disabled, T3's userdata removed; its runtime stays"
   removed=''
-  if systemctl --user -q is-enabled "$unit" 2>/dev/null || systemctl --user -q is-active "$unit" 2>/dev/null; then
-    systemctl --user -q disable --now "$unit"
-    echo "$unit stopped and disabled"
+  units=("$unit")
+  [ ! -e "$HOME/.config/systemd/user/$keep" ] || units=("$keep" "$unit")
+  if systemctl --user -q is-enabled "${units[@]}" 2>/dev/null || systemctl --user -q is-active "${units[@]}" 2>/dev/null; then
+    systemctl --user -q disable --now "${units[@]}"
+    echo "${units[*]} stopped and disabled"
     removed=1
   fi
   # userdata holds the pairings, threads, sessions, settings, and T3's secret store with the Antigravity key.
@@ -1371,10 +1375,22 @@ done
 # A user unit, so T3 comes back when the box starts again, stopped by the cleanup or by hand. Linger starts the
 # user's systemd at boot, without a login. A T3 that answers is left running, also one an older box.sh started
 # without the unit: the unit then takes over at the next boot.
+# The keeper upholds the unit. Restart= never applies after systemctl stop, so without it a stop sent from anywhere
+# leaves T3 down, and every agent session on the Box with it (#488). A stop meant to last stops both in one job.
 step "t3: serving on port $port, and again at every boot"
 wrote=''
 unit=kitchen-t3.service
+keep=kitchen-t3-keep.target
 mkdir -p "$HOME/.config/systemd/user"
+put "$HOME/.config/systemd/user/$keep" <<UNIT
+# Written by box/box.sh.
+[Unit]
+Description=Keeps T3 running: systemd starts $unit again whenever it stops
+Upholds=$unit
+
+[Install]
+WantedBy=default.target
+UNIT
 put "$HOME/.config/systemd/user/$unit" <<UNIT
 # Written by box/box.sh.
 [Unit]
@@ -1399,19 +1415,26 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 for _ in $(seq 10); do [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && break; sleep 1; done
 systemctl --user daemon-reload
 systemctl --user -q is-enabled "$unit" 2>/dev/null || { systemctl --user -q enable "$unit"; wrote=1; }
+systemctl --user -q is-enabled "$keep" 2>/dev/null || { systemctl --user -q enable "$keep"; wrote=1; }
 # A T3 hub links to this Box, or this Box is one (#445): T3 takes a link only with linked environments on at both
 # ends. T3 reads the file as it changes, so it needs no restart.
 if ! jq -e '.linkedEnvironmentsEnabled == true' "$t3_settings" >/dev/null 2>&1; then
   t3_settings_write '.linkedEnvironmentsEnabled = true' "T3 takes no T3 hub link"
 fi
-if curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
-  [ -n "$wrote" ] || already
-else
+if ! curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
   # Restarted, not started: a T3 that runs and does not answer is repaired too.
   systemctl --user restart "$unit"
   unit_answers "$unit" curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port" ||
     { systemctl --user --no-pager status "$unit" || true; tail -20 "$home/t3.log"; exit 1; }
+  wrote=1
 fi
+# The keeper starts with a T3 the unit runs. Beside an older box.sh's T3 it would start the unit on a port that T3
+# holds, so then both take over at the next boot.
+if systemctl --user -q is-active "$unit" 2>/dev/null && ! systemctl --user -q is-active "$keep" 2>/dev/null; then
+  systemctl --user -q start "$keep"
+  wrote=1
+fi
+[ -n "$wrote" ] || already
 echo "T3 answers on http://$(hostname -f):$port (${title:-$slug})"
 
 # The tenant sidecar ends HTTPS for the Box's names (ADR-0037): <box>.<domain> goes to the Box's default port, T3's,
