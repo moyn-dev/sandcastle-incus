@@ -6239,7 +6239,7 @@ outlet, the remote `fork` and a relaunch that keeps it, a fork under a new
 name and the Enterprise host, the first thread's sentence, no `gh repo fork`,
 and a Launch that can push again).
 
-## Phase 50 — The install's OCI registry (`sc-adm registry`, ADR-0041, #472 plan PR 04a) ⚠️ written, not yet run
+## Phase 50 — The install's OCI registry (`sc-adm registry`, ADR-0041, #472 plan PR 04a) ⚠️ 50a–50l PASS 2026-12-19 on the Kitchen E2E VM with Let's Encrypt production and `kt472.moyn-dev.net` ([run record](e2e-runs/2026-12-19-phase50-oci-registry.md)); a pull from a tailnet client not yet run
 
 One private OCI registry per install: zot on a Machine of a Shared Tenant's
 services project, with its name served by the tenant sidecar (ADR-0037) and
@@ -6247,7 +6247,9 @@ its images on a marked custom volume. Without `sc-adm registry deploy`,
 every other phase is unchanged.
 
 Names: Shared Tenant `T`, its services project `services` with the Project
-Domain `D` and sidecar routing, registry hostname `R = registry.D`, a Machine
+Domain `D` and sidecar routing, registry hostname `R`, a name of a registered
+zone outside `D` (the Auth App refuses an explicit hostname inside the
+project's own Project Domain), a Machine
 `m` in another project `P` of `T`, the sidecar's bridge address `S`. `crane`
 or `docker` runs on the operator's computer (on the tailnet) and on `m`.
 Unit coverage without an install:
@@ -6260,8 +6262,8 @@ and `go test ./internal/update -run FetchZot`.
 | **50a** deploy | `sc-adm registry deploy --tenant T --hostname R` as a person logged in with Tenant Access. Exit 0. The output names `machine registry in project services`, `Reachable on the tailnet: https://R`, the credential file and `Changed:` with the record, the volume, the Machine, `/usr/local/bin/zot`, `tailnet hostname R` and `open port 5000`. `incus project get <prefix>-T user.sandcastle.v2.registry` is JSON with `project`, `machine`, `hostname`, `volume`, `pool`. `incus storage volume show <pool> sandcastle-registry-registry --project <prefix>-T-services` carries `user.sandcastle.registry-data: <prefix>-T`. `~/.config/sandcastle/registry/<prefix>-T.json` is mode 0600 |
 | **50b** converge | the same command again ends with `Nothing changed.`; `systemctl show -p ActiveEnterTimestamp sandcastle-registry` on the Machine is unchanged |
 | **50c** loopback only | on the registry Machine `ss -ltn` shows zot on `127.0.0.1:5000` and nothing else of zot. From `m`, `curl -s -o /dev/null -w '%{http_code}' http://<registry address>:5000/v2/` fails to connect |
-| **50d** push | `sc-adm registry login`, then `docker push R/sandcastle/e2e-probe:1` exits 0 and prints the digest `DG`. `grep -c <password> ` over the Machine's files, `journalctl` and `sc-adm registry status --output json` finds nothing |
-| **50e** pull by digest, TLS trusted | on `m`, with no `insecure-registries` and no extra CA: `getent hosts R` answers `S`; `docker pull R/sandcastle/e2e-probe@DG` exits 0; `curl -sS https://R/v2/` is `200` with the certificate of `D`'s Let's Encrypt chain |
+| **50d** push | `sc-adm registry login`, then `docker push R/sandcastle/e2e-probe:1` (or `crane append` after `crane auth login` with the password on stdin) exits 0 and prints the digest `DG`; a Docker v2 schema 2 manifest is accepted as well as an OCI one. `grep -c <password> ` over the Machine's files, `journalctl` and `sc-adm registry status --output json` finds nothing |
+| **50e** pull by digest, TLS trusted | on `m`, with Docker's containerd image store (`docker info` driver-type `io.containerd.snapshotter.v1`), no `insecure-registries` and no extra CA: `getent hosts R` answers `S`; `docker pull R/sandcastle/e2e-probe@DG` exits 0; `curl -sS https://R/v2/` is `200` with a Let's Encrypt certificate for `R`. With the classic image store the same pull fails with `no basic auth credentials` (see ADR-0041) |
 | **50f** push refused | on `m`, logged out, `docker push R/sandcastle/e2e-probe:2` fails with `no basic auth credentials` or `401`; `curl -s -o /dev/null -w '%{http_code}' -X DELETE https://R/v2/sandcastle/e2e-probe/manifests/DG` is `401` |
 | **50g** tag never moves | with the push credential, push another image as `R/sandcastle/e2e-probe:1`: refused with `denied`; `crane digest R/sandcastle/e2e-probe:1` is still `DG`. A push of the same manifest under the same tag succeeds |
 | **50h** not on the internet | `dig +short R @1.1.1.1` answers only `S`, a private address; `sc tunnel list` and the Machine's config hold no Machine Tunnel for `R`; from a host off the tailnet `curl https://R/v2/` does not connect |

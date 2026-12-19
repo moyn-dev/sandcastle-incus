@@ -245,7 +245,8 @@ func planRegistry(server TenantCreateServer, req RegistryDeployRequest) (registr
 // registryZotConfig is zot's configuration. Anonymous clients may read every
 // repository: only the tailnet and the tenant's Machines reach the registry.
 // The push account may read and create. It may not update, so a tag that
-// names a manifest is never moved to another, and it may not delete.
+// names a manifest is never moved to another, and it may not delete. Docker
+// v2 schema 2 manifests are accepted beside OCI ones.
 func registryZotConfig() string {
 	config := map[string]any{
 		"distSpecVersion": "1.1.1",
@@ -258,6 +259,9 @@ func registryZotConfig() string {
 			"address": "127.0.0.1",
 			"port":    fmt.Sprint(RegistryPort),
 			"realm":   "sandcastle",
+			// Docker's classic image store pushes Docker v2 schema 2
+			// manifests, which zot refuses as MANIFEST_INVALID without this.
+			"compat": []string{"docker2s2"},
 			"auth": map[string]any{
 				"htpasswd":  map[string]any{"path": RegistryHtpasswdPath},
 				"failDelay": 1,
@@ -350,6 +354,13 @@ func registryHealthScript(attempts int) string {
 		`echo "zot did not answer /v2/ on 127.0.0.1:` + fmt.Sprint(RegistryPort) + `" >&2`,
 		"exit 1",
 	}, "\n")
+}
+
+// registryCatalogScript prints the body of zot's /v2/_catalog, which an
+// anonymous reader may list: the last line of an HTTP/1.0 answer.
+func registryCatalogScript() string {
+	probe := fmt.Sprintf(`exec 3<>/dev/tcp/127.0.0.1/%d && printf "GET /v2/_catalog HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && tail -n 1 <&3`, RegistryPort)
+	return "bash -c '" + probe + "' 2>/dev/null || true"
 }
 
 // ensureRegistryVolume creates the data volume, or adopts the one an earlier
@@ -659,8 +670,7 @@ func (c TenantCreator) RegistryStatus(ctx context.Context, installPrefix, tenant
 		status.HealthError = err.Error()
 	}
 	status.Health = strings.TrimSpace(status.Health)
-	catalog := fmt.Sprintf(`exec 3<>/dev/tcp/127.0.0.1/%d && printf "GET /v2/_catalog HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && sed '1,/^\r$/d' <&3`, RegistryPort)
-	if body, err := execSidecarCapture(psrv, ref.Record.Machine, "bash -c '"+catalog+"' 2>/dev/null || true"); err == nil {
+	if body, err := execSidecarCapture(psrv, ref.Record.Machine, registryCatalogScript()); err == nil {
 		var listed struct {
 			Repositories []string `json:"repositories"`
 		}

@@ -108,8 +108,9 @@ func TestRegistryZotConfigGrantsAnonymousReadAndPushWithoutUpdate(t *testing.T) 
 			RootDirectory string `json:"rootDirectory"`
 		} `json:"storage"`
 		HTTP struct {
-			Address       string `json:"address"`
-			Port          string `json:"port"`
+			Address       string   `json:"address"`
+			Port          string   `json:"port"`
+			Compat        []string `json:"compat"`
 			AccessControl struct {
 				Repositories map[string]struct {
 					AnonymousPolicy []string `json:"anonymousPolicy"`
@@ -127,6 +128,9 @@ func TestRegistryZotConfigGrantsAnonymousReadAndPushWithoutUpdate(t *testing.T) 
 	}
 	if config.HTTP.Address != "127.0.0.1" || config.HTTP.Port != "5000" {
 		t.Fatalf("zot must listen on the loopback only, got %s:%s", config.HTTP.Address, config.HTTP.Port)
+	}
+	if strings.Join(config.HTTP.Compat, ",") != "docker2s2" {
+		t.Fatalf("zot must accept Docker v2 schema 2 manifests, compat = %v", config.HTTP.Compat)
 	}
 	if !strings.HasPrefix(config.Storage.RootDirectory, RegistryDataDir+"/") {
 		t.Fatalf("zot's storage %s is not on the data volume", config.Storage.RootDirectory)
@@ -189,6 +193,21 @@ func TestRegistryUnitRunsZotUnprivileged(t *testing.T) {
 	for _, want := range []string{"User=zot\n", "ExecStart=/usr/local/bin/zot serve /etc/sandcastle-registry/config.json\n", "ReadWritePaths=/var/lib/sandcastle-registry/zot\n", "RequiresMountsFor=/var/lib/sandcastle-registry\n"} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %q:\n%s", want, unit)
+		}
+	}
+}
+
+// The probes run as `bash -c '<probe>'`, so a single quote inside one ends
+// the argument early and the probe prints nothing.
+func TestRegistryProbesQuoteForBash(t *testing.T) {
+	for name, script := range map[string]string{"health": registryHealthScript(1), "catalog": registryCatalogScript()} {
+		_, rest, ok := strings.Cut(script, "bash -c '")
+		if !ok {
+			t.Fatalf("%s: no bash -c: %s", name, script)
+		}
+		probe, _, ok := strings.Cut(rest, "'")
+		if !ok || !strings.Contains(probe, "/dev/tcp/127.0.0.1/5000") || !strings.HasSuffix(probe, "<&3") {
+			t.Errorf("%s: the probe is cut short by a quote: %q", name, probe)
 		}
 	}
 }

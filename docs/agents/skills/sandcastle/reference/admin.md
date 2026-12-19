@@ -488,6 +488,11 @@ sc-adm registry destroy --yes [--delete-data]    # Machine + record; the volume 
   at `/var/lib/sandcastle-registry`.
 - A destroy keeps the volume, and the next deploy with the same tenant and
   Machine serves the same images.
+- `--hostname` must lie outside the project's own Project Domain (the Auth App
+  refuses an overlapping explicit name), e.g. `registry.<zone>`.
+- Anonymous pull needs a containerd-based client (Docker's containerd image
+  store, BuildKit, crane). Docker's classic store fails with `no basic auth
+  credentials`: zot answers its `/v2/` ping with 401 by design.
 
 ## Services and appliances
 

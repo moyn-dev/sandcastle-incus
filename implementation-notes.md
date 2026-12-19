@@ -39,6 +39,18 @@ deletes it, so "recreate" is destroy plus deploy and needs no extra flag.
 `syncApplianceFiles`, which takes the restart-pending path, so the registry
 reuses the Kitchen's compare-then-write file sync.
 
+**Found live (Phase 50 run).** zot refused Docker v2 schema 2 manifests
+(`MANIFEST_INVALID`) until `compat: ["docker2s2"]` was set. Docker's classic
+image store cannot pull anonymously from zot with mixed policies: zot answers
+Docker's `/v2/` ping with `401` on purpose so `docker login` works, and the
+classic store then wants credentials. The containerd image store, BuildKit
+and crane read anonymously. Alternatives were a non-secret read account
+(a credential on every Box, against the brief) or patching zot. I documented
+the limit instead, because the Box's Docker 29 and the build workers'
+BuildKit both use the containerd resolver. The status catalog probe nested a
+single quote inside `bash -c '…'` and printed nothing; it now reads the last
+line of the answer, and a test guards the quoting.
+
 **Not done here.** No publication flag. The record is not copied into the
 Infrastructure Seed File, which is a bootstrap bundle the operator writes;
 `sc-adm registry status --output json` is the interface later PRs read.

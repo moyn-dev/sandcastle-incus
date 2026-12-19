@@ -29,7 +29,8 @@ Machine; content addressed, and a tag of an approved version is never moved.
    moves an existing tag to another manifest is refused (measured with Docker
    29.1.3: `requested access to the resource is denied`). Re-pushing the same
    manifest under its tag succeeds. Nobody gets `delete`. Anonymous clients
-   get `read`.
+   get `read`. `compat: ["docker2s2"]` accepts Docker v2 schema 2
+   manifests beside OCI ones, which Docker's classic store pushes.
 
 2. **It runs on an ordinary Machine of a Shared Tenant's services project**,
    `registry` in `services` by default, beside the Kitchen. That is the
@@ -44,7 +45,9 @@ Machine; content addressed, and a tag of an approved version is never moved.
    private bridge address, and the sidecar ends TLS with the project's Let's
    Encrypt certificate, which Docker and every Machine trust from the system
    store. There is no public route, Machine Tunnel, public listener or flag
-   for one. `--no-hostname` leaves the name unclaimed.
+   for one. `--no-hostname` leaves the name unclaimed. The hostname lies
+   outside the project's own Project Domain, as the Kitchen's does: the Auth
+   App refuses an explicit name that overlaps it.
 
 4. **One per install.** The registry's record (`user.sandcastle.v2.registry`)
    lives on the tenant's infra project, which no restricted certificate can
@@ -84,6 +87,13 @@ Machine; content addressed, and a tag of an approved version is never moved.
 - Anonymous read means everyone who reaches the name can pull every image.
   Only the tailnet and the tenant's Machines reach it. Images that need
   tighter access do not belong here.
+- Anonymous pull works for clients that resolve the manifest directly:
+  BuildKit, containerd, Docker with the containerd image store (Docker 29 on a
+  Box), crane and curl. zot answers `401` to a Docker `/v2/` ping when
+  anonymous and authenticated policies are mixed, so `docker login` can push,
+  and Docker's classic image store then refuses an anonymous pull with `no
+  basic auth credentials` (measured with Docker 26.1.5). Such a client needs
+  the containerd image store, or a read credential in a later change.
 - A tag is fixed once pushed. Re-releasing a version needs a new tag; the
   digest is the identity later PRs record.
 - Garbage collection removes only unreferenced blobs. Nothing deletes a

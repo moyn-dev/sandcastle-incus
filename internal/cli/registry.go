@@ -451,8 +451,8 @@ func newAdminRegistryDestroyCommand(config commandConfig) *cobra.Command {
 			if deleteData {
 				fmt.Fprintf(config.stdout, "Registry %s destroyed with its volume %s.\n", name, ref.Record.Volume)
 			} else {
-				fmt.Fprintf(config.stdout, "Registry %s destroyed. Volume %s keeps its images; `sc-adm registry deploy --tenant %s --hostname %s` serves them again.\n",
-					name, ref.Record.Volume, ref.Tenant, ref.Record.Hostname)
+				fmt.Fprintf(config.stdout, "Registry %s destroyed. Volume %s keeps its images; `sc-adm registry deploy --tenant %s --project %s --machine %s --hostname %s` serves them again.\n",
+					name, ref.Record.Volume, ref.Tenant, ref.Record.Project, ref.Record.Machine, ref.Record.Hostname)
 			}
 			return nil
 		},
