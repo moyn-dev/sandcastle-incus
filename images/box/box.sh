@@ -771,7 +771,11 @@ generalize() {
     echo "emptied $f"
     removed=1
   done
-  gone "$home"/{github-renewal,github-refresh,jot-token,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
+  if [ -f "$home/kitchen-mcp/bridge.py" ] && codex mcp get kitchen --json 2>/dev/null |
+    jq -e --arg bridge "$home/kitchen-mcp/bridge.py" '.transport.command == "python3" and .transport.args == [$bridge]' >/dev/null; then
+    codex mcp remove kitchen
+  fi
+  gone "$home"/{github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
     "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
   [ -n "$removed" ] || already
 
