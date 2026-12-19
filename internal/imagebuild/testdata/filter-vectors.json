@@ -1,0 +1,241 @@
+[
+  {
+    "name": "no rules",
+    "input": {
+      "recipe": "Dockerfile",
+      "paths": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignore_rules": ""
+    },
+    "result": {
+      "kept": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignored": [],
+      "recipe_visible_to_copy": true
+    }
+  },
+  {
+    "name": "file, dir and glob",
+    "input": {
+      "recipe": "Dockerfile",
+      "paths": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignore_rules": "notes\n*.env\n"
+    },
+    "result": {
+      "kept": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup"
+      ],
+      "ignored": [
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "recipe_visible_to_copy": true
+    }
+  },
+  {
+    "name": "negation after exclusion keeps",
+    "input": {
+      "recipe": "Dockerfile",
+      "paths": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignore_rules": "notes\n!notes/keep.md\n"
+    },
+    "result": {
+      "kept": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignored": [
+        "notes/a.md"
+      ],
+      "recipe_visible_to_copy": true
+    }
+  },
+  {
+    "name": "exclusion after negation wins",
+    "input": {
+      "recipe": "Dockerfile",
+      "paths": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignore_rules": "!notes/keep.md\nnotes\n"
+    },
+    "result": {
+      "kept": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "secret.env"
+      ],
+      "ignored": [
+        "notes/a.md",
+        "notes/keep.md"
+      ],
+      "recipe_visible_to_copy": true
+    }
+  },
+  {
+    "name": "negation cannot add",
+    "input": {
+      "recipe": "Dockerfile",
+      "paths": [
+        "Dockerfile"
+      ],
+      "ignore_rules": "*\n!Dockerfile\n!packages.txt\n"
+    },
+    "result": {
+      "kept": [
+        "Dockerfile"
+      ],
+      "ignored": [],
+      "recipe_visible_to_copy": true
+    }
+  },
+  {
+    "name": "recipe ignored for copy",
+    "input": {
+      "recipe": "Dockerfile",
+      "paths": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignore_rules": "Dockerfile\n# a comment\n\n"
+    },
+    "result": {
+      "kept": [
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignored": [
+        "Dockerfile"
+      ],
+      "recipe_visible_to_copy": false
+    }
+  },
+  {
+    "name": "everything ignored",
+    "input": {
+      "recipe": "Dockerfile",
+      "paths": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignore_rules": "*\n"
+    },
+    "result": {
+      "kept": [],
+      "ignored": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "recipe_visible_to_copy": false
+    }
+  },
+  {
+    "name": "double star",
+    "input": {
+      "recipe": "Dockerfile",
+      "paths": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignore_rules": "**/*.md\n"
+    },
+    "result": {
+      "kept": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "secret.env"
+      ],
+      "ignored": [
+        "notes/a.md",
+        "notes/keep.md"
+      ],
+      "recipe_visible_to_copy": true
+    }
+  },
+  {
+    "name": "leading slash and dot",
+    "input": {
+      "recipe": "Dockerfile",
+      "paths": [
+        "Dockerfile",
+        "packages.txt",
+        "bin/setup",
+        "notes/a.md",
+        "notes/keep.md",
+        "secret.env"
+      ],
+      "ignore_rules": "/bin\n./secret.env\n"
+    },
+    "result": {
+      "kept": [
+        "Dockerfile",
+        "packages.txt",
+        "notes/a.md",
+        "notes/keep.md"
+      ],
+      "ignored": [
+        "bin/setup",
+        "secret.env"
+      ],
+      "recipe_visible_to_copy": true
+    }
+  }
+]
