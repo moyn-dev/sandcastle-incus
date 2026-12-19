@@ -1057,8 +1057,12 @@ Each path is refused, in this order, when it is empty, has a control character, 
 with `/`, has a `:` in its first component (a drive or a URL), an empty, `.` or `..` component, a `.git` component in
 any case, or a glob character (`*?[]`). `files` must not name a path twice or the Dockerfile itself. Case and
 Unicode are kept as written. A key of `[image]` the reader does not know is left out with a warning, like any other.
-Nothing is fetched or built from it yet: a Launch still starts from the stock or the Repository image until the
-Kitchen reads the default branch's pinned `[image]`.
+A Launch of a new Box whose repository has `[image]` on its default branch starts from the verified Dockerfile
+image of that branch's pinned commit, never from the stock or the Repository image (#472, `kitchen/AGENTS.md`,
+"Dockerfile images"). The final stage starts `FROM sandcastle/kitchen-base:1`, the Kitchen base of
+`images/kitchen-base`, which the builder builds under that tag. `VOLUME` is refused: a Box's storage is its own
+root and the Launch Project's mounts. After boot the Box runs every step of this README as on a stock Box: tools,
+GitHub, the checkout of the requested target, setup, agents, T3. A Box that exists keeps its disk.
 
 ## Files on the Box
 
