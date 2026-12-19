@@ -600,6 +600,14 @@ sc kitchen secret unset API_KEY --yes</code></pre>
     <p>Run <code>sc update-jot-login</code> on a computer signed in to <code>https://jot.moyn.dev</code>. It creates a jot automation token and saves it to your account in the active remote’s Kitchen. The default lifetime is 90 days. Use <code>--expires-in 168h</code> for seven days. The Kitchen’s Jot page manages the same setting.</p>
     <p>Use <code>--status</code> to check whether a token is saved or <code>--remove</code> to forget it. Neither needs jot installed. <code>--json</code> returns only <code>login</code> and <code>configured</code>. The Kitchen verifies the token when you save it. Status does not check expiry. The Kitchen does not renew tokens.</p>
     <p>Only launch code you trust. Repository scripts and members of the Shared Tenant can read the token. New Boxes with a token are private to you. Relaunch existing private Boxes to apply changes. Shared Boxes never receive the token. Revoke old tokens in jot to invalidate existing copies.</p>
+    <h4 id="kitchen-mcp-machine">Connect Codex on a machine to the Kitchen</h4>
+    <p>Use a trusted private machine with SSH, Python 3, Codex and a local home directory. Anyone who can run code there can use your jot token, read Kitchen threads and delete your Boxes. The machine needs tailnet access to the Kitchen.</p>
+    <p>On your computer, sign in to jot. If you have never linked your Kitchen and jot accounts, run <code>sc update-jot-login</code> once. Replace <code>boxes:hub</code> with your machine.</p>
+    <pre>sc kitchen mcp connect boxes:hub
+sc kitchen mcp status boxes:hub</pre>
+    <p>Check the machine and account before you confirm. The command starts a stopped machine. It creates a separate jot token for seven days. Use <code>--expires-in 24h</code> for one day. Repeating the command checks the existing connection. Start a new Codex session on the machine and ask Kitchen to run <code>whoami</code> and <code>list_boxes</code>.</p>
+    <p>From the same computer, run <code>sc kitchen mcp disconnect boxes:hub</code> before deleting the machine. This revokes the token and removes the Codex entry. If you lose access, revoke <code>kitchen-mcp-&lt;machine&gt;</code> in jot. Kitchen may cache access for up to 60 seconds.</p>
+
     <h4 id="kitchen-mcp">Connect Claude Code to the Kitchen</h4>
     <p>On your computer, connect to the tailnet and sign in to jot. Save a Box token with <code>sc update-jot-login</code> or on the Jot page once to link your accounts. If you already saved one before the upgrade, save again. You can remove the Box token afterward and keep the link.</p>
     <p>Create a separate MCP token. Replace the example Kitchen URL with your own. Claude Code stores the header locally. Keep it private and never put it on a Box.</p>

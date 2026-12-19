@@ -806,6 +806,11 @@ SH
   echo "$fake_lib"
   cat <<'SH'
 echo "codex $*" >> "$HOME/calls"
+if [ "$*" = "mcp get kitchen --json" ]; then
+  jq -n --arg bridge "$HOME/.kitchen-setup/kitchen-mcp/bridge.py" '{transport:{command:"python3",args:[$bridge]}}'
+  exit 0
+fi
+[ "$*" != "mcp remove kitchen" ] || exit 0
 down
 c=$HOME/.codex cfg=$HOME/.codex/config.toml
 mkdir -p "$c/.fake"
@@ -1457,7 +1462,9 @@ for f in .claude/projects/foo/s.jsonl .claude/history.jsonl .claude/todos/t.json
   .config/incus/client.crt .config/incus/client.key .config/incus/config.yml .config/incus/servercerts/other.crt; do
   echo secret > "$lb/$f"
 done
-mkdir -p "$lb/.kitchen-setup/github-grants"
+mkdir -p "$lb/.kitchen-setup/github-grants" "$lb/.kitchen-setup/kitchen-mcp"
+echo secret > "$lb/.kitchen-setup/kitchen-mcp/connection.json"
+touch "$lb/.kitchen-setup/kitchen-mcp/bridge.py"
 echo secret > "$lb/.kitchen-setup/github-grants/moyn-dev__studio-next"
 cp "$lb/.kitchen-setup/env" "$lb/.kitchen-setup/kitchen-setup.toml"
 printf '\n[marketplaces.keep]\nsource = "k"\n' >> "$lb/.codex/config.toml"
@@ -1468,12 +1475,13 @@ gen=$(generalize)
 check "generalize ends well" "rc=0" echo "$gen"
 check "generalize stops T3 first and keeps it from starting at the image's first boot" "$(printf -- "-- t3: kitchen-t3.service stopped and disabled, T3's userdata removed; its runtime stays\nkitchen-t3.service stopped and disabled")" echo "$gen"
 exact "T3's unit is no longer enabled" "0" sh -c "grep -c kitchen-t3.service '$lb/enabled'"
+check "generalize removes the managed Kitchen MCP entry" "codex mcp remove kitchen" cat "$lb/calls"
 check "generalize names what it removed" "removed $lb/.kitchen-setup/github-renewal" echo "$gen"
 check "generalize empties the journal, with sudo" "sudo -n journalctl --vacuum-time=1s" cat "$lb/calls"
 # Every path a Launch, T3, the agents or the shells left that names the launcher or holds a secret.
 left=''
 for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
-  .kitchen-setup/jot-token .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
+  .kitchen-setup/jot-token .kitchen-setup/kitchen-mcp .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
   .kitchen-setup/github-grants .kitchen-setup/repository .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \

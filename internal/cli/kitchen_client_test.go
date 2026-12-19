@@ -287,6 +287,9 @@ var kitchenCommandTree = map[string][]string{
 	"box archive download": {"file", "force"},
 
 	"kitchen status":           {},
+	"kitchen mcp connect":      {"expires-in", "yes"},
+	"kitchen mcp status":       {},
+	"kitchen mcp disconnect":   {},
 	"kitchen sign-in":          {},
 	"kitchen sign-out":         {},
 	"kitchen token list":       {"login", "all"},

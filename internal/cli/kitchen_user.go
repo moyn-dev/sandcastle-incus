@@ -55,6 +55,7 @@ func newKitchenCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	})
 	command.AddCommand(
 		newKitchenStatusCommand(config, opts),
+		newKitchenMCPCommand(config, opts),
 		newKitchenSignInCommand(config, opts),
 		newKitchenTokenCommand(config, opts),
 		newKitchenJobCommand(config, opts),

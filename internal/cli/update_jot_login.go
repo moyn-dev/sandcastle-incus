@@ -127,12 +127,17 @@ func newUpdateJotLoginCommand(config commandConfig, opts *rootOptions) *cobra.Co
 }
 
 type jotAutomationToken struct {
+	ID         string    `json:"id"`
 	Token      string    `json:"token"`
 	IdentityID string    `json:"identity_id"`
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 func createJotToken(ctx context.Context, expiresIn string) (jotAutomationToken, error) {
+	return createNamedJotToken(ctx, "kitchen", expiresIn)
+}
+
+func createNamedJotToken(ctx context.Context, label, expiresIn string) (jotAutomationToken, error) {
 	var created jotAutomationToken
 	binary, err := exec.LookPath("jot")
 	if err != nil {
@@ -146,7 +151,7 @@ func createJotToken(ctx context.Context, expiresIn string) (jotAutomationToken, 
 	if err := jot("whoami").Run(); err != nil {
 		return created, errors.New("could not verify your jot identity. Run `jot login --server " + jotServer + "` and try again")
 	}
-	output, err := jot("identity", "automation-token", "create", "--label", "kitchen", "--expires-in", expiresIn, "--json").Output()
+	output, err := jot("identity", "automation-token", "create", "--label", label, "--expires-in", expiresIn, "--json").Output()
 	if err != nil {
 		return created, errors.New("jot could not create an automation token. Check your jot login and token permissions")
 	}
