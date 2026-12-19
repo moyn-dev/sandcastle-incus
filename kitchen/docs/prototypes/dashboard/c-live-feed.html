@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dashboard prototype C: Live feed and lanes</title>
+<style>
+:root{--bg:#f7f7f8;--fg:#1a1a1a;--muted:#6b7280;--border:#d9dbe0;--card:#fff;--accent:#2563eb;--code:#eef0f3;--ok:#1f7a32;--bad:#c4320a;--warn:#b45309}
+@media (prefers-color-scheme:dark){:root{--bg:#16181d;--fg:#e6e7ea;--muted:#9aa0aa;--border:#2c2f36;--card:#1d2027;--accent:#3b82f6;--code:#23262d;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+header{display:flex;gap:20px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--border);background:var(--card)}
+header nav{display:flex;gap:14px} header nav a{color:var(--muted)} header nav a.on{color:var(--fg);font-weight:600}
+header input{margin-left:auto;width:320px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg)}
+.wrap{height:860px;display:grid;grid-template-columns:280px 1fr 340px;min-height:0}
+aside,section{overflow:auto;padding:16px}
+aside.left{border-right:1px solid var(--border);background:var(--card)}
+aside.right{border-left:1px solid var(--border);background:var(--card)}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px}
+.boxitem{padding:8px 10px;border-radius:8px;margin-bottom:4px;cursor:pointer}
+.boxitem.on{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.boxitem .n{font-weight:600;display:flex;justify-content:space-between}
+.boxitem .s{font-size:12px;color:var(--muted)}
+.mini{display:flex;gap:3px;margin-top:4px}
+.mini i{width:8px;height:8px;border-radius:2px;display:inline-block}
+.w{background:var(--warn)} .r{background:var(--accent)} .s{background:var(--border)}
+code{background:var(--code);padding:1px 6px;border-radius:5px;font-size:12px}
+.lede{color:var(--muted);margin:0 0 14px}
+.lanes{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:16px}
+.lane{display:grid;grid-template-columns:190px 1fr;gap:10px;align-items:center;padding:4px 0;font-size:13px}
+.lane .bar{position:relative;height:16px;background:var(--bg);border-radius:4px}
+.seg{position:absolute;top:0;height:16px;border-radius:3px}
+.axis{display:grid;grid-template-columns:190px 1fr;font-size:11px;color:var(--muted)}
+.axis div:last-child{display:flex;justify-content:space-between}
+.feed{list-style:none;padding:0;margin:0}
+.feed li{display:grid;grid-template-columns:52px 70px 1fr;gap:10px;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px}
+.feed time{color:var(--muted);font-variant-numeric:tabular-nums}
+.feed .k{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.k.ask{color:var(--warn)} .k.tool{color:var(--accent)} .k.err{color:var(--bad)} .k.git{color:var(--ok)} .k.job{color:var(--muted)}
+.feed .box{color:var(--muted);font-size:12px}
+.ask{border:1px solid var(--warn);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.ask .meta{font-size:12px;color:var(--muted)}
+.btn{border:1px solid var(--border);background:var(--bg);color:var(--fg);border-radius:7px;padding:3px 10px;font-size:12px;margin-top:6px}
+.btn.p{background:var(--accent);border-color:var(--accent);color:#fff}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px}
+.kv dt{color:var(--muted)}
+.filters{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+.f{font-size:12px;border:1px solid var(--border);border-radius:999px;padding:1px 9px} .f.on{background:var(--fg);color:var(--bg)}
+</style>
+</head>
+<body>
+<header><b>Kitchen</b><nav><a class="on">Dashboard</a><a>Statistics</a><a>T3 hub</a><a>Jobs</a><a>Settings</a></nav><input placeholder="Launch: GitHub URL or owner/repo#12"></header>
+<div class="wrap">
+<aside class="left">
+  <h2>Boxes</h2>
+  <div class="boxitem on"><div class="n">All active <span>4</span></div><div class="s">12 threads · 2 wait</div></div>
+  <div class="boxitem"><div class="n"><span><code>B-42</code> incus#447</span><span>🟠</span></div><div class="s">PR #448 · checks pending</div><div class="mini"><i class="w"></i><i class="r"></i><i class="s"></i></div></div>
+  <div class="boxitem"><div class="n"><span><code>B-51</code> kitchen PR#460</span><span>🟠</span></div><div class="s">merged</div><div class="mini"><i class="w"></i><i class="r"></i></div></div>
+  <div class="boxitem"><div class="n"><span><code>B-55</code> incus</span></div><div class="s">branch main</div><div class="mini"><i class="r"></i><i class="r"></i><i class="s"></i></div></div>
+  <div class="boxitem"><div class="n"><span><code>B-49</code> tap#3</span></div><div class="s">PR #4 · failing</div><div class="mini"><i class="s"></i></div></div>
+  <h2 style="margin-top:20px">Stopped</h2>
+  <div class="boxitem"><div class="n"><span><code>B-33</code> docs#12</span></div><div class="s">stopped 2d · work pushed</div></div>
+  <div class="boxitem"><div class="n"><span><code>B-29</code> auth-app</span></div><div class="s">stopped 5d · <span style="color:var(--bad)">not pushed</span></div></div>
+</aside>
+
+<section>
+  <p class="lede">Prototype C: <b>live activity</b>. Thread lanes show what each T3 thread did in the last hour, and a feed merges prompts, tool calls, errors, commits and jobs from all your Boxes.</p>
+  <div class="lanes">
+    <h2>Threads, last 60 min</h2>
+    <div class="lane"><span><code>B-42</code> Fix T3 hub link refresh</span><div class="bar"><span class="seg r" style="left:10%;width:55%"></span><span class="seg w" style="left:66%;width:34%"></span></div></div>
+    <div class="lane"><span><code>B-42</code> Write tests for sweep</span><div class="bar"><span class="seg r" style="left:70%;width:30%"></span></div></div>
+    <div class="lane"><span><code>B-51</code> Review admission</span><div class="bar"><span class="seg r" style="left:0;width:40%"></span><span class="seg w" style="left:80%;width:20%"></span></div></div>
+    <div class="lane"><span><code>B-51</code> Restart handling</span><div class="bar"><span class="seg r" style="left:45%;width:55%"></span></div></div>
+    <div class="lane"><span><code>B-55</code> Dashboard prototypes</span><div class="bar"><span class="seg r" style="left:85%;width:15%"></span></div></div>
+    <div class="lane"><span><code>B-55</code> Fix flaky e2e 27</span><div class="bar"><span class="seg r" style="left:20%;width:80%"></span></div></div>
+    <div class="axis"><div></div><div><span>-60m</span><span>-45m</span><span>-30m</span><span>-15m</span><span>now</span></div></div>
+  </div>
+
+  <h2>Activity</h2>
+  <div class="filters"><span class="f on">all</span><span class="f">questions</span><span class="f">tools</span><span class="f">errors</span><span class="f">git</span><span class="f">jobs</span></div>
+  <ul class="feed">
+    <li><time>14:03</time><span class="k tool">tool</span><span>Write <code>docs/prototypes/dashboard/c-live-feed.html</code><div class="box">B-55 · Dashboard prototypes · claude</div></span></li>
+    <li><time>14:02</time><span class="k tool">tool</span><span>Bash <code>cargo test --test t3_hub</code><div class="box">B-42 · Write tests for sweep · claude</div></span></li>
+    <li><time>14:01</time><span class="k err">error</span><span>Edit failed: old_string not found in src/actions/t3_hub.rs<div class="box">B-42 · Write tests for sweep</div></span></li>
+    <li><time>13:58</time><span class="k ask">asks</span><span>“Should I backfill existing rows to auto_accept_edits or leave them NULL?”<div class="box">B-42 · Fix T3 hub link refresh</div></span></li>
+    <li><time>13:51</time><span class="k ask">asks</span><span>“Approve running sc-adm kitchen admission --via-auth?”<div class="box">B-51 · Review admission</div></span></li>
+    <li><time>13:40</time><span class="k git">git</span><span>pushed 3 commits to <code>issues/447</code><div class="box">B-42</div></span></li>
+    <li><time>13:22</time><span class="k git">PR</span><span>opened #448 “T3 hub links old Boxes and updates in place”<div class="box">B-42</div></span></li>
+    <li><time>13:05</time><span class="k job">job</span><span>Launch of B-55 done in 2m 14s<div class="box">B-55</div></span></li>
+  </ul>
+</section>
+
+<aside class="right">
+  <h2>Needs you · 2</h2>
+  <div class="ask"><div class="meta"><code>B-42</code> Fix T3 hub link refresh · 5m</div><div>Should I backfill existing rows…?</div><button class="btn p">Open in T3</button></div>
+  <div class="ask"><div class="meta"><code>B-51</code> Review admission · 12m</div><div>Approve running sc-adm…?</div><button class="btn p">Open in T3</button></div>
+  <h2 style="margin-top:20px">Last hour</h2>
+  <dl class="kv">
+    <dt>Tokens</dt><dd>1.2M (claude 0.9M, codex 0.3M)</dd>
+    <dt>Tool calls</dt><dd>412, 3 failed</dd>
+    <dt>Commits</dt><dd>5 · 1 PR opened</dd>
+    <dt>CPU</dt><dd>4 Boxes, avg 31%</dd>
+    <dt>Jobs</dt><dd>1 running</dd>
+  </dl>
+</aside>
+</div>
+</body>
+</html>

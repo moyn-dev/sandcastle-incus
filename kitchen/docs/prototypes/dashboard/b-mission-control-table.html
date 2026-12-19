@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dashboard prototype B: Mission control table</title>
+<style>
+:root{--bg:#f7f7f8;--fg:#1a1a1a;--muted:#6b7280;--border:#d9dbe0;--card:#fff;--accent:#2563eb;--code:#eef0f3;--ok:#1f7a32;--bad:#c4320a;--warn:#b45309}
+@media (prefers-color-scheme:dark){:root{--bg:#16181d;--fg:#e6e7ea;--muted:#9aa0aa;--border:#2c2f36;--card:#1d2027;--accent:#3b82f6;--code:#23262d;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+header{display:flex;gap:20px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--border);background:var(--card)}
+header nav{display:flex;gap:14px} header nav a{color:var(--muted)} header nav a.on{color:var(--fg);font-weight:600}
+header input{margin-left:auto;width:320px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg)}
+main{padding:20px 24px}
+h1{font-size:22px;margin:0}
+.bar{display:flex;gap:10px;align-items:center;margin:8px 0 14px;flex-wrap:wrap}
+.lede{color:var(--muted);margin:2px 0 0}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.seg span{padding:4px 10px;font-size:13px;border-right:1px solid var(--border);cursor:pointer} .seg span:last-child{border-right:0}
+.seg span.on{background:var(--accent);color:#fff}
+.legend{margin-left:auto;font-size:12px;color:var(--muted);display:flex;gap:12px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+th{text-align:left;font-size:12px;color:var(--muted);font-weight:600;padding:8px 10px;border-bottom:1px solid var(--border);text-transform:uppercase;letter-spacing:.04em}
+td{padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+tr.box{cursor:pointer} tr.box:hover td{background:color-mix(in srgb,var(--accent) 5%,transparent)}
+tr.box.attn td:first-child{box-shadow:inset 3px 0 var(--warn)}
+code{background:var(--code);padding:1px 6px;border-radius:5px;font-size:12px}
+.muted{color:var(--muted)} .ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:var(--warn)}
+.pills{display:flex;gap:4px}
+.pill{font-size:12px;padding:0 7px;border-radius:999px;font-variant-numeric:tabular-nums}
+.pill.w{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.pill.r{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
+.pill.s{background:var(--code);color:var(--muted)}
+.last{max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+svg.spark{width:64px;height:16px;vertical-align:middle}
+.num{font-variant-numeric:tabular-nums;text-align:right}
+tr.detail td{background:var(--bg);padding:0}
+.inner{padding:10px 14px 14px 34px;display:grid;grid-template-columns:2fr 1fr;gap:18px}
+.inner table{border-radius:8px}
+.inner th,.inner td{padding:5px 8px;font-size:13px}
+.state{font-size:12px;font-weight:600}
+.events{list-style:none;padding:0;margin:0;font-size:13px}
+.events li{padding:3px 0;border-bottom:1px dashed var(--border)}
+.events time{color:var(--muted);font-variant-numeric:tabular-nums;margin-right:6px}
+.caret{color:var(--muted);width:12px;display:inline-block}
+.btn{border:1px solid var(--border);background:var(--card);color:var(--fg);border-radius:6px;padding:2px 8px;font-size:12px}
+.note{margin-top:24px;font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><b>Kitchen</b><nav><a class="on">Dashboard</a><a>Statistics</a><a>T3 hub</a><a>Jobs</a><a>Settings</a></nav><input placeholder="Launch: GitHub URL or owner/repo#12"></header>
+<main>
+<h1>Dashboard</h1>
+<p class="lede">Prototype B: <b>dense mission control</b>. One row per Box with its thread counts, the latest action and its pull request. Click a row to open its threads and recent events.</p>
+<div class="bar">
+  <div class="seg"><span class="on">Active (4)</span><span>All mine (6)</span><span>Others (11)</span><span>Deleted (9)</span></div>
+  <div class="seg"><span class="on">All</span><span>Needs me (2)</span><span>Working (3)</span><span>Idle (1)</span></div>
+  <div class="legend"><span><span class="pill w">n</span> waiting</span><span><span class="pill r">n</span> working</span><span><span class="pill s">n</span> settled</span></div>
+</div>
+
+<table>
+<thead><tr><th>Box</th><th>Target</th><th>Threads</th><th>Latest</th><th>Pull request</th><th class="num">Tokens/h</th><th class="num">Errors/h</th><th>CPU · Mem</th><th></th></tr></thead>
+<tbody>
+<tr class="box attn"><td><span class="caret">▾</span><code>B-42</code></td><td>sandcastle-incus#447<div class="muted">T3 hub links old Boxes</div></td>
+<td><div class="pills"><span class="pill w">1</span><span class="pill r">1</span><span class="pill s">1</span></div></td>
+<td class="last"><span class="warn">asks:</span> Should I backfill existing rows to auto_accept_edits?</td>
+<td>#448 <span class="warn">● pending</span> · review</td><td class="num">340k</td><td class="num bad">1</td>
+<td><svg class="spark"><polyline fill="none" stroke="var(--accent)" stroke-width="1.5" points="0,12 10,11 20,8 30,10 40,4 50,6 64,5"/></svg> 2.1G</td><td><button class="btn">T3</button></td></tr>
+<tr class="detail"><td colspan="9"><div class="inner">
+  <table><thead><tr><th>Thread</th><th>Agent</th><th>State</th><th class="num">Prompts</th><th class="num">Tools</th><th class="num">Err</th><th>Last activity</th></tr></thead><tbody>
+    <tr><td>Fix T3 hub link refresh</td><td>claude</td><td class="state warn">waiting 4m</td><td class="num">6</td><td class="num">88</td><td class="num">0</td><td>asks a question</td></tr>
+    <tr><td>Write tests for sweep</td><td>claude</td><td class="state" style="color:var(--accent)">working</td><td class="num">2</td><td class="num">31</td><td class="num bad">1</td><td>Bash · now</td></tr>
+    <tr><td>Explore hub code</td><td>claude</td><td class="state muted">settled</td><td class="num">1</td><td class="num">42</td><td class="num">0</td><td>1h ago</td></tr>
+  </tbody></table>
+  <div><b style="font-size:13px">Recent events</b><ul class="events">
+    <li><time>14:02</time>Bash <code>cargo test --test t3_hub</code></li>
+    <li><time>14:01</time><span class="bad">failed</span> Edit src/actions/t3_hub.rs</li>
+    <li><time>13:58</time>thread <i>Fix T3 hub link refresh</i> waits</li>
+    <li><time>13:40</time>commit pushed to issues/447</li>
+    <li><time>13:22</time>PR #448 opened</li>
+  </ul></div>
+</div></td></tr>
+
+<tr class="box attn"><td><span class="caret">▸</span><code>B-51</code></td><td>kitchen PR #460<div class="muted">Admission via Auth App</div></td>
+<td><div class="pills"><span class="pill w">1</span><span class="pill r">1</span></div></td>
+<td class="last"><span class="warn">asks:</span> Approve running sc-adm kitchen admission?</td>
+<td>#460 <span class="ok">● merged</span></td><td class="num">120k</td><td class="num">0</td>
+<td><svg class="spark"><polyline fill="none" stroke="var(--accent)" stroke-width="1.5" points="0,14 10,13 20,12 30,13 40,12 50,11 64,12"/></svg> 1.4G</td><td><button class="btn">T3</button></td></tr>
+
+<tr class="box"><td><span class="caret">▸</span><code>B-55</code></td><td>sandcastle-incus<div class="muted">branch main</div></td>
+<td><div class="pills"><span class="pill r">2</span><span class="pill s">1</span></div></td>
+<td class="last">Write docs/prototypes/dashboard/b-mission-control-table.html</td>
+<td class="muted">none</td><td class="num">610k</td><td class="num">0</td>
+<td><svg class="spark"><polyline fill="none" stroke="var(--accent)" stroke-width="1.5" points="0,8 10,6 20,4 30,5 40,2 50,3 64,2"/></svg> 5.6G</td><td><button class="btn">T3</button></td></tr>
+
+<tr class="box"><td><span class="caret">▸</span><code>B-49</code></td><td>homebrew-tap#3<div class="muted">Cask for arm64 linux</div></td>
+<td><div class="pills"><span class="pill s">1</span></div></td>
+<td class="last muted">idle 3h</td>
+<td>#4 <span class="bad">● failing</span> · changes</td><td class="num muted">0</td><td class="num">0</td>
+<td><svg class="spark"><polyline fill="none" stroke="var(--accent)" stroke-width="1.5" points="0,15 64,15"/></svg> 0.6G</td><td><button class="btn">T3</button></td></tr>
+</tbody></table>
+
+<p class="note">The Box's T3 thread counts and questions come from <code>attention::summary</code>; the per-thread prompts, tools and errors from the activity samples' <code>threads</code>; recent events would need a small event feed (activity samples, jobs, PR status changes).</p>
+</main>
+</body>
+</html>
