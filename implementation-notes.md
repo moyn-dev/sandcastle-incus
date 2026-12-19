@@ -13467,3 +13467,25 @@ failed unit: with the keeper active, systemd does start it again, after its star
 
 **Idempotent import.** The fingerprint is computed locally first; an image already there is reused, an upload that fails while another import of the same files lands is treated as reused, and the alias goes through the same create-or-move-in-one-update helper as `sc image alias set` (extracted to `setImageAlias`). `--description` sets the image's description property on a fresh upload and the alias description; without it a moved alias keeps its own.
 
+
+## 2026-12-19 — #472 MVP-B: the Kitchen Launches from the default branch's Dockerfile
+
+**The gate reads the default branch's file, at most once.** A Launch that read its `kitchen-setup.toml` from the default branch already holds the text and asks nothing more, so a repository without `[image]` launches with the same GitHub requests as before. A Launch of an existing branch reads the default branch's file once; `run.rs`'s `DefaultFile` shares that read with the sibling check, which read it in the same case before. Two tests changed for it: a branch launch whose file names no sibling now reads the default file once (`a_branch_whose_file_names_no_sibling_reads_the_default_file_once`), and a branch launch that judges its Repository image reads the default `kitchen-setup.toml` once and `mise.toml` never (`repository_image_triggers.rs`). Alternative: trust the branch's file to say whether to look, which lets a branch that predates `[image]` boot the stock image. A default file that does not parse counts as opting in only when a line starts with `[image]`, so a broken file elsewhere does not stop a Launch that never asked for an image.
+
+**The key's content ID is Git's blob ID.** `image_at` already verifies every blob against its ID, so the SHA-1 blob ID is a content hash the snapshot proved; hashing every body with SHA-256 again would make a hit read every file. The recipe's own SHA-256 is in the key too, as the recipe revision the log shows. The repository's ID is not in the key: two repositories with the same inputs build the same image, and the image holds no secret. The key has its own format tag (`kitchen-dockerfile-key/1`) apart from `sc image build plan`'s, which the MVP does not call: it needs the install's registry and approvals.
+
+**The ignore rules go through `sc image build filter`.** That is Moby's matcher; a second matcher in Rust would drift. The call happens only when the snapshot has ignore rules. The recipe goes to the builder apart (`recipe/<name>`, `docker build -f`), and into `context/` only when the rules keep it, so `COPY . .` sees what Docker would.
+
+**Candidate alias, then the cache alias.** `sc image import` needs `--alias`; the import names `kitchen-dockerfile-candidate-<32 hex>`, and only the verified fingerprint gets `kitchen-dockerfile-<32 hex>` with `sc image alias set`. A candidate that fails verification is removed with `sc image rm`. The candidate alias of a verified image stays beside the cache alias: `sc` has no verb that deletes an alias alone.
+
+**The export pipe is `bash -o pipefail` on the Kitchen's Machine.** The framework's process API has no pipe between two processes, and a root filesystem does not fit in memory. `sc::export_and_package` runs `"$0" connect -q "$1" -- "$2" | "$0" image build package ...` with every value as its own argument, so nothing is interpolated into the script, and with `sc`'s minimal environment.
+
+**The builder runs Docker with `sudo` and without BuildKit flags.** The stock Box image has `docker.io` but no `docker-buildx`, and the builder runs no `box.sh`, so its login user is not in the group `docker`. The derivation check compares the final image's `RootFS.Layers` with the base's prefix; `jq` and `python3` are in the stock image.
+
+**Timeouts grew for every job kind's lost rule.** A cold build (about 15 minutes) and a normal Launch do not fit in 27 minutes. `LaunchBox` has `timeout = 50.minutes()`, the attempt's `DEADLINE` 47 minutes, the build its own `BUILD_DEADLINE` of 30 minutes inside it (so the builder and verifier are deleted on a slow build), and `jobs::LOST_AFTER_MINUTES` went from 75 to 105 to keep `timeout * 2 <= lost`. A lost job of any kind now frees its Box 30 minutes later. Alternative: move the build out of the Launch into its own queued job and resume the Launch, which the long plan's PR 13 does; out of scope for the MVP.
+
+**Cleanup on cancel.** `build` deletes the builder and the verifier after its own deadline, failure or success. A worker killed mid-build leaves them; the next build of the same key deletes `kb-`/`kv-` of its key first, and the key's lock (`Lock::get`) is released on drop or expires after 40 minutes. A builder of a key never built again stays until an operator deletes it.
+
+**Names.** `kb-<12 hex>` and `kv-<12 hex>` are valid Box names and could in theory match a Box of a person `kb` and a repository named like twelve hex digits. Accepted for the MVP; the brief chose these names.
+
+**Architecture.** The Kitchen's own (`std::env::consts::ARCH`): the Launch Project's Boxes run on the same host.

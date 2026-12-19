@@ -118,6 +118,18 @@ whose launcher can write to the repository, starts from it; every other Launch
 starts from the Box image. An image that is out of date still works: the
 Launch repairs what changed, and the Kitchen bakes again.
 
+## Dockerfile image
+
+A Box's image built from a repository's own Dockerfile, named by `[image]` in
+`kitchen-setup.toml` on the default branch (#472). The Kitchen builds it once per
+build key, the hash of everything the build reads (the Kitchen base, the
+Dockerfile, the selected build files and the architecture, never the commit,
+branch or launcher), in a throwaway builder Box that gets no secret, then boots
+it once in a throwaway verifier Box. Only a verified image is named by the
+alias `kitchen-dockerfile-<key>`, and every new Box of the repository starts
+from it. It holds no secret, so readers and writers get the same image; a
+repository with one never gets a Repository image.
+
 ## Kitchen admin
 
 A person the operator names when deploying the Kitchen. Kitchen admins change

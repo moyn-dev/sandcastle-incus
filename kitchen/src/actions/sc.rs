@@ -274,6 +274,60 @@ pub fn move_alias(alias: &str, target: &str, description: &str) -> laravel::Resu
     .timeout(2.minutes()))
 }
 
+/// `sc image build filter --json`: splits a build's selected names by Docker's ignore rules,
+/// with Moby's own matcher (#472). `input` is its JSON, `{"recipe", "paths", "ignore_rules"}`,
+/// given on stdin. It runs on the Kitchen's Machine and reaches no Box.
+pub fn image_build_filter(input: Vec<u8>) -> Process {
+    sc(["image", "build", "filter", "--json"])
+        .input(input)
+        .timeout(30.seconds())
+}
+
+/// `sc connect -q <box> -- <export>` piped into `sc image build package --out <out> --arch
+/// <arch> --json` on the Kitchen's Machine: the root filesystem `export` prints, packaged as a
+/// Machine image with the canonical templates. The pipe fails when either side does. The JSON of
+/// the package is the only stdout.
+pub fn export_and_package(name: &BoxName, export: &str, out: &str, arch: &str) -> laravel::Result<Process> {
+    let config = laravel::config();
+    let sc_bin = config.section::<Launch>().sc_bin.clone();
+
+    Ok(Process::new([
+        "bash".to_owned(),
+        "-o".to_owned(),
+        "pipefail".to_owned(),
+        "-c".to_owned(),
+        r#""$0" connect -q "$1" -- "$2" | "$0" image build package --out "$3" --arch "$4" --json"#.to_owned(),
+        sc_bin,
+        path(name)?,
+        export.to_owned(),
+        out.to_owned(),
+        arch.to_owned(),
+    ])
+    .without_inheriting_env()
+    .envs(kept_environment())
+    .timeout(20.minutes()))
+}
+
+/// `sc image import <dir> --alias <alias> --description <text> --json`: imports the packaged
+/// image privately into the Launch Project with the Kitchen's own project certificate. An image
+/// the project holds under the same fingerprint is reused. A package of the same export has
+/// another fingerprint, so the build key's alias, never a fingerprint, is the cache.
+pub fn image_import(dir: &str, alias: &str, description: &str) -> laravel::Result<Process> {
+    Ok(sc([
+        "image".to_owned(),
+        "import".to_owned(),
+        dir.to_owned(),
+        "--alias".to_owned(),
+        alias.to_owned(),
+        "--description".to_owned(),
+        description.to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+        "--json".to_owned(),
+    ])
+    .timeout(20.minutes()))
+}
+
 /// The Launch Project's name: the last segment of its Sandcastle Path.
 fn project_name() -> laravel::Result<String> {
     let project = project()?;

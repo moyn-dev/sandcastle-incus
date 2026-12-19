@@ -381,13 +381,18 @@ async fn a_launch_on_a_branch_that_asks_for_other_secrets_finds_the_image_up_to_
     assert!(log.contains("kitchen-setup.toml: from the branch issues/7"), "{log}");
     jobs.assert_not_pushed::<BakeRepositoryImage>();
     assert!(log.contains(&format!("Repository image {ALIAS}: up to date")), "{log}");
-    // Only the Box image says whether it is stale: the default branch's files are not read.
+    // Only the Box image says whether it is stale: the default branch's files are not read for it.
+    // Its kitchen-setup.toml is read once, for the Box's image (#472), and its mise.toml never.
+    let default_reads: Vec<String> = http
+        .sent()
+        .iter()
+        .filter(|request| request.url().contains("/contents/") && !request.url().contains("ref="))
+        .map(|request| request.url().to_owned())
+        .collect();
+    assert_eq!(default_reads.len(), 1, "{default_reads:?}");
     assert!(
-        !http
-            .sent()
-            .iter()
-            .any(|request| request.url().contains("/contents/") && !request.url().contains("ref=")),
-        "the default branch's files were read"
+        default_reads[0].ends_with("/contents/kitchen-setup.toml"),
+        "{default_reads:?}"
     );
 
     Ok(())

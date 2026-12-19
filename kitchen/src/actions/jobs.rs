@@ -19,11 +19,11 @@ use crate::models::{BoxRecord, Job, JobKind, JobState, User};
 ///
 /// The count is from the latest attempt and not from the job's creation or its first attempt,
 /// because the queue bounds neither the wait before an attempt nor the one between two. It
-/// bounds an attempt: the worker drops it at the queued job's `timeout`, 30 minutes at most, and
-/// the `sc` it waits for is killed with it. So a job that is given up has had no worker for 45
-/// minutes, and nothing of it can write to the Box beside the job that takes its place.
+/// bounds an attempt: the worker drops it at the queued job's `timeout`, 50 minutes at most (a
+/// Launch that builds a Dockerfile image, #472), and the `sc` it waits for is killed with it. So a
+/// job that is given up has had no worker for 55 minutes, and nothing of it can write to the Box beside the job that takes its place.
 /// `every_attempt_ends_long_before_its_job_is_given_up_as_lost` holds the two numbers together.
-const LOST_AFTER_MINUTES: i64 = 75;
+const LOST_AFTER_MINUTES: i64 = 105;
 
 pub enum Start {
     Started(Job),

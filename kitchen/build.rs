@@ -24,6 +24,36 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("embedded_assets.rs"), source).unwrap();
     fs::write(out.join("box_files.rs"), box_files()).unwrap();
+    fs::write(out.join("kitchen_base_files.rs"), kitchen_base_files()).unwrap();
+}
+
+/// The Kitchen base of #472, `images/kitchen-base/`, which a Dockerfile image's builder Box builds
+/// as `sandcastle/kitchen-base:1` before the repository's recipe. Each entry is the path under
+/// `base/`, whether it is executable, and the bytes.
+fn kitchen_base_files() -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../images");
+    assert!(
+        root.join("kitchen-base/Dockerfile").is_file(),
+        "the Kitchen is built inside the sandcastle-incus repository: images/kitchen-base/ holds the Kitchen base it embeds"
+    );
+    println!("cargo::rerun-if-changed=../images/kitchen-base");
+
+    let mut files = Vec::new();
+    collect(&root, Path::new("kitchen-base"), &mut files);
+    files.sort();
+
+    let mut source = String::from("pub static KITCHEN_BASE_FILES: &[(&str, bool, &[u8])] = &[\n");
+    for (name, path) in files {
+        let executable = fs::metadata(&path).unwrap().permissions().mode() & 0o111 != 0;
+        let name = name.strip_prefix("kitchen-base/").unwrap().to_owned();
+        let path = path.canonicalize().unwrap();
+        writeln!(source, "    ({name:?}, {executable}, include_bytes!({path:?})),").unwrap();
+    }
+    source.push_str("];\n");
+
+    source
 }
 
 /// The Box scripts a Launch sends, from the repository's `images/box/`: one source for the image
