@@ -2768,6 +2768,39 @@ contract, inherited and stage `VOLUME`, mount sources, ignore precedence and neg
 architectures, packaging contract and frontend, changed recipe and copied bytes, and the key's golden vectors
 (`build-key-vectors.json`). Ignored edits, unselected files, commit, request and repository leave the key as it is.
 
+## Phase 8j — A Dockerfile image packaged and imported with `sc` (#472 MVP-A) ✅ live PASS 2026-12-19, linux/amd64
+
+The Kitchen's short path to a repository image needs no admin credential: a builder Machine runs `docker build`,
+streams `docker export` back, and the Kitchen packages and imports it with its own project-scoped `sc`. This phase
+checks the two verbs it calls. Docker runs on the operator's computer; the import runs on the kitchen-e2e VM's
+Kitchen Machine, as the service user `kitchen`, whose certificate is `restricted: true` to the Launch Project only,
+and the Machine has no `incus` binary.
+
+```bash
+docker build -t base images/kitchen-base
+printf 'FROM base\nRUN apt-get update && apt-get install -y hello\n' >Dockerfile && docker build -t child .
+id=$(docker create child /never-run)
+docker export "$id" | sc image build package --out img --json     # {"metadata","rootfs","sha256","fingerprint","architecture","contract_version"}
+sc image import img --alias A --description D --project boxes --json   # {"fingerprint","alias","reused":false}
+sc image import img/metadata.tar img/rootfs.tar.zst --alias B --project boxes --json   # reused: true
+sc create boxes:x --nesting --image <fingerprint>; sc create boxes:y --nesting --image <fingerprint>
+```
+
+**PASS package:** `img` holds `metadata.tar` (`metadata.yaml` plus the six templates of Phase 8g) and
+`rootfs.tar.zst`; the printed `fingerprint` is what the import reports. A 1.4 GB export packed in 27 s at 79 MB
+peak RSS (measured). The same child with `/srv/app/.git` is refused (`refusing the image … Git metadata`, exit 1)
+and leaves `img` empty.
+
+**PASS import:** the first import prints `reused: false` and the image is `public: false` in the Launch Project
+with the description; a second import of the same files prints `reused: true` in under a second and uploads
+nothing. An alias moved elsewhere with `sc image alias set B kitchen-box-latest` is moved back by the next import.
+
+**PASS boot:** two Machines from the fingerprint: `pid1=systemd`, `cloud-init status` done, the profile's login
+user owns its home, `sudo -n` works, `hello` prints `Hello, world!`, Docker answers, and the machine IDs, SSH
+host keys and instance IDs differ. Cleanup deletes both Machines and the image (`sc image rm A`), nothing else.
+
+Unit cover: `go test ./internal/machineimage -run NormalizeMachine` and `./internal/cli -run 'ImageBuildPackage|ImageImport'`.
+
 ## Phase 10 preflight — delegated in-place update
 
 Run `scripts/e2e-delegated-update.sh` from the checkout on a disposable Linux
