@@ -8,6 +8,9 @@
 # web-edge, mock-up and mock-app itself, since it runs before them in a full run.
 # KITCHEN_E2E_472_REBUILD=1 builds the Docker images again; otherwise an image this checkout's
 # images/kitchen-base already built is kept.
+# KITCHEN_E2E_472_BASE=<registry>/sandcastle/kitchen-base@sha256:<digest> takes a released base (plan PR 04b,
+# scripts/kitchen-base.sh and sc-adm image kitchen-base load) in place of building images/kitchen-base: it is
+# pulled by digest with the Docker config of the environment, and the child starts FROM that digest.
 # shellcheck shell=bash
 
 MI_STATE="$E2E_STATE/472"
@@ -23,13 +26,24 @@ mi_image() {
   command -v docker >/dev/null || fail "this computer has no docker"
   vmsh "incus project show $KT_BOXES >/dev/null 2>&1" || fail "the Launch Project $KT_BOXES does not exist; run the step 18a first"
   mkdir -p "$MI_STATE"
-  local tree arch child_dir
+  local tree arch child_dir base=$MI_BASE released=${KITCHEN_E2E_472_BASE:-}
   tree="$(cat "$checkout"/images/kitchen-base/* | sha256sum | cut -d' ' -f1)"
+  if [ -n "$released" ]; then
+    [[ $released == *@sha256:* ]] || fail "KITCHEN_E2E_472_BASE names no digest: $released"
+    tree="released $released"
+    base=$released
+  fi
   if [ "$(cat "$MI_STATE/base-tree" 2>/dev/null)" != "$tree" ] || [ "${KITCHEN_E2E_472_REBUILD:-}" = 1 ] || ! docker image inspect "$MI_CHILD" >/dev/null 2>&1; then
-    rc_of docker build -t "$MI_BASE" "$checkout/images/kitchen-base"
-    same "$rc" 0 "docker build images/kitchen-base"
+    if [ -n "$released" ]; then
+      rc_of docker pull -q "$released"
+      same "$rc" 0 "docker pull of the released base, by digest"
+      same "$(docker image inspect "$released" --format '{{.Id}}')" "${released##*@}" "the pulled base is the approved digest"
+    else
+      rc_of docker build -t "$MI_BASE" "$checkout/images/kitchen-base"
+      same "$rc" 0 "docker build images/kitchen-base"
+    fi
     child_dir="$(mktemp -d)"
-    printf 'FROM %s\nRUN apt-get update && apt-get install -y hello\n' "$MI_BASE" >"$child_dir/Dockerfile"
+    printf 'FROM %s\nRUN apt-get update && apt-get install -y hello\n' "$base" >"$child_dir/Dockerfile"
     rc_of docker build -t "$MI_CHILD" "$child_dir"
     rm -rf "$child_dir"
     same "$rc" 0 "docker build of the child, RUN apt-get install -y hello"

@@ -767,6 +767,7 @@ func newAdminImageCommand(config commandConfig, opts *rootOptions) *cobra.Comman
 	imageCommand.AddCommand(newAdminImageImportCommand(config, opts))
 	imageCommand.AddCommand(newAdminImageSyncCommand(config, opts))
 	imageCommand.AddCommand(newAdminImageBuilderCommand(config, opts))
+	imageCommand.AddCommand(newAdminImageKitchenBaseCommand(config, opts))
 	return imageCommand
 }
 

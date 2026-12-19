@@ -55,6 +55,26 @@ func TestBoxScripts(t *testing.T) { runScript(t, "tools.sh") }
 
 func TestBoxImageTasks(t *testing.T) { runScript(t, "image.sh") }
 
+// TestKitchenBaseRelease runs scripts/kitchen-base.sh against a Docker stand-in. The script builds the Go half of
+// the release from internal/kitchenbase, so those sources are inputs of the result too.
+func TestKitchenBaseRelease(t *testing.T) {
+	for _, dir := range []string{"../kitchen-base", "../../internal/kitchenbase", "../../internal/machineimage"} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				_, err = os.ReadFile(path)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.ReadFile("../../scripts/kitchen-base.sh"); err != nil {
+		t.Fatal(err)
+	}
+	runScript(t, "kitchenbase.sh")
+}
+
 // TestToolBundle runs scripts/box-tools.sh against a fake mise and gh: lock completeness, the manifest and its
 // signature, refused payload paths and immutable publication.
 func TestToolBundle(t *testing.T) { runScript(t, "bundle.sh") }

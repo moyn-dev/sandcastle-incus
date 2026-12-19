@@ -13270,6 +13270,40 @@ name (a dynamic tool's `toolName`, else the item type), never its input. The sto
 
 **Measured** with the test binary pinned to one CPU beside three busy loops (`taskset -c 0`): before, 7 failures in 20 runs, all the lost byte; after, 0 lost bytes in 60 runs. In those 60 runs, 3 failed for another reason: a `403 Sign in first.` when the door loop opens a second terminal after `app.travel(6.minutes())`. The lost byte had hidden that flake, because the test failed before it reached the loop. It has a separate cause, in the session, and is not fixed here.
 
+## 2026-12-19 — #472 plan PR 04b: release the Kitchen base and load it into an install registry
+
+- **The loader is an `sc-adm` subcommand (`sc-adm image kitchen-base load`), and the release is a script.** The
+  release is a maintainer action in a checkout with Docker, like `scripts/box-tools.sh`. Loading is an operator
+  action against an install, so it belongs in the binary that operators have and that PR 04a's registry
+  appliance already uses. The alternative was a `load` verb in `scripts/kitchen-base.sh` with `curl`. It would
+  need the repository on the operator's machine, and it would have a second parser for the formats. The formats
+  (`Release`, `Approvals`, the OCI layout) are Go in `internal/kitchenbase`. The script calls them through
+  `go run`-built `internal/kitchenbase/releasetool`, so one implementation writes what the loader reads.
+- **The push is a small OCI distribution client, not `docker push`.** `docker push` from the containerd store can
+  compress layers again, which gives other digests. The loader PUTs the layout's own blobs and manifest bytes, so
+  the registry serves exactly the approved digest. It answers Basic and Bearer challenges, which covers
+  `registry:2` with htpasswd and zot. It adds no dependency.
+- **"The same inputs give the same digest" holds by reuse, not by a reproducible rebuild.** Docker image configs
+  record a build time, and apt resolves packages at build time. Pinning a snapshot mirror and normalizing times
+  was the alternative. It is much more work, and it would still depend on apt's behaviour. So the release keys
+  each platform of a version by an input key: the `images/kitchen-base` files, the platform's pinned upstream,
+  the platform and the contract. The same key is reused without a build, and another key under a stored version
+  is refused. Packing is deterministic: the same image always gives the same artifact bytes (measured, two packs
+  of one image gave sha256 `505320ac…`).
+- **The upstream pins are a new file, `images/kitchen-base/upstream`.** The Dockerfile's `ARG UBUNTU` keeps the
+  index digest, so `docker build images/kitchen-base` and step 41 work as before. The release passes the
+  platform's own digest as `UBUNTU`. `upstream-check` compares the two with the registry. Moving the pins into
+  the Dockerfile would have changed PR 01's default build.
+- **Versions are positive integers. The version tag names a multi-platform index made from the approved entries
+  alone.** The index has no approval serial in it, so loading a version from a newer list gives the same digest
+  and is not refused as a moved tag. `stable` moves only forward. A registry has no compare-and-set, so two
+  loaders that race on one new tag can both pass the check. Loads are an operator action, and the version tag
+  is checked again on the next run.
+- **No release workflow.** This Box's token cannot push `.github/workflows/`. The plan also makes publication a
+  separate, named release action. The release runs by hand. A workflow that does no public push can come later.
+- **What the loader records.** It prints the approved digests, and `--json` returns them with the index digest
+  and the approval serial. Where the install keeps the approved digest list for the build controller (PR 06/09)
+  is PR 04a's decision. The loader does not write install state.
 ## 2026-12-19 — #472 PR 07 the build attempt store
 
 `internal/imagebuild/store` persists build attempts in controller SQLite with the repository's `modernc.org/sqlite` (no cgo, so static `sc` builds keep working). Decisions the plan did not settle:
