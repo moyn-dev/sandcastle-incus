@@ -5,6 +5,55 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-19 — The install's OCI registry: zot on a services Machine (#472, plan PR 04a, ADR-0041)
+
+**Software.** zot, not distribution/registry. zot's access control separates
+`create` from `update`, so a push account with `read` and `create` cannot move
+a tag. With Docker 29.1.3 against zot v2.1.24 minimal on loopback: an
+anonymous push was refused with `no basic auth credentials`, the push account
+pushed, a different manifest under an existing tag was refused with
+`requested access to the resource is denied`, the same manifest under the same
+tag was accepted, and an anonymous `DELETE` was `401`. distribution/registry
+cannot refuse a tag overwrite, and its htpasswd mode gives no anonymous read.
+The minimal binary (95 MB against 236 MB) has every feature used here.
+
+**Placement.** An ordinary Machine of a Shared Tenant's services project,
+like the Kitchen, so the tenant sidecar serves the name (ADR-0037) with no
+new DNS or TLS path. The alternative, an appliance in the infra project,
+would need its own certificate and record. "Per install" is enforced by the
+record on the tenant's infra project and a deploy that refuses a second
+tenant of the same prefix.
+
+**Credential.** The push password is made by `sc-adm` and kept in the
+operator's config directory, because the brief says `sc-adm` holds it. The
+Machine gets a bcrypt hash; a converge keeps the stored hash when it still
+matches, so it rewrites nothing. `sc-adm registry login` pipes it to
+`docker login --password-stdin` so it never shows on a command line.
+
+**Storage.** A separate marked custom volume instead of the Machine's root
+or scratch volume: scratch is deleted with the Machine, and the images must
+outlive it. Destroy keeps the volume by default and only `--delete-data`
+deletes it, so "recreate" is destroy plus deploy and needs no extra flag.
+
+**Shared code.** `syncKitchenFiles` became a wrapper over
+`syncApplianceFiles`, which takes the restart-pending path, so the registry
+reuses the Kitchen's compare-then-write file sync.
+
+**Found live (Phase 50 run).** zot refused Docker v2 schema 2 manifests
+(`MANIFEST_INVALID`) until `compat: ["docker2s2"]` was set. Docker's classic
+image store cannot pull anonymously from zot with mixed policies: zot answers
+Docker's `/v2/` ping with `401` on purpose so `docker login` works, and the
+classic store then wants credentials. The containerd image store, BuildKit
+and crane read anonymously. Alternatives were a non-secret read account
+(a credential on every Box, against the brief) or patching zot. I documented
+the limit instead, because the Box's Docker 29 and the build workers'
+BuildKit both use the containerd resolver. The status catalog probe nested a
+single quote inside `bash -c '…'` and printed nothing; it now reads the last
+line of the answer, and a test guards the quoting.
+
+**Not done here.** No publication flag. The record is not copied into the
+Infrastructure Seed File, which is a bootstrap bundle the operator writes;
+`sc-adm registry status --output json` is the interface later PRs read.
 ## 2026-12-19 — #472 PR 03: the Box's tool bundle
 
 `scripts/box-tools.sh` builds the ToolBundle of the #472 plan. Decisions the

@@ -462,6 +462,38 @@ sc-adm kitchen destroy --yes               # Machine + credential; Launch Projec
   needs no running Machine, leaves the tenant's own SSH keys alone, and a
   destroy that stopped midway is finished by running it again.
 
+## The install's OCI registry
+
+Opt-in, one per install (ADR-0041): zot on a Machine of a Shared Tenant's
+services project, reachable on the tailnet and from the install's Machines
+only, under a hostname the tenant sidecar serves with Let's Encrypt TLS.
+
+```bash
+sc-adm registry deploy --tenant kitchen --hostname registry.example.com   # needs sc login, a zone, sidecar routing
+sc-adm registry deploy ... --no-hostname         # leave the name unclaimed
+sc-adm registry deploy ... --rotate-credential   # new push password; the old one stops working
+sc-adm registry status [--output json]           # address, machine, volume, repositories, credentialFile
+sc-adm registry login                            # docker login with the push credential (stdin)
+sc-adm registry destroy --yes [--delete-data]    # Machine + record; the volume stays unless --delete-data
+```
+
+- Anyone who reaches it pulls; push is user `sandcastle-push` with the
+  password in `~/.config/sandcastle/registry/<prefix>-<tenant>.json` (0600).
+  Never copy that file to a Machine, Box or build worker.
+- A tag never moves: a push of another manifest under an existing tag is
+  `denied`. Push a new tag; refer to images by digest.
+- On the Machine: `/usr/local/bin/zot`, `/etc/sandcastle-registry/`,
+  unit `sandcastle-registry.service` (`journalctl -u sandcastle-registry`),
+  zot on `127.0.0.1:5000`, data on volume `sandcastle-registry-<machine>`
+  at `/var/lib/sandcastle-registry`.
+- A destroy keeps the volume, and the next deploy with the same tenant and
+  Machine serves the same images.
+- `--hostname` must lie outside the project's own Project Domain (the Auth App
+  refuses an overlapping explicit name), e.g. `registry.<zone>`.
+- Anonymous pull needs a containerd-based client (Docker's containerd image
+  store, BuildKit, crane). Docker's classic store fails with `no basic auth
+  credentials`: zot answers its `/v2/` ping with 401 by design.
+
 ## Services and appliances
 
 `sc-adm auth-app serve` and `sc-adm project broker-serve` are the long-running

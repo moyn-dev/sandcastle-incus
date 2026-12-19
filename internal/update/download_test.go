@@ -224,3 +224,27 @@ func TestFetchOnePasswordCLIAsksForThePinnedZip(t *testing.T) {
 		t.Fatalf("an architecture without a pin must be refused before a download: %v, asked %v", err, asked)
 	}
 }
+
+// The registry deploy asks zot's release for the pinned version's minimal
+// binary of the Machine's architecture, and takes it only with the pinned sum.
+func TestFetchZotAsksForThePinnedMinimalBinary(t *testing.T) {
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		w.Write([]byte("not zot"))
+	}))
+	defer server.Close()
+	checker := &Checker{ZotBaseURL: server.URL}
+
+	_, err := checker.FetchZot(t.Context(), "amd64")
+
+	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("a binary without the pinned sum must be refused, got %v", err)
+	}
+	if want := []string{"/v2.1.24/zot-linux-amd64-minimal"}; !slices.Equal(asked, want) {
+		t.Fatalf("asked %v, want %v", asked, want)
+	}
+	if _, err := checker.FetchZot(t.Context(), "riscv64"); err == nil || len(asked) != 1 {
+		t.Fatalf("an architecture without a pin must be refused before a download: %v, asked %v", err, asked)
+	}
+}

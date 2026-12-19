@@ -194,6 +194,42 @@ func (c *Checker) FetchOnePasswordCLI(ctx context.Context, goarch string) ([]byt
 	return c.fetchPinnedZip(ctx, url, want, "op")
 }
 
+// ZotVersion is the zot release the install's OCI registry runs (ADR-0041).
+const ZotVersion = "v2.1.24"
+
+// zotSums are the SHA-256 sums of zot's minimal Linux binaries, by
+// architecture, as published in the release's checksums.sha256.txt and
+// checked against a download on 2026-12-19. A new version needs new sums.
+var zotSums = map[string]string{
+	"amd64": "915187d7bb0d122985e5225e06d652d2b6f995b45a18082e3da6f8f6a53fcc3b",
+	"arm64": "6cc1c498f04738ce36477a766cc10c6ceb91f643a94b8ad72e5723706d2962da",
+}
+
+const defaultZotBaseURL = "https://github.com/project-zot/zot/releases/download"
+
+// FetchZot downloads zot's minimal binary for linux/goarch and checks it
+// against the pinned SHA-256.
+func (c *Checker) FetchZot(ctx context.Context, goarch string) ([]byte, error) {
+	want, ok := zotSums[goarch]
+	if !ok {
+		return nil, fmt.Errorf("there is no pinned zot for linux/%s", goarch)
+	}
+	base := c.ZotBaseURL
+	if base == "" {
+		base = defaultZotBaseURL
+	}
+	url := fmt.Sprintf("%s/%s/zot-linux-%s-minimal", base, ZotVersion, goarch)
+	binary, err := c.download(ctx, url)
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", url, err)
+	}
+	got := sha256.Sum256(binary)
+	if hex.EncodeToString(got[:]) != want {
+		return nil, fmt.Errorf("checksum mismatch for %s: got %x, want %s", url, got, want)
+	}
+	return binary, nil
+}
+
 func (c *Checker) fetchPinnedZip(ctx context.Context, url, want, member string) ([]byte, error) {
 	archive, err := c.download(ctx, url)
 	if err != nil {
