@@ -6,7 +6,8 @@ set -eo pipefail
   curl -s -m 3 -o /dev/null "$origin"
   # Each t3 call starts Node, seconds on a busy Box: the three run at once.
   out=$(mktemp -d)
-  trap 'rm -r "$out"' EXIT
+  # A failed call ends the read: the others stop with it rather than run on unread.
+  trap 'kill $(jobs -p) 2>/dev/null || true; rm -r "$out"' EXIT
   t3 auth pairing list --json >"$out/pairings" &
   pairings_job=$!
   t3 auth session list --json >"$out/devices" &
