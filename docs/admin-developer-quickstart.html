@@ -391,6 +391,9 @@ SANDCASTLE_CLAUDE_VERSION=2.1.145 \
 ./bin/sc-adm registry status
 ./bin/sc-adm registry login   # docker login with the push credential</code></pre>
       <p>The push credential stays in <code>~/.config/sandcastle/registry/</code> on your computer. Anyone on the tailnet may pull. A pushed tag is never moved. <code>sc-adm registry destroy --yes</code> removes the Machine and keeps the images; see <a href="usage.html#registry">The install's OCI registry</a>.</p>
+      <p>To load a released Kitchen base into it, pass the release's files and the tenant; the address and push credential come from the install:</p>
+      <pre><code>./bin/sc-adm image kitchen-base load --approvals kitchen-base-approvals-1.json --allowed-signers signers --artifacts 1/ --tenant kitchen
+./bin/sc-adm registry status --output json   # kitchenBase: the loaded versions and their digests</code></pre>
 
       <h3>3d. Default Project Domains and sidecar routing (optional)</h3>
       <p>Default Project Domains are opt-in. New Project Domain claims start on <code>sidecar-only</code> routing; deploy with <code>--default-project-routing=machine</code> to keep TLS on the machines for new claims. Claims made before keep their routing. See <a href="usage.html#default-project-domains">Default Project Domains</a>, <a href="usage.html#sidecar-routing">Sidecar routing</a> and <a href="usage.html#open-ports">Open ports</a> in the usage reference (ADR-0036, ADR-0037).</p>
