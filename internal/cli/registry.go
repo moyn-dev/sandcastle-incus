@@ -19,6 +19,7 @@ import (
 	"github.com/moyn-dev/sandcastle-incus/internal/authapp"
 	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
+	"github.com/moyn-dev/sandcastle-incus/internal/kitchenbase"
 	"github.com/moyn-dev/sandcastle-incus/internal/naming"
 	"github.com/moyn-dev/sandcastle-incus/internal/update"
 )
@@ -312,6 +313,9 @@ type registryStatusOutput struct {
 	CredentialFile string `json:"credentialFile"`
 	// Credential says whether the push credential is on this computer.
 	Credential bool `json:"credential"`
+	// KitchenBase is what `sc-adm image kitchen-base load` recorded in KitchenBaseFile; nil when nothing is.
+	KitchenBaseFile string                  `json:"kitchenBaseFile"`
+	KitchenBase     *kitchenbase.LoadRecord `json:"kitchenBase,omitempty"`
 }
 
 func newAdminRegistryStatusCommand(config commandConfig, opts *rootOptions) *cobra.Command {
@@ -341,6 +345,12 @@ func newAdminRegistryStatusCommand(config commandConfig, opts *rootOptions) *cob
 				out := registryStatusOutput{RegistryStatus: status, CredentialFile: registryCredentialPath(ref.Prefix, ref.Tenant)}
 				_, statErr := os.Stat(out.CredentialFile)
 				out.Credential = statErr == nil
+				out.KitchenBaseFile = kitchenBaseRecordPath(ref.Prefix, ref.Tenant)
+				if record, ok, err := readKitchenBaseRecord(out.KitchenBaseFile); err != nil {
+					return err
+				} else if ok {
+					out.KitchenBase = &record
+				}
 				statuses = append(statuses, out)
 				text = append(text, formatRegistryStatus(out))
 			}
@@ -373,6 +383,11 @@ func formatRegistryStatus(status registryStatusOutput) string {
 	}
 	if len(status.Repositories) > 0 {
 		lines = append(lines, "Repositories: "+strings.Join(status.Repositories, ", "))
+	}
+	if status.KitchenBase != nil {
+		for _, v := range status.KitchenBase.Versions {
+			lines = append(lines, fmt.Sprintf("Kitchen base %s: %s/%s@%s (approval list %d)", v.Version, status.KitchenBase.Registry, status.KitchenBase.Repository, v.IndexDigest, v.ApprovalsSerial))
+		}
 	}
 	if status.Credential {
 		lines = append(lines, "Push credential: "+status.CredentialFile)
@@ -447,6 +462,12 @@ func newAdminRegistryDestroyCommand(config commandConfig) *cobra.Command {
 			}
 			if err := manager.DestroyRegistry(cmd.Context(), ref.Prefix, ref.Tenant, deleteData); err != nil {
 				return err
+			}
+			if deleteData {
+				// The images are gone, so is the record of the Kitchen base among them.
+				if err := os.Remove(kitchenBaseRecordPath(ref.Prefix, ref.Tenant)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
 			}
 			if deleteData {
 				fmt.Fprintf(config.stdout, "Registry %s destroyed with its volume %s.\n", name, ref.Record.Volume)
