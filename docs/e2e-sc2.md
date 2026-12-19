@@ -2801,6 +2801,49 @@ host keys and instance IDs differ. Cleanup deletes both Machines and the image (
 
 Unit cover: `go test ./internal/machineimage -run NormalizeMachine` and `./internal/cli -run 'ImageBuildPackage|ImageImport'`.
 
+## Phase 8k — A Kitchen Launch from the default branch's Dockerfile (#472 MVP-B) ✅ runner PASS 2026-12-19, linux/amd64
+
+A repository opts in with `[image]` on its default branch. The Kitchen builds the image once per build key in a
+throwaway builder Box, packages and imports it with the verbs of Phase 8j, boots it once in a throwaway verifier
+Box, and only then names it with the alias `kitchen-dockerfile-<32 hex of the key>` in the Launch Project. The
+runner's step is `472-dockerfile` (`scripts/kitchen-e2e/steps/74-dockerfile-image.sh`), against kitchen-mock's
+`acme/widgets`:
+
+```toml
+# kitchen-setup.toml on main
+[image]
+dockerfile = ".kitchen/Dockerfile"
+files = ["packages.txt"]
+```
+
+```dockerfile
+# .kitchen/Dockerfile on main; .kitchen/packages.txt holds "hello"
+FROM sandcastle/kitchen-base:1
+COPY packages.txt /tmp/packages.txt
+RUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/packages.txt
+```
+
+**PASS miss:** the first Launch of issue 1 logs `Dockerfile image: .kitchen/Dockerfile from refs/heads/main at
+<commit>`, the recipe's SHA-256 and the build key, `miss`, the builder `kb-<12 hex>` and the verifier `kv-<12 hex>`
+with each phase's seconds, `verified: systemd, cloud-init done, <user> with sudo`, and ends `done`. The Box's
+`volatile.base_image` is the fingerprint the alias names, the image is `public: false`, no `kb-` or `kv-` Box is
+left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is active.
+
+**PASS hit:** after the Dockerfile changes on the branch `issues/1` alone, a second Launch of the same Box logs
+`Dockerfile image: hit, <alias> is <fingerprint>`, creates no builder, and boots the same fingerprint. The branch's
+Dockerfile is in the checkout and its `RUN touch /pr-only` is not in the image.
+
+**Measured** (kitchen-e2e VM, nested Incus, one run): cold Launch 431 s, of which the image took 313 s (builder
+55 s, `docker build` of the base and the recipe 201 s, package 20 s, import 3 s, verify 32 s); warm Launch 92 s.
+
+**PASS no `[image]`:** after a mock reset the Launch is the stock one (`mock-launch`), on another image, with no
+`Dockerfile image` line.
+
+**PASS refusals (unit, `cargo test --test dockerfile_image`):** a final image whose layers do not start with
+`sandcastle/kitchen-base:1`'s stops the Launch in its `build` phase, deletes the builder and creates no Box; a
+`VOLUME` stops it the same way; no command, stdin or environment of a builder, verifier or the packaging carries a
+token or a Kitchen secret; a second Launch of the same key waits for the first one's lock and takes its image.
+
 ## Phase 10 preflight — delegated in-place update
 
 Run `scripts/e2e-delegated-update.sh` from the checkout on a disposable Linux
