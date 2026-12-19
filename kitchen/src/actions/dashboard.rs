@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::actions::attention::{self, Snapshot, State};
 use crate::actions::box_activity::{self, Thread, ThreadTool};
 use crate::actions::box_list::{self, View};
+use crate::actions::box_stats;
 use crate::actions::pull_status::{self, Checks, PullState};
 use crate::actions::t3::ThreadState;
 use crate::actions::visibility::Viewer;
@@ -46,10 +47,15 @@ pub struct ThreadDetail {
     pub last_tool: Option<ThreadTool>,
 }
 
+/// The agent's name as the Kitchen shows it everywhere (`claude`, `codex`), not T3's provider name.
+fn agent(provider: Option<&str>) -> Option<String> {
+    provider.map(box_stats::agent_key)
+}
+
 impl From<Thread> for ThreadDetail {
     fn from(thread: Thread) -> Self {
         Self {
-            agent: thread.agent,
+            agent: agent(thread.agent.as_deref()),
             prompts: thread.prompts,
             tool_calls: thread.tool_calls,
             tool_errors: thread.tool_errors,
@@ -167,7 +173,9 @@ pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
             waiting.push(Waiting {
                 box_id: record.box_id(),
                 machine: record.machine.clone(),
-                agent: details.get(&thread.id).and_then(|detail| detail.agent.clone()),
+                agent: details
+                    .get(&thread.id)
+                    .and_then(|detail| agent(detail.agent.as_deref())),
                 thread_title: thread.title,
                 question: thread.asks.unwrap_or_default(),
                 asked_at: thread.since,

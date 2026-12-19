@@ -67,7 +67,8 @@ fn connects(processes: &ProcessFake) -> usize {
 }
 
 /// Two activity samples of the Box a minute apart, in which 1000 input and 100 output tokens
-/// grew, and the thread `ask` with its agent and newest tool.
+/// grew, and the thread `ask` with its agent (T3's provider name) and newest tool, stored as a
+/// sample from before a thread's tool had its text.
 async fn sampled(box_id: u64) -> laravel::Result<Timestamp> {
     let now = Timestamp::from(laravel::now());
     let rows: Vec<_> = [(2_i64, 0_i64), (1, 1000)]
@@ -137,9 +138,9 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
     assert_eq!(
         threads["threads"][0],
         json!({"title": "Deploy", "state": "waiting", "question": "Deploy to production?",
-            "asked_at": "2026-12-19T10:00:00Z", "detail": {"agent": "claudeAgent", "prompts": 1,
+            "asked_at": "2026-12-19T10:00:00Z", "detail": {"agent": "claude", "prompts": 1,
             "tool_calls": 3, "tool_errors": 1, "last_at": at,
-            "last_tool": {"at": at, "name": "Read", "failed": true}}})
+            "last_tool": {"at": at, "name": "Read", "text": null, "failed": true}}})
     );
     assert_eq!(
         threads["threads"][1],
@@ -163,7 +164,7 @@ async fn the_dashboard_shows_the_threads_the_tick_read_and_reaches_no_box(app: A
         .equals(
             "attention.waiting",
             json!([{"box_id": one.box_id().to_string(), "machine": "ada-demo-1", "thread_title": "Deploy",
-                "agent": "claudeAgent", "question": "Deploy to production?",
+                "agent": "claude", "question": "Deploy to production?",
                 "asked_at": "2026-12-19T10:00:00Z", "can_reach": true}]),
         )
         .etc();

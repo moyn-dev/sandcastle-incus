@@ -4,7 +4,7 @@ The Kitchen's sampler sends this script on stdin to each running Box every minut
 (`sc connect <box> python3 -`). It prints the cumulative tokens of every agent the
 Box used (Claude Code, Codex, agy), and from T3 the tool calls, failed tool calls,
 prompts, the newest prompt and the newest tool call. It also splits the tokens per
-model, and the T3 activity per thread (with the name of its newest tool) and per
+model, and the T3 activity per thread (with the name and text of its newest tool) and per
 tool, and lists the latest failed tool calls (never their input). Stdlib only.
 
 Transcripts grow to hundreds of MB, so ~/.cache/kitchen/activity.json remembers how
@@ -320,6 +320,15 @@ def tool_text(kind, payload):
     return None
 
 
+def item_text(kind, payload_json):
+    """What a turn item did, in one line, as the Box-level last tool shows it."""
+    try:
+        payload = json.loads(payload_json)
+    except (TypeError, ValueError):
+        return None
+    return tool_text(kind, payload) if isinstance(payload, dict) else None
+
+
 def empty_t3():
     return {
         "tool_calls": 0,
@@ -367,12 +376,7 @@ def t3():
         ).fetchone()
         if row:
             kind, status, at, payload = row
-            try:
-                payload = json.loads(payload)
-            except ValueError:
-                payload = None
-            text = tool_text(kind, payload) if isinstance(payload, dict) else None
-            result["last_tool"] = {"at": at, "kind": kind, "text": text, "failed": status == "failed"}
+            result["last_tool"] = {"at": at, "kind": kind, "text": item_text(kind, payload), "failed": status == "failed"}
 
         # The tool name: a dynamic tool's own name, else the item type.
         name = "CASE WHEN type = 'dynamic_tool' THEN COALESCE(json_extract(payload_json, '$.toolName'), type) ELSE type END"
@@ -395,18 +399,24 @@ def t3():
                 "last_tool": None,
             }
 
-        # Each reported thread's newest tool call: its name, never its input.
+        # Each reported thread's newest tool call: its name and, as for the Box's last tool, its
+        # text in one line, which the Kitchen redacts before it stores it.
         if result["threads"]:
             ids = list(result["threads"])
-            for thread_id, tool, status, at in conn.execute(
-                "SELECT thread_id, name, status, updated_at FROM ("
-                "SELECT thread_id, %s AS name, status, updated_at, ROW_NUMBER() OVER ("
+            for thread_id, tool, kind, payload, status, at in conn.execute(
+                "SELECT thread_id, name, type, payload_json, status, updated_at FROM ("
+                "SELECT thread_id, %s AS name, type, payload_json, status, updated_at, ROW_NUMBER() OVER ("
                 "PARTITION BY thread_id ORDER BY updated_at DESC, rowid DESC) AS n "
                 "FROM %s WHERE %s AND thread_id IN (%s)) WHERE n = 1"
                 % (name, table, is_tool, ",".join("?" * len(ids))),
                 NOT_TOOLS + tuple(ids),
             ):
-                result["threads"][thread_id]["last_tool"] = {"at": at, "name": tool, "failed": status == "failed"}
+                result["threads"][thread_id]["last_tool"] = {
+                    "at": at,
+                    "name": tool,
+                    "text": item_text(kind, payload),
+                    "failed": status == "failed",
+                }
 
         for tool, t_calls, t_errors in conn.execute(
             "SELECT %s AS name, COUNT(*), SUM(status = 'failed') FROM %s WHERE %s GROUP BY name "
