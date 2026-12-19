@@ -1,6 +1,9 @@
 import { router, useForm } from '@inertiajs/react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
+import BoxIcon from '@/components/BoxIcon';
+import T3Sheet from '@/components/T3Sheet';
+import { remaining, useT3 } from '@/components/useT3';
 import usePollWhile from '@/hooks/usePollWhile';
 import AppLayout from '@/layouts/AppLayout';
 
@@ -153,6 +156,52 @@ function BoxAction({
     return button(box.attempt?.state === 'failed' ? 'Try again' : 'Link', 'link');
 }
 
+function HubPairing({ machine }: { machine: string }) {
+    const [open, setOpen] = useState(false);
+    const [now, setNow] = useState(Date.now);
+    const t3 = useT3(machine, open, open);
+    usePollWhile(open, ROWS);
+
+    useEffect(() => {
+        if (!open) return;
+        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, [open]);
+
+    return (
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button
+                type="button"
+                className="inline-flex items-center gap-2"
+                disabled={t3.pending}
+                onClick={() => {
+                    setNow(Date.now());
+                    setOpen(true);
+                    void t3.mutate('create');
+                }}
+            >
+                <BoxIcon name="phone" />
+                Pair iPhone
+            </button>
+            <span className="text-sm text-muted">
+                Scan a one-use QR code for <strong>{machine}</strong> on your tailnet.
+            </span>
+            {open && (
+                <T3Sheet
+                    id="Hub"
+                    machine={machine}
+                    t3={t3}
+                    countdown={remaining(t3.state, now)}
+                    close={() => {
+                        setOpen(false);
+                        t3.reset();
+                    }}
+                />
+            )}
+        </div>
+    );
+}
+
 function Settings({ hub, candidates, accesses }: Pick<Props, 'hub' | 'candidates' | 'accesses'>) {
     const form = useForm({
         machine: hub?.machine ?? candidates[0]?.machine ?? '',
@@ -303,6 +352,12 @@ export default function Show({ hub, candidates, accesses, boxes, progress, links
                 </p>
             ) : (
                 <Settings hub={hub} candidates={candidates} accesses={accesses} />
+            )}
+            {hub && !sandcastle_error && !hub.running && (
+                <p className="text-muted">Start {hub.machine} and refresh this page to pair your iPhone.</p>
+            )}
+            {hub?.running && candidates.some((candidate) => candidate.machine === hub.machine) && (
+                <HubPairing key={hub.machine} machine={hub.machine} />
             )}
             {hub && (
                 <section className="mt-6">
