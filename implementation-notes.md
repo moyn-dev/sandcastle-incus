@@ -5,6 +5,62 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-19 — #472 PR 03: the Box's tool bundle
+
+`scripts/box-tools.sh` builds the ToolBundle of the #472 plan. Decisions the
+plan left open:
+
+- **Signature: `ssh-keygen -Y sign`.** OpenSSH is on every runner, Box and Mac,
+  so signing and checking need no new tool. cosign keyless needs an OIDC
+  identity a Box cannot check offline, and minisign is not installed anywhere.
+  The namespace `sandcastle-tool-bundle` and identity `tool-bundle@sandcastle`
+  keep the key from signing anything else. The operator creates the key: the
+  public half is meant to be committed as
+  `images/box/tool-bundle.allowed_signers`. Neither the key nor that file
+  exists yet.
+- **The bundle carries its mise.** `mise.toml` cannot pin mise itself, and a
+  Box's wrappers (`box/bin/sc`, `jot`) call `mise which`. The payload holds the
+  mise that built it as `bin/mise`, listed in `tools` with its version.
+- **Payload shape.** `sandcastle-tools/{bin/mise, config/mise/, data/installs/, t3/runtime/versions/}`.
+  mise's shims link to mise by absolute path and `downloads/` is a cache, so
+  both stay out, and the installer runs `mise reshim`. The npm backend (aube)
+  records its store in `node_modules/.modules.yaml` by absolute path. The build
+  rewrites it to `.mise`, relative to `node_modules`, as pnpm writes it. The
+  build then refuses a payload that still names its directory. aube's
+  `.mise-state/*.json` records its lockfile's mtime, so two real builds
+  differed by one byte. tar stores every mtime as 0, so the build writes 0
+  there too, which makes builds byte-identical and matches the extracted file.
+- **T3's runtime rides in the bundle.** The npm package `t3` is a launcher:
+  its first run downloads T3's runtime from the GitHub release, checked
+  against `SHA256SUMS`, into `$T3CODE_HOME/runtime/versions/<version>`. The
+  first live offline smoke failed with `t3: fetch failed`. The build now runs
+  the launcher once with a scratch `T3CODE_HOME` and packs only that version's
+  directory as `sandcastle-tools/t3/runtime/versions/`. The installer (PR 12)
+  links or copies it into the user's T3 home, as `smoke` does. A stock Box
+  downloads the same runtime online on first use, so this adds no new source.
+  The payload grew from 632 MB to 780 MB.
+- **A fixed build directory.** aube's state holds a `settings_hash` over paths
+  that include the build directory, so builds in random `mktemp` directories
+  differed. The build uses `/tmp/sandcastle-tools-build` (`BOX_TOOLS_WORK`),
+  emptied first and guarded by `flock`, and two real builds now give the same
+  SHA-256. A tag rerun in CI then reuses the stored bundle rather than being
+  refused.
+- **Path rules.** An allowlist of the three top paths, then refusals for links
+  out, setuid, world-writable files, fifos and devices, VCS and agent
+  directories, and credential file names. Node ships an empty `.npmrc`, so a
+  credential name is refused only when the file is non-empty.
+- **Compression: zstd level 9.** On the amd64 payload (1.97 GB unpacked),
+  level 3 gave 700 MB in 17 s, level 9 gave 632 MB in 65 s, and level 12 gave
+  625 MB in 133 s. Level 15 took about 5 minutes for 620 MB. 2% of bytes is not
+  worth 4 more minutes per build. `BOX_TOOLS_ZSTD_LEVEL` overrides it.
+- **Immutable store.** `file:///` stores write a read-only temporary file and
+  `ln` it into place, which never replaces a file that is there. `gh:` stores
+  are GitHub release assets, uploaded without `--clobber`. The manifest goes
+  last, so a store with the manifest holds the whole bundle. A rerun after an
+  interruption keeps a leftover payload only when its bytes are equal.
+- **Lock refresh.** `mise lock --platform linux-x64,linux-arm64,macos-arm64`
+  added only `linux-arm64` entries: the existing ones are byte-identical.
+  `image:box:update` now runs `lock-check` after it locks.
 ## 2026-12-19 — The first Machine image from Docker (#472 plan PR 01)
 
 **Templates copied from the stock image.** `internal/machineimage/templates/` holds the six template files of

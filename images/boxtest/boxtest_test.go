@@ -1,5 +1,5 @@
-// Package boxtest runs the shell tests of the Kitchen's Box image (images/box and scripts/box-image.sh) under
-// go test, so CI runs them with the rest. Nothing here is imported by the module.
+// Package boxtest runs the shell tests of the Kitchen's Box image (images/box, scripts/box-image.sh and
+// scripts/box-tools.sh) under go test, so CI runs them with the rest. Nothing here is imported by the module.
 package boxtest
 
 import (
@@ -16,7 +16,7 @@ import (
 // script run through bash opens nothing in this process, so without this an edited box.sh reuses a stale pass.
 func readInputs(t *testing.T, script string) {
 	t.Helper()
-	paths := []string{script, "../../scripts/box-image.sh", "../../kitchen-setup.toml"}
+	paths := []string{script, "../../scripts/box-image.sh", "../../scripts/box-tools.sh", "../../kitchen-setup.toml"}
 	err := filepath.WalkDir("../box", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			paths = append(paths, path)
@@ -35,7 +35,7 @@ func readInputs(t *testing.T, script string) {
 
 func runScript(t *testing.T, script string) {
 	t.Helper()
-	for _, tool := range []string{"bash", "python3", "git", "tar", "flock"} {
+	for _, tool := range []string{"bash", "python3", "git", "tar", "flock", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not found on PATH; %s needs it", tool, script)
 		}
@@ -54,3 +54,7 @@ func runScript(t *testing.T, script string) {
 func TestBoxScripts(t *testing.T) { runScript(t, "tools.sh") }
 
 func TestBoxImageTasks(t *testing.T) { runScript(t, "image.sh") }
+
+// TestToolBundle runs scripts/box-tools.sh against a fake mise and gh: lock completeness, the manifest and its
+// signature, refused payload paths and immutable publication.
+func TestToolBundle(t *testing.T) { runScript(t, "bundle.sh") }
