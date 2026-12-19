@@ -5,6 +5,36 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-19 — The first Machine image from Docker (#472 plan PR 01)
+
+**Templates copied from the stock image.** `internal/machineimage/templates/` holds the six template files of
+`images:ubuntu/resolute/cloud` byte for byte, and `Templates()` declares the triggers and properties that the
+stock metadata declares. The alternative was writing our own seed templates. Copying keeps a Machine from the
+image provisioned exactly like a stock Box, and step `472-image` checks the copy against the current stock build.
+
+**The base starts from Docker's `ubuntu:26.04`, pinned by digest.** The other option was a debootstrap rootfs
+imported with `FROM scratch`. Docker's image already matches the stock distribution and release, and a repository
+Dockerfile can then use ordinary Docker tooling. That image creates a `ubuntu` login (uid 1000) and minimizes
+dpkg. `bootstrap.sh` removes both, along with Docker's `policy-rc.d` and apt settings.
+
+**Two paths are normalized after the export, not in the Dockerfile.** Docker bind-mounts `/etc/resolv.conf` and
+creates `/.dockerenv` in every container, so no `RUN` can fix them. `machineimage.Normalize` drops `/.dockerenv`
+and links `resolv.conf` to systemd-resolved's stub, as on the stock image. Everything else is copied unchanged.
+
+**Layer inspection skips the pinned ubuntu layers.** That layer holds Docker's `ubuntu` login and home. A later
+layer whites them out, so the exported rootfs has neither. The step records the upstream layers and fails on any
+forbidden content in the layers that the base or the child adds. Rebuilding the base `FROM scratch` only to keep
+a public, credential-free login out of a lower layer did not earn its cost here. PR 04, which publishes the base,
+can revisit this.
+
+**The packaging driver is a `go run` command, not an `sc` verb.** `internal/machineimage/testdriver` exists only
+for the proof. The build service in PR 10 calls the package directly. Adding a user-facing verb now would add CLI
+surface that the plan does not ask for.
+
+**`472-launch` changes `/etc/kitchen/env` directly.** It sets `KITCHEN_BOX_IMAGE` and turns off
+`KITCHEN_REPOSITORY_IMAGES`, restarts the Kitchen units, and restores the file afterwards, checking it by sha256.
+A redeploy with `--env-file` would also reset the mock settings that later steps rely on.
+
 ## 2026-12-19 — The exec fake records connect order before the upgrade (#466)
 
 `TestExecStreamDeliversAllOutputWithoutWritingOnOutputSockets` flaked on the
