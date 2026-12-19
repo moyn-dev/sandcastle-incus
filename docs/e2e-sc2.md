@@ -6365,7 +6365,7 @@ outlet, the remote `fork` and a relaunch that keeps it, a fork under a new
 name and the Enterprise host, the first thread's sentence, no `gh repo fork`,
 and a Launch that can push again).
 
-## Phase 50 — The install's OCI registry (`sc-adm registry`, ADR-0041, #472 plan PR 04a) ⚠️ 50a–50l PASS 2026-12-19 on the Kitchen E2E VM with Let's Encrypt production and `kt472.moyn-dev.net` ([run record](e2e-runs/2026-12-19-phase50-oci-registry.md)); a pull from a tailnet client not yet run
+## Phase 50 — The install's OCI registry (`sc-adm registry`, ADR-0041, #472 plan PR 04a) ⚠️ 50a–50l PASS 2026-12-19 on the Kitchen E2E VM with Let's Encrypt production and `kt472.moyn-dev.net` ([run record](e2e-runs/2026-12-19-phase50-oci-registry.md)); 50m–50o PASS 2026-12-19 ([run record](e2e-runs/2026-12-19-phase50-kitchen-base-load.md)); a pull from a tailnet client not yet run
 
 One private OCI registry per install: zot on a Machine of a Shared Tenant's
 services project, with its name served by the tenant sidecar (ADR-0037) and
