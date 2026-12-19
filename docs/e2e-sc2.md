@@ -5361,6 +5361,29 @@ unchanged; `go test ./internal/cli -run BoxSession` (text, `--json`, sign-in on
 first use, renewal on `428`, `--follow` from each read's `to`, a Box that does
 not answer once, the end when the Box stops).
 
+- **cli-sess-e (#468, written, not yet scripted).** On the same Box, run
+  `codex exec "Reply with OK"` and `agy -p "Run the shell command 'cat
+  /etc/hostname', then reply in one sentence."`, then `sc box session list
+  alice-widgets-3`.
+  **PASS:** the list has an `AGENT` column and rows for `claude`, `codex` and
+  `agy`; `sc box session show alice-widgets-3 <agy id> --agent agy --from 0`
+  prints the prompt, a `run_command: cat /etc/hostname` line with its result,
+  and the reply; the Box's sessions page names each agent and its agy link
+  opens `/boxes/alice-widgets-3/sessions/<agy id>?agent=agy`, which follows
+  the conversation by step; `--agent gemini` exits 1 before asking the
+  Kitchen. After the Box is deleted (Phase 25), `sc box archive show` lists
+  the three agents' sessions, `sc box archive session <n> <agy id> --agent
+  agy` prints the same steps, and the Statistics page lists the agy session
+  with its prompt, tool calls and errors once the index ran.
+
+PASS without an install (#468): `cargo test --test native_agents` (Claude
+Code only, Codex only, agy only and all three: the live listing, an agy read
+by row and its follow, a Codex read, `?agent=` refused for an unknown agent
+before any Box is asked, redaction and a stranger's `404` for agy, `PACK`'s
+files and agy's whole database, `FINGERPRINT` after agy writes, the archive
+page and the index), the unit tests in `agent_sessions/agy.rs` and
+`native.rs`, and `go test ./internal/cli -run 'Agent|BoxSession|BoxArchive'`.
+
 ### 33e — Archives (`sc box archive show, session, download`)
 
 Runner steps `cli-arch-*` in `scripts/kitchen-e2e/steps/65-cli-archives.sh` (slice 5).

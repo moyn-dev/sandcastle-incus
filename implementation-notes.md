@@ -21,6 +21,68 @@ added for stdin-last, or recording in the client-side `GetOperationWebsocket`.
 That would also work, but it would no longer show what the server saw. With
 the change, 0 of 1000 runs fail, and a temporary stdin-first dial in
 `ExecStream` still fails the test.
+## 2026-12-19 — Every native agent's sessions, live and archived (#468)
+
+**One table.** `agent_sessions::native::NATIVE` has one row per agent that keeps
+sessions in files of the home directory (Claude Code, Codex, agy): its root, the
+file name's prefix and suffix, whether sessions nest below the root, and how a
+record becomes entries (`Store::Lines(parse)` for JSON lines, `Store::Steps`
+for agy's SQLite). The live listing command, the live read, the archive reader,
+`PACK`, `FINGERPRINT` and the index's file dispatch derive from it. The
+alternative, a `match agent` in each of those files, was what the issue named as
+the bug's shape: two of four readers had forgotten agy. T3 stays out of the
+table: its sessions are threads of one database, read on their own.
+`PACK` and `FINGERPRINT` became `LazyLock<String>` built from the table instead
+of `&str` constants.
+
+**agy's schema was reversed from real conversations.** agy is on this Box, so
+three short harmless conversations were run (`agy -p` with two shell commands,
+a missing file, a write and a reply). The `steps` table's `step_payload`
+protobuf holds the transcript: field 19.2 the person's text, 20.1 a reply,
+20.7 a tool call (`1` id, `2` tool, `3` arguments JSON), a result step's 5.4
+the call it answers and a field of 100 or more (by tool; 140 for these)
+whose `2.1` is the text the model read, `error_details`/31 the failure, 5.1
+the time, 5.9 the model call's tokens and 5.24.8 the model. The committed
+fixture `tests/fixtures/sessions/agy.sql` is one of those conversations with
+each blob pruned to those fields and encoded again, and the home path
+rewritten. Not seen and so not parsed: thinking text (20.3 is a guess that
+never appeared), subagents (`has_subtrajectory`, `parent_references` were
+empty), and other tool step types than 132.
+
+**agy's failures.** agy marks a `run_command` that exits 2 as done (status 3).
+The parser counts `Command exited with code N` with N other than 0 as a
+failed result, as Claude Code's Bash does, and status 7 or `error_details` as
+failed too.
+
+**Following agy by row.** The live read runs `agy::DUMP` with the Box's
+`python3`, read-only (`mode=ro`), which prints `<rows> <first row>` and one JSON
+line per row (blobs in hex). The offset is a row's `idx`, where a file's is a
+byte. A row longer than the read's 512 KiB alone is passed over as a record is.
+Without `from` the read takes the rows of the end that fit. The page and `sc`
+keep `from` and `to` as before; only their unit differs, which `sc` says.
+
+**Redaction of agy.** A JSON line is redacted before it is parsed because the
+parser clips; agy's line is hex, where no value shows. Its parser does not
+clip, so `Redactor::read_entries` redacts each decoded text whole, and the
+reader clips after (`ENTRY_CHARS`). So the same guarantee holds by another
+order. A shape rule can no longer corrupt a blob, because nothing redacts the
+hex.
+
+**`?agent=` defaults to Claude Code.** Every URL, `sc` call and MCP call from
+before reads Claude Code's session. `sc` sends `?agent=` only for another agent,
+so a new `sc` against an old Kitchen reads Claude Code's sessions as before, and
+an old Kitchen's listing without `agent` shows as `claude`. A Codex session's
+live id is its file name (`rollout-…`), not the id inside it that the index
+keys it by, so the Statistics page links agy's and Claude Code's live pages and
+not Codex's.
+
+**The brain still reads Claude Code alone.** `archives::sessions` now returns
+every agent's sessions with their agent; the brain's digest filters to Claude
+Code's, as it read before. Widening what the brain summarises is a separate
+choice from showing sessions.
+
+**Index version 2.** Every archive is read again once so the archives kept
+before this read agy's conversations.
 
 ## 2026-12-18 — A read-only Box says so (#407)
 
