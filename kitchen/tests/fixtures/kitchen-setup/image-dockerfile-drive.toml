@@ -1,0 +1,4 @@
+# expect: refused: [image] dockerfile "C:/x" names a drive or a URL
+# branch: accepted
+[image]
+dockerfile = "C:/x"

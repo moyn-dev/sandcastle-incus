@@ -1,0 +1,4 @@
+# expect: accepted
+# image: {"dockerfile": ".kitchen/Dockerfile", "context": ".kitchen", "files": []}
+[image]
+dockerfile = ".kitchen/Dockerfile"

@@ -804,7 +804,7 @@ pub async fn asked(token: &Token, repository: &Repository) -> laravel::Result<As
         return Ok(Asked::NoFile);
     };
 
-    Ok(match KitchenSetup::parse(&text) {
+    Ok(match KitchenSetup::parse_branch(&text) {
         Ok(read) => Asked::Secrets {
             secrets: read.setup.secrets,
             left_out: read.left_out,

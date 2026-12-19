@@ -2,7 +2,10 @@
 """A repo's kitchen-setup.toml. box.sh runs it on the Box, and a launcher may run it to read a repo's file before a
 Launch; it writes no file of its own.
 
-  kitchen.py plan <kitchen-setup.toml>                     the plan's lines: features, setup
+  kitchen.py plan <kitchen-setup.toml>                     the plan's lines: features, setup; the whole file is
+                                                           checked, [image] too
+  kitchen.py image <kitchen-setup.toml>                    [image] alone, as a default branch's file decides it: one
+                                                           line of JSON, null without [image]; no other table is read
   kitchen.py secrets <kitchen-setup.toml>                  a line NAME<TAB>required|optional<TAB>description per secret
   kitchen.py features <kitchen-setup.toml>                 one line per feature: <name> <required|optional>
   kitchen.py box <kitchen-setup.toml>                      on the box: shell assignments for box.sh
@@ -12,10 +15,12 @@ Launch; it writes no file of its own.
   kitchen.py skills <plugins.toml> <kitchen-setup.toml>    on the box: the skill sets to copy, a TAB-separated line
                                                            each: name, repository, branch, pinned commit
 
-A missing <kitchen-setup.toml> path is read as an empty file. A table or key not described below is left out, with
-one warning line on stderr that names it, so a file written for a newer Kitchen still works here; the warnings come
-in the file's order, and the output on stdout is what it would be without them. [env] and [setup] run, which are
-gone, and every value of a known key that is not of its kind, are refused.
+Every other command reads the file as a branch's setup: [image] is skipped there, whatever it holds, because only
+the default branch's file selects an image. A missing <kitchen-setup.toml> path is read as an empty file. A table or
+key not described below is left out, with one warning line on stderr that names it, so a file written for a newer
+Kitchen still works here; the warnings come in the file's order, and the output on stdout is what it would be
+without them. [env] and [setup] run, which are gone, and every value of a known key that is not of its kind, are
+refused.
 
 kitchen-setup.toml, in the repo; it names what the repo needs, never a value or where one is kept:
 
@@ -36,10 +41,14 @@ kitchen-setup.toml, in the repo; it names what the repo needs, never a value or 
   [[github.grants]]               # read from the default branch: what a box may ask the Kitchen for beside its
   repository = "studio-next"      # token; a name in the box repo's owner, or "owner/name"; at most 16 grants
   permissions = ["workflows:write"]  # name:level from GRANTABLE below; what one implies is added
+  [image]                         # read from the default branch only: the Dockerfile a fresh box is built from
+  dockerfile = ".kitchen/Dockerfile"  # from the repository's root
+  files = ["packages.txt"]        # build files beside it, from the Dockerfile's directory; without it, none
 
 A secret names no value and no store. The Kitchen keeps the values a repo admin entered and sends them to the Box at
 a Launch, which keeps them in ~/.kitchen-setup/env, outside the clone.
 """
+import json
 import os
 import re
 import shlex
@@ -54,7 +63,7 @@ NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]*$")
 SIBLING = re.compile(r"[A-Za-z0-9._-]{1,100}")
 BARE = re.compile(r"[A-Za-z0-9_-]+")
-TOP = ("features", "setup", "secrets", "github", "agents")
+TOP = ("features", "setup", "secrets", "github", "agents", "image")
 PLUGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 PLUGIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -190,9 +199,60 @@ def table(k: dict, key: str, where: str) -> dict:
     return value
 
 
-def kitchen(path: str) -> dict:
+def path_fault(path: str):
+    """Why a path of [image] is refused, checked in this order by both readers, or None. The Kitchen's reader
+    (kitchen/src/actions/launch/kitchen_setup.rs) has the same checks."""
+    parts = path.split("/")
+    for fault, found in (
+            ("is empty", lambda: not path),
+            ("has a control character", lambda: any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in path)),
+            ("has a backslash", lambda: "\\" in path),
+            ("is absolute", lambda: path.startswith("/")),
+            ("ends with /, which names a directory", lambda: path.endswith("/")),
+            ("names a drive or a URL", lambda: ":" in parts[0]),
+            ("has an empty component", lambda: "" in parts),
+            ("has a . or .. component", lambda: "." in parts or ".." in parts),
+            ("has a .git component", lambda: any(p.isascii() and p.lower() == ".git" for p in parts)),
+            ("has a glob character", lambda: any(c in path for c in "*?[]"))):
+        if found():
+            return fault
+    return None
+
+
+def image(k: dict) -> tuple:
+    """[image], checked, as the one shape both readers print: None without it."""
+    if "image" not in k:
+        return None, []
+    asked = table(k, "image", "[image]")
+    left_out = unknown(asked, ("dockerfile", "files"), "[image]")
+    if "dockerfile" not in asked:
+        die('[image] needs dockerfile = "…"')
+    dockerfile = asked["dockerfile"]
+    if not isinstance(dockerfile, str) or not dockerfile:
+        die(f"[image] dockerfile must be a path relative to the repository root, got {dockerfile!r}")
+    fault = path_fault(dockerfile)
+    if fault:
+        die(f"[image] dockerfile {shown_key(dockerfile)} {fault}")
+    context, _, recipe = dockerfile.rpartition("/")
+    paths = asked.get("files", [])
+    if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        die(f"[image] files must be a list of paths relative to the Dockerfile's directory, got {paths!r}")
+    files = []
+    for path in paths:
+        fault = path_fault(path)
+        if fault:
+            die(f"[image] files {shown_key(path)} {fault}")
+        if path == recipe:
+            die(f"[image] files names {shown_key(path)}, the Dockerfile itself, which is always sent")
+        if any(file["path"] == path for file in files):
+            die(f"[image] files names {shown_key(path)} twice")
+        files.append({"path": path, "repository_path": f"{context}/{path}" if context else path})
+    return {"dockerfile": dockerfile, "context": context, "files": files}, left_out
+
+
+def kitchen(path: str, full: bool = False) -> dict:
     """kitchen-setup.toml, checked: every known key's value of its kind. What it does not know is left out, with the
-    warnings in "left_out"."""
+    warnings in "left_out". [image] is read only when full; else it is skipped, as a branch's setup skips it."""
     k = load(path, "kitchen-setup.toml")
     if "env" in k:
         die("[env] is gone: the box keeps the secrets in ~/.kitchen-setup/env, outside the clone; read them from there")
@@ -252,6 +312,7 @@ def kitchen(path: str) -> dict:
     if "plugins" in agents and (
             not isinstance(wanted, list) or not all(isinstance(n, str) and PLUGIN.fullmatch(n) for n in wanted)):
         die(f"[agents] plugins must be a list of plugin names, got {wanted!r}")
+    wanted_image, within["image"] = image(k) if full else (None, [])
     left_out = []
     for key, value in k.items():
         if key in TOP:
@@ -259,7 +320,7 @@ def kitchen(path: str) -> dict:
         else:
             left_out.append(warn(f"[{shown_key(key)}]" if isinstance(value, dict) else shown_key(key)))
     return {"features": features, "apt": apt, "secrets": secrets, "siblings": siblings, "packages": packages,
-            "plugins": wanted, "grants": approved, "left_out": left_out}
+            "plugins": wanted, "grants": approved, "image": wanted_image, "left_out": left_out}
 
 
 
@@ -279,6 +340,8 @@ def plan(k: dict) -> None:
         print(f"    grant      a box may ask for {repository}: {words}")
     if k["plugins"] is not None:
         print(f"    agents     plugins: {' '.join(k['plugins']) or 'none'}")
+    if k["image"] is not None:
+        print(f"    image      from the default branch only: {json.dumps(k['image'], ensure_ascii=False)}")
     print("    packages   " + {
         "": "default: the box's token reads the owner's container packages when the Kitchen's App may",
         "read": "read: the box's token reads the owner's container packages; the launch stops where the App may not",
@@ -361,10 +424,16 @@ def skills(registry_path: str, k: dict) -> None:
 
 def main(argv: list) -> None:
     command, args = (argv[0], argv[1:]) if argv else ("", [])
-    arity = {"plan": 1, "secrets": 1, "features": 1, "box": 1, "plugins": 2, "skills": 2}
+    arity = {"plan": 1, "image": 1, "secrets": 1, "features": 1, "box": 1, "plugins": 2, "skills": 2}
     if arity.get(command) != len(args):
         die(f"usage: see {__file__}")
-    k = kitchen(args[-1])
+    if command == "image":
+        found, left_out = image(load(args[0], "kitchen-setup.toml"))
+        for warning in left_out:
+            print(f"kitchen.py: {warning}", file=sys.stderr)
+        print(json.dumps(found, ensure_ascii=False))
+        return
+    k = kitchen(args[-1], full=command == "plan")
     for warning in k["left_out"]:
         print(f"kitchen.py: {warning}", file=sys.stderr)
     if command == "plugins":

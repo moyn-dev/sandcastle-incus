@@ -1,0 +1,4 @@
+# expect: refused: [image] dockerfile "./a" has a . or .. component
+# branch: accepted
+[image]
+dockerfile = "./a"

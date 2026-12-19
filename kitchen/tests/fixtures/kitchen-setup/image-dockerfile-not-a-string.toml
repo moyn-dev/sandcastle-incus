@@ -1,0 +1,4 @@
+# expect: refused: [image] dockerfile must be a path relative to the repository root, got ['Dockerfile']
+# branch: accepted
+[image]
+dockerfile = ["Dockerfile"]

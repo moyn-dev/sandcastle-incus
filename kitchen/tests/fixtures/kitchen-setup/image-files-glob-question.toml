@@ -1,0 +1,5 @@
+# expect: refused: [image] files "a?" has a glob character
+# branch: accepted
+[image]
+dockerfile = "Dockerfile"
+files = ["ok", "a?"]

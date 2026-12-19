@@ -72,6 +72,19 @@ check "a sibling repository named with its owner is refused" "[github] repositor
 printf '[github]\nrepositories = ["studio", "Studio"]\n' > "$kt/bad.toml"
 check "a sibling repository named twice is refused, whatever its case" "[github] repositories names Studio twice" kp plan "$kt/bad.toml"
 
+# [image] (#472): only the default branch's file selects an image, so the Box's own calls skip it.
+printf '[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt", "etc/extra.list"]\n' > "$kt/image.toml"
+check "kitchen.py image prints the paths from the repository's root" '{"dockerfile": ".kitchen/Dockerfile", "context": ".kitchen", "files": [{"path": "packages.txt", "repository_path": ".kitchen/packages.txt"}, {"path": "etc/extra.list", "repository_path": ".kitchen/etc/extra.list"}]}' kp image "$kt/image.toml"
+check "the plan names it" 'image      from the default branch only: {"dockerfile": ".kitchen/Dockerfile"' kp plan "$kt/image.toml"
+exact "a file without [image] has none" "null" kp image "$kt/kitchen-setup.toml"
+exact "box.sh's assignments are the same with [image], so none selects an image" "" bash -c "diff <(python3 images/box/kitchen.py box '$kt/nope.toml') <(python3 images/box/kitchen.py box '$kt/image.toml')"
+printf '[image]\ndockerfile = "Dockerfile"\nfiles = ["../secrets"]\n[agents]\nplugins = ["pstack"]\n' > "$kt/bad-image.toml"
+check "a wrong [image] is refused by the full check" '[image] files "../secrets" has a . or .. component' kp plan "$kt/bad-image.toml"
+check "and by kitchen.py image" '[image] files "../secrets" has a . or .. component' kp image "$kt/bad-image.toml"
+check "the Box's setup skips it" "agents_plugins=pstack" kp box "$kt/bad-image.toml"
+exact "without a word" "" sh -c "python3 images/box/kitchen.py box '$kt/bad-image.toml' 2>&1 >/dev/null"
+exact "and so does its plugin call" "1" sh -c "python3 images/box/kitchen.py plugins images/box/plugins.toml '$kt/bad-image.toml' 2>/dev/null | grep -c ^pstack"
+
 check "without [agents] the box has every plugin of plugins.toml" "$(printf 'mattpocock-skills\tmattpocock-skills@mattpocock\tmattpocock/skills\t')" kp plugins images/box/plugins.toml "$kt/nope.toml"
 check "a plugin line has the registry's pin, tag prefix and agy source" "$(printf 'pstack\tpstack@pstack-claude\tmichael-denyer/pstack-claude\t')" kp plugins images/box/plugins.toml "$kt/nope.toml"
 check "a set of skills is no plugin line" "" kp plugins images/box/plugins.toml "$kt/nope.toml"

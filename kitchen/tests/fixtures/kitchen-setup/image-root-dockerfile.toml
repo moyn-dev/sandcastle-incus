@@ -1,0 +1,5 @@
+# expect: accepted
+# image: {"dockerfile": "Dockerfile", "context": "", "files": [{"path": "packages.txt", "repository_path": "packages.txt"}]}
+[image]
+dockerfile = "Dockerfile"
+files = ["packages.txt"]

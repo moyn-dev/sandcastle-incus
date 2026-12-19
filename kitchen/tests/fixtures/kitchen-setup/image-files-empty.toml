@@ -1,0 +1,5 @@
+# expect: refused: [image] files "" is empty
+# branch: accepted
+[image]
+dockerfile = "Dockerfile"
+files = ["ok", ""]

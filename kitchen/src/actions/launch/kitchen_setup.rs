@@ -28,6 +28,88 @@ pub struct KitchenSetup {
     /// `[agents] plugins`: which of the Box's agent plugins (`images/box/plugins.toml`) it has.
     /// `None` without the key: all of them. `Some` of none: none.
     pub plugins: Option<Vec<String>>,
+    /// `[image]`: the Dockerfile a fresh Box's software is built from. Only [`KitchenSetup::parse`]
+    /// reads it; [`KitchenSetup::parse_branch`] leaves it `None`.
+    pub image: Option<ImageConfig>,
+}
+
+/// `[image]` of a `kitchen-setup.toml`: a Dockerfile and the build files beside it that its
+/// build context holds. Nothing here has been fetched: these are the paths as the file names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageConfig {
+    pub dockerfile: RepoPath,
+    /// In the file's order, none twice and never the Dockerfile itself, which is always sent.
+    pub files: Vec<ContextPath>,
+}
+
+/// A file's path from the repository's root: `/`-separated components, none empty, `.`, `..` or
+/// `.git`, with no backslash, control character, glob character or `:` in the first component.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RepoPath(String);
+
+/// A build file's path from the Dockerfile's directory, under the same rules as a [`RepoPath`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ContextPath(String);
+
+impl RepoPath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl ContextPath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl ImageConfig {
+    /// The Dockerfile's directory from the repository's root, `""` at the root.
+    pub fn context(&self) -> &str {
+        self.dockerfile
+            .0
+            .rsplit_once('/')
+            .map_or("", |(directory, _)| directory)
+    }
+
+    /// Where `file` is in the repository.
+    pub fn repository_path(&self, file: &ContextPath) -> RepoPath {
+        match self.context() {
+            "" => RepoPath(file.0.clone()),
+            directory => RepoPath(format!("{directory}/{}", file.0)),
+        }
+    }
+
+    /// The one shape both readers print for `[image]` (`kitchen.py image`), so the two can be
+    /// compared path by path.
+    pub fn normalized(&self) -> serde_json::Value {
+        serde_json::json!({
+            "dockerfile": self.dockerfile.as_str(),
+            "context": self.context(),
+            "files": self.files.iter().map(|file| serde_json::json!({
+                "path": file.as_str(),
+                "repository_path": self.repository_path(file).as_str(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// `[image]` of the default branch's file, read alone: the file must be TOML 1.0 and `[image]`
+    /// valid, and nothing else of the file is read, so no other setup of the default branch comes
+    /// with it.
+    pub fn parse_default(text: &str) -> Result<ReadImage, InvalidKitchenSetup> {
+        let file = toml_file(text)?;
+        let (image, left_out) = image(file.get("image"))?;
+
+        Ok(ReadImage { image, left_out })
+    }
+}
+
+/// What [`ImageConfig::parse_default`] read: the image, when the file asks for one, and the keys of
+/// `[image]` it left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadImage {
+    pub image: Option<ImageConfig>,
+    pub left_out: Vec<LeftOut>,
 }
 
 /// What a `kitchen-setup.toml` asks of the Box's token for the owner's container packages (GHCR).
@@ -367,23 +449,33 @@ impl LeftOut {
     }
 }
 
-const TOP: &[&str] = &["features", "setup", "secrets", "github", "agents"];
+const TOP: &[&str] = &["features", "setup", "secrets", "github", "agents", "image"];
 const FEATURES: &[&str] = &["nesting", "kvm"];
 
+/// Which part of a `kitchen-setup.toml` a reader reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Projection {
+    /// All of it, `[image]` too.
+    Full,
+    /// All but `[image]`, which is skipped whatever it holds: a branch never selects an image.
+    Branch,
+}
+
 impl KitchenSetup {
+    /// The whole file, `[image]` included, for a full check of a repository's config.
     pub fn parse(text: &str) -> Result<ReadSetup, InvalidKitchenSetup> {
-        // Python's tomllib refuses a byte order mark, and the Box reads the file with it.
-        if text.starts_with('\u{feff}') {
-            return refuse("not TOML: the file starts with a byte order mark");
-        }
-        let file: Table =
-            toml::from_str(text).map_err(|error| InvalidKitchenSetup(format!("not TOML: {}", error.message())))?;
-        if let Some(found) = first_toml_1_1(text) {
-            return refuse(format!(
-                "TOML 1.0 is required: line {} has {}, which only TOML 1.1 allows",
-                found.line, found.what
-            ));
-        }
+        Self::read(text, Projection::Full)
+    }
+
+    /// The file as a branch's setup: everything but `[image]`, which only the default branch's
+    /// file decides ([`ImageConfig::parse_default`]). A wrong `[image]` on a branch is neither
+    /// refused nor warned of.
+    pub fn parse_branch(text: &str) -> Result<ReadSetup, InvalidKitchenSetup> {
+        Self::read(text, Projection::Branch)
+    }
+
+    fn read(text: &str, projection: Projection) -> Result<ReadSetup, InvalidKitchenSetup> {
+        let file = toml_file(text)?;
         if file.contains_key("env") {
             return refuse(
                 "[env] is gone: the box keeps the secrets in ~/.kitchen-setup/env, outside the clone; read them from there",
@@ -394,7 +486,11 @@ impl KitchenSetup {
         let (secrets, in_secrets) = secrets(file.get("secrets"))?;
         let (siblings, packages, grants, in_github) = github(file.get("github"))?;
         let (plugins, in_agents) = agents(file.get("agents"))?;
-        let mut within = [in_features, in_setup, in_secrets, in_github, in_agents];
+        let (image, in_image) = match projection {
+            Projection::Full => image(file.get("image"))?,
+            Projection::Branch => (None, Vec::new()),
+        };
+        let mut within = [in_features, in_setup, in_secrets, in_github, in_agents, in_image];
         let left_out = file
             .iter()
             .flat_map(|(key, value)| match TOP.iter().position(|known| known == key) {
@@ -412,10 +508,111 @@ impl KitchenSetup {
                 packages,
                 grants,
                 plugins,
+                image,
             },
             left_out,
         })
     }
+}
+
+/// The file as a TOML table, refused as `kitchen.py` refuses it: Python's `tomllib` refuses a
+/// byte order mark and reads TOML 1.0 alone.
+fn toml_file(text: &str) -> Result<Table, InvalidKitchenSetup> {
+    if text.starts_with('\u{feff}') {
+        return refuse("not TOML: the file starts with a byte order mark");
+    }
+    let file: Table =
+        toml::from_str(text).map_err(|error| InvalidKitchenSetup(format!("not TOML: {}", error.message())))?;
+    if let Some(found) = first_toml_1_1(text) {
+        return refuse(format!(
+            "TOML 1.0 is required: line {} has {}, which only TOML 1.1 allows",
+            found.line, found.what
+        ));
+    }
+
+    Ok(file)
+}
+
+fn image(table: Option<&Value>) -> Result<(Option<ImageConfig>, Vec<LeftOut>), InvalidKitchenSetup> {
+    let Some(table) = table else {
+        return Ok((None, Vec::new()));
+    };
+    let table = table_of(table, "[image]")?;
+    let left_out = unknown(table, &["dockerfile", "files"], "[image]");
+    let Some(written) = table.get("dockerfile") else {
+        return refuse("[image] needs dockerfile = \"…\"");
+    };
+    let Some(dockerfile) = written.as_str().filter(|path| !path.is_empty()) else {
+        return refuse(format!(
+            "[image] dockerfile must be a path relative to the repository root, got {}",
+            shown(written)
+        ));
+    };
+    if let Some(fault) = path_fault(dockerfile) {
+        return refuse(format!("[image] dockerfile {} {fault}", key_shown(dockerfile)));
+    }
+    let dockerfile = RepoPath(dockerfile.to_owned());
+    let recipe = dockerfile.0.rsplit('/').next().unwrap_or_default().to_owned();
+
+    let listed = table.get("files").map_or(Some(Vec::new()), |listed| {
+        listed
+            .as_array()
+            .and_then(|list| list.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+    });
+    let Some(paths) = listed else {
+        return refuse(format!(
+            "[image] files must be a list of paths relative to the Dockerfile's directory, got {}",
+            shown(table.get("files").expect("a value that is not a list"))
+        ));
+    };
+    let mut files: Vec<ContextPath> = Vec::new();
+    for path in paths {
+        if let Some(fault) = path_fault(path) {
+            return refuse(format!("[image] files {} {fault}", key_shown(path)));
+        }
+        if path == recipe {
+            return refuse(format!(
+                "[image] files names {}, the Dockerfile itself, which is always sent",
+                key_shown(path)
+            ));
+        }
+        if files.iter().any(|file| file.0 == path) {
+            return refuse(format!("[image] files names {} twice", key_shown(path)));
+        }
+        files.push(ContextPath(path.to_owned()));
+    }
+
+    Ok((Some(ImageConfig { dockerfile, files }), left_out))
+}
+
+/// Why a path of `[image]` is refused, checked in this order by both readers, or `None`.
+fn path_fault(path: &str) -> Option<&'static str> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let fault = if path.is_empty() {
+        "is empty"
+    } else if path.chars().any(char::is_control) {
+        "has a control character"
+    } else if path.contains('\\') {
+        "has a backslash"
+    } else if path.starts_with('/') {
+        "is absolute"
+    } else if path.ends_with('/') {
+        "ends with /, which names a directory"
+    } else if parts[0].contains(':') {
+        "names a drive or a URL"
+    } else if parts.iter().any(|part| part.is_empty()) {
+        "has an empty component"
+    } else if parts.iter().any(|part| matches!(*part, "." | "..")) {
+        "has a . or .. component"
+    } else if parts.iter().any(|part| part.eq_ignore_ascii_case(".git")) {
+        "has a .git component"
+    } else if path.contains(['*', '?', '[', ']']) {
+        "has a glob character"
+    } else {
+        return None;
+    };
+
+    Some(fault)
 }
 
 fn features(table: Option<&Value>) -> Result<(Features, Vec<LeftOut>), InvalidKitchenSetup> {
