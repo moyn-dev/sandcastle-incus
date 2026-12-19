@@ -115,8 +115,8 @@ export interface ThreadDetail {
     tool_calls: number;
     tool_errors: number;
     last_at: string | null;
-    /** The thread's newest tool call: its name, never its input. */
-    last_tool: { at: string; name: string; failed: boolean } | null;
+    /** The thread's newest tool call: its name and its text in one line, redacted; `null` text in an older sample. */
+    last_tool: { at: string; name: string; text: string | null; failed: boolean } | null;
 }
 
 /** The person's own Boxes at a glance: the Dashboard's `attention` prop. */

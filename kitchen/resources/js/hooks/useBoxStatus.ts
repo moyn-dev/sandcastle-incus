@@ -123,6 +123,7 @@ function threadDetail(value: unknown): boolean {
                 (record(value.last_tool) &&
                     typeof value.last_tool.at === 'string' &&
                     typeof value.last_tool.name === 'string' &&
+                    nullableString(value.last_tool.text) &&
                     typeof value.last_tool.failed === 'boolean')))
     );
 }

@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { useCallback, useEffect, useReducer, useState, type ReactNode } from 'react';
+import { useEffect, useReducer, useState, type ReactNode } from 'react';
 
 import useBoxStatus from '@/hooks/useBoxStatus';
 import type { ListPage } from '@/types/boxes';
@@ -11,6 +11,7 @@ import type {
     DashboardThread,
     ListedBox,
     PullStatus,
+    ThreadDetail,
 } from '@/types/lists';
 import BoxButtons from './BoxButtons';
 import BoxIcon from './BoxIcon';
@@ -34,16 +35,11 @@ const reviews = {
     changes_requested: ['changes requested', 'text-bad'],
     required: ['review required', 'text-muted'],
 } as const;
-const columns = 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_10rem_14rem_8rem_13.75rem] lg:items-center';
 const flame = 'bg-orange-500/15 text-orange-800 dark:text-orange-300';
+const chip = 'rounded-md bg-code px-2 py-0.5';
 
-interface Counts {
-    waiting: number;
-    working: number;
-    connected: number;
-}
-
-function DeviceLine({ devices, connected }: { devices: T3['devices']; connected: number }) {
+function DeviceLine({ devices }: { devices: T3['devices'] }) {
+    const connected = devices.filter((d) => d.connected).length;
     const latest = Math.max(...devices.map((d) => (d.last_active_at ? Date.parse(d.last_active_at) : 0)));
     return (
         <div className="flex items-center gap-1.5 text-xs text-muted">
@@ -54,7 +50,7 @@ function DeviceLine({ devices, connected }: { devices: T3['devices']; connected:
                 <span>
                     {devices.length} linked ·{' '}
                     {connected || !latest ? (
-                        `${connected} connected now`
+                        <span className={connected ? 'text-ok' : ''}>{connected} connected now</span>
                     ) : (
                         <>
                             active <When at={new Date(latest).toISOString()} />
@@ -71,14 +67,13 @@ function PullLine({ pull }: { pull: PullStatus }) {
     const check = checks[pull.checks];
     const review = reviews[pull.review];
     return (
-        <div className="flex flex-wrap items-center gap-x-2 text-xs" aria-label={`pull request #${pull.number}`}>
-            <a href={pull.url} className="font-medium">
-                PR #{pull.number}
+        <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label={`pull request #${pull.number}`}>
+            <a href={pull.url} className={`${chip} font-medium`}>
+                PR #{pull.number} <span className={pullColors[pull.state]}>{pull.state}</span>
             </a>
-            <span className={pullColors[pull.state]}>{pull.state}</span>
-            {ongoing && check && <span className={check[1]}>{check[0]}</span>}
-            {ongoing && <span className={review[1]}>{review[0]}</span>}
-            {ongoing && pull.mergeable === 'conflicts' && <span className="text-bad">conflicts</span>}
+            {ongoing && check && <span className={`${chip} ${check[1]}`}>{check[0]}</span>}
+            {ongoing && <span className={`${chip} ${review[1]}`}>{review[0]}</span>}
+            {ongoing && pull.mergeable === 'conflicts' && <span className={`${chip} text-bad`}>conflicts</span>}
         </div>
     );
 }
@@ -94,9 +89,7 @@ function UsageLines({ usage, stale }: { usage: BoxUsage; stale: boolean }) {
     const newest = usage.points[usage.points.length - 1];
     const cpu = usage.points.map((p) => p.cpu_percent);
     const memory = usage.points.map((p) => p.memory_bytes);
-    const times = usage.points.map((p) =>
-        new Date(p.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    );
+    const times = usage.points.map((p) => clock(p.at));
     const limit = usage.memory_limit_bytes;
     const used = limit > 0 ? `${gib(newest.memory_bytes)} / ${gib(limit)} GiB` : `${gib(newest.memory_bytes)} GiB`;
     return (
@@ -153,26 +146,16 @@ function perMinute(points: ActivityPoint[], key: 'tokens' | 'tool_calls'): (numb
     });
 }
 
-/**
- * What the agents on a running Box did: tokens and tool calls over the last hour with a line per minute, errors,
- * the totals since the Box was made, and the newest tool call and prompt. Dimmed and marked when the numbers are old.
- */
-function ActivityLines({ activity, stale }: { activity: BoxActivity; stale: boolean }) {
-    const { hour, total, last_tool: tool, last_prompt: prompt } = activity;
+/** Tokens and tool calls over the last hour with a line per minute, and errors. */
+function ActivityRates({ activity, stale }: { activity: BoxActivity; stale: boolean }) {
+    const { hour } = activity;
     const times = activity.points.map((p) => clock(p.at));
     const tokens = perMinute(activity.points, 'tokens');
     const tools = perMinute(activity.points, 'tool_calls');
     const labelled = (values: (number | null)[], what: string) =>
         values.map((v, i) => `${times[i]}: ${v === null ? 'not known' : `${compact(Math.round(v))} ${what} a minute`}`);
-    const agents = Object.entries(total.agents)
-        .map(([name, t]) => `${name}: ${compact(t.input)} in, ${compact(t.output)} out`)
-        .join('\n');
     return (
-        <div
-            className={`mt-2 min-w-0 space-y-0.5 text-xs tabular-nums ${stale ? 'opacity-60' : ''}`}
-            aria-label="agent activity"
-            title={stale ? `Last read ${new Date(activity.sampled_at).toLocaleString()}` : undefined}
-        >
+        <div className={`space-y-0.5 text-xs tabular-nums ${stale ? 'opacity-60' : ''}`}>
             <div className="flex items-center justify-between gap-2">
                 <span>{compact(hour.tokens)} tokens/h</span>
                 <Sparkline
@@ -194,6 +177,18 @@ function ActivityLines({ activity, stale }: { activity: BoxActivity; stale: bool
             <div className={hour.tool_errors > 0 ? 'text-bad' : 'text-muted'}>
                 {compact(hour.tool_errors)} {hour.tool_errors === 1 ? 'error' : 'errors'}/h
             </div>
+        </div>
+    );
+}
+
+/** The totals since the Box was made, and the newest tool call and prompt, each on a line of its own. */
+function ActivityLatest({ activity, stale }: { activity: BoxActivity; stale: boolean }) {
+    const { total, last_tool: tool, last_prompt: prompt } = activity;
+    const agents = Object.entries(total.agents)
+        .map(([name, t]) => `${name}: ${compact(t.input)} in, ${compact(t.output)} out`)
+        .join('\n');
+    return (
+        <div className={`min-w-0 space-y-0.5 text-xs tabular-nums ${stale ? 'opacity-60' : ''}`}>
             <div
                 className="truncate text-muted"
                 title={`Since the Box was made, earlier launches included\n${agents}`.trim()}
@@ -236,12 +231,21 @@ const threadStates = {
     settled: ['bg-border', 'settled'],
 } as const;
 
-/** A row lists this many threads, those that wait or work first; the table has them all. */
+/** A card lists this many threads, those that wait or work first; the table has them all. */
 const LINES = 5;
 const stateOrder = { waiting: 0, working: 1, settled: 2 } as const;
+/** T3's turn item types, in a word, for a tool line; a dynamic tool's own name is already a word. */
+const toolWords: Record<string, string> = { command_execution: 'command', file_change: 'edit', subagent: 'subagent' };
 
 function lastActivity(thread: DashboardThread): string | null {
     return thread.detail?.last_tool?.at ?? thread.detail?.last_at ?? null;
+}
+
+/** A thread's newest tool as the Box-level "Last:" line says it: `command: cargo test`, or `Read /src/main.rs`. */
+function toolLine(tool: NonNullable<ThreadDetail['last_tool']>): string {
+    const word = toolWords[tool.name] ?? tool.name;
+    if (!tool.text) return word;
+    return tool.text.startsWith(tool.name) ? tool.text : `${word}: ${tool.text}`;
 }
 
 /**
@@ -252,7 +256,7 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
     if (threads.stale) {
         return (
             <div
-                className="mt-2 text-xs text-muted italic"
+                className="text-xs text-muted italic"
                 title="The Kitchen could not read the Box's T3 lately, so its threads are not shown."
             >
                 threads stale
@@ -265,18 +269,22 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
             </div>
         );
     }
-    if (!threads.threads.length) return <div className="mt-2 text-xs text-muted">No T3 threads</div>;
+    if (!threads.threads.length) return <div className="text-xs text-muted">No T3 threads</div>;
     const shown = [...threads.threads].sort((a, b) => stateOrder[a.state] - stateOrder[b.state]).slice(0, LINES);
     return (
-        <div className="mt-2 min-w-0 text-xs">
-            <ul className="space-y-1" aria-label="T3 threads">
+        <div className="min-w-0">
+            <ul className="divide-y divide-border" aria-label="T3 threads">
                 {shown.map((thread, index) => {
                     const [dot, words] = threadStates[thread.state];
                     const tool = thread.detail?.last_tool;
+                    const agent = thread.detail?.agent;
                     const at = lastActivity(thread);
                     return (
-                        <li key={index} className="grid grid-cols-[0.625rem_minmax(0,1fr)] items-baseline gap-x-1.5">
-                            <span className={`size-2 rounded-full ${dot}`}>
+                        <li
+                            key={index}
+                            className="grid grid-cols-[0.625rem_minmax(0,1fr)_auto] items-baseline gap-x-2 py-1.5"
+                        >
+                            <span className={`inline-block size-2.5 rounded-full ${dot}`}>
                                 <span className="sr-only">{words}:</span>
                             </span>
                             <span className="min-w-0">
@@ -285,32 +293,30 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
                                 </span>
                                 {thread.question ? (
                                     <span
-                                        className="block truncate text-orange-800 dark:text-orange-300"
+                                        className="block truncate text-xs text-orange-800 dark:text-orange-300"
                                         title={thread.question}
                                     >
-                                        asks: {thread.question}
+                                        asks: “{thread.question}”
                                     </span>
                                 ) : (
                                     tool && (
-                                        <span className="block truncate text-muted">
-                                            {tool.name}
+                                        <span className="block truncate text-xs text-muted" title={toolLine(tool)}>
+                                            <code className="bg-transparent p-0">{toolLine(tool)}</code>
                                             {tool.failed && <span className="text-bad"> failed</span>}
                                         </span>
                                     )
                                 )}
-                                {(thread.detail?.agent || at) && (
-                                    <span className="block text-muted">
-                                        {thread.detail?.agent}
-                                        {thread.detail?.agent && at && ' · '}
-                                        {at && <When at={at} />}
-                                    </span>
-                                )}
+                            </span>
+                            <span className="text-xs whitespace-nowrap text-muted tabular-nums">
+                                {agent}
+                                {agent && at && ' · '}
+                                {at && <When at={at} />}
                             </span>
                         </li>
                     );
                 })}
             </ul>
-            <details className="mt-1 text-muted">
+            <details className="mt-1 text-xs text-muted">
                 <summary className="cursor-pointer">
                     Threads table
                     {threads.threads.length > shown.length && ` (${threads.threads.length - shown.length} more)`}
@@ -357,15 +363,8 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
     );
 }
 
-function Row({
-    box,
-    from,
-    report,
-}: {
-    box: ListedBox;
-    from: ListPage;
-    report: (machine: string, counts: Counts | null) => void;
-}) {
+/** One Box as a card (#462): who and what on top, then its T3 and threads, its numbers, and its launch and buttons. */
+function Card({ box, from }: { box: ListedBox; from: ListPage }) {
     const [open, setOpen] = useState(false);
     const [, tick] = useReducer((n: number) => n + 1, 0);
     const busy = box.job?.state === 'queued' || box.job?.state === 'running';
@@ -374,16 +373,14 @@ function Row({
     const state = enabled ? t3.state : undefined;
     const waiting = state?.threads.filter((t) => t.state === 'waiting').length ?? 0;
     const working = state?.threads.filter((t) => t.state === 'working').length ?? 0;
-    const connected = state?.devices.filter((d) => d.connected).length ?? 0;
     const countdown = remaining(state, Date.now());
     const github = useBoxStatus(box.machine);
     const issueState = github.status ? github.status.issue_state : box.issue_state;
     const title = github.status?.title ?? box.title;
-
-    useEffect(() => {
-        report(box.machine, { waiting, working, connected });
-        return () => report(box.machine, null);
-    }, [box.machine, report, waiting, working, connected]);
+    const running = box.state === 'running';
+    const usage = running ? github.status?.usage : null;
+    const activity = running ? github.status?.activity : null;
+    const threads = running ? github.status?.threads : null;
 
     useEffect(() => {
         const timer = window.setInterval(tick, countdown ? 1000 : 60000);
@@ -391,46 +388,69 @@ function Row({
     }, [!!countdown]);
 
     const log = box.launch_job ? `/jobs/${box.launch_job}` : `/boxes/${box.machine}/log`;
+    const stats = `/boxes/${box.machine}/stats`;
     return (
         <article
             aria-label={box.machine}
-            className={`${columns} relative grid-cols-2 border-t border-border py-5 px-4 text-sm ${waiting ? 'shadow-[inset_3px_0_0_#f97316]' : ''}`}
+            className={`relative flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 text-sm ${waiting ? 'border-orange-500/60 shadow-[inset_3px_0_0_#f97316]' : 'border-border'}`}
         >
-            <div className="col-span-2 min-w-0 wrap-anywhere lg:col-span-1">
-                <div className="font-mono font-semibold">
-                    <span className="mr-2 text-accent" title="Box ID">
-                        {box.id}
+            <div className="min-w-0 space-y-1 wrap-anywhere">
+                <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 font-mono font-semibold">
+                        <span className="mr-2 text-accent" title="Box ID">
+                            {box.id}
+                        </span>
+                        {box.machine}
+                        {box.t3_hub && (
+                            <Link
+                                href="/t3-hub"
+                                className="ml-2 rounded-full bg-accent/10 px-2 py-0.5 font-sans text-xs font-semibold text-accent no-underline"
+                                title="Your T3 hub: its agents can work on every Box linked into it."
+                            >
+                                T3 hub
+                            </Link>
+                        )}
+                    </div>
+                    <span
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${running ? 'bg-ok/10 text-ok' : 'bg-code text-muted'}`}
+                    >
+                        <span className="size-1.5 rounded-full bg-current" />
+                        {states[box.state]}
                     </span>
-                    {box.machine}
-                    {box.t3_hub && (
-                        <Link
-                            href="/t3-hub"
-                            className="ml-2 rounded-full bg-accent/10 px-2 py-0.5 font-sans text-xs font-semibold text-accent no-underline"
-                            title="Your T3 hub: its agents can work on every Box linked into it."
+                </div>
+                <div>
+                    {box.path ? (
+                        <a href={box.target.github_url}>{box.target.label}</a>
+                    ) : (
+                        <Link href={box.target.path}>{box.target.label}</Link>
+                    )}
+                    {issueState && <span className={`ml-2 text-xs ${colors[issueState]}`}>{issueState}</span>}
+                    {github.stale && (
+                        <span
+                            className="ml-2 text-xs text-muted italic"
+                            title="GitHub did not answer, so this is the last status known."
                         >
-                            T3 hub
-                        </Link>
+                            stale
+                        </span>
                     )}
                 </div>
-                {box.path ? (
-                    <a href={box.target.github_url}>{box.target.label}</a>
-                ) : (
-                    <Link href={box.target.path}>{box.target.label}</Link>
-                )}
-                {issueState && <span className={`ml-2 text-xs ${colors[issueState]}`}>{issueState}</span>}
-                {github.stale && (
-                    <span
-                        className="ml-2 text-xs text-muted italic"
-                        title="GitHub did not answer, so this is the last status known."
-                    >
-                        stale
-                    </span>
-                )}
                 {title && <div className="text-muted">{title}</div>}
                 {github.status?.pull && <PullLine pull={github.status.pull} />}
-                {!box.mine && box.launcher && <div className="text-muted">by {box.launcher}</div>}
+                {!box.mine && box.launcher && <div className="text-xs text-muted">by {box.launcher}</div>}
+                {box.job && (busy || (box.job.kind !== 'launch' && !box.path)) && (
+                    <div className="text-xs">
+                        <Link href={`/jobs/${box.job.id}`}>
+                            {box.job.kind} <JobStateTag state={box.job.state} />
+                        </Link>
+                    </div>
+                )}
+                {box.work && (
+                    <div className="text-xs text-muted">
+                        {box.work === 'clean' ? 'work all pushed' : 'work not pushed'}
+                    </div>
+                )}
                 {box.path && (
-                    <details className="mt-1 text-xs text-muted">
+                    <details className="text-xs text-muted">
                         <summary className="cursor-pointer">Connect</summary>
                         <code className="select-all">sc connect {box.path}</code>
                         {box.herdr_link && (
@@ -441,49 +461,21 @@ function Row({
                     </details>
                 )}
             </div>
-            <div className="space-y-1">
-                <span
-                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${box.state === 'running' ? 'bg-ok/10 text-ok' : 'bg-code text-muted'}`}
-                >
-                    <span className="size-1.5 rounded-full bg-current" />
-                    {states[box.state]}
-                </span>
-                {box.job && (busy || (box.job.kind !== 'launch' && !box.path)) && (
-                    <div>
-                        <Link href={`/jobs/${box.job.id}`}>
-                            {box.job.kind} <JobStateTag state={box.job.state} />
-                        </Link>
-                    </div>
-                )}
-                {box.state === 'running' && github.status?.usage && (
-                    <Link
-                        href={`/boxes/${box.machine}/stats`}
-                        className="block text-inherit no-underline"
-                        aria-label={`Statistics of ${box.machine}`}
-                    >
-                        <UsageLines usage={github.status.usage} stale={github.failed || github.status.usage.stale} />
-                    </Link>
-                )}
-                {box.work && (
-                    <div className="text-xs text-muted">
-                        {box.work === 'clean' ? 'work all pushed' : 'work not pushed'}
-                    </div>
-                )}
-            </div>
-            <div className="col-span-2 row-start-3 space-y-1.5 lg:col-span-1 lg:row-start-auto">
+
+            <section aria-label="T3" className="space-y-1.5 border-t border-border pt-3">
                 {state ? (
-                    <>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <span
-                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${waiting ? flame : 'bg-ok/10 text-ok'}`}
+                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${waiting ? flame : 'bg-ok/10 text-ok'}`}
                         >
                             <span className="size-1.5 rounded-full bg-current" />
                             {waiting ? `${waiting} waiting for you` : working ? `${working} working` : 'All settled'}
                         </span>
-                        <DeviceLine devices={state.devices} connected={connected} />
-                        {countdown && <div className="text-xs font-medium text-accent tabular-nums">{countdown}</div>}
-                    </>
+                        <DeviceLine devices={state.devices} />
+                        {countdown && <span className="text-xs font-medium text-accent tabular-nums">{countdown}</span>}
+                    </div>
                 ) : (
-                    <span className="text-muted">
+                    <div className="text-xs text-muted">
                         {!box.reach
                             ? 'Restricted'
                             : box.state === 'stopped' || box.state === 'absent'
@@ -491,49 +483,47 @@ function Row({
                               : !enabled || state === null
                                 ? 'T3 unavailable'
                                 : 'Checking T3…'}
-                    </span>
-                )}
-                {box.state === 'running' && github.status?.threads && (
-                    // A failed ask keeps the last answer, whose threads may no longer be live.
-                    <ThreadLines
-                        threads={
-                            github.failed
-                                ? { ...github.status.threads, stale: true, threads: [] }
-                                : github.status.threads
-                        }
-                    />
-                )}
-                {box.state === 'running' && github.status?.activity && (
-                    <Link
-                        href={`/boxes/${box.machine}/stats`}
-                        className="block text-inherit no-underline"
-                        aria-label={`Agent statistics of ${box.machine}`}
-                    >
-                        <ActivityLines
-                            activity={github.status.activity}
-                            stale={github.failed || github.status.activity.stale}
-                        />
-                    </Link>
-                )}
-            </div>
-            <div className="col-start-2 row-start-2 lg:col-start-auto lg:row-start-auto">
-                <div className="font-medium tabular-nums">
-                    <When at={box.launched_at} />
-                </div>
-                <Link href={log} className={`text-xs ${box.last_launch === 'failed' ? 'text-bad' : 'text-ok'}`}>
-                    {box.last_launch === 'failed'
-                        ? 'Failed · see log'
-                        : box.last_launch === 'done'
-                          ? 'Launched'
-                          : 'Launch log'}
-                </Link>
-                {box.paired_at && (
-                    <div className="text-xs text-muted">
-                        Paired <When at={box.paired_at} />
                     </div>
                 )}
-            </div>
-            <div className="col-span-2 lg:col-span-1">
+                {threads && (
+                    // A failed ask keeps the last answer, whose threads may no longer be live.
+                    <ThreadLines threads={github.failed ? { ...threads, stale: true, threads: [] } : threads} />
+                )}
+            </section>
+
+            {(usage || activity) && (
+                <Link
+                    href={stats}
+                    className="block space-y-2 border-t border-border pt-3 text-inherit no-underline"
+                    aria-label={`Statistics of ${box.machine}`}
+                >
+                    <div className="grid grid-cols-2 gap-x-4">
+                        {usage ? <UsageLines usage={usage} stale={github.failed || usage.stale} /> : <span />}
+                        {activity && <ActivityRates activity={activity} stale={github.failed || activity.stale} />}
+                    </div>
+                    {activity && <ActivityLatest activity={activity} stale={github.failed || activity.stale} />}
+                </Link>
+            )}
+
+            <div className="mt-auto flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-t border-border pt-3">
+                <div className="text-xs">
+                    <div className="tabular-nums">
+                        <span className="text-muted">Last launch </span>
+                        <When at={box.launched_at} />
+                    </div>
+                    <Link href={log} className={box.last_launch === 'failed' ? 'text-bad' : 'text-ok'}>
+                        {box.last_launch === 'failed'
+                            ? 'Failed · see log'
+                            : box.last_launch === 'done'
+                              ? 'Launched'
+                              : 'Launch log'}
+                    </Link>
+                    {box.paired_at && (
+                        <div className="text-muted">
+                            Paired <When at={box.paired_at} />
+                        </div>
+                    )}
+                </div>
                 <BoxButtons
                     box={box}
                     busy={busy}
@@ -573,52 +563,14 @@ export default function BoxList({
     heading: ReactNode;
     children?: ReactNode;
 }) {
-    const [counts, setCounts] = useState(new Map<string, Counts>());
-    const report = useCallback((machine: string, next: Counts | null) => {
-        setCounts((previous) => {
-            const updated = new Map(previous);
-            if (next) updated.set(machine, next);
-            else updated.delete(machine);
-            return updated;
-        });
-    }, []);
-    const totals = { waiting: 0, working: 0, connected: 0 };
-    for (const row of counts.values()) {
-        totals.waiting += row.waiting;
-        totals.working += row.working;
-        totals.connected += row.connected;
-    }
     return (
         <section>
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 [&_h1]:mb-0">
-                {heading}
-                {boxes.length > 0 && (
-                    <div className="flex flex-wrap gap-2 text-xs tabular-nums" aria-live="polite">
-                        <span className={`rounded-full px-3 py-1.5 ${totals.waiting ? flame : 'bg-code'}`}>
-                            <strong>{totals.waiting}</strong> waiting for you
-                        </span>
-                        <span className="rounded-full bg-code px-3 py-1.5">
-                            <strong>{totals.working}</strong> working
-                        </span>
-                        <span className="rounded-full bg-code px-3 py-1.5">
-                            <strong>{totals.connected}</strong> {totals.connected === 1 ? 'device' : 'devices'}{' '}
-                            connected now
-                        </span>
-                    </div>
-                )}
-            </div>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 [&_h1]:mb-0">{heading}</div>
             {children}
             {boxes.length > 0 && (
-                <div className="mt-4 overflow-hidden rounded-xl border border-border">
-                    <div className={`${columns} hidden bg-bg px-4 py-3 text-xs font-semibold text-muted lg:grid`}>
-                        <span>Box</span>
-                        <span>State</span>
-                        <span>T3</span>
-                        <span>Last launch</span>
-                        <span>Actions</span>
-                    </div>
+                <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(min(100%,22.5rem),1fr))] gap-3.5">
                     {boxes.map((box) => (
-                        <Row key={box.machine} box={box} from={from} report={report} />
+                        <Card key={box.machine} box={box} from={from} />
                     ))}
                 </div>
             )}
