@@ -15,8 +15,9 @@ pub use self::bake::bake;
 pub use self::box_files::archive as box_files_archive;
 pub use self::first_thread::FirstThread;
 pub use self::kitchen_setup::{
-    Features, Grant, GrantTarget, HostAccess, InvalidKitchenSetup, InvalidSiblings, KitchenSetup, LeftOut, MAX_GRANTS,
-    MAX_SIBLINGS, Need, Packages, ReadSetup, SecretAsk, SecretName, SiblingName, Siblings,
+    ContextPath, Features, Grant, GrantTarget, HostAccess, ImageConfig, InvalidKitchenSetup, InvalidSiblings,
+    KitchenSetup, LeftOut, MAX_GRANTS, MAX_SIBLINGS, Need, Packages, ReadImage, ReadSetup, RepoPath, SecretAsk,
+    SecretName, SiblingName, Siblings,
 };
 pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};

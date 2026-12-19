@@ -1,0 +1,11 @@
+# expect: accepted
+# image: {"dockerfile": ".kitchen/Dockerfile", "context": ".kitchen", "files": [{"path": "packages.txt", "repository_path": ".kitchen/packages.txt"}]}
+[features]
+nesting = "required"
+[setup]
+apt = ["jq"]
+[image]
+dockerfile = ".kitchen/Dockerfile"
+files = ["packages.txt"]
+[agents]
+plugins = ["pstack"]

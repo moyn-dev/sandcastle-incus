@@ -1,0 +1,3 @@
+# expect: refused: [image] must be a table
+# branch: accepted
+image = ".kitchen/Dockerfile"

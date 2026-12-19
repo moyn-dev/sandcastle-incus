@@ -247,7 +247,7 @@ async fn default_branch(repository: &Repository, log: &mut JobLog) -> Result<Def
             log.say("kitchen-setup.toml: none on the default branch").await?;
             KitchenSetup::default()
         }
-        Some(text) => match KitchenSetup::parse(text) {
+        Some(text) => match KitchenSetup::parse_branch(text) {
             Ok(read) => {
                 log.say("kitchen-setup.toml: from the default branch").await?;
                 for left_out in &read.left_out {

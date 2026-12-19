@@ -1013,6 +1013,34 @@ Everyone who can reach a Box can read the pull token, and it reads every package
 A renewal that fails makes `get` fail, so `gh` and git get no token until a renewal succeeds or a Launch sends a
 new one, even in the last 10 minutes the old token is still valid. kitchen-setup behaved the same.
 
+### `[image]` (#472)
+
+`[image]` names the Dockerfile a fresh Box's software is to be built from, and the build files beside it:
+
+```toml
+[image]
+dockerfile = ".kitchen/Dockerfile"   # from the repository's root
+files = ["packages.txt"]             # from the Dockerfile's directory; without it, the Dockerfile alone
+```
+
+Only the default branch's file selects an image, so the two readers have three projections. The whole file
+(`KitchenSetup::parse`, `kitchen.py plan`) checks `[image]` with everything else, for a config check. A branch's
+setup (`KitchenSetup::parse_branch`, and `kitchen.py box`, `plugins`, `skills`, `secrets` and `features`, which
+`box.sh` and a Launch use) skips `[image]` whatever it holds: no refusal and no warning, and `kitchen.py box`
+assigns nothing for it. `[image]` alone (`ImageConfig::parse_default`, `kitchen.py image`) reads only `[image]` of
+the default branch's file and prints one line of JSON, `null` without it:
+
+```json
+{"dockerfile": ".kitchen/Dockerfile", "context": ".kitchen", "files": [{"path": "packages.txt", "repository_path": ".kitchen/packages.txt"}]}
+```
+
+Each path is refused, in this order, when it is empty, has a control character, a backslash, starts with `/`, ends
+with `/`, has a `:` in its first component (a drive or a URL), an empty, `.` or `..` component, a `.git` component in
+any case, or a glob character (`*?[]`). `files` must not name a path twice or the Dockerfile itself. Case and
+Unicode are kept as written. A key of `[image]` the reader does not know is left out with a warning, like any other.
+Nothing is fetched or built from it yet: a Launch still starts from the stock or the Repository image until the
+Kitchen reads the default branch's pinned `[image]`.
+
 ## Files on the Box
 
 Everything a Launch writes is under `~/.kitchen-setup`: `box/`, `kitchen-setup.toml`, `env`, `github-renewal`,

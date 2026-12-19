@@ -1,0 +1,12 @@
+# expect: accepted
+# warns: [zebra] is unknown to this version and left out
+# warns: [image] platform is unknown to this version and left out
+# warns: [image] "build args" is unknown to this version and left out
+# branch-warns: [zebra] is unknown to this version and left out
+# image: {"dockerfile": "Dockerfile", "context": "", "files": []}
+[zebra]
+stripes = true
+[image]
+platform = "linux/arm64"
+dockerfile = "Dockerfile"
+"build args" = { A = "1" }

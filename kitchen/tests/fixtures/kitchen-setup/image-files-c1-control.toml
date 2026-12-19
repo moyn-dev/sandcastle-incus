@@ -1,0 +1,5 @@
+# expect: refused: [image] files "a\u0085b" has a control character
+# branch: accepted
+[image]
+dockerfile = "Dockerfile"
+files = ["ok", "a\u0085b"]

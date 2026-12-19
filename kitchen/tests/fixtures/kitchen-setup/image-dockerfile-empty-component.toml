@@ -1,0 +1,4 @@
+# expect: refused: [image] dockerfile "a//b" has an empty component
+# branch: accepted
+[image]
+dockerfile = "a//b"
