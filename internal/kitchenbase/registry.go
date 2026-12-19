@@ -295,3 +295,49 @@ func (r *registry) putManifest(ctx context.Context, repo, ref, mediaType string,
 	}
 	return nil
 }
+
+// Registry reads manifests and blobs from a registry, for a planner that resolves references to digests. It
+// answers one authentication challenge per request, anonymously when the config has no credential.
+type Registry struct{ r *registry }
+
+// OpenRegistry connects to a registry for reading.
+func OpenRegistry(c RegistryConfig) (*Registry, error) {
+	r, err := newRegistry(c)
+	if err != nil {
+		return nil, err
+	}
+	return &Registry{r: r}, nil
+}
+
+// Manifest returns the manifest a tag or digest names and the digest of its bytes, or found false for none. A
+// digest reference whose bytes have another digest is an error.
+func (r *Registry) Manifest(ctx context.Context, repo, ref string) (body []byte, digest string, found bool, err error) {
+	body, digest, found, err = r.r.manifest(ctx, repo, ref)
+	if err == nil && found && strings.HasPrefix(ref, "sha256:") && digest != ref {
+		return nil, "", false, fmt.Errorf("manifest %s of %s has the digest %s", ref, repo, digest)
+	}
+	return body, digest, found, err
+}
+
+// Blob returns a blob of at most limit bytes, checked against its digest.
+func (r *Registry) Blob(ctx context.Context, repo, digest string, limit int64) ([]byte, error) {
+	resp, err := r.r.do(ctx, http.MethodGet, "/v2/"+repo+"/blobs/"+digest, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError("GET blob "+digest, resp)
+	}
+	defer drain(resp)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("blob %s of %s is more than %d bytes", digest, repo, limit)
+	}
+	if got := digestOf(body); got != digest {
+		return nil, fmt.Errorf("blob %s of %s has the digest %s", digest, repo, got)
+	}
+	return body, nil
+}
