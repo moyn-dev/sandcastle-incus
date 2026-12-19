@@ -9,6 +9,7 @@ use laravel::prelude::*;
 use laravel::process::{OutputKind, Process, ProcessTimedOut};
 use laravel::stream::StreamExt;
 
+use super::tool_bundle::{self, ToolBundles};
 use super::{
     BoxName, BoxSecrets, FirstThread, KitchenSetup, LaunchTarget, Packages, SiblingName, Siblings, TargetKind,
     box_files_archive,
@@ -193,6 +194,11 @@ async fn launch(
     let config = laravel::config();
     let settings = config.section::<Launch>();
 
+    // Off unless an operator set the store (#472); a half-set mode stops before anything is made.
+    let tool_bundles = match ToolBundles::configured(settings) {
+        Ok(bundles) => bundles,
+        Err(failure) => return stop(failure),
+    };
     let mut secrets = BoxSecrets::default();
     let mut given = Vec::new();
     let proxy_url = match (&settings.proxy_url, &settings.proxy_api_key) {
@@ -272,6 +278,9 @@ async fn launch(
 
     log.begin(2, "files").await?;
     send_files(&name, kitchen_setup.0.as_deref(), thread.as_ref(), log).await?;
+    if let Some(bundles) = &tool_bundles {
+        tool_bundle::deliver(bundles, &name, log).await?;
+    }
 
     let renewal = for_box.offer(&record).await?;
     secrets.set("GH_RENEWAL_SECRET", renewal.as_str());
@@ -412,7 +421,7 @@ pub(super) async fn send_files(
         sc::connect(
             name,
             &format!(
-                "mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml{old_thread} && \
+                "mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle{old_thread} && \
                  tar -x -C ~/.kitchen-setup"
             ),
         )?

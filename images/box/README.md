@@ -54,7 +54,7 @@ writer's Launch may start from the repository's own image instead, see "Reposito
 
 `scripts/box-tools.sh` packs what `mise.toml` pins, for one Kitchen release and one Linux architecture, into a
 signed, relocatable bundle (issue 472). A Launch uses it only in the Kitchen's tool bundle mode, which is off unless
-an operator turns it on (`kitchen/README.md`, "The tool bundle"); otherwise a Box gets its tools from the image and
+an operator turns it on (`KITCHEN_TOOL_BUNDLE_STORE`, `docs/usage.html`); otherwise a Box gets its tools from the image and
 `box.sh tools` as below. `docs/usage.html`, "The Box's tool bundle", lists the verbs.
 
 - The locks here are the source. `mise.lock` holds `linux-x64`, `linux-arm64` and `macos-arm64` for every pin, and
@@ -126,10 +126,10 @@ holds `box/...` and optionally `kitchen-setup.toml` and `thread/` at its root:
 
 ```sh
 tar --no-xattrs -C <dir holding box/ and kitchen-setup.toml> -c box [kitchen-setup.toml] [thread] |
-  sc connect <machine> -- 'mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup'
+  sc connect <machine> -- 'mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle && tar -x -C ~/.kitchen-setup'
 ```
 
-The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now. A Launch that sends
+The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now, and the tool bundle manifest an earlier Launch sent, so only a Launch in the tool bundle mode installs a bundle. In that mode the Launch then runs `install-bundle.sh probe` and `install-bundle.sh receive`, see "The tool bundle on a Box". A Launch that sends
 `thread/` also runs `rm -rf ~/.kitchen-setup/thread` first, so no file of an earlier first thread is left; a Launch
 without one leaves `thread/` as it is, so a relaunch keeps the thread the Box started. Send the copy of this
 directory that belongs to the Kitchen's own release, not the image's: a Box keeps the scripts of its last Launch.

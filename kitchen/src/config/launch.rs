@@ -41,4 +41,23 @@ pub struct Launch {
     /// of the Launch Project can read (docs/adr/0040-git-cache-on-the-workspace-volume.md).
     #[env("KITCHEN_GIT_CACHE", default = true)]
     pub git_cache: bool,
+
+    /// The tool bundle mode (#472): where the signed tool bundles are, a directory as
+    /// `scripts/box-tools.sh publish --store file:///<dir>` fills it. Unset, the default: no Launch
+    /// uses a bundle, and every Box gets its tools from `box.sh`'s mise step as before. Set, with
+    /// the two below, every Launch installs the release's bundle on the Box in its place.
+    #[env("KITCHEN_TOOL_BUNDLE_STORE")]
+    pub tool_bundle_store: Option<String>,
+
+    /// The Kitchen release whose bundle a Launch installs, such as `v0.60.0`.
+    #[env("KITCHEN_TOOL_BUNDLE_RELEASE")]
+    pub tool_bundle_release: Option<String>,
+
+    /// The `ssh-keygen` allowed signers file that names the key a bundle's manifest is signed with.
+    #[env("KITCHEN_TOOL_BUNDLE_ALLOWED_SIGNERS")]
+    pub tool_bundle_allowed_signers: Option<String>,
+
+    /// Where the Kitchen keeps the bundles it checked. Unset: `storage/app/tool-bundles`.
+    #[env("KITCHEN_TOOL_BUNDLE_CACHE")]
+    pub tool_bundle_cache: Option<String>,
 }

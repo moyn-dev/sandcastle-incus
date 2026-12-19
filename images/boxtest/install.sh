@@ -115,7 +115,10 @@ chmod +x "$h/stub/systemctl"
 # The network is out of reach: curl and wget fail and note that they were called.
 # shellcheck disable=SC2016 # the stub expands them
 for c in curl wget; do printf '#!/bin/sh\necho "%s $*" >> "$HOME/network"\nexit 7\n' "$c" > "$h/stub/$c"; chmod +x "$h/stub/$c"; done
-on_box() { (cd "$h" && env -i HOME="$h" USER=tester PATH="$h/stub:$h/.local/bin:$h/.local/share/mise/shims:/usr/bin:/bin" XDG_RUNTIME_DIR="$h/run" "$@"); }
+# env -i: no XDG_RUNTIME_DIR or DBUS_SESSION_BUS_ADDRESS, so nothing reaches the systemd of the computer the test runs
+# on; the stub systemctl is first on PATH, and the test stops unless it is the one a Box script finds.
+on_box() { (cd "$h" && env -i HOME="$h" USER=tester PATH="$h/stub:$h/.local/bin:$h/.local/share/mise/shims:/usr/bin:/bin" "$@"); }
+[ "$(on_box bash -c 'command -v systemctl')" = "$h/stub/systemctl" ] || { echo "FAIL the stub systemctl is not first on PATH"; exit 1; }
 ib() { on_box bash "$h/.kitchen-setup/box/install-bundle.sh" "$@"; }
 manifest=$h/.kitchen-setup/tool-bundle/manifest.json
 send() { # send <bundle> [<payload file>]: what the Kitchen sends, the manifest and the payload
