@@ -7,6 +7,10 @@ version = "2.43.0"
 backend = "aqua:1password/cli"
 specifiers = ["2.43.0"]
 
+[tools."aqua:1password/cli"."platforms.linux-arm64"]
+checksum = "sha256:1c346b87679da8e9457a0a2895501c5a3b9289f00f3bfdfdfdffd485eddf9857"
+url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.43.0/op_linux_arm64_v2.43.0.zip"
+
 [tools."aqua:1password/cli"."platforms.linux-x64"]
 checksum = "sha256:bf8618bc435d44f024459f31c7e6c55f7497dcc4f05caf0168c59edd1facc751"
 url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.43.0/op_linux_amd64_v2.43.0.zip"
@@ -19,6 +23,12 @@ url = "https://cache.agilebits.com/dist/1P/op2/pkg/v2.43.0/op_darwin_arm64_v2.43
 version = "2.1.336"
 backend = "aqua:anthropics/claude-code"
 specifiers = ["2.1.336"]
+
+[tools.claude."platforms.linux-arm64"]
+checksum = "sha256:0ed046476e107e47d1464330c4ab51d0e7337da99b53aa03592cad99c329887e"
+checksum_source = "mise-versions"
+url = "https://github.com/anthropics/claude-code/releases/download/v2.1.336/claude-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/anthropics/claude-code/releases/assets/828428827"
 
 [tools.claude."platforms.linux-x64"]
 checksum = "sha256:e317697c3f95db4c980335a467a6947604951e977ac623691e4cb8845c37b86c"
@@ -37,6 +47,12 @@ version = "0.174.0"
 backend = "aqua:openai/codex"
 specifiers = ["0.174.0"]
 
+[tools.codex."platforms.linux-arm64"]
+checksum = "sha256:9f1bb312a958178ac3e08a1cadb39a9f1a7eaa8db49de69108e53c4500a5e90a"
+checksum_source = "mise-versions"
+url = "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-package-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/openai/codex/releases/assets/830022359"
+
 [tools.codex."platforms.linux-x64"]
 checksum = "sha256:c354d08714521549f1b7f68de00c1eceab1672ef621f421e803ba056a7a51013"
 checksum_source = "mise-versions"
@@ -53,6 +69,12 @@ url_api = "https://api.github.com/repos/openai/codex/releases/assets/830019825"
 version = "2.106.0"
 backend = "aqua:cli/cli"
 specifiers = ["2.106.0"]
+
+[tools.gh."platforms.linux-arm64"]
+checksum = "sha256:5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67"
+url = "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/cli/cli/releases/assets/793444867"
+provenance = "github-attestations"
 
 [tools.gh."platforms.linux-x64"]
 checksum = "sha256:a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033"
@@ -71,6 +93,12 @@ version = "1.5.31"
 backend = "github:google-antigravity/antigravity-cli"
 specifiers = ["1.5.31"]
 
+[tools."github:google-antigravity/antigravity-cli"."platforms.linux-arm64"]
+checksum = "sha256:821aa8ed33fc494b53f178b1a77b6fb9e9bbb4fd3f9e41ea32fb6ded19be4d08"
+checksum_source = "mise-versions"
+url = "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.31/agy_cli_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/google-antigravity/antigravity-cli/releases/assets/882742138"
+
 [tools."github:google-antigravity/antigravity-cli"."platforms.linux-x64"]
 checksum = "sha256:5aa8b7ef5fe9c5d008bfceeb9db6ad9519f5a4be4b32d15711e5991e9138d076"
 checksum_source = "mise-versions"
@@ -87,6 +115,12 @@ url_api = "https://api.github.com/repos/google-antigravity/antigravity-cli/relea
 version = "0.7.1"
 backend = "github:moyn-dev/homebrew-jot"
 specifiers = ["0.7.1"]
+
+[tools."github:moyn-dev/homebrew-jot"."platforms.linux-arm64"]
+checksum = "sha256:453a0598307079494e16fa2ae82c9d85a0d8a0f2dcf3d62e06307e5de3a8a558"
+checksum_source = "mise-versions"
+url = "https://github.com/moyn-dev/homebrew-jot/releases/download/v0.7.1/jot-linux-arm64"
+url_api = "https://api.github.com/repos/moyn-dev/homebrew-jot/releases/assets/792066783"
 
 [tools."github:moyn-dev/homebrew-jot"."platforms.linux-x64"]
 checksum = "sha256:2e56d964db532d1860e93973cb808d01f55fd2d67455797141c8a183522af8d1"
@@ -108,6 +142,12 @@ specifiers = ["0.54.0"]
 [tools."github:moyn-dev/sandcastle-incus".options]
 matching = "sandcastle"
 
+[tools."github:moyn-dev/sandcastle-incus"."platforms.linux-arm64"]
+checksum = "sha256:5fade978a48c9d75fb8d525ec8d8c9f1e374fc26d820323aff84fe0da91ee017"
+checksum_source = "mise-versions"
+url = "https://github.com/moyn-dev/sandcastle-incus/releases/download/v0.54.0/sandcastle-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/moyn-dev/sandcastle-incus/releases/assets/897277712"
+
 [tools."github:moyn-dev/sandcastle-incus"."platforms.linux-x64"]
 checksum = "sha256:1c892bd5628b896d81783a58535092af9a9535485781fe0b11706eb6bbffa389"
 checksum_source = "mise-versions"
@@ -125,6 +165,12 @@ version = "0.8.4"
 backend = "github:superradcompany/microsandbox"
 specifiers = ["0.8.4"]
 
+[tools."github:superradcompany/microsandbox"."platforms.linux-arm64"]
+checksum = "sha256:f5fde4a34c49e47aa4261787aab103fcb091023eec2c8992afb1bf8f36918472"
+url = "https://github.com/superradcompany/microsandbox/releases/download/v0.8.4/microsandbox-linux-aarch64.tar.gz"
+url_api = "https://api.github.com/repos/superradcompany/microsandbox/releases/assets/812979495"
+provenance = "github-attestations"
+
 [tools."github:superradcompany/microsandbox"."platforms.linux-x64"]
 checksum = "sha256:1061fdaff3012ce365ba9bbaf2efeb065d2f0eb9666e4e91253412f9b18533c0"
 url = "https://github.com/superradcompany/microsandbox/releases/download/v0.8.4/microsandbox-linux-x86_64.tar.gz"
@@ -141,6 +187,10 @@ provenance = "github-attestations"
 version = "24.23.0"
 backend = "core:node"
 specifiers = ["24"]
+
+[tools.node."platforms.linux-arm64"]
+checksum = "sha256:bf65da170e4379961830989f2ae8e56cc537797ff836568da955ea66a267a7fd"
+url = "https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-arm64.tar.gz"
 
 [tools.node."platforms.linux-x64"]
 checksum = "sha256:87245483164e626bcc267117435d5642609c53df37a26cc51d9545cc9956b49a"

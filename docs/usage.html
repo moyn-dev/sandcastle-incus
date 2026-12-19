@@ -1951,6 +1951,31 @@ git commit -am "chore(kitchen): the Box's tools to their latest releases"
     <p>Each prints its plan, then its phases as <code>== &lt;n&gt;. &lt;name&gt;</code> with a closing line <code>== &lt;n&gt;. &lt;name&gt;: done|already|skipped, &lt;n&gt;s</code>. A failed build leaves its machine to look into and names the <code>sc delete</code> that removes it. <code>mise run test:box</code> lints the scripts with shellcheck and runs their tests, which <code>go test ./...</code> also runs.</p>
   </div>
 
+  <div class="step" id="kitchen-tool-bundle">
+    <h3>The Box's tool bundle</h3>
+    <p>A <strong>tool bundle</strong> holds what <code>images/box/mise.toml</code> pins (Claude Code, Codex, <code>agy</code>, T3 and the Node it runs on, <code>gh</code>, msb, jot, <code>sandcastle</code>, <code>op</code>) for one Kitchen release and one Linux architecture, built once from the locks in <code>images/box</code> (issue 472). A Box will install it after boot instead of running mise's installers; that install is not wired into Launches yet. <code>scripts/box-tools.sh</code> builds, signs, checks, stores and smoke-tests it.</p>
+    <pre><code>scripts/box-tools.sh lock-check
+scripts/box-tools.sh build <span class="flag">--release</span> v0.55.0 <span class="flag">--out</span> dist/tools
+scripts/box-tools.sh sign dist/tools <span class="flag">--key</span> ~/.ssh/tool-bundle
+scripts/box-tools.sh verify dist/tools <span class="flag">--allowed-signers</span> images/box/tool-bundle.allowed_signers <span class="flag">--release</span> v0.55.0
+scripts/box-tools.sh publish dist/tools <span class="flag">--store</span> file:///srv/tool-bundles <span class="flag">--allowed-signers</span> images/box/tool-bundle.allowed_signers
+scripts/box-tools.sh fetch <span class="flag">--store</span> file:///srv/tool-bundles <span class="flag">--release</span> v0.55.0 <span class="flag">--arch</span> amd64 <span class="flag">--out</span> /tmp/got
+scripts/box-tools.sh smoke /tmp/got</code></pre>
+    <table>
+      <thead><tr><th>Verb</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>lock-check</code></td><td>Every pin is locked in <code>mise.lock</code> for <code>linux-x64</code>, <code>linux-arm64</code> and <code>macos-arm64</code> (an npm pin: its dependency lock under <code>.mise/locks</code>), and has a smoke command. <code>mise run image:box:update</code> runs it after it moves the pins</td></tr>
+        <tr><td><code>pins-digest</code></td><td><code>sha256:&lt;hex&gt;</code> over <code>mise.toml</code>, <code>mise.lock</code> and <code>.mise/locks</code>: the manifest's <code>pins_digest</code></td></tr>
+        <tr><td><code>build</code></td><td>Runs the <code>mise</code> on <code>PATH</code> in a new empty home, on this machine's architecture only, and writes <code>sandcastle-tools-&lt;release&gt;-linux-&lt;arch&gt;.tar.zst</code> and its manifest <code>.json</code>. The payload is <code>sandcastle-tools/</code> with <code>bin/mise</code>, <code>config/mise/</code>, <code>data/installs/</code> and <code>t3/runtime/versions/</code>, the runtime the npm launcher <code>t3</code> otherwise downloads on its first run: no downloads, shims, caches, state, home or repository. It builds in <code>/tmp/sandcastle-tools-build</code> (<code>BOX_TOOLS_WORK</code>), one build at a time, so the same pins give the same bytes. A payload that names the build directory or holds <code>GITHUB_TOKEN</code> is refused, and nothing is written. <code>BOX_TOOLS_ZSTD_LEVEL</code> sets zstd's level (default 9)</td></tr>
+        <tr><td><code>sign</code></td><td>Checks the payload against the manifest, then signs the manifest with <code>ssh-keygen -Y sign</code>, namespace <code>sandcastle-tool-bundle</code>: <code>&lt;name&gt;.json.sig</code></td></tr>
+        <tr><td><code>verify</code></td><td>The signature (identity <code>tool-bundle@sandcastle</code> in the allowed signers file), the release, architecture and pins digest when given, the size and SHA-256, and every path of the payload: no links out of it, no setuid file, nothing anyone may write, no version-control data, agent state or non-empty credential file, and every pinned tool at its version</td></tr>
+        <tr><td><code>publish</code></td><td>Stores a verified bundle once: payload, signature, then manifest. The same bytes again upload nothing; other bytes for the same release and architecture are refused. <code>--store</code> is <code>file:///&lt;dir&gt;</code> (read-only files under <code>&lt;dir&gt;/&lt;release&gt;/</code>) or <code>gh:&lt;owner&gt;/&lt;repo&gt;@&lt;tag&gt;</code>, a GitHub release, written with <code>gh</code></td></tr>
+        <tr><td><code>fetch</code></td><td>Copies one release's bundle for one architecture out of a store</td></tr>
+        <tr><td><code>smoke</code></td><td>Unpacks the payload into a new directory, makes the shims with the bundle's own mise, links the T3 runtime into a new T3 home, and runs each pinned command with mise offline; each must print its exact version</td></tr>
+      </tbody>
+    </table>
+  </div>
+
   <div class="step" id="kitchen-repository-images">
     <h3>Repository images</h3>
     <p>A <strong>Repository image</strong> is the saved disk of a Box whose repository's setup has already run (#395). A new Box of the repository starts from it, so the Launch's phase 4 repairs what changed instead of running the whole setup. The Kitchen makes and removes them by itself. <code>KITCHEN_REPOSITORY_IMAGES=false</code> turns them off. <code>images/box/README.md</code>, "Repository images", has the details.</p>
