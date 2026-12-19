@@ -121,6 +121,10 @@ sc box delete <box> [--yes] [--detach]  # your own Box; archives its sessions, t
 
 ## Pairing
 
+For a T3 hub, open `/t3-hub` and select **Pair iPhone** beside the saved,
+running hub. Scan the one-use QR code on the tailnet. The device list updates
+after pairing.
+
 `sc box pair <box>` asks a running Box for a new T3 pairing link, as the
 Box's pairing page does. It prints the browser link and the `t3code://` app
 link, valid for one use within 15 minutes; `--json` prints
@@ -348,6 +352,16 @@ the token. Revoke superseded tokens in jot when no longer needed. Removing
 a token from the Kitchen does not revoke it in jot.
 
 ## Kitchen MCP
+
+For Codex on a trusted private machine, run `sc kitchen mcp connect <machine>`
+from the operator’s computer after linking jot as described below. The machine
+needs SSH, Python 3, Codex, a local home directory and tailnet access to the
+Kitchen. Code on it can use the dedicated jot token, read threads and delete
+Boxes. The default lifetime is seven days. Use `--expires-in 24h` for one day.
+Start a new Codex session. From the same computer, run
+`sc kitchen mcp status <machine>` to verify access and
+`sc kitchen mcp disconnect <machine>` to revoke access before deleting the
+machine. If the machine is gone, revoke `kitchen-mcp-<machine>` in jot.
 
 Run on the person's computer on the tailnet. Link their Kitchen account to jot
 once with `sc update-jot-login`. Removing the Box token keeps the link. Use a
