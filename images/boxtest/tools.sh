@@ -966,6 +966,9 @@ for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "$f holds the Box's instructions for every session" "$(printf '<!-- kitchen-box: begin, written by box/box.sh -->\n# Kitchen Box\n')" cat "$lb/$f"
   # shellcheck disable=SC2016 # the text is searched for as written
   check "$f tells the agent to take each app's origin from sc-port url" 'sc-port url "$port"' cat "$lb/$f"
+  check "$f tells the agent never to stop T3, which ends its own session (#488)" "Never stop, restart or kill \`kitchen-t3.service\`,
+\`kitchen-t3-keep.target\` or the \`t3\` process" cat "$lb/$f"
+  check "$f tells a test of a Box script to leave the Box's systemd alone" "without both variables" cat "$lb/$f"
 done
 printf 'my own line\n%s\n' "$(cat "$lb/.claude/CLAUDE.md")" > "$lb/.claude/CLAUDE.md"
 check "a Launch opens T3's port and 8000 to 8999 with sc-port" "sc-port open 3773 8000 8001 " cat "$lb/calls"

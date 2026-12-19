@@ -19,7 +19,7 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `bin/agy` | Antigravity (`agy`) with the model proxy's default model when the caller names none. First on `PATH`, like `bin/gh`. `agy acp`, which T3 runs, is left as it is: ACP ignores `--model` |
 | `skills/github-access/` | The `github-access` agent skill: what an agent does when GitHub refuses it, see "Grants". The step `skill` installs it for Claude Code and Codex |
 | `skills/sandcastle/` | The `sandcastle` agent skill, a copy of `docs/agents/skills/sandcastle/` that `make skill-sync` writes. The step `skill` installs it for Claude Code and Codex. Do not edit it here |
-| `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, and each app's HTTPS address. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `session.md` | The Box's instructions for every Claude Code and Codex session: Docker, each app's HTTPS address, and T3, which no agent may stop. The step `instructions` writes it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `read-only.md` | What a read-only Box's agent reads after `session.md`: that the Box cannot push. The outlet's part follows it. See "A read-only Box" |
 | `read-only-fork.md` | The part for a Box with `GH_FORK`: push to the remote `fork`, give the person the compare link |
 | `read-only-fork-first.md` | The part for a Box with `GH_FORK_FIRST`: give the person the fork link, a patch until the next Launch |

@@ -6416,6 +6416,7 @@ ends the shell that sent it. `$B` is a Box launched with this `box.sh`.
 | **51b** a stop meant to last | `systemctl --user disable --now kitchen-t3-keep.target kitchen-t3.service`: after 10 s both are `inactive`. Launch `$B` again: the step `t3` ends `done`, both are `enabled` and `active`, and T3 answers |
 | **51c** no stop from inside T3 | in a T3 terminal on `$B` (its shell's `/proc/self/cgroup` names `app-t3code`), `bash ~/.kitchen-setup/box/box.sh generalize; echo rc=$?` prints the one line `!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect` and `rc=1`. T3 keeps its `MainPID`, both units stay `enabled`, and `~/.t3/userdata` is still there |
 | **51d** the log keeps a stop | after 51a, `grep -c '^-- T3 starts ' ~/.kitchen-setup/t3.log` is one more than before the stop, and the lines T3 printed before the stop are still above the last one. `truncate -s 11M ~/.kitchen-setup/t3.log`, then stop the unit as in 51a: when it is back, `t3.log.1` is 11 MiB and `t3.log` starts with a new `-- T3 starts` line followed by T3's output |
+| **51e** the agents are told | `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on `$B` hold, inside the Launch's section, `## T3` with `Never stop, restart or kill` and the line on running a Box script's test without `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 
