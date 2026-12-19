@@ -64,6 +64,8 @@ configured for this repository correspond to the GH_HOST environment variable".
 ```
 
 - A branch is one commit on top of `from` (the default branch when empty). The first branch is the root commit.
+- A branch may also take `binary` (path to base64 bytes) and `modes` (path to `100755`, `120000` with the link's target as
+  its content, or `160000` with the submodule's commit as its content). Every other path is `100644`.
 - `access` is `none`, `read`, `write` or `admin` per login. A repository is private unless `"private": false`.
 - Issues and pull requests share one number space. `pull.head_repository` names a fork, which makes the pull
   request cross-repository.
@@ -105,6 +107,7 @@ not issue, or that expired, gets 401 `Bad credentials`. What a person may not re
 | `GET /repos/{o}/{r}/pulls/{n}` | `head` and `base` with `ref`, `sha` and `repo` |
 | `GET /repos/{o}/{r}/contents/{path}?ref=` | base64 JSON, or the raw file with `Accept: application/vnd.github.raw` |
 | `GET /repos/{o}/{r}/branches/{b}`, `/git/ref/heads/{b}` | The branch's commit |
+| `GET /repos/{o}/{r}/git/commits/{sha}`, `/git/trees/{sha}`, `/git/blobs/{sha}` | Git objects by ID (#472): a commit's `tree` and `parents`; one tree level with `path`, `mode` (`040000` for a tree), `type`, `sha` and a blob's `size`, and `truncated`; a blob as base64 JSON, or its raw bytes with an `Accept` that names `raw`. Any object of the repository answers, also one no branch reaches any more. `recursive` is not served (422), and an ID of another kind is 404. The request log's `detail` is `<kind> <sha>` |
 | `GET /installation/repositories` | With an installation token |
 
 ### GraphQL, at `/api/graphql` and `/graphql`
@@ -172,6 +175,9 @@ Control requests are not in the request log. Bodies are JSON.
 | `POST /_mock/access` | `{"repository": "acme/widgets", "login": "alice", "permission": "none"}` |
 | `POST /_mock/rename` | `{"repository": "acme/widgets", "name": "gadgets"}` renames the repository. It keeps its `id`, its commits, issues and access; the answer is `{"repository": "acme/gadgets", "id": 1004}`. The old name is a 404 afterwards for the API and for git: the mock does not redirect as GitHub does. A name another repository has is a 422. A reset gives the seed's names back |
 | `POST /_mock/issue` | `{"repository": "acme/widgets", "number": 1, "state": "closed"}` |
+| `POST /_mock/commit` | `{"repository": "acme/widgets", "branch": "main", "files": {..}, "binary": {..}, "modes": {..}, "remove": ["README.md"]}` adds one commit on top of the branch (the default branch when empty) and moves the branch to it; the answer is `{"commit": <sha>}`. With `"on": "tree"` or `"blob"` the commit is held back and lands right before the first such request by ID is answered, so a test moves a branch between a reader's tree and blob requests; the answer is `{"armed": "blob"}` |
+| `GET /_mock/landed` | The held-back commits that landed: `repository`, `on`, `commit` |
+| `POST /_mock/objects` | `{"repository": "acme/widgets", "sha": "<sha>", "answer": "missing"}` makes the object by that ID answer 404; `"truncated"` makes a tree leave out its last entry and answer `truncated: true`; `""` ends it. A reset ends all |
 | `GET /_mock/ca.pem` | The CA |
 
 ## Pointing the Kitchen at it
@@ -241,7 +247,8 @@ and in `images/box/box.sh`, step `github`, git's credential helper for the mock 
 `go test ./internal/e2e/kitchenmock` drives the mock over HTTP and with the real `git`: the web flow with PKCE and
 state, refresh rotation and the old token refused, expiry on demand, 404 without access, clone, push of a branch
 and reading it back, a read-only push refused, the manifest conversion, a JWT from the wrong key refused, an
-installation token, a signed and a badly signed webhook, the model whole and streamed, and `put_page`.
+installation token, a signed and a badly signed webhook, the model whole and streamed, `put_page`, and Git objects by
+ID with modes, a commit that lands before the first blob, and missing and truncated objects (`objects_test.go`).
 
 The `gh` tests (`TestBoxCommandsWithGh`, `TestGhSeesNoRepositoryWithoutAccess`) need port 443. `TestMain`
 re-runs the test binary in a new user and network namespace (`unshare -rn`, then `ip link set lo up`) when the

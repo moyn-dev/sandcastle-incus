@@ -42,8 +42,8 @@ async fn mcp_and_cli_allow_and_refuse_the_same_people(app: Application) -> larav
     let _processes = launch_project(&machines)
         .with("sc connect -q * -- *bash -s*", include_str!("../fixtures/t3-unused.txt"))
         .with(
-            "sc connect -q * -- *sort -k2,2nr*",
-            format!("120 1765000000 -home-dev-kitchen/{SESSION}.jsonl\n"),
+            "sc connect -q * -- *sort -k3,3nr*",
+            format!("claude 120 1765000000 -home-dev-kitchen/{SESSION}.jsonl\n"),
         )
         .with("sc connect -q * -- *stat -c*", "0 0\n")
         .with(

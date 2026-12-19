@@ -23,7 +23,7 @@ use crate::actions::transcript::{Entry, EntryKind};
 use crate::config::brain::Brain;
 use crate::config::launch::Launch;
 use crate::jobs::SummarizeArchive;
-use crate::models::{Archive, Summary, SummaryState, User};
+use crate::models::{Agent, Archive, Summary, SummaryState, User};
 
 /// The brain and the model, when both are configured.
 #[derive(Debug, Clone)]
@@ -332,9 +332,14 @@ async fn write(settings: &Settings, summary: &mut Summary) -> laravel::Result<St
         .await?
         .ok_or_else(|| laravel::Error::msg("the archive is gone"))?;
     let mut worked = Vec::new();
-    for session in archives::sessions(&archive).await? {
+    // The brain's digest reads Claude Code's sessions, as it did before the other agents were
+    // listed (#468).
+    for (agent, session) in archives::sessions(&archive).await? {
+        if agent != Agent::Claude {
+            continue;
+        }
         // Scrubbed before the digest clips anything, so a cut cannot leave half a secret.
-        let entries: Vec<Entry> = archives::transcript_through(&archive, &session, |line| settings.scrub(line))
+        let entries: Vec<Entry> = archives::transcript_through(&archive, agent, &session, |line| settings.scrub(line))
             .await?
             .into_iter()
             .map(|entry| Entry {

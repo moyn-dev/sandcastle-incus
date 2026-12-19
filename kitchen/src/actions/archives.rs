@@ -15,7 +15,9 @@ use tokio::runtime::Handle;
 use laravel::auth::social::Token;
 use laravel::config::filesystems::{DiskConfig, Filesystems};
 
+use crate::actions::agent_sessions::agy;
 use crate::actions::agent_sessions::index;
+use crate::actions::agent_sessions::native::{self, Native, Store};
 use crate::actions::box_usage;
 use crate::actions::boxes::{self, Access};
 use crate::actions::brain;
@@ -24,10 +26,7 @@ use crate::actions::given_secrets;
 use crate::actions::redact::Redactor;
 use crate::actions::transcript::{Entry, Session};
 use crate::config::archives::Archives;
-use crate::models::{Archive, BoxRecord, User};
-
-/// Where Claude Code's transcripts are in an archive.
-const PROJECTS: &str = ".claude/projects/";
+use crate::models::{Agent, Archive, BoxRecord, User};
 
 /// How much of a transcript's end a page shows.
 pub const TRANSCRIPT_LIMIT: u64 = 8_000_000;
@@ -286,8 +285,8 @@ pub async fn stored_bytes() -> laravel::Result<u64> {
     Ok(Archive::query().get().await?.iter().map(|archive| archive.bytes).sum())
 }
 
-/// The Claude Code sessions in an archive.
-pub async fn sessions(archive: &Archive) -> laravel::Result<Vec<Session>> {
+/// The sessions of every native agent in an archive (`native::NATIVE`), each with its agent.
+pub async fn sessions(archive: &Archive) -> laravel::Result<Vec<(Agent, Session)>> {
     read_tar(&archive.path(), |tar| {
         let mut found = Vec::new();
         for entry in tar.entries()? {
@@ -297,10 +296,10 @@ pub async fn sessions(archive: &Archive) -> laravel::Result<Vec<Session>> {
                 continue;
             }
             let path = entry.path()?.to_string_lossy().into_owned();
-            if let Some(under) = path.strip_prefix(PROJECTS)
-                && let Some(session) = Session::at(under, header.size()?, header.mtime()?)
+            if let Some((native, under)) = Native::at(&path)
+                && let Some(session) = native::session(native, under, header.size()?, header.mtime()?)
             {
-                found.push(session);
+                found.push((native.agent, session));
             }
         }
         Ok(found)
@@ -311,26 +310,41 @@ pub async fn sessions(archive: &Archive) -> laravel::Result<Vec<Session>> {
 /// The end of one transcript in an archive, at most `TRANSCRIPT_LIMIT` bytes, as entries,
 /// redacted like a running Box's sessions: by shape, and by the values the Kitchen knows
 /// ([`Redactor::of_archive`]).
-pub async fn transcript(archive: &Archive, session: &Session, known: &Redactor) -> laravel::Result<Vec<Entry>> {
-    Ok(transcript_end(archive, session)
+pub async fn transcript(
+    archive: &Archive,
+    agent: Agent,
+    session: &Session,
+    known: &Redactor,
+) -> laravel::Result<Vec<Entry>> {
+    let Some(native) = Native::of(agent) else {
+        return Ok(Vec::new());
+    };
+
+    Ok(transcript_end(archive, native, session)
         .await?
-        .lines()
-        .flat_map(|line| known.entries(line))
+        .iter()
+        .flat_map(|record| native.entries(known, record))
         .collect())
 }
 
-/// [`transcript`] for a reader that knows the values itself: every raw line goes through `scrub`
-/// first, before the line is parsed, so before the parser clips a long text and cuts a value in
+/// [`transcript`] for a reader that knows the values itself: every raw record goes through
+/// `scrub` first, before it is parsed, so before the parser clips a long text and cuts a value in
 /// half. The shape rules follow.
 pub async fn transcript_through(
     archive: &Archive,
+    agent: Agent,
     session: &Session,
     scrub: impl Fn(&str) -> String,
 ) -> laravel::Result<Vec<Entry>> {
-    Ok(transcript_end(archive, session)
+    let Some(native) = Native::of(agent) else {
+        return Ok(Vec::new());
+    };
+    let shapes = Redactor::shapes();
+
+    Ok(transcript_end(archive, native, session)
         .await?
-        .lines()
-        .flat_map(|line| Redactor::shapes().entries(&scrub(line)))
+        .iter()
+        .flat_map(|record| native.entries(&shapes, &scrub(record)))
         .collect())
 }
 
@@ -382,9 +396,32 @@ pub async fn extract_member(archive: &Archive, member: &str, to: std::path::Path
     .await
 }
 
-/// The last `TRANSCRIPT_LIMIT` bytes of a transcript in an archive, as they are.
-async fn transcript_end(archive: &Archive, session: &Session) -> laravel::Result<String> {
-    let wanted = format!("{PROJECTS}{}", session.path);
+/// The records of a transcript's end in an archive, as they are: the lines of its last
+/// `TRANSCRIPT_LIMIT` bytes, or agy's last steps whose blobs take that much, each as the line a
+/// Box prints for it (`agy::DUMP`).
+async fn transcript_end(archive: &Archive, native: &Native, session: &Session) -> laravel::Result<Vec<String>> {
+    let wanted = format!("{}{}", native.root, session.path);
+    if matches!(native.store, Store::Steps) {
+        let scratch = Scratch::new(&format!("transcript-{}", archive.id))?;
+        let copy = scratch.path("agy.db");
+        let steps = match extract_member(archive, &wanted, copy.clone()).await? {
+            true => agy::read(&copy).await?,
+            false => Vec::new(),
+        };
+        drop(scratch);
+        let mut taken = 0;
+        let mut end: Vec<String> = steps
+            .iter()
+            .rev()
+            .take_while(|step| {
+                taken += (step.payload.len() + step.error.len()) as u64;
+                taken <= TRANSCRIPT_LIMIT
+            })
+            .map(agy::Step::line)
+            .collect();
+        end.reverse();
+        return Ok(end);
+    }
     let bytes = read_tar(&archive.path(), move |tar| {
         for entry in tar.entries()? {
             let mut entry = entry?;
@@ -402,7 +439,7 @@ async fn transcript_end(archive: &Archive, session: &Session) -> laravel::Result
     })
     .await?;
 
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(String::from_utf8_lossy(&bytes).lines().map(str::to_owned).collect())
 }
 
 /// Removes the archives whose keep time is over, file, record and index, when an operator set a

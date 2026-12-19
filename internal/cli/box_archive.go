@@ -35,6 +35,7 @@ type kitchenArchive struct {
 type kitchenArchiveShown struct {
 	Archive  kitchenArchive `json:"archive"`
 	Sessions []struct {
+		Agent    string `json:"agent"`
 		ID       string `json:"id"`
 		Bytes    int64  `json:"bytes"`
 		Modified int64  `json:"modified"`
@@ -49,6 +50,7 @@ type kitchenArchiveShown struct {
 
 type kitchenArchiveSession struct {
 	Archive kitchenArchive `json:"archive"`
+	Agent   string         `json:"agent"`
 	Session struct {
 		ID string `json:"id"`
 	} `json:"session"`
@@ -104,17 +106,23 @@ func newBoxArchiveShowCommand(config commandConfig, opts *rootOptions) *cobra.Co
 }
 
 func newBoxArchiveSessionCommand(config commandConfig, opts *rootOptions) *cobra.Command {
-	return &cobra.Command{
+	var agent string
+	command := &cobra.Command{
 		Use:   "session <archive> <session>",
 		Short: "Read one agent session of a deleted Box, redacted",
-		Args:  kitchenNames("archive", "session"),
+		Long: "Read one agent session of a deleted Box, redacted. --agent names the\n" +
+			"session's agent as `sc box archive show` lists it: claude (the default), codex or agy.",
+		Args: kitchenNames("archive", "session"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := archiveID(args[0])
 			if err != nil {
 				return err
 			}
+			if err := sessionAgent(agent); err != nil {
+				return err
+			}
 			var session kitchenArchiveSession
-			path := "/api/cli/archives/" + id + "/sessions/" + url.PathEscape(args[1])
+			path := "/api/cli/archives/" + id + "/sessions/" + url.PathEscape(args[1]) + sessionQuery(agent, -1)
 			answer, err := readArchive(cmd.Context(), config, id, path, &session)
 			if err != nil {
 				return err
@@ -122,6 +130,8 @@ func newBoxArchiveSessionCommand(config commandConfig, opts *rootOptions) *cobra
 			return writeKitchenAnswer(config, opts, archiveSessionText(session), answer)
 		},
 	}
+	command.Flags().StringVar(&agent, "agent", "", "The session's agent: claude (default), codex or agy")
+	return command
 }
 
 func newBoxArchiveDownloadCommand(config commandConfig, opts *rootOptions) *cobra.Command {
@@ -238,14 +248,22 @@ func archiveText(shown kitchenArchiveShown) string {
 			indent = "    "
 		}
 		modified := time.Unix(session.Modified, 0).UTC().Format("2006-01-02 15:04")
-		fmt.Fprintf(&b, "\n%s%s  %s  %s", indent, session.ID, modified, humanBytes(session.Bytes))
+		agent := ""
+		if session.Agent != "" {
+			agent = session.Agent + "  "
+		}
+		fmt.Fprintf(&b, "\n%s%s  %s%s  %s", indent, session.ID, agent, modified, humanBytes(session.Bytes))
 	}
 	return b.String()
 }
 
 func archiveSessionText(session kitchenArchiveSession) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Session %s of Box %s, archive %d", session.Session.ID, session.Archive.Machine, session.Archive.ID)
+	agent := ""
+	if session.Agent != "" {
+		agent = " (" + session.Agent + ")"
+	}
+	fmt.Fprintf(&b, "Session %s%s of Box %s, archive %d", session.Session.ID, agent, session.Archive.Machine, session.Archive.ID)
 	if session.Clipped {
 		b.WriteString("\nThe session is long. This is its end.")
 	}

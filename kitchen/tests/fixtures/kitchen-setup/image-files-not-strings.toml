@@ -1,0 +1,5 @@
+# expect: refused: [image] files must be a list of paths relative to the Dockerfile's directory, got ['a', 1]
+# branch: accepted
+[image]
+dockerfile = "Dockerfile"
+files = ["a", 1]

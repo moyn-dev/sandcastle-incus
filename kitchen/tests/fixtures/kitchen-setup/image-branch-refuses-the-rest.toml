@@ -1,0 +1,6 @@
+# expect: refused: [setup] apt must be a list of Debian package names, got 'jq'
+# branch: refused: [setup] apt must be a list of Debian package names, got 'jq'
+[image]
+dockerfile = 3
+[setup]
+apt = "jq"
