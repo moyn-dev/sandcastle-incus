@@ -85,6 +85,9 @@ var (
 	ErrQuota             = errors.New("imagebuild store: quota exceeded")
 	ErrInputExpired      = errors.New("imagebuild store: pinned input expired; take a fresh snapshot")
 	ErrNotRetryable      = errors.New("imagebuild store: job is not retryable")
+	// ErrKeyCancelling refuses a request while the key's job is stopping.
+	// Nothing is recorded, so the client retries later with the same ID.
+	ErrKeyCancelling = errors.New("imagebuild store: the key's build is being cancelled; retry shortly")
 )
 
 // QuotaError names the limit a request hit. errors.Is(err, ErrQuota) holds.

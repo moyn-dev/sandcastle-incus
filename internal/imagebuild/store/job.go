@@ -284,12 +284,16 @@ func (s *Store) recordRequest(tx *sql.Tx, sid int64, requestID, kind string, key
 
 func (s *Store) joinActive(tx *sql.Tx, sid int64, key BuildKey) (*SubmitResult, error) {
 	var jobID string
-	err := tx.QueryRow(`SELECT id FROM jobs WHERE scope_id = ? AND build_key = ? AND state NOT IN ('ready', 'failed', 'cancelled')`, sid, key).Scan(&jobID)
+	var state State
+	err := tx.QueryRow(`SELECT id, state FROM jobs WHERE scope_id = ? AND build_key = ? AND state NOT IN ('ready', 'failed', 'cancelled')`, sid, key).Scan(&jobID, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if state == Cancelling {
+		return nil, ErrKeyCancelling
 	}
 	subID, err := s.subscribe(tx, sid, jobID)
 	if err != nil {

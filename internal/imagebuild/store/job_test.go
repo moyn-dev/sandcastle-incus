@@ -252,15 +252,16 @@ func TestJoinerCancellation(t *testing.T) {
 	}
 	wantErr(t, h.s.Advance(ctx, f, Exporting), ErrIllegalTransition)
 	wantErr(t, h.s.Fail(ctx, f, "boom"), ErrIllegalTransition)
+	_, err := h.s.Submit(ctx, scopeA, req("during-cancel", key(1)))
+	wantErr(t, err, ErrKeyCancelling)
 	if err := h.s.FinishCancel(ctx, f); err != nil {
 		t.Fatal(err)
 	}
+	if out := h.submit(scopeA, req("during-cancel", key(1))); out.Outcome != OutcomeQueued || out.Replayed {
+		t.Fatalf("resubmit after cancel = %+v", out)
+	}
 	if j := h.job(scopeA, a.JobID); j.State != Cancelled {
 		t.Fatalf("job = %s", j.State)
-	}
-	// A new request is not answered from the cancelled attempt.
-	if out := h.submit(scopeA, req("c", key(1))); out.Outcome != OutcomeQueued || out.JobID == a.JobID {
-		t.Fatalf("after cancel = %+v", out)
 	}
 }
 
