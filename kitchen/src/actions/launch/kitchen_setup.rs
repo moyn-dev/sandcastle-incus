@@ -80,6 +80,26 @@ impl ImageConfig {
         }
     }
 
+    /// The Dockerfile's path from its own directory.
+    pub fn recipe(&self) -> ContextPath {
+        let name = self
+            .dockerfile
+            .0
+            .rsplit_once('/')
+            .map_or(self.dockerfile.as_str(), |(_, name)| name);
+
+        ContextPath(name.to_owned())
+    }
+
+    /// Where Docker looks for the build's ignore rules, in its order: the Dockerfile's own
+    /// `<Dockerfile>.dockerignore`, then the context's `.dockerignore`.
+    pub fn ignore_files(&self) -> [ContextPath; 2] {
+        [
+            ContextPath(format!("{}.dockerignore", self.recipe().0)),
+            ContextPath(".dockerignore".to_owned()),
+        ]
+    }
+
     /// The one shape both readers print for `[image]` (`kitchen.py image`), so the two can be
     /// compared path by path.
     pub fn normalized(&self) -> serde_json::Value {

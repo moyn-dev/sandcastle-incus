@@ -3,6 +3,7 @@
 //! the token carries.
 
 mod forks;
+pub mod image_tree;
 pub mod pulls;
 mod rulesets;
 mod simulated;
