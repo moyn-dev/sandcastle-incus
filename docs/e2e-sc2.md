@@ -2600,7 +2600,7 @@ description `x`. **PASS:** both exit 0 and neither prints
 `kitchen-box-latest` and its build with the full 64-character fingerprint, and
 `set` created then moved `kitchen-repo-probe` with its description (Phase 42).
 
-## Phase 8g — A Machine image built with Docker (#137, #472 plan PR 01) 🚧 not yet run
+## Phase 8g — A Machine image built with Docker (#137, #472 plan PR 01) ✅ runner PASS 2026-12-19 on `acdcde2e`
 
 This phase proves the first acceptance item of #472. A Docker-built Kitchen base plus one package boots twice,
 with distinct identities and working provisioning, and launches the same way as a stock Box. The image contract
@@ -2651,6 +2651,13 @@ median. The timings are in `~/.local/state/kitchen-e2e/472/perf.tsv`.
 **PASS 472-cleanup:** the proof Machines and the two images that this run imported, identified by the
 fingerprints it recorded, are deleted. No image described `Sandcastle Machine image (proof)` remains. No other
 image, alias or Machine changes.
+
+**Run 2026-12-19 (runner, `acdcde2e`, x86_64):** all 6 steps passed (`logs/kitchen-e2e/20261219-183910`). The
+image had fingerprint `9b0bda5c…` and the control `f0cf7139…`. `proof-a` and `proof-b` had different machine IDs,
+ed25519 host keys and instance IDs, and each kept them after a restart. The Launch's first tool installation took
+27 s. Create to SSH answer had a median of 27.5 s for the child and 51.8 s for the stock Box over five pairs. The
+stock Box image carries the pinned tools and the child image does not. That is the likely reason, but it was not
+measured. Not covered: aarch64, a Box with `--home-share`, and agents invoked through T3.
 
 ---
 
