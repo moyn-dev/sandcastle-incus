@@ -674,12 +674,15 @@ esac'
   stub dpkg-query 'for _ in $(seq $(($# - 3))); do echo installed; done'
   stub getent 'echo "$2:x:992:"'
   stub loginctl 'echo no'
+  # The user units it enabled are lines of $HOME/enabled, the ones it started lines of $HOME/active.
   stub systemctl 'echo "systemctl $*" >> "$HOME/calls"
+drop() { local f=$1 u; shift; touch "$HOME/$f"; for u in "$@"; do grep -vxF "$u" "$HOME/$f" > "$HOME/$f.new"; mv "$HOME/$f.new" "$HOME/$f"; done; }
 case "$2 $3" in
   "-q enable") echo "$4" >> "$HOME/enabled" ;;
   "-q is-enabled") grep -qxF "$4" "$HOME/enabled" 2>/dev/null ;;
-  "-q disable") grep -vxF "$5" "$HOME/enabled" > "$HOME/enabled.new"; mv "$HOME/enabled.new" "$HOME/enabled" ;;
-  "-q is-active") exit 1 ;;
+  "-q disable") drop enabled "${@:5}"; drop active "${@:5}" ;;
+  "-q is-active") grep -qxF "$4" "$HOME/active" 2>/dev/null ;;
+  "-q start" | "restart "*) drop active "${@: -1}"; echo "${@: -1}" >> "$HOME/active" ;;
   "show kitchen-t3.service") n=$(cat "$HOME/t3-shows" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/t3-shows"
     case $(cat "$HOME/t3-unit" 2>/dev/null) in
       crashed-once) printf "ActiveState=active\nNRestarts=%s\n" $((n > 0)) ;;
@@ -752,7 +755,9 @@ git -C "$lb" -c init.defaultBranch=main clone -q origin.git seed 2>/dev/null
 git -C "$lb/seed" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
 git -C "$lb/seed" push -q origin main
 rm -rf "$lb/seed"
-on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" "$@"; }
+# The test itself may run inside T3, as an agent does, so box.sh reads a cgroup outside it: a login shell's.
+echo "0::/user.slice/user-1000.slice/session-1.scope" > "$lb/cgroup"
+on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" KITCHEN_SELF_CGROUP="$lb/cgroup" "$@"; }
 # shellcheck disable=SC2329 # check calls it
 launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/foo#12, as one stream
   printf 'PROXY_API_KEY=%s\nGH_TOKEN=ghs_LAUNCH\nGH_GIT_NAME=%q\nGH_GIT_EMAIL=7+tester@users.noreply.github.com\n' "${LAUNCH_KEY:-pk}" 'Test Er' |
@@ -938,6 +943,20 @@ check "the proxy goes to Claude Code" "ANTHROPIC_BASE_URL=https://proxy.test" ca
 check "the proxy goes to Codex" 'base_url = "https://proxy.test/v1"' cat "$lb/.codex/config.toml"
 check "T3 runs as a user unit named for the Kitchen" "ExecStart=/bin/bash $lb/.kitchen-setup/box/box.sh serve 3773 $lb/foo" cat "$lb/.config/systemd/user/kitchen-t3.service"
 check "the unit is enabled and starts at boot" "systemctl --user -q enable kitchen-t3.service" cat "$lb/calls"
+check "a keeper upholds the unit, so T3 comes back after a systemctl stop (#488)" "$(printf '%s\n' "# Written by box/box.sh." "[Unit]" \
+  "Description=Keeps T3 running: systemd starts kitchen-t3.service again whenever it stops" "Upholds=kitchen-t3.service" "" \
+  "[Install]" "WantedBy=default.target")" cat "$lb/.config/systemd/user/kitchen-t3-keep.target"
+check "T3's output is appended to t3.log, so a restart keeps what T3 printed before it" "StandardOutput=append:$lb/.kitchen-setup/t3.log" cat "$lb/.config/systemd/user/kitchen-t3.service"
+# The unit's start command, as systemd hands it to the shell: \$\$ is \$ and %% is %.
+t3_starts() { bash -c "$(sed -n 's/^ExecStartPre=//p' "$lb/.config/systemd/user/kitchen-t3.service" | sed 's/\$\$/$/g; s/%%/%/g')"; }
+truncate -s 11M "$lb/.kitchen-setup/t3.log"
+t3_starts
+exact "a start moves a t3.log over 10 MiB to t3.log.1" "11534336" stat -c %s "$lb/.kitchen-setup/t3.log.1"
+check "and begins the new t3.log with a dated line" "-- T3 starts $(date -u +%Y-)" cat "$lb/.kitchen-setup/t3.log"
+t3_starts
+exact "a start under 10 MiB appends its line to t3.log and leaves t3.log.1" "211534336" sh -c "echo \$(grep -c '^-- T3 starts ' '$lb/.kitchen-setup/t3.log') \$(stat -c %s '$lb/.kitchen-setup/t3.log.1')"
+check "the keeper is enabled and starts at boot" "systemctl --user -q enable kitchen-t3-keep.target" cat "$lb/calls"
+exact "a T3 that answers outside its unit gets no keeper, which would start the unit on T3's port" "0" grep -c "start kitchen-t3-keep.target" "$lb/calls"
 check "the login user joins the group docker" "sudo usermod -aG docker tester" cat "$lb/calls"
 # On a Kitchen Box the host file may already have the setting, so box.sh need not write a drop-in.
 daemon=$lb/root/etc/docker/daemon.json
@@ -947,6 +966,9 @@ for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "$f holds the Box's instructions for every session" "$(printf '<!-- kitchen-box: begin, written by box/box.sh -->\n# Kitchen Box\n')" cat "$lb/$f"
   # shellcheck disable=SC2016 # the text is searched for as written
   check "$f tells the agent to take each app's origin from sc-port url" 'sc-port url "$port"' cat "$lb/$f"
+  check "$f tells the agent never to stop T3, which ends its own session (#488)" "Never stop, restart or kill \`kitchen-t3.service\`,
+\`kitchen-t3-keep.target\` or the \`t3\` process" cat "$lb/$f"
+  check "$f tells a test of a Box script to leave the Box's systemd alone" "Leaving the variable out is not enough" cat "$lb/$f"
 done
 printf 'my own line\n%s\n' "$(cat "$lb/.claude/CLAUDE.md")" > "$lb/.claude/CLAUDE.md"
 check "a Launch opens T3's port and 8000 to 8999 with sc-port" "sc-port open 3773 8000 8001 " cat "$lb/calls"
@@ -956,6 +978,7 @@ exact "a Launch writes no router" "0" sh -c "ls '$lb/.config/systemd/user/' '$lb
 # shellcheck disable=SC2016 # the line as ~/.bashrc holds it
 check "the shells source the Box's environment" '. "$HOME/.kitchen-setup/shell.sh"' head -1 "$lb/.bashrc"
 # Each invocation runs from the clone as an agent would, without restarting T3.
+# shellcheck disable=SC2016,SC2329 # the inner bash expands them; check calls it
 jot_from_clone() { on_lb bash -c '. "$HOME/.kitchen-setup/shell.sh"; cd "$HOME/foo"; jot "$@"' bash "$@"; }
 jot_secrets() { printf '%s\n' GH_TOKEN=ghs_LAUNCH "$@" | on_lb bash "$lb/.kitchen-setup/box/box.sh" secrets; }
 exact "writing the launcher token prints nothing" "" jot_secrets "KITCHEN_JOT_TOKEN='first+token='"
@@ -1337,15 +1360,26 @@ check "a T3 that answers after 40 s is waited for" "$(printf 'T3 answers on http
 exact "the Launch with a slow T3 ends well, after 40 tries" "rc=0sleeps=40" tail -2 <<<"$late"
 exact "the Launch says once that it waits for T3" "1" grep -c "^kitchen-t3.service does not answer yet: waiting up to 3 minutes while it starts$" <<<"$late"
 exact "the slow T3 was restarted once" "1" grep -c "restart kitchen-t3.service" "$lb/calls"
+exact "and its keeper started once T3 answered" "1" grep -c "systemctl --user -q start kitchen-t3-keep.target" "$lb/calls"
+launch https://proxy.test >/dev/null
+exact "a Launch with T3 and its keeper running starts the keeper no second time" "1" grep -c "systemctl --user -q start kitchen-t3-keep.target" "$lb/calls"
 crashing=$(slow 1000 crashes)
 check "a T3 that keeps crashing stops the Launch with the unit's status and the log's tail" "$(printf "!! kitchen-t3.service keeps failing: systemd has started it again 3 times\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1")" echo "$crashing"
 exact "a T3 that keeps crashing is not waited out" "sleeps=3" tail -1 <<<"$crashing"
 exact "a T3 that crashed once and then answers is waited for" "rc=0sleeps=4" tail -2 <<<"$(slow 5 crashed-once)"
 ended=$(slow 1000 ended)
-check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.service is inactive: it ended, and systemd does not start it again\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=0")" echo "$ended"
+check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.service is inactive: it ended\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=0")" echo "$ended"
 silent=$(slow 1000)
 check "a T3 that runs and never answers stops the Launch after three minutes of tries" "$(printf "!! kitchen-t3.service runs and did not answer in 180 tries, ")" echo "$silent"
 check "and the Launch shows the unit's status and the log's tail" "$(printf " s\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=180")" echo "$silent"
+# A Launch run from T3's own process, whose T3 does not answer (#488): its restart would end the Launch.
+restarts_before=$(grep -c "restart kitchen-t3.service" "$lb/calls")
+cp "$lb/cgroup" "$lb/cgroup.outside"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitchen-t3.service" > "$lb/cgroup"
+inside=$(slow 1)
+mv "$lb/cgroup.outside" "$lb/cgroup"
+check "a Launch inside T3 refuses to restart a T3 that does not answer, and exits 1" "$(printf '%s\nrc=1' "!! Restarting kitchen-t3.service stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect")" echo "$inside"
+exact "and restarts nothing" "$restarts_before" grep -c "restart kitchen-t3.service" "$lb/calls"
 mv "$lb/stub/sc-port" "$lb/sc-port.off"
 noscport=$(launch https://proxy.test)
 mv "$lb/sc-port.off" "$lb/stub/sc-port"
@@ -1522,17 +1556,27 @@ printf '\n[marketplaces.keep]\nsource = "k"\n' >> "$lb/.codex/config.toml"
 printf '{"auths":{"quay.io":{"auth":"cTpy"}},"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}\n' > "$lb/.docker/config.json"
 jq '. + {"theme": "mine"}' "$lb/.gemini/antigravity-cli/settings.json" > "$lb/agy.new" && mv "$lb/agy.new" "$lb/.gemini/antigravity-cli/settings.json"
 generalize() { on_lb bash "$lb/.kitchen-setup/box/box.sh" generalize 2>&1; echo "rc=$?"; }
+# An agent's shell, inside T3's tree (#488): the stop would end it.
+cp "$lb/cgroup" "$lb/cgroup.outside"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-t3code.slice/app-t3code-agents.slice/t3code-claude-1.scope" > "$lb/cgroup"
+calls_before=$(wc -l < "$lb/calls")
 gen=$(generalize)
-check "generalize ends well" "rc=0" echo "$gen"
-check "generalize stops T3 first and keeps it from starting at the image's first boot" "$(printf -- "-- t3: kitchen-t3.service stopped and disabled, T3's userdata removed; its runtime stays\nkitchen-t3.service stopped and disabled")" echo "$gen"
-exact "T3's unit is no longer enabled" "0" sh -c "grep -c kitchen-t3.service '$lb/enabled'"
+mv "$lb/cgroup.outside" "$lb/cgroup"
+exact "generalize from inside T3 prints one line" "1" grep -c . <<<"${gen%rc=*}"
+check "which refuses, and generalize exits 1" "$(printf '%s\nrc=1' "!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect")" echo "$gen"
+exact "and stops, disables and removes nothing" "0enabledkept" sh -c "echo \$(tail -n +$((calls_before + 1)) '$lb/calls' | grep -c systemctl) \$(grep -qxF kitchen-t3.service '$lb/enabled' && echo enabled) \$(test -d '$lb/.t3/userdata' && echo kept)"
+gen=$(generalize)
+check "generalize from a shell outside T3 ends well" "rc=0" echo "$gen"
+check "generalize stops T3 first and keeps it from starting at the image's first boot" "$(printf -- "-- t3: kitchen-t3-keep.target and kitchen-t3.service stopped and disabled, T3's userdata removed; its runtime stays\nkitchen-t3-keep.target kitchen-t3.service stopped and disabled")" echo "$gen"
+check "it stops the keeper in the same job, so the keeper does not start T3 again" "systemctl --user -q disable --now kitchen-t3-keep.target kitchen-t3.service" cat "$lb/calls"
+exact "T3's unit and its keeper are no longer enabled, nor running" "0" sh -c "cat '$lb/enabled' '$lb/active' | grep -c kitchen-t3"
 check "generalize removes the managed Kitchen MCP entry" "codex mcp remove kitchen" cat "$lb/calls"
 check "generalize names what it removed" "removed $lb/.kitchen-setup/github-renewal" echo "$gen"
 check "generalize empties the journal, with sudo" "sudo -n journalctl --vacuum-time=1s" cat "$lb/calls"
 # Every path a Launch, T3, the agents or the shells left that names the launcher or holds a secret.
 left=''
 for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
-  .kitchen-setup/jot-token .kitchen-setup/kitchen-mcp .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
+  .kitchen-setup/jot-token .kitchen-setup/kitchen-mcp .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log .kitchen-setup/t3.log.1 \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
   .kitchen-setup/github-grants .kitchen-setup/repository .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \
@@ -1553,13 +1597,19 @@ kept=''
 for f in .kitchen-setup/box/box.sh .kitchen-setup/shell.sh .t3/runtime/versions/v .claude/plugins/installed_plugins.json \
   .claude/skills/sandcastle/SKILL.md .claude/CLAUDE.md .claude/pstack-models.md .codex/AGENTS.md .codex/pstack-models.md \
   .codex/skills/sandcastle/SKILL.md .claude/skills/github-access/SKILL.md .codex/skills/github-access/SKILL.md \
-  .claude/skills/full-send/SKILL.md .codex/skills/full-send/.kitchen-skill .config/systemd/user/kitchen-t3.service foo/.git; do
+  .claude/skills/full-send/SKILL.md .codex/skills/full-send/.kitchen-skill .config/systemd/user/kitchen-t3.service .config/systemd/user/kitchen-t3-keep.target foo/.git; do
   [ -e "$lb/$f" ] || kept+=" $f"
 done
 exact "generalize keeps the setup: box, shell.sh, T3's runtime, plugins, skills, instructions, the clone" "" echo "$kept"
 again=$(generalize)
 exact "a second generalize finds every step already" "77" echo "$(grep -c '^-- ' <<<"$again") $(grep -cE '^   already [0-9]+s$' <<<"$again")"
 exact "and removes nothing" "0" grep -c '^removed ' <<<"$again"
+# A Box whose Launch was before the keeper: systemctl would stop nothing if it named the keeper without its file.
+mv "$lb/.config/systemd/user/kitchen-t3-keep.target" "$lb/keep.off"
+echo kitchen-t3.service > "$lb/enabled"
+generalize >/dev/null
+exact "on a Box without the keeper, generalize stops the unit alone" "systemctl--user-qdisable--nowkitchen-t3.service" sh -c "grep '^systemctl --user -q disable' '$lb/calls' | tail -1"
+mv "$lb/keep.off" "$lb/.config/systemd/user/kitchen-t3-keep.target"
 # An image must not keep a journal with what a program printed: a journal generalize cannot empty fails it, and the
 # bake then saves no image.
 touch "$lb/journal-fails"
