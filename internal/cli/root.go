@@ -18,6 +18,7 @@ import (
 	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
 	"github.com/moyn-dev/sandcastle-incus/internal/images"
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
+	"github.com/moyn-dev/sandcastle-incus/internal/kitchenbase"
 	"github.com/moyn-dev/sandcastle-incus/internal/localdns"
 	"github.com/moyn-dev/sandcastle-incus/internal/localtrust"
 	machine "github.com/moyn-dev/sandcastle-incus/internal/machine"
@@ -144,6 +145,8 @@ type commandConfig struct {
 	// registry overrides the Incus side of `sc-adm registry` (nil = the
 	// tenantCreator).
 	registry registryManager
+	// kitchenBaseLoad overrides kitchenbase.Load, for tests.
+	kitchenBaseLoad func(context.Context, kitchenbase.LoadOptions) (kitchenbase.LoadResult, error)
 }
 
 type tenantShareReconciler interface {

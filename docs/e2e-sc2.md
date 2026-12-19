@@ -6365,7 +6365,7 @@ outlet, the remote `fork` and a relaunch that keeps it, a fork under a new
 name and the Enterprise host, the first thread's sentence, no `gh repo fork`,
 and a Launch that can push again).
 
-## Phase 50 — The install's OCI registry (`sc-adm registry`, ADR-0041, #472 plan PR 04a) ⚠️ 50a–50l PASS 2026-12-19 on the Kitchen E2E VM with Let's Encrypt production and `kt472.moyn-dev.net` ([run record](e2e-runs/2026-12-19-phase50-oci-registry.md)); a pull from a tailnet client not yet run
+## Phase 50 — The install's OCI registry (`sc-adm registry`, ADR-0041, #472 plan PR 04a) ⚠️ 50a–50l PASS 2026-12-19 on the Kitchen E2E VM with Let's Encrypt production and `kt472.moyn-dev.net` ([run record](e2e-runs/2026-12-19-phase50-oci-registry.md)); 50m–50o PASS 2026-12-19 ([run record](e2e-runs/2026-12-19-phase50-kitchen-base-load.md)); a pull from a tailnet client not yet run
 
 One private OCI registry per install: zot on a Machine of a Shared Tenant's
 services project, with its name served by the tenant sidecar (ADR-0037) and
@@ -6379,8 +6379,8 @@ project's own Project Domain), a Machine
 `m` in another project `P` of `T`, the sidecar's bridge address `S`. `crane`
 or `docker` runs on the operator's computer (on the tailnet) and on `m`.
 Unit coverage without an install:
-`go test ./internal/incusx -run Registry`, `go test ./internal/cli -run Registry`
-and `go test ./internal/update -run FetchZot`.
+`go test ./internal/incusx -run Registry`, `go test ./internal/cli -run 'Registry|KitchenBase'`,
+`go test ./internal/kitchenbase -run LoadRecord` and `go test ./internal/update -run FetchZot`.
 **PASS:** every row. Until a row has a record it counts as not run.
 
 | Step | Do, and what must be observed |
@@ -6396,7 +6396,10 @@ and `go test ./internal/update -run FetchZot`.
 | **50i** recreate keeps the images | `sc-adm registry destroy --yes` keeps the volume (`incus storage volume show` succeeds); `sc-adm registry deploy --tenant T --hostname R` again: `Changed:` names the Machine and no new volume; `docker pull R/sandcastle/e2e-probe@DG` on `m` (after `docker image rm`) exits 0 |
 | **50j** one per install | `sc-adm registry deploy --tenant <another tenant> --hostname registry2.D` is refused with `this install has its registry already`; `--machine registry2` for `T` is refused with `already runs the install's registry` |
 | **50k** status | `sc-adm registry status` prints `Address: R (tailnet only)`, `Unit: sandcastle-registry.service active`, `Health: zot answers /v2/`, `Repositories: sandcastle/e2e-probe`, and the credential file; `--output json` carries `address`, `volumePresent: true` and `credential: true` |
-| **50l** remove | `sc-adm registry destroy --yes --delete-data`: the Machine, the record and the volume are gone. The Kitchen and every other Machine of the install are unchanged (`incus list --all-projects` before and after differ by the registry only) |
+| **50m** load the Kitchen base from the install (plan PR 04c), before 50l | release and approve a test version `N` with `scripts/kitchen-base.sh` and a throwaway key (Phase 8h). `sc-adm image kitchen-base load --approvals … --allowed-signers … --artifacts … --version N --tenant T`, with no `--registry`, `--username`, `--password-file` or `--ca-file`: exit 0, `tag created`, every blob uploaded. The password is in no output. `~/.config/sandcastle/registry/<prefix>-T.kitchen-base.json` has `registry: R` and one entry for `N` with its `index_digest`, a `manifest_digest` per platform, `approvals_serial` and `contract_version` |
+| **50n** reload uploads nothing | the same load again: every platform `0 blobs uploaded`, `already there`, `stable unchanged`. `sc-adm registry status --output json` carries `kitchenBaseFile` and `kitchenBase` with the same digests as the file; the text output has `Kitchen base N: R/sandcastle/kitchen-base@<index digest>` |
+| **50o** pull the base by digest | on `m`, `docker pull R/sandcastle/kitchen-base@<manifest digest>` exits 0 and the image ID is the recorded digest's config, or `crane digest R/sandcastle/kitchen-base:N` is the recorded `index_digest` |
+| **50l** remove | `sc-adm registry destroy --yes --delete-data`: the Machine, the record, the volume and `<prefix>-T.kitchen-base.json` are gone. The Kitchen and every other Machine of the install are unchanged (`incus list --all-projects` before and after differ by the registry only) |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 
