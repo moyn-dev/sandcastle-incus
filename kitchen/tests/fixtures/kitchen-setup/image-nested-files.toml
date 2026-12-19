@@ -1,0 +1,5 @@
+# expect: accepted
+# image: {"dockerfile": "build/box/Dockerfile.kitchen", "context": "build/box", "files": [{"path": "packages.txt", "repository_path": "build/box/packages.txt"}, {"path": "etc/apt/sources.list.d/extra.list", "repository_path": "build/box/etc/apt/sources.list.d/extra.list"}, {"path": "Dockerfile", "repository_path": "build/box/Dockerfile"}]}
+[image]
+dockerfile = "build/box/Dockerfile.kitchen"
+files = ["packages.txt", "etc/apt/sources.list.d/extra.list", "Dockerfile"]

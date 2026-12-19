@@ -16,7 +16,7 @@ use crate::models::{BoxRecord, User};
 
 /// How many Boxes the tick reads at once.
 const CONCURRENT: usize = 8;
-/// A snapshot older than this shows no threads on the Dashboard.
+/// A snapshot older than this is stale on the Dashboard: its threads show with their age and count nowhere.
 pub const STALE_AFTER: SignedDuration = SignedDuration::from_secs(45);
 const UNANSWERED: &str = "Open the thread in T3 to answer the pending request.";
 
@@ -48,7 +48,9 @@ impl Snapshot {
 pub enum State {
     Running(Snapshot),
     Stopped,
-    Unknown,
+    /// The Box was not listed or its T3 did not answer, with the last snapshot of this Launch that
+    /// it did answer, if any, so the Dashboard can show it stale with its age (#468).
+    Unknown(Option<Snapshot>),
 }
 
 fn key(record: &BoxRecord) -> String {
@@ -65,7 +67,7 @@ pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<State>> {
 
 /// The tick: every recorded Box's state, from one `sc ls` and one T3 read per running Box, at
 /// most [`CONCURRENT`] at once. When `sc ls` fails nothing is written and the cached states
-/// expire; a Box whose read fails is `Unknown` and holds up no other.
+/// expire; a Box whose read fails is `Unknown` with its last snapshot and holds up no other.
 pub async fn refresh() -> laravel::Result<()> {
     let records = BoxRecord::query().get().await?;
     if records.is_empty() {
@@ -87,12 +89,16 @@ pub async fn refresh() -> laravel::Result<()> {
                 Some(sc::MachineState::Running) if !matches!(jobs::unfinished(&record.machine).await, Ok(None)) => {
                     return;
                 }
-                Some(sc::MachineState::Running) => read(&record).await.unwrap_or_else(|error| {
-                    tracing::warn!(machine = %record.machine, %error, "a Box's T3 threads were not read");
-                    State::Unknown
-                }),
+                Some(sc::MachineState::Running) => match read(&record).await {
+                    Ok(Some(snapshot)) => State::Running(snapshot),
+                    Ok(None) => State::Unknown(last(&record).await),
+                    Err(error) => {
+                        tracing::warn!(machine = %record.machine, %error, "a Box's T3 threads were not read");
+                        State::Unknown(last(&record).await)
+                    }
+                },
                 Some(sc::MachineState::Stopped) => State::Stopped,
-                None => State::Unknown,
+                None => State::Unknown(None),
             };
             if let Err(error) = put(&record, &state, SignedDuration::from_secs(60)).await {
                 tracing::warn!(machine = %record.machine, %error, "a Box's T3 threads were not kept");
@@ -103,6 +109,14 @@ pub async fn refresh() -> laravel::Result<()> {
         .await;
 
     Ok(())
+}
+
+/// The last snapshot T3 gave for the Box's current Launch.
+async fn last(record: &BoxRecord) -> Option<Snapshot> {
+    match cached(record).await {
+        Ok(Some(State::Running(snapshot) | State::Unknown(Some(snapshot)))) => Some(snapshot),
+        _ => None,
+    }
 }
 
 async fn put(record: &BoxRecord, state: &State, ttl: SignedDuration) -> laravel::Result<()> {
@@ -132,9 +146,11 @@ pub async fn waiting(user: &User) -> laravel::Result<Value> {
                     .and_then(|list| list.iter().find(|m| m.name == record.machine));
                 async move {
                     let state = match machine.map(|m| m.state) {
-                        Some(sc::MachineState::Running) => read(&record).await?,
+                        Some(sc::MachineState::Running) => {
+                            read(&record).await?.map_or(State::Unknown(None), State::Running)
+                        }
                         Some(sc::MachineState::Stopped) => State::Stopped,
-                        None => State::Unknown,
+                        None => State::Unknown(None),
                     };
                     put(&record, &state, SignedDuration::from_secs(30)).await?;
                     Ok::<_, laravel::Error>((record, state))
@@ -170,7 +186,7 @@ pub async fn waiting(user: &User) -> laravel::Result<Value> {
                     }));
                 }
             }
-            State::Unknown => unknown.push(record.machine),
+            State::Unknown(_) => unknown.push(record.machine),
             State::Stopped => {}
         }
     }
@@ -183,9 +199,9 @@ pub async fn summary(user: &User, machine: &str, state: &Value) -> laravel::Resu
     }
     let record = reach::find_box(GitHubSource::Mcp, user, machine).await?;
     let state = match cached(&record).await? {
-        Some(state @ (State::Running(_) | State::Unknown)) => state,
+        Some(state @ (State::Running(_) | State::Unknown(_))) => state,
         _ => {
-            let state = read(&record).await?;
+            let state = read(&record).await?.map_or(State::Unknown(None), State::Running);
             put(&record, &state, SignedDuration::from_secs(30)).await?;
             state
         }
@@ -199,10 +215,11 @@ pub async fn summary(user: &User, machine: &str, state: &Value) -> laravel::Resu
 }
 
 /// One T3 read of a running Box, every text but the thread's ID redacted before anything keeps it.
-async fn read(record: &BoxRecord) -> laravel::Result<State> {
+/// `None` when T3 did not answer.
+async fn read(record: &BoxRecord) -> laravel::Result<Option<Snapshot>> {
     let known = Redactor::of_box(record).await?;
     let Some(state) = t3::fetch(&record.machine, true).await? else {
-        return Ok(State::Unknown);
+        return Ok(None);
     };
     let threads = state
         .threads
@@ -216,7 +233,7 @@ async fn read(record: &BoxRecord) -> laravel::Result<State> {
             id: thread.id,
         })
         .collect();
-    Ok(State::Running(Snapshot {
+    Ok(Some(Snapshot {
         observed_at: Timestamp::from(laravel::now()),
         threads,
         linked_devices: state.devices.len(),

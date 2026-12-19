@@ -5,7 +5,7 @@
 //! on the Box, so the two never write one file.
 
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use laravel::prelude::*;
 use laravel::process::{OutputKind, ProcessTimedOut};
@@ -13,39 +13,95 @@ use laravel::storage::{self, Bytes};
 use laravel::stream::{StreamExt, TryStreamExt, stream};
 use sha2::{Digest, Sha256};
 
+use crate::actions::agent_sessions::native::{NATIVE, Native, Store};
 use crate::actions::launch::BoxName;
 use crate::actions::sc;
 
 /// Packs the sessions into the tar of its first argument's kind (`capture`, or the delete's
-/// without one) and prints its sha256 and size. T3's database may be in use, so it is copied with
-/// SQLite's backup, never as files. Run with `bash -s`.
-pub const PACK: &str = r#"set -euo pipefail
+/// without one) and prints its sha256 and size: the files of every native agent that keeps lines,
+/// and copies of every SQLite database (agy's conversations, T3's state), made with SQLite's
+/// backup, never as files, since an agent may be writing them. Run with `bash -s`. Derived from
+/// [`NATIVE`] (#468).
+pub static PACK: LazyLock<String> = LazyLock::new(|| {
+    let lines = paths(Store::is_lines);
+    let backups: String = NATIVE
+        .iter()
+        .filter(|native| matches!(native.store, Store::Steps))
+        .map(|native| {
+            format!(
+                r#"for f in {directory}/{pattern}; do
+  [ -f "$f" ] || continue
+  mkdir -p "$t/${{f%/*}}"
+  backup "$PWD/$f" "$t/$f"
+done
+"#,
+                directory = native.directory(),
+                pattern = native.pattern(),
+            )
+        })
+        .collect();
+    let copied: String = NATIVE
+        .iter()
+        .filter(|native| matches!(native.store, Store::Steps))
+        .map(|native| format!(" {}", top(native.directory())))
+        .collect();
+
+    format!(
+        r#"set -euo pipefail
 out="$HOME/.kitchen-archive.tar"
-[ "${1:-}" = capture ] && out="$HOME/.kitchen-capture.tar"
+[ "${{1:-}}" = capture ] && out="$HOME/.kitchen-capture.tar"
 cd "$HOME"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
+backup() {{
+  python3 -I -c 'import sqlite3, sys; s = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True); d = sqlite3.connect(sys.argv[2]); s.backup(d); d.close()' "$1" "$2"
+}}
 mkdir -p "$t/.t3/userdata"
 db=.t3/userdata/statev2.sqlite
 if [ -f "$db" ]; then
-  python3 -I -c 'import sqlite3, sys; s = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True); d = sqlite3.connect(sys.argv[2]); s.backup(d); d.close()' "$PWD/$db" "$t/$db"
+  backup "$PWD/$db" "$t/$db"
 fi
+{backups}copies=(.t3)
+for c in{copied}; do [ -e "$t/$c" ] && copies+=("$c"); done
 set --
-for p in .claude/projects .codex/sessions; do [ -e "$p" ] && set -- "$@" "$p"; done
+for p in {lines}; do [ -e "$p" ] && set -- "$@" "$p"; done
 rm -f "$out"
 # A transcript appended to while tar reads it makes tar exit 1; the archive is still whole.
-tar -c -f "$out" "$@" -C "$t" .t3 || [ $? -eq 1 ]
+tar -c -f "$out" "$@" -C "$t" "${{copies[@]}}" || [ $? -eq 1 ]
 printf '%s %s\n' "$(sha256sum < "$out" | cut -d ' ' -f 1)" "$(wc -c < "$out")"
-"#;
+"#
+    )
+});
 
-/// What a capture asks first: a hash of the names, sizes and times of the files `PACK` packs. The
-/// same answer as last time means nothing changed, and nothing is fetched. Run with `bash -s`.
-pub const FINGERPRINT: &str = r#"cd "$HOME" || exit 1
+/// What a capture asks first: a hash of the names, sizes and times of the files `PACK` packs, a
+/// database's write-ahead log included. The same answer as last time means nothing changed, and
+/// nothing is fetched. Run with `bash -s`.
+pub static FINGERPRINT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        r#"cd "$HOME" || exit 1
 set --
-for p in .claude/projects .codex/sessions .t3/userdata/statev2.sqlite .t3/userdata/statev2.sqlite-wal; do [ -e "$p" ] && set -- "$@" "$p"; done
-[ $# -gt 0 ] || { echo none; exit 0; }
+for p in {natives} .t3/userdata/statev2.sqlite .t3/userdata/statev2.sqlite-wal; do [ -e "$p" ] && set -- "$@" "$p"; done
+[ $# -gt 0 ] || {{ echo none; exit 0; }}
 find "$@" -type f -printf '%p %s %T@\n' 2>/dev/null </dev/null | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1
-"#;
+"#,
+        natives = paths(|_| true),
+    )
+});
+
+/// The directories of the native agents whose store `keep` takes, as a shell lists them.
+fn paths(keep: impl Fn(&Store) -> bool) -> String {
+    NATIVE
+        .iter()
+        .filter(|native| keep(&native.store))
+        .map(Native::directory)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A path's first part.
+fn top(path: &str) -> &str {
+    path.split('/').next().unwrap_or(path)
+}
 
 /// zstd's level. JSON lines compress well at any level. The process's output is not held back
 /// while the Kitchen compresses, so the level must keep up with the connection, or the backlog
@@ -106,7 +162,7 @@ pub enum NotPacked {
 /// The Box packs its sessions. What it printed on stderr comes back either way, for a log.
 pub async fn pack(name: &BoxName, file: TarFile) -> laravel::Result<(Result<Tar, NotPacked>, String)> {
     let packed = sc::connect(name, file.pack_command())?
-        .input(PACK)
+        .input(PACK.as_str())
         .timeout(10.minutes())
         .run()
         .await;

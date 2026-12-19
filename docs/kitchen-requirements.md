@@ -110,7 +110,7 @@ but the Box needs to reach `github.com` (the marketplaces and the release tags) 
 Antigravity, through `npx`) at a Launch. Without them the Launch ends well with a `!!` line in the step `plugins`,
 and the Box keeps the image's copy. A repository turns plugins off, or lists the ones it wants, with
 `[agents] plugins = [...]` in its `kitchen-setup.toml`; a Launch removes the registry's plugins it does not list.
-tstack's skills (`t3dotgg/tstack`) are copied into Claude Code's and Codex's `skills/` the same way, pinned by commit in
+tstack's skills (`t3dotgg/tstack`) are copied into Claude Code's, Codex's and Antigravity's skill directories the same way, pinned by commit in
 the image and moved to the head of `main` at each Launch; `tstack` is their name in `[agents] plugins`.
 All three agents land on the newest release tag, and the step has a 5-minute budget. Rebuild and promote the Box image after
 `mise run image:box:update` moves the pins.

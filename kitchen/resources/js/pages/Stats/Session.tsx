@@ -10,7 +10,7 @@ import AppLayout from '@/layouts/AppLayout';
 import type { TranscriptEntry } from '@/types/sessions';
 import type { Agent, Verdict } from '@/types/stats';
 
-const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3' };
+const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', t3: 'T3', agy: 'agy' };
 
 type Evaluation =
     | { state: 'pending' }

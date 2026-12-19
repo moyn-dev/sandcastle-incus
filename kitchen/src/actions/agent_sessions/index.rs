@@ -15,14 +15,16 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
-use super::{Parsed, TITLE_CHARS, What, claude, codex, metrics, t3};
+use super::native::{Native, Store};
+use super::{Parsed, TITLE_CHARS, What, agy, claude, codex, metrics, t3};
 use crate::actions::archives;
 use crate::actions::pull_status::{BoxStatus, PullState};
 use crate::actions::redact::Redactor;
 use crate::models::{AgentSession, AgentSessionPrompt, Archive, BoxRecord, TargetState};
 
 /// Raise it when what the index derives changes: every archive is read again.
-pub const CURRENT_INDEX_VERSION: i64 = 1;
+/// 2: agy's conversations (#468).
+pub const CURRENT_INDEX_VERSION: i64 = 2;
 
 /// How many archives a scheduled run reads.
 pub const BATCH: u64 = 10;
@@ -228,6 +230,7 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
     let read = archives::read_tar(&archive.path(), move |tar| {
         let mut found = Vec::new();
         let mut databases = Vec::new();
+        let mut conversations = Vec::new();
         for entry in tar.entries()? {
             let mut entry = entry?;
             if !entry.header().entry_type().is_file() {
@@ -238,6 +241,16 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
                 let copy = copies.join(format!("{}.sqlite", databases.len()));
                 io::copy(&mut entry, &mut std::fs::File::create(&copy)?)?;
                 databases.push((path, copy));
+            } else if let Some((
+                Native {
+                    store: Store::Steps, ..
+                },
+                _,
+            )) = Native::at(&path)
+            {
+                let copy = copies.join(format!("agy-{}.db", conversations.len()));
+                io::copy(&mut entry, &mut std::fs::File::create(&copy)?)?;
+                conversations.push((path, copy));
             } else if let Some(mut reader) = claude::Reader::at(&path) {
                 each_line(&mut entry, |line| reader.line(line))?;
                 found.extend(reader.finish());
@@ -246,15 +259,21 @@ pub async fn archive_sessions(archive: &Archive) -> laravel::Result<Indexed> {
                 found.extend(reader.finish());
             }
         }
-        Ok((found, databases))
+        Ok((found, databases, conversations))
     })
     .await;
-    let (mut found, mut databases) = read?;
+    let (mut found, mut databases, conversations) = read?;
 
     // The Box's database first, then the kept copies, newest first: a thread is read from the
     // newest database that has it.
     databases.sort_by(|(a, _), (b, _)| (a != t3::DATABASE).cmp(&(b != t3::DATABASE)).then(b.cmp(a)));
     let mut unread = None;
+    for (path, copy) in &conversations {
+        match agy::read(copy).await {
+            Ok(steps) => found.extend(agy::parse(path, &steps)),
+            Err(error) => unread = Some(format!("agy's conversation {path} could not be read: {error}")),
+        }
+    }
     let mut threads_seen = std::collections::HashSet::new();
     for (database, copy) in &databases {
         match t3::read(copy).await {

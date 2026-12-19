@@ -30,5 +30,7 @@ pub async fn show(
     let token = cli_json::token(&request).await?;
     let record = sessions::viewable(cli_json::source(&token), &user, &machine).await?;
 
-    Ok(Json(sessions::on_box_from(&record, id, follow.from).await?).into_response())
+    let native = sessions::native_named(follow.agent.as_deref())?;
+
+    Ok(Json(sessions::on_box_from(&record, native, id, follow.from).await?).into_response())
 }

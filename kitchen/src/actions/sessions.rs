@@ -1,6 +1,7 @@
-//! The Claude Code sessions of a running Box, read live with `sc connect`. Reading a transcript
-//! goes on from an offset, so a page follows a session while the agent writes it. What a reader
-//! sees goes through [`redact`](crate::actions::redact).
+//! The agent sessions of a running Box, read live with `sc connect`: Claude Code's, Codex's and
+//! agy's, wherever [`NATIVE`] says each agent keeps them (#468). Reading a transcript goes on from
+//! an offset, so a page follows a session while the agent writes it: a byte of a file of lines,
+//! or a row of agy's database. What a reader sees goes through [`redact`](crate::actions::redact).
 //!
 //! The Box is not trusted to be small: the listing is capped, a read takes at most
 //! [`READ_BYTES`], and a record longer than that is passed over.
@@ -14,13 +15,15 @@ use laravel::stream::StreamExt;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::actions::agent_sessions::agy;
+use crate::actions::agent_sessions::native::{self, NATIVE, Native, Store};
 use crate::actions::boxes;
 use crate::actions::github::GitHubSource;
 use crate::actions::launch::BoxName;
 use crate::actions::redact::{Redactor, redact};
 use crate::actions::sc::{self, MachineState};
-use crate::actions::transcript::{self, Entry, Session};
-use crate::models::{BoxRecord, User};
+use crate::actions::transcript::{self, Entry};
+use crate::models::{Agent, BoxRecord, User};
 
 /// The most sessions a Box lists, newest first. Subagents count.
 pub const SESSIONS: usize = 200;
@@ -37,7 +40,7 @@ const LISTING_BYTES: usize = 256 * 1024;
 /// code was, so an exit code cannot tell "no such session" from a Box that did not answer.
 const NO_SUCH_SESSION: &str = "none";
 
-/// A session's id as its file names it: `<id>.jsonl`. It is put into a command line on the Box
+/// A session's id as its file names it: `<id>.jsonl`, or `<id>.db` for agy. It is put into a command line on the Box
 /// and into the page's URL, so only these characters pass, and only an id that shows nothing
 /// redaction would hide.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -195,11 +198,23 @@ pub async fn of_box(record: &BoxRecord) -> laravel::Result<BoxSessions> {
     })
 }
 
+/// The agent a read names with `?agent=`: Claude Code without one, so every link from before
+/// #468 still opens its session. A word that is no native agent is a `404`.
+pub fn native_named(agent: Option<&str>) -> laravel::Result<&'static Native> {
+    let agent = match agent {
+        None | Some("") => Agent::Claude,
+        Some(word) => Agent::named(word).ok_or_else(|| laravel::abort(404))?,
+    };
+
+    Native::of(agent).ok_or_else(|| laravel::abort(404))
+}
+
 /// One read of a live session as the session page and `sc box session show` get it.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxSession {
     pub machine: String,
     pub state: BoxState,
+    pub agent: Agent,
     pub session: SessionId,
     /// `None` when the Box was not read.
     pub chunk: Option<Followed>,
@@ -209,10 +224,15 @@ pub struct BoxSession {
 
 /// Reads the session `id` of the Box from `from` on, as [`read`] does. A session the Box does not
 /// have is a `404`.
-pub async fn on_box_from(record: &BoxRecord, id: SessionId, from: Option<u64>) -> laravel::Result<BoxSession> {
+pub async fn on_box_from(
+    record: &BoxRecord,
+    native: &Native,
+    id: SessionId,
+    from: Option<u64>,
+) -> laravel::Result<BoxSession> {
     let state = BoxState::of(record).await;
     let (chunk, error) = if state == BoxState::Running {
-        match read(&record.name()?, &id, from, &Redactor::of_box(record).await?).await {
+        match read(&record.name()?, native, &id, from, &Redactor::of_box(record).await?).await {
             Ok(followed) => (Some(followed), None),
             Err(ReadFailed::NoSuchSession) => return Err(laravel::abort(404)),
             Err(ReadFailed::BoxSilent(silent)) => (None, Some(silent.to_string())),
@@ -224,6 +244,7 @@ pub async fn on_box_from(record: &BoxRecord, id: SessionId, from: Option<u64>) -
     Ok(BoxSession {
         machine: record.machine.clone(),
         state,
+        agent: native.agent,
         session: id,
         chunk,
         error,
@@ -247,6 +268,7 @@ pub enum ReadFailed {
 /// directory the agent worked in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Listed {
+    pub agent: Agent,
     pub id: SessionId,
     pub path: String,
     pub bytes: u64,
@@ -257,13 +279,9 @@ pub struct Listed {
     pub subagent: bool,
 }
 
-/// The sessions on the Box, newest first, each followed by its subagents. A Box without
-/// `~/.claude/projects` has none.
+/// The sessions on the Box of every native agent, newest first, each followed by its subagents.
 pub async fn list(name: &BoxName, known: &Redactor) -> Result<Vec<Listed>, BoxSilent> {
-    let command = format!(
-        r#"d="$HOME/.claude/projects"; [ -d "$d" ] || exit 0
-find "$d" -type f -name '*.jsonl' -printf '%s %Ts %P\n' 2>/dev/null | sort -k2,2nr | head -n {SESSIONS}"#
-    );
+    let command = listing_command();
     let (code, output) = on_box(name, &command, LISTING_BYTES).await?;
     if code != Some(0) {
         return Err(BoxSilent("The Box did not list its sessions.".to_owned()));
@@ -272,27 +290,51 @@ find "$d" -type f -name '*.jsonl' -printf '%s %Ts %P\n' 2>/dev/null | sort -k2,2
     Ok(listing(&String::from_utf8_lossy(&output), known))
 }
 
-/// The sessions in what `find -printf '%s %Ts %P\n'` printed. A file whose name is no session id
-/// is left out.
+/// The command that lists the sessions: for each native agent, `<agent> <bytes> <seconds> <path
+/// under its root>` a file, the newest [`SESSIONS`] of them all. A Box without an agent's
+/// directory has none of its sessions.
+pub fn listing_command() -> String {
+    let finds: String = NATIVE
+        .iter()
+        .map(|native| {
+            format!(
+                "d=\"$HOME/{directory}\"; if [ -d \"$d\" ]; then find \"$d\" {depth}-type f -name '{pattern}' -printf '{agent} %s %Ts %P\\n' 2>/dev/null; fi\n",
+                directory = native.directory(),
+                depth = if native.nested { "" } else { "-maxdepth 1 " },
+                pattern = native.pattern(),
+                agent = native.agent.word(),
+            )
+        })
+        .collect();
+
+    format!("{{\n{finds}}} | sort -k3,3nr | head -n {SESSIONS}")
+}
+
+/// The sessions in what [`listing_command`] printed. A file whose name is no session id is left
+/// out.
 pub fn listing(printed: &str, known: &Redactor) -> Vec<Listed> {
     let sessions = printed
         .lines()
         .filter_map(|line| {
-            let (bytes, rest) = line.split_once(' ')?;
+            let (agent, rest) = line.split_once(' ')?;
+            let (bytes, rest) = rest.split_once(' ')?;
             let (modified, path) = rest.split_once(' ')?;
-            Session::at(path, bytes.parse().ok()?, modified.parse().ok()?)
+            let native = Native::of(Agent::named(agent)?)?;
+            let session = native::session(native, path, bytes.parse().ok()?, modified.parse().ok()?)?;
+            session.id.parse::<SessionId>().ok()?;
+            Some((native.agent, session))
         })
-        .filter(|session| session.id.parse::<SessionId>().is_ok())
         .take(SESSIONS)
         .collect();
 
-    transcript::tree(sessions)
+    native::tree(sessions)
         .into_iter()
-        .filter_map(|(session, subagent)| {
+        .filter_map(|(agent, session, subagent)| {
             let id = session.id.parse().ok()?;
             let session = known.session(session);
 
             Some(Listed {
+                agent,
                 id,
                 path: session.path,
                 bytes: session.bytes,
@@ -317,20 +359,32 @@ pub struct Followed {
     pub passed_over: u32,
 }
 
-/// Reads the session `id` on the Box from the offset `from`, or, without one, its last
-/// [`READ_BYTES`].
-pub async fn read(name: &BoxName, id: &SessionId, from: Option<u64>, known: &Redactor) -> Result<Followed, ReadFailed> {
+/// Reads the session `id` of the agent on the Box from the offset `from`, or, without one, its
+/// last [`READ_BYTES`]. The offset of a file of lines is a byte, of agy's database a row.
+pub async fn read(
+    name: &BoxName,
+    native: &Native,
+    id: &SessionId,
+    from: Option<u64>,
+    known: &Redactor,
+) -> Result<Followed, ReadFailed> {
+    let parse = match native.store {
+        Store::Lines(parse) => parse,
+        Store::Steps => return read_steps(name, native, id, from, known).await,
+    };
     let from = from.map_or_else(|| "-1".to_owned(), |from| from.to_string());
     let limit = READ_BYTES;
     // From an offset past 0 the read starts one byte early: whether that byte ends a line says
     // whether the read starts on a record or inside one.
     let command = format!(
-        r#"f=$(find "$HOME/.claude/projects" -type f -name '{id}.jsonl' -print -quit 2>/dev/null); [ -n "$f" ] || {{ echo {NO_SUCH_SESSION}; exit 0; }}
+        r#"f=$(find "$HOME/{directory}" -type f -name '{id}{suffix}' -print -quit 2>/dev/null); [ -n "$f" ] || {{ echo {NO_SUCH_SESSION}; exit 0; }}
 s=$(stat -c %s -- "$f") || exit 4; from={from}
 [ "$from" -ge 0 ] || from=$(( s > {limit} ? s - {limit} : 0 ))
 [ "$from" -le "$s" ] || from=$s
 printf '%s %s\n' "$s" "$from"
 if [ "$from" -gt 0 ]; then tail -c +"$from" -- "$f" | head -c {early}; else head -c {limit} -- "$f"; fi"#,
+        directory = native.directory(),
+        suffix = native.suffix,
         id = id.as_str(),
         early = limit + 1,
     );
@@ -363,8 +417,81 @@ if [ "$from" -gt 0 ]; then tail -c +"$from" -- "$f" | head -c {early}; else head
 
     Ok(Followed {
         size,
-        ..follow(known, body, from, at_line_start, full)
+        ..follow_with(known, body, from, at_line_start, full, parse)
     })
+}
+
+/// Reads agy's conversation `id` on the Box from the row `from`, or, without one, the rows of its
+/// end that fit in [`READ_BYTES`], with the Box's `python3`, read-only ([`agy::DUMP`]).
+async fn read_steps(
+    name: &BoxName,
+    native: &Native,
+    id: &SessionId,
+    from: Option<u64>,
+    known: &Redactor,
+) -> Result<Followed, ReadFailed> {
+    let command = steps_command(native, id, from);
+    let (code, output) = on_box(name, &command, (READ_BYTES + 64) as usize).await?;
+    if code != Some(0) {
+        return Err(BoxSilent("The Box did not answer.".to_owned()).into());
+    }
+
+    steps_read(native, &String::from_utf8_lossy(&output), known)
+}
+
+/// The command that prints agy's conversation `id` from the row `from` on ([`agy::DUMP`]).
+pub fn steps_command(native: &Native, id: &SessionId, from: Option<u64>) -> String {
+    format!(
+        "python3 -I -c '{dump}' '{directory}' '{id}' {from} {limit}",
+        dump = agy::DUMP,
+        directory = native.directory(),
+        id = id.as_str(),
+        from = from.map_or(-1, |from| i64::try_from(from).unwrap_or(i64::MAX)),
+        limit = READ_BYTES,
+    )
+}
+
+/// What [`agy::DUMP`] printed, as one read: the entries of its whole rows, redacted, and the row
+/// to go on from.
+pub fn steps_read(native: &Native, printed: &str, known: &Redactor) -> Result<Followed, ReadFailed> {
+    let unreadable = || BoxSilent("The Box answered something the Kitchen does not read.".to_owned());
+    let mut lines = printed.lines();
+    let head = lines.next().ok_or_else(unreadable)?;
+    if head == NO_SUCH_SESSION {
+        return Err(ReadFailed::NoSuchSession);
+    }
+    let (size, from) = head.split_once(' ').ok_or_else(unreadable)?;
+    let (size, from): (u64, u64) = (
+        size.parse().map_err(|_| unreadable())?,
+        from.parse().map_err(|_| unreadable())?,
+    );
+    let mut followed = Followed {
+        from,
+        to: from,
+        size,
+        entries: Vec::new(),
+        passed_over: 0,
+    };
+    for line in lines {
+        match agy::Step::of_line(line) {
+            Some(agy::Line::Step(step)) => {
+                followed.to = step.idx + 1;
+                followed
+                    .entries
+                    .extend(native.entries(known, line).into_iter().map(|entry| Entry {
+                        text: clip(entry.text),
+                        ..entry
+                    }));
+            }
+            Some(agy::Line::PassedOver(idx)) => {
+                followed.passed_over += 1;
+                followed.to = idx + 1;
+            }
+            None => return Err(unreadable().into()),
+        }
+    }
+
+    Ok(followed)
 }
 
 /// The entries of the whole records in `bytes`, redacted by `known`, read from the offset `from`, and the

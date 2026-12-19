@@ -21,6 +21,9 @@ func (m *Mock) control(w http.ResponseWriter, r *http.Request, path string) {
 	get := r.Method == http.MethodGet
 	post := r.Method == http.MethodPost
 
+	if m.controlObjects(w, r, path, body) {
+		return
+	}
 	switch {
 	case post && path == "/reset":
 		m.mu.Lock()

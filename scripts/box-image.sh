@@ -11,7 +11,9 @@
 #           machine as kitchen-box-<UTC time>, then deletes the machine. Launches go on using kitchen-box-latest.
 # promote   points kitchen-box-latest at <image>, a kitchen-box-<UTC time> in the project; without one, at the
 #           newest. An older one is a rollback.
-# update    moves every exact pin in images/box/mise.toml to its latest release, and images/box/mise.lock with it.
+# update    moves every exact pin in images/box/mise.toml to its latest release, and images/box/mise.lock with it,
+#           locked for linux-x64, linux-arm64 and macos-arm64, then checks that every pin has all three
+#           (scripts/box-tools.sh lock-check).
 #           A pin of a major version, node = "24", stays, and its lock takes the newest of it. Nothing is installed
 #           or committed. It moves the pins of images/box/plugins.toml to the latest GitHub release of each plugin too,
 #           and the commit of each set of skills (tstack) to the head of its branch.
@@ -77,8 +79,10 @@ PLAN
     fi
   done <<<"$pinned"
   # Without a tool, mise lock would lock every tool: only the moves are named here.
-  [ ${#moves[@]} -eq 0 ] || mise lock --platform linux-x64,macos-arm64 "${moves[@]}"
-  mise lock --bump --platform linux-x64,macos-arm64
+  [ ${#moves[@]} -eq 0 ] || mise lock --platform linux-x64,linux-arm64,macos-arm64 "${moves[@]}"
+  mise lock --bump --platform linux-x64,linux-arm64,macos-arm64
+  # A tool bundle is built for Linux x64 and arm64 from this lock, and a Mac runs it: no pin may lose a platform.
+  bash ../../scripts/box-tools.sh lock-check
   [ ${#moves[@]} -gt 0 ] || outcome=already
   end
 

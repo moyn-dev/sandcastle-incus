@@ -1,0 +1,95 @@
+{
+  "organization": "acme",
+  "default_user": "alice",
+  "oauth": {
+    "client_id": "Iv1.kitchenmock",
+    "client_secret": "kitchenmock-secret"
+  },
+  "users": [
+    {
+      "login": "alice",
+      "member": true,
+      "tokens": [
+        "ghp_fixed_alice_472"
+      ]
+    }
+  ],
+  "repositories": [
+    {
+      "full_name": "acme/widgets",
+      "default_branch": "main",
+      "access": {
+        "alice": "write"
+      },
+      "branches": [
+        {
+          "name": "main",
+          "files": {
+            "kitchen-setup.toml": "[image]\ndockerfile = \".kitchen/Dockerfile\"\nfiles = [\"packages.txt\", \"conf/apt/sources.list\", \"bin/run\", \"data/blob.bin\"]\n",
+            ".kitchen/Dockerfile": "FROM sandcastle/kitchen-box:stable\nCOPY . /src/\n",
+            ".kitchen/Dockerfile.dockerignore": "*.md\n",
+            ".kitchen/.dockerignore": "**\n",
+            ".kitchen/packages.txt": "hello\n",
+            ".kitchen/conf/apt/sources.list": "deb http://mirror.example/ stable main\n",
+            ".kitchen/bin/run": "#!/bin/sh\necho run\n",
+            ".kitchen/sentinel.txt": "SENTINEL-472 never read\n",
+            "README.md": "# widgets\n"
+          },
+          "binary": {
+            ".kitchen/data/blob.bin": "AP+AChsA"
+          },
+          "modes": {
+            ".kitchen/bin/run": "100755"
+          }
+        }
+      ]
+    },
+    {
+      "full_name": "acme/plain",
+      "default_branch": "main",
+      "access": {
+        "alice": "write"
+      },
+      "branches": [
+        {
+          "name": "main",
+          "files": {
+            "kitchen-setup.toml": "[setup]\napt = [\"jq\"]\n"
+          }
+        },
+        {
+          "name": "feature/image",
+          "files": {
+            "kitchen-setup.toml": "[image]\ndockerfile = \"Dockerfile\"\n",
+            "Dockerfile": "FROM pr\n"
+          }
+        }
+      ],
+      "issues": [
+        {
+          "number": 1,
+          "title": "An image on a pull request only",
+          "author": "alice",
+          "pull": {
+            "head": "feature/image"
+          }
+        }
+      ]
+    },
+    {
+      "full_name": "acme/bare",
+      "default_branch": "main",
+      "access": {
+        "alice": "read"
+      },
+      "branches": [
+        {
+          "name": "main",
+          "files": {
+            "README.md": "# bare\n"
+          }
+        }
+      ]
+    }
+  ]
+}

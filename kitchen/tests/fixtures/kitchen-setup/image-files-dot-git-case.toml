@@ -1,0 +1,5 @@
+# expect: refused: [image] files "x/.GIT/hooks" has a .git component
+# branch: accepted
+[image]
+dockerfile = "Dockerfile"
+files = ["ok", "x/.GIT/hooks"]
