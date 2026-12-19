@@ -128,6 +128,12 @@ both in one job: `systemctl --user disable --now kitchen-t3-keep.target kitchen-
 the unit runs T3. A T3 that an older `box.sh` started outside the unit holds its port, so the keeper is only
 enabled then, and both take over at the next boot.
 
+A stop sent from inside T3's own process tree ends the shell that sent it, before anything starts T3 again. Every
+agent's shell is in that tree, its cgroup under `app-t3code` or `kitchen-t3.service`. So `box.sh generalize`, and
+the step `t3` before it restarts a T3 that does not answer, check `/proc/self/cgroup` first. Inside the tree they
+stop nothing and exit 1 with one line, `!! <what> stops T3, and this shell runs inside T3, so it would end with it:
+run it from a shell outside T3, such as sc connect`.
+
 #### `box.sh secrets`
 
 Stdin is `KEY=value` lines, one each, with the value quoted for bash (`printf '%s=%q\n'`): the files it writes are
@@ -255,7 +261,8 @@ siblings=<the siblings the bake's token reached, or ->`. The secrets hash says t
 ### `box.sh generalize`
 
 Every Box made from the image belongs to someone else, so `generalize` takes out what the bake's Launch left. Each
-step skips what is already gone, so a second run finds every step `already`. It reads no secret. When a step fails,
+step skips what is already gone, so a second run finds every step `already`. It reads no secret. Run from inside
+T3's process tree, as from an agent's shell, it refuses and changes nothing (see "A Launch, in order"). When a step fails,
 `generalize` exits non-zero, and the bake saves no image and leaves the alias as it was: an image keeps what
 `generalize` could not take out.
 

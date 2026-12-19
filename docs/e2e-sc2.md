@@ -6414,6 +6414,7 @@ ends the shell that sent it. `$B` is a Box launched with this `box.sh`.
 |---|---|
 | **51a** a plain stop comes back | `systemctl --user is-enabled kitchen-t3-keep.target` and `is-active` print `enabled` and `active`. Note `systemctl --user show -p MainPID --value kitchen-t3.service`, run `systemctl --user stop kitchen-t3.service`, and within 5 s the unit is `active` again with another `MainPID`, and T3 answers on its port |
 | **51b** a stop meant to last | `systemctl --user disable --now kitchen-t3-keep.target kitchen-t3.service`: after 10 s both are `inactive`. Launch `$B` again: the step `t3` ends `done`, both are `enabled` and `active`, and T3 answers |
+| **51c** no stop from inside T3 | in a T3 terminal on `$B` (its shell's `/proc/self/cgroup` names `app-t3code`), `bash ~/.kitchen-setup/box/box.sh generalize; echo rc=$?` prints the one line `!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect` and `rc=1`. T3 keeps its `MainPID`, both units stay `enabled`, and `~/.t3/userdata` is still there |
 
 ## Phase 39 — Personal jot access on Boxes (#388)
 

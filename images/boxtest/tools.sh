@@ -755,7 +755,9 @@ git -C "$lb" -c init.defaultBranch=main clone -q origin.git seed 2>/dev/null
 git -C "$lb/seed" -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
 git -C "$lb/seed" push -q origin main
 rm -rf "$lb/seed"
-on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" "$@"; }
+# The test itself may run inside T3, as an agent does, so box.sh reads a cgroup outside it: a login shell's.
+echo "0::/user.slice/user-1000.slice/session-1.scope" > "$lb/cgroup"
+on_lb() { env -i HOME="$lb" USER=tester PATH="$lb/stub:/usr/bin:/bin:$(dirname "$(command -v node)")" XDG_RUNTIME_DIR="$lb/run" KITCHEN_SELF_CGROUP="$lb/cgroup" "$@"; }
 # shellcheck disable=SC2329 # check calls it
 launch() { # launch <proxy-url>: what the Kitchen sends at a Launch of moyn-dev/foo#12, as one stream
   printf 'PROXY_API_KEY=%s\nGH_TOKEN=ghs_LAUNCH\nGH_GIT_NAME=%q\nGH_GIT_EMAIL=7+tester@users.noreply.github.com\n' "${LAUNCH_KEY:-pk}" 'Test Er' |
@@ -1358,6 +1360,14 @@ check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.
 silent=$(slow 1000)
 check "a T3 that runs and never answers stops the Launch after three minutes of tries" "$(printf "!! kitchen-t3.service runs and did not answer in 180 tries, ")" echo "$silent"
 check "and the Launch shows the unit's status and the log's tail" "$(printf " s\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=180")" echo "$silent"
+# A Launch run from T3's own process, whose T3 does not answer (#488): its restart would end the Launch.
+restarts_before=$(grep -c "restart kitchen-t3.service" "$lb/calls")
+cp "$lb/cgroup" "$lb/cgroup.outside"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitchen-t3.service" > "$lb/cgroup"
+inside=$(slow 1)
+mv "$lb/cgroup.outside" "$lb/cgroup"
+check "a Launch inside T3 refuses to restart a T3 that does not answer, and exits 1" "$(printf '%s\nrc=1' "!! Restarting kitchen-t3.service stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect")" echo "$inside"
+exact "and restarts nothing" "$restarts_before" grep -c "restart kitchen-t3.service" "$lb/calls"
 mv "$lb/stub/sc-port" "$lb/sc-port.off"
 noscport=$(launch https://proxy.test)
 mv "$lb/sc-port.off" "$lb/stub/sc-port"
@@ -1534,8 +1544,17 @@ printf '\n[marketplaces.keep]\nsource = "k"\n' >> "$lb/.codex/config.toml"
 printf '{"auths":{"quay.io":{"auth":"cTpy"}},"credsStore":"pass","credHelpers":{"ghcr.io":"kitchen"}}\n' > "$lb/.docker/config.json"
 jq '. + {"theme": "mine"}' "$lb/.gemini/antigravity-cli/settings.json" > "$lb/agy.new" && mv "$lb/agy.new" "$lb/.gemini/antigravity-cli/settings.json"
 generalize() { on_lb bash "$lb/.kitchen-setup/box/box.sh" generalize 2>&1; echo "rc=$?"; }
+# An agent's shell, inside T3's tree (#488): the stop would end it.
+cp "$lb/cgroup" "$lb/cgroup.outside"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-t3code.slice/app-t3code-agents.slice/t3code-claude-1.scope" > "$lb/cgroup"
+calls_before=$(wc -l < "$lb/calls")
 gen=$(generalize)
-check "generalize ends well" "rc=0" echo "$gen"
+mv "$lb/cgroup.outside" "$lb/cgroup"
+exact "generalize from inside T3 refuses with one line and exit 1" "$(printf '%s' "!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect
+rc=1" | tr -d '[:space:]')" echo "$gen"
+exact "and stops, disables and removes nothing" "0enabledkept" sh -c "echo \$(tail -n +$((calls_before + 1)) '$lb/calls' | grep -c systemctl) \$(grep -qxF kitchen-t3.service '$lb/enabled' && echo enabled) \$(test -d '$lb/.t3/userdata' && echo kept)"
+gen=$(generalize)
+check "generalize from a shell outside T3 ends well" "rc=0" echo "$gen"
 check "generalize stops T3 first and keeps it from starting at the image's first boot" "$(printf -- "-- t3: kitchen-t3-keep.target and kitchen-t3.service stopped and disabled, T3's userdata removed; its runtime stays\nkitchen-t3-keep.target kitchen-t3.service stopped and disabled")" echo "$gen"
 check "it stops the keeper in the same job, so the keeper does not start T3 again" "systemctl --user -q disable --now kitchen-t3-keep.target kitchen-t3.service" cat "$lb/calls"
 exact "T3's unit and its keeper are no longer enabled, nor running" "0" sh -c "cat '$lb/enabled' '$lb/active' | grep -c kitchen-t3"

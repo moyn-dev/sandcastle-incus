@@ -75,6 +75,14 @@ put() {
 }
 # copy <from> <to>   the same for a file. Sets wrote when it wrote.
 copy() { cmp -s "$1" "$2" || { cp "$1" "$2"; wrote=1; }; }
+# t3_guard <what>   before <what> stops T3: exits 1 with a line, and stops nothing, when this shell runs inside T3's
+# own tree, as every agent's does. The stop would end this shell before anything starts T3 again (#488).
+# KITCHEN_SELF_CGROUP names a file in place of /proc/self/cgroup, for the tests.
+t3_guard() {
+  grep -qE 'app-t3code|kitchen-t3\.service' "${KITCHEN_SELF_CGROUP:-/proc/self/cgroup}" 2>/dev/null || return 0
+  echo "!! $1 stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect"
+  exit 1
+}
 # mise_tools   installs what the mise config of this directory asks for. Sets installed when a tool was missing,
 # or when mise could not say. With none missing, mise install still runs, quietly: it repairs a lost shim.
 mise_tools() {
@@ -795,6 +803,7 @@ gone() {
 # An image keeps what generalize could not take out, so a step that failed fails generalize, and the bake saves no image.
 generalize() {
   local unit=kitchen-t3.service keep=kitchen-t3-keep.target units f before after dconf=$HOME/.docker/config.json failed=''
+  t3_guard "box.sh generalize"
   export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
   # First, so T3 and the agents it started write nothing after. Disabled too: a T3 that started at the image's first
   # boot would have no Launch's environment, and the Launch's step t3 leaves a T3 that answers. Disabled, that step
@@ -1423,6 +1432,7 @@ if ! jq -e '.linkedEnvironmentsEnabled == true' "$t3_settings" >/dev/null 2>&1; 
 fi
 if ! curl -fs -o /dev/null -m 3 "http://127.0.0.1:$port"; then
   # Restarted, not started: a T3 that runs and does not answer is repaired too.
+  t3_guard "Restarting $unit"
   systemctl --user restart "$unit"
   unit_answers "$unit" curl -fs -o /dev/null -m 2 "http://127.0.0.1:$port" ||
     { systemctl --user --no-pager status "$unit" || true; tail -20 "$home/t3.log"; exit 1; }
