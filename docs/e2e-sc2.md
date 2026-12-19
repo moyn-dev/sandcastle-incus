@@ -2600,6 +2600,54 @@ description `x`. **PASS:** both exit 0 and neither prints
 `kitchen-box-latest` and its build with the full 64-character fingerprint, and
 `set` created then moved `kitchen-repo-probe` with its description (Phase 42).
 
+## Phase 8g — A Machine image built with Docker (#137, #472 plan PR 01) 🚧 not yet run
+
+This phase proves the first acceptance item of #472. A Docker-built Kitchen base plus one package boots twice,
+with distinct identities and working provisioning, and launches the same way as a stock Box. The image contract
+is in `docs/machine-image-contract.md`. The runner case is `scripts/kitchen-e2e.sh run 472`. It needs 18a, 8f
+and the mock group. Docker runs on the computer that runs the runner.
+
+```bash
+docker build -t sc472-kitchen-base:proof images/kitchen-base
+printf 'FROM sc472-kitchen-base:proof\nRUN apt-get update && apt-get install -y hello\n' | docker build -t sc472-kitchen-child:proof -
+id=$(docker create sc472-kitchen-child:proof /never-run)        # never started
+docker export "$id" | go run ./internal/machineimage/testdriver -arch amd64 -out out -require usr/bin/hello
+incus image import out/metadata.tar out/rootfs.tar --project <launch project>   # private, no alias
+sc create boxes:proof-a --nesting --image <fingerprint>
+sc create boxes:proof-b --nesting --image <fingerprint>
+```
+
+**PASS 472-image:** each layer that the base and the child add has no forbidden content. The layers of the
+pinned `ubuntu` image are only recorded, because they hold Docker's `ubuntu` login, which `bootstrap.sh` removes.
+The exported container stays `created`. The driver prints `clean: nothing forbidden, nothing missing`. The six
+templates and the `templates` section of `metadata.yaml` equal those of the current stock
+`images:ubuntu/resolute/cloud` build. Both images import with `public: false`. The Launch Project's aliases do not
+change.
+
+**PASS 472-boot:** `proof-a`, `proof-b` and `proof-stock` (from `kitchen-box-latest`) all answer the same probes.
+The probes check that PID 1 is systemd, that `cloud-init status --wait` reports `done`, and that the rendered
+seed contains the profile's `users:`. They also check the login user and the owner of its HOME, `sudo -n true`,
+DNS for the Kitchen and the archive, and HTTP to the archive. They check that `docker info`,
+`docker compose version` and `docker run hello-world` work. Only the FQDN `<m>.boxes.<tenant>` and `hello`
+differ, and the child prints `Hello, world!`. `https://<m>.boxes.<tenant>` answers with the Tenant CA. `sc connect`
+and plain `ssh <m>.boxes` both work. The machine IDs, SSH host keys and cloud-init instance IDs of the two
+Machines differ. A root-only canary on `proof-a` is absent on `proof-b`, and the login user cannot read it
+without sudo. After `sc restart`, each Machine keeps the same identity. The test Machines are deleted at the end.
+
+**PASS 472-control:** the same rootfs with `templates: {}`, as written by
+`scripts/import-docker-image-to-incus.sh`, boots with systemd as PID 1. It has no seed and no login user.
+
+**PASS 472-launch:** with `KITCHEN_BOX_IMAGE=<fingerprint>` and `KITCHEN_REPOSITORY_IMAGES=false` set in
+`/etc/kitchen/env` for this step only, alice's Launch of `acme/widgets#1` completes all five phases with its
+pairing, thread and app links. The Box's `volatile.base_image` is the fingerprint. On the Box, `hello` answers,
+the checkout is on `issues/1`, and the tools answer. The log records the first tool installation by
+`box.sh tools`, which is today's post-boot mise step. `/etc/kitchen/env` returns to its earlier sha256. Then the
+stock `mock-launch` runs as the comparison.
+
+**PASS 472-perf:** five alternating pairs time stock and child from `sc create` to an SSH answer after
+`cloud-init status --wait`. Each command finishes within 180 s. The child's median is at most twice the stock
+median. The timings are in `~/.local/state/kitchen-e2e/472/perf.tsv`.
+
 ---
 
 ## Phase 10 preflight — delegated in-place update
