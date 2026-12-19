@@ -163,6 +163,18 @@ const (
 	// cannot edit a project, so no Tenant Member can.
 	KeyV2Kitchen = Prefix + "v2.kitchen"
 
+	// KeyV2Registry holds the record of the install's OCI registry, as JSON,
+	// on the kind=infra project of the Shared Tenant that runs it: the project
+	// and Machine it runs on, its hostname and its data volume. `sc-adm
+	// registry deploy` writes it, and at most one tenant of an install holds
+	// one (ADR-0041).
+	KeyV2Registry = Prefix + "v2.registry"
+	// KeyRegistryData marks a custom volume as the registry's storage. Its
+	// value is the infra project of the tenant whose registry owns it. A
+	// deploy adopts only a volume that carries it, and a destroy deletes only
+	// such a volume, and only when asked to.
+	KeyRegistryData = Prefix + "registry-data"
+
 	// KeyV2RemovedKeys holds the tombstones of the keys that were removed
 	// from a tenant, as JSON (tenant.RemovedKeys), on the kind=infra project.
 	// Every removal writes it: a member revoke, an allowlist removal, a

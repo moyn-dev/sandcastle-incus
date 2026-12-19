@@ -141,6 +141,9 @@ type commandConfig struct {
 	// kitchenHostnames overrides the Auth App client a deploy claims the
 	// Kitchen's tailnet hostname with.
 	kitchenHostnames kitchenHostnameClient
+	// registry overrides the Incus side of `sc-adm registry` (nil = the
+	// tenantCreator).
+	registry registryManager
 }
 
 type tenantShareReconciler interface {

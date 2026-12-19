@@ -970,13 +970,19 @@ func kitchenFiles(plan kitchenPlan, settings KitchenSettings, binaries KitchenBi
 // deploy left a restart pending. Before it changes the first file the units
 // have loaded, it marks the restart pending on the Machine.
 func syncKitchenFiles(server applianceFileServer, instance string, files []kitchenFile) (changed []string, restart bool, err error) {
+	return syncApplianceFiles(server, instance, kitchenRestartPendingPath, files)
+}
+
+// syncApplianceFiles is syncKitchenFiles for any appliance Machine: pending is
+// the file that marks its restart pending.
+func syncApplianceFiles(server applianceFileServer, instance, pending string, files []kitchenFile) (changed []string, restart bool, err error) {
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
 		paths = append(paths, "'"+f.path+"'")
 	}
-	out, err := execSidecarCapture(server, instance, "sha256sum "+strings.Join(paths, " ")+" 2>/dev/null; [ ! -e "+kitchenRestartPendingPath+" ] || echo restart-pending")
+	out, err := execSidecarCapture(server, instance, "sha256sum "+strings.Join(paths, " ")+" 2>/dev/null; [ ! -e "+pending+" ] || echo restart-pending")
 	if err != nil {
-		return nil, false, fmt.Errorf("read the Kitchen's files: %w", err)
+		return nil, false, fmt.Errorf("read the files on %s: %w", instance, err)
 	}
 	have := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
@@ -994,8 +1000,8 @@ func syncKitchenFiles(server applianceFileServer, instance string, files []kitch
 			continue
 		}
 		if f.restart && !restart {
-			if err := execSidecar(server, instance, "touch "+kitchenRestartPendingPath); err != nil {
-				return nil, false, fmt.Errorf("mark the Kitchen's restart pending: %w", err)
+			if err := execSidecar(server, instance, "touch "+pending); err != nil {
+				return nil, false, fmt.Errorf("mark the restart of %s pending: %w", instance, err)
 			}
 			restart = true
 		}
