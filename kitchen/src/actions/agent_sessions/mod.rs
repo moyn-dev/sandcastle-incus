@@ -1,5 +1,5 @@
-//! The sessions explorer (#436): every agent session that ran in a Box, from Claude Code, Codex
-//! and T3, read from the Box's archive or capture, indexed in the Kitchen's database, listed,
+//! The sessions explorer (#436): every agent session that ran in a Box, from Claude Code, Codex,
+//! agy (#468) and T3, read from the Box's archive or capture, indexed in the Kitchen's database, listed,
 //! searched, read in full, rated, evaluated and exported from the Statistics page.
 //!
 //! Each agent's files are read into one model, [`Parsed`]: the session's identity and the
@@ -7,6 +7,7 @@
 //! no file, Box or database. `actions::transcript` (#265) is not changed: what a page shows of a
 //! Codex or T3 session is built here as the same [`Entry`](crate::actions::transcript::Entry).
 
+pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod detail;
@@ -14,6 +15,7 @@ pub mod evaluation;
 pub mod explorer;
 pub mod index;
 pub mod metrics;
+pub mod native;
 pub mod t3;
 
 use laravel::time::Timestamp;
