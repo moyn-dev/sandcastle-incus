@@ -81,7 +81,7 @@ PY
   # exec -- t3 --version: the npm launcher's first run, which puts T3's runtime and some state in $T3CODE_HOME.
   exec)
     [ "$3" = t3 ] || exit 1
-    v=$(ls "$MISE_DATA_DIR/installs/npm-t3" | grep -m1 '~aube~' | cut -d'~' -f1)
+    v=$(ls "$MISE_DATA_DIR/installs/npm-t3" | grep '~aube~' | sed -n 1p | cut -d'~' -f1)
     mkdir -p "$T3CODE_HOME/runtime/versions/$v"
     echo "$v" > "$T3CODE_HOME/runtime/versions/$v/.install-complete"
     printf '#!/bin/sh\necho "t3 v%s"\n' "$v" > "$T3CODE_HOME/runtime/versions/$v/t3"
@@ -263,7 +263,7 @@ check "smoke runs agy" "ok   agy --version: agy 1.5.31" echo "$out"
 check "smoke runs the box's sandcastle" "ok   sandcastle version" echo "$out"
 check "smoke runs the mise of the bundle" "ok   mise --version: 2026.1.1" echo "$out"
 check "smoke passes every pinned command" "every pinned command answers with its version, offline" echo "$out"
-check "smoke runs mise offline" "MISE_OFFLINE" sh -c "grep -c reshim '$CALLS' >/dev/null && grep -n MISE_OFFLINE '$bt' | head -1"
+check "smoke runs mise offline" "MISE_OFFLINE" sh -c "grep -c reshim '$CALLS' >/dev/null && grep -n MISE_OFFLINE '$bt' | sed -n 1p"
 out=$(run "$bt" smoke "$tmp/d"; echo "rc=$?")
 check "smoke fails a command at another version" "FAIL claude --version: want 2.1.336, got claude 9.9.9" echo "$out"
 exact "and exits 1" "rc=1" tail -1 <<<"$out"

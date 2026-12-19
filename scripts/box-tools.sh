@@ -302,7 +302,7 @@ build() {
     xargs -0 -r sed -i -E 's/"mtime_secs":[0-9]+,"mtime_nanos":[0-9]+/"mtime_secs":0,"mtime_nanos":0/g'
   # Nothing in the payload may lead back to where it was built, or carry the token it was built with.
   local leaks
-  leaks=$(grep -rlF -- "$work" "$root" 2>/dev/null | head -5 || true)
+  leaks=$(grep -rlF -- "$work" "$root" 2>/dev/null | sed -n 1,5p || true)
   [ -z "$leaks" ] || die "the payload names the builder's directory $work: ${leaks//$'\n'/, }"
   if [ -n "${GITHUB_TOKEN:-}" ] && grep -rqF -- "$GITHUB_TOKEN" "$root" 2>/dev/null; then
     die "the payload holds the build's GITHUB_TOKEN"
@@ -362,7 +362,7 @@ gh_tag() { echo "${1##*@}"; }
 store_has() { # store_has <store> <release> <file>
   case $(store_kind "$1") in
     file) [ -f "$(store_dir "$1" "$2")/$3" ] ;;
-    gh) gh release view "$(gh_tag "$1")" -R "$(gh_repo "$1")" --json assets --jq '.assets[].name' | grep -qxF -- "$3" ;;
+    gh) gh release view "$(gh_tag "$1")" -R "$(gh_repo "$1")" --json assets --jq '.assets[].name' | grep -cxF -- "$3" >/dev/null ;;
   esac
 }
 store_get() { # store_get <store> <release> <file> <destination>
@@ -464,7 +464,7 @@ smoke() {
     # shellcheck disable=SC2086 # the command is meant to split
     out=$(cd "$tmp" && timeout 60 $cmd 2>&1 </dev/null) || { echo "smoke: $cmd failed: $out" >&2; bad=1; continue; }
     if grep -qF -- "$want" <<<"$out"; then
-      echo "ok   $cmd: $(grep -F -- "$want" <<<"$out" | head -1)"
+      echo "ok   $cmd: $(grep -F -- "$want" <<<"$out" | sed -n 1p)"
     else
       echo "FAIL $cmd: want $want, got $(head -1 <<<"$out")" >&2
       bad=1
