@@ -1,5 +1,10 @@
+//! What the T3 threads on each Box are doing, read in the background (`t3-attention`, #462) and
+//! by MCP on a miss, and kept in the shared database cache per Box record and Launch. A page and
+//! its polls read only the cache, so none of them reaches a Box.
+
 use futures_util::{StreamExt, TryStreamExt, stream};
-use laravel::{cache, prelude::*};
+use laravel::cache;
+use laravel::time::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -9,24 +14,38 @@ use crate::actions::t3::{self, ThreadState};
 use crate::actions::{reach, sc};
 use crate::models::{BoxRecord, User};
 
-#[derive(Serialize, Deserialize)]
-struct Question {
-    thread: String,
-    title: String,
-    asks: String,
-    since: Option<String>,
+/// How many Boxes the tick reads at once.
+const CONCURRENT: usize = 8;
+/// A snapshot older than this shows no threads on the Dashboard.
+pub const STALE_AFTER: SignedDuration = SignedDuration::from_secs(45);
+const UNANSWERED: &str = "Open the thread in T3 to answer the pending request.";
+
+/// One T3 thread. Everything but `id`, which joins it to the Box's activity, is redacted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct T3Thread {
+    pub id: String,
+    pub title: String,
+    pub state: ThreadState,
+    /// What a waiting thread asks the person.
+    pub asks: Option<String>,
+    pub since: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Snapshot {
-    waiting: Vec<Question>,
-    working: usize,
-    settled: usize,
-    linked_devices: usize,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub observed_at: Timestamp,
+    pub threads: Vec<T3Thread>,
+    pub linked_devices: usize,
 }
 
-#[derive(Serialize, Deserialize)]
-enum State {
+impl Snapshot {
+    fn count(&self, state: ThreadState) -> usize {
+        self.threads.iter().filter(|thread| thread.state == state).count()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum State {
     Running(Snapshot),
     Stopped,
     Unknown,
@@ -36,8 +55,57 @@ fn key(record: &BoxRecord) -> String {
     format!("t3:snapshot:{}:{}", record.id, record.launched_at)
 }
 
+/// The cached state of the Box's current Launch. A value of an older shape is none.
+pub async fn cached(record: &BoxRecord) -> laravel::Result<Option<State>> {
+    Ok(cache::store("database")?
+        .get::<State>(&key(record))
+        .await
+        .unwrap_or(None))
+}
+
+/// The tick: every recorded Box's state, from one `sc ls` and one T3 read per running Box, at
+/// most [`CONCURRENT`] at once. When `sc ls` fails nothing is written and the cached states
+/// expire; a Box whose read fails is `Unknown` and holds up no other.
+pub async fn refresh() -> laravel::Result<()> {
+    let records = BoxRecord::query().get().await?;
+    if records.is_empty() {
+        return Ok(());
+    }
+    let machines = match sc::machines().await {
+        Ok(machines) => machines,
+        Err(error) => {
+            tracing::warn!(%error, "no T3 attention this time: Sandcastle did not list the Machines");
+            return Ok(());
+        }
+    };
+    let machines = &machines;
+    stream::iter(records)
+        .map(|record| async move {
+            let state = match machines.iter().find(|m| m.name == record.machine).map(|m| m.state) {
+                Some(sc::MachineState::Running) => read(&record).await.unwrap_or_else(|error| {
+                    tracing::warn!(machine = %record.machine, %error, "a Box's T3 threads were not read");
+                    State::Unknown
+                }),
+                Some(sc::MachineState::Stopped) => State::Stopped,
+                None => State::Unknown,
+            };
+            if let Err(error) = put(&record, &state, SignedDuration::from_secs(60)).await {
+                tracing::warn!(machine = %record.machine, %error, "a Box's T3 threads were not kept");
+            }
+        })
+        .buffer_unordered(CONCURRENT)
+        .collect::<Vec<()>>()
+        .await;
+
+    Ok(())
+}
+
+async fn put(record: &BoxRecord, state: &State, ttl: SignedDuration) -> laravel::Result<()> {
+    cache::store("database")?.put(&key(record), state, ttl).await?;
+    Ok(())
+}
+
 pub async fn waiting(user: &User) -> laravel::Result<Value> {
-    let store = cache::store("database")?;
     let mut answers = Vec::new();
     let mut missing = Vec::new();
     for record in BoxRecord::query().get().await? {
@@ -45,8 +113,8 @@ pub async fn waiting(user: &User) -> laravel::Result<Value> {
         if reach::lost(user, &record, source).await?.is_some() {
             continue;
         }
-        match store.get::<State>(&key(&record)).await? {
-            Some(state) => answers.push((record.machine, state)),
+        match cached(&record).await? {
+            Some(state) => answers.push((record, state)),
             None => missing.push(record),
         }
     }
@@ -63,30 +131,41 @@ pub async fn waiting(user: &User) -> laravel::Result<Value> {
                         Some(sc::MachineState::Stopped) => State::Stopped,
                         None => State::Unknown,
                     };
-                    cache::store("database")?
-                        .put(&key(&record), &state, 30.seconds())
-                        .await?;
-                    Ok::<_, laravel::Error>((record.machine, state))
+                    put(&record, &state, SignedDuration::from_secs(30)).await?;
+                    Ok::<_, laravel::Error>((record, state))
                 }
             })
-            .buffer_unordered(8)
+            .buffer_unordered(CONCURRENT)
             .try_collect::<Vec<_>>()
             .await?;
         answers.extend(fresh);
     }
-    answers.sort_by(|a, b| a.0.cmp(&b.0));
+    answers.sort_by(|a, b| a.0.machine.cmp(&b.0.machine));
     let mut waiting = Vec::new();
     let mut unknown = Vec::new();
-    for (machine, state) in answers {
+    for (record, state) in answers {
         match state {
             State::Running(snapshot) => {
-                for question in snapshot.waiting {
-                    let mut row = json!(question);
-                    row["box"] = json!(machine);
-                    waiting.push(row);
+                let asking: Vec<_> = snapshot
+                    .threads
+                    .into_iter()
+                    .filter(|thread| thread.state == ThreadState::Waiting)
+                    .collect();
+                if asking.is_empty() {
+                    continue;
+                }
+                let known = Redactor::of_box(&record).await?;
+                for thread in asking {
+                    waiting.push(json!({
+                        "thread": known.text(&thread.id),
+                        "title": thread.title,
+                        "asks": thread.asks.as_deref().unwrap_or(UNANSWERED),
+                        "since": thread.since,
+                        "box": record.machine,
+                    }));
                 }
             }
-            State::Unknown => unknown.push(machine),
+            State::Unknown => unknown.push(record.machine),
             State::Stopped => {}
         }
     }
@@ -98,50 +177,43 @@ pub async fn summary(user: &User, machine: &str, state: &Value) -> laravel::Resu
         return Ok(json!({"state":state}));
     }
     let record = reach::find_box(GitHubSource::Mcp, user, machine).await?;
-    let store = cache::store("database")?;
-    let key = key(&record);
-    let state = match store.get::<State>(&key).await? {
+    let state = match cached(&record).await? {
         Some(state @ (State::Running(_) | State::Unknown)) => state,
         _ => {
             let state = read(&record).await?;
-            store.put(&key, &state, 30.seconds()).await?;
+            put(&record, &state, SignedDuration::from_secs(30)).await?;
             state
         }
     };
     Ok(match state {
-        State::Running(snapshot) => json!({"state":"running","waiting":snapshot.waiting.len(),
-            "working":snapshot.working,"settled":snapshot.settled,"linked_devices":snapshot.linked_devices}),
+        State::Running(snapshot) => json!({"state":"running","waiting":snapshot.count(ThreadState::Waiting),
+            "working":snapshot.count(ThreadState::Working),"settled":snapshot.count(ThreadState::Settled),
+            "linked_devices":snapshot.linked_devices}),
         _ => json!({"state":"unknown"}),
     })
 }
 
+/// One T3 read of a running Box, every text but the thread's ID redacted before anything keeps it.
 async fn read(record: &BoxRecord) -> laravel::Result<State> {
     let known = Redactor::of_box(record).await?;
     let Some(state) = t3::fetch(&record.machine, true).await? else {
         return Ok(State::Unknown);
     };
-    let mut snapshot = Snapshot {
-        waiting: vec![],
-        working: 0,
-        settled: 0,
+    let threads = state
+        .threads
+        .into_iter()
+        .map(|thread| T3Thread {
+            asks: (thread.state == ThreadState::Waiting)
+                .then(|| known.text(thread.request.as_deref().unwrap_or(UNANSWERED))),
+            since: thread.since.map(|since| known.text(&since)),
+            title: known.text(&thread.title),
+            state: thread.state,
+            id: thread.id,
+        })
+        .collect();
+    Ok(State::Running(Snapshot {
+        observed_at: Timestamp::from(laravel::now()),
+        threads,
         linked_devices: state.devices.len(),
-    };
-    for thread in state.threads {
-        match thread.state {
-            ThreadState::Waiting => snapshot.waiting.push(Question {
-                thread: known.text(&thread.id),
-                title: known.text(&thread.title),
-                asks: known.text(
-                    thread
-                        .request
-                        .as_deref()
-                        .unwrap_or("Open the thread in T3 to answer the pending request."),
-                ),
-                since: thread.since.map(|s| known.text(&s)),
-            }),
-            ThreadState::Working => snapshot.working += 1,
-            ThreadState::Settled => snapshot.settled += 1,
-        }
-    }
-    Ok(State::Running(snapshot))
+    }))
 }

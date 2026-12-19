@@ -39,6 +39,8 @@ fn environment() -> ApplicationBuilder {
         // A test of a Launch fakes each `sc` command it expects. Tests of Repository images turn
         // them on.
         ("KITCHEN_REPOSITORY_IMAGES", "false"),
+        // A test runs the tick itself (`app.tick("t3-attention")`), never a served Kitchen.
+        ("KITCHEN_T3_ATTENTION", "false"),
         ("MAIL_MAILER", "log"),
         ("OTEL_SDK_DISABLED", "true"),
         ("QUEUE_CONNECTION", "sync"),

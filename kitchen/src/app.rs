@@ -1,8 +1,11 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::TrimStrings;
+use laravel::time::ToSpan;
 use laravel::{Application, inertia, model};
 
+use crate::actions::attention;
 use crate::actions::github::GitHubTokenNeeded;
+use crate::config::attention::Attention;
 use crate::config::github::GitHub;
 use crate::http::cli_json;
 use crate::http::handlers::github_sign_in;
@@ -35,6 +38,15 @@ pub fn configure() -> ApplicationBuilder {
             if config.section::<GitHub>().simulate_token.is_some() {
                 routing.web(routes::web::simulated_github);
             }
+        })
+        .with_ticks(|ticks, _| {
+            // In the server alone: the worker runs Launches, and one reader keeps the cache.
+            ticks
+                .every(15.seconds(), attention::refresh)
+                .name("t3-attention")
+                .jitter(3.seconds())
+                .immediately()
+                .when(|host| host.is_server() && laravel::config().section::<Attention>().tick);
         })
         .with_middleware(|middleware, _| {
             // The deployed Kitchen listens on loopback behind the Machine's sidecar forwarder (or a
