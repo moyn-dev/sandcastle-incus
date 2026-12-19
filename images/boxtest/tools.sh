@@ -850,10 +850,13 @@ SH
   echo "$fake_lib"
   cat <<'SH'
 echo "agy $*" >> "$HOME/calls"
-[ "$1 $2" = "plugin uninstall" ] && { down; exit 0; }
+[ "$1 $2" = "plugin uninstall" ] && { down; rm -rf "$HOME/.gemini/config/plugins/$3"; exit 0; }
 [ "$1 $2" = "plugin install" ] || { echo "agy ran: $*"; exit 0; }
 down
 echo "agy installed $(basename "$3") $(cat "$3/VERSION")" >> "$HOME/calls"
+mkdir -p "$HOME/.gemini/config/plugins"
+rm -rf "$HOME/.gemini/config/plugins/$(basename "$3")"
+cp -R "$3" "$HOME/.gemini/config/plugins/$(basename "$3")"
 SH
 } > "$lb/stub/agy"
 {
@@ -865,6 +868,8 @@ down
 v=${2#*@}
 [ "$v" != latest ] || v=$(latest pstack)
 echo "agy installed pstack $v" >> "$HOME/calls"
+mkdir -p "$HOME/.gemini/config/plugins/pstack/skills/poteto-mode"
+echo "$v" > "$HOME/.gemini/config/plugins/pstack/skills/poteto-mode/SKILL.md"
 SH
 } > "$lb/stub/npx"
 chmod +x "$lb/stub/claude" "$lb/stub/codex" "$lb/stub/agy" "$lb/stub/npx"
@@ -881,6 +886,12 @@ release() {
   git -C "$r" tag "v$3"
 }
 release michael-denyer/pstack-claude pstack 0.9.188
+mp=$lb/upstream/mattpocock/skills.git
+git init -q -b main "$mp"
+mkdir -p "$mp/.claude-plugin" "$mp/skills/engineering/tdd" "$mp/skills/engineering/triage" "$mp/skills/productivity/grilling"
+printf '{"name": "mattpocock-skills", "skills": ["./skills/engineering/tdd", "./skills/productivity/grilling"]}\n' > "$mp/.claude-plugin/plugin.json"
+for s in engineering/tdd engineering/triage productivity/grilling; do echo "name: ${s#*/}" > "$mp/skills/$s/SKILL.md"; done
+git -C "$mp" add -A
 release mattpocock/skills mattpocock-skills 1.3.2
 # tstack: no release, a branch whose skills/ box.sh copies. The Box's plugins.toml pins its first commit.
 ts=$lb/upstream/t3dotgg/tstack.git
@@ -1038,6 +1049,13 @@ check "and its enabled plugins" '[plugins."mattpocock-skills@mattpocock"]' cat "
 check "agy is told to use the proxy's key" "GEMINI_API_KEY=pk" cat "$lb/.kitchen-setup/agent.env"
 check "and its base URL" "GOOGLE_GEMINI_BASE_URL=https://proxy.test" cat "$lb/.kitchen-setup/agent.env"
 exact "agy's provider is the Gemini API, which the proxy serves" "gemini" jq -r .modelProvider "$lb/.gemini/antigravity-cli/settings.json"
+# T3 gives agy a GEMINI_HOME of its own that links skills.json, never plugins/: the plugins' skills reach it this way.
+pl=$lb/.gemini/config/plugins
+exact "agy-skills.json names each agy plugin's skill directories, as its plugin.json lists them" \
+  "{\"entries\":[{\"path\":\"$pl/mattpocock-skills/skills/engineering\",\"include_only\":[\"tdd\"]},{\"path\":\"$pl/mattpocock-skills/skills/productivity\",\"include_only\":[\"grilling\"]},{\"path\":\"$pl/pstack/skills\"}]}" \
+  jq -c . "$lb/.kitchen-setup/agy-skills.json"
+exact "agy's skills.json inherits it" "{\"inherits\":[{\"path\":\"$lb/.kitchen-setup/agy-skills.json\"}]}" jq -c . "$lb/.gemini/config/skills.json"
+check "which the step says" "agy: $lb/.gemini/config/skills.json inherits $lb/.kitchen-setup/agy-skills.json" plugins_of "$first"
 
 # The agy wrapper: the proxy's default model when the caller names none.
 # shellcheck disable=SC2329 # check calls it
@@ -1072,8 +1090,11 @@ echo mine >> "$lb/.gemini/config/skills/babysit-pr/SKILL.md"
 mkdir -p "$lb/.claude/skills/catch-up" "$lb/.codex/skills/my-own"
 echo mine > "$lb/.claude/skills/catch-up/SKILL.md"
 echo mine > "$lb/.codex/skills/my-own/SKILL.md"
+printf '{"entries": [{"path": "~/mine"}]}\n' > "$lb/.gemini/config/skills.json"
 newer=$(launch https://proxy.test)
 check "a new release moves Claude Code" "claude: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
+exact "a skills.json of the user's keeps its entries and gains the inherit" \
+  "{\"entries\":[{\"path\":\"~/mine\"}],\"inherits\":[{\"path\":\"$lb/.kitchen-setup/agy-skills.json\"}]}" jq -c . "$lb/.gemini/config/skills.json"
 check "and Codex" "codex: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
 check "and agy" "agy: pstack 0.9.188 → 0.9.190" plugins_of "$newer"
 check "and agy's other plugin, from the new tag" "agy: mattpocock-skills 1.3.2 → 1.3.3" plugins_of "$newer"
@@ -1147,6 +1168,8 @@ check "the step ends done" "   done " plugins_of "$none_asked"
 exact "Claude Code has no plugin left" "0" jq '.plugins | length' "$lb/.claude/plugins/installed_plugins.json"
 exact "Codex's config has none enabled" "0" grep -c '^\[plugins\.' "$lb/.codex/config.toml"
 exact "agy has no record of one" "0" sh -c "ls '$lb/.kitchen-setup/plugins' | grep -c agy-"
+exact "and agy-skills.json names no plugin's skills" '{"entries":[]}' jq -c . "$lb/.kitchen-setup/agy-skills.json"
+printf 'not json {\n' > "$lb/.gemini/config/skills.json"
 for h in claude codex; do
   check "tstack's skills go from $h" "$h: tstack's full-send removed" plugins_of "$none_asked"
 done
@@ -1157,6 +1180,15 @@ check "the one the user changed stays" "mine" cat "$lb/.claude/skills/babysit-pr
 check "and the user's own" "mine" cat "$lb/.codex/skills/my-own/SKILL.md"
 exact "pstack's model sheet, which the Launch wrote, goes in each" "0" sh -c "ls '$lb/.claude/pstack-models.md' '$lb/.codex/pstack-models.md' '$lb/.gemini/config/pstack-models.md' 2>/dev/null | wc -l"
 check "and the Launch ends well" "rc=0" echo "$none_asked"
+calls_before=$(wc -l < "$lb/calls")
+none_asked=$(launch https://proxy.test)
+check "a second Launch with none asked says a skills.json that is no JSON is left alone" \
+  "!! $lb/.gemini/config/skills.json is not a JSON object, so it is left alone and agy in T3 has no plugin's skills" plugins_of "$none_asked"
+check "and leaves it as it is" "not json {" cat "$lb/.gemini/config/skills.json"
+rm "$lb/.gemini/config/skills.json"
+calls_before=$(wc -l < "$lb/calls")
+none_asked=$(launch https://proxy.test)
+check "a Launch with none asked and skills.json put back finds nothing else to do" "agy: $lb/.gemini/config/skills.json inherits" plugins_of "$none_asked"
 calls_before=$(wc -l < "$lb/calls")
 none_asked=$(launch https://proxy.test)
 check "a second Launch with none asked finds nothing to do" "$(printf -- 'no plugin is asked for\n   skipped')" plugins_of "$none_asked"
