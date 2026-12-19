@@ -13434,6 +13434,27 @@ the live run showed no doubled names.
 
 **A loader seam for the CLI tests.** `commandConfig.kitchenBaseLoad` replaces `kitchenbase.Load` in tests, as the other managers there do, so the CLI tests assert what reaches the loader (address, user, password) and what is recorded, without a signed release fixture in `internal/cli`. The real load is covered by `internal/kitchenbase`'s tests and the live run.
 
+## 2026-12-19 — #488 T3 on a Box comes back after a stop
+
+**The keeper starts only beside a T3 its unit runs.** The step `t3` enables `kitchen-t3-keep.target` at every Launch, but starts it only when `kitchen-t3.service` is active. The step leaves a T3 that answers running, also one an older `box.sh` started outside the unit. Started beside that T3, the keeper would start the unit on a port T3 holds, and the unit would fail every 5 s. Alternative: always `enable --now`, as the brief puts it. Rejected for that loop; on every Box since #255 the unit runs T3, so the two are the same there.
+
+**generalize names the keeper only when its file is there.** Measured on systemd 259 with a probe unit: `systemctl --user disable --now <missing>.target <unit>.service` fails with `Unit ... does not exist` and stops neither. A Box from before the keeper would then keep T3 running through generalize. Alternative: one call with both always, then a second call for the unit on failure. Rejected: two paths for one stop.
+
+**The test's systemctl stub keeps the started units.** `-q is-active` read a constant `exit 1` before; it now reads `$HOME/active`, which `start`, `restart` and `disable --now` keep, so the tests see the keeper start and stop. A Launch's step `t3` is never `already` in the tests (the `loginctl` stub answers `no` for linger), so the idempotence check counts the keeper's starts instead.
+
+**The guard reads `/proc/self/cgroup` for `app-t3code` or `kitchen-t3.service`.** Measured on this Box: an agent's shell is in `app.slice/app-t3code.slice/app-t3code-agents.slice/t3code-claude-<id>.scope`, not in `kitchen-t3.service`, which holds T3's own process. Both patterns count. `KITCHEN_SELF_CGROUP` names another file for the tests, which may themselves run inside T3; `on_lb` hands them a login session's cgroup. It is left out of the README's surface: no user sets it. `generalize` calls the guard before its first step, so a refusal changes nothing; the step `t3` calls it only on the path that restarts T3, so a Launch from inside T3 whose T3 answers still runs.
+
+**`install-bundle.sh` (#472, item 3 of #488) is not on any branch yet.** When it lands, its `install` must stop the keeper with the unit in one job (`systemctl --user stop kitchen-t3-keep.target kitchen-t3.service`, or T3 comes back in the middle of the tool swap) and call `t3_guard` from `box.sh`, or the same check, before it stops anything. Its tests must run with a scratch `HOME`, `env -i` with a scratch `XDG_RUNTIME_DIR` and no `DBUS_SESSION_BUS_ADDRESS`, and a stub `systemctl` first on `PATH`, as `images/boxtest/tools.sh` does.
+
+**t3.log is appended and rotated by the unit itself, at 10 MiB, one old copy.** `StandardOutput=append:` plus an `ExecStartPre=/bin/sh -c '...'` that moves a `t3.log` over 10 MiB (10485760 bytes) to `t3.log.1` and appends `-- T3 starts <UTC time>`. Measured with probe units on this Box's systemd 259, the second with the exact line `box.sh` writes: systemd opens the `append:` file for each command, so after the move `ExecStart`'s output and errors (`StandardError=inherit`) land in the new `t3.log`, and a start under the limit appends to the old one. The marker is written with `>>` to the path, not to the `ExecStartPre`'s own standard output, which systemd opened before the move. 10 MiB with one copy bounds the log at about 20 MiB and keeps several restarts of a normal T3. Alternatives: `logrotate` (not on every image, and it runs on a timer, not at a start); a rotation inside `box.sh serve` (its output is already open when it runs); the journal (the Box has none to read, and generalize empties it). A running T3 keeps the `truncate:` it started with until its next start, which then rotates as above.
+
+### 2026-12-19: #488 review follow-up, a scratch XDG_RUNTIME_DIR, not an absent one
+
+`box.sh` sets `XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}`, so a test that only leaves the variable out
+still reaches the Box's systemd. `session.md` now says to point it at a scratch directory, as `tools.sh` does, or to
+stub `systemctl`. The considered alternative, dropping the fallback in `box.sh`, would break a Launch over
+`sc connect`, which opens no session and relies on it. `unit_answers` now says only "it ended" for an inactive or
+failed unit: with the keeper active, systemd does start it again, after its start limit.
 ## 2026-12-19 — #472 MVP-A: `sc image build package` and `sc image import`
 
 **The package resets identity; the proof's Normalize does not.** `machineimage.NormalizeMachine` drops SSH host keys, cloud-init state and `/var/lib/dbus/machine-id` and writes `uninitialized` to `/etc/machine-id`, because a child's `RUN apt-get install` can create any of them and the Kitchen cannot fix a Dockerfile. `Normalize` stays as it was so the Kitchen base proof (Phase 8g) still sees what the base itself leaves. Everything else `Forbidden` lists (Git metadata, credentials, agent and Launch state, homes, logins) is refused, not stripped: deleting someone's files silently would hide a recipe mistake.
