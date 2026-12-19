@@ -946,6 +946,15 @@ check "the unit is enabled and starts at boot" "systemctl --user -q enable kitch
 check "a keeper upholds the unit, so T3 comes back after a systemctl stop (#488)" "$(printf '%s\n' "# Written by box/box.sh." "[Unit]" \
   "Description=Keeps T3 running: systemd starts kitchen-t3.service again whenever it stops" "Upholds=kitchen-t3.service" "" \
   "[Install]" "WantedBy=default.target")" cat "$lb/.config/systemd/user/kitchen-t3-keep.target"
+check "T3's output is appended to t3.log, so a restart keeps what T3 printed before it" "StandardOutput=append:$lb/.kitchen-setup/t3.log" cat "$lb/.config/systemd/user/kitchen-t3.service"
+# The unit's start command, as systemd hands it to the shell: \$\$ is \$ and %% is %.
+t3_starts() { bash -c "$(sed -n 's/^ExecStartPre=//p' "$lb/.config/systemd/user/kitchen-t3.service" | sed 's/\$\$/$/g; s/%%/%/g')"; }
+truncate -s 11M "$lb/.kitchen-setup/t3.log"
+t3_starts
+exact "a start moves a t3.log over 10 MiB to t3.log.1" "11534336" stat -c %s "$lb/.kitchen-setup/t3.log.1"
+check "and begins the new t3.log with a dated line" "-- T3 starts $(date -u +%Y-)" cat "$lb/.kitchen-setup/t3.log"
+t3_starts
+exact "a start under 10 MiB appends its line to t3.log and leaves t3.log.1" "211534336" sh -c "echo \$(grep -c '^-- T3 starts ' '$lb/.kitchen-setup/t3.log') \$(stat -c %s '$lb/.kitchen-setup/t3.log.1')"
 check "the keeper is enabled and starts at boot" "systemctl --user -q enable kitchen-t3-keep.target" cat "$lb/calls"
 exact "a T3 that answers outside its unit gets no keeper, which would start the unit on T3's port" "0" grep -c "start kitchen-t3-keep.target" "$lb/calls"
 check "the login user joins the group docker" "sudo usermod -aG docker tester" cat "$lb/calls"
@@ -1564,7 +1573,7 @@ check "generalize empties the journal, with sudo" "sudo -n journalctl --vacuum-t
 # Every path a Launch, T3, the agents or the shells left that names the launcher or holds a secret.
 left=''
 for f in .kitchen-setup/github-renewal .kitchen-setup/github-refresh \
-  .kitchen-setup/jot-token .kitchen-setup/kitchen-mcp .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log \
+  .kitchen-setup/jot-token .kitchen-setup/kitchen-mcp .kitchen-setup/t3-antigravity-key .kitchen-setup/ports-opened .kitchen-setup/t3.log .kitchen-setup/t3.log.1 \
   .kitchen-setup/ghcr-login .kitchen-setup/kitchen-setup.toml .kitchen-setup/env.new .kitchen-setup/github-token.lock \
   .kitchen-setup/github-grants .kitchen-setup/repository .t3/userdata .claude/projects .claude/history.jsonl .claude/todos .claude/shell-snapshots .claude/statsig \
   .claude.json .claude/.credentials.json .codex/sessions .codex/history.jsonl .codex/log .codex/auth.json \

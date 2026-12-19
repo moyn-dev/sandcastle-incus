@@ -836,7 +836,7 @@ generalize() {
     jq -e --arg bridge "$home/kitchen-mcp/bridge.py" '.transport.command == "python3" and .transport.args == [$bridge]' >/dev/null; then
     codex mcp remove kitchen
   fi
-  gone "$home"/{github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,ghcr-login} \
+  gone "$home"/{github-renewal,github-refresh,jot-token,kitchen-mcp,t3-antigravity-key,ports-opened,t3.log,t3.log.1,ghcr-login} \
     "$home"/{kitchen-setup.toml,github-token.lock,github-grants,repository} "$home"/*.new
   [ -n "$removed" ] || already
 
@@ -1400,14 +1400,17 @@ Upholds=$unit
 [Install]
 WantedBy=default.target
 UNIT
+# t3.log keeps what T3 printed before a stop: each start appends a dated line, and a log over 10 MiB moves to
+# t3.log.1 first. systemd opens the append: file for each command it runs, so T3 writes into the new file.
 put "$HOME/.config/systemd/user/$unit" <<UNIT
 # Written by box/box.sh.
 [Unit]
 Description=T3 for ${title:-$slug} in $work
 
 [Service]
+ExecStartPre=/bin/sh -c 'if [ "\$\$(stat -c %%s $home/t3.log 2>/dev/null || echo 0)" -gt 10485760 ]; then mv -f $home/t3.log $home/t3.log.1; fi; echo "-- T3 starts \$\$(date -u +%%FT%%TZ)" >> $home/t3.log'
 ExecStart=/bin/bash $home/box/box.sh serve $port $work
-StandardOutput=truncate:$home/t3.log
+StandardOutput=append:$home/t3.log
 StandardError=inherit
 Restart=on-failure
 RestartSec=5
