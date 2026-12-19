@@ -28,6 +28,9 @@ type boxSessions struct {
 }
 
 type boxSessionListed struct {
+	// Agent is claude, codex or agy; a Kitchen from before agents were
+	// listed sends none, and lists Claude Code's sessions only.
+	Agent    string  `json:"agent"`
 	ID       string  `json:"id"`
 	Path     string  `json:"path"`
 	Bytes    int64   `json:"bytes"`
@@ -41,6 +44,7 @@ type boxSessionListed struct {
 type boxSessionRead struct {
 	Machine string           `json:"machine"`
 	State   string           `json:"state"`
+	Agent   string           `json:"agent"`
 	Session string           `json:"session"`
 	Chunk   *boxSessionChunk `json:"chunk"`
 	Error   *string          `json:"error"`
@@ -88,8 +92,9 @@ func newBoxSessionListCommand(config commandConfig, opts *rootOptions) *cobra.Co
 	return &cobra.Command{
 		Use:   "list <box>",
 		Short: "List a Box's live agent sessions, newest first",
-		Long: `List the Claude Code sessions on a running Box, newest first, each
-followed by its subagents. It shows what the Box's sessions page shows, to the
+		Long: `List the Claude Code, Codex and agy sessions on a running Box, newest
+first, Claude Code's each followed by its subagents. AGENT names each session's
+agent; pass it to show with --agent. It shows what the Box's sessions page shows, to the
 same people: the Box's launcher, and anyone who can read its repository.
 
 It fails when the Box is not running or did not answer. With --json it prints
@@ -121,13 +126,16 @@ the Kitchen's answer first.`,
 func newBoxSessionShowCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	var follow bool
 	var from int64
+	var agent string
 	command := &cobra.Command{
 		Use:   "show <box> <session>",
 		Short: "Read one live session, and follow it with --follow",
-		Long: `Read a Claude Code session on a running Box: its prompts, replies, tool
-calls and results, redacted as the session page shows them. Without --from it
-shows the transcript's end, at most its last 512 KiB. --from 0 reads it from
-the start.
+		Long: `Read an agent session on a running Box: its prompts, replies, tool
+calls and results, redacted as the session page shows them. --agent names the
+session's agent as the list shows it: claude (the default), codex or agy.
+Without --from it shows the transcript's end, at most its last 512 KiB.
+--from 0 reads it from the start. An agy session's offset is a step of its
+conversation, not a byte.
 
 --follow reads the session again every three seconds, as the page does, and
 prints what the agent wrote since, until the Box stops or you press Ctrl-C.
@@ -135,15 +143,18 @@ With --json and --follow, sc prints one line of JSON for each read that
 brought something new.
 
 It fails when the Box is not running, did not answer, or has no such session.`,
-		Example: "  sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab\n  sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab --follow\n  sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab --from 0 --json",
+		Example: "  sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab\n  sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab --follow\n  sc box session show alice-widgets-3 5f0c1d2e-aaaa-bbbb-cccc-0123456789ab --from 0 --json\n  sc box session show alice-widgets-3 6b83cb4a-0605-4735-9a6c-0a813c4ea44f --agent agy",
 		Args:    kitchenNames("Box", "session"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			offset := int64(-1)
 			if cmd.Flags().Changed("from") {
 				if from < 0 {
-					return errors.New("--from is a byte offset into the transcript: 0 or more")
+					return errors.New("--from is an offset into the transcript: 0 or more")
 				}
 				offset = from
+			}
+			if err := sessionAgent(agent); err != nil {
+				return err
 			}
 			kitchen, err := kitchenFor(cmd.Context(), config)
 			if err != nil {
@@ -152,6 +163,7 @@ It fails when the Box is not running, did not answer, or has no such session.`,
 			reader := boxSessionReader{
 				kitchen: kitchen.waiting(kitchenSessionsTimeout),
 				path:    "/api/cli/boxes/" + url.PathEscape(args[0]) + "/sessions/" + url.PathEscape(args[1]),
+				agent:   agent,
 				stdout:  config.stdout,
 				stderr:  config.stderr,
 				json:    opts.output == outputJSON,
@@ -180,8 +192,53 @@ It fails when the Box is not running, did not answer, or has no such session.`,
 		},
 	}
 	command.Flags().BoolVar(&follow, "follow", false, "Keep reading what the agent writes until the Box stops or Ctrl-C")
-	command.Flags().Int64Var(&from, "from", 0, "Read from this byte offset of the transcript (default: its end)")
+	command.Flags().Int64Var(&from, "from", 0, "Read from this offset of the transcript, a byte or an agy step (default: its end)")
+	command.Flags().StringVar(&agent, "agent", "", "The session's agent: claude (default), codex or agy")
 	return command
+}
+
+// sessionAgents are the agents whose sessions the Kitchen reads from a
+// Box's files.
+var sessionAgents = []string{"claude", "codex", "agy"}
+
+// sessionAgent refuses an --agent the Kitchen does not read. Empty is
+// Claude Code's, which every Kitchen reads.
+func sessionAgent(agent string) error {
+	if agent == "" {
+		return nil
+	}
+	for _, known := range sessionAgents {
+		if agent == known {
+			return nil
+		}
+	}
+	return fmt.Errorf("--agent is one of %s, not %q", strings.Join(sessionAgents, ", "), agent)
+}
+
+// sessionQuery is the query of a session read: the agent, unless it is
+// Claude Code's, so a Kitchen from before agents were listed answers as it
+// did, and the offset when there is one.
+func sessionQuery(agent string, offset int64) string {
+	query := url.Values{}
+	if agent != "" && agent != "claude" {
+		query.Set("agent", agent)
+	}
+	if offset >= 0 {
+		query.Set("from", fmt.Sprint(offset))
+	}
+	if len(query) == 0 {
+		return ""
+	}
+	return "?" + query.Encode()
+}
+
+// listedAgent is a listed session's agent, Claude Code's when the Kitchen
+// named none.
+func listedAgent(agent string) string {
+	if agent == "" {
+		return "claude"
+	}
+	return agent
 }
 
 // boxSessionsUnread is why the Kitchen read nothing from the Box, or nil
@@ -206,14 +263,14 @@ func boxSessionsText(listed boxSessions) string {
 	}
 	var out strings.Builder
 	table := tabwriter.NewWriter(&out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(table, "SESSION\tMODIFIED\tSIZE\tPATH")
+	fmt.Fprintln(table, "SESSION\tAGENT\tMODIFIED\tSIZE\tPATH")
 	for _, session := range listed.Sessions {
 		id := session.ID
 		if session.Subagent {
 			id = "  " + id
 		}
 		modified := time.Unix(session.Modified, 0).Local().Format("2006-01-02 15:04")
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", id, modified, boxSessionBytes(session.Bytes), session.Path)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", id, listedAgent(session.Agent), modified, boxSessionBytes(session.Bytes), session.Path)
 	}
 	_ = table.Flush()
 	if listed.Limit > 0 && len(listed.Sessions) >= listed.Limit {
@@ -270,17 +327,16 @@ func boxSessionBytes(n int64) string {
 type boxSessionReader struct {
 	kitchen kitchenClient
 	path    string
-	stdout  io.Writer
-	stderr  io.Writer
-	json    bool
+	// agent is the session's agent, empty for Claude Code's.
+	agent  string
+	stdout io.Writer
+	stderr io.Writer
+	json   bool
 }
 
 // read asks for the session from offset on, or for its end when offset is -1.
 func (r boxSessionReader) read(ctx context.Context, offset int64) (boxSessionRead, error) {
-	path := r.path
-	if offset >= 0 {
-		path += fmt.Sprintf("?from=%d", offset)
-	}
+	path := r.path + sessionQuery(r.agent, offset)
 	var read boxSessionRead
 	answer, err := r.kitchen.read(ctx, path, &read)
 	read.answer = answer

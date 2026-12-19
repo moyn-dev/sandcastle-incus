@@ -1,3 +1,5 @@
+#[allow(dead_code)]
+pub mod activity_home;
 pub mod cli;
 pub mod github_app;
 #[allow(dead_code)]

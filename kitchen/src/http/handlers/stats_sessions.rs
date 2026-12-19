@@ -105,11 +105,27 @@ async fn shown(session: &AgentSession, source: &Source, archive: &Archive, known
         "evaluation": evaluation,
         "evaluated_at": session.evaluated_at,
         "live": live,
-        "live_href": (live && session.agent == Agent::Claude && session.session_key.parse::<crate::actions::sessions::SessionId>().is_ok())
-            .then(|| format!("/boxes/{}/sessions/{}", session.machine, session.session_key)),
+        "live_href": live_href(session, live),
         "archive_href": archive.deleted_at.is_some().then(|| format!("/archives/{}", archive.id)),
         "list_href": session.box_id.map(|id| format!("/stats?box={}", BoxId(id))),
     }))
+}
+
+/// The live session's page of a running Box, for an agent whose index key is the session's file
+/// name: Claude Code's (the link from before #468, without `?agent=`) and agy's. A Codex session's
+/// key is the id inside its file, which the Box's page does not find it by.
+fn live_href(session: &AgentSession, live: bool) -> Option<String> {
+    let query = match session.agent {
+        Agent::Claude => "",
+        Agent::Agy => "?agent=agy",
+        Agent::Codex | Agent::T3 => return None,
+    };
+    (live
+        && session
+            .session_key
+            .parse::<crate::actions::sessions::SessionId>()
+            .is_ok())
+    .then(|| format!("/boxes/{}/sessions/{}{query}", session.machine, session.session_key))
 }
 
 enum Related {

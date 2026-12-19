@@ -116,8 +116,8 @@ async fn the_tick_keeps_every_boxs_threads_redacted(app: Application) -> laravel
     assert!(!stored.contains(SECRET_VALUE), "{stored}");
     assert!(matches!(snapshot("ada-demo-2").await?, Some(State::Running(_))));
     assert!(matches!(snapshot("ada-demo-3").await?, Some(State::Stopped)));
-    assert!(matches!(snapshot("ada-demo-4").await?, Some(State::Unknown)));
-    assert!(matches!(snapshot("ada-demo-5").await?, Some(State::Unknown)));
+    assert!(matches!(snapshot("ada-demo-4").await?, Some(State::Unknown(None))));
+    assert!(matches!(snapshot("ada-demo-5").await?, Some(State::Unknown(None))));
 
     Ok(())
 }

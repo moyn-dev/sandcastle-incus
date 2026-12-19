@@ -106,7 +106,8 @@ pub(super) async fn call(user: &User, name: &str, args: &Value) -> laravel::Resu
                     .unwrap_or_default()
                     .parse()
                     .map_err(|_| laravel::abort(404))?;
-                let read = sessions::on_box_from(&record, id, args["from"].as_u64()).await?;
+                let native = sessions::native_named(args["agent"].as_str())?;
+                let read = sessions::on_box_from(&record, native, id, args["from"].as_u64()).await?;
                 (read.state, json!(read))
             };
             if state == BoxState::Stopped {
