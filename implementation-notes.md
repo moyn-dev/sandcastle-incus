@@ -13434,6 +13434,13 @@ the live run showed no doubled names.
 
 **A loader seam for the CLI tests.** `commandConfig.kitchenBaseLoad` replaces `kitchenbase.Load` in tests, as the other managers there do, so the CLI tests assert what reaches the loader (address, user, password) and what is recorded, without a signed release fixture in `internal/cli`. The real load is covered by `internal/kitchenbase`'s tests and the live run.
 
+## 2026-12-19: sandcastle-incus is the first repository with a Dockerfile Box image (#472)
+
+**Decision.** `kitchen-setup.toml` gains `[image]` pointing at `.kitchen/Dockerfile`, with `.kitchen/install.sh` as the only selected build file. The image bakes in the slow, unchanging half of `mise run setup`: the `[setup]` apt packages, Incus from Zabbly and Tailscale. `scripts/kitchen-setup.sh` is unchanged and still runs every Launch; it already skips what is installed and keeps the steps that need the running Box (`incus admin init`, groups, the socket ACL).
+
+**Alternatives.** Moving `incus admin init` into the image too (rejected: it needs a running daemon and the Box's own storage, and a Box must start with a fresh Incus state); dropping `[setup] apt` (kept, so a Box from the stock image during rollout still works).
+
+**Why.** It makes this repo's own e2e Boxes start with Incus and Tailscale present, and it is the dogfood case for the Dockerfile path. Locally the image builds from `sandcastle/kitchen-base:1` in about 2 minutes and holds incus, tailscale, jq, make, setfacl and gpg.
 ## 2026-12-19 — #488 T3 on a Box comes back after a stop
 
 **The keeper starts only beside a T3 its unit runs.** The step `t3` enables `kitchen-t3-keep.target` at every Launch, but starts it only when `kitchen-t3.service` is active. The step leaves a T3 that answers running, also one an older `box.sh` started outside the unit. Started beside that T3, the keeper would start the unit on a port T3 holds, and the unit would fail every 5 s. Alternative: always `enable --now`, as the brief puts it. Rejected for that loop; on every Box since #255 the unit runs T3, so the two are the same there.
