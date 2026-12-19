@@ -21,12 +21,30 @@ plan left open:
 - **The bundle carries its mise.** `mise.toml` cannot pin mise itself, and a
   Box's wrappers (`box/bin/sc`, `jot`) call `mise which`. The payload holds the
   mise that built it as `bin/mise`, listed in `tools` with its version.
-- **Payload shape.** `sandcastle-tools/{bin/mise, config/mise/, data/installs/}`.
+- **Payload shape.** `sandcastle-tools/{bin/mise, config/mise/, data/installs/, t3/runtime/versions/}`.
   mise's shims link to mise by absolute path and `downloads/` is a cache, so
   both stay out, and the installer runs `mise reshim`. The npm backend (aube)
   records its store in `node_modules/.modules.yaml` by absolute path. The build
   rewrites it to `.mise`, relative to `node_modules`, as pnpm writes it. The
-  build then refuses a payload that still names its directory.
+  build then refuses a payload that still names its directory. aube's
+  `.mise-state/*.json` records its lockfile's mtime, so two real builds
+  differed by one byte. tar stores every mtime as 0, so the build writes 0
+  there too, which makes builds byte-identical and matches the extracted file.
+- **T3's runtime rides in the bundle.** The npm package `t3` is a launcher:
+  its first run downloads T3's runtime from the GitHub release, checked
+  against `SHA256SUMS`, into `$T3CODE_HOME/runtime/versions/<version>`. The
+  first live offline smoke failed with `t3: fetch failed`. The build now runs
+  the launcher once with a scratch `T3CODE_HOME` and packs only that version's
+  directory as `sandcastle-tools/t3/runtime/versions/`. The installer (PR 12)
+  links or copies it into the user's T3 home, as `smoke` does. A stock Box
+  downloads the same runtime online on first use, so this adds no new source.
+  The payload grew from 632 MB to 780 MB.
+- **A fixed build directory.** aube's state holds a `settings_hash` over paths
+  that include the build directory, so builds in random `mktemp` directories
+  differed. The build uses `/tmp/sandcastle-tools-build` (`BOX_TOOLS_WORK`),
+  emptied first and guarded by `flock`, and two real builds now give the same
+  SHA-256. A tag rerun in CI then reuses the stored bundle rather than being
+  refused.
 - **Path rules.** An allowlist of the three top paths, then refusals for links
   out, setuid, world-writable files, fifos and devices, VCS and agent
   directories, and credential file names. Node ships an empty `.npmrc`, so a

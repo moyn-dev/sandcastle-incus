@@ -58,8 +58,11 @@ its tools from the image and `box.sh tools` as below. `docs/usage.html`, "The Bo
   `scripts/box-tools.sh lock-check` fails when one is missing. `mise run image:box:update` locks all three and runs
   the check.
 - The payload is `sandcastle-tools/`: `bin/mise` (the mise that built it), `config/mise/` (this `mise.toml` as
-  `config.toml`, `mise.lock`, `.mise/locks`) and `data/installs/`. With `MISE_CONFIG_DIR=<root>/config/mise` and
-  `MISE_DATA_DIR=<root>/data`, `bin/mise reshim` makes the shims, wherever the payload lies.
+  `config.toml`, `mise.lock`, `.mise/locks`), `data/installs/` and `t3/runtime/versions/<version>`. With
+  `MISE_CONFIG_DIR=<root>/config/mise` and `MISE_DATA_DIR=<root>/data`, `bin/mise reshim` makes the shims, wherever
+  the payload lies.
+- The npm package `t3` is only a launcher that downloads T3's runtime into `$T3CODE_HOME/runtime/versions/` on its
+  first run. The bundle carries that runtime, so with it linked into the user's T3 home `t3` downloads nothing.
 - It holds no download cache, shim, state, home, repository or token. `verify` refuses a payload that does.
 - The manifest is `{schema, release, linux_arch, pins_digest, tools, format, artifact_uri, size, sha256}`, signed
   with `ssh-keygen -Y sign` in the namespace `sandcastle-tool-bundle` as `tool-bundle@sandcastle`.

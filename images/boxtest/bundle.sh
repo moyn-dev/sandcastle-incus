@@ -23,6 +23,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 export CALLS=$tmp/calls
+# The build's fixed directory, here inside the test's own.
+export BOX_TOOLS_WORK=$tmp/work
 bt=$PWD/scripts/box-tools.sh
 
 # mise: install writes, for every pin of the lock, installs/<dir>/<version>/bin/<command>, a script that prints its
@@ -56,6 +58,9 @@ for key, entries in tomllib.load(open(lock, "rb"))["tools"].items():
         os.makedirs(os.path.join(d, "node_modules"))
         open(os.path.join(d, "node_modules", ".modules.yaml"), "w").write(
             '{\n  "virtualStoreDir": "%s/node_modules/.mise",\n  "packageManager": "aube@2.11.3"\n}' % d)
+        os.makedirs(os.path.join(d, "node_modules", ".mise-state"))
+        open(os.path.join(d, "node_modules", ".mise-state", "state.json"), "w").write(
+            '{"lockfile_meta":{"size":434,"mtime_secs":%d,"mtime_nanos":%d}}' % (os.getpid(), os.getpid()))
     os.makedirs(os.path.join(d, "bin"))
     p = os.path.join(d, "bin", command)
     open(p, "w").write(f"#!/bin/sh\necho '{command} {shown}'\n")
@@ -73,6 +78,15 @@ PY
     mkdir -p "$MISE_DATA_DIR/shims"
     for b in "$MISE_DATA_DIR"/installs/*/*/bin/*; do ln -sf "$b" "$MISE_DATA_DIR/shims/${b##*/}"; done ;;
   ls) ;;
+  # exec -- t3 --version: the npm launcher's first run, which puts T3's runtime and some state in $T3CODE_HOME.
+  exec)
+    [ "$3" = t3 ] || exit 1
+    v=$(ls "$MISE_DATA_DIR/installs/npm-t3" | grep -m1 '~aube~' | cut -d'~' -f1)
+    mkdir -p "$T3CODE_HOME/runtime/versions/$v"
+    echo "$v" > "$T3CODE_HOME/runtime/versions/$v/.install-complete"
+    printf '#!/bin/sh\necho "t3 v%s"\n' "$v" > "$T3CODE_HOME/runtime/versions/$v/t3"
+    chmod +x "$T3CODE_HOME/runtime/versions/$v/t3"
+    echo state > "$T3CODE_HOME/state.sqlite" ;;
 esac
 SH
 sed -i "s#^fake=FAKEDIR#fake=$tmp#" "$tmp/bin/mise"
@@ -131,9 +145,12 @@ check "the manifest lists agy" "1.5.31" jq -r '.tools[] | select(.name == "githu
 list=$(zstd -q -dc "$tmp/b1/$name.tar.zst" | tar -tv)
 exact "the payload holds no downloads" "0" grep -c '/downloads' <<<"$list"
 exact "the payload holds no shims" "0" grep -c '/shims' <<<"$list"
+check "the payload holds T3's runtime, which the npm launcher would download" "sandcastle-tools/t3/runtime/versions/0.1.13/.install-complete" echo "$list"
+exact "and none of T3's state" "0" grep -c 'state.sqlite' <<<"$list"
 check "the payload holds the mise that built it" "sandcastle-tools/bin/mise" echo "$list"
 check "the payload holds mise's config and locks" "sandcastle-tools/config/mise/.mise/locks/npm-t3/0.1.13/aube-lock.yaml" echo "$list"
 check "the npm store is recorded relative to its node_modules" '"virtualStoreDir": ".mise"' sh -c "zstd -q -dc '$tmp/b1/$name.tar.zst' | tar -xO --wildcards '*/.modules.yaml'"
+check "the npm store's state records the mtime tar gives its lock" '"mtime_secs":0,"mtime_nanos":0' sh -c "zstd -q -dc '$tmp/b1/$name.tar.zst' | tar -xO --wildcards '*/.mise-state/state.json'"
 exact "the payload's files belong to nobody in particular" "0" sh -c "grep -vc ' 0/0 ' <<'EOF'
 $list
 EOF"
@@ -205,6 +222,8 @@ forbidden "a setuid file is refused" "setuid or setgid" 'chmod u+s bin/mise'
 forbidden "a file anyone may write is refused" "writable by everyone" 'chmod o+w bin/mise'
 forbidden "a fifo is refused" "neither file, directory nor symbolic link" 'mkfifo data/installs/node/pipe'
 forbidden "a payload without a pinned tool is refused" "codex 0.174.0: not installed in the payload" 'rm -rf data/installs/codex'
+forbidden "a payload without T3's runtime is refused" "the T3 runtime: not in the payload" 'rm -rf t3'
+forbidden "a payload with T3's state is refused" "sandcastle-tools/t3/state.sqlite: not bin/mise" 'echo x > t3/state.sqlite'
 forbidden "a payload without mise is refused" "sandcastle-tools/bin/mise: missing" 'rm bin/mise'
 
 # Publish to a file store: once, then the same bytes change nothing and other bytes are refused.

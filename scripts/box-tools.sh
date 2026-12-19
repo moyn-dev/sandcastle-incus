@@ -31,6 +31,8 @@
 #   bin/mise              the mise that built it, which the shims run
 #   config/mise/          mise.toml as config.toml, mise.lock, .mise/locks
 #   data/installs/        what mise installed: MISE_DATA_DIR without downloads/ and shims/
+#   t3/runtime/versions/  T3's runtime, which the npm launcher t3 otherwise downloads on first use; it belongs in
+#                         $T3CODE_HOME/runtime/versions/ (default ~/.t3)
 # With MISE_CONFIG_DIR=<root>/config/mise and MISE_DATA_DIR=<root>/data, `bin/mise reshim` makes data/shims.
 set -euo pipefail
 
@@ -150,11 +152,11 @@ import json, posixpath, re, sys, tarfile
 manifest = json.load(open(sys.argv[1]))
 top = "sandcastle-tools"
 # The directories above what a payload holds, and the three things it holds.
-parents = {top, top + "/bin", top + "/config", top + "/data"}
+parents = {top, top + "/bin", top + "/config", top + "/data", top + "/t3", top + "/t3/runtime"}
 def allowed(name):
-    return (name in parents or name == top + "/bin/mise" or name == top + "/config/mise"
-            or name.startswith(top + "/config/mise/") or name == top + "/data/installs"
-            or name.startswith(top + "/data/installs/"))
+    return (name in parents or name == top + "/bin/mise"
+            or any(name == d or name.startswith(d + "/")
+                   for d in (top + "/config/mise", top + "/data/installs", top + "/t3/runtime/versions")))
 # Version control, and the homes of the agents, gh, ssh and the Kitchen: what a person or a Launch leaves.
 banned_parts = {".git", ".hg", ".svn", ".claude", ".codex", ".t3", ".gemini", ".ssh", ".gnupg", ".aws", ".docker",
                 ".kitchen-setup"}
@@ -167,7 +169,7 @@ for m in tarfile.open(fileobj=sys.stdin.buffer, mode="r|"):
     if name.startswith("/") or ".." in parts or (parts[0] != top):
         bad.append(f"{m.name}: outside {top}/"); continue
     if not allowed(name):
-        bad.append(f"{m.name}: not bin/mise, config/mise/ or data/installs/"); continue
+        bad.append(f"{m.name}: not bin/mise, config/mise/, data/installs/ or t3/runtime/versions/"); continue
     if banned_parts & set(parts):
         bad.append(f"{m.name}: a cache, VCS directory or user state"); continue
     if m.isfile() and secret_names.match(parts[-1]) and m.size > 0:
@@ -189,6 +191,9 @@ if top + "/bin/mise" not in seen:
 for t in manifest["tools"]:
     if t["name"] == "mise":
         continue
+    marker = top + "/t3/runtime/versions/" + t["version"] + "/.install-complete"
+    if t["name"] == "npm:t3" and marker not in seen:
+        bad.append("the T3 runtime: not in the payload")
     d = f"{top}/data/installs/" + re.sub(r"[:/]", "-", t["name"]) + "/"
     if not any(s.startswith(d + t["version"]) for s in seen):
         tool, version = t["name"], t["version"]
@@ -249,7 +254,13 @@ build() {
   name=$(bundle_name "$release" "$arch")
   [ ! -e "$out/$name.tar.zst" ] && [ ! -e "$out/$name.json" ] || die "$out holds $name already"
   start=$SECONDS
-  work=$(mktemp -d "${TMPDIR:-/tmp}/box-tools.XXXXXX")
+  # One fixed directory, so the paths that mise's npm backend hashes into its state are the same in every build and
+  # the same pins give the same bytes. A lock keeps two builds on one machine apart.
+  work=${BOX_TOOLS_WORK:-/tmp/sandcastle-tools-build}
+  exec 9>"$work.lock"
+  flock -n 9 || die "another build holds $work.lock"
+  rm -rf "$work"
+  mkdir -p "$work"
   # shellcheck disable=SC2064 # the directory is fixed now
   trap "rm -rf '$work'" EXIT
   local home=$work/home cfg=$work/home/.config/mise data=$work/data
@@ -264,8 +275,21 @@ build() {
     MISE_DATA_DIR="$data" MISE_CACHE_DIR="$work/cache" MISE_STATE_DIR="$work/state" \
     "$(command -v mise)" install --quiet)
 
+  # The npm package t3 is a launcher: its first run downloads T3's runtime, checked against the release's
+  # SHA256SUMS, into $T3CODE_HOME/runtime/versions/<version>. A Box would do that on first use, online. The bundle
+  # carries it: one run here with a scratch T3 home, of which only that version's directory is kept.
+  local t3_version
+  t3_version=$(pins "$box" | awk -F'\t' '$1 == "npm:t3" { print $2 }')
+  [ -n "$t3_version" ] || die "images/box/mise.toml pins no npm:t3"
+  (cd "$home" && env -i PATH="$data/shims:/usr/local/bin:/usr/bin:/bin" HOME="$home" LANG=C.UTF-8 \
+    MISE_CONFIG_DIR="$cfg" MISE_DATA_DIR="$data" MISE_CACHE_DIR="$work/cache" MISE_STATE_DIR="$work/state" \
+    T3CODE_HOME="$work/t3home" "$(command -v mise)" exec -- t3 --version) >/dev/null
+  [ -f "$work/t3home/runtime/versions/$t3_version/.install-complete" ] ||
+    die "t3 $t3_version did not install its runtime into $work/t3home"
+
   root=$work/stage/sandcastle-tools
-  mkdir -p "$root/bin" "$root/config" "$root/data"
+  mkdir -p "$root/bin" "$root/config" "$root/data" "$root/t3/runtime/versions"
+  cp -a "$work/t3home/runtime/versions/$t3_version" "$root/t3/runtime/versions/$t3_version"
   cp "$(command -v mise)" "$root/bin/mise"
   chmod 0755 "$root/bin/mise"
   cp -R "$cfg" "$root/config/mise"
@@ -273,6 +297,9 @@ build() {
   # The package manager of an npm pin records its store by absolute path; the store lies beside it.
   find "$root/data/installs" -path '*/node_modules/.modules.yaml' -type f -print0 |
     xargs -0 -r sed -i -E "s#\"virtualStoreDir\": \"$data/installs/[^\"]*/node_modules/([^\"]*)\"#\"virtualStoreDir\": \"\\1\"#"
+  # It also records the mtime of its lock, which differs per build; tar stores every mtime as 0, so 0 it is.
+  find "$root/data/installs" -path '*/node_modules/.mise-state/*.json' -type f -print0 |
+    xargs -0 -r sed -i -E 's/"mtime_secs":[0-9]+,"mtime_nanos":[0-9]+/"mtime_secs":0,"mtime_nanos":0/g'
   # Nothing in the payload may lead back to where it was built, or carry the token it was built with.
   local leaks
   leaks=$(grep -rlF -- "$work" "$root" 2>/dev/null | head -5 || true)
@@ -423,6 +450,10 @@ smoke() {
   export MISE_CONFIG_DIR=$root/config/mise MISE_DATA_DIR=$root/data MISE_CACHE_DIR=$tmp/cache MISE_STATE_DIR=$tmp/state
   export MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 MISE_YES=1 PATH=$root/data/shims:$root/bin:/usr/local/bin:/usr/bin:/bin
   mise reshim
+  # As an installer would: the user's T3 home gets the bundle's runtime, so the launcher downloads nothing.
+  export T3CODE_HOME=$tmp/t3home
+  mkdir -p "$T3CODE_HOME/runtime/versions"
+  ln -s "$root"/t3/runtime/versions/* "$T3CODE_HOME/runtime/versions/"
   # Nothing is missing: mise would otherwise reach for its installers.
   out=$(cd "$tmp" && mise ls --current --missing --no-header 2>&1) || die "mise ls failed: $out"
   [ -z "$out" ] || { echo "smoke: mise finds tools missing: $out" >&2; bad=1; }
