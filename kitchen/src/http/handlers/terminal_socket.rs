@@ -255,7 +255,13 @@ async fn reach_ends(asker: &Asker, pace: Pace) -> Ending {
         }
         sleep_until(next).await;
 
-        match reach::still(asker.user_id, &asker.record, &asker.token).await {
+        // A recheck runs to its end, also when the terminal ends meanwhile: it may be noting
+        // GitHub's answer or cutting the person off, and a query dropped halfway is lost (#469).
+        let (user_id, record, token) = (asker.user_id, asker.record.clone(), asker.token.clone());
+        let answer = task::spawn(async move { reach::still(user_id, &record, &token).await })
+            .await
+            .unwrap_or_else(|failed| std::panic::resume_unwind(failed.into_panic()));
+        match answer {
             Reach::Yes => {
                 last_yes = Instant::now();
                 unknown = false;
