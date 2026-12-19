@@ -235,6 +235,11 @@ type Mock struct {
 	pages      []Page
 	deliveries []Delivery
 	modelCalls []ModelCall
+	// armed are commits that land before the first tree or blob request, landed those that did, and
+	// objectAnswers how an object answers by its ID instead of as Git has it (objects.go).
+	armed         []commitChange
+	landed        []map[string]string
+	objectAnswers map[string]objectAnswer
 
 	gitMu sync.Mutex
 }
@@ -286,6 +291,7 @@ func (m *Mock) Reset(seed Seed) error {
 	m.mcpSessions = map[string]bool{}
 	m.brainFail, m.modelFail = 0, 0
 	m.requests, m.pushes, m.pages, m.deliveries, m.modelCalls = nil, nil, nil, nil, nil
+	m.armed, m.landed, m.objectAnswers = nil, nil, map[string]objectAnswer{}
 	m.accessLifetime = 8 * time.Hour
 	m.refreshLifetime = 184 * 24 * time.Hour
 	if seed.OAuth.AccessLifetimeSeconds > 0 {
