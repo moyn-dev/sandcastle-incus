@@ -229,7 +229,7 @@ mi_control() {
   vmsh "incus delete --force proof-control --project $KT_BOXES 2>/dev/null || true"
   rc_of vmsh "incus launch $fp proof-control --project $KT_BOXES -c security.nesting=true"
   same "$rc" 0 "incus launch of the control"
-  rc_of vmsh "for i in \$(seq 60); do incus exec proof-control --project $KT_BOXES -- systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break; sleep 2; done
+  rc_of vmsh "for i in \$(seq 60); do incus exec proof-control --project $KT_BOXES -- systemctl is-system-running 2>/dev/null | grep -cE 'running|degraded' >/dev/null && break; sleep 2; done
     incus exec proof-control --project $KT_BOXES -- sh -c 'echo pid1=\$(ps -p 1 -o comm=); timeout 120 cloud-init status --wait >/dev/null 2>&1; echo seed=\$(test -e /var/lib/cloud/seed/nocloud-net/user-data && echo present || echo absent); echo user=\$(getent passwd $user >/dev/null && echo present || echo absent)'"
   has "$out" "pid1=systemd" "the control"
   has "$out" "seed=absent" "the control: no template, no seed"
@@ -303,7 +303,7 @@ mi_launch() {
   same "$(jq -r '.phases | length' <<<"$(sed -n 1p <<<"$out")")" 5 "phases"
   rc_of browser "jq -c '.props.links | {pairing: (.pairing_url != null), thread: (.thread_url != null), app: (.app_link != null)}' job-472.json"
   same "$out" '{"pairing":true,"thread":true,"app":true}' "the launcher's links"
-  tools="$(browser "jq -r '.props.phases[].lines[]' job-472.json" | awk '/^-- tools:/ { on = 1; next } on && /^   (done|already|failed)/ { print; exit }')"
+  tools="$(browser "jq -r '.props.phases[].lines[]' job-472.json" | awk '/^-- tools:/ { on = 1; next } on && !seen && /^   (done|already|failed)/ { print; seen = 1 }')"
   echo "first tool installation on the image: $tools"
   rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
   same "$out" "$fp" "the Box's image"
