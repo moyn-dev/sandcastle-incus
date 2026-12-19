@@ -17,8 +17,9 @@ use crate::actions::t3::ThreadState;
 use crate::actions::visibility::Viewer;
 use crate::models::{BoxId, BoxRecord};
 
-/// A running Box's threads. `stale` with no threads when the last read is older than
-/// [`attention::STALE_AFTER`] or the Box's T3 did not answer, whose `observed_at` is `None`.
+/// A running Box's threads. `stale` when the last read is older than [`attention::STALE_AFTER`]
+/// or the latest failed: the threads are then those of `observed_at`, not live, and with no read
+/// since the Launch there are none and `observed_at` is `None`.
 #[derive(Debug, Serialize)]
 pub struct BoxThreads {
     pub observed_at: Option<Timestamp>,
@@ -47,7 +48,7 @@ pub struct ThreadDetail {
     pub last_tool: Option<ThreadTool>,
 }
 
-/// The agent's name as the Kitchen shows it everywhere (`claude`, `codex`), not T3's provider name.
+/// The agent's name as the Kitchen shows it everywhere (`claude`, `codex`, `agy`), not T3's provider name.
 fn agent(provider: Option<&str>) -> Option<String> {
     provider.map(box_stats::agent_key)
 }
@@ -93,33 +94,36 @@ pub struct Waiting {
     pub can_reach: bool,
 }
 
-/// A snapshot read no longer ago than [`attention::STALE_AFTER`].
+fn recent(snapshot: &Snapshot) -> bool {
+    Timestamp::from(laravel::now()) - attention::STALE_AFTER <= snapshot.observed_at
+}
+
+/// The snapshot of a T3 that answered the latest read no longer ago than [`attention::STALE_AFTER`].
 fn fresh(state: Option<State>) -> Option<Snapshot> {
     match state {
-        Some(State::Running(snapshot))
-            if Timestamp::from(laravel::now()) - attention::STALE_AFTER <= snapshot.observed_at =>
-        {
-            Some(snapshot)
-        }
+        Some(State::Running(snapshot)) if recent(&snapshot) => Some(snapshot),
         _ => None,
     }
 }
 
 /// The Box's threads for its row. `None` when the Box is not running or nothing was read yet.
 pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> {
-    let state = attention::cached(record).await?;
-    let observed_at = match &state {
+    let (snapshot, stale) = match attention::cached(record).await? {
         None | Some(State::Stopped) => return Ok(None),
-        Some(State::Running(snapshot)) => Some(snapshot.observed_at),
-        Some(State::Unknown) => None,
+        Some(State::Unknown(None)) => {
+            return Ok(Some(BoxThreads {
+                observed_at: None,
+                stale: true,
+                threads: Vec::new(),
+            }));
+        }
+        Some(State::Unknown(Some(snapshot))) => (snapshot, true),
+        Some(State::Running(snapshot)) => {
+            let stale = !recent(&snapshot);
+            (snapshot, stale)
+        }
     };
-    let Some(snapshot) = fresh(state) else {
-        return Ok(Some(BoxThreads {
-            observed_at,
-            stale: true,
-            threads: Vec::new(),
-        }));
-    };
+    let observed_at = Some(snapshot.observed_at);
     let mut details = box_activity::threads(record.id).await?;
     let threads = snapshot
         .threads
@@ -135,7 +139,7 @@ pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> 
 
     Ok(Some(BoxThreads {
         observed_at,
-        stale: false,
+        stale,
         threads,
     }))
 }
