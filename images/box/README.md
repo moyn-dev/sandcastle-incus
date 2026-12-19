@@ -48,6 +48,22 @@ writer's Launch may start from the repository's own image instead, see "Reposito
 - The image has `incus` (apt `incus-client`), `sc` and `sc-adm` (the `sandcastle` binary of this repository's
   release, pinned in `mise.toml`), and `op` (the 1Password CLI). They hold no credential; see "An infra Box".
 
+## The tool bundle
+
+`scripts/box-tools.sh` packs what `mise.toml` pins, for one Kitchen release and one Linux architecture, into a
+signed, relocatable bundle (issue 472). A Launch does not use it yet: until the Box's installer lands, a Box gets
+its tools from the image and `box.sh tools` as below. `docs/usage.html`, "The Box's tool bundle", lists the verbs.
+
+- The locks here are the source. `mise.lock` holds `linux-x64`, `linux-arm64` and `macos-arm64` for every pin, and
+  `scripts/box-tools.sh lock-check` fails when one is missing. `mise run image:box:update` locks all three and runs
+  the check.
+- The payload is `sandcastle-tools/`: `bin/mise` (the mise that built it), `config/mise/` (this `mise.toml` as
+  `config.toml`, `mise.lock`, `.mise/locks`) and `data/installs/`. With `MISE_CONFIG_DIR=<root>/config/mise` and
+  `MISE_DATA_DIR=<root>/data`, `bin/mise reshim` makes the shims, wherever the payload lies.
+- It holds no download cache, shim, state, home, repository or token. `verify` refuses a payload that does.
+- The manifest is `{schema, release, linux_arch, pins_digest, tools, format, artifact_uri, size, sha256}`, signed
+  with `ssh-keygen -Y sign` in the namespace `sandcastle-tool-bundle` as `tool-bundle@sandcastle`.
+
 ## A Launch, in order
 
 Every command runs on the Box as its login user, through `sc connect <machine> -- '<command>'`, with
