@@ -975,7 +975,7 @@ unit_answers() { # unit_answers <unit> <probe...>: 0 when the probe passes
     [[ $restarts =~ ^[0-9]+$ ]] || restarts=0
     : "${first:=$restarts}"
     case $state in
-      failed | inactive) echo "!! $unit is $state: it ended, and systemd does not start it again"; return 1 ;;
+      failed | inactive) echo "!! $unit is $state: it ended"; return 1 ;;
     esac
     if [ $((restarts - first)) -ge "$wait_restarts" ]; then
       echo "!! $unit keeps failing: systemd has started it again $((restarts - first)) times"

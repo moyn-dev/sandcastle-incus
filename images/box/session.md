@@ -31,6 +31,8 @@ Every agent session on the Box, yours included, runs inside T3. Never stop, rest
 `kitchen-t3-keep.target` or the `t3` process: that ends every session on the Box. When T3 needs a restart, ask the
 user to do it.
 
-A test that runs a Box script reaches the Box's own systemd through `XDG_RUNTIME_DIR` and
-`DBUS_SESSION_BUS_ADDRESS`, even with a scratch `HOME`. Run it with a scratch `HOME` and without both variables, as
-in `env -i HOME="$scratch" PATH="$PATH" bash <script>`, or put a stub `systemctl` first on `PATH`.
+A test that runs a Box script reaches the Box's own systemd, even with a scratch `HOME`: a script that finds no
+`XDG_RUNTIME_DIR` uses `/run/user/<uid>`, as `box.sh` does. Leaving the variable out is not enough. Point it at a
+scratch directory and leave out `DBUS_SESSION_BUS_ADDRESS`, as in
+`env -i HOME="$scratch" XDG_RUNTIME_DIR="$scratch/run" PATH="$PATH" bash <script>`, or put a stub `systemctl` first
+on `PATH`.

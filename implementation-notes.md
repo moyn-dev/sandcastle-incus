@@ -13426,3 +13426,11 @@ the live run showed no doubled names.
 **`install-bundle.sh` (#472, item 3 of #488) is not on any branch yet.** When it lands, its `install` must stop the keeper with the unit in one job (`systemctl --user stop kitchen-t3-keep.target kitchen-t3.service`, or T3 comes back in the middle of the tool swap) and call `t3_guard` from `box.sh`, or the same check, before it stops anything. Its tests must run with a scratch `HOME`, `env -i` without `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`, and a stub `systemctl` first on `PATH`, as `images/boxtest/tools.sh` does.
 
 **t3.log is appended and rotated by the unit itself, at 10 MiB, one old copy.** `StandardOutput=append:` plus an `ExecStartPre=/bin/sh -c '...'` that moves a `t3.log` over 10 MiB (10485760 bytes) to `t3.log.1` and appends `-- T3 starts <UTC time>`. Measured with probe units on this Box's systemd 259, the second with the exact line `box.sh` writes: systemd opens the `append:` file for each command, so after the move `ExecStart`'s output and errors (`StandardError=inherit`) land in the new `t3.log`, and a start under the limit appends to the old one. The marker is written with `>>` to the path, not to the `ExecStartPre`'s own standard output, which systemd opened before the move. 10 MiB with one copy bounds the log at about 20 MiB and keeps several restarts of a normal T3. Alternatives: `logrotate` (not on every image, and it runs on a timer, not at a start); a rotation inside `box.sh serve` (its output is already open when it runs); the journal (the Box has none to read, and generalize empties it). A running T3 keeps the `truncate:` it started with until its next start, which then rotates as above.
+
+### 2026-12-19: #488 review follow-up, a scratch XDG_RUNTIME_DIR, not an absent one
+
+`box.sh` sets `XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}`, so a test that only leaves the variable out
+still reaches the Box's systemd. `session.md` now says to point it at a scratch directory, as `tools.sh` does, or to
+stub `systemctl`. The considered alternative, dropping the fallback in `box.sh`, would break a Launch over
+`sc connect`, which opens no session and relies on it. `unit_answers` now says only "it ended" for an inactive or
+failed unit: with the keeper active, systemd does start it again, after its start limit.

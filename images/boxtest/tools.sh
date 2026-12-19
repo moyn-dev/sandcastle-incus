@@ -968,7 +968,7 @@ for f in .claude/CLAUDE.md .codex/AGENTS.md; do
   check "$f tells the agent to take each app's origin from sc-port url" 'sc-port url "$port"' cat "$lb/$f"
   check "$f tells the agent never to stop T3, which ends its own session (#488)" "Never stop, restart or kill \`kitchen-t3.service\`,
 \`kitchen-t3-keep.target\` or the \`t3\` process" cat "$lb/$f"
-  check "$f tells a test of a Box script to leave the Box's systemd alone" "without both variables" cat "$lb/$f"
+  check "$f tells a test of a Box script to leave the Box's systemd alone" "Leaving the variable out is not enough" cat "$lb/$f"
 done
 printf 'my own line\n%s\n' "$(cat "$lb/.claude/CLAUDE.md")" > "$lb/.claude/CLAUDE.md"
 check "a Launch opens T3's port and 8000 to 8999 with sc-port" "sc-port open 3773 8000 8001 " cat "$lb/calls"
@@ -1368,7 +1368,7 @@ check "a T3 that keeps crashing stops the Launch with the unit's status and the 
 exact "a T3 that keeps crashing is not waited out" "sleeps=3" tail -1 <<<"$crashing"
 exact "a T3 that crashed once and then answers is waited for" "rc=0sleeps=4" tail -2 <<<"$(slow 5 crashed-once)"
 ended=$(slow 1000 ended)
-check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.service is inactive: it ended, and systemd does not start it again\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=0")" echo "$ended"
+check "a T3 whose unit ended stops the Launch at once" "$(printf "!! kitchen-t3.service is inactive: it ended\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=0")" echo "$ended"
 silent=$(slow 1000)
 check "a T3 that runs and never answers stops the Launch after three minutes of tries" "$(printf "!! kitchen-t3.service runs and did not answer in 180 tries, ")" echo "$silent"
 check "and the Launch shows the unit's status and the log's tail" "$(printf " s\nthe status of kitchen-t3.service\nthe last line of T3's log\nrc=1\nsleeps=180")" echo "$silent"
