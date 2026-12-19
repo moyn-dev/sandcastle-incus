@@ -5,6 +5,23 @@ spot, deviations from what was asked, tradeoffs, and workarounds for
 environment/tooling limits. The "why" behind the code; larger hard-to-reverse
 decisions live in `docs/adr/`. Newest first.
 
+## 2026-12-19 — The exec fake records connect order before the upgrade (#466)
+
+`TestExecStreamDeliversAllOutputWithoutWritingOnOutputSockets` flaked on the
+assertion that stdin connects last. The product keeps that order. `ExecStream`
+dials control, 1, 2 and 0 in sequence, and each dial returns only after the
+server's 101 answer. The fake `fakeExecd` recorded the order after `Upgrade`
+and after its connect-time ping, so a handler preempted after answering could
+be overtaken by the next socket's handler. At `GOMAXPROCS=2`, 71 of 1000 runs
+failed. An order recorded before `Upgrade` was wrong in 0 of 1000 runs, while
+the order recorded after it was wrong in 66 of the same runs. The fake now
+records before `Upgrade`, a point the client's next dial cannot overtake.
+Alternatives were dropping the assertion, which would lose the guard that #250
+added for stdin-last, or recording in the client-side `GetOperationWebsocket`.
+That would also work, but it would no longer show what the server saw. With
+the change, 0 of 1000 runs fail, and a temporary stdin-first dial in
+`ExecStream` still fails the test.
+
 ## 2026-12-18 — A read-only Box says so (#407)
 
 **What read-only means.** A Box is read-only when its token cannot push to its
