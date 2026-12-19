@@ -1,0 +1,185 @@
+//! What the Dashboard shows of the T3 threads (#462): each Box's threads on its row status, and
+//! the person's own waiting threads and totals in the `attention` prop. Both read only what the
+//! `t3-attention` tick, the activity sampler and the pull request status cached, so no page, prop
+//! or poll reaches a Box or asks GitHub.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use laravel::time::Timestamp;
+use serde::Serialize;
+
+use crate::actions::attention::{self, Snapshot, State};
+use crate::actions::box_activity::{self, Thread, ThreadTool};
+use crate::actions::box_list::{self, View};
+use crate::actions::pull_status::{self, Checks, PullState};
+use crate::actions::t3::ThreadState;
+use crate::actions::visibility::Viewer;
+use crate::models::{BoxId, BoxRecord};
+
+/// A running Box's threads. `stale` with no threads when the last read is older than
+/// [`attention::STALE_AFTER`] or the Box's T3 did not answer, whose `observed_at` is `None`.
+#[derive(Debug, Serialize)]
+pub struct BoxThreads {
+    pub observed_at: Option<Timestamp>,
+    pub stale: bool,
+    pub threads: Vec<DashboardThread>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DashboardThread {
+    pub title: String,
+    pub state: ThreadState,
+    /// What a waiting thread asks, redacted.
+    pub question: Option<String>,
+    pub asked_at: Option<String>,
+    /// From the Box's newest activity sample; `None` for a thread it has not seen yet.
+    pub detail: Option<ThreadDetail>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ThreadDetail {
+    pub agent: Option<String>,
+    pub prompts: i64,
+    pub tool_calls: i64,
+    pub tool_errors: i64,
+    pub last_at: Option<Timestamp>,
+    pub last_tool: Option<ThreadTool>,
+}
+
+impl From<Thread> for ThreadDetail {
+    fn from(thread: Thread) -> Self {
+        Self {
+            agent: thread.agent,
+            prompts: thread.prompts,
+            tool_calls: thread.tool_calls,
+            tool_errors: thread.tool_errors,
+            last_at: thread.last_at,
+            last_tool: thread.last_tool,
+        }
+    }
+}
+
+/// The person's own Boxes at a glance, for the Dashboard's tiles and its "Waiting for you" list.
+#[derive(Debug, Serialize)]
+pub struct Attention {
+    pub summary: Summary,
+    pub waiting: Vec<Waiting>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Summary {
+    pub waiting: usize,
+    pub working: usize,
+    pub boxes_running: usize,
+    pub tokens_last_hour: i64,
+    pub failing_pulls: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Waiting {
+    pub box_id: BoxId,
+    pub machine: String,
+    pub thread_title: String,
+    pub agent: Option<String>,
+    pub question: String,
+    pub asked_at: Option<String>,
+    /// Whether the person may open the Box's T3 and its terminal.
+    pub can_reach: bool,
+}
+
+/// A snapshot read no longer ago than [`attention::STALE_AFTER`].
+fn fresh(state: Option<State>) -> Option<Snapshot> {
+    match state {
+        Some(State::Running(snapshot))
+            if Timestamp::from(laravel::now()) - attention::STALE_AFTER <= snapshot.observed_at =>
+        {
+            Some(snapshot)
+        }
+        _ => None,
+    }
+}
+
+/// The Box's threads for its row. `None` when the Box is not running or nothing was read yet.
+pub async fn threads(record: &BoxRecord) -> laravel::Result<Option<BoxThreads>> {
+    let state = attention::cached(record).await?;
+    let observed_at = match &state {
+        None | Some(State::Stopped) => return Ok(None),
+        Some(State::Running(snapshot)) => Some(snapshot.observed_at),
+        Some(State::Unknown) => None,
+    };
+    let Some(snapshot) = fresh(state) else {
+        return Ok(Some(BoxThreads {
+            observed_at,
+            stale: true,
+            threads: Vec::new(),
+        }));
+    };
+    let mut details = box_activity::threads(record.id).await?;
+    let threads = snapshot
+        .threads
+        .into_iter()
+        .map(|thread| DashboardThread {
+            detail: details.remove(&thread.id).map(ThreadDetail::from),
+            title: thread.title,
+            state: thread.state,
+            question: thread.asks,
+            asked_at: thread.since,
+        })
+        .collect();
+
+    Ok(Some(BoxThreads {
+        observed_at,
+        stale: false,
+        threads,
+    }))
+}
+
+/// The person's own Boxes, launcher-alone ones included: the threads waiting for them, oldest
+/// question first (an unknown time last), and the totals.
+pub async fn attention(viewer: &mut Viewer<'_>) -> laravel::Result<Attention> {
+    let mut summary = Summary::default();
+    let mut waiting = Vec::new();
+    let mut failing = BTreeSet::new();
+    for (record, access) in box_list::seen(viewer, View::Mine).await? {
+        if let Some(activity) = box_activity::of(record.id).await? {
+            summary.tokens_last_hour += activity.hour.tokens;
+        }
+        if let Some(pull) = pull_status::cached(&record).await?.and_then(|status| status.pull)
+            && matches!(pull.state, PullState::Open | PullState::Draft)
+            && pull.checks == Checks::Failing
+        {
+            failing.insert(pull.url.to_ascii_lowercase());
+        }
+        let Some(snapshot) = fresh(attention::cached(&record).await?) else {
+            continue;
+        };
+        summary.boxes_running += 1;
+        let count = |state| snapshot.threads.iter().filter(|thread| thread.state == state).count();
+        summary.working += count(ThreadState::Working);
+        if count(ThreadState::Waiting) == 0 {
+            continue;
+        }
+        let details: BTreeMap<String, Thread> = box_activity::threads(record.id).await?;
+        for thread in snapshot.threads {
+            if thread.state != ThreadState::Waiting {
+                continue;
+            }
+            waiting.push(Waiting {
+                box_id: record.box_id(),
+                machine: record.machine.clone(),
+                agent: details.get(&thread.id).and_then(|detail| detail.agent.clone()),
+                thread_title: thread.title,
+                question: thread.asks.unwrap_or_default(),
+                asked_at: thread.since,
+                can_reach: access.can_reach(),
+            });
+        }
+    }
+    summary.waiting = waiting.len();
+    summary.failing_pulls = failing.len();
+    waiting.sort_by(|a, b| {
+        (a.asked_at.is_none(), &a.asked_at, a.box_id.0).cmp(&(b.asked_at.is_none(), &b.asked_at, b.box_id.0))
+    });
+
+    Ok(Attention { summary, waiting })
+}

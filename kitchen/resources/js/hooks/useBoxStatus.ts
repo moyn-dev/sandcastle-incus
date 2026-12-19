@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react';
 
-import type { ActivityPoint, BoxActivity, BoxStatus, BoxUsage, PullStatus, UsagePoint } from '@/types/lists';
+import type {
+    ActivityPoint,
+    BoxActivity,
+    BoxStatus,
+    BoxThreads,
+    BoxUsage,
+    DashboardThread,
+    PullStatus,
+    UsagePoint,
+} from '@/types/lists';
 
 const EVERY_MS = 45_000;
 
@@ -99,9 +108,50 @@ function activity(value: unknown): value is BoxActivity {
     );
 }
 
+function nullableString(value: unknown): boolean {
+    return value === null || typeof value === 'string';
+}
+
+function threadDetail(value: unknown): boolean {
+    return (
+        value === null ||
+        (record(value) &&
+            nullableString(value.agent) &&
+            numbers(value, ['prompts', 'tool_calls', 'tool_errors']) &&
+            nullableString(value.last_at) &&
+            (value.last_tool === null ||
+                (record(value.last_tool) &&
+                    typeof value.last_tool.at === 'string' &&
+                    typeof value.last_tool.name === 'string' &&
+                    typeof value.last_tool.failed === 'boolean')))
+    );
+}
+
+function thread(value: unknown): value is DashboardThread {
+    return (
+        record(value) &&
+        typeof value.title === 'string' &&
+        oneOf(value.state, ['waiting', 'working', 'settled']) &&
+        nullableString(value.question) &&
+        nullableString(value.asked_at) &&
+        threadDetail(value.detail)
+    );
+}
+
+function threads(value: unknown): value is BoxThreads {
+    return (
+        record(value) &&
+        nullableString(value.observed_at) &&
+        typeof value.stale === 'boolean' &&
+        Array.isArray(value.threads) &&
+        value.threads.every(thread)
+    );
+}
+
 function parse(value: unknown): BoxStatus | null {
     if (
         !record(value) ||
+        !(value.threads === undefined || value.threads === null || threads(value.threads)) ||
         !(value.usage === undefined || value.usage === null || usage(value.usage)) ||
         !(value.activity === undefined || value.activity === null || activity(value.activity)) ||
         !(value.pull === null || pull(value.pull)) ||
@@ -114,6 +164,7 @@ function parse(value: unknown): BoxStatus | null {
         ...(value as unknown as BoxStatus),
         usage: (value.usage ?? null) as BoxUsage | null,
         activity: (value.activity ?? null) as BoxActivity | null,
+        threads: (value.threads ?? null) as BoxThreads | null,
     };
 }
 
