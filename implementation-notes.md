@@ -13031,3 +13031,9 @@ that reader unchanged.
 from one window query over those threads with the same exclusions as the Box's newest tool. It carries the tool's
 name (a dynamic tool's `toolName`, else the item type), never its input. The stored thread map keeps it under
 `#[serde(default)]`, so rows from before read as `null`.
+
+## 2026-12-19 — #462 review fixes
+
+- **The tick skips a Box with an unfinished job.** `sc connect` starts a stopped Box, so a T3 read queued behind slow ones could restart a Box a stop had just stopped. Alternatives: bound the time between `sc ls` and the connect (still racy), or re-list (one more `sc ls` per Box). The job check is one query and covers Stop, Cleanup's stop and a Launch; such a Box's cached state simply expires.
+- **A row lists at most five threads**, waiting and working first; the Threads table keeps all. A long-lived Box can hold hundreds of settled threads.
+- **Kept as is:** a row's threads are checked for freshness on the server only, so between two 45-second row polls a row can show a read up to about 90 seconds old. Changing it means a faster row poll or a client clock check on every row; "Waiting for you", which the acceptance's minute is about, polls every 15 seconds.

@@ -236,6 +236,10 @@ const threadStates = {
     settled: ['bg-border', 'settled'],
 } as const;
 
+/** A row lists this many threads, those that wait or work first; the table has them all. */
+const LINES = 5;
+const stateOrder = { waiting: 0, working: 1, settled: 2 } as const;
+
 function lastActivity(thread: DashboardThread): string | null {
     return thread.detail?.last_tool?.at ?? thread.detail?.last_at ?? null;
 }
@@ -262,10 +266,11 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
         );
     }
     if (!threads.threads.length) return <div className="mt-2 text-xs text-muted">No T3 threads</div>;
+    const shown = [...threads.threads].sort((a, b) => stateOrder[a.state] - stateOrder[b.state]).slice(0, LINES);
     return (
         <div className="mt-2 min-w-0 text-xs">
             <ul className="space-y-1" aria-label="T3 threads">
-                {threads.threads.map((thread, index) => {
+                {shown.map((thread, index) => {
                     const [dot, words] = threadStates[thread.state];
                     const tool = thread.detail?.last_tool;
                     const at = lastActivity(thread);
@@ -306,7 +311,10 @@ function ThreadLines({ threads }: { threads: BoxThreads }) {
                 })}
             </ul>
             <details className="mt-1 text-muted">
-                <summary className="cursor-pointer">Threads table</summary>
+                <summary className="cursor-pointer">
+                    Threads table
+                    {threads.threads.length > shown.length && ` (${threads.threads.length - shown.length} more)`}
+                </summary>
                 <div className="mt-1 overflow-x-auto">
                     <table className="w-full text-left tabular-nums">
                         <thead>

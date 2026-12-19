@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::actions::github::GitHubSource;
 use crate::actions::redact::Redactor;
 use crate::actions::t3::{self, ThreadState};
-use crate::actions::{reach, sc};
+use crate::actions::{jobs, reach, sc};
 use crate::models::{BoxRecord, User};
 
 /// How many Boxes the tick reads at once.
@@ -82,6 +82,11 @@ pub async fn refresh() -> laravel::Result<()> {
     stream::iter(records)
         .map(|record| async move {
             let state = match machines.iter().find(|m| m.name == record.machine).map(|m| m.state) {
+                // `sc connect` starts a stopped Box, and a stop or a Launch may have begun since the
+                // listing: such a Box is not read, and its cached state expires.
+                Some(sc::MachineState::Running) if !matches!(jobs::unfinished(&record.machine).await, Ok(None)) => {
+                    return;
+                }
                 Some(sc::MachineState::Running) => read(&record).await.unwrap_or_else(|error| {
                     tracing::warn!(machine = %record.machine, %error, "a Box's T3 threads were not read");
                     State::Unknown

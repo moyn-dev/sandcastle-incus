@@ -148,3 +148,27 @@ async fn a_tick_without_boxes_asks_sandcastle_nothing(app: Application) -> larav
 
     Ok(())
 }
+
+#[laravel::test(app = simulated_app)]
+async fn a_tick_does_not_reach_a_box_that_is_being_stopped(app: Application) -> laravel::Result<()> {
+    sign_in(&app, &Person::new("ada").writes("moyn-dev/demo")).await;
+    let (record, _) = launched_box("ada", "demo", 1).await?;
+    app::actions::jobs::start(
+        app::models::JobKind::Stop,
+        &record.name()?,
+        "moyn-dev",
+        "demo",
+        &user("ada").await?,
+    )
+    .await?;
+    let processes = process::fake()
+        .with("sc ls --json *", listing(&["ada-demo-1"], &[]))
+        .prevent_stray_processes();
+
+    app.tick("t3-attention").await?;
+
+    assert_eq!(connects(&processes), 0, "`sc connect` would start the Box again");
+    assert!(snapshot("ada-demo-1").await?.is_none());
+
+    Ok(())
+}
