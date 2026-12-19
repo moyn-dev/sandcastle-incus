@@ -136,3 +136,45 @@ func TestMissingNamesWhatTheBaseLacks(t *testing.T) {
 		t.Fatalf("missing: %s", got)
 	}
 }
+
+func TestNormalizeMachineResetsTheIdentityABuildLeaves(t *testing.T) {
+	export := tarOf(t,
+		file{name: "etc/machine-id", body: "0123456789abcdef0123456789abcdef\n"},
+		file{name: "var/lib/dbus/machine-id", body: "0123456789abcdef0123456789abcdef\n"},
+		file{name: "etc/ssh/ssh_host_ed25519_key", body: "key"},
+		file{name: "var/lib/cloud/", typ: tar.TypeDir},
+		file{name: "var/lib/cloud/instance", typ: tar.TypeSymlink, link: "instances/x"},
+		file{name: "usr/bin/hello", body: "\x7fELF"},
+	)
+	var out bytes.Buffer
+	inv, err := NormalizeMachine(bytes.NewReader(export), &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := inv.Forbidden(); len(f) != 0 {
+		t.Fatalf("forbidden after the reset: %v", f)
+	}
+	written, err := Read(bytes.NewReader(out.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(written.Bodies["etc/machine-id"]); got != "uninitialized\n" {
+		t.Fatalf("machine-id = %q", got)
+	}
+	for _, gone := range []string{"var/lib/dbus/machine-id", "etc/ssh/ssh_host_ed25519_key", "var/lib/cloud/instance"} {
+		if _, ok := written.Entries[gone]; ok {
+			t.Fatalf("%s survived", gone)
+		}
+	}
+	if _, ok := written.Entries["usr/bin/hello"]; !ok {
+		t.Fatal("an ordinary file was dropped")
+	}
+	// Normalize, the Kitchen base's proof, keeps them so its check still sees them.
+	inv, err = Normalize(bytes.NewReader(export), &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(inv.Forbidden()); !strings.Contains(got, "etc/machine-id") {
+		t.Fatalf("Normalize forbidden = %q", got)
+	}
+}
