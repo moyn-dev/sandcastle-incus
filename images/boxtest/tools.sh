@@ -1562,8 +1562,8 @@ echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-t3code.slic
 calls_before=$(wc -l < "$lb/calls")
 gen=$(generalize)
 mv "$lb/cgroup.outside" "$lb/cgroup"
-exact "generalize from inside T3 refuses with one line and exit 1" "$(printf '%s' "!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect
-rc=1" | tr -d '[:space:]')" echo "$gen"
+exact "generalize from inside T3 prints one line" "1" grep -c . <<<"${gen%rc=*}"
+check "which refuses, and generalize exits 1" "$(printf '%s\nrc=1' "!! box.sh generalize stops T3, and this shell runs inside T3, so it would end with it: run it from a shell outside T3, such as sc connect")" echo "$gen"
 exact "and stops, disables and removes nothing" "0enabledkept" sh -c "echo \$(tail -n +$((calls_before + 1)) '$lb/calls' | grep -c systemctl) \$(grep -qxF kitchen-t3.service '$lb/enabled' && echo enabled) \$(test -d '$lb/.t3/userdata' && echo kept)"
 gen=$(generalize)
 check "generalize from a shell outside T3 ends well" "rc=0" echo "$gen"
