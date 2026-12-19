@@ -194,6 +194,12 @@ func (c TenantCreator) SetImageAliasV2(incusProject, alias, image string, descri
 	if err != nil {
 		return ImageAlias{}, err
 	}
+	return setImageAlias(project, alias, target, description)
+}
+
+// setImageAlias creates alias at target or moves it there in one update; a nil description keeps a moved
+// alias's own.
+func setImageAlias(project TenantResourceServer, alias, target string, description *string) (ImageAlias, error) {
 	current, etag, err := project.GetImageAlias(alias)
 	switch {
 	case err == nil:

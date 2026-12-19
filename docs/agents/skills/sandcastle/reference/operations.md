@@ -374,6 +374,44 @@ sc image save dev mybase-20261215     # a new name per build
 sc image alias set mybase mybase-20261215 --description "build 20261215"
 ```
 
+**Planning a Dockerfile image (#472).** `sc image build filter` and `sc image
+build plan` are local and need no tenant; they build, pull and export nothing.
+`filter` reads `{"recipe","paths","ignore_rules"}` JSON (`--input`, default
+stdin) and splits the names with Moby's ignore matcher; a negation never adds a
+name. `plan` reads a checkout (`--repo . --dockerfile .kitchen/Dockerfile
+--file packages.txt`, no directory walk, no symlinks) or a build spec
+(`--spec FILE`), resolves each `FROM`/`COPY --from`/mount image once to the
+platform digest, `sandcastle/kitchen-base` only at `--registry` (the install's
+registry, from `sc-adm registry status --output json`), and requires the final
+stage to derive from a base digest of the signed list (`--approvals`,
+`--allowed-signers`). It refuses `VOLUME`, remote `ADD`, `# syntax=`, secret/SSH
+mounts, host network and an unrelated final stage. The JSON plan has
+`recipe_sha256` (the recipe revision) apart from `key` (the build key, which
+excludes commit, branch, tools and checkout). `--context-tar` and
+`--source-policy` write the exact context and the BuildKit policy that pins it.
+
+```bash
+sc image build plan --repo . --dockerfile .kitchen/Dockerfile --file packages.txt \
+  --approvals approvals.json --allowed-signers signers --registry registry.example.ts.net --output json
+```
+
+**Packaging and importing a Docker-built image (#472).** `docker export` of a
+container built FROM the Kitchen base, piped into `sc image build package --out
+DIR [--arch amd64|arm64]`, writes `DIR/metadata.tar` (the cloud-init templates)
+and `DIR/rootfs.tar.zst`, normalized (no `.dockerenv`, stub `resolv.conf`, no
+host keys, cloud-init state or machine ID). It refuses Git metadata,
+credentials, agent/T3/Launch state, homes and logins, and a rootfs without
+systemd, cloud-init, sshd or sudo. `sc image import DIR --alias NAME
+[--description D] [--project P]` (or `METADATA ROOTFS`) uploads it privately with
+the project credential, no `incus` binary; same fingerprint is reused
+(`"reused": true`) and the alias created or moved.
+
+```bash
+docker export "$cid" | sc image build package --out img --json
+sc image import img --alias myrepo --project boxes --json   # {"fingerprint","alias","reused"}
+sc create boxes:dev --image <fingerprint>
+```
+
 Children are generalized on first boot: fresh SSH host keys and machine-id, the
 stale TLS leaf dropped, then a new leaf fetched for the new FQDN. That is what
 keeps a child from carrying the source machine's identity.

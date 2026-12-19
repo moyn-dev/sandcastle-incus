@@ -23,6 +23,8 @@ func newImageCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command.AddCommand(newImageListCommand(config, opts))
 	command.AddCommand(newImageRemoveCommand(config, opts))
 	command.AddCommand(newImageAliasCommand(config, opts))
+	command.AddCommand(newImageBuildCommand(config, opts))
+	command.AddCommand(newImageImportCommand(config, opts))
 	return command
 }
 
