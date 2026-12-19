@@ -332,7 +332,7 @@ async fn approval(
         }
         Err(refused) => return Ok(Err(app_refused(refused, own.name))),
     };
-    let setup = match text.as_deref().map(KitchenSetup::parse) {
+    let setup = match text.as_deref().map(KitchenSetup::parse_branch) {
         None => KitchenSetup::default(),
         Some(Ok(read)) => read.setup,
         Some(Err(refused)) => {

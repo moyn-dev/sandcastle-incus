@@ -1,0 +1,5 @@
+# expect: refused: [image] files "a\\b" has a backslash
+# branch: accepted
+[image]
+dockerfile = "Dockerfile"
+files = ["ok", "a\\b"]

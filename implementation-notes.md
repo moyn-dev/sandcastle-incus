@@ -54,6 +54,91 @@ line of the answer, and a test guards the quoting.
 **Not done here.** No publication flag. The record is not copied into the
 Infrastructure Seed File, which is a bootstrap bundle the operator writes;
 `sc-adm registry status --output json` is the interface later PRs read.
+## 2026-12-19 — #472 PR 03: the Box's tool bundle
+
+`scripts/box-tools.sh` builds the ToolBundle of the #472 plan. Decisions the
+plan left open:
+
+- **Signature: `ssh-keygen -Y sign`.** OpenSSH is on every runner, Box and Mac,
+  so signing and checking need no new tool. cosign keyless needs an OIDC
+  identity a Box cannot check offline, and minisign is not installed anywhere.
+  The namespace `sandcastle-tool-bundle` and identity `tool-bundle@sandcastle`
+  keep the key from signing anything else. The operator creates the key: the
+  public half is meant to be committed as
+  `images/box/tool-bundle.allowed_signers`. Neither the key nor that file
+  exists yet.
+- **The bundle carries its mise.** `mise.toml` cannot pin mise itself, and a
+  Box's wrappers (`box/bin/sc`, `jot`) call `mise which`. The payload holds the
+  mise that built it as `bin/mise`, listed in `tools` with its version.
+- **Payload shape.** `sandcastle-tools/{bin/mise, config/mise/, data/installs/, t3/runtime/versions/}`.
+  mise's shims link to mise by absolute path and `downloads/` is a cache, so
+  both stay out, and the installer runs `mise reshim`. The npm backend (aube)
+  records its store in `node_modules/.modules.yaml` by absolute path. The build
+  rewrites it to `.mise`, relative to `node_modules`, as pnpm writes it. The
+  build then refuses a payload that still names its directory. aube's
+  `.mise-state/*.json` records its lockfile's mtime, so two real builds
+  differed by one byte. tar stores every mtime as 0, so the build writes 0
+  there too, which makes builds byte-identical and matches the extracted file.
+- **T3's runtime rides in the bundle.** The npm package `t3` is a launcher:
+  its first run downloads T3's runtime from the GitHub release, checked
+  against `SHA256SUMS`, into `$T3CODE_HOME/runtime/versions/<version>`. The
+  first live offline smoke failed with `t3: fetch failed`. The build now runs
+  the launcher once with a scratch `T3CODE_HOME` and packs only that version's
+  directory as `sandcastle-tools/t3/runtime/versions/`. The installer (PR 12)
+  links or copies it into the user's T3 home, as `smoke` does. A stock Box
+  downloads the same runtime online on first use, so this adds no new source.
+  The payload grew from 632 MB to 780 MB.
+- **A fixed build directory.** aube's state holds a `settings_hash` over paths
+  that include the build directory, so builds in random `mktemp` directories
+  differed. The build uses `/tmp/sandcastle-tools-build` (`BOX_TOOLS_WORK`),
+  emptied first and guarded by `flock`, and two real builds now give the same
+  SHA-256. A tag rerun in CI then reuses the stored bundle rather than being
+  refused.
+- **Path rules.** An allowlist of the three top paths, then refusals for links
+  out, setuid, world-writable files, fifos and devices, VCS and agent
+  directories, and credential file names. Node ships an empty `.npmrc`, so a
+  credential name is refused only when the file is non-empty.
+- **Compression: zstd level 9.** On the amd64 payload (1.97 GB unpacked),
+  level 3 gave 700 MB in 17 s, level 9 gave 632 MB in 65 s, and level 12 gave
+  625 MB in 133 s. Level 15 took about 5 minutes for 620 MB. 2% of bytes is not
+  worth 4 more minutes per build. `BOX_TOOLS_ZSTD_LEVEL` overrides it.
+- **Immutable store.** `file:///` stores write a read-only temporary file and
+  `ln` it into place, which never replaces a file that is there. `gh:` stores
+  are GitHub release assets, uploaded without `--clobber`. The manifest goes
+  last, so a store with the manifest holds the whole bundle. A rerun after an
+  interruption keeps a leftover payload only when its bytes are equal.
+- **Lock refresh.** `mise lock --platform linux-x64,linux-arm64,macos-arm64`
+  added only `linux-arm64` entries: the existing ones are byte-identical.
+  `image:box:update` now runs `lock-check` after it locks.
+## 2026-12-19 — The first Machine image from Docker (#472 plan PR 01)
+
+**Templates copied from the stock image.** `internal/machineimage/templates/` holds the six template files of
+`images:ubuntu/resolute/cloud` byte for byte, and `Templates()` declares the triggers and properties that the
+stock metadata declares. The alternative was writing our own seed templates. Copying keeps a Machine from the
+image provisioned exactly like a stock Box, and step `472-image` checks the copy against the current stock build.
+
+**The base starts from Docker's `ubuntu:26.04`, pinned by digest.** The other option was a debootstrap rootfs
+imported with `FROM scratch`. Docker's image already matches the stock distribution and release, and a repository
+Dockerfile can then use ordinary Docker tooling. That image creates a `ubuntu` login (uid 1000) and minimizes
+dpkg. `bootstrap.sh` removes both, along with Docker's `policy-rc.d` and apt settings.
+
+**Two paths are normalized after the export, not in the Dockerfile.** Docker bind-mounts `/etc/resolv.conf` and
+creates `/.dockerenv` in every container, so no `RUN` can fix them. `machineimage.Normalize` drops `/.dockerenv`
+and links `resolv.conf` to systemd-resolved's stub, as on the stock image. Everything else is copied unchanged.
+
+**Layer inspection skips the pinned ubuntu layers.** That layer holds Docker's `ubuntu` login and home. A later
+layer whites them out, so the exported rootfs has neither. The step records the upstream layers and fails on any
+forbidden content in the layers that the base or the child adds. Rebuilding the base `FROM scratch` only to keep
+a public, credential-free login out of a lower layer did not earn its cost here. PR 04, which publishes the base,
+can revisit this.
+
+**The packaging driver is a `go run` command, not an `sc` verb.** `internal/machineimage/testdriver` exists only
+for the proof. The build service in PR 10 calls the package directly. Adding a user-facing verb now would add CLI
+surface that the plan does not ask for.
+
+**`472-launch` changes `/etc/kitchen/env` directly.** It sets `KITCHEN_BOX_IMAGE` and turns off
+`KITCHEN_REPOSITORY_IMAGES`, restarts the Kitchen units, and restores the file afterwards, checking it by sha256.
+A redeploy with `--env-file` would also reset the mock settings that later steps rely on.
 
 ## 2026-12-19 — The exec fake records connect order before the upgrade (#466)
 
@@ -13185,6 +13270,19 @@ name (a dynamic tool's `toolName`, else the item type), never its input. The sto
 
 **Measured** with the test binary pinned to one CPU beside three busy loops (`taskset -c 0`): before, 7 failures in 20 runs, all the lost byte; after, 0 lost bytes in 60 runs. In those 60 runs, 3 failed for another reason: a `403 Sign in first.` when the door loop opens a second terminal after `app.travel(6.minutes())`. The lost byte had hidden that flake, because the test failed before it reached the loop. It has a separate cause, in the session, and is not fixed here.
 
+## 2026-12-19 — #472 PR 07 the build attempt store
+
+`internal/imagebuild/store` persists build attempts in controller SQLite with the repository's `modernc.org/sqlite` (no cgo, so static `sc` builds keep working). Decisions the plan did not settle:
+
+- **One transition table, enforced twice.** `state.go` holds the job state machine; `schema.go` compiles the same table into a trigger, so raw SQL cannot make an illegal move either. Two edges beyond the contract's list: an owned phase may go back to `queued` (recovery of a lapsed owner, from the pinned input), and `queued` may go straight to `cancelled` (no worker to stop). Alternative: model recovery as a new linked job; rejected because the subscribers, request answers and generation then move between rows on every crash.
+- **Every write is `BEGIN IMMEDIATE`** (`_txlock=immediate`), so a lookup and the insert it decides on never interleave across goroutines or processes. A partial unique index enforces one active job per scoped key, and another one live input spool per key, as a backstop.
+- **Generation counts jobs per key.** A retry is a new job with `attempt+1`, `retry_of` and the next generation; a refresh and a rebuild after invalidation also take the next generation. Versions keep the generation of the job that produced them, so the last-good pointer can be forward-only (a trigger refuses a move back). Alternative: keep the generation across retries; rejected because `(scope, key, generation)` would then name several jobs.
+- **A newer input for a key replaces the retained one.** Retry needs the old job's spool; once a newer submission for the same key queued, or retention expired, retry answers `ErrInputExpired` (take a fresh snapshot). This keeps one live spool per key.
+- **A request during cancellation is refused, not joined** (`ErrKeyCancelling`, nothing recorded). Joining would hand a new requester a cancellation it never asked for; queuing beside it would break one active job per key.
+- **Refused requests record nothing**, so the client retries a quota or cancellation refusal with the same request ID. Accepted answers are immutable (trigger) and replayed, including a failed job's ID, never an older version.
+- **Leases are not here.** Promote delivers the version to every active subscriber; minting Launch leases at promotion and `acquire`/`renew`/`release` belong to PR 11. Availability is a separate mutable row beside the immutable version; the store never checks Incus, so the controller calls `InvalidateVersion` when the private image is missing.
+- **Cleanup is a queue, not an action.** Ending or requeuing an owned attempt queues `attempt` cleanup keyed `<job>@<epoch>`; releasing an input queues `spool` deletion. The controller performs them idempotently and marks them done; the rows survive restarts.
+- **Logs are capped per job** by dropping the oldest whole lines, with a single over-long line cut to the cap at a UTF-8 boundary.
 ## 2026-12-19 — #469 a terminal that ended dropped its recheck halfway
 
 **The cause was in the relay, and the test showed it.** The `403 Sign in first.` after `app.travel(6.minutes())` did not come from the session. carol's `users` row was gone. Instrumented runs showed the guard finding the session's `_auth` key, then `User::find` answering `Ok(None)`, so the guard invalidated the session (new ID, `_token` only). Each failure came right after the first socket of the door loop closed. Its relay's `pump` returned `BrowserLeft` and dropped `reach_ends` while `reach::still` was still running (a drop guard printed `recheck dropped mid-ask` right before each failing open). The framework's test database is one transaction that never commits, and "if a query is canceled before the database answers, Laravel discards the connection and what the test wrote" (`refresh_database`). So the cancelled recheck query took carol's row with it. Unloaded, 2 runs in 15 failed, and those were exactly the 2 that dropped a recheck. Under load, all 4 instrumented failures followed a dropped recheck.
@@ -13236,6 +13334,33 @@ add one entry. Only the plugins the Box installed are listed, not every agy
 plugin: the step manages its own plugins and nothing else. agy outside T3 then
 sees each plugin skill twice at one resolved path; agy deduplicates by path, and
 the live run showed no doubled names.
+## 2026-12-19 — #472 plan PR 02: `[image]` in both kitchen-setup readers
+
+**Three projections, and which caller gets which.** `KitchenSetup::parse` (with `kitchen.py plan`) reads the whole file, `[image]` included, as the plan's contract asks. `parse_branch` (with every other `kitchen.py` command) skips `[image]` whatever it holds, and `ImageConfig::parse_default` (with the new `kitchen.py image`) reads `[image]` alone. The deployed callers, `run.rs`, `bake.rs`, `repository_secrets::asked` and `box_github::grants`, move from `parse` to `parse_branch`, and `box.sh`'s calls (`box`, `plugins`, `skills`) are branch commands. Without the move, `parse` turning strict would make a Launch refuse a repository whose `[image]` is wrong, before anything reads an image (plan PR 14). Alternative: keep a fourth, legacy mode in which `[image]` stays "unknown to this version and left out". Rejected as throwaway code PR 14 would delete. The one observable change for deployed callers is that a file with `[image]` no longer gets that warning line; every file without `[image]` reads byte for byte as on main (checked over the 109 old fixtures, every `kitchen.py` command, against main's `kitchen.py`).
+
+**`[image]` alone reads nothing else of the default branch's file.** `parse_default` checks the TOML syntax (byte order mark, TOML 1.0) and `[image]`, and ignores `[env]`, `[setup] run` and every other table. Alternative: run the full check and take its image. Rejected because a wrong unrelated table on the default branch would then stop the image of every PR's Launch, which the contract's "must not import unrelated default-branch setup into a PR" rules out.
+
+**Paths are shown as warnings show keys.** A refused path is printed with `key_shown` / `shown_key` (bare when `[A-Za-z0-9_-]+`, else a quoted TOML string with everything outside printable ASCII escaped), not `python_repr`, which escapes only ASCII controls in Rust and would print a C1 control or U+2028 raw where Python's `repr` escapes it. So a refusal is one line in both readers and the two agree on every path. `got …` for a value that is not a string keeps the existing `shown` / `repr`.
+
+**The path rules, in one order.** Empty, control character (Unicode `Cc`: U+0000–001F and U+007F–009F, which is what Rust's `char::is_control` tests; Python checks the same ranges, without `unicodedata`), backslash, leading `/`, trailing `/`, `:` in the first component (a drive or a URL), an empty component, `.` or `..`, `.git` in any ASCII case (Git refuses it in a tree that way), a glob character `*?[]`. The first that applies is the refusal, so both readers name the same fault. `files` must not repeat a path (compared exactly: case and Unicode are kept as written, no normalization) or name the Dockerfile's own file name. Not checked here, because it needs the tree: that a name is a directory, a symlink or missing (plan PR 05).
+
+**Normalized shape.** `{"dockerfile", "context", "files": [{"path", "repository_path"}]}`, `context` `""` at the root. The plan prints it on one line after `image      from the default branch only: `; the test compares both readers' JSON as values.
+
+## 2026-12-19 — #472 plan PR 05: the image snapshot from one pinned default commit
+
+**Every Git object is checked against its ID.** `github::image_tree` recomputes the SHA-1 of each tree from GitHub's entries (mode, name, raw ID, with GitHub's `040000` written as Git's `40000`) and of each blob from its bytes, and refuses an answer that does not hash to the ID its parent named. The plan asked for reads by ID and refusal of truncated results; checking the hash makes "ID replacement" and truncation one test, and makes the ref moving midway harmless by construction. Alternative: trust GitHub's answer for an ID. Rejected because the snapshot is the trust boundary of a build, and the check is a few lines over `ring`, already a dependency (no new crate). Risk: a tree name GitHub cannot render as UTF-8 fails the check; that is an error, never Legacy, and such names are not selectable anyway.
+
+**One tree level per directory, never `recursive=1`.** The request count is the depth of the selected paths (16 for the test fixture with every body), the same with 10 and 10,000 unrelated files, and a repository with a huge tree cannot truncate the walk. Main's Launch reads the config with one `/contents/` request; that read stays as it is for branch setup.
+
+**`Snapshot` carries `repository` (the name GitHub answered) and each entry carries `size`.** Beyond the contract's shape: `bodies` needs the name to ask for a blob outside the pinned reader, and the build spec (PR 06) needs each file's size; both come from the same pinned answers. The Dockerfile is the first entry, at its file name in the context, so a later filter can decide whether `COPY` sees it; its bytes are also `recipe_bytes`.
+
+**Limits.** `MAX_SETUP_BYTES`, `MAX_RECIPE_BYTES` and `MAX_IGNORE_BYTES` are 1 MiB, `MAX_CONTEXT_FILES` 256 (the Dockerfile counted), `MAX_CONTEXT_BYTES` 64 MiB, all from tree sizes before a body is read, with checked sums. The plan named no numbers; these are generous for a package list and keep a Kitchen job's memory bounded. Raise them in one place.
+
+**Empty repository, missing default branch, hidden repository: errors.** Only a root tree without `kitchen-setup.toml` or a file without `[image]` is Legacy. A `404` for the ref or any object the commit names is `GitDataUnreadable`, because the contract says never to read a GitHub failure as absence.
+
+**Simulated GitHub proves absence only.** It has a `kitchen-setup.toml` and no Git objects, so `image_at` answers Legacy without `[image]` and an error with one. Alternative: synthesize trees. Rejected as a second Git model nobody needs before PR 14.
+
+**The live probe runs on this Box's loopback, not on the shared kitchen-e2e VM.** `472-snapshot` needs only kitchen-mock and git, which run here; the VM would add a Box and nothing the probe checks. `scripts/kitchen-472-snapshot.sh` builds the mock, serves `kitchen/tests/fixtures/image-snapshot-seed.json` on a random loopback port and runs the ignored test `tests/image_snapshot_live.rs`; the e2e runner's `472-snapshot` step calls the same script. The mock gained Git objects by ID, `binary` and `modes` in a seed, `POST /_mock/commit` (now, or held back until the first tree or blob request) and `POST /_mock/objects` (missing, truncated).
 ## 2026-12-19 — #468 the Dashboard tells the truth about a Box's agents with T3 slow or down
 
 **The cause of "T3 unavailable" beside live activity.** The two readers of a Box have different budgets. The activity sampler starts one `python3` that reads T3's SQLite and the agents' files itself, within 20 seconds, and its output counts as stale after 3 minutes. The T3 read (`t3.sh`, for the card's live status and for the `t3-attention` tick) ran three `t3` CLI calls one after another, each a Node cold start, within 15 seconds including `sc connect`. Measured on a Kitchen Box at load average 200 to 237: one `t3` call 2.8 to 5.1 s, the whole script 7.8 to 20.7 s alone, over the budget in two of four runs before `sc connect` is counted. So on a busy Box both T3 reads time out together ("T3 unavailable" and "threads stale") while the sampler still answers. **Fix:** `t3.sh` starts the three calls together and waits for each (`wait <pid>` under `set -e`, so a failed call still fails the read). The same script then took 5.3 to 9.5 s. Kept the 15-second budget: the measured time fits it, and a longer one would only hide a slower Box. Alternatives: read pairings and sessions from T3's SQLite as `activity.py` does (couples the Kitchen to T3's private schema, and the token still needs the CLI), or raise the timeout (treats the symptom).

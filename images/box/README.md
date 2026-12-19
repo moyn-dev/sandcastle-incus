@@ -48,6 +48,25 @@ writer's Launch may start from the repository's own image instead, see "Reposito
 - The image has `incus` (apt `incus-client`), `sc` and `sc-adm` (the `sandcastle` binary of this repository's
   release, pinned in `mise.toml`), and `op` (the 1Password CLI). They hold no credential; see "An infra Box".
 
+## The tool bundle
+
+`scripts/box-tools.sh` packs what `mise.toml` pins, for one Kitchen release and one Linux architecture, into a
+signed, relocatable bundle (issue 472). A Launch does not use it yet: until the Box's installer lands, a Box gets
+its tools from the image and `box.sh tools` as below. `docs/usage.html`, "The Box's tool bundle", lists the verbs.
+
+- The locks here are the source. `mise.lock` holds `linux-x64`, `linux-arm64` and `macos-arm64` for every pin, and
+  `scripts/box-tools.sh lock-check` fails when one is missing. `mise run image:box:update` locks all three and runs
+  the check.
+- The payload is `sandcastle-tools/`: `bin/mise` (the mise that built it), `config/mise/` (this `mise.toml` as
+  `config.toml`, `mise.lock`, `.mise/locks`), `data/installs/` and `t3/runtime/versions/<version>`. With
+  `MISE_CONFIG_DIR=<root>/config/mise` and `MISE_DATA_DIR=<root>/data`, `bin/mise reshim` makes the shims, wherever
+  the payload lies.
+- The npm package `t3` is only a launcher that downloads T3's runtime into `$T3CODE_HOME/runtime/versions/` on its
+  first run. The bundle carries that runtime, so with it linked into the user's T3 home `t3` downloads nothing.
+- It holds no download cache, shim, state, home, repository or token. `verify` refuses a payload that does.
+- The manifest is `{schema, release, linux_arch, pins_digest, tools, format, artifact_uri, size, sha256}`, signed
+  with `ssh-keygen -Y sign` in the namespace `sandcastle-tool-bundle` as `tool-bundle@sandcastle`.
+
 ## A Launch, in order
 
 Every command runs on the Box as its login user, through `sc connect <machine> -- '<command>'`, with
@@ -1012,6 +1031,34 @@ Everyone who can reach a Box can read the pull token, and it reads every package
 
 A renewal that fails makes `get` fail, so `gh` and git get no token until a renewal succeeds or a Launch sends a
 new one, even in the last 10 minutes the old token is still valid. kitchen-setup behaved the same.
+
+### `[image]` (#472)
+
+`[image]` names the Dockerfile a fresh Box's software is to be built from, and the build files beside it:
+
+```toml
+[image]
+dockerfile = ".kitchen/Dockerfile"   # from the repository's root
+files = ["packages.txt"]             # from the Dockerfile's directory; without it, the Dockerfile alone
+```
+
+Only the default branch's file selects an image, so the two readers have three projections. The whole file
+(`KitchenSetup::parse`, `kitchen.py plan`) checks `[image]` with everything else, for a config check. A branch's
+setup (`KitchenSetup::parse_branch`, and `kitchen.py box`, `plugins`, `skills`, `secrets` and `features`, which
+`box.sh` and a Launch use) skips `[image]` whatever it holds: no refusal and no warning, and `kitchen.py box`
+assigns nothing for it. `[image]` alone (`ImageConfig::parse_default`, `kitchen.py image`) reads only `[image]` of
+the default branch's file and prints one line of JSON, `null` without it:
+
+```json
+{"dockerfile": ".kitchen/Dockerfile", "context": ".kitchen", "files": [{"path": "packages.txt", "repository_path": ".kitchen/packages.txt"}]}
+```
+
+Each path is refused, in this order, when it is empty, has a control character, a backslash, starts with `/`, ends
+with `/`, has a `:` in its first component (a drive or a URL), an empty, `.` or `..` component, a `.git` component in
+any case, or a glob character (`*?[]`). `files` must not name a path twice or the Dockerfile itself. Case and
+Unicode are kept as written. A key of `[image]` the reader does not know is left out with a warning, like any other.
+Nothing is fetched or built from it yet: a Launch still starts from the stock or the Repository image until the
+Kitchen reads the default branch's pinned `[image]`.
 
 ## Files on the Box
 

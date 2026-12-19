@@ -3,6 +3,7 @@
 mod bake;
 mod box_files;
 mod first_thread;
+mod image_snapshot;
 mod kitchen_setup;
 mod pasted;
 mod run;
@@ -14,9 +15,14 @@ mod toml_1_0;
 pub use self::bake::bake;
 pub use self::box_files::archive as box_files_archive;
 pub use self::first_thread::FirstThread;
+pub use self::image_snapshot::{
+    ContextEntry, ContextFile, IgnoreRules, ImageAt, Legacy, MAX_CONTEXT_BYTES, MAX_CONTEXT_FILES, MAX_IGNORE_BYTES,
+    MAX_RECIPE_BYTES, MAX_SETUP_BYTES, Snapshot, SnapshotRefused, image_at,
+};
 pub use self::kitchen_setup::{
-    Features, Grant, GrantTarget, HostAccess, InvalidKitchenSetup, InvalidSiblings, KitchenSetup, LeftOut, MAX_GRANTS,
-    MAX_SIBLINGS, Need, Packages, ReadSetup, SecretAsk, SecretName, SiblingName, Siblings,
+    ContextPath, Features, Grant, GrantTarget, HostAccess, ImageConfig, InvalidKitchenSetup, InvalidSiblings,
+    KitchenSetup, LeftOut, MAX_GRANTS, MAX_SIBLINGS, Need, Packages, ReadImage, ReadSetup, RepoPath, SecretAsk,
+    SecretName, SiblingName, Siblings,
 };
 pub use self::pasted::{NotATarget, pasted};
 pub use self::run::{conclude, run};

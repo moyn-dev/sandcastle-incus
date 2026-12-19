@@ -141,9 +141,10 @@ out=$(cd "$copy" && run $b update)
 check "update says what moves" "claude 2.1.336 -> 9.9.9" echo "$out"
 check "update says what stays" "gh 2.106.0" echo "$out"
 check "update reads a pin written as a table, agy's" "github:google-antigravity/antigravity-cli 1.5.31" echo "$out"
-check "update locks the moves for both platforms" "mise lock --platform linux-x64,macos-arm64 claude@9.9.9" cat "$CALLS"
+check "update locks the moves for every platform" "mise lock --platform linux-x64,linux-arm64,macos-arm64 claude@9.9.9" cat "$CALLS"
 exact "update locks nothing else by name" "1" grep -c "@" "$CALLS"
-check "update then bumps the lock within every pin" "mise lock --bump --platform linux-x64,macos-arm64" cat "$CALLS"
+check "update then bumps the lock within every pin" "mise lock --bump --platform linux-x64,linux-arm64,macos-arm64" cat "$CALLS"
+check "update checks that every pin is locked for every platform" "lock-check: every pin is locked for linux-x64 linux-arm64 macos-arm64" echo "$out"
 
 
 check "update plans the plugins' pins" "2. plugins   in images/box/plugins.toml, to the latest GitHub release of each: pstack mattpocock-skills" run $b update --dry-run

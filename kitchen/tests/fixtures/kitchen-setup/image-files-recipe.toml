@@ -1,0 +1,5 @@
+# expect: refused: [image] files names Dockerfile, the Dockerfile itself, which is always sent
+# branch: accepted
+[image]
+dockerfile = "x/Dockerfile"
+files = ["a", "Dockerfile"]

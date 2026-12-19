@@ -1,0 +1,5 @@
+# expect: refused: [image] files names "a/b.txt" twice
+# branch: accepted
+[image]
+dockerfile = "x/Dockerfile"
+files = ["a/b.txt", "c", "a/b.txt"]

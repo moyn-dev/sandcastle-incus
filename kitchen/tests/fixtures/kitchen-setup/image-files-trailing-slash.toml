@@ -1,0 +1,5 @@
+# expect: refused: [image] files "dir/" ends with /, which names a directory
+# branch: accepted
+[image]
+dockerfile = "Dockerfile"
+files = ["ok", "dir/"]

@@ -1,0 +1,4 @@
+# expect: accepted
+# image: {"dockerfile": "ci/Dockerfile", "context": "ci", "files": [{"path": "a", "repository_path": "ci/a"}]}
+image.dockerfile = "ci/Dockerfile"
+image.files = ["a"]
