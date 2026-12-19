@@ -46,8 +46,11 @@ trap 'echo "winch $(stty size)"' WINCH
 echo "leader $(( $(ps -o sid= -p $$) == $$ )) term $TERM size $(stty size) pid $$ key ${APP_KEY:-none} cache ${SANDCASTLE_CONNECT_CACHE:-unset}"
 echo ready
 # A short read timeout, so the WINCH trap runs while nothing is typed: bash defers a trap until a read ends.
+# A read that times out mid-line keeps what it read in `part` (bash reads a tty byte by byte), so carry it on.
+line=
 while true; do
-  read -r -t 0.2 line; rc=$?
+  IFS= read -r -t 0.2 part; rc=$?
+  line+=$part
   [ $rc -gt 128 ] && continue
   # The pty is gone. A shell that ignores the hang-up stays, as a stuck program would.
   if [ $rc -ne 0 ]; then [ -e "$here/ignore-hup" ] || exit 0; sleep 0.1; continue; fi
@@ -58,6 +61,7 @@ while true; do
     "exit "*) exit "${line#exit }" ;;
   esac
   echo "got ${line:0:40}"
+  line=
 done
 "#;
 
