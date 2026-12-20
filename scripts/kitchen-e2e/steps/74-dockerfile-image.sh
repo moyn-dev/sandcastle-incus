@@ -61,6 +61,10 @@ di_run() {
   has "$DI_LOG" "recipe sha256 " "the recipe's SHA-256"
   has "$DI_LOG" ": miss, kitchen-dockerfile-" "the miss"
   has "$DI_LOG" "verified: systemd, cloud-init done" "the verifier"
+  has "$DI_LOG" "docker build printed " "the count of Docker's lines"
+  local docker_lines
+  docker_lines="$(browser "jq -r '.props.phases[].lines[]' job-472-miss.json | grep -c '^#[0-9]' || true")"
+  [ "$docker_lines" -le 60 ] || fail "the log holds $docker_lines of Docker's step lines, more than the tail of 60"
   first="$(sed -n 's/.*Dockerfile image: built and verified in [0-9]*s, \(kitchen-dockerfile-[0-9a-f]*\) is \([0-9a-f]*\).*/\1 \2/p' <<<"$DI_LOG")"
   [ -n "$first" ] || fail "no verified image in the log"
   fp="${first#* }"

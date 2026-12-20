@@ -13496,3 +13496,8 @@ failed unit: with the keeper active, systemd does start it again, after its star
 **Names.** `kb-<12 hex>` and `kv-<12 hex>` are valid Box names and could in theory match a Box of a person `kb` and a repository named like twelve hex digits. Accepted for the MVP; the brief chose these names.
 
 **Architecture.** The Kitchen's own (`std::env::consts::ARCH`): the Launch Project's Boxes run on the same host.
+
+
+## 2026-12-20 — #472 MVP-C: gaps of the first production Dockerfile Launch (#494)
+
+**Docker's output waits for the build's end.** #494's Launch log held 3,400 lines of `docker build`. The builder's script lines (`-- `, `!! `) stream as before, so a Launch page still shows which phase runs; Docker's lines are kept in memory, bounded at 5,000, and written when the build ends: the last 60 on success, all kept lines on failure. Alternatives: stream with a rolling window (the log is append-only rows, so a window means deleting rows the page may be showing) or write Docker's output to a file the page links to (a new storage path and access rule for one gap). Every kept line goes through `redact::redact`'s shape rules as well as the log's known values; the builder holds no secret, so this is belt and braces.

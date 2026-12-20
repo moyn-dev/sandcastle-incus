@@ -198,6 +198,8 @@ struct Project {
     aliases: Vec<(String, String)>,
     /// What the builder's build script exits with.
     build_exit: i32,
+    /// How many lines `docker build` prints on the builder.
+    build_lines: usize,
 }
 
 type Shared = Arc<Mutex<Project>>;
@@ -274,8 +276,13 @@ fn sc(project: &Shared) -> ProcessFake {
         .with("sc connect -q * -- true", "")
         .with("sc connect -q */kb-* -- *rm -rf*", "")
         .with("sc connect -q */kb-* -- *set -u*", move |_: &Invocation| {
-            let exit = built.lock().unwrap().build_exit;
-            process::result().output("-- built\n").exit_code(exit)
+            let project = built.lock().unwrap();
+            let docker: String = (1..=project.build_lines)
+                .map(|n| format!("#{n} RUN step {n}\n"))
+                .collect();
+            process::result()
+                .output(format!("-- base: docker build\n{docker}-- built\n"))
+                .exit_code(project.build_exit)
         })
         .with(
             "sc connect -q */kv-* -- *set -u*",
@@ -651,6 +658,45 @@ async fn a_repository_without_image_reads_no_git_object_and_builds_nothing(app: 
         )]
     );
     assert!(!stored_log().await?.contains("Dockerfile image"));
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn the_log_keeps_the_end_of_a_long_build_and_all_of_a_failed_one(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let _http = github(&opted_in());
+    let first = sc(&Shared::new(Mutex::new(Project {
+        build_lines: 3_400,
+        ..Project::default()
+    })));
+    let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
+    assert!(log.contains("-- base: docker build\n"), "{log}");
+    assert!(log.contains("docker build printed 3400 lines; the last 60:"), "{log}");
+    assert!(log.contains("#3400 RUN step 3400\n"));
+    assert!(log.contains("#3341 RUN step 3341\n"));
+    assert!(!log.contains("#3340 RUN step 3340\n"));
+    assert!(log.lines().count() < 200, "{} lines", log.lines().count());
+    drop(first);
+    forget_the_launch().await?;
+
+    let _failing = sc(&Shared::new(Mutex::new(Project {
+        build_lines: 3_400,
+        build_exit: 13,
+        ..Project::default()
+    })));
+    let job = recorded_launch().await?;
+    app.job(launch_box(&job)?).await.assert_succeeded();
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Failed, "{log}");
+    assert!(log.contains("docker build printed 3400 lines:"), "{log}");
+    assert!(log.contains("#1 RUN step 1\n"));
+    assert!(log.contains("#3400 RUN step 3400\n"));
 
     Ok(())
 }

@@ -2,6 +2,7 @@
 
 mod bake;
 mod box_files;
+mod build_output;
 mod dockerfile_image;
 mod first_thread;
 mod image_snapshot;

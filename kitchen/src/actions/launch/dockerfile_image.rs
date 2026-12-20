@@ -18,7 +18,8 @@ use laravel::prelude::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::run::{self, Failure, FromImage, run_logged, stop, stream};
+use super::build_output;
+use super::run::{self, Failure, FromImage, run_logged, stop};
 use super::{BoxName, ContextPath, HostAccess, ImageAt, Snapshot, SnapshotRefused, image_at};
 use crate::actions::archives::Scratch;
 use crate::actions::github::ResolvedRepository;
@@ -479,10 +480,9 @@ async fn phases(
     }
     timed.mark(Phase::Context, log).await?;
 
-    let built = stream(
+    let built = build_output::run(
         sc::connect(builder, &build_script(snapshot.entries[0].path.as_str()))?.timeout(25.minutes()),
         log,
-        |_| {},
     )
     .await?;
     match built {
@@ -665,8 +665,8 @@ fn build_failure(code: i32) -> String {
     match code {
         10 => "the build files are not on the builder.".to_owned(),
         11 => "the builder has no running Docker daemon.".to_owned(),
-        12 => format!("docker build of {BASE_TAG} failed; the log has Docker's output."),
-        13 => "docker build of the repository's Dockerfile failed; the log has Docker's output.".to_owned(),
+        12 => format!("docker build of {BASE_TAG} failed; the log has the end of Docker's output."),
+        13 => "docker build of the repository's Dockerfile failed; the log has the end of Docker's output.".to_owned(),
         14 => format!("the final image does not derive from {BASE_TAG}. Its last stage must start FROM {BASE_TAG}."),
         15 => "the Dockerfile declares VOLUME, which a Box does not provision. Remove it.".to_owned(),
         code => format!("the builder's script ended with exit {code}."),

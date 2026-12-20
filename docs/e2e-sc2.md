@@ -2827,7 +2827,8 @@ RUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/p
 <commit>`, the recipe's SHA-256 and the build key, `miss`, the builder `kb-<12 hex>` and the verifier `kv-<12 hex>`
 with each phase's seconds, `verified: systemd, cloud-init done, <user> with sudo`, and ends `done`. The Box's
 `volatile.base_image` is the fingerprint the alias names, the image is `public: false`, no `kb-` or `kv-` Box is
-left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is active.
+left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is active. The log holds `docker build printed <n> lines; the last 60:` and at most 60 of Docker's lines
+(MVP-C: #494's log carried 3,400 of them); a failed build logs all of them, up to its last 5,000.
 
 **PASS hit:** after the Dockerfile changes on the branch `issues/1` alone, a second Launch of the same Box logs
 `Dockerfile image: hit, <alias> is <fingerprint>`, creates no builder, and boots the same fingerprint. The branch's
