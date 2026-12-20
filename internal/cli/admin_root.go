@@ -515,6 +515,7 @@ func NewAdminRootCommand(config commandConfig) *cobra.Command {
 	root.AddCommand(newAdminUpdateCommand(config, opts))
 	root.AddCommand(newAdminKitchenCommand(config, opts))
 	root.AddCommand(newAdminRegistryCommand(config, opts))
+	root.AddCommand(newAdminImageBuildServiceCommand(config, opts))
 	root.AddCommand(newAdminMachineListCommand(config, opts))
 	root.AddCommand(newAdminTenantCommand(config, opts))
 	root.AddCommand(newAdminUserCommand(config, opts))

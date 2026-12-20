@@ -206,6 +206,10 @@ struct Project {
     import_fingerprint: Option<String>,
     /// What the verifier's checks exit with.
     verify_exit: i32,
+    /// The `result.json` `sc image build remote` writes; a build that worked when `None`.
+    remote_result: Option<Value>,
+    /// Whether `sc image build remote` runs out of time.
+    remote_timed_out: bool,
 }
 
 type Shared = Arc<Mutex<Project>>;
@@ -229,6 +233,7 @@ fn sc(project: &Shared) -> ProcessFake {
     let verified = project.clone();
     let removed = project.clone();
     let unaliased = project.clone();
+    let remote = project.clone();
     let packaged = json!({"metadata": "m", "rootfs": "r", "sha256": "abc", "fingerprint": "pkg",
         "architecture": "x86_64", "contract_version": 1});
     let filtered = json!({"kept": ["Dockerfile", "packages.txt"], "ignored": ["notes.md"],
@@ -299,6 +304,36 @@ fn sc(project: &Shared) -> ProcessFake {
             process::result()
         })
         .with("bash -o pipefail *", process::result().output(packaged.to_string()))
+        .with("sc image build remote *", move |invocation: &Invocation| {
+            let project = remote.lock().unwrap();
+            if project.remote_timed_out {
+                return process::result().output("-- service: submitted\n").timed_out();
+            }
+            let out = invocation
+                .arguments()
+                .iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .skip_while(|argument| argument != "--out")
+                .nth(1)
+                .expect("--out");
+            std::fs::create_dir_all(&out).unwrap();
+            let result = project.remote_result.clone().unwrap_or_else(|| {
+                json!({"ok": true, "job_id": "bj-1", "fingerprint": FINGERPRINT.to_uppercase(), "sha256": "abc",
+                    "architecture": "x86_64", "contract_version": 1, "phases": [
+                        {"phase": "builder", "seconds": 4}, {"phase": "context", "seconds": 0},
+                        {"phase": "build", "seconds": 95}, {"phase": "package", "seconds": 30}]})
+            });
+            std::fs::write(format!("{out}/result.json"), result.to_string()).unwrap();
+            let ok = result["ok"] == json!(true);
+            if ok {
+                std::fs::write(format!("{out}/metadata.tar"), "m").unwrap();
+                std::fs::write(format!("{out}/rootfs.tar.zst"), "r").unwrap();
+            }
+            process::result()
+                .output("-- service: submitted\n#1 RUN step 1\n-- built\n")
+                .exit_code(if ok { 0 } else { 1 })
+        })
+        .with("sc image build service cancel *", "")
         .with("sc create *", move |invocation: &Invocation| {
             created
                 .lock()
@@ -1372,6 +1407,294 @@ async fn a_rebuild_of_a_repository_without_image_builds_nothing(app: Application
             .contains("has no [image] on its default branch")
     );
     assert!(ran(&processes, "sc create").is_empty());
+
+    Ok(())
+}
+
+const SERVICE: &str = "/etc/sandcastle/image-build/kitchen";
+
+/// A Kitchen enrolled with an image build service.
+fn service_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://kitchen.example.dev"),
+            ("KITCHEN_GITHUB_ORG", "moyn-dev"),
+            ("KITCHEN_SC_BIN", "sc"),
+            ("KITCHEN_LAUNCH_PROJECT", PROJECT),
+            ("GITHUB_CLIENT_ID", "Iv23-kitchen"),
+            ("GITHUB_CLIENT_SECRET", "kitchen-secret"),
+            ("KITCHEN_PROXY_URL", "https://proxy.example.dev"),
+            ("KITCHEN_PROXY_API_KEY", "proxy-key-12345678"),
+            ("KITCHEN_IMAGE_BUILD_SERVICE", SERVICE),
+        ])
+        .create()
+}
+
+/// The arguments of the one `sc image build remote` that ran.
+fn remote_build(processes: &ProcessFake) -> (Vec<String>, Vec<u8>) {
+    let remote: Vec<Invocation> = processes
+        .ran()
+        .into_iter()
+        .filter(|process| process.command().starts_with("sc image build remote "))
+        .collect();
+    assert_eq!(remote.len(), 1, "{remote:?}");
+    let arguments = remote[0]
+        .arguments()
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+
+    (arguments, remote[0].input().unwrap_or_default().to_vec())
+}
+
+fn flag(arguments: &[String], name: &str) -> String {
+    arguments
+        .iter()
+        .skip_while(|argument| *argument != name)
+        .nth(1)
+        .unwrap_or_else(|| panic!("{name} in {arguments:?}"))
+        .clone()
+}
+
+/// The build job a first Launch started, as its log names it.
+async fn build_job() -> laravel::Result<Job> {
+    Ok(Job::first_where(Job::kind.eq(JobKind::Build))
+        .await?
+        .expect("a build job"))
+}
+
+#[laravel::test(app = service_app)]
+async fn with_the_build_service_a_miss_builds_there_and_never_creates_a_builder(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = github(&opted_in());
+    let project = Shared::default();
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+
+    launched(&app, &queue, &job).await?;
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
+    assert!(ran(&processes, "/kb-").is_empty(), "a builder Box was touched");
+    let (arguments, stdin) = remote_build(&processes);
+    let (alias, key) = alias_and_key(&log);
+    let build = build_job().await?;
+    assert_eq!(flag(&arguments, "--service"), SERVICE);
+    assert_eq!(flag(&arguments, "--key"), key);
+    assert_eq!(flag(&arguments, "--repository-id"), REPOSITORY_ID.to_string());
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    assert_eq!(flag(&arguments, "--arch"), arch);
+    assert_eq!(
+        flag(&arguments, "--request-id"),
+        format!(
+            "kitchen-{}-{}",
+            build.id,
+            build.attempt_started_at.expect("an attempt").as_second()
+        )
+    );
+    let commit = log
+        .split("from refs/heads/main at ")
+        .nth(1)
+        .and_then(|rest| rest.get(..40))
+        .expect("the commit in the log");
+    assert_eq!(flag(&arguments, "--commit"), commit);
+    assert!(!arguments.contains(&"--refresh".to_owned()), "{arguments:?}");
+    // stdin is the builder's tar: the base, the recipe and the kept context.
+    let mut names = Vec::new();
+    for entry in tar::Archive::new(stdin.as_slice()).entries()? {
+        names.push(entry?.path()?.to_string_lossy().into_owned());
+    }
+    for name in ["base/Dockerfile", "recipe/Dockerfile", "context/packages.txt"] {
+        assert!(names.contains(&name.to_owned()), "{name} in {names:?}");
+    }
+    // The worker runs `docker build -f recipe/<--recipe>`: it names the file the tar holds.
+    let recipe = format!("recipe/{}", flag(&arguments, "--recipe"));
+    assert!(names.contains(&recipe), "{recipe} in {names:?}");
+    // The packaged image is imported from --out, verified, and only then aliased.
+    let out = flag(&arguments, "--out");
+    assert!(ran(&processes, "sc image import ")[0].starts_with(&format!("sc image import {out} ")));
+    assert_eq!(ran(&processes, "sc create /sc/acme/boxes/kv-").len(), 1);
+    assert_eq!(project.lock().unwrap().aliases, [(alias, FINGERPRINT.to_owned())]);
+    assert_eq!(
+        ran(&processes, &format!("sc create {PROJECT}/{BOX}")),
+        [format!(
+            "sc create {PROJECT}/{BOX} --image {FINGERPRINT} --port 3773 --nesting --kvm"
+        )]
+    );
+    for line in [
+        "Dockerfile image: the build service builds it in an isolated worker\n",
+        "-- service: submitted\n",
+        "Dockerfile image: build service job bj-1\n",
+        "Dockerfile image: builder done, 4s\n",
+        "Dockerfile image: build done, 95s\n",
+        "Dockerfile image: packaged, rootfs sha256 abc\nDockerfile image: package done, 30s\n",
+        "Dockerfile image: import done, ",
+        "verified: systemd",
+    ] {
+        assert!(log.contains(line), "{line} in {log}");
+    }
+
+    // No secret reaches the service: not on a command line, not on stdin, not in the environment.
+    let mut checked = 0;
+    for process in processes.ran() {
+        let command = process.command().to_owned();
+        if !command.starts_with("sc image build ") {
+            continue;
+        }
+        checked += 1;
+        let stdin = String::from_utf8_lossy(process.input().unwrap_or_default()).into_owned();
+        for secret in [
+            "ghs_",
+            "ghu_",
+            "ghr_",
+            "proxy-key-12345678",
+            "kitchen-secret",
+            "GH_TOKEN",
+        ] {
+            assert!(
+                !command.contains(secret) && !stdin.contains(secret),
+                "{secret} in {command}"
+            );
+        }
+        assert!(!process.inherits_env(), "{command}");
+        for name in ["GH_TOKEN", "APP_KEY", "KITCHEN_PROXY_API_KEY", "GITHUB_CLIENT_SECRET"] {
+            assert!(process.env(name).is_none(), "{name} in {command}");
+        }
+    }
+    assert_eq!(checked, 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = service_app)]
+async fn a_build_the_service_refuses_stops_with_its_phase_and_leaves_the_alias(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = github(&opted_in());
+    let project = Shared::new(Mutex::new(Project {
+        remote_result: Some(
+            json!({"ok": false, "job_id": "bj-2", "phase": "build", "code": "build_failed",
+            "message": "docker build of the repository's Dockerfile failed."}),
+        ),
+        ..Project::default()
+    }));
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+
+    launched(&app, &queue, &job).await?;
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(
+        failure.contains("in its build phase: docker build of the repository's Dockerfile failed."),
+        "{failure}"
+    );
+    assert!(failure.contains("does not fall back"), "{failure}");
+    assert!(ran(&processes, "/kb-").is_empty());
+    assert!(ran(&processes, "/kv-").is_empty());
+    assert!(ran(&processes, "sc image import").is_empty());
+    assert!(ran(&processes, "sc image alias set").is_empty());
+    assert!(project.lock().unwrap().aliases.is_empty());
+    assert!(ran(&processes, &format!("sc create {PROJECT}/{BOX}")).is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = service_app)]
+async fn a_service_build_that_runs_out_of_time_is_cancelled(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = github(&opted_in());
+    let project = Shared::new(Mutex::new(Project {
+        remote_timed_out: true,
+        ..Project::default()
+    }));
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+
+    launched(&app, &queue, &job).await?;
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(
+        failure.contains("in its build phase: docker build did not finish in time."),
+        "{failure}"
+    );
+    let (arguments, _) = remote_build(&processes);
+    assert_eq!(
+        ran(&processes, "sc image build service cancel "),
+        [format!(
+            "sc image build service cancel --service {SERVICE} --repository-id {REPOSITORY_ID} --request-id {}",
+            flag(&arguments, "--request-id")
+        )]
+    );
+    assert!(ran(&processes, "sc image import").is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = service_app)]
+async fn a_rebuild_on_the_service_asks_it_to_build_again(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = github(&opted_in());
+    let (alias, project, processes) = built_once(&app, &queue).await?;
+    project.lock().unwrap().import_fingerprint = Some(NEW.to_owned());
+    project.lock().unwrap().remote_result = Some(json!({"ok": true, "job_id": "bj-3", "fingerprint": NEW,
+        "sha256": "def", "architecture": "x86_64", "contract_version": 1, "phases": []}));
+    let before = processes.ran().len();
+
+    let rebuild = rebuild_job().await?;
+    let id = rebuild.job.id;
+    app.job(rebuild).await.assert_succeeded();
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(id).await?.state, JobState::Done, "{log}");
+    let rebuilt: Vec<String> = processes.ran()[before..]
+        .iter()
+        .map(|p| p.command().to_owned())
+        .filter(|c| c.starts_with("sc image build remote "))
+        .collect();
+    assert_eq!(rebuilt.len(), 1);
+    assert!(rebuilt[0].ends_with(" --refresh"), "{rebuilt:?}");
+    assert!(
+        rebuilt[0].contains(&format!("--request-id kitchen-{id}-")),
+        "{rebuilt:?}"
+    );
+    assert!(log.contains(&format!("rebuilt, {alias} is {NEW}")), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test(app = service_app)]
+async fn an_image_that_imports_as_another_fingerprint_than_the_service_packaged_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _http = github(&opted_in());
+    let project = Shared::new(Mutex::new(Project {
+        import_fingerprint: Some(NEW.to_owned()),
+        ..Project::default()
+    }));
+    let processes = sc(&project);
+    let job = recorded_launch().await?;
+
+    launched(&app, &queue, &job).await?;
+
+    let job = Job::find_or_fail(job.id).await?;
+    assert_eq!(job.state, JobState::Failed);
+    let failure = job.failure.unwrap_or_default();
+    assert!(failure.contains("in its import phase"), "{failure}");
+    assert!(ran(&processes, "/kv-").is_empty());
+    assert!(ran(&processes, "sc image alias set").is_empty());
+    assert_eq!(ran(&processes, "sc image rm kitchen-dockerfile-candidate-").len(), 1);
 
     Ok(())
 }

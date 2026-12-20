@@ -390,6 +390,76 @@ pub fn image_import(dir: &str, alias: &str, description: &str) -> laravel::Resul
     .timeout(20.minutes()))
 }
 
+/// One Dockerfile image build on the image build service (#472), for
+/// [`image_build_remote`]. Nothing in it is a secret.
+pub struct RemoteBuild<'a> {
+    /// The directory `sc-adm image-build enroll` wrote; `sc` reads it.
+    pub service: &'a str,
+    pub key: &'a str,
+    /// The repository path of the Dockerfile.
+    pub recipe: &'a str,
+    pub commit: &'a str,
+    pub repository_id: u64,
+    /// The same id answers the same build again.
+    pub request_id: &'a str,
+    pub arch: &'a str,
+    /// Where `sc` writes `result.json` and the split image.
+    pub out: &'a str,
+    /// Build it again even when the service has the key's image.
+    pub refresh: bool,
+}
+
+/// `sc image build remote`: hands the build to the image build service and follows its log. The
+/// context tar goes on stdin (`.input(..)`). It prints its own steps (`-- `), its refusals (`!! `)
+/// and the worker's build output, and writes `<out>/result.json`, with the split image beside it
+/// when the build worked.
+pub fn image_build_remote(build: &RemoteBuild) -> Process {
+    let mut arguments = vec![
+        "image".to_owned(),
+        "build".to_owned(),
+        "remote".to_owned(),
+        "--service".to_owned(),
+        build.service.to_owned(),
+        "--key".to_owned(),
+        build.key.to_owned(),
+        "--recipe".to_owned(),
+        build.recipe.to_owned(),
+        "--commit".to_owned(),
+        build.commit.to_owned(),
+        "--repository-id".to_owned(),
+        build.repository_id.to_string(),
+        "--request-id".to_owned(),
+        build.request_id.to_owned(),
+        "--arch".to_owned(),
+        build.arch.to_owned(),
+        "--out".to_owned(),
+        build.out.to_owned(),
+    ];
+    if build.refresh {
+        arguments.push("--refresh".to_owned());
+    }
+
+    sc(arguments)
+}
+
+/// `sc image build service cancel`: stops the service's build of `request_id` for the repository
+/// `repository_id`. It succeeds also when nothing runs.
+pub fn image_build_cancel(service: &str, repository_id: u64, request_id: &str) -> Process {
+    sc([
+        "image".to_owned(),
+        "build".to_owned(),
+        "service".to_owned(),
+        "cancel".to_owned(),
+        "--service".to_owned(),
+        service.to_owned(),
+        "--repository-id".to_owned(),
+        repository_id.to_string(),
+        "--request-id".to_owned(),
+        request_id.to_owned(),
+    ])
+    .timeout(2.minutes())
+}
+
 /// The Launch Project's name: the last segment of its Sandcastle Path.
 fn project_name() -> laravel::Result<String> {
     let project = project()?;

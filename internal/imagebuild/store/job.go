@@ -695,3 +695,40 @@ func (s *Store) Logs(ctx context.Context, scope Scope, jobID string, after int64
 	}
 	return out, rows.Err()
 }
+
+// Replayed returns the stored answer to a submit or refresh request ID within scope, or nil when the ID is new.
+// The controller asks before it plans, so a lost reply is answered from the record even when a mutable tag has
+// moved since. A retry's ID is not looked up here; Retry replays it.
+func (s *Store) Replayed(ctx context.Context, scope Scope, requestID string, refresh bool) (*SubmitResult, error) {
+	if err := validText("request ID", requestID); err != nil {
+		return nil, err
+	}
+	kind := "submit"
+	if refresh {
+		kind = "refresh"
+	}
+	var out *SubmitResult
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		sid, err := scopeID(tx, scope, false)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var gotKind, key string
+		err = tx.QueryRow(`SELECT kind, build_key FROM requests WHERE scope_id = ? AND request_id = ?`, sid, requestID).Scan(&gotKind, &key)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if gotKind != kind {
+			return ErrRequestConflict
+		}
+		out, err = replay(tx, sid, requestID, kind, BuildKey(key), "")
+		return err
+	})
+	return out, err
+}

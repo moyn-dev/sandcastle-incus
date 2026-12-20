@@ -2900,6 +2900,59 @@ refuses a prefix.
 `VOLUME` stops it the same way; no command, stdin or environment of a builder, verifier or the packaging carries a
 token or a Kitchen secret; a second Launch of the same key waits for the first one's lock and takes its image.
 
+## Phase 8l — Dockerfile images on the isolated image build service (#472 PR 08/09, ADR-0042)
+
+Runner 2026-12-20, linux/amd64, nested install: `472-service` **ok** with `IBS_SKIP_LAUNCH=1` (27 checks). An earlier
+full run passed every miss check (the service path, seven phases, test boot, the Box on the service's fingerprint,
+`hello`, no worker left), and its second Launch hit. That Box then failed in Launch phase 4, after its image, while
+another run shared the VM. The worker's isolation also ran on a host Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test
+./internal/incusx -run TestImageBuildWorkersLive`): ready in 3m16s, `build_failed`, `build_deadline` and `cancelled`
+attempts each left no worker.
+
+Runner step `472-service` (`scripts/kitchen-e2e/steps/76-image-build-service.sh`), after `472-dockerfile`. The
+service is opt-in: an install without `sc-adm image-build deploy` and `enroll` runs Phase 8k unchanged.
+
+**PASS deploy:** `sc-adm image-build deploy --tenant kt` exits 0 and a second run prints `Nothing changed.`. The
+project `imagebuild-sc2-kt` has `restricted.containers.privilege=unprivileged` and `restricted.networks.access`
+naming only the `ibn-` bridge. The controller's trust entry `image-build-…` is restricted to that project and does
+not name the Launch Project. No hostname, route or tunnel is made.
+
+**PASS egress:** a container of the worker image on the build network connects to `deb.debian.org:80`, and is
+refused at the Kitchen's address (`:443`), the controller (`:9471`), the tenant gateway's Incus port (`:8443`),
+the VM's gateway (`:22`), `100.100.100.100:53` and `169.254.169.254:80`. Unit (`go test ./internal/incusx -run
+Egress`): the ACL rejects RFC 1918, `100.64.0.0/10`, link-local, loopback, `fd7a:115c:a1e0::/48` and each `--deny`,
+and lets `1.1.1.1` and `2606:4700:4700::1111` out.
+
+**PASS enroll:** `sc-adm image-build enroll --tenant kt` exits 0. `kitchen-bake.service` has
+`KITCHEN_IMAGE_BUILD_SERVICE=/var/lib/kitchen/.config/sandcastle/image-build`. The Kitchen's `key.pem` is mode 600,
+owned by `kitchen`, and was made on its Machine. `sc image build service info` as `kitchen` prints
+`Execution: isolated`.
+
+**PASS miss then hit:** with `[image]` on main, the first Launch logs `Dockerfile image: the build service builds it
+in an isolated worker`, no `builder kb-`, `Dockerfile image: <phase> done` for builder, context, build, package,
+import, verify and alias, and `verified: systemd, cloud-init done`. The Box's `volatile.base_image` is the logged
+fingerprint, `hello` runs on it, and no `ibw-` instance is left. The second Launch logs `Dockerfile image: hit,`
+and no build.
+
+**PASS failure, cancellation, limits, deadline:** a recipe with `RUN false` ends with `result.json`
+`"code": "build_failed"`, `"phase": "build"`. A `RUN sleep 900` build whose `sc image build remote` gets SIGTERM
+ends `"ok": false`, and so does one stopped with `sc image build service cancel --request-id`. A running worker has
+`limits.memory=4096MiB`, its eth0 on the `ibn-` bridge and no `/run/secrets`. After a redeploy with
+`--build-minutes 1`, a `RUN sleep 900` build fails with a `_deadline` code. After each of the four, no `ibw-`
+instance is left. Unit (`go test -race ./internal/imagebuild/...`): replay of a request ID, two requests joining
+one worker, cancel by subscription and by request ID, deadline, a sweep deleting a leftover worker.
+
+**PASS refusals:** a request without a client certificate gets no `200`. A certificate nobody enrolled is refused.
+One enrolled for another Launch Project gets `not_found` for a job of the Kitchen's project, while the Kitchen's
+own client gets it. Unit: another repository, logs, cancel, fetch and submit from another project are `not_found`.
+A revoked or expired enrollment is refused without a restart.
+
+**PASS off again:** after `sc-adm image-build unenroll --tenant kt` the setting is gone and the next miss logs
+`builder kb-`, as in Phase 8k. `sc-adm image-build destroy --tenant kt --yes` leaves no build project, `ibn-`
+network, `image-build` Machine or `image-build-` trust entry. Kitchen unit (`cargo test --test dockerfile_image`):
+with the setting, a miss runs `sc image build remote` and no builder; a failed result names its phase; a timeout
+cancels the request; and an import whose fingerprint differs from the service's is refused.
+
 ## Phase 10 preflight — delegated in-place update
 
 Run `scripts/e2e-delegated-update.sh` from the checkout on a disposable Linux
