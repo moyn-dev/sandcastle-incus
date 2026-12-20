@@ -35,9 +35,9 @@ dw_run() {
     mock_launch
   fi
 
-  local stamp started
+  local stamp before
   stamp=$(date +%s)
-  started=$(date -u '+%Y-%m-%d %H:%M:%S')
+  before="$(kitchen_db "select coalesce(max(id), 0) from box_jobs")"
   di_commit main main \
     $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt"]\n' \
     ".kitchen/Dockerfile=FROM sandcastle/kitchen-base:1
@@ -63,7 +63,7 @@ RUN echo $stamp >/etc/kitchen-h1
   same "$build_four" "$build" "the build both Launches wait for"
   rc_of kitchen_db "select kind from box_jobs where id = $build"
   same "$out" "build" "the build job's kind"
-  rc_of kitchen_db "select count(*) from box_jobs where kind = 'build' and created_at >= '$started'"
+  rc_of kitchen_db "select count(*) from box_jobs where kind = 'build' and id > $before"
   same "$out" 1 "build jobs of this run"
   # The polls carry the launcher's token encrypted, never as JSON.
   rc_of kitchen_db "select count(*) from jobs where payload like '%AwaitDockerfileImage%'"
