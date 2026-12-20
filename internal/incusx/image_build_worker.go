@@ -24,7 +24,7 @@ type ImageBuildWorkers struct {
 // ConnectImageBuildWorkers connects with the Incus configuration in dir (config.yml, client.crt, client.key and
 // servercerts/) to remote's project.
 func ConnectImageBuildWorkers(dir, remote, project string) (*ImageBuildWorkers, error) {
-	server, err := connectConfiguredRemote(nil, filepath.Clean(dir), remote)
+	server, err := connectConfiguredRemote(nil, filepath.Join(dir, "config.yml"), remote)
 	if err != nil {
 		return nil, err
 	}
