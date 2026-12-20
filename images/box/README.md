@@ -54,7 +54,7 @@ writer's Launch may start from the repository's own image instead, see "Reposito
 
 `scripts/box-tools.sh` packs what `mise.toml` pins, for one Kitchen release and one Linux architecture, into a
 signed, relocatable bundle (issue 472). A Launch uses it only in the Kitchen's tool bundle mode, which is off unless
-an operator turns it on (`KITCHEN_TOOL_BUNDLE_STORE`, `docs/usage.html`); otherwise a Box gets its tools from the image and
+an operator turns it on (`KITCHEN_TOOL_BUNDLE_STORE`, a `file:///<dir>` or `gh:<owner>/<repo>@<tag>` store, `docs/usage.html`); otherwise a Box gets its tools from the image and
 `box.sh tools` as below. `docs/usage.html`, "The Box's tool bundle", lists the verbs.
 
 - The locks here are the source. `mise.lock` holds `linux-x64`, `linux-arm64` and `macos-arm64` for every pin, and

@@ -2900,6 +2900,48 @@ refuses a prefix.
 `VOLUME` stops it the same way; no command, stdin or environment of a builder, verifier or the packaging carries a
 token or a Kitchen secret; a second Launch of the same key waits for the first one's lock and takes its image.
 
+## Phase 8l — The Kitchen's tool bundle mode (#472 plan PR 12) — runner status: see the PR
+
+A Kitchen with `KITCHEN_TOOL_BUNDLE_STORE`, `_RELEASE` and `_ALLOWED_SIGNERS` installs the release's signed tool
+bundle on a Box in place of `box.sh`'s live mise install (`images/box/README.md`, "The tool bundle on a Box"). The
+runner's step is `472-tools` (`scripts/kitchen-e2e/steps/76-tool-bundle.sh`). It needs two bundles made by hand
+with a throwaway key, in `TOOLS_472_DIR`:
+
+```sh
+ssh-keygen -q -t ed25519 -N '' -f $DIR/key; echo "tool-bundle@sandcastle $(cat $DIR/key.pub)" >$DIR/allowed_signers
+scripts/box-tools.sh build --release v0.0.1-t472a --out $DIR/a                    # this checkout's pins
+scripts/box-tools.sh build --release v0.0.2-t472b --out $DIR/b --box <checkout with jot at 0.7.0>/images/box
+for r in a b; do scripts/box-tools.sh sign $DIR/$r --key $DIR/key
+  scripts/box-tools.sh publish $DIR/$r --store file://$DIR/store --allowed-signers $DIR/allowed_signers; done
+```
+
+and the two Kitchens built from those pins on the VM (`scripts/kitchen-e2e.sh build kitchen` from each checkout,
+copied to `TOOLS_472_KITCHEN_A` and `TOOLS_472_KITCHEN_B`). The repository's `setup` task writes the time, whether
+`kitchen-t3.service` runs and `jot --version` to `~/tools-472-setup.log`.
+
+**PASS install:** a new Box's Launch logs `The tool bundle v0.0.1-t472a for linux-amd64 (sha256 <12 hex>): read from
+the store and checked.` and `Sent to the Box: <size> bytes`, runs no `mise install` of the pins, and ends `done`.
+`~/.local/share/sandcastle-tools/current` names release A, `jot` and `claude` answer A's versions, the user's
+`~/.local/share/mise/downloads` is empty, the setup ran with T3 `inactive` and A's jot, and T3 is `active` after.
+
+**PASS unchanged:** a relaunch logs `checked, from the Kitchen's cache` and `The Box holds this bundle already: only
+its manifest was sent.`; `current` is unchanged and the setup ran with T3 `active`.
+
+**PASS tampered:** the Kitchen with B's pins and `_RELEASE` B, with an `sc` that changes one byte of the payload on
+its way to the Box. The Kitchen's own check passes; the Box prints `install-bundle: the tool bundle v0.0.2-t472b …`,
+the Launch fails in phase 2 with `did not reach the Box intact`, the new commit of the branch is not checked out,
+`current` is still A, A's jot answers, and nothing of the payload stays in `~/.kitchen-setup/tool-bundle/incoming`.
+
+**PASS upgrade:** the same Launch with the real `sc` takes B from the Kitchen's cache (the store is read once),
+sends it, and ends `done`: `current` is B, `previous` is A, jot is 0.7.0, the setup ran with T3 `inactive` and
+jot 0.7.0, T3 is `active` and the job page has its pairing link, the Machine ID and a file in the clone are
+unchanged, and the branch's new commit is checked out.
+
+**PASS Dockerfile image:** with `[image]` on the default branch a new Box from the Dockerfile image gets the bundle
+the same way (`Sent to the Box`, `current` is B) and holds what its Dockerfile made.
+
+The step ends with a Kitchen without the mode. Without `TOOLS_472_DIR` and the two binaries it is skipped.
+
 ## Phase 10 preflight — delegated in-place update
 
 Run `scripts/e2e-delegated-update.sh` from the checkout on a disposable Linux

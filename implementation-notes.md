@@ -13615,8 +13615,20 @@ route beside the CLI's, with the session's token.
 
 **Transfer: the manifest as a base64 argument, the payload as stdin read from the cache's file.** The framework's `Process::input` takes bytes in memory; 780 MB per Launch is too much. `sc::connect_from_file` runs `/bin/sh -c 'exec "$0" "$@" < "$KITCHEN_STDIN_FILE"' sc connect ...`, the file's path in the environment, not the script. The probe (`install-bundle.sh probe`) runs after the files; a Box that holds the digest gets the manifest alone.
 
-**The Kitchen's cache.** `<cache>/manifests/<release>/` and `<cache>/payloads/<sha256>.tar.zst`, under one `File::lock`, so two first Launches read the store once. The payload is hashed again at every Launch (about a second for 780 MB) to catch a damaged copy, which is then read again from the store. Only `file://` stores for now: a GitHub release store needs `gh` and a token on the Kitchen, which is the release wiring of PR 14. Nothing removes old bundles from the cache yet.
+**The Kitchen's cache.** `<cache>/manifests/<release>/` and `<cache>/payloads/<sha256>.tar.zst`, under one `File::lock`, so two first Launches read the store once. The payload is hashed again at every Launch (about a second for 780 MB) to catch a damaged copy, which is then read again from the store. Nothing removes old bundles from the cache yet.
 
 **The mode is one global setting until PR 14.** `KITCHEN_TOOL_BUNDLE_STORE` (with `_RELEASE` and `_ALLOWED_SIGNERS`) turns it on for every Launch; unset, a Launch runs exactly the commands it ran before except that the files step also removes `~/.kitchen-setup/tool-bundle`, which a Box without the mode never has. PR 14 narrows the condition to a Verified image selection in `run.rs`.
 
 **Tests never reach the computer's own systemd.** The first scratch run of the installer on this Kitchen Box used the real `XDG_RUNTIME_DIR` and stopped this Box's `kitchen-t3.service`. `images/boxtest/install.sh` now runs every Box script with `env -i` (no `XDG_RUNTIME_DIR`, no `DBUS_SESSION_BUS_ADDRESS`), a stub `systemctl` first on `PATH`, and fails unless that stub is what resolves. The real stop of T3 is checked only on the disposable Box in the kitchen-e2e VM.
+
+## 2026-12-20 — #472 plan PR 12, finished: a GitHub release store and the live step
+
+**The Kitchen reads a `gh:<owner>/<repo>@<tag>` store from GitHub's public download URL, not with `gh`.** `<GITHUB_URL>/<owner>/<repo>/releases/download/<tag>/<file>`, streamed through the framework's HTTP client into a part file while it is hashed, so `client::fake()` answers it in tests and the Kitchen's Machine needs neither `gh` nor a token. Alternative: run `gh release download` as `scripts/box-tools.sh` does. Rejected: the appliance has no `gh` and no token, and the signature, not the transport, is what the Kitchen trusts. A private repository's release is out of reach this way; a private store is a file store on the Kitchen's Machine. The tag must equal `KITCHEN_TOOL_BUNDLE_RELEASE`, the rule `box-tools.sh publish` already enforces, so a mismatch stops at the configuration rather than as a missing file.
+
+**A manifest from the store is checked before it enters the cache.** Both stores now copy into `<name>.json.part.<pid>` beside the cache file and rename only after `ssh-keygen -Y verify` and the fit pass; a refused manifest leaves nothing. Before, a file store's manifest was verified in place and then copied.
+
+**The image build sends the files with the Launch's command.** `scripts/box-image.sh` now also removes `~/.kitchen-setup/tool-bundle`, so the README's one command stays the one both run (`images/boxtest/tools.sh` compares them). An image never holds a manifest a later Launch would take for its own.
+
+**The release workflow is not touched.** Publishing a bundle per release from CI needs a token with `workflows`; until then `docs/usage.html` ("The Box's tool bundle") has the operator's steps by hand.
+
+**The live step tampers in transit with an `sc` wrapper on the Kitchen's Machine.** `472-tools` moves `/usr/local/bin/sc` aside for one Launch and puts a script there that changes byte 1001 of the payload's stdin, so the Kitchen's own check passes and the Box's check is what refuses. Changing the store instead would only show the Kitchen's refusal, which `tests/tool_bundle.rs` covers.
