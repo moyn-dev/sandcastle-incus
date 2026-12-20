@@ -1611,13 +1611,31 @@ async fn launch(app: &Application) -> laravel::Result<Job> {
     Job::find_or_fail(job.id).await
 }
 
+/// `text` without its `[image]` table: every line from `[image]` to the next table.
+fn without_image_table(text: &str) -> String {
+    let mut inside = false;
+    text.lines()
+        .filter(|line| {
+            let table = line.trim_start().starts_with('[');
+            if table {
+                inside = line.trim_start().starts_with("[image]");
+            }
+            !inside
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{}/{name}", env!("CARGO_MANIFEST_DIR"))).expect("the fixture")
 }
 
 #[laravel::test(app = live_app)]
 async fn this_repositorys_own_kitchen_setup_toml_launches_unchanged(app: Application) -> laravel::Result<()> {
-    let _http = github_with(&fixture("../kitchen-setup.toml"));
+    // The file's `[image]` (#472) sends a Launch down the Dockerfile image path, which this fake
+    // GitHub has no Git trees for; tests/dockerfile_image.rs covers that path. This test is about
+    // the rest of the file: its secrets and features launch a stock Box unchanged.
+    let _http = github_with(&without_image_table(&fixture("../kitchen-setup.toml")));
     let machines = Machines::default();
     let processes = sc(&machines);
 
