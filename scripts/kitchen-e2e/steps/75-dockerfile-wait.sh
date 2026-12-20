@@ -113,6 +113,7 @@ RUN echo $stamp >/etc/kitchen-h1
   same "$(jq -r .drift <<<"$image")" "none" "the page's drift"
   same "$(jq -r .rebuild_path <<<"$image")" "/$MOCK_REPO/image/rebuilds" "alice's Rebuild button"
   alias="$(jq -r .alias <<<"$image")"
+  github_signin alice alice >/dev/null
   rc_of browser "post alice /$MOCK_REPO/image/rebuilds"
   local rebuild
   rebuild="$(job_path "$out")"
