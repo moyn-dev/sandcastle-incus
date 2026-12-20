@@ -28,7 +28,7 @@ dw_run() {
   deploy_mock
   (mock_app) >/dev/null 2>&1 || echo "   mock-app's own checks did not all pass; the step mock-app reports them"
   # The unrelated Launch below relaunches $MOCK_BOX as it is. Without it, a stock Launch from the seed makes it.
-  if ! boxes | grep -q "^$MOCK_BOX "; then
+  if ! boxes | grep -c "^$MOCK_BOX " >/dev/null; then
     rc_of browser "mockctl reset -X POST -o /dev/null -w '%{http_code}'"
     same "$out" 200 "the mock's reset"
     (mock_app) >/dev/null 2>&1 || echo "   mock-app's own checks did not all pass; the step mock-app reports them"
@@ -78,7 +78,7 @@ RUN echo $stamp >/etc/kitchen-h1
   same "$out" "running" "the build when the unrelated Launch ended"
 
   # The Kitchen restarts during the build's docker build.
-  browser "for i in \$(seq 1 120); do page alice /jobs/$build | jq -r '.props.phases[].lines[]' | grep -q 'Dockerfile image: context done' && exit 0; sleep 5; done; exit 1" ||
+  browser "for i in \$(seq 1 120); do page alice /jobs/$build | jq -r '.props.phases[].lines[]' | grep -c 'Dockerfile image: context done' >/dev/null && exit 0; sleep 5; done; exit 1" ||
     fail "the build never reached docker build"
   kitchen "systemctl restart kitchen-web kitchen-queue kitchen-bake"
   echo "   restarted kitchen-web, kitchen-queue and kitchen-bake during the build"
@@ -111,7 +111,7 @@ RUN echo $stamp >/etc/kitchen-h1
 
   # The job page: the image, its commit and how it stands; alice, a Kitchen admin, has the Rebuild button.
   local commit image alias
-  commit="$(sed -n 's/.*Dockerfile image: .kitchen\/Dockerfile from refs\/heads\/main at \([0-9a-f]*\).*/\1/p' <<<"$end_three" | head -n 1)"
+  commit="$(sed -n 's/.*Dockerfile image: .kitchen\/Dockerfile from refs\/heads\/main at \([0-9a-f]*\).*/\1/p' <<<"$end_three" | sed -n 1p)"
   image="$(dw_image "$three")"
   echo "   image: $image"
   same "$(jq -r .fingerprint <<<"$image")" "$fp" "the page's fingerprint"
