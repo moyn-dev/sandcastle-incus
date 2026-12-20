@@ -1,16 +1,15 @@
 package incusx
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 
 	incus "github.com/lxc/incus/v6/client"
 	"github.com/lxc/incus/v6/shared/api"
+
+	"github.com/moyn-dev/sandcastle-incus/internal/machineimage"
 )
 
 // ImportedImage is what `sc image import` did: the image's full fingerprint, the alias that now points at it, and
@@ -24,19 +23,7 @@ type ImportedImage struct {
 // SplitImageFingerprint is the fingerprint Incus gives a split image: the SHA-256 of the metadata tarball followed
 // by the rootfs.
 func SplitImageFingerprint(metadataPath, rootfsPath string) (string, error) {
-	h := sha256.New()
-	for _, p := range []string{metadataPath, rootfsPath} {
-		f, err := os.Open(p)
-		if err != nil {
-			return "", err
-		}
-		_, err = io.Copy(h, f)
-		f.Close()
-		if err != nil {
-			return "", fmt.Errorf("read %s: %w", p, err)
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return machineimage.SplitFingerprint(metadataPath, rootfsPath)
 }
 
 // ImportSplitImageV2 imports a split image (metadata tarball and rootfs) privately into the given app project

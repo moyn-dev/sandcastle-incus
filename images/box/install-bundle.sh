@@ -147,7 +147,7 @@ stage() {
   # shellcheck disable=SC2064 # the paths are fixed now
   trap "rm -rf '$tmp'; [ -f '$(stamp_of "$dir")' ] || { chmod -R u+w '$dir' 2>/dev/null; rm -rf '$dir'; }" EXIT
   # One top directory, sandcastle-tools/, and nothing outside it.
-  if zstd -q -dc -- "$payload" | tar -t | grep -v -E '^sandcastle-tools(/|$)' | grep -q .; then
+  if zstd -q -dc -- "$payload" | tar -t | grep -c -v -E '^sandcastle-tools(/|$)' >/dev/null; then
     die "$m_what holds paths outside sandcastle-tools/"
   fi
   zstd -q -dc -- "$payload" | tar -x --no-same-owner --no-same-permissions -C "$dir" --strip-components=1 sandcastle-tools ||

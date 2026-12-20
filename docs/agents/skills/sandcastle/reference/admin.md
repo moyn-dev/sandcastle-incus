@@ -305,6 +305,25 @@ they are **not** usable as machine images. A machine image must be a system
 container image (systemd as PID 1); build one by provisioning a throwaway machine
 and publishing it (`sc image save`, or `mise run image:dev:build-in-project`).
 
+## Image build service (opt-in, ADR-0042)
+
+```bash
+sc-adm image-build deploy --tenant T [--worker-type container|virtual-machine] [--cpus 2] [--memory-mib 4096] \
+  [--disk-gib 30] [--processes 4000] [--build-minutes 30] [--deny CIDR]... [--subnet CIDR]   # controller + restricted build project
+sc-adm image-build enroll --tenant T      # the Kitchen's key on its Machine, enrollment, KITCHEN_IMAGE_BUILD_SERVICE drop-in
+sc-adm image-build status --tenant T      # controller, workers now, enrollments, egress rules
+sc-adm image-build unenroll --tenant T    # back to the Kitchen's builder Box
+sc-adm image-build destroy --tenant T --yes
+```
+
+The Kitchen then builds `[image]` Dockerfiles in a disposable `ibw-` worker of the project
+`imagebuild-<prefix>-<tenant>`, on the bridge `ibn-<hash>`, which reaches the internet and no private or tailnet
+address, instead of a `kb-` builder Box. A worker holds no secret and is deleted on every way out. The controller
+(Machine `image-build` in the services project) answers only enrolled certificates, with mutual TLS on port 9471.
+Its Incus certificate reaches the build project alone. The Kitchen's side is
+`sc image build remote|service …` (`reference/kitchen.md` does not need it: the Kitchen runs it). Diagnose with
+`sc-adm image-build status` and `journalctl -u sandcastle-image-build` on the controller.
+
 ## Fleet updates
 
 ```bash

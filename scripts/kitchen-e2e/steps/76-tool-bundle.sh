@@ -1,11 +1,11 @@
-# docs/e2e-sc2.md Phase 8l (#472, plan PR 12): the Kitchen's tool bundle mode. Two signed test bundles, built with
+# docs/e2e-sc2.md Phase 8m (#472, plan PR 12): the Kitchen's tool bundle mode. Two signed test bundles, built with
 # scripts/box-tools.sh from this checkout's pins (A) and from pins that move jot to 0.7.0 (B), signed with a
 # throwaway key, sit in a file store on the Kitchen's Machine. A Kitchen with A installs it on a new Box in place of
 # the live mise install, a relaunch sends only the manifest, a payload changed in transit to the Kitchen built
 # with B's pins is refused before the checkout with A still installed, and the same Launch with good bytes switches
 # to B. A Box from a Dockerfile image gets the bundle too. The repository's setup task notes whether T3 runs.
 #
-# Inputs, made by hand before the step (docs/e2e-sc2.md Phase 8l says how):
+# Inputs, made by hand before the step (docs/e2e-sc2.md Phase 8m says how):
 #   TOOLS_472_DIR       a directory on this computer with store/ (scripts/box-tools.sh publish) and allowed_signers
 #   TOOLS_472_KITCHEN_A the Kitchen binary on the VM built from this checkout (release A's pins)
 #   TOOLS_472_KITCHEN_B the Kitchen binary on the VM built with release B's pins

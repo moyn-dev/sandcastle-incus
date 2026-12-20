@@ -64,6 +64,9 @@ pub async fn rebuild(job: Job, token: Token) -> laravel::Result<()> {
     let Some(begun) = jobs::begin(&job).await? else {
         return Ok(());
     };
+    // The queue's copy is as old as the dispatch; the image build service's request id counts
+    // this attempt's start, which `begin` just noted.
+    let job = Job::find_or_fail(job.id).await?;
     let what = if job.kind == JobKind::Rebuild {
         Build::Again
     } else {

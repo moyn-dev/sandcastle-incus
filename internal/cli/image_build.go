@@ -24,6 +24,8 @@ func newImageBuildCommand(config commandConfig, opts *rootOptions) *cobra.Comman
 	command.AddCommand(newImageBuildFilterCommand(config, opts))
 	command.AddCommand(newImageBuildPlanCommand(config, opts))
 	command.AddCommand(newImageBuildPackageCommand(config, opts))
+	command.AddCommand(newImageBuildRemoteCommand(config))
+	command.AddCommand(newImageBuildServiceCommand(config, opts))
 	return command
 }
 

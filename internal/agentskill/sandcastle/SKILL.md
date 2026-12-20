@@ -357,7 +357,8 @@ carry the semantics and gotchas `--help` does not.
   updates, cloud identity, and the raw-`incus` escape hatch.
 - **`reference/admin.md`** — the `sc-adm` operator plane: installing a
   sandcastle, provisioning tenants and users, image aliases, appliances, the
-  install's OCI registry (`sc-adm registry`), and fleet updates.
+  install's OCI registry (`sc-adm registry`), the opt-in image build service
+  (`sc-adm image-build`), and fleet updates.
 - **`reference/kitchen.md`** — the Kitchen's Boxes from the shell: `sc box`
   (list, launch, stop, delete, pair, sessions, archives) and `sc kitchen`
   (status, jobs, Repository secrets, Cleanup). Says which commands are built.

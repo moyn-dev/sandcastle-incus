@@ -13634,3 +13634,57 @@ route beside the CLI's, with the session's token.
 **The live step tampers in transit with an `sc` wrapper on the Kitchen's Machine.** `472-tools` moves `/usr/local/bin/sc` aside for one Launch and puts a script there that changes byte 1001 of the payload's stdin, so the Kitchen's own check passes and the Box's check is what refuses. Changing the store instead would only show the Kitchen's refusal, which `tests/tool_bundle.rs` covers.
 
 **The installer stops T3's keeper with T3.** Main's keeper `kitchen-t3-keep.target` (#488, `Upholds=kitchen-t3.service`) arrived after the WIP of this PR, and the live run `472-tools` caught it: on an upgrade the installer's `systemctl --user stop kitchen-t3.service` was undone at once, and the setup ran beside a T3 on switched tools. `quiesce` now stops `kitchen-t3-keep.target kitchen-t3.service` in one job, the form the README gives for a stop meant to last, but without `disable`: the step `t3` restarts the unit and starts the keeper again after the setup. `images/boxtest/install.sh`'s stub plays the keeper, so the old stop fails there.
+
+## 2026-12-20 — #472 PR 08/09: the isolated image build service (ADR-0042)
+
+**The worker builds the Kitchen's tar, not the pinned recipe plan.** The WIP controller (`issues/472-pr08-wip`)
+admitted a `recipe.Spec` and planned it against the signed Kitchen base approvals and the install registry (PR 06).
+Neither exists on most installs, and the Kitchen's Launch already computes its own build key and tar. The service takes
+that tar and key, so the Kitchen's cache, aliases and phases stay the same. The plan op, the approvals and the
+registry mirror are removed from the controller. Alternative: keep both inputs. That would mean two submission shapes
+and a path no Launch uses. Feeding the pinned plan to the worker is the next step.
+
+**The controller hands files over; the Kitchen imports.** The controller's Incus certificate is restricted to the
+build project. Importing into the Launch Project itself would need a credential that reaches every Box. The Kitchen
+fetches the split image over mTLS, checks its fingerprint, and runs its existing import, verifier Box and alias steps.
+A test boot in the build project was considered. It would need Sandcastle's provisioning there, and the verifier Box
+proves the same thing on the real path.
+
+**The setting is a systemd drop-in, not an `--env-file` line.** `sc-adm kitchen deploy` rewrites the env file and
+keeps only the settings it knows, so an extra line would vanish on the next deploy unless the operator passed the file
+again. A drop-in per Kitchen unit survives deploys and updates, and `unenroll` removes it.
+
+**The tar is the request body, and the envelope travels in a header.** A JSON body would carry up to 80 MiB as base64
+in memory. The envelope (key, recipe path, commit, architecture, request ID) is at most 8 KiB, so it is checked before
+any byte of the body is read. The client buffers the tar so it can resend it.
+
+**The build project's name does not start with the install prefix** (`imagebuild-<prefix>-<tenant>`), so nothing that
+grants or lists a tenant's projects by name reaches the workers.
+
+**Packaging moved to `internal/machineimage.Package`.** The controller and `sc image build package` share one
+implementation. `sc image build package` now calls it unchanged.
+
+**The client always asks with `--refresh` for a rebuild and plain for a miss.** A plain request whose key has a
+verified version answers `hit`, but that version's files may be gone after two hours. The client then asks again with
+`--refresh` under `<request id>-again`. That costs a build only when the Kitchen lost its alias and the service still
+remembers the key.
+
+**`docker.io` on Debian 13 is the worker image.** It is built once at deploy, on the build network, from
+`images:debian/13`. `--refresh-worker-image` rebuilds it. A pinned worker image release is future work.
+
+**Found by the live run on local Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test ./internal/incusx -run
+TestImageBuildWorkersLive`).** On Debian 13, `docker.io` with `--no-install-recommends` has no `docker` command, so
+the worker image installs `docker-cli` as well. `security.protected` is not an Incus key and was removed.
+`ipv4.address=auto` finds no free range on a host with a `10.0.0.0/8` route, so the deploy takes `--subnet`. Incus
+allows DNS from an ACL'd bridge to every host address on port 53. That is recorded in ADR-0042, and the test accepts
+port 53 on a host address and nothing else.
+
+**A job log flush waits for any flush already in flight (2026-12-20).** The heartbeat flushes the job's log while the
+attempt runs. `jobLog.flush` used to take the pending lines and then write them in a separate transaction. If the
+attempt's last flush, right before `Promote` or `Fail`, ran inside that gap, it found nothing pending and returned at
+once. The job then finished, its owner was cleared, and the heartbeat's write failed as a stale owner (or with "Rows
+are closed" once the attempt's context ended). The lost lines included `phase-done package`, so the client reported
+three phases. `-count=40 -race` reproduced this. Production can hit it too, when a 20 s heartbeat lands within
+milliseconds of the end of the package phase or of a failure's cleanup. Flushes are now serialized by a mutex held
+across the write. The alternative was to put lines back into the buffer when a write failed. It does not help:
+after `Promote` no owner can write them.

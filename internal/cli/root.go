@@ -145,6 +145,8 @@ type commandConfig struct {
 	// registry overrides the Incus side of `sc-adm registry` (nil = the
 	// tenantCreator).
 	registry registryManager
+	// imageBuild is the Incus side of `sc-adm image-build`; nil means tenantCreator.
+	imageBuild imageBuildManager
 	// kitchenBaseLoad overrides kitchenbase.Load, for tests.
 	kitchenBaseLoad func(context.Context, kitchenbase.LoadOptions) (kitchenbase.LoadResult, error)
 }
