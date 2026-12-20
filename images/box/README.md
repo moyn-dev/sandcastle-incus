@@ -97,8 +97,9 @@ its `setup` task.
   the same pins as `mise.toml` here. T3's runtime is linked into `~/.t3/runtime/versions/<version>` through
   `current`, so `t3` downloads nothing; a runtime directory T3 downloaded itself stays. The repository's own mise
   tools install into `~/.local/share/mise` as without a bundle, and the user's own files and installs there stay.
-- When the tools change, `kitchen-t3.service` is stopped first, so no agent runs on tools that are being switched,
-  and the step `t3` starts it after the setup as on any Launch. A Launch that finds the bundle installed and
+- When the tools change, `kitchen-t3.service` and its keeper `kitchen-t3-keep.target` are stopped first, in one job,
+  so no agent runs on tools that are being switched and the keeper does not start T3 again; the step `t3` starts both
+  after the setup as on any Launch. A Launch that finds the bundle installed and
   unchanged leaves T3 and the step as they are (`already`, exit 10 of `install`).
 - A file of the installed release that was edited, added or removed is drift: the probe no longer reports the
   bundle, the Launch sends the payload again, and the install puts the release back in a new directory.

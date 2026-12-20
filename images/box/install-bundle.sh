@@ -237,11 +237,13 @@ wire() {
 }
 
 # T3 runs the agents with the tools: before they change it stops, and box.sh's step t3 starts it after the setup.
+# Its keeper (Upholds=) stops in the same job, or systemd would start T3 again at once (#488); the step t3 starts
+# the keeper again too.
 quiesce() {
   export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
   if systemctl --user -q is-active "$unit" 2>/dev/null; then
-    echo "stopping $unit before its tools change; the step t3 starts it after the setup"
-    systemctl --user stop "$unit"
+    echo "stopping $unit and its keeper before its tools change; the step t3 starts both after the setup"
+    systemctl --user stop kitchen-t3-keep.target "$unit"
   fi
 }
 

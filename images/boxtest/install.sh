@@ -98,8 +98,9 @@ payload() {
   echo "$out/$name"
 }
 
-# The Box: a home with box/ where a Launch sends it, and a systemctl that plays the user's T3 unit. With
-# $HOME/t3-active the unit runs; its stop notes which release current named at that moment.
+# The Box: a home with box/ where a Launch sends it, and a systemctl that plays the user's T3 unit and its keeper.
+# With $HOME/t3-active the unit runs; its stop notes which release current named at that moment. With
+# $HOME/keeper-active the keeper kitchen-t3-keep.target upholds the unit: a stop of the unit alone starts it again.
 h=$tmp/home
 mkdir -p "$h/.kitchen-setup" "$h/stub" "$h/run"
 cp -r images/box "$h/.kitchen-setup/box"
@@ -108,7 +109,11 @@ cat > "$h/stub/systemctl" <<'SH'
 echo "systemctl $*" >> "$HOME/calls"
 case "$*" in
   "--user -q is-active kitchen-t3.service") [ -e "$HOME/t3-active" ] ;;
-  "--user stop kitchen-t3.service") echo "stopped T3 at $(readlink "$HOME/.local/share/sandcastle-tools/current")" >> "$HOME/calls"; rm -f "$HOME/t3-active" ;;
+  "--user stop kitchen-t3-keep.target kitchen-t3.service")
+    echo "stopped T3 at $(readlink "$HOME/.local/share/sandcastle-tools/current")" >> "$HOME/calls"; rm -f "$HOME/t3-active" "$HOME/keeper-active" ;;
+  "--user stop kitchen-t3.service")
+    echo "stopped T3 at $(readlink "$HOME/.local/share/sandcastle-tools/current")" >> "$HOME/calls"
+    [ -e "$HOME/keeper-active" ] || rm -f "$HOME/t3-active" ;;
 esac
 SH
 chmod +x "$h/stub/systemctl"
@@ -203,13 +208,14 @@ check "the login user still has the first release" "claude 2.1.336" in_home clau
 # A tool-only upgrade: one rename, with T3 stopped before it.
 u=$(payload v2.0.0 CLAUDE=2.3.0 EXTRA=1)
 send "$u" >/dev/null
-touch "$h/t3-active"
+touch "$h/t3-active" "$h/keeper-active"
 up=$(install)
 check "an upgrade installs the new release" "rc=0" echo "$up"
 check "the login user's claude is the new one" "claude 2.3.0" in_home claude --version
 check "a command the new release adds gets its shim" "extra" in_home claude-extra
 check "T3 was stopped while current still named the release before" "stopped T3 at $tools_root/releases/$(sha_of "$a")." cat "$h/calls"
-check "and says when it starts again" "stopping kitchen-t3.service before its tools change; the step t3 starts it after the setup" echo "$up"
+exact "and its keeper did not start it again before the setup" "0" sh -c "ls '$h' | grep -c -e t3-active -e keeper-active"
+check "and says when it starts again" "stopping kitchen-t3.service and its keeper before its tools change; the step t3 starts both after the setup" echo "$up"
 exact "the release before is kept as previous" "$(sha_of "$a")" sh -c "basename \"\$(readlink '$tools_root/previous')\" | cut -d. -f1"
 u2=$(payload v2.0.1)
 send "$u2" >/dev/null
