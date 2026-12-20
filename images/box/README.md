@@ -25,6 +25,8 @@ This file is the contract a Launch is built against; `images/boxtest/tools.sh` c
 | `read-only-fork-first.md` | The part for a Box with `GH_FORK_FIRST`: give the person the fork link, a patch until the next Launch |
 | `read-only-patch.md` | The patch or bundle, which ends every read-only section |
 | `mise.toml`, `mise.lock`, `.mise/` | The pinned tools: Claude Code, Codex, Antigravity (`agy`), `gh`, jot, msb, Node and T3, locked for linux-x64 and macos-arm64 |
+| `tool-commands.tsv` | The command that proves each pin and prints its exact version, one TAB-separated line per pin. `scripts/box-tools.sh` and `install-bundle.sh` both read it |
+| `install-bundle.sh` | Receives a tool bundle the Kitchen streams, checks it and installs it for the login user, offline. See "The tool bundle on a Box" |
 
 ## The image
 
@@ -51,8 +53,9 @@ writer's Launch may start from the repository's own image instead, see "Reposito
 ## The tool bundle
 
 `scripts/box-tools.sh` packs what `mise.toml` pins, for one Kitchen release and one Linux architecture, into a
-signed, relocatable bundle (issue 472). A Launch does not use it yet: until the Box's installer lands, a Box gets
-its tools from the image and `box.sh tools` as below. `docs/usage.html`, "The Box's tool bundle", lists the verbs.
+signed, relocatable bundle (issue 472). A Launch uses it only in the Kitchen's tool bundle mode, which is off unless
+an operator turns it on (`KITCHEN_TOOL_BUNDLE_STORE`, a `file:///<dir>` or `gh:<owner>/<repo>@<tag>` store, `docs/usage.html`); otherwise a Box gets its tools from the image and
+`box.sh tools` as below. `docs/usage.html`, "The Box's tool bundle", lists the verbs.
 
 - The locks here are the source. `mise.lock` holds `linux-x64`, `linux-arm64` and `macos-arm64` for every pin, and
   `scripts/box-tools.sh lock-check` fails when one is missing. `mise run image:box:update` locks all three and runs
@@ -66,6 +69,44 @@ its tools from the image and `box.sh tools` as below. `docs/usage.html`, "The Bo
 - It holds no download cache, shim, state, home, repository or token. `verify` refuses a payload that does.
 - The manifest is `{schema, release, linux_arch, pins_digest, tools, format, artifact_uri, size, sha256}`, signed
   with `ssh-keygen -Y sign` in the namespace `sandcastle-tool-bundle` as `tool-bundle@sandcastle`.
+
+### The tool bundle on a Box
+
+In the tool bundle mode a Launch sends the manifest, and the payload when the Box lacks it, and the step `tools`
+runs `install-bundle.sh install` in place of mise's installers. `box.sh tools`, the image build, never does. The
+order of the steps stays as it is: `tools` and `check` before `github`, the clone, the repository's mise tools and
+its `setup` task.
+
+- `install-bundle.sh probe`, run by the Launch after it sends the files, prints `tool-bundle: arch <amd64|arm64>`
+  and `tool-bundle: holds <sha256>` for each bundle the Box has installed and unchanged. A Box that holds the
+  bundle gets the manifest alone; the payload is not sent again.
+- `install-bundle.sh receive <manifest-base64> [--payload]` writes `~/.kitchen-setup/tool-bundle/manifest.json`.
+  With `--payload` stdin is the payload, kept in `incoming/` only when its size and sha256 are the manifest's. A
+  payload that broke off or changed in transit is refused with the release's name and nothing of it stays.
+- `install-bundle.sh install <manifest>` works under `~/.local/share/sandcastle-tools/` and holds its lock,
+  `~/.local/share/sandcastle-tools.lock`. A bundle for another architecture is refused before it is unpacked.
+  The payload is checked again, unpacked into `releases/<sha256>.<id>/` and made read-only. Every pinned command
+  must then answer with its exact version from that directory, offline, in a scratch mise and T3 home. Only then
+  does `releases/<sha256>.<id>.verified` record a fingerprint of its files. `current` is replaced in one rename
+  and the release before becomes `previous`; any other release is removed. A directory without its stamp, or a
+  `current.new` left by an interrupted run, is removed at the next run.
+- The login user's tools come from `current`: `~/.local/bin/mise` is a link to the bundle's mise, which reads every
+  pinned install from `current/data/installs` through mise's `shared_install_dirs`
+  (`~/.config/mise/conf.d/sandcastle-tools.toml`). It writes its shims, which run `~/.local/bin/mise`, into the
+  user's own `~/.local/share/mise/shims`. `~/.config/mise/config.toml`, `mise.lock` and `.mise/` are the bundle's,
+  the same pins as `mise.toml` here. T3's runtime is linked into `~/.t3/runtime/versions/<version>` through
+  `current`, so `t3` downloads nothing; a runtime directory T3 downloaded itself stays. The repository's own mise
+  tools install into `~/.local/share/mise` as without a bundle, and the user's own files and installs there stay.
+- When the tools change, `kitchen-t3.service` and its keeper `kitchen-t3-keep.target` are stopped first, in one job,
+  so no agent runs on tools that are being switched and the keeper does not start T3 again; the step `t3` starts both
+  after the setup as on any Launch. A Launch that finds the bundle installed and
+  unchanged leaves T3 and the step as they are (`already`, exit 10 of `install`).
+- A file of the installed release that was edited, added or removed is drift: the probe no longer reports the
+  bundle, the Launch sends the payload again, and the install puts the release back in a new directory.
+- A failed install prints `install-bundle: the tool bundle <release> (linux-<arch>, sha256 <12 hex>): <reason>`, and
+  `box.sh` stops the Launch in the step `tools` with exit 1, before the clone and the setup. The release that was
+  current stays current and the user's tools keep working. Launching again tries again; nothing falls back to a
+  live install or another image.
 
 ## A Launch, in order
 
@@ -86,10 +127,10 @@ holds `box/...` and optionally `kitchen-setup.toml` and `thread/` at its root:
 
 ```sh
 tar --no-xattrs -C <dir holding box/ and kitchen-setup.toml> -c box [kitchen-setup.toml] [thread] |
-  sc connect <machine> -- 'mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup'
+  sc connect <machine> -- 'mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle && tar -x -C ~/.kitchen-setup'
 ```
 
-The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now. A Launch that sends
+The `rm` drops a `kitchen-setup.toml` of an earlier Launch when the repository has none now, and the tool bundle manifest an earlier Launch sent, so only a Launch in the tool bundle mode installs a bundle. In that mode the Launch then runs `install-bundle.sh probe` and `install-bundle.sh receive`, see "The tool bundle on a Box". A Launch that sends
 `thread/` also runs `rm -rf ~/.kitchen-setup/thread` first, so no file of an earlier first thread is left; a Launch
 without one leaves `thread/` as it is, so a relaunch keeps the thread the Box started. Send the copy of this
 directory that belongs to the Kitchen's own release, not the image's: a Box keeps the scripts of its last Launch.
@@ -840,7 +881,7 @@ too. `--dissociate` copies what the clone needs, so the clone does not depend on
 | Form | 0 | Not 0 |
 |---|---|---|
 | `secrets` | written | the files could not be written |
-| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or keeps the `noauth` penalty (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
+| main form | the Box is set up. The repository's `setup` task may have failed (step `setup` closes `failed`) | 1: a tool bundle that did not install (`box.sh: the tool bundle <release> did not install (above); the Box goes no further`), a pull request from a fork, `kvm` required and missing, a pinned tool missing (`box.sh: missing on this box: <tools>`), an sshd that refuses its configuration or keeps the `noauth` penalty (see "sshd"), T3 not answering after its restart, a missing argument, a missing `~/.kitchen-setup/env`, or a `<proxy-url>` without `PROXY_API_KEY` (bash's `unbound variable`, inside the step `proxy`). Any other command that fails, such as `gh repo clone`, ends the script with its own code |
 | `pair` | links printed | T3's own code, after `!! t3 pair failed (exit <n>)`; 1 without `~/.kitchen-setup/env` |
 | `tools` | every pinned tool answers, sshd has no `noauth` penalty, and every plugin is at its pin | 1 with `box.sh: a plugin did not install (above)`, or `box.sh: missing on this box: <tools>`, `box.sh: sshd refuses its configuration: <why>` or `box.sh: sshd penalises connections that never authenticate (noauth)`, or the failing command's code |
 

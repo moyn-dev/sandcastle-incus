@@ -14,7 +14,7 @@
 #   scripts/box-tools.sh smoke DIR [--box DIR]
 #
 # lock-check   every pin of mise.toml has its version in mise.lock, for linux-x64, linux-arm64 and macos-arm64, and
-#              a smoke command below. An npm pin has its dependency lock where mise.lock names it
+#              a smoke command in tool-commands.tsv. An npm pin has its dependency lock where mise.lock names it
 # pins-digest  sha256:<hex> over mise.toml, mise.lock and .mise/locks: the pins a bundle was built from
 # build        installs the pins with the mise on PATH into a new empty home, on this machine's architecture only,
 #              and writes DIR/<name>.tar.zst and DIR/<name>.json, the unsigned manifest. Caches, shims, state and
@@ -44,19 +44,14 @@ schema=sandcastle.tool-bundle/v1
 platforms='linux-x64 linux-arm64 macos-arm64'
 die() { echo "box-tools: $*" >&2; exit 1; }
 
-# The command that proves each pin, and prints its exact version. A pin without one fails lock-check.
-declare -A smoke_commands=(
-  [claude]='claude --version'
-  [codex]='codex --version'
-  [gh]='gh --version'
-  ["github:moyn-dev/homebrew-jot"]='jot version'
-  ["github:superradcompany/microsandbox"]='msb --version'
-  ["github:google-antigravity/antigravity-cli"]='agy --version'
-  [node]='node --version'
-  ["npm:t3"]='t3 --version'
-  ["github:moyn-dev/sandcastle-incus"]='sandcastle version'
-  ["aqua:1password/cli"]='op --version'
-)
+# The command that proves each pin, and prints its exact version: images/box/tool-commands.tsv, which the Box's
+# installer (images/box/install-bundle.sh) reads too. A pin without one fails lock-check.
+declare -A smoke_commands=()
+load_commands() {
+  local key cmd
+  smoke_commands=()
+  while IFS=$'\t' read -r key cmd; do [ -z "$key" ] || smoke_commands[$key]=$cmd; done < "$1/tool-commands.tsv"
+}
 
 linux_arch() {
   case $(uname -m) in
@@ -90,6 +85,7 @@ for key in sorted(pins):
 
 lock_check() {
   local dir=$1 key bad=0
+  load_commands "$dir"
   py '
 import os, sys, tomllib
 box, platforms = sys.argv[1], sys.argv[2].split()
@@ -121,7 +117,7 @@ for line in bad:
 sys.exit(1 if bad else 0)
 ' "$dir" "$platforms" >&2 || bad=1
   while IFS=$'\t' read -r key _; do
-    [ -n "${smoke_commands[$key]:-}" ] || { echo "$key has no smoke command in scripts/box-tools.sh" >&2; bad=1; }
+    [ -n "${smoke_commands[$key]:-}" ] || { echo "$key has no smoke command in tool-commands.tsv" >&2; bad=1; }
   done < <(pins "$dir")
   [ "$bad" = 0 ] || die "images/box's locks are incomplete (above)"
   echo "lock-check: every pin is locked for $platforms and has a smoke command"
@@ -442,6 +438,7 @@ fetch() { # fetch <store> <release> <arch> <out>
 
 smoke() {
   local dir=$1 name root key want cmd out bad=0 tmp
+  load_commands "$box"
   name=$(only_bundle "$dir")
   [ "$(jq -r .linux_arch "$dir/$name.json")" = "$(linux_arch)" ] || die "$name is not for $(linux_arch)"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/box-tools-smoke.XXXXXX")

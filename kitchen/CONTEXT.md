@@ -153,6 +153,17 @@ image its repository's new Boxes boot, not the one before a rebuild, not one a
 Box was created from, and not one a Launch is about to boot. The Kitchen
 deletes those every hour. It never deletes an image it did not build.
 
+## Tool bundle
+
+The tools a Box needs from the Kitchen (Claude Code, Codex, agy, T3 and the
+Node it runs on, gh, msb, jot, sc, op) for one Kitchen release and one Linux
+architecture, built once from the pins in `images/box`, signed, and kept by the
+Kitchen. In the tool bundle mode, which an operator turns on, a Launch sends it
+to the Box only when the Box lacks it, and the Box installs it for its login
+user offline, in place of installing the tools one by one. A tool release then
+changes no Box image. A bundle that does not arrive or install whole stops the
+Launch before the checkout, and the Box keeps the tools it had.
+
 ## Kitchen admin
 
 A person the operator names when deploying the Kitchen. Kitchen admins change

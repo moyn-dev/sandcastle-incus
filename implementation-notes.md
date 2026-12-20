@@ -13597,6 +13597,43 @@ other image.
 page compares the Box's image with the repository's newest build in the Launch Project, without GitHub: a default
 branch that moved without a build yet shows `none` until a Launch logs the drift line. The Rebuild button is a web
 route beside the CLI's, with the session's token.
+## 2026-12-19 — #472 plan PR 12: reconcile tools on the Box from the tool bundle
+
+**The login user reads the bundle through mise's `shared_install_dirs`, not a copy into `~/.local/share/mise`.** Each release is unpacked once into `~/.local/share/sandcastle-tools/releases/<sha256>.<id>/`, made read-only, and `current` names it; `~/.config/mise/conf.d/sandcastle-tools.toml` points `shared_install_dirs` at `current/data/installs` and `~/.local/bin/mise` is a link to `current/bin/mise`. Proven on this Box with the real 780 MB bundle and mise 2026.12.8: `mise ls --current --missing` is empty offline, the user's shims run `~/.local/bin/mise` (so they follow `current`), and a repository's `mise install` (node 22 beside the bundle's 24) writes only into the user's own data directory, also with the release read-only. Alternative: copy the installs into the user's data directory. Rejected: no atomic switch, an upgrade leaves the two mixed, and the repository's mise would write into what was verified. Without the read-only bits, mise rewrote the `latest` links in the shared directory on a repository's `mise install`; read-only, it does not try.
+
+**An install is a state per directory, not flags.** `incoming/<sha>.tar.zst` (received, size and digest checked), `releases/<sha>.<id>/` (staged), `.verified` stamp beside it (every pinned command answered from it, plus a fingerprint), `current`/`previous` links (switched, each by one rename). An unstamped directory or a `current.new` is debris of an interrupted run and is removed at the next. A directory is unique per stage, so a drifted current release is repaired beside itself and switched to, never deleted under running tools. Observed by accident: the first scratch run on this Box was killed after the stamp and before the switch; the rerun found the release verified and switched in 0.5 s.
+
+**Drift is a metadata fingerprint (path, type, mode, size, mtime, link target), not a content hash.** 28 ms over the bundle's 8,864 files; hashing 780 MB would cost seconds at every Launch. Payload files have mtime 0 from the build, so an edit shows. A person who edits a file and sets its mtime back to 0 defeats it; that is not a threat the check is for.
+
+**The Box keeps no payload once installed.** A drifted or removed release no longer counts in `probe`, so the Kitchen sends the payload again. Alternative: keep the 780 MB tar on every Box for local repair. Rejected for disk.
+
+**T3 is stopped only when the tools change.** The installer stops `kitchen-t3.service` before it switches `current`, and box.sh's step t3 starts it after the setup as on every Launch. A relaunch whose bundle is installed and unchanged leaves T3 running, so agents running in it keep going. The plan says "keep T3 stopped through setup"; doing that on every relaunch would interrupt running agent sessions for no tool change. A stopped Box that restarts with unchanged tools starts T3 from its unit at boot, as today; with changed tools the installer stops it first. Revisit in PR 14 if a custom Box needs T3 down through every setup.
+
+**One command table, `images/box/tool-commands.tsv`.** `scripts/box-tools.sh` (lock-check, smoke) and `install-bundle.sh` read the same lines, so the Box checks exactly what the build smoke-tested.
+
+**The Kitchen is the trust anchor; the Box checks bytes.** The Kitchen verifies the signature (`ssh-keygen -Y verify`, identity `tool-bundle@sandcastle`) and the manifest's release, architecture, `pins_digest` against `PINS_DIGEST`, which `kitchen/build.rs` computes from the embedded Box files as `box-tools.sh pins-digest` does, so a bundle built from other pins than the Box files this Kitchen sends is refused. The Box checks size, SHA-256 and architecture again before it unpacks, and runs every pinned command; it holds no signer list.
+
+**Transfer: the manifest as a base64 argument, the payload as stdin read from the cache's file.** The framework's `Process::input` takes bytes in memory; 780 MB per Launch is too much. `sc::connect_from_file` runs `/bin/sh -c 'exec "$0" "$@" < "$KITCHEN_STDIN_FILE"' sc connect ...`, the file's path in the environment, not the script. The probe (`install-bundle.sh probe`) runs after the files; a Box that holds the digest gets the manifest alone.
+
+**The Kitchen's cache.** `<cache>/manifests/<release>/` and `<cache>/payloads/<sha256>.tar.zst`, under one `File::lock`, so two first Launches read the store once. The payload is hashed again at every Launch (about a second for 780 MB) to catch a damaged copy, which is then read again from the store. Nothing removes old bundles from the cache yet.
+
+**The mode is one global setting until PR 14.** `KITCHEN_TOOL_BUNDLE_STORE` (with `_RELEASE` and `_ALLOWED_SIGNERS`) turns it on for every Launch; unset, a Launch runs exactly the commands it ran before except that the files step also removes `~/.kitchen-setup/tool-bundle`, which a Box without the mode never has. PR 14 narrows the condition to a Verified image selection in `run.rs`.
+
+**Tests never reach the computer's own systemd.** The first scratch run of the installer on this Kitchen Box used the real `XDG_RUNTIME_DIR` and stopped this Box's `kitchen-t3.service`. `images/boxtest/install.sh` now runs every Box script with `env -i` (no `XDG_RUNTIME_DIR`, no `DBUS_SESSION_BUS_ADDRESS`), a stub `systemctl` first on `PATH`, and fails unless that stub is what resolves. The real stop of T3 is checked only on the disposable Box in the kitchen-e2e VM.
+
+## 2026-12-20 — #472 plan PR 12, finished: a GitHub release store and the live step
+
+**The Kitchen reads a `gh:<owner>/<repo>@<tag>` store from GitHub's public download URL, not with `gh`.** `<GITHUB_URL>/<owner>/<repo>/releases/download/<tag>/<file>`, streamed through the framework's HTTP client into a part file while it is hashed, so `client::fake()` answers it in tests and the Kitchen's Machine needs neither `gh` nor a token. Alternative: run `gh release download` as `scripts/box-tools.sh` does. Rejected: the appliance has no `gh` and no token, and the signature, not the transport, is what the Kitchen trusts. A private repository's release is out of reach this way; a private store is a file store on the Kitchen's Machine. The tag must equal `KITCHEN_TOOL_BUNDLE_RELEASE`, the rule `box-tools.sh publish` already enforces, so a mismatch stops at the configuration rather than as a missing file.
+
+**A manifest from the store is checked before it enters the cache.** Both stores now copy into `<name>.json.part.<pid>` beside the cache file and rename only after `ssh-keygen -Y verify` and the fit pass; a refused manifest leaves nothing. Before, a file store's manifest was verified in place and then copied.
+
+**The image build sends the files with the Launch's command.** `scripts/box-image.sh` now also removes `~/.kitchen-setup/tool-bundle`, so the README's one command stays the one both run (`images/boxtest/tools.sh` compares them). An image never holds a manifest a later Launch would take for its own.
+
+**The release workflow is not touched.** Publishing a bundle per release from CI needs a token with `workflows`; until then `docs/usage.html` ("The Box's tool bundle") has the operator's steps by hand.
+
+**The live step tampers in transit with an `sc` wrapper on the Kitchen's Machine.** `472-tools` moves `/usr/local/bin/sc` aside for one Launch and puts a script there that changes byte 1001 of the payload's stdin, so the Kitchen's own check passes and the Box's check is what refuses. Changing the store instead would only show the Kitchen's refusal, which `tests/tool_bundle.rs` covers.
+
+**The installer stops T3's keeper with T3.** Main's keeper `kitchen-t3-keep.target` (#488, `Upholds=kitchen-t3.service`) arrived after the WIP of this PR, and the live run `472-tools` caught it: on an upgrade the installer's `systemctl --user stop kitchen-t3.service` was undone at once, and the setup ran beside a T3 on switched tools. `quiesce` now stops `kitchen-t3-keep.target kitchen-t3.service` in one job, the form the README gives for a stop meant to last, but without `disable`: the step `t3` restarts the unit and starts the keeper again after the setup. `images/boxtest/install.sh`'s stub plays the keeper, so the old stop fails there.
 
 ## 2026-12-20 — #472 PR 08/09: the isolated image build service (ADR-0042)
 

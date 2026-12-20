@@ -78,3 +78,7 @@ func TestKitchenBaseRelease(t *testing.T) {
 // TestToolBundle runs scripts/box-tools.sh against a fake mise and gh: lock completeness, the manifest and its
 // signature, refused payload paths and immutable publication.
 func TestToolBundle(t *testing.T) { runScript(t, "bundle.sh") }
+
+// TestToolInstall runs images/box/install-bundle.sh against payloads built in the test: received, verified,
+// switched and repaired offline for a login user made for the test.
+func TestToolInstall(t *testing.T) { runScript(t, "install.sh") }
