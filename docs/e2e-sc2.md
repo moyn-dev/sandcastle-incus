@@ -2929,13 +2929,13 @@ its manifest was sent.`; `current` is unchanged and the setup ran with T3 `activ
 
 **PASS tampered:** the Kitchen with B's pins and `_RELEASE` B, with an `sc` that changes one byte of the payload on
 its way to the Box. The Kitchen's own check passes; the Box prints `install-bundle: the tool bundle v0.0.2-t472b …`,
-the Launch fails in phase 2 with `did not reach the Box intact`, the new commit of the branch is not checked out,
+the Launch fails in phase 2 with `did not reach the Box intact` and never reaches `box.sh` (no setup ran),
 `current` is still A, A's jot answers, and nothing of the payload stays in `~/.kitchen-setup/tool-bundle/incoming`.
 
 **PASS upgrade:** the same Launch with the real `sc` takes B from the Kitchen's cache (the store is read once),
 sends it, and ends `done`: `current` is B, `previous` is A, jot is 0.7.0, the setup ran with T3 `inactive` and
-jot 0.7.0, T3 is `active` and the job page has its pairing link, the Machine ID and a file in the clone are
-unchanged, and the branch's new commit is checked out.
+jot 0.7.0, T3 is `active` and the job page has its pairing link, and the Machine ID and a file in the clone
+are unchanged.
 
 **PASS Dockerfile image:** with `[image]` on the default branch a new Box from the Dockerfile image gets the bundle
 the same way (`Sent to the Box`, `current` is B) and holds what its Dockerfile made.

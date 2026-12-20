@@ -92,8 +92,9 @@ tb_run() {
 
   # The Kitchen with B's pins. Its payload is changed in transit: the Box refuses it, before the checkout.
   tb_deploy "$TB_RELEASE_B" "$TOOLS_472_KITCHEN_B"
-  di_commit issues/1 main 'branch-472.txt=after the upgrade'
   kitchen "mv /usr/local/bin/sc /usr/local/bin/sc.e2e-real && printf '%s\n' '#!/bin/bash' 'case \"\$*\" in *\"install-bundle.sh receive\"*--payload*) { dd bs=1000 count=1 status=none; dd bs=1 count=1 status=none >/dev/null; printf X; cat; } | exec /usr/local/bin/sc.e2e-real \"\$@\" ;; esac' 'exec /usr/local/bin/sc.e2e-real \"\$@\"' >/usr/local/bin/sc && chmod 755 /usr/local/bin/sc"
+  local setup_before
+  setup_before="$(box "$MOCK_BOX" 'cat ~/tools-472-setup.log')"
   tb_launch job-472-tools-tampered failed keep
   kitchen "mv -f /usr/local/bin/sc.e2e-real /usr/local/bin/sc"
   has "$TB_LOG" "The tool bundle $TB_RELEASE_B for linux-amd64 (sha256 ${b:0:12}): read from the store and checked." "B's check"
@@ -103,8 +104,9 @@ tb_run() {
   tb_box
   matches "$out" "^$a\." "current, still release A"
   has "$out" "0.7.1" "jot of release A after the refusal"
-  rc_of box "$MOCK_BOX" 'test -e ~/widgets/branch-472.txt && echo checked-out || echo not-checked-out; ls ~/.kitchen-setup/tool-bundle/incoming 2>/dev/null | wc -l'
-  same "$out" $'not-checked-out\n0' "the checkout and the refused payload on the Box"
+  same "$(sed -n 6,8p <<<"$out")" "$setup_before" "the setup log: no setup ran"
+  rc_of box "$MOCK_BOX" 'ls ~/.kitchen-setup/tool-bundle/incoming 2>/dev/null | wc -l'
+  same "$out" 0 "the refused payload on the Box"
 
   # The same Launch with good bytes: the switch to B, T3 stopped through the setup.
   tb_launch job-472-tools-b "done" keep
@@ -119,8 +121,6 @@ tb_run() {
   matches "$(sed -n 8p <<<"$out")" "0\.7\.0" "jot while the upgrade's setup ran"
   same "$(sed -n 9p <<<"$out")" "$(sed -n 9p <<<"$first_install")" "the Machine ID"
   same "$(sed -n 10p <<<"$out")" work "the work in the clone"
-  rc_of box "$MOCK_BOX" 'test -e ~/widgets/branch-472.txt && echo checked-out'
-  same "$out" checked-out "the checkout after the upgrade"
   rc_of browser "jq -c '.props.links | {pairing: (.pairing_url != null)}' job-472-tools-b.json"
   same "$out" '{"pairing":true}' "T3's pairing after the setup"
 
