@@ -1746,6 +1746,58 @@ rm "$lb/sshd-line" "$dropin"
 rm "$lb/stub/msb"
 tools=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
 check "a Box without a pinned tool fails the check" "$(printf 'box.sh: missing on this box: msb\nrc=1')" echo "$tools"
+# A Launch with a tool bundle (#472, README.md "The tool bundle on a Box"): the step tools runs box/install-bundle.sh,
+# played here by a script that notes its call, stops T3 as the installer does when tools change, and exits with
+# $HOME/bundle-rc. The repo's setup task notes whether T3 ran while it did.
+cp "$lb/.local/bin/mise" "$lb/mise.saved"
+# The case before took msb away; a Launch needs every pinned command.
+stub msb 'exit 0'
+cat > "$lb/.local/bin/mise" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "which jot") [ "$PWD" = "$HOME" ] && echo "$HOME/stub/jot" ;;
+  "ls --current") [ "$3" = --missing ] || echo "gh 2.106.0" ;;
+  "tasks info") [ -e "$HOME/has-setup" ] || exit 1 ;;
+  "run setup") if [ -s "$HOME/t3-down" ]; then t3=stopped; else t3=running; fi; echo "setup ran, T3 $t3" >> "$HOME/calls" ;;
+  "install "*) echo "mise install in $PWD" >> "$HOME/calls" ;;
+esac
+exit 0
+SH
+mv "$lb/.kitchen-setup/box/install-bundle.sh" "$lb/install-bundle.saved"
+# shellcheck disable=SC2016 # the stub expands them
+printf '#!/usr/bin/env bash\necho "install-bundle $*" >> "$HOME/calls"\nrc=$(cat "$HOME/bundle-rc" 2>/dev/null || echo 0)\n[ "$rc" != 0 ] || echo 1 > "$HOME/t3-down"\nexit "$rc"\n' > "$lb/.kitchen-setup/box/install-bundle.sh"
+mkdir -p "$lb/.kitchen-setup/tool-bundle"
+echo '{"release": "v9.9.9", "linux_arch": "amd64"}' > "$lb/.kitchen-setup/tool-bundle/manifest.json"
+touch "$lb/has-setup"
+: > "$lb/calls"
+: > "$lb/.kitchen-setup/env"
+bundled=$(launch https://proxy.test)
+check "a Launch with a tool bundle runs the same steps in the same order" "-- packages -- kvm -- docker -- dhcp -- sshd -- tools -- check -- github -- repo -- kitchen-setup.toml -- plugins -- setup -- proxy -- shells -- skill -- instructions -- t3 -- ports -- project" echo "$(grep -E '^-- [a-z0-9.-]+: ' <<<"$bundled" | cut -d: -f1 | xargs)"
+check "its step tools installs the bundle" "-- tools: the tool bundle v9.9.9 for linux-amd64, offline" echo "$bundled"
+check "with the manifest the Launch sent" "install-bundle install $lb/.kitchen-setup/tool-bundle/manifest.json" cat "$lb/calls"
+exact "and no installer of mise's for the box's pins" "0" sh -c "grep -c -x -e 'mise install in $lb' -e '.*mise.run.*' '$lb/calls'"
+check "the repo's own mise tools still install, in its clone" "mise install in $lb/foo" cat "$lb/calls"
+check "the check runs as without a bundle" "-- check: git curl jq make python3 mise gh claude codex agy node t3 msb jot docker incus sc sc-adm op" echo "$bundled"
+exact "a Launch with a tool bundle exits 0" "rc=0" tail -1 <<<"$bundled"
+order=$(grep -n -e '^install-bundle' -e '^gh repo clone' -e '^setup ran' -e 'restart kitchen-t3' "$lb/calls" | cut -d: -f2- | cut -c1-20 | xargs)
+check "the bundle comes before the setup and T3's start, in that order" "install-bundle insta setup ran, T3 stoppe systemctl --user res" echo "$order"
+check "the setup runs while T3 is stopped" "setup ran, T3 stopped" cat "$lb/calls"
+echo 10 > "$lb/bundle-rc"
+same=$(launch https://proxy.test)
+check "a bundle the Box has as it is closes the step as already" "$(printf -- '-- tools: the tool bundle v9.9.9 for linux-amd64, offline\n   already')" echo "$same"
+echo 1 > "$lb/bundle-rc"
+: > "$lb/calls"
+broken=$(launch https://proxy.test)
+check "a bundle that does not install stops the Launch, naming the release" "box.sh: the tool bundle v9.9.9 did not install (above); the Box goes no further" echo "$broken"
+exact "with exit 1" "rc=1" tail -1 <<<"$broken"
+exact "before the step github, the clone and the setup" "0" sh -c "printf '%s\n' \"\$1\" | grep -c -e '^-- github' -e '^-- repo' -e '^-- setup'" sh "$broken"
+: > "$lb/calls"
+image=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" tools 2>&1; echo "rc=$?")
+check "box.sh tools, the image build, takes no bundle" "-- tools: what box/mise.toml pins, by mise" echo "$image"
+exact "and does not call the installer" "0" grep -c install-bundle "$lb/calls"
+rm -rf "$lb/.kitchen-setup/tool-bundle" "$lb/bundle-rc" "$lb/has-setup"
+mv "$lb/install-bundle.saved" "$lb/.kitchen-setup/box/install-bundle.sh"
+mv "$lb/mise.saved" "$lb/.local/bin/mise"
 rm "$lb/.kitchen-setup/env" 2>/dev/null
 paired=$(on_lb bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 exact "the pairing needs the secrets of a Launch before it" "rc=1" tail -1 <<<"$paired"

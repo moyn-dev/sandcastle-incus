@@ -226,6 +226,26 @@ tools() {
     sudo systemctl try-reload-or-restart ssh
   fi
 
+  # A Launch that sent a tool bundle (README.md, "The tool bundle on a Box") installs it in place of mise's
+  # installers: offline, checked, switched in one rename, with T3 stopped while its tools change. Only the main form
+  # does: box.sh tools, the image build, stays as it is.
+  local bundle=$home/tool-bundle/manifest.json
+  if [ "${1:-}" = launch ] && [ -f "$bundle" ]; then
+    step "tools: the tool bundle $(jq -r .release "$bundle") for linux-$(jq -r .linux_arch "$bundle"), offline"
+    local rc=0
+    bash "$home/box/install-bundle.sh" install "$bundle" || rc=$?
+    case $rc in
+      0) ;;
+      10) already ;;
+      *) echo "box.sh: the tool bundle $(jq -r .release "$bundle") did not install (above); the Box goes no further" >&2; exit 1 ;;
+    esac
+    # Left by older images, as below.
+    [ ! -e "$HOME/.config/mise/conf.d/t3.toml" ] || rm "$HOME/.config/mise/conf.d/t3.toml"
+    [ ! -L "$HOME/.local/bin/msb" ] || rm "$HOME/.local/bin/msb"
+    tools_check
+    return
+  fi
+
   step "tools: what box/mise.toml pins, by mise"
   wrote=''
   command -v mise >/dev/null || { curl -fsSL https://mise.run | sh; wrote=1; }
@@ -247,7 +267,11 @@ tools() {
   mise_tools
   cd - >/dev/null
   [ -n "$wrote$installed" ] || already
+  tools_check
+}
 
+# The step check, the same with and without a tool bundle.
+tools_check() {
   step "check: $commands"
   local c missing=''
   for c in $commands; do command -v "$c" >/dev/null || missing+=" $c"; done
@@ -1130,7 +1154,7 @@ if [ -s "$home/thread/message" ]; then
 fi
 
 one_stream
-tools
+tools launch
 
 step "github: gh and git with the box's token, commits in the launcher's name"
 before=$(git config --global --list 2>/dev/null || true)

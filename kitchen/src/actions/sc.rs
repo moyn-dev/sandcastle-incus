@@ -410,6 +410,29 @@ pub fn connect(name: &BoxName, command: &str) -> laravel::Result<Process> {
     ]))
 }
 
+/// `sc connect -q <box> -- <command>` with the file `stdin` as its standard input, read as it
+/// goes: a payload of hundreds of megabytes never passes through the Kitchen's memory, which
+/// `.input(..)` would need. `sh` opens the file; its path is in the environment, not the script.
+pub fn connect_from_file(name: &BoxName, command: &str, stdin: &std::path::Path) -> laravel::Result<Process> {
+    let config = laravel::config();
+    let arguments = [
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        r#"exec "$0" "$@" < "$KITCHEN_STDIN_FILE""#.to_owned(),
+        config.section::<Launch>().sc_bin.clone(),
+        "connect".to_owned(),
+        "-q".to_owned(),
+        path(name)?,
+        "--".to_owned(),
+        command.to_owned(),
+    ];
+
+    Ok(Process::new(arguments)
+        .without_inheriting_env()
+        .envs(kept_environment())
+        .env("KITCHEN_STDIN_FILE", stdin.as_os_str()))
+}
+
 /// `box.sh pair` on the Box: prints a new T3 pairing link, valid for `ttl` (T3's form, such as
 /// `15m`) and labelled `label` and a unique suffix, and changes nothing else. Its output holds the
 /// link's token. A Box script older than #424 ignores both and gives a 15-minute link.

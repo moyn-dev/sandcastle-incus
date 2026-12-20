@@ -15,9 +15,10 @@ mod secrets;
 mod start;
 mod target;
 mod toml_1_0;
+mod tool_bundle;
 
 pub use self::bake::bake;
-pub use self::box_files::archive as box_files_archive;
+pub use self::box_files::{PINS_DIGEST, archive as box_files_archive};
 pub use self::dockerfile_image::{BuildKey, KeyInputs, build_key};
 pub use self::dockerfile_rebuild::{rebuild as rebuild_dockerfile_image, rebuild_machine, start_rebuild};
 pub use self::first_thread::FirstThread;
@@ -36,3 +37,4 @@ pub use self::run::{conclude, run};
 pub use self::secrets::BoxSecrets;
 pub use self::start::{Checked, Refusal, Started, box_name, check, start};
 pub use self::target::{BoxName, InvalidBoxName, InvalidTarget, LaunchTarget, TargetKind};
+pub use self::tool_bundle::{Bundle, Holds, LinuxArch, Manifest, Refused, Tool, ToolBundles, receive_command};

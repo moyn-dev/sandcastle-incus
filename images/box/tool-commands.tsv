@@ -1,0 +1,10 @@
+claude	claude --version
+codex	codex --version
+gh	gh --version
+github:moyn-dev/homebrew-jot	jot version
+github:superradcompany/microsandbox	msb --version
+github:google-antigravity/antigravity-cli	agy --version
+node	node --version
+npm:t3	t3 --version
+github:moyn-dev/sandcastle-incus	sandcastle version
+aqua:1password/cli	op --version
