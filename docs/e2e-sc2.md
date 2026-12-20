@@ -2900,7 +2900,7 @@ refuses a prefix.
 `VOLUME` stops it the same way; no command, stdin or environment of a builder, verifier or the packaging carries a
 token or a Kitchen secret; a second Launch of the same key waits for the first one's lock and takes its image.
 
-## Phase 8l — The Kitchen's tool bundle mode (#472 plan PR 12) — runner status: see the PR
+## Phase 8l — The Kitchen's tool bundle mode (#472 plan PR 12) ✅ runner PASS 2026-12-20, linux/amd64
 
 A Kitchen with `KITCHEN_TOOL_BUNDLE_STORE`, `_RELEASE` and `_ALLOWED_SIGNERS` installs the release's signed tool
 bundle on a Box in place of `box.sh`'s live mise install (`images/box/README.md`, "The tool bundle on a Box"). The
