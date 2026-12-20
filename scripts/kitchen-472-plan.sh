@@ -46,6 +46,9 @@ log "registry $R (registry:2), BuildKit moby/buildkit:v0.30.0"
 
 # The stand-in Kitchen base and the tools image the tag will move away from.
 mkdir -p "$work/base"
+# `docker tag` below needs both images local, and a fresh Docker has neither.
+docker pull -q busybox:1.36 >/dev/null
+docker pull -q alpine:3.20 >/dev/null
 printf 'FROM busybox:1.36\nLABEL dev.sandcastle.machine-image.contract=1\nRUN echo stand-in > /kitchen-base-marker\n' >"$work/base/Dockerfile"
 DOCKER_BUILDKIT=0 docker build -q -t "$tag-base" "$work/base" >/dev/null
 docker tag "$tag-base" "$R/sandcastle/kitchen-base:1"

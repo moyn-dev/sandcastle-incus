@@ -282,11 +282,12 @@ mi_perf() {
 # A Kitchen Launch from the image, with #395 off, then the same Launch from the stock image. The first Launch
 # installs the pinned tools after boot (box.sh tools, today's mise step), which is timed on its own.
 mi_kitchen_env() { # set <fingerprint> | restore
+  # The deploy writes KITCHEN_BOX_IMAGE itself, so restore puts back the copy taken before the step.
   if [ "$1" = set ]; then
     kitchen "sed -i '/^KITCHEN_BOX_IMAGE=/d; /^KITCHEN_REPOSITORY_IMAGES=/d' /etc/kitchen/env
       printf 'KITCHEN_BOX_IMAGE=\"%s\"\nKITCHEN_REPOSITORY_IMAGES=\"false\"\n' $2 >>/etc/kitchen/env"
   else
-    kitchen "sed -i '/^KITCHEN_BOX_IMAGE=/d; /^KITCHEN_REPOSITORY_IMAGES=/d' /etc/kitchen/env"
+    kitchen "cp -p /root/472-env.before /etc/kitchen/env"
   fi
   kitchen "systemctl restart kitchen-web kitchen-queue kitchen-bake"
   local n=0
