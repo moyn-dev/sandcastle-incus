@@ -165,15 +165,19 @@ ibs_run() {
 
   # Refusals: no client certificate, a certificate nobody enrolled, one enrolled for another Launch Project.
   local job
-  job="$(kitchen "jq -r .job_id /tmp/ibs-out/result.json")"
+  job="$(kitchen "cat /tmp/ibs-out/result.json" | jq -r .job_id)"
   rc_of kitchen "curl -sk -m 10 -o /dev/null -w '%{http_code}' -X POST https://$controller_ip:9471/v1/service; echo \" curl=\$?\""
   hasnt "$out" "200" "an answer without a client certificate"
   kitchen "set -e; rm -rf /tmp/ibs-stranger; cd /tmp && runuser -u kitchen -- sc image build service identity --dir /tmp/ibs-stranger >/dev/null; cp $IBS_DIR/service.json /tmp/ibs-stranger/; chown -R kitchen: /tmp/ibs-stranger"
   rc_of kitchen "cd /tmp && runuser -u kitchen -- sc image build service status --service /tmp/ibs-stranger --repository-id 4242 --job $job"
   [ "$rc" != 0 ] || fail "an unenrolled certificate was answered"
   local stranger_fp
-  stranger_fp="$(kitchen "cd /tmp && runuser -u kitchen -- sc image build service identity --dir /tmp/ibs-stranger --output json | jq -r .fingerprint")"
-  ibs_ctl "set -e; f=/var/lib/sandcastle-image-build/enrollments.json; jq --arg fp $stranger_fp '.enrollments += [{fingerprint: \$fp, launch_project: \"other\", github_host: \"github.com\", label: \"e2e other\", not_after: \"2099-01-01T00:00:00Z\", enrolled_at: \"2026-01-01T00:00:00Z\"}]' \$f >\$f.new; chown imagebuild: \$f.new; mv \$f.new \$f"
+  stranger_fp="$(kitchen "cd /tmp && runuser -u kitchen -- sc image build service identity --dir /tmp/ibs-stranger --output json" | jq -r .fingerprint)"
+  # The enrollment file gets a second entry for another Launch Project, written as the enroll command writes it.
+  ibs_ctl "cat /var/lib/sandcastle-image-build/enrollments.json" |
+    jq --arg fp "$stranger_fp" '.enrollments += [{fingerprint: $fp, launch_project: "other", github_host: "github.com", label: "e2e other", not_after: "2099-01-01T00:00:00Z", enrolled_at: "2026-01-01T00:00:00Z"}]' >/tmp/ibs-enrollments.json
+  incus exec "local:$E2E_VM" --project "$E2E_PROJECT" -- incus file push - "image-build/var/lib/sandcastle-image-build/enrollments.json.new" --project "$KT_SERVICES" --mode 0600 </tmp/ibs-enrollments.json
+  ibs_ctl "set -e; f=/var/lib/sandcastle-image-build/enrollments.json; chown imagebuild: \$f.new; mv \$f.new \$f"
   rc_of kitchen "cd /tmp && runuser -u kitchen -- sc image build service status --service /tmp/ibs-stranger --repository-id 4242 --job $job"
   has "$out" "not_found" "another Launch Project's client"
   rc_of kitchen "cd /tmp && runuser -u kitchen -- sc image build service status --service $IBS_DIR --repository-id 4242 --job $job"
