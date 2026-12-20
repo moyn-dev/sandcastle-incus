@@ -92,7 +92,7 @@ tb_run() {
 
   # The Kitchen with B's pins. Its payload is changed in transit: the Box refuses it, before the checkout.
   tb_deploy "$TB_RELEASE_B" "$TOOLS_472_KITCHEN_B"
-  kitchen "mv /usr/local/bin/sc /usr/local/bin/sc.e2e-real && printf '%s\n' '#!/bin/bash' 'case \"\$*\" in *\"install-bundle.sh receive\"*--payload*) { dd bs=1000 count=1 status=none; dd bs=1 count=1 status=none >/dev/null; printf X; cat; } | exec /usr/local/bin/sc.e2e-real \"\$@\" ;; esac' 'exec /usr/local/bin/sc.e2e-real \"\$@\"' >/usr/local/bin/sc && chmod 755 /usr/local/bin/sc"
+  kitchen "mv /usr/local/bin/sc /usr/local/bin/sc.e2e-real && printf '%s\n' '#!/bin/bash' 'case \"\$*\" in *\"install-bundle.sh receive\"*--payload*) { dd bs=1000 count=1 status=none; dd bs=1 count=1 status=none >/dev/null; printf X; cat; } | /usr/local/bin/sc.e2e-real \"\$@\"; exit \$? ;; esac' 'exec /usr/local/bin/sc.e2e-real \"\$@\"' >/usr/local/bin/sc && chmod 755 /usr/local/bin/sc"
   local setup_before
   setup_before="$(box "$MOCK_BOX" 'cat ~/tools-472-setup.log')"
   tb_launch job-472-tools-tampered failed keep
