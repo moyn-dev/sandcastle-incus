@@ -28,6 +28,8 @@ pub struct Machine {
     /// The port the tenant sidecar sends its derived hostname to. A Box created before the
     /// Kitchen passed `--port` has Sandcastle's default, not T3's.
     pub default_port: Option<u16>,
+    /// When it was created. `None` from an `sc` that does not print it (before #472 MVP-C).
+    pub created_at: Option<laravel::time::Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,8 @@ pub async fn machines() -> laravel::Result<Vec<Machine>> {
         public_hostnames: Vec<String>,
         #[serde(rename = "defaultPort", default)]
         default_port: Option<u16>,
+        #[serde(rename = "createdAt", default)]
+        created_at: Option<String>,
     }
 
     let project = project()?;
@@ -104,6 +108,7 @@ pub async fn machines() -> laravel::Result<Vec<Machine>> {
             private_ip: entry.private_ip.filter(|ip| !ip.is_empty()),
             public_hostnames: entry.public_hostnames,
             default_port: entry.default_port,
+            created_at: entry.created_at.and_then(|at| at.parse().ok()),
         })
         .collect())
 }

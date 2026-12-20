@@ -68,7 +68,7 @@ func runListJSON(t *testing.T, args ...string) []byte {
 		Tenant:  tenant.Summary{Tenant: "acme"},
 		Project: "default",
 		Machines: []meta.Machine{
-			{Tenant: "acme", Project: "default", Name: "web", Type: "container", Running: true, PrivateIP: "10.0.0.5"},
+			{Tenant: "acme", Project: "default", Name: "web", Type: "container", Running: true, PrivateIP: "10.0.0.5", CreatedAt: "2026-12-19T10:15:00Z"},
 			{Tenant: "acme", Project: "default", Name: "db", Type: "container"},
 		},
 	}}
@@ -139,6 +139,12 @@ func TestListJSONNamesStateAndAddressInThePathListing(t *testing.T) {
 	}
 	if _, ok := db["privateIP"]; ok {
 		t.Fatalf("a machine without an address reports one: %v", db)
+	}
+	if web["createdAt"] != "2026-12-19T10:15:00Z" {
+		t.Fatalf("web createdAt = %v, want the RFC 3339 time", web["createdAt"])
+	}
+	if _, ok := db["createdAt"]; ok {
+		t.Fatalf("a machine without a creation time reports one: %v", db)
 	}
 	fields := web["fields"].([]any)
 	if len(fields) != 6 || fields[0] != "web" || fields[1] != "container" || fields[2] != "running" || fields[3] != "10.0.0.5" {

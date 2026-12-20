@@ -200,6 +200,8 @@ struct Project {
     build_exit: i32,
     /// How many lines `docker build` prints on the builder.
     build_lines: usize,
+    /// Machines `sc ls` says were created long ago; every other one was created now.
+    old: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Project>>;
@@ -229,12 +231,20 @@ fn sc(project: &Shared) -> ProcessFake {
 
     process::fake()
         .with("sc ls --json *", move |_: &Invocation| {
-            let entries: Vec<Value> = listed
-                .lock()
-                .unwrap()
+            let project = listed.lock().unwrap();
+            let now = laravel::time::Timestamp::from(laravel::now()).to_string();
+            let entries: Vec<Value> = project
                 .machines
                 .iter()
-                .map(|name| json!({"name": name, "kind": "machine", "state": "running", "privateIP": "10.0.0.5"}))
+                .map(|name| {
+                    let created = if project.old.contains(name) {
+                        "2026-01-01T00:00:00Z"
+                    } else {
+                        &now
+                    };
+                    json!({"name": name, "kind": "machine", "state": "running", "privateIP": "10.0.0.5",
+                        "createdAt": created})
+                })
                 .collect();
             process::result().output(json!({"listings": [{"path": PROJECT, "entries": entries}]}).to_string())
         })
@@ -630,7 +640,7 @@ async fn a_launch_that_waits_for_another_launchs_build_takes_its_image(app: Appl
     // Another Launch holds the key's lock and sets the alias while this one waits.
     let project = Shared::default();
     let processes = sc(&project);
-    let lock = cache::store("database")?.lock(&format!("kitchen-dockerfile:{key}"), 60.seconds());
+    let lock = cache::store("database")?.lock(&format!("kitchen-dockerfile:{}", &key[..12]), 60.seconds());
     assert!(lock.acquire().await?);
     let job = recorded_launch().await?;
     let other = async {
@@ -716,6 +726,60 @@ async fn the_log_keeps_the_end_of_a_long_build_and_all_of_a_failed_one(app: Appl
     assert!(log.contains("docker build printed 3400 lines:"), "{log}");
     assert!(log.contains("#1 RUN step 1\n"));
     assert!(log.contains("#3400 RUN step 3400\n"));
+
+    Ok(())
+}
+
+#[laravel::test(app = live_app)]
+async fn a_build_deletes_old_builders_of_any_key_but_not_one_whose_build_runs(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let _http = github(&opted_in());
+    let [left, running, fresh] = ["kb-aaaaaaaaaaaa", "kb-bbbbbbbbbbbb", "kb-cccccccccccc"].map(str::to_owned);
+    let verifier_left = "kv-aaaaaaaaaaaa".to_owned();
+    let project = Shared::new(Mutex::new(Project {
+        machines: vec![left.clone(), verifier_left.clone(), running.clone(), fresh.clone()],
+        old: vec![left.clone(), verifier_left.clone(), running.clone()],
+        ..Project::default()
+    }));
+    let processes = sc(&project);
+    let lock = cache::store("database")?.lock("kitchen-dockerfile:bbbbbbbbbbbb", 60.seconds());
+    assert!(lock.acquire().await?);
+    let job = recorded_launch().await?;
+
+    app.job(launch_box(&job)?).await.assert_succeeded();
+    lock.release().await?;
+
+    let log = stored_log().await?;
+    assert_eq!(Job::find_or_fail(job.id).await?.state, JobState::Done, "{log}");
+    let machines = project.lock().unwrap().machines.clone();
+    assert!(
+        !machines.contains(&left) && !machines.contains(&verifier_left),
+        "{machines:?}"
+    );
+    assert!(
+        machines.contains(&running),
+        "a Box whose key's lock is held was deleted"
+    );
+    assert!(
+        machines.contains(&fresh),
+        "a Box younger than the build deadline was deleted"
+    );
+    assert!(
+        log.contains("deleting kb-aaaaaaaaaaaa, left by a build that did not finish"),
+        "{log}"
+    );
+    assert!(log.contains("kb-bbbbbbbbbbbb kept, a build of their key runs"), "{log}");
+    // The sweep runs before this build's own builder exists.
+    let commands: Vec<String> = processes.ran().iter().map(|p| p.command().to_owned()).collect();
+    let swept = commands
+        .iter()
+        .position(|c| c.contains("delete /sc/acme/boxes/kb-aaaaaaaaaaaa"))
+        .unwrap();
+    let builder = commands
+        .iter()
+        .position(|c| c.starts_with("sc create /sc/acme/boxes/kb-"))
+        .unwrap();
+    assert!(swept < builder);
 
     Ok(())
 }
