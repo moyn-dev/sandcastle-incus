@@ -77,8 +77,19 @@ func TestValidateFailsClosedWhenE2EDisabled(t *testing.T) {
 	}
 }
 
+func TestValidateRefusesWithoutAnExplicitRemote(t *testing.T) {
+	t.Setenv("SANDCASTLE_E2E", "1")
+	t.Setenv("SANDCASTLE_E2E_REMOTE", "")
+
+	err := LoadConfig().Validate()
+	if err == nil || !strings.Contains(err.Error(), "set SANDCASTLE_E2E_REMOTE") {
+		t.Fatalf("Validate() = %v, want a refusal that names SANDCASTLE_E2E_REMOTE", err)
+	}
+}
+
 func TestValidateAcceptsMinimalEnabledConfig(t *testing.T) {
 	t.Setenv("SANDCASTLE_E2E", "1")
+	t.Setenv("SANDCASTLE_E2E_REMOTE", "local")
 
 	config := LoadConfig()
 	if err := config.Validate(); err != nil {
@@ -88,6 +99,7 @@ func TestValidateAcceptsMinimalEnabledConfig(t *testing.T) {
 
 func TestValidateRejectsInvalidTailscaleTag(t *testing.T) {
 	t.Setenv("SANDCASTLE_E2E", "1")
+	t.Setenv("SANDCASTLE_E2E_REMOTE", "local")
 	t.Setenv("SANDCASTLE_E2E_TAILSCALE_TAG", "sandcastle")
 
 	config := LoadConfig()

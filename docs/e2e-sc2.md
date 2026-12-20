@@ -3342,9 +3342,32 @@ references are `<project>:<machine>` (`sc create zp:web`).
 ```bash
 # from an enrolled client: `sc login` done as a Sandcastle Admin, tenant tailnet route approved,
 # dig/openssl/curl/jq on PATH, .env.sc2 carrying the two gate variables
-SANDCASTLE_E2E=1 scripts/e2e.sh pdz            # sources .env.sc2, runs TestPublicDNSZonePhase12E2E → scripts/e2e-pdz.sh
-SANDCASTLE_E2E=1 make e2e-safe                 # same, after the unit + gated tiers
+SANDCASTLE_E2E=1 SANDCASTLE_E2E_REMOTE=<test remote> scripts/e2e.sh pdz   # sources .env.sc2, runs TestPublicDNSZonePhase12E2E → scripts/e2e-pdz.sh
+SANDCASTLE_E2E=1 SANDCASTLE_E2E_REMOTE=<test remote> make e2e-safe        # same, after the unit + gated tiers
 ```
+
+**The target guard (#497).** Phase 12 never runs against the caller's default `sc` remote: on a Kitchen Box that
+is the production install, and a 2026-12-19 run created and removed a project, a machine and a zone there.
+`scripts/e2e-target.sh` holds the guard; `scripts/e2e.sh pdz`/`publications`, `scripts/e2e-pdz.sh`,
+`scripts/e2e-machine-publications.sh` and `scripts/e2e-kitchen-hostnames.sh` call it before any `sc` command.
+With `SANDCASTLE_E2E=1` and the gate variables set:
+
+- `SANDCASTLE_E2E_REMOTE` unset → exit 2, `refuses to run against the default sc remote`, before `go test` builds
+  anything and before any `sc` call.
+- `SANDCASTLE_E2E_REMOTE` without the e2e mark (`e2e` at the start of the name or after `-`, `.` or `_`: `e2e`,
+  `e2e-pdz`, `kitchen-e2e`) → exit 2, `does not carry the e2e mark`, before any `sc` call.
+- A marked name that `sc remote list --long` does not show as the current remote with an Auth Hostname → exit 2,
+  `to an enrolled install with an Auth Hostname`. That check is offline.
+- Otherwise the script prints `e2e target: sc remote <name>, Auth App <host>` and exports
+  `SANDCASTLE_REMOTE=<name>`, so every later `sc` call runs against it, whatever `config.yml`, a `.sandcastle`
+  file or the caller's own `SANDCASTLE_REMOTE` selects.
+
+Enrol the test install under a marked remote name. The Go harness has no default remote either:
+`LoadConfig` no longer falls back to `local`, and `Validate` refuses an empty `SANDCASTLE_E2E_REMOTE`, so the
+`incus`, `images` and publication tiers name their target too. `scripts/e2e-shared-tenant.sh` (Phase 13) refuses
+in local admin mode without `SANDCASTLE_E2E_ADMIN_REMOTE`. Without `SANDCASTLE_E2E=1` or without the gate
+variables the tier still prints `SKIP:` and exits 0. The tests are
+`internal/e2e/e2e_target_script_test.go`, with a stub `sc` whose default remote is a production install.
 The script drives 12a → 12b (with the move to `machine` routing) → 12c/12d (create: `DNS:` + `Public name:` lines,
 A records at `1.1.1.1`, the Project Certificate `ok`, `sc project status`,
 `openssl s_client`, HTTPS on the derived name) → 12g (`sc create --hostname` with an apex-level name, the
