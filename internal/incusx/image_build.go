@@ -120,9 +120,12 @@ func ImageBuildProjectConfig(network string) map[string]string {
 
 // ImageBuildNetworkConfig is the build bridge: NAT to the uplink, no IPv6, the egress ACL, everything not
 // rejected by it allowed out and nothing in.
-func ImageBuildNetworkConfig(acl string) map[string]string {
+func ImageBuildNetworkConfig(acl, subnet string) map[string]string {
+	if subnet == "" {
+		subnet = "auto"
+	}
 	return map[string]string{
-		"ipv4.address":                         "auto",
+		"ipv4.address":                         subnet,
 		"ipv4.nat":                             "true",
 		"ipv6.address":                         "none",
 		"security.acls":                        acl,
@@ -174,6 +177,8 @@ type ImageBuildDeployRequest struct {
 	Processes          int
 	BuildMinutes       int
 	Deny               []string
+	// Subnet is the build bridge's gateway address and prefix, or empty for one Incus picks.
+	Subnet string
 	// Binary is the linux build of this program for the controller Machine's architecture, given its
 	// architecture (amd64 or arm64).
 	Binary       func(arch string) ([]byte, error)
@@ -308,7 +313,7 @@ rm -rf /var/lib/apt/lists/*
 truncate -s 0 /etc/machine-id
 docker --version`
 
-func (c TenantCreator) ensureImageBuildNetwork(raw incus.InstanceServer, network, acl string, deny []string) ([]string, error) {
+func (c TenantCreator) ensureImageBuildNetwork(raw incus.InstanceServer, network, acl, subnet string, deny []string) ([]string, error) {
 	var changed []string
 	rules, err := ImageBuildACLRules(deny)
 	if err != nil {
@@ -330,14 +335,14 @@ func (c TenantCreator) ensureImageBuildNetwork(raw incus.InstanceServer, network
 		}
 		changed = append(changed, "acl "+acl+" rules")
 	}
-	want := ImageBuildNetworkConfig(acl)
+	want := ImageBuildNetworkConfig(acl, subnet)
 	if current, etag, err := def.GetNetwork(network); err != nil {
 		if !api.StatusErrorCheck(err, http.StatusNotFound) {
 			return nil, fmt.Errorf("read the network %s: %w", network, err)
 		}
 		if err := def.CreateNetwork(api.NetworksPost{Name: network, Type: "bridge",
 			NetworkPut: api.NetworkPut{Description: "Sandcastle image build workers (ADR-0042)", Config: want}}); err != nil {
-			return nil, fmt.Errorf("create the network %s: %w", network, err)
+			return nil, fmt.Errorf("create the network %s (name a free range with --subnet, such as 10.249.0.1/24): %w", network, err)
 		}
 		changed = append(changed, "network "+network)
 	} else {
@@ -346,7 +351,7 @@ func (c TenantCreator) ensureImageBuildNetwork(raw incus.InstanceServer, network
 			config[k] = v
 		}
 		for k, v := range want {
-			if k == "ipv4.address" && config[k] != "" {
+			if k == "ipv4.address" && config[k] != "" && v == "auto" {
 				continue
 			}
 			if config[k] != v {
@@ -537,7 +542,7 @@ func (c TenantCreator) DeployImageBuild(ctx context.Context, req ImageBuildDeplo
 	if err := c.storeImageBuildRecord(server, prefix, tenantName, &record); err != nil {
 		return result, err
 	}
-	what, err := c.ensureImageBuildNetwork(raw, network, acl, req.Deny)
+	what, err := c.ensureImageBuildNetwork(raw, network, acl, req.Subnet, req.Deny)
 	if err != nil {
 		return result, err
 	}

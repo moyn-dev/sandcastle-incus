@@ -116,6 +116,7 @@ Running it again changes only what differs. Then enroll the Kitchen with
 	f.IntVar(&req.Processes, "processes", 4000, "processes of one worker (containers)")
 	f.IntVar(&req.BuildMinutes, "build-minutes", 30, "time one attempt may take, from the worker's create to the packaged image")
 	f.StringSliceVar(&req.Deny, "deny", nil, "more destinations (CIDR) workers must not reach, such as the host's public address")
+	f.StringVar(&req.Subnet, "subnet", "", "the build bridge's address and prefix, such as 10.249.0.1/24 (default: a free range Incus picks)")
 	f.StringVar(&req.IncusAddress, "incus-address", "", "https URL the controller reaches Incus at (default: the tenant network's gateway)")
 	f.StringVar(&binaryPath, "binary", "", "linux sc-adm binary for the controller's architecture (default: this one, when it is a linux build of that architecture)")
 	return command

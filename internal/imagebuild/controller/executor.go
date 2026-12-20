@@ -69,8 +69,12 @@ func NewExecutor(cfg Config, st *store.Store, incus worker.Incus, owner string, 
 
 // Run claims and runs jobs until ctx ends. Each pass first recovers lapsed claims and does pending cleanup.
 func (e *Executor) Run(ctx context.Context) error {
+	var swept time.Time
 	for {
-		e.Sweep(ctx)
+		if time.Since(swept) >= time.Minute || e.idle < time.Second {
+			e.Sweep(ctx)
+			swept = time.Now()
+		}
 		job, fence, err := e.store.ClaimNext(ctx, e.owner)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -93,6 +97,7 @@ func (e *Executor) Run(ctx context.Context) error {
 			continue
 		}
 		e.Attempt(ctx, job, fence)
+		swept = time.Time{}
 	}
 }
 
@@ -214,6 +219,11 @@ type attempt struct {
 // Attempt runs one claimed job to ready, failed or cancelled. The worker is deleted on every way out, and the
 // partial image files with it.
 func (e *Executor) Attempt(ctx context.Context, job *store.Job, fence store.Fence) {
+	e.AttemptWithin(ctx, job, fence, e.limit)
+}
+
+// AttemptWithin is Attempt with its own time limit.
+func (e *Executor) AttemptWithin(ctx context.Context, job *store.Job, fence store.Fence, limit time.Duration) {
 	a := &attempt{e: e, job: job, fence: fence, worker: worker.Name(job.ID, fence.Epoch), cancelled: make(chan struct{})}
 	a.log = &jobLog{store: e.store, fence: fence, logf: e.logf}
 	e.mu.Lock()
@@ -226,7 +236,6 @@ func (e *Executor) Attempt(ctx context.Context, job *store.Job, fence store.Fenc
 		e.mu.Unlock()
 	}()
 
-	limit := e.limit
 	if until := time.Until(job.Deadline); !job.Deadline.IsZero() && until < limit {
 		limit = until
 	}

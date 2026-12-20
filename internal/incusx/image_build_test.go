@@ -61,9 +61,9 @@ func TestTheWorkersEgressRejectsEveryPrivateTailnetAndHostDestination(t *testing
 }
 
 func TestTheBuildNetworkLetsNothingInAndOnlyAllowedTrafficOut(t *testing.T) {
-	c := ImageBuildNetworkConfig("ibn-x-egress")
+	c := ImageBuildNetworkConfig("ibn-x-egress", "")
 	if c["security.acls"] != "ibn-x-egress" || c["security.acls.default.ingress.action"] != "reject" ||
-		c["security.acls.default.egress.action"] != "allow" || c["ipv6.address"] != "none" {
+		c["security.acls.default.egress.action"] != "allow" || c["ipv6.address"] != "none" || c["ipv4.address"] != "auto" {
 		t.Fatalf("network config %v", c)
 	}
 }

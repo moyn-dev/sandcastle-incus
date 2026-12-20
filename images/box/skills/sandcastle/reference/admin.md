@@ -309,7 +309,7 @@ and publishing it (`sc image save`, or `mise run image:dev:build-in-project`).
 
 ```bash
 sc-adm image-build deploy --tenant T [--worker-type container|virtual-machine] [--cpus 2] [--memory-mib 4096] \
-  [--disk-gib 30] [--processes 4000] [--build-minutes 30] [--deny CIDR]...   # controller + restricted build project
+  [--disk-gib 30] [--processes 4000] [--build-minutes 30] [--deny CIDR]... [--subnet CIDR]   # controller + restricted build project
 sc-adm image-build enroll --tenant T      # the Kitchen's key on its Machine, enrollment, KITCHEN_IMAGE_BUILD_SERVICE drop-in
 sc-adm image-build status --tenant T      # controller, workers now, enrollments, egress rules
 sc-adm image-build unenroll --tenant T    # back to the Kitchen's builder Box

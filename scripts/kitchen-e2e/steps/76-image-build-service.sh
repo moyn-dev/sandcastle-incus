@@ -48,9 +48,9 @@ ibs_run() {
   rc_of kitchen "systemctl show kitchen-bake.service -p Environment | grep -c KITCHEN_IMAGE_BUILD_SERVICE || true"
   same "$out" 0 "the setting before enrollment"
 
-  rc_of vmsh "sc-adm image-build deploy --tenant $TENANT --build-minutes 20 </dev/null"
+  rc_of vmsh "sc-adm image-build deploy --tenant $TENANT --subnet 10.249.0.1/24 --build-minutes 20 </dev/null"
   [ "$rc" = 0 ] || fail "sc-adm image-build deploy failed"
-  rc_of vmsh "sc-adm image-build deploy --tenant $TENANT --build-minutes 20 </dev/null"
+  rc_of vmsh "sc-adm image-build deploy --tenant $TENANT --subnet 10.249.0.1/24 --build-minutes 20 </dev/null"
   has "$out" "Nothing changed." "a second deploy"
   rc_of vmsh "incus project get $IBS_PROJECT restricted.containers.privilege; incus project get $IBS_PROJECT restricted.networks.access"
   has "$out" "unprivileged" "the build project's privilege"
@@ -152,12 +152,12 @@ ibs_run() {
   same "$out" 0 "workers after the cancel by request id"
 
   # A build past its limit fails with deadline and leaves no worker.
-  vmsh "sc-adm image-build deploy --tenant $TENANT --build-minutes 1 </dev/null >/dev/null"
+  vmsh "sc-adm image-build deploy --tenant $TENANT --subnet 10.249.0.1/24 --build-minutes 1 </dev/null >/dev/null"
   rc_of ibs_remote ibs-deadline $'FROM sandcastle/kitchen-base:1\nRUN sleep 900\n'
   has "$out" "_deadline" "the build past its limit"
   rc_of ibs_workers
   same "$out" 0 "workers after a deadline"
-  vmsh "sc-adm image-build deploy --tenant $TENANT --build-minutes 20 </dev/null >/dev/null"
+  vmsh "sc-adm image-build deploy --tenant $TENANT --subnet 10.249.0.1/24 --build-minutes 20 </dev/null >/dev/null"
 
   # Refusals: no client certificate, a certificate nobody enrolled, one enrolled for another Launch Project.
   local job
