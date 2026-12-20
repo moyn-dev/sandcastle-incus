@@ -149,11 +149,11 @@ RUN echo $stamp >/etc/kitchen-h1
     same "$out" 1 "the description of $f"
   done
   rc_of vmsh "incus image list --project $KT_BOXES -f csv -c f | sort"
-  local before="$out"
+  local images_before="$out"
   rc_of kitchen_command "images:collect --grace-hours 0"
   echo "$out"
   rc_of vmsh "incus image list --project $KT_BOXES -f csv -c f | sort"
-  gone="$(comm -23 <(echo "$before") <(echo "$out"))"
+  gone="$(comm -23 <(echo "$images_before") <(echo "$out"))"
   for f in $listed; do has "$gone" "${f:0:12}" "the deleted image $f"; done
   same "$(echo "$gone" | grep -c . || true)" "$(echo "$listed" | grep -c .)" "the number of images deleted"
   for f in $protected; do has "$out" "${f:0:12}" "the protected image $f"; done
