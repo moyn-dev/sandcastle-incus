@@ -13597,3 +13597,40 @@ other image.
 page compares the Box's image with the repository's newest build in the Launch Project, without GitHub: a default
 branch that moved without a build yet shows `none` until a Launch logs the drift line. The Rebuild button is a web
 route beside the CLI's, with the session's token.
+
+## 2026-12-20 — #472 PR 08/09: the isolated image build service (ADR-0042)
+
+**The worker builds the Kitchen's tar, not the pinned recipe plan.** The WIP controller (`issues/472-pr08-wip`)
+admitted a `recipe.Spec` and planned it against the signed Kitchen base approvals and the install registry (PR 06).
+Neither exists on most installs, and the Kitchen's Launch already computes its own build key and tar. The service takes
+that tar and key, so the Kitchen's cache, aliases and phases stay the same. The plan op, the approvals and the
+registry mirror are removed from the controller. Alternative: keep both inputs. That would mean two submission shapes
+and a path no Launch uses. Feeding the pinned plan to the worker is the next step.
+
+**The controller hands files over; the Kitchen imports.** The controller's Incus certificate is restricted to the
+build project. Importing into the Launch Project itself would need a credential that reaches every Box. The Kitchen
+fetches the split image over mTLS, checks its fingerprint, and runs its existing import, verifier Box and alias steps.
+A test boot in the build project was considered. It would need Sandcastle's provisioning there, and the verifier Box
+proves the same thing on the real path.
+
+**The setting is a systemd drop-in, not an `--env-file` line.** `sc-adm kitchen deploy` rewrites the env file and
+keeps only the settings it knows, so an extra line would vanish on the next deploy unless the operator passed the file
+again. A drop-in per Kitchen unit survives deploys and updates, and `unenroll` removes it.
+
+**The tar is the request body, and the envelope travels in a header.** A JSON body would carry up to 80 MiB as base64
+in memory. The envelope (key, recipe path, commit, architecture, request ID) is at most 8 KiB, so it is checked before
+any byte of the body is read. The client buffers the tar so it can resend it.
+
+**The build project's name does not start with the install prefix** (`imagebuild-<prefix>-<tenant>`), so nothing that
+grants or lists a tenant's projects by name reaches the workers.
+
+**Packaging moved to `internal/machineimage.Package`.** The controller and `sc image build package` share one
+implementation. `sc image build package` now calls it unchanged.
+
+**The client always asks with `--refresh` for a rebuild and plain for a miss.** A plain request whose key has a
+verified version answers `hit`, but that version's files may be gone after two hours. The client then asks again with
+`--refresh` under `<request id>-again`. That costs a build only when the Kitchen lost its alias and the service still
+remembers the key.
+
+**`docker.io` on Debian 13 is the worker image.** It is built once at deploy, on the build network, from
+`images:debian/13`. `--refresh-worker-image` rebuilds it. A pinned worker image release is future work.
