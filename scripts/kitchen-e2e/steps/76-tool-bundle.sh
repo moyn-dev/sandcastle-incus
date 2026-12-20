@@ -77,8 +77,8 @@ tb_run() {
   same "$(sed -n 5p <<<"$out")" active "T3 after the Launch"
   same "$(sed -n 7p <<<"$out")" inactive "T3 while the setup ran"
   matches "$(sed -n 8p <<<"$out")" "0\.7\.1" "jot while the setup ran"
-  rc_of box "$MOCK_BOX" 'echo work >~/widgets/e2e-work.txt; ls ~/.local/share/mise/downloads 2>/dev/null | wc -l; systemctl --user show -p ActiveEnterTimestampMonotonic --value kitchen-t3.service; date +%s'
-  same "$(sed -n 1p <<<"$out")" 0 "mise downloads on the Box"
+  rc_of box "$MOCK_BOX" 'echo work >~/widgets/e2e-work.txt; find ~/.local/share/mise/downloads ~/.local/share/mise/installs -mindepth 1 -maxdepth 2 -newermt "$(uptime -s)" 2>/dev/null | wc -l; systemctl --user show -p ActiveEnterTimestampMonotonic --value kitchen-t3.service; date +%s'
+  same "$(sed -n 1p <<<"$out")" 0 "mise downloads or installs since the Box booted (the image's own are older)"
   local setup_at
   setup_at="$(sed -n 6p <<<"$first_install")"
   [ "$setup_at" -le "$(sed -n 3p <<<"$out")" ] || fail "the setup ran after now"
