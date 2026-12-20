@@ -22,6 +22,7 @@ func TestKitchenHostnamesScriptServesStep27gOnLoopback(t *testing.T) {
 	connects := filepath.Join(dir, "connects")
 	stubs := map[string]string{
 		"sc": `case "$1" in
+  remote) echo "*  $SANDCASTLE_REMOTE  boxes  auth.e2e.example" ;;
   ls) echo '{"machines":[{"name":"box1","privateIP":"10.0.0.5","publicHostnames":["box1.boxes.example.test"]}]}' ;;
   project) echo '{"routing":"sidecar"}' ;;
   connect) printf '%s\n' "${@: -1}" >> "` + connects + `" ;;
@@ -41,6 +42,7 @@ esac`,
 	command.Env = append(os.Environ(),
 		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"SANDCASTLE_E2E=1",
+		"SANDCASTLE_E2E_REMOTE=kitchen-e2e",
 		"SANDCASTLE_E2E_CLOUDFLARE_TOKEN=token",
 		"SANDCASTLE_E2E_PUBLIC_DNS_ZONE=example.test",
 		"SANDCASTLE_E2E_SANDCASTLE_BIN="+filepath.Join(dir, "sc"),

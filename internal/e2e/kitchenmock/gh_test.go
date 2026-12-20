@@ -15,6 +15,7 @@ import (
 // use it with gh and git, as README.md describes.
 func ghEnv(t *testing.T) ([]string, string) {
 	t.Helper()
+	t.Setenv("PATH", withoutBoxWrappers(os.Getenv("PATH")))
 	if _, err := exec.LookPath("gh"); err != nil {
 		t.Skip("gh is not on PATH")
 	}
@@ -50,6 +51,19 @@ func ghEnv(t *testing.T) ([]string, string) {
 		t.Fatal(err)
 	}
 	return env, home
+}
+
+// withoutBoxWrappers drops the Kitchen Box's wrapper directories (~/.kitchen-setup/box/bin) from a PATH. The
+// Box's gh wrapper needs $HOME/.kitchen-setup, which the tests' scratch HOME lacks (#496); the tests must reach
+// the real gh, both directly and through git's credential helper.
+func withoutBoxWrappers(path string) string {
+	var kept []string
+	for _, dir := range filepath.SplitList(path) {
+		if !strings.Contains(filepath.ToSlash(dir), "/.kitchen-setup/") {
+			kept = append(kept, dir)
+		}
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
 }
 
 func withoutVars(env []string, names ...string) []string {

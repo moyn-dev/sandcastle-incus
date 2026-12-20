@@ -4,7 +4,9 @@
 # This is intentionally an opt-in, destructive phase. It is run only after a
 # NEW nested Incus VM has installed the Auth App with --ingress cloudflare and
 # --simulate-github-token, and a separately enrolled Tailnet client has the
-# tenant subnet route. Do not point it at an OAuth-backed or production install.
+# tenant subnet route. Do not point it at an OAuth-backed or production install:
+# SANDCASTLE_E2E_REMOTE must name that install's sc remote, with the e2e mark
+# (scripts/e2e-target.sh), or the script refuses.
 set -euo pipefail
 
 TOKEN="${SANDCASTLE_E2E_CLOUDFLARE_TOKEN:-}"
@@ -15,10 +17,14 @@ ZONE="${SANDCASTLE_E2E_PUBLIC_DNS_ZONE:-}"
 ZONE="$(printf %s "$ZONE" | tr 'A-Z' 'a-z' | sed 's/\.$//')"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/e2e-target.sh
+. "$REPO_ROOT/scripts/e2e-target.sh"
+e2e_require_test_remote "the Machine publication lifecycle"
 BIN="${SANDCASTLE_E2E_SANDCASTLE_BIN:-${REPO_ROOT}/bin/sc}"
 [[ -x "$BIN" ]] || BIN="$(command -v sc || true)"
 [[ -n "$BIN" && -x "$BIN" ]] || { echo "error: set SANDCASTLE_E2E_SANDCASTLE_BIN or build bin/sc" >&2; exit 2; }
 for tool in curl dig jq openssl sha256sum timeout; do command -v "$tool" >/dev/null || { echo "error: $tool is required" >&2; exit 2; }; done
+e2e_check_target "the Machine publication lifecycle" "$BIN"
 
 sc() { "$BIN" "$@"; }
 sc_adm() { "$BIN" admin "$@"; }

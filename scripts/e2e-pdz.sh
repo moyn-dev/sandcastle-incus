@@ -31,6 +31,8 @@
 # SANDCASTLE_E2E_PUBLIC_DNS_ZONE is unset — never a failure.
 #
 # Prereqs (a TEST install, never production — the zone gets real records):
+#   - SANDCASTLE_E2E_REMOTE names the test install's sc remote, and the name carries the e2e mark
+#     (scripts/e2e-target.sh). Every sc call is pinned to it; without it the script refuses (exit 2).
 #   - The install was deployed with
 #         --acme-directory https://acme-staging-v02.api.letsencrypt.org/directory
 #     (staging: no production budget is spent; browser trust is NOT asserted).
@@ -40,6 +42,7 @@
 #   - `dig`, `openssl`, `curl`, `jq` on PATH.
 #
 # Env:
+#   SANDCASTLE_E2E_REMOTE            the test install's sc remote, e.g. kitchen-e2e                [required]
 #   SANDCASTLE_E2E_CLOUDFLARE_TOKEN  Cloudflare API token: Zone>DNS>Edit + Zone>Zone>Read on the zone  [gate]
 #   SANDCASTLE_E2E_PUBLIC_DNS_ZONE   the dedicated test zone, e.g. e2e.example.dev                    [gate]
 #   SANDCASTLE_E2E_RUN_ID            run id; the project domain is e2e-<id>.<zone>, the explicit
@@ -60,6 +63,9 @@ fi
 ZONE="$(printf %s "$ZONE" | tr 'A-Z' 'a-z' | sed 's/\.$//')"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/e2e-target.sh
+. "$REPO_ROOT/scripts/e2e-target.sh"
+e2e_require_test_remote "e2e Phase 12"
 BIN="${SANDCASTLE_E2E_SANDCASTLE_BIN:-}"
 if [[ -z "$BIN" ]]; then
   if [[ -x "$REPO_ROOT/bin/sc" ]]; then BIN="$REPO_ROOT/bin/sc"; else BIN="$(command -v sc || true)"; fi
@@ -68,6 +74,7 @@ fi
 for tool in dig openssl curl jq; do
   command -v "$tool" >/dev/null || { echo "error: $tool is required on PATH" >&2; exit 2; }
 done
+e2e_check_target "e2e Phase 12" "$BIN"
 
 sc()     { "$BIN" "$@"; }
 sc_adm() { "$BIN" admin "$@"; }   # sc admin … is the sc-adm tree (same binary, same code)

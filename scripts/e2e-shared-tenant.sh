@@ -11,7 +11,8 @@
 # The admin side (sc-adm create tenant / grant / revoke) runs where the admin
 # Incus socket is: pass it as SANDCASTLE_E2E_ADMIN_EXEC (a command prefix,
 # e.g. "incus exec big:sc-shared-e2e --" when the install lives in a VM);
-# empty runs sc-adm locally. Likewise SANDCASTLE_E2E_CLIENT_EXEC prefixes
+# empty runs sc-adm locally against the Incus remote SANDCASTLE_E2E_ADMIN_REMOTE
+# names; it refuses without one, never guessing the admin remote (#497). Likewise SANDCASTLE_E2E_CLIENT_EXEC prefixes
 # every client-side command (sc, ssh, config reads) so the whole phase can be
 # driven from an operator laptop that reaches both through Incus, e.g.
 # "incus exec big:e2e-pdz-client --env HOME=/root --".
@@ -27,6 +28,11 @@ PREFIX="${SANDCASTLE_E2E_PREFIX:-sh}"
 ADMIN_EXEC="${SANDCASTLE_E2E_ADMIN_EXEC:-}"
 CLIENT_EXEC="${SANDCASTLE_E2E_CLIENT_EXEC:-}"
 TS_KEY="${TAILSCALE_AUTH_KEY:-}"
+ADMIN_REMOTE="${SANDCASTLE_E2E_ADMIN_REMOTE:-}"
+if [[ -z "$ADMIN_EXEC" && -z "$ADMIN_REMOTE" ]]; then
+  echo "error: set SANDCASTLE_E2E_ADMIN_REMOTE to the test install's Incus remote, or SANDCASTLE_E2E_ADMIN_EXEC; Phase 13 never guesses the admin remote, which can host production (#497)" >&2
+  exit 2
+fi
 [[ -n "$TS_KEY" ]] || { echo "error: TAILSCALE_AUTH_KEY is required (the shared tenant's sidecar joins the tailnet with it)" >&2; exit 2; }
 BIN="${SANDCASTLE_E2E_SANDCASTLE_BIN:-sc}"
 if [[ -z "$CLIENT_EXEC" ]]; then
@@ -41,7 +47,7 @@ adm() { # admin plane at the Incus socket
   if [[ -n "$ADMIN_EXEC" ]]; then
     $ADMIN_EXEC env SANDCASTLE_REMOTE=local SANDCASTLE_INCUS_PROJECT_PREFIX="$PREFIX" sandcastle-admin "$@"
   else
-    env SANDCASTLE_INCUS_PROJECT_PREFIX="$PREFIX" "$BIN" admin "$@"
+    env SANDCASTLE_REMOTE="$ADMIN_REMOTE" SANDCASTLE_INCUS_PROJECT_PREFIX="$PREFIX" "$BIN" admin "$@"
   fi
 }
 pass() { echo "PASS: $*"; }
