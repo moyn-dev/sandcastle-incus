@@ -47,6 +47,8 @@ RUN echo $stamp >/etc/kitchen-h1
   local three four build build_four
   rc_of browser "post alice /$MOCK_REPO/issues/3"
   three="$(job_path "$out")"
+  # A Launch's POST leaves the session at sign-in for the next one, as di_launch knows: sign in again.
+  github_signin alice alice >/dev/null
   rc_of browser "post alice /$MOCK_REPO/issues/4"
   four="$(job_path "$out")"
   [ -n "$three" ] && [ -n "$four" ] || fail "a launch did not redirect to a job page"
