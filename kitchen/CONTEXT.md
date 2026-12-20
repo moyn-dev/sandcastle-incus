@@ -130,6 +130,21 @@ alias `kitchen-dockerfile-<key>`, and every new Box of the repository starts
 from it. It holds no secret, so readers and writers get the same image; a
 repository with one never gets a Repository image.
 
+## Build job
+
+The job that builds a repository's Dockerfile image when a Launch finds none
+for its build key, on the Kitchen's second worker. A repository has one build
+job or rebuild at a time. Every Launch that misses meanwhile **waits** for it:
+the Launch stays running, holds no worker, shows the build's log as it goes,
+and goes on when the build is done, or fails with the build's reason.
+
+## Unused Dockerfile image
+
+A Dockerfile image of the Kitchen's that nothing needs any more: not the
+image its repository's new Boxes boot, not the one before a rebuild, not one a
+Box was created from, and not one a Launch is about to boot. The Kitchen
+deletes those every hour. It never deletes an image it did not build.
+
 ## Kitchen admin
 
 A person the operator names when deploying the Kitchen. Kitchen admins change

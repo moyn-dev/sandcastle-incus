@@ -13513,3 +13513,62 @@ failed unit: with the keeper active, systemd does start it again, after its star
 **The image before a rebuild keeps an alias, and only one.** Moving the cache alias leaves the old image without a name; Incus keeps it, and nothing would ever remove it. `kitchen-dockerfile-previous-<32 hex>` names it, for a rollback with `sc image alias set`, and the image that alias named before is removed. Deleting the old image at once was rejected: a Launch that read the old fingerprint just before the move would fail its `sc create`. Two builds back is old enough for that race to be gone. A rebuild that does not get the key's lock stops instead of waiting: the other build is as fresh.
 
 **`failed()` no longer says "The Launch does not fall back".** The sentence belongs to the caller: a Launch adds it (`Failure::then`), a rebuild adds that the alias still names the image before.
+
+## 2026-12-20 — #472 H1: a Launch waits for its build without a worker; collection; the image on the job page
+
+**Releasing the Launch worker: a delayed poll job, not a stored continuation.** On a miss the Launch starts the
+repository's build job (`JobKind::Build`, queue `bakes`) or joins the one that runs, and returns its worker. A
+separate queued job, `AwaitDockerfileImage`, polls every 10 seconds; each poll copies the build's new log lines
+into the Launch's log and queues the next, and the poll that sees the build `done` runs the Launch again from its
+start. Alternatives: (a) the build job dispatches every waiting Launch's continuation when it ends — needs each
+Launch's token stored in a table of its own, and a lost dispatch leaves the Launch stuck; (b) re-dispatching
+`LaunchBox` itself with a delay — every poll would re-run the Launch's first steps (mint a token, read repository
+secrets and 1Password) and its log would repeat; (c) the plan's `LaunchImage` row with an encrypted continuation and
+a lease — the controller of plan PR 08 does not exist, and the queue already persists delayed jobs with the token
+encrypted. The poll keeps the token where `LaunchBox` keeps it (the queue's payload, encrypted with `APP_KEY`), so
+no new place holds a credential. A separate job type rather than a field on `LaunchBox` leaves its 41 call sites
+alone. The cost is one short worker turn per poll, and the first part of the Launch (token, secrets) runs twice
+for a cold build, as a retry does; moving the image choice before secrets (plan PR 14) changes the pinned request
+order of Launches without `[image]` and stays for PR 14.
+
+**Dedupe by the existing claim.** The build job's `machine` is `rebuild_machine(repository)`, the rebuild's, so the
+partial unique index of unfinished `box_jobs` gives one build or rebuild per repository, and `Start::Busy` is the
+join. Concurrent Launches of one key are of one repository, so they join one build. Two repositories with the same
+key still serialize on the key's lock, and the second finds the alias.
+
+**Restart recovery.** The queue re-delivers a killed attempt after its 60-second lease. The key's cache lock would
+stay held for its 40 minutes, so each attempt notes the lock's owner in the cache (`kitchen-dockerfile-holder:<job
+id>`), and the next attempt releases exactly that owner's lock. Forcing the lock open would also have worked while
+every build runs on the one `bakes` worker, but would break the lock's guard against a second worker. The build's
+own leftover builder and verifier are deleted at the start of every build, as before. A Launch whose polls stop is
+ended by the scheduler after 10 minutes without a poll, and every wait ends after 90 minutes, with a sentence that
+says to launch again.
+
+**`LaunchBox` back to 30 minutes and `DEADLINE` to 27.** MVP-B raised them to 50/47 for the inline build; the build
+is no longer in the attempt. `LOST_AFTER_MINUTES` stays 105: the build job's 40 minutes need twice that.
+
+**Collection keeps what the catalog says is current, not what GitHub says.** Asking GitHub for each repository's
+current key would need a token per repository on the schedule. The current image of a repository is the newest image
+its key's main alias names, by the repository id the import's description carries. A repository whose default branch
+moved to a new key keeps its old image until the new one is built, which is what its next Launch needs anyway. Kept
+as well: the `-previous-` image, any fingerprint a Box's record names, any a Launch leased, anything younger than 6
+hours, and any image with an alias the Kitchen did not set. No report-only mode on the schedule: the rules only delete
+the Kitchen's own images that no record names, and `kitchen images:collect --dry-run` reports.
+
+**Leases.** A hit reads the alias under the lock each deletion takes and leaves a 60-minute cache entry for the
+fingerprint, longer than a Launch's attempt; once the Machine exists the record names the image. The lease is not
+released early, because two Launches may lease one fingerprint.
+
+**`sc image list --all` and `sc image rm <fingerprint>`.** The Kitchen must see and delete images without an alias
+(a candidate whose alias was lost, or the image two builds back when moving the previous alias failed). Both are
+additive: `list` without `--all` and `rm <alias>` behave as before, and a fingerprint is taken only in full.
+
+**A stock re-create clears the record's image.** MVP-C wrote `dockerfile_alias`/`dockerfile_fingerprint` only when a
+Machine came from a Dockerfile image, so a Box re-created from the stock image after an opt-out kept naming the old
+image, and the collection would have kept that image for good. A new Machine now writes both columns, `NULL` for any
+other image.
+
+**The job page.** The image state is a deferred Inertia prop, so the page's 2-second polls run no `sc`. Drift on the
+page compares the Box's image with the repository's newest build in the Launch Project, without GitHub: a default
+branch that moved without a build yet shows `none` until a Launch logs the drift line. The Rebuild button is a web
+route beside the CLI's, with the session's token.
