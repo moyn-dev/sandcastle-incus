@@ -14,17 +14,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use laravel::auth::social::Token;
 use laravel::cache::{self, LockTimeout};
+use laravel::model::update;
 use laravel::prelude::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::run::{self, Failure, FromImage, run_logged, stop, stream};
+use super::build_output;
+use super::run::{self, Failure, FromImage, run_logged, stop};
 use super::{BoxName, ContextPath, HostAccess, ImageAt, Snapshot, SnapshotRefused, image_at};
 use crate::actions::archives::Scratch;
 use crate::actions::github::ResolvedRepository;
 use crate::actions::github::image_tree::GitMode;
 use crate::actions::job_log::JobLog;
 use crate::actions::sc::{self, ScFailed};
+use crate::models::BoxRecord;
 
 include!(concat!(env!("OUT_DIR"), "/kitchen_base_files.rs"));
 
@@ -36,6 +39,7 @@ pub const CONTRACT_VERSION: u32 = 1;
 pub const BASE_TAG: &str = "sandcastle/kitchen-base:1";
 pub const ALIAS_PREFIX: &str = "kitchen-dockerfile-";
 const CANDIDATE_PREFIX: &str = "kitchen-dockerfile-candidate-";
+const PREVIOUS_PREFIX: &str = "kitchen-dockerfile-previous-";
 
 /// The lock store the server and the queue worker share.
 const LOCK_STORE: &str = "database";
@@ -75,14 +79,24 @@ impl BuildKey {
         format!("{CANDIDATE_PREFIX}{}", &self.0[..32])
     }
 
+    /// The image the cache alias named before a rebuild moved it, kept for a rollback.
+    pub fn previous(&self) -> String {
+        format!("{PREVIOUS_PREFIX}{}", &self.0[..32])
+    }
+
+    /// The 12 hex digits the builder, the verifier and the build's lock are named by.
+    fn short(&self) -> &str {
+        &self.0[..12]
+    }
+
     fn builder(&self) -> BoxName {
-        format!("kb-{}", &self.0[..12])
+        format!("kb-{}", self.short())
             .parse()
             .expect("kb- and hex is a Box name")
     }
 
     fn verifier(&self) -> BoxName {
-        format!("kv-{}", &self.0[..12])
+        format!("kv-{}", self.short())
             .parse()
             .expect("kv- and hex is a Box name")
     }
@@ -159,7 +173,7 @@ pub(super) async fn choose(
     token: &Token,
     repository: &ResolvedRepository,
     default_setup: Option<&str>,
-    exists: bool,
+    existing: Option<&BoxRecord>,
     log: &mut JobLog,
 ) -> Result<Chosen, Failure> {
     // A default branch's file that does not parse is no opt-in unless it names `[image]`: then
@@ -171,8 +185,51 @@ pub(super) async fn choose(
     if !asks {
         return Ok(Chosen::Legacy);
     }
+    let Some(planned) = plan(token, repository, log).await? else {
+        return Ok(Chosen::Legacy);
+    };
+    let Planned {
+        snapshot,
+        kept,
+        key,
+        recipe_sha256,
+    } = &planned;
+    if let Some(record) = existing {
+        drift(record, key, log).await?;
+        return Ok(Chosen::Existing);
+    }
+
+    let fingerprint = match cached(key).await? {
+        Some(fingerprint) => {
+            log.say(format!("Dockerfile image: hit, {} is {fingerprint}", key.alias()))
+                .await?;
+            fingerprint
+        }
+        None => locked_build(token, snapshot, kept, key, recipe_sha256, log)
+            .await
+            .map_err(|failure| failure.then(" The Launch does not fall back to another image; no Box was created."))?,
+    };
+
+    Ok(Chosen::Image(FromImage::dockerfile(key.alias(), fingerprint)))
+}
+
+/// What a build of the default branch's `[image]` reads, and its key.
+pub(super) struct Planned {
+    pub snapshot: Box<Snapshot>,
+    pub kept: Vec<ContextPath>,
+    pub key: BuildKey,
+    pub recipe_sha256: String,
+}
+
+/// Pins the default branch, applies the ignore rules and computes the build key, with a log line
+/// for each. `None` when the default branch has no `[image]`.
+pub(super) async fn plan(
+    token: &Token,
+    repository: &ResolvedRepository,
+    log: &mut JobLog,
+) -> Result<Option<Planned>, Failure> {
     let snapshot = match image_at(token, repository).await {
-        Ok(ImageAt::Legacy(_)) => return Ok(Chosen::Legacy),
+        Ok(ImageAt::Legacy(_)) => return Ok(None),
         Ok(ImageAt::Snapshot(snapshot)) => snapshot,
         Err(error) => {
             if let Some(refused) = error.downcast_ref::<SnapshotRefused>() {
@@ -192,11 +249,6 @@ pub(super) async fn choose(
         snapshot.commit.as_str()
     ))
     .await?;
-    if exists {
-        log.say("Dockerfile image: the Box exists and keeps its disk; only a new Box boots the image")
-            .await?;
-        return Ok(Chosen::Existing);
-    }
 
     let kept = surviving(&snapshot, log).await?;
     let recipe_sha256 = hex(&Sha256::digest(&snapshot.recipe_bytes));
@@ -220,16 +272,56 @@ pub(super) async fn choose(
     ))
     .await?;
 
-    let fingerprint = match cached(&key).await? {
-        Some(fingerprint) => {
-            log.say(format!("Dockerfile image: hit, {} is {fingerprint}", key.alias()))
-                .await?;
-            fingerprint
-        }
-        None => locked_build(token, &snapshot, &kept, &key, &recipe_sha256, log).await?,
-    };
+    Ok(Some(Planned {
+        snapshot,
+        kept,
+        key,
+        recipe_sha256,
+    }))
+}
 
-    Ok(Chosen::Image(FromImage::dockerfile(key.alias(), fingerprint)))
+/// A Box that exists keeps its disk. When its Machine was created from another key's image than
+/// the default branch builds now, the log says so, with both fingerprints, and nothing is built
+/// or replaced: a new image reaches the Box only when it is deleted and launched again.
+async fn drift(record: &BoxRecord, key: &BuildKey, log: &mut JobLog) -> Result<(), Failure> {
+    let current = key.alias();
+    let line = match (&record.dockerfile_alias, &record.dockerfile_fingerprint) {
+        (Some(alias), Some(fingerprint)) if *alias == current => {
+            format!("Dockerfile image: the Box exists and runs this key's image, {fingerprint}; it keeps its disk")
+        }
+        (Some(alias), fingerprint) => {
+            let now = match sc::image_aliases().await {
+                Ok(aliases) => aliases.into_iter().find(|found| found.name == current).map_or_else(
+                    || "not built yet".to_owned(),
+                    |found| found.fingerprint.to_ascii_lowercase(),
+                ),
+                Err(error) => format!("unknown ({error})"),
+            };
+            format!(
+                "!! Dockerfile image drift: the Box was created from {alias} ({}), the default branch now builds \
+                 {current} ({now}). The Box keeps its disk; delete it and launch it again to boot the new image",
+                fingerprint.as_deref().unwrap_or("fingerprint not recorded")
+            )
+        }
+        (None, _) => format!(
+            "Dockerfile image: the Box exists and keeps its disk; the image it was created from is not recorded, \
+             the default branch now builds {current}"
+        ),
+    };
+    log.say(line).await?;
+
+    Ok(())
+}
+
+/// Notes on the Box's record the Dockerfile image its new Machine was created from.
+pub(super) async fn note_created(record: &BoxRecord, alias: &str, fingerprint: &str) -> laravel::Result<()> {
+    update!(BoxRecord::query().filter(BoxRecord::id.eq(record.id)) {
+        dockerfile_alias: Some(alias),
+        dockerfile_fingerprint: Some(fingerprint),
+    })
+    .await?;
+
+    Ok(())
 }
 
 /// The context names Docker's ignore rules leave, by `sc image build filter`. Rules only narrow
@@ -299,6 +391,12 @@ async fn cached(key: &BuildKey) -> Result<Option<String>, Failure> {
         .map(|found| found.fingerprint.to_ascii_lowercase()))
 }
 
+/// The lock of the builds whose builder and verifier are named by `short`. Two keys that share
+/// their first 12 hex digits would share those Boxes too, so they share the lock.
+fn lock_name(short: &str) -> String {
+    format!("kitchen-dockerfile:{short}")
+}
+
 /// One build per key at a time: a Launch that finds the key's lock held waits, then finds the
 /// alias the other Launch set.
 async fn locked_build(
@@ -309,8 +407,7 @@ async fn locked_build(
     recipe_sha256: &str,
     log: &mut JobLog,
 ) -> Result<String, Failure> {
-    let name = format!("kitchen-dockerfile:{}", key.hex());
-    let lock = cache::store(LOCK_STORE)?.lock(&name, LOCK_MINUTES.minutes());
+    let lock = cache::store(LOCK_STORE)?.lock(&lock_name(key.short()), LOCK_MINUTES.minutes());
     // `get` releases the lock on every way out, a Launch that runs out of time included.
     if let Some(built) = lock
         .get(|| async { Ok(build_unless_cached(token, snapshot, kept, key, recipe_sha256, &mut *log).await) })
@@ -332,6 +429,44 @@ async fn locked_build(
         )),
         Err(error) => Err(error.into()),
     }
+}
+
+/// A rebuild of the key's image, under its lock, which it does not wait for: another build of the
+/// key runs, and its image is as fresh. A failure leaves the cache alias where it was.
+pub(super) async fn rebuild(token: &Token, planned: &Planned, log: &mut JobLog) -> Result<String, Failure> {
+    let key = &planned.key;
+    match cached(key).await? {
+        Some(fingerprint) => {
+            log.say(format!(
+                "Dockerfile image: {} is {fingerprint}; building it again",
+                key.alias()
+            ))
+            .await?
+        }
+        None => {
+            log.say(format!("Dockerfile image: {} is not there; building it", key.alias()))
+                .await?
+        }
+    }
+    let lock = cache::store(LOCK_STORE)?.lock(&lock_name(key.short()), LOCK_MINUTES.minutes());
+    let built = lock
+        .get(|| async {
+            Ok(build(
+                token,
+                &planned.snapshot,
+                &planned.kept,
+                key,
+                &planned.recipe_sha256,
+                &mut *log,
+            )
+            .await)
+        })
+        .await?;
+    let Some(built) = built else {
+        return stop("Another build of this key runs now. Rebuild again when it has ended. Nothing was built.");
+    };
+
+    built.map_err(|failure| failure.then(" The cache alias still names the image it named before."))
 }
 
 /// Under the key's lock: another Launch may have built it while this one waited.
@@ -383,11 +518,10 @@ impl Phase {
     }
 }
 
-/// A build that stops says where and why, and that the Launch does not fall back.
+/// A build that stops says where and why. Its caller adds what that means for it.
 fn failed<T>(phase: Phase, why: impl AsRef<str>) -> Result<T, Failure> {
     stop(format!(
-        "The Dockerfile image could not be built in its {} phase: {} The Launch does not fall back to another image; \
-         no Box was created.",
+        "The Dockerfile image could not be built in its {} phase: {}",
         phase.word(),
         why.as_ref()
     ))
@@ -405,6 +539,7 @@ async fn build(
 ) -> Result<String, Failure> {
     let builder = key.builder();
     let verifier = key.verifier();
+    sweep(key, log).await?;
     remove_box(&builder, log).await?;
     remove_box(&verifier, log).await?;
     let built = match tokio::time::timeout(
@@ -479,10 +614,9 @@ async fn phases(
     }
     timed.mark(Phase::Context, log).await?;
 
-    let built = stream(
+    let built = build_output::run(
         sc::connect(builder, &build_script(snapshot.entries[0].path.as_str()))?.timeout(25.minutes()),
         log,
-        |_| {},
     )
     .await?;
     match built {
@@ -527,6 +661,8 @@ async fn phases(
         snapshot.repository_id,
         snapshot.commit.as_str()
     );
+    // What the cache alias names now: nothing on a Launch's miss, the last good image on a rebuild.
+    let before = cached(key).await?;
     let imported = sc::image_import(&out, &key.candidate(), &description)?.run().await?;
     #[derive(Deserialize)]
     struct Imported {
@@ -553,6 +689,18 @@ async fn phases(
     .await?;
     timed.mark(Phase::Import, log).await?;
 
+    if before.as_deref() == Some(fingerprint.as_str()) {
+        log.say(format!(
+            "Dockerfile image: the build made the image {} names already; nothing moves",
+            key.alias()
+        ))
+        .await?;
+        if run_logged(sc::remove_alias(&key.candidate())?, log).await? != Some(0) {
+            log.say(format!("!! the candidate alias {} stays", key.candidate()))
+                .await?;
+        }
+        return Ok(fingerprint);
+    }
     if let Err(failure) = verify(verifier, &fingerprint, log).await {
         if run_logged(sc::remove_image(&key.candidate())?, log).await? != Some(0) {
             log.say(format!("!! the unverified image {} stays", key.candidate()))
@@ -565,6 +713,19 @@ async fn phases(
     if run_logged(sc::move_alias(&key.alias(), &fingerprint, &description)?, log).await? != Some(0) {
         return failed(Phase::Alias, format!("{} could not be set.", key.alias()));
     }
+    // The image keeps its cache alias alone. A Kitchen whose `sc` lacks `alias rm` leaves the
+    // candidate beside it, as before.
+    if run_logged(sc::remove_alias(&key.candidate())?, log).await? != Some(0) {
+        log.say(format!(
+            "!! the candidate alias {} stays beside {}",
+            key.candidate(),
+            key.alias()
+        ))
+        .await?;
+    }
+    if let Some(old) = before {
+        keep_previous(key, &old, &fingerprint, log).await?;
+    }
     timed.mark(Phase::Alias, log).await?;
     log.say(format!(
         "Dockerfile image: built and verified in {}s, {} is {fingerprint}",
@@ -574,6 +735,36 @@ async fn phases(
     .await?;
 
     Ok(fingerprint)
+}
+
+/// After a rebuild moved the cache alias: the image it named before keeps the alias
+/// `kitchen-dockerfile-previous-<32 hex>`, and the one that alias named before that goes, so a
+/// key holds at most two images. A failure here is a log line; the new image is in place.
+async fn keep_previous(key: &BuildKey, old: &str, new: &str, log: &mut JobLog) -> Result<(), Failure> {
+    let previous = key.previous();
+    let older = match sc::image_aliases().await {
+        Ok(aliases) => aliases
+            .into_iter()
+            .find(|found| found.name == previous)
+            .map(|found| found.fingerprint.to_ascii_lowercase()),
+        Err(error) => {
+            log.say(format!("!! {previous} was not moved: {error}")).await?;
+            return Ok(());
+        }
+    };
+    if let Some(older) = older.filter(|older| older != old && older != new)
+        && run_logged(sc::remove_image(&previous)?, log).await? != Some(0)
+    {
+        log.say(format!("!! the image {older} two builds back stays")).await?;
+    }
+    if run_logged(sc::move_alias(&previous, old, "kitchen-dockerfile previous")?, log).await? == Some(0) {
+        log.say(format!("Dockerfile image: the image before, {old}, is {previous}"))
+            .await?;
+    } else {
+        log.say(format!("!! the image before, {old}, keeps no alias")).await?;
+    }
+
+    Ok(())
 }
 
 /// Boots a throwaway Box from the candidate and checks what every Box needs before any Launch
@@ -599,6 +790,81 @@ async fn verify(verifier: &BoxName, fingerprint: &str, log: &mut JobLog) -> Resu
     }
 
     Ok(())
+}
+
+/// How long the sweep holds another build's lock while it deletes that build's Boxes.
+const SWEEP_MINUTES: i64 = 12;
+
+/// Deletes the builders and verifiers of other keys that a worker killed mid-build left: those
+/// older than [`BUILD_DEADLINE`] whose key's lock this build can take. Holding the lock, no build
+/// of that key can start while they go. A Box without a creation time is left alone. Nothing
+/// here stops the build: a failure is a log line.
+async fn sweep(own: &BuildKey, log: &mut JobLog) -> Result<(), Failure> {
+    let machines = match sc::machines().await {
+        Ok(machines) => machines,
+        Err(error) => {
+            log.say(format!("!! leftover builders were not looked for: {error}"))
+                .await?;
+            return Ok(());
+        }
+    };
+    let now = laravel::time::Timestamp::from(laravel::now());
+    let deadline =
+        laravel::time::SignedDuration::try_from(BUILD_DEADLINE).unwrap_or(laravel::time::SignedDuration::MAX);
+    let mut stale: Vec<(String, Vec<BoxName>)> = Vec::new();
+    for machine in machines {
+        let Some(short) = throwaway_short(&machine.name) else {
+            continue;
+        };
+        if short == own.short() || !machine.created_at.is_some_and(|at| now.duration_since(at) > deadline) {
+            continue;
+        }
+        let Ok(name) = machine.name.parse::<BoxName>() else {
+            continue;
+        };
+        match stale.iter_mut().find(|(found, _)| found == short) {
+            Some((_, names)) => names.push(name),
+            None => stale.push((short.to_owned(), vec![name])),
+        }
+    }
+
+    for (short, names) in stale {
+        let lock = cache::store(LOCK_STORE)?.lock(&lock_name(&short), SWEEP_MINUTES.minutes());
+        let swept = lock
+            .get(|| async {
+                for name in &names {
+                    log.say(format!(
+                        "Dockerfile image: deleting {name}, left by a build that did not finish"
+                    ))
+                    .await?;
+                    if let Err(failure) = remove_box(name, &mut *log).await {
+                        let why = match failure {
+                            Failure::Stopped(stopped) => stopped.failure,
+                            Failure::Error(error) => error.to_string(),
+                        };
+                        log.say(format!("!! {name} was not deleted: {why}")).await?;
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        if swept.is_none() {
+            let names: Vec<&str> = names.iter().map(BoxName::as_str).collect();
+            log.say(format!(
+                "Dockerfile image: {} kept, a build of their key runs",
+                names.join(", ")
+            ))
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// The 12 hex digits of a builder's or verifier's name.
+fn throwaway_short(name: &str) -> Option<&str> {
+    let short = name.strip_prefix("kb-").or_else(|| name.strip_prefix("kv-"))?;
+    (short.len() == 12 && short.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))).then_some(short)
 }
 
 async fn remove_box(name: &BoxName, log: &mut JobLog) -> Result<(), Failure> {
@@ -665,8 +931,8 @@ fn build_failure(code: i32) -> String {
     match code {
         10 => "the build files are not on the builder.".to_owned(),
         11 => "the builder has no running Docker daemon.".to_owned(),
-        12 => format!("docker build of {BASE_TAG} failed; the log has Docker's output."),
-        13 => "docker build of the repository's Dockerfile failed; the log has Docker's output.".to_owned(),
+        12 => format!("docker build of {BASE_TAG} failed; the log has the end of Docker's output."),
+        13 => "docker build of the repository's Dockerfile failed; the log has the end of Docker's output.".to_owned(),
         14 => format!("the final image does not derive from {BASE_TAG}. Its last stage must start FROM {BASE_TAG}."),
         15 => "the Dockerfile declares VOLUME, which a Box does not provision. Remove it.".to_owned(),
         code => format!("the builder's script ended with exit {code}."),
@@ -802,6 +1068,21 @@ mod tests {
         assert_eq!(key.alias(), "kitchen-dockerfile-0123456789abcdef0123456789abcdef");
         assert_eq!(key.builder().as_str(), "kb-0123456789ab");
         assert_eq!(key.verifier().as_str(), "kv-0123456789ab");
+    }
+
+    #[test]
+    fn only_a_builders_or_verifiers_name_has_a_short_key() {
+        assert_eq!(throwaway_short("kb-0123456789ab"), Some("0123456789ab"));
+        assert_eq!(throwaway_short("kv-0123456789ab"), Some("0123456789ab"));
+        for name in [
+            "kb-0123456789a",
+            "kb-0123456789abc",
+            "kb-0123456789AB",
+            "kx-0123456789ab",
+            "bob-kitchen-7",
+        ] {
+            assert_eq!(throwaway_short(name), None, "{name}");
+        }
     }
 
     #[test]

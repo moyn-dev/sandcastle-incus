@@ -241,6 +241,25 @@ says why an image was not used, or whether a bake was queued.
 - No `sc` command starts a bake. `sc image alias list --project <Launch
   Project>` shows the images and their descriptions.
 
+## Dockerfile images
+
+A repository whose default branch's `kitchen-setup.toml` has `[image]` boots new
+Boxes from a Dockerfile image the Kitchen built and verified, named by the cache
+alias `kitchen-dockerfile-<32 hex of the build key>` in the Launch Project.
+
+```bash
+sc kitchen image rebuild <owner/repo>   # Kitchen admin: build the current key again
+sc kitchen job show <job> --follow      # its log
+```
+
+- Rebuild when what the Dockerfile fetches moved (a package mirror) but the
+  Dockerfile and its context did not. The alias moves only after the new image
+  is verified; the image before is `kitchen-dockerfile-previous-<32 hex>`. A
+  failed rebuild leaves the alias as it was.
+- A Box that exists keeps its disk. When the default branch's key moved, its
+  Launch log has `!! Dockerfile image drift:` with both fingerprints; delete
+  the Box and launch again to boot the new image.
+
 ## Repository secrets
 
 `sc kitchen secret list, set, unset`. What the repository's secrets page does,

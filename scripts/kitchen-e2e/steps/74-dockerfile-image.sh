@@ -23,8 +23,8 @@ di_commit() {
     git add -A && git -c user.name=e2e -c user.email=e2e@example.com commit -qm 'e2e: $branch' && git push -q -f origin HEAD:refs/heads/$branch; rm -rf /tmp/di"
 }
 
-di_launch() { # <log name>
-  client "sc delete boxes:$MOCK_BOX --yes >/dev/null 2>&1 || true"
+di_launch() { # <log name> [keep]: with keep, the Box is launched again as it is
+  [ "${2:-}" = keep ] || client "sc delete boxes:$MOCK_BOX --yes >/dev/null 2>&1 || true"
   github_signin alice alice >/dev/null
   rc_of browser "post alice /$MOCK_REPO/issues/1"
   local job
@@ -61,6 +61,10 @@ di_run() {
   has "$DI_LOG" "recipe sha256 " "the recipe's SHA-256"
   has "$DI_LOG" ": miss, kitchen-dockerfile-" "the miss"
   has "$DI_LOG" "verified: systemd, cloud-init done" "the verifier"
+  has "$DI_LOG" "docker build printed " "the count of Docker's lines"
+  local docker_lines
+  docker_lines="$(browser "jq -r '.props.phases[].lines[]' job-472-miss.json | grep -c '^#[0-9]' || true")"
+  [ "$docker_lines" -le 60 ] || fail "the log holds $docker_lines of Docker's step lines, more than the tail of 60"
   first="$(sed -n 's/.*Dockerfile image: built and verified in [0-9]*s, \(kitchen-dockerfile-[0-9a-f]*\) is \([0-9a-f]*\).*/\1 \2/p' <<<"$DI_LOG")"
   [ -n "$first" ] || fail "no verified image in the log"
   fp="${first#* }"
@@ -68,6 +72,8 @@ di_run() {
   same "$out" "$fp" "the Box's image"
   rc_of vmsh "incus image alias list --project $KT_BOXES -f csv -c af | grep '^${first% *},'"
   has "$out" "${fp:0:12}" "the alias names the verified fingerprint"
+  rc_of vmsh "incus image alias list --project $KT_BOXES -f csv -c a | grep -c '^kitchen-dockerfile-candidate-' || true"
+  same "$out" 0 "candidate aliases left"
   rc_of vmsh "incus image show $fp --project $KT_BOXES | grep '^public:'"
   same "$out" "public: false" "the image is private"
   rc_of vmsh "incus list --project $KT_BOXES -f csv -c n | grep -E '^k[bv]-' || true"
@@ -90,6 +96,33 @@ di_run() {
   hasnt "$out" "pr-only-in-image" "the branch's Dockerfile in the image"
   has "$out" "1" "the branch's Dockerfile in the checkout"
   second="$fp"
+
+  # MVP-C: alice, a Kitchen admin, rebuilds the key's image. The alias moves to a new, verified image; the image
+  # before keeps kitchen-dockerfile-previous-<32 hex>.
+  cli_as alice
+  rc_of cli_sc rebuild alice "kitchen image rebuild $MOCK_REPO --json"
+  has "$out" "rc=0" "sc kitchen image rebuild"
+  local rebuild_job rebuilt key32
+  rebuild_job="$(cli_stdout "$out" | jq -r .job)"
+  github_signin alice alice >/dev/null
+  rc_of browser "job_end alice /jobs/$rebuild_job 600 >job-472-rebuild.json; jq -r .props.job.state job-472-rebuild.json"
+  same "$out" "done" "the rebuild job"
+  rebuilt="$(browser "jq -r '.props.phases[].lines[]' job-472-rebuild.json" | sed -n 's/.*Dockerfile image: rebuilt, [a-z0-9-]* is \([0-9a-f]*\).*/\1/p')"
+  [ -n "$rebuilt" ] || fail "no rebuilt image in the rebuild's log"
+  differs "$rebuilt" "$fp" "the rebuilt image"
+  key32="${first% *}"
+  key32="${key32#kitchen-dockerfile-}"
+  rc_of vmsh "incus image alias list --project $KT_BOXES -f csv -c af | grep -E '^kitchen-dockerfile-(previous-)?$key32,'"
+  has "$out" "${rebuilt:0:12}" "the cache alias names the rebuilt image"
+  has "$out" "${fp:0:12}" "the previous alias names the image before"
+
+  # MVP-C: the default branch's Dockerfile moves; a relaunch of the Box as it is logs the drift and keeps its disk.
+  di_commit main main $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nCOPY packages.txt /tmp/packages.txt\nRUN echo drift >/etc/kitchen-drift\n'
+  di_launch job-472-drift keep
+  has "$DI_LOG" "Dockerfile image drift: the Box was created from ${first% *} ($fp)" "the drift line"
+  hasnt "$DI_LOG" "builder kb-" "a builder on a relaunch"
+  rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
+  same "$out" "$fp" "the relaunched Box's image"
 
   # No [image] on the default branch: the stock Launch.
   rc_of browser "mockctl reset -X POST -o /dev/null -w '%{http_code}'"

@@ -303,6 +303,7 @@ var kitchenCommandTree = map[string][]string{
 	"kitchen cleanup set-mode": {"yes"},
 	"kitchen cleanup run":      {"yes"},
 	"kitchen github-app":       {},
+	"kitchen image rebuild":    {},
 }
 
 // builtKitchenTree walks the Kitchen commands and returns each command

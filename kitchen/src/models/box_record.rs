@@ -79,6 +79,13 @@ pub struct BoxRecord {
     #[default]
     #[serde(skip)]
     pub launcher_token: bool,
+    /// The cache alias of the Dockerfile image (#472) the Box's Machine was created from, and
+    /// the fingerprint it named then. `None` for a Box created from any other image, or before
+    /// the Kitchen recorded it.
+    #[serde(skip)]
+    pub dockerfile_alias: Option<String>,
+    #[serde(skip)]
+    pub dockerfile_fingerprint: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

@@ -367,7 +367,9 @@ you will create from.
 description. `sc image alias set <alias> <image> [--description D]` creates the
 alias or moves it in one update (a reader never sees no alias), where `<image>`
 is an alias name or a full fingerprint; without `--description` a moved alias
-keeps its own. Neither needs an `incus` binary, unlike `sc incus image alias`.
+keeps its own. `sc image alias rm <alias> [--project P]` removes the alias alone
+and keeps its image (`sc image rm` removes both); a missing alias is an error.
+None needs an `incus` binary, unlike `sc incus image alias`.
 
 ```bash
 sc image save dev mybase-20261215     # a new name per build

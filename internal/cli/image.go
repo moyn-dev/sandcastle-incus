@@ -33,10 +33,11 @@ func newImageCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 func newImageAliasCommand(config commandConfig, opts *rootOptions) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "alias",
-		Short: "List image aliases and point one at an image",
+		Short: "List image aliases, point one at an image, or remove one",
 	}
 	command.AddCommand(newImageAliasListCommand(config, opts))
 	command.AddCommand(newImageAliasSetCommand(config, opts))
+	command.AddCommand(newImageAliasRemoveCommand(config, opts))
 	return command
 }
 
@@ -102,6 +103,38 @@ func newImageAliasSetCommand(config commandConfig, opts *rootOptions) *cobra.Com
 	}
 	command.Flags().StringVar(&project, "project", "", "project of the image store (default "+naming.DefaultProjectName+")")
 	command.Flags().StringVar(&description, "description", "", "the alias's description")
+	return command
+}
+
+func newImageAliasRemoveCommand(config commandConfig, opts *rootOptions) *cobra.Command {
+	var project string
+	command := &cobra.Command{
+		Use:     "rm alias",
+		Aliases: []string{"remove", "delete"},
+		Short:   "Remove one image alias and keep its image",
+		Long: "Remove the alias alone. The image it named stays, with any other alias of it;\n" +
+			"`sc image rm` removes an image with its alias.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			summary, err := requireV2Tenant(cmd.Context(), config)
+			if err != nil {
+				return err
+			}
+			incusProject, err := resolveV2ProjectFlag(summary, config, project)
+			if err != nil {
+				return err
+			}
+			name := strings.TrimSpace(args[0])
+			if err := validateImageName(name); err != nil {
+				return err
+			}
+			if err := config.tenantCreator.DeleteImageAliasV2(incusProject, name); err != nil {
+				return err
+			}
+			return writeOutput(config.stdout, opts.output, "Removed image alias "+name, map[string]string{"removed": name})
+		},
+	}
+	command.Flags().StringVar(&project, "project", "", "project of the image store (default "+naming.DefaultProjectName+")")
 	return command
 }
 

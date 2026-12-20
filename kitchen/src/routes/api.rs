@@ -6,9 +6,9 @@ use crate::http::guards::CliTokens;
 use crate::http::handlers::{box_github_grants, box_github_token, box_t3, github_webhook};
 use crate::http::handlers::{
     cli_archive_downloads, cli_archive_sessions, cli_archives, cli_box_deletes, cli_box_pairings, cli_box_sessions,
-    cli_box_stops, cli_boxes, cli_cleanup, cli_cleanup_box_runs, cli_cleanup_mode, cli_cleanup_runs, cli_github_app,
-    cli_job_list, cli_jobs, cli_jot, cli_launches, cli_me, cli_own_tokens, cli_repository_secrets, cli_sign_in_polls,
-    cli_sign_ins, cli_token_revocations, cli_tokens,
+    cli_box_stops, cli_boxes, cli_cleanup, cli_cleanup_box_runs, cli_cleanup_mode, cli_cleanup_runs,
+    cli_dockerfile_rebuilds, cli_github_app, cli_job_list, cli_jobs, cli_jot, cli_launches, cli_me, cli_own_tokens,
+    cli_repository_secrets, cli_sign_in_polls, cli_sign_ins, cli_token_revocations, cli_tokens,
 };
 
 /// What a request `sc` sends with a small body, or none, may carry.
@@ -130,6 +130,12 @@ fn cli_repository_secrets(route: &mut Router) {
         .delete(
             "/cli/repositories/{owner}/{repo}/secrets/{name}",
             cli_repository_secrets::destroy,
+        )
+        .middleware(LimitBody::bytes(SMALL_BODY));
+    route
+        .post(
+            "/cli/repositories/{owner}/{repo}/image/rebuilds",
+            cli_dockerfile_rebuilds::store,
         )
         .middleware(LimitBody::bytes(SMALL_BODY));
 }

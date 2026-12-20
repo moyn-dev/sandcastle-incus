@@ -2594,7 +2594,8 @@ entry per alias (`kitchen-box-latest` and the build it names both appear).
 `sc image alias set kitchen-repo-<owner>-<repo> <build> --description x
 --project <launch project>` creates the alias, a second `set` to another build
 moves it, and `sc image alias list` shows the new fingerprint with
-description `x`. **PASS:** both exit 0 and neither prints
+description `x`. `sc image alias rm <alias> --project <launch project>` (#472 MVP-C) removes the
+alias and leaves its image and its other aliases; on a missing alias it exits non-zero with `not found`. **PASS:** both exit 0 and neither prints
 `executable file not found`. Run on the local Kitchen E2E
 (2026-12-15) as the Kitchen's certificate: `list --json` printed both
 `kitchen-box-latest` and its build with the full 64-character fingerprint, and
@@ -2827,7 +2828,9 @@ RUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/p
 <commit>`, the recipe's SHA-256 and the build key, `miss`, the builder `kb-<12 hex>` and the verifier `kv-<12 hex>`
 with each phase's seconds, `verified: systemd, cloud-init done, <user> with sudo`, and ends `done`. The Box's
 `volatile.base_image` is the fingerprint the alias names, the image is `public: false`, no `kb-` or `kv-` Box is
-left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is active.
+left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is active. No `kitchen-dockerfile-candidate-` alias is left (MVP-C: `sc image alias rm`
+removes it once the cache alias names the image). The log holds `docker build printed <n> lines; the last 60:` and at most 60 of Docker's lines
+(MVP-C: #494's log carried 3,400 of them); a failed build logs all of them, up to its last 5,000.
 
 **PASS hit:** after the Dockerfile changes on the branch `issues/1` alone, a second Launch of the same Box logs
 `Dockerfile image: hit, <alias> is <fingerprint>`, creates no builder, and boots the same fingerprint. The branch's
@@ -2835,6 +2838,25 @@ Dockerfile is in the checkout and its `RUN touch /pr-only` is not in the image.
 
 **Measured** (kitchen-e2e VM, nested Incus, one run): cold Launch 431 s, of which the image took 313 s (builder
 55 s, `docker build` of the base and the recipe 201 s, package 20 s, import 3 s, verify 32 s); warm Launch 92 s.
+
+**PASS sweep (MVP-C, unit `a_build_deletes_old_builders_of_any_key_but_not_one_whose_build_runs`):** at the start
+of a build, `kb-`/`kv-` Boxes of other keys created more than 30 minutes ago are deleted (`deleting kb-<12 hex>, left
+by a build that did not finish`); one whose key's lock is held stays (`kept, a build of their key runs`), and so does
+one younger than the deadline. `sc ls --json` carries each Machine's `createdAt`.
+
+**PASS rebuild (MVP-C):** `sc kitchen image rebuild acme/widgets --json` as alice (a Kitchen admin) prints a job;
+the job ends `done`, its log has `Dockerfile image: rebuilt, <alias> is <new fingerprint>`, the cache alias names the
+new fingerprint and `kitchen-dockerfile-previous-<32 hex>` the one before. Unit (`cargo test --test dockerfile_image
+--test dockerfile_rebuild`, `go test ./internal/cli -run KitchenImage`): the alias moves only after the verifier
+answered; a rebuild that fails verification ends `failed` with `still names the image it named before` and leaves the
+alias; a third generation removes the image two builds back; a rebuild of a repository without `[image]` builds
+nothing; only a Kitchen admin starts one (`403`), a second is `409`.
+
+**PASS drift (MVP-C):** after the default branch's Dockerfile changes, a relaunch of the existing Box (no delete)
+logs `!! Dockerfile image drift: the Box was created from <old alias> (<old fingerprint>), the default branch now builds
+<new alias> (not built yet)`, builds nothing, and the Box's `volatile.base_image` stays the old fingerprint. A relaunch
+whose key did not move logs `the Box exists and runs this key's image, <fingerprint>`. A Box created before MVP-C logs
+that its image is not recorded.
 
 **PASS no `[image]`:** after a mock reset the Launch is the stock one (`mock-launch`), on another image, with no
 `Dockerfile image` line.

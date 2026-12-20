@@ -12,7 +12,13 @@ interface Props {
     github_error: string | null;
 }
 
-const KIND_WORDS: Record<string, string> = { launch: 'Launch', delete: 'Delete', stop: 'Stop', bake: 'Bake' };
+const KIND_WORDS: Record<string, string> = {
+    launch: 'Launch',
+    delete: 'Delete',
+    stop: 'Stop',
+    bake: 'Bake',
+    rebuild: 'Image rebuild',
+};
 
 function JobTable({ jobs }: { jobs: ListedJob[] }) {
     return (
