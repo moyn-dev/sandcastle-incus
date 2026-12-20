@@ -2594,7 +2594,8 @@ entry per alias (`kitchen-box-latest` and the build it names both appear).
 `sc image alias set kitchen-repo-<owner>-<repo> <build> --description x
 --project <launch project>` creates the alias, a second `set` to another build
 moves it, and `sc image alias list` shows the new fingerprint with
-description `x`. **PASS:** both exit 0 and neither prints
+description `x`. `sc image alias rm <alias> --project <launch project>` (#472 MVP-C) removes the
+alias and leaves its image and its other aliases; on a missing alias it exits non-zero with `not found`. **PASS:** both exit 0 and neither prints
 `executable file not found`. Run on the local Kitchen E2E
 (2026-12-15) as the Kitchen's certificate: `list --json` printed both
 `kitchen-box-latest` and its build with the full 64-character fingerprint, and
@@ -2827,7 +2828,8 @@ RUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/p
 <commit>`, the recipe's SHA-256 and the build key, `miss`, the builder `kb-<12 hex>` and the verifier `kv-<12 hex>`
 with each phase's seconds, `verified: systemd, cloud-init done, <user> with sudo`, and ends `done`. The Box's
 `volatile.base_image` is the fingerprint the alias names, the image is `public: false`, no `kb-` or `kv-` Box is
-left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is active. The log holds `docker build printed <n> lines; the last 60:` and at most 60 of Docker's lines
+left, `hello` prints `Hello, world!`, the checkout is on `issues/1`, T3 is active. No `kitchen-dockerfile-candidate-` alias is left (MVP-C: `sc image alias rm`
+removes it once the cache alias names the image). The log holds `docker build printed <n> lines; the last 60:` and at most 60 of Docker's lines
 (MVP-C: #494's log carried 3,400 of them); a failed build logs all of them, up to its last 5,000.
 
 **PASS hit:** after the Dockerfile changes on the branch `issues/1` alone, a second Launch of the same Box logs

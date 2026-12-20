@@ -2026,6 +2026,7 @@ git commit -am "chore(kitchen): the Box's tools to their latest releases"
 <span class="cmd">sc image import</span> img <span class="flag">--alias</span> myrepo <span class="flag">--project</span> boxes <span class="flag">--json</span>
 <span class="cmd">sc create</span> boxes:dev <span class="flag">--image</span> &lt;fingerprint&gt;</code></pre>
     <p><code>package --json</code> prints <code>{"metadata","rootfs","sha256","fingerprint","architecture","contract_version"}</code>: the two paths, the rootfs's SHA-256, the fingerprint Incus gives the pair and the packaging contract. <code>import --json</code> prints <code>{"fingerprint","alias","reused"}</code>.</p>
+    <p><code>sc image alias rm &lt;alias&gt; [--project P] [--json]</code> removes one alias and keeps the image it names, with the image's other aliases; <code>sc image rm</code> removes an image with its alias. An alias that is not there is an error. <code>--json</code> prints <code>{"removed"}</code>. The Kitchen uses it to drop a Dockerfile image's import alias <code>kitchen-dockerfile-candidate-&lt;32 hex&gt;</code> once the verified image has its cache alias.</p>
   </div>
 
   <div class="step" id="kitchen-tool-bundle">

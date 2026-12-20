@@ -72,6 +72,8 @@ di_run() {
   same "$out" "$fp" "the Box's image"
   rc_of vmsh "incus image alias list --project $KT_BOXES -f csv -c af | grep '^${first% *},'"
   has "$out" "${fp:0:12}" "the alias names the verified fingerprint"
+  rc_of vmsh "incus image alias list --project $KT_BOXES -f csv -c a | grep -c '^kitchen-dockerfile-candidate-' || true"
+  same "$out" 0 "candidate aliases left"
   rc_of vmsh "incus image show $fp --project $KT_BOXES | grep '^public:'"
   same "$out" "public: false" "the image is private"
   rc_of vmsh "incus list --project $KT_BOXES -f csv -c n | grep -E '^k[bv]-' || true"

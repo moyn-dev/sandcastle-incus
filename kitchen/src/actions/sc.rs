@@ -274,6 +274,20 @@ pub fn move_alias(alias: &str, target: &str, description: &str) -> laravel::Resu
     .timeout(2.minutes()))
 }
 
+/// `sc image alias rm`: removes the alias `alias` of the Launch Project and keeps the image it
+/// names, with its other aliases.
+pub fn remove_alias(alias: &str) -> laravel::Result<Process> {
+    Ok(sc([
+        "image".to_owned(),
+        "alias".to_owned(),
+        "rm".to_owned(),
+        alias.to_owned(),
+        "--project".to_owned(),
+        project_name()?,
+    ])
+    .timeout(2.minutes()))
+}
+
 /// `sc image build filter --json`: splits a build's selected names by Docker's ignore rules,
 /// with Moby's own matcher (#472). `input` is its JSON, `{"recipe", "paths", "ignore_rules"}`,
 /// given on stdin. It runs on the Kitchen's Machine and reaches no Box.

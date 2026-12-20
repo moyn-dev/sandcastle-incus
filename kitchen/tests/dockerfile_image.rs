@@ -219,6 +219,8 @@ fn sc(project: &Shared) -> ProcessFake {
     let aliased = project.clone();
     let moved = project.clone();
     let built = project.clone();
+    let imports = project.clone();
+    let unaliased = project.clone();
     let packaged = json!({"metadata": "m", "rootfs": "r", "sha256": "abc", "fingerprint": "pkg",
         "architecture": "x86_64", "contract_version": 1});
     let imported = json!({"fingerprint": FINGERPRINT, "alias": "x", "reused": false});
@@ -257,7 +259,18 @@ fn sc(project: &Shared) -> ProcessFake {
             "sc image build filter *",
             process::result().output(filtered.to_string()),
         )
-        .with("sc image import *", process::result().output(imported.to_string()))
+        .with("sc image import *", move |invocation: &Invocation| {
+            let mut project = imports.lock().unwrap();
+            let alias = argument(invocation, 4);
+            project.aliases.retain(|(name, _)| *name != alias);
+            project.aliases.push((alias, FINGERPRINT.to_owned()));
+            process::result().output(imported.to_string())
+        })
+        .with("sc image alias rm *", move |invocation: &Invocation| {
+            let alias = argument(invocation, 3);
+            unaliased.lock().unwrap().aliases.retain(|(name, _)| *name != alias);
+            process::result()
+        })
         .with("sc image rm *", process::result())
         .with("bash -o pipefail *", process::result().output(packaged.to_string()))
         .with("sc create *", move |invocation: &Invocation| {
@@ -425,6 +438,12 @@ async fn a_miss_builds_verifies_and_aliases_the_image_and_the_box_boots_it(app: 
     // The import names a candidate alias; only the verified image gets the key's alias.
     assert!(ran(&processes, "sc image import ")[0].contains("--alias kitchen-dockerfile-candidate-"));
     assert!(ran(&processes, "sc image import ")[0].contains("--project boxes"));
+    // The candidate alias goes once the key's alias names the image: the image keeps one alias.
+    let unaliased = commands
+        .iter()
+        .position(|c| c.starts_with("sc image alias rm kitchen-dockerfile-candidate-"))
+        .expect("the candidate alias removed");
+    assert!(aliased < unaliased);
     let (alias, _) = alias_and_key(&log);
     assert_eq!(project.lock().unwrap().aliases, [(alias, FINGERPRINT.to_owned())]);
 

@@ -565,6 +565,16 @@ async fn phases(
     if run_logged(sc::move_alias(&key.alias(), &fingerprint, &description)?, log).await? != Some(0) {
         return failed(Phase::Alias, format!("{} could not be set.", key.alias()));
     }
+    // The image keeps its cache alias alone. A Kitchen whose `sc` lacks `alias rm` leaves the
+    // candidate beside it, as before.
+    if run_logged(sc::remove_alias(&key.candidate())?, log).await? != Some(0) {
+        log.say(format!(
+            "!! the candidate alias {} stays beside {}",
+            key.candidate(),
+            key.alias()
+        ))
+        .await?;
+    }
     timed.mark(Phase::Alias, log).await?;
     log.say(format!(
         "Dockerfile image: built and verified in {}s, {} is {fingerprint}",

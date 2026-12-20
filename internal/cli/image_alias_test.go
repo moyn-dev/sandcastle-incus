@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	incus "github.com/lxc/incus/v6/client"
 	"github.com/lxc/incus/v6/shared/api"
 	scconfig "github.com/moyn-dev/sandcastle-incus/internal/config"
 	"github.com/moyn-dev/sandcastle-incus/internal/incusx"
@@ -39,6 +40,7 @@ type imageAliasStore struct {
 	aliases       map[string]api.ImageAliasesEntry
 	deletedAlias  bool
 	updatedWithET string
+	deletedImage  bool
 }
 
 func (s *imageAliasStore) GetImageAliases() ([]api.ImageAliasesEntry, error) {
@@ -78,9 +80,15 @@ func (s *imageAliasStore) UpdateImageAlias(name string, put api.ImageAliasesEntr
 	return nil
 }
 
-func (s *imageAliasStore) DeleteImageAlias(string) error {
+func (s *imageAliasStore) DeleteImageAlias(name string) error {
 	s.deletedAlias = true
+	delete(s.aliases, name)
 	return nil
+}
+
+func (s *imageAliasStore) DeleteImage(string) (incus.Operation, error) {
+	s.deletedImage = true
+	return nil, nil
 }
 
 func newImageAliasStore() *imageAliasStore {
@@ -200,5 +208,39 @@ func TestImageAliasSetRefusesAnImageThatDoesNotExist(t *testing.T) {
 	}
 	if store.aliases["kitchen-repo-acme-foo"].Target != fingerprintOld {
 		t.Fatal("a failed set moved the alias")
+	}
+}
+
+func TestImageAliasRmRemovesTheAliasAndKeepsItsImageAndOtherAliases(t *testing.T) {
+	store := newImageAliasStore()
+	out, err := runImageAlias(t, store, "image", "alias", "rm", "kitchen-repo-acme-foo-20261214-101500", "--project", "kitchen", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.aliases["kitchen-repo-acme-foo-20261214-101500"]; ok {
+		t.Fatal("the alias is still there")
+	}
+	if store.deletedImage {
+		t.Fatal("rm of an alias deleted its image")
+	}
+	if got := store.aliases["kitchen-repo-acme-foo"]; got.Target != fingerprintOld {
+		t.Fatalf("the image's other alias = %+v, want it kept", got)
+	}
+	if store.project != "sc2-acme-kitchen" {
+		t.Fatalf("removed in project %q, want the kitchen app project", store.project)
+	}
+	if !strings.Contains(out, `"removed": "kitchen-repo-acme-foo-20261214-101500"`) {
+		t.Fatalf("printed %q", out)
+	}
+}
+
+func TestImageAliasRmRefusesAnAliasThatDoesNotExist(t *testing.T) {
+	store := newImageAliasStore()
+	_, err := runImageAlias(t, store, "image", "alias", "rm", "kitchen-dockerfile-candidate-0000", "--project", "kitchen")
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("err = %v, want not found", err)
+	}
+	if store.deletedAlias {
+		t.Fatal("a missing alias was deleted")
 	}
 }
