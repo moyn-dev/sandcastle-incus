@@ -187,7 +187,10 @@ ibs_run() {
   rc_of vmsh "sc-adm image-build unenroll --tenant $TENANT </dev/null"
   rc_of kitchen "systemctl show kitchen-bake.service -p Environment | grep -c KITCHEN_IMAGE_BUILD_SERVICE || true"
   same "$out" 0 "the setting after unenroll"
-  di_commit main main $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nRUN echo builder-box >/etc/ibs\n'
+  di_commit main main \
+    $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt"]\n' \
+    $'.kitchen/packages.txt=hello\n' \
+    $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nRUN echo builder-box >/etc/ibs\n'
   di_launch job-472-service-off
   has "$DI_LOG" "builder kb-" "the builder Box with the setting off"
   hasnt "$DI_LOG" "the build service builds it" "the service with the setting off"
