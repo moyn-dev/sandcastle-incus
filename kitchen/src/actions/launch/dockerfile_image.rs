@@ -29,6 +29,7 @@ use crate::actions::github::image_tree::GitMode;
 use crate::actions::job_log::JobLog;
 use crate::actions::jobs::Start;
 use crate::actions::sc::{self, ScFailed};
+use crate::config::image_build::ImageBuild;
 use crate::models::{BoxRecord, Job, User};
 
 include!(concat!(env!("OUT_DIR"), "/kitchen_base_files.rs"));
@@ -473,26 +474,17 @@ pub(super) async fn build_for_job(
                 .await?
         }
     }
+    let builds_in = BuildsIn::of(job, what);
     let lock = held_by(job, key).await?;
     let built = match what {
         Build::Again => {
-            lock.get(|| async {
-                Ok(build(
-                    token,
-                    &planned.snapshot,
-                    &planned.kept,
-                    key,
-                    &planned.recipe_sha256,
-                    &mut *log,
-                )
-                .await)
-            })
-            .await?
+            lock.get(|| async { Ok(build(token, planned, &builds_in, &mut *log).await) })
+                .await?
         }
         Build::Missing => {
             let waited = lock
                 .block(WAIT_MINUTES.minutes())
-                .get(|| async { Ok(build_unless_cached(token, planned, &mut *log).await) })
+                .get(|| async { Ok(build_unless_cached(token, planned, &builds_in, &mut *log).await) })
                 .await;
             match waited {
                 Ok(built) => Some(built),
@@ -521,7 +513,12 @@ pub(super) async fn build_for_job(
 }
 
 /// Under the key's lock: another build may have set the alias while this one waited.
-async fn build_unless_cached(token: &Token, planned: &Planned, log: &mut JobLog) -> Result<String, Failure> {
+async fn build_unless_cached(
+    token: &Token,
+    planned: &Planned,
+    builds_in: &BuildsIn,
+    log: &mut JobLog,
+) -> Result<String, Failure> {
     let key = &planned.key;
     if let Some(fingerprint) = cached(key).await? {
         log.say(format!("Dockerfile image: hit, built by another build, {fingerprint}"))
@@ -529,15 +526,7 @@ async fn build_unless_cached(token: &Token, planned: &Planned, log: &mut JobLog)
         return Ok(fingerprint);
     }
 
-    build(
-        token,
-        &planned.snapshot,
-        &planned.kept,
-        key,
-        &planned.recipe_sha256,
-        log,
-    )
-    .await
+    build(token, planned, builds_in, log).await
 }
 
 /// The cache entry that names the lock a build job's attempt holds and its owner, so the next
@@ -604,6 +593,14 @@ enum Phase {
 }
 
 impl Phase {
+    /// A phase of the image build service's `result.json`, which names only those before the
+    /// import.
+    fn remote(word: &str) -> Option<Self> {
+        [Self::Builder, Self::Context, Self::Build, Self::Package]
+            .into_iter()
+            .find(|phase| phase.word() == word)
+    }
+
     fn word(self) -> &'static str {
         match self {
             Self::Builder => "builder",
@@ -626,16 +623,45 @@ fn failed<T>(phase: Phase, why: impl AsRef<str>) -> Result<T, Failure> {
     ))
 }
 
+/// Where a build makes the image: a throwaway builder Box in the Launch Project, or the image
+/// build service when the Kitchen is enrolled with one (`KITCHEN_IMAGE_BUILD_SERVICE`).
+enum BuildsIn {
+    BuilderBox,
+    Service(Service),
+}
+
+struct Service {
+    dir: String,
+    /// `kitchen-<build job id>-<attempt start>`: a retried attempt is a new request, and the
+    /// same attempt can ask about its build again.
+    request_id: String,
+    refresh: bool,
+}
+
+impl BuildsIn {
+    /// `job` must be as the attempt's `jobs::begin` left it: the request id counts its start.
+    fn of(job: &Job, what: Build) -> Self {
+        let config = laravel::config();
+        let Some(dir) = config.section::<ImageBuild>().service() else {
+            return Self::BuilderBox;
+        };
+
+        Self::Service(Service {
+            dir: dir.to_owned(),
+            request_id: format!(
+                "kitchen-{}-{}",
+                job.id,
+                job.attempt_started_at.map_or(0, |at| at.as_second())
+            ),
+            refresh: what == Build::Again,
+        })
+    }
+}
+
 /// Builds, imports and verifies the image, then points the key's alias at it. The builder and
 /// the verifier are deleted whatever happens.
-async fn build(
-    token: &Token,
-    snapshot: &Snapshot,
-    kept: &[ContextPath],
-    key: &BuildKey,
-    recipe_sha256: &str,
-    log: &mut JobLog,
-) -> Result<String, Failure> {
+async fn build(token: &Token, planned: &Planned, builds_in: &BuildsIn, log: &mut JobLog) -> Result<String, Failure> {
+    let key = &planned.key;
     let builder = key.builder();
     let verifier = key.verifier();
     sweep(key, log).await?;
@@ -643,7 +669,7 @@ async fn build(
     remove_box(&verifier, log).await?;
     let built = match tokio::time::timeout(
         BUILD_DEADLINE,
-        phases(token, snapshot, kept, key, recipe_sha256, &builder, &verifier, log),
+        phases(token, planned, builds_in, &builder, &verifier, log),
     )
     .await
     {
@@ -666,20 +692,50 @@ async fn build(
     built
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn phases(
     token: &Token,
-    snapshot: &Snapshot,
-    kept: &[ContextPath],
-    key: &BuildKey,
-    recipe_sha256: &str,
+    planned: &Planned,
+    builds_in: &BuildsIn,
     builder: &BoxName,
     verifier: &BoxName,
     log: &mut JobLog,
 ) -> Result<String, Failure> {
     let started = Instant::now();
     let mut timed = Timed { last: started };
+    let (packaged, claimed) = match builds_in {
+        BuildsIn::BuilderBox => (on_builder(token, planned, builder, &mut timed, log).await?, None),
+        BuildsIn::Service(service) => {
+            let (packaged, fingerprint) = on_service(token, planned, service, log).await?;
+            timed.last = Instant::now();
+            (packaged, Some(fingerprint))
+        }
+    };
 
+    publish(planned, packaged, claimed.as_deref(), verifier, started, timed, log).await
+}
+
+/// The split image a build packaged, in `image/` of its scratch directory.
+struct Packaged(Scratch);
+
+impl Packaged {
+    fn new() -> io::Result<Self> {
+        Ok(Self(Scratch::new("dockerfile-image")?))
+    }
+
+    fn out(&self) -> String {
+        self.0.dir().join("image").to_string_lossy().into_owned()
+    }
+}
+
+/// The builder Box's part: create it, send it the build files, build, then export and package.
+async fn on_builder(
+    token: &Token,
+    planned: &Planned,
+    builder: &BoxName,
+    timed: &mut Timed,
+    log: &mut JobLog,
+) -> Result<Packaged, Failure> {
+    let snapshot = &planned.snapshot;
     let box_image = FromImage::box_image();
     log.say(format!(
         "Dockerfile image: builder {builder} from {}, with nesting",
@@ -697,7 +753,7 @@ async fn phases(
     run::answer(builder).await?;
     timed.mark(Phase::Builder, log).await?;
 
-    let archive = context_archive(snapshot, &snapshot.bodies(token, kept).await?)?;
+    let archive = context_archive(snapshot, &snapshot.bodies(token, &planned.kept).await?)?;
     let sent = run_logged(
         sc::connect(
             builder,
@@ -725,44 +781,168 @@ async fn phases(
     }
     timed.mark(Phase::Build, log).await?;
 
-    let scratch = Scratch::new("dockerfile-image")?;
-    let out = scratch.dir().join("image");
-    let out = out.to_string_lossy();
-    let packaged = sc::export_and_package(builder, EXPORT, &out, arch())?.run().await?;
+    let packaged = Packaged::new()?;
+    let out = packaged.out();
+    let result = sc::export_and_package(builder, EXPORT, &out, arch())?.run().await?;
     #[derive(Deserialize)]
-    struct Packaged {
+    struct Package {
         sha256: String,
         contract_version: u32,
     }
-    let packaged: Packaged = match (packaged.successful(), serde_json::from_str(&packaged.output())) {
-        (true, Ok(packaged)) => packaged,
+    let package: Package = match (result.successful(), serde_json::from_str(&result.output())) {
+        (true, Ok(package)) => package,
         _ => {
-            log.say(packaged.error_output().trim()).await?;
+            log.say(result.error_output().trim()).await?;
             return failed(Phase::Package, "docker export or sc image build package failed.");
         }
     };
-    if packaged.contract_version != CONTRACT_VERSION {
-        return failed(
-            Phase::Package,
-            format!(
-                "sc packaged contract {} where the Kitchen expects {CONTRACT_VERSION}.",
-                packaged.contract_version
-            ),
-        );
-    }
-    log.say(format!("Dockerfile image: packaged, rootfs sha256 {}", packaged.sha256))
+    check_contract(package.contract_version)?;
+    log.say(format!("Dockerfile image: packaged, rootfs sha256 {}", package.sha256))
         .await?;
     timed.mark(Phase::Package, log).await?;
 
+    Ok(packaged)
+}
+
+fn check_contract(version: u32) -> Result<(), Failure> {
+    if version != CONTRACT_VERSION {
+        return failed(
+            Phase::Package,
+            format!("sc packaged contract {version} where the Kitchen expects {CONTRACT_VERSION}."),
+        );
+    }
+
+    Ok(())
+}
+
+/// What `sc image build remote` writes to `result.json`.
+#[derive(Deserialize)]
+struct RemoteResult {
+    ok: bool,
+    #[serde(default)]
+    job_id: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    fingerprint: String,
+    #[serde(default)]
+    contract_version: u32,
+    #[serde(default)]
+    phases: Vec<RemotePhase>,
+    #[serde(default)]
+    phase: String,
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct RemotePhase {
+    phase: String,
+    seconds: u64,
+}
+
+/// The image build service's part: one `sc image build remote` takes the build files and leaves
+/// the packaged image. No builder Box is created.
+async fn on_service(
+    token: &Token,
+    planned: &Planned,
+    service: &Service,
+    log: &mut JobLog,
+) -> Result<(Packaged, String), Failure> {
+    let snapshot = &planned.snapshot;
+    log.say("Dockerfile image: the build service builds it in an isolated worker")
+        .await?;
+    let archive = context_archive(snapshot, &snapshot.bodies(token, &planned.kept).await?)?;
+    let packaged = Packaged::new()?;
+    let out = packaged.out();
+    let remote = sc::image_build_remote(&sc::RemoteBuild {
+        service: &service.dir,
+        key: planned.key.hex(),
+        recipe: snapshot.dockerfile_path.as_str(),
+        commit: snapshot.commit.as_str(),
+        repository_id: snapshot.repository_id,
+        request_id: &service.request_id,
+        arch: arch(),
+        out: &out,
+        refresh: service.refresh,
+    })
+    .input(archive)
+    .timeout(25.minutes());
+    let Some(exit) = build_output::run(remote, log).await? else {
+        if run_logged(
+            sc::image_build_cancel(&service.dir, snapshot.repository_id, &service.request_id),
+            log,
+        )
+        .await?
+            != Some(0)
+        {
+            log.say(format!(
+                "!! the build service was not told to stop {}",
+                service.request_id
+            ))
+            .await?;
+        }
+        return failed(Phase::Build, "docker build did not finish in time.");
+    };
+    let result: RemoteResult = match std::fs::read(packaged.0.dir().join("image/result.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    {
+        Some(result) => result,
+        None => {
+            return failed(
+                Phase::Build,
+                format!("sc image build remote ended with exit {exit} and wrote no result the Kitchen reads."),
+            );
+        }
+    };
+    if !result.ok {
+        let phase = Phase::remote(&result.phase).unwrap_or(Phase::Build);
+        return failed(phase, result.message);
+    }
+    log.say(format!("Dockerfile image: build service job {}", result.job_id))
+        .await?;
+    check_contract(result.contract_version)?;
+    for done in &result.phases {
+        let Some(phase) = Phase::remote(&done.phase) else {
+            continue;
+        };
+        if phase == Phase::Package {
+            log.say(format!("Dockerfile image: packaged, rootfs sha256 {}", result.sha256))
+                .await?;
+        }
+        log.say(format!("Dockerfile image: {} done, {}s", phase.word(), done.seconds))
+            .await?;
+    }
+
+    Ok((packaged, result.fingerprint.to_ascii_lowercase()))
+}
+
+/// Imports the packaged image, verifies it and points the key's alias at it: the same for every
+/// place a build runs. `claimed` is the fingerprint the image build service says it packaged.
+async fn publish(
+    planned: &Planned,
+    packaged: Packaged,
+    claimed: Option<&str>,
+    verifier: &BoxName,
+    started: Instant,
+    mut timed: Timed,
+    log: &mut JobLog,
+) -> Result<String, Failure> {
+    let key = &planned.key;
+    let snapshot = &planned.snapshot;
     let description = format!(
-        "kitchen-dockerfile key={} recipe={recipe_sha256} repository={} commit={}",
+        "kitchen-dockerfile key={} recipe={} repository={} commit={}",
         key.hex(),
+        planned.recipe_sha256,
         snapshot.repository_id,
         snapshot.commit.as_str()
     );
     // What the cache alias names now: nothing on a Launch's miss, the last good image on a rebuild.
     let before = cached(key).await?;
-    let imported = sc::image_import(&out, &key.candidate(), &description)?.run().await?;
+    let imported = sc::image_import(&packaged.out(), &key.candidate(), &description)?
+        .run()
+        .await?;
     #[derive(Deserialize)]
     struct Imported {
         fingerprint: String,
@@ -775,7 +955,7 @@ async fn phases(
             return failed(Phase::Import, "sc image import failed.");
         }
     };
-    drop(scratch);
+    drop(packaged);
     let fingerprint = imported.fingerprint.to_ascii_lowercase();
     log.say(format!(
         "Dockerfile image: imported {fingerprint}{}",
@@ -786,6 +966,16 @@ async fn phases(
         }
     ))
     .await?;
+    if let Some(claimed) = claimed.filter(|claimed| !claimed.eq_ignore_ascii_case(&fingerprint)) {
+        if run_logged(sc::remove_image(&key.candidate())?, log).await? != Some(0) {
+            log.say(format!("!! the imported image {} stays", key.candidate()))
+                .await?;
+        }
+        return failed(
+            Phase::Import,
+            format!("the build service packaged {claimed}, but the image imported as {fingerprint}."),
+        );
+    }
     timed.mark(Phase::Import, log).await?;
 
     if before.as_deref() == Some(fingerprint.as_str()) {

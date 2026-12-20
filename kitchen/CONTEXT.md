@@ -138,6 +138,14 @@ job or rebuild at a time. Every Launch that misses meanwhile **waits** for it:
 the Launch stays running, holds no worker, shows the build's log as it goes,
 and goes on when the build is done, or fails with the build's reason.
 
+## Image build service
+
+An isolated, admin-deployed service that builds a Dockerfile image in a worker
+of its own, outside the Launch Project, and hands back the packaged image. A
+Kitchen enrolled with one sends its builds there in place of the builder Box;
+the import, the verifier Box and the alias stay the Kitchen's. Opt-in: a Kitchen
+without one builds in the builder Box.
+
 ## Unused Dockerfile image
 
 A Dockerfile image of the Kitchen's that nothing needs any more: not the
