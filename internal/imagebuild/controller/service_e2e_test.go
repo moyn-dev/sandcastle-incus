@@ -180,7 +180,10 @@ func newHarness(t *testing.T) *harness {
 	incus := newFakeIncus()
 	exec := NewExecutor(cfg, st, incus, "test-owner", t.Logf)
 	exec.beat, exec.idle = 50*time.Millisecond, 20*time.Millisecond
-	go exec.Run(ctx)
+	// The executor logs through t.Logf, so the test must not end while it runs: cancel, then wait.
+	ran := make(chan struct{})
+	go func() { defer close(ran); exec.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-ran })
 
 	open := func(who string) *client.Client {
 		id := ids[who]
