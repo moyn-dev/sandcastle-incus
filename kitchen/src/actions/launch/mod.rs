@@ -37,4 +37,4 @@ pub use self::run::{conclude, run};
 pub use self::secrets::BoxSecrets;
 pub use self::start::{Checked, Refusal, Started, box_name, check, start};
 pub use self::target::{BoxName, InvalidBoxName, InvalidTarget, LaunchTarget, TargetKind};
-pub use self::tool_bundle::{Bundle, Holds, LinuxArch, Manifest, Refused, Tool, ToolBundles, receive_command};
+pub use self::tool_bundle::{Bundle, Holds, LinuxArch, Manifest, Refused, Store, Tool, ToolBundles, receive_command};

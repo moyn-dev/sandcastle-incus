@@ -1528,7 +1528,7 @@ exact "a pairing prints no router line" "0" grep -c "^Router: " <<<"$(on_lb bash
 paired=$(on_lb env T3_PAIR_FAILS=1 bash "$lb/.kitchen-setup/box/box.sh" pair 2>&1; echo "rc=$?")
 check "a failed pairing says so on a line of its own and exits with T3's code" "$(printf '!! t3 pair failed (exit 7)\nrc=7')" echo "$paired"
 # The contract in images/box/README.md names the same commands the build and the test run.
-send=$(grep -o "'mkdir -p ~/.kitchen-setup && rm -f[^']*'" scripts/box-image.sh)
+send=$(grep -o "'mkdir -p ~/.kitchen-setup && rm -rf[^']*'" scripts/box-image.sh)
 check "the README sends the files as the image build does" "sc connect <machine> -- $send" cat images/box/README.md
 order=${steps#-- }
 check "the README lists the steps of the main form in order" "${order// -- /\`, \`}" tr '\n' ' ' < images/box/README.md

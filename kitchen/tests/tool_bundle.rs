@@ -5,8 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use app::actions::launch::{Holds, LinuxArch, PINS_DIGEST, Refused, ToolBundles};
+use app::actions::launch::{Holds, LinuxArch, PINS_DIGEST, Refused, Store as BundleStore, ToolBundles};
 use app::models::{Job, JobLine, JobState};
+use laravel::http::client;
 use laravel::process::{self, Invocation};
 use laravel::testing::prelude::*;
 use serde_json::json;
@@ -89,7 +90,7 @@ impl Store {
 
     fn bundles(&self) -> ToolBundles {
         ToolBundles {
-            store: self.dir.join("store"),
+            store: BundleStore::Directory(self.dir.join("store")),
             release: RELEASE.to_owned(),
             allowed_signers: self.signers(),
             cache: self.dir.join("cache"),
@@ -505,6 +506,118 @@ async fn a_launch_streams_the_payload_only_to_a_box_that_lacks_it(app: Applicati
     );
     assert!(log_since(&job).await?.contains("the bytes changed in transit"));
     drop(store);
+
+    Ok(())
+}
+
+#[test]
+fn a_store_is_a_directory_or_a_github_release() {
+    assert_eq!(
+        BundleStore::parse("file:///srv/bundles"),
+        Ok(BundleStore::Directory("/srv/bundles".into()))
+    );
+    assert_eq!(
+        BundleStore::parse("gh:moyn-dev/sandcastle-incus@v0.70.0"),
+        Ok(BundleStore::GitHubRelease {
+            repository: "moyn-dev/sandcastle-incus".to_owned(),
+            tag: "v0.70.0".to_owned(),
+        })
+    );
+    for wrong in ["bundles", "gh:moyn-dev@v1", "gh:a/b/c@v1", "gh:a/b@latest", "gh:a/b"] {
+        assert!(BundleStore::parse(wrong).is_err(), "{wrong}");
+    }
+}
+
+/// The bundles as a GitHub release `acme/tools@<RELEASE>` holds them.
+fn from_github(store: &Store) -> ToolBundles {
+    ToolBundles {
+        store: BundleStore::GitHubRelease {
+            repository: "acme/tools".to_owned(),
+            tag: RELEASE.to_owned(),
+        },
+        ..store.bundles()
+    }
+}
+
+/// GitHub serving the store's files as the release's assets, from its public download URL, with
+/// `payload` in place of each payload when given.
+fn github_serves(store: &Store, payload: Option<Vec<u8>>) -> client::HttpFake {
+    let mut http = client::fake().prevent_stray_requests();
+    for entry in fs::read_dir(store.release_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        let body = match &payload {
+            Some(bytes) if file.ends_with(".tar.zst") => bytes.clone(),
+            _ => fs::read(&path).unwrap(),
+        };
+        http = http.with(
+            &format!("github.com/acme/tools/releases/download/{RELEASE}/{file}"),
+            client::response().body(body),
+        );
+    }
+    http.with("github.com/acme/tools/releases/download/*", 404)
+}
+
+#[laravel::test]
+async fn a_bundle_is_read_from_a_github_release_once(_app: Application) -> laravel::Result<()> {
+    let store = Store::new("github");
+    let http = github_serves(&store, None);
+    let bundles = from_github(&store);
+
+    let first = bundles.bundle(LinuxArch::Amd64).await.expect("a bundle");
+    assert!(first.fetched);
+    assert_eq!(fs::read(&first.payload)?, payload());
+    http.assert_sent_count(3);
+
+    let second = bundles.bundle(LinuxArch::Amd64).await.expect("a bundle from the cache");
+    assert!(!second.fetched);
+    http.assert_sent_count(3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_github_release_without_the_bundle_is_missing(_app: Application) -> laravel::Result<()> {
+    let store = Store::new("github-missing");
+    let _http = github_serves(&store, None);
+    let bundles = from_github(&store);
+    let refused = bundles.bundle(LinuxArch::Arm64).await.expect_err("no arm64 asset");
+    assert!(
+        matches!(refused, Refused::Missing { ref store, .. } if store == "gh:acme/tools@v9.8.7"),
+        "{refused}"
+    );
+    assert_eq!(
+        fs::read_dir(store.dir.join("cache/manifests").join(RELEASE))?.count(),
+        0
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_tampered_github_asset_is_refused_and_not_cached(_app: Application) -> laravel::Result<()> {
+    let store = Store::new("github-tampered");
+    let mut tampered = payload();
+    tampered[7] ^= 1;
+    let _http = github_serves(&store, Some(tampered));
+    let bundles = from_github(&store);
+    let refused = bundles.bundle(LinuxArch::Amd64).await.expect_err("a changed payload");
+    assert!(matches!(refused, Refused::Payload { .. }), "{refused}");
+    assert!(!store.cached_payload().exists());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_github_store_must_name_the_release_it_holds(_app: Application) -> laravel::Result<()> {
+    let settings = app::config::launch::Launch {
+        tool_bundle_store: Some("gh:acme/tools@v1.0.0".to_owned()),
+        tool_bundle_release: Some(RELEASE.to_owned()),
+        tool_bundle_allowed_signers: Some("/etc/signers".to_owned()),
+        ..laravel::config().section::<app::config::launch::Launch>().clone()
+    };
+    let refused = ToolBundles::configured(&settings).expect_err("another tag");
+    assert!(refused.contains("the GitHub release v1.0.0"), "{refused}");
 
     Ok(())
 }

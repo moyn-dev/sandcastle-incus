@@ -2,6 +2,10 @@
 //! Box in place of `box.sh`'s live mise install (`images/box/README.md`, "The tool bundle on a
 //! Box"). Off unless `KITCHEN_TOOL_BUNDLE_STORE` is set.
 //!
+//! The store is one of the two `scripts/box-tools.sh publish` fills: a directory on the
+//! Kitchen's machine (`file:///<dir>`), or the assets of a GitHub release
+//! (`gh:<owner>/<repo>@<tag>`), downloaded from GitHub's public release URL.
+//!
 //! The Kitchen keeps what it checked under its cache, content-addressed: a bundle is read from the
 //! store once per digest, its signature and fields are checked at every Launch, and its payload is
 //! hashed again before it is sent. The payload goes to the Box through `sc connect` from the file,
@@ -12,8 +16,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use laravel::http::client;
 use laravel::prelude::*;
 use laravel::process::Process;
+use laravel::stream::StreamExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -28,10 +34,110 @@ const SCHEMA: &str = "sandcastle.tool-bundle/v1";
 const NAMESPACE: &str = "sandcastle-tool-bundle";
 const IDENTITY: &str = "tool-bundle@sandcastle";
 
+/// Where the signed bundles are, as `scripts/box-tools.sh` names a store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Store {
+    /// `file:///<dir>` or an absolute directory: `<dir>/<release>/<file>`.
+    Directory(PathBuf),
+    /// `gh:<owner>/<repo>@<tag>`: the assets of that release, whose tag is the bundle's release.
+    GitHubRelease { repository: String, tag: String },
+}
+
+impl Store {
+    pub fn parse(store: &str) -> Result<Self, String> {
+        if let Some(release) = store.strip_prefix("gh:") {
+            let parsed = release.split_once('@').filter(|(repository, tag)| {
+                let mut parts = repository.split('/');
+                let words = |part: Option<&str>| {
+                    part.is_some_and(|part| {
+                        !part.is_empty()
+                            && part
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                    })
+                };
+                words(parts.next()) && words(parts.next()) && parts.next().is_none() && tag.starts_with('v')
+            });
+            return match parsed {
+                Some((repository, tag)) => Ok(Self::GitHubRelease {
+                    repository: repository.to_owned(),
+                    tag: tag.to_owned(),
+                }),
+                None => Err(format!(
+                    "KITCHEN_TOOL_BUNDLE_STORE must be file:///<dir> or gh:<owner>/<repo>@<tag>, not {store}."
+                )),
+            };
+        }
+        let directory = PathBuf::from(store.strip_prefix("file://").unwrap_or(store));
+        if !directory.is_absolute() {
+            return Err(format!(
+                "KITCHEN_TOOL_BUNDLE_STORE must be an absolute directory, file:///<dir> or \
+                 gh:<owner>/<repo>@<tag>, not {store}."
+            ));
+        }
+
+        Ok(Self::Directory(directory))
+    }
+
+    /// Copies the release's `file` to `to`, hashing it as it goes. `None` when the store lacks it.
+    async fn copy(&self, release: &str, file: &str, to: &Path) -> io::Result<Option<(u64, String)>> {
+        match self {
+            Self::Directory(directory) => {
+                let from = directory.join(release).join(file);
+                if !from.is_file() {
+                    return Ok(None);
+                }
+                let to = to.to_owned();
+                tokio::task::spawn_blocking(move || copy_hashing(&from, &to))
+                    .await
+                    .map_err(io::Error::other)?
+                    .map(Some)
+            }
+            Self::GitHubRelease { repository, tag } => {
+                let web = laravel::config().social.github_url.trim_end_matches('/').to_owned();
+                let url = format!("{web}/{repository}/releases/download/{tag}/{file}");
+                let response = client::get(url)
+                    .timeout(2.minutes())
+                    .stream()
+                    .await
+                    .map_err(io::Error::other)?;
+                if response.status() == 404 {
+                    return Ok(None);
+                }
+                if !response.successful() {
+                    return Err(io::Error::other(format!("GitHub answered {}", response.status())));
+                }
+                let mut target = File::create(to)?;
+                let mut digest = Sha256::new();
+                let mut size = 0;
+                let mut chunks = response.chunks();
+                while let Some(chunk) = chunks.next().await {
+                    let chunk = chunk.map_err(io::Error::other)?;
+                    digest.update(&chunk);
+                    target.write_all(&chunk)?;
+                    size += chunk.len() as u64;
+                }
+                target.sync_all()?;
+
+                Ok(Some((size, hex(&digest.finalize()))))
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Directory(directory) => write!(f, "file://{}", directory.display()),
+            Self::GitHubRelease { repository, tag } => write!(f, "gh:{repository}@{tag}"),
+        }
+    }
+}
+
 /// Where bundles come from and how they are checked: the four settings of the mode.
 #[derive(Debug, Clone)]
 pub struct ToolBundles {
-    pub store: PathBuf,
+    pub store: Store,
     pub release: String,
     pub allowed_signers: PathBuf,
     pub cache: PathBuf,
@@ -44,13 +150,7 @@ impl ToolBundles {
         let Some(store) = settings.tool_bundle_store.as_deref().filter(|store| !store.is_empty()) else {
             return Ok(None);
         };
-        let store = PathBuf::from(store.strip_prefix("file://").unwrap_or(store));
-        if !store.is_absolute() {
-            return Err(format!(
-                "KITCHEN_TOOL_BUNDLE_STORE must be an absolute directory or file:///<dir>, not {}.",
-                store.display()
-            ));
-        }
+        let store = Store::parse(store)?;
         let (Some(release), Some(signers)) = (
             settings.tool_bundle_release.clone().filter(|value| !value.is_empty()),
             settings
@@ -64,6 +164,14 @@ impl ToolBundles {
                     .to_owned(),
             );
         };
+        if let Store::GitHubRelease { tag, .. } = &store
+            && *tag != release
+        {
+            return Err(format!(
+                "KITCHEN_TOOL_BUNDLE_STORE is the GitHub release {tag}, and KITCHEN_TOOL_BUNDLE_RELEASE is {release}: \
+                 a release's bundle is published under its own tag."
+            ));
+        }
         let cache = settings
             .tool_bundle_cache
             .clone()
@@ -104,19 +212,33 @@ impl ToolBundles {
         let (manifest_bytes, manifest) = match self.checked(&cached.0, &cached.1, arch, &what).await {
             Ok(found) => found,
             Err(_) => {
-                let from = self.store.join(&self.release);
-                let (json, sig) = (from.join(format!("{name}.json")), from.join(format!("{name}.json.sig")));
-                if !json.is_file() || !sig.is_file() {
-                    return Err(Refused::Missing {
-                        what,
-                        store: self.store.display().to_string(),
-                    });
+                let part = |path: &Path| path.with_extension(format!("part.{}", std::process::id()));
+                let (json, sig) = (part(&cached.0), part(&cached.1));
+                for (file, to) in [(format!("{name}.json"), &json), (format!("{name}.json.sig"), &sig)] {
+                    let copied = self.store.copy(&self.release, &file, to).await;
+                    if !matches!(copied, Ok(Some(_))) {
+                        let _ = (fs::remove_file(&json), fs::remove_file(&sig));
+                    }
+                    match copied {
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            return Err(Refused::Missing {
+                                what,
+                                store: self.store.to_string(),
+                            });
+                        }
+                        Err(error) => return Err(Refused::io(&what, &error)),
+                    }
                 }
-                let found = self.checked(&json, &sig, arch, &what).await?;
-                copy_into(&json, &cached.0).map_err(|error| Refused::io(&what, &error))?;
-                copy_into(&sig, &cached.1).map_err(|error| Refused::io(&what, &error))?;
+                let found = self.checked(&json, &sig, arch, &what).await;
+                if found.is_ok() {
+                    fs::rename(&json, &cached.0).map_err(|error| Refused::io(&what, &error))?;
+                    fs::rename(&sig, &cached.1).map_err(|error| Refused::io(&what, &error))?;
+                } else {
+                    let _ = (fs::remove_file(&json), fs::remove_file(&sig));
+                }
                 fetched_manifest = true;
-                found
+                found?
             }
         };
 
@@ -130,8 +252,7 @@ impl ToolBundles {
             }
         }
         if !payload.is_file() {
-            let from = self.store.join(&self.release).join(&manifest.artifact_uri);
-            self.fetch(&from, &payload, &manifest, &what).await?;
+            self.fetch(&payload, &manifest, &what).await?;
             fetched_payload = true;
         }
         drop(lock);
@@ -191,22 +312,22 @@ impl ToolBundles {
         Ok((bytes, manifest))
     }
 
-    async fn fetch(&self, from: &Path, to: &Path, manifest: &Manifest, what: &str) -> Result<(), Refused> {
-        if !from.is_file() {
-            return Err(Refused::Missing {
-                what: what.to_owned(),
-                store: self.store.display().to_string(),
-            });
-        }
+    async fn fetch(&self, to: &Path, manifest: &Manifest, what: &str) -> Result<(), Refused> {
         let part = to.with_extension(format!("part.{}", std::process::id()));
-        let (from, part_path) = (from.to_owned(), part.clone());
-        let copied = tokio::task::spawn_blocking(move || copy_hashing(&from, &part_path))
-            .await
-            .map_err(|error| Refused::Unreadable {
-                what: what.to_owned(),
-                why: error.to_string(),
-            })?;
-        let (size, sha256) = copied.map_err(|error| Refused::io(what, &error))?;
+        let copied = self.store.copy(&self.release, &manifest.artifact_uri, &part).await;
+        let (size, sha256) = match copied {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                return Err(Refused::Missing {
+                    what: what.to_owned(),
+                    store: self.store.to_string(),
+                });
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&part);
+                return Err(Refused::io(what, &error));
+            }
+        };
         if size != manifest.size || sha256 != manifest.sha256 {
             let _ = fs::remove_file(&part);
             return Err(Refused::Payload {
@@ -477,15 +598,9 @@ fn hash_reader(source: &mut impl Read, target: &mut impl Write) -> io::Result<(u
         size += read as u64;
     }
 
-    Ok((
-        size,
-        digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect(),
-    ))
+    Ok((size, hex(&digest.finalize())))
 }
 
-/// A copy that appears whole or not at all.
-fn copy_into(from: &Path, to: &Path) -> io::Result<()> {
-    let part = to.with_extension(format!("part.{}", std::process::id()));
-    fs::copy(from, &part)?;
-    fs::rename(part, to)
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

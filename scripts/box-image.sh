@@ -190,7 +190,7 @@ PLAN
   step "2. files"
   # The same command a Launch sends the files with (images/box/README.md).
   tar --no-xattrs -C images -c box |
-    "$SC" connect "$machine" -- 'mkdir -p ~/.kitchen-setup && rm -f ~/.kitchen-setup/kitchen-setup.toml && tar -x -C ~/.kitchen-setup'
+    "$SC" connect "$machine" -- 'mkdir -p ~/.kitchen-setup && rm -rf ~/.kitchen-setup/kitchen-setup.toml ~/.kitchen-setup/tool-bundle && tar -x -C ~/.kitchen-setup'
 
   step "3. tools"
   "$SC" connect "$machine" -- 'bash ~/.kitchen-setup/box/box.sh tools' </dev/null
