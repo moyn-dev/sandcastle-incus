@@ -87,36 +87,38 @@ ibs_run() {
   has "$out" "600 kitchen" "the Kitchen's key stays its own"
   has "$out" "Execution: isolated" "the Kitchen reaches the service"
 
-  # A miss builds in a worker; a second Launch hits.
-  di_commit main main \
-    $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt"]\n' \
-    $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nCOPY packages.txt /tmp/packages.txt\nRUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/packages.txt && echo service >/etc/ibs\n' \
-    $'.kitchen/packages.txt=hello\n'
-  vmsh "for a in \$(incus image alias list --project $KT_BOXES -f csv -c a | grep '^kitchen-dockerfile-'); do incus image alias delete \$a --project $KT_BOXES; done"
-  local started fp
-  started=$(date +%s)
-  di_launch job-472-service-miss
-  echo "cold Launch on the service: $(($(date +%s) - started))s"
-  has "$DI_LOG" "Dockerfile image: the build service builds it in an isolated worker" "the service path"
-  hasnt "$DI_LOG" "builder kb-" "a builder Box"
-  for phase in builder context build package import verify alias; do
-    has "$DI_LOG" "Dockerfile image: $phase done" "the $phase phase"
-  done
-  has "$DI_LOG" "verified: systemd, cloud-init done" "the test boot"
-  fp="$(sed -n 's/.*Dockerfile image: built and verified in [0-9]*s, kitchen-dockerfile-[0-9a-f]* is \([0-9a-f]*\).*/\1/p' <<<"$DI_LOG")"
-  [ -n "$fp" ] || fail "no verified image in the log"
-  rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
-  same "$out" "$fp" "the Box's image is the service's fingerprint"
-  rc_of box "$MOCK_BOX" 'hello; cat /etc/ibs'
-  has "$out" "Hello, world!" "hello from the image"
-  has "$out" "service" "the service's image"
-  rc_of ibs_workers
-  same "$out" 0 "workers after a build"
-  started=$(date +%s)
-  di_launch job-472-service-hit
-  echo "warm Launch: $(($(date +%s) - started))s"
-  has "$DI_LOG" "Dockerfile image: hit," "the hit"
-  hasnt "$DI_LOG" "the build service builds it" "a build on a hit"
+  # A miss builds in a worker; a second Launch hits. IBS_SKIP_LAUNCH=1 leaves both out of a rerun.
+  if [ "${IBS_SKIP_LAUNCH:-}" != 1 ]; then
+    di_commit main main \
+      $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt"]\n' \
+      $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nCOPY packages.txt /tmp/packages.txt\nRUN apt-get update && xargs -a /tmp/packages.txt apt-get install -y && rm /tmp/packages.txt && echo service >/etc/ibs\n' \
+      $'.kitchen/packages.txt=hello\n'
+    vmsh "for a in \$(incus image alias list --project $KT_BOXES -f csv -c a | grep '^kitchen-dockerfile-'); do incus image alias delete \$a --project $KT_BOXES; done"
+    local started fp
+    started=$(date +%s)
+    di_launch job-472-service-miss
+    echo "cold Launch on the service: $(($(date +%s) - started))s"
+    has "$DI_LOG" "Dockerfile image: the build service builds it in an isolated worker" "the service path"
+    hasnt "$DI_LOG" "builder kb-" "a builder Box"
+    for phase in builder context build package import verify alias; do
+      has "$DI_LOG" "Dockerfile image: $phase done" "the $phase phase"
+    done
+    has "$DI_LOG" "verified: systemd, cloud-init done" "the test boot"
+    fp="$(sed -n 's/.*Dockerfile image: built and verified in [0-9]*s, kitchen-dockerfile-[0-9a-f]* is \([0-9a-f]*\).*/\1/p' <<<"$DI_LOG")"
+    [ -n "$fp" ] || fail "no verified image in the log"
+    rc_of vmsh "incus config get $MOCK_BOX volatile.base_image --project $KT_BOXES"
+    same "$out" "$fp" "the Box's image is the service's fingerprint"
+    rc_of box "$MOCK_BOX" 'hello; cat /etc/ibs'
+    has "$out" "Hello, world!" "hello from the image"
+    has "$out" "service" "the service's image"
+    rc_of ibs_workers
+    same "$out" 0 "workers after a build"
+    started=$(date +%s)
+    di_launch job-472-service-hit
+    echo "warm Launch: $(($(date +%s) - started))s"
+    has "$DI_LOG" "Dockerfile image: hit," "the hit"
+    hasnt "$DI_LOG" "the build service builds it" "a build on a hit"
+  fi
 
   # A failing build: the phase and Docker's words, no worker left.
   rc_of ibs_remote ibs-fail $'FROM sandcastle/kitchen-base:1\nRUN echo failing-on-purpose && false\n'
