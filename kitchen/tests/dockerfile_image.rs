@@ -1483,7 +1483,6 @@ async fn with_the_build_service_a_miss_builds_there_and_never_creates_a_builder(
     let build = build_job().await?;
     assert_eq!(flag(&arguments, "--service"), SERVICE);
     assert_eq!(flag(&arguments, "--key"), key);
-    assert_eq!(flag(&arguments, "--recipe"), ".kitchen/Dockerfile");
     assert_eq!(flag(&arguments, "--repository-id"), REPOSITORY_ID.to_string());
     let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
@@ -1514,6 +1513,9 @@ async fn with_the_build_service_a_miss_builds_there_and_never_creates_a_builder(
     for name in ["base/Dockerfile", "recipe/Dockerfile", "context/packages.txt"] {
         assert!(names.contains(&name.to_owned()), "{name} in {names:?}");
     }
+    // The worker runs `docker build -f recipe/<--recipe>`: it names the file the tar holds.
+    let recipe = format!("recipe/{}", flag(&arguments, "--recipe"));
+    assert!(names.contains(&recipe), "{recipe} in {names:?}");
     // The packaged image is imported from --out, verified, and only then aliased.
     let out = flag(&arguments, "--out");
     assert!(ran(&processes, "sc image import ")[0].starts_with(&format!("sc image import {out} ")));

@@ -858,7 +858,8 @@ async fn on_service(
     let remote = sc::image_build_remote(&sc::RemoteBuild {
         service: &service.dir,
         key: planned.key.hex(),
-        recipe: snapshot.dockerfile_path.as_str(),
+        // The tar holds the recipe under `recipe/` at its context path, as the builder Box's.
+        recipe: snapshot.entries[0].path.as_str(),
         commit: snapshot.commit.as_str(),
         repository_id: snapshot.repository_id,
         request_id: &service.request_id,
