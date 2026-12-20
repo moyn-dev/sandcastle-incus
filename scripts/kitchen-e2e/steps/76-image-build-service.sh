@@ -22,7 +22,7 @@ ibs_remote() {
   local id=$1 recipe=$2 stop=${3:-}
   local tar
   tar="$(printf '%s' "$recipe" | base64 -w0)"
-  kitchen "set -e; rm -rf /tmp/ibs-ctx /tmp/ibs-out; mkdir -p /tmp/ibs-ctx/base /tmp/ibs-ctx/recipe/.kitchen /tmp/ibs-ctx/context
+  kitchen "set -e; rm -rf /tmp/ibs-ctx /tmp/ibs-out /tmp/ibs.tar; mkdir -p /tmp/ibs-ctx/base /tmp/ibs-ctx/recipe/.kitchen /tmp/ibs-ctx/context
     printf 'FROM ubuntu:24.04\n' >/tmp/ibs-ctx/base/Dockerfile
     echo $tar | base64 -d >/tmp/ibs-ctx/recipe/.kitchen/Dockerfile
     tar -C /tmp/ibs-ctx -cf /tmp/ibs.tar base recipe context
@@ -30,7 +30,7 @@ ibs_remote() {
   local cmd
   cmd="cd /tmp && runuser -u kitchen -- sc image build remote --service $IBS_DIR --key $(printf '%s' "$id$recipe" | sha256sum | cut -c1-64) --recipe .kitchen/Dockerfile --commit $(printf '%040d' 1) --repository-id 4242 --request-id $id --out /tmp/ibs-out --refresh </tmp/ibs.tar"
   if [ -n "$stop" ]; then
-    kitchen "($cmd >/tmp/ibs-run.log 2>&1 & pid=\$!; sleep $stop; pkill -TERM -f 'request-id $id' ; wait \$pid; echo exit=\$?) ; cat /tmp/ibs-run.log | tail -5; cat /tmp/ibs-out/result.json"
+    kitchen "($cmd >/tmp/ibs-run.log 2>&1 & pid=\$!; sleep $stop; pkill -TERM -f '^sc image build remote .*--request-id $id( |\$)' ; wait \$pid; echo exit=\$?) ; cat /tmp/ibs-run.log | tail -5; cat /tmp/ibs-out/result.json"
   else
     kitchen "$cmd >/tmp/ibs-run.log 2>&1; echo exit=\$?; tail -5 /tmp/ibs-run.log; cat /tmp/ibs-out/result.json"
   fi
