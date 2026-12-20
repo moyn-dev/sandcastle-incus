@@ -190,7 +190,9 @@ ibs_run() {
   di_commit main main \
     $'kitchen-setup.toml=[features]\n\n[image]\ndockerfile = ".kitchen/Dockerfile"\nfiles = ["packages.txt"]\n' \
     $'.kitchen/packages.txt=hello\n' \
-    $'.kitchen/Dockerfile=FROM sandcastle/kitchen-base:1\nRUN echo builder-box >/etc/ibs\n'
+    ".kitchen/Dockerfile=FROM sandcastle/kitchen-base:1
+RUN echo builder-box-$(date +%s) >/etc/ibs
+"
   di_launch job-472-service-off
   has "$DI_LOG" "builder kb-" "the builder Box with the setting off"
   hasnt "$DI_LOG" "the build service builds it" "the service with the setting off"
