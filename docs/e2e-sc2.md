@@ -2902,6 +2902,13 @@ token or a Kitchen secret; a second Launch of the same key waits for the first o
 
 ## Phase 8l — Dockerfile images on the isolated image build service (#472 PR 08/09, ADR-0042)
 
+Runner 2026-12-20, linux/amd64, nested install: `472-service` **ok** with `IBS_SKIP_LAUNCH=1` (27 checks). An earlier
+full run passed every miss check (the service path, seven phases, test boot, the Box on the service's fingerprint,
+`hello`, no worker left), and its second Launch hit. That Box then failed in Launch phase 4, after its image, while
+another run shared the VM. The worker's isolation also ran on a host Incus (`SANDCASTLE_IMAGEBUILD_LIVE=1 go test
+./internal/incusx -run TestImageBuildWorkersLive`): ready in 3m16s, `build_failed`, `build_deadline` and `cancelled`
+attempts each left no worker.
+
 Runner step `472-service` (`scripts/kitchen-e2e/steps/76-image-build-service.sh`), after `472-dockerfile`. The
 service is opt-in: an install without `sc-adm image-build deploy` and `enroll` runs Phase 8k unchanged.
 
