@@ -28,7 +28,7 @@ ibs_remote() {
     tar -C /tmp/ibs-ctx -cf /tmp/ibs.tar base recipe context
     chown -R kitchen: /tmp/ibs.tar"
   local cmd
-  cmd="runuser -u kitchen -- sc image build remote --service $IBS_DIR --key $(printf '%s' "$id$recipe" | sha256sum | cut -c1-64) --recipe .kitchen/Dockerfile --commit $(printf '%040d' 1) --repository-id 4242 --request-id $id --out /tmp/ibs-out --refresh </tmp/ibs.tar"
+  cmd="cd /tmp && runuser -u kitchen -- sc image build remote --service $IBS_DIR --key $(printf '%s' "$id$recipe" | sha256sum | cut -c1-64) --recipe .kitchen/Dockerfile --commit $(printf '%040d' 1) --repository-id 4242 --request-id $id --out /tmp/ibs-out --refresh </tmp/ibs.tar"
   if [ -n "$stop" ]; then
     kitchen "($cmd >/tmp/ibs-run.log 2>&1 & pid=\$!; sleep $stop; pkill -TERM -f 'request-id $id' ; wait \$pid; echo exit=\$?) ; cat /tmp/ibs-run.log | tail -5; cat /tmp/ibs-out/result.json"
   else
@@ -82,7 +82,7 @@ ibs_run() {
   [ "$rc" = 0 ] || fail "sc-adm image-build enroll failed"
   rc_of kitchen "systemctl show kitchen-bake.service -p Environment"
   has "$out" "KITCHEN_IMAGE_BUILD_SERVICE=$IBS_DIR" "the Kitchen's setting"
-  rc_of kitchen "stat -c '%a %U' $IBS_DIR/key.pem; runuser -u kitchen -- sc image build service info --service $IBS_DIR"
+  rc_of kitchen "stat -c '%a %U' $IBS_DIR/key.pem; cd /tmp && runuser -u kitchen -- sc image build service info --service $IBS_DIR"
   has "$out" "600 kitchen" "the Kitchen's key stays its own"
   has "$out" "Execution: isolated" "the Kitchen reaches the service"
 
@@ -133,7 +133,7 @@ ibs_run() {
   rc_of ibs_ctl "journalctl -u sandcastle-image-build --no-pager | grep -c 'deleted' || true"
 
   # The worker's bounds, read from a worker while it builds.
-  kitchen "(runuser -u kitchen -- sc image build remote --service $IBS_DIR --key $(printf limits | sha256sum | cut -c1-64) --recipe .kitchen/Dockerfile --commit $(printf '%040d' 2) --repository-id 4242 --request-id ibs-limits --out /tmp/ibs-limits --refresh </tmp/ibs.tar >/dev/null 2>&1 &)"
+  kitchen "(cd /tmp && runuser -u kitchen -- sc image build remote --service $IBS_DIR --key $(printf limits | sha256sum | cut -c1-64) --recipe .kitchen/Dockerfile --commit $(printf '%040d' 2) --repository-id 4242 --request-id ibs-limits --out /tmp/ibs-limits --refresh </tmp/ibs.tar >/dev/null 2>&1 &)"
   local w=""
   for _ in $(seq 1 60); do
     w="$(vmsh "incus list --project $IBS_PROJECT -f csv -c n | grep '^ibw-' | sed -n 1p" || true)"
@@ -146,7 +146,7 @@ ibs_run() {
   has "$out" "ibn-" "the worker's network"
   rc_of vmsh "incus exec $w --project $IBS_PROJECT -- sh -c 'nproc; cat /sys/fs/cgroup/memory.max 2>/dev/null; ls /run/secrets 2>&1 | sed -n 1p; env | grep -ci token || true'"
   has "$out" "No such file" "no secrets on the worker"
-  kitchen "runuser -u kitchen -- sc image build service cancel --service $IBS_DIR --repository-id 4242 --request-id ibs-limits"
+  kitchen "cd /tmp && runuser -u kitchen -- sc image build service cancel --service $IBS_DIR --repository-id 4242 --request-id ibs-limits"
   sleep 30
   rc_of ibs_workers
   same "$out" 0 "workers after the cancel by request id"
@@ -164,15 +164,15 @@ ibs_run() {
   job="$(kitchen "jq -r .job_id /tmp/ibs-out/result.json")"
   rc_of kitchen "curl -sk -m 10 -o /dev/null -w '%{http_code}' -X POST https://$controller_ip:9471/v1/service; echo \" curl=\$?\""
   hasnt "$out" "200" "an answer without a client certificate"
-  kitchen "set -e; rm -rf /tmp/ibs-stranger; runuser -u kitchen -- sc image build service identity --dir /tmp/ibs-stranger >/dev/null; cp $IBS_DIR/service.json /tmp/ibs-stranger/; chown -R kitchen: /tmp/ibs-stranger"
-  rc_of kitchen "runuser -u kitchen -- sc image build service status --service /tmp/ibs-stranger --repository-id 4242 --job $job"
+  kitchen "set -e; rm -rf /tmp/ibs-stranger; cd /tmp && runuser -u kitchen -- sc image build service identity --dir /tmp/ibs-stranger >/dev/null; cp $IBS_DIR/service.json /tmp/ibs-stranger/; chown -R kitchen: /tmp/ibs-stranger"
+  rc_of kitchen "cd /tmp && runuser -u kitchen -- sc image build service status --service /tmp/ibs-stranger --repository-id 4242 --job $job"
   [ "$rc" != 0 ] || fail "an unenrolled certificate was answered"
   local stranger_fp
-  stranger_fp="$(kitchen "runuser -u kitchen -- sc image build service identity --dir /tmp/ibs-stranger --output json | jq -r .fingerprint")"
+  stranger_fp="$(kitchen "cd /tmp && runuser -u kitchen -- sc image build service identity --dir /tmp/ibs-stranger --output json | jq -r .fingerprint")"
   ibs_ctl "set -e; f=/var/lib/sandcastle-image-build/enrollments.json; jq --arg fp $stranger_fp '.enrollments += [{fingerprint: \$fp, launch_project: \"other\", github_host: \"github.com\", label: \"e2e other\", not_after: \"2099-01-01T00:00:00Z\", enrolled_at: \"2026-01-01T00:00:00Z\"}]' \$f >\$f.new; chown imagebuild: \$f.new; mv \$f.new \$f"
-  rc_of kitchen "runuser -u kitchen -- sc image build service status --service /tmp/ibs-stranger --repository-id 4242 --job $job"
+  rc_of kitchen "cd /tmp && runuser -u kitchen -- sc image build service status --service /tmp/ibs-stranger --repository-id 4242 --job $job"
   has "$out" "not_found" "another Launch Project's client"
-  rc_of kitchen "runuser -u kitchen -- sc image build service status --service $IBS_DIR --repository-id 4242 --job $job"
+  rc_of kitchen "cd /tmp && runuser -u kitchen -- sc image build service status --service $IBS_DIR --repository-id 4242 --job $job"
   [ "$rc" = 0 ] || fail "the Kitchen's own client is refused its job"
 
   # Unenroll: the Kitchen builds in its builder Box again.

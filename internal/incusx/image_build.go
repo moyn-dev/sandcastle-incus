@@ -756,7 +756,7 @@ func (c TenantCreator) EnrollImageBuild(ctx context.Context, req ImageBuildEnrol
 	if days <= 0 {
 		days = 365
 	}
-	out, err := execSidecarCapture(ksrv, kitchen.Machine, fmt.Sprintf("runuser -u %s -- %s image build service identity --dir %s --days %d --output json",
+	out, err := execSidecarCapture(ksrv, kitchen.Machine, fmt.Sprintf("cd "+KitchenHome+" && runuser -u %s -- %s image build service identity --dir %s --days %d --output json",
 		KitchenUser, KitchenSCPath, KitchenImageBuildDir, days))
 	if err != nil {
 		return ImageBuildEnrollResult{}, fmt.Errorf("make the Kitchen's image build identity (its sc must know `image build service`; update the Kitchen first): %w", err)
@@ -819,7 +819,7 @@ func (c TenantCreator) EnrollImageBuild(ctx context.Context, req ImageBuildEnrol
 		return ImageBuildEnrollResult{}, fmt.Errorf("turn the Kitchen's setting on: %w", err)
 	}
 	// The Kitchen's own client must reach the controller before the enrollment counts.
-	if _, err := execSidecarCapture(ksrv, kitchen.Machine, fmt.Sprintf("runuser -u %s -- %s image build service info --service %s",
+	if _, err := execSidecarCapture(ksrv, kitchen.Machine, fmt.Sprintf("cd "+KitchenHome+" && runuser -u %s -- %s image build service info --service %s",
 		KitchenUser, KitchenSCPath, KitchenImageBuildDir)); err != nil {
 		return ImageBuildEnrollResult{}, fmt.Errorf("the Kitchen does not reach the image build service at %s: %w", record.Address, err)
 	}
