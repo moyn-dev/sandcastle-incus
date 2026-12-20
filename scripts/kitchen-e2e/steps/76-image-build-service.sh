@@ -147,6 +147,7 @@ ibs_run() {
   rc_of vmsh "incus config get $w limits.cpu --project $IBS_PROJECT; incus config get $w limits.memory --project $IBS_PROJECT; incus config get $w limits.processes --project $IBS_PROJECT; incus config get $w security.privileged --project $IBS_PROJECT; incus config device get $w eth0 network --project $IBS_PROJECT 2>/dev/null || incus profile device get default eth0 network --project $IBS_PROJECT"
   has "$out" "4096MiB" "the worker's memory limit"
   has "$out" "ibn-" "the worker's network"
+  vmsh "for _ in \$(seq 1 60); do incus exec $w --project $IBS_PROJECT -- test -d /work </dev/null >/dev/null 2>&1 && break; sleep 2; done"
   rc_of vmsh "incus exec $w --project $IBS_PROJECT -- sh -c 'nproc; cat /sys/fs/cgroup/memory.max 2>/dev/null; ls /run/secrets 2>&1 | sed -n 1p; env | grep -ci token || true'"
   has "$out" "No such file" "no secrets on the worker"
   kitchen "cd /tmp && runuser -u kitchen -- sc image build service cancel --service $IBS_DIR --repository-id 4242 --request-id ibs-limits"
