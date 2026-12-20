@@ -1075,6 +1075,10 @@ async fn the_log_keeps_the_end_of_a_long_build_and_all_of_a_failed_one(app: Appl
     assert!(log.contains("docker build printed 3400 lines:"), "{log}");
     assert!(log.contains("#1 RUN step 1\n"));
     assert!(log.contains("#3400 RUN step 3400\n"));
+    // The Launch's own log has all of the failed build's lines, copied in more than one batch.
+    let own = log_of(&job).await?;
+    assert!(own.contains("#1 RUN step 1\n"), "{own}");
+    assert!(own.contains("#3400 RUN step 3400\n"));
 
     Ok(())
 }

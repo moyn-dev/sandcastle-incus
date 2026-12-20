@@ -32,8 +32,8 @@ const POLL_SECONDS: i64 = 10;
 const WAIT_LIMIT_MINUTES: i64 = 90;
 /// A wait none of whose polls began for this long has lost its poll: the scheduler ends it.
 const STALLED_MINUTES: i64 = 10;
-/// The most lines one poll copies, so a poll stays short.
-const LINES_PER_POLL: u64 = 2000;
+/// The lines one read of the build's log takes.
+const LINES_PER_BATCH: u64 = 1000;
 
 /// What a poll carries from the one before.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,20 +174,26 @@ pub async fn poll(
 }
 
 /// Copies the build's log lines after `seen` into the Launch's log and answers the last one's ID.
+/// It reads them in batches until none is left, so a build that ended has all its lines copied
+/// before the Launch goes on or fails.
 async fn copy_lines(build: u64, seen: u64, log: &mut JobLog) -> laravel::Result<u64> {
-    let lines = JobLine::query()
-        .filter(JobLine::job_id.eq(build) & JobLine::id.gt(seen))
-        .order_by(JobLine::id.asc())
-        .limit(LINES_PER_POLL)
-        .get()
-        .await?;
     let mut last = seen;
-    for line in lines {
-        log.say(&line.text).await?;
-        last = line.id;
+    loop {
+        let lines = JobLine::query()
+            .filter(JobLine::job_id.eq(build) & JobLine::id.gt(last))
+            .order_by(JobLine::id.asc())
+            .limit(LINES_PER_BATCH)
+            .get()
+            .await?;
+        let full = lines.len() as u64 == LINES_PER_BATCH;
+        for line in lines {
+            log.say(&line.text).await?;
+            last = line.id;
+        }
+        if !full {
+            return Ok(last);
+        }
     }
-
-    Ok(last)
 }
 
 async fn stop_waiting(job: &Job) -> laravel::Result<()> {
