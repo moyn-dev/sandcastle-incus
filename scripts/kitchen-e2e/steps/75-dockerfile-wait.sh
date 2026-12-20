@@ -4,8 +4,8 @@
 # a Kitchen admin's Rebuild button starts a rebuild; `kitchen images:collect` reports, then deletes, only the
 # Kitchen's own Dockerfile images that nothing needs.
 #
-# It stands on 472-dockerfile: the Box alice-widgets-1 exists, and the images of its first key are in the Launch
-# Project. Its Dockerfile on main is new on every run, so the build is cold.
+# It stands on 472-dockerfile: the images of its first key are in the Launch Project. The Box alice-widgets-1 is
+# made from the stock image when it is missing. Its Dockerfile on main is new on every run, so the build is cold.
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # out comes from rc_of in lib.sh, DI_LOG and di_commit from 74-dockerfile-image.sh
 
@@ -27,7 +27,13 @@ dw_run() {
   kitchen_mode mock
   deploy_mock
   (mock_app) >/dev/null 2>&1 || echo "   mock-app's own checks did not all pass; the step mock-app reports them"
-  boxes | grep -q "^$MOCK_BOX " || fail "no $MOCK_BOX: run 472-dockerfile first"
+  # The unrelated Launch below relaunches $MOCK_BOX as it is. Without it, a stock Launch from the seed makes it.
+  if ! boxes | grep -q "^$MOCK_BOX "; then
+    rc_of browser "mockctl reset -X POST -o /dev/null -w '%{http_code}'"
+    same "$out" 200 "the mock's reset"
+    (mock_app) >/dev/null 2>&1 || echo "   mock-app's own checks did not all pass; the step mock-app reports them"
+    mock_launch
+  fi
 
   local stamp started
   stamp=$(date +%s)
