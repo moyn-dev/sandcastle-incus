@@ -60,7 +60,7 @@ tb_run() {
   (mock_app) >/dev/null 2>&1 || echo "   mock-app's own checks did not all pass; the step mock-app reports them"
 
   # The setup hook: what T3 and jot were while the repository's setup task ran.
-  di_commit main main $'mise.toml=[tasks.setup]\nrun = "{ date +%s; s=$(systemctl --user is-active kitchen-t3.service 2>/dev/null); echo ${s:-unknown}; jot --version; } > ~/tools-472-setup.log"\n'
+  di_commit main main $'mise.toml=[tasks.setup]\nrun = "{ date +%s; s=$(systemctl --user is-active kitchen-t3.service 2>/dev/null || true); echo ${s:-unknown}; jot --version; } > ~/tools-472-setup.log"\n'
 
   local started
   started=$(date +%s)
