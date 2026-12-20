@@ -199,7 +199,7 @@ ibs_run() {
   rc_of vmsh "sc-adm image-build destroy --tenant $TENANT --yes </dev/null"
   [ "$rc" = 0 ] || fail "destroy failed"
   rc_of vmsh "incus project list -f csv -c n | grep -c '^$IBS_PROJECT' || true; incus network list -f csv -c n | grep -c '^ibn-' || true; incus list --project $KT_SERVICES -f csv -c n | grep -c '^image-build' || true; incus config trust list -f csv -c n | grep -c image-build- || true"
-  same "$(tr '\n' ' ' <<<"$out" | sed 's/ *(exit.*//')" "0 0 0 0" "what destroy leaves"
+  same "$(grep -E '^[0-9]+$' <<<"$out" | xargs)" "0 0 0 0" "what destroy leaves"
 }
 
 step 472-service "the isolated image build service: deploy, enroll, a Launch misses then hits on a worker, the build network reaches the internet only, failing, cancelled and late builds leave no worker, strangers are refused, unenroll restores the builder Box" ibs_run
